@@ -102,5 +102,5 @@ impl Drop for ForcedAdmission {
 }
 
 #[cfg(test)]
-#[path = "herdr_admission_tests.rs"]
+#[path = "hosted_admission_tests.rs"]
 mod tests;

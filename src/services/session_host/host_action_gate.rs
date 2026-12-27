@@ -1,8 +1,6 @@
 #[cfg(unix)]
-#[path = "herdr_gate/hold_bound_capture.rs"]
 pub mod hold_bound_capture;
 
-#[path = "herdr_gate/closing.rs"]
 mod closing;
 #[cfg(any(test, feature = "test-support"))]
 pub use closing::shut_execution_for_test;
