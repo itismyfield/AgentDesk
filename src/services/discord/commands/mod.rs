@@ -92,7 +92,7 @@ pub(super) const STOPPING_RESPONSE: &str = "중지하고 있어요...";
 pub(super) const ALREADY_STOPPING_RESPONSE: &str = "이미 중지 중이에요.";
 pub(super) const NO_ACTIVE_TURN_RESPONSE: &str = "중지할 활성 턴이 없어요.";
 pub(super) const HOST_REFUSED_STOP_RESPONSE: &str =
-    "이 세션의 호스트를 확인하지 못해 중지하지 않았어요.";
+    "지금 멈출 턴을 찾지 못했어요. 방금 끝났거나 곧 시작할 수 있으니, 계속 돌면 다시 눌러 주세요.";
 pub(super) const SESSION_CLEARED_RESPONSE: &str = "세션을 초기화했어요.";
 
 pub(in crate::services::discord) use command_policy::{
