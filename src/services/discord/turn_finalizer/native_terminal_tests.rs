@@ -243,7 +243,7 @@ async fn native_8148_terminal_raw_eof_waits_for_the_execution_end_pg() {
     let through = (OWN_ROW.len() + 1) as u64;
     exact_member(&owner, &id, &f, through, through).await;
     let mut capture = SupplyCapture::new(&f, &root.join("terminal-store"), true);
-    let port = crate::services::discord::turn_finalizer::native_effects::port_for_tests(
+    let port = crate::services::discord::turn_finalizer::active_supply::port(
         channel,
         shared.clone(),
         capture.bindings.clone(),
@@ -379,7 +379,7 @@ impl RawCapture {
             binding_seq: 1,
             execution_nonce: NONCE.into(),
         };
-        let port = crate::services::discord::turn_finalizer::native_effects::port_for_tests(
+        let port = crate::services::discord::turn_finalizer::active_supply::port(
             f.ticket.channel_id,
             shared.clone(),
             capture.bindings.clone(),
@@ -714,7 +714,7 @@ pub(super) fn serve_writer(
         },
     );
     let (stop, stopped) = watch::channel(false);
-    let port = crate::services::discord::turn_finalizer::native_effects::port_for_tests(
+    let port = crate::services::discord::turn_finalizer::active_supply::port(
         channel,
         shared.clone(),
         bindings.clone(),
@@ -793,10 +793,7 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     };
     let (id, key) = r3_reserve(&shared, channel, "mid-turn", &source, true, true).await;
     let owners = shared.restart.native_channel_owners.get().unwrap();
-    owners
-        .bind_source_for_tests(channel, &id, source, 1)
-        .await
-        .unwrap();
+    owners.bind_source(channel, &id, source, 1).await.unwrap();
     let mut owner = r3_channel(&shared, channel).await;
     let ticket = owner.lock().await.native_ticket(&id).unwrap();
     let f = Fixture {
@@ -920,7 +917,7 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
                 ShadowProvider::Claude,
             ),
         );
-        crate::services::discord::turn_finalizer::native_effects::port_for_tests(
+        crate::services::discord::turn_finalizer::active_supply::port(
             channel,
             shared.clone(),
             bindings,
@@ -1181,10 +1178,7 @@ async fn codex_exit_mid_turn(status_written: bool, core: Option<&FakeCore>) {
     let input = (run.user_msg_id, run.user_text.as_str(), Some(run.stored()));
     let (id, key) = r3_reserve_at(&shared, channel, input, "mid-turn", &source, true, true).await;
     let owners = shared.restart.native_channel_owners.get().unwrap();
-    owners
-        .bind_source_for_tests(channel, &id, source, 1)
-        .await
-        .unwrap();
+    owners.bind_source(channel, &id, source, 1).await.unwrap();
     let owner = r3_channel(&shared, channel).await;
     let ticket = owner.lock().await.native_ticket(&id).unwrap();
     let f = Fixture {
@@ -1383,7 +1377,7 @@ fn recording_port(
     append_after_proof: Option<PathBuf>,
     change_interrupt: bool,
 ) -> (NativePort, Arc<Mutex<PollCalls>>) {
-    let port = crate::services::discord::turn_finalizer::native_effects::port_for_tests(
+    let port = crate::services::discord::turn_finalizer::active_supply::port(
         f.ticket.channel_id,
         shared.clone(),
         capture.bindings.clone(),
@@ -1711,10 +1705,7 @@ pub(super) async fn effect_fixture_on_transcript(
     )
     .await;
     let owners = shared.restart.native_channel_owners.get().unwrap();
-    owners
-        .bind_source_for_tests(channel, &id, source, 1)
-        .await
-        .unwrap();
+    owners.bind_source(channel, &id, source, 1).await.unwrap();
     r3_keyed(shared, channel, &id, &key).await;
     let owner = owners.channel(channel).await.unwrap();
     let ticket = owner.lock().await.native_ticket(&id).unwrap();
@@ -2069,7 +2060,6 @@ pub(super) async fn commit_fixture_effect(
         state.settlement().attempt(id).unwrap(),
         id,
         &evidence,
-        None,
         revision,
         true,
     )
@@ -2122,14 +2112,14 @@ async fn waiting_originals(shared: &SharedData, channel: u64) -> std::collection
         .unwrap()
 }
 
-async fn effect_step(
-    shared: &Arc<SharedData>,
+async fn confirm_step(
     owner: &EffectOwner,
     id: &settlement::AttemptId,
-) -> Result<Option<settlement::EffectStep>, String> {
-    crate::services::discord::turn_finalizer::native_effects::NativeEffectPorts::new(shared)
-        .dispatch(&mut *owner.lock().await, id)
-        .await
+    confirmation: settlement::EffectConfirmation,
+) -> Result<(), settlement::StoreError> {
+    let mut store = owner.lock().await;
+    let claim = store.claim_effect(id).await?.unwrap();
+    store.ack_effect(claim, confirmation).await
 }
 
 async fn replay_released_leases(pool: &sqlx::PgPool) {
@@ -2139,7 +2129,7 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
         runtime_store::durable_probe::{Plan, Step, Watch},
         turn_finalizer::native_effects::NativeEffectPorts,
     };
-    use crate::services::turn_orchestrator::native_settlement::EffectStep;
+    use crate::services::turn_orchestrator::native_settlement::{EffectConfirmation, EffectStep};
     use serenity::model::id::{MessageId, UserId};
     use std::sync::atomic::Ordering;
 
@@ -2179,10 +2169,11 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
             Disposition::Cancelled
         };
         commit_fixture_effect(pool, &owner, &id, &f, large.as_deref(), disposition).await;
-        assert_eq!(
-            effect_step(&shared, &owner, &id).await.unwrap(),
-            Some(EffectStep::TerminalReceipt)
-        );
+        if case != "large" {
+            confirm_step(&owner, &id, EffectConfirmation::Done)
+                .await
+                .unwrap();
+        }
         let snapshot = root
             .join("runtime/native-settlement")
             .join(id.namespace.replace('/', "~"))
@@ -2196,7 +2187,8 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
                     ..Default::default()
                 },
             );
-            assert!(effect_step(&shared, &owner, &id).await.is_err());
+            let projected = EffectConfirmation::ProjectionRetired;
+            assert!(confirm_step(&owner, &id, projected).await.is_err());
             assert_eq!(failed_ack.count(Step::CreateTemp), 1);
             assert_eq!(owner.lock().await.settlement().revision(), revision);
             drop(failed_ack);
@@ -2205,10 +2197,11 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
             shared = r3_boot(&root, &authority, pool, 1);
             owner = effect_owner(&shared, channel).await;
         }
-        assert_eq!(
-            effect_step(&shared, &owner, &id).await.unwrap(),
-            Some(EffectStep::Projection)
-        );
+        if case != "large" {
+            confirm_step(&owner, &id, EffectConfirmation::ProjectionRetired)
+                .await
+                .unwrap();
+        }
         assert!(
             !owner
                 .lock()
@@ -2311,7 +2304,8 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
                 .unwrap()
                 .restart
                 .current_generation = generation;
-            assert!(effect_step(&absent, &owner, &id).await.is_err());
+            let port = NativeEffectPorts::new(&absent);
+            assert!(port.drive(&owner, &id).await.is_err());
         }
         drop(owner);
         drop(shared);
@@ -2326,17 +2320,8 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
             b2b_active(&f, &shared).await;
         }
         let port = NativeEffectPorts::new(&shared);
-        let mut store = owner.lock().await;
-        assert_eq!(
-            port.dispatch(&mut *store, &id).await.unwrap(),
-            Some(EffectStep::ReleaseLease)
-        );
-        assert_eq!(
-            port.dispatch(&mut *store, &id).await.unwrap(),
-            Some(EffectStep::QueueEligible)
-        );
-        assert_eq!(port.dispatch(&mut *store, &id).await.unwrap(), None);
-        assert!(store.settlement().queue_eligible(&id));
+        assert!(port.drive(&owner, &id).await.unwrap());
+        assert_retired(&owner, &id, settlement::Disposition::Cancelled).await;
         assert!(
             shared
                 .mailbox(key.channel_id)
@@ -2457,7 +2442,7 @@ async fn an_ended_input_offers_no_receipt_and_never_holds_the_next_one_pg() {
     let (next, key) = r3_reserve_at(&shared, channel, input, "next", &source, false, true).await;
     let owners = shared.restart.native_channel_owners.get().unwrap();
     owners
-        .bind_source_for_tests(channel, &next, source.clone(), 1)
+        .bind_source(channel, &next, source.clone(), 1)
         .await
         .unwrap();
     r3_keyed(&shared, channel, &next, &key).await;
@@ -2579,7 +2564,7 @@ async fn a_stopped_input_seen_twice_never_holds_the_next_one_pg() {
     let (next, key) = r3_reserve_at(&shared, channel, input, "next", &source, false, true).await;
     let owners = shared.restart.native_channel_owners.get().unwrap();
     owners
-        .bind_source_for_tests(channel, &next, source.clone(), 1)
+        .bind_source(channel, &next, source.clone(), 1)
         .await
         .unwrap();
     r3_keyed(&shared, channel, &next, &key).await;
@@ -2723,7 +2708,7 @@ async fn native_9054_answered_holds_settle_after_restart_past_a_foreign_receipt_
                 crate::services::tui_o::shadow::ShadowProvider::Claude,
             ),
         );
-        crate::services::discord::turn_finalizer::native_effects::port_for_tests(
+        crate::services::discord::turn_finalizer::active_supply::port(
             channel,
             shared.clone(),
             bindings,

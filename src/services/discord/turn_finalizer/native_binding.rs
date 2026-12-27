@@ -622,7 +622,7 @@ impl ChannelOwners {
                     return Err("native source ownership changed".into());
                 }
                 runtime.block_on(async move {
-                    let first = newest.is_none();
+                    let mut released = None;
                     if let Some((old_key, old)) = newest {
                         if old.binding.channel == channel {
                             if old_key != key || old.release.is_some() {
@@ -648,14 +648,12 @@ impl ChannelOwners {
                             {
                                 return Err("native source handoff coordinate changed".into());
                             }
-                            let witness = crate::services::tui_o::shadow::SourceId {
-                                session_id: source.session_id.clone(),
-                                path: source.transcript.clone(),
-                                dev: source.file[0],
-                                ino: source.file[1],
-                            };
-                            SourceCapture::reopen(witness, release.through, &release.digest)
-                                .map_err(|error| error.to_string())?;
+                            SourceCapture::reopen(
+                                native_terminal::source_id(&source),
+                                release.through,
+                                &release.digest,
+                            )
+                            .map_err(|error| error.to_string())?;
                             predecessor
                                 .lock()
                                 .await
@@ -686,21 +684,9 @@ impl ChannelOwners {
                                 .release_source(old_key, release.clone())
                                 .await
                                 .map_err(|error| format!("{error:?}"))?;
-                            return owner
-                                .lock()
-                                .await
-                                .bind_exact_source(
-                                    &attempt,
-                                    source,
-                                    ordinal,
-                                    binding.start,
-                                    Some((binding, Some(release))),
-                                )
-                                .await
-                                .map_err(|error| format!("{error:?}"));
+                            released = Some(release);
                         }
-                    }
-                    if first {
+                    } else {
                         root.pin_source_address(&key, binding.file[0], &binding, 1)
                             .map_err(|error| format!("{error:?}"))?;
                     }
@@ -712,7 +698,7 @@ impl ChannelOwners {
                             source,
                             ordinal,
                             binding.start,
-                            Some((binding, None)),
+                            Some((binding, released)),
                         )
                         .await
                         .map_err(|error| format!("{error:?}"))
@@ -734,16 +720,5 @@ impl ChannelOwners {
                 .await?;
         }
         Ok(())
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn bind_source_for_tests(
-        &self,
-        channel: u64,
-        attempt: &AttemptId,
-        source: crate::domain::human_input::native_source::Source,
-        ordinal: u64,
-    ) -> Result<(), String> {
-        self.bind_source(channel, attempt, source, ordinal).await
     }
 }

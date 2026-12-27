@@ -46,7 +46,6 @@ pub use writer_completion::{
 pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
     owner: &Attempt,
     evidence: &Evidence,
-    refusal: Option<[u64; 2]>,
 ) -> Result<Option<String>, String> {
     let (Some(source), Some(member), Some((start, member_end))) = (
         evidence.ticket.source.as_ref(),
@@ -55,12 +54,10 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
     ) else {
         return Ok(None);
     };
-    let [refusal_start, end] = refusal.unwrap_or([member_end, evidence.range.1]);
+    let end = evidence.range.1;
     if source.provider != "claude"
         || start >= member_end
-        || refusal_start < member_end
-        || refusal_start >= end
-        || end > evidence.range.1
+        || member_end >= end
         || !matches!(
             evidence.disposition,
             Disposition::Cancelled | Disposition::Executed | Disposition::Failed
@@ -128,13 +125,11 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
                 .classifier_target(&value, IDENTITY_VERSION)
                 .as_deref()
                 == Some(member);
-            if refusal == Some([offset, next])
-                || (refusal.is_none() && offset >= member_end && refused)
-            {
+            if refused && offset >= member_end {
                 if !still_holds(source, reader.get_ref().get_ref(), &stamp)? {
                     return Err("native classifier source changed".into());
                 }
-                return Ok(refused.then(|| format!("{member}#safety_classifier")));
+                return Ok(Some(format!("{member}#safety_classifier")));
             }
         }
         offset = next;
@@ -552,7 +547,7 @@ impl CompletionPayload {
         &self,
         shared: &Arc<SharedData>,
         turn: &ExecutionContext,
-        owner: Option<(&ChannelOwner, &AttemptId)>,
+        (owner, attempt): (&ChannelOwner, &AttemptId),
         expected: Option<&crate::db::session_transcripts::NativeTranscriptRevision>,
         end: NativeEnd<'_>,
     ) -> Result<(), String> {
@@ -627,22 +622,16 @@ impl CompletionPayload {
         if foreign {
             return Ok(());
         }
-        let store = match owner {
-            Some((owner, attempt)) => {
-                let store = owner.lock().await;
-                if store.settlement().clear_fence().is_some_and(|clear| {
-                    clear
-                        .fence()
-                        .episode
-                        .as_ref()
-                        .is_some_and(|episode| &episode.attempt == attempt)
-                }) {
-                    return Ok(());
-                }
-                Some(store)
-            }
-            None => None,
-        };
+        let store = owner.lock().await;
+        if store.settlement().clear_fence().is_some_and(|clear| {
+            clear
+                .fence()
+                .episode
+                .as_ref()
+                .is_some_and(|episode| &episode.attempt == attempt)
+        }) {
+            return Ok(());
+        }
         let current = end.retired_host || record_selector(shared, turn, end.session, started).await;
         drop(store);
         if current && self.source_digest.is_some() {

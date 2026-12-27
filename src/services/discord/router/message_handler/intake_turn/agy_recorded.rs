@@ -2854,7 +2854,6 @@ mod tests {
         );
         state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
         state.intake_outbox_id = outbox;
-        state.followup_preserve_on_cancel = true;
         assert!(
             mailbox_try_start_turn(
                 &shared,
@@ -3196,7 +3195,6 @@ mod tests {
             owner.front().1.text.clone(),
         );
         state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
-        state.followup_preserve_on_cancel = true;
         (state, cancel, owner)
     }
 

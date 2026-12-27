@@ -26,19 +26,6 @@ pub(super) struct NativeRun {
     claude: Option<Box<ClaudeTools>>,
 }
 
-impl NativeRun {
-    fn codex(started_at: Option<DateTime<Utc>>) -> Self {
-        Self {
-            started_at,
-            claude: None,
-        }
-    }
-
-    fn offset_ms(&self, record: &Value) -> Option<i64> {
-        offset_ms(self.started_at, record)
-    }
-}
-
 fn offset_ms(start: Option<DateTime<Utc>>, record: &Value) -> Option<i64> {
     let start = start?;
     let called_at = claude_transcript_line_timestamp(record)?;
@@ -146,7 +133,7 @@ impl ToolTimes {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct ClaudeTools {
     session: String,
     started_at: Option<DateTime<Utc>>,
@@ -623,12 +610,7 @@ impl WatcherToolState {
         let claude = ClaudeTools {
             session: session.to_owned(),
             started_at,
-            through: None,
-            calls: BTreeMap::new(),
-            other_origins: BTreeMap::new(),
-            times: ToolTimes::default(),
-            repl_calls: ReplCalls::default(),
-            inline: Vec::new(),
+            ..ClaudeTools::default()
         };
         Self {
             native_run: Some(NativeRun {
@@ -693,7 +675,10 @@ impl WatcherToolState {
             && record["payload"]["type"] == "task_started"
             && self.codex_rollout.reading_started_turn()
         {
-            self.native_run = Some(NativeRun::codex(claude_transcript_line_timestamp(record)));
+            self.native_run = Some(NativeRun {
+                started_at: claude_transcript_line_timestamp(record),
+                claude: None,
+            });
         }
     }
 
@@ -726,7 +711,7 @@ impl WatcherToolState {
                 .as_str()
                 .filter(|id| !id.trim().is_empty())
                 .map(str::to_owned);
-            event.offset_ms = run.offset_ms(record);
+            event.offset_ms = offset_ms(run.started_at, record);
             if let Some(tools) = run.claude.as_mut()
                 && let Some(span) = tool_id(&block["id"])
             {

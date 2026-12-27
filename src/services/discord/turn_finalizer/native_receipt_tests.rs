@@ -2,7 +2,7 @@ use super::native_redesign_red::{r3_boot, r3_keyed, stop_shared};
 use super::terminal::{EffectOwner, effect_fixture, effect_fixture_with_context};
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::turn_finalizer::native_effects::port_for_tests;
+use crate::services::discord::turn_finalizer::active_supply::port;
 use crate::services::discord::turn_stop::codex_stop_delivery_test_support::Switch;
 use crate::services::discord::turn_stop::{CommandStop, begin_user_stop};
 use crate::services::tui_o::writer::actor::Owing;
@@ -74,7 +74,7 @@ fn pasted_frame() -> String {
 }
 
 async fn native_poll(capture: &mut SupplyCapture, shared: &Arc<SharedData>) {
-    let port = port_for_tests(
+    let port = port(
         capture.writer.channel(),
         shared.clone(),
         capture.bindings.clone(),
@@ -605,7 +605,7 @@ async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg()
             .native_channel_owners
             .get()
             .unwrap()
-            .bind_source_for_tests(channel, &attempt, source.clone(), 1)
+            .bind_source(channel, &attempt, source.clone(), 1)
             .await
             .unwrap();
         r3_keyed(&shared, channel, &attempt, &key).await;
@@ -882,7 +882,7 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
     native_poll(&mut capture, &shared).await;
     assert!(!owned_receipts(&owner, &id).await.is_empty());
 
-    let port = port_for_tests(channel, shared.clone(), capture.bindings.clone());
+    let port = port(channel, shared.clone(), capture.bindings.clone());
     let checked = async || {
         let before = rig.reads();
         let ((), statements) = count_statements(port.inner.retry()).await;
@@ -1020,7 +1020,7 @@ async fn an_input_that_arrives_while_an_exit_waits_for_output_is_not_ended_with_
     )
     .await;
     let capture = SupplyCapture::new(&f, &root.join("writer"), true);
-    let port = port_for_tests(channel, shared.clone(), capture.bindings.clone());
+    let port = port(channel, shared.clone(), capture.bindings.clone());
     let owing = tracked_writer(channel);
     port.inner.retry().await;
 
@@ -1164,7 +1164,7 @@ async fn a_mark_discord_refuses_is_not_asked_for_every_second_pg() {
         owner.lock().await.delivery_event(event).await.unwrap();
     }
     let bindings = Arc::new(ChannelBindingLog::new(channel, ShadowProvider::Claude));
-    let port = port_for_tests(channel, shared.clone(), bindings);
+    let port = port(channel, shared.clone(), bindings);
     assert!(port.inner.retry_pending());
     port.inner.retry().await;
     poll_within(
@@ -1658,7 +1658,7 @@ async fn reserve_receipt(
     .await;
     let owners = shared.restart.native_channel_owners.get().unwrap();
     owners
-        .bind_source_for_tests(channel, &id, source.clone(), 1)
+        .bind_source(channel, &id, source.clone(), 1)
         .await
         .unwrap();
     (id, key)
@@ -2830,10 +2830,7 @@ async fn an_interrupted_claude_turn_marks_every_original_stopped_pg() {
         )
         .await;
         let owners = shared.restart.native_channel_owners.get().unwrap();
-        owners
-            .bind_source_for_tests(channel, &id, source, 1)
-            .await
-            .unwrap();
+        owners.bind_source(channel, &id, source, 1).await.unwrap();
         r3_keyed(&shared, channel, &id, &key).await;
         let owner = owners.channel(channel).await.unwrap();
         let ticket = owner.lock().await.native_ticket(&id).unwrap();
@@ -3053,7 +3050,6 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
             state.settlement().attempt(&id).unwrap(),
             &id,
             &evidence,
-            None,
             Some(revision),
             true,
         )
@@ -3308,7 +3304,6 @@ async fn records_owned_metadata_once_after_restart(cases: &[(u64, ProviderKind, 
                 state.settlement().attempt(&id).unwrap(),
                 &id,
                 &evidence,
-                None,
                 Some(revision),
                 true,
             )
@@ -4187,7 +4182,7 @@ async fn busy_discord_paste_and_direct_input_have_distinct_notices_pg() {
         native_poll(&mut capture, &shared).await;
         retired(&owner, &primary, ResultKind::Executed).await;
         retired(&owner, &attempt, ResultKind::Executed).await;
-        let port = port_for_tests(channel, shared.clone(), capture.bindings.clone());
+        let port = port(channel, shared.clone(), capture.bindings.clone());
         let direct = append(&mut file, user("typed", &pasted));
         let notices = |row: &CapturedRecord| {
             let origin = NoticeOrigin {

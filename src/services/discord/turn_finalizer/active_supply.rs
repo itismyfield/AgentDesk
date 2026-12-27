@@ -54,26 +54,15 @@ fn launching(state: Option<HostedState>, no_ended: bool) -> bool {
 
 pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEvents>) -> NativePort {
     NativePort {
-        inner: Arc::new(Port {
-            channel,
-            shared,
-            bindings,
-            provider_row: Default::default(),
-            mark_retry: Default::default(),
-        }),
+        inner: Arc::new(Port::new(channel, shared, bindings)),
     }
 }
 
 fn logged_port(shared: Arc<SharedData>, channel: u64) -> Option<Port> {
     use crate::services::tui_o::{shadow::ShadowProvider, writer::binding::ChannelBindingLog};
     let provider = ShadowProvider::parse(shared.provider.as_str())?;
-    Some(Port {
-        channel,
-        shared,
-        bindings: Arc::new(ChannelBindingLog::new(channel, provider)),
-        provider_row: Default::default(),
-        mark_retry: Default::default(),
-    })
+    let bindings = Arc::new(ChannelBindingLog::new(channel, provider));
+    Some(Port::new(channel, shared, bindings))
 }
 
 pub fn resume_at_boot(shared: Arc<SharedData>, channel: u64) {
@@ -108,6 +97,16 @@ struct Port {
 }
 
 impl Port {
+    fn new(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEvents>) -> Self {
+        Self {
+            channel,
+            shared,
+            bindings,
+            provider_row: Default::default(),
+            mark_retry: Default::default(),
+        }
+    }
+
     fn current_notice_registrations(
         &self,
         origin: &NoticeOrigin,
@@ -859,7 +858,7 @@ impl Port {
             let id = id.clone();
             move || {
                 let (command, capture) =
-                    capture_evidence(&captured, &id, &proof, None, transcript_version, true)?;
+                    capture_evidence(&captured, &id, &proof, transcript_version, true)?;
                 Ok::<_, String>((command, capture, captured))
             }
         })
@@ -889,7 +888,7 @@ impl Port {
                         .attempt(&peer)
                         .ok_or("native joined attempt missing")?;
                     let (peer_command, peer_capture) =
-                        capture_evidence(entry, &peer, &evidence, None, None, false)?;
+                        capture_evidence(entry, &peer, &evidence, None, false)?;
                     peers.push((peer.clone(), peer_command, peer_capture));
                     let attr = entry
                         .attribution

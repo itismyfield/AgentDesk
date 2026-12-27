@@ -406,7 +406,7 @@ impl SupplyCapture {
             .capture(&mut self.writer, &mut self.deriver, &mut self.owed)
             .unwrap();
         self.sources.tend(&mut self.writer).unwrap();
-        let port = crate::services::discord::turn_finalizer::native_effects::port_for_tests(
+        let port = crate::services::discord::turn_finalizer::active_supply::port(
             self.writer.channel(),
             shared.clone(),
             self.bindings.clone(),
@@ -572,7 +572,7 @@ mod native_redesign_red {
     };
     use crate::services::discord::{
         turn_completion_events::subscribe_turn_completion_events,
-        turn_finalizer::native_effects::port_for_tests,
+        turn_finalizer::active_supply::port,
     };
     use crate::services::tui_input::human_frame::history::v2::Registry;
     use crate::services::tui_o::writer::binding::BindingEvent;
@@ -674,7 +674,7 @@ mod native_redesign_red {
         let (id, key) =
             r3_reserve(shared, channel, "independent-native", &source, true, true).await;
         r3_owners(shared)
-            .bind_source_for_tests(channel, &id, source, binding_seq)
+            .bind_source(channel, &id, source, binding_seq)
             .await
             .unwrap();
         let ticket = r3_channel(shared, channel)
@@ -981,7 +981,7 @@ mod native_redesign_red {
         ));
         let (gate, watch, release) = latch(&path);
         let mut recovered = SupplyCapture::new(&a, &dir.join("r1-a"), true);
-        let port = port_for_tests(channel(0), shared.clone(), recovered.bindings.clone());
+        let port = port(channel(0), shared.clone(), recovered.bindings.clone());
         let latched = {
             let shared = shared.clone();
             tokio::spawn(async move { deliver_once(&mut recovered, &shared).await })
@@ -1771,7 +1771,7 @@ mod native_redesign_red {
             )
             .await;
             r3_owners(&shared)
-                .bind_source_for_tests(channel, &id, source.clone(), 1)
+                .bind_source(channel, &id, source.clone(), 1)
                 .await
                 .unwrap();
             r3_keyed(&shared, channel, &id, &key).await;
@@ -1880,7 +1880,7 @@ mod native_redesign_red {
         super::terminal::bound_session_name(&shared, b, &successor.target).await;
         let (left, left_key) = r3_reserve(&shared, a, "predecessor", &first, true, true).await;
         r3_owners(&shared)
-            .bind_source_for_tests(a, &left, first.clone(), 1)
+            .bind_source(a, &left, first.clone(), 1)
             .await
             .unwrap();
         r3_keyed(&shared, a, &left, &left_key).await;
@@ -1927,7 +1927,7 @@ mod native_redesign_red {
         let (not_sent, old_key) =
             r3_reserve(&shared, b, "not-sent-sibling", &overlap, false, true).await;
         let blocked = r3_owners(&shared)
-            .bind_source_for_tests(b, &not_sent, overlap.clone(), 1)
+            .bind_source(b, &not_sent, overlap.clone(), 1)
             .await
             .unwrap_err();
         assert_eq!(blocked, "native source predecessor is still open");
@@ -1974,7 +1974,7 @@ mod native_redesign_red {
             r3_reserve(&shared, b, "interrupted-handoff", &successor, false, false).await;
         assert_eq!(
             r3_owners(&shared)
-                .bind_source_for_tests(b, &interrupted, successor.clone(), 1)
+                .bind_source(b, &interrupted, successor.clone(), 1)
                 .await
                 .unwrap_err(),
             blocked
@@ -1988,7 +1988,7 @@ mod native_redesign_red {
         std::fs::write(&transcript, changed).unwrap();
         assert!(
             r3_owners(&shared)
-                .bind_source_for_tests(b, &interrupted, successor.clone(), 1)
+                .bind_source(b, &interrupted, successor.clone(), 1)
                 .await
                 .is_err()
         );
@@ -2074,7 +2074,7 @@ mod native_redesign_red {
         let (right, right_key) =
             r3_reserve(&shared, b, "absorbed-attempt", &successor, false, false).await;
         r3_owners(&shared)
-            .bind_source_for_tests(b, &right, successor.clone(), 1)
+            .bind_source(b, &right, successor.clone(), 1)
             .await
             .unwrap();
         r3_keyed(&shared, b, &right, &right_key).await;
@@ -2237,7 +2237,7 @@ mod native_redesign_red {
             },
         };
         let make_port = |shared: &Arc<SharedData>, channel| {
-            crate::services::discord::turn_finalizer::native_effects::port_for_tests(
+            crate::services::discord::turn_finalizer::active_supply::port(
                 channel,
                 shared.clone(),
                 right_writer.bindings.clone(),

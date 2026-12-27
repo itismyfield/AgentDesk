@@ -536,7 +536,7 @@ async fn native_8148_coldsource_history_ack_loss_then_control_is_idempotent() {
         assert!(f.intent().await.unwrap().selected.is_some());
         std::fs::rename(&moved, &f.path).unwrap();
         f.owners()
-            .bind_source_for_tests(f.ticket.channel_id, &f.id, source, seq + u64::from(!exact))
+            .bind_source(f.ticket.channel_id, &f.id, source, seq + u64::from(!exact))
             .await
             .unwrap();
         std::fs::rename(&f.path, &moved).unwrap();
@@ -936,7 +936,7 @@ impl BindingEvents for FixtureBindingLog {
 }
 
 async fn finish_with_o(f: &Fixture) {
-    use crate::services::discord::turn_finalizer::native_effects::port_for_tests;
+    use crate::services::discord::turn_finalizer::active_supply::port;
     use crate::services::tui_o::{
         ownership::OwnershipGate,
         store::{Initialized, OStore, StoreConfig},
@@ -990,7 +990,7 @@ async fn finish_with_o(f: &Fixture) {
     .with_native_inputs(true);
     let mut deriver = UnitDeriver::new(f.ticket.channel_id, ShadowProvider::Claude);
     let mut owed = std::collections::VecDeque::new();
-    let port = port_for_tests(f.ticket.channel_id, f.shared.clone(), bindings);
+    let port = port(f.ticket.channel_id, f.shared.clone(), bindings);
     for _ in 0..4 {
         sources.follow(&mut writer).unwrap();
         sources
