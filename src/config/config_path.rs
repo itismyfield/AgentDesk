@@ -10,7 +10,8 @@ use super::runtime_root_guard::HomePolicy;
 use crate::runtime_layout::config_file_path;
 
 pub(crate) mod selection;
-use selection::{explicit_env, resolve_with};
+pub use selection::explicit_env;
+use selection::resolve_with;
 
 pub(crate) use selection::config_file_path as canonical_config_path;
 

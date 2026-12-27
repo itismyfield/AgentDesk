@@ -68,14 +68,20 @@ where
     SFut: Future<Output = ()>,
     H: FnMut() -> bool,
 {
-    const DISABLED_HINT: &str =
-        "Set database.enabled to true in agentdesk.yaml even when using DATABASE_URL.";
     let mut attempts = 0;
     let (last_error, schema_ahead) = loop {
         attempts += 1;
         let error = match connect().await {
             Ok(Some(value)) => return Ok(value),
-            Ok(None) => break (DISABLED_HINT.into(), false),
+            Ok(None) => {
+                let config = crate::config::config_path::explicit_env()
+                    .unwrap_or_else(|| "agentdesk.yaml".into());
+                let path = config.display();
+                break (
+                    format!("Set database.enabled to true in {path} even when using DATABASE_URL."),
+                    false,
+                );
+            }
             Err(error) => error,
         };
         log_pool_acquire_timeout(source, Some(attempts), &error);
@@ -269,6 +275,10 @@ mod tests {
             "DATABASE_URL",
             Path::new("postgres://localhost/unused"),
         );
+        let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_CONFIG",
+            Path::new("custom setup.yaml"),
+        );
         let options =
             crate::services::settings::startup::connect_options(&crate::config::Config::default())
                 .unwrap();
@@ -276,6 +286,7 @@ mod tests {
         let failure = result.unwrap_err();
         assert_eq!(elapsed, Duration::ZERO);
         assert!(failure.exhaustion_line().contains("database.enabled"));
+        assert!(failure.exhaustion_line().contains("custom setup.yaml"));
     }
 
     #[test]
