@@ -171,10 +171,6 @@ mod runtime {
             }
         }
 
-        pub fn availability(&self, scope: &Scope) -> Result<Duration, OffReason> {
-            self.policy_for(scope)
-        }
-
         #[cfg(any(test, feature = "test-support"))]
         pub fn for_test(
             config: DecisionGateConfig,
@@ -194,7 +190,7 @@ mod runtime {
             install(Arc::new(self), KeyLookupOutcome::On)
         }
 
-        fn policy_for(&self, scope: &Scope) -> Result<Duration, OffReason> {
+        pub fn availability(&self, scope: &Scope) -> Result<Duration, OffReason> {
             if self.keys.iter().all(Option::is_none) {
                 return Err(OffReason::MissingKey);
             }
@@ -223,7 +219,7 @@ mod runtime {
             request: &DecisionRequest,
             start: Instant,
         ) -> Result<(DecisionResult, Option<u64>), NoAnswerReason> {
-            let budget = match self.policy_for(&request.scope) {
+            let budget = match self.availability(&request.scope) {
                 Ok(budget) => budget,
                 Err(reason) => return Ok((DecisionResult::Off(reason), None)),
             };
@@ -235,7 +231,7 @@ mod runtime {
             if Instant::now() >= deadline {
                 return Err(NoAnswerReason::Timeout);
             }
-            if let Err(reason) = self.policy_for(&request.scope) {
+            if let Err(reason) = self.availability(&request.scope) {
                 return Ok((DecisionResult::Off(reason), None));
             }
             result
