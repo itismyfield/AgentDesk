@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{LedgerEntry, LedgerState, PieceOutcome};
+use super::{LedgerEntry, LedgerLine, LedgerState, PieceOutcome};
 use crate::services::tui_o::shadow::{UnitKey, UnitKind};
+use crate::services::tui_o::store::{LEDGER_FILE, OStore};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolMeta {
@@ -16,6 +19,8 @@ pub struct ToolMeta {
     #[serde(default)]
     pub(crate) detail: Option<String>,
     pub(crate) claude_poll: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) described: bool,
     #[serde(default)]
     pub(crate) repl_parent: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -99,6 +104,8 @@ pub enum CardEntry {
         key: UnitKey,
         at: usize,
         change: ReplChange,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inner: Option<Box<ToolMeta>>,
     },
 }
 
@@ -178,6 +185,33 @@ impl Cards {
     }
 }
 
+impl OStore {
+    pub fn command_name(root: &Path, channel: u64, call: &str, raw: &str) -> Option<String> {
+        let path = Self::existing(root)?.channel_dir(channel).join(LEDGER_FILE);
+        let ledger = std::fs::File::open(path).ok()?;
+        let mut calls = BTreeMap::new();
+        let lines = BufReader::new(ledger).lines().map_while(Result::ok);
+        for line in lines.filter(|line| line.contains("\"tool_card\"")) {
+            let entry = serde_json::from_str::<LedgerLine>(&line).map(|line| line.entry);
+            let Ok(LedgerEntry::ToolCard { entry }) = entry else {
+                continue;
+            };
+            let stored: Vec<ToolMeta> = match *entry {
+                CardEntry::Closed { rows } => rows.into_iter().map(|row| row.meta).collect(),
+                CardEntry::Repl { inner, .. } => inner.into_iter().map(|meta| *meta).collect(),
+                CardEntry::Edited { .. } => continue,
+            };
+            calls.extend(stored.into_iter().map(|meta| (meta.id.clone(), meta)));
+        }
+        let call = calls.get(call)?;
+        if call.described {
+            return Some(raw.to_owned());
+        }
+        let repl = calls.get(call.repl_parent.as_ref().unwrap_or(&call.id))?;
+        repl.repl_summary.clone()
+    }
+}
+
 impl LedgerState {
     pub(crate) fn tool_cards(&self) -> impl Iterator<Item = (&UnitKey, &CardState)> {
         self.tool_cards.groups.iter()
@@ -218,7 +252,9 @@ pub(super) fn apply(state: &mut LedgerState, entry: CardEntry) {
                 },
             );
         }
-        CardEntry::Repl { key, at, change } => {
+        CardEntry::Repl {
+            key, at, change, ..
+        } => {
             let posted = state.tool_card_message(&key).is_some();
             let Some(card) = state.tool_cards.groups.get_mut(&key) else {
                 return state.violate("REPL update missing card".into());
