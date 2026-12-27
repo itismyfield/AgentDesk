@@ -13,7 +13,6 @@ export {
   saveSettings,
   getSettingsConfig,
   patchSettingsConfig,
-  getStats,
   getDispatchedSessions,
   getAgentDispatchedSessions,
   getAgentTurn,

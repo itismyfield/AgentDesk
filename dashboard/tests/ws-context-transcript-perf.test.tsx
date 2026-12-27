@@ -17,7 +17,7 @@ import { COPY_WELL_PREVIEW_LIMIT, CopyWell } from "../src/components/agent-manag
 import TurnTranscriptPanel, { buildTurnToolCalls } from "../src/components/agent-manager/TurnTranscriptPanel";
 import { SettingsProvider, useSettings } from "../src/contexts/SettingsContext";
 import { WorkspaceProvider, useWorkspace } from "../src/contexts/WorkspaceContext";
-import type { Agent, CompanySettings, DashboardStats, DispatchedSession, WSEvent } from "../src/types";
+import type { Agent, CompanySettings, DispatchedSession, WSEvent } from "../src/types";
 
 const getAgentTranscripts = vi.fn();
 
@@ -31,7 +31,6 @@ vi.mock("../src/api/client", async (importOriginal) => {
     ...actual,
     getAgents: vi.fn(async () => []),
     getDispatchedSessions: vi.fn(async () => []),
-    getStats: vi.fn(async () => null),
   };
 });
 
@@ -571,7 +570,6 @@ describe("Provider context value memoization", () => {
     const initialAgents: Agent[] = [];
     const initialSessions: DispatchedSession[] = [];
     const initialSettings = { language: "en" } as CompanySettings;
-    const initialStats = { total: 5 } as unknown as DashboardStats;
     const pushNotification = vi.fn();
     let bumpParent!: () => void;
 
@@ -580,7 +578,7 @@ describe("Provider context value memoization", () => {
       bumpParent = () => setTick((prev) => prev + 1);
       return (
         <div data-tick={tick}>
-          <SettingsProvider initialSettings={initialSettings} initialStats={initialStats}>
+          <SettingsProvider initialSettings={initialSettings}>
             <WorkspaceProvider
               initialAgents={initialAgents}
               initialSessions={initialSessions}
