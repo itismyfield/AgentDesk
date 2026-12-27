@@ -1,11 +1,6 @@
 use super::*;
 use crate::db::turns::TerminalOutcome;
 
-#[derive(PartialEq, Eq)]
-enum HeldWait {
-    Ordinary,
-    Readiness,
-}
 impl InputAttempt {
     pub(super) fn same_members(&self, originals: &[QueueIdentity]) -> bool {
         self.members()
@@ -128,7 +123,7 @@ impl Owner {
     }
 
     pub fn tick(&mut self, now: u64) -> Result<(), String> {
-        self.refuse_expired_front(now)?;
+        self.settle_expired_front(now)?;
         let mut next = self.snapshot.clone();
         next.consume_retry_due(now);
         if self.head_due().is_some_and(|due| now >= due) {
@@ -401,24 +396,14 @@ impl Owner {
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
     ) -> Result<(), String> {
-        self.hold_not_sent_with_due(key, proof, 0, HeldWait::Ordinary)
+        self.hold_not_sent_with_due(key, proof, None)
     }
 
-    pub fn hold_readiness_not_sent(
+    pub fn hold_not_sent_with_due(
         &mut self,
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
-        now: u64,
-    ) -> Result<(), String> {
-        self.hold_not_sent_with_due(key, proof, now, HeldWait::Readiness)
-    }
-
-    fn hold_not_sent_with_due(
-        &mut self,
-        key: &AttemptRef,
-        proof: crate::services::claude_tui::owner_input::NotSentProof,
-        now: u64,
-        wait: HeldWait,
+        readiness_at: Option<u64>,
     ) -> Result<(), String> {
         let pre_key_hold = super::readiness_hold::uncapped_channel(proof.channel());
         if self.routine_delivery_closed(key) {
@@ -431,23 +416,26 @@ impl Owner {
             .take_if(|head| key.matches(head))
             .ok_or("stale held attempt")?;
         let message = head.original.message_id;
-        if wait == HeldWait::Readiness {
+        if let Some(now) = readiness_at {
             use crate::services::claude_tui::input::PreparationHold;
-            next.remember_readiness_hold(
+            let hold = next.remember_readiness_hold(
                 head.members(),
                 PreparationHold::IDLE_EVIDENCE_PENDING,
                 now,
             )?;
+            if !pre_key_hold
+                && head
+                    .preparation_hold
+                    .as_ref()
+                    .is_some_and(|p| p["reason"] == PreparationHold::COLD_PANE_UNOBSERVED)
+            {
+                hold.cause = PreparationHold::COLD_PANE_UNOBSERVED.into();
+            }
         }
-        if pre_key_hold
-            && head
-                .payload
-                .as_ref()
-                .is_none_or(|payload| payload.attribution.get("native_intent").is_none())
-        {
+        if pre_key_hold && !head.has_native_intent() {
             next.remember_unkeyed_attempt(key);
         }
-        if pre_key_hold && wait == HeldWait::Ordinary {
+        if pre_key_hold && readiness_at.is_none() {
             next.end_episode(&refused::refused_member(&head.original));
             self.granted = None;
         }
