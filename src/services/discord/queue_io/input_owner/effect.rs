@@ -38,14 +38,6 @@ fn refused(reason: NoKey, wait: Wait, pre_key_hold: bool) -> Completion {
 }
 
 impl Completion {
-    pub fn native_preparation_refused(reason: NoKey) -> Self {
-        if reason.as_str() == "native source ownership changed" {
-            Self::Held(reason)
-        } else {
-            Self::NotSent(reason)
-        }
-    }
-
     fn frame_mismatch() -> Self {
         owner_input::vetoed("frame_mismatch");
         Self::NotSent(NoKey::new(Cause::FrameMismatch, "frame_mismatch"))
@@ -116,7 +108,12 @@ pub(super) async fn run_with_owner(
             });
         }
     };
-    let completion = outcome.result.unwrap_or_else(Completion::WriteUncertain);
+    let completion = match outcome.result.unwrap_or_else(Completion::WriteUncertain) {
+        Completion::NotSent(reason) if reason.cause == Cause::SourceAuthorityBusy => {
+            Completion::Held(reason)
+        }
+        completion => completion,
+    };
     if let Some(mut proof) = outcome.not_sent {
         let pre_key_hold = owner_input::pre_key_hold_enabled(proof.channel());
         let readiness_held = matches!(&completion, Completion::ReadinessHeld(_))

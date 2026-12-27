@@ -348,7 +348,7 @@ impl Fixture {
             .unwrap();
     }
 
-    async fn bind(&self) -> Result<(), String> {
+    async fn bind(&self) -> Result<(), NoKey> {
         bind_channel_pending(
             &self.shared,
             &self.bindings(),
@@ -1108,7 +1108,7 @@ async fn native_8691_racing_parent_bind_admits_its_own_channel_and_only_delays_a
     f.bind().await.unwrap();
 
     next_bind.await.unwrap();
-    let error = Failure::veto(NoKey::from(other_bind.await.unwrap_err()));
+    let error = Failure::veto(other_bind.await.unwrap_err());
     assert_eq!(
         error.proof(),
         Refusal::BeforeKey(Cause::SourceAuthorityBusy)

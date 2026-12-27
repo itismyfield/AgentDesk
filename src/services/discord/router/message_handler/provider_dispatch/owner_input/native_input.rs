@@ -1,6 +1,5 @@
 use super::super::super::writer_turn;
 use super::*;
-use crate::services::discord::queue_io::input_owner::effect::Completion;
 use crate::services::discord::queue_io::input_owner::refusal::NoKey;
 use crate::services::discord::queue_io::input_owner::{early_pending, notice, recovery};
 use crate::services::discord::turn_finalizer::{TurnKey, active_supply, native_prepare};
@@ -108,7 +107,7 @@ impl Producer {
             })();
             if let Err(error) = prepared {
                 scope::vetoed(error.as_str());
-                return Ok(Completion::native_preparation_refused(error));
+                return Ok(effect::Completion::NotSent(error));
             }
             leaf(frame)
         })
