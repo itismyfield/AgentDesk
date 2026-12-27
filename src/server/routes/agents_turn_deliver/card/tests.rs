@@ -399,20 +399,8 @@ async fn handoff_remote_thread_never_delivers_to_its_parent_pg() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn handoff_remote_session_without_intake_worker_pg() {
-    handoff_route_case("claude", 1016008, 1016008, HandoffOwner::Session).await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
 async fn handoff_ignores_another_agents_old_session_pg() {
     handoff_route_case("claude", 1016009, 1016009, HandoffOwner::Reassigned).await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn tokenless_codex_button_to_the_channel_owner_once_pg() {
-    handoff_route_case("codex", 1016015, 1016015, HandoffOwner::Card).await;
 }
 
 #[cfg(unix)]

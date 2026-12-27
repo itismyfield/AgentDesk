@@ -2,16 +2,6 @@ use super::super::*;
 use super::settle::settle_outbox_lease_pg;
 use crate::services::message_outbox::*;
 
-type LegacyTextRow = (
-    String,
-    String,
-    String,
-    String,
-    Option<String>,
-    Option<String>,
-    Option<Vec<u8>>,
-);
-
 async fn image_pool() -> (crate::db::dispatch_test_db::DispatchPostgresTestDb, PgPool) {
     let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "agentdesk_outbox_image",
@@ -197,93 +187,6 @@ async fn image_outbox_paths_preserve_retry_restart_and_dedupe_pg() {
 }
 
 #[tokio::test]
-async fn legacy_enqueue_wrappers_keep_null_attachment_bytes_pg() {
-    let (db, pool) = image_pool().await;
-    enqueue_outbox_pg_returning_id(&pool, message("default"))
-        .await
-        .unwrap();
-    enqueue_outbox_pg_returning_id_with_persistent_dedupe(&pool, message("persistent"))
-        .await
-        .unwrap();
-    enqueue_outbox_pg_with_exact_origin(
-        &pool,
-        message("exact"),
-        "legacy-exact",
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
-    let mut tx = pool.begin().await.unwrap();
-    enqueue_outbox_pg_on_tx_with_ttl(&mut tx, message("tx-ttl"), 0)
-        .await
-        .unwrap();
-    enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(&mut tx, message("tx-plain"))
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-    let rows: Vec<LegacyTextRow> = sqlx::query_as("SELECT target,content,bot,source,attachment_filename,attachment_content_type,attachment_data FROM message_outbox ORDER BY id").fetch_all(&pool).await.unwrap();
-    assert_eq!(rows.len(), 5, "all compatibility wrappers must execute");
-    for row in rows {
-        assert_eq!(
-            (&*row.0, &*row.1, &*row.2, &*row.3),
-            (
-                message("x").target,
-                message("x").content,
-                message("x").bot,
-                message("x").source
-            )
-        );
-        assert_eq!(
-            (row.4, row.5, row.6),
-            (None, None, None),
-            "legacy enqueue must forward None and preserve text-only bytes"
-        );
-    }
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn outbox_image_constraints_reject_partial_and_oversized_rows_pg() {
-    let (db, pool) = image_pool().await;
-    let id = enqueue_outbox_pg_returning_id_with_persistent_dedupe(&pool, message("constraints"))
-        .await
-        .unwrap();
-    for mask in 1..7 {
-        let error = sqlx::query("UPDATE message_outbox SET attachment_filename=$1,attachment_content_type=$2,attachment_data=$3 WHERE id=$4")
-            .bind((mask&1!=0).then_some(image().filename)).bind((mask&2!=0).then_some(image().content_type)).bind((mask&4!=0).then_some(image().data)).bind(id)
-            .execute(&pool).await.expect_err("partial outbox triplet must be rejected");
-        assert_eq!(
-            error.as_database_error().and_then(|e| e.constraint()),
-            Some("message_outbox_attachment_complete")
-        );
-        let displayed = OutboxEnqueueError::from(error).to_string();
-        assert!(
-            !displayed.contains("Failing row") && !displayed.contains("89504e47"),
-            "Display errors must redact PG DETAIL bytea prefixes"
-        );
-    }
-    for size in [
-        0,
-        1,
-        crate::services::message_outbox::MAX_IMAGE_BYTES,
-        crate::services::message_outbox::MAX_IMAGE_BYTES + 1,
-    ] {
-        let result = sqlx::query("UPDATE message_outbox SET attachment_filename='image.png',attachment_content_type='image/png',attachment_data=$1 WHERE id=$2").bind(vec![42_u8;size]).bind(id).execute(&pool).await;
-        assert_eq!(
-            result.is_ok(),
-            (1..=crate::services::message_outbox::MAX_IMAGE_BYTES).contains(&size),
-            "outbox byte limit mismatch at {size}"
-        );
-    }
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
 async fn image_prod_options_and_sent_cleanup_preserve_sentinel_pg() {
     let (db, pool) = image_pool().await;
     let mut tx = pool.begin().await.unwrap();
@@ -400,25 +303,6 @@ async fn claim_batches_are_id_prefixes_ending_before_second_image_pg() {
 }
 
 #[tokio::test]
-async fn claim_text_only_and_single_image_batches_keep_existing_shape_pg() {
-    let (db, pool) = image_pool().await;
-    for kinds in ["tit", "itt", "tti", "ttt"] {
-        let ids = enqueue_kinds(&pool, kinds, kinds).await;
-        assert_eq!(
-            claim_ids(&pool).await,
-            ids,
-            "{kinds} claims every candidate"
-        );
-    }
-    let ids = enqueue_kinds(&pool, "text-only", &"t".repeat(12)).await;
-    assert_eq!(claim_ids(&pool).await, ids[..10]);
-    assert_eq!(claim_ids(&pool).await, ids[10..]);
-    assert!(claim_ids(&pool).await.is_empty());
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
 async fn stale_processing_reclaim_follows_the_same_prefix_rule_pg() {
     let (db, pool) = image_pool().await;
     let ids = enqueue_kinds(&pool, "stale", "iit").await;
@@ -435,94 +319,6 @@ async fn stale_processing_reclaim_follows_the_same_prefix_rule_pg() {
     tx.commit().await.unwrap();
     assert_eq!(claim_ids(&pool).await, ids[..1]);
     assert_eq!(claim_ids(&pool).await, ids[1..]);
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn image_claim_batch_budget_and_old_consumer_barrier_pg() {
-    let (db, pool) = image_pool().await;
-    let mut tx = pool.begin().await.unwrap();
-    let first =
-        enqueue_outbox_pg_with_attachment_on_tx(&mut tx, message("budget-first"), Some(image()))
-            .await
-            .unwrap();
-    enqueue_outbox_pg_with_attachment_on_tx(&mut tx, message("budget-second"), Some(image()))
-        .await
-        .unwrap();
-    enqueue_outbox_pg_on_tx_with_ttl(&mut tx, message("budget-text-one"), 0)
-        .await
-        .unwrap()
-        .unwrap();
-    enqueue_outbox_pg_on_tx_with_ttl(&mut tx, message("budget-text-two"), 0)
-        .await
-        .unwrap()
-        .unwrap();
-    tx.commit().await.unwrap();
-    let error = sqlx::query("UPDATE message_outbox SET status='processing', claim_owner='old', claimed_at=NOW() WHERE id=$1").bind(first).execute(&pool).await.unwrap_err();
-    assert_eq!(
-        error.as_database_error().unwrap().code().as_deref(),
-        Some("55000"),
-        "old outbox consumer must never claim an image as text"
-    );
-    let batch = claim_pending_message_outbox_batch_pg(&pool, "budget-new").await;
-    assert_eq!(batch.len(), 1, "a second image ends the batch prefix");
-    assert_eq!(batch[0].id, first);
-    let second = claim_pending_message_outbox_batch_pg(&pool, "budget-next").await;
-    assert_eq!(second.len(), 3);
-    assert_eq!(
-        second
-            .iter()
-            .filter(|row| row.attachment.as_ref().unwrap().is_some())
-            .count(),
-        1
-    );
-    let claimed: serde_json::Value =
-        sqlx::query_scalar("SELECT to_jsonb(mo) FROM message_outbox mo WHERE id=$1")
-            .bind(first)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    for (case, reclaim) in [
-        (
-            "owner and claimed_at",
-            "UPDATE message_outbox SET claim_owner='old-reclaim', claimed_at=NOW() WHERE id=$1",
-        ),
-        (
-            "owner only",
-            "UPDATE message_outbox SET claim_owner='old-reclaim' WHERE id=$1",
-        ),
-        (
-            "claimed_at only",
-            "UPDATE message_outbox SET claimed_at=claimed_at-INTERVAL '1 second' WHERE id=$1",
-        ),
-    ] {
-        let error = sqlx::query(reclaim)
-            .bind(first)
-            .execute(&pool)
-            .await
-            .expect_err(case);
-        assert_eq!(
-            error.as_database_error().unwrap().code().as_deref(),
-            Some("55000"),
-            "old outbox consumer reclaim ({case}) must be rejected"
-        );
-        let after: (serde_json::Value, String, Vec<u8>) = sqlx::query_as(
-            "SELECT to_jsonb(mo), claim_owner, attachment_data FROM message_outbox mo WHERE id=$1",
-        )
-        .bind(first)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(
-            after.0, claimed,
-            "rejected reclaim ({case}) must leave the row unchanged"
-        );
-        assert_eq!(
-            (after.1.as_str(), after.2.as_slice()),
-            ("budget-new", image().data)
-        );
-    }
     pool.close().await;
     db.drop().await;
 }

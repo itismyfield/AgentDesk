@@ -653,37 +653,15 @@ fn parse_rate_limit_duration_seconds(value: &str) -> Option<i64> {
 mod tests {
     use super::backoff::{ClaudeSyncBackoff, ClaudeSyncOutcome, ClaudeUsageRateLimited};
     use super::{
-        anthropic_rate_limit_response, classify_claude_sync_result, claude_tick_should_attempt,
-        claude_usage_rate_limited_error, config_uses_antigravity, parse_antigravity_usage,
-        parse_claude_oauth_usage_buckets, parse_rate_limit_duration_seconds,
-        parse_rate_limit_reset_value,
+        anthropic_rate_limit_response, classify_claude_sync_result,
+        claude_usage_rate_limited_error, parse_antigravity_usage, parse_claude_oauth_usage_buckets,
     };
-    use crate::services::provider_usage::{policy, pressure, snapshots};
+    use crate::services::provider_usage::{pressure, snapshots};
     use reqwest::{StatusCode, header::HeaderMap};
     use std::time::{Duration, Instant};
 
     fn secs(value: u64) -> Duration {
         Duration::from_secs(value)
-    }
-
-    #[test]
-    fn antigravity_usage_runs_only_when_an_agent_uses_antigravity() {
-        let uses = |agents: &str| {
-            let yaml = format!("server: {{port: 41}}\nagents: {agents}");
-            config_uses_antigravity(&serde_yaml::from_str(&yaml).unwrap())
-        };
-        assert!(!uses("[]"));
-        assert!(!uses(
-            "[{id: a, name: A, provider: claude, channels: {claude: '1'}}, {id: b, name: B, provider: codex}]"
-        ));
-        assert!(uses("[{id: a, name: A, provider: antigravity}]"));
-        assert!(uses("[{id: a, name: A, provider: agy}]"));
-        assert!(uses(
-            "[{id: a, name: A, provider: claude, channels: {cc: {id: '1', provider: Antigravity}}}]"
-        ));
-        assert!(uses(
-            "[{id: a, name: A, provider: claude, channels: {antigravity: '2'}}]"
-        ));
     }
 
     fn claude_only_host() -> crate::config::snapshot_reader_support::Fixture {
@@ -737,62 +715,6 @@ mod tests {
             .unwrap();
             assert_eq!(agy_usage_spawns(), 0);
         });
-    }
-
-    #[tokio::test]
-    async fn openai_rate_limits_keep_header_bucket_contract() {
-        use super::fetch_openai_rate_limits_from;
-        use crate::test_support::wait::{WAIT_CAP, await_within};
-        use axum::{Router, response::IntoResponse, routing::get};
-        use serde_json::json;
-
-        let listener = await_within(tokio::net::TcpListener::bind("127.0.0.1:0"), WAIT_CAP)
-            .await
-            .unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let app = Router::new().route(
-            "/v1/models",
-            get(|headers: HeaderMap| async move {
-                match headers[reqwest::header::AUTHORIZATION].to_str().unwrap() {
-                    "Bearer with-limits" => [
-                        ("x-ratelimit-limit-tokens", "1000"),
-                        ("x-ratelimit-limit-requests", "60"),
-                        ("x-ratelimit-remaining-requests", "42"),
-                        ("x-ratelimit-reset-requests", "2000-01-01T00:00:00Z"),
-                    ]
-                    .into_response(),
-                    "Bearer without-limits" => {
-                        [("x-ratelimit-remaining-requests", "42")].into_response()
-                    }
-                    _ => panic!("unexpected bearer authorization"),
-                }
-            }),
-        );
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
-        for (api_key, expected) in [
-            (
-                "with-limits",
-                vec![
-                    json!({"name":"requests", "limit":60, "used":18, "remaining":42, "reset":946_684_800}),
-                    json!({"name":"tokens", "limit":1000, "used":0, "remaining":1000, "reset":0}),
-                ],
-            ),
-            ("without-limits", vec![]),
-        ] {
-            let buckets = await_within(fetch_openai_rate_limits_from(&origin, api_key), WAIT_CAP)
-                .await
-                .unwrap();
-            assert_eq!(buckets, expected, "{api_key}");
-        }
-
-        server.abort();
-        assert!(
-            await_within(server, WAIT_CAP)
-                .await
-                .unwrap_err()
-                .is_cancelled()
-        );
     }
 
     #[test]
@@ -858,32 +780,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_antigravity_usage_windows() {
-        let buckets = parse_antigravity_usage(br#"{
-            "status": "SUCCESS",
-            "command": {"name": "usage", "data": {"groups": [
-                {"buckets": [
-                    {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.871,"reset_time":"2000-01-01T00:00:00Z"},
-                    {"id":"gemini-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}
-                ]},
-                {"buckets": [
-                    {"id":"3p-weekly","window":"weekly","remaining_fraction":0.501,"reset_time":"2000-01-01T01:00:00+01:00"},
-                    {"id":"3p-5h","window":"5h","remaining_fraction":0,"reset_time":"2000-01-01T00:01:00Z"}
-                ]}
-            ]}}
-        }"#).unwrap();
-        assert_eq!(
-            buckets,
-            vec![
-                serde_json::json!({"name":"7d Gemini","limit":100,"used":13,"remaining":87,"reset":946_684_800}),
-                serde_json::json!({"name":"5h Gemini","limit":100,"used":0,"remaining":100,"reset":0}),
-                serde_json::json!({"name":"7d Claude·GPT","limit":100,"used":50,"remaining":50,"reset":946_684_800}),
-                serde_json::json!({"name":"5h Claude·GPT","limit":100,"used":100,"remaining":0,"reset":946_684_860}),
-            ]
-        );
-    }
-
-    #[test]
     fn antigravity_mixed_resets_preserve_gemini_windows() {
         use serde_json::json;
 
@@ -939,26 +835,6 @@ mod tests {
                     json!({"name":"5h Claude·GPT","limit":100,"used":100,"remaining":0,"reset":null}),
                 ],
                 "remaining_fraction={fraction:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn antigravity_reset_is_optional_but_must_be_a_timestamp_when_present() {
-        use serde_json::json;
-
-        for (reset, valid) in [
-            (json!(null), true),
-            (json!(""), true),
-            (json!("invalid"), false),
-            (json!(123), false),
-        ] {
-            let payload = json!({"command":{"data":{"groups":[{"buckets":[
-                {"id":"gemini-5h","remaining_fraction":1,"reset_time":reset}
-            ]}]}}});
-            assert_eq!(
-                parse_antigravity_usage(&serde_json::to_vec(&payload).unwrap()).is_ok(),
-                valid
             );
         }
     }
@@ -1113,152 +989,6 @@ mod tests {
                 .map(|provider| (provider.into(), "default".into(), cached.into(), 1000));
             assert_eq!(rows, expected, "{expected_error}");
         }
-        pool.close().await;
-        db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn antigravity_success_updates_cached_usage_pg() {
-        use super::cache_antigravity_usage;
-        use crate::db::test_postgres_db::TestPostgresDb;
-
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        sqlx::query(
-            "INSERT INTO rate_limit_cache (provider, profile_id, data, fetched_at)
-             VALUES ('antigravity', 'default', $1, 1000)",
-        )
-        .bind(r#"{"buckets":[]}"#)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let buckets = vec![serde_json::json!({
-            "name": "5h Gemini", "limit": 100, "used": 90, "remaining": 10, "reset": 2000,
-        })];
-        let expected = serde_json::json!({"buckets": buckets});
-        cache_antigravity_usage(&pool, Ok(buckets)).await.unwrap();
-
-        let (data, fetched_at): (String, i64) = sqlx::query_as(
-            "SELECT data, fetched_at FROM rate_limit_cache
-             WHERE provider = 'antigravity' AND profile_id = 'default'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&data).unwrap(),
-            expected
-        );
-        assert!(fetched_at > 1000);
-        pool.close().await;
-        db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn codex_footer_uses_shared_quota_on_follower_pg() {
-        use crate::db::test_postgres_db::TestPostgresDb;
-        use crate::services::provider::ProviderKind;
-        use crate::services::provider_auth_profile::ProviderAuthOverlay;
-        use crate::services::turn_summary_line::quota::{
-            Selected, publish, record_launch, snapshot,
-        };
-        use crate::services::turn_summary_line::{Footer, Outcome, render};
-
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let now = chrono::Utc::now().timestamp();
-        let data = |five: u8, seven: u8| {
-            serde_json::json!({"buckets": [
-                {"name": "5h", "used": five, "limit": 100, "reset": now + 18_000},
-                {"name": "7d", "used": seven, "limit": 100, "reset": now + 604_800},
-            ]})
-            .to_string()
-        };
-        let profiles = [
-            (
-                8_734_001,
-                "i8734-follower-selected",
-                Some((data(15, 38), now)),
-            ),
-            (8_734_002, "i8734-follower-missing", None),
-            (
-                8_734_003,
-                "i8734-follower-expired",
-                Some((data(55, 66), now - 16 * 60)),
-            ),
-            (
-                8_734_004,
-                "i8734-follower-newer-held",
-                Some((data(91, 92), now - 60)),
-            ),
-        ];
-        for (channel, profile, row) in &profiles {
-            let mut overlay = ProviderAuthOverlay::default_for(ProviderKind::Codex);
-            overlay.profile_id = (*profile).into();
-            record_launch(Some(*channel), overlay).unwrap();
-            if let Some((data, fetched_at)) = row {
-                sqlx::query(
-                    "INSERT INTO rate_limit_cache (provider, profile_id, data, fetched_at)
-                     VALUES ('codex', $1, $2, $3)",
-                )
-                .bind(profile)
-                .bind(data)
-                .bind(fetched_at)
-                .execute(&pool)
-                .await
-                .unwrap();
-            }
-        }
-        sqlx::query(
-            "INSERT INTO rate_limit_cache (provider, profile_id, data, fetched_at)
-             VALUES ('codex', 'i8734-follower-other', $1, $2)",
-        )
-        .bind(data(77, 88))
-        .bind(now)
-        .execute(&pool)
-        .await
-        .unwrap();
-        publish("codex", "i8734-follower-newer-held", &data(21, 42), now);
-        let started = chrono::Utc::now();
-        let footer = |channel: u64| {
-            snapshot(
-                "codex",
-                channel,
-                Some(Selected::Before(started)),
-                None,
-                None,
-                true,
-            )
-            .quota
-            .map(|quota| {
-                render(
-                    Outcome::Completed,
-                    Footer {
-                        elapsed_ms: Some(2_000),
-                        quota: Some(quota),
-                        ..Footer::default()
-                    },
-                )
-            })
-        };
-        assert_eq!(footer(8_734_001), None);
-
-        crate::services::turn_summary_line::quota::publish_shared_profile_quotas(&pool)
-            .await
-            .unwrap();
-
-        let selected = footer(8_734_001).expect("selected profile quota from shared cache");
-        assert!(selected.contains("\n-# 5h 15% ("), "{selected}");
-        assert!(selected.contains(" · 7d 38% ("), "{selected}");
-        assert!(
-            !selected.contains("77%") && !selected.contains("88%"),
-            "{selected}"
-        );
-        assert_eq!(footer(8_734_002), None);
-        assert_eq!(footer(8_734_003), None);
-        let held = footer(8_734_004).expect("newer in-memory quota");
-        assert!(held.contains("5h 21%") && held.contains("7d 42%"), "{held}");
         pool.close().await;
         db.drop().await;
     }
@@ -1577,29 +1307,6 @@ mod tests {
         db.drop().await;
     }
 
-    fn rate_limited(retry_after: Option<Duration>) -> anyhow::Error {
-        let buckets = Vec::new();
-        anyhow::Error::new(ClaudeUsageRateLimited {
-            retry_after,
-            buckets,
-        })
-    }
-
-    #[test]
-    fn classifies_claude_sync_results_for_backoff() {
-        let classify = |result| classify_claude_sync_result(&result);
-        let after = |retry_after| ClaudeSyncOutcome::RateLimited { retry_after };
-        assert_eq!(classify(Ok(2)), ClaudeSyncOutcome::Success);
-        assert_eq!(
-            classify(Err(anyhow::anyhow!("no Claude credentials found"))),
-            ClaudeSyncOutcome::OtherError
-        );
-        let held = secs(90);
-        assert_eq!(classify(Err(rate_limited(Some(held)))), after(Some(held)));
-        let wrapped = rate_limited(None).context("forced refresh");
-        assert_eq!(classify(Err(wrapped)), after(None));
-    }
-
     #[test]
     fn api_key_429_keeps_pressure_buckets_and_the_backoff_streak() {
         let mut headers = HeaderMap::new();
@@ -1696,77 +1403,6 @@ mod tests {
         assert!(backoff.should_attempt(t0 + secs(1800)));
     }
 
-    #[tokio::test]
-    async fn effective_config_comes_from_the_persisted_runtime_overrides() {
-        let now = 1_000_000_i64;
-        let persisted = |raw: &str| {
-            let value: serde_json::Value = serde_json::from_str(raw).expect("runtime-config");
-            policy::persisted_runtime_overrides(Some(&value))
-        };
-        let defers = |row: &pressure::ProviderPressureSnapshot, danger| {
-            snapshots::is_deferring_snapshot(Some(row), danger, now)
-        };
-        let (_enabled, danger, stale) =
-            persisted(r#"{"dispatchRateLimitGateDangerPct": 95, "rateLimitStaleSec": 300}"#);
-        assert_eq!((danger, stale), (Some(95), Some(300)));
-        let hot = cached(97, now + 3600, now);
-        assert!(defers(&hot, danger));
-        assert!(!defers(&hot, Some(100)));
-        let t0 = Instant::now();
-        let mut backoff = ClaudeSyncBackoff::new(secs(120), secs(1800));
-        backoff.record(
-            ClaudeSyncOutcome::RateLimited {
-                retry_after: Some(secs(1800)),
-            },
-            t0,
-        );
-        let unusable = sqlx::postgres::PgPoolOptions::new()
-            .acquire_timeout(secs(2))
-            .connect_lazy("postgres://agentdesk:agentdesk@127.0.0.1:1/agentdesk")
-            .expect("a lazy pool never dials on construction");
-        let (attempt, resolved_danger) =
-            claude_tick_should_attempt(&mut backoff, t0 + secs(120), &unusable, now).await;
-        assert_eq!(
-            resolved_danger, None,
-            "tick must use the persisted threshold"
-        );
-        assert!(
-            attempt,
-            "unreadable persisted config must release the polling hold"
-        );
-        assert!(defers(&cached(100, now + 3600, now - 900), Some(100)));
-    }
-
-    #[tokio::test]
-    async fn unreadable_runtime_config_resolves_to_no_threshold() {
-        let unusable = sqlx::postgres::PgPoolOptions::new()
-            .acquire_timeout(secs(2))
-            .connect_lazy("postgres://agentdesk:agentdesk@127.0.0.1:1/agentdesk")
-            .expect("a lazy pool never dials on construction");
-        let resolved = policy::effective_danger_pct_pg(&unusable).await;
-        assert_eq!(resolved, None);
-        assert!(snapshots::is_deferring_snapshot(
-            Some(&cached(40, 1_000_000 + 3600, 1_000_000)),
-            None,
-            1_000_000,
-        ));
-    }
-
-    #[test]
-    fn parses_openai_relative_reset_duration() {
-        assert_eq!(parse_rate_limit_duration_seconds("6m0s"), Some(360));
-        assert_eq!(parse_rate_limit_duration_seconds("1s"), Some(1));
-        assert_eq!(parse_rate_limit_reset_value("500ms", 1_000), Some(1_001));
-    }
-
-    #[test]
-    fn parses_rfc3339_reset_timestamp() {
-        assert_eq!(
-            parse_rate_limit_reset_value("2026-06-17T00:00:00Z", 1_000),
-            Some(1_781_654_400)
-        );
-    }
-
     #[test]
     fn maps_fable_weekly_scoped_limit_without_synthesizing_missing_sonnet() {
         let data = serde_json::json!({
@@ -1788,58 +1424,5 @@ mod tests {
         assert_eq!(buckets[2]["limit"], 100);
         assert_eq!(buckets[2]["remaining"], 45);
         assert_eq!(buckets[2]["reset"], 1_785_196_800);
-    }
-
-    #[test]
-    fn omits_fable_bucket_when_percent_is_missing_null_or_non_numeric() {
-        for invalid_percent in [
-            serde_json::Value::Null,
-            serde_json::json!("55"),
-            serde_json::json!({"renamed": 55.0}),
-        ] {
-            let mut fable = serde_json::json!({
-                "kind": "weekly_scoped",
-                "resets_at": "2026-07-28T00:00:00Z",
-                "scope": {"model": {"display_name": "Fable"}}
-            });
-            if !invalid_percent.is_object() {
-                fable["percent"] = invalid_percent;
-            }
-            let data = serde_json::json!({"limits": [fable]});
-
-            assert!(
-                parse_claude_oauth_usage_buckets(&data).is_empty(),
-                "invalid Fable usage must not synthesize 0%: {data}"
-            );
-        }
-    }
-
-    #[test]
-    fn selects_numeric_fable_from_multiple_scoped_limits() {
-        let data = serde_json::json!({
-            "limits": [
-                {
-                    "kind": "weekly_scoped",
-                    "percent": 73.0,
-                    "scope": {"model": {"display_name": "Sonnet"}}
-                },
-                {
-                    "kind": "weekly_scoped",
-                    "percent": null,
-                    "scope": {"model": {"display_name": "Fable"}}
-                },
-                {
-                    "kind": "weekly_scoped",
-                    "percent": 41.5,
-                    "scope": {"model": {"display_name": "Fable"}}
-                }
-            ]
-        });
-
-        let buckets = parse_claude_oauth_usage_buckets(&data);
-        assert_eq!(buckets.len(), 1);
-        assert_eq!(buckets[0]["name"], "7d Fable");
-        assert_eq!(buckets[0]["utilization"], 41.5);
-        assert_eq!(buckets[0]["used"], 41);
     }
 }

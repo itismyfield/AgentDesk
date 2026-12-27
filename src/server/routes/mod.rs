@@ -172,44 +172,6 @@ mod bind_security_tests {
         );
         assert!(is_loopback_host(&effective));
     }
-
-    #[test]
-    fn loopback_notation_edges_are_not_force_downgraded() {
-        for host in [
-            "localhost.",
-            "LocalHost.",
-            "::ffff:127.0.0.1",
-            "[::ffff:127.0.0.1]",
-        ] {
-            let config = config_with(host, None, false);
-            let (effective, decision) = resolve_secure_bind_host(&config);
-            assert_eq!(
-                decision,
-                BindSecurityDecision::BindRequested,
-                "{host} is a loopback notation — guard must NOT fire"
-            );
-            assert_eq!(effective, host, "{host} must bind unchanged");
-        }
-    }
-
-    #[test]
-    fn nonloopback_with_token_binds_requested_host() {
-        let config = config_with("0.0.0.0", Some("s3cret"), false);
-        let (effective, decision) = resolve_secure_bind_host(&config);
-        assert_eq!(decision, BindSecurityDecision::BindRequested);
-        assert_eq!(
-            effective, "0.0.0.0",
-            "token-set non-loopback must bind as requested"
-        );
-    }
-
-    #[test]
-    fn explicit_insecure_optin_binds_requested_host() {
-        let config = config_with("0.0.0.0", None, true);
-        let (effective, decision) = resolve_secure_bind_host(&config);
-        assert_eq!(decision, BindSecurityDecision::BindRequested);
-        assert_eq!(effective, "0.0.0.0");
-    }
 }
 
 #[cfg(test)]

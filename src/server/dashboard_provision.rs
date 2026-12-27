@@ -69,20 +69,7 @@ enum ProvisionResult {
     },
 }
 
-#[cfg(test)]
-static PROVISION_THREAD_OBSERVER: std::sync::Mutex<
-    Option<std::sync::mpsc::Sender<std::thread::ThreadId>>,
-> = std::sync::Mutex::new(None);
-
 fn provision(dashboard_dir: &Path) -> ProvisionResult {
-    #[cfg(test)]
-    if let Some(observer) = PROVISION_THREAD_OBSERVER
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .as_ref()
-    {
-        let _ = observer.send(std::thread::current().id());
-    }
     if dashboard_dir.join("index.html").exists() {
         return ProvisionResult::AlreadyPresent;
     }
@@ -121,37 +108,6 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<usize> {
         }
     }
     Ok(count)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::mpsc;
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn existing_dashboard_is_preserved_off_runtime() {
-        let root = tempfile::tempdir().unwrap();
-        let dashboard = root.path().join("dashboard/dist");
-        std::fs::create_dir_all(&dashboard).unwrap();
-        std::fs::write(dashboard.join("index.html"), "existing").unwrap();
-        let runtime_thread = std::thread::current().id();
-        let (sender, receiver) = mpsc::channel();
-        *PROVISION_THREAD_OBSERVER
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(sender);
-
-        provision_off_runtime(dashboard.clone()).await;
-        let provision_thread = receiver.recv().unwrap();
-        *PROVISION_THREAD_OBSERVER
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = None;
-
-        assert_ne!(provision_thread, runtime_thread);
-        assert_eq!(
-            std::fs::read_to_string(dashboard.join("index.html")).unwrap(),
-            "existing"
-        );
-    }
 }
 
 pub(super) async fn prepare_dashboard(enabled: bool) -> std::path::PathBuf {

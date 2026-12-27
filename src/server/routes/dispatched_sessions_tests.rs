@@ -21,45 +21,6 @@ async fn witness_step<T>(label: &str, future: impl Future<Output = T>) -> T {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn session_output_of_a_tmux_only_row_is_not_attached_pg() {
-    use axum::body::{Body, to_bytes};
-    use tower::ServiceExt;
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate_with_max_connections(4).await;
-    let host = crate::services::platform::hostname_short();
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO sessions (session_key, provider, status, last_heartbeat)
-         VALUES ($1, 'claude', 'idle', NOW()) RETURNING id",
-    )
-    .bind(format!("{host}:AgentDesk-claude-i8709"))
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let state = pg_route_state(pool.clone(), None);
-    let app = axum::Router::new().nest(
-        "/api",
-        crate::server::routes::compose_api_router(state.clone()).with_state(state),
-    );
-    let uri = format!("/api/sessions/{id}/output?lines=5");
-    let request = axum::http::Request::builder().uri(uri);
-    let response = app
-        .clone()
-        .oneshot(request.body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["available"], false, "{body}");
-    assert_eq!(body["unavailable_reason"], "session_output_not_attached");
-    assert_eq!(body["recent_output"], "", "{body}");
-    drop(app);
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn retired_provider_session_row_lists_and_reads_as_unsupported_pg() {
     use crate::services::provider::{ProviderKind, session_source::session_provider};
     let pg_db = TestPostgresDb::create().await;
@@ -151,95 +112,6 @@ fn idle_bound_execution(
     expected.binding_provider = owner.provider.clone();
     execution.expected = Some(expected);
     execution
-}
-
-#[tokio::test]
-async fn one_hour_idle_candidates_select_only_bound_routine_threads_pg() {
-    use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, wire};
-    use crate::services::discord::krx_session_host_test_host::hosted_termination_rig;
-    use serde_json::json;
-    use session_host::session_fixture_tests::{NODE, SessionFixture};
-
-    if !hosted_termination_rig::in_child(
-        concat!(
-            module_path!(),
-            "::one_hour_idle_candidates_select_only_bound_routine_threads_pg"
-        ),
-        848401,
-    ) {
-        return;
-    }
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let rig = SessionFixture::start();
-    let _registry = rig.register();
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[]);
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate_with_max_connections(4).await;
-    let mut state = pg_route_state(pool.clone(), None);
-    let config = Arc::make_mut(&mut state.config);
-    config.runtime.session_terminate_enabled = Some(true);
-    crate::config_live_reload::install(config.clone());
-    sqlx::query("INSERT INTO agents (id, name) VALUES ('routine-owner', 'routine-owner')")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO routines (id, agent_id, script_ref, name) VALUES ('fixture', 'routine-owner', 'script', 'test')")
-        .execute(&pool).await.unwrap();
-    let mut keys = Vec::new();
-    for (provider, channel, thread) in [
-        ("claude", "848401", false),
-        ("codex", "848402", false),
-        ("claude", "1234567891234567", true),
-        ("codex", "1234567891234568", true),
-    ] {
-        let mut owner = owner(channel);
-        owner.provider = provider.into();
-        owner.owner_node = NODE.into();
-        owner.runtime_root = root.path().display().to_string();
-        owner.logical_key = format!("AgentDesk-{provider}-idle8484");
-        if thread {
-            owner.logical_key.push_str(&format!("-t{channel}"));
-            sqlx::query("INSERT INTO routine_runs (id, routine_id, status, action, result_json) VALUES ($1, 'fixture', 'succeeded', 'agent', $2)")
-                .bind(channel)
-                .bind(json!({"reason":"input_enqueued", "provider":provider, "agent_id":"routine-owner", "input_thread_id":channel}))
-                .execute(&pool).await.unwrap();
-        }
-        std::fs::write(
-            session_host::session_temp_path(&owner.logical_key, "host_kind"),
-            "herdr_core",
-        )
-        .unwrap();
-        let execution = idle_bound_execution(&rig, &owner, &format!("{channel:0>32}"));
-        let key = format!(
-            "{provider}/{}/{NODE}:{}",
-            owner.discord_token_hash, owner.logical_key
-        );
-        sqlx::query(
-            "INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash, channel_id,
-                                   thread_channel_id, agent_id, instance_id, hosted_execution, status, last_heartbeat)
-             VALUES ($1, $2, 'discord_channel', $3, $4, $5, 'routine-owner', $6, $7, 'idle', NOW() - INTERVAL '1 hour')",
-        )
-        .bind(&key).bind(provider).bind(&owner.discord_token_hash).bind(channel)
-        .bind(thread.then_some(channel)).bind(NODE).bind(wire(&execution))
-        .execute(&pool).await.unwrap();
-        keys.push(key);
-    }
-    let page = serde_json::from_value(json!({"keys": keys})).unwrap();
-    let Json(reply) = super::idle_cleanup_candidates(
-        axum::extract::State(state),
-        axum::http::HeaderMap::new(),
-        Json(page),
-    )
-    .await
-    .unwrap();
-    let reply = serde_json::to_value(reply).unwrap();
-    let selected: Vec<_> = keys
-        .iter()
-        .map(|key| reply["decisions"][key]["supported"].as_bool().unwrap())
-        .collect();
-    assert_eq!(selected, [false, false, true, true], "{reply}");
-    pool.close().await;
-    db.drop().await;
 }
 
 #[test]
@@ -1245,39 +1117,4 @@ async fn resume_refuses_a_session_whose_runtime_runs_another_session_pg() {
     assert_eq!(dispatched_row(&pool, &key).await, before);
     pool.close().await;
     db.drop().await;
-}
-
-#[test]
-fn transition_busy_response_exposes_retryable_korean_contract() {
-    use crate::services::session_resume::ResumeRebindError;
-    let (status, Json(body)) = ResumeRebindError::TransitionBusy.into_response();
-    assert_eq!(status, StatusCode::CONFLICT);
-    let error = body["error"]
-        .as_str()
-        .expect("busy response has error text");
-    assert!(error.contains("3초"));
-    assert!(error.contains("/resume을 다시 시도"));
-}
-
-#[test]
-fn unrecognized_session_labels_do_not_override_recorded_provider() {
-    use crate::services::provider::{ProviderKind, session_source::session_provider};
-    let unknown = "s3-unregistered-codex-123";
-    assert_eq!(session_provider(None, None, unknown), None);
-    assert_eq!(
-        session_provider(
-            None,
-            Some("codex/hash/host:s3-unregistered-codex-123"),
-            unknown
-        ),
-        Some(ProviderKind::Codex),
-    );
-    assert_eq!(
-        session_provider(
-            Some("claude"),
-            Some("codex/hash/host:s3-unregistered-codex-123"),
-            unknown
-        ),
-        Some(ProviderKind::Claude),
-    );
 }

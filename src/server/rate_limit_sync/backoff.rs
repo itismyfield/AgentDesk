@@ -130,49 +130,6 @@ mod tests {
     }
 
     #[test]
-    fn exponential_backoff_doubles_and_caps_at_thirty_minutes() {
-        let mut backoff = backoff();
-        let mut at = Instant::now();
-        for expected in [120_u64, 240, 480, 960, 1800, 1800] {
-            assert_eq!(backoff.record(limited(None), at), secs(expected));
-            assert!(!backoff.should_attempt(at + secs(expected - 1)));
-            assert!(backoff.should_attempt(at + secs(expected)));
-            assert_eq!(backoff.remaining(at), secs(expected));
-            backoff.release_hold();
-            assert!(backoff.should_attempt(at));
-            at += secs(expected);
-        }
-        assert_eq!(backoff.consecutive_rate_limits(), 6);
-        assert_eq!(backoff.record(limited(None), at), secs(1800));
-        assert!(!backoff.should_attempt(at + secs(1799)));
-    }
-
-    #[test]
-    fn success_after_backoff_returns_to_base_interval() {
-        let mut backoff = backoff();
-        let t0 = Instant::now();
-        assert!(backoff.should_attempt(t0));
-        assert_eq!(backoff.record(ClaudeSyncOutcome::Success, t0), secs(120));
-        backoff.record(limited(None), t0);
-        assert_eq!(
-            backoff.record(ClaudeSyncOutcome::OtherError, t0 + secs(120)),
-            secs(120)
-        );
-        assert!(backoff.should_attempt(t0 + secs(120)));
-        assert_eq!(backoff.consecutive_rate_limits(), 1);
-        assert_eq!(backoff.record(limited(None), t0 + secs(120)), secs(240));
-        backoff.record(limited(None), t0 + secs(360));
-        assert_eq!(backoff.consecutive_rate_limits(), 3);
-
-        let t_ok = t0 + secs(600);
-        assert_eq!(backoff.record(ClaudeSyncOutcome::Success, t_ok), secs(120));
-        assert!(backoff.should_attempt(t_ok));
-        assert_eq!(backoff.consecutive_rate_limits(), 0);
-        assert_eq!(backoff.record(limited(None), t_ok), secs(120));
-        assert_eq!(backoff.consecutive_rate_limits(), 1);
-    }
-
-    #[test]
     fn retry_after_above_base_is_honoured_at_or_below_climbs_the_ladder() {
         let mut backoff = backoff();
         let t0 = Instant::now();

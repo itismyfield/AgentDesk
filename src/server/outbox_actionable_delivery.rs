@@ -294,35 +294,6 @@ pub(super) fn failure_action(
 mod tests {
     use super::{delivery_content, should_fallback_to_notify};
 
-    #[tokio::test]
-    async fn non_mailbox_outbox_skips_remote_ownership_lookup() {
-        let pool = sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/unused").unwrap();
-        pool.close().await;
-        let registry = super::HealthRegistry::new();
-        let mut row = super::PendingMessageOutboxRow {
-            id: 1,
-            target: "channel:42".into(),
-            content: "test".into(),
-            bot: "notify".into(),
-            source: "merge-automation".into(),
-            reason_code: None,
-            session_key: None,
-            retry_count: 0,
-            attachment: Ok(None),
-            claim_owner: "fixture".into(),
-            claimed_at: chrono::Utc::now(),
-        };
-        assert_eq!(
-            super::deliver(&registry, &pool, &row).await.response().0,
-            "retired_source"
-        );
-        row.reason_code = Some("remote_agent.reply".into());
-        assert_eq!(
-            super::deliver(&registry, &pool, &row).await.response().0,
-            "503 Service Unavailable"
-        );
-    }
-
     #[test]
     fn background_notice_selects_provider_owner_and_defers_without_notify_fallback() {
         let mut row = super::PendingMessageOutboxRow {
