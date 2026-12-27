@@ -2,6 +2,7 @@ use std::sync::PoisonError;
 
 use super::super::BootChannels;
 use super::{ChildEntries, ChildEntry};
+use crate::services::session_host::thread_host::released;
 use crate::services::tui_o::store::OStore;
 use crate::services::tui_o::store::thread_children::ChildLifecycle;
 
@@ -99,7 +100,7 @@ impl BootChannels {
 
     pub(crate) fn child_dormant(&self, channel: u64) -> bool {
         self.with_life(channel, |life| life.phase != Phase::Active)
-            .unwrap_or(false)
+            .is_some_and(|dormant| dormant || released(channel))
     }
 
     pub fn proactive_channels(&self) -> std::collections::BTreeSet<u64> {
@@ -198,6 +199,9 @@ impl BootChannels {
     }
 
     pub(crate) fn child_input_arrived(&self, channel: u64) -> Result<(), String> {
+        if released(channel) {
+            return Ok(());
+        }
         let phase = self.with_life(channel, |life| {
             life.epoch += 1;
             life.phase

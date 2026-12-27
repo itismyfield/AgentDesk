@@ -261,7 +261,6 @@ async fn finish(
     if let HostedRecord::Known(record) = record {
         withhold_herdr_execution(&record.owner.logical_key, Some(&record.execution_nonce));
     }
-    thread_host::end_switch(id, false);
-    thread_host::note_live(id, None);
+    thread_host::note_released([id]);
     Ok(())
 }

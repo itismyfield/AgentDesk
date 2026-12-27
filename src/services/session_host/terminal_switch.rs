@@ -8,14 +8,15 @@ use tokio::time::{Instant, sleep};
 
 use super::registry::{CoreExecution, core_host, hosted_kinds};
 use super::thread_host::{
-    PolicyHost, begin_switch, install_choices, note_live, order, parent_policy, registration,
-    switch_resume, switching,
+    PolicyHost, begin_switch, install_choices, note_live, note_released, order, parent_policy,
+    registration, switch_resume, switching,
 };
 use super::thread_launch::host_of;
 use super::{HostKind, HostResumeObservation};
 use crate::config::session_hosts::boot::{local_cores, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedRecord, HostedState, LIVE, list_local_rows_pg, list_local_unplaced_pg,
+    HostedExecution, HostedRecord, HostedState, LIVE, external, list_local_rows_pg,
+    list_local_unplaced_pg,
 };
 use crate::domain::host_observation::EffortResume;
 use crate::services::discord::runtime_store::channel_prefs::{
@@ -34,6 +35,8 @@ pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
     let saved = terminals(pool).await?.into_iter();
     let known = |(channel, host): (u64, String)| Some((channel, HostKind::from_persisted(&host)?));
     install_choices(saved.filter_map(known).collect());
+    let released = external::released_threads(pool).await;
+    note_released(released.map_err(|error| error.to_string())?);
     let live = live_sessions(pool, &node).await?;
     for (channel, moved) in terminal_moves(pool).await? {
         let original = moved.resume.as_ref().and_then(|m| m.original.as_ref());

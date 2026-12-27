@@ -225,6 +225,7 @@ mod retry {
                 .is_ok_and(|route| {
                     !matches!(route, super::IntakeRoute::Hold(_))
                         || intake_route::routed_home(provider.as_str(), channel.get()).is_some()
+                        || crate::services::session_host::thread_host::released(channel.get())
                 })
         })
         .await

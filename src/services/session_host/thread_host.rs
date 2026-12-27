@@ -57,6 +57,19 @@ pub fn end_switch(channel: u64, committed: bool) {
     }
 }
 
+pub fn note_released(threads: impl IntoIterator<Item = u64>) {
+    let mut choices = choices();
+    for thread in threads {
+        choices.switching.remove(&thread);
+        choices.live.remove(&thread);
+        choices.released.insert(thread);
+    }
+}
+
+pub fn released(channel: u64) -> bool {
+    choices().released.contains(&channel)
+}
+
 pub fn note_live(channel: u64, host: Option<HostKind>) {
     let mut choices = choices();
     let live = &mut choices.live;
