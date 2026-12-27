@@ -197,26 +197,6 @@ pub async fn note_intake_turn_cleared_current(
     .await
 }
 
-pub(in crate::services::discord) async fn note_intake_queue_marker_removed_current(
-    shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    emoji: char,
-    source: &'static str,
-) -> bool {
-    note_intake_queue_marker_removed(
-        shared,
-        http,
-        channel_id,
-        message_id,
-        shared.restart.current_generation,
-        emoji,
-        source,
-    )
-    .await
-}
-
 pub(super) async fn note_intake_turn_state(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
