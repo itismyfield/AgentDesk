@@ -89,7 +89,7 @@ def judge_fixture_owners() -> frozenset[str]:
             if segment == "*" and judge.endswith("_tests.rs"):
                 mount = f'#[path = "{Path(judge).name}"]'
                 for source_file in (REPO_ROOT / parent).glob("*.rs"):
-                    if mount in source_file.read_text(encoding="utf-8"):
+                    if not source_file.name.endswith("_tests.rs") and mount in source_file.read_text(encoding="utf-8"):
                         owner = (parent / source_file.name).as_posix()
             if owner is not None:
                 owners.add(owner)
