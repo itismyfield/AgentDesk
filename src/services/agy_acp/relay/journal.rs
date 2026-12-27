@@ -70,9 +70,8 @@ pub(super) fn invalid(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
 
-#[cfg(windows)]
-pub(super) fn exited(base: &Path) -> io::Result<bool> {
-    match lifetime_lock(base)?.try_lock() {
+pub(super) fn exited(relay: &Path) -> io::Result<bool> {
+    match lifetime_lock(relay.parent().unwrap_or(relay))?.try_lock() {
         Ok(()) => Ok(true),
         Err(std::fs::TryLockError::WouldBlock) => Ok(false),
         Err(std::fs::TryLockError::Error(error)) => Err(error),

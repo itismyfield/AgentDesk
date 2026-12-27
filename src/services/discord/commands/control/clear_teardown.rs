@@ -97,22 +97,19 @@ pub(super) async fn end_session(
     ),
     report: &mut ClearReport,
 ) {
+    use crate::services::discord::admin_host_guard::host_decision_of;
     use crate::services::session_host::host_decision::HostDecision;
+    use crate::services::session_host::thread_host::{RecordedSeat, hosted_parent, recorded_seat};
     use crate::services::turn_host::ExecutionMode;
-    let decision = super::host_decision_of(shared, provider, channel_id.get()).await;
+    let channel = channel_id.get();
+    let decision = host_decision_of(shared, provider, channel).await;
     let configured = decision != HostDecision::Unconfigured;
     let endpoint = decision.endpoint();
-    if configured || relayed {
-        use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
-        if endpoint.is_none()
-            && matches!(
-                parent_policy(channel_id.get()),
-                PolicyHost::Hosted {
-                    via_parent: Some(_),
-                    ..
-                }
-            )
-        {
+    let direct = !configured
+        && relayed
+        && matches!(recorded_seat(channel, channel), Some(RecordedSeat::Direct));
+    if configured || direct {
+        if endpoint.is_none() && matches!(hosted_parent(channel), Ok(Some(_))) {
             report.end_unconfirmed = true;
             return;
         }
@@ -121,14 +118,14 @@ pub(super) async fn end_session(
         match end_hosted(
             shared,
             provider,
-            (channel_id.get(), session_key),
+            (channel, session_key),
             &mut transition,
             report,
             None,
         )
         .await
         {
-            HostedEnd::NoExecution if endpoint.is_some() || !configured => {}
+            HostedEnd::NoExecution if endpoint.is_some() || direct => {}
             HostedEnd::NoExecution => {
                 report.end_unconfirmed = true;
                 return;
@@ -136,9 +133,9 @@ pub(super) async fn end_session(
             HostedEnd::Ended | HostedEnd::Unconfirmed => return,
         }
     }
-    let row_end_confirmed = relayed
+    let row_end_confirmed = direct
         || endpoint.is_some()
-        || ExecutionMode::for_channel(provider, channel_id.get()) == ExecutionMode::NonTerminal;
+        || ExecutionMode::for_channel(provider, channel) == ExecutionMode::NonTerminal;
     report.end_unconfirmed |= !row_end_confirmed;
     if let Some(key) = session_key {
         let close_row =

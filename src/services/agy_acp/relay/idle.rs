@@ -335,7 +335,7 @@ pub(in crate::services::agy_acp) fn ended(
         return Ok(true);
     }
     #[cfg(windows)]
-    if super::journal::exited(relay.parent().unwrap_or(relay))? {
+    if super::journal::exited(relay)? {
         return Ok(true);
     }
     #[cfg(unix)]
