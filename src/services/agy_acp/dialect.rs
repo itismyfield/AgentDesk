@@ -151,6 +151,7 @@ impl Dialect {
         if self == Self::Claude {
             initialize["clientCapabilities"]["_meta"] =
                 json!({"jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks"]}}});
+            initialize["clientCapabilities"]["session"] = json!({"notices": {}});
         }
         initialize
     }

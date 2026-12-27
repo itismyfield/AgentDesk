@@ -274,7 +274,7 @@ fn instance_service_management_refuses_before_fake_programs() {
             allow_restart: true,
             allow_remote: true,
             profile: None,
-            run_context: doctor::contract::RunContext::ManualCli,
+            run_context: crate::services::discord::startup_doctor::RunContext::ManualCli,
             artifact_path: None,
         })
         .is_err()

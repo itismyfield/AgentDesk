@@ -102,10 +102,6 @@ pub async fn for_claimed_input(
     input_route(provider, channel, phase, Some(row)).await
 }
 
-pub async fn accepts_queued_input(provider: &str, channel: u64) -> bool {
-    input_route(provider, channel, "discovery", None).await == IntakeRoute::Gateway
-}
-
 async fn input_route(
     provider: &str,
     channel: u64,

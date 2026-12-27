@@ -1,6 +1,9 @@
+#[cfg(test)]
+pub(crate) use super::e2e_channels::{BootConfig, TestControlGuard};
+pub(crate) use super::e2e_channels::{channel_is_allowed, enabled, is_e2e_channel};
+#[cfg(test)]
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
@@ -10,8 +13,6 @@ use serde::{Deserialize, Serialize};
 use super::health::HealthRegistry;
 use crate::domain::provider::ProviderKind;
 
-const ENABLE_ENV: &str = "AGENTDESK_E2E_CONTROL";
-const CHANNELS_ENV: &str = "AGENTDESK_E2E_CHANNEL_IDS";
 const INJECTION_TTL: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -38,77 +39,6 @@ struct InjectionState {
 }
 
 static INJECTION_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
-static BOOT: LazyLock<BootConfig> = LazyLock::new(BootConfig::default);
-#[cfg(test)]
-static TEST_ENABLED_OVERRIDE: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1);
-#[cfg(test)]
-static TEST_ALLOWED_CHANNELS_OVERRIDE: LazyLock<Mutex<Option<HashSet<u64>>>> =
-    LazyLock::new(|| Mutex::new(None));
-
-fn enabled_from_env() -> bool {
-    crate::utils::env_flag(ENABLE_ENV, false)
-}
-
-fn allowed_channels_from_env() -> HashSet<u64> {
-    std::env::var(CHANNELS_ENV)
-        .unwrap_or_default()
-        .split(',')
-        .filter_map(|value| value.trim().parse::<u64>().ok())
-        .filter(|channel_id| *channel_id > 0)
-        .collect()
-}
-
-#[derive(Default)]
-struct BootConfig {
-    enabled: OnceLock<bool>,
-    channels: OnceLock<HashSet<u64>>,
-}
-
-impl BootConfig {
-    fn enabled(&self, read: impl FnOnce() -> bool) -> bool {
-        #[cfg(test)]
-        match TEST_ENABLED_OVERRIDE.load(std::sync::atomic::Ordering::Acquire) {
-            0 => return false,
-            1 => return true,
-            _ => {}
-        }
-        *self.enabled.get_or_init(read)
-    }
-
-    fn channel_is_allowed(
-        &self,
-        channel_id: u64,
-        read_enabled: impl FnOnce() -> bool,
-        read_ids: impl FnOnce() -> HashSet<u64>,
-    ) -> bool {
-        self.enabled(read_enabled) && self.contains(channel_id, read_ids)
-    }
-
-    fn contains(&self, channel_id: u64, read_ids: impl FnOnce() -> HashSet<u64>) -> bool {
-        #[cfg(test)]
-        if let Some(channels) = TEST_ALLOWED_CHANNELS_OVERRIDE
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .as_ref()
-        {
-            return channels.contains(&channel_id);
-        }
-        self.channels.get_or_init(read_ids).contains(&channel_id)
-    }
-}
-
-pub(crate) fn enabled() -> bool {
-    BOOT.enabled(enabled_from_env)
-}
-
-pub(super) fn is_e2e_channel(channel: ChannelId) -> bool {
-    BOOT.contains(channel.get(), allowed_channels_from_env)
-}
-
-pub(crate) fn channel_is_allowed(channel_id: u64) -> bool {
-    BOOT.channel_is_allowed(channel_id, enabled_from_env, allowed_channels_from_env)
-}
-
 fn injection_root() -> Option<PathBuf> {
     super::runtime_store::runtime_root().map(|root| root.join("e2e_discord_failures"))
 }
@@ -274,40 +204,6 @@ pub(crate) async fn delete_message(
 pub(crate) fn reset_for_tests() {
     if let Some(root) = injection_root() {
         let _ = std::fs::remove_dir_all(root);
-    }
-}
-
-#[cfg(test)]
-pub(crate) struct TestControlGuard {
-    previous_enabled: i8,
-    previous_channels: Option<HashSet<u64>>,
-}
-
-#[cfg(test)]
-impl TestControlGuard {
-    pub(crate) fn set(enabled: bool, channel_ids: impl IntoIterator<Item = u64>) -> Self {
-        let previous_enabled = TEST_ENABLED_OVERRIDE.swap(
-            if enabled { 1 } else { 0 },
-            std::sync::atomic::Ordering::AcqRel,
-        );
-        let mut override_channels = TEST_ALLOWED_CHANNELS_OVERRIDE
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let previous_channels = override_channels.replace(channel_ids.into_iter().collect());
-        Self {
-            previous_enabled,
-            previous_channels,
-        }
-    }
-}
-
-#[cfg(test)]
-impl Drop for TestControlGuard {
-    fn drop(&mut self) {
-        TEST_ENABLED_OVERRIDE.store(self.previous_enabled, std::sync::atomic::Ordering::Release);
-        *TEST_ALLOWED_CHANNELS_OVERRIDE
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = self.previous_channels.take();
     }
 }
 

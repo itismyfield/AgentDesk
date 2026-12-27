@@ -1,7 +1,8 @@
 use super::{NativeBoot, await_native_boot};
 use crate::services::discord::SharedData;
 use crate::services::discord::health::boot_hold;
-use crate::services::discord::runtime_bootstrap::{ReconcileBarrier, StartupDoctorEffects};
+use crate::services::discord::runtime_bootstrap::ReconcileBarrier;
+use crate::services::discord::startup_doctor::StartupDoctorEffects;
 use crate::services::provider::ProviderKind;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -126,7 +127,7 @@ async fn refused_native_boot_releases_doctor_but_shutdown_does_not() {
         let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
         registry.register_standby("codex".into(), barrier(3)).await;
         let effects = Arc::new(Count::default());
-        let reconcile = ReconcileBarrier::with_effects(2, registry, effects.clone());
+        let reconcile = ReconcileBarrier::new(2, registry, 0, effects.clone());
         reconcile.arrive(Some(&ProviderKind::Codex)).await;
         assert_eq!(effects.0.load(Ordering::Acquire), 0);
         let (_mark, sigterm) = watch::channel(shutdown);
@@ -569,11 +570,9 @@ async fn preferred_wait_sigterm_child(dir: &std::path::Path) {
         .unwrap();
         println!("PREFERRED_LEASE_HELD");
     };
-    let reconcile = ReconcileBarrier::new(
-        0,
-        Arc::new(crate::services::discord::health::HealthRegistry::new()),
-        0,
-    );
+    let reconcile = ReconcileBarrier::inactive(Arc::new(
+        crate::services::discord::health::HealthRegistry::new(),
+    ));
     let mut breaker =
         GatewayHandbackBreaker::with_sources("claude", TOKEN, None, || 0, Default::default);
     let (outcome, ()) = tokio::join!(

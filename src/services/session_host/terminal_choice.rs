@@ -156,6 +156,16 @@ pub fn streamed(channel: u64, conversation: &str, path: &Path, at: u64) -> bool 
     })
 }
 
+pub fn stream_closed(channel: u64, conversation: &str, path: &Path, at: (u64, u64)) -> bool {
+    let choices = choices();
+    let mut ranges = choices.ranges.get(&channel).into_iter().flatten();
+    ranges.any(|range| {
+        range.from <= at.0
+            && range.to.is_some_and(|to| at.1 <= to)
+            && range.covers(conversation, path)
+    })
+}
+
 pub fn handed_over_at(channel: u64, conversation: &str, path: &Path, read: u64) -> Option<u64> {
     let length = path.metadata().ok()?.len();
     let choices = choices();

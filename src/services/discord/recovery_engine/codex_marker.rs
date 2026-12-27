@@ -1,7 +1,7 @@
-use super::*;
 use crate::services::session_host::session_temp_path;
+use std::path::Path;
 
-pub(super) fn bootstrap(tmux: &str, path: &Path, session: Option<String>) -> Option<u64> {
+pub fn bootstrap(tmux: &str, path: &Path, session: Option<String>) -> Option<u64> {
     use crate::services::codex_tui::session::checkpoint::{ScanStats, Source};
     use crate::services::tui_prompt_dedupe as dedupe;
     let start = (|| {
@@ -31,7 +31,7 @@ pub(super) fn bootstrap(tmux: &str, path: &Path, session: Option<String>) -> Opt
             if end == offset {
                 end = source.complete_end;
             }
-            let (scanned, stats) = super::super::idle_transcript_scan::scan_codex_records(
+            let (scanned, stats) = super::idle_transcript_scan::scan_codex_records(
                 file.try_clone().ok()?,
                 offset,
                 Some(end),
@@ -54,7 +54,7 @@ pub(super) fn bootstrap(tmux: &str, path: &Path, session: Option<String>) -> Opt
     start
 }
 
-pub(super) fn relay_checkpoint(tmux: &str, native: &Path) -> (Option<String>, Option<u64>) {
+fn relay_checkpoint(tmux: &str, native: &Path) -> (Option<String>, Option<u64>) {
     let path = session_temp_path(tmux, "jsonl");
     if crate::services::codex_tui::session::codex_tui_rollout_paths_same(Path::new(&path), native) {
         return (None, None);
@@ -69,9 +69,7 @@ pub(super) fn relay_checkpoint(tmux: &str, native: &Path) -> (Option<String>, Op
     (Some(path), Some(end))
 }
 
-pub(in crate::services::discord::tui_prompt_relay) fn codex_rollout_session_id(
-    rollout_path: &Path,
-) -> Option<String> {
+fn codex_rollout_session_id(rollout_path: &Path) -> Option<String> {
     let file = std::fs::File::open(rollout_path).ok()?;
     let mut reader = std::io::BufReader::new(file);
     let mut first_line = String::new();
@@ -90,4 +88,26 @@ pub(in crate::services::discord::tui_prompt_relay) fn codex_rollout_session_id(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToString::to_string)
+}
+
+pub fn codex_tui_rehydrated_binding_from_rollout_path(
+    tmux_session_name: &str,
+    rollout_path: &Path,
+    session_id: Option<String>,
+) -> Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding> {
+    use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
+    if !rollout_path.exists()
+        || crate::services::codex_tui::rollout_index::rollout_is_subagent(rollout_path)
+    {
+        return None;
+    }
+    let relay = relay_checkpoint(tmux_session_name, rollout_path);
+    let session_id = session_id.or_else(|| codex_rollout_session_id(rollout_path));
+    let input_start = bootstrap(tmux_session_name, rollout_path, session_id.clone())?;
+    Some(TuiRuntimeBinding::codex(
+        rollout_path,
+        session_id,
+        input_start,
+        relay,
+    ))
 }

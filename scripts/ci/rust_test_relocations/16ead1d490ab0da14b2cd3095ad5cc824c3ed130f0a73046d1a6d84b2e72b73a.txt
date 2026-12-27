@@ -1,0 +1,1 @@
+agentdesk src/services/discord/model_catalog/claude.rs services::discord::model_catalog::claude::tests::invariant_claude_model_catalog_gateway_base_url_and_unknown_fields_never_surface adk-discord src/services/discord/model_catalog/claude_tests.rs services::discord::model_catalog::claude::tests::invariant_claude_model_catalog_gateway_base_url_and_unknown_fields_never_surface

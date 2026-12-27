@@ -3,9 +3,10 @@ pub(crate) use super::outbound::restart_report_types::{
     RestartAttempt, RestartCompletionReport, RestartFailure, RestartReportContext,
     RestartReportState,
 };
+use super::restart_terminal_proof::{RestartTerminalProof, request_artifact_path, terminal_proof};
 use super::runtime_store::record_lock::lock_record_path as lock_restart_report_path;
 use super::runtime_store::{atomic_write, discord_restart_reports_root, fsync_parent_dir};
-use crate::cli::restart_terminal_proof::{RestartTerminalProof, terminal_proof};
+use super::startup_doctor::latest_startup_doctor_health_json;
 use crate::services::provider::ProviderKind;
 use chrono::NaiveDateTime;
 use poise::serenity_prelude as serenity;
@@ -167,7 +168,7 @@ fn write_restart_report(
         user_msg_id: prior.and_then(|report| report.user_msg_id),
         turn_id: None,
         generation: super::runtime_store::process_generation(),
-        doctor_summary: Some(crate::cli::doctor::startup::latest_startup_doctor_health_json(true)),
+        doctor_summary: Some(latest_startup_doctor_health_json(true)),
     };
     save_report(path, &report)?;
     Ok(attempt.clone())
@@ -227,7 +228,7 @@ fn settle_restart_path(
 }
 fn bound_path(provider: &ProviderKind, channel: u64, attempt: &str) -> Option<PathBuf> {
     let dir = restart_provider_dir(&discord_restart_reports_root()?, provider);
-    crate::cli::restart_terminal_proof::request_artifact_path(&dir, &channel.to_string(), attempt)
+    request_artifact_path(&dir, &channel.to_string(), attempt)
         .map(|path| path.with_added_extension("json"))
 }
 
