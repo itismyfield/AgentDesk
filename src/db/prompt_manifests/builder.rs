@@ -1,8 +1,8 @@
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 
 #[cfg(test)]
 use super::model::PromptContentVisibility;
-use super::model::{PromptManifest, PromptManifestLayer};
+use super::model::{PromptManifest, PromptManifestLayer, required};
 use super::redaction::normalized_opt_owned;
 
 pub struct PromptManifestBuilder {
@@ -53,19 +53,11 @@ impl PromptManifestBuilder {
     }
 
     pub fn build(self) -> Result<PromptManifest> {
-        let turn_id = self.turn_id.trim().to_string();
-        if turn_id.is_empty() {
-            return Err(anyhow!("prompt manifest turn_id is required"));
-        }
-        let channel_id = self.channel_id.trim().to_string();
-        if channel_id.is_empty() {
-            return Err(anyhow!("prompt manifest channel_id is required"));
-        }
         let mut manifest = PromptManifest {
             id: None,
             created_at: None,
-            turn_id,
-            channel_id,
+            turn_id: required("turn_id", &self.turn_id)?.to_owned(),
+            channel_id: required("channel_id", &self.channel_id)?.to_owned(),
             profile: self.profile,
             total_input_bytes: 0,
             total_input_tokens_est: 0,
