@@ -334,6 +334,7 @@ impl Flow {
             only: None,
             seat: true,
             files_available: true,
+            released: false,
             load: &self.load,
         });
         self.check(&plan);

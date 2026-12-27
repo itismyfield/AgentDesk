@@ -23,6 +23,7 @@ pub struct Desk<'a> {
     pub only: Option<(&'a str, &'a str)>,
     pub seat: bool,
     pub files_available: bool,
+    pub released: bool,
     pub load: &'a dyn Fn(&Stage, &str, &Candidate) -> Result<usize, &'static str>,
 }
 
@@ -464,7 +465,11 @@ impl Case {
         let executor = match (step.kind, &stage.run, skip_if) {
             _ if step.ask.is_some() || step.people => Executor::Decision,
             _ if !desk.seat => return Err("seat"),
-            (Kind::Work, _, _) if stage.maker().is_some() && !desk.files_available => {
+            (Kind::Work, _, _)
+                if stage.maker().is_some()
+                    && !desk.files_available
+                    && !(desk.released && self.after_release(slot)) =>
+            {
                 return Err("file_conflict");
             }
             (Kind::Skip, _, Some(call)) => Executor::Tool(call.clone()),
@@ -486,6 +491,13 @@ impl Case {
         let mut run = self.reserve((&stage.id, key), step, &digest, input, executor);
         run.owner = desk.owner;
         Ok(run)
+    }
+
+    fn after_release(&self, slot: &Slot) -> bool {
+        let release = self.definition.release_after.as_deref();
+        let seen = slot.input.iter().flat_map(|input| self.ancestors(input));
+        let mut stages = seen.map(|index| &*self.runs[index].stage_id);
+        stages.any(|id| Some(id) == release)
     }
 
     fn candidate(

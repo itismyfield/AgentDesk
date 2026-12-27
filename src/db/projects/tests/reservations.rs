@@ -1,27 +1,44 @@
 use super::*;
 
-#[tokio::test]
-async fn deployment_frees_files_until_implementation_restarts_pg() {
-    let mut lab = Lab::new().await;
+async fn same_file_items<const N: usize>(lab: &mut Lab, inputs: [Value; N]) -> [Uuid; N] {
     lab.pipelines["code"] = json!({"pipeline":"code","release_after":"merge","stages":[
         {"id":"make","name":"구현","run":{"tool":"write"},"outputs":{"doc":"data"}},
         {"id":"merge","name":"병합","needs":["make"],"run":{"tool":"merge"},"outputs":{"main":"data"}},
         {"id":"ship","name":"배포","needs":["merge"],"run":{"tool":"join"},"outputs":{"done":"data"},"on_fail":"make"}
     ]});
     lab.project("code", "code").await;
-    let add = async |number: i64, input: Value| {
+    let mut uids = [Uuid::nil(); N];
+    for (number, input) in inputs.into_iter().enumerate() {
         let item = json!({"id":format!("issue-{number}"), "title":"구현", "priority":"1",
-            "repo":"org/repo", "issue_number":number, "input":input,
+            "repo":"org/repo", "issue_number":number + 1, "input":input,
             "acceptance":[{"id":"done","text":"된다"}]});
         let item = serde_json::from_value(item).unwrap();
         let item = items::create(&lab.pool, "code", item, ME).await.unwrap();
-        item.uid
-    };
+        uids[number] = item.uid;
+    }
+    uids
+}
+
+#[tokio::test]
+async fn a_merged_item_deploys_while_another_edits_the_same_file_pg() {
+    let mut lab = Lab::new().await;
     let files = json!({"target_files":["src/a.rs"]});
-    let issue = add(1, json!({})).await;
-    let a = add(2, files.clone()).await;
-    let b = add(3, files.clone()).await;
-    let c = add(4, files).await;
+    let [a, b] = same_file_items(&mut lab, [files.clone(), files]).await;
+    lab.finish(a, "make", "", made(json!({"doc":1}))).await;
+    lab.finish(a, "merge", "", made(json!({"main":1}))).await;
+    lab.start(b, "make", "").await;
+    let (plan, runs) = lab.plan(a).await;
+    let stages: Vec<_> = runs.iter().map(|run| &*run.stage_id).collect();
+    assert_eq!(stages, ["ship"], "{:?}", plan.waiting);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn deployment_frees_files_until_implementation_restarts_pg() {
+    let mut lab = Lab::new().await;
+    let files = json!({"target_files":["src/a.rs"]});
+    let inputs = [json!({}), files.clone(), files.clone(), files];
+    let [issue, a, b, c] = same_file_items(&mut lab, inputs).await;
     let run = lab.start(issue, "make", "").await;
     assert!(lab.plan(issue).await.1.is_empty());
     assert!(lab.plan(a).await.1.is_empty());
