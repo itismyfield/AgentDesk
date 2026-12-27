@@ -331,8 +331,12 @@ fn codex_async_body(record: &Value, version: u32) -> Option<UnitContent> {
         if version < super::CODEX_ASYNC_QUESTION_VERSION || item["phase"] != "final_answer" {
             return None;
         }
-        return Some(codex_question_text(item).and_then(|text| crate::domain::tool_summary::safe_section(&text))
-            .map(UnitContent::Payload).unwrap_or(UnitContent::Excluded("codex_async_question_unsafe")));
+        return Some(
+            codex_question_text(item)
+                .and_then(|text| crate::domain::tool_summary::safe_section(&text))
+                .map(UnitContent::Payload)
+                .unwrap_or(UnitContent::Excluded("codex_async_question_unsafe")),
+        );
     }
     let text = codex_announced_body(record)?;
     Some(if version < super::CODEX_ASYNC_MESSAGE_VERSION {
@@ -344,10 +348,14 @@ fn codex_async_body(record: &Value, version: u32) -> Option<UnitContent> {
 
 fn codex_question_text(item: &Value) -> Option<String> {
     let questions = item["questions"].as_array()?;
-    if questions.is_empty() || item.get("text").is_some() { return None; }
+    if questions.is_empty() || item.get("text").is_some() {
+        return None;
+    }
     let mut rendered = Vec::new();
     for question in questions {
-        let mut text = str_at(question, "title").filter(|title| !title.trim().is_empty())?.to_owned();
+        let mut text = str_at(question, "title")
+            .filter(|title| !title.trim().is_empty())?
+            .to_owned();
         for option in question.get("options").and_then(Value::as_array)? {
             text.push_str("\n- ");
             text.push_str(option.as_str()?);
@@ -355,9 +363,17 @@ fn codex_question_text(item: &Value) -> Option<String> {
         rendered.push(text);
     }
     if let Some(content) = item.get("content").filter(|content| !content.is_null()) {
-        if !content.as_array()?.iter().all(|part| part["type"] == "Text") { return None; }
+        if !content
+            .as_array()?
+            .iter()
+            .all(|part| part["type"] == "Text")
+        {
+            return None;
+        }
         let text = codex_text(item)?;
-        if !text.trim().is_empty() { return Some(text); }
+        if !text.trim().is_empty() {
+            return Some(text);
+        }
     }
     Some(rendered.join("\n\n"))
 }
@@ -572,8 +588,18 @@ mod tests {
         }}});
         let body = |content| RecordFact::Unit("call_a".into(), UnitKind::Body, content);
         let announced = RecordFact::Announced("call_a".into(), UnitKind::Body);
-        assert_eq!(classify_with_version(ShadowProvider::Codex, &row, CODEX_ASYNC_QUESTION_VERSION - 1), [announced.clone()]);
-        assert_eq!(classify(ShadowProvider::Codex, &row), [body(UnitContent::Payload("Choice?\n- One\n- Two".into()))]);
+        assert_eq!(
+            classify_with_version(
+                ShadowProvider::Codex,
+                &row,
+                CODEX_ASYNC_QUESTION_VERSION - 1
+            ),
+            [announced.clone()]
+        );
+        assert_eq!(
+            classify(ShadowProvider::Codex, &row),
+            [body(UnitContent::Payload("Choice?\n- One\n- Two".into()))]
+        );
 
         row["payload"]["item"]["phase"] = json!("commentary");
         assert_eq!(classify(ShadowProvider::Codex, &row), [announced]);
@@ -584,7 +610,12 @@ mod tests {
         row["payload"]["item"]["content"][0] = json!({"type":"Text", "text":"\u{0}"});
         assert_eq!(classify(ShadowProvider::Codex, &row), [excluded]);
         row["payload"]["item"]["content"][0]["text"] = json!("Choice? @everyone");
-        assert_eq!(classify(ShadowProvider::Codex, &row), [body(UnitContent::Payload("Choice? @\u{200b}everyone".into()))]);
+        assert_eq!(
+            classify(ShadowProvider::Codex, &row),
+            [body(UnitContent::Payload(
+                "Choice? @\u{200b}everyone".into()
+            ))]
+        );
     }
 
     #[test]

@@ -320,7 +320,8 @@ async fn async_questions_post_public_text_once_and_rest_after_restart() {
         "type":"AgentMessage","id":"call_more","phase":"final_answer","delivery":"async",
         "questions":[{"title":"Drink?","options":["Water","Tea"]},{"title":"Size?","options":["Small","Large"]}]
     }}});
-    let arguments = serde_json::json!({"questions":public["payload"]["item"]["questions"]}).to_string();
+    let arguments =
+        serde_json::json!({"questions":public["payload"]["item"]["questions"]}).to_string();
     let tool = serde_json::json!({"type":"response_item","payload":{"type":"function_call",
         "id":"fc_meal","call_id":"call_meal","name":"request_user_input_async","arguments":arguments}});
     let result = serde_json::json!({"type":"response_item","payload":{"type":"function_call_output",
@@ -331,11 +332,24 @@ async fn async_questions_post_public_text_once_and_rest_after_restart() {
     let (h, path, _, bindings) = fixture(&codex_body("before", "before"));
     let (stop, task) = spawn_with(h.writer(), ShadowProvider::Codex, bindings.clone());
     polls(2).await;
-    let bytes: Vec<_> = [tool, public.clone(), result, fallback.clone(), public, fallback]
-        .into_iter().flat_map(codex_line).collect();
+    let bytes: Vec<_> = [
+        tool,
+        public.clone(),
+        result,
+        fallback.clone(),
+        public,
+        fallback,
+    ]
+    .into_iter()
+    .flat_map(codex_line)
+    .collect();
     append(&path, &bytes);
     polls(3).await;
-    let expected = ["before", "점심 메뉴\n- 국수\n- 김밥", "Drink?\n- Water\n- Tea\n\nSize?\n- Small\n- Large"];
+    let expected = [
+        "before",
+        "점심 메뉴\n- 국수\n- 김밥",
+        "Drink?\n- Water\n- Tea\n\nSize?\n- Small\n- Large",
+    ];
     assert_eq!(message_posts(&h), expected);
     halt(stop, task).await;
 
