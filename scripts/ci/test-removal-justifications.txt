@@ -38,7 +38,7 @@ adk-discord services::discord::krx_tui_o_test_host::host_start::late_host::late_
 adk-discord services::discord::krx_tui_o_test_host::host_start::managed::restart_replay::native_boot_* | removed | #11789 부팅 때 원본 파일을 연 횟수만 센다.
 adk-discord services::discord::krx_tui_o_test_host::host_start::managed::restart_replay::restart_replay_host_* | removed | #11789 첫 게시 시간과 정렬 검사 횟수를 잰다. 재시작 뒤 순서와 한 번 게시는 남은 재생 시험이 본다.
 adk-discord services::discord::krx_tui_o_test_host::ledger_input_notices::* | removed | #11789 끝난 입력 안내 이전의 가져오기·후보 예약·범위 판정을 반복한다. 저장된 원장 재생은 남긴다.
-adk-discord services::discord::krx_tui_o_test_host::notice_work::owner::settlement_regression::* | removed | #11789 보류 안내의 재평가 간격과 횟수를 초 단위로 고정한다.
+adk-discord services::discord::krx_tui_o_test_host::notice_work::owner::settlement_regression::unchanged_pending_notice_retries_less_often_until_its_inputs_change | removed | #11789 보류 안내 재평가의 초 단위 간격과 횟수를 고정한다.
 adk-discord services::discord::krx_tui_o_test_host::runner_tests::* | removed | #11789 영수증 처리 뒤 내부 테이블 조회와 판독 호출 횟수를 고정한다.
 adk-discord services::discord::outbound::completed_turn_ledger::tests::prune_drops_entries_past_the_retention_window | removed | #9307 #11789 만료한 취소 기록만 제거하는 조건은 prune_only_removes_evidence_t_s6_6035가 별칭 상한과 함께 확인한다.
 adk-discord services::discord::outbound::delivery::tests::truncate_with_marker_respects_limit_with_multibyte_content | removed | #11789 다른 전송 경계에서도 확인하는 길이 제한과 잘림 표지를 대조한다.
@@ -132,14 +132,16 @@ adk-runtime services::tui_o::writer::input_notices::tests::history_tests::same_*
 adk-runtime services::tui_o::writer::rotation::owe::observe_memo::tests::* | removed | #11789 메모의 해시·읽기·조회 횟수를 센다. 바뀐 원본에 옛 답을 쓰지 않는 시험은 남긴다.
 adk-runtime services::tui_o::writer::tests::actor::native_memo::* | removed | #11789 유휴 점검의 조회와 제안 횟수를 고정한다. 재시작 복구와 한 번 게시는 남긴다.
 adk-runtime services::tui_o::writer::tests::actor::recap::* | removed | #11789 생각 라벨의 분할 경계를 길이만 바꿔 반복한다. 옛 분할 재생은 남긴다.
-adk-runtime services::tui_o::writer::tests::actor::rotation::archive_boot::* | removed | #11789 같은 보관 원본 부팅을 크기만 바꾸거나 유휴 로그 글자만 본다.
+adk-runtime services::tui_o::writer::tests::actor::rotation::archive_boot::an_announcement_that_may_still_be_mirrored_keeps_the_writer_awake | removed | #11789 미러 가능 안내의 유휴 대기를 로그 문구로 판정한다.
 adk-runtime services::tui_o::writer::tests::actor::rotation::recovery_tests::reader_owner_tests::codex_* | removed | #7819: codex_pending_counts_only_readers_of_the_current_execution 표의 ended·current 행에서 판독기 수 1과 2를 확인한다.
 adk-runtime services::tui_o::writer::tests::actor::tool_cards::* | removed | #11789 카드 게시와 편집의 밀리초 시각과 내부 순서를 고정한다.
 adk-runtime services::tui_o::writer::tests::post_count_* | removed | #11789 진행 중인 게시의 내부 집계만 센다.
 adk-runtime services::tui_o::writer::tests::source_proof_budget_* | removed | #11789 재시도 예산의 초 단위 합계를 고정한다.
 adk-runtime services::tui_o::writer::tests::tool_result_tests::* | removed | #11789 야간 점검 도구의 집계 숫자와 요약 문구를 고정한다.
 adk-runtime services::tui_o::writer::tests::unsettled_projection_* | removed | #11789 미정산 수 캐시의 갱신을 파일 변형마다 반복한다.
-adk-runtime services::tui_o::writer::tool_card_tests::* | removed | #11789 도구 카드의 표시 문구와 묶는 개수를 고정한다. 비밀값 가림은 남긴다.
+adk-runtime services::tui_o::writer::tool_card_tests::eight_calls_close_the_card_while_every_tool_is_running | removed | #11789 실행 중 도구 여덟 개를 한 카드로 묶는 시점과 표시 문구를 고정한다.
+adk-runtime services::tui_o::writer::tool_card_tests::long_cards_shed_detail_first_without_moving_card_keys | removed | #11789 긴 카드의 분할 위치와 상세 문구를 고정한다.
+adk-runtime services::tui_o::writer::tool_card_tests::successful_cards_fold_only_identical_optional_summaries | removed | #11789 같은 요약을 묶을 때의 표시 행 수와 배수 표기를 고정한다.
 adk-runtime services::tui_o::writer::tool_cards::accuracy_tests::* | removed | #11789 도구 요약 문구를 명령만 바꿔 대조한다.
 adk-runtime services::tui_o::writer::tool_cards::codex_result_tests::* | removed | #11789 두 표시 수준의 같은 문구를 견준다.
 adk-runtime services::tui_o::writer::tool_cards::known_tests::hidden_* | removed | #11789 요약을 숨긴 카드 줄의 문구를 고정한다.
