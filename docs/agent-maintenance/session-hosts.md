@@ -8,6 +8,14 @@ Use `agentdesk doctor` to check availability on the execution node. Configure hc
 
 Only one engine can have a `default_endpoint`. Explicit channel assignments take priority. A new thread inherits its parent’s choice. Use `/terminal` on an idle channel to change engines. Restart the server after changing the host assignments.
 
+## Roll back across the Herdr removal
+
+The current server ignores the retired `session_hosts.herdr` section. An older server counts its `default_endpoint` alongside the hc and rex defaults and rejects multiple defaults.
+
+1. Finish active sessions and stop the server before switching versions.
+2. Restore the configuration saved for the older version. If restoring the Herdr default by hand, remove the hc and rex defaults first. If keeping hc or rex as the default, remove the Herdr default before starting any older node. Check that the remaining default names an endpoint in its own section.
+3. Start the older version and open fresh sessions. Keep a single default across all three sections while versions are mixed.
+
 ## Check a stalled session
 
 1. Verify that the recorded node owns the channel and can reach its configured socket. A lost connection leaves the process state unknown.
