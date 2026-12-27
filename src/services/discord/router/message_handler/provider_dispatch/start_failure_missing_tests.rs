@@ -270,3 +270,261 @@ async fn agy_missing_endpoint_keeps_the_original_and_queues_one_notice_pg() {
     assert_eq!(posted.len(), 1);
     assert!(posted[0].contains("보관") && posted[0].contains("다시 보내 주세요"));
 }
+
+#[cfg(unix)]
+async fn project_stage(pool: &sqlx::PgPool, channel: u64) -> uuid::Uuid {
+    use crate::db::projects::{self, items, runs};
+    use crate::domain::pipeline::{ProjectInput, ProjectStatus};
+    let source: serde_json::Value = serde_yaml::from_str(include_str!(
+        "../../../../../../tests/fixtures/pipeline/store.yaml"
+    ))
+    .unwrap();
+    let ws = serde_json::from_value(source["workspaces"].clone()).unwrap();
+    let pipeline = json!({
+        "pipeline":"observe","roles":{"writer":[{"agent":"lab-agent","provider":"claude"}]},
+        "stages":[{"id":"observe","name":"확인","run":{"agent":"writer","brief":"확인한다"},"outputs":{"doc":"data"}}]
+    });
+    let project = ProjectInput {
+        id: "demo".into(),
+        name: "demo".into(),
+        workspace_id: "lab".into(),
+        status: ProjectStatus::Active,
+        ..Default::default()
+    };
+    projects::create(pool, &project, &pipeline, "test")
+        .await
+        .unwrap();
+    let input = serde_json::from_value(json!({"id":"one","title":"one","body":"본문","priority":"1","acceptance":[{"id":"done","text":"된다"}]})).unwrap();
+    let item = items::create(pool, "demo", input, "test").await.unwrap();
+    let seat = runs::Seat {
+        seat: true,
+        load: &|_, _, _| Ok(0),
+        ..runs::NO_SEAT
+    };
+    let run = runs::plan(pool, &ws, item.uid, seat, "test")
+        .await
+        .unwrap()
+        .1
+        .remove(0);
+    runs::consume(pool, &ws, &Default::default(), run.id, "threads")
+        .await
+        .unwrap();
+    runs::change(pool, &ws, item.uid, false, "test", |open| {
+        open.case.runs[0].evidence["thread_id"] = json!(channel.to_string());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    run.id
+}
+
+#[cfg(unix)]
+async fn project_card(pool: &sqlx::PgPool) -> serde_json::Value {
+    let mut db = pool.acquire().await.unwrap();
+    let cards = crate::db::projects::board::items(&mut db, "demo", Default::default(), None, 5)
+        .await
+        .unwrap();
+    json!(cards[0].1)
+}
+
+#[cfg(unix)]
+#[test]
+fn project_first_input_survives_blocked_retry_cap_and_restart_pg() {
+    use crate::services::claude::hosted_turn::retry_probe;
+    use crate::services::discord::{
+        chat_cards::tests::with_desk,
+        queue_io::input_owner::{
+            admission,
+            drive::Drive,
+            effect::{Completion, PreparedPayload},
+            pump, recovery, routine,
+        },
+        turn_presence::activity::choice_window::CHOICE_WINDOWS,
+    };
+    use crate::services::session_host::HostKind;
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    use axum::http::Method;
+
+    let id = 86_030_034;
+    with_desk(
+        HostKind::HerdrCore,
+        (id, Some(86_030_035)),
+        true,
+        async |desk| {
+            let pool = desk.rig.pool().clone();
+            let stage = project_stage(&pool, id).await;
+            let path = desk.rig.root.path().join("runtime/input.json");
+            let mut registry = ChannelMailboxRegistry::default();
+            let mut mailbox = registry.handle(id.into());
+            mailbox
+                .v2_adopt(path.clone(), "owner".into())
+                .await
+                .unwrap();
+            let (first, ticket) =
+                routine::synthetic_original("turn:42", id, "original", 7).unwrap();
+            assert!(matches!(
+                admission::admit(&mailbox, &first, ticket).await,
+                admission::Admission::Accepted(_)
+            ));
+            desk.ask("permission", "trust this folder").await;
+            desk.card(Method::POST, 1, "이 폴더를 신뢰").await;
+            desk.answerable(1).await;
+            let owner = CHOICE_WINDOWS.borrow()[&id].as_ref().unwrap().owner.clone();
+            let cause = RetryWaitCause::PendingUnstarted {
+                nonce: desk.nonce.clone(),
+            };
+            let probe = || {
+                retry_probe::read(
+                    pool.clone(),
+                    owner.clone(),
+                    id,
+                    Some("parent".into()),
+                    cause.clone(),
+                )
+            };
+            let start = chrono::Utc::now().timestamp_millis() as u64;
+            for n in 0..7 {
+                let now = start + n * 600_000;
+                if n == 4 {
+                    let drained = registry
+                        .restart_drain_all(
+                            &crate::services::provider::ProviderKind::Claude,
+                            &desk.rig.shared.token_hash,
+                        )
+                        .await;
+                    assert_eq!(drained.queued_count, 1);
+                    desk.restart(|_| {}).await;
+                    desk.card(Method::PATCH, 1, "이 폴더를 신뢰").await;
+                    registry = ChannelMailboxRegistry::default();
+                    mailbox = registry.handle(id.into());
+                    recovery::recover_owner(
+                        &mailbox,
+                        (path.clone(), "owner".into()),
+                        None,
+                        ("claude", id, now),
+                    )
+                    .await
+                    .unwrap();
+                }
+                let front = mailbox
+                    .v2_request(move |slot| {
+                        let owner = slot.as_mut().unwrap();
+                        owner.tick(now)?;
+                        let front = owner.front().ok_or("lost input")?;
+                        assert!(owner.grant_front(&front)?);
+                        Ok(front)
+                    })
+                    .await
+                    .unwrap();
+                let claim = claim_turn(&mailbox, 42, &front).await.unwrap().unwrap();
+
+                let failure = Failure::claimed(&mailbox, &claim);
+                let (cause, read) = (cause.clone(), probe());
+                tokio::task::spawn_blocking(move || failure.wait_for_retry(id, cause, read))
+                    .await
+                    .unwrap();
+                desk.ask("permission", "trust this folder").await;
+                let card = project_card(&pool).await;
+                assert_eq!(card["pending"]["reason"], "user_reply");
+                assert!(
+                    card["pending"]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("터미널 목록")
+                );
+            }
+            use crate::test_support::wait::{WAIT_CAP, await_within};
+            assert_eq!(
+                crate::db::projects::runs::get(&pool, stage)
+                    .await
+                    .unwrap()
+                    .attempt,
+                1
+            );
+            assert_eq!(desk.posts(), 1);
+            assert!(desk.keys().is_empty());
+            let nonce = desk.nonce.clone();
+            let target = mailbox.clone();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let drive = Arc::new(Drive {
+                channel: id,
+                mailbox: mailbox.clone(),
+                shutdown: None,
+                settled: None,
+                notice: None,
+                handoff: Arc::new(move |front| {
+                    let (tx, mailbox, nonce) = (tx.clone(), target.clone(), nonce.clone());
+                    Box::pin(async move {
+                        let claim = claim_turn(&mailbox, 42, &front).await.unwrap().unwrap();
+                        let prepared = PreparedPayload {
+                            frame: front.1.text,
+                            sources: vec![],
+                            attempt: json!({"nonce":nonce,"provider":"claude",
+                                "target":{"host":"herdr_core","owner":"drive","root":"/drive","execution_nonce":nonce},
+                                "source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}}),
+                        };
+                        pump::submit_front(
+                            &mailbox,
+                            Some(claim),
+                            prepared,
+                            Arc::new(move || start),
+                            Box::new(move |frame| {
+                                tx.send(frame).unwrap();
+                                Ok(Completion::Submitted)
+                            }),
+                        )
+                        .await?
+                        .for_handoff()
+                    })
+                }),
+            });
+            let (_, wake) = held_watch::watch_observed(drive, 42);
+            desk.core.world().sessions[0].report("working");
+            desk.tick().await;
+            desk.card(Method::PATCH, 1, "창이 닫혔어요").await;
+            assert!(project_card(&pool).await["pending"].is_null());
+            assert_eq!(
+                await_within(wake, WAIT_CAP).await.unwrap().verdict,
+                held_watch::Verdict::Wake
+            );
+            assert_eq!(await_within(rx.recv(), WAIT_CAP).await.unwrap(), "original");
+            assert!(
+                mailbox
+                    .v2_request(|s| Ok(s.as_ref().unwrap().front().is_none()))
+                    .await
+                    .unwrap()
+            );
+            assert!(rx.try_recv().is_err());
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn project_running_question_closes_when_host_ends_pg() {
+    use crate::services::discord::chat_cards::tests::with_desk;
+    use crate::services::session_host::HostKind;
+    use axum::http::Method;
+    let id = 86_030_036;
+    with_desk(HostKind::Rex, (id, Some(86_030_037)), false, async |desk| {
+        let pool = desk.rig.pool();
+        project_stage(pool, id).await;
+        desk.core.world().sessions[0].report("working");
+        desk.tick().await;
+        desk.ask("other", "Continue working?").await;
+        desk.card(Method::POST, 1, "Continue working?").await;
+        desk.answerable(1).await;
+        assert!(
+            project_card(pool).await["pending"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Continue working?")
+        );
+        desk.core.world().sessions[0].end(Some(0));
+        desk.tick().await;
+        desk.card(Method::PATCH, 1, "창이 닫혔어요").await;
+        assert!(project_card(pool).await["pending"].is_null());
+        assert_eq!(desk.posts(), 1);
+        assert!(desk.keys().is_empty());
+    });
+}
