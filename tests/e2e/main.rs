@@ -938,6 +938,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 ),
                 (1, 0, 1, 0)
             );
+            assert_eq!(t.count("턴은 계속 진행돼요."), 0);
             let fresh = t.send("fresh8118");
             t.visible("fresh-ok8118").await;
             t.completed(&fresh).await;

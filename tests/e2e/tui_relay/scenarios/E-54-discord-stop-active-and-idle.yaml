@@ -59,4 +59,5 @@ assertions:
       text: "중지할 활성 턴이 없어요."
       exact: 1
   - raw_text_absent: "지금 멈출 턴을 찾지 못했어요."
+  - raw_text_absent: "턴은 계속 진행돼요."
   - no_duplicate_content: true
