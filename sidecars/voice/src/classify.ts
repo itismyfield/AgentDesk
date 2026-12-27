@@ -51,7 +51,7 @@ export async function classify(scope: VoiceScope, u: Utterance, io: VoiceTranspo
     if (signal.aborted || !scope.accepts(u)) return
     const value = response.body as { answer?: Intent; confidence?: number } | null
     if (response.status !== 200 || !value || !options.some(([key]) => key === value.answer)
-      || !Number.isFinite(value.confidence) || value.confidence! < 0.9 || value.confidence! > 1) return 'clarify'
+      || !Number.isFinite(value.confidence) || value.confidence! < (value.answer === 'work' ? 0.8 : 0.9) || value.confidence! > 1) return 'clarify'
     const intent = value.answer!
     return { intent, route: intent === 'chat' ? 'conversation' : ['status', 'research', 'stop'].includes(intent) ? 'direct' : 'approval-draft' }
   } catch { if (scope.accepts(u)) return 'clarify' }
