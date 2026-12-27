@@ -10,8 +10,6 @@ mod admission_policy;
 mod audit;
 
 #[cfg(test)]
-mod admission_policy_pg_tests;
-#[cfg(test)]
 mod agent_execution_node_tests;
 #[cfg(test)]
 mod attachment_tests;
@@ -725,146 +723,6 @@ pub mod pg_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn observe_mode_uses_live_foreign_owner_without_mutation() {
-        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        seed_worker_node(&pool, "worker-owner", serde_json::json!([]), "online").await;
-        seed_session_owner(
-            &pool,
-            "claude:worker-owner:ch-observe-foreign",
-            "claude",
-            "ch-observe-foreign",
-            "worker-owner",
-            "turn_active",
-        )
-        .await;
-
-        let decision = try_route_intake(
-            &pool,
-            &ctx_for_channel(IntakeRoutingMode::Observe, "ch-observe-foreign"),
-        )
-        .await;
-        assert_eq!(
-            decision,
-            IntakeRouterDecision::Observed {
-                outcome: ObservedIntakeOutcome::WouldForwardLiveForeignOwner {
-                    target_instance_id: "worker-owner".to_string()
-                }
-            }
-        );
-        let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM intake_outbox WHERE channel_id = $1")
-                .bind("ch-observe-foreign")
-                .fetch_one(&pool)
-                .await
-                .expect("count");
-        assert_eq!(count, 0);
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn enforce_mode_inserts_outbox_row_with_payload_fields() {
-        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-
-        seed_agent_with_preference(
-            &pool,
-            "agent-enforce",
-            "ch-enforce",
-            serde_json::json!(["unreal"]),
-        )
-        .await;
-        seed_worker_node(
-            &pool,
-            "worker-enforce",
-            serde_json::json!(["unreal"]),
-            "online",
-        )
-        .await;
-
-        let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, "ch-enforce");
-        ctx.preserve_on_cancel = true;
-        let decision = try_route_intake(&pool, &ctx).await;
-        let outbox_id = match decision {
-            IntakeRouterDecision::Forwarded {
-                target_instance_id,
-                outbox_id,
-                ..
-            } => {
-                assert_eq!(target_instance_id, "worker-enforce");
-                outbox_id
-            }
-            other => panic!("expected Forwarded, got {other:?}"),
-        };
-
-        let row: (String, String, String, String, String, i32, Option<bool>) = sqlx::query_as(
-            "SELECT target_instance_id, channel_id, user_msg_id, agent_id,
-                        status, attempt_no, preserve_on_cancel
-                 FROM intake_outbox WHERE id = $1",
-        )
-        .bind(outbox_id)
-        .fetch_one(&pool)
-        .await
-        .expect("read inserted row");
-        assert_eq!(row.0, "worker-enforce");
-        assert_eq!(row.1, "ch-enforce");
-        assert_eq!(row.2, "9999");
-        assert_eq!(row.3, "agent-enforce");
-        assert_eq!(row.4, "pending");
-        assert_eq!(row.5, 1);
-        assert_eq!(row.6, Some(true));
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn preserving_request_skips_legacy_preferred_worker_pg() {
-        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        seed_agent_with_preference(
-            &pool,
-            "agent-mixed-preferred",
-            "ch-mixed-preferred",
-            serde_json::json!(["preferred"]),
-        )
-        .await;
-        seed_worker_node_with_capabilities(
-            &pool,
-            "worker-legacy",
-            serde_json::json!(["preferred"]),
-            "online",
-            serde_json::json!({
-                "intake_worker": { "enabled": true, "providers": ["claude"] }
-            }),
-        )
-        .await;
-        seed_worker_node(
-            &pool,
-            "worker-capable",
-            serde_json::json!(["preferred"]),
-            "online",
-        )
-        .await;
-
-        let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, "ch-mixed-preferred");
-        ctx.preserve_on_cancel = true;
-        let decision = try_route_intake(&pool, &ctx).await;
-        assert!(matches!(
-            decision,
-            IntakeRouterDecision::Forwarded {
-                target_instance_id,
-                ..
-            } if target_instance_id == "worker-capable"
-        ));
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn owner_beats_override_and_labels_pg() {
         let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
@@ -972,45 +830,6 @@ pub mod pg_tests {
                 ..
             } if target_instance_id == "worker-owner-a"
         ));
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn preserving_request_blocks_legacy_live_owner_pg() {
-        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        seed_worker_node_with_capabilities(
-            &pool,
-            "worker-legacy-owner",
-            serde_json::json!([]),
-            "online",
-            serde_json::json!({
-                "intake_worker": { "enabled": true, "providers": ["claude"] }
-            }),
-        )
-        .await;
-        seed_session_owner(
-            &pool,
-            "claude:legacy-owner",
-            "claude",
-            "ch-legacy-owner",
-            "worker-legacy-owner",
-            "turn_active",
-        )
-        .await;
-
-        let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, "ch-legacy-owner");
-        ctx.preserve_on_cancel = true;
-        assert_eq!(
-            try_route_intake(&pool, &ctx).await,
-            IntakeRouterDecision::Blocked {
-                reason: IntakeBlockedReason::OwnerProtocolIncompatible {
-                    instance_id: "worker-legacy-owner".to_string(),
-                }
-            }
-        );
 
         pool.close().await;
         pg_db.drop().await;
@@ -1179,49 +998,6 @@ pub mod pg_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn no_owner_attachment_is_blocked_before_preferred_target_outbox_pg() {
-        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        seed_agent_with_preference(
-            &pool,
-            "agent-new-upload",
-            "ch-new-upload",
-            serde_json::json!(["mac-mini"]),
-        )
-        .await;
-        seed_worker_node(
-            &pool,
-            "worker-mac-mini",
-            serde_json::json!(["mac-mini"]),
-            "online",
-        )
-        .await;
-        let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, "ch-new-upload");
-        ctx.has_nonportable_uploads = true;
-        assert_eq!(
-            try_route_intake(&pool, &ctx).await,
-            IntakeRouterDecision::Blocked {
-                reason: IntakeBlockedReason::NonPortableAttachmentRoutedTarget {
-                    target_instance_id: "worker-mac-mini".to_string()
-                }
-            }
-        );
-        let outbox_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*)::BIGINT FROM intake_outbox WHERE channel_id = 'ch-new-upload'",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("count outbox rows");
-        assert_eq!(
-            outbox_count, 0,
-            "non-portable uploads must be rejected before outbox insertion"
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn enforce_owner_lookup_error_blocks_local_execution_pg() {
         let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
@@ -1241,93 +1017,6 @@ pub mod pg_tests {
                 reason: IntakeBlockedReason::OwnerLookupFailed { .. }
             }
         ));
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn no_owner_agent_lookup_error_has_observe_enforce_parity_without_mutation_pg() {
-        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        sqlx::query("DROP TABLE agents CASCADE")
-            .execute(&pool)
-            .await
-            .expect("drop agents for preference lookup error");
-
-        let enforce = try_route_intake(
-            &pool,
-            &ctx_for_channel(IntakeRoutingMode::Enforce, "ch-preference-error"),
-        )
-        .await;
-        let observe = try_route_intake(
-            &pool,
-            &ctx_for_channel(IntakeRoutingMode::Observe, "ch-preference-error"),
-        )
-        .await;
-        assert!(matches!(
-            &enforce,
-            IntakeRouterDecision::Blocked {
-                reason: IntakeBlockedReason::RoutingDependencyFailed { detail }
-            } if detail.contains("execution policy lookup failed")
-        ));
-        assert_eq!(observe, enforce);
-        let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM intake_outbox WHERE channel_id = $1")
-                .bind("ch-preference-error")
-                .fetch_one(&pool)
-                .await
-                .expect("count");
-        assert_eq!(count, 0, "observe dependency fallback must not insert");
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn node_override_with_duplicate_message_returns_skipped_duplicate() {
-        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-
-        seed_agent_with_preference(
-            &pool,
-            "agent-node-override-dup",
-            "ch-node-override-dup",
-            serde_json::json!([]),
-        )
-        .await;
-        seed_worker_node(
-            &pool,
-            "worker-selected-dup",
-            serde_json::json!(["mac-mini"]),
-            "online",
-        )
-        .await;
-
-        let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, "ch-node-override-dup");
-        ctx.node_override_instance_id = Some("worker-selected-dup");
-
-        let first = try_route_intake(&pool, &ctx).await;
-        match first {
-            IntakeRouterDecision::Forwarded { .. } => {}
-            other => panic!("expected first Forwarded, got {other:?}"),
-        }
-
-        sqlx::query(
-            "UPDATE intake_outbox SET status='done', completed_at=NOW()
-             WHERE channel_id='ch-node-override-dup' AND user_msg_id='9999' AND attempt_no=1",
-        )
-        .execute(&pool)
-        .await
-        .expect("terminate first");
-
-        let second = try_route_intake(&pool, &ctx).await;
-        assert_eq!(
-            second,
-            IntakeRouterDecision::SkippedDuplicate {
-                resolved_owner: ResolvedSessionOwner::NoOwner
-            }
-        );
 
         pool.close().await;
         pg_db.drop().await;

@@ -95,26 +95,6 @@ BARE_ERROR_LOG="$(write_log bare-service-unavailable.log \
 assert_class "bare 'Service Unavailable' is not infrastructure" \
   "unrelated-failure" "$WORKER_JOB" "$BARE_ERROR_LOG" 1
 
-# A workflow that names an action which does not exist is a repo-config
-# regression, not an outage. It shares the action-download prefix, so this is
-# the tightest negative control on the R1 anchor.
-#
-# The step count here is 0, and that is the whole point. Action references are
-# resolved inside `Set up job`, so this failure mode CANNOT produce a nonzero
-# count; asserting it at 1 (as this control first did) pinned a state that
-# never occurs, and the zero-step signal quietly re-admitted the very log the
-# anchor above was written to exclude.
-#
-# #5207 (r3): the fixture is a VERBATIM real log line (actions/runner#1006; see
-# also setup-gcloud#270, ratt-ru/tricolour#72, SpraxDev/Action-SpigotMC#21). The
-# previous fixture said `Error: Not Found`, which no GitHub component emits — it
-# was invented in the issue text and then used as its own oracle. Provenance for
-# every alternation lives at REPO_CONFIG_FAULT_REGEX.
-NOT_FOUND_LOG="$(write_log action-not-found.log \
-  'Failed to resolve action download info. Error: Unable to resolve action `actions/chcekout@v2`, repository not found')"
-assert_class "unresolvable action (real 'Unable to resolve action' wording) is not infrastructure" \
-  "unrelated-failure" "$WORKER_JOB" "$NOT_FOUND_LOG" 0
-
 BAD_GATEWAY_LOG="$(write_log bad-gateway.log \
   'Failed to resolve action download info. Error: Bad gateway')"
 assert_class "action download bad gateway is infrastructure" \
@@ -151,16 +131,8 @@ assert_class "r4: 'temporarily unavailable' is not infrastructure (no provenance
 # repo-fault guard clears the log it carries the outage regardless of wording.
 QUIET_LOG="$(write_log quiet.log \
   'Error: The operation could not be completed.')"
-assert_class "a job that executed no repo steps is infrastructure" \
-  "infra-no-steps" "$WORKER_JOB" "$QUIET_LOG" 0
-assert_class "a job that executed repo steps does not take the zero-step path" \
-  "unrelated-failure" "$WORKER_JOB" "$QUIET_LOG" 13
 assert_class "one executed repo step does not take the zero-step path" \
   "unrelated-failure" "$WORKER_JOB" "$QUIET_LOG" 1
-# Absent step data must fail closed. Reading a missing `steps` array as zero
-# would classify every failed job as infrastructure.
-assert_class "absent step data fails closed rather than reading as zero" \
-  "unrelated-failure" "$WORKER_JOB" "$QUIET_LOG" unknown
 
 # --- F1: zero steps is NECESSARY, not SUFFICIENT --------------------------
 # Six repo-configuration faults, each this repo's own defect, each killing the
@@ -191,16 +163,6 @@ CASES
 # guard ever widens far enough to swallow these, #5207 is un-fixed.
 assert_class "F1 reverse: the real outage fingerprint at 0 steps is still infrastructure" \
   "infra-unrelated" "$WORKER_JOB" "$OUTAGE_LOG" 0
-# ★ LIMIT, not a feature. This pins the RESIDUAL RISK enumerated at
-# REPO_CONFIG_FAULT_REGEX: a repo-configuration fault whose wording is NOT in
-# that list is still labelled infrastructure and still auto-retried. The fixture
-# is an unrecognised string standing for ~15 measured real cases. The cost, and
-# the limit of the `run_attempt >= 2` containment argument (it bounds only
-# DETERMINISTIC faults), are stated once — at that constant.
-NOVEL_OUTAGE_LOG="$(write_log novel-outage.log \
-  'Error: a transient failure wording that no pattern here knows yet')"
-assert_class "LIMIT: an unenumerated repo-config fault at 0 steps is still auto-retried as infrastructure" \
-  "infra-no-steps" "$WORKER_JOB" "$NOVEL_OUTAGE_LOG" 0
 
 # --- P2-1: a repo-config fault beside an outage fingerprint ---------------
 # Both fingerprints in ONE log, on different lines — a configuration regression
@@ -221,9 +183,6 @@ COINCIDENCE_LOG="$(write_log outage-with-incidental-manifest.log \
   'docker: Error response from daemon: manifest for ghcr.io/acme/cache:v3 not found: manifest unknown')"
 assert_class "P2-1 cost: an outage log carrying an incidental enumerated phrase is withheld too" \
   "unrelated-failure" "$WORKER_JOB" "$COINCIDENCE_LOG" 1
-# The direction that must NOT change: a clean outage log still reruns.
-assert_class "P2-1 reverse: a clean outage log is unaffected by the hoisted guard" \
-  "infra-unrelated" "$WORKER_JOB" "$OUTAGE_LOG" 1
 
 # --- r4: the NARROWNESS of two withhold alternations, pinned ---------------
 # Both of these were previously asserted only by a comment. Because

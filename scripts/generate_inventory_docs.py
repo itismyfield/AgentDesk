@@ -80,7 +80,7 @@ _CFG_MOD_RE = re.compile(
 
 
 TOP_LEVEL_MODULE_PURPOSES = {
-    "adk_base_lib.rs": "Library root of the `adk-base` workspace crate; builds the seed `domain` value contracts and `utils` pure helpers in place, which the parent re-exports under their old paths.",
+    "adk_base_lib.rs": "Library root of the `adk-base` workspace crate; builds the shared `domain` value contracts in place. Functional implementations live in the runtime crate.",
     "adk_discord_lib.rs": "Library root of the `adk-discord` workspace crate; builds the Discord delivery, recovery, queue and session relay modules in place, which the parent re-exports under their old paths.",
     "adk_engine_lib.rs": "Library root of the `adk-engine` workspace crate; builds turn orchestration, routines and shared services in place, which the parent re-exports under their old paths.",
     "adk_runtime_lib.rs": "Library root of the `adk-runtime` workspace crate; builds the runtime modules (config, db, logging, the provider/TUI/session services) in place, which the parent re-exports under their old paths.",

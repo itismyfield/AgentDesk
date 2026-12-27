@@ -1,47 +1,205 @@
 import base64
-import io
+import contextlib
 import json
+import os
+import runpy
+import selectors
+import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
-import wave
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
+
+VOICE = Path(__file__).resolve().parents[1]
+MODEL = "CohereLabs/cohere-transcribe-2.0"
+PCM = struct.pack("<4h", -32768, -1, 0, 32767)
+PRIVATE = "private-fixture-result"
+
+
+def request(pcm):
+    return base64.b64encode(pcm) + b"\n"
+
+
+def fake_worker():
+    mode = os.environ["FAKE_MODE"]
+    device = "mps" if os.environ["FAKE_MPS"] == "1" else "cpu"
+    dtype = "float16" if device == "mps" else "float32"
+    attempts = []
+    denied = []
+
+    def check(name, options):
+        assert name == os.environ["VOICE_TRANSCRIBE_MODEL"]
+        assert options == {"local_files_only": True, "trust_remote_code": False}
+        assert os.environ["HF_HUB_OFFLINE"] == "1"
+
+    class Array(list):
+        def astype(self, value):
+            assert value == "float32"
+            return self
+
+        def __truediv__(self, value):
+            assert value == 32768
+            return [x / value for x in self]
+
+    def frombuffer(data, dtype):
+        assert dtype == "<i2"
+        return Array(struct.unpack("<" + "h" * (len(data) // 2), data))
+
+    class Config:
+        @staticmethod
+        def from_pretrained(name, **options):
+            check(name, options)
+            if mode == "missing":
+                raise RuntimeError(PRIVATE)
+            return SimpleNamespace(model_type="qwen3_asr" if mode == "unsupported" else "cohere_asr_v2")
+
+    class Batch(dict):
+        def to(self, target, dtype):
+            assert target == device and dtype == model.dtype
+            return self
+
+    class Processor:
+        @staticmethod
+        def from_pretrained(name, **options):
+            check(name, options)
+            attempts.append("processor")
+            print(PRIVATE)
+            return Processor()
+
+        def apply_transcription_request(self, audio, language):
+            assert language == "ko"
+            print(PRIVATE, file=sys.stderr)
+            if audio == [42 / 32768]:
+                raise RuntimeError(PRIVATE)
+            assert audio == [-1, -1 / 32768, 0, 32767 / 32768]
+            return Batch(audio_chunk_index=[(0, None)], input_features=audio)
+
+        def decode(self, output, skip_special_tokens, audio_chunk_index):
+            assert output == "generated" and skip_special_tokens and audio_chunk_index == [(0, None)]
+            return [" 요청 42 "]
+
+    class Model:
+        @staticmethod
+        def from_pretrained(name, dtype, use_safetensors, **options):
+            check(name, options)
+            assert use_safetensors and dtype == model.dtype
+            attempts.append("model")
+            return model
+
+        def to(self, target):
+            assert target == device
+            return self
+
+        def eval(self):
+            return self
+
+        def generate(self, max_new_tokens, **inputs):
+            assert max_new_tokens == 512 and inputs["audio_chunk_index"] == [(0, None)]
+            assert inputs["input_features"] == [-1, -1 / 32768, 0, 32767 / 32768]
+            if mode == "blocked":
+                os.write(2, b"ready\n")
+                threading.Event().wait()
+            return "generated"
+
+    model = Model()
+    model.dtype = dtype
+    sys.modules["numpy"] = SimpleNamespace(float32="float32", frombuffer=frombuffer)
+    sys.modules["torch"] = SimpleNamespace(
+        float32="float32", float16="float16",
+        backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: device == "mps")),
+        inference_mode=contextlib.nullcontext,
+    )
+    sys.modules["transformers"] = SimpleNamespace(
+        AutoConfig=Config, AutoProcessor=Processor, AutoModelForSpeechSeq2Seq=Model,
+    )
+
+    def audit(event, args):
+        if (event == "open" and isinstance(args[2], int) and args[2] & (
+            os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+        )) or event.startswith("socket.") or event == "os.mkdir":
+            denied.append(event)
+            raise RuntimeError("fixture I/O denied")
+
+    sys.addaudithook(audit)
+    sys.argv = ["models.worker", "transcribe"]
+    try:
+        runpy.run_module("models.worker", run_name="__main__")
+        assert attempts == ["processor", "model"]
+    finally:
+        assert not denied
+        if mode in {"unsupported", "missing", "bad_name"}:
+            assert attempts == []
 
 
 class VoiceTranscription(unittest.TestCase):
+    def env(self, root, model=MODEL, mode="normal", mps=False):
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": str(root), "TMPDIR": str(root), "PYTHONPATH": str(VOICE),
+            "FAKE_MODE": mode, "FAKE_MPS": str(int(mps)),
+            "HF_HUB_OFFLINE": "0",
+        }
+        if model is not None:
+            env["VOICE_TRANSCRIBE_MODEL"] = model
+        return env
+
+    def run_worker(self, root, data, **kwargs):
+        return subprocess.run(
+            [sys.executable, "-B", str(Path(__file__).resolve())],
+            cwd=root, env=self.env(root, **kwargs), input=data, capture_output=True, timeout=5,
+        )
+
     def test_voice_local_transcription_contract(self):
-        pcm = b"\x03\x01" * 320
-
-        statuses = iter([503, 200])
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self):
-                data = self.rfile.read(int(self.headers["Content-Length"]))
-                with wave.open(io.BytesIO(data)) as wav:
-                    valid = (self.path == "/transcribe" and self.headers["Content-Type"] == "audio/wav"
-                             and wav.getparams()[:3] == (1, 2, 16000) and wav.readframes(320) == pcm)
-                self.send_response(next(statuses) if valid else 400)
-                self.end_headers()
-                self.wfile.write(json.dumps({"text": "요청 42"}).encode())
-
-        with HTTPServer(("127.0.0.1", 0), Handler) as server:
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            try:
-                def run(url):
-                    return subprocess.run(
-                        [sys.executable, "-m", "models.worker", "transcribe"],
-                        cwd=Path(__file__).resolve().parents[1], env={"VOICE_TRANSCRIBE_URL": url},
-                        input=(base64.b64encode(pcm) + b"\n") * 2, capture_output=True, timeout=5,
-                    )
-
-                result = run(f"http://127.0.0.1:{server.server_port}/transcribe")
-                self.assertEqual(result.returncode, 0, result.stderr)
+        for mps in (False, True):
+            with self.subTest(mps=mps), tempfile.TemporaryDirectory() as root:
+                result = self.run_worker(root, request(PCM) * 2, mps=mps, model=root if mps else MODEL)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stderr, b"")
                 self.assertEqual(list(map(json.loads, result.stdout.splitlines())),
-                                 [None, {"text": "요청 42", "confidence": None}])
-                self.assertNotEqual(run("https://example.invalid/transcribe").returncode, 0)
-            finally:
-                server.shutdown()
-                thread.join()
+                                 [{"text": "요청 42", "confidence": None}] * 2)
+
+    def test_voice_unsupported_local_model_fails_closed(self):
+        with tempfile.TemporaryDirectory() as root:
+            for model, mode in ((root, "unsupported"), (MODEL, "missing"),
+                                ("Qwen/Qwen3-ASR-0.6B", "bad_name"), (None, "bad_name")):
+                with self.subTest(mode=mode, model=model):
+                    result = self.run_worker(root, request(PCM), model=model, mode=mode)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b"local transcription model unavailable or unsupported", result.stderr)
+                    self.assertNotIn(PRIVATE.encode(), result.stderr)
+                    self.assertEqual(result.stdout, b"")
+                    self.assertEqual(os.listdir(root), [])
+
+    def test_voice_audio_never_persisted(self):
+        with tempfile.TemporaryDirectory() as root:
+            result = self.run_worker(root, request(PCM) + request(struct.pack("<h", 42)) + request(b"\x00") + request(PCM))
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(result.stderr, b"")
+            self.assertEqual(list(map(json.loads, result.stdout.splitlines())),
+                             [{"text": "요청 42", "confidence": None}, None, None, {"text": "요청 42", "confidence": None}])
+            self.assertNotIn(PRIVATE.encode(), result.stdout)
+            self.assertEqual(os.listdir(root), [])
+            with subprocess.Popen(
+                [sys.executable, "-B", str(Path(__file__).resolve())], cwd=root, env=self.env(root, mode="blocked"),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            ) as child:
+                try:
+                    child.stdin.write(request(PCM))
+                    child.stdin.flush()
+                    with selectors.DefaultSelector() as selector:
+                        selector.register(child.stderr, selectors.EVENT_READ)
+                        self.assertTrue(selector.select(5))
+                        self.assertEqual(child.stderr.readline(), b"ready\n")
+                    self.assertEqual(os.listdir(root), [])
+                finally:
+                    child.kill()
+                    child.communicate(timeout=5)
+                self.assertNotEqual(child.returncode, 0)
+            self.assertEqual(os.listdir(root), [])
+
+
+if __name__ == "__main__":
+    fake_worker()

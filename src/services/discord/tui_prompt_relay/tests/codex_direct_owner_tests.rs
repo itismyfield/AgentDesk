@@ -156,6 +156,7 @@ async fn codex_command_finished_after_its_turn_posts_one_card_pg() {
 
 async fn reserve_busy_input(shared: &Arc<SharedData>, channel: ChannelId, pane: &str, frame: &str) {
     use crate::services::tui_input::human_frame::history::v2::native::Intent;
+    use crate::services::turn_orchestrator::test_support::queue_item;
     use crate::services::turn_orchestrator::{
         PendingQueueItem, queued_head::v2_types::PreparedPayload,
     };
@@ -167,11 +168,7 @@ async fn reserve_busy_input(shared: &Arc<SharedData>, channel: ChannelId, pane: 
     std::fs::write(&rollout, "").unwrap();
     let file = std::fs::metadata(&rollout).unwrap();
     let message = channel.get() + 1;
-    let item: PendingQueueItem = serde_json::from_value(json!({
-        "author_id": 7, "message_id": message, "channel_id": channel.get(),
-        "source_message_ids": [message], "text": "continue", "queued_generation": 1
-    }))
-    .unwrap();
+    let item: PendingQueueItem = queue_item(channel.get(), message, 7, 1, "continue");
     let attempt = serde_json::from_value(json!({
         "nonce": "abcdef12", "provider": "codex",
         "target": {"host": "herdr_core", "owner": pane, "root": "/fixture",

@@ -5,14 +5,12 @@ import re
 import tarfile
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
 from pathlib import Path
-from threading import Event
 from time import perf_counter
 
 import numpy as np
 import soundfile as sf
-
-from models.endpoint import load_endpoint
 
 
 def clean(text):
@@ -42,45 +40,59 @@ def samples(root):
                 yield (audio * 32768).clip(-32768, 32767).astype("<i2"), labels[name]
 
 
+def speech_scores(detect, audio):
+    pcm = audio.tobytes()
+    frames = (detect(pcm[i:i + 640], 0) for i in range(0, len(pcm), 640))
+    return np.array([p for frame in frames for p, _ in frame] + [p for p, _ in detect(b"", 0)])
+
+
+def segment(audio, scores, cutoff=0.5):
+    voiced = np.flatnonzero(scores >= cutoff)
+    if len(voiced) < 2:
+        return None
+    pcm = audio[voiced[0] * 512:(voiced[-1] + 1) * 512].tobytes()
+    ends = (voiced + 1 - voiced[0]) * 1024
+    return pcm, ends[len(voiced) // 2 - 1], zip(ends, (np.diff(voiced) - 1) * 32)
+
+
 def measure(recognize):
+    from models.endpoint import load_endpoint
+    from models.vad import load_vad
+
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     parser.add_argument("--limit", type=int, default=100)
     parser.add_argument("--task", action="append", default=[])
     parser.add_argument("--queue", action="store_true")
     args = parser.parse_args()
-    complete = load_endpoint()
+    complete, detect = load_endpoint(), load_vad()
     complete(bytes(32000))
     recognize(bytes(32000))
     asr, turn, pauses = [], [], []
-    early = missed = errors = chars = numbers = wrong_numbers = tasks = wrong_tasks = 0
-    for audio, reference in samples(args.root):
-        frames = audio[:len(audio) // 320 * 320].reshape(-1, 320)
-        voiced = np.flatnonzero(np.mean(frames.astype(float) ** 2, axis=1) > 300 ** 2)
-        if len(voiced) < 2:
+    undetected = early = missed = errors = chars = numbers = wrong_numbers = tasks = wrong_tasks = 0
+    for audio, reference in islice(samples(args.root), None if args.queue else args.limit):
+        parts = segment(audio, speech_scores(detect, audio))
+        if parts is None:
+            undetected += 1
             continue
-        pcm = audio[voiced[0] * 320:(voiced[-1] + 1) * 320].tobytes()
+        pcm, mid, gaps = parts
         if args.queue and len(pcm) > 160000:
             continue
-        for index in np.flatnonzero(np.diff(voiced) > 15):
-            pauses.append(complete(pcm[:(voiced[index] + 1 - voiced[0]) * 640]))
-        mid = (voiced[len(voiced) // 2 - 1] + 1 - voiced[0]) * 640
+        pauses.extend(complete(pcm[:end]) for end, gap in gaps if gap >= 1000)
         early += complete(pcm[:mid])
         start = perf_counter()
-        missed += not complete(pcm)
-        turn.append(300 + (perf_counter() - start) * 1000)
+        incomplete = not complete(pcm)
+        missed += incomplete
+        turn.append(1000 + (perf_counter() - start) * 1000 + 2000 * incomplete)
         start = perf_counter()
         text = recognize(pcm)["text"]
         asr.append((perf_counter() - start) * 1000)
         if args.queue:
-            submitted = Event()
             long_clip = (pcm * (9600000 // len(pcm) + 1))[:9600000]
             with ThreadPoolExecutor(1) as pool:
-                long_job = pool.submit(recognize, long_clip, submitted)
-                if not submitted.wait(15):
-                    raise TimeoutError("long recording not submitted")
+                long_job = pool.submit(recognize, long_clip)
                 start = perf_counter()
-                recognize(pcm)
+                pool.submit(recognize, pcm).result()
                 busy = (perf_counter() - start) * 1000
                 long_job.result()
             print(json.dumps(dict(idle_ms=asr[-1], busy_ms=busy, extra_ms=busy - asr[-1])))
@@ -94,12 +106,10 @@ def measure(recognize):
         for name in map(clean, args.task):
             tasks += name in a or name in b
             wrong_tasks += a.count(name) != b.count(name)
-        if len(asr) == args.limit:
-            break
     n = len(asr)
     if not n or not chars:
         raise ValueError("no labeled speech")
-    print(json.dumps(dict(samples=n, cer=errors / chars, early=early / n, missed=missed / n,
+    print(json.dumps(dict(samples=n + undetected, undetected=undetected, cer=errors / chars, early=early / n, missed=missed / n,
                           pauses=len(pauses), pause_ends=sum(pauses),
                           number_errors=wrong_numbers, numbers=numbers, task_errors=wrong_tasks, tasks=tasks,
                           asr_ms=np.percentile(asr, [50, 95]).tolist(), end_ms=np.percentile(turn, [50, 95]).tolist())))

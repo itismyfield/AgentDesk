@@ -132,6 +132,167 @@ fn an_error_description_cannot_grant_or_change_send_proof() {
     assert_eq!(Hold::from_refusal(opaque.proof()), None);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn owned_first_prompt_without_delivery_keeps_the_same_front() {
+    use super::super::{drive, notice};
+    use crate::services::provider::ProviderKind::{self, Claude, Codex};
+    use crate::services::session_host::{HostKind, hosted_turn_launch::tests::Rig};
+    use crate::services::turn_orchestrator::pending_queue_file_path;
+    use poise::serenity_prelude::ChannelId;
+    use tokio::runtime::Handle;
+
+    const TEXT: &str = "앞에 남을 첫 질문";
+    async fn check(
+        kind: HostKind,
+        provider: ProviderKind,
+        channel: u64,
+        enabled: bool,
+        during: bool,
+        retry: bool,
+    ) {
+        let case = format!("{kind:?} {provider:?} hold={enabled} during={during} retry={retry}");
+        let parent = enabled.then_some(9_307_099);
+        let rig = Rig::open(kind, provider.clone(), channel, parent).await;
+        rig.answers();
+        let _policy = enabled.then(|| owner_input::force_pre_key_hold_for_test(channel));
+        assert_eq!(owner_input::pre_key_hold_enabled(channel), enabled);
+        let registry = ChannelMailboxRegistry::default();
+        let id = ChannelId::new(channel);
+        let mailbox = registry.handle(id);
+        let path = pending_queue_file_path(&provider, "fixture", id).unwrap();
+        let engine = provider.as_str().to_owned();
+        mailbox
+            .v2_adopt(path, format!("{engine}/fixture"))
+            .await
+            .unwrap();
+        let message = channel + 100;
+        let original = serde_json::from_value(json!({
+            "author_id":7,"channel_id":channel,"message_id":message,
+            "source_message_ids":[message],"queued_generation":1,"text":TEXT
+        }))
+        .unwrap();
+        mailbox
+            .v2_admit_ticket(original, "original".into())
+            .await
+            .unwrap();
+        for ready in [false, true] {
+            let front = drive::grant_stalled_for_tests(mailbox.clone(), channel)
+                .await
+                .unwrap_or_else(|| panic!("{case} ready={ready}: no front"));
+            assert_eq!(
+                (
+                    front.1.message_id,
+                    front.1.queued_generation,
+                    front.1.text.as_str()
+                ),
+                (message, 1, TEXT),
+                "{case}"
+            );
+            if ready && !retry {
+                let state = mailbox
+                    .v2_request(|slot| {
+                        let owner = slot.as_mut().unwrap();
+                        let due = owner.deadline_due().ok_or("missing hold deadline")?;
+                        owner.tick(due)?;
+                        owner.json()
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(state["items"], json!([]), "{case}: {state}");
+                let retained = &state["retained_inputs"][0];
+                assert_eq!(
+                    retained["input"]["original"]["text"], TEXT,
+                    "{case}: {state}"
+                );
+                assert_eq!(
+                    retained["notice"]["kind"], "retained_retry_required",
+                    "{case}"
+                );
+                let drain = || notice::drain(&rig.pool, &mailbox, &engine, channel, None);
+                assert_eq!(drain().await, Ok(1), "{case}");
+                assert_eq!(drain().await, Ok(0), "{case}");
+                return;
+            }
+            let claim = drive::claim_turn(&mailbox, message, &front)
+                .await
+                .unwrap()
+                .unwrap();
+            let queue = mailbox.clone();
+            let world = rig.core(kind).shared_world();
+            let provider = engine.clone();
+            let hook: owner_input::LaunchHook =
+                Box::new(move |_, target, source, writer, submit| {
+                    let attempt = serde_json::from_value(json!({
+                        "nonce":format!("attempt-{ready}"), "provider":provider,
+                        "target":target, "source":source
+                    }))
+                    .unwrap();
+                    let payload = serde_json::from_value(json!({
+                        "frame":claim.front().1.text, "digest":"fixture", "attribution":{}
+                    }))
+                    .unwrap();
+                    let runtime = Handle::current();
+                    runtime
+                        .block_on(queue.v2_request(move |slot| {
+                            let owner = slot.as_mut().unwrap();
+                            let grant = (claim.front(), claim.number());
+                            owner
+                                .reserve_claimed(grant, attempt, payload)
+                                .map(drop)
+                                .map_err(String::from)
+                        }))
+                        .unwrap();
+                    if !ready {
+                        let mut world = world.lock().unwrap();
+                        if during {
+                            world.on_input = Some(Box::new(|session| session.end(None)));
+                        } else {
+                            world.sessions[0].end(None);
+                        }
+                    }
+                    let clock = Arc::new(move || drive::wall_ms(channel));
+                    let leaf = created(submit, writer);
+                    let result = runtime.block_on(run(&queue, clock, leaf)).unwrap();
+                    result.for_handoff().map_err(String::from)
+                });
+            let guard = owner_input::install_launch(hook);
+            let result = guard.finish(rig.turn(), || "missing owner".into());
+            assert_eq!(result.is_ok(), ready, "{case}: {result:?}");
+            if !ready {
+                assert_eq!(
+                    rig.core(kind).world().sessions[0].typed.len(),
+                    usize::from(during),
+                    "{case}"
+                );
+            }
+        }
+        assert!(
+            drive::grant_stalled_for_tests(mailbox.clone(), channel)
+                .await
+                .is_none()
+        );
+        let world = rig.core(kind).world();
+        let typed: Vec<_> = world
+            .sessions
+            .iter()
+            .flat_map(|session| session.typed.iter().map(String::as_str))
+            .collect();
+        assert_eq!(typed, [TEXT], "{case}");
+    }
+
+    let mut channel = 9_307_100;
+    for kind in [HostKind::HerdrCore, HostKind::Rex] {
+        for provider in [Claude, Codex] {
+            for enabled in [false, true] {
+                for (during, retry) in [(false, true), (false, false), (true, false)] {
+                    channel += 1;
+                    check(kind, provider.clone(), channel, enabled, during, retry).await;
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_session_core_takes_a_busy_claude_input_once_also_while_it_asks() {
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};

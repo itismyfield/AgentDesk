@@ -969,6 +969,7 @@ mod waiting_input_cancel {
         Rig,
         crate::services::discord::queue_io::input_owner::drive::Front,
     ) {
+        use crate::services::turn_orchestrator::test_support::queue_item;
         let rig = raw_rig(channel, pool).await;
         let handle = rig.shared.mailbox(rig.channel);
         handle
@@ -978,10 +979,7 @@ mod waiting_input_cancel {
             )
             .await
             .unwrap();
-        let item = serde_json::from_value(serde_json::json!({"author_id": 7,
-            "message_id": RESERVED, "source_message_ids": [RESERVED], "channel_id": channel,
-            "queued_generation": 5, "text": "reserved input"}))
-        .unwrap();
+        let item = queue_item(channel, RESERVED, 7, 5, "reserved input");
         handle
             .v2_admit_ticket(item, "reserved-original".into())
             .await

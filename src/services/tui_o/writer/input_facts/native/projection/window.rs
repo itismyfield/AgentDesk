@@ -19,35 +19,3 @@ pub(super) fn accepts_row(registration: &Registration, value: &Fact) -> bool {
             .as_deref()
             .is_some_and(|uuid| registration.receipts.iter().any(|known| known == uuid))
 }
-
-pub(super) struct Window {
-    start: u64,
-}
-
-impl Window {
-    pub(super) fn new(registration: &Registration) -> Self {
-        let source = registration.ticket.source.as_ref();
-        Self {
-            start: source.map_or(u64::MAX, |s| s.offset),
-        }
-    }
-
-    pub(super) fn contains(&self, offset: u64) -> bool {
-        self.start <= offset
-    }
-
-    pub(super) fn unique_enqueue(
-        &self,
-        records: &[Fact],
-        enqueues: &BodyIndex,
-        body: &[String],
-    ) -> bool {
-        enqueues
-            .candidates(body)
-            .into_iter()
-            .filter(|&at| self.contains(records[at].range.0))
-            .take(2)
-            .count()
-            == 1
-    }
-}

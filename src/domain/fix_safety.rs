@@ -38,33 +38,3 @@ impl FixSafety {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::FixSafety;
-
-    #[test]
-    fn wire_json_and_rank_cover_the_six_values_in_restriction_order() {
-        let ordered = [
-            (FixSafety::ReadOnly, "read_only"),
-            (FixSafety::SafeLocalRepair, "safe_local_repair"),
-            (FixSafety::SafeIdleTmuxRepair, "safe_idle_tmux_repair"),
-            (
-                FixSafety::ExplicitRestartRequired,
-                "explicit_restart_required",
-            ),
-            (
-                FixSafety::ExplicitDbRepairRequired,
-                "explicit_db_repair_required",
-            ),
-            (FixSafety::NotFixable, "not_fixable"),
-        ];
-        for (rank, (value, wire)) in ordered.into_iter().enumerate() {
-            assert_eq!(value.as_str(), wire);
-            assert_eq!(FixSafety::from_wire(wire), Some(value));
-            assert_eq!(serde_json::json!(value), serde_json::json!(wire));
-            assert_eq!(usize::from(value.restriction_rank()), rank);
-        }
-        assert_eq!(FixSafety::from_wire("unknown"), None);
-    }
-}

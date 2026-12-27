@@ -186,7 +186,6 @@ jobs:
               - 'src/services/platform/mod.rs'
               - 'src/services/session_activity.rs'
             rust_or_policy:
-              - 'docs/statecharts/input-single-path/PersonOriginQueue.trace.json'
               - 'dashboard/src/api/generated/**'
               - 'src/**'
               - 'crates/**'
@@ -242,7 +241,6 @@ jobs:
             # new `include_str!`/`include_bytes!`/`sqlx::migrate!`/`build.rs`
             # tracked paths.
             rust_compile:
-              - 'docs/statecharts/input-single-path/PersonOriginQueue.trace.json'
               - 'src/**'
               - 'crates/**'
               - 'tests/**'
@@ -467,7 +465,7 @@ jobs:
               - 'src/services/tui_o/writer/actor_tests.rs'
               - 'src/services/tui_o/writer/mod.rs'
               - 'src/services/discord/session_termination.rs'
-              - 'src/services/discord/herdr_terminate_tests.rs'
+              - 'src/services/discord/session_termination_tests.rs'
               - 'src/services/discord/turn_finalizer.rs'
               - 'src/services/discord/turn_finalizer/episode.rs'
               - 'src/services/discord/turn_finalizer/finalize.rs'
@@ -1253,8 +1251,8 @@ jobs:
               exit 1
             fi
           }
-          pin scripts/ci/nextest_required.py bffa2392abe9ff00531454a0417eb4a89eeaf7ee18b8f0f8a339de647128c9a5
-          pin scripts/check-ci-runner-hardening.sh 288e7ad28da0d579260e5bfd6e3e29bec68e1a3d08ac5ed9c8beaffeffb4775a
+          pin scripts/ci/nextest_required.py 0b13db4cf72bf7129dad606a772190c916efa1bd92b0fd1b08d61f18339997a8
+          pin scripts/check-ci-runner-hardening.sh eef5b874be87ca36c2d78d9095c5a22cbc2a6fcb5ce9d3344cfac6eb3e40ee8e
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1732,13 +1730,6 @@ jobs:
           GENERATED_ARTIFACT_REPORT_DIR: target/generated-contracts
           SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
-      - name: Upload statechart index
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: statechart-index-pr-${{ github.run_attempt }}
-          path: target/generated-contracts/statechart-index/
-          if-no-files-found: error
-          retention-days: 14
       - name: Upload user feature map
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

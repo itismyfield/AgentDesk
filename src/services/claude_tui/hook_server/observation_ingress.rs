@@ -140,9 +140,10 @@ pub fn observe_binding_hook(
         .get(RELAY_PUBLISHED_AT_HEADER)
         .and_then(|h| h.to_str().ok());
     let published_at = published_at.and_then(|h| chrono::DateTime::parse_from_rfc3339(h).ok());
+    let kind = HookEventKind::from_path(event);
     let hook = HookSignal {
         published_at: published_at.map(|t| t.with_timezone(&chrono::Utc)),
-        ..HookSignal::from_payload(HookEventKind::from_path(event).as_str(), payload)
+        ..HookSignal::from_payload(kind.as_str(), payload)
     };
     let envelope = headers
         .get(BINDING_HEADER)
@@ -162,10 +163,10 @@ pub fn observe_binding_hook(
     }
     if command == payload_session
         && !(provider == "codex"
-            && HookEventKind::from_path(event) == HookEventKind::SessionStart
+            && kind == HookEventKind::SessionStart
             && payload["source"] == "clear")
     {
-        let prompt = HookEventKind::from_path(event) == HookEventKind::UserPromptSubmit;
+        let prompt = kind == HookEventKind::UserPromptSubmit;
         if provider == "claude" {
             match adoption_retry::observe_launch_hook(command, &hook, envelope.as_ref(), prompt) {
                 Ok(Some(skip)) if managed_here(envelope.as_ref()) => {

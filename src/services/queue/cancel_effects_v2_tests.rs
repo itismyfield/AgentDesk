@@ -11,11 +11,8 @@ use crate::services::turn_orchestrator::{ChannelMailboxHandle, QueuePersistenceC
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem, v2_queue};
 
 fn item(id: u64, channel: u64) -> PendingQueueItem {
-    serde_json::from_value(
-        serde_json::json!({"author_id":7,"message_id":id,"channel_id":channel,
-        "source_message_ids":[id],"queued_generation":1,"text":format!("queued {id}")}),
-    )
-    .unwrap()
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    queue_item(channel, id, 7, 1, format!("queued {id}"))
 }
 
 async fn runtime(registry: &HealthRegistry, channel: ChannelId, token: &str) {

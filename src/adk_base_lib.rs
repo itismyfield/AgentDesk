@@ -7,23 +7,9 @@
 mod enum_label_macros;
 
 pub mod domain {
-    pub mod bot_role;
     pub mod conversation;
     pub mod fix_safety;
     pub mod host_observation;
-    pub mod intake_identity;
     pub mod lifecycle;
     pub mod memory;
-    pub mod provider;
-    pub mod provider_auth_profile;
-    pub mod session_identity;
-    pub mod tool_text;
-}
-
-pub mod utils {
-    pub mod dag;
-    pub mod format;
-    pub mod github_links;
-    pub mod home_path;
-    pub mod redact;
 }

@@ -82,10 +82,8 @@ impl BusyReport {
     }
 }
 
-type BusySubmit = Box<dyn Fn(&Request<'_>) -> BusyReport + Send>;
-
 pub struct BusyOperation {
-    submit: BusySubmit,
+    adapter: Option<Box<hosted::Adapter>>,
     host_tag: Option<&'static str>,
 }
 
@@ -94,7 +92,7 @@ impl BusyOperation {
     pub fn on_pane_for_test(target: Arc<dyn HostedPane>, writer: String) -> Self {
         let adapter = hosted::Adapter {
             target,
-            writer: Some(writer),
+            writer,
             observation: None,
         };
         Self::on(adapter)
@@ -103,21 +101,17 @@ impl BusyOperation {
     fn on(adapter: hosted::Adapter) -> Self {
         Self {
             host_tag: Some(adapter.target.host()),
-            submit: Box::new(move |request| adapter.submit(request)),
-        }
-    }
-
-    fn refused(refusal: InputRefusal) -> Self {
-        Self {
-            host_tag: None,
-            submit: Box::new(move |_| BusyReport::refused(BusyRefusal::Target(refusal))),
+            adapter: Some(Box::new(adapter)),
         }
     }
 
     pub fn submit(&self, request: &Request<'_>) -> BusyReport {
         #[cfg(any(test, feature = "test-support"))]
         observe(request.nonce);
-        (self.submit)(request)
+        match &self.adapter {
+            Some(adapter) => adapter.submit(request),
+            None => BusyReport::refused(BusyRefusal::Target(InputRefusal::Unknown)),
+        }
     }
 
     pub fn host_tag(&self) -> Option<&'static str> {
@@ -250,11 +244,14 @@ impl BusyObservation {
 
     pub fn prepare_busy(&self) -> BusyOperation {
         let Some(context) = self.context.as_ref() else {
-            return BusyOperation::refused(InputRefusal::Unknown);
+            return BusyOperation {
+                host_tag: None,
+                adapter: None,
+            };
         };
         let adapter = hosted::Adapter {
             target: context.target.clone(),
-            writer: Some(context.writer.clone()),
+            writer: context.writer.clone(),
             observation: Some(self.clone()),
         };
         BusyOperation::on(adapter)

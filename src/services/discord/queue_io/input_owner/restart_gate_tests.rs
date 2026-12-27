@@ -32,7 +32,7 @@ async fn a_restart_waiter_finishes_when_its_observed_gate_is_replaced() {
     let _hook = WakeHook(channel);
     support::set_owner_wake_for_tests(unrelated_channel, Some(Arc::new(|| {})));
     let _unrelated_hook = WakeHook(unrelated_channel);
-    let gate_a = Gate::begin(&shared, channel).unwrap();
+    let gate_a = Gate::begin(&shared, channel, false).unwrap();
     let waiting = wait_completed(&operation);
     tokio::pin!(waiting);
     let first = std::future::poll_fn(|cx| {
@@ -41,8 +41,8 @@ async fn a_restart_waiter_finishes_when_its_observed_gate_is_replaced() {
     .await;
     assert!(first.is_pending(), "the original gate is active");
 
-    assert!(Gate::begin(&shared, channel).is_err());
-    let unrelated = Gate::begin(&shared, unrelated_channel).unwrap();
+    assert!(Gate::begin(&shared, channel, false).is_err());
+    let unrelated = Gate::begin(&shared, unrelated_channel, false).unwrap();
     drop(unrelated);
     let same_generation = std::future::poll_fn(|cx| {
         std::task::Poll::Ready(std::future::Future::poll(waiting.as_mut(), cx))
@@ -51,7 +51,7 @@ async fn a_restart_waiter_finishes_when_its_observed_gate_is_replaced() {
     assert!(same_generation.is_pending(), "A still owns this wait");
 
     drop(gate_a);
-    let gate_b = Gate::begin(&shared, channel).unwrap();
+    let gate_b = Gate::begin(&shared, channel, false).unwrap();
     assert!(inflight(
         shared.provider.as_str(),
         &shared.token_hash,

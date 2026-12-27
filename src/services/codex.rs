@@ -48,7 +48,7 @@ pub struct CodexLaunchOptions {
     pub(crate) fast_mode_enabled: Option<bool>,
     pub(crate) cwd: Option<String>,
     pub(crate) add_dirs: Vec<String>,
-    pub(crate) still_screen: bool,
+    pub(crate) host_args: &'static [&'static str],
 }
 
 impl CodexLaunchOptions {
@@ -167,41 +167,37 @@ fn log_codex_binary_probe(probe: &crate::services::platform::binary_resolver::Bi
     );
 }
 
+fn deploy_report_env(
+    channel: Option<u64>,
+    provider: Option<ProviderKind>,
+) -> impl Iterator<Item = (String, String)> {
+    let root = std::env::var("AGENTDESK_ROOT_DIR").ok();
+    let root = root.map(|root| root.trim().to_owned());
+    [
+        ("AGENTDESK_ROOT_DIR", root.filter(|root| !root.is_empty())),
+        (RESTART_REPORT_CHANNEL_ENV, channel.map(|id| id.to_string())),
+        (
+            RESTART_REPORT_PROVIDER_ENV,
+            provider.map(|provider| provider.as_str().to_owned()),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| Some((key.to_owned(), value?)))
+}
+
 fn build_tmux_launch_env_lines(
     exec_path: Option<&str>,
     report_channel_id: Option<u64>,
     report_provider: Option<ProviderKind>,
 ) -> String {
     let mut env_lines = String::from("unset CLAUDECODE\nunset AGENTDESK_BINDING_CONTEXT\n");
-    if let Some(exec_path) = exec_path {
-        env_lines.push_str(&format!(
-            "export PATH='{}'\n",
-            exec_path.replace('\'', "'\\''")
-        ));
+    let path = exec_path.map(|path| ("PATH".to_owned(), path.to_owned()));
+    for (key, value) in path
+        .into_iter()
+        .chain(deploy_report_env(report_channel_id, report_provider))
+    {
+        env_lines.push_str(&format!("export {key}={}\n", shell_escape(&value)));
     }
-    if let Ok(root_dir) = std::env::var("AGENTDESK_ROOT_DIR") {
-        let trimmed = root_dir.trim();
-        if !trimmed.is_empty() {
-            env_lines.push_str(&format!(
-                "export AGENTDESK_ROOT_DIR='{}'\n",
-                trimmed.replace('\'', "'\\''")
-            ));
-        }
-    }
-    if let Some(channel_id) = report_channel_id {
-        env_lines.push_str(&format!(
-            "export {}={}\n",
-            RESTART_REPORT_CHANNEL_ENV, channel_id
-        ));
-    }
-    if let Some(provider) = report_provider {
-        env_lines.push_str(&format!(
-            "export {}={}\n",
-            RESTART_REPORT_PROVIDER_ENV,
-            provider.as_str()
-        ));
-    }
-
     env_lines
 }
 

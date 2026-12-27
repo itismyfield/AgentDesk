@@ -3,12 +3,12 @@ use super::super::binding::{NativeBindings, OfferLog};
 use std::collections::VecDeque;
 
 use super::{
-    BindingEvent, BindingEvents, BindingRecord, BindingTarget, Boundary, CaptureBatch,
-    CleanupWitness, Derived, Fingerprint, Instant, RetiredWatch, SourceCapture, Sources,
-    SystemTime, UnitDeriver, claude_boundary,
+    BindingEvent, BindingEvents, BindingRecord, Boundary, CaptureBatch, CleanupWitness, Derived,
+    Fingerprint, Instant, RetiredWatch, SourceCapture, Sources, SystemTime, UnitDeriver,
+    claude_boundary,
     fork_lineage::{Class, RowIds},
 };
-use crate::services::tui_o::shadow::{CapturedRecord, SourceId, SourceRange};
+use crate::services::tui_o::shadow::{CapturedRecord, SourceId, SourceRange, UnitKey};
 use crate::services::tui_o::store::rotation::SourceLink;
 use crate::services::tui_o::store::spool::source_key;
 
@@ -63,6 +63,30 @@ fn origin_record(source: &SourceId, record: &CapturedRecord, event: &BindingEven
     }
 }
 
+fn streamed(channel: u64, source: &SourceId, record: &CapturedRecord) -> bool {
+    use crate::services::session_host::terminal_choice::streamed;
+    streamed(channel, &source.session_id, &source.path, record.start)
+}
+
+fn excluded(
+    (channel_id, provider): (u64, super::ShadowProvider),
+    record: &CapturedRecord,
+) -> Vec<Derived> {
+    let value: Option<serde_json::Value> = serde_json::from_slice(&record.line).ok();
+    let keys = value.and_then(|value| super::record_keys(provider, &value));
+    let keys = keys.into_iter().flatten();
+    let excluded = keys.map(|(native_key, kind, _)| Derived::Excluded {
+        unit_key: UnitKey {
+            channel_id,
+            provider,
+            native_key,
+            kind,
+        },
+        reason: "stream_range".into(),
+    });
+    excluded.collect()
+}
+
 pub trait Owe {
     fn owe(&mut self, source: &SourceId, record: &CapturedRecord, derived: Vec<Derived>);
     fn finish_replay(
@@ -94,7 +118,9 @@ impl<B: BindingEvents> Sources<B> {
         identity_version: u32,
     ) {
         #[cfg(unix)]
-        if let Some(native) = &mut self.native {
+        if let Some(native) = &mut self.native
+            && !streamed(self.channel, source, record)
+        {
             native.append(source, record);
         }
         let key = self.owe_key(source);
@@ -127,7 +153,11 @@ impl<B: BindingEvents> Sources<B> {
         (identity_version, bindings): (u32, Option<&[BindingEvent]>),
         physical: Option<NoticeOrigin>,
     ) {
+        let streamed = streamed(self.channel, source, record);
         let mut derive = || {
+            if streamed {
+                return excluded((self.channel, self.provider), record);
+            }
             deriver.derive_owed((source, key), record, identity_version, || {
                 if let Some(origin) = physical.clone() {
                     return Ok(origin);
@@ -143,6 +173,7 @@ impl<B: BindingEvents> Sources<B> {
         };
         match link.boundary {
             Boundary::Pending { .. } => {}
+            Boundary::Undecided if streamed => {}
             Boundary::Owed { .. } => {
                 if link.boundary.owes(record.start) {
                     let derived = match self.masked(link, record) {
@@ -200,19 +231,9 @@ impl<B: BindingEvents> Sources<B> {
             bound == source
                 || (refreshed && crate::services::tui_o::shadow::capture::same_file(bound, source))
         };
-        let matches_source = |event: &super::BindingEvent| match &event.record {
-            BindingRecord::Bound {
-                new: BindingTarget::Source(bound),
-                ..
-            } => attached(bound),
-            BindingRecord::Bound {
-                new: BindingTarget::Pending { .. },
-                ..
-            } => events.iter().any(|resolved| {
-                matches!(&resolved.record, BindingRecord::Resolved { resolves_seq, source: bound }
-                    if *resolves_seq == event.seq && attached(bound))
-            }),
-            _ => false,
+        let matches_source = |event: &BindingEvent| {
+            matches!(event.record, BindingRecord::Bound { .. })
+                && event.bound_targets(events).any(attached)
         };
         let event = match self.rotation.link(source) {
             Some(link) => events.iter().find(|event| event.seq == link.seq),
@@ -252,11 +273,8 @@ impl<B: BindingEvents> Sources<B> {
         let Some(parent) = link.parent.as_ref() else {
             return Ok(false);
         };
-        let parent_link = self.rotation.link(parent).map(|l| &l.boundary);
-        let from = match parent_link {
-            None => 0,
-            Some(Boundary::Owed { from }) => *from,
-            _ => return Ok(false),
+        let Some(from) = claude_boundary::parent_from(&self.rotation, parent) else {
+            return Ok(false);
         };
         let Some(lineage) = self.lineage.get(&source_key(parent)) else {
             return Ok(false);
@@ -328,6 +346,15 @@ impl Reader {
             parked: false,
             age: None,
         }
+    }
+
+    pub(super) fn quiescent(&self) -> bool {
+        self.pending.is_none()
+            && self.drain_to.is_none()
+            && self
+                .capture
+                .as_ref()
+                .is_none_or(|capture| capture.read_through() == capture.captured_through())
     }
 
     pub(super) fn reading(&self) -> bool {

@@ -19,7 +19,7 @@ pub fn inject(target: &dyn CodexPane, request: &Request<'_>, ledger: &dyn Ledger
                 match target.paste(&ProviderKind::Codex, text) {
                     InputRun::Applied => {}
                     InputRun::Refused(_) => {
-                        owner_input::first_key_held("herdr_gate_refused");
+                        owner_input::first_key_held("hosted_gate_refused");
                         return Outcome::NotSent(Veto::PaneUnavailable);
                     }
                     InputRun::Indeterminate { confirmed: 0, .. }

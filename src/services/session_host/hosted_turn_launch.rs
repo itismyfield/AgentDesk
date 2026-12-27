@@ -8,7 +8,8 @@ use tokio::runtime::Handle;
 use super::event_stream::{FirstInput, FirstSubmitOutcome};
 use super::hosted_run::{HostedRun, taken, typed, unclear};
 use super::registry::{self, CoreExecution, core_host, end_session, live_process};
-use super::thread_host::{end_switch, hosted_parent, switch_resume, switching};
+use super::terminal_choice::{Mode, note_live, switch_mode};
+use super::thread_host::{hosted_parent, switch_resume, switching};
 use super::traits::InteractiveSessionHost;
 use super::{
     CreateError, CreateSpec, HostError, HostKey, HostKind, HostLiveness, HostMutation,
@@ -44,12 +45,12 @@ use crate::services::codex::hosted_turn::{
 };
 use crate::services::codex_tui::input::{TuiInputAction, submission::plan_text};
 use crate::services::codex_tui::signal::CodexPane;
-use crate::services::discord::runtime_store::channel_prefs::end_terminal_move;
+use crate::services::discord::runtime_store::channel_prefs::settle_move;
 use crate::services::hosted_launch::RecordedRelay;
 use crate::services::hosted_launch::{
     ChildLaunchPlan, HostedLaunchEndpoint, HostedLaunchError, HostedLaunchOutcome,
-    HostedLaunchRequest, Prepare, Reserved, ResumePreparation, Start, reserve_alone, retire::Scope,
-    retire_own_pending, retire_unsent, unplaced::launch_in_flight,
+    HostedLaunchRequest, Prepare, Reserved, ResumePreparation, Start, relay_inactive, relay_spec,
+    reserve_alone, retire::Scope, retire_own_pending, retire_unsent, unplaced::launch_in_flight,
 };
 use crate::services::platform::merged_runtime_path;
 use crate::services::provider::{CancelToken, ProviderKind, cancel_requested};
@@ -110,7 +111,8 @@ pub fn claude(
         let attached = attach(turn, runtime, ports, &nonce, (&session, resumed))?;
         Ok((attached, Lineage::PendingAttached { nonce }))
     };
-    dispatch::execute_on::<CoreExecution>(turn, child, ports, sender, || place.settle(), source)
+    let settle = |_| place.settle(false);
+    dispatch::execute_on::<CoreExecution>(turn, child, ports, sender, settle, source)
 }
 
 pub fn codex(
@@ -146,15 +148,15 @@ pub fn codex(
             Ok(false)
         };
     let launcher = || place.starter(None, None);
-    let still = registry::input_waits_for_still_screen(kind);
+    let opening = turn.prompt.is_empty();
     codex_turn::execute_on::<CoreExecution>(
         turn,
         child,
         ports,
         sender,
         (&launcher, &pending),
-        || place.settle(),
-        still,
+        |ran| place.settle(opening && ran),
+        registry::registered(kind).map_or(&[], |host| host.codex_args),
     )
 }
 
@@ -363,9 +365,7 @@ impl<'a> Place<'a> {
         });
         let create = || {
             if let Some(relay) = &self.relay {
-                let witness =
-                    super::hosted::transport::socket_witness(Path::new(&self.endpoint.socket_addr))
-                        .map_err(|e| format!("{e:?}"))?;
+                let witness = host.server_witness().map_err(|e| format!("{e:?}"))?;
                 relay.admit(CreateView {
                     endpoint: self.endpoint,
                     label: &self.owner.logical_key,
@@ -403,35 +403,91 @@ impl<'a> Place<'a> {
         let HostedLookup::Found(row) = self.runtime.block_on(load(self.pool, self.owner)) else {
             return unclear(format!("session {handle}: its row is unreadable"));
         };
+        let mode = Mode::running(&self.owner.provider, self.relay.is_some());
+        note_live(self.channel, Some((self.kind, mode)));
+        match self.record_evidence(&row, &nonce, (handle, process)) {
+            Ok(location) => Ok(HostedLaunchOutcome::Launched {
+                execution_nonce: nonce,
+                location,
+            }),
+            Err(why) => unclear(why),
+        }
+    }
+
+    fn record_evidence(
+        &self,
+        row: &HostedObservation,
+        nonce: &str,
+        (handle, process): (String, ProcessStamp),
+    ) -> Result<HostedLocation, String> {
         let location = self.location(handle);
         let expected = ExpectedExecution {
             binding_provider: self.owner.provider.clone(),
-            binding_nonce: nonce.clone(),
+            binding_nonce: nonce.to_owned(),
             root: process.clone(),
             provider_process: process,
             provenance: "created by this launch".into(),
         };
         let at = location.clone();
-        let recorded = record_launch_evidence_pg(self.pool, &row, self.owner, &nonce, at, expected);
-        let recorded = self.runtime.block_on(recorded);
-        if recorded != Ok(HostedCasOutcome::Written) {
-            return unclear(format!(
-                "session {} not recorded: {recorded:?}",
+        let recorded = record_launch_evidence_pg(self.pool, row, self.owner, nonce, at, expected);
+        match self.runtime.block_on(recorded) {
+            Ok(HostedCasOutcome::Written) => Ok(location),
+            other => Err(format!(
+                "session {} not recorded: {other:?}",
                 location.pane_id
-            ));
+            )),
         }
-        Ok(HostedLaunchOutcome::Launched {
-            execution_nonce: nonce,
-            location,
-        })
     }
 
-    pub(crate) fn settle_pending(&self, record: &HostedExecution) -> Result<(), String> {
+    pub(crate) fn settle_pending(
+        &self,
+        record: &HostedExecution,
+        quiet: Result<(), String>,
+    ) -> Result<HostedState, String> {
         self.validate_target(record)?;
-        if !crate::services::hosted_launch::relay_inactive(record).map_err(|e| e.to_string())?
-            || self.earlier(record)?.is_some()
+        if !relay_inactive(record).map_err(|error| error.to_string())? {
+            return self.verify_resident(record).map(|()| HostedState::Pending);
+        }
+        quiet?;
+        match self.earlier(record)? {
+            None => Ok(HostedState::Retired),
+            Some(_) => Err("the recorded execution still holds its channel".into()),
+        }
+    }
+
+    fn verify_resident(&self, record: &HostedExecution) -> Result<(), String> {
+        let nonce = &record.execution_nonce;
+        let held = |why: &str| format!("recorded launch {nonce} still holds its channel: {why}");
+        if launch_in_flight(nonce) {
+            return Err(held("it is still being created"));
+        }
+        let host = self.host()?;
+        let server = || host.server_witness().map_err(|e| format!("{e:?}"));
+        let witness = server()?;
+        let handle = host
+            .find_by_idempotency_key(nonce)
+            .map_err(|error| held(&format!("{error:?}")))?
+            .ok_or_else(|| held("no session carries its key"))?
+            .handle;
+        let session = HostSessionRef {
+            kind: self.kind,
+            name: &handle,
+        };
+        let process = live_process(&*host, session)
+            .map_err(|error| held(&format!("{error:?}")))?
+            .ok_or_else(|| held("its program ended"))?;
+        let placed = record.location.as_ref();
+        let expected = record.expected.as_ref();
+        if placed.is_some_and(|at| at.pane_id != handle)
+            || expected.is_some_and(|expected| expected.root != process)
+            || !relay_spec(record).is_some_and(|spec| spec.recorded())
+            || server()? != witness
         {
-            return Err("agy recorded execution still holds its channel".into());
+            return Err(held("its evidence differs"));
+        }
+        let row = self.row(record)?;
+        if placed.is_none() {
+            self.record_evidence(&row, nonce, (handle, process))?;
         }
         Ok(())
     }
@@ -495,7 +551,7 @@ impl<'a> Place<'a> {
             .map_err(|why| format!("{} not retired: {why:?}", record.execution_nonce))
     }
 
-    fn settle(&self) {
+    fn settle(&self, opened: bool) {
         let read = self.runtime.block_on(load(self.pool, self.owner));
         let HostedLookup::Found(row) = read else {
             return;
@@ -503,6 +559,17 @@ impl<'a> Place<'a> {
         let HostedRecord::Known(record) = &row.record else {
             return;
         };
+        if opened && let Some(core) = CoreExecution::of(record) {
+            let first = FirstInput {
+                host: core.host(),
+                session: core.session(),
+                cancelled: &|| false,
+                recorded: &|| Ok(false),
+            };
+            if !first.opened() {
+                tracing::warn!(channel = self.channel, "the opened session ended");
+            }
+        }
         let mut state = record.state;
         if state != HostedState::Retired
             && CoreExecution::of(record).is_some_and(|core| core.gone())
@@ -521,20 +588,21 @@ impl<'a> Place<'a> {
                 return;
             }
             HostedState::Retired => false,
-            HostedState::Bound if self.holds(record) && self.carried(record) => true,
+            HostedState::Bound if self.holds(record) && self.arrived(record) => true,
+            HostedState::Pending if opened && self.holds(record) && self.arrived(record) => true,
             HostedState::Bound | HostedState::Pending => return,
         };
-        let saved = committed.then_some(self.kind.as_str());
-        let ended = end_terminal_move(self.pool, self.channel, saved);
-        match self.runtime.block_on(ended) {
-            Ok(()) => end_switch(self.channel, committed),
-            Err(error) => {
-                tracing::warn!(channel = self.channel, error, "terminal choice not saved");
-            }
+        let arrived = committed.then_some(self.kind.as_str());
+        let settled = settle_move(self.pool, self.channel, arrived);
+        if let Err(error) = self.runtime.block_on(settled) {
+            tracing::warn!(channel = self.channel, error, "terminal choice not saved");
         }
     }
 
-    fn carried(&self, record: &HostedExecution) -> bool {
+    fn arrived(&self, record: &HostedExecution) -> bool {
+        if let Some(mode) = switch_mode(self.channel) {
+            return mode == Mode::running(&self.owner.provider, record.is_recorded());
+        }
         switch_resume(self.channel).is_none_or(|moved| {
             execution_context(&self.owner.provider, &record.execution_nonce)
                 .is_ok_and(|now| now.expected_native_session_id == Some(moved.native_session))
@@ -650,26 +718,24 @@ impl CodexSeat for CoreExecution {
         plan: &[TuiInputAction],
         first: bool,
         cancel: Option<&CancelToken>,
-    ) -> PlanRun {
+    ) -> Result<PlanRun, SubmissionError> {
         let text = plan_text(plan);
         let prompt = past_completion(&text);
         let run = if first {
             let recorded = || prompt_logged(channel, logical, nonce);
-            first_prompt(self, cancel, &recorded, &prompt).unwrap_or_else(|why| {
-                tracing::warn!(logical, why, "the first input was not delivered");
-                InputRun::Refused(InputRefusal::Unknown)
-            })
+            first_prompt(self, cancel, &recorded, &prompt)
+                .map_err(|why| undelivered(logical, why))?
         } else {
             typed(self.submit(&prompt))
         };
         if matches!(run, InputRun::Refused(_) | InputRun::Cancelled { .. }) {
-            return PlanRun::untouched(run);
+            return Ok(PlanRun::untouched(run));
         }
-        PlanRun {
+        Ok(PlanRun {
             run,
             composer_mutated: true,
             enter_attempted: true,
-        }
+        })
     }
 }
 
