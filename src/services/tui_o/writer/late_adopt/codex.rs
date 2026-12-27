@@ -217,7 +217,7 @@ impl<I: HostIo> Takeover<'_, I> {
             #[cfg(any(test, feature = "test-support"))]
             activation::test_hook::run(channel, activation::test_hook::Step::AfterFence)
                 .map_err(Taken::Retry)?;
-            if let Some(detail) = facts.final_blocker() {
+            if let Some(detail) = facts.final_blocker(self.candidate) {
                 return Err(Taken::Final(detail));
             }
             let mut why = None;
