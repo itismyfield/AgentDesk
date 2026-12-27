@@ -25,6 +25,7 @@ adk-discord services::discord::idle_queue_background_supersede_tests::session_tr
 adk-discord services::discord::krx_tui_o_test_host::host_start::late_host::late_adopt_* | removed | #7819: late_adopt_starts_at_retained_eof_without_reposting 표의 before-clear·late-old 행에서 EOF 시작과 새 본문 1회 게시를 확인한다.
 adk-discord services::discord::krx_tui_o_test_host::ledger_input_notices::* | removed | #11789 끝난 입력 안내 이전의 가져오기·후보 예약·범위 판정을 반복한다. 저장된 원장 재생은 남긴다.
 adk-discord services::discord::krx_tui_o_test_host::runner_tests::* | removed | #11789 영수증 처리 뒤 내부 테이블 조회와 판독 호출 횟수를 고정한다.
+adk-discord services::discord::outbound::completed_turn_ledger::tests::prune_drops_entries_past_the_retention_window | removed | #9307 #11789 만료한 취소 기록만 제거하는 조건은 prune_only_removes_evidence_t_s6_6035가 별칭 상한과 함께 확인한다.
 adk-discord services::discord::prompt_builder::channel_recent_context::tests::scheduled_snapshot_disables_injection_without_forcing_channel_severance | removed | #9307 #11789 내부 함수의 사유 문자열과 None을 대조한다. 예약 스냅샷의 복원 차단은 a_late_fresh_launch_cannot_override_a_gate_or_repeat_a_reference에서 확인한다.
 adk-discord services::discord::queue_io::presleep_tests::* | removed | [platform=windows] #9307: 기다리던 입력을 다시 시작하는 주인 깨우기는 unix에만 있고, Windows에서 이 시험이 돌리던 V1 대기열은 지워졌다. unix 시험은 그대로 둔다.
 adk-discord services::discord::queue_io::presleep_tests::deferred_kickoff_* | removed | #11789 예약 목록과 내부 깨우기 횟수를 고정한다. 해제 후 한 번 전달되는 시험은 남긴다.
