@@ -449,7 +449,8 @@ fn session_started<T: Seat>(
         let cause = crate::domain::retry_wait::RetryCause::OwnLaunchTimeout {
             nonce: nonce.to_owned(),
         };
-        retry_probe::refused(turn, session_id, cause, detail)
+        let at = (turn.pool, &turn.owner, turn.channel_id);
+        retry_probe::refused(at, Some(session_id), cause, detail)
     };
     loop {
         let left = deadline.saturating_duration_since(Instant::now());

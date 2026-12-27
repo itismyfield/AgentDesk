@@ -2,7 +2,7 @@ use std::cell::RefCell;
 
 use sqlx::PgPool;
 
-use super::{HostedTurn, load, start_logged};
+use super::{load, start_logged};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedOwner, HostedRecord, HostedState,
 };
@@ -18,17 +18,17 @@ thread_local! {
 }
 
 pub(crate) fn refused(
-    turn: &HostedTurn<'_>,
-    session_id: &str,
+    (pool, owner, channel): (&PgPool, &HostedOwner, u64),
+    session: Option<&str>,
     cause: Cause,
     detail: &str,
 ) -> String {
     let wire = cause.refusal(detail);
     let read = read(
-        turn.pool.clone(),
-        turn.owner.clone(),
-        turn.channel_id,
-        session_id.to_owned(),
+        pool.clone(),
+        owner.clone(),
+        channel,
+        session.map(str::to_owned),
         cause.clone(),
     );
     LEFT.with(|left| *left.borrow_mut() = Some((cause, read)));
@@ -43,7 +43,7 @@ pub fn read(
     pool: PgPool,
     owner: HostedOwner,
     channel: u64,
-    session: String,
+    session: Option<String>,
     cause: Cause,
 ) -> CauseRead {
     let mut waiting = false;
@@ -76,7 +76,11 @@ pub fn read(
                 waiting = true;
                 Screen::Blocked
             }
-            _ if waiting || start_logged(channel, &owner.logical_key, nonce, &session) => {
+            _ if waiting
+                || session.as_ref().is_none_or(|session| {
+                    start_logged(channel, &owner.logical_key, nonce, session)
+                }) =>
+            {
                 Screen::Ready
             }
             _ => Screen::Unknown,

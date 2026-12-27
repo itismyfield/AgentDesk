@@ -191,6 +191,9 @@ impl FirstInput<'_> {
                     ));
                 }
             }
+            if (before.as_ref()).is_some_and(|now| now.state == Osc7501State::Blocked) {
+                return FirstSubmitOutcome::NotSent(HostRefusal::NotReady("blocked".into()));
+            }
             let ack = match send() {
                 Ok(ack) => ack,
                 Err(error) => {

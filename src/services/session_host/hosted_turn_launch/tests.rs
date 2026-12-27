@@ -49,7 +49,9 @@ use crate::services::session_host::surface_policy::{
 use crate::services::session_host::thread_host::{
     begin_switch, end_switch, note_live, registration,
 };
-use crate::services::session_host::{session_temp_path, with_tmux_source_authority};
+use crate::services::session_host::{
+    HostStatusObservation, session_temp_path, with_tmux_source_authority,
+};
 use crate::services::tui_o::cutover::test_override::force_channels;
 use crate::services::tui_o::shadow::capture::file_identity;
 use crate::services::tui_o::store::spool::{Cursor, source_key};

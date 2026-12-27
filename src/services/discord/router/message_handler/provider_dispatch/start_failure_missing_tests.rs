@@ -378,7 +378,7 @@ fn project_first_input_survives_blocked_retry_cap_and_restart_pg() {
                     pool.clone(),
                     owner.clone(),
                     id,
-                    "parent".into(),
+                    Some("parent".into()),
                     cause.clone(),
                 )
             };
