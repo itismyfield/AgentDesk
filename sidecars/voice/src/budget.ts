@@ -115,9 +115,9 @@ export class VoiceBudget {
       if (!row.changes || !validMicros(maximum)) throw new Error()
       id = row.lastInsertRowid
     } catch { this.block(); throw new Error('voice budget unavailable or exhausted') }
-    return (usage?: Usage, status?: number) => {
+    return (usage?: Usage, status?: number, rejected = false) => {
       try {
-        if (status === 429) this.db.prepare('UPDATE voice_usage SET limited=1 WHERE rowid=? AND input IS NULL').run(id)
+        if (status === 429) this.db.prepare('UPDATE voice_usage SET limited=1,micros=CASE WHEN ? THEN 0 ELSE micros END WHERE rowid=? AND input IS NULL AND limited=0').run(Number(rejected && !usage), id)
         if (usage) {
           const { inputTokens, outputTokens, thoughtTokens, audioMs = 0 } = usage
           const audioTokens = Math.ceil(audioMs * 25 / 1000)
