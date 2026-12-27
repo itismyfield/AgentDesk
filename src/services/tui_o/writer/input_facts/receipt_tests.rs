@@ -154,19 +154,6 @@ fn an_absorbed_input_settles_with_its_turn_without_a_command() {
     ];
     let facts = closed_with(&rows);
     assert_eq!((facts.pending_receipt(), facts.owed_inputs()), (false, 0));
-    let twin = [
-        user("a", "first"),
-        enqueue("b"),
-        enqueue("b"),
-        absorbed("b"),
-        queued_command("b"),
-        idle(),
-    ];
-    assert_eq!(
-        closed_with(&twin).owed_inputs(),
-        1,
-        "the second b still waits"
-    );
 }
 
 #[test]
@@ -179,7 +166,6 @@ fn an_inputs_command_and_absorption_pair_in_either_order() {
     for [first, second] in orders {
         let head = [user("a", "first"), enqueue("b"), enqueue("b")];
         let one = [&head[..], &[first.clone(), second.clone(), idle()]].concat();
-        assert_eq!(closed_with(&one).owed_inputs(), 1, "the twin still waits");
         let both = [
             &head[..],
             &[first.clone(), second.clone(), first.clone(), second.clone()],

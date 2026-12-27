@@ -1,9 +1,5 @@
 use super::*;
 
-pub(crate) fn hosted_resume_launch(tmux_session: &str) -> Option<String> {
-    hosted_launch(tmux_session, "resume")
-}
-
 pub(crate) fn hosted_launch(tmux_session: &str, mode: &str) -> Option<String> {
     let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(tmux_session) else {
         return None;
@@ -55,5 +51,6 @@ fn logged_session(target: &BindingTarget) -> Option<&str> {
 pub(super) fn resumes_under_new_execution(p: &Proposal, logged: Option<&str>) -> bool {
     p.provider == "claude"
         && matches!(p.cause, CauseSource::Launch)
-        && hosted_resume_launch(p.tmux_session).is_some_and(|nonce| logged != Some(nonce.as_str()))
+        && hosted_launch(p.tmux_session, "resume")
+            .is_some_and(|nonce| logged != Some(nonce.as_str()))
 }

@@ -17,14 +17,6 @@ pub(in crate::services::tui_o::writer) enum ClaudeAge {
     Unverified,
 }
 
-#[cfg(all(test, unix))]
-pub(super) fn last_dialogue(cursor: &Cursor) -> Option<SystemTime> {
-    match claude_age(cursor, None) {
-        ClaudeAge::Dialogue(last) => Some(last),
-        _ => None,
-    }
-}
-
 fn open_cursor(cursor: &Cursor) -> Option<(File, Fingerprint)> {
     let file = File::open(&cursor.source.path).ok()?;
     let before = Fingerprint::of(&stat::file(&file).ok()?).ok()?;
@@ -45,14 +37,14 @@ fn verified(cursor: &Cursor, file: &File, before: &Fingerprint, digest: impl AsR
 
 pub(in crate::services::tui_o::writer) fn claude_age(
     cursor: &Cursor,
-    expected: Option<&Fingerprint>,
+    expected: &Fingerprint,
 ) -> ClaudeAge {
     read_claude_age(cursor, expected).unwrap_or(ClaudeAge::Unverified)
 }
 
-fn read_claude_age(cursor: &Cursor, expected: Option<&Fingerprint>) -> Option<ClaudeAge> {
+fn read_claude_age(cursor: &Cursor, expected: &Fingerprint) -> Option<ClaudeAge> {
     let (file, before) = open_cursor(cursor)?;
-    if expected.is_some_and(|expected| expected != &before) {
+    if expected != &before {
         return None;
     }
     let mut reader = BufReader::new((&file).take(cursor.captured_through));
@@ -85,11 +77,8 @@ fn read_claude_age(cursor: &Cursor, expected: Option<&Fingerprint>) -> Option<Cl
         .then_some(last.map_or(ClaudeAge::NoDialogue, ClaudeAge::Dialogue))
 }
 
-pub(in crate::services::tui_o::writer) fn old_enough(
-    last: Option<SystemTime>,
-    now: SystemTime,
-) -> bool {
-    last.is_some_and(|last| now.duration_since(last).is_ok_and(|age| age >= MIN_AGE))
+pub(in crate::services::tui_o::writer) fn old_enough(last: SystemTime, now: SystemTime) -> bool {
+    now.duration_since(last).is_ok_and(|age| age >= MIN_AGE)
 }
 
 #[cfg(all(test, unix))]
