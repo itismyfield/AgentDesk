@@ -290,7 +290,7 @@ export function useAgentSessions(agentId: string, bindings?: Read<DiscordBinding
   return { sessions, retrySessions };
 }
 
-export function useAgentDetailData(agentId: string, bindings?: Read<DiscordBinding[]>) {
+export function useAgentSkills(agentId: string) {
   const [skills, setSkills] = useState<Read<{ skills: AgentSkill[]; sharedSkills: AgentSkill[] }>>();
   const [skillNonce, setSkillNonce] = useState(0);
   useEffect(() => {
@@ -300,7 +300,7 @@ export function useAgentDetailData(agentId: string, bindings?: Read<DiscordBindi
     return () => { active = false; };
   }, [agentId, skillNonce]);
   const retrySkills = useCallback(() => setSkillNonce((n) => n + 1), []);
-  return { ...useAgentSessions(agentId, bindings), skills, retrySkills };
+  return { skills, retrySkills };
 }
 
 export function useReadWhenOpen<T>(open: boolean, agentId: string, read: (agentId: string) => Promise<T>): { value: Read<T>; retry: () => void } {

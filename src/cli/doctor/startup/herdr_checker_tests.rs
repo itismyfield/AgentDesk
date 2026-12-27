@@ -9,10 +9,11 @@ fn startup_health_strips_raw_checker_evidence_without_changing_the_doctor_artifa
             "checker_evidence": {"user": {"stderr": raw}}}
     }, {"id": "other_check", "status": "fail", "evidence": {"raw": "unrelated"}}]});
     let before = report.clone();
-    let health = startup_doctor_summary_json(
+    let (health, _) = startup_doctor_summary_json(
         &std::path::PathBuf::from("/fixture/doctor.json"),
         &report,
         true,
+        None,
     );
     assert!(
         !health["warned_checks"][0]["evidence"]
