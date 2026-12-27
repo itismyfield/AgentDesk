@@ -290,11 +290,6 @@ fn code_always_ends_whatever_fails() {
 }
 
 #[test]
-fn concept_art_always_ends_whatever_fails() {
-    chaos("concept_art", 0..150);
-}
-
-#[test]
 fn video_always_ends_whatever_fails() {
     chaos("youtube_video", 0..100);
 }

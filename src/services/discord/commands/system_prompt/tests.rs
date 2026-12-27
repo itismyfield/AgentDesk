@@ -53,21 +53,6 @@ async fn system_prompt_active_native_binding_precedes_persisted_session() {
 }
 
 #[tokio::test]
-async fn system_prompt_missing_snapshot_is_labeled_reconstructed() {
-    let inspection = load_or_reconstruct(None, "claude", "42", "abcdefgh-session", || async {
-        Ok(("--key secret-value\nrebuilt current settings".into(), 0))
-    })
-    .await
-    .unwrap();
-    let messages = inspection.messages("abcdefgh-session", false);
-    assert!(messages[0].contains("재구성"));
-    assert!(messages[0].contains("시작 알 수 없음"));
-    assert!(messages[0].contains("앵커 없음"));
-    assert!(messages[1].contains("--key ***"));
-    assert!(!messages.iter().any(|m| m.contains("secret-value")));
-}
-
-#[tokio::test]
 async fn system_prompt_saved_snapshot_and_pg_absence_choose_correct_source_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;

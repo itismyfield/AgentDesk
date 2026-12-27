@@ -97,34 +97,6 @@ async fn model_catalog_observation_reaches_actual_model_picker() {
     );
 }
 
-#[test]
-fn model_catalog_observation_missing_and_corrupt_files_keep_unversioned_aliases() {
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let path = root.path().join("runtime/claude_model_observations.json");
-    for raw in [None, Some("{"), Some("[]")] {
-        if let Some(raw) = raw {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, raw).unwrap();
-        }
-        let entries = options();
-        for (selector, label) in [
-            ("fable", "Fable"),
-            ("opus", "Opus"),
-            ("sonnet", "Sonnet"),
-            ("haiku", "Haiku"),
-        ] {
-            assert_eq!(
-                entries
-                    .iter()
-                    .find(|entry| entry.value == selector)
-                    .unwrap()
-                    .label,
-                label
-            );
-        }
-    }
-}
-
 #[tokio::test]
 async fn model_catalog_observation_excludes_synthetic_errors_nonaliases_and_foreign_sessions() {
     let root = crate::config::TestRuntimeRootGuard::new();

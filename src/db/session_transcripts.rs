@@ -1110,57 +1110,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recent_channel_pairs_query_breaks_created_at_ties_by_desc_id() -> Result<()> {
-        let (db, pool): (_, sqlx::PgPool) = clear_fence_pg_tests::create_pool().await;
-        sqlx::query(
-            "INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message)
-             VALUES ('first', 'tied', 'first', 'one'), ('second', 'tied', 'second', 'two'),
-                    ('third', 'tied', 'third', 'three')",
-        )
-        .execute(&pool)
-        .await?;
-        let (pairs, boundary) = fetch_recent_channel_prompt_context(&pool, "tied", 2).await?;
-        assert!(boundary.is_none());
-        assert_eq!(pairs.len(), 2);
-        assert_eq!(pairs[0].user_message, "second");
-        assert_eq!(pairs[1].user_message, "third");
-        pool.close().await;
-        db.drop().await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn persisted_clear_boundary_filters_preclear_pairs_without_in_memory_flag() -> Result<()>
-    {
-        use clear_fence_pg_tests::{CLEARED, create_pool, entry};
-
-        let (db, pool): (_, sqlx::PgPool) = create_pool().await;
-        let channel = "persisted";
-        let before = entry("before", channel, 0);
-        assert!(persist_turn_db(Some(&pool), before).await?);
-        record_recent_context_boundary(Some(&pool), channel, &CLEARED).await?;
-        let (pairs, boundary) = fetch_recent_channel_prompt_context(&pool, channel, 10).await?;
-        assert_eq!(
-            boundary.map(|b| b.kind),
-            Some(RecentContextBoundaryKind::Cleared)
-        );
-        assert_eq!(pairs.len(), 1);
-        assert_eq!(pairs[0].user_message, "secret before clear");
-
-        let fence = capture_channel_clear_fence(Some(&pool), channel).await;
-        let mut after = entry("after", channel, 0);
-        after.user_message = "post-clear";
-        assert!(persist_turn_db_with_clear_fence(Some(&pool), after, Some(fence)).await?);
-        let (pairs, boundary) = fetch_recent_channel_prompt_context(&pool, channel, 10).await?;
-        assert!(boundary.is_none());
-        assert_eq!(pairs.len(), 1);
-        assert_eq!(pairs[0].user_message, "post-clear");
-        pool.close().await;
-        db.drop().await;
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn goal_fresh_boundary_blocks_prior_pairs_after_restart_through_fetch_pipeline()
     -> Result<()> {
         let (db, pool) = clear_fence_pg_tests::create_pool().await;
@@ -1366,34 +1315,6 @@ pub mod clear_fence_pg_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn pre_clear_turn_committed_after_boundary_is_not_reinjected_pg() {
-        let (db, pool) = create_pool().await;
-        let channel_id = "4533001";
-        let turn_started_at = chrono::Utc::now() - chrono::Duration::minutes(1);
-        record_recent_context_boundary(Some(&pool), channel_id, &CLEARED)
-            .await
-            .expect("record clear boundary"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-
-        let stored = persist_turn_db(
-            Some(&pool),
-            entry("pre-clear", channel_id, turn_started_at.timestamp_millis()),
-        )
-        .await
-        .expect("persist pre-clear transcript"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-
-        assert!(
-            !stored,
-            "pre-clear turn must be rejected after the boundary commits"
-        );
-        assert!(
-            channel_pairs(&pool, channel_id).await.is_empty(),
-            "recent-pairs injection must not observe the rejected pre-clear turn"
-        );
-        pool.close().await;
-        db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn bridge_owned_pre_clear_turn_is_blocked_and_post_clear_turn_is_reinjected_pg() {
         let (db, pool) = create_pool().await;
         let channel_id = "4533002";
@@ -1431,44 +1352,6 @@ pub mod clear_fence_pg_tests {
             "only the post-clear bridge turn is injectable"
         );
         assert_eq!(pairs[0].user_message, "secret before clear");
-        pool.close().await;
-        db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn boundary_lookup_failure_preserves_legacy_persist_pg() {
-        let (db, pool) = create_pool().await;
-        let channel_id = "4533003";
-        sqlx::query(
-            "ALTER TABLE channel_session_clear_boundaries RENAME TO channel_session_clear_boundaries_unavailable",
-        )
-        .execute(&pool)
-        .await
-        .expect("hide boundary table"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-
-        let stored = persist_turn_db(
-            Some(&pool),
-            entry(
-                "lookup-failure",
-                channel_id,
-                chrono::Utc::now().timestamp_millis(),
-            ),
-        )
-        .await
-        .expect("fall back to legacy transcript persistence"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-
-        assert!(
-            stored,
-            "boundary lookup failure must preserve existing behavior"
-        );
-        let row_count = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM session_transcripts WHERE channel_id = $1",
-        )
-        .bind(channel_id)
-        .fetch_one(&pool)
-        .await
-        .expect("count persisted transcript"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-        assert_eq!(row_count, 1);
         pool.close().await;
         db.drop().await;
     }

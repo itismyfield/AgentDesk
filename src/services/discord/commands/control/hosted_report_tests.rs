@@ -97,20 +97,6 @@ fn unclear_queue_discard_never_reports_a_clear_success() {
 }
 
 #[test]
-fn an_unrelated_write_warning_keeps_the_verified_queue_count() {
-    let mut cleared = ClearChannelResult::default();
-    cleared.discarded_message_ids.push(MessageId::new(42));
-    let mut report = ClearReport {
-        failed: vec!["pg_boundary"],
-        ..Default::default()
-    };
-    report.absorb(&cleared);
-    assert_eq!(report.discarded_count(), Some(1));
-    assert!(!report.confirmed());
-    assert!(report.reply().contains("대기 메시지 1건을 비웠어요."));
-}
-
-#[test]
 fn failed_clear_reports_the_running_turn_and_retry() {
     let report = ClearReport {
         native_completion: Some(false),

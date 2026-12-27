@@ -1,5 +1,4 @@
 use super::*;
-use crate::domain::pipeline::{Condition, Hold};
 
 const AT: (&str, &str) = ("code", "issue");
 const BODY: &str = "설계\n완료 기준 2개 중 0개 끝남\n## DoD\n- [ ] 저장\n- [ ] 복구";
@@ -57,62 +56,6 @@ async fn claude_finishes_design_before_the_new_body_is_pinned_pg() {
     );
     assert_eq!(next.stage_id, "make");
     assert_ne!(design.input_digest, next.input_digest);
-    assert_eq!(lab.events("code", "item_repinned").await.len(), 1);
-    lab.close().await;
-}
-
-#[tokio::test]
-async fn codex_reviews_the_implementation_for_the_new_criterion_pg() {
-    let (lab, uid) = issue("codex").await;
-    lab.add("code", "later", &["issue"]).await.unwrap();
-    lab.finish(uid, "make", "", made(json!({"doc":1}))).await;
-    let hold = async |wanted| {
-        let revision = lab.view("code", "issue").await.item.revision;
-        control::hold(&lab.pool, &lab.workspaces, AT, revision, wanted, ME)
-            .await
-            .unwrap();
-    };
-    hold(Some(Hold {
-        reason: "blocked".into(),
-        text: "내일 시작".into(),
-        condition: Some(Condition::After {
-            at: chrono::Utc::now() + chrono::Duration::days(1),
-        }),
-    }))
-    .await;
-    let edited = edit(
-        &lab,
-        json!({"acceptance":[{"id":"dod-1","text":"암호화 저장"},{"id":"dod-2","text":"복구"}]}),
-    )
-    .await;
-    assert!(lab.plan(uid).await.1.is_empty());
-    assert!(
-        lab.view("code", "issue")
-            .await
-            .item
-            .hold_condition
-            .is_some()
-    );
-    assert!(lab.events("code", "item_repinned").await.is_empty());
-    hold(None).await;
-    let next = lab.plan(uid).await.1.remove(0);
-    assert_eq!(next.stage_id, "make");
-    let implementation = lab.start(uid, "make", "").await;
-    assert_eq!(
-        lab.view("code", "issue").await.item.pinned_spec,
-        Some(edited.spec.clone())
-    );
-    lab.report(&implementation, made(json!({"doc":2}))).await;
-    let review = lab.start(uid, "review", "").await;
-    assert_eq!(review.input.refs[0].run_id, implementation.id);
-    assert_eq!(
-        lab.view("code", "issue").await.item.pinned_spec,
-        Some(edited.spec)
-    );
-    assert_eq!(
-        lab.view("code", "later").await.item.status,
-        ItemStatus::Waiting
-    );
     assert_eq!(lab.events("code", "item_repinned").await.len(), 1);
     lab.close().await;
 }

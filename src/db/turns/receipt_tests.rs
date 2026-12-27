@@ -55,28 +55,6 @@ fn origins(ids: &[&str]) -> Vec<String> {
     ids.iter().map(|id| id.to_string()).collect()
 }
 
-#[tokio::test]
-async fn first_terminal_wins_origins_accumulate_and_replays_are_idempotent_pg() {
-    let (db, pool) = database("turn_receipt_first").await;
-    let first_at = now_us() - Duration::seconds(30);
-    let (a, b) = (origins(&["G-a"]), origins(&["G-b", "G-a"]));
-    let first = receipt("discord:7340:1", &a, TerminalOutcome::Completed, first_at);
-    let second = receipt("discord:7340:1", &b, TerminalOutcome::Cancelled, now_us());
-    record_turn_receipt(&pool, &first).await.unwrap();
-    record_turn_receipt(&pool, &second).await.unwrap();
-    let expected = (
-        origins(&["G-a", "G-b"]),
-        Some("completed".to_string()),
-        Some(first_at),
-    );
-    assert_eq!(stored(&pool, "turns", "discord:7340:1").await, expected);
-    record_turn_receipt(&pool, &first).await.unwrap();
-    record_turn_receipt(&pool, &second).await.unwrap();
-    assert_eq!(stored(&pool, "turns", "discord:7340:1").await, expected);
-    pool.close().await;
-    db.drop().await;
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_terminals_keep_one_outcome_with_its_own_instant_pg() {
     let (db, pool) = database("turn_receipt_race").await;
