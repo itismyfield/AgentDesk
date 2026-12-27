@@ -1801,7 +1801,8 @@ async fn judge(world: &mut World) {
     let work = world.work(&turn).await;
     assert_eq!(work["stage"]["id"], "check");
     let pass = work["item"]["title"] == "초안";
-    world.report(&turn, marks(pass)).await;
+    let report = marks(pass);
+    world.report_as("gpt-6.3-astra", &turn, report).await;
 }
 
 async fn report_commit(world: &World, turn: &Turn) {

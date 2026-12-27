@@ -1181,16 +1181,33 @@ async fn a_code_role_offers_saved_threads_and_their_known_models_pg() {
     world.channels(json!({"codex": "4343"})).await;
     world.shaped("code", world::thread(), world::commits).await;
     let path = "/projects/code/pipeline";
+    let offered = async |role: &str| -> Vec<Value> {
+        let shown = world.site.get(path).await;
+        let mut roles = shown["options"]["roles"].as_array().unwrap().iter();
+        let role = roles.find(|by| by["value"] == role).unwrap();
+        let models = role["models"].as_array().unwrap().iter();
+        models.map(|model| model["by"].clone()).collect()
+    };
+    let plain = json!({"agent": "lab-agent", "provider": "codex"});
+    assert!(offered("writer").await.contains(&plain));
     let mut definition = world.site.get(path).await["pipeline"]["definition"].take();
     definition["roles"]["writer"] = json!([world::codex()]);
+    definition["roles"]["triage"] = json!([world::thread()]);
     let save = json!({"definition": definition, "expected_revision": 1, "reason": "교체"});
-    world.site.done("PUT", path, save).await;
-    let mut shown = world.site.get(path).await;
-    let models = shown["options"]["roles"][0]["models"].take();
+    world.site.done("PUT", path, save.clone()).await;
+    let models = offered("writer").await;
     let known = json!({"agent": "lab-agent", "provider": "claude", "model": "opus"});
     for by in [world::thread(), known, world::codex()] {
-        let mut listed = models.as_array().unwrap().iter();
-        assert!(listed.any(|model| model["by"] == by), "{by} in {models}");
+        assert!(models.contains(&by), "{by} in {models:?}");
+    }
+    let models = offered("triage").await;
+    assert!(models.contains(&plain), "{models:?}");
+    for by in models {
+        let mut save = save.clone();
+        save["definition"]["roles"]["triage"] = json!([by]);
+        save["expected_revision"] = json!(2);
+        save["dry_run"] = json!(true);
+        world.site.done("PUT", path, save).await;
     }
     world.site.close().await;
 }
@@ -1224,12 +1241,15 @@ async fn an_item_done_by_a_lane_waits_until_it_is_repinned_to_threads_pg() {
     assert!(world.quiet());
 
     let path = "/projects/code/pipeline";
-    let mut changed = world.site.get(path).await["pipeline"]["definition"].take();
+    let mut shown = world.site.get(path).await;
+    let offered = shown["options"]["roles"][0]["models"][0]["by"].take();
+    assert_eq!(offered, world::thread());
+    let mut changed = shown["pipeline"]["definition"].take();
     changed["pipeline"] = json!("threads");
     let mut save = json!({"definition": changed, "expected_revision": 1, "reason": "교체"});
     let refused = world.site.send("PUT", path, save.clone()).await;
     refused.refused(422, "pipeline_invalid");
-    save["definition"]["roles"]["writer"] = json!([world::thread()]);
+    save["definition"]["roles"]["writer"] = json!([offered]);
     world.site.done("PUT", path, save).await;
     let why = json!({"reason": "스레드로 잇는다"});
     world.site.done("POST", &format!("{item}/repin"), why).await;

@@ -1551,7 +1551,8 @@ async fn deployment_receipt_starts_the_verifier_without_a_coordinator_pg() {
     let server = world.serve(SOON);
     for _ in 0..5 {
         let turn = world.turn().await;
-        world.report(&turn, found(false)).await;
+        let report = found(false);
+        world.report_as("gpt-6.3-astra", &turn, report).await;
     }
     let agreed = |evals: &Value| evals[0]["payload"]["agreement"] == 1.0;
     world.until(evals, "evals", agreed).await;
