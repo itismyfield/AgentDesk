@@ -11,7 +11,7 @@ use crate::services::discord::turn_completion_events::subscribe_turn_completion_
 use crate::services::discord::turn_finalizer::TurnKey;
 use crate::services::discord::turn_finalizer::active_supply::port;
 use crate::services::discord::turn_finalizer::native_effects::NativeEffectPorts;
-use crate::services::discord::turn_finalizer::native_turn_test_support::{self, *};
+use crate::services::discord::turn_finalizer::test_support::native_turn::{self, *};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::HostKind;
 use crate::services::session_host::registry::session_core_rig_tests::FakeCore;
@@ -59,7 +59,7 @@ fn with_root_ports(shared: Arc<SharedData>) -> Arc<SharedData> {
 }
 
 fn b2b_shared(pool: Option<sqlx::PgPool>) -> Arc<SharedData> {
-    with_root_routes(native_turn_test_support::b2b_shared(pool))
+    with_root_routes(native_turn::b2b_shared(pool))
 }
 
 fn r3_boot(
@@ -68,9 +68,7 @@ fn r3_boot(
     pool: &sqlx::PgPool,
     generation: u64,
 ) -> Arc<SharedData> {
-    with_root_ports(native_turn_test_support::r3_boot(
-        runtime, singleton, pool, generation,
-    ))
+    with_root_ports(native_turn::r3_boot(runtime, singleton, pool, generation))
 }
 
 struct ReleasePublish(Arc<Gate>);
