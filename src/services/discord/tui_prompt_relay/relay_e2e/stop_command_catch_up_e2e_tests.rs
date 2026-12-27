@@ -73,6 +73,29 @@ async fn stop_before_a_dropped_question() -> (RelayE2eHarness, Arc<CancelToken>,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_interrupts_an_active_turn_when_remote_history_is_unavailable_pg() {
+    let mut database = None;
+    let harness = RelayE2eHarness::start_bound_on(async {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        database = Some(db);
+        pool
+    })
+    .await;
+    harness.register_channel_in_role_map();
+    let base = recent_snowflake_base();
+    let token = harness.hold_turn(base | 1).await;
+    harness.shared.pg_pool.as_ref().unwrap().close().await;
+    let result = harness.deliver_user_message(base | 2, "!stop").await;
+    assert!(
+        token.cancelled.load(Ordering::SeqCst),
+        "the active turn must stop even when remote history is unavailable: {result:?}"
+    );
+    result.unwrap();
+    database.unwrap().drop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_that_interrupts_a_turn_is_not_replayed_by_catch_up() {
     let (harness, token, [_, stop, missed]) = stop_before_a_dropped_question().await;
     stop_the_turn(&harness, &token, stop).await;
