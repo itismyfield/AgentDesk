@@ -2939,9 +2939,7 @@ fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
 #[tokio::test]
 async fn a_thread_turn_ends_as_its_parents_agent_unless_its_session_has_an_owner_pg() {
     use crate::db::agents::insert_agent_channels_for_tests;
-    use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::{
-        finish_unowned, turn_role,
-    };
+    use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::turn_role;
     use crate::services::observability::events::test_capture::capture_async;
 
     let fixture = CompletionFixture::new().await;
@@ -2957,8 +2955,8 @@ async fn a_thread_turn_ends_as_its_parents_agent_unless_its_session_has_an_owner
     let pool = &fixture.pool;
     insert_agent_channels_for_tests(pool, "parent-agent", None, None).await;
     insert_agent_channels_for_tests(pool, "session-owner", None, None).await;
-    let shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = fixture.shared(1);
+    let port = NativeEffectPorts::new(&shared);
     for (thread, owner, expected, settings) in [
         (parent + 1, None, "parent-agent", Some("parent-agent")),
         (parent + 2, Some("session-owner"), "session-owner", None),
@@ -2980,18 +2978,18 @@ async fn a_thread_turn_ends_as_its_parents_agent_unless_its_session_has_an_owner
         .execute(pool)
         .await
         .unwrap();
-        let mut run = b2b_context(thread, thread + 10);
-        run.session_key = Some(key.clone());
-        let ended = finish_unowned(
-            &shared,
-            &run,
-            None,
-            None,
-            chrono::Utc::now(),
-            Default::default(),
-            "done",
-        );
-        let ((), events) = capture_async(ended).await;
+        let (input, id, attempt_owner, _) = fixture
+            .primary(&shared, thread, |run| {
+                run.session_key = Some(key.clone());
+                run.logical_channel_id = Some(parent);
+                run.thread_id = Some(thread);
+            })
+            .await;
+        fixture
+            .commit(&attempt_owner, &id, &input, Some("done"))
+            .await;
+        let (ended, events) = capture_async(port.drive(&attempt_owner, &id)).await;
+        assert!(ended.unwrap());
         let agents: Vec<_> = events
             .iter()
             .filter(|event| event.event_type == "agent_quality_event")
@@ -3004,7 +3002,7 @@ async fn a_thread_turn_ends_as_its_parents_agent_unless_its_session_has_an_owner
             settings
         );
     }
-    drop(shared);
+    super::native_redesign_red::stop_shared(shared).await;
     drop(live);
     fixture.close().await;
 }

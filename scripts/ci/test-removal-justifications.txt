@@ -184,6 +184,7 @@ agentdesk services::discord::dl_recovery_engine_test_host::herdr_reader_tests::*
 agentdesk services::discord::dl_recovery_engine_test_host::herdr_server_replaced_dequeue_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 agentdesk services::discord::dl_turn_bridge_test_host::codex_stop_delivery_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
 agentdesk services::discord::dl_turn_bridge_test_host::herdr_stop_pane_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+agentdesk services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::a_turn_finished_without_its_start_in_memory_keeps_its_tokens_pg | removed | #9307 도달하지 않는 완료 함수의 직접 시험을 native_completion_after_restart_records_owned_metadata_once_pg에 통합했다. Claude와 Codex의 재시작 후 토큰, 기간, 스레드 귀속과 완료 기록 한 건을 확인한다.
 agentdesk services::discord::dl_turn_presence_test_host::cross_runtime_owners_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 agentdesk services::discord::dl_turn_presence_test_host::herdr_bound_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
 agentdesk services::discord::dl_turn_presence_test_host::legacy_divergence_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
