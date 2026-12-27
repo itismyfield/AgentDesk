@@ -21,6 +21,10 @@ pub(super) fn label(open: &Open, run: &Run) -> String {
     named(open, run, &format!("{} ", open.item.id))
 }
 
+pub(super) fn short_title(title: &str) -> String {
+    title.chars().take(TITLE_CHARS).collect()
+}
+
 fn named(open: &Open, run: &Run, item: &str) -> String {
     let stage = open.case.definition.stage(&run.stage_id);
     let stage = match stage {
@@ -37,7 +41,7 @@ fn named(open: &Open, run: &Run, item: &str) -> String {
         "" => String::new(),
         key => format!("[{key}]"),
     };
-    let name: String = open.item.title.chars().take(TITLE_CHARS).collect();
+    let name = short_title(&open.item.title);
     format!("{item}{stage}{key}{kind}: {name}")
 }
 

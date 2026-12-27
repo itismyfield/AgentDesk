@@ -45,9 +45,6 @@ use native_input::submit;
 mod acp_input;
 #[cfg(unix)]
 mod busy_source;
-#[cfg(unix)]
-mod busy_turn;
-#[cfg(unix)]
 pub(super) mod held_effects;
 #[cfg(unix)]
 #[path = "../intake_turn/owned_busy.rs"]
@@ -57,7 +54,6 @@ pub(in crate::services::discord) mod owned_busy;
 pub(super) struct Registration {
     native: Option<native_input::Producer>,
     mailbox: ChannelMailboxHandle,
-    execution: Execution,
     origin: InputOrigin,
     phase: target::Phase,
     attempt: serde_json::Value,
@@ -67,56 +63,35 @@ pub(super) struct Registration {
     author: String,
     name: String,
     clock: Clock,
-    until_done: Option<UntilDone>,
     observation: Option<BusyObservation>,
     recovery: super::start_failure::MissingRecovery,
 }
 
 #[cfg(unix)]
-pub(super) type UntilDone = Box<dyn FnOnce() -> Result<(), String> + Send>;
-
-#[cfg(unix)]
 impl Registration {
     pub(super) fn observed(
         mailbox: ChannelMailboxHandle,
-        kind: (&str, InputOrigin, bool),
-        at: (&TurnHost, &str, Option<(&str, Option<&str>)>),
-        original: &PendingQueueItem,
-        until_done: Option<UntilDone>,
-    ) -> Result<Self, Failure> {
-        Self::read_as(mailbox, kind, at, original, (until_done, None))
-    }
-
-    fn read_as(
-        mailbox: ChannelMailboxHandle,
         (provider, origin, busy): (&str, InputOrigin, bool),
-        (host, _session, live): (&TurnHost, &str, Option<(&str, Option<&str>)>),
+        (host, live): (&TurnHost, Option<(&str, &str)>),
         original: &PendingQueueItem,
-        (until_done, _read): (Option<UntilDone>, Option<bool>),
     ) -> Result<Self, Failure> {
         let pane = match host {
             TurnHost::Hosted(plan) => bound_pane(plan),
             _ => None,
         };
-        let alive = pane.is_some();
-        let phase = match (alive, busy) {
-            (false, _) => target::Phase::Absent,
-            (true, true) => target::Phase::Busy,
-            (true, false) => target::Phase::Idle,
+        let (phase, target) = match &pane {
+            None => (target::Phase::Absent, Value::Null),
+            Some((_, _, target)) if busy => (target::Phase::Busy, target.clone()),
+            Some((_, _, target)) => (target::Phase::Idle, target.clone()),
         };
-        let target = match (&pane, phase) {
-            (_, target::Phase::Absent) => Value::Null,
-            (Some((_, _, target)), _) => target.clone(),
-            (None, _) => return Err(unobserved()),
-        };
-        let source = match live.filter(|_| phase != target::Phase::Absent) {
-            Some((path, Some(session_id))) => {
+        let source = match live.filter(|_| pane.is_some()) {
+            Some((path, session_id)) => {
                 use std::os::unix::fs::MetadataExt;
                 let meta = std::fs::metadata(path).map_err(|error| error.to_string())?;
                 json!({"kind":"existing","session_id":session_id,"transcript":path,
                     "file":[meta.dev(), meta.ino()],"offset":meta.len()})
             }
-            _ => json!({"kind":"pre_source","expected_session_id":null,
+            None => json!({"kind":"pre_source","expected_session_id":null,
                 "expected_transcript":null,"binding_watermark":null}),
         };
         let sources = match original.source_message_ids.as_slice() {
@@ -126,7 +101,6 @@ impl Registration {
         Ok(Self {
             native: None,
             mailbox,
-            execution: Execution::LocalTui,
             origin,
             phase,
             attempt: json!({"nonce":busy_inject::fresh_nonce(),"provider":provider,
@@ -137,7 +111,6 @@ impl Registration {
             author: original.author_id.to_string(),
             name: format!("discord:{}", original.author_id),
             clock: std::sync::Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64),
-            until_done,
             observation: None,
             recovery: Default::default(),
         })
@@ -263,19 +236,6 @@ pub(in crate::services::discord) fn owner_drive(
             let synthetic = !channel_input(origin, kept.as_ref());
             let relayed = uses_relay(&provider, channel);
             let shared = runtime.as_ref();
-            let handoff = match origin {
-                _ if !synthetic
-                    && shared.is_some_and(|data| {
-                        data.channel_restart_recovery_pending(ChannelId::new(channel))
-                    }) =>
-                {
-                    Err(Failure::veto(NoKey::new(
-                        Cause::RestartRecovery,
-                        "restart_recovery",
-                    )))
-                }
-                _ => Ok(()),
-            };
             let handed = |front| {
                 let hand = |front| async {
                     if relayed && let Some(shared) = shared {
@@ -285,10 +245,18 @@ pub(in crate::services::discord) fn owner_drive(
                 };
                 decision_drain::hand_front(pool.as_ref(), &mailbox, kept.as_ref(), front, hand)
             };
-            let result = match handoff {
-                Err(error) => Err(error),
-                Ok(_) if relayed => handed(front).await,
-                Ok(_) => match mailbox.has_active_turn().await {
+            let result = if !synthetic
+                && shared.is_some_and(|data| {
+                    data.channel_restart_recovery_pending(ChannelId::new(channel))
+                }) {
+                Err(Failure::veto(NoKey::new(
+                    Cause::RestartRecovery,
+                    "restart_recovery",
+                )))
+            } else if relayed {
+                handed(front).await
+            } else {
+                match mailbox.has_active_turn().await {
                     Ok(active) => {
                         let running = if active {
                             Some(
@@ -340,7 +308,7 @@ pub(in crate::services::discord) fn owner_drive(
                         }
                     }
                     Err(unreachable) => Err(format!("{unreachable:?}").into()),
-                },
+                }
             };
             #[cfg(any(test, feature = "test-support"))]
             owned_busy::note_drive_result(channel, &result.clone().map_err(String::from));
@@ -378,7 +346,6 @@ pub(in crate::services::discord) fn owner_drive(
     let settled: Option<Owed> = drains.map(|pool| {
         let settled: Owed = std::sync::Arc::new(move || {
             let (pool, (mailbox, provider)) = (pool.clone(), owed.clone());
-            #[cfg(unix)]
             if let Some(shared) = &notice_runtime {
                 let restart = crate::services::discord::commands::effort_restart::kick;
                 restart(shared, ChannelId::new(channel));
@@ -420,27 +387,6 @@ async fn front_context(
         }
         None => Ok(None),
     }
-}
-
-#[cfg(all(unix, any(test, feature = "test-support")))]
-pub(in crate::services::discord) async fn hand_busy(
-    (mailbox, pool): (ChannelMailboxHandle, Option<sqlx::PgPool>),
-    provider: ProviderKind,
-    (channel, front): (u64, Front),
-    runtime: Option<Shared>,
-) -> Attempt {
-    let kept = front_context(&mailbox, &front).await?;
-    let origin = InputOrigin::from_context(kept.as_ref());
-    let target = busy_target(
-        runtime.as_ref(),
-        &mailbox,
-        &provider,
-        channel,
-        &front,
-        kept.as_ref(),
-    )
-    .await?;
-    hand_running((mailbox, pool, provider, runtime), target, (front, origin)).await
 }
 
 #[cfg(unix)]
@@ -523,38 +469,15 @@ async fn hand_running(
         channel,
         session,
         key,
-        token,
+        token: expected,
     } = target;
     let host =
         crate::services::turn_host::for_turn(pool.as_ref(), &provider, channel, key.as_deref())
             .await;
-    let live = match &host {
-        TurnHost::Hosted(_) => busy_source::bound_codex_hosted(&provider, &host, &session),
-        _ => return Err(unobserved()),
-    };
-    submit_busy_front(
-        (mailbox, pool, provider, runtime),
-        (channel, session, host),
-        (front, origin),
-        live,
-        token,
-    )
-    .await
-}
-
-#[cfg(unix)]
-async fn submit_busy_front(
-    (mailbox, pool, provider, runtime): (
-        ChannelMailboxHandle,
-        Option<sqlx::PgPool>,
-        ProviderKind,
-        Option<Shared>,
-    ),
-    (channel, session, host): (u64, String, TurnHost),
-    (front, origin): (Front, InputOrigin),
-    live: Option<(String, Option<String>)>,
-    expected: Option<Arc<CancelToken>>,
-) -> Attempt {
+    if !matches!(host, TurnHost::Hosted(_)) {
+        return Err(unobserved());
+    }
+    let live = busy_source::bound_codex_hosted(&provider, &host, &session);
     let observed = owned_busy::running(
         runtime.as_ref(),
         &mailbox,
@@ -565,12 +488,12 @@ async fn submit_busy_front(
     .await?;
     let live = live
         .as_ref()
-        .map(|(path, native)| (path.as_str(), native.as_deref()));
-    let at = (&host, session.as_str(), live);
+        .map(|(path, native)| (path.as_str(), native.as_str()));
+    let at = (&host, live);
     let kind = (provider.as_str(), origin, true);
     let owner = observed
         .map(Ok)
-        .unwrap_or_else(|| Registration::observed(mailbox.clone(), kind, at, &front.1, None))
+        .unwrap_or_else(|| Registration::observed(mailbox.clone(), kind, at, &front.1))
         .map_err(|error| {
             if error.proof().no_key() {
                 error
@@ -692,15 +615,27 @@ async fn paste_busy(
             let _ = settled.send(Err(refusal.clone()));
             return Err(refusal);
         }
-        let turn = busy_turn::build(
-            pool.as_ref(),
-            runtime.as_ref(),
-            &provider,
-            &payload,
-            &session,
-            &host,
-            channel,
-        );
+        let turn = StreamingTurn {
+            native_context: None,
+            pool: pool.as_ref(),
+            shared: runtime.as_ref(),
+            provider: &provider,
+            prompt: &payload,
+            session_id: None,
+            working_dir: "",
+            system_prompt: None,
+            allowed_tools: &[],
+            cancel: Arc::new(CancelToken::new()),
+            tmux_session_name: Some(&session),
+            session_key: None,
+            host: &host,
+            channel_id: channel,
+            model: None,
+            native_fast_mode: None,
+            effort: None,
+            compact_token_limit: None,
+            force_fresh: false,
+        };
         execute_front(
             turn,
             std::sync::mpsc::channel().0,
@@ -937,22 +872,9 @@ pub(in crate::services::discord) async fn recover(shared: &Shared, channel: Chan
 
 #[cfg(unix)]
 mod pending_attached;
-#[cfg(all(unix, test))]
-pub(super) use pending_attached::admits as admits_lineage;
 #[cfg(unix)]
 #[path = "owner_input_start_wait.rs"]
 mod start_wait;
-
-#[cfg(all(unix, test))]
-impl super::OwnerTurn {
-    pub(super) async fn recover_dead_for_test(
-        shared: &Shared,
-        channel: ChannelId,
-        context: &serde_json::Value,
-    ) {
-        let _ = start_wait::recover_dead(shared, channel, context, &Default::default()).await;
-    }
-}
 
 pub(in crate::services::discord) fn start_idle(
     shared: Shared,
@@ -1364,8 +1286,6 @@ mod root_recovery_probe;
 pub(in crate::services::discord) use root_recovery_probe::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe, install_root_recovery_launch,
 };
-#[cfg(all(unix, test))]
-pub(in crate::services::discord) use tests::idle::claimed_root_recovery_launch;
 
 #[cfg(unix)]
 pub(super) fn execute_owned(
@@ -1401,7 +1321,6 @@ pub(super) fn execute_owned(
         let _ = settled.send(Err(error.clone()));
         return Err(error);
     }
-    let session = turn.tmux_session_name.unwrap_or_default();
     let registered = owned_busy::late(
         &turn,
         (origin, late.own_turn),
@@ -1409,13 +1328,7 @@ pub(super) fn execute_owned(
         claim.front(),
         || {
             let kind = (turn.provider.as_str(), origin, false);
-            Registration::observed(
-                mailbox.clone(),
-                kind,
-                (turn.host, session, None),
-                &claim.front().1,
-                None,
-            )
+            Registration::observed(mailbox.clone(), kind, (turn.host, None), &claim.front().1)
         },
     );
     let as_restart = crate::services::codex::hosted_turn::restart_intent::scope;
@@ -1437,8 +1350,8 @@ pub(super) type Settled = tokio::sync::oneshot::Sender<Attempt>;
 pub(super) type Reply = std::sync::Arc<dyn Fn(&Attempt) + Send + Sync>;
 
 #[cfg(unix)]
-fn reply_once(settled: Option<Settled>) -> Reply {
-    let slot = Mutex::new(settled);
+fn reply_once(settled: Settled) -> Reply {
+    let slot = Mutex::new(Some(settled));
     std::sync::Arc::new(move |result| {
         if let Some(settled) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = settled.send(result.clone());
@@ -1446,18 +1359,8 @@ fn reply_once(settled: Option<Settled>) -> Reply {
     })
 }
 
-#[cfg(all(unix, any(test, feature = "test-support")))]
-static REGISTERED: Mutex<Vec<(u64, Registration)>> = Mutex::new(Vec::new());
-
-#[cfg(all(unix, any(test, feature = "test-support")))]
-fn register(channel: u64, registration: Registration) {
-    let mut registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
-    registered.retain(|(id, _)| *id != channel);
-    registered.push((channel, registration));
-}
-
 #[cfg(unix)]
-pub(super) enum Taken {
+enum Taken {
     Done(Attempt),
     Launch(Launch),
 }
@@ -1500,18 +1403,6 @@ impl Launch {
     }
 }
 
-#[cfg(all(unix, any(test, feature = "test-support")))]
-pub(super) fn take(turn: &StreamingTurn<'_>) -> Option<Taken> {
-    let registration = {
-        let mut registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
-        let at = registered
-            .iter()
-            .position(|(id, _)| *id == turn.channel_id)?;
-        registered.remove(at).1
-    };
-    take_owned(turn, None, registration, reply_once(None))
-}
-
 #[cfg(unix)]
 pub(super) fn execute_front<'a>(
     turn: StreamingTurn<'a>,
@@ -1528,12 +1419,12 @@ pub(super) fn execute_front<'a>(
     if owner.native.is_none() {
         owner.native = native_input::for_front(&turn, &claim, false);
     }
-    let reply = reply_once(Some(settled));
+    let reply = reply_once(settled);
     let failure = super::start_failure::Failure::claimed(&owner.mailbox, &claim)
         .with_recovery(owner.recovery.clone());
     let context = turn.clone();
     let inside = failure.guard_reply(reply.clone(), turn.cancel.clone());
-    let (result, pending) = match take_owned(&turn, Some(claim), owner, inside) {
+    let (result, pending) = match take_owned(&turn, claim, owner, inside) {
         Some(Taken::Done(result)) => (result, None),
         Some(Taken::Launch(launch)) => launch.finish(|| drive(turn, sender)),
         None => (Err(Failure::before_key("not_owned")), None),
@@ -1546,8 +1437,8 @@ pub(super) fn execute_front<'a>(
 #[cfg(unix)]
 fn take_owned(
     turn: &StreamingTurn<'_>,
-    front: Option<FrontClaim>,
-    mut registration: Registration,
+    front: FrontClaim,
+    registration: Registration,
     reply: Reply,
 ) -> Option<Taken> {
     match turn.host {
@@ -1556,15 +1447,20 @@ fn take_owned(
         TurnHost::Refused(refusal) => return Some(Taken::Done(Err(refusal.to_string().into()))),
     }
     let route = target::route(
-        registration.execution,
+        Execution::LocalTui,
         registration.origin,
         turn.provider.as_str(),
         registration.phase,
     )?;
-    if let Some(wanted) = handed_over(route, turn.provider.as_str()) {
+    let handed_over = match route {
+        target::Route::Cold => Some(scope::Lineage::Created),
+        target::Route::HostedIdle => Some(scope::Lineage::Existing),
+        _ => None,
+    };
+    if let Some(wanted) = handed_over {
         let owner = turn.tmux_session_name.map(str::to_owned);
-        let seed = (front.as_ref()).filter(|_| registration.origin == InputOrigin::RestartSeed);
-        let seed = seed.map(|claim| restart_seed::successor(&registration.mailbox, claim));
+        let seed = (registration.origin == InputOrigin::RestartSeed)
+            .then(|| restart_seed::successor(&registration.mailbox, &front));
         let attempted = LaunchAttempt::default();
         let hook = created(
             registration,
@@ -1578,18 +1474,6 @@ fn take_owned(
         }
         return Some(Taken::Launch(Launch { guard, attempted }));
     }
-    let idle = matches!(route, target::Route::HostedIdle);
-    let until_done = match (idle, registration.until_done.take()) {
-        (true, None) => {
-            return Some(Taken::Done(Err(Failure::veto(NoKey::new(
-                Cause::IdleUnobserved,
-                "idle_unobserved",
-            )))));
-        }
-        (_, until_done) => until_done,
-    };
-    let gate =
-        matches!(route, target::Route::ClaudeBusy).then(|| turn.cancel.native_stop.first_key());
     let busy = matches!(
         route,
         target::Route::ClaudeBusy | target::Route::CodexHostedBusy
@@ -1597,16 +1481,10 @@ fn take_owned(
     if busy {
         crate::logging::intake_timing::note_busy();
     }
-    let originals: Vec<_> = front
-        .as_ref()
-        .map(|claim| {
-            std::iter::once(claim.front().1.clone())
-                .chain(claim.followers().iter().cloned())
-                .collect()
-        })
-        .unwrap_or_default();
-    let fallback = registration.sources.clone();
-    let owned_person = front.is_some() && registration.origin.is_person();
+    let originals: Vec<_> = std::iter::once(front.front().1.clone())
+        .chain(front.followers().iter().cloned())
+        .collect();
+    let owned_person = registration.origin.is_person();
     let result = run(turn, route, registration, front);
     if busy
         && let Some(shared) = turn.shared
@@ -1618,31 +1496,12 @@ fn take_owned(
             turn.provider,
             ChannelId::new(turn.channel_id),
             &originals,
-            &fallback,
+            &[],
             &result,
         ));
     }
     reply(&result);
-    let result = match (result, until_done) {
-        (Ok(()), Some(until_done)) => until_done().map_err(Failure::from),
-        (Err(error), Some(until_done))
-            if !error.proof().surely_unsent()
-                && !gate.as_ref().is_some_and(|gate| gate.stopped_before_key()) =>
-        {
-            until_done().map_err(Failure::from).and(Err(error))
-        }
-        (result, _) => result,
-    };
     Some(Taken::Done(result))
-}
-
-#[cfg(unix)]
-fn handed_over(route: target::Route, provider: &str) -> Option<scope::Lineage> {
-    match (route, provider) {
-        (target::Route::Cold, "claude" | "codex") => Some(scope::Lineage::Created),
-        (target::Route::HostedIdle, "claude" | "codex") => Some(scope::Lineage::Existing),
-        _ => None,
-    }
 }
 
 #[cfg(unix)]
@@ -1650,7 +1509,7 @@ fn created(
     r: Registration,
     frame: String,
     (wanted, owner): (scope::Lineage, Option<String>),
-    (front, reply, attempted): (Option<FrontClaim>, Reply, LaunchAttempt),
+    (front, reply, attempted): (FrontClaim, Reply, LaunchAttempt),
 ) -> scope::LaunchHook {
     Box::new(move |lineage, target, source, writer, submit_created| {
         let attempt = || {
@@ -1671,7 +1530,7 @@ fn created(
                 attempt,
             };
             let leaf = effect::created(submit_created, writer);
-            let result = submit((&r.mailbox, r.clock), front, prepared, leaf, r.native);
+            let result = submit((&r.mailbox, r.clock), Some(front), prepared, leaf, r.native);
             reply(&result);
             result
         };
@@ -1686,7 +1545,7 @@ fn run(
     turn: &StreamingTurn<'_>,
     route: target::Route,
     r: Registration,
-    front: Option<FrontClaim>,
+    front: FrontClaim,
 ) -> Attempt {
     let nonce = r.attempt["nonce"].as_str().unwrap_or_default().to_string();
     let session = || {
@@ -1701,7 +1560,7 @@ fn run(
                     turn.pool,
                     turn.host,
                     r.mailbox.clone(),
-                    front.as_ref().map(FrontClaim::front),
+                    front.front(),
                 ),
                 operation: r
                     .observation
@@ -1755,8 +1614,9 @@ fn run(
             .leaf();
             (frame, leaf)
         }
-        target::Route::Cold => return Err(Failure::before_key("cold_launch_unowned")),
-        target::Route::HostedIdle => return Err(Failure::before_key("idle_unowned")),
+        target::Route::Cold | target::Route::HostedIdle => {
+            return Err(Failure::before_key("cold_launch_unowned"));
+        }
         target::Route::Held(cause) => return Err(Failure::veto(target::held(cause))),
     };
     let prepared = PreparedPayload {
@@ -1764,7 +1624,7 @@ fn run(
         sources: r.sources,
         attempt: r.attempt,
     };
-    submit((&r.mailbox, r.clock), front, prepared, leaf, r.native)
+    submit((&r.mailbox, r.clock), Some(front), prepared, leaf, r.native)
 }
 
 #[cfg(all(unix, test))]

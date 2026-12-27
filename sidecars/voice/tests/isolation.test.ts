@@ -74,9 +74,11 @@ test('voice_kill_keeps_text and voice_gateway_failure_isolated', { timeout: 1000
       let data = ''
       for await (const chunk of req) data += chunk
       const body = JSON.parse(data)
-      accepted.resolve(body.content)
-      await complete.promise
-      answers.push('조사 완료')
+      if (body.bot === 'command') {
+        accepted.resolve(body.content)
+        await complete.promise
+        answers.push('조사 완료')
+      }
     }
     res.end(JSON.stringify(answers))
   })

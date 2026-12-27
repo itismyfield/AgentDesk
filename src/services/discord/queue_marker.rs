@@ -14,20 +14,6 @@ fn effective_queued_generation(shared: &SharedData, generation: u64) -> u64 {
     }
 }
 
-pub async fn note_added_current(
-    shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    emoji: char,
-    source: &'static str,
-) -> bool {
-    turn_view_reconciler::note_intake_queue_marker_added_current(
-        shared, http, channel_id, message_id, emoji, source,
-    )
-    .await
-}
-
 pub async fn note_added_queued_generation(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
@@ -42,20 +28,6 @@ pub async fn note_added_queued_generation(
         shared, http, channel_id, message_id, generation, emoji, source,
     )
     .await
-}
-
-pub async fn note_removed_current(
-    shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    emoji: char,
-    source: &'static str,
-) {
-    turn_view_reconciler::note_intake_queue_marker_removed_current(
-        shared, http, channel_id, message_id, emoji, source,
-    )
-    .await;
 }
 
 pub async fn note_exit_feedback_added(
@@ -127,14 +99,13 @@ pub(in crate::services::discord) async fn drain_queue_exit_markers(
 ) {
     for event in queue_exit_events {
         let source_generations = event.intervention.source_message_queued_generations();
-        let is_standalone = source_generations.len() <= 1;
         for source_generation in &source_generations {
-            for emoji in queue_reactions::drain_reactions_for_queue_exit(is_standalone) {
+            for emoji in queue_reactions::QUEUE_PENDING_REACTION_EMOJIS {
                 note_removed_via_shared_generation(
                     shared,
                     channel_id,
                     source_generation.message_id,
-                    *emoji,
+                    emoji,
                     source_generation.queued_generation,
                     "queue_exit_feedback",
                 )

@@ -314,21 +314,6 @@ impl Failure {
                 super::owner_input::wake(&shared, channel);
             });
         }
-        #[cfg(any(test, feature = "test-support"))]
-        if decision.is_some() {
-            let gate = {
-                let mut slot = COMMIT_GATE.lock().unwrap();
-                if slot.as_ref().is_some_and(|(id, _, _)| *id == channel.get()) {
-                    slot.take()
-                } else {
-                    None
-                }
-            };
-            if let Some((_, entered, release)) = gate {
-                let _ = entered.send(());
-                release.await.expect("release committed start failure");
-            }
-        }
         Ok(decision)
     }
     pub(super) fn finish_attempt(
@@ -368,7 +353,7 @@ impl Failure {
             && !stopped
             && let Some((cause, read)) = pending
         {
-            self.wait_for_retry(turn.channel_id, cause, Some(read));
+            self.wait_for_retry(turn.channel_id, cause, read);
         }
         if stopped || unsent {
             let cleanup =
@@ -419,7 +404,7 @@ impl Failure {
             .is_ok()
     }
 
-    fn wait_for_retry(&self, channel: u64, cause: RetryWaitCause, read: Option<CauseRead>) {
+    fn wait_for_retry(&self, channel: u64, cause: RetryWaitCause, read: CauseRead) {
         let (front, number) = (self.front.clone(), self.number);
         let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
         let entered = self.mailbox.v2_request(move |slot| {
@@ -428,10 +413,8 @@ impl Failure {
         });
         match tokio::runtime::Handle::current().block_on(entered) {
             Ok(Some(wait_seq)) => {
-                if let Some(read) = read {
-                    let (mailbox, message) = (self.mailbox.clone(), self.front.1.message_id);
-                    held_watch::arm(channel, released(mailbox, message, wait_seq, read));
-                }
+                let (mailbox, message) = (self.mailbox.clone(), self.front.1.message_id);
+                held_watch::arm(channel, released(mailbox, message, wait_seq, read));
             }
             Ok(None) => {}
             Err(error) => tracing::warn!(channel_id = channel, %error, "retry wait not recorded"),
@@ -482,45 +465,11 @@ pub(super) fn run(
             _ => unreachable!(),
         },
     };
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        let gate = {
-            let mut slot = BRIDGE_GATE.lock().unwrap();
-            if slot
-                .as_ref()
-                .is_some_and(|(id, _, _)| *id == context.channel_id)
-            {
-                slot.take()
-            } else {
-                None
-            }
-        };
-        if let Some((_, entered, release)) = gate {
-            let _ = entered.send(());
-            tokio::runtime::Handle::current()
-                .block_on(release)
-                .expect("release producer bridge frame");
-        }
-    }
     failure
         .expect("owner failure context")
         .finish_attempt(&context, result, None)
         .map_err(String::from)
 }
-
-#[cfg(any(test, feature = "test-support"))]
-type CommitGate = (
-    u64,
-    tokio::sync::oneshot::Sender<()>,
-    tokio::sync::oneshot::Receiver<()>,
-);
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) static COMMIT_GATE: std::sync::Mutex<Option<CommitGate>> =
-    std::sync::Mutex::new(None);
-
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) static BRIDGE_GATE: std::sync::Mutex<Option<CommitGate>> =
-    std::sync::Mutex::new(None);
 
 #[cfg(all(test, unix))]
 #[path = "start_failure_state_tests.rs"]

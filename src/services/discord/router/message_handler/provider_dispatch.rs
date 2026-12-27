@@ -10,8 +10,6 @@ pub(in crate::services::discord) mod start_failure;
 use crate::services::turn_host::recheck_cold_dispatch;
 #[cfg(unix)]
 pub(in crate::services::discord) use owner_input::admit_start as owner_admit_start;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) use owner_input::hand_busy;
 pub(in crate::services::discord) use owner_input::{
     OwnerTurn, recover as owner_recover, wake as owner_wake,
 };
@@ -147,14 +145,6 @@ fn execute_inner(
     if let Some(owner) = owner {
         owner.defer_before_submit("recorded input cannot run through terminal dispatch");
         return Err("recorded input requires an ACP handoff".into());
-    }
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    match owner_input::take(&turn) {
-        Some(owner_input::Taken::Done(result)) => return result,
-        Some(owner_input::Taken::Launch(launch)) => {
-            return launch.finish(|| drive(turn, sender)).0;
-        }
-        None => {}
     }
     drive(turn, sender).map_err(Into::into)
 }

@@ -607,16 +607,12 @@ impl Handoff {
         let completed = finish_live_recorded(live, &plan, &self.port, &leases, &projection)
             .await
             .map_err(|error| Internal(format!("{error:?}")))?;
-        delivery_result(completed).map_err(Internal)?;
+        if !completed {
+            return Err(Internal(
+                "agy terminal delivery awaits custody recovery".into(),
+            ));
+        }
         Ok(IntakeExecution::Executed)
-    }
-}
-
-fn delivery_result(completed: bool) -> Result<(), String> {
-    if completed {
-        Ok(())
-    } else {
-        Err("agy terminal delivery awaits custody recovery".into())
     }
 }
 
@@ -631,15 +627,6 @@ mod tests {
     use crate::services::tui_o::ownership;
     use crate::services::tui_o::writer::agy_delivery::{custody_open, finish_recorded};
     use std::sync::atomic::Ordering;
-
-    #[test]
-    fn recorded_handoff_does_not_report_held_delivery_as_complete() {
-        assert!(delivery_result(true).is_ok());
-        assert_eq!(
-            delivery_result(false),
-            Err("agy terminal delivery awaits custody recovery".into()),
-        );
-    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {

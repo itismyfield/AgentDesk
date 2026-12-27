@@ -316,6 +316,7 @@ pub(super) async fn find_terminal_delivery_pg(
         return Ok(None);
     };
     let channel_id = db_id(scope.channel_id, "channel_id")?;
+    let card_identity = (channel_id, scope, fingerprint);
     let mut transaction = pool
         .begin()
         .await
@@ -375,23 +376,7 @@ pub(super) async fn find_terminal_delivery_pg(
             };
             let delivered_fingerprint: Option<String> = card.get("terminal_delivery_fingerprint");
             if delivered_fingerprint.is_none() {
-                sqlx::query(
-                    "UPDATE task_notification_card_state
-                     SET terminal_delivery_fingerprint = $6, updated_at = NOW()
-                     WHERE channel_id = $1 AND provider = $2
-                       AND session_key = $3 AND event_key = $4
-                       AND discord_message_id = $5
-                       AND terminal_delivery_fingerprint IS NULL",
-                )
-                .bind(channel_id)
-                .bind(&scope.provider)
-                .bind(card.get::<String, _>("session_key"))
-                .bind(card.get::<String, _>("event_key"))
-                .bind(card.get::<i64, _>("discord_message_id"))
-                .bind(fingerprint)
-                .execute(&mut *transaction)
-                .await
-                .map_err(|error| format!("backfill semantic card fingerprint: {error}"))?;
+                backfill_card(&mut *transaction, card_identity, &card).await?;
             }
             sqlx::query(
                 "INSERT INTO task_notification_terminal_delivery
@@ -441,23 +426,7 @@ pub(super) async fn find_terminal_delivery_pg(
         .execute(&mut *transaction)
         .await
         .map_err(|error| format!("backfill terminal delivery fingerprint: {error}"))?;
-        sqlx::query(
-            "UPDATE task_notification_card_state
-             SET terminal_delivery_fingerprint = $6, updated_at = NOW()
-             WHERE channel_id = $1 AND provider = $2
-               AND session_key = $3 AND event_key = $4
-               AND discord_message_id = $5
-               AND terminal_delivery_fingerprint IS NULL",
-        )
-        .bind(channel_id)
-        .bind(&scope.provider)
-        .bind(delivered.get::<String, _>("session_key"))
-        .bind(delivered.get::<String, _>("event_key"))
-        .bind(delivered.get::<i64, _>("discord_message_id"))
-        .bind(fingerprint)
-        .execute(&mut *transaction)
-        .await
-        .map_err(|error| format!("backfill semantic card fingerprint: {error}"))?;
+        backfill_card(&mut *transaction, card_identity, &delivered).await?;
     }
     let message_id = message_id(Some(delivered.get("discord_message_id")))?;
     let bot_key: String = delivered.get("bot_key");
@@ -466,4 +435,29 @@ pub(super) async fn find_terminal_delivery_pg(
         .await
         .map_err(|error| format!("commit terminal delivery lookup: {error}"))?;
     Ok(Some((message_id, bot_key)))
+}
+
+async fn backfill_card(
+    transaction: &mut sqlx::PgConnection,
+    (channel_id, scope, fingerprint): (i64, &TaskCardScope, &str),
+    card: &sqlx::postgres::PgRow,
+) -> Result<(), String> {
+    sqlx::query(
+        "UPDATE task_notification_card_state
+         SET terminal_delivery_fingerprint = $6, updated_at = NOW()
+         WHERE channel_id = $1 AND provider = $2
+           AND session_key = $3 AND event_key = $4
+           AND discord_message_id = $5
+           AND terminal_delivery_fingerprint IS NULL",
+    )
+    .bind(channel_id)
+    .bind(&scope.provider)
+    .bind(card.get::<String, _>("session_key"))
+    .bind(card.get::<String, _>("event_key"))
+    .bind(card.get::<i64, _>("discord_message_id"))
+    .bind(fingerprint)
+    .execute(transaction)
+    .await
+    .map_err(|error| format!("backfill semantic card fingerprint: {error}"))
+    .map(drop)
 }

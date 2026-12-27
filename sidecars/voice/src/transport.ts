@@ -17,7 +17,7 @@ async function* chunks(response: Response, limit: number) {
 }
 
 async function* events(response: Response): AsyncGenerator<InteractionEvent> {
-  if (!response.ok) { await response.body?.cancel(); yield { type: 'error', status: response.status }; return }
+  if (!response.ok) { await response.body?.cancel(); yield { type: 'error', status: response.status, rejected: response.status === 429 }; return }
   if (!response.headers.get('content-type')?.startsWith('text/event-stream')) throw new Error('invalid voice stream')
   let pending = ''
   const steps = new Map<number, string>()

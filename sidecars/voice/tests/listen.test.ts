@@ -148,7 +148,24 @@ test('voice_unfinished_turn_is_not_lost_after_silence', async t => {
   t.mock.timers.tick(2000)
   await setImmediate()
   assert.deepEqual(f.local.sort(), ['guest/작업 42 확인', 'owner/작업 42 확인'])
-  assert.deepEqual(f.output, ['되묻기'])
+  assert.deepEqual(f.external, ['작업 42 확인'])
+  assert.deepEqual(f.output, ['작업 42 확인/작업'])
+})
+
+test('voice_unfinished_turn_with_continuation_classifies_only_the_joined_text', async t => {
+  const f = await room(t, {
+    end: async () => false,
+    transcribe: async pcm => draft(pcm.length === 1280 ? '다 이어진 요청' : '일부분'),
+  })
+  await f.say()
+  assert.deepEqual(f.external, [])
+  await f.say()
+  assert.deepEqual(f.external, [])
+  t.mock.timers.tick(2000)
+  await setImmediate()
+  assert.deepEqual(f.local, ['owner/다 이어진 요청'])
+  assert.deepEqual(f.external, ['다 이어진 요청'])
+  assert.deepEqual(f.output, ['다 이어진 요청/작업'])
 })
 
 test('voice_classification_failure_keeps_local_record', async t => {

@@ -136,8 +136,8 @@ export function listen<T>(owner: string, hooks: {
       if (!result) return
       hooks.record(result.turn)
       if (!isOwner) return
-      if (incomplete || !result.intent) return hooks.clarify(result.turn)
-      const intent = await result.intent
+      if (!result.intent && result.turn.confidence !== null && !(result.turn.confidence >= 0.8)) return hooks.clarify(result.turn)
+      const intent = await (result.intent ?? classify(result.turn))
       if (!current()) return
       if (intent === null) return hooks.failed()
       hooks.accept(result.turn, intent)
