@@ -5,12 +5,12 @@ use super::readiness::permission_asked;
 use super::warm_followup::evidence;
 use crate::services::claude_tui::host_input::HostedPane;
 use crate::services::session_host::HostError;
-use crate::services::session_host::model::BlockedKind;
+use crate::services::session_host::model::{BlockedKind, Osc7501Record};
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 
 pub trait CodexPane: HostedPane {
     fn nonce(&self) -> &str;
-    fn blocked_on(&self) -> Result<Option<BlockedKind>, HostError>;
+    fn blocked_on(&self) -> Result<Option<Osc7501Record>, HostError>;
     fn asks_approval(&self) -> Result<bool, HostError> {
         Ok(self.blocked_on()?.is_some())
     }
@@ -20,7 +20,11 @@ pub trait CodexPane: HostedPane {
             Err(_) => Err(Veto::PaneUnavailable),
             Ok(_) if permission_asked(rollout, self.nonce()) => Err(Veto::Modal),
             Ok(None) => Ok(()),
-            Ok(Some(BlockedKind::Question)) if skips_approvals(self.nonce()) => Ok(()),
+            Ok(Some(report))
+                if report.kind == Some(BlockedKind::Question) && skips_approvals(self.nonce()) =>
+            {
+                Ok(())
+            }
             Ok(Some(_)) => Err(Veto::Modal),
         }
     }
