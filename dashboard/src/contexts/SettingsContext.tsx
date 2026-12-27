@@ -1,16 +1,11 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { CompanySettings, DashboardStats } from "../types";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import type { CompanySettings } from "../types";
 import { I18nProvider, LANGUAGE_STORAGE_KEY, type UiLanguage } from "../i18n";
 import { writeLocalStorageValue } from "../lib/useLocalStorage";
-import * as api from "../api/client";
 
 interface SettingsContextValue {
   settings: CompanySettings;
   setSettings: React.Dispatch<React.SetStateAction<CompanySettings>>;
-  stats: DashboardStats | null;
-  initialStatsPending?: boolean;
-  refreshStats: () => void;
-  refreshingStats: boolean;
   isKo: boolean;
   locale: UiLanguage;
   tr: (ko: string, en: string) => string;
@@ -20,31 +15,11 @@ const SettingsContext = createContext<SettingsContextValue | null>(null);
 
 interface SettingsProviderProps {
   initialSettings: CompanySettings;
-  initialStats: DashboardStats | null;
-  initialStatsPending?: boolean;
   children: ReactNode;
 }
 
-export function SettingsProvider({ initialSettings, initialStats, initialStatsPending = false, children }: SettingsProviderProps) {
+export function SettingsProvider({ initialSettings, children }: SettingsProviderProps) {
   const [settings, setSettings] = useState<CompanySettings>(initialSettings);
-  const [stats, setStats] = useState<DashboardStats | null>(initialStats);
-
-  const [refreshingStats, setRefreshingStats] = useState(false);
-  const statsRead = useRef(0);
-
-  useEffect(() => {
-    if (initialStats !== null && statsRead.current === 0) {
-      setStats((prev) => prev ?? initialStats);
-    }
-  }, [initialStats]);
-  const refreshStats = useCallback(() => {
-    const read = ++statsRead.current;
-    setRefreshingStats(true);
-    api.getStats()
-      .then((next) => { if (read === statsRead.current) setStats(next); })
-      .catch(() => {})
-      .finally(() => { if (read === statsRead.current) setRefreshingStats(false); });
-  }, []);
 
   useEffect(() => {
     writeLocalStorageValue(LANGUAGE_STORAGE_KEY, settings.language);
@@ -56,8 +31,8 @@ export function SettingsProvider({ initialSettings, initialStats, initialStatsPe
   const tr = useCallback((ko: string, en: string) => (settings.language === "ko" ? ko : en), [settings.language]);
 
   const contextValue = useMemo<SettingsContextValue>(
-    () => ({ settings, setSettings, stats, initialStatsPending, refreshStats, refreshingStats, isKo, locale, tr }),
-    [settings, setSettings, stats, initialStatsPending, refreshStats, refreshingStats, isKo, locale, tr],
+    () => ({ settings, setSettings, isKo, locale, tr }),
+    [settings, setSettings, isKo, locale, tr],
   );
 
   return (
