@@ -17,6 +17,7 @@ function fixture(t: TestContext, allowSend = true) {
   t.after(() => state.remove())
   const events: VoiceEvent[] = []
   const sent: Buffer[] = []
+  const stops: number[] = []
   const requests: (number | string | null)[] = []
   let receive: (packet: GatewayReceivePayload) => void
   let ready: () => void
@@ -60,7 +61,7 @@ function fixture(t: TestContext, allowSend = true) {
           if (allowSend) sent.push(opus)
           return allowSend
         },
-        stop() {},
+        stop() { stops.push(sent.length) },
         destroy() { update(null); adapter.destroy() },
       }
     },
@@ -79,7 +80,7 @@ function fixture(t: TestContext, allowSend = true) {
     ready()
   }
   return {
-    run, hello, dispatch, events, requests, sent,
+    run, hello, dispatch, events, requests, sent, stops,
     connect() {
       const call = run()!
       t.after(() => call.leave())
@@ -230,4 +231,30 @@ test('voice gateway sends native 24 kHz TTS frames directly and reports source-b
   t.mock.timers.tick(120)
   assert.equal(f.sent.length, 7)
   assert.equal(f.events.filter(e => e.type === 'playbackStopped' && e.reason === 'finished').length, 2)
+})
+
+test('voice gateway keeps speaking and one Opus stream until the streamed sentence ends', t => {
+  const f = fixture(t)
+  const call = f.connect()
+  const half = ttsFrameBytes * 2, pcm16 = Buffer.alloc(half * 2)
+  for (let i = 0; i < pcm16.length / 2; i++) pcm16.writeInt16LE(Math.floor(8000 * Math.sin(i / 11)), i * 2)
+  pcm16.copy(pcm16, half - 2, half, half + 2)
+  const play = (part: Buffer, stream?: 'chunk' | 'end') => call.play({ userId: 'one', generation: 1, pcm16: part, stream })
+  assert.equal(play(pcm16.subarray(0, half), 'chunk'), true)
+  t.mock.timers.tick(40)
+  assert.deepEqual(f.stops, [])
+  assert.equal(play(pcm16.subarray(half), 'chunk'), true)
+  t.mock.timers.tick(40)
+  assert.deepEqual(f.stops, [])
+  assert.equal(play(Buffer.alloc(0), 'end'), true)
+  t.mock.timers.tick(120)
+  assert.deepEqual(f.stops, [9])
+  const streamed = f.sent.splice(0)
+  assert.equal(play(pcm16), true)
+  t.mock.timers.tick(200)
+  assert.deepEqual(streamed, f.sent)
+  assert.equal(play(pcm16.subarray(0, half), 'chunk'), true)
+  t.mock.timers.tick(40)
+  call.stopPlayback()
+  assert.deepEqual(f.stops, [9, 9, 11])
 })

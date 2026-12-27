@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { modelConfig, price, ttsFrameBytes, type InteractionRequest, type VoiceTransport } from '../src/model_config.ts'
-import { classify, turnRequest, VoiceScope } from '../src/classify.ts'
+import { classify, turnRequest, VoiceScope, type Classified } from '../src/classify.ts'
 import { openVoiceDb, VoiceBudget } from '../src/budget.ts'
 import { voiceTransport } from '../src/transport.ts'
 import { answer } from '../src/answer.ts'
@@ -109,15 +109,15 @@ test('voice_approval_once', async t => {
   for (const [intent, text] of [['work', '삭제해'], ['approval', '응, 해']]) {
     const voice = { ...owner, text }
     const result = await classify(w.scope, voice, decide(intent))
-    assert.equal(result?.route, 'approval-draft')
-    assert.deepEqual(turnRequest(w.scope, voice, result!), { request: text, note: '음성에서 온 요청, 잘못 들었을 수 있음. 글 승인 전 실행하지 않는다.' })
+    assert.deepEqual(result, { intent, route: 'approval-draft' })
+    assert.deepEqual(turnRequest(w.scope, voice, result as Classified), { request: text, note: '음성에서 온 요청, 잘못 들었을 수 있음. 글 승인 전 실행하지 않는다.' })
   }
   for (const intent of ['status', 'research', 'stop']) {
     const result = await classify(w.scope, owner, decide(intent))
     assert.deepEqual(result, { intent, route: 'direct' })
-    assert.deepEqual(turnRequest(w.scope, owner, result!), intent === 'stop' ? undefined
+    assert.deepEqual(turnRequest(w.scope, owner, result as Classified), intent === 'stop' ? undefined
       : { request: owner.text, note: '음성에서 온 요청, 잘못 들었을 수 있음. 읽기·조사만 한다. 바꾸는 일이 필요하면 멈추고 글로 묻는다.' })
-    assert.equal((await classify(w.scope, owner, decide(intent, 0.4)))?.route, 'approval-draft')
+    assert.equal(await classify(w.scope, owner, decide(intent, 0.4)), 'clarify')
   }
   w.scope.leave()
   assert.equal(await classify(w.scope, owner, decide('status')), undefined)
@@ -138,7 +138,7 @@ test('voice_normal_month_survives_classification_and_interrupted_answers', async
     }), () => {}, true, interruption.signal)
     assert.equal(result.audio, 'cancelled')
   }
-  for (let i = 0; i < 400; i++) assert.equal((await classify(w.scope, owner, chat))?.route, 'conversation')
+  for (let i = 0; i < 400; i++) assert.deepEqual(await classify(w.scope, owner, chat), { intent: 'chat', route: 'conversation' })
 })
 
 test('voice_budget_reserves_before_send_and_survives_restart', t => {

@@ -175,3 +175,27 @@ test('a concurrent stream cannot interleave with playback gaps in the current se
   f.finish()
   assert.equal(f.player.history(), '먼저 다음')
 })
+
+test('a sentence waiting for its next chunk stays current and releases the call when cut short', t => {
+  const f = fixture(t), text = '지금 상태를 차근차근 확인해볼게.'
+  const chunk = { text, pcm16: Buffer.alloc(ttsFrameBytes), stream: 'chunk' as const }
+  const failed = f.player.stream(1, 'one')
+  failed(chunk)
+  f.finish()
+  assert.equal(f.player.playing(), text)
+  assert.equal(f.player.echoCandidate(text), true)
+  assert.equal(f.stops(), 0)
+  failed.close()
+  assert.equal(f.player.playing(), '')
+  assert.ok(f.stops() > 0)
+  for (const cut of [() => f.observe('speechStart'), () => f.player.classified('stop', 1, 'one')]) {
+    f.player.stream(1, 'one')(chunk)
+    f.finish()
+    const before = f.stops()
+    cut()
+    assert.ok(f.stops() > before)
+    const id = f.observe('speechStart')!
+    f.player.speechDecision(1, 'one', id, 'continued')
+    assert.equal(f.player.playing(), '')
+  }
+})
