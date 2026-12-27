@@ -397,7 +397,6 @@ async fn native_clear_marks(shared: &SharedData) {
 
 #[tokio::test]
 async fn queued_states_are_marker_only() {
-
     for (index, state, emoji) in [
         (0, TurnViewState::Queued, '📬'),
         (1, TurnViewState::QueuedMerged, '📬'),

@@ -132,37 +132,38 @@ pub enum BlockedKind {
     Auth,
 }
 
-#[derive(Debug, Clone, Copy, Eq)]
+#[derive(Clone, Eq)]
 pub struct Osc7501Record {
     pub state: Osc7501State,
     pub turn: Option<u64>,
     pub kind: Option<BlockedKind>,
     pub reported_at: Option<i64>,
-    window: Option<(u64, u64)>,
+    window: Option<std::sync::Arc<(String, String)>>,
 }
 
 impl PartialEq for Osc7501Record {
     fn eq(&self, other: &Self) -> bool {
-        (self.state, self.turn, self.kind, self.window)
-            == (other.state, other.turn, other.kind, other.window)
+        self.turn == other.turn && self.same_report(other)
     }
 }
 
-#[cfg(unix)]
-static WINDOWS: std::sync::LazyLock<std::hash::RandomState> =
-    std::sync::LazyLock::new(std::hash::RandomState::new);
+impl std::fmt::Debug for Osc7501Record {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (self.state, self.turn, self.kind).fmt(f)
+    }
+}
 
 impl Osc7501Record {
-    #[cfg(unix)]
-    pub fn says(self, msg: &str) -> bool {
-        use std::hash::BuildHasher;
-        self.window
-            .is_some_and(|(_, message)| message == WINDOWS.hash_one(msg))
+    pub fn message(&self) -> &str {
+        self.window.as_ref().map_or("", |w| &w.1)
+    }
+
+    pub fn says(&self, msg: &str) -> bool {
+        self.window.is_some() && self.message() == msg
     }
 
     #[cfg(unix)]
     pub(super) fn root(record: &serde_json::Value, turn: Option<u64>) -> Option<Self> {
-        use std::hash::BuildHasher;
         if record["id"].as_str().is_some_and(|id| !id.is_empty()) {
             return None;
         }
@@ -182,26 +183,20 @@ impl Osc7501Record {
                 _ => None,
             };
             let text = |field: &str| record[field].as_str().unwrap_or_default();
-            report.window = Some((
-                WINDOWS.hash_one(text("title")),
-                WINDOWS.hash_one(text("msg")),
-            ));
+            report.window = Some((text("title").into(), text("msg").into()).into());
         }
         Some(report)
     }
 
-    pub(super) fn same_report(self, newer: Self) -> bool {
-        Self {
-            turn: newer.turn,
-            ..self
-        } == newer
+    pub(super) fn same_report(&self, newer: &Self) -> bool {
+        (self.state, self.kind, &self.window) == (newer.state, newer.kind, &newer.window)
     }
 
-    pub fn older_than(self, turn: Option<u64>) -> bool {
+    pub fn older_than(&self, turn: Option<u64>) -> bool {
         self.turn.zip(turn).is_some_and(|(new, old)| new < old)
     }
 
-    pub fn rests(self) -> bool {
+    pub fn rests(&self) -> bool {
         !matches!(self.state, Osc7501State::Working | Osc7501State::Blocked)
     }
 }
@@ -211,7 +206,7 @@ pub struct Osc7577ResumeRecord {
     pub argv: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostOscEvent {
     Status7501(Osc7501Record),
     Exited { exit_code: Option<i64> },
