@@ -88,8 +88,6 @@ pub struct CancelToken {
     cancel_source: Mutex<Option<String>>,
     cancel_source_kind: Mutex<Option<CancelSource>>,
     cancellation_publication: Mutex<()>,
-    #[allow(dead_code)]
-    pub ssh_cancel: Mutex<Option<std::sync::Arc<AtomicBool>>>,
     pub tmux_binding: Mutex<Option<cancel_token_cleanup::authority::TmuxBinding>>,
     completion_cleanup: AtomicBool,
     claude_interrupt_claim: AtomicU8,
@@ -131,7 +129,6 @@ impl CancelToken {
             cancel_source: Mutex::new(None),
             cancel_source_kind: Mutex::new(None),
             cancellation_publication: Mutex::new(()),
-            ssh_cancel: Mutex::new(None),
             tmux_binding: Mutex::new(None),
             completion_cleanup: AtomicBool::new(false),
             claude_interrupt_claim: AtomicU8::new(0),
@@ -296,7 +293,7 @@ impl CancelToken {
         self.set_cancel_source_kind_transactional(kind, |_| {});
     }
 
-    pub(crate) fn with_live_admission<R>(&self, admit: impl FnOnce() -> R) -> Option<R> {
+    pub fn with_live_admission<R>(&self, admit: impl FnOnce() -> R) -> Option<R> {
         let publication = self
             .cancellation_publication
             .lock()
