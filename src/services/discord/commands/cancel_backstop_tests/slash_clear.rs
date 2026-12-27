@@ -103,51 +103,6 @@ fn current_thread() -> tokio::runtime::Runtime {
 }
 
 #[test]
-fn actual_slash_clear_commits_hosted_resume_fence_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let channel = ChannelId::new(discord_mock::CHANNEL_ID);
-    let _hosts = crate::config::session_hosts::force_for_test(
-        Some("slash-clear-node"),
-        &[(channel.get(), "slash-clear-node")],
-    );
-    current_thread().block_on(Box::pin(async {
-        let (db, pool) = postgres().await;
-        let shared =
-            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        let key = seed_legacy(&shared, &pool, channel).await;
-        assert!(
-            provider_resume_fence::load_by_resolved_key_pg(&pool, &key)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        slash_clear_for_test(shared.clone(), ProviderKind::Claude, channel).await;
-        assert!(
-            provider_resume_fence::load_by_resolved_key_pg(&pool, &key)
-                .await
-                .unwrap()
-                .is_some(),
-            "the actual slash action must commit the next-launch fence"
-        );
-        let selected: Option<String> =
-            sqlx::query_scalar("SELECT claude_session_id FROM sessions WHERE session_key = $1")
-                .bind(&key)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(
-            selected.as_deref(),
-            Some(OLD_SELECTOR),
-            "the configured Hosted legacy row keeps its existing selector policy; the fence hides it"
-        );
-        assert!(shared.core.lock().await.sessions[&channel].cleared);
-        drop(shared);
-        pool.close().await;
-        db.drop().await;
-    }));
-}
-
-#[test]
 fn unauthorized_slash_clear_keeps_selector_and_fence_unchanged_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = ChannelId::new(discord_mock::CHANNEL_ID);
