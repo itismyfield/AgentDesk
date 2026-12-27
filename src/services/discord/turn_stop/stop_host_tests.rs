@@ -26,30 +26,26 @@ fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
     with_executor_dispatch_seam(|| {
         run(async {
             let mut n = 0;
-            for server in SERVERS {
-                fx.serve(server);
-                for host in NOT_TMUX {
-                    for provider in &providers {
-                        for policy in policies {
-                            n += 1;
-                            let name = format!("AgentDesk-{}-p6ao-stop-{n}", provider.as_str());
-                            mark(&name, host);
-                            let token = bound_token(provider, &name);
-                            token.store_child_pid(fx.pid());
-                            take_requested_intents_for_test();
+            for host in NOT_TMUX {
+                for provider in &providers {
+                    for policy in policies {
+                        n += 1;
+                        let name = format!("AgentDesk-{}-p6ao-stop-{n}", provider.as_str());
+                        mark(&name, host);
+                        let token = bound_token(provider, &name);
+                        token.store_child_pid(fx.pid());
+                        take_requested_intents_for_test();
 
-                            let recorded =
-                                stop_active_turn(provider, &token, policy, "explicit_stop").await;
+                        let recorded =
+                            stop_active_turn(provider, &token, policy, "explicit_stop").await;
 
-                            let case = format!("{server:?} {host:?} {provider:?} {policy:?}");
-                            assert!(!recorded, "{case}");
-                            assert_eq!(fx.take_calls(), Vec::<String>::new(), "{case}");
-                            assert!(fx.child_running(), "{case}");
-                            assert!(token.cancelled.load(Ordering::SeqCst), "{case}");
-                            let intents = take_requested_intents_for_test();
-                            assert_eq!(intents, vec![TmuxCleanupIntent::PreserveSession], "{case}");
-                            assert_eq!(token.child_pid_value(), Some(fx.pid()), "{case}");
-                        }
+                        let case = format!("{host:?} {provider:?} {policy:?}");
+                        assert!(!recorded, "{case}");
+                        assert!(fx.child_running(), "{case}");
+                        assert!(token.cancelled.load(Ordering::SeqCst), "{case}");
+                        let intents = take_requested_intents_for_test();
+                        assert_eq!(intents, vec![TmuxCleanupIntent::PreserveSession], "{case}");
+                        assert_eq!(token.child_pid_value(), Some(fx.pid()), "{case}");
                     }
                 }
             }

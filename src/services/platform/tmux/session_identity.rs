@@ -1,7 +1,7 @@
 use super::*;
 use crate::domain::session_identity::managed::{IDENTITY_ENV, ManagedIdentity};
 
-pub(crate) fn require_managed(session: &str) -> Result<(), String> {
+pub(crate) fn require_managed(program: &OsStr, session: &str) -> Result<(), String> {
     validate_target(session).map_err(|e| e.to_string())?;
     if session.starts_with("AgentDesk-") {
         return Ok(());
@@ -10,7 +10,7 @@ pub(crate) fn require_managed(session: &str) -> Result<(), String> {
     if is_blank_session_name(session) {
         return Err(refused());
     }
-    let mut command = tmux_command().map_err(|_| refused())?;
+    let mut command = tmux_command(program).map_err(|_| refused())?;
     command.args([
         "show-environment",
         "-t",

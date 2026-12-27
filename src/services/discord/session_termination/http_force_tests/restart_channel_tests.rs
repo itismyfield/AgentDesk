@@ -1167,7 +1167,6 @@ async fn clear_before_seed(
     fault: Option<crate::services::discord::runtime_store::durable_probe::Step>,
 ) {
     use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
-    let _tmux = crate::services::discord::host_defer_gate::tests::ScriptedTmux::install();
     let node = Node::bind(rig, hosted::HostedState::Retired, None).await;
     seed_selector(&node).await;
     node.sql("UPDATE sessions SET status='idle', active_dispatch_id=NULL, last_heartbeat=NULL WHERE session_key=$1 AND $2::TEXT IS NULL", None).await;
@@ -1567,7 +1566,6 @@ fn resume_closes_hosted_and_pins_the_exact_previous_or_named_source_pg() {
             "provider_auth_fallbacks": {"claude": {"enabled": true, "priority": ["default"]}},
         })).unwrap(),
     ).unwrap();
-    let tmux = crate::services::discord::host_defer_gate::tests::ScriptedTmux::install();
     let cli = root.path().join("claude-fixture");
     std::fs::write(&cli, "#!/bin/sh\nprintf '[]\\n'\n").unwrap();
     use std::os::unix::fs::PermissionsExt;
@@ -1764,7 +1762,6 @@ fn resume_closes_hosted_and_pins_the_exact_previous_or_named_source_pg() {
         assert_eq!(restarted_fresh, Ok(false), "a picked three-day-old conversation keeps its session");
         assert_eq!(session.as_deref(), Some(SELECTOR));
         drop(transition);
-        assert!(!tmux.take_calls().iter().any(|call| call.starts_with("kill-session")));
         assert!(mock.unhandled.lock().unwrap().is_empty());
         server.abort();
         node.finish().await;

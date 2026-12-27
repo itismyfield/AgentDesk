@@ -48,10 +48,7 @@ impl Host {
         let config_path = workspace.path().join("fixture.yaml");
         std::fs::write(&config_path, "server: {}\ndata: {dir: data}\nagents: []\n").unwrap();
         let cli = workspace.path().join("claude");
-        let tmux = workspace.path().join("tmux");
         let calls = workspace.path().join("calls");
-        std::fs::write(&tmux, "#!/nonexistent/p4-tmux-fixture-interpreter\n").unwrap();
-        std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(&cli, format!(
             "#!/bin/sh\nprintf 'start\\n' >> '{}'\ncat > '{}.prompt'\nprintf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"fixture answer\",\"session_id\":\"73300000-0000-4000-8000-000000000004\"}}'\n",
             calls.display(), calls.display()
@@ -59,12 +56,8 @@ impl Host {
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
         let vars = vec![
-            crate::config::TestEnvVarGuard::prepend_path_after_shared_test_env_lock(
-                workspace.path(),
-            ),
             set("AGENTDESK_CONFIG", &config_path),
             set("AGENTDESK_CLAUDE_PATH", &cli),
-            set("AGENTDESK_TMUX_PATH", &tmux),
             set("CLAUDE_CONFIG_DIR", workspace.path()),
         ];
         let config = crate::config::Config::default();
@@ -191,12 +184,6 @@ impl Host {
         )
         .unwrap();
         assert!(settings::resolve_workspace(parent, None).is_some());
-        std::fs::write(
-            host._workspace.path().join("tmux"),
-            "#!/bin/sh\necho \"can't find session: fixture\" >&2\nexit 1\n",
-        )
-        .unwrap();
-        crate::services::platform::binary_resolver::runtime_command("tmux").unwrap();
         host.mock.add_thread(thread.get(), parent.get());
         host.channels.push(thread);
         host.shared.settings.write().await.allowed_channel_ids = vec![parent.get()];
