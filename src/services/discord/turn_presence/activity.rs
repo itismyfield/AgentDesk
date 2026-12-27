@@ -651,8 +651,12 @@ impl HostReading {
             Some(status) if status.rests() => known.then_some((guard.generation, guard.through)),
             Some(_) if baseline.is_some() || !known => baseline,
             Some(_) => guard.facts().map(|facts| {
-                let from = facts.last_closed_range().map_or(0, |(_, end)| end);
-                (guard.generation, from)
+                let began = previous.is_some_and(|prior| {
+                    let status = prior.status.as_ref();
+                    status.is_some_and(|s| s.rests() || prior.turn != next.turn)
+                });
+                let closed = facts.last_closed_range().filter(|_| began);
+                (guard.generation, closed.map_or(0, |(_, end)| end))
             }),
         };
         let next = Arc::new(next);
