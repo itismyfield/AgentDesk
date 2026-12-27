@@ -74,7 +74,7 @@ impl Plan {
         Ok(plan)
     }
 
-    pub(super) fn delivered(state: &State) -> bool {
+    pub fn delivered(state: &State) -> bool {
         state.is_terminal()
             && (state.ended != Some(Stage::Complete) || Self::restore(state).is_ok())
     }
