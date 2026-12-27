@@ -1049,28 +1049,26 @@ class FastCheckCiWiringTests(unittest.TestCase):
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         jobs = yaml.safe_load(workflow)["jobs"]
         cross_os = jobs["check_fast_cross_os"]
-        owner_paths = (
-            "src/services/discord/runtime_store/record_lock.rs",
-            "src/services/discord/runtime_store/checkpoint_lock.rs",
+        owners = (
+            ("src/services/discord/runtime_store/record_lock.rs", "src/services/discord/runtime_store/**"),
+            ("src/services/platform/checkpoint_lock.rs", "src/services/platform/**"),
         )
 
         cross_os_paths = paths_filter_definitions(workflow)["cross_os_rust"]
-        owner_selector = "src/services/discord/runtime_store/**"
-        self.assertEqual(cross_os_paths.count(owner_selector), 1)
-        for owner_path in owner_paths:
-            self.assertTrue(selects(cross_os_paths, owner_path))
         self.assertNotIn("src/services/discord/**", cross_os_paths)
-
-        commented = paths_filter_definitions(
-            replace_last(
-                workflow,
-                f"              - '{owner_selector}'",
-                f"              # - '{owner_selector}'",
-            )
-        )["cross_os_rust"]
-        self.assertNotIn(owner_selector, commented)
-        for owner_path in owner_paths:
-            with self.subTest(missing_owner=owner_path):
+        for owner_path, owner_selector in owners:
+            with self.subTest(owner=owner_path):
+                self.assertTrue((REPO_ROOT / owner_path).is_file())
+                self.assertEqual(cross_os_paths.count(owner_selector), 1)
+                self.assertTrue(selects(cross_os_paths, owner_path))
+                commented = paths_filter_definitions(
+                    replace_last(
+                        workflow,
+                        f"              - '{owner_selector}'",
+                        f"              # - '{owner_selector}'",
+                    )
+                )["cross_os_rust"]
+                self.assertNotIn(owner_selector, commented)
                 self.assertFalse(selects(commented, owner_path))
         self.assertEqual(
             cross_os["if"],
