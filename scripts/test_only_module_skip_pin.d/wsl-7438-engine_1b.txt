@@ -1,3 +1,0 @@
-resolver | src/server/routes/projects/tests/loops.rs
-resolver | src/server/routes/projects/tests/waits.rs
-resolver | src/server/routes/projects/tests/world.rs

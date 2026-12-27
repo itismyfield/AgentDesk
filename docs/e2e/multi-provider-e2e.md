@@ -255,8 +255,7 @@ features:
 
 Each feature may declare `needs_live` (a boolean, default `true`) and
 `test_names` (a list of distinct source test names, default `[]`). A test name
-uses a relative Python file and `::Class.test_name`, or a relative Rust file and `::test_fn`; for example,
-`tests/test_generate_user_feature_map.py::FeatureMapTests.test_valid_bootstrap_counts_declarations_without_execution_claim`.
+uses a relative Python file and `::Class.test_name`, or a relative Rust file and `::test_fn`.
 The generator checks that each named test definition exists in its source.
 The full bytes of each named source file also contribute to `source_hash`.
 Changing an existing test body therefore requires the official `--write`

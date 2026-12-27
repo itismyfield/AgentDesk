@@ -10,18 +10,15 @@ from pathlib import Path
 
 
 COMMANDS = (
-    ("check_legacy_supervision_census.py", "--sync-skips"),
     ("generate_inventory_docs.py", "--review-docs-only", "--sync-giant-docs"),
     ("generate_env_reference.py",),
     ("generate_cli_reference.py",),
 )
 
 
-def prepare(root: Path, fragment: str | None = None) -> int:
+def prepare(root: Path) -> int:
     for command in COMMANDS:
-        # New skip pins land only in the named fragment; without one each gets its own file.
-        extra = ("--fragment", fragment) if fragment and "--sync-skips" in command else ()
-        argv = [sys.executable, str(root / "scripts" / command[0]), *command[1:], *extra]
+        argv = [sys.executable, str(root / "scripts" / command[0]), *command[1:]]
         result = subprocess.run(argv, cwd=root, check=False)
         if result.returncode:
             print(f"review preparation failed: {command[0]} exit={result.returncode}", file=sys.stderr)
@@ -33,10 +30,8 @@ def prepare(root: Path, fragment: str | None = None) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
-    parser.add_argument("--fragment", metavar="NODE-ISSUE-SLICE",
-                        help="skip-pin fragment that receives new pins")
     args = parser.parse_args()
-    return prepare(args.repo_root.resolve(), args.fragment)
+    return prepare(args.repo_root.resolve())
 
 
 if __name__ == "__main__":
