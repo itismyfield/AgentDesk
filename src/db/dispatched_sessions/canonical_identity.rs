@@ -206,6 +206,12 @@ async fn upsert_hook_session_pg(
             ));
         }
         None => {
+            let identity = identity.ok_or_else(|| {
+                conflict(
+                    SessionIdentityConflictKind::OwnershipMismatch,
+                    "a new session requires a canonical identity",
+                )
+            })?;
             let id = insert_target(&mut tx, &params, identity).await?;
             (id, params.session_key.to_owned(), true)
         }
@@ -661,7 +667,7 @@ async fn preserve_alias(
 async fn insert_target(
     tx: &mut Transaction<'_, Postgres>,
     params: &HookSessionUpsert<'_>,
-    identity: Option<CanonicalSessionIdentity<'_>>,
+    identity: CanonicalSessionIdentity<'_>,
 ) -> Result<i64, HookSessionUpsertError> {
     sqlx::query_scalar(
         "INSERT INTO sessions (
@@ -690,9 +696,9 @@ async fn insert_target(
     .bind(params.tokens)
     .bind(params.cwd)
     .bind(params.thread_channel_id)
-    .bind(params.channel_id)
-    .bind(identity.map(|value| value.kind.as_str()))
-    .bind(identity.map(|value| value.discord_token_hash))
+    .bind(identity.channel_id)
+    .bind(identity.kind.as_str())
+    .bind(identity.discord_token_hash)
     .bind(params.claude_session_id)
     .bind(params.raw_provider_session_id)
     .bind(params.turn_start_nonce)

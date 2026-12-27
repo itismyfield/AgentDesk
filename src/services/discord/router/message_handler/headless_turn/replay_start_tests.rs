@@ -481,16 +481,19 @@ fn moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg() {
         let old = format!("claude/{hash}/previous:{logical}");
         let new = build_namespaced_session_key(hash, &provider, &logical);
         let hook = |key: &str, status: &str| {
-            serde_json::from_value(serde_json::json!({
-                "session_key": key, "provider": "claude", "channel_id": channel.to_string(),
-                "identity_kind": "discord_channel", "discord_token_hash": hash,
-                "status": status, "claude_session_id": "saved-conversation"
-            }))
+            serde_json::from_value::<crate::services::dispatched_sessions::HookSessionBody>(
+                serde_json::json!({
+                    "session_key": key, "provider": "claude", "channel_id": channel.to_string(),
+                    "identity_kind": "discord_channel", "discord_token_hash": hash,
+                    "status": status, "claude_session_id": "saved-conversation"
+                }),
+            )
             .unwrap()
         };
-        internal_api::hook_session(hook(&old, "idle"))
-            .await
-            .unwrap();
+        let mut incomplete = hook(&old, "turn_active");
+        incomplete.identity_kind = None;
+        incomplete.discord_token_hash = None;
+        assert!(internal_api::hook_session(incomplete).await.is_err());
         adk_session::record_turn_start_origin(
             shared,
             Some(&old),
@@ -499,9 +502,6 @@ fn moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg() {
             Some("previous"),
         )
         .await;
-        internal_api::hook_session(hook(&old, "disconnected"))
-            .await
-            .unwrap();
         let selector = async |key: &str| {
             load_provider_session_ids_pg(&host.pool, key, Some("claude"))
                 .await
@@ -509,6 +509,10 @@ fn moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg() {
                 .unwrap()
         };
         let before = selector(&old).await;
+        assert_eq!(before.discord_token_hash.as_ref(), Some(hash));
+        internal_api::hook_session(hook(&old, "disconnected"))
+            .await
+            .unwrap();
         let http = shared.http.cached_serenity_ctx.get().unwrap().http.clone();
         let session = Selection::settle(
             (&http, shared, &provider),
@@ -553,12 +557,15 @@ fn moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg() {
                 .await
                 .is_err()
         );
-        let rows =
-            async || {
-                sqlx::query_as::<_, (String, String, String)>(
-            "SELECT session_key, status, active_turn_nonce FROM sessions WHERE channel_id = $1"
-        ).bind(channel.to_string()).fetch_all(&host.pool).await.unwrap()
-            };
+        let rows = async || {
+            let sql =
+                "SELECT session_key, status, active_turn_nonce FROM sessions WHERE channel_id = $1";
+            sqlx::query_as::<_, (String, String, String)>(sql)
+                .bind(channel.to_string())
+                .fetch_all(&host.pool)
+                .await
+                .unwrap()
+        };
         assert_eq!(
             rows().await,
             [(new.clone(), "turn_active".into(), "current".into())]
