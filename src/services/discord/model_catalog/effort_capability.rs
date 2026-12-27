@@ -2,17 +2,17 @@ use poise::serenity_prelude::ChannelId;
 
 use crate::services::provider::ProviderKind;
 
-pub(super) const DEFAULT_EFFORT: &str = "기본값";
+pub const DEFAULT_EFFORT: &str = "기본값";
 const CLAUDE_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-pub(in crate::services::discord) struct Capability {
+pub struct Capability {
     levels: Vec<String>,
     reason: Option<String>,
     ultra: Option<Box<dyn Fn() -> Result<bool, String> + Send>>,
 }
 
 impl Capability {
-    pub(super) fn compatible(&self, level: &str) -> Result<bool, String> {
+    pub fn compatible(&self, level: &str) -> Result<bool, String> {
         if let Some(reason) = &self.reason {
             return Err(reason.clone());
         }
@@ -24,7 +24,7 @@ impl Capability {
         Ok(!self.lacks(level))
     }
 
-    pub(super) fn supports(&self, level: &str) -> Result<(), String> {
+    pub fn supports(&self, level: &str) -> Result<(), String> {
         if self.compatible(level)? {
             Ok(())
         } else if self.ultra.is_some() {
@@ -36,13 +36,13 @@ impl Capability {
         }
     }
 
-    pub(in crate::services::discord) fn lacks(&self, level: &str) -> bool {
+    pub fn lacks(&self, level: &str) -> bool {
         !self.levels.is_empty()
             && !self.levels.iter().any(|supported| supported == level)
             && !(level == "ultra" && self.ultra.is_some())
     }
 
-    pub(in crate::services::discord) fn choices(&self, prefix: &str) -> Vec<String> {
+    pub fn choices(&self, prefix: &str) -> Vec<String> {
         let mut levels: Vec<String> = self
             .levels
             .iter()
@@ -64,7 +64,7 @@ fn refused(reason: String) -> Capability {
     }
 }
 
-pub(in crate::services::discord) fn for_model(
+pub fn for_model(
     provider: &ProviderKind,
     model: Option<&str>,
     channel: ChannelId,
@@ -95,21 +95,16 @@ pub(in crate::services::discord) fn for_model(
                 "",
             );
             match home {
-                Ok(home) => listed(
-                    super::super::model_catalog::effort::codex_supported_efforts(
-                        model,
-                        home.as_deref(),
-                    ),
-                ),
+                Ok(home) => listed(super::effort::codex_supported_efforts(
+                    model,
+                    home.as_deref(),
+                )),
                 Err(_) => listed(Err(
                     "Codex 실행 계정을 확정하지 못해 effort 지원을 확인하지 못했습니다.".into(),
                 )),
             }
         }
-        Ok(AcpOption) => listed(super::super::model_catalog::effort::agy_supported_efforts(
-            model,
-            channel.get(),
-        )),
+        Ok(AcpOption) => listed(super::effort::agy_supported_efforts(model, channel.get())),
         Err(reason) => refused(reason.into()),
     }
 }

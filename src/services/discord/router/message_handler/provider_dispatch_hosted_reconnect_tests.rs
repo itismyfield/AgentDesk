@@ -122,7 +122,7 @@ async fn actual_slash_clear_and_restarted_runtime_produce_fresh_launch_argv_pg()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn clear_after_retirement_cancels_the_unlaunched_settings_resume_pg() {
-    use crate::services::discord::{commands::effort_restart::intent, mailbox_clear_channel};
+    use crate::services::discord::{mailbox_clear_channel, queue_io::resume_intent};
     let hc = HostKind::HerdrCore;
     let rig = Rig::start(hc, ProviderKind::Codex, 75832305).await;
     rig.answers();
@@ -130,19 +130,19 @@ async fn clear_after_retirement_cancels_the_unlaunched_settings_resume_pg() {
     let original = rig.conversation();
     let channel = poise::serenity_prelude::ChannelId::new(rig.channel);
     let shared = shared_for(&rig);
-    intent::record_hosted(&shared, channel, &rig.record(), original.clone(), None)
+    resume_intent::record_hosted(&shared, channel, &rig.record(), original.clone(), None)
         .await
         .unwrap();
     rig.end(hc);
     assert!(
-        intent::hosted_resume(&shared, channel)
+        resume_intent::hosted_resume(&shared, channel)
             .await
             .unwrap()
             .is_some()
     );
     mailbox_clear_channel(&shared, &shared.provider, channel).await;
     assert!(
-        intent::hosted_resume(&shared, channel)
+        resume_intent::hosted_resume(&shared, channel)
             .await
             .unwrap()
             .is_none()
@@ -228,7 +228,7 @@ fn a_restart_holds_input_until_the_same_core_is_readable_then_prompts_once_pg() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stale_restart_row_cannot_leave_its_nonce_admitted_pg() {
     use crate::services::discord::recovery_engine::hosted_attach::HostedSourceAttach;
-    use crate::services::discord::tui_prompt_relay::hosted_source::attach_restarted_hosted_source;
+    use crate::services::discord::recovery_engine::hosted_attach::attach_restarted_hosted_source;
     let channel = 75832308;
     let rig = Rig::start(HostKind::HerdrCore, ProviderKind::Claude, channel).await;
     rig.answers();

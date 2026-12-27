@@ -42,7 +42,6 @@ pub(super) async fn admitted_owner_uploads(
         owner.refused(refusal.clone());
     }
     tracing::warn!(channel_id = channel_id.get(), "{refusal}");
-    let restore = super::super::super::super::admin_host_guard::return_intake_input;
     if owner.is_some() {
         return Err(refusal.to_string().into());
     }
@@ -63,7 +62,7 @@ pub(super) async fn admitted_owner_uploads(
     let (mut taken, cleared) = take(shared, original_channel_id).await;
     taken.extend(uploads);
     let input = (taken, Some(cleared));
-    if !restore(shared, original_channel_id, input).await {
+    if !shared.return_intake_input(original_channel_id, input).await {
         return Err(notice.into());
     }
     Ok(None)
