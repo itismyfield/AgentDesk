@@ -36,16 +36,22 @@ export class VoiceScope {
   leave() { this.consent.abort() }
 }
 
-export type Intent = 'status' | 'research' | 'stop' | 'work' | 'chat' | 'approval'
-export type Classified = { intent: Intent; route: 'direct' | 'approval-draft' | 'conversation' }
-const options = [['status', '상태 질문'], ['research', '읽기·조사·초안 작성만'], ['stop', '멈춤 요청'],
-  ['work', '변경·착지·삭제·강제 정리·외부 전송·결제 등 실행 요청'], ['chat', '도구를 쓰지 않는 잡담'], ['approval', '권한이 필요한 요청 또는 승인 발화']]
-const minimum: Record<Intent, number> = { status: 0, chat: 0, research: 0.7, work: 0.8, approval: 0.9, stop: 0.9 }
+export type Intent = 'status' | 'research' | 'stop' | 'work' | 'chat' | 'approval' | 'not_for_me' | 'repeat' | 'stop_speaking'
+export type Classified = { intent: Intent; route: 'direct' | 'approval-draft' | 'conversation' | 'none' }
+export type Said = { role: 'user' | 'assistant'; text: string }
+export type Scene = { recent: Said[]; speaking: boolean; waiting_decision: boolean }
+const options = [['status', '이 방에서 도는 작업의 진행을 묻는 말'], ['research', '읽기·조사·초안 작성만'], ['stop', '도는 작업을 멈추라는 요청'],
+  ['stop_speaking', '비서가 지금 하는 말만 그만하라는 요청. 작업은 그대로 둔다'],
+  ['work', '변경·착지·삭제·강제 정리·외부 전송·결제 등 실행 요청'], ['approval', '기다리는 결정을 승인하거나 거절하는 말'],
+  ['chat', '비서와 나누는 대화. 들리는지 묻기, 자기소개, 앞말 묻기, 비서가 물은 말에 답하기를 포함한다'], ['repeat', '비서가 방금 한 말을 되묻기'],
+  ['not_for_me', '비서에게 한 말이 아님. 옆 사람에게 한 말, 혼잣말, 감탄, 맞장구, 기침']]
+const routes: Partial<Record<Intent, Classified['route']>> = { chat: 'conversation', repeat: 'conversation', work: 'approval-draft', approval: 'none', not_for_me: 'none', stop_speaking: 'none' }
+const minimum: Record<Intent, number> = { status: 0.7, chat: 0, repeat: 0, not_for_me: 0, stop_speaking: 0.5, research: 0.7, work: 0.8, approval: 0.9, stop: 0.9 }
 
-export async function classify(scope: VoiceScope, u: Utterance, io: VoiceTransport): Promise<Classified | 'clarify' | undefined> {
+export async function classify(scope: VoiceScope, u: Utterance, io: VoiceTransport, scene?: Scene): Promise<Classified | 'clarify' | undefined> {
   if (!scope.accepts(u)) return
   try {
-    const request = { format: 'choice', question: '발화의 의도 분류', options, state: u.text }
+    const request = { format: 'choice', question: 'utterance의 의도 분류. 나머지는 앞말과 지금 상황이다', options, state: { ...scene, utterance: u.text } }
     const { signal, settle } = scope.begin(u, 'gemini-decision-2', request)
     const response = await io.decision('/api/decision', request, signal)
     settle(undefined, response.status)
@@ -54,12 +60,12 @@ export async function classify(scope: VoiceScope, u: Utterance, io: VoiceTranspo
     if (response.status !== 200 || !value || !options.some(([key]) => key === value.answer)
       || !Number.isFinite(value.confidence) || value.confidence! < minimum[value.answer!] || value.confidence! > 1) return 'clarify'
     const intent = value.answer!
-    return { intent, route: intent === 'chat' ? 'conversation' : ['status', 'research', 'stop'].includes(intent) ? 'direct' : 'approval-draft' }
+    return { intent, route: routes[intent] ?? 'direct' }
   } catch { if (scope.accepts(u)) return 'clarify' }
 }
 
 export function turnRequest(scope: VoiceScope, u: Utterance, result: Classified) {
-  if (!scope.accepts(u) || result.route === 'conversation' || result.intent === 'stop') return
+  if (!scope.accepts(u) || !['status', 'research', 'work'].includes(result.intent)) return
   return { request: u.text, note: '음성에서 온 요청, 잘못 들었을 수 있음. '
     + (result.route === 'direct' ? '읽기·조사만 한다. 바꾸는 일이 필요하면 멈추고 글로 묻는다.' : '글 승인 전 실행하지 않는다.') }
 }
