@@ -110,12 +110,6 @@ pub(in crate::services::discord) enum CatchUpClassificationDecision {
     UtilityIdentityUnavailable,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct CatchUpDisposition {
-    outcome: CatchUpClassification,
-    actionable_too_old: bool,
-}
-
 pub(in crate::services::discord) fn classify_catch_up_message(
     msg: &CatchUpMessageView,
     existing_ids: &std::collections::HashSet<u64>,
@@ -156,82 +150,6 @@ pub(in crate::services::discord) fn classify_catch_up_message(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn disposition_for_utility_ids(
-    msg: &CatchUpMessageView,
-    existing_ids: &std::collections::HashSet<u64>,
-    settled_ids: &std::collections::HashSet<u64>,
-    max_age_secs: i64,
-    allowed_bot_ids: &[u64],
-    command_bot_id: Option<u64>,
-    notify_bot_id: Option<u64>,
-    author_is_authorized: bool,
-) -> CatchUpDisposition {
-    let is_allowed_automation = TurnBotIds {
-        allowed: allowed_bot_ids,
-        command: command_bot_id,
-        notify: notify_bot_id,
-    }
-    .is_known_sender(msg.author_id);
-    let mut outcome = classify_catch_up_message(
-        msg,
-        existing_ids,
-        settled_ids,
-        max_age_secs,
-        allowed_bot_ids,
-        command_bot_id,
-        notify_bot_id,
-    );
-    if matches!(
-        outcome,
-        CatchUpClassification::Recover | CatchUpClassification::TooOld
-    ) && !is_allowed_automation
-        && !author_is_authorized
-    {
-        outcome = CatchUpClassification::NotAllowed;
-    }
-    CatchUpDisposition {
-        outcome,
-        actionable_too_old: outcome == CatchUpClassification::TooOld,
-    }
-}
-
-fn decision_for_utility_resolution(
-    msg: &CatchUpMessageView,
-    command_resolution: UtilityBotUserIdResolution,
-    notify_resolution: UtilityBotUserIdResolution,
-    disposition_for_ids: impl Fn(Option<u64>, Option<u64>) -> CatchUpDisposition,
-) -> CatchUpClassificationDecision {
-    let command_bot_id = command_resolution.user_id();
-    let notify_bot_id = notify_resolution.user_id();
-    let observed = disposition_for_ids(command_bot_id, notify_bot_id);
-    if msg.deferred_human_rejection == DeferredHumanRejection::Mention
-        && matches!(
-            observed.outcome,
-            CatchUpClassification::Recover | CatchUpClassification::TooOld
-        )
-    {
-        return if notify_resolution == UtilityBotUserIdResolution::Unavailable {
-            CatchUpClassificationDecision::UtilityIdentityUnavailable
-        } else {
-            CatchUpClassificationDecision::Determinate(CatchUpClassification::NotAllowed)
-        };
-    }
-
-    let command_alternative = matches!(command_resolution, UtilityBotUserIdResolution::Unavailable)
-        .then(|| disposition_for_ids(Some(msg.author_id), notify_bot_id));
-    let notify_alternative = matches!(notify_resolution, UtilityBotUserIdResolution::Unavailable)
-        .then(|| disposition_for_ids(command_bot_id, Some(msg.author_id)));
-
-    if command_alternative.is_some_and(|alternative| alternative != observed)
-        || notify_alternative.is_some_and(|alternative| alternative != observed)
-    {
-        CatchUpClassificationDecision::UtilityIdentityUnavailable
-    } else {
-        CatchUpClassificationDecision::Determinate(observed.outcome)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(in crate::services::discord) fn classify_catch_up_message_with_utility_resolution(
     msg: &CatchUpMessageView,
     existing_ids: &std::collections::HashSet<u64>,
@@ -242,21 +160,52 @@ pub(in crate::services::discord) fn classify_catch_up_message_with_utility_resol
     notify_resolution: UtilityBotUserIdResolution,
     author_is_authorized: bool,
 ) -> CatchUpClassificationDecision {
-    decision_for_utility_resolution(
-        msg,
-        command_resolution,
-        notify_resolution,
-        |command_bot_id, notify_bot_id| {
-            disposition_for_utility_ids(
-                msg,
-                existing_ids,
-                settled_ids,
-                max_age_secs,
-                allowed_bot_ids,
-                command_bot_id,
-                notify_bot_id,
-                author_is_authorized,
-            )
-        },
-    )
+    use CatchUpClassification::{NotAllowed, Recover, TooOld};
+    use CatchUpClassificationDecision::{Determinate, UtilityIdentityUnavailable};
+    use UtilityBotUserIdResolution::Unavailable;
+
+    let classify = |command, notify| {
+        let outcome = classify_catch_up_message(
+            msg,
+            existing_ids,
+            settled_ids,
+            max_age_secs,
+            allowed_bot_ids,
+            command,
+            notify,
+        );
+        let bots = TurnBotIds {
+            allowed: allowed_bot_ids,
+            command,
+            notify,
+        };
+        if matches!(outcome, Recover | TooOld)
+            && !author_is_authorized
+            && !bots.is_known_sender(msg.author_id)
+        {
+            NotAllowed
+        } else {
+            outcome
+        }
+    };
+    let command = command_resolution.user_id();
+    let notify = notify_resolution.user_id();
+    let observed = classify(command, notify);
+    if msg.deferred_human_rejection == DeferredHumanRejection::Mention
+        && matches!(observed, Recover | TooOld)
+    {
+        return if notify_resolution == Unavailable {
+            UtilityIdentityUnavailable
+        } else {
+            Determinate(NotAllowed)
+        };
+    }
+
+    if (command_resolution == Unavailable && classify(Some(msg.author_id), notify) != observed)
+        || (notify_resolution == Unavailable && classify(command, Some(msg.author_id)) != observed)
+    {
+        UtilityIdentityUnavailable
+    } else {
+        Determinate(observed)
+    }
 }
