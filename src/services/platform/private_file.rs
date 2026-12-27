@@ -196,7 +196,7 @@ pub(crate) mod windows {
         open_owned(path, true, false)
     }
 
-    pub(crate) fn open_owned(path: &Path, private_acl: bool, lock: bool) -> io::Result<File> {
+    pub fn open_owned(path: &Path, private_acl: bool, lock: bool) -> io::Result<File> {
         let mut options = std::fs::OpenOptions::new();
         if lock {
             options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);

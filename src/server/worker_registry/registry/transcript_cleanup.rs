@@ -125,7 +125,12 @@ fn local_agy_conversation_ids(
     group_gone: GroupGone,
     busy: &mut std::collections::HashSet<u64>,
 ) -> std::io::Result<std::collections::HashSet<Uuid>> {
-    adk_runtime::services::agy_acp::retention::protected_conversation_ids(busy, root, group_gone)
+    adk_runtime::services::agy_acp::retention::protected_conversation_ids(
+        busy,
+        root,
+        group_gone,
+        crate::services::discord::agy_delivery::Plan::delivered,
+    )
 }
 
 fn local_path_protection(

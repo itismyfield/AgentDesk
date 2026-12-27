@@ -10,7 +10,7 @@ pub const HISTORY_PAGE: usize = 100;
 pub const MAX_PAGES: usize = 10;
 pub const READ_TIMEOUT: Duration = Duration::from_secs(5);
 pub const SETTLE_DEADLINE: Duration = Duration::from_secs(110);
-pub(crate) const PROOF_IDS: usize = 3;
+pub const PROOF_IDS: usize = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {

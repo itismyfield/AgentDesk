@@ -317,7 +317,7 @@ impl State {
     }
 }
 
-pub(in crate::services::agy_acp) fn sealed_quiet(prefix: Prefix, end: u64) -> io::Result<bool> {
+pub fn sealed_quiet(prefix: Prefix, end: u64) -> io::Result<bool> {
     inactive(prefix, end, false, true, |_| {})
 }
 
