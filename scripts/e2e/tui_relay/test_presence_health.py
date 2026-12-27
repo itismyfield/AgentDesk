@@ -48,8 +48,8 @@ class PresenceHealth(unittest.TestCase):
 
     def test_foreign_unknown_classified_from_exact_rows(self):
         for agent in ("other", "agent41", "~", "역할:%\n", None):
-            body = payload(unknown(agent=agent, leaf="herdr_owner_mismatch"),
-                           unknown(43, agent=agent, leaf="herdr_owner_mismatch", elapsed=90))
+            body = payload(unknown(agent=agent, leaf="hc_owner_mismatch"),
+                           unknown(43, agent=agent, leaf="hc_owner_mismatch", elapsed=90))
             with self.subTest(agent=agent):
                 self.assertEqual(self.scope(body), ["foreign"])
 
@@ -78,8 +78,8 @@ class PresenceHealth(unittest.TestCase):
             body = {**payload(*rows), "mailboxes": [_idle_mailbox(TARGET, "claude")]}
             with self.subTest(rows=rows), patch.object(driver, "_read_api_json", return_value=(200, body)) as read:
                 driver.wait_for_health("http://offline.invalid", timeout_s=1, poll_interval_s=0,
-                                       target_channel=TARGET, cell="claude-herdr")
-                driver.assert_health("http://offline.invalid", {}, channel_id=TARGET, cell="claude-herdr")
+                                       target_channel=TARGET, cell="claude-hc")
+                driver.assert_health("http://offline.invalid", {}, channel_id=TARGET, cell="claude-hc")
                 self.assertEqual([call.args[1] for call in read.call_args_list],
                                  ["/api/health/detail", "/api/health/detail"])
 

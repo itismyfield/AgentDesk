@@ -3,7 +3,7 @@ title: same-session near-concurrent dispatch returns both markers once
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-cells: [claude-herdr, codex-herdr]
+cells: [claude-hc, codex-hc]
 isolation: required
 acceptance_criteria:
   - Dispatch two prompts through the fan-out primitive without inter-step sleep.

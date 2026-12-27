@@ -1,0 +1,117 @@
+use super::*;
+use crate::services::claude_tui::readiness;
+use crate::services::session_host::try_with_tmux_source_authority;
+
+impl Context {
+    pub(in crate::services::claude_tui::host_input::busy) fn read(&self) -> Reading {
+        if !self.target.alive() {
+            return Reading::held(HeldReason::ExecutionDead);
+        }
+        if !self.target.present() {
+            return Reading::held(HeldReason::PaneUnproven);
+        }
+        if self.cleared() || readiness::dialog_open(&self.logical) || self.idle_ready() {
+            return Reading::idle();
+        }
+        if !self.accepts_output() {
+            return Reading::held(HeldReason::OutputNotReady);
+        }
+        try_with_tmux_source_authority(&self.logical, |authority| {
+            if self.cleared() {
+                return Reading::idle();
+            }
+            self.transcript(|| self.current_source(authority))
+        })
+        .unwrap_or_else(|| Reading::held(HeldReason::SourceAuthorityBusy))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn read_host(&self, output_ready: bool) -> Reading {
+        if !output_ready {
+            return Reading::held(HeldReason::OutputNotReady);
+        }
+        if !self.target.alive() {
+            return Reading::held(HeldReason::ExecutionDead);
+        }
+        try_with_tmux_source_authority(&self.logical, |authority| {
+            self.transcript(|| {
+                let (_, history) = binding_events::published_claude_history(
+                    self.channel,
+                    &self.logical,
+                    &self.nonce,
+                )?;
+                let current = history.current.as_ref()?;
+                let pin = current.pin.clone()?;
+                self.resolve_source(authority, Some((pin, current.pinned_at)), history)
+            })
+        })
+        .unwrap_or_else(|| Reading::held(HeldReason::SourceAuthorityBusy))
+    }
+
+    fn transcript(&self, current: impl Fn() -> Option<Source>) -> Reading {
+        use crate::services::tui_turn_state::claude_idle_without_marker;
+
+        let Some(source) = current() else {
+            return Reading::held(HeldReason::SourceMissing);
+        };
+        let idle = claude_idle_without_marker(&source.id.path);
+        if current().is_none_or(|again| again.id != source.id) {
+            return Reading::held(HeldReason::SourceChanged);
+        }
+        let state = if idle {
+            BusyState::Idle
+        } else {
+            BusyState::Busy
+        };
+        Reading {
+            state,
+            held_reason: None,
+            source: Some(source),
+            idle_verified: false,
+        }
+    }
+
+    fn idle_ready(&self) -> bool {
+        use crate::services::tui_prompt_dedupe::binding_context::{
+            SpawnNonceMarker, observe_spawn_nonce_marker,
+        };
+        let current = || {
+            if !self.target.alive()
+                || !matches!(observe_spawn_nonce_marker(&self.logical),
+                    SpawnNonceMarker::Known(nonce) if nonce == self.nonce)
+            {
+                return None;
+            }
+            let binding = tui_prompt_dedupe::runtime_binding_for_tmux_session(&self.logical)?;
+            (binding.runtime_kind == RuntimeHandoffKind::ClaudeTui).then_some(binding.output_path)
+        };
+        let Some(output) = current() else {
+            return false;
+        };
+        let path = std::path::Path::new(&output);
+        let Some(proof) = readiness::observe_restored(&self.logical, Some(path)) else {
+            return false;
+        };
+        let restart = proof.restart();
+        let Some(reservation) = readiness::reserve(proof) else {
+            return false;
+        };
+        let valid = (!restart
+            || self
+                .bound_source()
+                .is_some_and(|source| source.id.path == path))
+            && reservation.current()
+            && current().as_ref() == Some(&output);
+        reservation.not_sent();
+        valid
+    }
+
+    pub(in crate::services::claude_tui::host_input::busy) fn cleared(&self) -> bool {
+        crate::services::claude::hosted_turn::awaited_clear(
+            self.channel,
+            &self.logical,
+            &self.nonce,
+        )
+        .is_some()
+    }
+}

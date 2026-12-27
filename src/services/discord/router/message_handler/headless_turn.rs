@@ -32,7 +32,7 @@ async fn start_reserved_headless_turn_admitted(
     is_dm_hint: Option<bool>,
     reservation: HeadlessTurnReservation,
     owner: Option<super::OwnerTurn>,
-    prepared_herdr: bool,
+    prepared_hosted: bool,
 ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
     if is_dm_hint == Some(true) || metadata.as_ref().is_some_and(retired_dm_target) {
         return Err(HeadlessTurnStartError::InvalidTarget(
@@ -224,8 +224,8 @@ async fn start_reserved_headless_turn_admitted(
     };
     let http_input = reservation.http_input;
     let mut queue_only = false;
-    if !prepared_herdr && let Some(refusal) = refusal().await {
-        if http_input && refusal == crate::services::turn_host::HerdrRefusal::OWriterNotReady {
+    if !prepared_hosted && let Some(refusal) = refusal().await {
+        if http_input && refusal == crate::services::turn_host::HostedRefusal::OWriterNotReady {
             queue_only = true;
         } else {
             #[cfg(unix)]
@@ -268,7 +268,7 @@ async fn start_reserved_headless_turn_admitted(
     {
         return outcome;
     }
-    if prepared_herdr && let Some(refusal) = refusal().await {
+    if prepared_hosted && let Some(refusal) = refusal().await {
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }
     if queue_only {
@@ -293,7 +293,7 @@ async fn start_reserved_headless_turn_admitted(
     }
     if owner.is_none() && !(recorded_ready && reservation.agy_compact) {
         return Err(HeadlessTurnStartError::InvalidTarget(
-            crate::services::turn_host::HerdrRefusal::HostUnconfigured.to_string(),
+            crate::services::turn_host::HostedRefusal::HostUnconfigured.to_string(),
         ));
     }
     let claimed = super::super::turn_start::claim_reserved_headless_turn(

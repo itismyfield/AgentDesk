@@ -104,7 +104,7 @@ async fn boot_checkpoint_holds_live_input_before_the_scan_and_recovers_older_inp
     let channel = ChannelId::new(7_800_105);
     let legacy = ChannelId::new(channel.get() + 2);
     #[cfg(unix)]
-    let _ready = crate::services::discord::health::HerdrReadyChannel::claude_many(&[
+    let _ready = crate::services::discord::health::HostedReadyChannel::claude_many(&[
         channel.get(),
         legacy.get(),
     ]);
@@ -232,7 +232,7 @@ fn recording_boot_delivery(
                 frame: text.clone(),
                 sources: Vec::new(),
                 attempt: json!({"nonce":nonce,"provider":"claude",
-                    "target":{"host":"herdr","owner":format!("boot-recovery-{channel}"),"root":"/boot-recovery",
+                    "target":{"host":"herdr_core","owner":format!("boot-recovery-{channel}"),"root":"/boot-recovery",
                         "execution_nonce":nonce},
                     "source":{"kind":"pre_source","expected_session_id":null,
                         "expected_transcript":null,"binding_watermark":null}}),

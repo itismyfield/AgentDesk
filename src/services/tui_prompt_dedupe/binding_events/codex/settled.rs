@@ -11,7 +11,7 @@ pub fn read(channel: u64, pane: &str) -> io::Result<Option<SettledSource>> {
     read_inner(channel, pane, None)
 }
 
-pub fn read_herdr(channel: u64, pane: &str, nonce: &str) -> io::Result<Option<SettledSource>> {
+pub fn read_hosted(channel: u64, pane: &str, nonce: &str) -> io::Result<Option<SettledSource>> {
     read_inner(channel, pane, Some(nonce))
 }
 
@@ -35,7 +35,7 @@ fn settled_log(channel: u64) -> io::Result<std::sync::Arc<LogRead<Logged>>> {
 fn read_inner(
     channel: u64,
     pane: &str,
-    herdr_nonce: Option<&str>,
+    hosted_nonce: Option<&str>,
 ) -> io::Result<Option<SettledSource>> {
     let _logs = lock_logs();
     let log = settled_log(channel)?;
@@ -55,7 +55,7 @@ fn read_inner(
         _ => None,
     });
     let Some((nonce, source)) =
-        latest.filter(|(nonce, _)| herdr_nonce.is_none_or(|own| nonce.as_deref() == Some(own)))
+        latest.filter(|(nonce, _)| hosted_nonce.is_none_or(|own| nonce.as_deref() == Some(own)))
     else {
         return Ok(None);
     };
@@ -68,7 +68,7 @@ fn read_inner(
         _ => e.execution_nonce != *nonce,
     }) {
         match &event.new {
-            BindingTarget::Pending { .. } if herdr_nonce.is_some() && bare_pending.is_none() => {
+            BindingTarget::Pending { .. } if hosted_nonce.is_some() && bare_pending.is_none() => {
                 bare_pending = Some(event);
             }
             BindingTarget::Resolved {

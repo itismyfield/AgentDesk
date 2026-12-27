@@ -22,7 +22,7 @@ pub mod stop_host;
 use stop_host::{StopOutcome, StopTarget};
 
 #[cfg(unix)]
-pub use codex_stop_delivery::herdr_marked;
+pub use codex_stop_delivery::hosted_marked;
 pub use judged_stop::{ChannelJudgement, ChannelStop, CommandStop, begin_user_stop, keeps_turn};
 
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
