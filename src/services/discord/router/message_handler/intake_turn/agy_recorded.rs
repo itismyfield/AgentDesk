@@ -1,6 +1,5 @@
 use std::{
     num::NonZeroU64,
-    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -26,18 +25,26 @@ use crate::services::discord::outbound::o_writer_io::{
 use crate::services::discord::session_termination::restart_recovery::select;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::provider_cli::ProviderExecutionContext;
-use crate::services::session_host::{surface_policy::uses_relay, terminal_choice::switch_resume};
+use crate::services::session_host::terminal_choice::switch_resume;
 use crate::services::tui_o::{
-    cutover::{self, intake_route::relay_gate},
-    ownership::{GatewayOwnership, OwnershipGate},
-    store::{agy_delivery::TurnKey, agy_spool::AgyTarget},
+    store::agy_delivery::TurnKey,
     writer::agy_delivery::{
         ApprovedTurn, Effect, Placement, ProduceFailure, Projection, PromptHandedOff, SettledInput,
-        TranscriptSource, TurnLease, finish_live_recorded, idle_scan_complete, open_recorded,
-        prepare_recorded, produce_recorded, settled_input, unfinished,
+        TranscriptSource, TurnLease, finish_live_recorded, open_recorded, prepare_recorded,
+        produce_recorded, settled_input, unfinished,
     },
 };
 use crate::services::turn_host::{TurnHost, recorded_endpoint};
+
+use super::recorded_admission::{ReadyChannel, ready_channel, selected};
+use crate::services::tui_o::ownership::OwnershipGate;
+#[cfg(test)]
+use {
+    crate::services::tui_o::{
+        cutover, store::agy_spool::AgyTarget, writer::agy_delivery::idle_scan_complete,
+    },
+    std::path::PathBuf,
+};
 
 pub(super) fn expects_recorded_writer(
     provider: &ProviderKind,
@@ -55,14 +62,6 @@ pub(super) fn admission(
 ) -> Option<bool> {
     (resolved == provider && expects_recorded_writer(provider, turn.0, logical))
         .then(|| ready_candidate(shared, provider, turn.0).is_some())
-}
-
-#[derive(Clone)]
-struct ReadyChannel {
-    root: PathBuf,
-    gate: Arc<OwnershipGate>,
-    epoch: NonZeroU64,
-    target: AgyTarget,
 }
 
 struct RestartHold {
@@ -99,56 +98,6 @@ pub(super) struct Candidate {
     channel: ReadyChannel,
     destination: ChannelId,
     message: MessageId,
-}
-
-fn selected(provider: &ProviderKind, channel: ChannelId) -> bool {
-    let enabled = &crate::services::agy_acp::ENABLED;
-    (*provider != ProviderKind::Antigravity || enabled.load(Ordering::Relaxed))
-        && uses_relay(provider, channel.get())
-}
-
-fn ready_channel(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    destination: ChannelId,
-    observe: impl FnOnce(&OwnershipGate) -> Option<GatewayOwnership>,
-) -> Result<ReadyChannel, &'static str> {
-    if !selected(provider, destination) || shared.provider != *provider {
-        return Err("ACP recorded input is not selected");
-    }
-    if shared.pg_pool.is_none() {
-        return Err("ACP database pool is unavailable");
-    }
-    if !shared
-        .restart
-        .reconcile_done
-        .load(std::sync::atomic::Ordering::Acquire)
-    {
-        return Err("ACP restart reconciliation is pending");
-    }
-    let channel = destination.get();
-    let (target, gate) = cutover::with_boot_channels(|boot| {
-        let gate = relay_gate(boot?, provider.as_str(), channel);
-        Some((boot?.relay_target(channel)?, gate))
-    })
-    .ok_or("ACP writer target is unavailable")?;
-    recorded_endpoint(destination.get(), target.logical_channel())
-        .ok_or("ACP recorded endpoint is unavailable")?;
-    let root = crate::config::runtime_root().ok_or("ACP runtime root is unavailable")?;
-    if !idle_scan_complete(&root) {
-        return Err("ACP initial custody scan is pending");
-    }
-    let gate = gate.ok_or("ACP writer ownership is unconfirmed")?;
-    let epoch = observe(&gate)
-        .and_then(GatewayOwnership::epoch)
-        .and_then(NonZeroU64::new)
-        .ok_or("ACP writer ownership is unconfirmed")?;
-    Ok(ReadyChannel {
-        root,
-        gate,
-        epoch,
-        target,
-    })
 }
 
 pub(in crate::services::discord) fn agy_recorded_input_readiness(

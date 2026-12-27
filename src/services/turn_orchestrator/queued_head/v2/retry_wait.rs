@@ -1,24 +1,16 @@
-#[cfg(unix)]
 use super::super::v2_types::retry_wait::HostRetryBudget;
 use super::*;
-#[cfg(unix)]
 use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
 
-#[cfg(unix)]
 const FIRST_WAIT_MS: u64 = 30_000;
-#[cfg(unix)]
 const MAX_WAIT_MS: u64 = 300_000;
-#[cfg(unix)]
 const IDLE_OBSERVER_RETRIES: u32 = 2;
-#[cfg(unix)]
 const HOST_RETRY_CAP: u32 = 5;
 
-#[cfg(unix)]
 fn retry_delay(attempts: u32) -> u64 {
     (FIRST_WAIT_MS << attempts.min(8)).min(MAX_WAIT_MS)
 }
 
-#[cfg(unix)]
 fn unproven_at_max_delay(wait: &RetryWait) -> bool {
     !wait.armed
         && matches!(wait.cause, RetryCause::PendingUnproven { .. })
@@ -45,14 +37,12 @@ impl Owner {
         })
     }
 
-    #[cfg(unix)]
     pub fn retry_waiting_for_recheck(&self, front: &Front) -> bool {
         self.snapshot
             .retry_wait()
             .is_some_and(|wait| wait.armed && holds(wait, front))
     }
 
-    #[cfg(unix)]
     pub fn retry_idle_observer(
         &mut self,
         front: &Front,
@@ -92,7 +82,6 @@ impl Owner {
         Ok(false)
     }
 
-    #[cfg(unix)]
     pub fn enter_retry_wait_granted(
         &mut self,
         (front, grant): (&Front, u64),
@@ -109,7 +98,6 @@ impl Owner {
         self.enter_retry_wait(front, cause, now)
     }
 
-    #[cfg(unix)]
     pub fn enter_retry_wait_claimed(
         &mut self,
         (front, number): (&Front, u64),
@@ -122,7 +110,6 @@ impl Owner {
         self.enter_retry_wait(front, cause, now)
     }
 
-    #[cfg(unix)]
     fn enter_retry_wait(
         &mut self,
         front: &Front,
@@ -211,12 +198,10 @@ impl Owner {
         Ok(Some(wait_seq))
     }
 
-    #[cfg(unix)]
     pub fn release_retry_wait(&mut self, message: u64, wait_seq: u64) -> Result<bool, String> {
         self.disarm(|wait| wait.wait_seq == wait_seq && wait.front.identity.primary == message)
     }
 
-    #[cfg(unix)]
     fn disarm(&mut self, releases: impl Fn(&RetryWait) -> bool) -> Result<bool, String> {
         let wait = self.snapshot.retry_wait();
         if !wait.is_some_and(|wait| wait.armed && releases(wait)) {
@@ -230,7 +215,6 @@ impl Owner {
         Ok(true)
     }
 
-    #[cfg(unix)]
     pub(crate) fn never_started_close_qualified(&self, front: &Front, nonce: &str) -> bool {
         self.snapshot.retry_wait().is_some_and(|wait| {
             holds(wait, front)
@@ -241,27 +225,23 @@ impl Owner {
         })
     }
 
-    #[cfg(unix)]
     pub fn never_started_close_claimed(&self, (front, number): (&Front, u64)) -> Option<String> {
         self.never_started_close_cause((front, number))?
             .nonce()
             .map(str::to_owned)
     }
 
-    #[cfg(unix)]
     pub fn never_started_close_cause(&self, (front, number): (&Front, u64)) -> Option<&RetryCause> {
         let cause = &self.snapshot.retry_wait()?.cause;
         let current = self.owns_claim(front, number);
         (current && self.never_started_close_qualified(front, cause.nonce()?)).then_some(cause)
     }
 
-    #[cfg(unix)]
     pub fn pending_unproven_notice_due(&self, claim: (&Front, u64)) -> bool {
         let wait = self.snapshot.retry_wait();
         self.never_started_close_cause(claim).is_some() && wait.is_some_and(unproven_at_max_delay)
     }
 
-    #[cfg(unix)]
     pub fn end_never_started_wait(&mut self, front: &Front, nonce: &str) -> Result<bool, String> {
         if !self.never_started_close_qualified(front, nonce) {
             return Ok(false);

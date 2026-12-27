@@ -14,7 +14,6 @@ pub enum RetryCause {
 }
 
 impl RetryCause {
-    #[cfg(unix)]
     fn pending(&self) -> Option<(&str, &'static str)> {
         match self {
             Self::PendingUnplaced { nonce } => Some((nonce, "unplaced")),
@@ -25,7 +24,6 @@ impl RetryCause {
         }
     }
 
-    #[cfg(unix)]
     pub fn nonce(&self) -> Option<&str> {
         self.pending().map(|(nonce, _)| nonce)
     }

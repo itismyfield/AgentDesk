@@ -1,46 +1,57 @@
-use std::cell::RefCell;
-use std::path::PathBuf;
-use std::rc::Rc;
-use std::sync::{Arc, Mutex};
-
-use super::StreamingTurn;
-use crate::services::claude::hosted_turn::retry_probe::{self, RetryObservation};
-use crate::services::claude_tui::busy_inject::Screen;
-use crate::services::claude_tui::host_input::busy::BusyObservation;
-use crate::services::claude_tui::{busy_inject, owner_input as scope};
-use crate::services::codex_tui::input::submission::owned_prompt_frame as codex_hosted_frame;
-use crate::services::codex_tui::signal::CodexPane;
-use crate::services::discord::queue_io::decision_drain;
-use crate::services::discord::queue_io::input_owner::claude_handoff::bound_pane;
 use crate::services::discord::queue_io::input_owner::drive::{
     Drive, Front, FrontClaim, Handoff, Settled as Owed, claim_turn,
 };
-use crate::services::discord::queue_io::input_owner::effect::{
-    self, BusyClaude, BusyCodex, Clock, CodexInput, PreparedPayload,
-};
-use crate::services::discord::queue_io::input_owner::origin::{Execution, InputOrigin};
-use crate::services::discord::queue_io::input_owner::refusal::{
-    Attempt, Cause, Failure, NoKey, Refusal,
-};
-use crate::services::discord::queue_io::input_owner::{
-    delay_notice, held_watch, ingress, pump, restart_seed, start, target,
-};
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::discord::queue_io::input_owner::refusal::{Attempt, Cause, Failure, NoKey};
+use crate::services::discord::queue_io::input_owner::{delay_notice, ingress, origin::InputOrigin};
+use crate::services::provider::ProviderKind;
 use crate::services::session_host::surface_policy::uses_relay;
-use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
-use crate::services::turn_host::TurnHost;
-use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
-use poise::serenity_prelude::MessageId;
-use serde_json::{Value, json};
+use crate::services::turn_orchestrator::{
+    ChannelMailboxHandle, PendingQueueItem,
+    queued_head::v2::{BeforeEffect, Owner as QueueOwner},
+};
+#[cfg(unix)]
+use {
+    super::StreamingTurn,
+    crate::services::claude::hosted_turn::retry_probe::{self, RetryObservation},
+    crate::services::claude_tui::busy_inject::Screen,
+    crate::services::claude_tui::host_input::busy::BusyObservation,
+    crate::services::claude_tui::{busy_inject, owner_input as scope},
+    crate::services::codex_tui::input::submission::owned_prompt_frame as codex_hosted_frame,
+    crate::services::codex_tui::signal::CodexPane,
+    crate::services::discord::queue_io::decision_drain,
+    crate::services::discord::queue_io::input_owner::claude_handoff::bound_pane,
+    crate::services::discord::queue_io::input_owner::effect::{
+        self, BusyClaude, BusyCodex, Clock, CodexInput, PreparedPayload,
+    },
+    crate::services::discord::queue_io::input_owner::origin::Execution,
+    crate::services::discord::queue_io::input_owner::{
+        held_watch, pump, refusal::Refusal, restart_seed, start, target,
+    },
+    crate::services::provider::CancelToken,
+    crate::services::tui_o::cutover::intake_route::{self, IntakeRoute},
+    crate::services::turn_host::TurnHost,
+    poise::serenity_prelude::MessageId,
+    serde_json::{Value, json},
+    std::cell::RefCell,
+    std::path::PathBuf,
+    std::rc::Rc,
+    std::sync::{Arc, Mutex},
+};
+#[cfg(unix)]
 mod native_input;
+#[cfg(unix)]
 use native_input::submit;
 
 mod acp_input;
+#[cfg(unix)]
 mod busy_source;
+#[cfg(unix)]
 pub(super) mod held_effects;
+#[cfg(unix)]
 #[path = "../intake_turn/owned_busy.rs"]
 pub(in crate::services::discord) mod owned_busy;
 
+#[cfg(unix)]
 pub(super) struct Registration {
     native: Option<native_input::Producer>,
     mailbox: ChannelMailboxHandle,
@@ -57,6 +68,7 @@ pub(super) struct Registration {
     recovery: super::start_failure::MissingRecovery,
 }
 
+#[cfg(unix)]
 impl Registration {
     pub(super) fn observed(
         mailbox: ChannelMailboxHandle,
@@ -120,6 +132,33 @@ pub(in crate::services::discord) fn owner_drive(
     let notice = runtime.clone().map(delay_notice::DelayNotice::discord);
     let notice_runtime = runtime.clone();
     let shutdown = runtime.as_ref().map(|shared| shared.restart.grant_fence());
+    #[cfg(windows)]
+    let handoff: Handoff = std::sync::Arc::new(move |front| {
+        let (runtime, mailbox, idle) = (runtime.clone(), busy.clone(), idle.clone());
+        Box::pin(async move {
+            let shared = runtime.ok_or_else(|| Failure::before_key("ACP runtime unavailable"))?;
+            let granted = front.clone();
+            let grant = mailbox
+                .v2_request(move |slot| {
+                    Ok(slot
+                        .as_ref()
+                        .and_then(|owner| owner.grant_number_of(&granted)))
+                })
+                .await?;
+            let result = acp_input::dispatch(&shared, &mailbox, channel, &front, idle).await;
+            if let Some(grant) = grant.filter(|_| result.is_err()) {
+                mailbox
+                    .v2_request(move |slot| {
+                        slot.as_mut()
+                            .ok_or("V2 not adopted")?
+                            .hold_unclaimed_front(&front, grant)
+                    })
+                    .await?;
+            }
+            result
+        })
+    });
+    #[cfg(unix)]
     let handoff: Handoff = std::sync::Arc::new(move |front| {
         let (mailbox, pool, provider, idle, runtime) = (
             busy.clone(),
@@ -308,6 +347,7 @@ pub(in crate::services::discord) fn owner_drive(
     let settled: Option<Owed> = drains.map(|pool| {
         let settled: Owed = std::sync::Arc::new(move || {
             let (pool, (mailbox, provider)) = (pool.clone(), owed.clone());
+            #[cfg(unix)]
             if let Some(shared) = &notice_runtime {
                 let restart = crate::services::discord::commands::effort_restart::kick;
                 restart(shared, ChannelId::new(channel));
@@ -324,7 +364,7 @@ pub(in crate::services::discord) fn owner_drive(
         });
         settled
     });
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     let settled = owned_busy::observe_settlement(channel, settled);
     Drive {
         shutdown,
@@ -351,6 +391,7 @@ async fn front_context(
     }
 }
 
+#[cfg(unix)]
 #[derive(Clone)]
 struct RunningTarget {
     channel: u64,
@@ -359,6 +400,7 @@ struct RunningTarget {
     token: Option<Arc<CancelToken>>,
 }
 
+#[cfg(unix)]
 async fn busy_target(
     shared: Option<&Shared>,
     mailbox: &ChannelMailboxHandle,
@@ -407,12 +449,14 @@ async fn busy_target(
     })
 }
 
+#[cfg(unix)]
 fn channel_input(origin: InputOrigin, context: Option<&Value>) -> bool {
     !origin.requires_restart_boundary()
         && origin != InputOrigin::Routine
         && !context.is_some_and(|c| c["metadata"]["routine_id"].is_string())
 }
 
+#[cfg(unix)]
 async fn hand_running(
     (mailbox, pool, provider, runtime): (
         ChannelMailboxHandle,
@@ -500,10 +544,12 @@ async fn hand_running(
     }
 }
 
+#[cfg(unix)]
 fn unobserved() -> Failure {
     Failure::veto(NoKey::new(Cause::PaneUnavailable, "busy_turn_unobserved"))
 }
 
+#[cfg(unix)]
 async fn paste_busy(
     (pool, provider, runtime): (Option<sqlx::PgPool>, ProviderKind, Option<Shared>),
     (channel, session, host): (u64, String, TurnHost),
@@ -603,6 +649,7 @@ async fn paste_busy(
     }))
 }
 
+#[cfg(unix)]
 enum StartRefusal {
     Host(crate::services::turn_host::HostedRefusal),
     MissingWorkspace,
@@ -610,15 +657,22 @@ enum StartRefusal {
 
 pub(in crate::services::discord) struct OwnerTurn {
     mailbox: ChannelMailboxHandle,
+    #[cfg(windows)]
+    authority: super::super::recorded_admission::ReadyChannel,
+    #[cfg(unix)]
     runtime: Option<Shared>,
     claim: FrontClaim,
     settled: Settled,
     origin: InputOrigin,
+    #[cfg(unix)]
     late: LateRead,
+    #[cfg(unix)]
     pub(super) recovery: super::start_failure::MissingRecovery,
+    #[cfg(unix)]
     refusal: std::sync::Arc<Mutex<Option<StartRefusal>>>,
 }
 
+#[cfg(unix)]
 #[derive(Clone, Copy, Default)]
 pub(in crate::services::discord) struct LateRead {
     own_turn: bool,
@@ -633,12 +687,15 @@ impl OwnerTurn {
             .filter(|_| self.origin == InputOrigin::RestartSeed)
     }
 
+    #[cfg(unix)]
     pub(super) fn mailbox(&self) -> &ChannelMailboxHandle {
         &self.mailbox
     }
+    #[cfg(unix)]
     pub(super) fn claim(&self) -> &FrontClaim {
         &self.claim
     }
+    #[cfg(unix)]
     pub(in crate::services::discord) fn refused(
         &self,
         refusal: crate::services::turn_host::HostedRefusal,
@@ -646,11 +703,13 @@ impl OwnerTurn {
         *self.refusal.lock().unwrap_or_else(|e| e.into_inner()) = Some(StartRefusal::Host(refusal));
     }
 
+    #[cfg(unix)]
     pub(in crate::services::discord) fn missing_workspace(&self) {
         *self.refusal.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(StartRefusal::MissingWorkspace);
     }
 
+    #[cfg(unix)]
     pub(in crate::services::discord) fn guard_expired_start(&mut self) {
         self.late.expired_start = true;
     }
@@ -684,11 +743,36 @@ impl OwnerTurn {
     }
 
     pub(in crate::services::discord) async fn complete_locally(self) {
+        self.finish_claim(QueueOwner::complete_claimed_locally)
+            .await;
+    }
+
+    async fn finish_claim(
+        self,
+        finish: impl FnOnce(&mut QueueOwner, (&Front, u64), usize) -> Result<(), BeforeEffect>
+        + Send
+        + 'static,
+    ) {
         let claim = self.claim;
+        #[cfg(windows)]
+        let authority = self.authority;
         let done = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            Ok(owner
-                .complete_claimed_locally((claim.front(), claim.number()), claim.followers().len()))
+            let commit = || {
+                finish(
+                    owner,
+                    (claim.front(), claim.number()),
+                    claim.followers().len(),
+                )
+            };
+            #[cfg(unix)]
+            return Ok(commit());
+            #[cfg(windows)]
+            authority
+                .gate
+                .admit(|epoch| (authority.epoch.get() == epoch).then(commit))
+                .flatten()
+                .ok_or_else(|| "recorded input ownership changed".to_owned())
         });
         let result = match done.await {
             Ok(outcome) => outcome.map_err(Failure::from),
@@ -715,9 +799,9 @@ fn drive(shared: &Shared, channel: ChannelId) -> std::sync::Arc<Drive> {
 }
 
 pub(in crate::services::discord) fn wake(shared: &Shared, channel: ChannelId) {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     crate::services::discord::queue_io::cancel_backstop_test_support::record_owner_wake(channel);
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     if crate::services::discord::queue_io::cancel_backstop_test_support::run_owner_wake_for_tests(
         channel,
     ) {
@@ -726,11 +810,12 @@ pub(in crate::services::discord) fn wake(shared: &Shared, channel: ChannelId) {
     crate::services::discord::queue_io::input_owner::drive::wake(drive(shared, channel));
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 pub(in crate::services::discord) fn wake_drive_for_test(shared: &Shared, channel: ChannelId) {
     crate::services::discord::queue_io::input_owner::drive::wake(drive(shared, channel));
 }
 
+#[cfg(unix)]
 pub(in crate::services::discord) async fn admit_start(
     shared: &Shared,
     channel: ChannelId,
@@ -770,10 +855,26 @@ pub(in crate::services::discord) async fn admit_start(
 }
 
 pub(in crate::services::discord) async fn recover(shared: &Shared, channel: ChannelId) -> bool {
-    native_input::recover(shared, channel).await
+    #[cfg(unix)]
+    return native_input::recover(shared, channel).await;
+    #[cfg(windows)]
+    {
+        if !uses_relay(&shared.provider, channel.get()) {
+            return false;
+        }
+        match ingress::adopt(shared, &shared.provider, channel).await {
+            Ok(adopted) => adopted,
+            Err(error) => {
+                tracing::warn!(%channel, %error, "recorded queue recovery held");
+                false
+            }
+        }
+    }
 }
 
+#[cfg(unix)]
 mod pending_attached;
+#[cfg(unix)]
 #[path = "owner_input_start_wait.rs"]
 mod start_wait;
 
@@ -787,10 +888,13 @@ pub(in crate::services::discord) fn start_idle(
 
 async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -> Attempt {
     use crate::services::discord::queue_io::transport::QueueTransport;
+    #[cfg(unix)]
     use crate::services::discord::recovery_engine::session_reader::first_input_hold;
+    #[cfg(unix)]
     use crate::services::discord::turn_finalizer::{
         active_supply::settle_switched, native_prepare,
     };
+    #[cfg(unix)]
     use owned_busy::dead_bound::DeadBound::{Refused, Reobserve, Retry};
     let transport = QueueTransport::from_runtime(&shared);
     let deps = transport
@@ -799,7 +903,19 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     let deps = deps
         .ok_or_else(|| Failure::veto(NoKey::new(Cause::PaneUnavailable, "discord_unavailable")))?;
     let mailbox = shared.mailbox(channel);
+    #[cfg(unix)]
     let kept = start_wait::checked_context(&shared, (channel, deps.http), &mailbox, &front).await?;
+    #[cfg(windows)]
+    let authority = super::super::recorded_admission::ready_channel(
+        &shared,
+        &shared.provider,
+        channel,
+        |gate| Some(gate.current()),
+    )
+    .map_err(Failure::before_key)?;
+    #[cfg(windows)]
+    let kept = front_context(&mailbox, &front).await?;
+    #[cfg(unix)]
     if crate::services::tui_o::cutover::claimed_child_input(channel.get()).is_err() {
         let (runtime, provider) = (Some(&shared), &shared.provider);
         hold_writer_boot(
@@ -818,45 +934,49 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         )));
     }
     let origin = InputOrigin::from_context(kept.as_ref());
-    let seed = kept.as_ref().filter(|_| origin == InputOrigin::RestartSeed);
-    if seed.is_none()
-        && let Err(reason) = settle_switched(&shared, channel).await
-    {
-        hold_start(&mailbox, channel, &front).await;
-        return Err(Failure::veto(NoKey::new(Cause::RestartRecovery, reason)));
-    }
-    let recovery = super::start_failure::MissingRecovery::default();
-    let setting = shared.restart.setting_commands.lock(channel);
-    let observed = if setting.try_lock().is_err() {
-        Err(Reobserve("setting command in progress".into()))
-    } else if !native_prepare::ingress_ready(&shared, channel).await {
-        Err(Retry(
-            "native input ownership unavailable or clearing".into(),
-        ))
-    } else if let Some(context) = kept.as_ref()
-        && let Err(why) = start_wait::recover_dead(&shared, channel, context, &recovery).await
-    {
-        Err(why)
-    } else if seed.is_none()
-        && let Some(hold) = first_input_hold(&shared, &shared.provider, channel, None).await
-    {
-        Err(Reobserve(format!("first input held: {hold:?}")))
-    } else {
-        Ok(())
-    };
-    let refusal_reason = match observed {
-        Ok(()) => None,
-        Err(Refused(reason)) => Some(reason),
-        Err(Retry(reason) | Reobserve(reason)) => {
+    #[cfg(unix)]
+    let (refusal_reason, recovery, seed) = {
+        let seed = kept.as_ref().filter(|_| origin == InputOrigin::RestartSeed);
+        if seed.is_none()
+            && let Err(reason) = settle_switched(&shared, channel).await
+        {
             hold_start(&mailbox, channel, &front).await;
-            let transition = shared.session_transition_locks.lock(channel);
-            if transition.try_lock().is_err() {
-                use crate::services::discord::queue_io::kick_after_transition;
-                let released = "first_input_transition_released";
-                kick_after_transition(&shared, &shared.provider, channel, channel, released);
-            }
-            return Err(Failure::dead_bound_recovery(&reason));
+            return Err(Failure::veto(NoKey::new(Cause::RestartRecovery, reason)));
         }
+        let recovery = super::start_failure::MissingRecovery::default();
+        let setting = shared.restart.setting_commands.lock(channel);
+        let observed = if setting.try_lock().is_err() {
+            Err(Reobserve("setting command in progress".into()))
+        } else if !native_prepare::ingress_ready(&shared, channel).await {
+            Err(Retry(
+                "native input ownership unavailable or clearing".into(),
+            ))
+        } else if let Some(context) = kept.as_ref()
+            && let Err(why) = start_wait::recover_dead(&shared, channel, context, &recovery).await
+        {
+            Err(why)
+        } else if seed.is_none()
+            && let Some(hold) = first_input_hold(&shared, &shared.provider, channel, None).await
+        {
+            Err(Reobserve(format!("first input held: {hold:?}")))
+        } else {
+            Ok(())
+        };
+        let refusal_reason = match observed {
+            Ok(()) => None,
+            Err(Refused(reason)) => Some(reason),
+            Err(Retry(reason) | Reobserve(reason)) => {
+                hold_start(&mailbox, channel, &front).await;
+                let transition = shared.session_transition_locks.lock(channel);
+                if transition.try_lock().is_err() {
+                    use crate::services::discord::queue_io::kick_after_transition;
+                    let released = "first_input_transition_released";
+                    kick_after_transition(&shared, &shared.provider, channel, channel, released);
+                }
+                return Err(Failure::dead_bound_recovery(&reason));
+            }
+        };
+        (refusal_reason, recovery, seed)
     };
     let input = match acp_input::imessage_claim(&shared, channel, &front.1).await {
         Ok(input) => input,
@@ -866,40 +986,63 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         }
     };
     let (held, holder) = (front.clone(), mailbox.clone());
+    #[cfg(windows)]
+    let settled_input = acp_input::settle_recorded(channel, &authority.root, &front).await?;
     let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
     let claim =
         claim.ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
+    #[cfg(windows)]
+    let number = claim.number();
+    #[cfg(unix)]
     if let Some(reason) = refusal_reason {
         return start_wait::reject(&shared, channel, (&mailbox, &claim), reason, recovery).await;
     }
     let (settled, answer) = tokio::sync::oneshot::channel();
+    #[cfg(unix)]
     let failed =
         super::start_failure::Failure::claimed(&mailbox, &claim).with_recovery(recovery.clone());
+    #[cfg(unix)]
     if let Some(context) = seed {
         failed.greeting_permit(&shared, channel, context).await?;
     }
+    #[cfg(unix)]
     crate::services::discord::queue_io::input_owner::pending_recovery::recover(
         &shared, channel, &claim,
     )
     .await;
+    #[cfg(unix)]
     let refusal = std::sync::Arc::new(Mutex::new(None));
     let owner = OwnerTurn {
         mailbox,
+        #[cfg(windows)]
+        authority,
+        #[cfg(unix)]
         runtime: Some(shared.clone()),
         claim,
         settled,
         origin,
+        #[cfg(unix)]
         late: LateRead {
             own_turn: !channel_input(origin, kept.as_ref()),
             ..LateRead::default()
         },
+        #[cfg(unix)]
         recovery,
+        #[cfg(unix)]
         refusal: refusal.clone(),
     };
+    #[cfg(windows)]
+    if let Some(end) = settled_input {
+        use super::super::intake_turn::replay_start::OwnedInput;
+        owner.settle(end).await;
+        return answer
+            .await
+            .map_err(|_| Failure::before_key("recorded settlement unavailable"))?;
+    }
     let now = (std::time::SystemTime::now(), std::time::Instant::now());
     let join = crate::services::turn_orchestrator::joined_intervention;
     let intervention = join(front.1, owner.claim.followers(), now);
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     let owner = match root_recovery_probe::root_recovery_launch(channel, owner, &intervention.text)
     {
         Ok(owner) => owner,
@@ -944,10 +1087,13 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
                 .map(drop)
         }
     };
+    #[cfg(unix)]
     if failed.discard_recovered(&shared, channel, &started).await? {
         return Err(Failure::before_key("recovery_start_discarded"));
     }
+    #[cfg(unix)]
     let typed = refusal.lock().unwrap_or_else(|e| e.into_inner()).take();
+    #[cfg(unix)]
     let mut writer = match typed {
         Some(StartRefusal::Host(crate::services::turn_host::HostedRefusal::OWriterNotReady)) => {
             writer_probe(
@@ -959,6 +1105,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         }
         _ => None,
     };
+    #[cfg(unix)]
     let confirmed = match typed {
         Some(StartRefusal::Host(refusal)) => {
             super::start_failure::confirmed_front(&refusal, &shared, channel, origin)
@@ -971,6 +1118,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         )),
         None => None,
     };
+    #[cfg(unix)]
     if let Some((kind, reason)) = confirmed {
         if failed
             .commit(kind, reason.to_owned(), Some(shared.clone()), channel, None)
@@ -980,11 +1128,26 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
             return Err(Failure::start_failed());
         }
     }
-    match (answer.await, started) {
+    let answered = answer.await;
+    #[cfg(windows)]
+    if !matches!(answered, Ok(Ok(()))) {
+        holder
+            .v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                if owner.owns_claim(&held, number) {
+                    owner.hold_front(&held)?;
+                }
+                Ok(())
+            })
+            .await?;
+    }
+    match (answered, started) {
+        #[cfg(unix)]
         (_, Err(error)) if error.proof() == Refusal::BeforeKey(Cause::CustodyRetry) => {
             hold_start(&holder, channel, &held).await;
             Err(error)
         }
+        #[cfg(unix)]
         (_, Err(error)) if error.proof() == Refusal::BeforeKey(Cause::WriterBoot) => {
             hold_writer_boot(
                 &holder,
@@ -998,6 +1161,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
             .await;
             Err(error)
         }
+        #[cfg(unix)]
         (_, Err(_)) if writer.is_some() => {
             if let Some(probe) = writer.take() {
                 held_watch::arm(channel.get(), probe);
@@ -1015,6 +1179,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     }
 }
 
+#[cfg(unix)]
 async fn hold_writer_boot(
     mailbox: &ChannelMailboxHandle,
     channel: ChannelId,
@@ -1038,6 +1203,7 @@ async fn hold_writer_boot(
     }
 }
 
+#[cfg(unix)]
 fn writer_probe(
     shared: Option<&Shared>,
     provider: &ProviderKind,
@@ -1116,13 +1282,14 @@ pub(super) async fn hold_start(mailbox: &ChannelMailboxHandle, channel: ChannelI
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 mod root_recovery_probe;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 pub(in crate::services::discord) use root_recovery_probe::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe, install_root_recovery_launch,
 };
 
+#[cfg(unix)]
 pub(super) fn execute_owned(
     turn: StreamingTurn<'_>,
     sender: std::sync::mpsc::Sender<crate::services::agent_protocol::StreamMessage>,
@@ -1181,8 +1348,10 @@ pub(super) fn execute_owned(
 }
 
 pub(super) type Settled = tokio::sync::oneshot::Sender<Attempt>;
+#[cfg(unix)]
 pub(super) type Reply = std::sync::Arc<dyn Fn(&Attempt) + Send + Sync>;
 
+#[cfg(unix)]
 fn reply_once(settled: Settled) -> Reply {
     let slot = Mutex::new(Some(settled));
     std::sync::Arc::new(move |result| {
@@ -1192,18 +1361,22 @@ fn reply_once(settled: Settled) -> Reply {
     })
 }
 
+#[cfg(unix)]
 enum Taken {
     Done(Attempt),
     Launch(Launch),
 }
 
+#[cfg(unix)]
 type LaunchAttempt = Rc<RefCell<Option<Attempt>>>;
 
+#[cfg(unix)]
 pub(super) struct Launch {
     guard: scope::LaunchGuard,
     attempted: LaunchAttempt,
 }
 
+#[cfg(unix)]
 impl Launch {
     pub(super) fn finish(
         self,
@@ -1232,6 +1405,7 @@ impl Launch {
     }
 }
 
+#[cfg(unix)]
 pub(super) fn execute_front<'a>(
     turn: StreamingTurn<'a>,
     sender: std::sync::mpsc::Sender<crate::services::agent_protocol::StreamMessage>,
@@ -1262,6 +1436,7 @@ pub(super) fn execute_front<'a>(
     result
 }
 
+#[cfg(unix)]
 fn take_owned(
     turn: &StreamingTurn<'_>,
     front: FrontClaim,
@@ -1331,6 +1506,7 @@ fn take_owned(
     Some(Taken::Done(result))
 }
 
+#[cfg(unix)]
 fn created(
     r: Registration,
     frame: String,
@@ -1366,6 +1542,7 @@ fn created(
     })
 }
 
+#[cfg(unix)]
 fn run(
     turn: &StreamingTurn<'_>,
     route: target::Route,
@@ -1452,6 +1629,6 @@ fn run(
     submit((&r.mailbox, r.clock), Some(front), prepared, leaf, r.native)
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 #[path = "owner_input_tests.rs"]
 pub(super) mod tests;
