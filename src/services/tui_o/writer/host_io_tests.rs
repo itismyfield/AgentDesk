@@ -402,7 +402,7 @@ async fn first_claude_activation_alarms_if_adoption_was_already_decided() {
         let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root)
             .unwrap()
             .unwrap();
-        let candidate = Candidate::new(state);
+        let candidate = Candidate::new(state).with_fixture_scope(channel);
         let gate = Arc::new(OwnershipGate::default());
         gate.acquired();
         let claim = Arc::new(Readiness::default()).claim(channel).unwrap();
