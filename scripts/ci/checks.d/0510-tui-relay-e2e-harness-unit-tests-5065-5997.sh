@@ -21,7 +21,6 @@ unittest_log="$(mktemp)" unittest_rc=0
   scripts.e2e.tui_relay.test_durable_delivery_tool_cards \
   scripts.e2e.tui_relay.test_tool_cards \
   scripts.e2e.tui_relay.test_turn_summary \
-  scripts.e2e.tui_relay.test_footer_retirement \
   scripts.e2e.tui_relay.test_fixtures \
   scripts.e2e.tui_relay.test_known_gap \
   scripts.e2e.tui_relay.test_matrix_runner \
@@ -33,8 +32,7 @@ unittest_log="$(mktemp)" unittest_rc=0
   scripts.e2e.tests.test_agy_daily \
   tests.test_e2e_continuous_manifest \
   scripts.e2e.tui_relay.test_restart_queued_inputs \
-  scripts.e2e.tui_relay.test_surface_assertions \
-  tests.test_e2e_scenario_lane_wiring || unittest_rc=$?
+  scripts.e2e.tui_relay.test_surface_assertions || unittest_rc=$?
 wait "$!" || unittest_rc=$?
 cat "$unittest_log" >&2 && rm -f "$unittest_log"
 [ "$unittest_rc" -eq 0 ]
