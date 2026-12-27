@@ -27,7 +27,7 @@ pub(super) fn model_for_write(
         .and_then(|binding| binding.model);
     let inherited = inherited_settings_parent(channel)
         .map(|(parent, _)| parent)
-        .filter(|parent| !ignores_saved_settings(channel, Some(*parent)))
+        .filter(|parent| !is_e2e_channel(*parent))
         .and_then(|parent| Some(shared.overrides.model_overrides.get(&parent)?.clone()));
     let saved = explicit.or(inherited.as_deref());
     let (model, source) = resolve_effective_model(saved, role.as_deref());
