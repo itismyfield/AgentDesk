@@ -121,7 +121,9 @@ static CHANNEL_LOOKUPS: std::sync::LazyLock<std::sync::Mutex<ChannelLookups>> =
 
 fn with_lookups<R, F: FnOnce(&mut ChannelLookups) -> R>(evaluate: F) -> R {
     let access = |evaluate: F| {
-        let mut lookups = CHANNEL_LOOKUPS.lock().unwrap_or_else(|error| error.into_inner());
+        let mut lookups = CHANNEL_LOOKUPS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         evaluate(&mut lookups)
     };
     #[cfg(any(test, feature = "test-support"))]
