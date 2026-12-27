@@ -117,17 +117,15 @@ export function listen<T>(owner: string, hooks: {
       if (s.bytes > 960_000) throw new Error('speech too long')
       const pcm = Buffer.concat(s.chunks.slice(0, s.voiced))
       const isOwner = !!owner && userId === owner
-      let incomplete = false
       const [, result] = await Promise.all([
         local.end(pcm).then(async ended => {
-          incomplete = !ended
-          if (incomplete && current()) await new Promise<void>(resolve => { s.timer = setTimeout(resolve, 2000) })
+          if (!ended && current()) await new Promise<void>(resolve => { s.timer = setTimeout(resolve, 2000) })
           if (current()) active.delete(userId)
         }),
         local.transcribe(pcm).then(transcript => {
           if (!current() || echo(transcript.text, s.playing, hooks.playing())) return
           const turn = { ...transcript, userId, generation, utterance }
-          const intent = isOwner && !incomplete && (turn.confidence === null || turn.confidence >= 0.8) ? classify(turn) : undefined
+          const intent = isOwner && (turn.confidence === null || turn.confidence >= 0.8) ? classify(turn) : undefined
           return { turn, intent }
         }),
       ])
@@ -136,8 +134,8 @@ export function listen<T>(owner: string, hooks: {
       if (!result) return
       hooks.record(result.turn)
       if (!isOwner) return
-      if (!result.intent && result.turn.confidence !== null && !(result.turn.confidence >= 0.8)) return hooks.clarify(result.turn)
-      const intent = await (result.intent ?? classify(result.turn))
+      if (!result.intent) return hooks.clarify(result.turn)
+      const intent = await result.intent
       if (!current()) return
       if (intent === null) return hooks.failed()
       hooks.accept(result.turn, intent)
