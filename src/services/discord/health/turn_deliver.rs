@@ -202,7 +202,7 @@ struct LivePorts {
 fn agy_turn_recorded(provider: &ProviderKind, channel: u64) -> bool {
     *provider == ProviderKind::Antigravity
         && (crate::services::agy_acp::recorded_steering::active(channel).is_some()
-            || crate::services::tui_o::writer::agy_delivery::custody_open(channel))
+            || crate::services::discord::agy_delivery::custody_open(channel))
 }
 
 #[cfg(not(unix))]

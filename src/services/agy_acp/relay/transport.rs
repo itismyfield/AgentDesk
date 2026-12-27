@@ -405,7 +405,7 @@ pub(crate) async fn cancel_execution(dir: &Path, execution: CancelExecution) -> 
     }
 }
 
-pub(crate) async fn submit_steering(
+pub async fn submit_steering(
     dir: &Path,
     request: SteerRequest,
     started: &AtomicBool,
@@ -453,7 +453,7 @@ pub(crate) async fn retire_idle(dir: &Path, header: Header, end: u64) -> io::Res
     retire(dir, Request::Retire { header, end }).await
 }
 
-pub(crate) async fn retire_quiet(dir: &Path, header: Header, end: u64) -> io::Result<bool> {
+pub async fn retire_quiet(dir: &Path, header: Header, end: u64) -> io::Result<bool> {
     retire(dir, Request::RetireQuiet { header, end }).await
 }
 
@@ -605,7 +605,7 @@ impl Controller {
         }
     }
 
-    pub(crate) async fn after(&mut self, end: u64) -> io::Result<u64> {
+    pub async fn after(&mut self, end: u64) -> io::Result<u64> {
         match self.exchange(Request::After(end)).await? {
             Reply::Frontier(next) if next > end && next >= self.barrier.end => Ok(next),
             _ => {

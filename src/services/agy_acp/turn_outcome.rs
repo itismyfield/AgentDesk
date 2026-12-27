@@ -105,7 +105,7 @@ impl TurnFailure {
         }
     }
 
-    pub(crate) fn cause(&self) -> FailureCause {
+    pub fn cause(&self) -> FailureCause {
         let code = self.code.as_deref().unwrap_or_default();
         match self.class {
             FailureClass::UsageLimit => FailureCause::Limit,
@@ -120,7 +120,7 @@ impl TurnFailure {
         }
     }
 
-    pub(crate) fn resets(&self) -> Option<DateTime<Utc>> {
+    pub fn resets(&self) -> Option<DateTime<Utc>> {
         let at = DateTime::parse_from_rfc3339(self.reset_at.as_deref()?).ok()?;
         Some(at.to_utc())
     }

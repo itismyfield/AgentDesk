@@ -254,12 +254,12 @@ pub(crate) fn launch_command_eligible(cwd: &Path, command: &str) -> Result<(), S
 }
 
 #[cfg(unix)]
-pub(crate) type Prepare<'a> = Box<
+pub type Prepare<'a> = Box<
     dyn FnOnce(&PreparedIncarnation, &HostedRecord) -> Result<HostedLaunchCommand, String> + 'a,
 >;
 
 #[cfg(unix)]
-pub(crate) type Start<'a> = dyn Fn(
+pub type Start<'a> = dyn Fn(
         HostedLaunchRequest,
         Prepare<'_>,
         Option<ResumePreparation>,
@@ -271,7 +271,7 @@ pub(crate) type Launcher<'a> = &'a dyn Fn() -> Result<Box<Start<'a>>, String>;
 
 type ResumeRecheck = Box<dyn Fn(Option<&str>) -> bool + Send + Sync>;
 
-pub(crate) struct ResumePreparation {
+pub struct ResumePreparation {
     pub observed: HostedObservation,
     pub plan: resume_plan::Preparation,
     pub recheck: ResumeRecheck,
@@ -583,7 +583,7 @@ pub async fn retire_own_pending(
 }
 
 #[cfg(unix)]
-pub(crate) fn relay_spec(record: &HostedExecution) -> Option<Spec> {
+pub fn relay_spec(record: &HostedExecution) -> Option<Spec> {
     let owner = &record.owner;
     let identity = (
         owner.runtime_root.as_str(),
@@ -597,7 +597,7 @@ pub(crate) fn relay_spec(record: &HostedExecution) -> Option<Spec> {
 }
 
 #[cfg(unix)]
-pub(crate) fn relay_inactive(record: &HostedExecution) -> std::io::Result<bool> {
+pub fn relay_inactive(record: &HostedExecution) -> std::io::Result<bool> {
     let owner = &record.owner;
     RelayLaunch::inactive(
         &owner.runtime_root,

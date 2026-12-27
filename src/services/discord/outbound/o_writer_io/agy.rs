@@ -4,10 +4,8 @@ use std::num::NonZeroU64;
 
 use super::{DiscordPort, GatewayPort, PostOutcome, confirm, serenity};
 use crate::services::cluster::intake_router_hook::owner_record::output::{Artifact, Scope};
+use crate::services::discord::agy_delivery::{Evidence, Piece, Post, Transport, hash, hash_echo};
 use crate::services::tui_o::cutover::with_boot_channels;
-use crate::services::tui_o::writer::agy_delivery::{
-    Evidence, Piece, Post, Transport, hash, hash_echo,
-};
 use adk_runtime::services::discord_http::admitted;
 use serenity::{
     Channel, ChannelId, ChannelType, CreateMessage, GetMessages, Nonce, Permissions, UserId,
@@ -194,7 +192,7 @@ impl Transport for GatewayPort {
     }
 }
 
-impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort {
+impl crate::services::discord::agy_delivery::LiveTransport for GatewayPort {
     async fn activity(&self, channel: u64, id: NonZeroU64) -> Result<Option<Evidence>, String> {
         use super::http_status;
         match admitted(self.http.get_message(ChannelId::new(channel), id.into())).await {
@@ -271,6 +269,11 @@ pub mod projection {
     use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
     #[cfg(unix)]
     use crate::services::agy_acp::{relay::output::RecordedPrompt, steering};
+    use crate::services::discord::agy_delivery::{Effect, Projection, QueueEvidence, TurnLease};
+    #[cfg(unix)]
+    use crate::services::discord::agy_delivery::{
+        Entry, EntryPlace, SteeredInputs, TranscriptMetadata, TranscriptSource,
+    };
     #[cfg(unix)]
     use crate::services::discord::runtime_store::channel_prefs::settle_move;
     #[cfg(unix)]
@@ -280,13 +283,6 @@ pub mod projection {
     use crate::services::provider::ProviderKind;
     #[cfg(unix)]
     use crate::services::tui_o::cutover::with_boot_channels;
-    use crate::services::tui_o::writer::agy_delivery::{
-        Effect, Projection, QueueEvidence, TurnLease,
-    };
-    #[cfg(unix)]
-    use crate::services::tui_o::writer::agy_delivery::{
-        Entry, EntryPlace, SteeredInputs, TranscriptMetadata, TranscriptSource,
-    };
     use crate::services::turn_orchestrator::QueuePersistenceContext;
 
     pub struct AgyProjection(pub Arc<SharedData>);
@@ -794,9 +790,9 @@ pub mod projection {
 mod tests {
     use super::*;
     use crate::services::discord;
+    use crate::services::discord::agy_delivery::{Projection, TurnLease};
     use crate::services::provider::{CancelToken, ProviderKind};
     use crate::services::tui_o::store::agy_delivery::TurnKey;
-    use crate::services::tui_o::writer::agy_delivery::{Projection, TurnLease};
     use poise::serenity_prelude::{MessageId, UserId};
     use std::sync::Arc;
 
@@ -805,10 +801,10 @@ mod tests {
     async fn boot_recovers_two_relays_with_one_bot_identity_pg() {
         use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
         use crate::services::agy_acp::relay::{Header, Relay};
+        use crate::services::discord::agy_delivery::{autonomous, boot_recovery};
         use crate::services::discord::test_fixtures::{
             discord_http::MockDiscord, discord_user_json,
         };
-        use crate::services::tui_o::writer::agy_delivery::{autonomous, boot_recovery};
         use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership};
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
@@ -879,7 +875,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn agy_queue_settles_before_the_unreserved_next_turn_starts_once_across_restart() {
-        use crate::services::tui_o::writer::agy_delivery::QueueEvidence;
+        use crate::services::discord::agy_delivery::QueueEvidence;
         use crate::services::turn_orchestrator::{
             ActiveTurnKind, ChannelMailboxRegistry, QueuePersistenceContext, TurnAdmissionOrder,
             queued_head::{
@@ -1022,8 +1018,8 @@ mod tests {
         use crate::db::session_transcripts::{AnswerAbsenceReason, headless_final_message};
         use crate::db::test_postgres_db::TestPostgresDb;
         use crate::db::turns::{TerminalOutcome, discord_turn_id};
+        use crate::services::discord::agy_delivery::{Effect, TranscriptSource};
         use crate::services::discord::shared_state::ChannelOwners;
-        use crate::services::tui_o::writer::agy_delivery::{Effect, TranscriptSource};
         use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
         use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
 
@@ -1430,10 +1426,10 @@ mod tests {
     async fn official_mode_waits_for_a_ready_conversation_pg() {
         use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
         use crate::db::test_postgres_db::TestPostgresDb;
+        use crate::services::discord::agy_delivery::Entry;
         use crate::services::discord::official_range;
         use crate::services::discord::session_termination::restart_recovery::Selected;
         use crate::services::session_host::{HostKind, terminal_choice, thread_host};
-        use crate::services::tui_o::writer::agy_delivery::Entry;
         use terminal_choice::{Mode, saved_mode, switch_mode};
 
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
@@ -1472,10 +1468,10 @@ mod tests {
     async fn recorded_completion_cut_after_its_receipt_is_finished_once_pg() {
         use crate::db::test_postgres_db::TestPostgresDb;
         use crate::db::turns::{TerminalOutcome, discord_turn_id};
+        use crate::services::discord::agy_delivery::TranscriptSource;
         use crate::services::discord::shared_state::ChannelOwners;
         use crate::services::discord::turn_end_wip_warning::{stash_key, store};
         use crate::services::observability::retention::prune_quality_events_with_turn_rollup;
-        use crate::services::tui_o::writer::agy_delivery::TranscriptSource;
         use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
         use adk_engine::services::maintenance::jobs::db_retention::db_retention_job;
         use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
@@ -1825,8 +1821,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn agy_delivery_projects_one_release_and_preserves_the_next_episode() {
+        use crate::services::discord::agy_delivery::Effect;
         use crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root;
-        use crate::services::tui_o::writer::agy_delivery::Effect;
         use std::sync::atomic::Ordering;
 
         with_isolated_runtime_root(|| async {
