@@ -628,7 +628,7 @@ mod projection {
             receipts
         }
         pub fn idle(&self) -> bool {
-            self.state == super::super::TurnState::Idle
+            self.state == super::super::TurnState::Idle || self.rollout.idle_at(self.through)
         }
         pub(crate) fn append(
             &mut self,
