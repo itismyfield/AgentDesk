@@ -676,10 +676,12 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
                     .await;
             break;
         }
-        crate::logging::intake_timing::finish_message(
-            message,
-            &result.clone().map_err(String::from),
-        );
+        use crate::logging::intake_timing::{Outcome, finish_message};
+        let refused = result.as_ref().err().map(|error| match error.proof() {
+            Refusal::BeforeKey(_) => Outcome::NotSent,
+            Refusal::Unknown => Outcome::Failed,
+        });
+        finish_message(message, refused);
         stalled = result.is_err();
     }
     if settle && let Some(settled) = &drive.settled {

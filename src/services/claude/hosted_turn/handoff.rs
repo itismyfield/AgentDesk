@@ -66,12 +66,8 @@ struct Approval {
     reboot_handoff: bool,
 }
 
-fn launch_error(stage: &str, error: String) -> String {
-    if error.starts_with("NotSent(") {
-        error
-    } else {
-        format!("hosted launch {stage}: {error}")
-    }
+pub(super) fn launch_error(stage: &str, error: String) -> String {
+    format!("hosted launch {stage}: {error}")
 }
 
 #[path = "handoff/resume.rs"]
@@ -568,8 +564,7 @@ pub(crate) fn launch_on<T: Seat>(
         &mut hooks,
         (&session_id, &nonce, resumed.is_some()),
         ports,
-    )
-    .map_err(|e| launch_error("session_start", e))?;
+    )?;
     if !operator_approved && let Some(captured) = fence {
         runtime
             .block_on(provider_resume_fence::release_pg(

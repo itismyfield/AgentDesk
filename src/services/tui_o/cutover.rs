@@ -14,15 +14,7 @@ pub use channel_gate::{IdentityError, peek_o_owns_tui_output_for_channel};
 #[cfg(all(test, unix))]
 mod channel_lookup_tests;
 
-pub fn with_boot_channels<R>(evaluate: impl FnOnce(Option<&BootChannels>) -> R) -> R {
-    fn actual<R>(evaluate: impl FnOnce(Option<&BootChannels>) -> R) -> R {
-        evaluate(channel_policy::boot())
-    }
-    let access = actual;
-    #[cfg(any(test, feature = "test-support"))]
-    let access = |evaluate| test_override::with_channels_override(evaluate, access);
-    access(evaluate)
-}
+pub use super::channel_policy::with_boot_channels;
 
 pub fn requires_fresh_session(channel: Option<&str>, previous: Option<&str>) -> bool {
     with_boot_channels(|boot| {
@@ -486,7 +478,10 @@ pub mod test_override {
         }
     }
 
-    pub(super) fn with_channels_override<R, F: FnOnce(Option<&BootChannels>) -> R>(
+    pub(in crate::services::tui_o) fn with_channels_override<
+        R,
+        F: FnOnce(Option<&BootChannels>) -> R,
+    >(
         evaluate: F,
         fallback: impl FnOnce(F) -> R,
     ) -> R {
