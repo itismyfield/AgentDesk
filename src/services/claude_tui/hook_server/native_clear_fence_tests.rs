@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::claude_tui::hook_server::adoption_retry::deferred_adoption_count;
 use crate::services::session_host;
 
 #[cfg(test)]

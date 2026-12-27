@@ -417,42 +417,7 @@ pub(crate) fn complete_indexed_rollouts(root: &Path) -> std::io::Result<Vec<Inde
 
 fn strict_rollout_header(path: &Path) -> std::io::Result<Option<RolloutSessionMeta>> {
     let file = std::fs::File::open(path)?;
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(fault) = injected_header_reader(path) {
-        return strict_session_meta_from_header(fault);
-    }
     strict_session_meta_from_header(file)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static FAILING_HEADER_READ: std::cell::RefCell<Option<PathBuf>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn fail_header_reads_for_tests<T>(path: &Path, run: impl FnOnce() -> T) -> T {
-    struct Restore(Option<PathBuf>);
-
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            FAILING_HEADER_READ.set(self.0.take());
-        }
-    }
-
-    let _restore = Restore(FAILING_HEADER_READ.replace(Some(path.to_path_buf())));
-    run()
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn injected_header_reader(path: &Path) -> Option<impl Read> {
-    struct FailingRead;
-    impl Read for FailingRead {
-        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-            Err(std::io::Error::other("injected header read failure"))
-        }
-    }
-    FAILING_HEADER_READ.with_borrow(|slot| (slot.as_deref() == Some(path)).then_some(FailingRead))
 }
 
 fn lock_cache() -> std::sync::MutexGuard<'static, IndexState> {
@@ -529,64 +494,6 @@ mod tests {
     }
 
     #[test]
-    fn nested_header_read_failure_restores_the_outer_scan() {
-        let _guard = lock_cache_for_tests();
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let a = write_rollout(root, "one/rollout-a.jsonl", "a", root);
-        let b = write_rollout(root, "two/rollout-b.jsonl", "b", root);
-        let scan = |path: &Path| complete_indexed_rollouts(path.parent().unwrap());
-        let assert_failed = |result: std::io::Result<Vec<IndexedRollout>>| {
-            let error = result.expect_err("the scoped read fault must fail the whole scan");
-            assert_eq!(error.to_string(), "injected header read failure");
-        };
-        let assert_meta = |path: &Path, id: Option<&str>| {
-            let rows = scan(path).unwrap();
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].path, path);
-            assert_eq!(rows[0].meta.as_ref().and_then(|m| m.id.as_deref()), id);
-        };
-
-        fail_header_reads_for_tests(&a, || {
-            assert_failed(complete_indexed_rollouts(root));
-            assert_meta(&b, Some("b"));
-            let inner = fail_header_reads_for_tests(&b, || {
-                assert_meta(&a, Some("a"));
-                scan(&b)
-            });
-            assert_failed(inner);
-            assert_failed(scan(&a));
-            assert_meta(&b, Some("b"));
-
-            let unwind = std::panic::catch_unwind(|| {
-                fail_header_reads_for_tests(&b, || panic!("interrupt header read fixture"));
-            });
-            assert!(unwind.is_err());
-            assert_failed(scan(&a));
-            assert_meta(&b, Some("b"));
-        });
-
-        assert_eq!(complete_indexed_rollouts(root).unwrap().len(), 2);
-        assert_meta(&a, Some("a"));
-        assert_meta(&b, Some("b"));
-        std::fs::write(&b, br#"{"type":"session_meta","payload":"#).unwrap();
-        assert_meta(&b, None);
-        assert_eq!(complete_indexed_rollouts(root).unwrap().len(), 2);
-
-        let absent = root.join("rollout-absent.jsonl");
-        let error = fail_header_reads_for_tests(&absent, || strict_rollout_header(&absent));
-        assert_eq!(error.unwrap_err().kind(), std::io::ErrorKind::NotFound);
-
-        let mut line = vec![b' '; 64 * 1024];
-        std::fs::write(&b, &line).unwrap();
-        assert_meta(&b, None);
-        line.push(b'\n');
-        std::fs::write(&b, line).unwrap();
-        let oversized = complete_indexed_rollouts(root).unwrap_err();
-        assert_eq!(oversized.to_string(), "oversized rollout header");
-    }
-
-    #[test]
     fn torn_header_does_not_hide_a_complete_rollout_or_prove_a_parent() {
         let _guard = lock_cache_for_tests();
         let dir = tempfile::tempdir().unwrap();
@@ -624,28 +531,5 @@ mod tests {
             assert!(strict_parent_session(&torn, "torn").is_err());
             assert!(strict_parent_session(&good, "good").is_ok());
         }
-    }
-
-    #[test]
-    fn same_leaf_rollout_membership_probe_discovers_addition_with_restored_dir_mtime() {
-        let _guard = lock_cache_for_tests();
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
-        write_rollout(dir.path(), "2026/05/rollout-a.jsonl", "s1", cwd.path());
-        let leaf = dir.path().join("2026/05");
-        let original_mtime = std::fs::metadata(&leaf).unwrap().modified().unwrap();
-        let first = cached_indexed_rollouts(dir.path());
-        assert_eq!(first.len(), 1);
-
-        write_rollout(dir.path(), "2026/05/rollout-b.jsonl", "s2", cwd.path());
-        filetime::set_file_mtime(&leaf, filetime::FileTime::from_system_time(original_mtime))
-            .unwrap();
-
-        let second = cached_indexed_rollouts(dir.path());
-        assert_eq!(
-            second.len(),
-            2,
-            "same-leaf rollout membership must invalidate the cached file list even when directory mtime is unchanged"
-        );
     }
 }

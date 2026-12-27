@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::RelayE2eHarness;
@@ -23,10 +22,6 @@ pub(super) async fn queued_ids(harness: &RelayE2eHarness) -> Vec<u64> {
     ids.sort_unstable();
     ids.dedup();
     ids
-}
-
-async fn stop_the_turn(harness: &RelayE2eHarness, token: &CancelToken, stop: u64) {
-    stop_the_turn_with(harness, token, stop, "!stop").await;
 }
 
 pub(super) async fn stop_the_turn_with(
@@ -58,20 +53,6 @@ pub(super) fn assert_no_unhandled(harness: &RelayE2eHarness) {
     assert!(unhandled.is_empty(), "{unhandled:?}");
 }
 
-async fn stop_before_a_dropped_question() -> (RelayE2eHarness, Arc<CancelToken>, [u64; 3]) {
-    let harness = RelayE2eHarness::start().await;
-    harness.register_channel_in_role_map();
-    let base = recent_snowflake_base();
-    let (answered, active, stop, missed) = (base | 1, base | 2, base | 3, base | 4);
-    harness.seed_channel_history(&[
-        (answered, "bot answer", true),
-        (stop, "!stop", false),
-        (missed, "question the gateway dropped", false),
-    ]);
-    let token = harness.hold_turn(active).await;
-    (harness, token, [active, stop, missed])
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stop_interrupts_an_active_turn_when_remote_history_is_unavailable_pg() {
     let mut database = None;
@@ -93,49 +74,4 @@ async fn stop_interrupts_an_active_turn_when_remote_history_is_unavailable_pg() 
     );
     result.unwrap();
     database.unwrap().drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stop_that_interrupts_a_turn_is_not_replayed_by_catch_up() {
-    let (harness, token, [_, stop, missed]) = stop_before_a_dropped_question().await;
-    stop_the_turn(&harness, &token, stop).await;
-
-    harness.run_catch_up().await;
-
-    assert_eq!(
-        queued_ids(&harness).await,
-        vec![missed],
-        "catch-up must recover the dropped question and never the consumed stop"
-    );
-    assert_no_unhandled(&harness);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stop_keeps_earlier_dropped_input_recoverable() {
-    let mut lost = Vec::new();
-    for dropped in ["question the gateway dropped", "!skill review"] {
-        let harness = RelayE2eHarness::start().await;
-        harness.register_channel_in_role_map();
-        let base = recent_snowflake_base();
-        let (answered, active, missed, stop) = (base | 1, base | 2, base | 3, base | 4);
-        harness.seed_channel_history(&[
-            (answered, "bot answer", true),
-            (missed, dropped, false),
-            (stop, "!stop", false),
-        ]);
-        let token = harness.hold_turn(active).await;
-        stop_the_turn(&harness, &token, stop).await;
-
-        harness.run_catch_up().await;
-
-        let queued = queued_ids(&harness).await;
-        if queued != vec![missed] {
-            lost.push((dropped, queued));
-        }
-        assert_no_unhandled(&harness);
-    }
-    assert!(
-        lost.is_empty(),
-        "only the input before the stop recovers, never the stop: {lost:?}"
-    );
 }

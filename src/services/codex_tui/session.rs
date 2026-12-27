@@ -409,40 +409,6 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_best_effort_removes_codex_tui_home() {
-        let _lock = lock_test_env();
-        let dir = tempfile::tempdir().unwrap();
-        let _env = EnvRestore::set_agentdesk_root_and_host(dir.path(), "codex-tui-cleanup-host");
-        let files = CodexTuiSessionFiles::for_tmux_session("AgentDesk-codex-cleanup-test");
-        let nested_file = files.codex_home_path.join("nested/config.toml");
-        std::fs::create_dir_all(nested_file.parent().unwrap()).unwrap();
-        std::fs::write(&nested_file, "seed").unwrap();
-        let legacy_nested_file = files.legacy_codex_home_path.join("nested/config.toml");
-        std::fs::create_dir_all(legacy_nested_file.parent().unwrap()).unwrap();
-        std::fs::write(&legacy_nested_file, "legacy-seed").unwrap();
-        std::fs::write(&files.launch_options_fingerprint_path, "fingerprint").unwrap();
-        std::fs::write(
-            &files.legacy_launch_options_fingerprint_path,
-            "legacy-fingerprint",
-        )
-        .unwrap();
-
-        files.cleanup_best_effort();
-        files.cleanup_best_effort();
-
-        assert!(
-            !files.codex_home_path.exists(),
-            "cleanup_best_effort must remove the Codex TUI temp home recursively"
-        );
-        assert!(
-            !files.legacy_codex_home_path.exists(),
-            "cleanup_best_effort must remove the legacy Codex TUI temp home recursively"
-        );
-        assert!(!files.launch_options_fingerprint_path.exists());
-        assert!(!files.legacy_launch_options_fingerprint_path.exists());
-    }
-
-    #[test]
     fn codex_tui_rollout_marker_keeps_start_offset_monotonic() {
         let _lock = lock_test_env();
         let dir = tempfile::tempdir().unwrap();

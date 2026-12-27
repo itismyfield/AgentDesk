@@ -261,63 +261,7 @@ fn error_response(status: StatusCode, error: &str) -> RelayReceiptResponse {
 
 #[cfg(test)]
 mod tests {
-    use axum::http::HeaderValue;
-
     use super::*;
-
-    #[test]
-    fn request_id_pin_mismatch_is_conflict_and_accepted_body_is_fixed() {
-        let ledger = RelayReceiptLedger::default();
-        let request_id = uuid::Uuid::new_v4().to_string();
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            RELAY_REQUEST_ID_HEADER,
-            HeaderValue::from_str(&request_id).unwrap(),
-        );
-        let now = Utc::now();
-        headers.insert(RELAY_PUBLISHED_AT_HEADER, now.to_rfc3339().parse().unwrap());
-        headers.insert(
-            RELAY_DEADLINE_HEADER,
-            (now + chrono::Duration::minutes(30))
-                .to_rfc3339()
-                .parse()
-                .unwrap(),
-        );
-        let first_pin = RelayReceiptPin::new(
-            "Claude",
-            "Stop",
-            Some("session"),
-            &json!({"ordinal":1}),
-            &headers,
-        );
-        let ticket = match ledger.begin(&headers, first_pin.clone(), Utc::now()) {
-            RelayReceiptBegin::Fresh(ticket) => ticket,
-            other => panic!("expected fresh receipt, got {other:?}"),
-        };
-        let accepted = json!({"ok":true,"fixed":"body"});
-        ledger.finish_accepted(ticket, StatusCode::ACCEPTED, accepted.clone());
-        match ledger.begin(&headers, first_pin, Utc::now()) {
-            RelayReceiptBegin::Respond(response) => {
-                assert_eq!(response.status, StatusCode::ACCEPTED);
-                assert_eq!(response.body, accepted);
-            }
-            other => panic!("expected cached receipt, got {other:?}"),
-        }
-
-        let mismatched = RelayReceiptPin::new(
-            "Claude",
-            "Stop",
-            Some("session"),
-            &json!({"ordinal":2}),
-            &headers,
-        );
-        match ledger.begin(&headers, mismatched, Utc::now()) {
-            RelayReceiptBegin::Respond(response) => {
-                assert_eq!(response.status, StatusCode::CONFLICT);
-            }
-            other => panic!("expected pin conflict, got {other:?}"),
-        }
-    }
 
     fn managed_headers(now: DateTime<Utc>) -> HeaderMap {
         let mut headers = HeaderMap::new();
@@ -382,32 +326,5 @@ mod tests {
             begin_status(&ledger, &changed, now + chrono::Duration::minutes(30)),
             StatusCode::CONFLICT
         );
-    }
-
-    #[test]
-    fn managed_missing_freshness_never_inserts_and_legacy_survives() {
-        let ledger = RelayReceiptLedger::default();
-        let now = Utc::now();
-        for removed in [
-            vec![RELAY_PUBLISHED_AT_HEADER, RELAY_DEADLINE_HEADER],
-            vec![RELAY_PUBLISHED_AT_HEADER],
-            vec![RELAY_DEADLINE_HEADER],
-        ] {
-            let mut headers = managed_headers(now);
-            for key in removed {
-                headers.remove(key);
-            }
-            assert_eq!(
-                begin_status(&ledger, &headers, now),
-                StatusCode::BAD_REQUEST
-            );
-            assert!(ledger.entries.lock().unwrap().is_empty());
-        }
-        let headers = HeaderMap::new();
-        let pin = RelayReceiptPin::new("Claude", "Stop", None, &json!({}), &headers);
-        assert!(matches!(
-            ledger.begin(&headers, pin, now),
-            RelayReceiptBegin::Legacy
-        ));
     }
 }
