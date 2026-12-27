@@ -65,7 +65,7 @@ fn session_choices(provider: Option<&str>, channel: ChannelId) -> bool {
     else {
         return false;
     };
-    endpoint.host.reports_choice_windows()
+    crate::services::session_host::registry::reports_choice_windows(endpoint.host)
         && channel_has_agent_binding(via_parent.map_or(channel, ChannelId::new), None)
 }
 

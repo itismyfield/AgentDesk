@@ -8,8 +8,6 @@ pub mod hosted {
     pub mod provenance;
     #[cfg(unix)]
     pub mod server_env;
-    #[cfg(unix)]
-    pub mod transport;
 }
 pub mod adopted;
 pub use adopted::EXTERNAL_OWNED;

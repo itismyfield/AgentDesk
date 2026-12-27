@@ -15,7 +15,7 @@ pub(super) use crate::services::session_host::herdr_gate::CORE_MUTATION_WAIT as 
 #[derive(Clone)]
 pub(super) struct RexCli {
     pub binary: PathBuf,
-    pub url: String,
+    pub socket: PathBuf,
 }
 
 #[derive(Clone, Copy)]
@@ -64,8 +64,9 @@ pub(super) fn root_status(entry: &Value) -> Option<Osc7501Record> {
 impl RexCli {
     pub(super) fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(&self.binary);
+        let url = format!("unix://{}", self.socket.display());
         command
-            .args(["-S", &self.url, "--autostart=false"])
+            .args(["-S", &url, "--autostart=false"])
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
