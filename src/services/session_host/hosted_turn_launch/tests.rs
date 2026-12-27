@@ -2304,7 +2304,7 @@ async fn a_refused_created_submit_proves_the_attempt_unsent_before_any_core_key_
                 result
             };
             if case == "worker" {
-                std::thread::spawn(run).join().unwrap()
+                crate::test_support::wait::join_within(std::thread::spawn(run), WAIT_CAP)
             } else {
                 run()
             }
