@@ -1,27 +1,6 @@
 use super::lock;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
-
-static READY_PANES: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
-
-pub struct ReadyPane(String);
-
-impl ReadyPane {
-    pub fn mark(session: &str) -> Self {
-        lock(&READY_PANES).insert(session.into());
-        Self(session.into())
-    }
-}
-
-impl Drop for ReadyPane {
-    fn drop(&mut self) {
-        lock(&READY_PANES).remove(&self.0);
-    }
-}
-
-pub(in crate::services::discord) fn pane_ready_for_tests(session: &str) -> bool {
-    lock(&READY_PANES).contains(session)
-}
 
 type Reads = Vec<(u64, u64, bool)>;
 

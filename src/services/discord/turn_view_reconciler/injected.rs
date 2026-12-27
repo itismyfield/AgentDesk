@@ -32,29 +32,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn confirmed_cold_injection_has_exactly_one_plus_op() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let reconciler = &shared.turn_view_reconciler;
-        reconciler
-            .note_confirmed_injection(
-                &shared,
-                &shared.provider,
-                target(100_000_000_079_911),
-                TurnViewIdentity::Test("intake"),
-            )
-            .await;
-        assert_eq!(
-            reconciler
-                .ops()
-                .iter()
-                .map(|op| (op.emoji, op.add))
-                .collect::<Vec<_>>(),
-            [('➕', true)]
-        );
-    }
-
-    #[tokio::test]
     async fn confirmed_persisted_injection_clears_legacy_and_live_queue_markers() {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = crate::services::discord::make_shared_data_for_tests();

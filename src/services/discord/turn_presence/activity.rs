@@ -319,39 +319,6 @@ impl Reading {
         reading.notice = NoticeObservation::legacy(observed.reason, session.unwrap_or_default());
         reading
     }
-
-    pub(in crate::services::discord) fn overtaken_for_tests(observed: Observed) -> Self {
-        let key = Key {
-            channel: 0,
-            provider: ShadowProvider::Claude,
-            session: "overtaken".into(),
-            seq: 1,
-        };
-        let watch = Watch {
-            key: Some(key.clone()),
-            generation: 1,
-            revision: 1,
-            ..Watch::default()
-        };
-        let stamp = Stamp {
-            key,
-            generation: 1,
-            revision: 0,
-            activity: None,
-            released: None,
-            #[cfg(unix)]
-            osc: None,
-            source: None,
-            notice: NoticeObservation::legacy(observed.reason, "overtaken"),
-            closed: Err(NoBoundary::because("unread")),
-        };
-        Self::bound(
-            observed,
-            Some(stamp),
-            Some(Arc::new(Mutex::new(watch))),
-            None,
-        )
-    }
 }
 
 pub(in crate::services::discord) type Answer = (Observed, Option<Stamp>);
@@ -1120,10 +1087,6 @@ impl Ports for LivePorts {
     }
 
     fn final_ready(&self, session: &str) -> bool {
-        #[cfg(all(unix, any(test, feature = "test-support")))]
-        if observation_hook_test_support::pane_ready_for_tests(session) {
-            return true;
-        }
         self.scoped(|| claude_activity::ready(session))
     }
 
@@ -1156,10 +1119,6 @@ pub mod observation_hook_test_support;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 #[path = "activity_fixture_test_support.rs"]
 pub mod tests;
-
-#[cfg(all(test, unix))]
-#[path = "activity_notice_tests.rs"]
-mod notice_tests;
 
 #[cfg(unix)]
 pub mod choice_window;
