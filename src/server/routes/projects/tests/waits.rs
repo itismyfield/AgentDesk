@@ -671,7 +671,7 @@ async fn a_person_sees_a_picture_of_each_draft_to_pick_or_accept_pg() {
     }
     let by_a_person = |body: &mut Value| {
         body["pipeline"]["stages"] = json!([
-            {"id": "make", "name": "구현", "run": {"agent": "writer", "brief": "그린다"},
+            {"id": "make", "name": "구현", "run": headless(),
              "outputs": {"doc": "file"}, "candidates": 3, "limit": 1,
              "on_limit": ["retry", "accept", "stop"]},
             {"id": "check", "name": "고르기", "judges": "make", "run": {"decision": {
