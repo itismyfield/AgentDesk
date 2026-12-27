@@ -3,7 +3,6 @@ adk-engine services::routines::execution_mode::tests::null_mode_rows_project_wit
 adk-engine services::routines::loader::discovery::tests::undeclared_rewrite_keeps_last_known_good_until_the_file_is_removed | removed | #11789 스크립트 읽기와 되살리기를 실패 종류만 바꿔 반복한다. 마지막 정상본 유지의 대표는 남긴다.
 adk-engine services::routines::loader::discovery::tests::unreadable_script_stays_a_candidate_on_the_read_failure_path | removed | #11789 스크립트 읽기와 되살리기를 실패 종류만 바꿔 반복한다. 마지막 정상본 유지의 대표는 남긴다.
 adk-engine services::routines::loader::tests::automation_recommender_* | removed | #11789 제품에 싣지 않는 자동화 추천 스크립트의 점수와 문구를 고정한다.
-adk-engine services::routines::loader::tests::concurrent_shared_loaders_singleflight_one_failure | removed | #11789 스크립트 읽기와 되살리기를 실패 종류만 바꿔 반복한다. 마지막 정상본 유지의 대표는 남긴다.
 adk-engine services::routines::loader::tests::executes_tick_and_validates_action | removed | #11789 스크립트 읽기와 되살리기를 실패 종류만 바꿔 반복한다. 마지막 정상본 유지의 대표는 남긴다.
 adk-engine services::routines::loader::tests::failed_load_keeps_last_known_good_registry | removed | #11789 스크립트 읽기와 되살리기를 실패 종류만 바꿔 반복한다. 마지막 정상본 유지의 대표는 남긴다.
 adk-engine services::routines::loader::tests::failed_script_backoff_skips_eval_until_due_and_content_change_bypasses_it | removed | #11789 스크립트 읽기와 되살리기를 실패 종류만 바꿔 반복한다. 마지막 정상본 유지의 대표는 남긴다.
@@ -11,12 +10,11 @@ adk-engine services::routines::loader::tests::family_profile_probe_agent_action_
 adk-engine services::routines::loader::tests::isolates_global_bindings_between_scripts | removed | #11789 스크립트 읽기와 되살리기를 실패 종류만 바꿔 반복한다. 마지막 정상본 유지의 대표는 남긴다.
 adk-engine services::routines::loader::tests::load_dir_hashes_and_evaluates_the_same_source_snapshot | removed | #11789 스크립트 읽기와 되살리기를 실패 종류만 바꿔 반복한다. 마지막 정상본 유지의 대표는 남긴다.
 adk-engine services::routines::loader::tests::load_dirs_keeps_last_known_good_operator_override | removed | #11789 스크립트 읽기와 되살리기를 실패 종류만 바꿔 반복한다. 마지막 정상본 유지의 대표는 남긴다.
-adk-engine services::routines::loader::tests::loader_recovers_after_lock_poisoning | removed | #11789 스크립트 읽기와 되살리기를 실패 종류만 바꿔 반복한다. 마지막 정상본 유지의 대표는 남긴다.
 adk-engine services::routines::loader::tests::missing_relative_root_keeps_shared_authority_after_creation | removed | #11789 스크립트 읽기와 되살리기를 실패 종류만 바꿔 반복한다. 마지막 정상본 유지의 대표는 남긴다.
 adk-engine services::routines::loader::tests::real_and_symlink_alias_candidate_records_one_failure | removed | #11789 스크립트 읽기와 되살리기를 실패 종류만 바꿔 반복한다. 마지막 정상본 유지의 대표는 남긴다.
 adk-engine services::routines::loader::tests::rejects_cyclic_* | removed | #11789 스크립트 읽기와 되살리기를 실패 종류만 바꿔 반복한다. 마지막 정상본 유지의 대표는 남긴다.
 adk-engine services::routines::provider_choice::tests::* | removed | #11789 공급자 고르기의 값 나열이다. 제 채널이 없는 공급자의 거절은 루틴 HTTP PG 시험이 본다.
-adk-engine services::routines::runtime::tests::* | removed | #11789 루틴 실행의 내부 판정 값을 고정한다. 실제 실행은 PG 시험이 본다.
+adk-engine services::routines::runtime::tests::* | removed | #11789 루틴 실행의 내부 판정 값을 고정한다. 긴 한글과 그림 글자가 든 결과의 실제 실행과 저장은 logged_unicode_object_completion_and_next_due_run_persist_pg 가 본다.
 adk-engine services::routines::runtime_config::tests::* | removed | #11789 설정 기본값을 나열한다.
 adk-engine services::routines::store::tests::api_friction_observation_query_uses_issue_columns_only | removed | #11789 조회 글자와 관측 값의 모양을 고정한다.
 adk-engine services::routines::store::tests::candidate_approved_observation_forwards_approved_at | removed | #11789 조회 글자와 관측 값의 모양을 고정한다.
@@ -26,32 +24,21 @@ adk-engine services::routines::store::tests::precomputed_memento_digest_observat
 adk-runtime services::agy_acp::dialect::tests::* | removed | #11789 공급자마다 보내는 설정 값과 세션 번호 형식을 나열한다. 실제 설정과 이어받기는 남은 기록 릴레이 시험이 본다.
 adk-runtime services::agy_acp::plan::tests::* | removed | #11789 켜짐 여부에 따른 판정 값만 견준다.
 adk-runtime services::agy_acp::protocol::tests::* | removed | #11789 요청과 답의 자료형 값을 나열한다. 같은 해석은 남은 기록 릴레이 시험이 지난다.
-adk-runtime services::agy_acp::relay::idle::tests::canceled_and_statusless_tool_patches_stay_quiet_in_the_sealed_relay | removed | #11789 쉬는 릴레이 판정을 도구 상태와 시간 값만 바꿔 반복한다. 일하는 중에 거두지 않는 시험은 남긴다.
-adk-runtime services::agy_acp::relay::idle::tests::cancelled_prompt_clears_only_its_session_tools_after_the_last_response | removed | #11789 쉬는 릴레이 판정을 도구 상태와 시간 값만 바꿔 반복한다. 일하는 중에 거두지 않는 시험은 남긴다.
-adk-runtime services::agy_acp::relay::idle::tests::sealed_setup_write_debt_releases_only_a_proven_unadmitted_relay | removed | #11789 쉬는 릴레이 판정을 도구 상태와 시간 값만 바꿔 반복한다. 일하는 중에 거두지 않는 시험은 남긴다.
 adk-runtime services::agy_acp::relay::idle::tests::six_hours_without_rpc_write_or_native_tool_work_is_required | removed | #11789 쉬는 릴레이 판정을 도구 상태와 시간 값만 바꿔 반복한다. 일하는 중에 거두지 않는 시험은 남긴다.
 adk-runtime services::agy_acp::relay::launch::recorded_tests::a_refused_reattach_logs_its_channel_and_the_differing_fields | removed | #11789 거절과 오류 단계의 로그 글자와 안내 문구를 고정한다.
 adk-runtime services::agy_acp::relay::launch::recorded_tests::bodyless_safety_error_step_names_the_safety_block | removed | #11789 거절과 오류 단계의 로그 글자와 안내 문구를 고정한다.
 adk-runtime services::agy_acp::relay::launch::recorded_tests::tool_only_error_step_is_not_sealed_as_an_answer | removed | #11789 거절과 오류 단계의 로그 글자와 안내 문구를 고정한다.
 adk-runtime services::agy_acp::relay::launch::recorded_turn::tests::a_call_after_usage_needs_a_new_body_and_usage_before_it_can_park | removed | #11789 한 입력을 한 번만 넘기는 길을 멈춤과 거절 시점만 바꿔 반복한다. 재접속과 새 세션의 결함 시험은 남긴다.
-adk-runtime services::agy_acp::relay::launch::recorded_turn::tests::a_cancelled_b_ends_the_answer_and_a_refused_b_does_not | removed | #11789 한 입력을 한 번만 넘기는 길을 멈춤과 거절 시점만 바꿔 반복한다. 재접속과 새 세션의 결함 시험은 남긴다.
 adk-runtime services::agy_acp::relay::launch::recorded_turn::tests::approved_execution_uses_recorded_provider_pipes_and_seals_one_prompt | removed | #11789 한 입력을 한 번만 넘기는 길을 멈춤과 거절 시점만 바꿔 반복한다. 재접속과 새 세션의 결함 시험은 남긴다.
 adk-runtime services::agy_acp::relay::launch::recorded_turn::tests::exact_resume_refusal_starts_one_new_session_before_prompt_admission | removed | #11789 한 입력을 한 번만 넘기는 길을 멈춤과 거절 시점만 바꿔 반복한다. 재접속과 새 세션의 결함 시험은 남긴다.
 adk-runtime services::agy_acp::relay::launch::recorded_turn::tests::recorded_cancel_interrupts_a_parked_after_without_replaying_the_prompt | removed | #11789 한 입력을 한 번만 넘기는 길을 멈춤과 거절 시점만 바꿔 반복한다. 재접속과 새 세션의 결함 시험은 남긴다.
 adk-runtime services::agy_acp::relay::launch::recorded_turn::tests::recorded_prompt_reads_bytes_proportional_to_the_growing_log | removed | #11789 읽은 바이트 수를 잰다.
 adk-runtime services::agy_acp::relay::launch::recorded_turn::tests::setup_refusal_or_pre_cancel_never_hands_off_a_recorded_prompt | removed | #11789 한 입력을 한 번만 넘기는 길을 멈춤과 거절 시점만 바꿔 반복한다. 재접속과 새 세션의 결함 시험은 남긴다.
 adk-runtime services::agy_acp::relay::launch::recorded_turn::tests::streams::agy_refusal_posts_its_partial_body_and_names_the_limit | removed | #11789 봉인된 흐름의 재생을 끝난 까닭과 도구 값만 바꿔 반복한다. 답이 한 번 가는 시험과 재시작 시험은 남긴다.
-adk-runtime services::agy_acp::relay::launch::recorded_turn::tests::streams::idle_retire_succeeds_after_the_late_permission_is_answered | removed | #11789 봉인된 흐름의 재생을 끝난 까닭과 도구 값만 바꿔 반복한다. 답이 한 번 가는 시험과 재시작 시험은 남긴다.
 adk-runtime services::agy_acp::relay::launch::recorded_turn::tests::streams::only_agy_parks_a_turn_behind_an_open_schedule_tool | removed | #11789 봉인된 흐름의 재생을 끝난 까닭과 도구 값만 바꿔 반복한다. 답이 한 번 가는 시험과 재시작 시험은 남긴다.
 adk-runtime services::agy_acp::relay::launch::recorded_turn::tests::streams::only_new_output_outside_a_prompt_opens_a_segment | removed | #11789 봉인된 흐름의 재생을 끝난 까닭과 도구 값만 바꿔 반복한다. 답이 한 번 가는 시험과 재시작 시험은 남긴다.
 adk-runtime services::agy_acp::relay::launch::recorded_turn::tests::streams::opened_without_a_prompt_stays_attachable | removed | #11789 봉인된 흐름의 재생을 끝난 까닭과 도구 값만 바꿔 반복한다. 답이 한 번 가는 시험과 재시작 시험은 남긴다.
-adk-runtime services::agy_acp::relay::launch::recorded_turn::tests::streams::recovered_agy_status_uses_only_recorded_end_time | removed | #11789 봉인된 흐름의 재생을 끝난 까닭과 도구 값만 바꿔 반복한다. 답이 한 번 가는 시험과 재시작 시험은 남긴다.
-adk-runtime services::agy_acp::relay::launch::recorded_turn::tests::streams::settle_cancels_once_when_the_answer_does_not_clear_the_request | removed | #11789 봉인된 흐름의 재생을 끝난 까닭과 도구 값만 바꿔 반복한다. 답이 한 번 가는 시험과 재시작 시험은 남긴다.
-adk-runtime services::agy_acp::relay::launch::recorded_turn::tests::streams::steering_waits_for_the_recorded_outcome | removed | #11789 봉인된 흐름의 재생을 끝난 까닭과 도구 값만 바꿔 반복한다. 답이 한 번 가는 시험과 재시작 시험은 남긴다.
-adk-runtime services::agy_acp::relay::launch::recorded_turn::tests::streams::stream_seals_parse_with_the_previous_schema | removed | #11789 봉인된 흐름의 재생을 끝난 까닭과 도구 값만 바꿔 반복한다. 답이 한 번 가는 시험과 재시작 시험은 남긴다.
 adk-runtime services::agy_acp::relay::lifecycle_tests::recorded_relay::agy_installed_non_instance_keeps_channel_tmpdir | removed | #11789 프로세스 환경 값과 동기화 전 경계를 따로 고정한다. 재시작 뒤 이어 읽기는 남은 생애 시험이 본다.
-adk-runtime services::agy_acp::relay::lifecycle_tests::recorded_relay::complete_stdout_bytes_without_sync_never_enter_the_frontier | removed | #11789 프로세스 환경 값과 동기화 전 경계를 따로 고정한다. 재시작 뒤 이어 읽기는 남은 생애 시험이 본다.
-adk-runtime services::agy_acp::relay::normalization_tests::a_relay_whose_group_survives_the_kill_ends_without_a_seal | removed | #11789 프로세스 정리 시한과 봉인 여부를 종료 순서만 바꿔 반복한다.
 adk-runtime services::agy_acp::relay::normalization_tests::acp_activity_keeps_thinking_label_inside_utf16_limit | removed | #11789 표시 라벨과 생각 글, 부분 갱신의 값을 나열한다.
 adk-runtime services::agy_acp::relay::normalization_tests::acp_partial_tool_update_preserves_identity_and_metadata | removed | #11789 표시 라벨과 생각 글, 부분 갱신의 값을 나열한다.
 adk-runtime services::agy_acp::relay::normalization_tests::acp_thought_text_survives_without_entering_reply_body | removed | #11789 표시 라벨과 생각 글, 부분 갱신의 값을 나열한다.
@@ -65,22 +52,16 @@ adk-runtime services::agy_acp::relay::normalization_tests::soft_cancel_after_bro
 adk-runtime services::agy_acp::relay::normalization_tests::stream_usage_keeps_cached_tokens_apart_from_input | removed | #11789 토큰 집계 값만 견준다.
 adk-runtime services::agy_acp::request::tests::localappdata_fallback_runs_the_found_agy_by_absolute_path_from_another_cwd | removed | #11789 실행 파일을 찾는 경로 하나를 환경 값만 바꿔 반복한다.
 adk-runtime services::agy_acp::turn_outcome::tests::stop_reason_and_error_step_classify_the_turn | removed | #11789 종료 까닭의 값 나열만 견준다.
-adk-runtime services::claude_tui::activity::background::child::tests::local_command_only_completes_an_idle_child | removed | #11789 뒤 작업 판정을 기록 모양만 바꿔 반복한다. 도구 앞뒤로 열린 턴을 지키는 시험은 남긴다.
 adk-runtime services::claude_tui::activity::background::tests::poll_start_retries_once_and_releases_ledger | removed | #11789 뒤 작업 판정을 기록 모양만 바꿔 반복한다. 도구 앞뒤로 열린 턴을 지키는 시험은 남긴다.
 adk-runtime services::claude_tui::activity::tools::tests::* | removed | #11789 도구 짝 맞춤의 내부 표를 고정한다. 턴 상태 판정은 준비 시험이 본다.
 adk-runtime services::claude_tui::composer_lock::claude_tui_composer_lock_tests::* | removed | #11789 잠금 도우미의 반환 값만 본다.
 adk-runtime services::claude_tui::hook_bundle::statusline::tests::absent_statusline_is_empty_and_config_dir_override_selects_the_user_command | removed | #11789 훅 설정과 상태줄의 글자를 나열한다. 사용자 명령을 잇는 시험은 남긴다.
 adk-runtime services::claude_tui::hook_bundle::tests::* | removed | #11789 훅 설정과 상태줄의 글자를 나열한다. 사용자 명령을 잇는 시험은 남긴다.
-adk-runtime services::claude_tui::hook_output_guard_tests::invariant_4371_hook_errors_fail_without_exposing_path_or_content | removed | #11789 훅 출력 검사를 기록 종류와 오류 값만 바꿔 반복한다.
-adk-runtime services::claude_tui::hook_output_guard_tests::invariant_4371_hook_ignores_control_data_in_user_and_tool_result_records | removed | #11789 훅 출력 검사를 기록 종류와 오류 값만 바꿔 반복한다.
 adk-runtime services::claude_tui::hook_payload_fixture_tests::codex_0_169_hooks_and_rollout_records_name_the_same_turns | removed | #11789 갈무리한 자료 파일끼리 값이 맞는지만 본다.
 adk-runtime services::claude_tui::hook_payload_fixture_tests::codex_hook_payloads_name_the_rollout_whose_session_meta_matches | removed | #11789 갈무리한 자료 파일끼리 값이 맞는지만 본다.
 adk-runtime services::claude_tui::hook_relay::ordered_queue::recovery_pace::tests::* | removed | #11789 복구 훑기의 초 단위 간격을 고정한다.
-adk-runtime services::claude_tui::hook_relay::ordered_queue::tests::atomic_publication_* | removed | #11789 파일 동기화 호출 순서와 잠금 도우미를 본다. 훅이 한 번 순서대로 가는 것은 남은 대기열 시험이 본다.
+adk-runtime services::claude_tui::hook_relay::ordered_queue::tests::atomic_publication_syncs_the_fully_written_temp_file | removed | #11789 임시 파일을 언제 동기화하는지 내부 호출 순서만 본다. 디렉터리 동기화 실패는 atomic_publication_reports_a_failed_sync_of_the_directory_it_wrote_to 가 본다.
 adk-runtime services::claude_tui::hook_relay::ordered_queue::tests::binding_context_t5_capture_failure_preserves_cli_stdout_and_enqueue | removed | #11789 파일 동기화 호출 순서와 잠금 도우미를 본다. 훅이 한 번 순서대로 가는 것은 남은 대기열 시험이 본다.
-adk-runtime services::claude_tui::hook_relay::ordered_queue::tests::double_recovery_scanner_delivers_one_effect | removed | #11789 파일 동기화 호출 순서와 잠금 도우미를 본다. 훅이 한 번 순서대로 가는 것은 남은 대기열 시험이 본다.
-adk-runtime services::claude_tui::hook_relay::ordered_queue::tests::producer_lock_holder_subprocess_entry | removed | #11789 파일 동기화 호출 순서와 잠금 도우미를 본다. 훅이 한 번 순서대로 가는 것은 남은 대기열 시험이 본다.
-adk-runtime services::claude_tui::hook_relay::ordered_queue::tests::producer_waits_for_retention_lock_and_preserves_event | removed | #11789 파일 동기화 호출 순서와 잠금 도우미를 본다. 훅이 한 번 순서대로 가는 것은 남은 대기열 시험이 본다.
 adk-runtime services::claude_tui::hook_relay::ordered_queue::tests::too_early_tests::endpoint_error_text_neither_retries_nor_quarantines_the_head | removed | #11789 대기열 머리의 재전송을 오류 글자만 바꿔 반복한다. 425 재시도 시험은 남긴다.
 adk-runtime services::claude_tui::hook_relay::ordered_queue::tests::tq_tests::a_relay_is_answered_while_the_test_body_blocks_its_runtime_thread | removed | #11789 시험 서버 도우미 자신을 본다.
 adk-runtime services::claude_tui::hook_relay::tests::failure_marker_parent_subprocess_entry | removed | #11789 실패 표시 파일의 쓰기와 정리 주기를 고정한다.
@@ -96,9 +77,6 @@ adk-runtime services::claude_tui::hook_server::observation_ingress::tests::a_rep
 adk-runtime services::claude_tui::hook_server::observation_ingress::tests::a_tmux_pane_switch_never_looks_up_the_hosted_hold | removed | #11789 관측 등록의 거절과 보류를 출처 종류만 바꿔 반복한다. 재시작과 전환의 결함 시험은 남긴다.
 adk-runtime services::claude_tui::hook_server::observation_ingress::tests::discovery_grace_uses_the_production_sixty_second_boundary | removed | #11789 관측 등록의 거절과 보류를 출처 종류만 바꿔 반복한다. 재시작과 전환의 결함 시험은 남긴다.
 adk-runtime services::claude_tui::hook_server::observation_ingress::tests::same_session_source_tests::hook_refresh_rejects_a_different_execution_name | removed | #11789 같은 세션의 원본 고정을 등록 순서만 바꿔 반복한다.
-adk-runtime services::claude_tui::hook_server::observation_ingress::tests::same_session_source_tests::same_session_hook_before_registration_waits_for_later_registered_hook | removed | #11789 같은 세션의 원본 고정을 등록 순서만 바꿔 반복한다.
-adk-runtime services::claude_tui::hook_server::observation_ingress::tests::same_session_source_tests::same_session_hook_pins_registered_source_once_without_moving_binding | removed | #11789 같은 세션의 원본 고정을 등록 순서만 바꿔 반복한다.
-adk-runtime services::claude_tui::hook_server::observation_ingress::tests::same_session_source_tests::same_session_hook_without_registered_stat_cannot_create_first_pin | removed | #11789 같은 세션의 원본 고정을 등록 순서만 바꿔 반복한다.
 adk-runtime services::claude_tui::hook_server::observation_ingress::windows_tests::* | removed | #11789 지원하지 않는 파일 식별의 거절 값만 본다.
 adk-runtime services::claude_tui::hook_server::relay_receipts::tests::managed_missing_freshness_never_inserts_and_legacy_survives | removed | #11789 영수증 표의 내부 판정 값을 고정한다. 같은 훅의 재전송은 수신 시험이 본다.
 adk-runtime services::claude_tui::hook_server::relay_receipts::tests::request_id_pin_mismatch_is_conflict_and_accepted_body_is_fixed | removed | #11789 영수증 표의 내부 판정 값을 고정한다. 같은 훅의 재전송은 수신 시험이 본다.
@@ -109,19 +87,13 @@ adk-runtime services::claude_tui::input::tests::empty_prompt_is_rejected | remov
 adk-runtime services::claude_tui::input::tests::prompt_submit_preserves_emoji_and_korean_in_literal_chunk | removed | #11789 입력 글자를 자르는 내부 함수의 값을 나열한다.
 adk-runtime services::claude_tui::memento_writer_hook::tests::confirmed_duplicate_is_denied_but_new_fact_metadata_scope_and_amend_pass | removed | #11789 중복 기억 거절을 값만 바꿔 반복한다. 대표 하나를 남긴다.
 adk-runtime services::claude_tui::memento_writer_hook::tests::mutations_invalidate_old_and_in_flight_confirmations_and_always_pass | removed | #11789 중복 기억 거절을 값만 바꿔 반복한다. 대표 하나를 남긴다.
-adk-runtime services::claude_tui::readiness::evidence::tests::* | removed | #11789 증거 분류의 값 나열만 본다. 같은 판정은 준비 시험이 전체 길로 본다.
-adk-runtime services::claude_tui::readiness::tests::duplicate_stop_invalidates_proof_without_stranding_an_unsent_reservation | removed | #11789 턴 끝 증거로 준비를 판정하는 길을 기록 모양만 바꿔 반복한다. 재시작과 압축의 결함 시험은 남긴다.
+adk-runtime services::claude_tui::readiness::evidence::tests::* | removed | #11789 증거 분류의 값 나열만 본다. 도구 중 로컬 명령은 a_local_command_keeps_the_turn_state_it_found_and_a_prompt_command_opens_a_turn, 턴 없는 세션의 첫 명령은 a_session_without_a_turn_takes_the_next_setting_command 가 본다.
 adk-runtime services::claude_tui::readiness::tests::standalone_permission_metadata_preserves_only_a_proven_turn_end | removed | #11789 턴 끝 증거로 준비를 판정하는 길을 기록 모양만 바꿔 반복한다. 재시작과 압축의 결함 시험은 남긴다.
-adk-runtime services::claude_tui::readiness::tests::clear_tests::a_restored_clear_cannot_use_a_transcript_end_without_the_clear_offset | removed | #11789 턴 끝 증거로 준비를 판정하는 길을 기록 모양만 바꿔 반복한다. 재시작과 압축의 결함 시험은 남긴다.
 adk-runtime services::claude_tui::readiness::tests::clear_tests::latest_pending_clear_submits_once_before_file_and_preserves_old_binding | removed | #11789 턴 끝 증거로 준비를 판정하는 길을 기록 모양만 바꿔 반복한다. 재시작과 압축의 결함 시험은 남긴다.
 adk-runtime services::claude_tui::readiness::tests::idle_compaction_safety_tests::a_finished_setting_command_keeps_the_turn_before_it_under_a_permission_marker | removed | #11789 턴 끝 증거로 준비를 판정하는 길을 기록 모양만 바꿔 반복한다. 재시작과 압축의 결함 시험은 남긴다.
-adk-runtime services::claude_tui::readiness::tests::idle_compaction_safety_tests::manual_compact_cannot_supply_a_missing_turn_end_or_consume_a_pending_input | removed | #11789 턴 끝 증거로 준비를 판정하는 길을 기록 모양만 바꿔 반복한다. 재시작과 압축의 결함 시험은 남긴다.
 adk-runtime services::claude_tui::readiness::tests::restart_tests::an_away_recap_after_the_turn_keeps_its_hard_terminal | removed | #11789 턴 끝 증거로 준비를 판정하는 길을 기록 모양만 바꿔 반복한다. 재시작과 압축의 결함 시험은 남긴다.
 adk-runtime services::claude_tui::readiness::tests::restart_tests::local_control_first_start_and_restored_idle_require_no_busy_or_draft_chrome | removed | #11789 턴 끝 증거로 준비를 판정하는 길을 기록 모양만 바꿔 반복한다. 재시작과 압축의 결함 시험은 남긴다.
-adk-runtime services::claude_tui::readiness::tests::restored_reply_tests::a_pinned_reply_with_matching_quiet_stop_reserves_once_after_resume | removed | #11789 턴 끝 증거로 준비를 판정하는 길을 기록 모양만 바꿔 반복한다. 재시작과 압축의 결함 시험은 남긴다.
-adk-runtime services::claude_tui::readiness::tests::wait_cause_tests::an_open_fence_waits_and_names_it | removed | #11789 턴 끝 증거로 준비를 판정하는 길을 기록 모양만 바꿔 반복한다. 재시작과 압축의 결함 시험은 남긴다.
 adk-runtime services::claude_tui::session::auto_compact_launch_tests::* | removed | #11789 실행 인자와 설정 글자를 옵션 값만 바꿔 대조한다. 이어받기의 결함 시험은 남긴다.
-adk-runtime services::claude_tui::session::effort_launch_tests::ordinary_resume_high_preserves_inherited_interrupted_flag | removed | #11789 실행 인자와 설정 글자를 옵션 값만 바꿔 대조한다. 이어받기의 결함 시험은 남긴다.
 adk-runtime services::claude_tui::session::fast_launch_tests::* | removed | #11789 실행 인자와 설정 글자를 옵션 값만 바꿔 대조한다. 이어받기의 결함 시험은 남긴다.
 adk-runtime services::claude_tui::session::tests::prepare_launch_cleans_settings_when_script_write_fails | removed | #11789 실행 인자와 설정 글자를 옵션 값만 바꿔 대조한다. 이어받기의 결함 시험은 남긴다.
 adk-runtime services::claude_tui::session::tests::tui_args_resume_existing_session_by_id | removed | #11789 실행 인자와 설정 글자를 옵션 값만 바꿔 대조한다. 이어받기의 결함 시험은 남긴다.
@@ -129,7 +101,6 @@ adk-runtime services::claude_tui::source_verify::renumber::tests::* | removed | 
 adk-runtime services::claude_tui::source_verify::tests::a_newer_mtime_alone_never_binds_a_transcript | removed | #11789 원본 거절을 파일 시각만 바꿔 반복한다.
 adk-runtime services::claude_tui::source_verify::tests::a_session_start_before_its_transcript_is_written_waits | removed | #11789 원본 거절을 파일 시각만 바꿔 반복한다.
 adk-runtime services::claude_tui::transcript_tail::tests::replay_transcript_file_tolerates_current_claude_tui_history_envelopes | removed | #11789 기록 봉투의 모양을 값만 바꿔 읽는다. 옛 기록 읽기는 재생 시험이 본다.
-adk-runtime services::codex_tui::execution_end::attempt_tests::process_restart_discards_pending_tickets_and_rejects_the_previous_generation | removed | #11789 종료 표의 내부 세대 값을 고정한다. 한 번만 가져가는 시험은 남긴다.
 adk-runtime services::codex_tui::input::tests::* | removed | #11789 입력을 자르는 크기와 호출 순서를 고정한다.
 adk-runtime services::codex_tui::readiness::tests::stop_hook_survives_foreign_and_non_activity_rows_until_own_activity | removed | #11789 Stop 뒤 준비 판정을 무관한 기록만 바꿔 반복한다.
 adk-runtime services::codex_tui::rollout_index::tests::nested_header_read_failure_restores_the_outer_scan | removed | #11789 색인 캐시의 내부 훑기 상태를 고정한다.
@@ -158,30 +129,24 @@ adk-upper-relay services::discord::tui_prompt_relay::tests::scenario_census_e2e:
 adk-upper-relay services::discord::tui_prompt_relay::tests::scenario_census_e2e::scenario_census_matches_the_pinned_class_distribution | removed | #11789 시나리오 파일의 수와 분류 글자를 세거나 해석기만 다시 돌린다. E-25 한 번 전달 시험은 남긴다.
 agentdesk ke_routines_tests::execution_mode_pg::failed_turn_start_marks_routine_failed_without_consuming_checkpoint_pg | removed | #11789 루틴 게시와 시작 실패를 설정 값만 바꿔 반복한다. 예약분 한 번 실행과 재시작 시험은 남긴다.
 agentdesk ke_routines_tests::execution_mode_pg::post_prompt_uses_claim_snapshot_and_defaults_true_for_older_claims_pg | removed | #11789 루틴 게시와 시작 실패를 설정 값만 바꿔 반복한다. 예약분 한 번 실행과 재시작 시험은 남긴다.
-agentdesk ke_routines_tests::execution_mode_pg::prompt_post_uses_one_deadline_and_timeout_does_not_block_turn_start_pg | removed | #11789 루틴 게시와 시작 실패를 설정 값만 바꿔 반복한다. 예약분 한 번 실행과 재시작 시험은 남긴다.
 agentdesk ke_routines_tests::execution_mode_pg::wake_notice_keeps_one_thread_card_or_the_existing_text_pg | removed | #11789 루틴 게시와 시작 실패를 설정 값만 바꿔 반복한다. 예약분 한 번 실행과 재시작 시험은 남긴다.
-agentdesk ke_routines_tests::reliability_pg::checkpoint_rejected_completion_counts_toward_the_failure_alert_pg | removed | #11789 실패 알림과 조회를 횟수와 상태 값만 바꿔 반복한다. 알림 대기열의 결함 시험은 남긴다.
 agentdesk ke_routines_tests::reliability_pg::computed_tick_context_access_preserves_active_inventory_pg | removed | #11789 실패 알림과 조회를 횟수와 상태 값만 바꿔 반복한다. 알림 대기열의 결함 시험은 남긴다.
-agentdesk ke_routines_tests::reliability_pg::consecutive_failure_alert_fires_once_per_streak_pg | removed | #11789 실패 알림과 조회를 횟수와 상태 값만 바꿔 반복한다. 알림 대기열의 결함 시험은 남긴다.
+agentdesk ke_routines_tests::reliability_pg::consecutive_failure_alert_fires_once_per_streak_pg | removed | #11789 실패 알림을 횟수만 바꿔 반복한다. 연속 실패 알림은 channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg 가 본다.
 agentdesk ke_routines_tests::reliability_pg::paused_routine_queries_preserve_post_prompt_pg | removed | #11789 실패 알림과 조회를 횟수와 상태 값만 바꿔 반복한다. 알림 대기열의 결함 시험은 남긴다.
 agentdesk ke_routines_tests::reliability_pg::run_diagnostics_tests::i8117_diagnostic_storage_failure_is_sticky_in_run_api_pg | removed | #11789 실패 알림과 조회를 횟수와 상태 값만 바꿔 반복한다. 알림 대기열의 결함 시험은 남긴다.
 agentdesk services::discord::dl_misc_unix_test_host::claude_tui_hook_server_codex_ingress_tests::codex_incomplete_index_is_pending_and_never_a_verified_source | removed | #11789 Codex 훅의 보류와 거절을 원본 상태만 바꿔 반복한다. 한 번 기록과 세션 전환 시험은 남긴다.
 agentdesk services::discord::dl_misc_unix_test_host::claude_tui_hook_server_codex_ingress_tests::codex_launch_root_is_captured_and_hook_env_cannot_change_the_verdict | removed | #11789 Codex 훅의 보류와 거절을 원본 상태만 바꿔 반복한다. 한 번 기록과 세션 전환 시험은 남긴다.
 agentdesk services::discord::dl_misc_unix_test_host::claude_tui_hook_server_codex_ingress_tests::codex_marker_failure_retries_the_durable_source_without_a_duplicate_event | removed | #11789 Codex 훅의 보류와 거절을 원본 상태만 바꿔 반복한다. 한 번 기록과 세션 전환 시험은 남긴다.
-agentdesk services::discord::dl_misc_unix_test_host::claude_tui_hook_server_codex_ingress_tests::codex_pending_* | removed | #11789 Codex 훅의 보류와 거절을 원본 상태만 바꿔 반복한다. 한 번 기록과 세션 전환 시험은 남긴다.
+agentdesk services::discord::dl_misc_unix_test_host::claude_tui_hook_server_codex_ingress_tests::codex_pending_and_source_fsync_failures_are_425_and_retry_the_same_receipt | removed | #11789 Codex 훅의 보류와 거절을 원본 상태만 바꿔 반복한다. 한 번 기록과 세션 전환 시험은 남긴다.
 agentdesk services::discord::dl_misc_unix_test_host::claude_tui_hook_server_codex_ingress_tests::codex_retryable_claims_are_durable_pending_even_when_a_file_exists | removed | #11789 Codex 훅의 보류와 거절을 원본 상태만 바꿔 반복한다. 한 번 기록과 세션 전환 시험은 남긴다.
 agentdesk services::discord::dl_misc_unix_test_host::claude_tui_hook_server_codex_ingress_tests::codex_stale_context_is_rejected_before_binding | removed | #11789 Codex 훅의 보류와 거절을 원본 상태만 바꿔 반복한다. 한 번 기록과 세션 전환 시험은 남긴다.
-agentdesk services::discord::dl_misc_unix_test_host::claude_tui_hook_server_codex_ingress_tests::codex_hosted_ingress_tests::unregistered_tmux_native_start_preserves_binding_and_history | removed | #11789 Codex 훅의 보류와 거절을 원본 상태만 바꿔 반복한다. 한 번 기록과 세션 전환 시험은 남긴다.
 agentdesk services::discord::tui_prompt_relay::hosted_source::tests::an_observed_prompt_names_its_channel_only_while_a_host_is_configured_pg | removed | #11789 호스트 설정 여부에 따른 채널 이름 값만 본다.
-agentdesk services::discord::tui_prompt_relay::launch_script::tests::* | removed | #11789 실행 선택자의 내부 값만 견준다.
 agentdesk services::discord::tui_prompt_relay::rehydration::idempotency_tests::codex_bootstrap_rereading_the_same_source_gives_the_same_binding | removed | #11789 같은 원본의 다시 묶기를 공급자만 바꿔 반복한다.
 agentdesk services::discord::tui_prompt_relay::relay_e2e::restored_message_rejects_an_edit_through_another_channel | removed | #11789 가짜 Discord 도우미 자신을 본다.
 agentdesk services::discord::tui_prompt_relay::relay_e2e::agent_text_command_e2e::announce_bot_restart_without_a_verified_terminal_does_not_seed_a_turn | removed | #11789 같은 전달 사고를 시점만 바꿔 반복한다. 한 번 전달과 재시작의 대표 시험은 남긴다.
-agentdesk services::discord::tui_prompt_relay::relay_e2e::n1a_turn_mode::* | removed | #11789 같은 전달 사고를 시점만 바꿔 반복한다. 한 번 전달과 재시작의 대표 시험은 남긴다.
+agentdesk services::discord::tui_prompt_relay::relay_e2e::n1a_turn_mode::n1a_confirmed_direct_prompt_posts_only_its_notice | removed | #11789 같은 전달 사고를 시점만 바꿔 반복한다. 한 번 전달과 재시작의 대표 시험은 남긴다.
 agentdesk services::discord::tui_prompt_relay::relay_e2e::pending_admission_e2e::late_attempt_clear_preserves_newly_admitted_successor_pending | removed | #11789 같은 전달 사고를 시점만 바꿔 반복한다. 한 번 전달과 재시작의 대표 시험은 남긴다.
-agentdesk services::discord::tui_prompt_relay::relay_e2e::prompt_identity_e2e::a_hook_resent_after_a_relay_without_a_post_is_announced_once | removed | #11789 같은 전달 사고를 시점만 바꿔 반복한다. 한 번 전달과 재시작의 대표 시험은 남긴다.
-agentdesk services::discord::tui_prompt_relay::relay_e2e::stop_command_catch_up_e2e::a_stop_* | removed | #11789 같은 전달 사고를 시점만 바꿔 반복한다. 한 번 전달과 재시작의 대표 시험은 남긴다.
-agentdesk services::discord::tui_prompt_relay::session_rotation_settle::selector_tests::a_failed_selector_store_keeps_the_rotation_until_it_lands_pg | removed | #11789 선택자 저장 실패를 단계만 바꿔 반복한다. 다른 채널로 옮긴 회전 시험은 남긴다.
+agentdesk services::discord::tui_prompt_relay::relay_e2e::stop_command_catch_up_e2e::a_stop_* | removed | #11789 같은 되찾기를 순서만 바꿔 반복한다. 멈춤은 다시 넣지 않고 앞뒤 입력은 되찾는 것을 a_command_consumed_after_classification_is_refused_at_the_commit 가 본다.
 agentdesk services::discord::tui_prompt_relay::tests::approved_control_note_on_wire_preserves_mentions_without_claiming_a_turn | removed | #11789 제어 안내의 문구와 멘션 글자를 고정한다.
 agentdesk services::discord::tui_prompt_relay::writer_notice_owner_tests::a_finished_command_is_named_by_the_call_recorded_when_its_notice_is_sent_pg | removed | #11789 안내 담당과 명령 이름을 상태 값만 바꿔 반복한다.
 agentdesk services::discord::tui_prompt_relay::writer_notice_owner_tests::a_scheduled_fire_is_announced_by_the_hook_path_only_until_the_writer_takes_notices_over | removed | #11789 안내 담당과 명령 이름을 상태 값만 바꿔 반복한다.
