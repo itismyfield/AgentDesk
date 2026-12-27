@@ -38,7 +38,8 @@ pub async fn project_repo(config: &Config, id: String) -> Result<ProjectRepo, St
     tokio::task::spawn_blocking(move || {
         let id = id.trim();
         let mapped = path.map(repo_resolver::canonical_dir);
-        let dir = repo_resolver::resolve_repo_mapping(id, mapped, true)?;
+        let dir = repo_resolver::resolve_repo_mapping(id, mapped, true)
+            .map_err(|error| error.to_string())?;
         let path = Path::new(&dir);
         let trusted = !id.is_empty() && path.canonicalize().is_ok_and(|p| p == path);
         trusted

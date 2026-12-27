@@ -111,11 +111,27 @@ fn ensure_git_worktree(path: &str) -> Result<(), String> {
 
 const NO_REPO_MAPPING_ERROR_PREFIX: &str = "No local repo mapping for";
 
-pub fn is_no_repo_mapping_error(error: &str) -> bool {
-    error.starts_with(NO_REPO_MAPPING_ERROR_PREFIX)
+#[derive(Debug, thiserror::Error)]
+pub enum RepoResolutionError {
+    #[error("{0}")]
+    NoMapping(String),
+    #[error("{0}")]
+    Other(String),
 }
 
-pub fn resolve_repo_dir_for_id(repo_id: Option<&str>) -> Result<Option<String>, String> {
+impl From<String> for RepoResolutionError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+pub fn is_no_repo_mapping_error(error: &RepoResolutionError) -> bool {
+    matches!(error, RepoResolutionError::NoMapping(_))
+}
+
+pub fn resolve_repo_dir_for_id(
+    repo_id: Option<&str>,
+) -> Result<Option<String>, RepoResolutionError> {
     match repo_id.map(str::trim).filter(|id| !id.is_empty()) {
         Some(id) => resolve_repo_mapping(id, configured_repo_dir(id), false).map(Some),
         None => Ok(resolve_repo_dir()),
@@ -132,13 +148,13 @@ pub(super) fn resolve_repo_mapping(
     id: &str,
     mapped: Option<String>,
     require_origin: bool,
-) -> Result<String, String> {
+) -> Result<String, RepoResolutionError> {
     if let Some(dir) = mapped {
-        return check_mapping(id, dir, require_origin);
+        return check_mapping(id, dir, require_origin).map_err(Into::into);
     }
     resolve_repo_dir()
         .filter(|dir| repo_id_for_dir(dir).is_some_and(|actual| actual.eq_ignore_ascii_case(id)))
-        .ok_or_else(|| unmapped(id))
+        .ok_or_else(|| RepoResolutionError::NoMapping(unmapped(id)))
 }
 
 pub(super) fn unmapped(id: &str) -> String {
@@ -168,7 +184,9 @@ pub fn repo_warnings(config: &crate::config::Config) -> impl Iterator<Item = Str
     })
 }
 
-pub fn resolve_repo_dir_for_target(target_repo: Option<&str>) -> Result<Option<String>, String> {
+pub fn resolve_repo_dir_for_target(
+    target_repo: Option<&str>,
+) -> Result<Option<String>, RepoResolutionError> {
     let requested = target_repo.map(str::trim).filter(|value| !value.is_empty());
     let Some(requested) = requested else {
         return Ok(resolve_repo_dir());
@@ -194,30 +212,31 @@ pub fn resolve_repo_dir_for_target(target_repo: Option<&str>) -> Result<Option<S
 
 #[cfg(test)]
 mod no_repo_mapping_classification_tests {
-    use super::{NO_REPO_MAPPING_ERROR_PREFIX, is_no_repo_mapping_error};
+    use super::{
+        NO_REPO_MAPPING_ERROR_PREFIX, RepoResolutionError, is_no_repo_mapping_error, unmapped,
+    };
 
     #[test]
     fn classifies_the_no_mapping_error_as_suppressible() {
-        let err = format!(
-            "{NO_REPO_MAPPING_ERROR_PREFIX} 'owner/repo'; configure github.repo_dirs.owner/repo in agentdesk config"
-        );
+        let detail = unmapped("owner/repo");
+        let err = RepoResolutionError::NoMapping(detail.clone());
         assert!(is_no_repo_mapping_error(&err));
+        assert_eq!(err.to_string(), detail);
     }
 
     #[test]
     fn keeps_persistent_misconfiguration_errors_as_real_warns() {
-        assert!(!is_no_repo_mapping_error(
-            "'/some/dir' is not a git worktree"
-        ));
-        assert!(!is_no_repo_mapping_error(
-            "Configured repo dir '/some/dir' resolves to 'a/b' instead of requested 'c/d'"
-        ));
-        assert!(!is_no_repo_mapping_error(
-            "git rev-parse failed for '/some/dir': boom"
-        ));
-        assert!(!is_no_repo_mapping_error(
-            "cannot resolve repo path 'rel/path': boom"
-        ));
+        for detail in [
+            "'/some/dir' is not a git worktree",
+            "Configured repo dir '/some/dir' resolves to 'a/b' instead of requested 'c/d'",
+            "git rev-parse failed for '/some/dir': boom",
+            "cannot resolve repo path 'rel/path': boom",
+            NO_REPO_MAPPING_ERROR_PREFIX,
+        ] {
+            let error = RepoResolutionError::Other(detail.to_owned());
+            assert!(!is_no_repo_mapping_error(&error));
+            assert_eq!(error.to_string(), detail);
+        }
     }
 }
 

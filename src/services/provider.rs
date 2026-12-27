@@ -98,9 +98,6 @@ pub struct CancelToken {
     hosted_interrupt:
         Mutex<Option<std::sync::Arc<cancel_token_claude_interrupt::HostedInterruptState>>>,
     pub native_stop: native_stop::State,
-    #[cfg(any(test, feature = "test-support"))]
-    pub pid_kill_claim: AtomicU8,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) pid_kill_claim: AtomicU8,
     termination_requested: AtomicBool,
 }

@@ -10,6 +10,7 @@ fn doctor_core_report_includes_service_manager_check() {
         base: "http://fixture.invalid".into(),
         body: Some(json!({})),
         error: None,
+        failure: None,
     };
     let options = DoctorOptions {
         fix: false,

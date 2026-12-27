@@ -120,19 +120,12 @@ impl Intake {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Hold {
-    #[cfg(any(unix, test, feature = "test-support"))]
     SessionSwitch,
-    #[cfg(any(unix, test, feature = "test-support"))]
     RestartRecovery,
-    #[cfg(any(unix, test, feature = "test-support"))]
     Uploads,
-    #[cfg(any(unix, test, feature = "test-support"))]
     ScreenMissing,
-    #[cfg(any(unix, test, feature = "test-support"))]
     Modal,
-    #[cfg(any(unix, test, feature = "test-support"))]
     ScreenContention,
-    #[cfg(any(unix, test, feature = "test-support"))]
     OwnerChange,
 }
 
@@ -157,10 +150,7 @@ impl Hold {
     }
 
     pub fn waits_for_person(self) -> bool {
-        #[cfg(any(unix, test, feature = "test-support"))]
-        return matches!(self, Self::Modal);
-        #[cfg(not(any(unix, test, feature = "test-support")))]
-        false
+        matches!(self, Self::Modal)
     }
 
     pub fn is_notice(text: &str) -> bool {

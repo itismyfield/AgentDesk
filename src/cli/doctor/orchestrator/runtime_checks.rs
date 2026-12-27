@@ -96,25 +96,22 @@ pub(super) fn check_server_running(snapshot: &HealthSnapshot) -> Check {
         }
         None => {
             let error = snapshot.error.as_deref().unwrap_or("unknown error");
-            let (status, severity, guidance) = if error.contains("(401)") || error.contains("(403)")
-            {
-                (
+            let (status, severity, guidance) = match snapshot.failure {
+                Some(HealthFailure::Status(401 | 403)) => (
                     "unauthorized",
                     Severity::Error,
                     "check the auth token or /api/health/detail permissions.",
-                )
-            } else if error.contains("--allow-remote") {
-                (
+                ),
+                Some(HealthFailure::RemoteBlocked) => (
                     "blocked_remote_token",
                     Severity::Critical,
                     "non-loopback URL에 token을 보내려면 명시적으로 --allow-remote를 사용하세요.",
-                )
-            } else {
-                (
+                ),
+                _ => (
                     "unreachable",
                     Severity::Error,
                     "Check if the dcserver/axum server is running and if the firewall/port is accessible.",
-                )
+                ),
             };
             tmpl.fail(format!("{status} — {} ({error})", snapshot.base), guidance)
                 .with_subsystem("server")
