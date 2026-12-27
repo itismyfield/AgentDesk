@@ -1623,7 +1623,10 @@ async fn a_misspelled_stop_precondition_cannot_stop_a_project_pg() {
 #[tokio::test]
 async fn a_revived_session_defers_one_issue_until_stopped_again_pg() {
     use super::world::{SOON, World, thread};
-    use crate::db::dispatched_sessions::{HookSessionUpsert, upsert_hook_session_pg};
+    use crate::db::dispatched_session_canonical_identity::{
+        CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
+    };
+    use crate::db::dispatched_sessions::HookSessionUpsert;
 
     let mut world = World::open().await;
     world.project("code", thread()).await;
@@ -1642,7 +1645,7 @@ async fn a_revived_session_defers_one_issue_until_stopped_again_pg() {
         .until("/projects/code", "project", |p| p["control"] == "stopped")
         .await;
 
-    upsert_hook_session_pg(
+    upsert_hook_session_with_identity_pg(
         &site.pool,
         HookSessionUpsert {
             session_key: "again",
@@ -1661,6 +1664,11 @@ async fn a_revived_session_defers_one_issue_until_stopped_again_pg() {
             turn_start_nonce: None,
             dispatched_origin: false,
         },
+        Some(CanonicalSessionIdentity {
+            kind: SessionIdentityKind::DiscordChannel,
+            discord_token_hash: "discord_0123456789abcdef",
+            channel_id: &turn.parent.to_string(),
+        }),
     )
     .await
     .unwrap();

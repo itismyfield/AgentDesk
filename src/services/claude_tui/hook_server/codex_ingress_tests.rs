@@ -430,7 +430,7 @@ fn codex_restore_after_a_crash_between_source_and_marker_completes_the_hook_sour
     binding_events::forget_channel_for_tests(8745);
     dedupe::register_provider_session("codex", &h.command, &h.context.tmux_session);
     let stale = session::read_codex_tui_rollout_marker(&h.context.tmux_session).unwrap();
-    let restored = crate::services::discord::tui_prompt_relay::rehydration::codex_tui_rehydrated_binding_from_rollout_path(
+    let restored = crate::services::discord::recovery_engine::codex_marker::codex_tui_rehydrated_binding_from_rollout_path(
         &h.context.tmux_session,
         &stale.rollout_path,
         stale.session_id,

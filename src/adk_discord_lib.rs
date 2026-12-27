@@ -175,6 +175,7 @@ pub mod services {
         pub mod bot_settings_state;
         pub mod command_audit;
         pub mod discord_io;
+        pub mod e2e_channels;
         #[cfg(unix)]
         pub mod external_adopt;
         #[cfg(test)]
@@ -218,6 +219,7 @@ pub mod services {
         pub mod mailbox_probe;
         pub mod mailbox_stop;
         pub mod metrics;
+        pub mod model_catalog;
         #[cfg(unix)]
         pub mod native_owners;
         #[cfg(unix)]
