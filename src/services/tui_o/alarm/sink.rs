@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use super::{
     AGY_POST, AlarmNotification, AlarmRouter, NotificationAttempt, READER_RETENTION_GRACE,
-    UnconfirmedPost, locked,
+    RESUME_PENDING, UnconfirmedPost, locked,
 };
 use crate::services::tui_o::store::STORE_DIR_NAME;
 use crate::services::tui_o::store::agy_delivery::TurnKey;
@@ -112,7 +112,7 @@ impl AlarmSink for AlarmRouter {
 
     fn reconcile_reader_count(&self, channel: u64, count: usize) {
         if count <= MAX_READERS {
-            locked(&self.health.active).remove(&format!("tui_o:too_many_readers:{channel}"));
+            self.health.clear(channel, "too_many_readers");
         }
     }
 
@@ -163,29 +163,20 @@ impl AlarmSink for AlarmRouter {
     }
 
     fn reconcile_boundary_pending(&self, channel: u64, count: usize) {
-        let reason = format!("tui_o:boundary_pending:{channel}");
-        let mut active = locked(&self.health.active);
-        if count == 0 {
-            active.remove(&reason);
-        } else {
-            active.insert(reason, None);
-        }
+        self.health
+            .set_pending(channel, "boundary_pending", count > 0);
     }
 
     fn resume_pending(&self, channel: u64, pending: bool) {
-        self.health.set_resume_pending(channel, pending);
+        self.health.set_pending(channel, RESUME_PENDING, pending);
     }
 
     fn halt_cleared(&self, channel: u64) {
         self.health.clear_halted(channel);
     }
 
-    fn unresolved_cleared(&self, channel: u64) {
-        self.health.clear_unresolved(channel);
-    }
-
-    fn waiting_cleared(&self, channel: u64) {
-        self.health.clear_waiting(channel);
+    fn clear_alarm(&self, channel: u64, kind: &str) {
+        self.health.clear(channel, kind);
     }
 }
 
@@ -220,11 +211,7 @@ impl AlarmSink for Arc<AlarmRouter> {
         self.as_ref().halt_cleared(channel);
     }
 
-    fn unresolved_cleared(&self, channel: u64) {
-        self.as_ref().unresolved_cleared(channel);
-    }
-
-    fn waiting_cleared(&self, channel: u64) {
-        self.as_ref().waiting_cleared(channel);
+    fn clear_alarm(&self, channel: u64, kind: &str) {
+        self.as_ref().clear_alarm(channel, kind);
     }
 }

@@ -3,27 +3,22 @@ import { ChevronRight, RotateCcw } from "lucide-react";
 import { Button } from "../../kit/free/button-clean";
 import { Loading, Skeleton } from "../../kit/free/skeleton-clean";
 import { StatusDot } from "../common/KitPrimitives";
-import { formatDiscordSummary } from "./discord-routing";
+import { extractRawChannelSnowflake, formatDiscordSummary, type DiscordTargetSummary } from "./discord-routing";
 
 export const DETAIL_LIST_CLASS = "m-0 flex min-w-0 list-none flex-col p-0";
 export const DETAIL_ROW_CLASS = "flex min-w-0 items-start gap-2.5 border-t border-(--line-soft) py-2 first:border-t-0 first:pt-0 last:pb-0";
 
-export function DiscordSummaryLabel({
-  summary,
-}: {
-  summary: {
-    title: string;
-    subtitle: string | null;
-    webUrl: string | null;
-    deepLink: string | null;
-  };
+export function DiscordSummaryLabel({ summary, shortenIdWith }: {
+  summary: DiscordTargetSummary;
+  shortenIdWith?: string;
 }) {
+  const rawId = shortenIdWith ? extractRawChannelSnowflake(summary.title) : null;
+  const label = formatDiscordSummary(rawId ? { ...summary, title: `${shortenIdWith} · ...${rawId.slice(-6)}` } : summary);
   const href = summary.deepLink ?? summary.webUrl;
-  const label = formatDiscordSummary(summary);
-
+  const font = rawId ? "font-mono text-xs" : "text-[13px] font-medium";
   if (!href) {
     return (
-      <span className="block min-w-0 flex-1 truncate text-[13px] font-medium text-(--fg)" title={label}>
+      <span className={`block min-w-0 flex-1 truncate ${font} text-(--fg)`} title={rawId ?? label}>
         {label}
       </span>
     );
@@ -32,8 +27,8 @@ export function DiscordSummaryLabel({
   return (
     <a
       href={href}
-      className="block min-w-0 flex-1 truncate rounded-sm text-[13px] leading-11 font-medium text-(--fg) hover:underline sm:leading-5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]"
-      title={summary.deepLink ?? summary.webUrl ?? label}
+      className={`block min-w-0 flex-1 truncate rounded-sm ${font} leading-11 text-(--fg) hover:underline sm:leading-5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]`}
+      title={rawId ?? href}
     >
       {label}
     </a>

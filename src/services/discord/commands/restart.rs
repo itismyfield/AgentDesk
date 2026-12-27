@@ -367,18 +367,14 @@ pub(in crate::services::discord) async fn cmd_terminal(
     ctx: Context<'_>,
     #[description = "hc / rex"] engine: TerminalEngine,
 ) -> Result<(), Error> {
-    let (user, data) = (ctx.author(), ctx.data());
-    if !check_auth(user.id, &user.name, &data.shared, &data.token).await {
-        return Ok(());
-    }
-    log_command_received!(ctx.channel_id().get(), &user.name, "/terminal");
+    authorize_command!(ctx, "/terminal");
     ctx.defer().await?;
     let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };
     let engine = poise::ChoiceParameter::name(&engine);
     #[cfg(unix)]
-    let by = (&*ctx.id().to_string(), user.name.as_str());
+    let by = (&*ctx.id().to_string(), ctx.author().name.as_str());
     #[cfg(unix)]
-    let switched = switch_terminal(data, ctx.channel_id(), engine, by, say).await;
+    let switched = switch_terminal(ctx.data(), ctx.channel_id(), engine, by, say).await;
     #[cfg(not(unix))]
     let switched = say(format!("이 플랫폼에는 {engine}이(가) 없어요.")).await;
     switched
