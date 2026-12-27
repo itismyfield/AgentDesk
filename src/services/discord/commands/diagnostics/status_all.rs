@@ -1,42 +1,70 @@
 use super::{Context, Error};
-use crate::services::cluster::node_registry::{SELF_INSTANCE_ID, list_worker_nodes};
-use crate::services::discord::turn_presence::supervisor;
+use crate::db::session_status::{AWAITING_BG, AWAITING_USER, is_active_status};
+use crate::services::cluster::node_registry::list_worker_nodes;
+use crate::services::discord::shared_state::health_ports::UnboundRuntimeSnapshot;
+use crate::services::discord::{decision_forums, turn_presence::supervisor};
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{ChannelType, GuildId, Http, Permissions, UserId};
 use serde_json::Value;
 use sqlx::Row;
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 pub(super) async fn report(ctx: Context<'_>) -> Result<String, Error> {
-    let pool = ctx.data().shared.pg_pool.as_ref().ok_or("pool")?;
-    let ttl = crate::config::runtime_config().cluster.lease_ttl_secs;
-    let nodes = list_worker_nodes(pool, ttl).await?;
-    let rows = crate::db::agent_read::list_open_session_rows(pool).await?;
     let gid = ctx.guild_id().ok_or("guild")?;
+    let pool = ctx.data().shared.pg_pool.as_ref().ok_or("pool")?;
     let health = ctx.data().shared.health_registry().ok_or("health")?;
-    let all = health.unbound_runtime_snapshot().await.entries;
-    let ready = all.iter().flat_map(|b| b.1.http.cached_serenity_ctx.get());
-    let joined = ready.filter(|bot| bot.cache.guilds().contains(&gid));
-    let bots: Vec<&Http> = joined.map(|bot| &*bot.http).collect();
-    let visible = visible_channels(&bots, gid, ctx.author().id).await?;
+    let all = health.unbound_runtime_snapshot().await;
+    let cluster = crate::config::runtime_config().cluster;
+    for_member(pool, all, gid, ctx.author().id, &cluster).await
+}
+
+async fn for_member(
+    pool: &sqlx::PgPool,
+    all: UnboundRuntimeSnapshot,
+    gid: GuildId,
+    user: UserId,
+    cluster: &crate::config::ClusterConfig,
+) -> Result<String, Error> {
+    let bots = all
+        .entries
+        .into_iter()
+        .filter_map(|(_, bot)| bot.serenity_http_or_token_fallback());
+    let visible = visible_channels(bots, gid, user).await?;
+    let nodes = list_worker_nodes(pool, cluster.lease_ttl_secs).await?;
+    let rows = crate::db::agent_read::list_open_session_rows(pool).await?;
     let mut sessions = Sessions::new();
     for row in &rows {
         let channel: Option<&str> = row.try_get("runtime_channel_id")?;
         if let Some(id) = channel.filter(|id| visible.contains_key(*id)) {
             let seen = sessions.entry(id).or_default();
-            *seen = (*seen).max((row.try_get("last_heartbeat")?, row.try_get("instance_id")?));
+            let heartbeat = row.try_get("last_heartbeat")?;
+            if heartbeat >= seen.0 {
+                *seen = (
+                    heartbeat,
+                    row.try_get("instance_id")?,
+                    row.try_get("status")?,
+                );
+            }
         }
     }
-    let here = SELF_INSTANCE_ID.get().map(String::as_str);
-    Ok(render(sessions, &nodes, &supervisor::snapshot(), here))
+    let standalone = (!cluster.enabled).then(supervisor::snapshot);
+    Ok(render(sessions, &nodes, standalone.as_ref()))
 }
 
 type Visible = HashMap<String, Permissions>;
 
-async fn visible_channels(bots: &[&Http], gid: GuildId, user: UserId) -> Result<Visible, Error> {
+async fn visible_channels(
+    bots: impl IntoIterator<Item = Arc<Http>>,
+    gid: GuildId,
+    user: UserId,
+) -> Result<Visible, Error> {
     let mut visible = HashMap::new();
     for http in bots {
-        let guild = admitted(http.get_guild(gid)).await?;
+        let guild = match admitted(http.get_guild(gid)).await {
+            Err(e) if matches!(decision_forums::status(&e), Some(403 | 404)) => continue,
+            result => result?,
+        };
         let member = admitted(http.get_member(gid, user)).await?;
         for channel in admitted(http.get_channels(gid)).await? {
             let rights = guild.user_permissions_in(&channel, &member);
@@ -59,24 +87,31 @@ async fn visible_channels(bots: &[&Http], gid: GuildId, user: UserId) -> Result<
     Ok(visible)
 }
 
-type Sessions<'a> = HashMap<&'a str, (Option<&'a str>, Option<&'a str>)>;
+type Sessions<'a> = HashMap<&'a str, (Option<&'a str>, Option<&'a str>, &'a str)>;
 
-fn render(sessions: Sessions<'_>, nodes: &[Value], local: &Value, here: Option<&str>) -> String {
+fn render(sessions: Sessions<'_>, nodes: &[Value], standalone: Option<&Value>) -> String {
     let mut lines = BTreeSet::new();
     let (mut idle, mut unknown) = (0, 0);
-    for (id, (_, owner)) in sessions {
-        let presence = if owner.is_some() && owner != here {
-            let online = nodes
+    for (id, (_, owner, status)) in sessions {
+        let presence = standalone.or_else(|| {
+            nodes
                 .iter()
-                .find(|n| n["instance_id"].as_str() == owner && n["status"] == "online");
-            &online.unwrap_or(&Value::Null)["capabilities"]["channel_presence"]
-        } else {
-            local
-        };
-        if presence.is_null() {
+                .find(|n| n["instance_id"].as_str() == owner && n["status"] == "online")
+                .map(|n| &n["capabilities"]["channel_presence"])
+        });
+        if presence.is_none() && owner.is_some() {
             lines.insert((-1, "다른 컴퓨터의 상태를 읽지 못했습니다.\n".into()));
+            unknown += 1;
+            continue;
         }
-        let state = presence[id][0].as_str().unwrap_or("unknown");
+        let signal = &presence.unwrap_or(&Value::Null)[id];
+        let (state, at) = match signal[0].as_str() {
+            None | Some("unknown") if is_active_status(status) || status == AWAITING_BG => {
+                ("working", None)
+            }
+            None | Some("unknown") if status == AWAITING_USER => ("blocked", None),
+            state => (state.unwrap_or("unknown"), signal[1].as_i64()),
+        };
         idle += i32::from(state == "idle");
         unknown += i32::from(state == "unknown");
         let (order, label) = match state {
@@ -85,7 +120,6 @@ fn render(sessions: Sessions<'_>, nodes: &[Value], local: &Value, here: Option<&
             "done" => (2, "끝남"),
             _ => continue,
         };
-        let at = presence[id][1].as_i64();
         let since = at.map_or(String::new(), |at| format!(" <t:{at}:R>"));
         lines.insert((order, format!("<#{id}> {label}{since}\n")));
     }

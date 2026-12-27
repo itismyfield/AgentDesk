@@ -161,7 +161,7 @@ impl Room {
             return Err("provider_paused");
         }
         let now = Utc::now().timestamp();
-        let policy::WorkLine { pct, free_sec } = policy::WORK_LINE;
+        let policy::WorkLine { pct, free_sec } = policy::work_line();
         let spent = !routed && snapshots::is_deferring(name, self.danger, now);
         if spent || makes && snapshots::is_at_work_line(name, pct, free_sec, now) {
             return Err("provider_limited");
