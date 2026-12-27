@@ -24,10 +24,9 @@ BLOCKS = {
 }
 FEATURE_MAP = "docs/user-feature-map.md"
 FEATURE_MAP_COMMAND = ("scripts/generate_user_feature_map.py", "--write", "--base-ref", "HEAD")
-MERGED_BASELINES = ("scripts/try_get_swallow_baseline.json", "scripts/dead_code_allow_occurrences.json",
+MERGED_BASELINES = ("scripts/dead_code_allow_occurrences.json",
                     "scripts/dead_code_inner_allow_occurrences.json", "scripts/error_string_baseline.json")
-MERGED_PRUNES = (("scripts/check_try_get_swallow_ratchet.py", "--prune"),
-                 ("scripts/check_dead_code_allow_ratchet.py", "--prune"),
+MERGED_PRUNES = (("scripts/check_dead_code_allow_ratchet.py", "--prune"),
                  ("scripts/check_error_string_ratchet.py", "--prune"))
 WHOLE_FILES = ("docs/generated/route-inventory.md", "docs/generated/worker-inventory.md",
                "docs/generated/env-reference.md", "docs/generated/cli-reference.md", FEATURE_MAP,
