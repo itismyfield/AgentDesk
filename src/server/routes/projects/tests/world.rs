@@ -117,7 +117,13 @@ struct Bots {
 
 impl RoutineBotHttpPort for Bots {
     fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
-        Box::pin(async { Ok(self.http.clone()) })
+        Box::pin(async {
+            Ok(
+                crate::services::discord::health::routine_delivery::routine_http_target(
+                    self.http.clone(),
+                ),
+            )
+        })
     }
 
     fn input_target<'a>(
@@ -127,7 +133,9 @@ impl RoutineBotHttpPort for Bots {
         _: bool,
     ) -> BoxFuture<'a, anyhow::Result<RoutineInputTarget>> {
         let owner_http = self.http.clone();
-        Box::pin(async { Ok(RoutineInputTarget { owner_http }) })
+        Box::pin(async {
+            Ok(crate::services::discord::health::routine_delivery::routine_http_target(owner_http))
+        })
     }
 
     fn post_notice<'a>(
