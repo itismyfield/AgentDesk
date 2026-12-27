@@ -1,5 +1,4 @@
 use super::*;
-use crate::config::TestRuntimeRootGuard;
 use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 use crate::services::turn_orchestrator::queued_head::v2_types::PreparedPayload;
@@ -26,7 +25,6 @@ fn owner() -> Owner {
 
 #[test]
 fn queue_notice_claim_preserves_front_grants_and_ticket_identity() {
-    let _root = TestRuntimeRootGuard::new();
     let mut owner = owner();
     let mut original = original(7_930_001, "queued body");
     original.queue_notice_claimed = Some(false);
@@ -59,7 +57,6 @@ fn queue_notice_claim_preserves_front_grants_and_ticket_identity() {
 
 #[tokio::test]
 async fn two_mailbox_requests_share_custody_and_ack_once() {
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let handle = registry.handle(ChannelId::new(727_371));
     handle
@@ -94,7 +91,6 @@ async fn two_mailbox_requests_share_custody_and_ack_once() {
 
 #[test]
 fn s3d_regression_admission_receipt_survives_later_owner_commits() {
-    let _root = TestRuntimeRootGuard::new();
     let mut owner = owner();
     let mut custody = Custody::new(&original(8_000_000_000_000_001_310, "synthetic original"));
     let watch = Watch::new(
@@ -143,7 +139,6 @@ fn assert_saved_receipt_cap(path: &std::path::Path, receipts: &[String]) {
 
 #[test]
 fn receipt_cap_on_restore_keeps_an_older_queued_ticket() {
-    let _root = TestRuntimeRootGuard::new();
     let mut owner = owner();
     let item = original(8_000_000_000_000_001_321, "restored original");
     let ticket = Ticket::new("restored-ticket").unwrap();
@@ -184,7 +179,6 @@ async fn ticket_owner(channel: u64, namespace: &str) -> (ChannelMailboxRegistry,
 
 #[tokio::test]
 async fn receipt_cap_preserves_queued_and_unconfirmed_inputs_across_adoption() {
-    let _root = TestRuntimeRootGuard::new();
     let channel = 727_383;
     let namespace = "active-receipts";
     let (_registry, handle) = ticket_owner(channel, namespace).await;
@@ -255,7 +249,6 @@ async fn receipt_cap_preserves_queued_and_unconfirmed_inputs_across_adoption() {
 
 #[tokio::test]
 async fn receipt_cap_keeps_a_partitioned_ticket_from_an_older_snapshot() {
-    let _root = TestRuntimeRootGuard::new();
     let channel = 727_384;
     let namespace = "partitioned-receipts";
     let path = fixture_path(channel);
@@ -319,7 +312,6 @@ async fn receipt_cap_keeps_a_partitioned_ticket_from_an_older_snapshot() {
 
 #[tokio::test]
 async fn receipt_cap_on_withdrawal_keeps_the_seal() {
-    let _root = TestRuntimeRootGuard::new();
     let channel = 727_382;
     let (_registry, handle) = ticket_owner(channel, "withdrawal").await;
     let mut receipts = handle
@@ -383,7 +375,6 @@ async fn held(handle: &Handle) -> (Vec<String>, Vec<String>) {
 async fn delivered_routines_never_block_an_ordinary_admission_or_its_pending_retry() {
     const NAMESPACE: &str = "routines";
     const RECEIPT_CAP: usize = 256;
-    let _root = TestRuntimeRootGuard::new();
     let channel = 727_383;
     let path = fixture_path(channel);
     let (_registry, handle) = ticket_owner(channel, NAMESPACE).await;

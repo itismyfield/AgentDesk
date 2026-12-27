@@ -1,6 +1,5 @@
 #![cfg(unix)]
 
-use crate::config::TestRuntimeRootGuard;
 use crate::services::discord::runtime_store::discord_pending_queue_root;
 use crate::services::turn_orchestrator::queued_head::v2::origin::*;
 use crate::services::turn_orchestrator::queued_head::v2_types::{
@@ -66,7 +65,6 @@ fn waiting(channel: u64, origin: &str) -> Option<Waiting> {
 
 #[tokio::test]
 async fn removed_origins_are_owed_by_the_removing_commit_until_acked() {
-    let _root = TestRuntimeRootGuard::new();
     let (registry, channel) = (ChannelMailboxRegistry::default(), 7_340_301);
     let (handle, path) = owner(&registry, channel).await;
     admit(&handle, channel, 11, Some("o-11")).await;
@@ -109,7 +107,6 @@ async fn removed_origins_are_owed_by_the_removing_commit_until_acked() {
 #[tokio::test]
 async fn an_origin_cancel_removes_and_owes_only_its_own_waiting_input() {
     use crate::services::turn_orchestrator::QueuedCancelTarget;
-    let _root = TestRuntimeRootGuard::new();
     let (registry, channel) = (ChannelMailboxRegistry::default(), 7_340_302);
     let (handle, path) = owner(&registry, channel).await;
     admit(&handle, channel, 21, Some("o-21")).await;
@@ -131,7 +128,6 @@ async fn an_origin_cancel_removes_and_owes_only_its_own_waiting_input() {
 #[tokio::test(flavor = "current_thread")]
 async fn an_origin_cancel_in_a_refused_unit_takes_only_the_member_it_names() {
     use crate::services::turn_orchestrator::QueuedCancelTarget;
-    let _root = TestRuntimeRootGuard::new();
     let (registry, channel) = (ChannelMailboxRegistry::default(), 7_340_303);
     let (handle, path) = owner(&registry, channel).await;
     admit(&handle, channel, 31, None).await;
@@ -176,7 +172,6 @@ fn attempt(nonce: &str) -> AttemptIdentity {
 
 #[tokio::test]
 async fn a_sent_input_reads_running_until_its_attempt_settles() {
-    let _root = TestRuntimeRootGuard::new();
     let (registry, channel) = (ChannelMailboxRegistry::default(), 7_340_341);
     let (handle, _) = owner(&registry, channel).await;
     admit(&handle, channel, 41, Some("o-41")).await;
@@ -271,7 +266,6 @@ fn ctx() -> crate::services::turn_orchestrator::QueuePersistenceContext {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_repeated_notice_never_owes_a_settled_refusal_again_pg() {
-    let _root = TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (registry, channel) = (ChannelMailboxRegistry::default(), 7_340_307);
@@ -325,7 +319,6 @@ async fn a_repeated_notice_never_owes_a_settled_refusal_again_pg() {
 
 #[tokio::test]
 async fn an_original_answered_before_is_told_once_and_a_clear_ends_it_after_a_restart() {
-    let _root = TestRuntimeRootGuard::new();
     for (channel, sources, uploads) in [
         (7_340_331, json!([31]), json!([])),
         (7_340_332, json!([31, 32]), json!(["upload"])),

@@ -3,7 +3,6 @@ use super::*;
 #[test]
 fn a_successor_preserves_unknown_head_after_failed_clear() {
     use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
-    let _root = root();
     block_on(async {
         let channel = ChannelId::new(6_995_101);
         let registry = ChannelMailboxRegistry::default();
