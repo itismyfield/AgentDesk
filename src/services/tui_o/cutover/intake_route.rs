@@ -199,7 +199,7 @@ pub(super) fn remote_in(
 }
 
 pub fn route(provider: &str, channel: u64) -> IntakeRoute {
-    route_parsed(provider, || Some(channel))
+    route_parsed_with(provider, Some(channel), judge)
 }
 
 pub(crate) async fn route_claimed(provider: &str, channel: u64) -> IntakeRoute {
@@ -210,7 +210,7 @@ pub(crate) async fn route_claimed(provider: &str, channel: u64) -> IntakeRoute {
 }
 
 pub(crate) fn route_text(provider: &str, channel: &str) -> IntakeRoute {
-    route_parsed(provider, || channel.parse().ok())
+    route_parsed_with(provider, channel.parse().ok(), judge)
 }
 
 pub(crate) fn is_unselected_for_placement(provider: &str, channel: &str) -> bool {
@@ -231,7 +231,7 @@ fn placed_with(
     judge: fn(&str, u64, RuntimeHandoffKind) -> IntakeRoute,
 ) -> Result<IntakeRoute, RemoteWriter> {
     match super::claim_for_placement(provider, channel) {
-        Ok(()) => Ok(route_parsed_with(provider, || channel, judge)),
+        Ok(()) => Ok(route_parsed_with(provider, channel, judge)),
         Err(PlacementHold::Blocked(detail)) => Ok(IntakeRoute::Hold(detail)),
         Err(PlacementHold::Remote(remote)) => Err(remote),
     }
@@ -272,16 +272,12 @@ fn held_with(
         .collect()
 }
 
-fn route_parsed(provider: &str, channel: impl FnOnce() -> Option<u64>) -> IntakeRoute {
-    route_parsed_with(provider, channel, judge)
-}
-
 fn route_parsed_with(
     provider: &str,
-    channel: impl FnOnce() -> Option<u64>,
+    channel: Option<u64>,
     judge: impl FnOnce(&str, u64, RuntimeHandoffKind) -> IntakeRoute,
 ) -> IntakeRoute {
-    match channel() {
+    match channel {
         Some(channel) if super::child_held(channel) => {
             IntakeRoute::Hold(format!("O thread {channel} has no resolved parent policy"))
         }
@@ -455,7 +451,7 @@ impl Observed {
         }
     }
 
-    fn judge(self) -> Result<Option<TransientIntake>, &'static str> {
+    fn judge(self) -> Result<TransientIntake, &'static str> {
         use {GatewayOwnership::*, TransientIntake::*};
         match (self.gateway, self.writer, self.claim) {
             (Lost, ..) => Err("gateway_lost"),
@@ -466,10 +462,10 @@ impl Observed {
             (.., Claim::Unverified) => Err("execution_unverified"),
             (.., Claim::OtherIdentity) => Err("execution_identity_mismatch"),
             (.., Claim::Permitted(Lost)) => Err("execution_lost"),
-            (.., Claim::Reading | Claim::Permitted(Unknown)) => Ok(Some(ExecutionRead)),
+            (.., Claim::Reading | Claim::Permitted(Unknown)) => Ok(ExecutionRead),
             (_, WriterState::Down, _) => Err("writer_stopped"),
-            (Unknown, ..) => Ok(Some(GatewayLease)),
-            _ => Ok(Some(WriterStarting)),
+            (Unknown, ..) => Ok(GatewayLease),
+            _ => Ok(WriterStarting),
         }
     }
 
@@ -478,7 +474,7 @@ impl Observed {
     }
 
     pub(super) fn wait(self) -> Option<TransientIntake> {
-        self.judge().ok().flatten()
+        self.judge().ok()
     }
 
     pub(super) fn hold(self) -> Result<(), &'static str> {
