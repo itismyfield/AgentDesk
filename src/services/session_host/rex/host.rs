@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -40,17 +40,6 @@ fn named(listed: &Value) -> Result<&str, HostError> {
 
 fn text(value: &Value) -> Option<String> {
     value.as_str().map(str::to_owned)
-}
-
-fn block_ids<'a>(view: &'a Value, found: &mut BTreeSet<&'a str>) {
-    match view {
-        Value::Array(items) => items.iter().for_each(|item| block_ids(item, found)),
-        Value::Object(fields) => {
-            found.extend(fields.get("block_id").and_then(Value::as_str));
-            fields.values().for_each(|field| block_ids(field, found));
-        }
-        _ => {}
-    }
 }
 
 fn ours(block: &Value, target: Terminal<'_>) -> bool {
@@ -336,18 +325,6 @@ impl InteractiveSessionHost for RexHost {
             let cwd = process["foreground"]["cwd"].as_str();
             cwd.or(process["child"]["cwd"].as_str()).map(PathBuf::from)
         }))
-    }
-
-    fn sessions(&self) -> Result<Vec<String>, HostError> {
-        let mut handles = Vec::new();
-        for listed in self.listed()? {
-            let session = named(&listed)?;
-            let view = self.view(session)?.unwrap_or_default();
-            let mut blocks = BTreeSet::new();
-            block_ids(&view["windows"], &mut blocks);
-            handles.extend(blocks.iter().map(|block| format!("{session}|{block}")));
-        }
-        Ok(handles)
     }
 
     fn processes(

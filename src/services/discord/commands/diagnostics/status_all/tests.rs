@@ -108,7 +108,7 @@ async fn node<const N: usize>(
     presence: Value,
     sessions: [Value; N],
 ) -> crate::config::ClusterConfig {
-    use crate::services::dispatched_sessions::hook_session_with_query;
+    use crate::services::dispatched_sessions::{HookSessionBody, hook_session_with_query};
     use axum::{
         Json,
         extract::{Query, State},
@@ -132,8 +132,13 @@ async fn node<const N: usize>(
         cluster_instance_id: config.cluster.instance_id.clone(),
     };
     for body in sessions {
-        let body = Json(serde_json::from_value(body).unwrap());
-        hook_session_with_query(State(state.clone()), Query(Default::default()), body)
+        let mut body: HookSessionBody = serde_json::from_value(body).unwrap();
+        let provider = body.provider.as_deref().unwrap();
+        let hash = crate::utils::discord::discord_token_hash(provider);
+        body.session_key = format!("{provider}/{hash}/{id}:{}", body.session_key);
+        body.identity_kind = Some("discord_channel".into());
+        body.discord_token_hash = Some(hash);
+        hook_session_with_query(State(state.clone()), Query(Default::default()), Json(body))
             .await
             .unwrap();
     }
@@ -172,7 +177,7 @@ async fn status_all_lists_remote_work_before_the_first_presence_sample_pg() {
     let thread = 10u64.pow(15).to_string();
     let a = node(&pool, "a", json!({"10":["blocked",40], (thread.as_str()):["done",10]}), [
         json!({"session_key":"waiting","channel_id":"10","provider":"claude","status":"working"}),
-        json!({"session_key":"finished","channel_id":"10","thread_channel_id":thread,"provider":"claude","status":"idle"}),
+        json!({"session_key":"finished","channel_id":thread,"parent_channel_id":"10","thread_channel_id":thread,"provider":"claude","status":"idle"}),
     ]).await;
     let b = node(
         &pool,
@@ -202,7 +207,7 @@ async fn status_all_on_an_empty_node_lists_remote_parent_and_thread_pg() {
     let caller = node(&pool, "a", json!({}), []).await;
     node(&pool, "b", json!({"20":["done",10], (thread.as_str()):["unknown",70]}), [
         json!({"session_key":"waiting","channel_id":"10","provider":"codex","status":"awaiting_user"}),
-        json!({"session_key":"busy","channel_id":"10","thread_channel_id":thread,"provider":"codex","status":"working"}),
+        json!({"session_key":"busy","channel_id":thread,"parent_channel_id":"10","thread_channel_id":thread,"provider":"codex","status":"working"}),
         json!({"session_key":"done","channel_id":"20","provider":"antigravity","status":"idle"}),
     ]).await;
     let text = report_from(&pool, &caller, &thread).await;

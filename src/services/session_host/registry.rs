@@ -430,15 +430,16 @@ pub struct CoreExecution {
 
 #[cfg(unix)]
 pub async fn retired_ended(record: &HostedExecution) -> bool {
-    if record.on_retired_host() {
-        return true;
-    }
+    record.on_retired_host() || matches!(execution_ended(record).await, Ok(Some(true)))
+}
 
-    let Some(execution) = execution_host(record) else {
-        return false;
-    };
-    let ended = tokio::task::spawn_blocking(move || execution.gone()).await;
-    ended.unwrap_or(false)
+#[cfg(unix)]
+pub async fn execution_ended(
+    record: &HostedExecution,
+) -> Result<Option<bool>, tokio::task::JoinError> {
+    let node = local_node();
+    let record = record.clone();
+    tokio::task::spawn_blocking(move || Some(CoreExecution::on_node(&record, &node?)?.gone())).await
 }
 
 #[derive(Debug)]
@@ -497,11 +498,15 @@ pub fn end_session(
 
 impl CoreExecution {
     pub fn of(record: &HostedExecution) -> Option<Self> {
+        Self::on_node(record, &local_node()?)
+    }
+
+    fn on_node(record: &HostedExecution, node: &str) -> Option<Self> {
         let (at, expected) = record.location.as_ref().zip(record.expected.as_ref())?;
+        (at.execution_node == node).then_some(())?;
         let kind = HostKind::from_persisted(&at.host)?;
-        let here = local_node().as_deref() == Some(at.execution_node.as_str());
         let host = core_host(kind, Path::new(&at.socket_addr)).ok()??;
-        here.then(|| Self {
+        Some(Self {
             host,
             at: at.clone(),
             nonce: record.execution_nonce.clone(),
