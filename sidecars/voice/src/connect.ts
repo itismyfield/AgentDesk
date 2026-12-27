@@ -188,7 +188,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     player.classified('stop', generation, ownerId)
   }
   function clarify() {
-    if (!valid() || clarifying >= 2) return
+    if (!valid()) return
     say(clarifying++ ? '이번에도 확실하지 않아서 아무것도 하지 않았어요.' : '잘 못 들었어요. 한 번만 다시 말씀해 주세요.')
   }
   const reference = (turn: Turn) => `voice-${callId}-${generation}-${turn.utterance}`

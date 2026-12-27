@@ -381,7 +381,7 @@ test('voice conversational synthesis failure is counted once without replay or i
   assert.deepEqual(f.posts, [])
 })
 
-test('voice_uncertain_intent_is_asked_aloud_once_and_never_posted', async t => {
+test('voice_uncertain_intent_is_always_answered_aloud_and_never_posted', async t => {
   const f = await room(t)
   const asked = /다시 말씀/, declined = /하지 않았/
   const hear = async (text: string, reply: RegExp) => {
@@ -391,30 +391,22 @@ test('voice_uncertain_intent_is_asked_aloud_once_and_never_posted', async t => {
     assert.match(f.spoken.at(-1)!, reply)
   }
   f.state.active = message
+  f.state.answer = 'work'
+  f.state.confidence = 0.6
+  await hear('그거 합쳐 줘', asked)
+  for (const text of ['그거 말이야', '이건 뭐야', '잘 모르겠어']) await hear(text, declined)
   f.state.answer = 'status'
-  f.state.confidence = 0.7
-  await hear('배포 상태 알려줘', asked)
-  await hear('배포 상태 말이야', declined)
-  const silence = async (text: string) => {
-    const before = f.spoken.length
-    await f.say(text)
-    assert.equal(f.spoken.length, before)
-  }
-  for (const text of ['다른 상태 알려줘', '이건 뭐야', '잘 모르겠어']) await silence(text)
-  f.state.confidence = 1
   await hear('배포 상태 알려줘', /실행 중/)
-  f.state.confidence = 0.7
   f.state.answer = 'work'
   await hear('그거 합쳐 줘', asked)
   await hear('그거 합쳐 달라고', declined)
   for (const answer of ['work', 'research', 'stop']) {
     f.state.answer = answer
-    await silence('그거 합쳐 줘')
+    await hear('그거 합쳐 줘', declined)
   }
   f.state.confidence = 1
   f.state.decisionFailure = true
-  await silence('보고서 찾아줘')
-  await silence('보고서 찾아 달라고')
+  await hear('보고서 찾아줘', declined)
   assert.equal(f.state.approvals, 0)
   assert.deepEqual(f.posts, [])
   assert.deepEqual(f.cancels, [])
@@ -479,17 +471,22 @@ test('voice unfinished silence does not authorize ambiguous or consequential req
   f.state.ended = false
   f.state.answer = 'work'
   f.state.confidence = 0.79
+  const before = f.spoken.length
+  await f.say('삭제해')
   await f.say('삭제해 줘')
-  assert.deepEqual(f.classified, [])
+  assert.equal(f.spoken.length, before)
   t.mock.timers.tick(2000)
   await setImmediate()
-  assert.deepEqual(f.classified, ['삭제해 줘'])
+  assert.equal(f.spoken.length, before + 1)
   assert.equal(f.state.approvals, 0)
   assert.deepEqual(f.commands(), [])
   f.state.confidence = 1
-  await f.say('삭제해 줘')
+  await f.say('다 삭제해')
+  await f.say('다 삭제해 줄래')
+  assert.equal(f.state.approvals, 0)
   t.mock.timers.tick(2000)
   await setImmediate()
   assert.equal(f.state.approvals, 1)
+  assert.match(String(f.state.decision.context), /다 삭제해 줄래$/)
   assert.deepEqual(f.commands(), [])
 })
