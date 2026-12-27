@@ -322,7 +322,7 @@ pub(in crate::services::agy_acp) fn sealed_quiet(prefix: Prefix, end: u64) -> io
 }
 
 pub(in crate::services::agy_acp) fn ended(
-    relay: &Path,
+    (relay, run): (&Path, uuid::Uuid),
     mut prefix: Prefix,
     end: u64,
 ) -> io::Result<bool> {
@@ -335,14 +335,14 @@ pub(in crate::services::agy_acp) fn ended(
         return Ok(true);
     }
     #[cfg(windows)]
-    let _ = relay;
+    let _ = (relay, run);
     #[cfg(unix)]
     match super::journal::open_private(&relay.with_file_name(super::CHILD)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         child => {
             let group: crate::services::process::tree::OwnedGroup =
                 serde_json::from_reader(child?)?;
-            return group.end();
+            return group.end(run);
         }
     }
     Ok(!accepted)

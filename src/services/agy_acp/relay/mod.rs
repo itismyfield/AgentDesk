@@ -671,16 +671,24 @@ async fn reap(
         _ = terminate.recv() => (false, false),
         closed = stdout_eof => (false, closed.is_ok()),
     };
-    let grace = shared
+    let (grace, run) = shared
         .with(move |s| {
             if drain {
                 s.stdout_closed = true;
             } else {
                 s.progress.send_modify(|p| p.retiring = true);
             }
-            Ok(s.idle.dialect().exit_grace())
+            let dialect = s.idle.dialect();
+            let claude = dialect == super::dialect::Dialect::Claude;
+            let run = claude.then_some(s.header.execution_nonce);
+            Ok((dialect.exit_grace(), run))
         })
         .await?;
+    let end_orphaned_tools = async || {
+        let end = move || run.map(crate::services::process::tree::end_orphaned_tool_shells);
+        let _ = tokio::task::spawn_blocking(end).await;
+    };
+    end_orphaned_tools().await;
     let deadline = Instant::now() + grace;
     let signalled = !ended && !group.exited()? && group.signal_group(false)?;
     if !ended {
@@ -700,11 +708,15 @@ async fn reap(
     } else {
         group.signal_orphans(false)?
     };
-    if remaining {
+    let forced = remaining && {
         sleep_until(deadline).await;
-        group.signal_orphans(true)?;
+        group.signal_orphans(true)?
+    };
+    let gone = vanished(|| group.has_orphans()).await?;
+    if forced {
+        end_orphaned_tools().await;
     }
-    Ok((status, vanished(|| group.has_orphans()).await?))
+    Ok((status, gone))
 }
 
 #[cfg(unix)]
