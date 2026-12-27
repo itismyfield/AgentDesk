@@ -1,6 +1,6 @@
 import { Navigate, Route, Routes, useLocation } from "react-router";
 
-import type { Agent, CompanySettings, DashboardStats, DispatchedSession } from "../types";
+import type { Agent, CompanySettings, DispatchedSession } from "../types";
 import type { Notification } from "../components/NotificationCenter";
 import type { AgentManagerTab } from "../components/agent-manager/useAgentManagerController";
 import { APP_ROUTES, DEFAULT_ROUTE_PATH, LEGACY_ROUTE_REDIRECTS, legacyRedirectTarget } from "./routes";
@@ -20,7 +20,6 @@ export interface AppShellRoutesContext {
   pushNotification: (message: string, type?: Notification["type"]) => string;
   setAgentsPageTab: (tab: AgentManagerTab) => void;
   settings: CompanySettings;
-  stats: DashboardStats | null;
   visibleDispatchedSessions: DispatchedSession[];
   wsConnected: boolean;
   refreshAgents: () => void;
@@ -54,7 +53,6 @@ export default function AppShellRoutes({ ctx }: { ctx: AppShellRoutesContext }) 
     pushNotification,
     setAgentsPageTab,
     settings,
-    stats,
     visibleDispatchedSessions,
     refreshAgents,
     wsConnected,
@@ -87,17 +85,7 @@ export default function AppShellRoutes({ ctx }: { ctx: AppShellRoutesContext }) 
       <Route path="/home" element={homeView} />
       <Route path="/agents" element={agentManager(false)} />
       <Route path="/agents/new" element={agentManager(true)} />
-      <Route
-        path="/stats"
-        element={
-          <StatsPageView
-            settings={settings}
-            stats={stats}
-            agents={agents}
-            sessions={visibleDispatchedSessions}
-          />
-        }
-      />
+      <Route path="/stats" element={<StatsPageView settings={settings} />} />
       <Route path="/routines" element={<RoutinesPageView />} />
       <Route path="/decisions" element={<DecisionsPage isKo={isKo} agents={agents} />} />
       <Route path="/my-tasks" element={<MyTasksPage isKo={isKo} wsConnected={wsConnected} />} />
