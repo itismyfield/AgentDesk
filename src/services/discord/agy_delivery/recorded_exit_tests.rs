@@ -1,4 +1,4 @@
-use super::replay::Replay;
+use super::replay::{Progress, Replay};
 use super::*;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::TurnKey;
