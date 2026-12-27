@@ -179,17 +179,15 @@ async fn assemble(
     }
     apply_worker_recovery_reasons(&mut status, &mut degraded_reasons);
 
-    let mut startup_reasons = None;
+    let backlog_recovered = role.map(|_| {
+        provider_deferred_hooks_backlog_recovered(
+            json["deferred_hooks"].as_u64().unwrap_or(0),
+            &degraded_reasons,
+        )
+    });
     if let Some((cluster_standby, configured_runner, expected_standby, standby_without_gateway)) =
         role
     {
-        let live_deferred_hooks = json["deferred_hooks"].as_u64().unwrap_or(0);
-        let (doctor_failed, doctor_warned) =
-            crate::cli::doctor::startup::latest_startup_doctor_effective_counts(
-                provider_deferred_hooks_backlog_recovered(live_deferred_hooks, &degraded_reasons),
-            );
-        startup_reasons = Some(startup_doctor_count_reasons(doctor_failed, doctor_warned));
-
         let mut node_role_expected_reasons = Vec::new();
         if expected_standby {
             node_role_expected_reasons.push(serde_json::json!("gateway_standby"));
@@ -238,7 +236,7 @@ async fn assemble(
         detailed,
         json,
         status.is_http_ready(),
-        startup_reasons,
+        backlog_recovered,
         role.map(|_| &agy as &dyn Fn(u64) -> Result<(), &'static str>),
     )
 }
@@ -273,7 +271,7 @@ fn finalize_health_body(
     detailed: bool,
     mut json: serde_json::Value,
     http_ready: bool,
-    startup_reasons: Option<Vec<serde_json::Value>>,
+    backlog_recovered: Option<bool>,
     agy_readiness: Option<&dyn Fn(u64) -> Result<(), &'static str>>,
 ) -> Response {
     json["dashboard"] = serde_json::json!(
@@ -308,7 +306,7 @@ fn finalize_health_body(
     } else {
         StatusCode::SERVICE_UNAVAILABLE
     };
-    let startup = latest_startup_health(startup_reasons, detailed);
+    let startup = latest_startup_health(backlog_recovered, detailed);
     if detailed {
         json["decision_gate"] = crate::services::decision_gate::usage();
         json["route_calls"] = super::super::route_calls::snapshot();

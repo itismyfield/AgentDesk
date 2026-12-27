@@ -100,25 +100,44 @@ fn path_json(path: Option<&PathBuf>) -> Value {
         .unwrap_or(Value::Null)
 }
 
-fn count_checks_with_status(report: &Value, status: &str) -> u64 {
-    report
-        .get("checks")
-        .and_then(Value::as_array)
-        .map(|checks| {
-            checks
-                .iter()
-                .filter(|check| check.get("status").and_then(Value::as_str) == Some(status))
-                .count() as u64
-        })
-        .unwrap_or(0)
+#[derive(Clone, Copy, Default)]
+pub(crate) struct StartupCounts {
+    pub failed: u64,
+    pub warned: u64,
 }
 
-fn summary_count(report: &Value, key: &str, fallback_status: &str) -> u64 {
-    report
-        .get("summary")
-        .and_then(|summary| summary.get(key))
-        .and_then(Value::as_u64)
-        .unwrap_or_else(|| count_checks_with_status(report, fallback_status))
+fn startup_counts(
+    report: &Value,
+    backlog_recovered: Option<bool>,
+) -> (StartupCounts, StartupCounts) {
+    let failed = report["summary"]["failed"].as_u64();
+    let warned = report["summary"]["warned"].as_u64();
+    let checks = report["checks"].as_array();
+    let mut original = StartupCounts::default();
+    let mut effective = StartupCounts::default();
+    if let Some(checks) = checks
+        && (backlog_recovered.is_some() || failed.is_none() || warned.is_none())
+    {
+        for check in checks {
+            let (total, active) = match check["status"].as_str() {
+                Some("fail") => (&mut original.failed, &mut effective.failed),
+                Some("warn") => (&mut original.warned, &mut effective.warned),
+                _ => continue,
+            };
+            *total += 1;
+            if backlog_recovered != Some(true)
+                || !check_only_reports_provider_deferred_hooks_backlog(check)
+            {
+                *active += 1;
+            }
+        }
+    }
+    original.failed = failed.unwrap_or(original.failed);
+    original.warned = warned.unwrap_or(original.warned);
+    if backlog_recovered.is_none() || checks.is_none() {
+        effective = original;
+    }
+    (original, effective)
 }
 
 fn filtered_checks(report: &Value, status: &str) -> Value {
@@ -172,24 +191,6 @@ fn check_only_reports_provider_deferred_hooks_backlog(check: &Value) -> bool {
         })
 }
 
-fn effective_count_checks_with_status(
-    report: &Value,
-    status: &str,
-    suppress_recovered_provider_deferred_hooks_backlog: bool,
-) -> Option<u64> {
-    let checks = report.get("checks").and_then(Value::as_array)?;
-    Some(
-        checks
-            .iter()
-            .filter(|check| check.get("status").and_then(Value::as_str) == Some(status))
-            .filter(|check| {
-                !suppress_recovered_provider_deferred_hooks_backlog
-                    || !check_only_reports_provider_deferred_hooks_backlog(check)
-            })
-            .count() as u64,
-    )
-}
-
 fn startup_doctor_status(failed_count: u64, warned_count: u64) -> &'static str {
     if failed_count > 0 {
         "failed"
@@ -204,9 +205,13 @@ fn followup_context() -> &'static str {
     super::contract::RunContext::RestartFollowup.as_str()
 }
 
-fn startup_doctor_summary_json(path: &PathBuf, report: &Value, detailed: bool) -> Value {
-    let failed_count = summary_count(report, "failed", "fail");
-    let warned_count = summary_count(report, "warned", "warn");
+fn startup_doctor_summary_json(
+    path: &PathBuf,
+    report: &Value,
+    detailed: bool,
+    backlog_recovered: Option<bool>,
+) -> (Value, StartupCounts) {
+    let (original, effective) = startup_counts(report, backlog_recovered);
     let skipped = report
         .get("skipped")
         .and_then(Value::as_bool)
@@ -214,7 +219,7 @@ fn startup_doctor_summary_json(path: &PathBuf, report: &Value, detailed: bool) -
     let doctor_status = if skipped {
         "skipped"
     } else {
-        startup_doctor_status(failed_count, warned_count)
+        startup_doctor_status(original.failed, original.warned)
     };
     let mut summary = json!({
         "available": true,
@@ -222,8 +227,8 @@ fn startup_doctor_summary_json(path: &PathBuf, report: &Value, detailed: bool) -
         "started_at": report.get("started_at").cloned().unwrap_or(Value::Null),
         "completed_at": report.get("completed_at").cloned().unwrap_or(Value::Null),
         "summary": report.get("summary").cloned().unwrap_or(Value::Null),
-        "failed_count": failed_count,
-        "warned_count": warned_count,
+        "failed_count": original.failed,
+        "warned_count": original.warned,
         "detail_endpoint": LATEST_STARTUP_DOCTOR_ENDPOINT,
         "skipped": skipped,
         "skipped_reason": report.get("skipped_reason").cloned().unwrap_or(Value::Null),
@@ -239,32 +244,7 @@ fn startup_doctor_summary_json(path: &PathBuf, report: &Value, detailed: bool) -
         summary["followup_context"] = json!(followup_context());
     }
 
-    summary
-}
-
-pub(crate) fn latest_startup_doctor_effective_counts(
-    suppress_recovered_provider_deferred_hooks_backlog: bool,
-) -> (u64, u64) {
-    match load_latest_startup_doctor_artifact() {
-        LatestStartupDoctorArtifact::Available { report, .. } => {
-            let failed = effective_count_checks_with_status(
-                &report,
-                "fail",
-                suppress_recovered_provider_deferred_hooks_backlog,
-            )
-            .unwrap_or_else(|| summary_count(&report, "failed", "fail"));
-            let warned = effective_count_checks_with_status(
-                &report,
-                "warn",
-                suppress_recovered_provider_deferred_hooks_backlog,
-            )
-            .unwrap_or_else(|| summary_count(&report, "warned", "warn"));
-            (failed, warned)
-        }
-        LatestStartupDoctorArtifact::Pending { .. }
-        | LatestStartupDoctorArtifact::Missing { .. }
-        | LatestStartupDoctorArtifact::Error { .. } => (0, 0),
-    }
+    (summary, effective)
 }
 
 fn unavailable_startup_health_json(
@@ -295,9 +275,16 @@ fn unavailable_startup_response_json(ok: bool, path: Option<&PathBuf>) -> Value 
 }
 
 pub(crate) fn latest_startup_doctor_health_json(detailed: bool) -> Value {
-    match load_latest_startup_doctor_artifact() {
+    latest_startup_doctor_health(detailed, None).0
+}
+
+pub(crate) fn latest_startup_doctor_health(
+    detailed: bool,
+    backlog_recovered: Option<bool>,
+) -> (Value, StartupCounts) {
+    let summary = match load_latest_startup_doctor_artifact() {
         LatestStartupDoctorArtifact::Available { path, report } => {
-            startup_doctor_summary_json(&path, &report, detailed)
+            return startup_doctor_summary_json(&path, &report, detailed, backlog_recovered);
         }
         LatestStartupDoctorArtifact::Pending {
             path,
@@ -326,7 +313,8 @@ pub(crate) fn latest_startup_doctor_health_json(detailed: bool) -> Value {
             summary["error"] = json!(error);
             summary
         }
-    }
+    };
+    (summary, StartupCounts::default())
 }
 
 pub(crate) fn doctor_json(config: &crate::config::Config) -> Value {
