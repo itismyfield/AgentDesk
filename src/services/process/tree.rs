@@ -50,11 +50,9 @@ pub(crate) fn end_orphaned_tool_shells(run: uuid::Uuid) -> io::Result<()> {
     let parents = parents()?;
     let with_env = ["eww", "-Eww"][usize::from(cfg!(target_os = "macos"))];
     let processes = listed(&["-ewwo", "pid=,args="])?;
-    for line in processes.lines() {
-        let pid = line.split_whitespace().next().unwrap_or_default().parse();
-        let (Ok(shell), true) = (pid, line.contains("/shell-snapshots/snapshot-")) else {
-            continue;
-        };
+    let pid = |line: &str| line.split_whitespace().next()?.parse::<u32>().ok();
+    let tool = |line: &&str| line.contains("/shell-snapshots/snapshot-");
+    for shell in processes.lines().filter(tool).filter_map(pid) {
         let identity = ProcessIdentity::capture(shell);
         let in_session = |pid: &&u32| unsafe { libc::getsid(**pid as i32) } == shell as i32;
         let members = parents.keys().filter(in_session).map(u32::to_string);
