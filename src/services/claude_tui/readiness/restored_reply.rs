@@ -1,8 +1,12 @@
 mod source;
-use super::{closed_turn, evidence::Stamp, source::Source};
+use super::{
+    closed_turn,
+    evidence::{Stamp, timestamp},
+    source::Source,
+};
 use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
 use crate::services::tui_turn_state::claude_closed_compactions;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -25,9 +29,7 @@ fn checked(source: &Source, stamp: &Stamp) -> Option<()> {
             return None;
         }
         if row.completed_reply() {
-            let at = DateTime::parse_from_rfc3339(record["timestamp"].as_str()?)
-                .ok()?
-                .to_utc();
+            let at = timestamp(record)?;
             let launch_matches = at >= launched && at <= Utc::now();
             if !launch_matches || native != Some(source.native.as_str()) {
                 return None;

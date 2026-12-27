@@ -1,4 +1,4 @@
-use super::super::{changed, ledger};
+use super::super::{clear, ledger};
 use super::{Source, binding_context, nonce};
 use crate::services::session_host::{self, TmuxSourceAuthority};
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events};
@@ -40,7 +40,6 @@ fn save(session: &str, proof: &Certified) -> Option<()> {
     crate::domain::file_sync::fsync_parent_dir(&path).ok()
 }
 fn pending(ctx: &BindingContext, native: &str, path: &Path) -> Option<BindingEvent> {
-    use binding_events::{BindingCause, BindingTarget};
     let channel = ctx.channel_id?;
     let snapshot =
         binding_events::published_claude_history(channel, &ctx.tmux_session, &ctx.execution_nonce)?;
@@ -51,43 +50,10 @@ fn pending(ctx: &BindingContext, native: &str, path: &Path) -> Option<BindingEve
     if records.last()?.seq != snapshot.0 {
         return None;
     }
-    let pane: Vec<_> = records
-        .iter()
-        .filter(|event| {
-            event.tmux_session == ctx.tmux_session
-                && !matches!(event.new, BindingTarget::Rejected { .. })
-        })
-        .collect();
-    let waiting = pane
-        .iter()
-        .rev()
-        .take_while(|event| {
-            event.execution_nonce.as_deref() == Some(ctx.execution_nonce.as_str())
-                && event.cause == BindingCause::Clear
-                && event.evidence.hook_event.as_deref() == Some("session_start")
-                && matches!(event.new, BindingTarget::Pending { .. })
-        })
-        .count();
-    let (earlier, chain) = pane.split_at(pane.len() - waiting);
-    let previous = earlier
-        .last()
-        .filter(|event| event.execution_nonce.as_deref() == Some(ctx.execution_nonce.as_str()))?;
-    let from = match &previous.new {
-        BindingTarget::Source(from) | BindingTarget::Resolved { source: from, .. } => from,
-        _ => return None,
-    };
-    let latest = *chain.last()?;
-    if chain.iter().any(|event| event.old.as_ref() != Some(from))
-        || !matches!(&latest.new, BindingTarget::Pending {
-            payload_session_id, payload_transcript_path
-        } if payload_session_id == native && payload_transcript_path.as_deref().map(Path::new) == Some(path))
-        || binding_events::published_claude_history(
-            channel,
-            &ctx.tmux_session,
-            &ctx.execution_nonce,
-        )
+    let latest = clear::pending_event(&records, ctx, native, path)?;
+    if binding_events::published_claude_history(channel, &ctx.tmux_session, &ctx.execution_nonce)
         .as_ref()
-            != Some(&snapshot)
+        != Some(&snapshot)
     {
         return None;
     }
@@ -243,7 +209,6 @@ fn restore_verified(proof: Certified, source: Source) -> Option<Source> {
         entry.clear_missing_at = missing.then_some(proof.published);
         entry.recovery = None;
         entry.revision += 1;
-        changed(&mut state);
     }
     Some(source)
 }
@@ -289,10 +254,10 @@ fn eligible(source: &Source, current: Option<(Certified, Source)>) -> bool {
 
 pub(in crate::services::claude_tui::readiness) fn claim(
     source: &Source,
-    expected: &super::super::clear::Evidence,
+    expected: &clear::Evidence,
 ) -> bool {
     session_host::with_tmux_source_authority(&source.session, |authority| {
-        if super::super::clear::evidence_under(source, authority).as_ref() != Some(expected) {
+        if clear::evidence_under(source, authority).as_ref() != Some(expected) {
             return false;
         }
         let Some((mut proof, current)) = verified_under(authority) else {
@@ -308,7 +273,7 @@ pub(in crate::services::claude_tui::readiness) fn claim(
 
 pub(in crate::services::claude_tui::readiness) fn release(
     source: &Source,
-    expected: &super::super::clear::Evidence,
+    expected: &clear::Evidence,
 ) {
     session_host::with_tmux_source_authority(&source.session, |authority| {
         let Some((mut proof, current)) = verified_under(authority) else {
