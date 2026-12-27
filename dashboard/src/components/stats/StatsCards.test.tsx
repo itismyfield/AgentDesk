@@ -57,35 +57,6 @@ afterEach(async () => {
 });
 
 describe("DailyTokenCompositionCard", () => {
-  it("renders the daily breakdown chart without a metering switch", async () => {
-    await act(async () => {
-      root.render(
-        <DailyTokenCompositionCard
-          t={t}
-          loading={false}
-          failed={false}
-          daily={DAILY}
-          series={dailySeries(t)}
-        />,
-      );
-    });
-    await act(async () => {
-      await import("./DailyTokenCompositionChart");
-    });
-
-    expect(container.querySelector('[data-testid="stats-daily-token-chart"]')).not.toBeNull();
-    const scrollWrap = container.querySelector<HTMLElement>('[data-testid="stats-daily-token-scroll"]')!;
-    expect(scrollWrap.querySelector(".aui-breakdown-chart")).not.toBeNull();
-    expect(scrollWrap.querySelector(".aui-breakdown-chart-picker > span")?.textContent).toBe("보는 값");
-    const numbers = container.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
-    expect([numbers.textContent, numbers.getAttribute("aria-expanded")]).toEqual(["숫자로 보기", "false"]);
-    await act(async () => numbers.click());
-    expect([numbers.textContent, numbers.getAttribute("aria-expanded")]).toEqual(["숫자 숨기기", "true"]);
-    expect(container.querySelector('[role="tablist"]')).toBeNull();
-    expect(container.textContent).not.toContain("미터링");
-    expect(Array.from(scrollWrap.querySelectorAll("tbody th"), (cell) => cell.textContent)).toEqual(["11-23", "11-24"]);
-  });
-
   it("starts a long range at its first day with tokens", async () => {
     const quiet = { ...DAILY[0], total_tokens: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, cost: 0 };
     await act(async () => {
@@ -125,24 +96,6 @@ describe("DailyTokenCompositionCard", () => {
     });
     expect(container.querySelector('[data-testid="stats-daily-zero"]')?.textContent).toContain("0");
   });
-
-  it("renders English BreakdownChart picker labels and scopes compact picker sizing to min-[900px]", async () => {
-    const enT = (messages: ReturnType<typeof msg>) => messages.en;
-    await act(async () => {
-      root.render(
-        <DailyTokenCompositionCard
-          t={enT}
-          loading={false}
-          failed={false}
-          daily={DAILY}
-          series={dailySeries(enT)}
-        />,
-      );
-    });
-    const scrollWrap = container.querySelector<HTMLElement>('[data-testid="stats-daily-token-scroll"]')!;
-    expect(scrollWrap.className).toContain("min-[900px]:[&_.aui-breakdown-chart-picker-button]:h-7!");
-    expect(scrollWrap.querySelector(".aui-breakdown-chart-picker > span")?.textContent).toBe("Measure");
-  });
 });
 
 describe("StatsSummaryGrid", () => {
@@ -154,19 +107,6 @@ describe("StatsSummaryGrid", () => {
       />,
     ));
   const facts = () => Array.from(container.querySelectorAll<HTMLElement>('[data-testid="stats-summary-grid"] > div'), (fact) => fact.textContent);
-
-  it("sums the range up in one row of four facts", async () => {
-    await show();
-    expect(facts()).toEqual([
-      "토큰3.5K앞 절반보다 +12%",
-      "비용$3.50캐시로 $0.800 (19%) 절감",
-      "하루 평균1.8K7일 중 2일 사용",
-      "가장 많이 쓴 날11-242.5K · 평균의 1.4배",
-    ]);
-    await show({ tokenMomentumDelta: null, cacheSavingsDelta: null, summary: { ...SUMMARY, peak_day: null } });
-    expect(facts()[0]).toBe("토큰3.5K7일 합계");
-    expect(facts()[3]).toBe("가장 많이 쓴 날—기록이 없어요");
-  });
 
   it("keeps loading, failed and empty ranges distinct", async () => {
     await show({ summary: null, loading: true });

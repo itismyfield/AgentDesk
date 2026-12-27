@@ -71,6 +71,38 @@ it("lays turns on one axis, summarises the newest turn and shows the chosen step
   expect(byTestId("turn-transcript-step-body")?.querySelector("pre")?.textContent).toBe("tmux session missing");
 });
 
+it("merges a refresh seed and socket burst into one update and cancels pending refresh on exit", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const panel = (refreshSeed: number) => <TurnTranscriptPanel source={{ type: "agent", id: "agent-1", refreshSeed }} tr={tr} isKo={false} />;
+  const notify = () => window.dispatchEvent(new CustomEvent("pcd-ws-event", {
+    detail: { type: "agent_status", payload: { id: "agent-1" } },
+  }));
+  const turns = () => [...container.querySelectorAll<HTMLElement>("[data-turn]")].map(row => row.dataset.turn);
+  try {
+    getAgentTranscripts.mockResolvedValueOnce([TRANSCRIPTS[1]]).mockResolvedValue(TRANSCRIPTS);
+    await act(async () => root.render(panel(1)));
+    await act(async () => root.render(panel(2)));
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(100);
+    notify();
+    notify();
+    await act(async () => { await vi.advanceTimersByTimeAsync(349); });
+    expect(turns()).toEqual(["turn-1"]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(turns()).toEqual(["turn-2", "turn-1"]);
+    expect(getAgentTranscripts).toHaveBeenCalledTimes(2);
+
+    notify();
+    expect(vi.getTimerCount()).toBe(1);
+    await act(async () => root.render(null));
+    expect(vi.getTimerCount()).toBe(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+    expect(getAgentTranscripts).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("reports an empty transcript list and a failed read", async () => {
   getAgentTranscripts.mockResolvedValueOnce([]);
   await act(async () => root.render(<TurnTranscriptPanel source={{ type: "agent", id: "agent-1" }} tr={tr} isKo={false} />));
