@@ -381,13 +381,12 @@ fn at(guard: &Watch, answer: Observed) -> Answer {
 }
 
 #[cfg(unix)]
-pub(super) fn with_busy_source(
+pub(super) fn source_busy(
     provider: &ProviderKind,
     channel: u64,
     tmux: &str,
     binding: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
     #[cfg(any(test, feature = "test-support"))] root: Option<std::path::PathBuf>,
-    publish: impl FnOnce(&Reading),
 ) -> Option<bool> {
     let shadow = match provider {
         ProviderKind::Claude => ShadowProvider::Claude,
@@ -417,7 +416,7 @@ pub(super) fn with_busy_source(
         if !claude_activity::busy_source_permitted() {
             return None;
         }
-        let mut guard = lock(&watch);
+        let guard = lock(&watch);
         let key = guard.key.as_ref()?;
         if key.channel != channel
             || key.provider != shadow
@@ -440,19 +439,14 @@ pub(super) fn with_busy_source(
         {
             return None;
         }
-        let busy = !effort_restart::closed_at_eof(&guard)
-            && crate::services::tui_turn_state::observe_provider_jsonl_turn_state(
-                provider,
-                std::path::Path::new(&binding.output_path),
-            )
-            .is_busy();
-        if busy {
-            guard.revision += 1;
-            let (observed, stamp) = at(&guard, observed(Activity::Busy, "observer_source_busy"));
-            let reading = Reading::bound(observed, stamp, None, Some(tmux));
-            publish(&reading);
-        }
-        Some(busy)
+        Some(
+            !effort_restart::closed_at_eof(&guard)
+                && crate::services::tui_turn_state::observe_provider_jsonl_turn_state(
+                    provider,
+                    std::path::Path::new(&binding.output_path),
+                )
+                .is_busy(),
+        )
     })
 }
 
