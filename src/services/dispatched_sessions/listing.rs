@@ -34,6 +34,9 @@ pub struct DispatchedSessionListResponse {
 struct DashboardDispatchedSession {
     agent_id: Option<String>,
     avatar_emoji: String,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backend: Option<String>,
     connected_at: Option<i64>,
     cwd: Option<String>,
     id: String,
@@ -159,6 +162,7 @@ async fn list_dispatched_sessions_with_mode_pg(
         sessions.push(DashboardDispatchedSession {
             agent_id: row.agent_id.clone(),
             avatar_emoji: row.avatar_emoji.unwrap_or_else(|| "\u{1F916}".to_string()),
+            backend: row.backend,
             connected_at: None,
             cwd: row.cwd,
             id: row.id.to_string(),
