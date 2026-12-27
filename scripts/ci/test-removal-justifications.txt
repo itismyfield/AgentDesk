@@ -126,7 +126,7 @@ agentdesk services::discord::commands::diagnostics::status_all::tests::* | remov
 agentdesk services::discord::commands::help::tests::* | removed | #11789 도움말과 등록 목록을 대조하고 폐기한 명령과 선택지 문구를 고정한다.
 agentdesk services::discord::commands::model_ui::tests::* | removed | #11789 모델 메뉴 내부 목록의 길이와 설명 문구를 대조한다.
 agentdesk services::discord::commands::node::tests::* | removed | #11789 선택기 함수의 타입 일치와 글자 수, 연결 불가 안내 문구를 고정한다.
-agentdesk services::discord::commands::tool_call::tests::* | removed | #11789 상태 안내 문구와 표시 단계별 저장을 반복한다. 권한 거절과 공개·비공개 응답은 남긴다.
+agentdesk services::discord::commands::tool_call::tests::* | removed | #9307 가짜 명령 문맥을 없앴다. 권한 거절·비대상 채널·공개와 비공개 응답은 cancel_backstop_tests::tool_call_tests에서 실제 명령으로 확인한다.
 agentdesk services::discord::decisions::tests::forum::dashboard_tests::* | removed | #11789 뒤늦게 누른 버튼의 답글 문구를 대조한다. 동시 선택의 단일 저장은 남긴다.
 agentdesk services::discord::dl_turn_finalizer_tests::idle_queue_backlog_tests::* | removed | [platform=windows] #9307: 턴 완료 뒤 기다리던 입력을 깨우는 주인 경로는 unix에만 있고, Windows에서 이 시험이 돌리던 V1 대기열은 지워졌다. unix 시험은 그대로 둔다.
 agentdesk services::discord::dl_turn_presence_unix_test_host::activity_tests::* | removed | #11789 관측 사유 표와 모의 바인딩 순서, 읽기 횟수와 내부 탐침 실행 여부를 고정한다.
