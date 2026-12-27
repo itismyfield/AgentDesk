@@ -445,6 +445,40 @@ async fn a_different_level_goes_straight_to_implementation_pg() {
 }
 
 #[tokio::test]
+async fn a_claimed_design_keeps_its_result_after_a_level_change_pg() {
+    use crate::db::projects::runs;
+
+    let site = design_pipeline("top").await;
+    let path = "/projects/code/items/fix/runs";
+    let run = site.done("POST", path, json!({"stage":"make"})).await;
+    change_level(&site, "small").await;
+    let uid = site.item("fix").await["uid"].as_str().unwrap().parse();
+    let (uid, workspaces) = (uid.unwrap(), &site.config.workspaces);
+    runs::plan(&site.pool, workspaces, uid, runs::NO_SEAT, "server")
+        .await
+        .unwrap();
+    let id = run["run"]["id"].as_str().unwrap();
+    let path = format!("/project-runs/{id}/result");
+    let report = json!({"report":{"status":"ok","outputs":{"doc":1}}});
+    let sent = site.done("POST", &path, report).await;
+    assert_eq!(sent["accepted"], true);
+    assert_eq!(sent["run"]["outcome"], "passed");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_claimed_implementation_keeps_a_later_design_out_pg() {
+    let site = design_pipeline("small").await;
+    let path = "/projects/code/items/fix/runs";
+    site.done("POST", path, json!({"stage":"ship"})).await;
+    change_level(&site, "top").await;
+    site.send("POST", path, json!({"stage":"make"}))
+        .await
+        .refused(409, "stage_not_ready");
+    site.close().await;
+}
+
+#[tokio::test]
 async fn a_pipeline_without_stage_levels_still_requires_its_original_inputs_pg() {
     let site = Site::open().await;
     site.project("code", "checked").await;
