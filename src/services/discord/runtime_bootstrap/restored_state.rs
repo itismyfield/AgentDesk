@@ -24,18 +24,11 @@ pub(in crate::services::discord) fn restore_model_overrides(
     }
 }
 
-pub(super) fn restored_enabled_channels(settings: &HashMap<String, bool>) -> Vec<ChannelId> {
-    let mut channels: Vec<ChannelId> = settings
+pub(super) fn restored_fast_mode_count(settings: &HashMap<String, bool>) -> usize {
+    settings
         .iter()
-        .filter_map(|(channel_id, enabled)| {
-            if !*enabled {
-                return None;
-            }
-            channel_id.parse::<u64>().ok().map(ChannelId::new)
-        })
-        .collect();
-    channels.sort_unstable_by_key(|channel_id| channel_id.get());
-    channels
+        .filter(|(id, enabled)| **enabled && id.parse::<std::num::NonZeroU64>().is_ok())
+        .count()
 }
 
 pub(super) fn restored_fast_mode_resets(
