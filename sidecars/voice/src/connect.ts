@@ -30,7 +30,8 @@ type Decision = {
 }
 const options = ['승인', '거절'].map(label => ({ label, recommendation_percent: 50 }))
 const notice = '이 방에서 하는 말은 이 기기에 글로 기록하고 30일 동안 보관합니다. 주인의 요청만 외부 서비스로 보낼 수 있어요.'
-const dailyLimit = '오늘 음성 한도에 닿아서 답은 글로 남겼어요.'
+const written = '지금은 소리로 읽을 수 없어서 글로 남겼어요.'
+const unanswered = '지금은 답을 드리지 못했어요.'
 const unknown = '음성 요청을 보냈는지 확인하지 못했어요. 글방을 확인해 주세요. 다시 보내지 않을게요.'
 
 export function connectVoice(input: Binding, ports: Ports) {
@@ -92,11 +93,11 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (fixed && 'clip' in result && valid()) saveClip.run(text, clipSettings, result.clip.pcm16)
     return result
   }
-  async function unheard(error: string, text: string | undefined, play: (clip: SpokenClip) => void) {
+  async function unheard(text: string | undefined, play: (clip: SpokenClip) => void) {
     failed()
-    if (text) await send('notify', text).catch(() => {})
-    const clip = error === 'daily-limit' && valid() ? savedClip(dailyLimit) : undefined
-    if (clip) play(clip)
+    const sent = !!text && await send('notify', text).then(() => true, () => false)
+    if (valid()) await speak(sent ? written : unanswered, true, valid, play)
+    if (!text && valid()) await send('notify', unanswered)
   }
   function say(text: string, fixed = true) {
     speech = speech.then(async () => {
@@ -106,7 +107,7 @@ export function connectVoice(input: Binding, ports: Ports) {
         const result = await speak(text, fixed, () => valid() && play.current(), clip => { if (valid()) play(clip) })
         if ('clip' in result && valid()) {
           if (text === notice) noticeAudio = result.clip.pcm16
-        } else if ('error' in result && valid() && play.current()) await unheard(result.error, result.unspoken ? text : undefined, play)
+        } else if ('error' in result && valid() && play.current()) await unheard(text, play)
       } finally { if (valid()) play.close() }
     }).catch(failed)
   }
@@ -167,7 +168,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       try {
         const result = await answer(scope, u, config, io, clip => { if (valid()) play(clip) },
           ports.split, request.signal, player.history(), valid)
-        if (valid() && !request.signal.aborted && result.audio !== 'ready') await unheard(result.audio, result.unspoken, play)
+        if (valid() && !request.signal.aborted && result.audio !== 'ready') await unheard(result.unspoken, play)
       } finally { if (valid()) play.close() }
       return
     }
@@ -266,7 +267,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       if (await receiveAudio(event) === false) throw new Error('voice models unavailable')
       if (!valid()) return leave()
       say(notice)
-      speech = speech.then(async () => { if (valid()) await speak(dailyLimit, true, valid) }).catch(failed)
+      void speech.then(async () => { for (const text of [written, unanswered]) if (valid()) await speak(text, true, valid) }).catch(failed)
       timer = setInterval(poll, 3000).unref()
       const debts = db.prepare("SELECT ref FROM recent_voice_requests WHERE state='sending' AND owner=? AND channel=?")
       for (const { ref } of debts.all(ownerId, channelId))

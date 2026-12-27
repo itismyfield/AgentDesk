@@ -86,7 +86,7 @@ export class VoiceBudget {
     this.onLimit?.()
   }
   remaining() { return this.blocked ? 0 : Math.max(0, Math.floor(Math.min(this.deadline - this.now(), this.monotonicEnd - this.monotonic()))) }
-  pause(model: MeteredModel, ms: number) { this.paused.set(model, this.now() + ms) }
+  pause(model: MeteredModel, ms: number) { this.paused.set(model, Math.max(this.paused.get(model) ?? 0, this.now() + ms)) }
   available(model: MeteredModel) { return (this.paused.get(model) ?? 0) <= this.now() }
   totals() {
     const row = this.db.prepare(`SELECT coalesce(sum(micros) FILTER (WHERE month=?),0) AS monthly,

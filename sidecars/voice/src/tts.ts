@@ -2,13 +2,13 @@ import { measuredUsage, modelConfig, ttsFrameBytes, ttsModels, ttsSampleRate, ty
 import type { Utterance, VoiceScope } from './classify.ts'
 
 export interface SpokenClip { text: string; pcm16: Buffer; usage?: Usage; stream?: 'chunk' | 'end' }
-export type Synthesis = { clip: SpokenClip } | { error: 'daily-limit' | 'rate-limit' | 'external' | 'cancelled'; unspoken?: boolean }
+export type Synthesis = { clip: SpokenClip } | { error: 'rate-limit' | 'external' | 'cancelled' }
 
 export async function synthesize(scope: VoiceScope, u: Utterance, settings: ModelConfig, text: string, io: VoiceTransport, requestSignal?: AbortSignal, play?: (clip: SpokenClip) => void, canRetry = () => true, retry = true): Promise<Synthesis> {
   const preferred = modelConfig(settings)
   if (!text.trim() || Buffer.byteLength(text) > 8192 || !scope.accepts(u) || requestSignal?.aborted) return { error: 'cancelled' }
   const tts = [preferred.tts, ...ttsModels].find(model => scope.budget.available(model))
-  if (!tts) return { error: 'daily-limit', unspoken: true }
+  if (!tts) return { error: 'rate-limit' }
   let bytes = 0
   const frames: Buffer[] = []
   let pending: Buffer = Buffer.alloc(0), playbackFailed = false
@@ -34,11 +34,11 @@ export async function synthesize(scope: VoiceScope, u: Utterance, settings: Mode
           if (!canRetry() || !scope.accepts(u) || requestSignal?.aborted) return { error: 'cancelled' }
           return synthesize(scope, u, settings, text, io, requestSignal, play, canRetry, retry && !!evt.dailyMs)
         }
-        return { error: evt.status === 429 ? 'rate-limit' : 'external', unspoken: !bytes }
+        return { error: evt.status === 429 ? 'rate-limit' : 'external' }
       }
       if (signal.aborted || !scope.accepts(u)) return { error: 'cancelled' }
       if (evt.type === 'audio') {
-        if (!Buffer.isBuffer(evt.pcm16) || (bytes += evt.pcm16.length) > 21_000_000) return { error: 'external', unspoken: !bytes }
+        if (!Buffer.isBuffer(evt.pcm16) || (bytes += evt.pcm16.length) > 21_000_000) return { error: 'external' }
         frames.push(evt.pcm16)
         if (play) {
           pending = Buffer.concat([pending, evt.pcm16])
@@ -49,12 +49,12 @@ export async function synthesize(scope: VoiceScope, u: Utterance, settings: Mode
       } else if (evt.type === 'complete') {
         const usage = measuredUsage(evt.usage, bytes * 1000 / (ttsSampleRate * 2))
         settle(usage)
-        if (!bytes || bytes % 2 || !scope.accepts(u) || requestSignal?.aborted) return { error: 'external', unspoken: !bytes }
+        if (!bytes || bytes % 2 || !scope.accepts(u) || requestSignal?.aborted) return { error: 'external' }
         emit(pending, 'end')
         if (playbackFailed) return { error: 'external' }
         return { clip: { text, pcm16: Buffer.concat(frames), usage } }
       }
     }
-  } catch { return scope.accepts(u) && !requestSignal?.aborted ? { error: 'external', unspoken: !bytes } : { error: 'cancelled' } }
-  return { error: 'external', unspoken: !bytes }
+  } catch { return scope.accepts(u) && !requestSignal?.aborted ? { error: 'external' } : { error: 'cancelled' } }
+  return { error: 'external' }
 }

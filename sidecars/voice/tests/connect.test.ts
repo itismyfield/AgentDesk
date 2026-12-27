@@ -23,8 +23,8 @@ async function room(t: TestContext) {
   const cancels: unknown[] = [], closed: string[] = [], classified: string[] = [], played: string[] = [], ttsCalls: string[][] = []
   const state = {
     allowed: true, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
-    decision: {} as Record<string, unknown>, failedSend: false, pending: false, approvals: 0,
-    dailyLimited: [] as string[], voice: 'Kore', chatTtsFailure: false, rejectTtsFor: '', rejectTtsCount: 0, decisionFailure: false, changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
+    decision: {} as Record<string, unknown>, failedSend: '', pending: false, approvals: 0,
+    dailyLimited: [] as string[], voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejectTtsCount: 0, decisionFailure: false, changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
   let key = ''
   async function api(path: string, init: RequestInit) {
@@ -38,7 +38,7 @@ async function room(t: TestContext) {
     }
     if (path === '/api/discord/send') {
       posts.push(body)
-      if (state.failedSend && body.bot === 'command') throw new Error()
+      if (state.failedSend === body.bot) throw new Error()
       return Response.json({ ok: true, ...body, message_id: message })
     }
     if (path.startsWith('/api/decisions')) {
@@ -81,6 +81,8 @@ async function room(t: TestContext) {
       failed() { state.failures++ },
       call: { leave() {}, stopPlayback() {}, play(frame) { played.push(frame.pcm16.toString('utf16le')); return true } },
       async *interaction(path, body, signal) {
+        const failure = body.response_format.type === 'text' ? state.answerStatus : state.ttsStatus
+        if (failure) return yield* voiceTransport(async () => new Response(null, { status: failure })).interaction(path, body, signal)
         if (body.response_format.type === 'text') yield { type: 'text', text: '테스트 대답.' }
         else {
           spoken.push(body.input)
@@ -325,7 +327,7 @@ test('voice_answer_waits_for_record', async t => {
 
 test('voice_uncertain_send_never_replays', async t => {
   const f = await room(t)
-  f.state.failedSend = true
+  f.state.failedSend = 'command'
   await f.say('자료 찾아줘')
   await f.restart()
   await f.poll()
@@ -383,7 +385,7 @@ test('voice conversational synthesis failure is counted once without replay or i
   assert.equal(f.db.prepare("SELECT count(*) AS count FROM voice_log WHERE speaker='assistant' AND transcript='테스트 대답.'").get()!.count, 0)
   await f.poll()
   assert.equal(f.spoken.filter(x => x === '테스트 대답.').length, 1)
-  assert.deepEqual(f.posts, [])
+  assert.deepEqual(f.posts.map(x => x.content), ['테스트 대답.'])
 })
 
 test('voice_uncertain_intent_is_always_answered_aloud_and_never_posted', async t => {
@@ -476,8 +478,27 @@ test('voice_daily_limit_switches_model_until_reset_and_never_ends_silent', async
   assert.deepEqual(f.posts, [])
   f.state.dailyLimited = [lite, flash]
   await models('안녕')
-  assert.deepEqual(f.played, ['오늘 음성 한도에 닿아서 답은 글로 남겼어요.'])
+  assert.deepEqual(f.played, ['지금은 소리로 읽을 수 없어서 글로 남겼어요.'])
   assert.deepEqual(f.posts, [{ bot: 'notify', channel_id: channel, content: reply }])
+})
+
+test('voice_failed_turn_is_told_aloud_and_claims_a_note_only_after_it_is_sent', async t => {
+  const reply = '테스트 대답.', noted = '지금은 소리로 읽을 수 없어서 글로 남겼어요.', unanswered = '지금은 답을 드리지 못했어요.'
+  for (const [name, broken, heard, posted] of [
+    ['answer model fails', { answerStatus: 503 }, unanswered, unanswered],
+    ['synthesis is rejected twice', { ttsStatus: 429 }, noted, reply],
+    ['synthesis server fails', { ttsStatus: 502 }, noted, reply],
+    ['the note is not sent either', { ttsStatus: 502, failedSend: 'notify' }, unanswered, reply],
+  ] as const) await t.test(name, async child => {
+    const f = await room(child)
+    Object.assign(f.state, { answer: 'chat' }, broken)
+    f.played.length = 0
+    await f.say('안녕')
+    child.mock.timers.tick(1000)
+    await setImmediate()
+    assert.deepEqual(f.played, [heard])
+    assert.deepEqual(f.posts.map(x => x.content), [posted])
+  })
 })
 
 test('voice_fixed_phrases_are_synthesized_once_per_voice', async t => {
