@@ -70,11 +70,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/fake-e2e-bin/previous/agentdesk
-          key: fake-e2e-prev-ubuntu-24.04-rust-1.94.1-9bbeae3e597b78b03e495d9a227dfdac708e8da8
+          key: fake-e2e-prev-ubuntu-24.04-rust-1.94.1-11eee16de60b26f2100b36f52ef38bcfd3ab492f
       - if: steps.prev_bin_cache.outputs.cache-hit != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9bbeae3e597b78b03e495d9a227dfdac708e8da8
+          ref: 11eee16de60b26f2100b36f52ef38bcfd3ab492f
           path: previous
           persist-credentials: false
       - name: Build previous dcserver for the mid-turn upgrade

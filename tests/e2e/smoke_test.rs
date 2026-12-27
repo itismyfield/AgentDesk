@@ -1280,13 +1280,12 @@ mod fake_discord {
                 adk_test_support::test_support::wait::poll_within(
                     async || {
                         t.assert_handled();
-                        t.runtime_log()
-                            .contains("evidence: Err(")
+                        (t.count("이 입력은 전달되지 않은 것을 확인해") == 1)
                             .then_some(())
-                            .ok_or_else(|| "launch evidence still pending".to_string())
+                            .ok_or_else(|| "missing non-delivery notice".to_string())
                     },
                     FIRST_STATUS_WAIT + Duration::from_secs(12),
-                    "placed without launch evidence",
+                    "provider exited before accepting input",
                 )
                 .await
                 .unwrap();
