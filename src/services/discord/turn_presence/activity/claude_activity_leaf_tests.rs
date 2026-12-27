@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::claude_tui::activity::{self as collector, Foreground};
+use crate::services::session_host;
 
 impl Rig {
     fn raw(
@@ -22,6 +23,79 @@ impl Rig {
             continuing,
         );
     }
+    fn rotate_epoch(&mut self) {
+        self.ctx.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
+        self.ctx.created_at = Utc::now();
+        context::PreparedIncarnation::create(self.ctx.clone()).unwrap();
+        fs::write(
+            session_host::session_temp_path(&self.session, "spawn_nonce"),
+            &self.ctx.execution_nonce,
+        )
+        .unwrap();
+        let channel = self.ctx.channel_id.unwrap();
+        let log = self
+            ._dir
+            .path()
+            .join(events::BINDING_EVENTS_DIR)
+            .join(format!("{channel}.log"));
+        fs::remove_file(log).unwrap();
+        events::forget_channel_for_tests(channel);
+        let pin = crate::services::tui_o::shadow::binding_reader::source_id_for(
+            self.ctx.expected_native_session_id.as_deref().unwrap(),
+            &self.path,
+        )
+        .unwrap();
+        events::record_verified(
+            &events::Proposal {
+                channel_id: channel,
+                provider: "claude",
+                tmux_session: &self.session,
+                session_id: self.ctx.expected_native_session_id.as_deref(),
+                path: self.path.to_str().unwrap(),
+                replaced: None,
+                cause: events::CauseSource::Observed,
+                hook: None,
+            },
+            &pin,
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn post_before_root_turn_replay_keeps_a_tombstone_for_late_pre() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let r = Rig::new();
+    let submitted = Utc::now();
+    fs::write(
+        &r.path,
+        format!(
+            "{}\n",
+            json!({"type":"mode","sessionId":r.ctx.expected_native_session_id})
+        ),
+    )
+    .unwrap();
+    r.raw(&r.ctx, "PostToolUse", "tool-a", false, false);
+    assert_eq!(
+        collector::observe(&r.session).foreground,
+        Foreground::Unknown
+    );
+    for row in [
+        json!({"type":"user","uuid":"delayed-root","timestamp":submitted,"sessionId":r.ctx.expected_native_session_id,"message":{"content":"work"}}),
+        json!({"type":"assistant","timestamp":submitted,"sessionId":r.ctx.expected_native_session_id,"message":{"content":[{"type":"tool_use","id":"tool-a","name":"Bash","input":{}}]}}),
+    ] {
+        writeln!(
+            fs::OpenOptions::new().append(true).open(&r.path).unwrap(),
+            "{row}"
+        )
+        .unwrap();
+    }
+    r.raw(&r.ctx, "PreToolUse", "tool-a", false, false);
+    assert_eq!(
+        collector::observe(&r.session).foreground,
+        Foreground::Unknown,
+        "a Post observed before replay must close the exact later root invocation"
+    );
 }
 
 #[tokio::test]
@@ -49,6 +123,122 @@ async fn post_first_and_child_completion_cannot_reopen_or_close_root_tool() {
     assert_eq!(
         collector::observe(&r.session).foreground,
         Foreground::Unknown
+    );
+}
+
+#[tokio::test]
+async fn same_id_other_epoch_cannot_lend_a_pre_to_current_source() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let mut r = Rig::new();
+    r.hook("PreToolUse").await;
+    let old_snapshot = collector::observe(&r.session);
+    assert_eq!(old_snapshot.foreground, Foreground::Tool);
+    let old_context = r.ctx.clone();
+    r.rotate_epoch();
+    assert!(!old_snapshot.current());
+    assert_eq!(
+        collector::observe(&r.session).foreground,
+        Foreground::Unknown
+    );
+    r.raw(&old_context, "PreToolUse", "tool-a", false, false);
+    assert_eq!(
+        collector::observe(&r.session).foreground,
+        Foreground::Unknown,
+        "old execution published after the new visit"
+    );
+    r.raw(&r.ctx, "PreToolUse", "tool-a", false, false);
+    assert_eq!(collector::observe(&r.session).foreground, Foreground::Tool);
+}
+
+#[tokio::test]
+async fn absent_unreadable_and_replaced_sources_fail_closed_then_read_again() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let r = Rig::new();
+    r.hook("PreToolUse").await;
+    let marker = session_host::session_temp_path(&r.session, "spawn_nonce");
+    fs::remove_file(&marker).unwrap();
+    assert_eq!(
+        collector::observe(&r.session).foreground,
+        Foreground::Unknown
+    );
+    fs::write(&marker, "").unwrap();
+    assert_eq!(
+        collector::observe(&r.session).foreground,
+        Foreground::Unknown
+    );
+    fs::write(&marker, &r.ctx.execution_nonce).unwrap();
+    assert_eq!(collector::observe(&r.session).foreground, Foreground::Tool);
+    let bytes = fs::read(&r.path).unwrap();
+    fs::rename(&r.path, r.path.with_extension("old")).unwrap();
+    assert_eq!(
+        collector::observe(&r.session).foreground,
+        Foreground::Unknown
+    );
+    fs::write(&r.path, bytes).unwrap();
+    r.raw(&r.ctx, "PreToolUse", "tool-a", false, false);
+    assert_eq!(
+        collector::observe(&r.session).foreground,
+        Foreground::Unknown,
+        "replacement inode is not the pinned source"
+    );
+}
+
+#[tokio::test]
+async fn unchanged_frame_and_unreadable_tail_recover_via_the_scheduled_callback() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let r = Rig::new();
+    r.hook("PreToolUse").await;
+    let old = collector::observe(&r.session);
+    let before = fs::metadata(&r.path).unwrap().modified().unwrap();
+    write!(
+        fs::OpenOptions::new().append(true).open(&r.path).unwrap(),
+        "{{\"type\":\"system\",\"subtype\":\"turn_duration\""
+    )
+    .unwrap();
+    assert_eq!(
+        collector::observe(&r.session).foreground,
+        Foreground::Unknown
+    );
+    writeln!(
+        fs::OpenOptions::new().append(true).open(&r.path).unwrap(),
+        "}}"
+    )
+    .unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&r.path)
+        .unwrap()
+        .set_modified(before)
+        .unwrap();
+    let revision = collector::revision_for_tests(&r.session).unwrap();
+    collector::poll_for_tests();
+    assert!(
+        collector::revision_for_tests(&r.session).unwrap() > revision,
+        "the scheduled callback must install the terminal before the next foreground read"
+    );
+    assert!(!old.current());
+    assert_eq!(collector::observe(&r.session).foreground, Foreground::Idle);
+}
+
+#[tokio::test]
+async fn local_stop_continuation_is_not_an_idle_terminal() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let r = Rig::new();
+    r.append(json!({"type":"system","subtype":"turn_duration"}));
+    let done = collector::observe(&r.session);
+    assert_eq!(done.foreground, Foreground::Idle);
+    r.raw(&r.ctx, "Stop", "tool-a", false, true);
+    assert!(!done.current());
+    assert_eq!(
+        collector::observe(&r.session).foreground,
+        Foreground::Unknown
+    );
+    r.append(
+        json!({"type":"assistant","message":{"content":[{"type":"text","text":"continuing"}]}}),
+    );
+    assert_eq!(
+        collector::observe(&r.session).foreground,
+        Foreground::Generating
     );
 }
 

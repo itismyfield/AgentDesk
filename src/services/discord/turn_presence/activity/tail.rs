@@ -279,3 +279,7 @@ pub mod overrides {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "tail_switch_tests.rs"]
+mod switch_tests;

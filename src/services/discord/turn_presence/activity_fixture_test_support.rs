@@ -40,6 +40,7 @@ pub struct Fake {
     folds: AtomicUsize,
     pub jobs: Mutex<Vec<Job>>,
     pub spawns: AtomicUsize,
+    pub pause: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
     pub host_pause: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
 
@@ -64,6 +65,11 @@ impl Ports for Fake {
         self.present.load(Ordering::SeqCst)
     }
     fn final_ready(&self, _: &str) -> bool {
+        let pause = lock(&self.pause).take();
+        if let Some((started, release)) = pause {
+            started.send(()).unwrap();
+            let _ = release.recv_timeout(adk_test_support::test_support::wait::WAIT_CAP);
+        }
         self.ready.load(Ordering::SeqCst)
     }
     fn claude_busy(&self, _: &str) -> claude_activity::Busy {
@@ -95,6 +101,7 @@ impl Probe {
             folds: AtomicUsize::new(0),
             jobs: Mutex::new(Vec::new()),
             spawns: AtomicUsize::new(0),
+            pause: Mutex::new(None),
             host_pause: Mutex::new(None),
         });
         let target = Target::Bound(SESSION.into());
@@ -279,6 +286,13 @@ pub fn strict_reading(probe: &Probe) -> Reading {
     Reading::bound(observed, stamp, Some(probe.watch.clone()), Some(SESSION))
 }
 
+pub type Overtaken<'a> = (
+    Probe,
+    std::path::PathBuf,
+    &'a dyn Fn(&Probe, &Path),
+    (Activity, &'static str),
+);
+
 pub struct BindingRoot(Option<std::path::PathBuf>);
 
 impl BindingRoot {
@@ -377,6 +391,71 @@ pub async fn installed(watch: &Mutex<Watch>) {
     .unwrap();
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub async fn exercise_tail_switch_entry_order(
+    expected: bool,
+    supervisor_first: bool,
+) -> [sqlx::PgPool; 2] {
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let provider = ProviderKind::Claude;
+    if supervisor_first {
+        super::super::supervisor::spawn(shared.clone(), provider.clone());
+    }
+    let unbound = ChannelId::new(69_183_700);
+    let previous = reading_now(&shared, &provider, unbound).await;
+    assert_eq!(previous.publish_if_current(|| ()).await, Some(()));
+    let reading = reading_now(&shared, &provider, unbound).await;
+    assert_eq!(previous.publish_if_current(|| ()).await, None);
+    assert_eq!(reading.publish_if_current(|| ()).await, Some(()));
+    assert!(reading.session().is_none() && reading.source().is_none());
+    if !supervisor_first {
+        super::super::supervisor::spawn(shared.clone(), provider.clone());
+    }
+    assert_eq!(tail::enabled(), expected);
+    drop(shared);
+    drop(_runtime);
+    let channel = 69_183_701;
+    let rig = super::unbound::live::fixture_tests::Rig::hosted_for(channel, &provider).await;
+    let limits = tail::overrides::Guard::new(channel, 1, 4096, 4096, 59);
+    let path = rig.root.path().join("cold.jsonl");
+    write(&path, &[prompt("A"), end()]);
+    let turn = rig.bind_transcript(&provider, &path).await;
+    assert_eq!(
+        settled_reason(&rig.shared, &provider, channel).await,
+        if expected {
+            "closed"
+        } else {
+            "transcript_too_large"
+        }
+    );
+    let cold_pool = rig.pool().clone();
+    drop(turn);
+    drop(limits);
+    rig.close().await;
+    let channel = 69_183_702;
+    let rig = super::unbound::live::fixture_tests::Rig::hosted_for(channel, &provider).await;
+    let path = rig.root.path().join("full.jsonl");
+    write(&path, &[prompt("B"), end()]);
+    let size = std::fs::metadata(&path).unwrap().len();
+    let limits = tail::overrides::Guard::new(channel, size, 4096, 4096, 59);
+    let turn = rig.bind_transcript(&provider, &path).await;
+    assert_eq!(
+        settled_reason(&rig.shared, &provider, channel).await,
+        "closed"
+    );
+    for (row, expected_reason) in [(prompt("C"), "open"), (end(), "closed")] {
+        write(&path, &[row]);
+        let reason = settled_reason(&rig.shared, &provider, channel).await;
+        assert_eq!(reason, expected_reason);
+    }
+    let full_pool = rig.pool().clone();
+    drop(turn);
+    drop(limits);
+    rig.close().await;
+    [cold_pool, full_pool]
+}
+
 pub struct NoticeReaderProbe {
     probe: Probe,
     channel: u64,
@@ -405,13 +484,36 @@ impl NoticeReaderProbe {
         Reading::bound(observed, stamp, Some(self.probe.watch.clone()), Some(label))
     }
 
+    pub fn force_retry_due(&self) {
+        let mut watch = lock(&self.probe.watch);
+        let Outcome::Unreadable { retry_at } = &mut watch.outcome else {
+            panic!("the actual reader must have installed Unreadable before retry")
+        };
+        *retry_at = Instant::now();
+    }
+
     pub fn run_jobs(&self) -> usize {
         self.probe.run_jobs()
     }
     pub fn counts(&self) -> (usize, usize) {
         self.probe.counts()
     }
+
+    pub fn pending(&self) {
+        let Target::Bound(label) = &self.probe.target else {
+            unreachable!()
+        };
+        let target = BindingTarget::Pending {
+            payload_session_id: "pending".into(),
+            payload_transcript_path: std::path::PathBuf::from("/notice-pending.jsonl"),
+        };
+        let mut binding = event(1, label, self.probe.provider, record(target));
+        binding.channel_id = self.channel;
+        *lock(&self.probe.fake.events) = Ok(vec![binding]);
+        *lock(&self.probe.fake.seq) = Ok(1);
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub use super::observation_hook_test_support::ReadTrace;
+pub use super::observation_hook_test_support::ReadyPane;

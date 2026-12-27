@@ -47,6 +47,8 @@ pub fn observe_candidates(
     fallback: &[RegisteredChannelBinding],
     events: &[BindingEvent],
 ) -> Result<Candidates, String> {
+    #[cfg(any(test, feature = "test-support"))]
+    dormancy_hook_test_support::reached(channel, dormancy_hook_test_support::Site::Collect);
     let shadow = match provider {
         ProviderKind::Claude => ShadowProvider::Claude,
         ProviderKind::Codex => ShadowProvider::Codex,
@@ -153,6 +155,8 @@ fn registered_endpoint(
     }
 }
 fn host_scope_result(reads: HostReads<'_>) -> Scope {
+    #[cfg(any(test, feature = "test-support"))]
+    dormancy_hook_test_support::reached(reads.channel, dormancy_hook_test_support::Site::Scope);
     let hold = Scope::Hold;
     if matches!(reads.marker, HostKindMarker::ReadFailed(_))
         || matches!(reads.exact, HostedLookup::Unknown(_))
@@ -296,6 +300,11 @@ pub fn decide_unbound(
     let Ok(candidates) = candidates else {
         return Verdict::Hold("probe_failed");
     };
+    #[cfg(any(test, feature = "test-support"))]
+    dormancy_hook_test_support::reached(
+        candidates.channel,
+        dormancy_hook_test_support::Site::Verdict,
+    );
     if candidates.conflict {
         return Verdict::Hold("candidate_conflict");
     }
@@ -380,6 +389,12 @@ fn registered_tui(config: &Config, channel: u64, provider: &ProviderKind) -> boo
             name == provider.as_str() && channel_effective_tui_request(config, binding, &name)
         })
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod dormancy_hook_test_support;
+#[cfg(test)]
+#[path = "unbound/unit_tests.rs"]
+mod tests;
 
 mod binding_metadata;
 pub(super) mod hold_leaf;

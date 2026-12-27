@@ -821,6 +821,9 @@ mod canonical_target;
 mod ownership;
 #[path = "live_publication.rs"]
 mod publication;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "publication_hook_test_support.rs"]
+pub mod publication_hook_test_support;
 #[path = "registration_cache.rs"]
 mod registration_cache;
 #[path = "live_scope.rs"]
@@ -841,3 +844,7 @@ pub mod live_snapshot_hook_test_support;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "live_fixture_test_support.rs"]
 pub mod fixture_tests;
+
+#[cfg(test)]
+#[path = "live_snapshot_tests.rs"]
+mod snapshot_tests;

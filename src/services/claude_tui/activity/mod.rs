@@ -590,3 +590,9 @@ pub fn forget_for_tests(session: &str) {
     state.entries.retain(|source, _| source.session != session);
     state.pending_prompts.remove(session);
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn revision_for_tests(session: &str) -> Option<u64> {
+    let source = Source::current(session)?;
+    ledger().entries.get(&source).map(|entry| entry.revision)
+}

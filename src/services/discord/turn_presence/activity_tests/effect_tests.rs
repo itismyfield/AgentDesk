@@ -136,6 +136,85 @@ async fn s1_codex_boundary_proof_crosses_actual_worker_install_and_resume() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn s1_anonymous_or_foreign_boundary_cannot_reuse_closed_a_at_effect() {
+    for (index, row) in [
+        codex_event("task_started", None),
+        codex_event("task_complete", None),
+        codex_event("task_complete", Some("B")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let channel = 69_183_200 + index as u64;
+        let rig = Rig::hosted_for(channel, &ProviderKind::Codex)
+            .await
+            .with_owner_wake_probe();
+        let shared = rig.shared.clone();
+        let _limits = tail::overrides::Guard::new(channel, 1, 4096, 4096, 35);
+        let path = rig.root.path().join(format!("{channel}.jsonl"));
+        write(
+            &path,
+            &[
+                json!({"type":"session_meta","payload":{"id":"parent","cwd":rig.root.path()}}),
+                codex_event("task_started", Some("A")),
+                codex_event("task_complete", Some("A")),
+            ],
+        );
+        let _turn = rig.bind_transcript(&ProviderKind::Codex, &path).await;
+        assert_eq!(
+            settled_reason(&shared, &ProviderKind::Codex, channel).await,
+            "closed"
+        );
+        write(&path, &[row, codex_event("task_complete", Some("A"))]);
+        gate(&shared, &ProviderKind::Codex, channel, false).await;
+        assert_eq!(
+            activity_now(&shared, &ProviderKind::Codex, ChannelId::new(channel))
+                .await
+                .activity,
+            Activity::Unknown
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn s1_partial_eof_and_append_after_snapshot_hold_effects() {
+    let channel = 69_183_300;
+    let rig = Rig::hosted_for(channel, &ProviderKind::Claude)
+        .await
+        .with_owner_wake_probe();
+    let shared = rig.shared.clone();
+    let _limits = tail::overrides::Guard::new(channel, 1, 4096, 7, 31);
+    let path = rig.root.path().join("partial.jsonl");
+    write(&path, &[prompt("A"), end()]);
+    let _turn = rig.bind_transcript(&ProviderKind::Claude, &path).await;
+    assert_eq!(
+        settled_reason(&shared, &ProviderKind::Claude, channel).await,
+        "closed"
+    );
+    let bytes = prompt("B").to_string();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    file.write_all(&bytes.as_bytes()[..10]).unwrap();
+    gate(&shared, &ProviderKind::Claude, channel, false).await;
+    assert_eq!(
+        activity_now(&shared, &ProviderKind::Claude, ChannelId::new(channel))
+            .await
+            .activity,
+        Activity::Unknown
+    );
+    file.write_all(&bytes.as_bytes()[10..]).unwrap();
+    file.write_all(b"\n").unwrap();
+    let reason = settled_reason(&shared, &ProviderKind::Claude, channel).await;
+    assert_ne!(reason, "closed");
+    write(&path, &[end()]);
+    assert_eq!(
+        settled_reason(&shared, &ProviderKind::Claude, channel).await,
+        "closed"
+    );
+}
+#[tokio::test(flavor = "current_thread")]
 async fn s1_snapshot_shrink_and_resume_tamper_hold_actual_effects() {
     for (index, tamper, shrink) in [(0, false, false), (1, true, false), (2, false, true)] {
         let channel = 69_183_400 + index;

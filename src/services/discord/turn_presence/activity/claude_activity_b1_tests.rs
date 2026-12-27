@@ -71,6 +71,45 @@ async fn an_async_ack_keeps_its_child_pending_and_the_child_terminal_repairs_a_l
         "the exact child terminal must finish the child even when Stop was lost"
     );
 }
+#[tokio::test]
+async fn child_a_stop_cannot_complete_b_or_parent_and_last_stop_keeps_interactive_state() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let r = named();
+    launch(&r, "child-a");
+    launch(&r, "child-b");
+    complete_parent(&r);
+    for (id, pending) in [("child-a", true), ("child-b", false)] {
+        r.hook_payload("SubagentStop",json!({"session_id":r.ctx.expected_native_session_id,"transcript_path":r.path,
+            "hook_event_name":"SubagentStop","agent_id":id,"agent_transcript_path":child_path(&r,id)})).await;
+        collector::poll_for_tests();
+        assert_eq!(
+            collector::observe(&r.session).foreground,
+            Foreground::Idle,
+            "child Stop cannot mutate parent"
+        );
+        assert_eq!(
+            collector::observe(&r.session).background,
+            if pending {
+                collector::Background::ChildPending
+            } else {
+                collector::Background::Clear
+            },
+            "child A Stop must not finish sibling B"
+        );
+    }
+}
+
+#[tokio::test]
+async fn restart_with_unassigned_async_ack_never_publishes_an_empty_child_set() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let r = named();
+    r.append(json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"missing-launch","content":"launched"}]},
+        "toolUseResult":{"isAsync":true,"agentId":"child-a"}}));
+    assert!(
+        complete_parent(&r),
+        "an unassigned launch cannot become an empty completed child set"
+    );
+}
 
 fn notify(r: &Rig, tool: &str, task: &str) {
     let xml = format!(
@@ -109,6 +148,37 @@ async fn bash_task_id_completion_clears_the_collector_without_reopening() {
     let done = collector::observe(&r.session);
     assert_eq!(done.background, collector::Background::Clear);
     assert!(done.children.iter().all(|c| c.finished == Some(true)));
+    assert_eq!(
+        collector::observe(&r.session).background,
+        collector::Background::Clear
+    );
+}
+#[tokio::test]
+async fn batched_sync_results_remain_terminal_across_collector_reads() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let r = named();
+    for id in ["a", "b", "c"] {
+        r.append(
+            json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":id,"name":"Task","input":{"description":id,"subagent_type":id}}]}}),
+        );
+    }
+    assert_eq!(collector::observe(&r.session).children.len(), 3);
+    r.append(
+        json!({"type":"user","message":{"content":[
+        {"type":"tool_result","tool_use_id":"a","is_error":false},
+        {"type":"tool_result","tool_use_id":"b","is_error":false},
+        {"type":"tool_result","tool_use_id":"c","is_error":false},
+        {"type":"tool_result","tool_use_id":"ordinary","is_error":false}]},
+        "toolUseResult":{"agentId":"agent-a","totalToolUseCount":7,"totalTokens":4200,"totalDurationMs":21000}}),
+    );
+    complete_parent(&r);
+    let done = collector::observe(&r.session);
+    assert_eq!(done.children.len(), 3);
+    assert!(
+        done.children.iter().all(|c| c.finished == Some(true)),
+        "every synchronous exact result is terminal"
+    );
+    assert_eq!(done.background, collector::Background::Clear);
     assert_eq!(
         collector::observe(&r.session).background,
         collector::Background::Clear

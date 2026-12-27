@@ -78,3 +78,30 @@ async fn s1_large_default_limits_reads_idle_and_wakes_exact_head() {
         );
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn s1_unbound_restored_owner_without_core_is_not_idle() {
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = tempfile::tempdir().unwrap();
+    let _binding = BindingRoot::enter(root.path());
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let channel = ChannelId::new(69_181_002);
+    let provider = ProviderKind::Claude;
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel.get());
+    let path = root.path().join("s1-restored.jsonl");
+    write(&path, &[prompt("prior"), end()]);
+    crate::services::discord::turn_presence::activity::tests::log_turn_source(
+        &provider,
+        channel.get(),
+        "s1-restored",
+        "archived",
+        &path,
+    );
+    assert!(!shared.core.lock().await.sessions.contains_key(&channel));
+    let observed = activity_now(&shared, &provider, channel).await;
+    assert_eq!(
+        observed.activity,
+        Activity::Unknown,
+        "a watcher-less channel needs complete absence evidence"
+    );
+}

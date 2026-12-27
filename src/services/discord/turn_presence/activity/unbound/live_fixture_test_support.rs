@@ -7,6 +7,21 @@ pub type MakeShared = fn(Option<sqlx::PgPool>) -> Arc<SharedData>;
 #[cfg(any(test, feature = "test-support"))]
 const SHARED: MakeShared = crate::services::discord::make_shared_data_for_tests_with_storage;
 
+pub async fn verdict_for_tests(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Result<String, String> {
+    let ports = Arc::new(LivePorts {
+        root: crate::services::tui_prompt_dedupe::binding_events::test_root(),
+    });
+    let (snapshot, next) = Snapshot::collect_pair(shared, provider, channel, ports).await?;
+    if !snapshot.same_inputs(&next) {
+        return Err("superseded".into());
+    }
+    Ok(format!("{:?}", snapshot.verdict(shared)))
+}
+
 pub struct Rig {
     pub shared: Arc<SharedData>,
     pub channel: ChannelId,
@@ -224,6 +239,15 @@ impl Rig {
             rig.shared.settings.write().await.provider = provider.clone();
         }
         rig
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn with_live_guard(
+        id: u64,
+        hosted: bool,
+        retired: bool,
+        live: crate::config_live_reload::TestLiveGuard,
+    ) -> Self {
+        Self::with_live_guard_on(SHARED, id, hosted, retired, live).await
     }
     pub fn with_owner_wake_probe(mut self) -> Self {
         Arc::get_mut(&mut self.shared)

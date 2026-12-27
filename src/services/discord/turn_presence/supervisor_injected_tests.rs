@@ -181,6 +181,23 @@ async fn idle_completes_only_its_injections_and_preserves_anchor_and_queue_lifec
     );
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn an_injection_mark_added_after_idle_publication_finishes_on_the_next_existing_observation()
+{
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let channel = 7_269_003;
+    let message = 1515631448300000020;
+    let (fake, supervisor) = supervisor(&shared, &[channel]);
+    fake.set(channel, IDLE);
+    supervisor.tick(Instant::now()).await;
+    inject(&shared, channel, message).await;
+    assert_eq!(shared.turn_view_reconciler.ops().len(), 1);
+    supervisor.tick(Instant::now()).await;
+    settled(&shared, message).await;
+    assert_eq!(shared.turn_view_reconciler.ops().len(), 2);
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn an_aborted_turn_discards_its_injection_without_a_completion_checkmark() {
