@@ -141,6 +141,7 @@ test('voice_request_authority', async t => {
 
 test('voice_approval_once', async t => {
   const f = await room(t)
+  f.state.answer = 'work'
   await f.say('브랜치를 강제로 삭제해')
   const d = f.state.decision
   assert.equal(d.record_only, true)
@@ -242,6 +243,34 @@ test('voice_stop_is_fenced', async t => {
   await f.say('멈춰')
   await f.poll()
   assert.deepEqual(f.cancels, [{ expected_message_id: message }])
+})
+
+test('voice_risky_word_keeps_classified_intent', async t => {
+  const f = await room(t)
+  f.state.answer = 'stop'
+  f.state.active = message
+  await f.say('배포 멈춰')
+  assert.deepEqual(f.cancels, [{ expected_message_id: message }])
+  f.state.answer = 'research'
+  await f.say('어제 배포가 왜 실패했는지 조사해줘')
+  assert.equal(f.commands().length, 1)
+  assert.equal(f.state.approvals, 0)
+})
+
+test('voice_answer_waits_for_record', async t => {
+  const f = await room(t)
+  const id = snow(30)
+  f.state.active = id
+  f.result(id, '늦은 답.')
+  const done = f.state.results.get(origin(id))!
+  f.state.results.set(origin(id), { ...done, terminal: { outcome: 'completed', status: 'partial', summary: null,
+    confirmed_at: new Date().toISOString(), final_answer_text: null, final_answer_boundary: null,
+    answer_absence_reason: 'record_missing' } })
+  await f.poll()
+  f.state.results.set(origin(id), done)
+  await f.poll()
+  await f.poll()
+  assert.equal(f.spoken.filter(x => x === '늦은 답.').length, 1)
 })
 
 test('voice_uncertain_send_never_replays', async t => {
