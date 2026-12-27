@@ -2129,25 +2129,34 @@ impl ChannelStore {
         mailbox: &ChannelMailboxHandle,
         id: &AttemptId,
     ) -> Result<(), StoreError> {
-        let input = self
-            .settlement()
-            .attempt(id)
-            .ok_or(StoreError::Refused(Refusal::UnknownAttempt))?;
+        let missing = || StoreError::Refused(Refusal::UnknownAttempt);
+        let input = self.settlement().attempt(id).ok_or_else(missing)?;
         if !input.phase.unresolved() || !input.phase.may_have_sent() {
             return Ok(());
         }
-        let attr = input
-            .live()
-            .ok_or(StoreError::Refused(Refusal::UnknownAttempt))?;
+        let attr = input.live().ok_or_else(missing)?;
         let (key, originals) = attr.original_group();
         mailbox
             .v2_request(move |slot| {
                 slot.as_mut()
                     .ok_or("native queue owner unavailable")?
-                    .retain_native_custody(&key, &originals)
+                    .retain_native_custody(&key, &originals, false)
             })
             .await
             .map_err(StoreError::Reservation)
+    }
+
+    #[cfg(unix)]
+    pub fn restart_keyed(&self, id: &AttemptId) -> Option<&Attribution> {
+        let state = self.settlement();
+        let input = state.attempt(id)?;
+        let attr = input.live()?;
+        (attr.planned_epoch < state.epoch()
+            && matches!(input.phase, AttemptPhase::Keyed { .. })
+            && attr.receipts.is_empty()
+            && attr.absorbed_membership.is_none()
+            && !state.control_holds_input(id, input))
+        .then_some(attr)
     }
 
     #[cfg(unix)]
@@ -2155,19 +2164,10 @@ impl ChannelStore {
         &self,
         mailbox: &ChannelMailboxHandle,
     ) -> Result<(), StoreError> {
-        let state = self.settlement();
-        let restart_notices = state
+        let restart_notices = self
+            .settlement()
             .attempts()
-            .filter_map(|(id, input)| {
-                let attr = input.attribution.as_ref()?;
-                (attr.channel.is_some()
-                    && attr.planned_epoch < state.epoch()
-                    && matches!(input.phase, AttemptPhase::Keyed { .. })
-                    && attr.receipts.is_empty()
-                    && attr.absorbed_membership.is_none()
-                    && !state.control_holds_input(id, input))
-                .then(|| (id.key.clone(), attr.original_group()))
-            })
+            .filter_map(|(id, _)| Some((id.key.clone(), self.restart_keyed(id)?.original_group())))
             .collect();
         mailbox
             .v2_request(move |slot| {
@@ -2193,9 +2193,7 @@ impl ChannelStore {
             );
         }
         let state = self.settlement();
-        let mut live = Vec::new();
-        let mut pending = Vec::new();
-        let mut outstanding = Vec::new();
+        let (mut live, mut pending, mut outstanding) = (Vec::new(), Vec::new(), Vec::new());
         for (id, a) in state.attempts() {
             let Some(attr) = a.live() else {
                 continue;
