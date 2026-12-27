@@ -7,7 +7,6 @@ use serde_json::json;
 async fn a_discarded_claims_failed_reason_is_retried_once_by_the_existing_outbox_pg() {
     use poise::serenity_prelude::HttpBuilder;
     use std::sync::atomic::{AtomicBool, Ordering};
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (_db, pool) = crate::services::discord::host_defer_gate::tests::postgres().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));

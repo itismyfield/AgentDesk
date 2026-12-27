@@ -128,8 +128,8 @@ pub(in crate::services::discord) fn cold_attempt(
 async fn input_9054_without_its_channel_owner_sends_no_key() {
     use crate::services::discord::queue_io::input_owner::recovery::recover_owner;
     use std::sync::atomic::{AtomicBool, Ordering};
-    let guard = crate::config::TestRuntimeRootGuard::new();
-    let root = guard.path().canonicalize().unwrap();
+    let guard = crate::config::runtime_root().unwrap();
+    let root = guard.canonicalize().unwrap();
     std::fs::create_dir_all(root.join("runtime")).unwrap();
     for (provider, channel) in [("claude", 90_540_901_u64), ("codex", 90_540_902)] {
         let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
@@ -197,9 +197,9 @@ async fn input_9054_without_its_channel_owner_sends_no_key() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
-    let guard = crate::config::TestRuntimeRootGuard::new();
-    let _binding_root = native_prepare::BindingRoot::enter(Some(guard.path()));
-    let root = guard.path().join("runtime");
+    let guard = crate::config::runtime_root().unwrap();
+    let _binding_root = native_prepare::BindingRoot::enter(Some(&guard));
+    let root = guard.join("runtime");
     std::fs::create_dir_all(&root).unwrap();
     for (primary, stale, foreign) in [
         (true, false, 0),
@@ -229,7 +229,7 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
             .unwrap()
             .restart
             .current_generation = if stale { 2 } else { 1 };
-        activate(&shared, guard.path());
+        activate(&shared, &guard);
         let token = std::sync::Arc::new(CancelToken::from_persisted_turn_nonce(Some(
             "captured-native".into(),
         )));
@@ -527,9 +527,9 @@ async fn a_crash_before_the_queue_settles_an_unsent_input_keeps_it_queued() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_keeps_front_when_existing_transcript_shrank() {
-    let guard = crate::config::TestRuntimeRootGuard::new();
-    let _binding_root = native_prepare::BindingRoot::enter(Some(guard.path()));
-    let root = guard.path().canonicalize().unwrap();
+    let guard = crate::config::runtime_root().unwrap();
+    let _binding_root = native_prepare::BindingRoot::enter(Some(&guard));
+    let root = guard.canonicalize().unwrap();
     let singleton = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let channel = ChannelId::new(synthetic_channel_id());
     let mut round = no_key_front(&root, &singleton, channel, 0).await;

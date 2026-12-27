@@ -532,9 +532,9 @@ async fn native_8148_activation_isolated_hosted_current_remove_event_fifo_pg() {
 
 async fn isolated(kind: &str) {
     let absorption = kind == "absorb";
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    std::fs::create_dir_all(runtime.path().join("runtime")).unwrap();
-    let _binding_root = native_prepare::BindingRoot::enter(Some(runtime.path()));
+    let runtime = crate::config::runtime_root().unwrap();
+    std::fs::create_dir_all(runtime.join("runtime")).unwrap();
+    let _binding_root = native_prepare::BindingRoot::enter(Some(&runtime));
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut shared =
@@ -543,9 +543,9 @@ async fn isolated(kind: &str) {
         .unwrap()
         .restart
         .current_generation = 1;
-    activate(&shared, runtime.path());
+    activate(&shared, &runtime);
     let channel = ChannelId::new(if absorption { 81489934 } else { 81489931 });
-    let mut server = Server::start(runtime.path().join("hc")).await;
+    let mut server = Server::start(runtime.join("hc")).await;
     let path = server.root.join("projects/project/fixture-native.jsonl");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let prefix = b"{\"sessionId\":\"fixture-native\"}\n";

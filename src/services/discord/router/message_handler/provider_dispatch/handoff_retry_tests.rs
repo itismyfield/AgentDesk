@@ -59,7 +59,6 @@ mod held_once_tests {
 
     #[tokio::test]
     async fn hold_effects_run_once_per_writer_generation_even_when_the_writer_changes_mid_notice() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (channel, message) = (100_000_008_458_300, 100_000_008_458_301_u64);
         let shared = crate::services::discord::make_shared_data_for_tests();
         let readiness = crate::services::tui_o::writer::host::process_readiness();
@@ -210,7 +209,6 @@ mod held_once_tests {
         use crate::services::discord::shared_state::test_rest::recording_mock;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
         for (offset, (cause, detail, hold)) in [(Cause::Modal, "Modal", Hold::Modal)]
             .into_iter()
