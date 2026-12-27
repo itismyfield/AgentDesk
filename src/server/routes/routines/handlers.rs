@@ -9,37 +9,27 @@ use serde_json::{Value, json};
 
 use super::super::AppState;
 use super::helpers::{
-    ensure_routine_runtime_runnable, fallback_name, load_run_now_scripts,
-    normalize_routine_run_limit, normalize_script_ref, routine_bot_http, routine_discord_logger,
-    routine_store, validate_agent_id_request, validate_schedule_request,
+    ensure_routine_runtime_runnable, load_run_now_scripts, normalize_routine_run_limit,
+    routine_bot_http, routine_discord_logger, routine_store,
 };
-use super::hook::issue_hook_token;
-use super::responses::{
-    definition_store_error, public_record, routine_view, store_error, unprocessable,
-};
-use super::{
-    AttachRoutineBody, ListRoutinesQuery, ListRunsQuery, PatchRoutineBody, ResumeRoutineBody,
-    RoutineMetricsQuery, RoutineRunArchiveQuery,
-};
+use super::responses::{definition_store_error, missing, request_error, store_error};
+use super::responses::{public_record, routine_view};
+use super::{ListRoutinesQuery, ListRunsQuery, RoutineMetricsQuery, RoutineRunArchiveQuery};
 use crate::error::{AppError, AppResult};
 use crate::services::automation::list::Automations;
 use crate::services::routines::discord_log::RoutineDiscordLogStatus;
-use crate::services::routines::execution_mode::{
-    DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT, ExecutionProjection, RoutineExecutionMode,
-    definition_for_create,
-};
-use crate::services::routines::provider_choice::{
-    AgentProviderChannels, ProviderChoice, ProviderRouteError,
-};
+use crate::services::routines::execution_mode::ExecutionProjection;
 use crate::services::routines::run_diagnostics::{self, RunEntryPath};
 use crate::services::routines::runtime::RoutineRunOutcome;
 use crate::services::routines::store::{
-    ClaimedRoutineRun, RoutineLifecycle, RoutineRecord, RoutineRequester, RoutineRunDayCounts,
-    RoutineRunRecord,
+    ClaimedRoutineRun, RoutineRecord, RoutineRunDayCounts, RoutineRunRecord,
 };
 use crate::services::routines::{
-    NewRoutine, RoutineLifecycleEvent, RoutineScriptLoader, RoutineStore,
-    execute_claimed_script_run, hook_token_hash,
+    AttachRequestError, AttachRoutineBody, PatchRoutineBody, ResumeRoutineBody, attach_request,
+    patch_request,
+};
+use crate::services::routines::{
+    RoutineLifecycleEvent, RoutineScriptLoader, RoutineStore, execute_claimed_script_run,
 };
 use std::collections::HashMap;
 
@@ -234,171 +224,22 @@ pub async fn watch_receipt(
 
 pub async fn attach_routine(
     State(state): State<AppState>,
-    Json(mut body): Json<AttachRoutineBody>,
+    Json(body): Json<AttachRoutineBody>,
 ) -> AppResult<(StatusCode, HeaderMap, Json<Value>)> {
-    use crate::services::routines::execution_mode::PROMPT;
     let store = routine_store(&state)?;
-    if body.post_prompt == Some(None) {
-        return Err(unprocessable("post_prompt cannot be cleared".into()));
-    }
-    let prompt = body.prompt.take();
-    let mut choice = ProviderChoice {
-        provider: body.provider.take(),
-        model: None,
-    };
-    if let Some(prompt) = &prompt {
-        if body.script_ref.is_some()
-            || body.runner.is_some()
-            || body.check_input.is_some()
-            || body.wake_on_check.is_some()
-            || body.hook.is_some()
-        {
-            return Err(unprocessable("prompt cannot be combined with script_ref, runner, check_input, wake_on_check or hook".into()));
+    let (routine, token) = attach_request(&store, body, |agent, channel| {
+        let state = &state;
+        async move {
+            Automations::new(state)?
+                .routine_requester(&agent, &channel)
+                .await
         }
-        if body
-            .agent_id
-            .as_deref()
-            .is_none_or(|id| id.trim().is_empty())
-            || (body.schedule.is_none() && body.next_due_at.is_none())
-        {
-            return Err(unprocessable(
-                "prompt requires agent_id and schedule or next_due_at".into(),
-            ));
-        }
-        if body.schedule.is_none() {
-            body.one_shot = Some(true);
-        }
-        body.script_ref = Some(PROMPT.into());
-        body.execution_mode.get_or_insert_with(|| "channel".into());
-        body.name.get_or_insert_with(|| {
-            prompt
-                .trim()
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .chars()
-                .take(80)
-                .collect()
-        });
-        body.check_input = Some(json!({"prompt": prompt}));
-    }
-    let script_ref = body
-        .script_ref
-        .as_deref()
-        .map(normalize_script_ref)
-        .transpose()?;
-    if prompt.is_none() && script_ref.as_deref() == Some(PROMPT) {
-        return Err(unprocessable(
-            "use prompt instead of script_ref: builtin/prompt".into(),
-        ));
-    }
-    validate_schedule_request(body.schedule.as_deref())?;
-    let agent_id = validate_agent_id_request(&state, "agent_id", body.agent_id.as_deref()).await?;
-    if choice.provider.is_some() || prompt.is_some() {
-        let agent = agent_id
-            .as_deref()
-            .ok_or_else(|| unprocessable("provider requires agent_id".into()))?;
-        let channels = AgentProviderChannels::load(store.pool(), agent)
-            .await
-            .map_err(|error| match error {
-                ProviderRouteError::Database(_) => store_error(error.into()),
-                _ => unprocessable(error.to_string()),
-            })?;
-        let route = channels
-            .route(agent, &choice)
-            .map_err(|error| unprocessable(error.to_string()))?;
-        if crate::config::channel_snowflake(&route.channel).is_none() {
-            return Err(unprocessable(format!(
-                "agent {agent} has no valid {} channel for this routine",
-                route.provider.as_str()
-            )));
-        }
-        if choice.provider.is_some() {
-            choice.provider = Some(route.provider.as_str().into());
-        }
-    }
-    let execution = definition_for_create(
-        body.execution_mode.as_deref(),
-        body.runner.as_ref(),
-        None,
-        script_ref.as_deref(),
-    )
-    .map_err(unprocessable)?;
-    let requester = match body.requester_channel_id.as_deref() {
-        Some(channel) => {
-            let agent = agent_id
-                .as_deref()
-                .ok_or_else(|| unprocessable("requester_channel_id requires agent_id".into()))?;
-            Automations::new(&state)?
-                .routine_requester(agent, channel)
-                .await?
-        }
-        None => RoutineRequester::default(),
-    };
-    validate_source_message(body.source_message_url.as_deref(), &requester)?;
-    let mut lifecycle = RoutineLifecycle {
-        requester,
-        check_state: None,
-        wake_on_check: body.wake_on_check.unwrap_or(false),
-        one_shot: body.one_shot.unwrap_or(false),
-        expires_at: body.expires_at,
-    };
-    if (lifecycle.wake_on_check || lifecycle.one_shot)
-        && (agent_id.is_none()
-            || execution
-                .as_ref()
-                .is_some_and(|definition| definition.mode == RoutineExecutionMode::Script))
-    {
-        return Err(unprocessable(
-            "a wake routine requires a channel or thread agent".into(),
-        ));
-    }
-    if lifecycle.wake_on_check && (script_ref.is_none() || body.hook == Some(true)) {
-        return Err(unprocessable(
-            "wake_on_check requires a scheduled script_ref and no webhook".into(),
-        ));
-    }
-    lifecycle.check_state = crate::services::routines::builtin_check::prepare(
-        script_ref.as_deref().unwrap_or_default(),
-        body.check_input,
-        lifecycle.wake_on_check,
-        lifecycle.one_shot,
-    )
+    })
     .await
-    .map_err(|e| unprocessable(e.to_string()))?;
-    let name = body
-        .name
-        .unwrap_or_else(|| fallback_name(script_ref.as_deref().unwrap_or_default()));
-    let token = body.hook.filter(|hook| *hook).map(|_| issue_hook_token());
-    let token_hash = token.as_deref().map(hook_token_hash);
-    let routine = store
-        .attach_routine_with_choice(
-            NewRoutine {
-                agent_id,
-                description: body.description,
-                is_test: body.is_test,
-                fallback_agent_id: None,
-                max_retries: None,
-                script_ref,
-                name,
-                status: None,
-                execution_strategy: "fresh".into(),
-                schedule: body.schedule,
-                next_due_at: body.next_due_at,
-                checkpoint: body.checkpoint,
-                discord_thread_id: body.discord_thread_id,
-                timeout_secs: None,
-                post_prompt: body.post_prompt.flatten(),
-                source_message_url: body.source_message_url,
-            },
-            execution.as_ref(),
-            DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT,
-            &choice,
-            token_hash.as_deref(),
-            lifecycle,
-        )
-        .await
-        .map_err(definition_store_error)?;
+    .map_err(|error| match error {
+        AttachRequestError::Definition(error) => request_error(error),
+        AttachRequestError::Requester(error) => error,
+    })?;
     let discord_log = routine_discord_logger(&state)?
         .log_routine_event_by_id(&store, &routine.id, RoutineLifecycleEvent::Attached)
         .await;
@@ -413,66 +254,15 @@ pub async fn attach_routine(
     Ok((StatusCode::CREATED, headers, Json(body)))
 }
 
-fn validate_source_message(url: Option<&str>, requester: &RoutineRequester) -> AppResult<()> {
-    if let Some(url) = url {
-        let channel = crate::services::routines::store::source_message_channel(url)
-            .map_err(|error| unprocessable(error.to_string()))?;
-        if requester
-            .channel_id
-            .as_deref()
-            .is_some_and(|id| id != channel)
-        {
-            return Err(unprocessable(
-                "source_message_url must match the requester channel".into(),
-            ));
-        }
-    }
-    Ok(())
-}
-
 pub async fn patch_routine(
     State(state): State<AppState>,
     Path(routine_id): Path<String>,
     Json(body): Json<PatchRoutineBody>,
 ) -> AppResult<Json<Value>> {
     let store = routine_store(&state)?;
-    if body.post_prompt == Some(None) {
-        return Err(unprocessable("post_prompt cannot be cleared".into()));
-    }
-    if let Some(Some(schedule)) = body.schedule.as_ref() {
-        validate_schedule_request(Some(schedule))?;
-    }
-    if let Some(Some(url)) = &body.source_message_url {
-        let requester = store
-            .requester(&routine_id)
-            .await
-            .map_err(store_error)?
-            .ok_or_else(|| missing("", &routine_id))?;
-        validate_source_message(Some(url), &requester)?;
-    }
-    let agent_id = match body.agent_id.as_ref() {
-        Some(None) => return Err(unprocessable("agent_id cannot be cleared".into())),
-        Some(Some(agent_id)) => {
-            validate_agent_id_request(&state, "agent_id", Some(agent_id)).await?
-        }
-        None => None,
-    };
-    let current = store
-        .load_execution_definitions(std::slice::from_ref(&routine_id))
+    let routine = patch_request(&store, routine_id, body)
         .await
-        .map_err(store_error)?
-        .remove(&routine_id)
-        .ok_or_else(|| missing("", &routine_id))?;
-    let execution = body
-        .execution_definition_patch(&current)
-        .map_err(unprocessable)?;
-    let mut patch = body.into_patch(execution);
-    patch.agent_id = agent_id;
-    let routine = store
-        .patch_routine(&routine_id, patch)
-        .await
-        .map_err(definition_store_error)?
-        .ok_or_else(|| missing("", &routine_id))?;
+        .map_err(request_error)?;
     let routine = routine_view(&state.config.routines, &store, routine).await?;
     Ok(Json(json!({ "routine": routine })))
 }
@@ -523,10 +313,6 @@ pub async fn detach_routine(
         )));
     }
     lifecycle_reply(&state, &store, routine_id, RoutineLifecycleEvent::Detached).await
-}
-
-fn missing(status: &str, routine_id: &str) -> AppError {
-    AppError::not_found(format!("{status}routine {routine_id} not found"))
 }
 
 async fn require_routine(store: &RoutineStore, routine_id: &str) -> AppResult<RoutineRecord> {

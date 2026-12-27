@@ -10,7 +10,6 @@ use crate::services::discord::health::routine_ports::{
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::services::routines::{
     RoutineDiscordLogger, RoutineScriptLoader, RoutineStore, validate_routine_runtime_config,
-    validate_routine_schedule,
 };
 use crate::utils::api::clamp_api_limit;
 
@@ -62,10 +61,9 @@ fn routine_pool(state: &AppState) -> AppResult<Arc<sqlx::PgPool>> {
 }
 
 pub(super) fn routine_store(state: &AppState) -> AppResult<RoutineStore> {
-    Ok(RoutineStore::new_with_timezone_and_checkpoint_limit(
+    Ok(crate::services::routines::store_from_config(
         routine_pool(state)?,
-        state.config.routines.default_timezone.clone(),
-        state.config.routines.max_checkpoint_bytes,
+        &state.config.routines,
     ))
 }
 
@@ -102,47 +100,10 @@ pub(super) fn routine_discord_logger(state: &AppState) -> AppResult<RoutineDisco
     ))
 }
 
-pub(super) fn fallback_name(script_ref: &str) -> String {
-    std::path::Path::new(script_ref)
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string()
-}
-
-pub(super) fn normalize_script_ref(script_ref: &str) -> AppResult<String> {
-    crate::services::routines::script_refs::normalize_script_ref(script_ref)
-        .ok_or_else(|| AppError::bad_request("script_ref is required"))
-}
-
 pub(super) fn normalize_routine_run_limit(limit: Option<i64>) -> i64 {
     const DEFAULT_LIMIT: i64 = 20;
 
     let requested = limit.unwrap_or(DEFAULT_LIMIT).max(0);
     let requested = usize::try_from(requested).unwrap_or(usize::MAX);
     clamp_api_limit(Some(requested)) as i64
-}
-
-pub(super) fn validate_schedule_request(schedule: Option<&str>) -> AppResult<()> {
-    let Some(schedule) = schedule else {
-        return Ok(());
-    };
-    validate_routine_schedule(schedule).map_err(|error| AppError::bad_request(error.to_string()))
-}
-
-pub(super) async fn validate_agent_id_request(
-    state: &AppState,
-    field_name: &str,
-    agent_id: Option<&str>,
-) -> AppResult<Option<String>> {
-    let Some(agent_id) = agent_id.map(str::trim).filter(|value| !value.is_empty()) else {
-        return Ok(None);
-    };
-    let pool = routine_pool(state)?;
-    match crate::db::agents::resolve_existing_agent_id_with_pg(&pool, agent_id).await {
-        Some(existing) => Ok(Some(existing)),
-        None => Err(AppError::bad_request(format!(
-            "routine {field_name} references unknown agent '{agent_id}'"
-        ))),
-    }
 }
