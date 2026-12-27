@@ -807,7 +807,7 @@ S2 거절 경계 델타: registration CAS 거절은 name-only cleanup과 분리�
 |---|---|---|
 | `dashboard/src/components/agent-manager/discord-routing.ts:105-123` | key의 첫 colon 뒤에서 `AgentDesk-`와 provider prefix를 제거하여 채널 이름 복원. plain `host:adk-cc`는 `null`, `host:claude-sales`는 `sales`로 오인 가능. | API의 channel/thread/name 필드를 우선. legacy key parser는 fallback에만 남기고 신형 이름에서 provider를 추론하지 않는다. |
 | 같은 파일 `:185-188`, `:192-201` | fallback 순서 parser→session.name→session_key; canonical channel/thread 필드는 이미 링크 타깃에 우선. | fallback 순서를 metadata name→legacy parser→opaque locator로. 공급자명으로 시작하는 새 채널 회귀 시험. |
-| `dashboard/src/components/agent-manager/discord-routing.test.ts:72,79,95,113,127` | legacy 이름 fixture 5곳. | 옛 fixture를 지우지 말고 새 한국어 이름/새 thread/dash provider 이름 fixture 추가. |
+| `dashboard/src/components/agent-manager/discord-routing.test.ts,79,95,113,127` | legacy 이름 fixture 5곳. | 옛 fixture를 지우지 말고 새 한국어 이름/새 thread/dash provider 이름 fixture 추가. |
 | `src/services/agents/serialization.rs` | provider/channel/thread IDs와 deeplink를 구조화하여 JSON으로 전달. 이름을 ASCII 변환하지 않는다. | 기존 구조 필드 재사용; 별도 label 필요 시 optional display_name을 추가하고 session_key는 opaque 유지. |
 | `src/services/agents/query.rs:194-200`, `:226-257`, `:280-294` | DB에서 session_key/provider/thread_channel_id를 읽고 직렬화. 이름으로 provider를 복원하지 않음. | 새 이름으로 key 전체를 재작성하지 않고 alias/canonical identity 기존 계약 사용. |
 | `src/server/routes/agents.rs:289-300` | agent_name/provider/session_key/thread_channel_id JSON 제공. | UTF-8 보존 시험(serde round-trip); 운영 API 호출 불필요. |
