@@ -187,12 +187,11 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
     );
     crate::services::session_forwarding::probe::spawn(config.clone(), instance_id.clone());
     super::attachment_transfer::temporary::spawn_cleanup();
-    if let Err(error) = boot
+    let registered = boot
         .publish(&pool, &instance_id, configured_role, effective_role)
         .await
-    {
-        tracing::warn!("[cluster] worker node registration failed: {error}");
-    }
+        .inspect_err(|error| tracing::warn!("[cluster] worker node registration failed: {error}"))
+        .is_ok();
     spawn_probe(config.clone(), pool.clone(), instance_id.clone());
     spawn_heartbeat_loop(
         pool,
@@ -205,6 +204,7 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
         config.cluster.heartbeat_interval_secs,
         config.cluster.lease_ttl_secs,
         leader_lease,
+        registered,
     );
 
     let runtime = ClusterRuntime {
@@ -317,6 +317,7 @@ fn spawn_heartbeat_loop(
     heartbeat_interval_secs: u64,
     lease_ttl_secs: u64,
     mut leader_lease: LeaderLease,
+    mut registered: bool,
 ) -> tokio::task::JoinHandle<()> {
     let leadership = leader_lease.authority();
     let interval_secs = heartbeat_interval_secs.max(1);
@@ -343,7 +344,7 @@ fn spawn_heartbeat_loop(
             if let Some(snapshot) = CHANNEL_PRESENCE.get() {
                 capabilities["channel_presence"] = snapshot();
             }
-            if let Err(error) = upsert_worker_node(
+            let registration = upsert_worker_node(
                 &pool,
                 WorkerNodeRegistration {
                     instance_id: &instance_id,
@@ -353,11 +354,12 @@ fn spawn_heartbeat_loop(
                     effective_role: current_effective_role,
                     labels: &labels,
                     capabilities: &capabilities,
-                    registering: false,
+                    registering: !registered,
                 },
             )
-            .await
-            {
+            .await;
+            registered |= registration.is_ok();
+            if let Err(error) = registration {
                 tracing::warn!("[cluster] heartbeat failed: {error}");
             } else if let Some(sample) = capabilities.get("machine_resources")
                 && resource_recorder.try_send(sample.clone()).is_err()
@@ -781,6 +783,7 @@ mod tests {
             1,
             30,
             leader_lease,
+            true,
         );
         terminate(&pool, pid).await;
         tokio::time::timeout(Duration::from_secs(10), async {
