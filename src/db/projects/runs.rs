@@ -16,8 +16,8 @@ use super::{
     Control, Project, Workspaces, conflict, find, invalid, lock, missing, pipelines, sessions,
     share, write,
 };
-use crate::config::WorkspaceConfig;
 use crate::domain::decision_options::AskOption;
+use crate::domain::pipeline::WorkspaceConfig;
 use crate::domain::pipeline::{
     Candidate, Case, Definition, Desk, Executor, Failure, ItemStatus, Outcome, Owner, Plan, Run,
     Stage, StageView, State, Tool,

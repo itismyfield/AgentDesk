@@ -375,6 +375,22 @@ class LibTestArtifactTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "workspace plan"):
             self.import_nextest(source, listing)
 
+    def test_member_without_tests_keeps_owner_proof_runnable_and_never_passes_vacuously(self):
+        source, listing = self.workspace_nextest_source()
+        self.member = ("0 tests, 0 benchmarks\n",) * 2
+        with self.assertRaisesRegex(ValueError, "empty"):
+            self.import_nextest(source, listing)
+        _, plan = self.nextest_source()
+        listing["rust-suites"]["adk-runtime"]["testcases"] = {}
+        self.save_plan(source, plan)
+        self.import_nextest(source, listing)
+        owner = ["cargo", "test", "--lib", "--", "--exact", "alpha::test"]
+        self.assertEqual(artifact.run(owner, self.root, require_artifact=True), 0)
+        self.assertEqual(self.executed, [[str(self.directory / "lib-tests"), "--exact", "alpha::test"]])
+        empty = ["cargo", "test", "-p", "adk-runtime", "--lib"]
+        self.assertEqual(artifact.run(empty, self.root, require_artifact=True), 1)
+        self.assertEqual(len(self.executed), 1)
+
     def test_nextest_rejects_foreign_run_sha_build_and_archive_before_listing(self):
         source, original = self.nextest_source()
         mutants = {"sha": "b" * 40, "run_id": "other-run", "scope": "windows-lib",
