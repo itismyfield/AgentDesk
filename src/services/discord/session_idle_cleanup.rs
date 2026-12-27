@@ -294,11 +294,12 @@ mod recap_cleanup_tests {
 
 #[cfg(unix)]
 pub async fn cleanup_idle_agy(shared: &Arc<SharedData>) {
-    use crate::services::provider::ProviderKind;
+    use crate::services::agy_acp::dialect::Dialect;
     use std::sync::atomic::Ordering;
-    if shared.provider != ProviderKind::Antigravity
-        || !shared.restart.reconcile_done.load(Ordering::Acquire)
-    {
+    let Some(dialect) = Dialect::named(shared.provider.as_str()) else {
+        return;
+    };
+    if !shared.restart.reconcile_done.load(Ordering::Acquire) {
         return;
     }
     let (Some(pool), Some(node), Some(root)) = (
@@ -313,15 +314,17 @@ pub async fn cleanup_idle_agy(shared: &Arc<SharedData>) {
     }
     let candidates: Vec<(String, String)> = match sqlx::query_as(
         "SELECT channel_id, hosted_execution->>'execution_nonce' FROM sessions
-         WHERE provider='antigravity' AND identity_kind='discord_channel'
+         WHERE provider=$3 AND identity_kind='discord_channel'
            AND channel_id IS NOT NULL AND discord_token_hash=$1 AND instance_id=$2
            AND status IN ('idle','disconnected') AND active_turn_nonce IS NULL
-           AND hosted_execution->>'state'='bound'
+           AND hosted_execution->>'state'='bound' AND hosted_execution->'ownership' IS NULL
            AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL
-           AND COALESCE(last_heartbeat,created_at) <= NOW() - INTERVAL '6 hours'",
+           AND COALESCE(last_heartbeat,created_at) <= NOW() - make_interval(secs => $4)",
     )
     .bind(&shared.token_hash)
     .bind(&node)
+    .bind(dialect.id())
+    .bind(dialect.idle_limit().as_secs_f64())
     .fetch_all(pool)
     .await
     {
@@ -346,8 +349,15 @@ pub async fn cleanup_idle_agy(shared: &Arc<SharedData>) {
         else {
             continue;
         };
-        if let Err(error) =
-            retire_idle_agy(shared, pool, &node, &root, channel, &candidate_nonce).await
+        if let Err(error) = retire_idle_agy(
+            shared,
+            dialect,
+            pool,
+            (&node, &root),
+            channel,
+            &candidate_nonce,
+        )
+        .await
         {
             tracing::debug!(channel_id = id, %error, "recorded ACP idle execution preserved");
         }
@@ -358,9 +368,9 @@ pub async fn cleanup_idle_agy(shared: &Arc<SharedData>) {
 #[cfg(unix)]
 async fn retire_idle_agy(
     shared: &Arc<SharedData>,
+    dialect: crate::services::agy_acp::dialect::Dialect,
     pool: &PgPool,
-    node: &str,
-    root: &std::path::Path,
+    (node, root): (&str, &std::path::Path),
     channel: ChannelId,
     candidate_nonce: &str,
 ) -> Result<(), String> {
@@ -371,7 +381,7 @@ async fn retire_idle_agy(
         self, HostedCasOutcome, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
     };
     use crate::domain::intake_identity::OwnerIdentity;
-    use crate::services::agy_acp::{IdleRelay, session_files};
+    use crate::services::agy_acp::IdleRelay;
 
     let raw = channel.get().to_string();
     let identity = CanonicalSessionIdentity {
@@ -382,7 +392,7 @@ async fn retire_idle_agy(
     let HostedLookup::Found(row) = hosted_execution::load_hosted_execution_pg(
         pool,
         HostedLookupKey::Canonical {
-            provider: "antigravity",
+            provider: dialect.id(),
             identity,
         },
     )
@@ -407,7 +417,7 @@ async fn retire_idle_agy(
     let db = |error: sqlx::Error| error.to_string();
     let mut tx = pool.begin().await.map_err(db)?;
     let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-        .bind(OwnerIdentity::new("antigravity", &raw).advisory_key())
+        .bind(OwnerIdentity::new(dialect.id(), &raw).advisory_key())
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
@@ -422,13 +432,13 @@ async fn retire_idle_agy(
     };
     if selector
         .as_deref()
-        .is_some_and(|id| !session_files::is_native_session_id(id))
-        || !idle_agy_local(shared, channel).await
+        .is_some_and(|id| !dialect.is_session_id(id))
+        || !idle_agy_local(shared, dialect, channel).await
     {
         return Ok(());
     }
-    if end_agy_relay(channel, record, selector.is_none()).await? != IdleRelay::Sealed
-        || !idle_agy_local(shared, channel).await
+    if end_agy_relay(record, selector.is_none()).await? != IdleRelay::Sealed
+        || !idle_agy_local(shared, dialect, channel).await
     {
         return Ok(());
     }
@@ -470,49 +480,30 @@ pub(super) async fn agy_custody_settled(
 
 #[cfg(unix)]
 pub(super) async fn end_agy_relay(
-    channel: ChannelId,
     record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
     setup_only: bool,
 ) -> Result<crate::services::agy_acp::IdleRelay, String> {
-    use crate::services::agy_acp::{IdleRelay, poll_idle_relay};
-    let (Ok(nonce), Some(source)) = (
-        uuid::Uuid::parse_str(&record.execution_nonce),
-        record.source_ref.initial_source.as_deref(),
-    ) else {
+    use crate::services::agy_acp::{IdleRelay, end_relay};
+    if record.source_ref.initial_source.is_none() || !agy_custody_settled(record, setup_only).await
+    {
         return Ok(IdleRelay::Pending);
-    };
-    let (channel, owner) = (channel.get(), &record.owner);
-    let root = std::path::Path::new(&owner.runtime_root);
-    if !agy_custody_settled(record, setup_only).await {
-        return Ok(IdleRelay::Pending);
-    }
-    let poll_relay = || poll_idle_relay(root, source, channel, &owner.owner_node, nonce);
-    let initial = poll_relay().await.map_err(|error| error.to_string())?;
-    if initial == IdleRelay::Pending {
-        return Ok(initial);
     }
     let ended = tokio::time::timeout(std::time::Duration::from_secs(6), async {
-        let mut sealed = initial == IdleRelay::Sealed;
-        loop {
-            if sealed {
-                let observed = record.clone();
-                if tokio::task::spawn_blocking(move || {
-                    crate::services::session_host::registry::agy_process_ended(&observed)
-                })
-                .await
-                .unwrap_or(false)
-                {
-                    return;
-                }
+        let relay = end_relay(record, true).await;
+        while matches!(relay, Ok(IdleRelay::Sealed)) {
+            let observed = record.clone();
+            let ended = tokio::task::spawn_blocking(move || {
+                crate::services::session_host::registry::agy_process_ended(&observed)
+            });
+            if ended.await.unwrap_or(false) {
+                break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            if !sealed {
-                sealed = matches!(poll_relay().await, Ok(IdleRelay::Sealed));
-            }
         }
+        relay.map_err(|error| error.to_string())
     })
     .await;
-    Ok(ended.map_or(IdleRelay::Retiring, |()| IdleRelay::Sealed))
+    ended.unwrap_or(Ok(IdleRelay::Retiring))
 }
 
 #[cfg(unix)]
@@ -521,13 +512,17 @@ async fn idle_agy_selector(
     id: i64,
     record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
 ) -> Result<Option<Option<String>>, sqlx::Error> {
+    let provider = record.owner.provider.as_str();
+    let Some(dialect) = crate::services::agy_acp::dialect::Dialect::named(provider) else {
+        return Ok(None);
+    };
     sqlx::query_scalar::<_, Option<String>>(
         "SELECT raw_provider_session_id FROM sessions
-         WHERE id=$1 AND hosted_execution=$2 AND provider='antigravity'
+         WHERE id=$1 AND hosted_execution=$2 AND provider=$6
            AND identity_kind='discord_channel' AND discord_token_hash=$3 AND channel_id=$4
            AND instance_id=$5 AND status IN ('idle','disconnected')
            AND active_turn_nonce IS NULL AND session_idle_status(sessions, NULL) = 'disconnected'
-           AND COALESCE(last_heartbeat,created_at) <= NOW() - INTERVAL '6 hours'
+           AND COALESCE(last_heartbeat,created_at) <= NOW() - make_interval(secs => $7)
          FOR UPDATE NOWAIT",
     )
     .bind(id)
@@ -535,6 +530,8 @@ async fn idle_agy_selector(
     .bind(&record.owner.discord_token_hash)
     .bind(&record.owner.channel_id)
     .bind(&record.owner.owner_node)
+    .bind(provider)
+    .bind(dialect.idle_limit().as_secs_f64())
     .fetch_optional(tx)
     .await
 }
@@ -547,8 +544,11 @@ pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId) -> bool {
 }
 
 #[cfg(unix)]
-async fn idle_agy_local(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
-    use crate::services::provider::ProviderKind::Antigravity;
+async fn idle_agy_local(
+    shared: &Arc<SharedData>,
+    dialect: crate::services::agy_acp::dialect::Dialect,
+    channel: ChannelId,
+) -> bool {
     use crate::services::turn_orchestrator::read_channel_queue;
     let mailbox_idle = match shared.mailbox_peek(channel) {
         Some(handle) => handle.try_snapshot().await.is_ok_and(|state| {
@@ -569,10 +569,8 @@ async fn idle_agy_local(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
             .await
             .sessions
             .get(&channel)
-            .is_none_or(|session| {
-                session.last_active.elapsed() >= std::time::Duration::from_secs(6 * 60 * 60)
-            })
-        && read_channel_queue(&Antigravity, &shared.token_hash, channel)
+            .is_none_or(|session| session.last_active.elapsed() >= dialect.idle_limit())
+        && read_channel_queue(&shared.provider, &shared.token_hash, channel)
             .is_ok_and(|queue| queue.is_none_or(|queue| !queue.holds_input()))
 }
 

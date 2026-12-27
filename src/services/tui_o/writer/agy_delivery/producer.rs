@@ -29,7 +29,7 @@ use crate::services::agy_acp::{
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::discord::runtime_store::usage_footer;
 use crate::services::hosted_launch::{
-    self, HostedLaunchCommand, HostedLaunchOutcome, HostedLaunchRequest, unplaced,
+    self, HostedLaunchCommand, HostedLaunchOutcome, HostedLaunchRequest, relay_spec, unplaced,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::provider_auth_profile::{DEFAULT_PROFILE_ID, ProviderAuthOverlay};
@@ -80,23 +80,8 @@ pub(super) fn lookup(owner: &HostedOwner, kind: SessionIdentityKind) -> HostedLo
     }
 }
 
-fn resident_spec(record: &HostedExecution) -> Option<agy_acp::relay::launch::Spec> {
-    let owner = &record.owner;
-    RelayLaunch::owned_spec(
-        (
-            &owner.runtime_root,
-            &record.execution_nonce,
-            &owner.owner_node,
-        ),
-        record.source_ref.initial_source.as_deref(),
-        &owner.channel_id,
-    )
-    .ok()
-    .flatten()
-}
-
 pub fn recorded_conversation(record: &HostedExecution) -> Option<(String, String)> {
-    resident_spec(record)?.conversation()
+    relay_spec(record)?.conversation()
 }
 
 pub fn can_reattach(
@@ -107,7 +92,7 @@ pub fn can_reattach(
     record: &HostedExecution,
 ) -> bool {
     super::recovery::execution_complete(root, channel, execution, setup_only, || {
-        resident_spec(record).is_some_and(|spec| spec.unadmitted_before_prompt())
+        relay_spec(record).is_some_and(|spec| spec.unadmitted_before_prompt())
     })
 }
 
@@ -144,17 +129,19 @@ pub(super) async fn available(
         {
             return Err("agy pending launch is unverified".into());
         }
-        if record.location.is_none() {
-            let nonce = &record.execution_nonce;
+        let nonce = &record.execution_nonce;
+        let quiet = if record.location.is_none() {
             let context = crate::services::tui_prompt_dedupe::binding_context::execution_context(
                 &owner.provider,
                 nonce,
             )?;
-            unplaced::quiet_since(nonce, context.created_at.into(), unplaced::quiet())?;
-        }
+            unplaced::quiet_since(nonce, context.created_at.into(), unplaced::quiet())
+        } else {
+            Ok(())
+        };
         let (db, pending, endpoint, gate) =
             (pool.clone(), record.clone(), endpoint.clone(), gate.clone());
-        tokio::task::spawn_blocking(move || {
+        let state = tokio::task::spawn_blocking(move || {
             let channel = pending.owner.channel_id.parse().map_err(problem)?;
             let kind = endpoint.host;
             let endpoint = turn_host::launch_endpoint(endpoint);
@@ -165,11 +152,19 @@ pub(super) async fn available(
                 None,
                 (&gate, epoch),
             )?;
-            place.settle_pending(&pending)
+            place.settle_pending(&pending, quiet)
         })
         .await
         .map_err(problem)??;
-        retired_row(pool, record).await
+        if state == HostedState::Pending {
+            let identity = (owner, SessionIdentityKind::DiscordChannel);
+            bind_placed(pool, identity, nonce, |now| {
+                now.location.is_some() && now.source_ref == record.source_ref
+            })
+            .await?;
+            return settled_row(pool, record, HostedState::Bound).await;
+        }
+        settled_row(pool, record, state).await
     };
     super::guarded(gate, epoch, resolve, || Ok(()))
         .await
@@ -178,12 +173,12 @@ pub(super) async fn available(
 
 pub(super) type BootHost = unplaced::OwnedLease;
 
-pub(super) async fn retire_unadmitted_pending(
+pub(super) async fn resolve_pending(
     pool: &PgPool,
     record: HostedExecution,
     (gate, epoch): (&Arc<OwnershipGate>, u64),
     transition: BootHost,
-) -> Result<bool, String> {
+) -> Result<HostedState, String> {
     let channel = record
         .owner
         .channel_id
@@ -202,10 +197,32 @@ pub(super) async fn retire_unadmitted_pending(
         Some(&record),
     )
     .await?;
-    Ok(matches!(resolved.record, HostedRecord::Known(next)
-        if next.state == HostedState::Retired
-            && next.execution_nonce == record.execution_nonce
-            && next.owner == record.owner))
+    match resolved.record {
+        HostedRecord::Known(next)
+            if next.execution_nonce == record.execution_nonce && next.owner == record.owner =>
+        {
+            Ok(next.state)
+        }
+        _ => Err("agy boot Pending execution changed".into()),
+    }
+}
+
+async fn bind_placed(
+    pool: &PgPool,
+    (owner, identity): (&HostedOwner, SessionIdentityKind),
+    nonce: &str,
+    placed: impl Fn(&HostedExecution) -> bool,
+) -> Result<(), String> {
+    let HostedLookup::Found(row) = load_hosted_execution_pg(pool, lookup(owner, identity)).await
+    else {
+        return Err("agy recorded execution binding disappeared".into());
+    };
+    if !matches!(&row.record, HostedRecord::Known(record) if placed(record))
+        || bind_pg(pool, &row, owner, nonce).await.map_err(problem)? != HostedCasOutcome::Written
+    {
+        return Err("agy recorded execution binding changed".into());
+    }
+    Ok(())
 }
 
 async fn retire(
@@ -213,23 +230,33 @@ async fn retire(
     current: &HostedObservation,
     record: &HostedExecution,
 ) -> Result<HostedObservation, String> {
+    if record.is_recorded() && !agy_acp::close_relay(record).await.map_err(problem)? {
+        return Err("recorded execution left its tools running".into());
+    }
     registry::retire(pool, current, hosted_launch::retire::Scope::Ended)
         .await
         .map_err(problem)?;
-    retired_row(pool, record).await
+    settled_row(pool, record, HostedState::Retired).await
 }
 
-async fn retired_row(pool: &PgPool, record: &HostedExecution) -> Result<HostedObservation, String> {
+async fn settled_row(
+    pool: &PgPool,
+    record: &HostedExecution,
+    state: HostedState,
+) -> Result<HostedObservation, String> {
     let (owner, nonce) = (&record.owner, &record.execution_nonce);
-    crate::services::tui_prompt_dedupe::withhold_hosted_execution(&owner.logical_key, Some(nonce));
+    if state == HostedState::Retired {
+        let logical = &owner.logical_key;
+        crate::services::tui_prompt_dedupe::withhold_hosted_execution(logical, Some(nonce));
+    }
     match load_hosted_execution_pg(pool, lookup(owner, SessionIdentityKind::DiscordChannel)).await {
         HostedLookup::Found(row)
             if matches!(&row.record, HostedRecord::Known(next)
-            if next.owner == *owner && next.state == HostedState::Retired && next.execution_nonce == *nonce) =>
+            if next.owner == *owner && next.state == state && next.execution_nonce == *nonce) =>
         {
             Ok(row)
         }
-        _ => Err("agy retired execution changed before approval".into()),
+        _ => Err("agy settled execution changed before approval".into()),
     }
 }
 
@@ -349,7 +376,7 @@ pub async fn prepare_recorded(
                     );
                 }
                 Some(HostLiveness::DeadOrAbsent) => {
-                    if let Some(spec) = resident_spec(record) {
+                    if let Some(spec) = relay_spec(record) {
                         spec.report_ended(selector.as_deref());
                     }
                     current = retire(pool, &current, record).await?;
@@ -616,23 +643,13 @@ pub(super) async fn launch_bound(
         else {
             return Err("agy launch is not bound to its approved execution".to_owned());
         };
-        let HostedLookup::Found(row) =
-            load_hosted_execution_pg(pool, lookup(owner, plan.identity)).await
-        else {
-            return Err("agy recorded execution binding disappeared".into());
-        };
-        if execution_nonce != plan.nonce()
-            || !matches!(&row.record, HostedRecord::Known(record)
-                if record.location.as_ref() == Some(&location)
-                    && record.source_ref.initial_source == relay.cancel_source())
-            || bind_pg(pool, &row, owner, &execution_nonce)
-                .await
-                .map_err(problem)?
-                != HostedCasOutcome::Written
-        {
-            return Err("agy recorded execution binding changed".into());
-        }
-        Ok(())
+        let nonce = plan.nonce();
+        bind_placed(pool, (owner, plan.identity), &nonce, |record| {
+            execution_nonce == nonce
+                && record.location.as_ref() == Some(&location)
+                && record.source_ref.initial_source == relay.cancel_source()
+        })
+        .await
     };
     super::guarded(gate, epoch, bind, || Ok(()))
         .await

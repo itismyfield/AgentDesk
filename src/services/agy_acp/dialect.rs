@@ -73,6 +73,10 @@ impl Dialect {
         self != Self::Agy
     }
 
+    pub(super) fn exit_grace(self) -> Duration {
+        Duration::from_millis(if self.streams() { 1_000 } else { 200 })
+    }
+
     pub(super) const fn adapter(self) -> Option<Adapter> {
         match self {
             Self::Agy => None,
@@ -157,7 +161,7 @@ impl Dialect {
         "_session/steering"
     }
 
-    pub(super) const fn idle_limit(self) -> Duration {
+    pub const fn idle_limit(self) -> Duration {
         match self {
             Self::Agy => LONG_IDLE,
             Self::Claude | Self::Codex => HALF_HOUR,

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use super::journal::{check_socket, create_directory, invalid, open_private};
-use super::{Controller, Header, Relay};
+use super::{Controller, Header, Prefix, Relay};
 use crate::services::agy_acp::Launch;
 use crate::services::agy_acp::plan::RecordedStdio;
 #[cfg(unix)]
@@ -40,6 +40,12 @@ pub(crate) struct Spec {
     cwd: PathBuf,
     env: Vec<(String, String)>,
     unset_env: Vec<String>,
+}
+
+impl Spec {
+    pub(crate) fn recorded(&self) -> bool {
+        Prefix::header(&self.dir, self.header.log_id).is_ok_and(|header| header == self.header)
+    }
 }
 
 #[derive(Debug)]
@@ -276,7 +282,7 @@ impl RelayLaunch {
             return Err(invalid("relay source belongs to another runtime"));
         }
         let spec: Spec = serde_json::from_reader(open_private(&base.join(SPEC))?)?;
-        let header = super::Prefix::header(&dir, id)?;
+        let header = Prefix::header(&dir, id)?;
         let differing = [
             ("header", header != spec.header),
             ("dir", spec.dir != dir),
@@ -406,6 +412,14 @@ fn resolved_env(provider: &Launch) -> Vec<(String, String)> {
     resolved.chain(provider.env.iter().cloned()).collect()
 }
 
+#[cfg(unix)]
+fn record_child(base: &Path, group: u32) -> io::Result<()> {
+    let child = (group, unsafe { libc::getsid(0) });
+    let mut file = create_private(&base.join(super::CHILD), false)?;
+    file.write_all(&serde_json::to_vec(&child)?)?;
+    file.sync_all()
+}
+
 pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) -> io::Result<()> {
     let base = spec_path
         .parent()
@@ -469,7 +483,14 @@ pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) 
     }
     #[cfg(unix)]
     match command.spawn_reaping() {
-        Ok(child) => relay.run_reaping(child).await,
+        Ok(child) => {
+            let recorded = record_child(base, child.id());
+            if recorded.is_err() {
+                relay.state.with(|state| Ok(state.retire())).await?;
+            }
+            let ended = relay.run_reaping(child).await;
+            recorded.and(ended)
+        }
         Err(error) => relay.fail_before_spawn(error).await,
     }
 }

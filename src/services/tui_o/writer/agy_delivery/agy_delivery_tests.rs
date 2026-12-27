@@ -4432,6 +4432,11 @@ mod pending {
     }
 
     #[test]
+    fn recorded_launch_survives_lost_projection_pg() {
+        pending_recovery_case(1);
+    }
+
+    #[test]
     fn restart_bound_record_without_live_relay_process_preserves_and_recovers_input_pg() {
         pending_recovery_case(5);
     }
@@ -4480,7 +4485,10 @@ mod pending {
         use crate::services::agy_acp::relay::{Prefix, launch::serve, retire_quiet};
         use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
         let channel = owner.channel_id.parse::<u64>().unwrap();
-        let gate = Arc::new(OwnershipGate::default());
+        let gate = match case {
+            1 => crate::services::tui_o::ownership::gate("antigravity"),
+            _ => Arc::new(OwnershipGate::default()),
+        };
         let epoch = gate.acquired();
         let identity = SessionIdentityKind::DiscordChannel;
         let wire = Wire::default();
@@ -4784,6 +4792,116 @@ IFS= read -r stop
                     notice.content
                 );
             }
+            await_within(running, WAIT_CAP).await.unwrap().unwrap();
+            return;
+        }
+        if case == 1 {
+            use crate::services::tui_o::{channel_policy::BootChannels, cutover};
+            let config = serde_json::from_value(serde_json::json!({
+                "server": {},
+                "agents": [{"id": "fixture", "name": "Fixture", "channels": {
+                    "antigravity": {"id": owner.channel_id, "runtime": "tui"}
+                }}],
+                "tui_o": {"writer": {"channels": [channel], "all_tui": false}}
+            }))
+            .unwrap();
+            let _home =
+                cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+            record_custody_scan(root, [channel]);
+            let (old, running) = start(prepare());
+            drop(old.attach(WAIT_CAP).await.unwrap());
+            let (created, reached) = tokio::sync::oneshot::channel();
+            let (stopped, resume) = std::sync::mpsc::channel();
+            let mut created = Some(created);
+            core.world().crash = true;
+            core.world().on_create = Some(Box::new(move |_| {
+                let _ = created.take().unwrap().send(());
+                let _ = resume.recv_timeout(WAIT_CAP);
+            }));
+            tokio::select! {
+                biased;
+                early = deliver(old.clone(), first, None, false, WAIT_CAP) => {
+                    panic!("the launch outlived its server: {}", early.is_ok())
+                }
+                at = reached => at.unwrap(),
+            }
+            stopped.send(()).unwrap();
+            let transition = Transition {
+                locks: SessionTransitionLocks::default(),
+                token: owner.discord_token_hash.clone(),
+            };
+            let recover = || {
+                boot_recovery::recover_pending(
+                    boot_recovery::RecoveryScope {
+                        root,
+                        pool,
+                        provider: &ProviderKind::Antigravity,
+                        token_hash: &owner.discord_token_hash,
+                    },
+                    None,
+                    std::future::ready(Some(recovery_tests::share(&wire))),
+                    &Delivery,
+                    &Settled,
+                    (
+                        |channel| {
+                            let open = unfinished(root, channel).unwrap().into_iter();
+                            let turn = open.filter(|turn| !turn.sealed).last();
+                            std::future::ready(Ok(turn.map(|turn| boot_recovery::RecoveryTurn {
+                                lease: turn.lease,
+                                execution: turn.execution,
+                                cancel: None,
+                                restarted: true,
+                            })))
+                        },
+                        |_| std::future::ready(Ok(false)),
+                    ),
+                    |channel| {
+                        UnplacedLease::try_acquire(&transition, ChannelId::new(channel))
+                            .map(Some)
+                            .map_err(|busy| format!("{busy:?}"))
+                    },
+                )
+            };
+            while !core.world().down {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            recover().await;
+            assert_eq!(stored(pool, owner).await.state, HostedState::Pending);
+            assert_eq!(unfinished(root, channel).unwrap().len(), 1);
+            core.world().down = false;
+            let recovered = async {
+                while !unfinished(root, channel).unwrap().is_empty() {
+                    recover().await;
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            await_within(recovered, WAIT_CAP).await;
+            let bound = stored(pool, owner).await;
+            assert_eq!(bound.state, HostedState::Bound);
+            assert_eq!(bound.execution_nonce, old.plan().nonce());
+            let source = old.cancel_source().unwrap();
+            let ar = root.join("ar");
+            let reopen = RelayLaunch::reopen(&ar, old.plan().clone(), &source, &provider).unwrap();
+            let retry = key(first.key.id.get());
+            let plan = deliver(Arc::new(reopen), retry, None, true, WAIT_CAP)
+                .await
+                .unwrap();
+            assert_eq!(plan.done_body(), Some("initial"));
+            let effects = Effects::default();
+            assert!(
+                finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, &effects)
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(core.world().sessions.len(), 1);
+            assert_eq!(
+                contents(&wire)
+                    .iter()
+                    .filter(|text| *text == "initial")
+                    .count(),
+                1
+            );
+            end(&old).await;
             await_within(running, WAIT_CAP).await.unwrap().unwrap();
             return;
         }

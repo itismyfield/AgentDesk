@@ -307,6 +307,32 @@ pub(in crate::services::agy_acp) fn sealed_quiet(prefix: Prefix, end: u64) -> io
     inactive(prefix, end, false, true, |_| {})
 }
 
+pub(in crate::services::agy_acp) fn ended(
+    relay: &Path,
+    mut prefix: Prefix,
+    end: u64,
+) -> io::Result<bool> {
+    let (mut sealed, mut accepted) = (false, false);
+    while let Some(entry) = prefix.next_until(end)? {
+        sealed = matches!(entry.record, Record::Seal);
+        accepted |= matches!(entry.record, Record::Accepted { .. });
+    }
+    if sealed {
+        return Ok(true);
+    }
+    #[cfg(windows)]
+    let _ = relay;
+    #[cfg(unix)]
+    match super::journal::open_private(&relay.with_file_name(super::CHILD)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        child => {
+            let (group, session) = serde_json::from_reader(child?)?;
+            return crate::services::process::tree::end_group(group, session);
+        }
+    }
+    Ok(!accepted)
+}
+
 pub(super) fn sealed_unadmitted(prefix: Prefix, end: u64) -> io::Result<bool> {
     inactive(prefix, end, true, true, |_| {})
 }

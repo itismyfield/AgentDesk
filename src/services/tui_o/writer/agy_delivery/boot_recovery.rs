@@ -30,7 +30,7 @@ pub async fn bound_executions(
     scope: &RecoveryScope<'_>,
 ) -> Result<Vec<(u64, uuid::Uuid)>, sqlx::Error> {
     let node = crate::config::session_hosts::local_node();
-    let records = local_records(scope, node.as_deref(), None).await?;
+    let records = local_records(scope, HostedState::Bound, node.as_deref(), None).await?;
     Ok(records
         .iter()
         .filter_map(|(record, _)| {
@@ -44,14 +44,15 @@ pub async fn bound_executions(
 
 async fn local_records(
     scope: &RecoveryScope<'_>,
+    state: HostedState,
     node: Option<&str>,
     only: Option<u64>,
 ) -> Result<Vec<(HostedExecution, Value)>, sqlx::Error> {
     let rows = sqlx::query_as::<_, (String, Value)>(
         "SELECT channel_id, hosted_execution FROM sessions WHERE provider=$1 AND identity_kind='discord_channel'
          AND discord_token_hash=$2 AND channel_id IS NOT NULL AND instance_id=$3 AND ($4::text IS NULL OR channel_id=$4)
-         AND hosted_execution->>'state'='bound' AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL",
-    ).bind(scope.provider.as_str()).bind(scope.token_hash).bind(node).bind(only.map(|id| id.to_string())).fetch_all(scope.pool).await?;
+         AND hosted_execution->'state'=$5 AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL",
+    ).bind(scope.provider.as_str()).bind(scope.token_hash).bind(node).bind(only.map(|id| id.to_string())).bind(sqlx::types::Json(state)).fetch_all(scope.pool).await?;
     Ok(rows
         .into_iter()
         .filter_map(|(channel, raw)| match HostedRecord::decode(Some(&raw)) {
@@ -200,8 +201,15 @@ where
         return settled;
     };
     let node = crate::config::session_hosts::local_node();
+    take_over_pending(
+        &scope,
+        (&snapshot, node.as_deref(), only),
+        (&gate, epoch),
+        (&mailbox_active, &permit),
+    )
+    .await;
     let records = checked(
-        local_records(&scope, node.as_deref(), only).await,
+        local_records(&scope, HostedState::Bound, node.as_deref(), only).await,
         only,
         "agy recorded rows could not be read",
     )
@@ -447,6 +455,54 @@ where
     settled
 }
 
+async fn take_over_pending<M>(
+    scope: &RecoveryScope<'_>,
+    (snapshot, node, only): (&BootChannels, Option<&str>, Option<u64>),
+    (gate, epoch): (&Arc<crate::services::tui_o::ownership::OwnershipGate>, u64),
+    (mailbox_active, permit): (
+        &(impl Fn(u64) -> M + Sync),
+        &(impl Fn(u64) -> Result<Option<BootHost>, String> + Sync),
+    ),
+) where
+    M: Future<Output = Result<bool, String>> + Send,
+{
+    let records = checked(
+        local_records(scope, HostedState::Pending, node, only).await,
+        only,
+        "unbound recorded launches could not be read",
+    )
+    .unwrap_or_default();
+    for (record, _) in records {
+        let Some((channel, ..)) = relay_source(&record) else {
+            continue;
+        };
+        if *scope.provider == ProviderKind::Antigravity
+            && !selected_destination(snapshot, channel).await
+        {
+            continue;
+        }
+        let pending = record.clone();
+        let live = tokio::task::spawn_blocking(move || {
+            crate::services::hosted_launch::relay_inactive(&pending).is_ok_and(|ended| !ended)
+        });
+        if !live.await.unwrap_or(false) {
+            continue;
+        }
+        let Ok(Some(host)) = permit(channel) else {
+            continue;
+        };
+        if !matches!(mailbox_active(channel).await, Ok(false)) {
+            continue;
+        }
+        let resolved = super::producer::resolve_pending(scope.pool, record, (gate, epoch), host);
+        checked(
+            resolved.await,
+            Some(channel),
+            "recorded launch still waits for its evidence",
+        );
+    }
+}
+
 pub async fn stop_autonomous(
     scope: &RecoveryScope<'_>,
     channel: u64,
@@ -455,7 +511,7 @@ pub async fn stop_autonomous(
         return Ok(Some(stopped));
     }
     let node = crate::config::session_hosts::local_node();
-    let records = local_records(scope, node.as_deref(), Some(channel))
+    let records = local_records(scope, HostedState::Bound, node.as_deref(), Some(channel))
         .await
         .map_err(|error| error.to_string())?;
     let Some((_, log_id, dir)) = records.first().and_then(|(r, _)| relay_source(r)) else {
@@ -707,9 +763,8 @@ where
         let Some(host) = permit(channel)? else {
             return Ok(());
         };
-        if !super::producer::retire_unadmitted_pending(scope.pool, *record, (gate, epoch), host)
-            .await?
-        {
+        let resolved = super::producer::resolve_pending(scope.pool, *record, (gate, epoch), host);
+        if resolved.await? != HostedState::Retired {
             return Ok(());
         }
         resolved_source = Some(source);

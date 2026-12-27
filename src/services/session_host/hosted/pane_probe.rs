@@ -72,43 +72,11 @@ fn started_before(stamp: &ProcessStamp, boot: StartIdentity) -> bool {
 
 pub(crate) struct HostOs;
 
-#[cfg(unix)]
-fn process_parents() -> Result<std::collections::HashMap<u32, u32>, RestoreUnverified> {
-    use crate::services::process;
-    use std::process::{Command, Stdio};
-    let unreadable = RestoreUnverified::ProcessUnreadable;
-    let mut command = Command::new("/bin/ps");
-    command
-        .args(["-eo", "pid=,ppid="])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    process::configure_child_process_group(&mut command);
-    let child = command.spawn().map_err(|_| unreadable)?;
-    let output =
-        process::wait_with_output_timeout(child, Duration::from_secs(2), "session children")
-            .map_err(|_| unreadable)?;
-    if !output.status.success() || output.stdout.len() > 4 * 1024 * 1024 {
-        return Err(unreadable);
-    }
-    let processes = std::str::from_utf8(&output.stdout).map_err(|_| unreadable)?;
-    let mut parents = std::collections::HashMap::new();
-    for line in processes.lines() {
-        let mut fields = line.split_whitespace().map(str::parse::<u32>);
-        let (Some(Ok(pid)), Some(Ok(parent)), None) = (fields.next(), fields.next(), fields.next())
-        else {
-            return Err(unreadable);
-        };
-        if parents.insert(pid, parent).is_some() {
-            return Err(unreadable);
-        }
-    }
-    Ok(parents)
-}
-
 impl ProcessOs for HostOs {
     #[cfg(unix)]
     fn has_children(&self, pid: u32) -> Result<bool, RestoreUnverified> {
-        let parents = process_parents()?;
+        let parents = crate::services::process::tree::parents()
+            .map_err(|_| RestoreUnverified::ProcessUnreadable)?;
         if !parents.contains_key(&pid) {
             return Err(RestoreUnverified::ProcessUnreadable);
         }

@@ -640,6 +640,45 @@ os._exit(0)"#;
         }).await.unwrap();
     }
 
+    #[test]
+    fn host_hangup_ends_recorded_tools_before_the_seal() {
+        const CHILD: &str = "ADK_RECORDED_HANGUP_CHILD";
+        let name = concat!(
+            module_path!(),
+            "::host_hangup_ends_recorded_tools_before_the_seal"
+        )
+        .split_once("::")
+        .unwrap()
+        .1;
+        if std::env::var_os(CHILD).is_none() {
+            run_with_fake_agy(name, CHILD, &[]);
+            return;
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let tmp = tempfile::tempdir_in("/tmp").unwrap();
+            let (dir, id) = (tmp.path().join("episode"), header());
+            let script = "sleep 600 >/dev/null & echo $! > tool; while read -r line; do :; done";
+            let relay = start(&dir, &id, script);
+            let client = Controller::attach(&dir, &id).await.unwrap();
+            let tool = super::pid_file(&dir, "tool");
+            assert_eq!(unsafe { libc::raise(libc::SIGHUP) }, 0);
+            tokio::time::timeout(WAIT_CAP, relay)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            drop(client);
+            assert!(!super::alive(tool));
+            let end = Prefix::open(&dir, &id).unwrap().durable_end().unwrap();
+            let last = rows(&dir, &id, end).pop().unwrap();
+            assert!(matches!(last.record, Record::Seal));
+        });
+    }
+
     #[tokio::test]
     async fn complete_stdout_bytes_without_sync_never_enter_the_frontier() {
         tokio::time::timeout(WAIT_CAP, async {

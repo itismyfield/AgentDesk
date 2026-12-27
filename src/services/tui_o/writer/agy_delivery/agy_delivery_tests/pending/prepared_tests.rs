@@ -1,13 +1,17 @@
 use super::super::*;
 use super::*;
 use crate::config::session_hosts::force_config_for_test;
-use crate::services::agy_acp::relay::{Prefix, Record, launch::serve, steering_tests};
+use crate::services::agy_acp::lifecycle_tests::{alive, pid_file};
+use crate::services::agy_acp::relay::{
+    Prefix, Record, launch::serve, retire_quiet, steering_tests,
+};
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
 use crate::services::provider::ProviderKind;
 use crate::services::provider_cli::ProviderExecutionContext;
-use crate::services::session_host::registry::session_core_rig_tests::boot_config;
+use crate::services::session_host::registry::session_core_rig_tests::{World, boot_config};
 use crate::services::tui_o::store::agy_delivery::survey;
 use std::os::unix::fs::PermissionsExt;
+use tokio::task::AbortHandle;
 
 const CHANNEL: u64 = 1_479_671_299_176_000_000;
 
@@ -30,6 +34,8 @@ done_with 3
 case "$line" in
   *asks-later*) printf '{"jsonrpc":"2.0","id":"late","method":"session/request_permission","params":{"sessionId":"%s","options":[{"kind":"allow_once","optionId":"once"}]}}\n' "$sid" ;;
   *talks-later*) say 'on its own' ;;
+  *leaves-tool*) sleep 600 >/dev/null 2>&1 & echo $! > "${0%/*}/tool.pid" ;;
+  *detaches-tool*) python3 -c 'import os, time; os.setsid(); time.sleep(600)' >/dev/null 2>&1 & echo $! > "${0%/*}/tool.pid" ;;
 esac
 while IFS= read -r line; do
   case "$line" in
@@ -48,6 +54,7 @@ struct Rig {
     epoch: u64,
     transition: Transition,
     wire: Wire,
+    world: Arc<Mutex<World>>,
 }
 
 impl Rig {
@@ -158,9 +165,19 @@ impl Rig {
     }
 }
 
-struct Log(PathBuf, crate::services::agy_acp::relay::Header);
+struct Log(
+    PathBuf,
+    crate::services::agy_acp::relay::Header,
+    AbortHandle,
+);
 
 impl Log {
+    async fn stopped(&self) {
+        while !self.2.is_finished() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     fn starts(&self, pick: impl Fn(&Record) -> bool) -> Vec<u64> {
         let mut prefix = Prefix::open(&self.0, &self.1).unwrap();
         let end = prefix.durable_end().unwrap();
@@ -240,6 +257,7 @@ fn after_a_settled_turn(first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
                     token: owner.discord_token_hash.clone(),
                 },
                 wire: Wire::default(),
+                world: core.shared_world(),
                 pool,
                 root: root.clone(),
                 owner,
@@ -281,7 +299,11 @@ fn after_a_settled_turn(first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
             rig.deliver(&request, placement, CHANNEL + 10).await;
             assert_eq!(rig.texts(), ["initial"]);
             record_custody_scan(&root, [CHANNEL]);
-            let log = Log(launch.dir().to_owned(), launch.header().clone());
+            let log = Log(
+                launch.dir().to_owned(),
+                launch.header().clone(),
+                running.abort_handle(),
+            );
             check(&rig, log).await;
             assert_eq!(core.world().sessions.len(), 1);
             running.abort();
@@ -299,6 +321,37 @@ fn agy_first_input_after_retired_host_reaches_acp_once_pg() {
         rig.deliver(&request, placement, CHANNEL + 11).await;
         assert_eq!(rig.texts(), ["initial", "delivered"]);
         assert_eq!(log.sent().1, 2);
+    });
+}
+
+#[test]
+fn recorded_close_requires_owned_children_gone_pg() {
+    after_a_settled_turn("leaves-tool", async |rig: &Rig, log: Log| {
+        let tool = pid_file(&rig.root, "tool.pid");
+        log.2.abort();
+        log.stopped().await;
+        rig.world.lock().unwrap().sessions[0].end(None);
+        assert!(alive(tool));
+        let placement = rig.prepare(&rig.request("followup")).await.unwrap();
+        assert!(!placement.reattach && !alive(tool));
+    });
+    after_a_settled_turn("detaches-tool", async |rig: &Rig, log: Log| {
+        let tool = pid_file(&rig.root, "tool.pid");
+        while unsafe { libc::getsid(tool as i32) } != tool as i32 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        loop {
+            let end = Prefix::open(&log.0, &log.1).unwrap().durable_end().unwrap();
+            if retire_quiet(&log.0, log.1.clone(), end).await.unwrap() {
+                break;
+            }
+        }
+        log.stopped().await;
+        assert!(!alive(tool));
+        assert!(
+            !log.starts(|record| matches!(record, Record::Seal))
+                .is_empty()
+        );
     });
 }
 

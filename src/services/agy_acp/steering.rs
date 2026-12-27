@@ -13,6 +13,13 @@ pub async fn input_fence(tx: &mut PgConnection, channel_id: &str) -> Result<(), 
     Ok(())
 }
 
+pub async fn steered_channel(tx: &mut PgConnection, channel_id: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agy_acp_steering WHERE channel_id=$1)")
+        .bind(channel_id)
+        .fetch_one(tx)
+        .await
+}
+
 mod recorded {
     use super::*;
     use crate::services::agy_acp::relay::Header;

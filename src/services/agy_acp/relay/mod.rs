@@ -42,16 +42,18 @@ use crate::services::process::child_group::EXIT_DRAIN;
 use crate::services::process::child_group::UnreapedChild;
 #[cfg(unix)]
 use crate::services::process::reaping::ReapingChild;
+#[cfg(unix)]
+use crate::services::process::tree::{self, Detached};
 
 pub(crate) use cancel::CancelExecution;
-pub(super) use idle::sealed_quiet;
+pub(super) use idle::{ended, sealed_quiet};
 pub use journal::{
     Action, Direction, Entry, FORMAT_VERSION, Header, LOG, Prefix, Record, SOCKET, Span,
 };
 pub(crate) use steering::{SteerRequest, Steered, observe_steering_at_barrier, steering_outcome};
 pub use transport::Controller;
 pub(crate) use transport::{
-    cancel_execution, fence_steering, retire_idle, retire_quiet, submit_steering,
+    cancel_execution, close, fence_steering, retire_idle, retire_quiet, submit_steering,
 };
 
 use journal::{Journal, invalid};
@@ -369,6 +371,8 @@ impl RelayChild {
 const SPAWN_FAILED: &str = "spawn_failed";
 #[cfg(unix)]
 const GROUP_EXIT: Duration = Duration::from_secs(10);
+#[cfg(unix)]
+const CHILD: &str = "child.json";
 
 fn seal_spawn_failure(log: &mut Journal) -> io::Result<()> {
     log.append(&Record::Intent {
@@ -656,27 +660,40 @@ async fn reap(
     progress: watch::Receiver<Progress>,
 ) -> io::Result<(ExitStatus, bool)> {
     use tokio::signal::unix::{SignalKind, signal};
-    let group = UnreapedChild::new(child.pid()?, matches!(child, RelayChild::Std(_)));
+    let pid = child.pid()?;
+    let group = UnreapedChild::new(pid, matches!(child, RelayChild::Std(_)));
     let mut child_exit = signal(SignalKind::child())?;
+    let mut hangup = signal(SignalKind::hangup())?;
+    let mut terminate = signal(SignalKind::terminate())?;
     let (ended, drain) = tokio::select! {
         biased;
         result = await_exit(&group, &mut child_exit) => { result?; (true, false) }
         result = wait_retirement(shared, progress) => { result?; (false, false) }
+        _ = hangup.recv() => (false, false),
+        _ = terminate.recv() => (false, false),
         closed = stdout_eof => (false, closed.is_ok()),
     };
-    shared
+    let grace = shared
         .with(move |s| {
             if drain {
                 s.stdout_closed = true;
             } else {
                 s.progress.send_modify(|p| p.retiring = true);
             }
-            Ok(())
+            Ok(s.idle.dialect().exit_grace())
         })
         .await?;
-    let grace = Duration::from_millis(200);
+    let tools = match ended {
+        true => Ok(Vec::new()),
+        false => tokio::task::spawn_blocking(move || tree::detached(pid)).await?,
+    };
     let deadline = Instant::now() + grace;
     let signalled = !ended && !group.exited()? && group.signal_group(false)?;
+    let signal_tools = |force| {
+        let tools = tools.iter().flatten();
+        tools.filter(|tool| tool.signal(force)).count() != 0
+    };
+    let detached = signal_tools(false);
     if !ended {
         match tokio::time::timeout_at(deadline, await_exit(&group, &mut child_exit)).await {
             Ok(result) => result?,
@@ -694,11 +711,13 @@ async fn reap(
     } else {
         group.signal_orphans(false)?
     };
-    if remaining {
+    if remaining || detached {
         sleep_until(deadline).await;
         group.signal_orphans(true)?;
+        signal_tools(true);
     }
-    Ok((status, vanished(|| group.has_orphans()).await?))
+    let left = || Ok(group.has_orphans()? || tools.iter().flatten().any(Detached::runs));
+    Ok((status, vanished(left).await? && tools.is_ok()))
 }
 
 #[cfg(unix)]

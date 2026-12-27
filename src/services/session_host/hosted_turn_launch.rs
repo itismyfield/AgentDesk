@@ -6,6 +6,7 @@ use sqlx::PgPool;
 use tokio::runtime::Handle;
 
 use super::event_stream::{FirstInput, FirstSubmitOutcome};
+use super::hosted::transport::socket_witness;
 use super::hosted_run::{HostedRun, taken, typed, unclear};
 use super::registry::{self, CoreExecution, core_host, end_session, live_process};
 use super::thread_host::{end_switch, hosted_parent, switch_resume, switching};
@@ -48,8 +49,8 @@ use crate::services::discord::runtime_store::channel_prefs::end_terminal_move;
 use crate::services::hosted_launch::RecordedRelay;
 use crate::services::hosted_launch::{
     ChildLaunchPlan, HostedLaunchEndpoint, HostedLaunchError, HostedLaunchOutcome,
-    HostedLaunchRequest, Prepare, Reserved, ResumePreparation, Start, reserve_alone, retire::Scope,
-    retire_own_pending, retire_unsent, unplaced::launch_in_flight,
+    HostedLaunchRequest, Prepare, Reserved, ResumePreparation, Start, relay_inactive, relay_spec,
+    reserve_alone, retire::Scope, retire_own_pending, retire_unsent, unplaced::launch_in_flight,
 };
 use crate::services::platform::merged_runtime_path;
 use crate::services::provider::{CancelToken, ProviderKind, cancel_requested};
@@ -361,9 +362,8 @@ impl<'a> Place<'a> {
         });
         let create = || {
             if let Some(relay) = &self.relay {
-                let witness =
-                    super::hosted::transport::socket_witness(Path::new(&self.endpoint.socket_addr))
-                        .map_err(|e| format!("{e:?}"))?;
+                let witness = socket_witness(Path::new(&self.endpoint.socket_addr))
+                    .map_err(|e| format!("{e:?}"))?;
                 relay.admit(CreateView {
                     endpoint: self.endpoint,
                     label: &self.owner.logical_key,
@@ -401,35 +401,90 @@ impl<'a> Place<'a> {
         let HostedLookup::Found(row) = self.runtime.block_on(load(self.pool, self.owner)) else {
             return unclear(format!("session {handle}: its row is unreadable"));
         };
+        match self.record_evidence(&row, &nonce, (handle, process)) {
+            Ok(location) => Ok(HostedLaunchOutcome::Launched {
+                execution_nonce: nonce,
+                location,
+            }),
+            Err(why) => unclear(why),
+        }
+    }
+
+    fn record_evidence(
+        &self,
+        row: &HostedObservation,
+        nonce: &str,
+        (handle, process): (String, ProcessStamp),
+    ) -> Result<HostedLocation, String> {
         let location = self.location(handle);
         let expected = ExpectedExecution {
             binding_provider: self.owner.provider.clone(),
-            binding_nonce: nonce.clone(),
+            binding_nonce: nonce.to_owned(),
             root: process.clone(),
             provider_process: process,
             provenance: "created by this launch".into(),
         };
         let at = location.clone();
-        let recorded = record_launch_evidence_pg(self.pool, &row, self.owner, &nonce, at, expected);
-        let recorded = self.runtime.block_on(recorded);
-        if recorded != Ok(HostedCasOutcome::Written) {
-            return unclear(format!(
-                "session {} not recorded: {recorded:?}",
+        let recorded = record_launch_evidence_pg(self.pool, row, self.owner, nonce, at, expected);
+        match self.runtime.block_on(recorded) {
+            Ok(HostedCasOutcome::Written) => Ok(location),
+            other => Err(format!(
+                "session {} not recorded: {other:?}",
                 location.pane_id
-            ));
+            )),
         }
-        Ok(HostedLaunchOutcome::Launched {
-            execution_nonce: nonce,
-            location,
-        })
     }
 
-    pub(crate) fn settle_pending(&self, record: &HostedExecution) -> Result<(), String> {
+    pub(crate) fn settle_pending(
+        &self,
+        record: &HostedExecution,
+        quiet: Result<(), String>,
+    ) -> Result<HostedState, String> {
         self.validate_target(record)?;
-        if !crate::services::hosted_launch::relay_inactive(record).map_err(|e| e.to_string())?
-            || self.earlier(record)?.is_some()
+        if !relay_inactive(record).map_err(|error| error.to_string())? {
+            return self.verify_resident(record).map(|()| HostedState::Pending);
+        }
+        quiet?;
+        match self.earlier(record)? {
+            None => Ok(HostedState::Retired),
+            Some(_) => Err("the recorded execution still holds its channel".into()),
+        }
+    }
+
+    fn verify_resident(&self, record: &HostedExecution) -> Result<(), String> {
+        let nonce = &record.execution_nonce;
+        let held = |why: &str| format!("recorded launch {nonce} still holds its channel: {why}");
+        if launch_in_flight(nonce) {
+            return Err(held("it is still being created"));
+        }
+        let host = self.host()?;
+        let server =
+            || socket_witness(Path::new(&self.endpoint.socket_addr)).map_err(|e| format!("{e:?}"));
+        let witness = server()?;
+        let handle = host
+            .find_by_idempotency_key(nonce)
+            .map_err(|error| held(&format!("{error:?}")))?
+            .ok_or_else(|| held("no session carries its key"))?
+            .handle;
+        let session = HostSessionRef {
+            kind: self.kind,
+            name: &handle,
+        };
+        let process = live_process(&*host, session)
+            .map_err(|error| held(&format!("{error:?}")))?
+            .ok_or_else(|| held("its program ended"))?;
+        let placed = record.location.as_ref();
+        let expected = record.expected.as_ref();
+        if placed.is_some_and(|at| at.pane_id != handle)
+            || expected.is_some_and(|expected| expected.root != process)
+            || !relay_spec(record).is_some_and(|spec| spec.recorded())
+            || server()? != witness
         {
-            return Err("agy recorded execution still holds its channel".into());
+            return Err(held("its evidence differs"));
+        }
+        let row = self.row(record)?;
+        if placed.is_none() {
+            self.record_evidence(&row, nonce, (handle, process))?;
         }
         Ok(())
     }

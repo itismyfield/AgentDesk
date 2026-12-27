@@ -294,6 +294,20 @@ async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn http_cancel_reaches_disconnected_live_acp_pg() {
+    recorded_cancel_case(crate::services::provider::ProviderKind::Antigravity).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn recorded_stop_after_restart_uses_current_execution_pg() {
+    use crate::services::provider::ProviderKind;
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        recorded_cancel_case(provider).await;
+    }
+}
+
+#[cfg(unix)]
+async fn recorded_cancel_case(provider: crate::services::provider::ProviderKind) {
     use crate::db::dispatched_sessions::hosted_execution::{
         ExpectedExecution, HostedExecution, HostedLocation, HostedOwner, HostedState, ProcessStamp,
         SourceRef,
@@ -302,7 +316,6 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     use crate::services::agy_acp::relay::{
         Action, Controller, Direction, Header, Prefix, Record, Relay, output,
     };
-    use crate::services::provider::ProviderKind;
     use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
     use crate::services::tui_o::store::agy_delivery::TurnKey;
     use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
@@ -419,7 +432,8 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     let channel = ChannelId::new(5_176_439);
     let message = 9_439;
     let node = "acp-holder";
-    let key = "host:AgentDesk-antigravity-5176439";
+    let key = format!("host:AgentDesk-{}-5176439", provider.as_str());
+    let key = key.as_str();
     let token = "discord_0123456789abcdef";
     let channel_text = channel.get().to_string();
     let mut id = Header::new(channel.get(), Uuid::new_v4(), "cancel-fixture".into());
@@ -450,7 +464,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     prompt(&mut controller, &dir, &id, first, 1, conversation).await;
 
     let owner = HostedOwner {
-        provider: "antigravity".into(),
+        provider: provider.as_str().into(),
         discord_token_hash: token.into(),
         channel_id: channel_text.clone(),
         logical_key: key.into(),
@@ -477,7 +491,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         pane_id: "pane".into(),
     });
     record.expected = Some(ExpectedExecution {
-        binding_provider: "antigravity".into(),
+        binding_provider: provider.as_str().into(),
         binding_nonce: nonce,
         root: process.clone(),
         provider_process: process,
@@ -486,7 +500,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     sqlx::query(
         "INSERT INTO sessions (session_key, channel_id, provider, identity_kind,
                   discord_token_hash, instance_id, status, last_heartbeat, hosted_execution, active_turn_nonce)
-                 VALUES ($1, $2, 'antigravity', 'discord_channel', $3, $4, 'disconnected',
+                 VALUES ($1, $2, $7, 'discord_channel', $3, $4, 'disconnected',
                          NOW() - INTERVAL '7 hours', $5, $6)",
     )
     .bind(key)
@@ -495,6 +509,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     .bind(node)
     .bind(json!(record))
     .bind(first.nonce.to_string())
+    .bind(provider.as_str())
     .execute(&pool)
     .await
     .unwrap();
@@ -504,7 +519,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         &registry,
         &[channel.get()],
         Some(pool.clone()),
-        crate::services::provider::ProviderKind::Antigravity,
+        provider.clone(),
     )
     .await;
     let mailbox = shared.mailbox(channel);
@@ -517,9 +532,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         std::time::Instant::now(),
     );
     let persistence = adk_discord::services::discord::queue_dispatch::persistence_context(
-        &shared,
-        &crate::services::provider::ProviderKind::Antigravity,
-        channel,
+        &shared, &provider, channel,
     );
     crate::services::turn_orchestrator::test_support::admit_v2_fixture(
         &mailbox,
@@ -688,7 +701,6 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         ("turn_active".into(), Some(second.nonce.to_string()))
     );
 
-    let provider = ProviderKind::Antigravity;
     let _hosts = crate::config::session_hosts::force_for_test(Some(node), &[]);
     let mut restarted = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let fixture = Arc::get_mut(&mut restarted).unwrap();
@@ -744,33 +756,41 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     assert_eq!(kept, journal);
     assert!(restarted.mailbox_peek(channel).is_none());
 
-    let fourth = TurnKey {
-        id: NonZeroU64::new(message + 4).unwrap(),
-        nonce: Uuid::new_v4(),
-        ..first
-    };
-    let mut controller = Controller::attach(&dir, &id).await.unwrap();
-    prompt(&mut controller, &dir, &id, fourth, 4, conversation).await;
-    drop(controller);
-    sqlx::query(
-        "UPDATE sessions SET status='disconnected', active_turn_nonce=$2 WHERE session_key=$1",
-    )
-    .bind(key)
-    .bind(fourth.nonce.to_string())
-    .execute(&pool)
-    .await
-    .unwrap();
-    crate::db::global_stop::stop(&pool, None).await.unwrap();
-    restarted
-        .restart
-        .reconcile_done
-        .store(true, std::sync::atomic::Ordering::Release);
-    let follow = adk_discord::services::discord::global_stop::follow(&restarted);
-    let follower = tokio::spawn(
-        crate::services::discord::internal_api::with_scoped_for_tests(address.port(), None, follow),
-    );
-    wait_for_cancelled(&dir, &id, fourth).await;
-    follower.abort();
+    let mut stops = 3;
+    if provider == crate::services::provider::ProviderKind::Antigravity {
+        stops += 1;
+        let fourth = TurnKey {
+            id: NonZeroU64::new(message + 4).unwrap(),
+            nonce: Uuid::new_v4(),
+            ..first
+        };
+        let mut controller = Controller::attach(&dir, &id).await.unwrap();
+        prompt(&mut controller, &dir, &id, fourth, 4, conversation).await;
+        drop(controller);
+        sqlx::query(
+            "UPDATE sessions SET status='disconnected', active_turn_nonce=$2 WHERE session_key=$1",
+        )
+        .bind(key)
+        .bind(fourth.nonce.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        crate::db::global_stop::stop(&pool, None).await.unwrap();
+        restarted
+            .restart
+            .reconcile_done
+            .store(true, std::sync::atomic::Ordering::Release);
+        let follow = adk_discord::services::discord::global_stop::follow(&restarted);
+        let follower = tokio::spawn(
+            crate::services::discord::internal_api::with_scoped_for_tests(
+                address.port(),
+                None,
+                follow,
+            ),
+        );
+        wait_for_cancelled(&dir, &id, fourth).await;
+        follower.abort();
+    }
 
     let received = std::fs::read_to_string(log).unwrap();
     let cancels = received
@@ -780,7 +800,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         .collect::<Vec<_>>();
     let cancelled =
         json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":conversation}});
-    assert_eq!(cancels, vec![cancelled; 4]);
+    assert_eq!(cancels, vec![cancelled; stops]);
     let survivors = mailbox
         .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.clone()))
         .await
