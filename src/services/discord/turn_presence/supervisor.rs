@@ -522,7 +522,7 @@ impl<E: Effects> Supervisor<E> {
         if reading.observed.activity == Activity::Idle
             && let Some((from, _)) = compact.filter(|kept| reading.source() == Some(&*kept.1))
             && let Some(watch) = &reading.watch
-            && let Some(end) = lock(watch).facts().and_then(|f| f.compact_end(from))
+            && let Some(end) = lock(watch).compact_end(from)
             && lock(presence).compact.take().is_some()
         {
             actions.insert(0, Action::Notice(end.into()));
