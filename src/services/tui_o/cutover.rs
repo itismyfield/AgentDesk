@@ -60,8 +60,7 @@ fn owned_channels() -> Vec<(u64, RuntimeHandoffKind)> {
             return Vec::new();
         };
         let owned = |channel: u64| Some((channel, owned_in(snapshot, channel)?));
-        let channels = snapshot.output_channels();
-        channels.into_iter().filter_map(owned).collect()
+        snapshot.output_channels().into_iter().filter_map(owned).collect()
     })
 }
 
