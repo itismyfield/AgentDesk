@@ -532,22 +532,11 @@ mod restart_lifecycle_characterization_tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct RuntimeRootIsolationGuard {
-        _env: crate::config::TestEnvVarGuard,
-    }
+    struct ResetProcessGeneration;
 
-    impl Drop for RuntimeRootIsolationGuard {
+    impl Drop for ResetProcessGeneration {
         fn drop(&mut self) {
             runtime_store::set_process_generation_for_tests(None);
-        }
-    }
-
-    fn isolate_runtime_root(tmp: &std::path::Path) -> RuntimeRootIsolationGuard {
-        RuntimeRootIsolationGuard {
-            _env: crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-                "AGENTDESK_ROOT_DIR",
-                tmp,
-            ),
         }
     }
 
@@ -584,15 +573,13 @@ mod restart_lifecycle_characterization_tests {
 
     #[test]
     fn deferred_restart_poller_consumes_marker_token_and_decrements_exactly_once() {
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = isolate_runtime_root(tmp.path());
+        let _generation = ResetProcessGeneration;
         let rt = paused_rt();
         rt.block_on(async {
             let shutdown_remaining = Arc::new(AtomicUsize::new(3));
             let shared = build_shared_with_injected_shutdown_remaining(&shutdown_remaining);
 
-            let root = crate::config::runtime_root().expect("runtime root override");
+            let root = crate::config::runtime_root().unwrap();
             std::fs::create_dir_all(&root).unwrap();
             let marker = root.join("restart_pending");
             std::fs::write(
