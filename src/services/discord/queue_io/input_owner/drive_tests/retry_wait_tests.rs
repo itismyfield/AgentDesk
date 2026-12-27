@@ -879,19 +879,6 @@ async fn native_source_owner_change_rechecks_the_original_after_parent_finishes(
         super::super::super::admission::Admission::Accepted(_)
     ));
 
-    for reason in [
-        "native input owner changed",
-        "native source namespace changed",
-        "native source predecessor is still open",
-        "native source handoff coordinate changed",
-        "native source is owned by another token namespace",
-    ] {
-        let reason = NoKey::from(reason);
-        assert_eq!(
-            Completion::native_preparation_refused(reason.clone()),
-            Completion::NotSent(reason)
-        );
-    }
     let (checks, observed) = (Arc::new(Mutex::new(Vec::new())), mailbox.clone());
     let attempts = checks.clone();
     let (sent, mut sends) = tokio::sync::mpsc::unbounded_channel();
@@ -912,7 +899,8 @@ async fn native_source_owner_change_rechecks_the_original_after_parent_finishes(
                     observed.finish_turn_if_token(Some(parent.clone()), persistence.clone()),
                 );
                 assert!(matches!(finished, TokenFinish::Finished(_)));
-                return Completion::native_preparation_refused(NoKey::from(
+                return Completion::NotSent(NoKey::new(
+                    Cause::SourceAuthorityBusy,
                     "native source ownership changed",
                 ));
             }
