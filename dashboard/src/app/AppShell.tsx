@@ -81,8 +81,7 @@ export default function AppShell({
     () => findRouteByPath(location.pathname),
     [location.pathname],
   );
-  const { settings, setSettings, stats, initialStatsPending, refreshStats, isKo, locale, tr } =
-    useSettings();
+  const { settings, setSettings, isKo, locale, tr } = useSettings();
   const {
     agents,
     sessions,
@@ -204,10 +203,6 @@ export default function AppShell({
     [agents, sessions, sessionsFailed],
   );
   const runningTurns = useAgentTurns(workingAgentIds);
-  const hasBootstrapStats = Boolean(stats) || Boolean(initialStatsPending);
-  const statsOnArrival = useRef(hasBootstrapStats);
-  statsOnArrival.current = hasBootstrapStats;
-  const sawShellRoute = useRef(false);
   const runningTasks = useMemo(
     () =>
       buildRunningNowTasks({
@@ -302,14 +297,6 @@ export default function AppShell({
       navigate(DEFAULT_ROUTE_PATH, { replace: true });
     }
   }, [location.pathname, navigate]);
-
-  useEffect(() => {
-    if (currentRoute?.id !== "home" && currentRoute?.id !== "stats") return;
-    const opening = !sawShellRoute.current;
-    sawShellRoute.current = true;
-    if (opening && statsOnArrival.current) return;
-    refreshStats();
-  }, [currentRoute?.id, refreshStats]);
 
   const persistSettingsPatch = useCallback(
     async (patch: Record<string, unknown>) => {
@@ -628,7 +615,6 @@ export default function AppShell({
                         pushNotification,
                         setAgentsPageTab,
                         settings,
-                        stats,
                         visibleDispatchedSessions,
                         wsConnected,
                         refreshAgents,

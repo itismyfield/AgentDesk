@@ -2,7 +2,6 @@ import * as api from "../api/client";
 import type {
   Agent,
   CompanySettings,
-  DashboardStats,
   DispatchedSession,
 } from "../types";
 import { DEFAULT_SETTINGS } from "../types";
@@ -10,13 +9,11 @@ import { DEFAULT_SETTINGS } from "../types";
 export interface BootstrapData {
   agents: Agent[] | null;
   sessions?: DispatchedSession[] | null;
-  stats?: DashboardStats | null;
   settings: CompanySettings;
 }
 
 export const dashboardBootstrapQueryKey = ["dashboard", "bootstrap"] as const;
 export const dashboardBootstrapSessionsQueryKey = ["dashboard", "bootstrap", "sessions"] as const;
-export const dashboardBootstrapStatsQueryKey = ["dashboard", "bootstrap", "stats"] as const;
 
 function safe<T>(promise: Promise<T>, fallback: T): Promise<T> {
   return promise.catch((error) => {
@@ -38,8 +35,4 @@ export async function fetchDashboardBootstrap(): Promise<BootstrapData> {
 
 export function fetchBootstrapSessions(): Promise<DispatchedSession[] | null> {
   return safe(api.getDispatchedSessions("live"), null as DispatchedSession[] | null);
-}
-
-export function fetchBootstrapStats(): Promise<DashboardStats | null> {
-  return safe(api.getStats(), null as DashboardStats | null);
 }

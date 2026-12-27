@@ -20,10 +20,7 @@ import type { TFunction } from "./dashboard/model";
 import { Button } from "../kit/free/button-clean";
 import { SegmentedControl } from "../kit/free/segmented-control-clean";
 import type {
-  Agent,
   CompanySettings,
-  DashboardStats,
-  DispatchedSession,
   SkillCatalogEntry,
   TokenAnalyticsResponse,
 } from "../types";
@@ -60,9 +57,6 @@ import { StatusDot } from "./common/KitPrimitives";
 
 interface StatsPageViewProps {
   settings: CompanySettings;
-  stats?: DashboardStats | null;
-  agents?: Agent[];
-  sessions?: DispatchedSession[];
 }
 
 const PERIOD_OPTIONS: Period[] = ["7d", "30d", "90d"];
