@@ -25,17 +25,6 @@ async fn hold(mailbox: &ChannelMailboxHandle, front: Front, claim: Option<u64>) 
     )))
 }
 
-async fn hand_off(mailbox: &ChannelMailboxHandle, claim: &FrontClaim, followers: usize) -> Attempt {
-    let (front, number) = (claim.front().clone(), claim.number());
-    mailbox
-        .v2_request(move |slot| {
-            let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            Ok(owner.hand_off_claimed((&front, number), followers))
-        })
-        .await?
-        .map_err(Failure::from)
-}
-
 pub(super) async fn wait_for_turn(
     shared: &Shared,
     mailbox: &ChannelMailboxHandle,
@@ -58,23 +47,63 @@ pub(super) async fn wait_for_turn(
     hold(mailbox, front.clone(), None).await
 }
 
+#[cfg(windows)]
+pub(super) async fn dispatch(
+    shared: &Shared,
+    mailbox: &ChannelMailboxHandle,
+    channel: u64,
+    front: &Front,
+    idle: Handoff,
+) -> Attempt {
+    use crate::services::discord::queue_io::input_owner::restart_gate;
+    use crate::services::tui_o::cutover;
+    let provider = &shared.provider;
+    if !uses_relay(provider, channel)
+        || ingress::restart_held(shared, ChannelId::new(channel))
+        || restart_gate::inflight(provider.as_str(), &shared.token_hash, channel)
+        || shared.pg_pool.is_none()
+        || cutover::claimed_child_input(channel).is_err()
+        || front_context(mailbox, front).await?.is_some()
+    {
+        return Err(Failure::veto(NoKey::new(
+            Cause::RestartRecovery,
+            "recorded input held",
+        )));
+    }
+    wait_for_turn(shared, mailbox, channel, front).await?;
+    idle(front.clone()).await
+}
+
+#[cfg(windows)]
+pub(super) async fn settle_recorded(
+    channel: ChannelId,
+    root: &std::path::Path,
+    front: &Front,
+) -> Result<Option<OwnedEnd>, Failure> {
+    use crate::services::tui_o::writer::agy_delivery::{SettledInput, settled_input};
+    let channel = channel.get();
+    let id = std::num::NonZeroU64::new(front.1.message_id).ok_or("invalid input")?;
+    let root = root.to_owned();
+    let settled = tokio::task::spawn_blocking(move || settled_input(&root, channel, id))
+        .await
+        .map_err(|error| Failure::before_key(error.to_string()))?
+        .map_err(|error| Failure::before_key(format!("{error:?}")))?;
+    match settled {
+        Some(SettledInput::Reported) => Ok(Some(OwnedEnd::HandOff)),
+        Some(SettledInput::Cleared) => Ok(Some(OwnedEnd::Cancelled)),
+        None => Ok(None),
+    }
+}
+
 impl OwnedInput for OwnerTurn {
     async fn settle(self, end: OwnedEnd) {
         let (front, number) = (self.front().clone(), self.claim.number());
-        let followers = self.claim.followers().len();
         let result = match end {
-            OwnedEnd::HandOff => hand_off(&self.mailbox, &self.claim, followers).await,
             OwnedEnd::NextTurn => hold(&self.mailbox, front, Some(number)).await,
             OwnedEnd::Deferred(reason) => Err(Failure::before_key(reason)),
+            OwnedEnd::HandOff => return self.finish_claim(QueueOwner::hand_off_claimed).await,
             OwnedEnd::Cancelled => {
-                let done = self.mailbox.v2_request(move |slot| {
-                    let owner = slot.as_mut().ok_or("V2 not adopted")?;
-                    Ok(owner.cancel_claimed_locally((&front, number), followers))
-                });
-                match done.await {
-                    Ok(outcome) => outcome.map_err(Failure::from),
-                    Err(error) => Err(error.into()),
-                }
+                return self.finish_claim(QueueOwner::cancel_claimed_locally).await;
             }
             OwnedEnd::SetupFailed(reason) => {
                 let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
@@ -121,7 +150,7 @@ pub(super) async fn imessage_claim(
     .ok_or_else(|| Failure::before_key("agy iMessage binding or writer changed"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl OwnerTurn {
     pub(in crate::services::discord) async fn claimed_for_test(
         shared: &Shared,

@@ -66,7 +66,6 @@ pub use headless_start::{
 pub use inbound_order::TurnAdmissionOrder;
 pub use intervention::{Intervention, InterventionMode, SourceMessageTextSegment};
 use lease_release::release_active_turn_anchor;
-#[cfg(unix)]
 pub use pending_queue_persistence::v2_channels;
 pub use pending_queue_persistence::{
     PendingQueueItem, channel_queue_files_present,
@@ -94,7 +93,6 @@ pub use queued_head::{
     DecisionHeld, OwedDrop, RESTART_SEED_SOURCE, SeedStatus, SeedStopAuthority, TurnBind, Waiting,
     live_origins, v2_queue, waiting_origin,
 };
-#[cfg(unix)]
 pub mod restart_operation;
 pub type OwnerFront = (Option<String>, PendingQueueItem);
 pub use recovery_kickoff::RecoveryKickoffResult;
@@ -174,7 +172,6 @@ pub struct ChannelMailboxSnapshot {
     pub active_turn_nonce: Option<String>,
     pub active_turn_kind: ActiveTurnKind,
     pub v2_queue: Option<(usize, bool)>,
-    #[cfg(unix)]
     pub v2_front: Option<queued_head::v2_types::FrontState>,
     pub active_absorbed_source_ids: Vec<MessageId>,
     pub claim_observation: ClaimObservation,

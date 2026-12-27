@@ -1,13 +1,4 @@
-use super::stop_host::StopTarget;
 use crate::services::provider::cancel_token_claude_interrupt::StopCancel;
-
-thread_local! {
-    pub(super) static NEXT_TARGET: std::cell::RefCell<Option<StopTarget>> = const { std::cell::RefCell::new(None) };
-}
-
-pub fn judge_next_as(target: StopTarget) {
-    NEXT_TARGET.with_borrow_mut(|next| *next = Some(target));
-}
 
 type Step = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 

@@ -2,7 +2,6 @@ use super::super::compat::read;
 use super::super::v2_types::{AdmissionBind, BindAt, InputAttempt, OwedDrop, SnapshotV2};
 use super::Owner;
 use crate::db::turns::TerminalOutcome;
-#[cfg(unix)]
 use crate::domain::agent_handoff::InterruptPolicy;
 use crate::services::agents::origin_metadata::metadata_receipt_origins;
 
@@ -113,7 +112,6 @@ impl Owner {
             })
     }
 
-    #[cfg(unix)]
     pub fn front_waits_for_turn(&self) -> bool {
         self.snapshot.queued_binds(0).any(|bind| {
             InterruptPolicy::waits_for_turn(bind.execution().and_then(|kept| kept.get("metadata")))

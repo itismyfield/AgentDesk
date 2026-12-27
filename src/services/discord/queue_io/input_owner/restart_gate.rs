@@ -1,4 +1,3 @@
-#![cfg(unix)]
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
