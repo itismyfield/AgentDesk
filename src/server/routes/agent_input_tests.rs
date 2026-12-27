@@ -131,7 +131,6 @@ async fn existing_agent_ids_reach_lookup_and_new_duplicate_ids_stay_validated() 
 #[cfg(unix)]
 struct ManagedPromptFixture {
     parent: tempfile::TempDir,
-    _env: crate::config::TestEnvVarGuard,
     db: crate::db::dispatch_test_db::DispatchPostgresTestDb,
     state: AppState,
     prompt: std::path::PathBuf,
@@ -142,14 +141,13 @@ struct ManagedPromptFixture {
 impl ManagedPromptFixture {
     async fn new(department: Option<&str>) -> Self {
         let parent = tempfile::tempdir().unwrap();
-        let runtime = parent.path().join("runtime");
+        let runtime = crate::config::runtime_root().unwrap();
         let vault = parent.path().join("vault/x.prompt.md");
         let prompt = runtime.join("config/agents/x.prompt.md");
         std::fs::create_dir_all(vault.parent().unwrap()).unwrap();
         std::fs::create_dir_all(prompt.parent().unwrap()).unwrap();
         std::fs::write(&vault, "vault prompt 한글").unwrap();
         std::os::unix::fs::symlink(&vault, &prompt).unwrap();
-        let env = crate::config::test_env::set_agentdesk_root_for_test(&runtime);
         let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "managed_prompt",
             "managed prompt API fixture",
@@ -177,7 +175,6 @@ impl ManagedPromptFixture {
         state.pg_pool = Some(pool);
         Self {
             parent,
-            _env: env,
             db,
             state,
             prompt,
@@ -220,15 +217,14 @@ async fn duplicate_copies_managed_vault_prompt_symlink_pg() {
 
 #[tokio::test]
 async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
-    let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::test_env::set_agentdesk_root_for_test(root.path());
+    let root = crate::config::runtime_root().unwrap();
     let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "legacy_agent",
         "legacy agent CRUD",
     )
     .await;
     let pool = db.connect_and_migrate().await;
-    let mut state = state(root.path());
+    let mut state = state(&root);
     state.pg_pool = Some(pool.clone());
     let ids = ["legacy.agent", "요리사", "../legacy"];
     let mut config = Config::default();
@@ -236,11 +232,7 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
         ids.map(|id| json!({"id": id, "name": "Legacy", "provider": "claude"}))
     ))
     .unwrap();
-    crate::config::save_to_path(
-        &crate::runtime_layout::config_file_path(root.path()),
-        &config,
-    )
-    .unwrap();
+    crate::config::save_to_path(&crate::runtime_layout::config_file_path(&root), &config).unwrap();
     crate::services::settings::startup::sync_agents_from_config_pg(&pool, &config.agents)
         .await
         .unwrap();
@@ -1180,7 +1172,6 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         };
         use crate::services::provider::ProviderKind;
 
-        let _isolation = crate::config::TestRuntimeRootGuard::new();
         let root = tempfile::tempdir().unwrap();
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -1321,7 +1312,6 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
 
     #[tokio::test]
     async fn desktop_handoff_link_drives_one_window_resumes_once_and_closes_pg() {
-        let runtime_root = crate::config::TestRuntimeRootGuard::new();
         let root = tempfile::tempdir().unwrap();
         let (app, pool, db, capture, guards) = pg_app(root.path()).await;
         let link = issue(&app).await;
@@ -1645,7 +1635,6 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         drop((app, restarted, guards));
         pool.close().await;
         db.drop().await;
-        drop(runtime_root);
     }
 }
 
