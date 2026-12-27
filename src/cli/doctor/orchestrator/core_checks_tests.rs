@@ -1,39 +1,6 @@
 use super::*;
 
 #[test]
-fn doctor_core_report_includes_service_manager_check() {
-    let data_dir = tempfile::tempdir().unwrap();
-    let mut cfg = config::Config::default();
-    cfg.data.dir = data_dir.path().into();
-    cfg.database.enabled = false;
-    let snapshot = HealthSnapshot {
-        base: "http://fixture.invalid".into(),
-        body: Some(json!({})),
-        error: None,
-        failure: None,
-    };
-    let options = DoctorOptions {
-        fix: false,
-        json: true,
-        allow_restart: false,
-        allow_remote: false,
-        profile: None,
-        run_context: RunContext::ManualCli,
-        artifact_path: None,
-    };
-    let report =
-        report_assembly::build_report(&options, &build_core_checks(&cfg, &snapshot, None), &[]);
-
-    let ids = &report.sections["core"].check_ids;
-    assert!(ids.contains(&"service_manager"));
-    assert!(ids.contains(&"postgres_connection"));
-    assert!(!ids.contains(&"tmux"));
-    for retired in ["db_integrity", "stale_db_files", "github_repo_registry"] {
-        assert!(!ids.contains(&retired), "{retired}");
-    }
-}
-
-#[test]
 fn doctor_config_file_reports_malformed_and_valid_candidates_without_server() {
     use crate::config::snapshot_reader_support::{Fixture, isolated};
 

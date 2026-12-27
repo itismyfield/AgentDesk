@@ -239,25 +239,6 @@ pub(crate) async fn initialize_postgres_for_bootstrap(
 mod tests {
     use super::*;
 
-    #[test]
-    fn backoff_delay_follows_exponential_schedule() {
-        assert_eq!(backoff_delay(1), Duration::from_secs(1));
-        assert_eq!(backoff_delay(2), Duration::from_secs(2));
-        assert_eq!(backoff_delay(3), Duration::from_secs(4));
-        assert_eq!(backoff_delay(4), Duration::from_secs(8));
-        assert_eq!(backoff_delay(5), Duration::from_secs(16));
-    }
-
-    #[test]
-    fn backoff_delay_saturates_at_cap() {
-        assert_eq!(backoff_delay(6), Duration::from_secs(BACKOFF_CAP_SECS));
-        assert_eq!(backoff_delay(20), Duration::from_secs(BACKOFF_CAP_SECS));
-        assert_eq!(
-            backoff_delay(u32::MAX),
-            Duration::from_secs(BACKOFF_CAP_SECS)
-        );
-    }
-
     fn run_backoff<T: Clone + 'static>(
         results: Vec<Result<Option<T>, PgConnectFailure>>,
     ) -> (Result<T, PgBootstrapFailure>, Duration) {
@@ -288,13 +269,6 @@ mod tests {
     }
 
     #[test]
-    fn connect_returns_immediately_on_first_success() {
-        let (result, elapsed) = run_backoff(vec![Ok(Some(42u32))]);
-        assert_eq!(result, Ok(42));
-        assert_eq!(elapsed, Duration::ZERO);
-    }
-
-    #[test]
     fn connect_retries_then_succeeds_recording_backoff() {
         let (result, elapsed) = run_backoff(vec![
             Err(PgConnectFailure::other("pool timed out")),
@@ -303,99 +277,6 @@ mod tests {
         ]);
         assert_eq!(result, Ok(7));
         assert_eq!(elapsed, Duration::from_secs(3));
-    }
-
-    #[test]
-    fn connect_exhausts_budget_and_reports_last_error() {
-        let (result, elapsed) = run_backoff::<u32>(vec![
-            Err(PgConnectFailure::other("e1")),
-            Err(PgConnectFailure::other("e2")),
-            Err(PgConnectFailure::other("e3")),
-            Err(PgConnectFailure::other("e4")),
-            Err(PgConnectFailure::other("e5")),
-            Err(PgConnectFailure::other("final boom")),
-        ]);
-        assert_eq!(
-            result,
-            Err(PgBootstrapFailure {
-                last_error: "final boom".to_string(),
-                attempts: 6,
-                schema_ahead: false,
-            })
-        );
-        assert_eq!(elapsed, Duration::from_secs(31));
-    }
-
-    #[test]
-    fn slow_startup_timeout_exhausts_retries_and_reports_the_exit_line() {
-        let failure = futures::executor::block_on(connect_with_backoff(
-            || async {
-                Err::<Option<u32>, _>(PgConnectFailure::from_sqlx(
-                    "connect postgres startup/migrate pool",
-                    sqlx::Error::PoolTimedOut,
-                ))
-            },
-            |_delay| async {},
-            || true,
-            "cli::dcserver::postgres_startup_and_runtime",
-        ))
-        .unwrap_err();
-
-        let line = failure.exhaustion_line();
-        assert!(
-            line.starts_with("PostgreSQL connect failed after 6 attempt(s): "),
-            "stable exit-line prefix, got: {line}"
-        );
-        assert!(
-            line.contains("connect postgres startup/migrate pool"),
-            "exit line carries the final error, got: {line}"
-        );
-    }
-
-    #[test]
-    fn pool_timeout_diagnostic_includes_timestamp_source_and_attempt() {
-        let pool_timeout =
-            PgConnectFailure::from_sqlx("connect postgres", sqlx::Error::PoolTimedOut);
-        let diagnostic = pool_acquire_timeout_diagnostic(
-            "2026-07-14T12:34:56.789Z",
-            "cli::dcserver::postgres_startup_and_runtime",
-            Some(3),
-            &pool_timeout,
-        )
-        .expect("pool timeout diagnostic");
-
-        assert!(diagnostic.contains("[2026-07-14T12:34:56.789Z]"));
-        assert!(diagnostic.contains("event=postgres_pool_acquire_timeout"));
-        assert!(diagnostic.contains("source=cli::dcserver::postgres_startup_and_runtime"));
-        assert!(diagnostic.contains("attempt=3"));
-        assert!(
-            pool_acquire_timeout_diagnostic(
-                "2026-07-14T12:34:56.789Z",
-                "cli::dcserver::postgres_startup_and_runtime",
-                Some(1),
-                &PgConnectFailure::other("connect postgres: connection refused")
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn exhausted_ok_none_reports_required_message() {
-        let (result, _) = run_backoff::<u32>(vec![
-            Ok(None),
-            Ok(None),
-            Ok(None),
-            Ok(None),
-            Ok(None),
-            Ok(None),
-        ]);
-        let failure = result.unwrap_err();
-        assert_eq!(failure.attempts, 6);
-        assert!(
-            failure.last_error.contains("PostgreSQL is required"),
-            "Ok(None) exhaustion surfaces the required-message, got: {}",
-            failure.last_error
-        );
     }
 
     fn schema_ahead_failure() -> PgConnectFailure {

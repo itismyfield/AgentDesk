@@ -178,6 +178,9 @@ fn record_hosted_end(
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
     use crate::services::codex_tui::execution_end::hosted as codex_end;
 
+    if record.is_recorded() {
+        return Ok(());
+    }
     record_hosted_clear(channel, record);
     if record.state == HostedState::Retired {
         codex_end::clear_retired(channel, record)
@@ -187,15 +190,15 @@ fn record_hosted_end(
 }
 
 #[cfg(unix)]
-pub(super) async fn settle_agy_before_clear(
+pub(super) async fn settle_relay_before_clear(
     shared: &Arc<SharedData>,
+    provider: &ProviderKind,
     channel: serenity::ChannelId,
     deadline: tokio::time::Instant,
 ) -> Result<(), String> {
     use crate::services::discord::turn_stop::ChannelStop;
     use crate::services::tui_o::writer::agy_delivery::wait_for_channel_writers;
-    if let Ok(Some(stop)) =
-        ChannelStop::judge(shared, &ProviderKind::Antigravity, channel, None).await
+    if let Ok(Some(stop)) = ChannelStop::judge(shared, provider, channel, None).await
         && !stop.refused()
         && !stop.token().is_completion_cleanup()
     {
@@ -214,19 +217,21 @@ pub(super) async fn close_agy_journal(
     channel: u64,
     execution: Option<&str>,
 ) -> Result<(), String> {
-    use crate::services::tui_o::{ownership, writer::agy_delivery};
-    if *provider != ProviderKind::Antigravity {
+    use crate::services::agy_acp::dialect::Dialect;
+    use crate::services::tui_o::{cutover, writer::agy_delivery};
+    if Dialect::named(provider.as_str()).is_none() {
         return Ok(());
     }
     let root = crate::config::runtime_root().ok_or("agy clear runtime unavailable")?;
     if !agy_delivery::has_clear_work(&root, channel).map_err(|error| format!("{error:?}"))? {
         return Ok(());
     }
-    let gate = ownership::gate(provider.as_str());
-    let epoch = gate
-        .current()
-        .epoch()
-        .ok_or("agy clear authority unavailable")?;
+    let (gate, epoch) = cutover::with_boot_channels(|boot| {
+        let gate = cutover::intake_route::relay_gate(boot?, provider.as_str(), channel)?;
+        let epoch = gate.current().epoch()?;
+        Some((gate, epoch))
+    })
+    .ok_or("agy clear authority unavailable")?;
     let scope = agy_delivery::boot_recovery::RecoveryScope {
         root: &root,
         pool: shared

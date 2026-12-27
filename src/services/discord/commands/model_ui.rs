@@ -31,56 +31,10 @@ pub(super) struct ModelPickerOptionSpec {
     pub selected: bool,
 }
 
-pub(super) fn display_model_value(raw: &str) -> String {
+fn display_model_value(raw: &str) -> &str {
     match raw {
-        "(default)" | "system default" => "default".to_string(),
-        other => other.to_string(),
-    }
-}
-
-fn effective_model_display(
-    provider: &ProviderKind,
-    effective_model: &str,
-    effective_source: &str,
-) -> String {
-    if effective_source == SOURCE_PROVIDER_DEFAULT
-        && effective_model.eq_ignore_ascii_case("default")
-    {
-        if let Some(runtime_model) = provider.default_model_behavior().runtime_model {
-            return display_model_value(runtime_model);
-        }
-    }
-
-    display_model_value(effective_model)
-}
-
-fn build_model_picker_runtime_status(
-    pending_model: Option<&str>,
-    override_model: Option<&str>,
-    replaces_own_effort: bool,
-    notice: Option<&str>,
-) -> String {
-    if let Some(notice) = notice {
-        return notice.to_string();
-    }
-
-    match pending_model {
-        Some(value) if is_default_picker_value(value) && override_model.is_some() => {
-            "기본값 복귀 대기".to_string()
-        }
-        Some(value) if is_default_picker_value(value) => "기본 설정 유지".to_string(),
-        Some(value)
-            if override_model.is_some_and(|current| current.eq_ignore_ascii_case(value)) =>
-        {
-            if replaces_own_effort {
-                "저장하면 기존 effort를 지우고 모델 이름의 등급을 써요".to_string()
-            } else {
-                "현재 오버라이드 유지".to_string()
-            }
-        }
-        Some(value) => format!("`{}` 저장 대기", display_model_value(value)),
-        None if override_model.is_some() => "채널 오버라이드 적용 중".to_string(),
-        None => "기본 설정 사용 중".to_string(),
+        "(default)" | "system default" => "default",
+        other => other,
     }
 }
 
@@ -93,26 +47,43 @@ pub(super) fn build_model_picker_summary_lines(
     replaces_own_effort: bool,
     notice: Option<&str>,
 ) -> [String; 3] {
+    let model = if effective_source == SOURCE_PROVIDER_DEFAULT
+        && effective_model.eq_ignore_ascii_case("default")
+    {
+        provider
+            .default_model_behavior()
+            .runtime_model
+            .unwrap_or(effective_model)
+    } else {
+        effective_model
+    };
+    let status = match (notice, pending_model) {
+        (Some(notice), _) => notice.to_owned(),
+        (_, Some(value)) if is_default_picker_value(value) => {
+            if override_model.is_some() {
+                "기본값 복귀 대기".to_string()
+            } else {
+                "기본 설정 유지".to_string()
+            }
+        }
+        (_, Some(value))
+            if override_model.is_some_and(|current| current.eq_ignore_ascii_case(value)) =>
+        {
+            if replaces_own_effort {
+                "저장하면 기존 effort를 지우고 모델 이름의 등급을 써요".to_string()
+            } else {
+                "현재 오버라이드 유지".to_string()
+            }
+        }
+        (_, Some(value)) => format!("`{}` 저장 대기", display_model_value(value)),
+        (_, None) if override_model.is_some() => "채널 오버라이드 적용 중".to_string(),
+        (_, None) => "기본 설정 사용 중".to_string(),
+    };
     [
         format!("Provider : `{}`", provider.as_str()),
-        format!(
-            "Current Model : `{}`",
-            effective_model_display(provider, effective_model, effective_source)
-        ),
-        format!(
-            "현재 작업 상태 : {}",
-            build_model_picker_runtime_status(
-                pending_model,
-                override_model,
-                replaces_own_effort,
-                notice
-            )
-        ),
+        format!("Current Model : `{}`", display_model_value(model)),
+        format!("현재 작업 상태 : {status}"),
     ]
-}
-
-fn default_picker_option_label() -> String {
-    "기본값".to_string()
 }
 
 fn default_picker_option_description(
@@ -120,80 +91,18 @@ fn default_picker_option_description(
     default_model: &str,
     default_source: &str,
 ) -> String {
-    match default_source {
-        SOURCE_PROVIDER_DEFAULT => match provider.default_model_behavior().runtime_model {
-            Some(model) => format!(
-                "오버라이드 해제 -> {} ({})",
-                display_model_value(model),
-                provider.default_model_behavior().source_label
-            ),
-            None => format!(
-                "오버라이드 해제 -> {}",
-                provider.default_model_behavior().source_label
-            ),
-        },
-        other => format!("오버라이드 해제 -> {} ({})", default_model, other),
+    if default_source != SOURCE_PROVIDER_DEFAULT {
+        return format!("오버라이드 해제 -> {default_model} ({default_source})");
     }
-}
-
-fn capped_model_picker_explicit_entries<'a>(
-    resolved_models: &'a [ModelCatalogEntry],
-    selected_explicit_model: Option<&str>,
-) -> Vec<&'a ModelCatalogEntry> {
-    let mut entries: Vec<&ModelCatalogEntry> = resolved_models
-        .iter()
-        .filter(|entry| is_valid_discord_select_option_value(entry.value.as_ref()))
-        .take(EXPLICIT_MODEL_OPTION_LIMIT)
-        .collect();
-
-    if let Some(selected_value) = selected_explicit_model {
-        if let Some(selected_entry) = resolved_models.iter().find(|entry| {
-            is_valid_discord_select_option_value(entry.value.as_ref())
-                && selected_value.eq_ignore_ascii_case(entry.value.as_ref())
-        }) {
-            if !entries.iter().any(|entry| {
-                entry
-                    .value
-                    .eq_ignore_ascii_case(selected_entry.value.as_ref())
-            }) {
-                if entries.len() == EXPLICIT_MODEL_OPTION_LIMIT {
-                    entries.pop();
-                }
-                entries.push(selected_entry);
-            }
-        }
+    let behavior = provider.default_model_behavior();
+    let source = behavior.source_label;
+    match behavior.runtime_model {
+        Some(model) => format!(
+            "오버라이드 해제 -> {} ({source})",
+            display_model_value(model)
+        ),
+        None => format!("오버라이드 해제 -> {source}"),
     }
-
-    entries
-}
-
-fn append_unavailable_selected_option(
-    options: &mut Vec<ModelPickerOptionSpec>,
-    selected_explicit_model: Option<&str>,
-) {
-    let Some(selected_value) =
-        selected_explicit_model.filter(|value| is_valid_discord_select_option_value(value))
-    else {
-        return;
-    };
-
-    if options
-        .iter()
-        .any(|entry| entry.value.eq_ignore_ascii_case(selected_value))
-    {
-        return;
-    }
-
-    if options.len() == DISCORD_SELECT_MENU_OPTION_LIMIT {
-        options.pop();
-    }
-
-    options.push(ModelPickerOptionSpec {
-        value: selected_value.to_string(),
-        label: truncate_picker_text(selected_value),
-        description: truncate_picker_text("Current override | Not in current catalog"),
-        selected: true,
-    });
 }
 
 pub(super) fn build_model_picker_option_specs(
@@ -203,29 +112,29 @@ pub(super) fn build_model_picker_option_specs(
     default_model: &str,
     default_source: &str,
 ) -> Vec<ModelPickerOptionSpec> {
-    let selected_explicit_model = match pending_model {
+    let selected = match pending_model {
         Some(value) if is_default_picker_value(value) => None,
         Some(value) if is_valid_discord_select_option_value(value) => Some(value),
-        Some(_) => override_model.filter(|value| is_valid_discord_select_option_value(value)),
-        None => override_model.filter(|value| is_valid_discord_select_option_value(value)),
+        _ => override_model.filter(|value| is_valid_discord_select_option_value(value)),
     };
-    let resolved_models = known_models(provider);
-    let mut options = Vec::with_capacity(resolved_models.len());
-    options.extend(
-        capped_model_picker_explicit_entries(&resolved_models, selected_explicit_model)
-            .iter()
-            .map(|entry| ModelPickerOptionSpec {
-                value: entry.value.to_string(),
-                label: truncate_picker_text(&entry.label),
-                description: truncate_picker_text(&entry.description),
-                selected: selected_explicit_model
-                    .is_some_and(|active| active.eq_ignore_ascii_case(entry.value.as_ref())),
-            }),
-    );
+    let option = |entry: ModelCatalogEntry| ModelPickerOptionSpec {
+        selected: selected.is_some_and(|value| value.eq_ignore_ascii_case(&entry.value)),
+        value: entry.value.into_owned(),
+        label: truncate_picker_text(&entry.label),
+        description: truncate_picker_text(&entry.description),
+    };
+    let mut entries = known_models(provider)
+        .into_iter()
+        .filter(|entry| is_valid_discord_select_option_value(&entry.value));
+    let mut options: Vec<_> = entries
+        .by_ref()
+        .take(EXPLICIT_MODEL_OPTION_LIMIT)
+        .map(option)
+        .collect();
     if options.is_empty() {
         options.push(ModelPickerOptionSpec {
             value: DEFAULT_PICKER_VALUE.to_string(),
-            label: truncate_picker_text(&default_picker_option_label()),
+            label: "기본값".to_string(),
             description: truncate_picker_text(&default_picker_option_description(
                 provider,
                 default_model,
@@ -234,7 +143,23 @@ pub(super) fn build_model_picker_option_specs(
             selected: false,
         });
     }
-    append_unavailable_selected_option(&mut options, selected_explicit_model);
+    if let Some(value) = selected
+        && !options
+            .iter()
+            .any(|entry| entry.value.eq_ignore_ascii_case(value))
+    {
+        if let Some(entry) = entries.find(|entry| entry.value.eq_ignore_ascii_case(value)) {
+            options.pop();
+            options.push(option(entry));
+        } else {
+            options.push(ModelPickerOptionSpec {
+                value: value.to_owned(),
+                label: truncate_picker_text(value),
+                description: "Current override | Not in current catalog".to_string(),
+                selected: true,
+            });
+        }
+    }
     options
 }
 
@@ -252,10 +177,10 @@ pub(super) fn build_model_picker_options(
         default_model,
         default_source,
     )
-    .iter()
+    .into_iter()
     .map(|entry| {
-        serenity::CreateSelectMenuOption::new(entry.label.clone(), entry.value.clone())
-            .description(entry.description.clone())
+        serenity::CreateSelectMenuOption::new(entry.label, entry.value)
+            .description(entry.description)
             .default_selection(entry.selected)
     })
     .collect()

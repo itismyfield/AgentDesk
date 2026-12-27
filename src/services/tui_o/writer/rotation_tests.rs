@@ -517,3 +517,44 @@ fn interrupted_binding_publication_recovers_the_whole_clear_or_rebind() {
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn official_range_excludes_only_its_own_records() {
+    use crate::services::session_host::terminal_choice::{Range, install_ranges};
+
+    let message = |provider, role: &str, id: &str, text: &str| match (provider, role) {
+        (ShadowProvider::Claude, "assistant") => row(id, text),
+        (ShadowProvider::Claude, _) => codex_line(serde_json::json!({
+            "type": "user", "uuid": id, "timestamp": Utc::now().to_rfc3339(),
+            "message": {"role": role, "content": text}})),
+        _ => codex_line(serde_json::json!({"type": "response_item",
+            "timestamp": Utc::now().to_rfc3339(), "payload": {
+            "type": "message", "role": role, "id": id,
+            "content": [{"type": "output_text", "text": text}]}})),
+    };
+    for provider in [ShadowProvider::Claude, ShadowProvider::Codex] {
+        let (harness, path, source, bindings) = started(b"");
+        let (stop, task) = spawn_with(harness.writer(), provider, bindings.clone());
+        append(&path, &message(provider, "assistant", "m1", "before"));
+        polls(3).await;
+        let end = || path.metadata().unwrap().len();
+        let range = |from, to| Range {
+            conversation: source.session_id.clone(),
+            file: Some(path.canonicalize().unwrap()),
+            from,
+            to,
+        };
+        let from = end();
+        install_ranges(CHANNEL, vec![range(from, None)]);
+        append(&path, &message(provider, "user", "m2", "typed officially"));
+        append(&path, &message(provider, "assistant", "m3", "official"));
+        polls(3).await;
+        install_ranges(CHANNEL, vec![range(from, Some(end()))]);
+        append(&path, &message(provider, "assistant", "m4", "after"));
+        polls(3).await;
+        assert_eq!(harness.port.posts(), ["before", "after"], "{provider:?}");
+        assert_eq!(harness.alarms.taken(), [], "{provider:?}");
+        halt(stop, task).await;
+        install_ranges(CHANNEL, Vec::new());
+    }
+}

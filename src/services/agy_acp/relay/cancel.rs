@@ -188,6 +188,32 @@ impl State {
             .map(|progress| matches!(progress, PromptStopProgress::Accepted))
     }
 
+    pub(super) fn close(&mut self, header: &Header) -> io::Result<bool> {
+        if header != &self.header {
+            return Ok(false);
+        }
+        let open = self.prompts.foreground.as_ref().map(|prompt| PromptStop {
+            header: header.clone(),
+            epoch: *self.seat.borrow(),
+            id: prompt.id,
+            key: prompt.key.clone(),
+            force: false,
+        });
+        let cancelling = match open {
+            Some(stop) => matches!(self.stop_prompt(&stop)?, PromptStopProgress::Accepted),
+            None => false,
+        };
+        if !cancelling {
+            self.retire();
+        }
+        Ok(true)
+    }
+
+    pub(super) fn retire(&self) {
+        self.progress
+            .send_modify(|progress| progress.retiring = true);
+    }
+
     fn matches_stop(&self, stop: &PromptStop) -> bool {
         self.header == stop.header
             && self.check_epoch(stop.epoch).is_ok()

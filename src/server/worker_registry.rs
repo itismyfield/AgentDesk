@@ -51,6 +51,15 @@ use self::status::{
 };
 pub(crate) use self::status::{leader_only_worker_status_json, rate_limit_sync_active};
 
+pub(crate) fn project_agent_ports() -> crate::services::project_engine::AgentPorts {
+    use crate::services::discord::{internal_api, org_schema::channel_launch_profiles};
+    crate::services::project_engine::AgentPorts {
+        end_turn: |channel| Box::pin(internal_api::end_channel_turn(channel)),
+        close_session: |key, reason| Box::pin(internal_api::close_session(key, reason)),
+        channel_profiles: channel_launch_profiles,
+    }
+}
+
 #[cfg(unix)]
 type TranscriptContext = fn() -> Option<(std::path::PathBuf, std::path::PathBuf, Option<String>)>;
 

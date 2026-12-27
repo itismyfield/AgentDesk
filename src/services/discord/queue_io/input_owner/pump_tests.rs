@@ -7,10 +7,9 @@ use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 
 fn original(channel: u64, text: &str) -> PendingQueueItem {
+    use crate::services::turn_orchestrator::test_support::queue_item;
     let id = 8_000_000_000_000_004_000 + channel % 1000;
-    serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel,
-        "source_message_ids":[id],"queued_generation":1,"text":text}))
-    .unwrap()
+    queue_item(channel, id, 7, 1, text)
 }
 
 async fn admitted(

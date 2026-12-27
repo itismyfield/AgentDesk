@@ -707,7 +707,8 @@ class Plan(Fixture):
         other = {(BIN, f"{discord}router::a"), (BIN, "voice::b_pg_shape"),
                  ("adk-discord", f"{discord}c"), ("adk-runtime", "services::tui_input::d")}
         parallel = {(BIN, "services::store::e_pg"), (BIN, f"{discord}router_ports::e_pg"), ("adk-store", "db::f_pg"),
-                    ("adk-base", "utils::dag::g"), ("adk-runtime", "services::task_completion_v1::h")}
+                    ("adk-base", "domain::conversation::g"), ("adk-runtime", "utils::dag::g"),
+                    ("adk-runtime", "services::task_completion_v1::h")}
         universe = pg_a | pg_b | other | parallel
         _, serial, _ = base_config(BASE_CONFIG, universe)
         self.assertEqual(list(serial), [pg_a, pg_b, other])

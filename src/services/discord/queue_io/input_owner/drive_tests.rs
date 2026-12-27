@@ -40,10 +40,9 @@ async fn deadline_settlement_retry_cap_alarms_and_does_not_poison_another_deadli
 }
 
 fn original(channel: u64, n: u64) -> PendingQueueItem {
+    use crate::services::turn_orchestrator::test_support::queue_item;
     let id = 8_000_000_000_000_006_000 + channel % 100 * 10 + n;
-    serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel,
-        "source_message_ids":[id],"queued_generation":1,"text":format!("input {n}")}))
-    .unwrap()
+    queue_item(channel, id, 7, 1, format!("input {n}"))
 }
 
 async fn owner(
