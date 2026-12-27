@@ -399,21 +399,23 @@ class DeploymentWiringTests(unittest.TestCase):
         deploy = DEPLOY.read_text(encoding="utf-8")
         stage_at = deploy.index('echo "▸ Staging signed binary from $SOURCE_BINARY..."')
         tunnel_at = deploy.index("_migrate_pg_tunnel_before_release_stop", stage_at)
+        peer_first_at = deploy.index('_prepare_release_migrations "$@" || exit 1', tunnel_at)
         migration_at = deploy.index(
-            'if ! "$STAGED_BINARY" release-migrate-postgres; then', tunnel_at
+            'if ! "$STAGED_BINARY" release-migrate-postgres; then', peer_first_at
         )
         restart_at = deploy.index("request_restart_handoff_or_fail", migration_at)
         persistence_at = deploy.index("wait_for_restart_persistence_or_fail", restart_at)
         stop_at = deploy.index('echo "▸ Stopping release..."', persistence_at)
         self.assertLess(stage_at, tunnel_at)
-        self.assertLess(tunnel_at, migration_at)
+        self.assertLess(tunnel_at, peer_first_at)
+        self.assertLess(peer_first_at, migration_at)
         self.assertLess(migration_at, restart_at)
         self.assertLess(restart_at, persistence_at)
         self.assertLess(persistence_at, stop_at)
 
     def test_database_migration_failure_preserves_live_runtime_without_marker(self):
         deploy = DEPLOY.read_text(encoding="utf-8")
-        start = deploy.index('LOCK_FILE="$ADK_REL/runtime/dcserver.lock"')
+        start = deploy.index('_prepare_release_migrations "$@" || exit 1')
         end = deploy.index("# Migration 0100 is now a forward-only binary floor", start)
         migration_block = deploy[start:end]
 
@@ -709,6 +711,7 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
             + "\ntrap '_status=$?; _cleanup_owned_pg_tunnel_preflight; "
             "if [ \"$_status\" -ne 0 ]; then _rollback_pg_tunnel_migration || true; fi; "
             "printf \"armed=%s backup=%s\\n\" \"$PG_TUNNEL_ROLLBACK_ARMED\" \"$PG_TUNNEL_ROLLBACK_DIR\" > \"$ROLLBACK_STATE\"' EXIT\n"
+            + "\n_prepare_release_migrations() { printf 'peer-first\\n' >> \"$EVENT_LOG\"; }\n"
             + self._pg_block()
             + "\nprintf 'release-stop\\n' >> \"$EVENT_LOG\"\necho HARNESS-END\n"
         )
@@ -1717,8 +1720,8 @@ _pg_sql_probe 25432
                 )
                 events = event_log.read_text(encoding="utf-8")
                 self.assertEqual(p.returncode, 0, p.stdout + p.stderr + events)
-                self.assertIn("psql-state canonical", events)
                 self.assertIn("release-stop", events)
+                self.assertLess(events.rindex("psql-state canonical"), events.index("peer-first"))
                 if changed == "probe":
                     self.assertEqual(list((home / "tmp").glob("agentdesk-pgpass.*")), [])
                     self.assertEqual(list((home / "tmp").glob("agentdesk-pg-probe.*")), [])

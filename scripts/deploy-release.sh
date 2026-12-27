@@ -183,11 +183,8 @@ DEPLOY_ALL_NODES="${AGENTDESK_DEPLOY_ALL_NODES:-0}"
 DEPLOY_PEERS_OVERRIDE=()
 DEPLOY_PEERS_FILE="${AGENTDESK_DEPLOY_PEERS_FILE:-$ADK_REL/config/deploy-peers.txt}"
 DEPLOY_PEER_INVOCATION="${AGENTDESK_DEPLOY_PEER_INVOCATION:-0}"
-# Schema-order state: running/unresolved keep the staged binary on exit; failed
-# after the schema advanced still finishes this node and then exits non-zero.
 SCHEMA_PEERS_FIRST_STATE=""
 SCHEMA_PEERS_FIRST_FAILED=0
-PARALLEL_PEER=""
 SOURCE_PROVENANCE_PENDING=""
 PEER_LEG_LAUNCHED=0
 PEER_VERDICT_MARKER="unknown"
@@ -336,7 +333,6 @@ _cleanup_on_exit() {
             fi
             ;;
     esac
-    if [ -n "${PARALLEL_PEER:-}" ]; then cat <&7 >/dev/null || true; exec 7<&-; fi
     if [ -n "${SOURCE_PROVENANCE_PENDING:-}" ]; then cat <&6 >/dev/null || true; exec 6<&-; fi
     if [ -n "${STAGED_BINARY:-}" ]; then
         rm -f "$STAGED_BINARY" "$STAGED_BINARY.source.json" 2>/dev/null || true
@@ -667,15 +663,13 @@ PG_PSQL_FALLBACK=/opt/homebrew/opt/postgresql@17/bin/psql
 
 _migrate_pg_tunnel_before_release_stop
 
+_prepare_release_migrations "$@" || exit 1
+
 LOCK_FILE="$ADK_REL/runtime/dcserver.lock"
 OLD_PID=""
 if [ -f "$LOCK_FILE" ]; then
     OLD_PID=$(cat "$LOCK_FILE" 2>/dev/null || true)
 fi
-
-# Postgres is shared: pin the cluster peers to this build and, when the schema
-# advances, deploy the peer before this node migrates or restarts.
-_prepare_release_migrations "$@" || exit 1
 
 # Apply the forward-only database boundary before requesting restart_pending.
 # The runtime may consume a persisted restart request and exit on its own, so no
@@ -698,7 +692,6 @@ if [ -n "${SOURCE_PROVENANCE_PENDING:-}" ]; then
     exec 6<&-
     SOURCE_PROVENANCE_PENDING=""
 fi
-if [ -n "${PARALLEL_PEER:-}" ]; then IFS= read -r <&7 || true; fi
 
 # Migration 0100 is now a forward-only binary floor: once it commits, a pre-0100
 # binary cannot restart because SQLx rejects a database migration newer than its
@@ -855,10 +848,7 @@ _finish_release_assets
 
 _report_release_health
 
-. "$SCRIPT_DIR/lib/deploy_smoke_order.sh"
-if ! _post_deploy_smoke_waits_for_peers; then
-    _run_post_deploy_smoke_stage "$SCHEMA_PEERS_FIRST_FAILED" || true
-fi
+_run_post_deploy_smoke_stage "$SCHEMA_PEERS_FIRST_FAILED" || true
 
 # >>> BEGIN retired-relay-watchdog cleanup
 # Retire an old installation after a successful deploy; an absent job is a no-op.
@@ -872,17 +862,7 @@ if [ -f "$WATCHDOG_PLIST_PATH" ] || launchctl list "$WATCHDOG_LABEL" >/dev/null 
 fi
 # <<< END retired-relay-watchdog cleanup
 
-# #5189: the terminal marker is the LAST line this run prints, on every path.
-# It used to be echoed HERE, before the cluster stage, and the polling command this
-# script hands the operator (see _spawn_detached_helper) stops at the FIRST match —
-# `grep -qm1` — so it locked onto this line and reported "Deploy Complete" while
-# peers were still unjudged. That is #5189's own defect on a second path. The window
-# is seconds today and grows to the 10-25 minutes a peer leg takes once peers deploy
-# in the ssh foreground.
-# Ordering is the fix, not a smarter regex: while peers are being deployed this
-# transcript carries NO terminal marker, which is the truth — there is no verdict
-# yet. A refused peer exits non-zero and the EXIT trap prints DEPLOY FAILED instead.
-_finish_cluster_stage_with_smoke "$@" || exit 1
+_finish_cluster_stage || exit 1
 if [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ]; then
     campaign_ledger_finish 2>/dev/null || echo "△ Campaign deploy-check evidence was not accepted; the rollout is unchanged."
 fi
