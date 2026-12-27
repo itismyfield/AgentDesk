@@ -1,38 +1,11 @@
 use crate::services::tui_o::shadow::capture::{file_identity, stat};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub mod v2;
 
 pub const CAPACITY: usize = 4096;
-
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Event {
-    key: String,
-    row: Option<String>,
-    kind: String,
-}
-
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Entry {
-    id: String,
-    provider: String,
-    session: String,
-    path: PathBuf,
-    file: [u64; 2],
-    offset: u64,
-    author: String,
-    hash: String,
-    body_hash: String,
-    class_hash: String,
-    header: String,
-    #[serde(default)]
-    screen_prefix: String,
-    events: Vec<Event>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    append: Option<serde_json::Value>,
-}
 
 fn hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))

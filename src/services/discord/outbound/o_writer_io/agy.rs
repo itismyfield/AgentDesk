@@ -1036,7 +1036,7 @@ mod tests {
         let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
         let namespace = format!("antigravity/{}", shared.token_hash);
-        let active = ActivationRoot::activate(&authority, &base, &namespace, || Ok(())).unwrap();
+        let active = ActivationRoot::activate(&authority, &base, &namespace).unwrap();
         assert!(
             shared
                 .restart
@@ -1489,7 +1489,7 @@ mod tests {
         let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
         let namespace = format!("antigravity/{}", shared.token_hash);
-        let active = ActivationRoot::activate(&authority, &base, &namespace, || Ok(())).unwrap();
+        let active = ActivationRoot::activate(&authority, &base, &namespace).unwrap();
         let owners = ChannelOwners::new(active).unwrap();
         assert!(shared.restart.native_channel_owners.set(owners).is_ok());
         shared
