@@ -113,6 +113,17 @@ fn resubmit(flow: &mut Flow, maker: &str, judge: &str, reason: &str) {
 }
 
 #[test]
+fn same_commit_after_triage_return_to_is_rejected_without_rejudging() {
+    let (mut flow, deploy, triage) = stuck_at_deploy();
+    let mut back = json!({"status": "ok", "pick": "return_to", "stage": "implement"});
+    back["reason"] = json!("배포할 수 없다");
+    flow.settle(triage, back).unwrap();
+    let ended = flow.case.end(deploy, Outcome::Cancelled, "되돌림");
+    assert_eq!(ended, Ok(true));
+    resubmit(&mut flow, "implement", "precheck", "배포할 수 없다");
+}
+
+#[test]
 fn the_same_result_after_an_appeal_is_rejected_without_rejudging() {
     let mut flow = until(accepted_clip(), "compose_check");
     flow.miss("compose_check", "clip", &["s01"]);
@@ -138,6 +149,38 @@ fn a_clip_a_person_sent_back_is_never_taken_as_best_again() {
     flow.plan();
     let trace = flow.trace();
     let mut clips = flow.at("clip", "s02").into_iter();
+    assert!(!clips.any(Run::accepted), "{trace:#?}");
+    assert_eq!(flow.asks("clip"), 1, "{trace:#?}");
+}
+
+#[test]
+fn a_clip_revoked_by_remake_is_never_taken_as_best_again() {
+    let mut flow = until(Flow::new("youtube_video", 0), "clip[s01]");
+    flow.case.cap_usd = Some(1000.0);
+    let first = flow.only("clip[s01]");
+    let report = flow.good(first);
+    flow.settle(first, report.clone()).unwrap();
+    flow.plan();
+    let check = flow.only("clip_check[s01]");
+    let mut portrait = flow.good(check);
+    portrait["measures"]["height_px"] = json!(1920);
+    portrait["measures"]["aspect_error"] = json!(16.0 / 9.0 - 9.0 / 16.0);
+    flow.settle(check, portrait).unwrap();
+    flow.plan();
+    let second = flow.only("clip[s01]");
+    flow.settle(second, report.clone()).unwrap();
+    let mut flow = until(flow, "compose_check");
+    let taken = flow.at("clip", "s01").into_iter().any(Run::accepted);
+    assert!(taken, "{:#?}", flow.trace());
+    flow.miss("compose_check", "clip", &["s01"]);
+    flow.choose("compose", "remake");
+    for _ in 0..2 {
+        let again = flow.only("clip[s01]");
+        flow.settle(again, report.clone()).unwrap();
+        flow.plan();
+    }
+    let trace = flow.trace();
+    let mut clips = flow.at("clip", "s01").into_iter();
     assert!(!clips.any(Run::accepted), "{trace:#?}");
     assert_eq!(flow.asks("clip"), 1, "{trace:#?}");
 }
@@ -214,6 +257,60 @@ fn a_new_commit_behind_the_same_pr_runs_ci_again() {
 }
 
 #[test]
+fn a_new_commit_that_needs_no_deploy_is_verified_again() {
+    let mut flow = Flow::new("code", 0);
+    let quiet = json!({"status": "ok", "outputs": {"rollout": {"required": false}}});
+    let rollout = |flow: &mut Flow, id: Uuid| flow.run(id).at("deploy", "").then(|| quiet.clone());
+    assert_eq!(flow.drive(rollout), ItemStatus::Done);
+    flow.case.redo("implement", "", "다시").unwrap();
+    assert_eq!(flow.drive(rollout), ItemStatus::Done);
+    assert_eq!((flow.works("deploy"), flow.works("verify")), (2, 2));
+}
+
+fn stuck_at_deploy() -> (Flow, Uuid, Uuid) {
+    let mut flow = until(Flow::new("code", 0), "deploy");
+    let deploy = flow.only("deploy");
+    let slow = json!({"status": "exception", "reason": "두 시간이 지났다"});
+    assert_eq!(flow.settle(deploy, slow.clone()), Ok(true));
+    flow.plan();
+    let watch = flow.run(flow.case.runs.last().unwrap().id).clone();
+    assert_eq!(
+        (watch.kind, watch.target_run_id),
+        (Kind::Triage, Some(deploy))
+    );
+    assert_eq!(
+        watch.agent().unwrap().subject(),
+        ("project-agentdesk", "claude")
+    );
+    assert_eq!(flow.settle(deploy, slow), Ok(true));
+    flow.plan();
+    let triages = flow.at("deploy", "").into_iter();
+    assert_eq!(triages.filter(|run| run.kind == Kind::Triage).count(), 1);
+    assert!(flow.run(deploy).open() && flow.run(watch.id).open());
+    (flow, deploy, watch.id)
+}
+
+#[test]
+fn errored_triage_does_not_spawn_targetless_triage_after_work_ends() {
+    for cancelled in [true, false] {
+        let (mut flow, deploy, triage) = stuck_at_deploy();
+        flow.case.end(triage, Outcome::Errored, "죽음").unwrap();
+        if cancelled {
+            flow.case.end(deploy, Outcome::Cancelled, "멈춤").unwrap();
+        } else {
+            let failed = flow.bad(deploy, "default", &[]);
+            flow.settle(deploy, failed).unwrap();
+        }
+        for _ in 0..2 {
+            flow.plan();
+            let again = flow.run(flow.only("deploy")).clone();
+            assert_eq!((again.kind, again.target_run_id), (Kind::Work, None));
+            flow.case.end(again.id, Outcome::Errored, "죽음").unwrap();
+        }
+    }
+}
+
+#[test]
 fn a_run_over_the_cap_stops_paid_stages_only() {
     let mut flow = Flow::new("youtube_video", 0);
     flow.case.paid_cap_usd = Some(3.0);
@@ -233,6 +330,87 @@ fn a_run_over_the_cap_stops_paid_stages_only() {
     flow.choose(BUDGET_STAGE, "item");
     assert_eq!(flow.case.cap_usd, Some(5.0));
     flow.only("clip[s01]");
+}
+
+#[test]
+fn unpriceable_stage_asks_even_when_cap_exceeds_budget_usd() {
+    for seconds in [Value::Null, json!("8"), json!(0), json!(-8)] {
+        let mut flow = Flow::new("youtube_video", 0);
+        flow.case.paid_cap_usd = Some(99.0);
+        let whole = flow.scenes.clone();
+        flow.scenes[0]["seconds"] = seconds;
+        let mut flow = until(flow, "storyboard_check");
+        flow.pass("storyboard_check");
+        flow.choose(BUDGET_STAGE, "retry");
+        let ask = flow.only(BUDGET_STAGE);
+        assert!(flow.case.runs.iter().all(|run| run.estimate_usd.is_none()));
+        flow.case.redo("storyboard", "", "길이가 틀렸다").unwrap();
+        flow.scenes = whole;
+        flow.plan();
+        assert_eq!(flow.run(ask).outcome, Some(Outcome::Superseded));
+        assert_eq!(until(flow, "clip[s01]").asks(BUDGET_STAGE), 2);
+    }
+}
+
+#[test]
+fn a_skip_tool_that_turned_paid_is_never_called() {
+    let mut flow = until(Flow::new("code", 0), "pre_devverify");
+    let skip = flow.case.tools.get_mut("review_skip").unwrap();
+    skip.paid = serde_json::from_value(json!({"usd": 1.0})).unwrap();
+    flow.pass("pre_devverify");
+    assert_eq!(flow.run(flow.only("review")).kind, Kind::Work);
+}
+
+#[test]
+fn the_price_question_closes_when_no_paid_stage_is_left() {
+    let mut flow = until(Flow::new("concept_art", 0), "inspect");
+    flow.case.cap_usd = None;
+    flow.miss("inspect", "default", &[]);
+    let ask = flow.only(BUDGET_STAGE);
+    flow.source["stages"].as_array_mut().unwrap().truncate(1);
+    flow.case.definition = Definition::parse(&flow.source).unwrap();
+    assert_eq!(flow.plan().status, ItemStatus::Done);
+    assert_eq!(flow.run(ask).outcome, Some(Outcome::Superseded));
+    assert_eq!(flow.case.choose(ask, "stop", None), Ok(false));
+}
+
+#[test]
+fn tightening_tool_judge_invalidates_open_picking_judge() {
+    let mut flow = until(Flow::new("concept_art", 0), "evaluate");
+    let evaluate = flow.only("evaluate");
+    let names = flow.run(evaluate).input.candidates.clone();
+    flow.source["stages"][2]["pass"][0]["value"] = json!(4096);
+    flow.case.definition = Definition::parse(&flow.source).unwrap();
+    flow.plan();
+    let inspect = flow.only("inspect");
+    let report = flow.judged(inspect, |name| name != names[0], json!([]));
+    flow.settle(inspect, report).unwrap();
+    assert_eq!(flow.plan().cancel, [evaluate]);
+    let ended = flow.case.end(evaluate, Outcome::Cancelled, "합격선 변경");
+    assert_eq!(ended, Ok(true));
+    flow.plan();
+    let again = flow.run(flow.only("evaluate"));
+    assert_eq!((names.len(), &*again.input.candidates), (3, &names[1..]));
+}
+
+#[test]
+fn the_same_pictures_with_new_previews_are_not_judged_again() {
+    let mut flow = until(Flow::new("concept_art", 0), "draw");
+    flow.case.cap_usd = Some(9.0);
+    for preview in ["c", "d"] {
+        let drafts = ["a", "b"].map(|image| {
+            let [image, preview] = [image, preview].map(|by| format!("sha256:{}", by.repeat(64)));
+            json!({"outputs": {"image": image}, "preview": preview})
+        });
+        let draw = flow.only("draw");
+        let report = json!({"status": "ok", "candidates": drafts});
+        flow.settle(draw, report).unwrap();
+        flow.plan();
+        if preview == "c" {
+            flow.miss("inspect", "default", &[]);
+        }
+    }
+    assert_eq!((flow.works("draw"), flow.works("inspect")), (3, 1));
 }
 
 fn accepted_clip() -> Flow {
@@ -334,6 +512,19 @@ fn a_model_that_handed_its_work_over_at_its_limit_never_reviews_the_result() {
 }
 
 #[test]
+fn a_run_asked_to_stop_is_looked_at_again_within_a_minute() {
+    let mut flow = until(Flow::new("code", 0), "deploy");
+    let deploy = flow.only("deploy");
+    let resting = json!({"status": "pending", "check_after_s": 3_600});
+    for (asked, seconds) in [(Value::Null, 3_600), (json!(true), 60)] {
+        flow.case.runs.last_mut().unwrap().evidence["cancel"] = asked;
+        flow.settle(deploy, resting.clone()).unwrap();
+        let again = flow.run(deploy).check_after.unwrap();
+        assert_eq!(again - flow.case.now, Duration::seconds(seconds));
+    }
+}
+
+#[test]
 fn a_run_that_never_started_does_not_outlive_its_reservation() {
     type Wait = fn(&mut Run);
     let waits: [(Wait, [bool; 2]); 5] = [
@@ -420,4 +611,26 @@ fn a_dead_hold_question_does_not_outlive_its_stage() {
         assert!(!flow.run(id).open());
         flow.only("implement");
     }
+}
+
+#[test]
+fn a_later_answer_in_the_same_place_ends_a_cancelled_dead_hold() {
+    let mut flow = Flow::new("code", 0);
+    ask_dead_hold(&mut flow);
+    flow.case.halt(false);
+    flow.case.ask_next("이대로 할까요?".to_owned()).unwrap();
+    flow.choose("design", "go");
+    assert_eq!(flow.run(flow.only("design")).kind, Kind::Work);
+}
+
+#[test]
+fn a_cancelled_dead_hold_leaves_an_appealed_stage_to_its_appeal() {
+    let mut flow = until(accepted_clip(), "compose_check");
+    flow.miss("compose_check", "clip", &["s01"]);
+    flow.case.halt(false);
+    let id = ask_dead_hold(&mut flow);
+    assert_eq!(flow.only("compose_check"), id);
+    flow.case.halt(false);
+    flow.plan();
+    assert_eq!(flow.run(flow.only("compose")).kind, Kind::Limit);
 }

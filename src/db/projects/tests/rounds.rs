@@ -177,6 +177,11 @@ async fn review_dependency_pg() {
 }
 
 #[tokio::test]
+async fn review_dependency_late_pg() {
+    a_predecessor_added_to_a_waiting_run(true).await;
+}
+
+#[tokio::test]
 async fn review_cancel_pg() {
     let lab = Lab::new().await;
     lab.project("code", "batched").await;
@@ -224,4 +229,9 @@ async fn a_waiting_paid_run_sent_over(late: bool) {
 #[tokio::test]
 async fn review_budget_deferred_pg() {
     a_waiting_paid_run_sent_over(false).await;
+}
+
+#[tokio::test]
+async fn review_budget_deferred_late_pg() {
+    a_waiting_paid_run_sent_over(true).await;
 }

@@ -1,5 +1,29 @@
 use super::*;
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn items_added_at_once_are_all_kept_and_wait_for_their_predecessor_pg() {
+    let lab = Lab::new().await;
+    lab.project("code", "batched").await;
+    let first = lab.add("code", "first", &[]).await.unwrap();
+    let ids: Vec<_> = (0..20).map(|index| format!("n{index:02}")).collect();
+    let adds = ids.iter().map(|id| lab.add("code", id, &["first"]));
+    for added in futures::future::join_all(adds).await {
+        assert_eq!(added.unwrap().status, ItemStatus::Waiting);
+    }
+    let cycle = json!({"depends_on": ["n00"]}).as_object().unwrap().clone();
+    let refused = control::patch(&lab.pool, &lab.workspaces, ("code", "first"), 1, cycle, ME).await;
+    assert_eq!(reason(&refused.unwrap_err()), "dependency_cycle");
+    assert!(lab.plan(first.uid).await.0.reserved.len() == 1);
+    lab.finish(first.uid, "land", "", made(json!({"pr": 1})))
+        .await;
+    let mut conn = lab.pool.acquire().await.unwrap();
+    let all = items::all(&mut conn, "code", None).await.unwrap();
+    drop(conn);
+    let ready = all.iter().filter(|item| item.status == ItemStatus::Ready);
+    assert_eq!((all.len(), ready.count()), (21, 20));
+    lab.close().await;
+}
+
 #[tokio::test]
 async fn a_running_item_moves_whole_or_not_at_all_pg() {
     let lab = Lab::new().await;

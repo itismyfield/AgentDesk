@@ -623,6 +623,29 @@ async fn hosted_execution_cas_writes_only_the_observed_value_and_nonce_pg() {
     db.drop().await;
 }
 
+async fn await_lock_wait(pool: &PgPool, pattern: &str) {
+    let waiting = async {
+        loop {
+            let blocked: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'
+                   AND query LIKE $1)",
+            )
+            .bind(pattern)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if blocked {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
+        .await
+        .unwrap_or_else(|_| panic!("no statement blocked on a lock: {pattern}"));
+}
+
 fn respelled(raw: Value) -> Value {
     let mut raw = raw;
     raw["schema"] = json!(1.0);
@@ -631,6 +654,82 @@ fn respelled(raw: Value) -> Value {
         HostedRecord::Unknown(_)
     ));
     raw
+}
+
+async fn set_raw_in(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, key: &str, raw: Value) {
+    sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE session_key = $1")
+        .bind(key)
+        .bind(raw)
+        .execute(&mut **tx)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn hosted_execution_explicit_delete_judges_markers_before_the_row_lock_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let name = |n: &str| format!("AgentDesk-claude-lock-{n}");
+    let key = |n: &str| format!("test-host:{}", name(n));
+    insert_session(&pool, &key("traced"), "idle", None).await;
+    let marker = session_host::session_temp_path(&name("traced"), "host_kind");
+    std::fs::write(marker, "herdr_core").unwrap();
+
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM sessions WHERE session_key = $1 FOR UPDATE")
+        .bind(key("traced"))
+        .fetch_all(&mut *lock)
+        .await
+        .unwrap();
+    let traced = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        delete_session_by_key_pg(&pool, &key("traced")),
+    )
+    .await
+    .expect("marker judgement must not wait for the row lock");
+    assert!(traced.is_err_and(|error| error.contains("hosted execution")));
+    lock.rollback().await.unwrap();
+
+    for (index, n) in ["unchanged", "other-owner", "respelled"]
+        .into_iter()
+        .enumerate()
+    {
+        let channel = format!("410{index}");
+        let retired = wire(&record(&owner(&channel), "n1", HostedState::Retired));
+        insert_session(&pool, &key(n), "idle", None).await;
+        set_identity(&pool, &key(n), &channel).await;
+        set_raw(&pool, &key(n), Some(retired.clone())).await;
+        let change = match n {
+            "unchanged" => None,
+            "other-owner" => Some(wire(&record(&owner_other(), "n1", HostedState::Retired))),
+            _ => Some(respelled(retired)),
+        };
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM sessions WHERE session_key = $1 FOR UPDATE")
+            .bind(key(n))
+            .fetch_all(&mut *lock)
+            .await
+            .unwrap();
+        let (task_pool, task_key) = (pool.clone(), key(n));
+        let delete =
+            tokio::spawn(async move { delete_session_by_key_pg(&task_pool, &task_key).await });
+        await_lock_wait(&pool, "%FOR UPDATE%").await;
+        if let Some(change) = change.clone() {
+            set_raw_in(&mut lock, &key(n), change).await;
+        }
+        lock.commit().await.unwrap();
+        let result = delete.await.unwrap();
+        match change {
+            None => assert_eq!(result.map(|r| r.deleted), Ok(1), "{n}"),
+            Some(change) => {
+                assert!(result.is_err_and(|e| e.contains("changed")), "{n}");
+                assert_eq!(raw_of(&pool, &key(n)).await, Some(change), "{n}");
+            }
+        }
+    }
+    pool.close().await;
+    db.drop().await;
 }
 
 #[tokio::test]
@@ -800,6 +899,118 @@ async fn canonical_identity_foreign_handoff_insufficient_evidence_stays_divergen
 }
 
 #[tokio::test]
+async fn canonical_identity_foreign_handoff_resolver_and_hook_converge_pg() {
+    let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
+        return;
+    };
+    let pool = test_db.migrate().await;
+    let channel = "1111111111111111412";
+    let old = "claude/discord_0123456789abcdef/mac-mini:AgentDesk-claude-current";
+    let live = "claude/discord_0123456789abcdef/mac-book:AgentDesk-claude-current";
+    for entry in 0..4 {
+        sqlx::query("DELETE FROM sessions")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut old_params = params(old, channel);
+        old_params.status = "disconnected";
+        upsert_hook_session_with_identity_pg(&pool, old_params, Some(identity(channel)))
+            .await
+            .unwrap();
+        crate::db::dispatched_session_canonical_identity::upsert_legacy_hook_session_pg(
+            &pool,
+            params(live, channel),
+        )
+        .await
+        .unwrap();
+        let before = actor_pin_session_snapshot(&pool, old).await;
+        if entry == 2 {
+            let live_before = actor_pin_session_snapshot(&pool, live).await;
+            let error = crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
+                &pool,
+                Some(old),
+                Some("claude"),
+                Some(identity(channel)),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                error.conflict_kind(),
+                Some(SessionIdentityConflictKind::EvidenceDivergence)
+            );
+            assert_eq!(actor_pin_session_snapshot(&pool, old).await, before);
+            assert_eq!(actor_pin_session_snapshot(&pool, live).await, live_before);
+        }
+        if entry == 0 {
+            upsert_hook_session_with_identity_pg(
+                &pool,
+                params(live, channel),
+                Some(identity(channel)),
+            )
+            .await
+            .unwrap();
+        } else if entry == 3 {
+            let (read, hook) = tokio::join!(
+                crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
+                    &pool,
+                    Some(live),
+                    Some("claude"),
+                    Some(identity(channel))
+                ),
+                upsert_hook_session_with_identity_pg(
+                    &pool,
+                    params(live, channel),
+                    Some(identity(channel))
+                ),
+            );
+            assert_eq!(read.unwrap().unwrap().1, live);
+            assert_eq!(hook.unwrap().session_key, live);
+        } else {
+            let key = (entry == 1).then_some(live);
+            let (_, resolved) =
+                crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
+                    &pool,
+                    key,
+                    Some("claude"),
+                    Some(identity(channel)),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(resolved, live);
+        }
+        let again = crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
+            &pool,
+            None,
+            Some("claude"),
+            Some(identity(channel)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(again.1, live);
+        let mut expected_old = before;
+        expected_old["identity_kind"] = Value::Null;
+        expected_old["discord_token_hash"] = Value::Null;
+        assert_eq!(actor_pin_session_snapshot(&pool, old).await, expected_old);
+        let current = actor_pin_session_snapshot(&pool, live).await;
+        assert_eq!(current["identity_kind"], "discord_channel");
+        assert_eq!(
+            current["discord_token_hash"],
+            identity(channel).discord_token_hash
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM sessions")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            2
+        );
+    }
+    test_db.drop().await;
+}
+
+#[tokio::test]
 async fn canonical_identity_same_host_rename_handoff_converges_and_refuses_revival_pg() {
     let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
         return;
@@ -883,6 +1094,26 @@ async fn assert_concurrent_identity_promotion(
     channel: &str,
     original_id: i64,
 ) {
+    let mut delayed = [1, 2].into_iter();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        wait_for_two_active_identity_transactions(async || delayed.next().unwrap()),
+    )
+    .await
+    .expect("delayed activity publication must be retried");
+    assert!(delayed.next().is_none());
+    let mut samples = 0;
+    let stalled = tokio::time::timeout(
+        std::time::Duration::from_millis(60),
+        wait_for_two_active_identity_transactions(async || {
+            samples += 1;
+            1
+        }),
+    )
+    .await;
+    assert!(stalled.is_err(), "one active transaction must time out");
+    assert!(samples > 0);
+    eprintln!("IDENTITY_ACTIVITY_SAMPLES delayed=[1, 2] stalled=timeout samples={samples}");
     let backend_pids = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         let mut first = race_pool.begin().await.unwrap();
         let mut second = race_pool.begin().await.unwrap();
@@ -1597,6 +1828,63 @@ async fn hosted_execution_channel_batch_matches_every_single_lookup_pg() {
             .values()
             .all(|lookup| matches!(lookup, HostedLookup::Unknown(_)))
     );
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn i8468_canonical_tuple_without_key_does_not_scan_aliases_pg() {
+    use crate::db::test_postgres_db::relation_scans;
+    let db = CanonicalIdentityPgDatabase::create().await.unwrap();
+    let pool = crate::db::postgres::connect_test_pool_with_max_connections_and_migrate(
+        &db.database_url,
+        "canonical identity pg",
+        1,
+    )
+    .await
+    .unwrap();
+    let key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-canonical";
+    let channel = "1111111111111111411";
+    upsert_hook_session_with_identity_pg(&pool, params(key, channel), Some(identity(channel)))
+        .await
+        .unwrap();
+    sqlx::query("ANALYZE session_key_aliases")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("SET plan_cache_mode = force_generic_plan")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let before = relation_scans(&pool, ["session_key_aliases"]).await;
+    let canonical = crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
+        &pool,
+        None,
+        Some("claude"),
+        Some(identity(channel)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(canonical.1, key);
+    assert_eq!(relation_scans(&pool, ["session_key_aliases"]).await, before);
+
+    let alias = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-canonical";
+    sqlx::query("INSERT INTO session_key_aliases (session_key,session_id) VALUES ($1,$2)")
+        .bind(alias)
+        .bind(canonical.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let via_alias = crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
+        &pool,
+        Some(alias),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(via_alias, Some(canonical));
+    pool.close().await;
     db.drop().await;
 }
 

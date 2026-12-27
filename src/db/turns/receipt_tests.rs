@@ -237,6 +237,25 @@ async fn native_cancel_settles_a_legacy_completed_row_without_origins_pg() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn native_cancel_keeps_a_completed_row_that_consumed_origins_pg() {
+    let (db, pool) = database("turn_receipt_native_first").await;
+    let turn = "discord:7340:25";
+    store_completed_receipt(&pool, turn, &origins(&["origin-1"])).await;
+    let before = stored(&pool, "turns", turn).await;
+    let ids = origins(&["G-cancelled"]);
+    let mut cancel = receipt(turn, &ids, TerminalOutcome::Cancelled, now_us());
+    cancel.started_at = Some("2026-12-21T01:00:00Z");
+    for _ in 0..2 {
+        record_native_turn_receipt(&pool, &cancel, None, None)
+            .await
+            .unwrap();
+        assert_eq!(stored(&pool, "turns", turn).await, before);
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_thread_receipt_is_found_by_its_thread_and_its_parents_agent_pg() {

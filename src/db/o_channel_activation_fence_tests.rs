@@ -1,4 +1,4 @@
-use super::{ActivationRows, fenced_activation_rows};
+use super::{ActivationRows, activation_rows, fenced_activation_rows};
 use crate::db::intake_outbox::{
     FailedPreAcceptSweepOutcome, claim_pending_for_target_except, sweep_failed_pre_accept_once,
 };
@@ -22,6 +22,26 @@ async fn intake(pool: &PgPool, channel: &str, status: &str) -> Result<i64, sqlx:
     .bind(status)
     .fetch_one(pool)
     .await
+}
+
+async fn session(
+    pool: &PgPool,
+    key: &str,
+    channel: &str,
+    instance: Option<&str>,
+    status: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, channel_id, instance_id)
+         VALUES ($1, 'claude', $2, $3, $4)",
+    )
+    .bind(key)
+    .bind(status)
+    .bind(channel)
+    .bind(instance)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 async fn message(
@@ -104,6 +124,43 @@ async fn wait_for_sweep_lock(pool: &PgPool, backend: i32) -> Result<bool, sqlx::
 }
 
 #[tokio::test]
+async fn fenced_rows_preserve_all_open_status_and_legacy_session_predicates_pg()
+-> Result<(), sqlx::Error> {
+    let pg_db = TestPostgresDb::create().await;
+    let pool = pg_db.connect_and_migrate().await;
+    for status in ["pending", "claimed", "accepted", "spawned", "dispatched"] {
+        intake(&pool, status, status).await?;
+        let expected = activation_rows(&pool, status, "gateway").await?;
+        let (hold, actual, queued) = fenced_activation_rows(&pool, status, "gateway", None).await?;
+        assert_eq!(actual, expected);
+        assert_eq!(actual.open_intake, 1, "{status} is open intake");
+        assert_eq!(queued, 0);
+        hold.release().await?;
+    }
+    for status in ["done", "unknown", "failed_pre_accept", "failed_post_accept"] {
+        intake(&pool, status, status).await?;
+        let (hold, actual, _) = fenced_activation_rows(&pool, status, "gateway", None).await?;
+        assert_eq!(actual.open_intake, 0, "{status} is terminal");
+        hold.release().await?;
+    }
+    session(&pool, "local", "7", Some(" gateway "), "idle").await?;
+    session(&pool, "gone", "7", Some("runner"), "disconnected").await?;
+    session(&pool, "aborted", "7", Some("runner"), "aborted").await?;
+    session(&pool, "blank", "7", Some(" "), "idle").await?;
+    session(&pool, "old", "7", None, "idle").await?;
+    session(&pool, "other", "8", Some("runner"), "turn_active").await?;
+    session(&pool, "foreign", "7", Some(" runner "), "idle").await?;
+    let expected = activation_rows(&pool, "7", "gateway").await?;
+    let (hold, actual, _) = fenced_activation_rows(&pool, "7", "gateway", None).await?;
+    assert_eq!(actual, expected);
+    assert_eq!(actual.foreign_sessions, 1);
+    hold.release().await?;
+    pool.close().await;
+    pg_db.drop().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn prelaunch_fence_skips_only_an_unclaimed_pending_input_row_pg() -> Result<(), sqlx::Error> {
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
@@ -179,6 +236,30 @@ async fn fenced_rows_count_pending_and_processing_headless_bodies_only_pg()
     Ok(())
 }
 
+#[tokio::test]
+async fn sweep_committed_before_fence_is_visible_in_fresh_facts_pg() -> Result<(), sqlx::Error> {
+    let pg_db = TestPostgresDb::create().await;
+    let pool = pg_db.connect_and_migrate().await;
+    let parent = retryable_parent(&pool).await?;
+    assert_eq!(activation_rows(&pool, "7", "gateway").await?.open_intake, 0);
+    let sweep_pool = independent_pool(&pg_db).await;
+    let outcome = sweep_failed_pre_accept_once(&sweep_pool, 5, 60, None).await?;
+    assert!(
+        matches!(outcome, FailedPreAcceptSweepOutcome::Retried { source_id, .. } if source_id == parent)
+    );
+    let (hold, rows, _) = fenced_activation_rows(&pool, "7", "gateway", None).await?;
+    assert_eq!(
+        rows.open_intake, 1,
+        "the committed retry must block activation"
+    );
+    assert_eq!(child_count(&pool, parent).await?, 1);
+    hold.release().await?;
+    sweep_pool.close().await;
+    pool.close().await;
+    pg_db.drop().await;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fence_blocks_actual_sweep_backend_until_release_or_drop_pg() -> Result<(), sqlx::Error> {
     let pg_db = TestPostgresDb::create().await;
@@ -235,6 +316,72 @@ async fn fence_blocks_actual_sweep_backend_until_release_or_drop_pg() -> Result<
             .await?;
         sweep_pool.close().await;
     }
+    pool.close().await;
+    pg_db.drop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn intake_fence_uses_app_role_update_privilege_and_rejects_select_only_pg()
+-> Result<(), sqlx::Error> {
+    let pg_db = TestPostgresDb::create().await;
+    let pool = pg_db.connect_and_migrate().await;
+    let role = format!("adk_fence_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(AssertSqlSafe(format!(
+        "CREATE ROLE {role} NOLOGIN NOSUPERUSER NOINHERIT"
+    )))
+    .execute(&pool)
+    .await?;
+    sqlx::query(AssertSqlSafe(format!(
+        "GRANT USAGE ON SCHEMA public TO {role}"
+    )))
+    .execute(&pool)
+    .await?;
+    sqlx::query(AssertSqlSafe(format!(
+        "GRANT SELECT, INSERT, UPDATE ON intake_outbox TO {role}"
+    )))
+    .execute(&pool)
+    .await?;
+    sqlx::query(AssertSqlSafe(format!(
+        "GRANT SELECT ON sessions, message_outbox TO {role}"
+    )))
+    .execute(&pool)
+    .await?;
+    let app_pool = independent_pool(&pg_db).await;
+    sqlx::query(AssertSqlSafe(format!("SET ROLE {role}")))
+        .execute(&app_pool)
+        .await?;
+    let identity: (String, bool) = sqlx::query_as(
+        "SELECT current_user::text, rolsuper FROM pg_roles WHERE rolname = current_user",
+    )
+    .fetch_one(&app_pool)
+    .await?;
+    assert_eq!(identity, (role.clone(), false));
+    let (hold, rows, queued) = fenced_activation_rows(&app_pool, "7", "gateway", None).await?;
+    assert_eq!(rows, ActivationRows::default());
+    assert_eq!(queued, 0);
+    hold.release().await?;
+    sqlx::query(AssertSqlSafe(format!(
+        "REVOKE INSERT, UPDATE ON intake_outbox FROM {role}"
+    )))
+    .execute(&pool)
+    .await?;
+    let result = fenced_activation_rows(&app_pool, "7", "gateway", None).await;
+    match result {
+        Err(sqlx::Error::Database(error)) => assert_eq!(error.code().as_deref(), Some("42501")),
+        Err(error) => panic!("expected LOCK permission denial, got {error}"),
+        Ok((hold, _, _)) => {
+            hold.release().await?;
+            panic!("SELECT-only role must not acquire SHARE fence");
+        }
+    }
+    app_pool.close().await;
+    sqlx::query(AssertSqlSafe(format!("DROP OWNED BY {role}")))
+        .execute(&pool)
+        .await?;
+    sqlx::query(AssertSqlSafe(format!("DROP ROLE {role}")))
+        .execute(&pool)
+        .await?;
     pool.close().await;
     pg_db.drop().await;
     Ok(())

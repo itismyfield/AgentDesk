@@ -137,6 +137,25 @@ fn cleanup_test_database_from_drop(admin_url: String, database_name: String) -> 
     result.map_err(|error| format!("async cleanup failed: {error}"))
 }
 
+async fn migrate_through_version(pool: &PgPool, max_version: i64) -> Result<(), String> {
+    use sqlx::migrate::Migrator;
+    use std::borrow::Cow;
+
+    let migrator = Migrator {
+        migrations: Cow::Owned(
+            POSTGRES_MIGRATOR
+                .iter()
+                .filter(|migration| migration.version <= max_version)
+                .cloned()
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    };
+    migrator
+        .run(pool)
+        .await
+        .map_err(|error| format!("run postgres migrations through {max_version}: {error}"))
+}
 pub(super) fn postgres_test_config(test_db: &TestDatabase) -> crate::config::Config {
     let mut config = crate::config::Config::default();
     config.database.enabled = true;
@@ -167,6 +186,56 @@ pub(super) fn postgres_test_config(test_db: &TestDatabase) -> crate::config::Con
         memory_group: None,
     }];
     config
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exhausted_notice_migration_asks_only_for_recent_failures_pg() {
+    let test_db = TestDatabase::create().await;
+    let pool = super::connect_test_pool_with_max_connections(
+        &test_db.database_url,
+        "exhausted notice migration",
+        4,
+    )
+    .await
+    .expect("connect exhausted notice migration database");
+    migrate_through_version(&pool, 20_261_225_069_999)
+        .await
+        .expect("migrate to the release before the notice column");
+    sqlx::query(
+        "INSERT INTO intake_outbox (target_instance_id, forwarded_by_instance_id, channel_id,
+            user_msg_id, request_owner_id, user_text, turn_kind, agent_id, provider,
+            status, completed_at)
+         SELECT 'worker', 'leader', message, message, '1', 'hello', 'normal', 'agent', 'claude',
+                'failed_pre_accept', NOW() - age
+           FROM (VALUES ('7651021', INTERVAL '30 days'), ('7651022', INTERVAL '10 minutes'))
+                AS failed(message, age)",
+    )
+    .execute(&pool)
+    .await
+    .expect("seed failures recorded before the migration");
+    migrate_through_version(&pool, i64::MAX)
+        .await
+        .expect("apply the notice migration");
+
+    while crate::db::intake_outbox::notify_exhausted_once(&pool, Some((5, 300)))
+        .await
+        .expect("notify exhausted forwards")
+        .is_some()
+    {}
+    let targets: Vec<String> = sqlx::query_scalar("SELECT target FROM message_outbox")
+        .fetch_all(&pool)
+        .await
+        .expect("read notices");
+    assert_eq!(targets, ["channel:7651022"]);
+    assert!(
+        !crate::db::intake_outbox::exhausted_notice_sent(&pool, "claude", 7_651_021, 7_651_021)
+            .await
+            .expect("read the older failure"),
+        "an input nobody was asked to resend stays queued"
+    );
+
+    pool.close().await;
+    test_db.drop().await;
 }
 
 #[tokio::test]
@@ -321,6 +390,42 @@ async fn postgres_worker_reseed_preserves_all_leader_configuration_and_overrides
     let runtime: serde_json::Value = serde_json::from_str(&raw).expect("runtime JSON");
     assert_eq!(runtime["rateLimitWarningPct"], 85);
     close_test_pool(pool, "shared config ownership")
+        .await
+        .expect("close");
+    test_db.drop().await;
+}
+
+#[tokio::test]
+async fn postgres_worker_first_boot_requires_leader_without_seeding_shared_config() {
+    let test_db = TestDatabase::create().await;
+    let mut config = postgres_test_config(&test_db);
+    config.cluster.enabled = true;
+    config.cluster.role = crate::config::ClusterRole::Runner;
+    let pool = connect_test_pool_and_migrate_config(&config, "worker first boot")
+        .await
+        .expect("schema migrations still run")
+        .expect("pool");
+    let before = shared_configuration_snapshot(&pool).await;
+    let error = startup_reseed(&pool, &config)
+        .await
+        .expect_err("leader is absent");
+    assert!(error.contains("cluster.role=hub"), "{error}");
+    assert_eq!(shared_configuration_snapshot(&pool).await, before);
+
+    let mut leader = config.clone();
+    leader.cluster.role = crate::config::ClusterRole::Hub;
+    let (leader_result, worker_result) = tokio::join!(
+        with_startup_advisory_lock(&pool, || startup_reseed(&pool, &leader)),
+        with_startup_advisory_lock(&pool, || startup_reseed(&pool, &config)),
+    );
+    leader_result.expect("leader initializes shared configuration");
+    if let Err(error) = worker_result {
+        assert!(error.contains("cluster.role=hub"), "{error}");
+    }
+    startup_reseed(&pool, &config)
+        .await
+        .expect("worker retry after leader boot");
+    close_test_pool(pool, "worker first boot")
         .await
         .expect("close");
     test_db.drop().await;

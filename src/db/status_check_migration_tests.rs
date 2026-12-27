@@ -4,6 +4,41 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 #[tokio::test]
+async fn core_status_checks_are_validated_after_full_migration_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let names = [
+        "auto_queue_entries_status_check",
+        "auto_queue_runs_status_check",
+        "message_outbox_status_check",
+        "dispatch_outbox_status_check",
+        "routines_status_check",
+        "routine_runs_status_check",
+    ];
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT conname::TEXT, convalidated FROM pg_constraint
+         WHERE connamespace = 'public'::regnamespace AND conname = ANY($1)
+         ORDER BY conname",
+    )
+    .bind(names)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), names.len(), "every 0184 CHECK is installed");
+    let unvalidated: Vec<&str> = rows
+        .iter()
+        .filter(|(_, validated)| !validated)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert!(
+        unvalidated.is_empty(),
+        "NOT VALID 0184 CHECKs remain: {unvalidated:?}"
+    );
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn session_with_heartbeat_after_close_reappears_after_upgrade_pg() {
     use sqlx::Row;
     let db = TestPostgresDb::create().await;

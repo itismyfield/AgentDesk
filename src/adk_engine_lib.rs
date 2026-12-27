@@ -175,6 +175,8 @@ pub mod services {
     #[cfg(test)]
     #[path = "."]
     mod krx_db_b_tests {
+        #[path = "../db/replay_disposition_tests/compatibility_tests.rs"]
+        mod replay_disposition_compatibility;
         #[path = "../db/replay_disposition_tests/consumer_tests.rs"]
         mod replay_disposition_consumer;
         #[path = "../db/status_check_migration_tests.rs"]

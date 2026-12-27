@@ -230,6 +230,19 @@ fn on_core(host: &str) -> BootSessionHosts {
 }
 
 #[tokio::test]
+async fn first_assignment_admits_a_session_already_on_that_core() {
+    let new = fixture();
+    let mut old = fixture();
+    old.config.herdr_core.channels.clear();
+    old.cores.clear();
+    let store = Store::new(Some(old));
+    let rows = Rows::new(vec![row(located(HostedState::Bound))]);
+    let selected = select(new.clone(), &store, &rows, false).await.into_hosts();
+    assert_eq!(reason(&selected), None);
+    assert_eq!(*selected, new);
+}
+
+#[tokio::test]
 async fn a_live_channel_does_not_block_other_default_assignments() {
     let mut empty = fixture();
     empty.cores.clear();

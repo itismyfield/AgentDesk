@@ -40,6 +40,11 @@ async fn deployment_frees_files_until_implementation_restarts_pg() {
 }
 
 #[tokio::test]
+async fn unstarted_review_retry_keeps_the_seat_wait_pg() {
+    review_retry(false).await;
+}
+
+#[tokio::test]
 async fn unstarted_review_retry_keeps_running_ci_pg() {
     review_retry(true).await;
 }
@@ -206,6 +211,42 @@ async fn two_nodes_never_share_the_last_seat_of_a_resource_pg() {
     assert!(lab.take(waiting[1]).await.unwrap().is_empty());
     lab.report(&held, made(json!({"done": 1}))).await;
     assert_eq!(lab.take(waiting[1]).await.unwrap().len(), 1);
+    lab.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn released_pause_does_not_admit_two_items_into_one_project_seat_pg() {
+    let lab = Lab::new().await;
+    lab.project("code", "checked").await;
+    sqlx::query("UPDATE projects SET max_active_items=1 WHERE id='code'")
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let a = lab.add("code", "a", &[]).await.unwrap();
+    let b = lab.add("code", "b", &[]).await.unwrap();
+    let a = lab.plan(a.uid).await.1.remove(0).id;
+    let b = lab.plan(b.uid).await.1.remove(0).id;
+    let (first, second) = tokio::join!(lab.take(a), lab.take(b));
+    let mut accepted = [first.unwrap(), second.unwrap()].concat();
+    assert_eq!(accepted.len(), 1);
+    let held = accepted.remove(0);
+    let next = if held.id == a { b } else { a };
+    assert!(lab.take(next).await.unwrap().is_empty());
+    assert!(lab.report(&held, made(json!({"doc":1}))).await.0);
+    assert_eq!(lab.take(next).await.unwrap().len(), 1);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_named_resource_is_taken_only_while_it_has_a_limit_pg() {
+    let mut lab = Lab::new().await;
+    lab.project("code", "batched").await;
+    let uid = lab.add("code", "a", &[]).await.unwrap().uid;
+    let land = lab.plan(uid).await.1[0].id;
+    let seats = std::mem::take(&mut lab.seats);
+    assert!(lab.take(land).await.unwrap().is_empty());
+    lab.seats = seats;
+    assert!(lab.take(land).await.unwrap()[0].resource_held);
     lab.close().await;
 }
 

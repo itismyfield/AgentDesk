@@ -292,3 +292,71 @@ pub async fn delete_deadlock_history_before(
     .await
     .map(drop)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{config::Config, services::settings::startup::startup_reseed};
+
+    #[tokio::test]
+    async fn startup_reseed_removes_retired_keys_and_literal_prefixes_pg() {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let retired = [
+            "merge_automation_enabled",
+            "merge_strategy",
+            "merge_strategy_mode",
+            "merge_allowed_authors",
+            "maxReviewRounds",
+            "maxChainDepth",
+            "inProgressStaleMin",
+            "requestedAckTimeoutMin",
+            "long_turn_alert_interval_min",
+            "health_port",
+            "test_tier_write",
+            "kanban_manager_channel_id",
+            "merge_strategy_mode:card:one",
+            "merge_strategy_mode:card:two",
+            "merge_strategy_mode:card:",
+            "escalation_thread:one",
+            "escalation_thread:two",
+            "escalation_thread:",
+        ];
+        let retained = [
+            "max_review_rounds",
+            "merge_strategy_mode:cards:keep",
+            "merge_strategy_mode:card",
+            "merge_strategy_mode_extra",
+            "escalation_other:keep",
+            "escalation_thread",
+            "mergeXstrategyXmode:card:keep",
+            "escalationXthread:keep",
+        ];
+        for key in retired.iter().chain(&retained) {
+            upsert_kv_meta(&pool, key, "7").await.unwrap();
+        }
+        let config = Config::default();
+        for _ in 0..2 {
+            startup_reseed(&pool, &config).await.unwrap();
+            for key in retired {
+                let value: Option<String> =
+                    sqlx::query_scalar("SELECT value FROM kv_meta WHERE key = $1")
+                        .bind(key)
+                        .fetch_optional(&pool)
+                        .await
+                        .unwrap();
+                assert_eq!(value, None, "retired key {key} must be deleted at boot");
+            }
+            for key in retained {
+                let value: String = sqlx::query_scalar("SELECT value FROM kv_meta WHERE key = $1")
+                    .bind(key)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                assert_eq!(value, "7", "adjacent/live key {key} must survive boot");
+            }
+        }
+        pool.close().await;
+        db.drop().await;
+    }
+}

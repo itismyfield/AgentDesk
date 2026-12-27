@@ -4,6 +4,85 @@ use std::process::Command;
 mod process_tests;
 
 #[test]
+fn guard_keeps_approval_debug_and_children_in_tmp_and_restores_fallback_after_drop() {
+    use super::session_hosts::approval_store::{ApprovalStore, FileApprovalStore};
+
+    const CELL: &str = "ADK_GUARDED_RUNTIME_ROOT_PROBE";
+    const TEST: &str = "config::runtime_root_tests::guard_keeps_approval_debug_and_children_in_tmp_and_restores_fallback_after_drop";
+    match std::env::var(CELL).as_deref() {
+        Ok("inherited") => {
+            assert_eq!(
+                super::runtime_root().unwrap(),
+                std::path::PathBuf::from(std::env::var_os("ADK_EXPECT_RUNTIME_ROOT").unwrap())
+            );
+            return;
+        }
+        Ok("guarded") => {
+            assert!(std::env::var_os("AGENTDESK_ROOT_DIR").is_none());
+            let fallback = super::runtime_root().unwrap();
+            {
+                let _root = super::TestRuntimeRootGuard::new();
+                let root = super::runtime_root().unwrap();
+                assert_ne!(root, fallback);
+                let config: super::Config = serde_json::from_value(serde_json::json!({
+                    "server": {}, "cluster": {"instance_id": "test-node"},
+                    "agents": [{"id": "fixture", "name": "fixture", "channels": {
+                        "claude": {"id": "41", "runtime": "tui"}
+                    }}], "session_hosts": {"herdr_core": {
+                        "endpoints": {"isolated": {"execution_node": "other-node", "socket_path": root.join("hc.sock")}},
+                        "channels": {"41": "isolated"}
+                    }}
+                })).unwrap();
+                let hosts = super::session_hosts::BootSessionHosts::from_config(&config).unwrap();
+                let store = FileApprovalStore::runtime(
+                    crate::services::discord::runtime_store::atomic_write,
+                );
+                assert_eq!(
+                    store.0.as_ref().unwrap(),
+                    &root.join("runtime/session_hosts_approval")
+                );
+                if crate::services::discord::runtime_store::PARENT_DIR_FSYNC_FLUSHES {
+                    store.save(&hosts).unwrap();
+                    let snapshot: serde_json::Value = serde_json::from_slice(
+                        &std::fs::read(root.join("runtime/session_hosts_approval/current.json"))
+                            .unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        snapshot["projection"]["hosts"]["herdr_core"]["endpoints"]["isolated"]["socket_path"],
+                        root.join("hc.sock").to_str().unwrap()
+                    );
+                }
+                let output = Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env(CELL, "inherited")
+                    .env("ADK_EXPECT_RUNTIME_ROOT", &root)
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{output:?}");
+                assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
+            }
+            assert_eq!(super::runtime_root(), Some(fallback));
+            assert!(std::env::var_os("AGENTDESK_ROOT_DIR").is_none());
+            return;
+        }
+        _ => {}
+    }
+    let home = tempfile::tempdir().unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", TEST, "--nocapture"])
+        .env(CELL, "guarded")
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env_remove("AGENTDESK_ROOT_DIR")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
+    assert!(!home.path().join(".adk").exists());
+}
+
+#[test]
 fn missing_or_empty_runtime_root_uses_a_stable_process_temporary_root() {
     const CELL: &str = "ADK_RUNTIME_ROOT_PROBE";
     if std::env::var_os(CELL).is_some() {

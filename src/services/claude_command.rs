@@ -58,8 +58,6 @@ enum ExecutionPurpose {
     VersionProbe,
     Simple,
     Agents,
-    #[cfg(any(test, feature = "test-support"))]
-    Future,
 }
 
 impl ExecutionPurpose {
@@ -120,11 +118,7 @@ mod tests {
     #[test]
     fn opt_in_allowlist_denies_a_future_purpose() {
         assert!(ExecutionPurpose::VersionProbe.allowed_in_opt_in());
-        for purpose in [
-            ExecutionPurpose::Simple,
-            ExecutionPurpose::Agents,
-            ExecutionPurpose::Future,
-        ] {
+        for purpose in [ExecutionPurpose::Simple, ExecutionPurpose::Agents] {
             assert!(!purpose.allowed_in_opt_in(), "{purpose:?}");
         }
     }

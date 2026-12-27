@@ -74,3 +74,35 @@ async fn channel_home_commit_reset_and_retry_without_owner_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn channel_home_concurrent_revision_cas_has_one_winner_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let key = OwnerIdentity::new("codex", "7002");
+    write(&pool, &key, 0, Uuid::new_v4(), Some("desk-A"))
+        .await
+        .unwrap();
+    let (left, right) = tokio::join!(
+        write(&pool, &key, 1, Uuid::new_v4(), Some("desk-B")),
+        write(&pool, &key, 1, Uuid::new_v4(), None),
+    );
+    let outcomes = [left.unwrap(), right.unwrap()];
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|v| matches!(v, WriteOutcome::Applied(_)))
+            .count(),
+        1
+    );
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|v| matches!(v, WriteOutcome::Conflict(_)))
+            .count(),
+        1
+    );
+    assert_eq!(read(&pool, &key).await.unwrap().unwrap().revision, 2);
+    pool.close().await;
+    db.drop().await;
+}

@@ -1,4 +1,4 @@
-use super::write::{self, CanonicalInput};
+use super::write::{self, CanonicalInput, WriteError};
 use crate::db::test_postgres_db::TestPostgresDb;
 use sqlx::PgPool;
 
@@ -22,6 +22,44 @@ async fn rows(pool: &PgPool) -> i64 {
         .fetch_one(pool)
         .await
         .unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn register_reports_a_lost_commit_as_unknown_pg() {
+    let fixture = TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate_with_max_connections(4).await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION lose_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'commit acknowledgement lost'; END $$;
+         CREATE CONSTRAINT TRIGGER lose_register_commit AFTER INSERT ON intake_outbox
+             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+             WHEN (NEW.replay_request_key = 'lost')
+             EXECUTE FUNCTION lose_commit();
+         CREATE TRIGGER refuse_register BEFORE INSERT ON intake_outbox FOR EACH ROW
+             WHEN (NEW.replay_request_key = 'refused')
+             EXECUTE FUNCTION lose_commit();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let outcome = write::register_or_reuse(&pool, &input("lost"), "node-a").await;
+    assert!(
+        matches!(&outcome, Err(WriteError::AckUnknown(error))
+            if error.to_string().contains("commit acknowledgement lost")),
+        "{outcome:?}"
+    );
+    let outcome = write::register_or_reuse(&pool, &input("refused"), "node-a").await;
+    assert!(
+        matches!(outcome, Err(WriteError::Storage(_))),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        rows(&pool).await,
+        0,
+        "nothing survives an unacknowledged register"
+    );
+    pool.close().await;
+    fixture.drop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

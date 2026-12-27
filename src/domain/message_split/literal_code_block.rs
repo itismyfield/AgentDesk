@@ -132,4 +132,14 @@ mod tests {
             assert_eq!(bounded_raw_code_block_notice("H", text), expected);
         }
     }
+
+    #[test]
+    fn ordinary_fragments_keep_the_previous_bytes() {
+        for text in ["", "\n\n", "first\nsecond", " \t\n", "😀_raw_*"] {
+            assert_eq!(
+                bounded_raw_code_block_notice("H", text),
+                format!("H\n```\n{text}\n```")
+            );
+        }
+    }
 }

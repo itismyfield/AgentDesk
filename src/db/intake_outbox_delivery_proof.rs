@@ -208,6 +208,8 @@ mod tests {
     use super::*;
     use crate::db::test_postgres_db::TestPostgresDb;
     use chrono::Duration;
+    use tokio::sync::Barrier;
+    use tokio::time::{Duration as TokioDuration, timeout};
 
     type Audit = (
         IntakeOutboxStatus,
@@ -291,6 +293,52 @@ mod tests {
         repeat.rollback().await.expect("rollback repeat"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
         assert_eq!(audit(&pool, equal).await.0, IntakeOutboxStatus::Dispatched);
         assert_eq!(audit(&pool, fresh).await.0, IntakeOutboxStatus::Dispatched);
+        pool.close().await;
+        pg_db.drop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn proof_lock_skips_contention_and_terminal_cas_has_one_winner_pg() {
+        let pg_db = TestPostgresDb::create().await;
+        let pool = pg_db.connect_and_migrate().await;
+        let cutoff = pg_time(Utc::now());
+        let old_at = cutoff - Duration::minutes(1);
+        let id = seed(&pool, "contended", IntakeOutboxStatus::Dispatched, old_at).await;
+        let mut holder = pool.begin().await.expect("begin lock holder"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
+        assert!(
+            SettlementPhase::Dispatched
+                .lock(&mut *holder, id)
+                .await
+                .expect("holder lock") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
+        );
+        let mut contender = pool.begin().await.expect("begin contender"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
+        let skipped = timeout(
+            TokioDuration::from_secs(1),
+            SettlementPhase::Dispatched.lock(&mut *contender, id),
+        )
+        .await
+        .expect("SKIP LOCKED must not block") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
+        .expect("contender query"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
+        assert!(!skipped);
+        contender.rollback().await.expect("rollback contender"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
+        holder.rollback().await.expect("release holder lock"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
+
+        let gate = Barrier::new(2);
+        let unknown = || async {
+            let mut tx = pool.begin().await.expect("begin unknown actor"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
+            gate.wait().await;
+            let won = SettlementPhase::Dispatched
+                .settle(&mut *tx, id, cutoff, cutoff)
+                .await
+                .expect("unknown CAS"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
+            tx.commit().await.expect("commit unknown actor"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
+            won
+        };
+        let (first, second) = tokio::join!(unknown(), unknown());
+        assert_ne!(first, second, "exactly one terminal CAS wins");
+        let winner = audit(&pool, id).await;
+        assert_eq!(winner.0, IntakeOutboxStatus::Unknown);
+        assert!(winner.1.is_some(), "winner stamps completed_at");
         pool.close().await;
         pg_db.drop().await;
     }

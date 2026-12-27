@@ -294,6 +294,16 @@ async fn wait_for_lock(pool: &PgPool, holder: i32) {
 
 #[tokio::test]
 async fn owner_fence_fresh_snapshot_after_transfer_wait_in_repeatable_read_session_pg() {
+    transfer_wait(&[1, 2, 3, 4, 5, 6, 7]).await;
+}
+
+#[tokio::test]
+async fn owner_fence_sweep_transfer_wait_revalidates_in_repeatable_read_session_pg() {
+    transfer_wait(&[8]).await;
+}
+
+#[cfg(test)]
+async fn transfer_wait(actions: &[usize]) {
     let pg = TestPostgresDb::create().await;
     let pool = pg.connect_and_migrate().await;
     let rr = sqlx::postgres::PgPoolOptions::new()
@@ -309,9 +319,14 @@ async fn owner_fence_fresh_snapshot_after_transfer_wait_in_repeatable_read_sessi
         .connect(&pg.database_url)
         .await
         .unwrap();
-    for action in 1..8 {
+    for &action in actions {
         let channel = format!("waiting-{action}");
-        let id = seed(&pool, &channel, STATES[action], true).await;
+        let state = if action < 8 {
+            STATES[action]
+        } else {
+            "claimed"
+        };
+        let id = seed(&pool, &channel, state, true).await;
         let before = snapshot(&pool, id).await;
         let mut tx = pool.begin().await.unwrap();
         let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
@@ -319,7 +334,12 @@ async fn owner_fence_fresh_snapshot_after_transfer_wait_in_repeatable_read_sessi
             .await
             .unwrap();
         transfer(&mut tx, &channel, "successor").await;
-        let future = write(&rr, id, action);
+        let future = async {
+            match action {
+                8 => Ok(sweep_stale_pre_accept_claims(&rr, 1).await? != 0),
+                _ => write(&rr, id, action).await,
+            }
+        };
         tokio::pin!(future);
         tokio::select! {
             result = &mut future => panic!("writer {action} completed before transfer commit: {result:?}"),
@@ -481,6 +501,54 @@ async fn owner_fence_sweeps_and_partial_progress_pg() {
 }
 
 #[tokio::test]
+async fn owner_fence_lock_survives_replay_trigger_and_two_writers_pg() {
+    let pg = TestPostgresDb::create().await;
+    let pool = pg.connect_and_migrate().await;
+    let id = seed(&pool, "lock-held", "spawned", true).await;
+    sqlx::query(
+        "UPDATE intake_outbox SET replay_source_message_ids = ARRAY[user_msg_id] WHERE id=$1",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut replay = pool.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *replay)
+        .await
+        .unwrap();
+    sqlx::query("SELECT replay_lock_sources('claude', 'lock-held', ARRAY['lock-held'])")
+        .execute(&mut *replay)
+        .await
+        .unwrap();
+    let writer = mark_done(&pool, id, "token");
+    tokio::pin!(writer);
+    tokio::select! {
+        result = &mut writer => panic!("UPDATE must reach replay trigger: {result:?}"),
+        () = wait_for_lock(&pool, pid) => {}
+    }
+    let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+        .bind(OwnerIdentity::new("claude", "lock-held").advisory_key())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(
+        !free,
+        "owner lock must remain held while UPDATE awaits replay trigger"
+    );
+    replay.commit().await.unwrap();
+    assert!(writer.await.unwrap());
+    let id = seed(&pool, "two-writers", "spawned", true).await;
+    let (a, b) = tokio::join!(mark_done(&pool, id, "token"), mark_done(&pool, id, "token"));
+    assert_ne!(a.unwrap(), b.unwrap(), "exactly one writer wins");
+    let before = snapshot(&pool, id).await;
+    assert!(!mark_done(&pool, id, "token").await.unwrap());
+    assert_eq!(snapshot(&pool, id).await, before);
+    pool.close().await;
+    pg.drop().await;
+}
+
+#[tokio::test]
 async fn owner_fence_snapshot_cas_and_sweep_token_age_revalidation_pg() {
     let pg = TestPostgresDb::create().await;
     let pool = pg.connect_and_migrate().await;
@@ -533,6 +601,64 @@ async fn owner_fence_snapshot_cas_and_sweep_token_age_revalidation_pg() {
             .execute(&pool)
             .await
             .unwrap();
+    }
+    pool.close().await;
+    pg.drop().await;
+}
+
+#[tokio::test]
+async fn owner_fence_legacy_read_cannot_overwrite_new_stamp_pg() {
+    let pg = TestPostgresDb::create().await;
+    let pool = pg.connect_and_migrate().await;
+    for (case, owner, generation) in [
+        ("full", Some("new-owner"), Some(1_i64)),
+        ("owner-only", Some("new-owner"), None),
+        ("generation-only", None, Some(1)),
+    ] {
+        let channel = format!("legacy-cas-{case}");
+        let id = seed(&pool, &channel, "spawned", false).await;
+        let mut lock = pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *lock)
+            .await
+            .unwrap();
+        sqlx::query("SELECT id FROM intake_outbox WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let writer = mark_done(&pool, id, "token");
+        tokio::pin!(writer);
+        let blocked = async {
+            loop {
+                let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))")
+                .bind(pid).fetch_one(&pool).await.unwrap();
+                if waiting {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            result = &mut writer => panic!("row lock must block UPDATE: {result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(10), blocked) => result.unwrap()
+        }
+        sqlx::query(
+            "UPDATE intake_outbox SET owner_instance_id=$2, owner_generation=$3 WHERE id=$1",
+        )
+        .bind(id)
+        .bind(owner)
+        .bind(generation)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+        lock.commit().await.unwrap();
+        let before = snapshot(&pool, id).await;
+        assert!(
+            !writer.await.unwrap(),
+            "legacy UPDATE requires NULL/NULL at the write boundary"
+        );
+        assert_eq!(snapshot(&pool, id).await, before);
     }
     pool.close().await;
     pg.drop().await;

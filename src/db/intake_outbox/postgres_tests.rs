@@ -407,6 +407,41 @@ async fn issue_5057_pr1_leader_maintenance_inputs_route_to_current_owner() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mark_accepted_returns_false_when_sweep_already_reset_the_claim() {
+    let pg_db = TestPostgresDb::create().await;
+    let pool = pg_db.connect_and_migrate().await;
+    seed_default_test_agent(&pool).await;
+
+    insert_pending(&pool, &payload("ch-race", "msg-race"), 1, None)
+        .await
+        .expect("insert");
+    let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "owner-fast")
+        .await
+        .expect("claim")
+        .expect("row");
+
+    sqlx::query(
+        "UPDATE intake_outbox SET status='pending', claim_owner=NULL, claimed_at=NULL
+         WHERE id = $1",
+    )
+    .bind(claimed.id)
+    .execute(&pool)
+    .await
+    .expect("simulate sweep");
+
+    let advanced = mark_accepted(&pool, claimed.id, "owner-fast")
+        .await
+        .expect("mark_accepted ok");
+    assert!(
+        !advanced,
+        "lost claim must report Ok(false) so worker aborts"
+    );
+
+    pool.close().await;
+    pg_db.drop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn classify_insert_pending_error_distinguishes_the_two_unique_violations() {
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
@@ -442,6 +477,53 @@ async fn classify_insert_pending_error_distinguishes_the_two_unique_violations()
 
     pool.close().await;
     pg_db.drop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unknown_status_fails_row_decode_without_mutating_it_pg() -> Result<(), sqlx::Error> {
+    let pg_db = TestPostgresDb::create().await;
+    let pool = pg_db.connect_and_migrate().await;
+    seed_default_test_agent(&pool).await;
+
+    let pending_id = insert_pending(&pool, &payload("ch-p", "msg-p"), 1, None)
+        .await
+        .expect("insert pending");
+    let unknown_fixture = async {
+        sqlx::query("ALTER TABLE intake_outbox DROP CONSTRAINT intake_outbox_status_check")
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE intake_outbox SET status = 'future_status' WHERE id = $1")
+            .bind(pending_id)
+            .execute(&pool)
+            .await?;
+        let unknown =
+            sqlx::query_as::<_, IntakeOutboxRow>("SELECT * FROM intake_outbox WHERE id = $1")
+                .bind(pending_id)
+                .fetch_one(&pool)
+                .await
+                .expect_err("unknown strong-enum spelling must fail at row decode");
+        let unchanged: (String, i64) = sqlx::query_as(
+            "SELECT status, COUNT(*) OVER ()::BIGINT FROM intake_outbox WHERE channel_id = 'ch-p'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        Ok::<_, sqlx::Error>((unknown, unchanged))
+    }
+    .await;
+    pool.close().await;
+    pg_db.drop().await;
+
+    let (unknown, unchanged) = unknown_fixture?;
+    assert!(
+        matches!(
+            unknown,
+            sqlx::Error::ColumnDecode { ref index, .. }
+                if index.trim_matches('"') == "status"
+        ),
+        "unknown spelling must surface as status ColumnDecode: {unknown:?}"
+    );
+    assert_eq!(unchanged, ("future_status".to_string(), 1));
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

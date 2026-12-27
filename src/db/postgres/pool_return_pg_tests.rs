@@ -33,6 +33,13 @@ async fn idle(pool: &PgPool) {
     .expect("one-slot pool returned its connection");
 }
 
+async fn insert_marker(pool: &PgPool) {
+    sqlx::query("INSERT INTO pool_return_markers VALUES ('after-return')")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 async fn marker_count(observer: &mut PgConnection) -> i64 {
     sqlx::query_scalar("SELECT COUNT(*) FROM pool_return_markers")
         .fetch_one(observer)
@@ -102,6 +109,39 @@ async fn dead_letter_timeout_during_begin_does_not_poison_next_borrower_pg() {
     assert!(owner.is_ok(), "owner read must start a fresh transaction");
     assert!(next.is_ok(), "next borrower must not receive 25P02");
     pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn write_after_cancelled_begin_is_visible_to_other_sessions_pg() {
+    let db = TestPostgresDb::create().await;
+    let mut observer = observer(&db).await;
+    let proxy = PgWireProxy::start(&db.database_url, Duration::ZERO).await;
+    let pool = runtime_options()
+        .connect_with(proxy.connect_options())
+        .await
+        .unwrap();
+    idle(&pool).await;
+    proxy.stall("BEGIN");
+    let operation = tokio::spawn({
+        let pool = pool.clone();
+        async move { pool.begin().await }
+    });
+    proxy
+        .wait_held(tokio::time::Instant::now() + Duration::from_secs(2))
+        .await;
+    operation.abort();
+    assert!(operation.await.unwrap_err().is_cancelled());
+    proxy.release();
+    insert_marker(&pool).await;
+    let count = marker_count(&mut observer).await;
+    eprintln!("observer_count={count}");
+    assert_eq!(
+        count, 1,
+        "successful INSERT must be committed for another session"
+    );
+    pool.close().await;
+    observer.close().await.unwrap();
     db.drop().await;
 }
 
@@ -290,6 +330,22 @@ async fn migrate_fails_with_lock_timeout_behind_exclusive_table_lock_pg() {
         lock_timeout, "0",
         "migration session settings leaked into the pool"
     );
+    holder.close().await.unwrap();
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn migration_status_fails_with_lock_timeout_behind_exclusive_table_lock_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let holder = lock_migrations_table(&db).await;
+    let error =
+        crate::test_support::wait::await_within(migration_status(&pool), Duration::from_secs(15))
+            .await
+            .expect_err("migration status must give up behind a held table lock");
+    assert!(error.starts_with("query _sqlx_migrations: "), "{error}");
+    assert!(error.contains("lock timeout"), "{error}");
     holder.close().await.unwrap();
     pool.close().await;
     db.drop().await;
