@@ -26,9 +26,10 @@ export class VoiceScope {
       && typeof u.text === 'string' && !!u.text.trim() && Buffer.byteLength(u.text) <= 8192
       && Number.isFinite(u.confidence) && u.confidence >= 0.9 && u.confidence <= 1
   }
-  begin(u: Utterance, model: Parameters<VoiceBudget['reserve']>[0], requestSignal?: AbortSignal) {
+  begin(u: Utterance, model: Parameters<VoiceBudget['reserve']>[0], request: object, requestSignal?: AbortSignal) {
     if (!this.accepts(u) || requestSignal?.aborted) throw new Error('voice request not permitted')
-    const settle = this.budget.reserve(model)
+    const maxInput = Buffer.byteLength(JSON.stringify(request)) + 1024
+    const settle = this.budget.reserve(model, model === 'gemini-decision-2' ? maxInput * 2 : maxInput)
     if (!this.accepts(u) || requestSignal?.aborted) throw new Error('voice request expired')
     return { settle, signal: AbortSignal.any([this.consent.signal, AbortSignal.timeout(this.budget.remaining()), ...(requestSignal ? [requestSignal] : [])]) }
   }
@@ -36,7 +37,7 @@ export class VoiceScope {
 }
 
 export type Intent = 'status' | 'research' | 'stop' | 'work' | 'chat' | 'approval'
-export type Classified = { intent: Intent; route: 'approval-draft' | 'conversation' }
+export type Classified = { intent: Intent; route: 'direct' | 'approval-draft' | 'conversation' }
 const approval: Classified = { intent: 'approval', route: 'approval-draft' }
 const options = [['status', '상태 질문'], ['research', '읽기 또는 조사'], ['stop', '멈춤 요청'],
   ['work', '새 작업'], ['chat', '도구를 쓰지 않는 잡담'], ['approval', '권한이 필요한 요청 또는 승인 발화']]
@@ -44,19 +45,20 @@ const options = [['status', '상태 질문'], ['research', '읽기 또는 조사
 export async function classify(scope: VoiceScope, u: Utterance, io: VoiceTransport): Promise<Classified | undefined> {
   if (!scope.accepts(u)) return
   try {
-    const { signal } = scope.begin(u, 'gemini-decision-2')
-    const response = await io.decision('/api/decision', { format: 'choice', question: '발화의 의도 분류', options, state: u.text }, signal)
+    const request = { format: 'choice', question: '발화의 의도 분류', options, state: u.text }
+    const { signal } = scope.begin(u, 'gemini-decision-2', request)
+    const response = await io.decision('/api/decision', request, signal)
     if (signal.aborted || !scope.accepts(u)) return
     const value = response.body as { answer?: Intent; confidence?: number } | null
     if (response.status !== 200 || !value || !options.some(([key]) => key === value.answer)
       || !Number.isFinite(value.confidence) || value.confidence! < 0.9 || value.confidence! > 1) return { ...approval }
     const intent = value.answer!
-    return { intent, route: intent === 'chat' ? 'conversation' : 'approval-draft' }
+    return { intent, route: intent === 'chat' ? 'conversation' : ['status', 'research', 'stop'].includes(intent) ? 'direct' : 'approval-draft' }
   } catch { if (scope.accepts(u)) return { ...approval } }
 }
 
-export function approvalDraft(scope: VoiceScope, u: Utterance, result: Classified) {
-  if (!scope.accepts(u) || result.route !== 'approval-draft') return
-  return { request: u.text, note: '음성에서 온 요청, 잘못 들었을 수 있음. 글 승인 전 실행하지 않는다.'
-    + (['status', 'research'].includes(result.intent) ? ' 읽기·조사만 한다. 바꾸는 일이 필요하면 멈추고 글로 묻는다.' : '') }
+export function turnRequest(scope: VoiceScope, u: Utterance, result: Classified) {
+  if (!scope.accepts(u) || result.route === 'conversation' || result.intent === 'stop') return
+  return { request: u.text, note: '음성에서 온 요청, 잘못 들었을 수 있음. '
+    + (result.route === 'direct' ? '읽기·조사만 한다. 바꾸는 일이 필요하면 멈추고 글로 묻는다.' : '글 승인 전 실행하지 않는다.') }
 }

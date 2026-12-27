@@ -1,4 +1,4 @@
-import { measuredUsage, modelConfig, type ModelConfig, type Usage, type VoiceTransport } from './model_config.ts'
+import { measuredUsage, modelConfig, type InteractionRequest, type ModelConfig, type Usage, type VoiceTransport } from './model_config.ts'
 import type { Utterance, VoiceScope } from './classify.ts'
 
 export interface SpokenClip { text: string; pcm16: Buffer; usage?: Usage }
@@ -10,12 +10,13 @@ export async function synthesize(scope: VoiceScope, u: Utterance, settings: Mode
   let bytes = 0
   const frames: Buffer[] = []
   try {
-    const { signal, settle } = scope.begin(u, config.tts, requestSignal)
-    for await (const evt of io.interaction('/v1beta/interactions', {
+    const request: InteractionRequest = {
       model: config.tts, input: text, store: false, stream: true,
       generation_config: { speech_config: [{ voice: config.voice }] },
       response_format: { type: 'audio', mime_type: 'audio/l16', sample_rate: 16000 },
-    }, signal)) {
+    }
+    const { signal, settle } = scope.begin(u, config.tts, request, requestSignal)
+    for await (const evt of io.interaction('/v1beta/interactions', request, signal)) {
       if (signal.aborted || !scope.accepts(u)) return { error: 'cancelled' }
       if (evt.type === 'error') {
         if (evt.status === 429) scope.synthesisRateLimits++

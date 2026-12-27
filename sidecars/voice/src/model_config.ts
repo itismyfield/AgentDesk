@@ -28,16 +28,16 @@ export type MeteredModel = ModelConfig['model'] | ModelConfig['tts'] | 'gemini-d
 
 export const answerOutputLimit = 8192
 
-export function price(model: MeteredModel, now: number): { input: number; output: number; maxInput: number; maxOutput: number } {
+export function price(model: MeteredModel, now: number): { input: number; output: number; maxOutput: number } {
   switch (model) {
-    case 'gemini-helium': return { input: 1.5, output: 7.5, maxInput: 1_048_576, maxOutput: answerOutputLimit }
-    case 'gemini-3.5-flash-lite': return { input: 0.3, output: 2.5, maxInput: 1_048_576, maxOutput: answerOutputLimit }
-    case 'gemini-decision-2': return { input: 0.1, output: 0, maxInput: 262_144 * 2, maxOutput: 0 }
+    case 'gemini-helium': return { input: 1.5, output: 7.5, maxOutput: answerOutputLimit }
+    case 'gemini-3.5-flash-lite': return { input: 0.3, output: 2.5, maxOutput: answerOutputLimit }
+    case 'gemini-decision-2': return { input: 0.1, output: 0, maxOutput: 0 }
     case 'gemini-3.8-flash-lite-tts':
     case 'gemini-3.8-flash-tts': {
       const newYear = now >= Date.UTC(2027, 0, 1)
       const output = model === 'gemini-3.8-flash-tts' ? 9 : 6
-      return { input: newYear ? 1 : 0.5, output: output * (newYear ? 2 : 1), maxInput: 8192, maxOutput: 16_384 }
+      return { input: newYear ? 1 : 0.5, output: output * (newYear ? 2 : 1), maxOutput: 16_384 }
     }
     default: throw new Error('unknown voice model price')
   }

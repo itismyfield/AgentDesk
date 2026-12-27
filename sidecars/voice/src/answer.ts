@@ -1,4 +1,4 @@
-import { answerOutputLimit, measuredUsage, modelConfig, type ModelConfig, type Usage, type VoiceTransport } from './model_config.ts'
+import { answerOutputLimit, measuredUsage, modelConfig, type InteractionRequest, type ModelConfig, type Usage, type VoiceTransport } from './model_config.ts'
 import type { VoiceScope, Utterance } from './classify.ts'
 import { synthesize, type SpokenClip, type Synthesis } from './tts.ts'
 
@@ -28,13 +28,14 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
     return result
   }
   try {
-    const { signal, settle } = scope.begin(u, config.model, cancellation)
-    for await (const evt of io.interaction('/v1beta/interactions', {
+    const request: InteractionRequest = {
       model: config.model, input: JSON.stringify({ heard: heard.slice(-4096), request: u.text }), store: false, stream: true, tools: [],
       system_instruction: '도구 없이 답변한다. 짧게 말하고 수행하지 않은 작업을 했다고 말하지 않는다. heard는 이전에 재생을 확인한 말이다.',
       generation_config: { thinking_level: config.effort, max_output_tokens: answerOutputLimit },
       response_format: { type: 'text' },
-    }, signal)) {
+    }
+    const { signal, settle } = scope.begin(u, config.model, request, cancellation)
+    for await (const evt of io.interaction('/v1beta/interactions', request, signal)) {
       if (signal.aborted || !scope.accepts(u) || evt.type === 'error') break
       if (evt.type === 'text') {
         if (evt.text) timing.firstTextMs ??= performance.now() - start

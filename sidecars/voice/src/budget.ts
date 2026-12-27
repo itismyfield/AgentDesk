@@ -68,13 +68,13 @@ export class VoiceBudget {
     this.monotonicEnd = monotonic() + duration
   }
   remaining() { return this.blocked ? 0 : Math.max(0, Math.floor(Math.min(this.deadline - this.now(), this.monotonicEnd - this.monotonic()))) }
-  reserve(model: MeteredModel) {
+  reserve(model: MeteredModel, maxInput: number) {
     const now = this.now(), remaining = this.remaining()
     if (!remaining) throw new Error('voice budget exhausted')
     const month = new Date(now).toISOString().slice(0, 7)
     if (new Date(this.deadline).toISOString().slice(0, 7) !== month) throw new Error('voice budget month boundary')
     const rate = price(model, this.deadline)
-    const maximum = Math.ceil(rate.maxInput * rate.input + rate.maxOutput * rate.output)
+    const maximum = Math.ceil(maxInput * rate.input + rate.maxOutput * rate.output)
     const experiment = this.experiment
     try {
       this.ledger.change(totals => {
