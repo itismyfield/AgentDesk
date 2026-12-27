@@ -207,7 +207,9 @@ mod movement_tests {
         TestEnvVarGuard,
         session_hosts::{CoreConfig, force_config_for_test},
     };
-    use crate::db::dispatched_sessions::hosted_execution::test_support::TOKEN;
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedState, external, record::HostedOwnership, test_support, test_support::TOKEN,
+    };
     use crate::domain::host_observation::HostKind::{self, HerdrCore, Rex};
     use crate::services::session_host::{HostKindMarker, read_host_kind_marker, session_temp_path};
     use crate::services::{
@@ -231,7 +233,9 @@ mod movement_tests {
     use serde_json::json;
 
     use crate::db::intake_outbox as outbox;
-    use crate::services::cluster::intake_router_hook::owner_record::{cleanup, custody, output};
+    use crate::services::cluster::intake_router_hook::owner_record::{
+        cleanup, custody, output, plan,
+    };
 
     async fn spawn(pool: &sqlx::PgPool, node: &str, provider: &str) -> outbox::IntakeOutboxRow {
         let row = outbox::claim_pending_for_target(pool, node, provider, "worker")
@@ -363,6 +367,48 @@ mod movement_tests {
         (http, shared, root)
     }
 
+    async fn detached_rows(pool: &sqlx::PgPool, threads: [u64; 2]) -> Vec<serde_json::Value> {
+        sqlx::query_scalar(
+            "SELECT to_jsonb(s) FROM sessions s WHERE channel_id=ANY($1)
+             UNION ALL SELECT to_jsonb(o) FROM intake_session_owners o WHERE raw_channel_id=ANY($1)
+             ORDER BY 1",
+        )
+        .bind(threads.map(|id| id.to_string()))
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn attach_legacy(pool: &sqlx::PgPool, provider: &str, parent: u64, thread: u64) {
+        let mut owner = test_support::owner(&thread.to_string());
+        owner.provider = provider.into();
+        let mut record = test_support::record(&owner, "legacy", HostedState::Bound);
+        record.expected.as_mut().unwrap().binding_provider = provider.into();
+        let transcript = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(transcript.path(), "{}\n").unwrap();
+        let mut record = test_support::externally_owned(&record, transcript.path(), "legacy");
+        let HostedOwnership::ExternalOwned(adoption) = &mut record.ownership else {
+            unreachable!()
+        };
+        adoption.parent_channel_id = parent.to_string();
+        test_support::insert_session(pool, &record).await;
+    }
+
+    async fn retire_legacy(pool: &sqlx::PgPool, provider: &str, thread: u64) {
+        sqlx::query(
+            "WITH ended AS (UPDATE sessions SET status='disconnected',
+               hosted_execution=jsonb_set(hosted_execution,'{state}','\"retired\"') WHERE channel_id=$2)
+             INSERT INTO intake_session_owners(provider,raw_channel_id,owner_instance_id,generation,status)
+             VALUES($1,$2,$3,1,'released')",
+        )
+        .bind(provider)
+        .bind(thread.to_string())
+        .bind(NODE)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
     async fn exercise(
         kind: HostKind,
         provider: ProviderKind,
@@ -449,14 +495,13 @@ mod movement_tests {
         };
         let refused = async |shared: &Arc<SharedData>, pick: &NodePickerPending| {
             let mut cleared = false;
-            assert!(
-                movement::apply(IdleClear(&http, shared), pick, Some(B), &mut cleared)
-                    .await
-                    .is_err()
-            );
+            let error = movement::apply(IdleClear(&http, shared), pick, Some(B), &mut cleared)
+                .await
+                .unwrap_err();
             assert!(!cleared);
             let id = OwnerIdentity::new(&pick.provider, &parent.to_string());
             assert!(homes::read(&rig.pool, &id).await.unwrap().is_none());
+            error.downcast_ref::<Blocked>().map(|at| at.channel)
         };
         if provider == Codex {
             let mut agy = discord::make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
@@ -505,6 +550,30 @@ mod movement_tests {
             refused(&shared, &pick).await;
         }
         boot_snapshot().unwrap().record_child_fixture(&stale);
+        let threads @ [legacy, bound] = [parent + 500, parent + 501];
+        attach_legacy(&rig.pool, &pick.provider, parent, legacy).await;
+        assert_eq!(refused(&shared, &pick).await, Some(legacy));
+        retire_legacy(&rig.pool, &pick.provider, legacy).await;
+        let mut owner = test_support::owner(&bound.to_string());
+        owner.provider = pick.provider.clone();
+        register_thread(parent, bound);
+        let mut tx = rig.pool.begin().await.unwrap();
+        external::register(&mut tx, &owner, "bound", "/", "native", async { Ok(()) })
+            .await
+            .unwrap()
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(refused(&shared, &pick).await, Some(bound));
+        let id = bound.to_string();
+        external::request_release(&rig.pool, &id).await.unwrap();
+        let id = OwnerIdentity::new(&pick.provider, &id);
+        assert!(
+            plan::release_thread(&rig.pool, id, "detached")
+                .await
+                .unwrap()
+        );
+        let detached = detached_rows(&rig.pool, threads).await;
+        assert_eq!(detached.len(), 4);
         let gate = shared.dispatch.admission_gate(channel);
         let scope;
         {
@@ -609,6 +678,7 @@ mod movement_tests {
             [(false, 1), (true, 1)]
         );
         assert!(!other.world().sessions[0].live);
+        assert_eq!(detached_rows(&rig.pool, threads).await, detached);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
