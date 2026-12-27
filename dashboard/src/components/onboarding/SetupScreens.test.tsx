@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OnboardingEngine, OnboardingEnginesResponse, OnboardingProgram } from "../../api/generated/dashboardResponses";
 import OnboardingWizard from "../OnboardingWizard";
 import { EngineSection, useEngineSetup } from "./EngineSetup";
-import { ONBOARDING_WIZARD_STYLES, OnboardingWizardLayout } from "./OnboardingWizardLayout";
+import { OnboardingWizardLayout } from "./OnboardingWizardLayout";
 import { SetupFollowUp } from "./SetupFollowUp";
 
 let root: Root;
@@ -52,7 +52,7 @@ const type = (label: string, value: string) => act(async () => {
 
 function Engines() {
   const setup = useEngineSetup(true, ...useState<string | null>(null))!;
-  return <><output>{setup.engine}</output><output data-testid="required-ready">{String(setup.ready)}</output><EngineSection setup={setup} button="" tr={ko} /></>;
+  return <><output>{setup.engine}</output><output data-testid="required-ready">{String(setup.ready)}</output><EngineSection setup={setup} tr={ko} /></>;
 }
 const showEngines = (found: Omit<OnboardingEnginesResponse, "programs"> & { programs?: OnboardingProgram[] }, key?: string) => {
   replies = { "GET /api/onboarding/engines": { programs: [pg], ...found } };
@@ -162,7 +162,7 @@ const showFollowUp = (memory: unknown) => {
       check("bot", "fail", "no token", { guidance: "agentdesk reconfigure" }),
     ] } },
   };
-  return show(<SetupFollowUp channel="help-cc" inputStyle="" button="" tr={ko} />);
+  return show(<SetupFollowUp channel="help-cc" tr={ko} />);
 };
 const states = () => Object.fromEntries([...container.querySelectorAll("li[data-state]")].map((row) => [row.querySelector("span.font-medium")!.textContent, row.lastElementChild!.textContent]));
 
@@ -222,7 +222,19 @@ it("offers the skipped memory store as soon as an existing setup is reopened", a
 it("says that setup finished without a terminal engine", async () => {
   replies = { "GET /api/onboarding/memory": { connected: true, error: null, first_message: null }, "GET /api/doctor/startup/latest": { artifact: null } };
   const finish = (engine: string | null) => show(
-    <OnboardingWizardLayout step={5} totalSteps={5} styles={ONBOARDING_WIZARD_STYLES} tr={ko} isKo stepStatusItems={[]} applySummary={[]} channelAssignments={[]} providerBots={[]} guilds={[]} step5Checklist={[]} ownerId="" completionChecklist={[]} engineSetup={{ engine }} />,
+    <OnboardingWizardLayout
+      step={5}
+      tr={ko}
+      isKo
+      stepStatusItems={[]}
+      setItemRef={() => {}}
+      draft={null}
+      error=""
+      hasExistingSetup={false}
+      completion={{ engineSetup: { engine }, onComplete: () => {} }}
+    >
+      {null}
+    </OnboardingWizardLayout>,
   );
   await finish(null);
   expect(container.textContent).toContain("터미널 엔진이 정해지지 않아");
