@@ -247,3 +247,80 @@ fn report_diagnostic<E: std::fmt::Display>(
         Err(error) => tracing::warn!("  [{ts}] ⚠ {task_failed}: {error}"),
     }
 }
+
+#[cfg(test)]
+mod startup_doctor_rearm_tests {
+    use super::health;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct PausedSkipEffects {
+        entered_skip: Arc<tokio::sync::Notify>,
+        release_skip: Arc<tokio::sync::Notify>,
+        ran_now: Arc<AtomicUsize>,
+        upgraded: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl super::StartupDoctorEffects for PausedSkipEffects {
+        async fn record_skip(&self) {
+            self.entered_skip.notify_one();
+            self.release_skip.notified().await;
+        }
+
+        async fn run_now(&self) {
+            self.ran_now.fetch_add(1, Ordering::AcqRel);
+        }
+
+        async fn upgrade_skip(&self) {
+            self.upgraded.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_registration_during_the_skip_write_still_rearms_the_doctor() {
+        let registry = Arc::new(health::HealthRegistry::new());
+        let entered_skip = Arc::new(tokio::sync::Notify::new());
+        let release_skip = Arc::new(tokio::sync::Notify::new());
+        let ran_now = Arc::new(AtomicUsize::new(0));
+        let upgraded = Arc::new(AtomicUsize::new(0));
+
+        let state = super::ReconcileBarrier::new(1, registry.clone(), 0);
+        let effects = Arc::new(PausedSkipEffects {
+            entered_skip: entered_skip.clone(),
+            release_skip: release_skip.clone(),
+            ran_now: ran_now.clone(),
+            upgraded: upgraded.clone(),
+        });
+        let barrier = tokio::spawn(async move {
+            super::arrive_with(&state, Some(&super::ProviderKind::Claude), effects).await
+        });
+
+        entered_skip.notified().await;
+        registry
+            .register_standby(
+                "codex".to_string(),
+                crate::services::discord::make_shared_data_for_tests(),
+            )
+            .await;
+        assert!(registry.registration_generation() > 0);
+        release_skip.notify_one();
+
+        let rearm = barrier
+            .await
+            .expect("barrier task")
+            .expect("the skip branch arms a rearm watcher");
+        rearm.await.expect("rearm task");
+
+        assert_eq!(
+            upgraded.load(Ordering::Acquire),
+            1,
+            "a registration accepted while the skip was being written must replace the skip"
+        );
+        assert_eq!(
+            ran_now.load(Ordering::Acquire),
+            0,
+            "the count was observed as empty, so the immediate diagnostic must not have run"
+        );
+    }
+}

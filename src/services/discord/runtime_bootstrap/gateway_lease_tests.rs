@@ -261,6 +261,19 @@ mod gateway_admission {
         crate::config_live_reload::install(config);
     }
 
+    async fn publish_capable_peer(pool: &sqlx::PgPool, token_hash: &str) {
+        use crate::services::cluster::intake_worker_capabilities::{
+            GatewayCandidate, capabilities_with_runtime_state,
+        };
+        let capabilities = {
+            let _ready = ScopedExecutionProbe::install(&[("claude", true)]);
+            let _candidate = GatewayCandidate::register("claude", token_hash);
+            capabilities_with_runtime_state(&json!({}))
+        };
+        sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities) VALUES ('book','online',NOW(),$1) ON CONFLICT (instance_id) DO UPDATE SET capabilities = EXCLUDED.capabilities, last_heartbeat_at = EXCLUDED.last_heartbeat_at")
+            .bind(capabilities).execute(pool).await.unwrap();
+    }
+
     async fn startup(pool: &sqlx::PgPool) -> (Arc<SharedData>, GatewayLeaseOutcome) {
         let shared =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -273,6 +286,52 @@ mod gateway_admission {
         )
         .await;
         (shared, outcome)
+    }
+
+    #[tokio::test]
+    async fn unavailable_execution_skips_startup_acquisition_before_advertising_pg() {
+        let (root, _live, _paths) = snapshot_root();
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        publish_capable_peer(&pool, TOKEN).await;
+        let _readiness = ScopedExecutionProbe::install(&[("claude", false)]);
+        for preferred in [None, Some("mini"), Some("book")] {
+            cluster_config(root.path(), preferred);
+            let (shared, outcome) = startup(&pool).await;
+            assert!(matches!(outcome, GatewayLeaseOutcome::Standby));
+            assert_eq!(
+                shared.restart.gateway_lease_diagnostics.projection().tries,
+                0
+            );
+            assert!(
+                shared
+                    .restart
+                    .gateway_waiter_cancellation
+                    .lock()
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        cluster_config(root.path(), None);
+        publish_capable_peer(&pool, "discord_6f74686572626f74").await;
+        let GatewayLeaseOutcome::Proceed(Some(acquired)) = startup(&pool).await.1 else {
+            panic!("a capable peer for another token must not block startup");
+        };
+        acquired.lease.unlock().await.unwrap();
+
+        let lease = try_acquire_standby_gateway(
+            &pool,
+            TOKEN,
+            &ProviderKind::Claude,
+            &mut observability_breaker(),
+            &Diagnostics::default(),
+        )
+        .await
+        .unwrap()
+        .expect("a capable peer for another token must not block standby promotion");
+        lease.unlock().await.unwrap();
+        pool.close().await;
+        fixture.drop().await;
     }
 
     async fn boot_peer(pool: &sqlx::PgPool) {
@@ -363,6 +422,48 @@ mod gateway_admission {
             "unready standby acquired during the peer's restart"
         );
         assert_eq!(diagnostics.projection().tries, 0);
+    }
+
+    #[tokio::test]
+    async fn standby_retry_acquires_only_after_execution_becomes_available_pg() {
+        let (root, _live, _paths) = snapshot_root();
+        cluster_config(root.path(), Some("book"));
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let diagnostics = Diagnostics::default();
+        let mut breaker = observability_breaker();
+        publish_capable_peer(&pool, TOKEN).await;
+        {
+            let _readiness = ScopedExecutionProbe::install(&[("claude", false)]);
+            assert!(
+                try_acquire_standby_gateway(
+                    &pool,
+                    TOKEN,
+                    &ProviderKind::Claude,
+                    &mut breaker,
+                    &diagnostics,
+                )
+                .await
+                .unwrap()
+                .is_none()
+            );
+            assert_eq!(diagnostics.projection().tries, 0);
+        }
+        let _readiness = ScopedExecutionProbe::install(&[("claude", true)]);
+        let lease = try_acquire_standby_gateway(
+            &pool,
+            TOKEN,
+            &ProviderKind::Claude,
+            &mut breaker,
+            &diagnostics,
+        )
+        .await
+        .unwrap()
+        .expect("recovered credentials allow standby promotion");
+        assert_eq!(diagnostics.projection().tries, 1);
+        lease.unlock().await.unwrap();
+        pool.close().await;
+        fixture.drop().await;
     }
 }
 
@@ -629,6 +730,66 @@ mod preferred_holder {
             &mut GatewayHandbackBreaker::for_owner("claude", TOKEN),
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn preferred_holder_matches_encoded_provider_and_current_process_pg() {
+        let (_root, _live, _paths) = snapshot_root();
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let process_id = std::process::id();
+        sqlx::query(
+            "INSERT INTO worker_nodes(instance_id, process_id, status, last_heartbeat_at)
+             VALUES ('home', $1, 'online', NOW()), ('other', $1, 'online', NOW())",
+        )
+        .bind(process_id as i32)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let provider = ProviderKind::Unsupported(format!("{}가", "alias".repeat(16)));
+        let alias = ProviderKind::Unsupported(format!("{}나", "alias".repeat(16)));
+        let key = discord_gateway_lock_id(TOKEN);
+        let held = AdvisoryLockLease::try_acquire_named_expiring(
+            &pool,
+            key,
+            "opaque gateway provider fixture",
+            gateway_lease_application_name_for("home", process_id, provider.as_str()),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        for (lock_id, instance, candidate, expected) in [
+            (key, "home", &provider, true),
+            (key, "home", &alias, false),
+            (key, "other", &provider, false),
+            (key + 1, "home", &provider, false),
+        ] {
+            assert_eq!(
+                preferred_gateway_holds_lease(&pool, lock_id, instance, candidate)
+                    .await
+                    .unwrap(),
+                expected,
+                "{instance} {} {lock_id}",
+                candidate.as_str()
+            );
+        }
+
+        sqlx::query(
+            "UPDATE worker_nodes SET process_id = process_id + 1 WHERE instance_id = 'home'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(
+            !preferred_gateway_holds_lease(&pool, key, "home", &provider)
+                .await
+                .unwrap()
+        );
+        held.unlock().await.unwrap();
+        pool.close().await;
+        fixture.drop().await;
     }
 
     #[tokio::test]

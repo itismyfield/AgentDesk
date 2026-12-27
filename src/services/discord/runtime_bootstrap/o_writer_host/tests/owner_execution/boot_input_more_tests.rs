@@ -666,3 +666,6 @@ async fn writer_boot_failed_custody_sends_refusal_and_keeps_checkpoint_pg() {
 mod boot_input_gateway_tests;
 #[path = "boot_input_race_tests.rs"]
 mod race_tests;
+
+#[path = "boot_input_placement_tests.rs"]
+mod boot_input_placement_tests;

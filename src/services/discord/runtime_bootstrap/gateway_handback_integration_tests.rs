@@ -5,7 +5,7 @@ use super::gateway_lease::{
 use super::*;
 use crate::db::postgres;
 use crate::services::cluster::readiness::ScopedExecutionProbe;
-use crate::test_support::wait::{WAIT_CAP, await_within};
+use crate::test_support::wait::{WAIT_CAP, await_within, join_within};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -559,6 +559,168 @@ async fn cancelled_deferred_restart_produces_zero_empty_handbacks_pg() {
 }
 
 #[tokio::test]
+async fn concurrent_deferred_rollbacks_preserve_another_live_waiter_pg() {
+    let fixture = Fixture::new().await;
+    let (shared, acquired) = fixture.preferred().await;
+    let survivor = GatewayWaiterGuard::new("claude");
+    assert!(super::deferred_restart::begin_deferred_restart(&shared).is_some());
+    let barrier = std::sync::Barrier::new(3);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                barrier.wait();
+                super::deferred_restart::rollback_deferred_restart(&shared);
+            });
+        }
+        barrier.wait();
+    });
+    drop(acquired.waiter);
+    assert!(
+        fixture.publish_waiter().await,
+        "another guard stays advertised"
+    );
+    drop(survivor);
+    assert!(
+        !fixture.publish_waiter().await,
+        "no references leak after two rollbacks"
+    );
+    acquired.lease.unlock().await.unwrap();
+    drop(shared);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn deferred_rollback_racing_backend_exit_preserves_another_waiter_pg() {
+    let fixture = Fixture::new().await;
+    let (shared, acquired) = fixture.preferred().await;
+    let mut running = Running::start(shared.clone(), acquired, Some(fixture.breaker())).await;
+    let survivor = GatewayWaiterGuard::new("claude");
+    assert!(super::deferred_restart::begin_deferred_restart(&shared).is_some());
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let handle = tokio::runtime::Handle::current();
+    let rollback = std::thread::spawn({
+        let barrier = barrier.clone();
+        move || {
+            handle.block_on(barrier.wait());
+            super::deferred_restart::rollback_deferred_restart(&shared);
+        }
+    });
+    barrier.wait().await;
+    running.manager.shutdown_all().await;
+    running.ended().await;
+    join_within(rollback, WAIT_CAP);
+    assert!(
+        fixture.publish_waiter().await,
+        "backend exit and rollback release only their own reference"
+    );
+    drop(survivor);
+    assert!(
+        !fixture.publish_waiter().await,
+        "backend exit and rollback leave no waiter"
+    );
+    drop(running);
+    fixture.close().await;
+}
+
+async fn handback_health(registry: &health::HealthRegistry) -> Vec<String> {
+    let snapshot = serde_json::to_value(health::build_health_snapshot(registry).await).unwrap();
+    if snapshot["degraded_reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|value| value.as_str().unwrap().contains("gateway_handback_breaker"))
+    {
+        assert_eq!(snapshot["status"], "degraded");
+    }
+    snapshot["degraded_reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|value| value.as_str())
+        .filter(|reason| reason.contains("gateway_handback_breaker"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn handback_health_restores_legacy_manual_state_and_clears_after_observed_deletion_pg() {
+    if std::env::var_os("AGENTDESK_HANDBACK_HEALTH_CHILD").is_none() {
+        let name = concat!(
+            "services::discord::runtime_bootstrap::gateway_handback_integration_tests::",
+            "handback_health_restores_legacy_manual_state_and_clears_after_observed_deletion_pg"
+        );
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env("AGENTDESK_HANDBACK_HEALTH_CHILD", "1")
+            .output()
+            .expect("spawn isolated health snapshot test");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+            "{stdout}"
+        );
+        print!("{stdout}");
+        return;
+    }
+    let fixture = Fixture::new().await;
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let mut running = fixture.backup().await;
+    let shared = &running.shared;
+    shared.restart.reconcile_done.store(true, Ordering::SeqCst);
+    let registry = health::HealthRegistry::new();
+    registry.register("claude".into(), shared.clone()).await;
+    let baseline = serde_json::to_value(health::build_health_snapshot(&registry).await).unwrap();
+    assert_eq!(baseline["status"], "healthy", "{baseline}");
+    assert_eq!(baseline["degraded_reasons"], json!([]));
+    let path = fixture
+        ._root
+        .path()
+        .join("gateway_handback_breaker/claude-7465737467617465.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let legacy =
+        r#"{"pending":null,"empty":[1,2,3,4],"activations":[4],"suppress_until":0,"manual":true}"#;
+    std::fs::write(&path, legacy).unwrap();
+    let expected =
+        vec!["provider:claude:gateway_handback_breaker:manual:empty=4:activations=1".to_owned()];
+    mock::observe_keepalives(&fixture, 1).await;
+    mock::wait_for_handback_health(&registry, &expected).await;
+    assert_eq!(handback_health(&registry).await, expected);
+    let manual = serde_json::to_value(health::build_health_snapshot(&registry).await).unwrap();
+    assert_eq!(manual["status"], "degraded");
+    assert_eq!(manual["degraded_reasons"], json!(expected));
+    println!(
+        "health_manual={}",
+        serde_json::json!({"degraded_reasons": expected})
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        legacy,
+        "observing legacy state does not migrate it"
+    );
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(
+        handback_health(&registry).await,
+        expected,
+        "health reads the cached observation without disk I/O"
+    );
+    mock::observe_keepalives(&fixture, 1).await;
+    mock::wait_for_handback_health(&registry, &[]).await;
+    assert!(handback_health(&registry).await.is_empty());
+    let cleared = serde_json::to_value(health::build_health_snapshot(&registry).await).unwrap();
+    assert_eq!(cleared["status"], "healthy", "{cleared}");
+    assert_eq!(cleared["degraded_reasons"], json!([]));
+    running.manager.shutdown_all().await;
+    running.ended().await;
+    drop(running);
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn idle_expired_holder_loses_the_lease_to_a_peer_and_self_fences_pg() {
     let fixture = Fixture::new().await;
     let _events = crate::services::observability::async_test_runtime_lock();
@@ -880,6 +1042,43 @@ async fn operator_release_hands_a_held_gateway_to_the_waiting_preferred_node_onc
         "the fenced holder no longer serves the gateway"
     );
     home.unlock().await.unwrap();
+    drop(running);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn operator_release_reports_a_failed_unlock_and_still_fences_pg() {
+    let fixture = Fixture::new().await;
+    let mut running = fixture.backup().await;
+    fixture.hold_handbacks_for(600);
+    fixture.advertise(true).await;
+    let (pid, _) = mock::observe_keepalives(&fixture, 1).await;
+    sqlx::query("SELECT pg_terminate_backend($1)")
+        .bind(pid)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    await_within(
+        async {
+            while sqlx::query_scalar::<_, i32>("SELECT pid FROM pg_stat_activity WHERE pid=$1")
+                .bind(pid)
+                .fetch_optional(&fixture.pool)
+                .await
+                .unwrap()
+                .is_some()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        },
+        WAIT_CAP,
+    )
+    .await;
+    let answer = await_within(request_gateway_release(&ProviderKind::Claude), WAIT_CAP).await;
+    assert!(
+        matches!(answer, Err(GatewayReleaseError::UnlockFailed(_))),
+        "a failed unlock is reported, not a clean release: {answer:?}"
+    );
+    running.ended().await;
     drop(running);
     fixture.close().await;
 }

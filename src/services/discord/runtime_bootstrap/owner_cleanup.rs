@@ -251,6 +251,29 @@ mod tests {
     use crate::services::discord::krx_session_host_test_host::hosted_termination_rig as hosted;
     use crate::services::tui_o::{channel_policy::BootChannels, cutover};
 
+    #[tokio::test(start_paused = true)]
+    async fn i8468_idle_owner_control_reads_back_off_and_resume_on_work() {
+        let mut cadence = ControlCadence::default();
+        cadence.finish_control(false, None);
+        assert!(
+            cadence.idle.is_none(),
+            "missing authority cannot enter idle"
+        );
+        cadence.finish_control(true, Some(Settled::default()));
+        assert!(cadence.idle.is_none(), "scheduled work cannot enter idle");
+        cadence.finish_control(false, Some(Settled::default()));
+        assert_eq!(cadence.deadline(), Instant::now() + Duration::from_secs(60));
+        assert!(
+            cadence.control_due(true, || false),
+            "in-flight cleanup polls at once"
+        );
+        assert!(cadence.idle.is_none());
+        assert!(
+            !cadence.control_due(false, || true),
+            "pool pressure yields the tick"
+        );
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn owner_cleanup_idle_wakes_on_authority_change_pg() {
         use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};

@@ -120,6 +120,29 @@ fn sparse_daily_budget_and_second_dense_activation_survive_restart_until_deleted
 }
 
 #[test]
+fn pending_survives_disable_errors_and_restarts_and_is_settled_only_once() {
+    let fixture = Fixture::new();
+    let mut owner = fixture.owner("a");
+    assert!(owner.record_yield());
+    fixture.configure(false, 2);
+    owner.observe(Ok(true));
+    fixture.configure(true, 2);
+    owner.observe(Err(()));
+    owner = fixture.owner("a");
+    owner.observe(Ok(true));
+    owner = fixture.owner("a");
+    owner.observe(Ok(true));
+    assert!(!owner.suppressed());
+    for _ in 0..3 {
+        assert!(owner.record_yield());
+        owner.observe(Ok(false));
+        assert!(!owner.suppressed());
+    }
+    empty(&mut owner);
+    assert!(owner.suppressed());
+}
+
+#[test]
 fn pending_create_and_rename_failures_refuse_yield_and_settlement_retries_original_observation() {
     let fixture = Fixture::new();
     let mut owner = fixture.owner("a");

@@ -146,6 +146,31 @@ async fn i10742_many_thread_boot_stays_under_one_discord_request_cap() {
 }
 
 #[tokio::test]
+async fn i10742_late_wakeup_keeps_discord_request_starts_spaced() {
+    let (http, load) = slow_discord().await;
+    let reads = (1..=6).map(|channel| {
+        let http = &http;
+        admitted(async move {
+            let started = std::time::Instant::now();
+            http.get_channel(ChannelId::new(channel)).await.unwrap();
+            started
+        })
+    });
+    let batch = futures::future::join_all(reads);
+    tokio::pin!(batch);
+    assert!(futures::poll!(&mut batch).is_pending());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut starts = batch.await;
+
+    assert_eq!(load.lock().unwrap().arrivals.len(), 6);
+    starts.sort_unstable();
+    for pair in starts.windows(2) {
+        let gap = pair[1] - pair[0];
+        assert!(gap >= Duration::from_millis(24), "request gap={gap:?}");
+    }
+}
+
+#[tokio::test]
 async fn i10742_a_request_that_is_not_polled_does_not_stop_the_others() {
     let held = futures::future::join_all((0..2).map(|_| admitted(async {})));
     tokio::pin!(held);
@@ -156,4 +181,61 @@ async fn i10742_a_request_that_is_not_polled_does_not_stop_the_others() {
         "an unpolled request stopped every other Discord request"
     );
     held.await;
+}
+#[tokio::test]
+async fn i10742_agy_permission_checks_count_each_discord_request() {
+    use crate::services::tui_o::writer::{agy_delivery::Transport, confirm};
+
+    let (http, load) = slow_discord().await;
+    let port = GatewayPort::new(http, 10742);
+    let checks = (1..=8).map(|thread| confirm::bounded(port.check_history_access(thread)));
+    let checks = futures::future::join_all(checks).await;
+
+    assert!(checks.iter().all(Result::is_ok), "{checks:?}");
+    let load = load.lock().unwrap();
+    assert_eq!(load.arrivals.len(), 24);
+    assert!(load.peak <= 10, "peak={}", load.peak);
+}
+
+#[tokio::test(start_paused = true)]
+async fn i10742_slow_requests_keep_their_slot_and_queueing_is_not_a_read_timeout() {
+    use crate::services::tui_o::writer::confirm;
+    use adk_runtime::services::discord_http::admitted;
+
+    let load = Arc::new(std::sync::Mutex::new(RestLoad::default()));
+    let request = |seconds| {
+        let load = Arc::clone(&load);
+        admitted(async move {
+            let _in_flight = InFlight::enter(&load);
+            tokio::time::sleep(Duration::from_secs(seconds)).await;
+        })
+    };
+    futures::future::join_all((0..11).map(|_| request(12))).await;
+    let peak = load.lock().unwrap().peak;
+    assert!(peak <= 10, "peak={peak}");
+
+    let reads = (0..30).map(|_| async { confirm::bounded(async { Ok(request(3).await) }).await });
+    let reads = futures::future::join_all(reads).await;
+
+    assert!(reads.iter().all(Result::is_ok), "{reads:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn i10742_a_read_holding_a_slot_times_out_while_its_sibling_queues() {
+    use crate::services::tui_o::writer::confirm;
+    use adk_runtime::services::discord_http::admitted;
+
+    let request = |seconds| admitted(tokio::time::sleep(Duration::from_secs(seconds)));
+    let read = confirm::bounded(async {
+        let sibling = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            request(0).await
+        };
+        tokio::join!(request(12), sibling);
+        Ok(())
+    });
+    let busy = futures::future::join_all((0..20).map(|_| request(12)));
+    let (read, _) = tokio::join!(read, busy);
+
+    assert!(read.is_err(), "{read:?}");
 }

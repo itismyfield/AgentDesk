@@ -8,8 +8,9 @@ use crate::services::tui_o::cutover::test_override::isolated_binding_case as iso
 use crate::services::tui_o::shadow::{UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
 use crate::services::tui_prompt_dedupe::binding_events as p5;
-use crate::test_support::wait::{WAIT_CAP, await_within};
+use crate::test_support::wait::{WAIT_CAP, await_within, join_within, recv_within};
 use std::io::Write;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 type EventHook = Box<dyn FnMut(&str) + Send>;
 type HaltHook = Box<dyn FnOnce() + Send>;
@@ -56,6 +57,95 @@ impl Log {
     }
 }
 
+struct PgOutage {
+    command: std::sync::mpsc::Sender<Option<bool>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl PgOutage {
+    fn install(pool: &sqlx::PgPool, stage: Arc<AtomicUsize>) -> (Self, EventHook) {
+        let options = pool.connect_options();
+        let (command, commands) = std::sync::mpsc::channel();
+        let (acknowledge, acknowledgements) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            use sqlx::Connection;
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let mut connection = sqlx::PgConnection::connect_with(&options).await.unwrap();
+                    let mut hidden = false;
+                    while let Some(hide) = recv_within(&commands, WAIT_CAP) {
+                        let query = if hide {
+                            "ALTER TABLE sessions RENAME TO sessions_retry_outage"
+                        } else {
+                            "ALTER TABLE sessions_retry_outage RENAME TO sessions"
+                        };
+                        sqlx::query(query).execute(&mut connection).await.unwrap();
+                        hidden = hide;
+                        acknowledge.send(()).unwrap();
+                    }
+                    if hidden {
+                        sqlx::query("ALTER TABLE sessions_retry_outage RENAME TO sessions")
+                            .execute(&mut connection)
+                            .await
+                            .unwrap();
+                    }
+                });
+        });
+        let sender = command.clone();
+        let (mut hidden, mut restored) = (false, false);
+        let hook: EventHook = Box::new(move |text| {
+            if !hidden && text.contains("missing-source evidence changed; recovering") {
+                sender.send(Some(true)).unwrap();
+                acknowledgements
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap();
+                hidden = true;
+            } else if hidden
+                && !restored
+                && (text.contains("missing-source retry awaits readable metadata")
+                    || text.contains("stage=\"hosted\" status=\"start\""))
+            {
+                stage.store(
+                    if text.contains("awaits readable metadata") {
+                        1
+                    } else {
+                        2
+                    },
+                    AtomicOrdering::SeqCst,
+                );
+                sender.send(Some(false)).unwrap();
+                acknowledgements
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap();
+                restored = true;
+            }
+        });
+        (
+            Self {
+                command,
+                thread: Some(thread),
+            },
+            hook,
+        )
+    }
+    fn finish(mut self) {
+        self.command.send(None).unwrap();
+        join_within(self.thread.take().unwrap(), WAIT_CAP);
+    }
+}
+impl Drop for PgOutage {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = self.command.send(None);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                join_within(thread, WAIT_CAP)
+            }));
+        }
+    }
+}
+
 #[track_caller]
 pub(super) fn until(mut predicate: impl FnMut() -> bool) -> impl std::future::Future<Output = ()> {
     let at = std::panic::Location::caller();
@@ -75,12 +165,17 @@ pub(super) fn until(mut predicate: impl FnMut() -> bool) -> impl std::future::Fu
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Wake {
     Source,
+    ReplayedBinding,
+    InterruptedPresence,
     EarlySource,
     ClaudeFresh,
     ClaudeFailedPending,
     ClaudeFollowedBeforeMissing,
     ClaudeUnknownPost,
     ClaudeDormant,
+    ClaudeDormantAtBoot,
+    ClaudeDormantUnknownPost,
+    Retire,
     Replaced,
     AlternatingReasons,
 }
@@ -253,6 +348,11 @@ async fn expect_missing_route(channel: u64, open: bool) {
 }
 
 async fn scenario(wake: Wake) {
+    let role = if wake == Wake::Retire {
+        "worker"
+    } else {
+        "gateway"
+    };
     let root = crate::config::TestRuntimeRootGuard::new();
     let _binding = activity::tests::BindingRoot::enter(root.path());
     let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
@@ -269,7 +369,7 @@ async fn scenario(wake: Wake) {
         "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
         "agents":[{"id":"missing-agent","name":"fixture","provider":"claude",
             "channels":{"claude":{"id":channel.to_string(),"name":name,"runtime":"tui"}}}],
-        "tui_o":{"writer":{"channels":[channel]}}}))
+        "tui_o":{"writer":{"channels":[channel],"dormant_channels": if role == "worker" { vec![channel] } else { vec![] }}}}))
     .unwrap();
     crate::config_live_reload::install(config.clone());
     let _selected = cutover::test_override::force_boot(
@@ -280,7 +380,17 @@ async fn scenario(wake: Wake) {
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel);
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let (_registry, shared) = runtime(&pool, ProviderKind::Claude, channel, "gateway").await;
+    if role == "worker" {
+        execution::tests::admission(&pool, "claude", channel, "mac-a").await;
+        let permit = execution::read(&pool, "claude", channel, "mac-a")
+            .await
+            .unwrap()
+            .unwrap();
+        cutover::boot_snapshot()
+            .unwrap()
+            .install_execution(channel, Some(Ok(permit)));
+    }
+    let (_registry, shared) = runtime(&pool, ProviderKind::Claude, channel, role).await;
     #[cfg(unix)]
     native_boot(&shared);
     crate::services::discord::host_defer_gate::tests::map_channel(
@@ -300,7 +410,10 @@ async fn scenario(wake: Wake) {
         owner_node: "mac-a".into(),
         runtime_root: root.path().display().to_string(),
     };
-    let dormant = wake == Wake::ClaudeDormant;
+    let dormant = matches!(
+        wake,
+        Wake::ClaudeDormant | Wake::ClaudeDormantAtBoot | Wake::ClaudeDormantUnknownPost
+    );
     let mut row = record(
         &owner,
         if dormant {
@@ -364,7 +477,11 @@ async fn scenario(wake: Wake) {
                 | Wake::ClaudeFollowedBeforeMissing
                 | Wake::ClaudeUnknownPost
         );
-    let fresh_allowed = fresh && wake != Wake::ClaudeUnknownPost;
+    let fresh_allowed = fresh
+        && !matches!(
+            wake,
+            Wake::ClaudeUnknownPost | Wake::ClaudeDormantUnknownPost
+        );
     let reply = "fresh Claude reply after pinned transcript deletion";
     let bound_nonce = "bound-incarnation";
     if fresh {
@@ -431,6 +548,32 @@ async fn scenario(wake: Wake) {
     }
     let original = retained_bytes(root.path(), channel, &source);
     let log = Log::default();
+    let outage_stage = Arc::new(AtomicUsize::new(0));
+    let mut outage = None;
+    if wake == Wake::InterruptedPresence {
+        let (guard, hook) = PgOutage::install(&pool, outage_stage.clone());
+        *log.2.lock().unwrap() = Some(hook);
+        outage = Some(guard);
+    }
+    if wake == Wake::ReplayedBinding {
+        let path = root
+            .path()
+            .join(crate::services::tui_prompt_dedupe::binding_events::BINDING_EVENTS_DIR)
+            .join(format!("{channel}.log"));
+        let (mut saved, mut restored) = (None, false);
+        *log.2.lock().unwrap() = Some(Box::new(move |text| {
+            if saved.is_none() && text.contains("missing-source evidence changed; recovering") {
+                saved = Some(std::fs::read(&path).unwrap());
+                std::fs::write(&path, b"").unwrap();
+            } else if !restored
+                && text.contains("stage=\"hosted\" status=\"start\"")
+                && let Some(bytes) = &saved
+            {
+                std::fs::write(&path, bytes).unwrap();
+                restored = true;
+            }
+        }));
+    }
     let at_halt = Arc::new(std::sync::Mutex::new(None));
     if wake == Wake::EarlySource {
         let (store_root, kept, at_halt) =
@@ -441,7 +584,7 @@ async fn scenario(wake: Wake) {
             std::fs::rename(kept, &source.path).unwrap();
         }));
     }
-    if dormant || followed_first {
+    if wake == Wake::ClaudeDormant || followed_first {
         std::fs::rename(&saved, &source.path).unwrap();
     }
     let _tracing = tracing::subscriber::set_default(
@@ -450,6 +593,7 @@ async fn scenario(wake: Wake) {
             .with_ansi(false)
             .with_max_level(match wake {
                 Wake::ClaudeFresh | Wake::ClaudeFailedPending => tracing::Level::TRACE,
+                Wake::ReplayedBinding | Wake::InterruptedPresence => tracing::Level::DEBUG,
                 _ => tracing::Level::INFO,
             })
             .with_writer(log.clone())
@@ -548,7 +692,7 @@ async fn scenario(wake: Wake) {
             ),
         )
     };
-    if dormant {
+    if wake == Wake::ClaudeDormant {
         accepts(channel).await;
         assert!(!retained_bytes(root.path(), channel, &source).is_empty());
         let (arm, armed) = tokio::sync::oneshot::channel();
@@ -567,19 +711,27 @@ async fn scenario(wake: Wake) {
         expect_missing_route(channel, false).await;
         resume.notify_one();
         drop(admission);
-        until(|| {
-            store
-                .peek_cursors(channel)
-                .unwrap()
-                .iter()
-                .any(|cursor| cursor.source == source && cursor.retired)
-        })
-        .await;
-        accepts(channel).await;
-        expect_missing_route(channel, true).await;
-        assert!(
-            !crate::services::tui_o::alarm::health_reasons()
-                .contains(&format!("tui_o:halted:{channel}"))
+    }
+    if dormant {
+        if fresh_allowed {
+            until(|| {
+                store
+                    .peek_cursors(channel)
+                    .unwrap()
+                    .iter()
+                    .any(|cursor| cursor.source == source && cursor.retired)
+            })
+            .await;
+            accepts(channel).await;
+            expect_missing_route(channel, true).await;
+        } else {
+            until(|| log.count("POST result unknown after replay") > 0).await;
+            assert!(!host::channel_accepts(channel));
+        }
+        assert_eq!(
+            crate::services::tui_o::alarm::health_reasons()
+                .contains(&format!("tui_o:halted:{channel}")),
+            !fresh_allowed
         );
         assert_eq!(log.count("RetryCapReached"), 0);
         assert_eq!(
@@ -588,8 +740,8 @@ async fn scenario(wake: Wake) {
         );
         handles.remove(0).stop_and_join().await.unwrap();
         let replay = store.open_channel(&era, channel).unwrap().unwrap();
-        assert!(replay.cursor(&source).unwrap().retired);
-        assert!(replay.ledger().unresolved().is_none());
+        assert_eq!(replay.cursor(&source).unwrap().retired, fresh_allowed);
+        assert_eq!(replay.ledger().unresolved().is_some(), !fresh_allowed);
         assert!(discord.posts.lock().unwrap().is_empty());
         gate.lost();
         server.abort();
@@ -978,14 +1130,26 @@ async fn scenario(wake: Wake) {
         retained_bytes(root.path(), channel, &source)
     };
     assert_eq!(halted, original);
-    if wake == Wake::Replaced {
-        std::fs::write(&source.path, b"{}\n{}\n").unwrap();
-        until(|| log.count("writer actor stopped") == 2).await;
-        assert!(
-            handles[0].live(),
-            "unsafe replacement keeps the original claim quarantined"
-        );
-        assert_eq!(log.count("stage=\"hosted\" status=\"start\""), 2);
+    if matches!(wake, Wake::Retire | Wake::Replaced) {
+        if wake == Wake::Retire {
+            cutover::boot_snapshot()
+                .unwrap()
+                .execution(channel)
+                .unwrap()
+                .permit
+                .unwrap()
+                .gate()
+                .close();
+            until(|| !host::process_readiness().is_hosted(channel)).await;
+        } else if wake == Wake::Replaced {
+            std::fs::write(&source.path, b"{}\n{}\n").unwrap();
+            until(|| log.count("writer actor stopped") == 2).await;
+            assert!(
+                handles[0].live(),
+                "unsafe replacement keeps the original claim quarantined"
+            );
+            assert_eq!(log.count("stage=\"hosted\" status=\"start\""), 2);
+        }
         handles.remove(0).stop_and_join().await.unwrap();
         assert!(!host::process_readiness().is_hosted(channel));
         assert!(!host::channel_accepts(channel));
@@ -1000,6 +1164,55 @@ async fn scenario(wake: Wake) {
         server.abort();
         pool.close().await;
         return;
+    }
+    if wake == Wake::ReplayedBinding {
+        use crate::services::tui_prompt_dedupe::binding_events as p5;
+        let dir = root.path().join(p5::BINDING_EVENTS_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = chrono::Utc::now();
+        let mut event = p5::BindingEvent {
+            seq: 1,
+            channel_id: channel,
+            provider: "claude".into(),
+            tmux_session: pane.clone(),
+            execution_nonce: Some("durable-new-incarnation".into()),
+            old: None,
+            new: p5::BindingTarget::Source(source.clone()),
+            cause: p5::BindingCause::Startup,
+            parent_hint: None,
+            evidence: p5::BindingEvidence {
+                hook_event: Some("SessionStart".into()),
+                received_at: now,
+            },
+            committed_at: now,
+        };
+        let path = dir.join(format!("{channel}.log"));
+        std::fs::write(
+            &path,
+            format!("{}\n", serde_json::to_string(&event).unwrap()),
+        )
+        .unwrap();
+        until(|| log.count("writer actor stopped") >= 2).await;
+        event.seq = 2;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(file, "{}", serde_json::to_string(&event).unwrap()).unwrap();
+        event.seq = 3;
+        event.new = p5::BindingTarget::Rejected {
+            payload_session_id: "rejected".into(),
+            payload_transcript_path: None,
+            reason: "audit only".into(),
+        };
+        writeln!(file, "{}", serde_json::to_string(&event).unwrap()).unwrap();
+        file.sync_all().unwrap();
+        tokio::time::sleep(Duration::from_millis(2200)).await;
+        assert_eq!(
+            log.count("stage=\"hosted\" status=\"start\""),
+            2,
+            "duplicate binding and reject audit must not wake"
+        );
     }
     if wake == Wake::Source {
         sqlx::query("ALTER TABLE sessions RENAME TO sessions_temporarily_unreadable")
@@ -1032,10 +1245,39 @@ async fn scenario(wake: Wake) {
             "PG read failure and recovery must not create evidence"
         );
     }
-    if wake != Wake::EarlySource {
-        std::fs::rename(&saved, &source.path).unwrap();
+    if wake == Wake::InterruptedPresence {
+        let mut retired = record(&owner, "orphan-execution", HostedState::Retired);
+        let endpoint = crate::config::session_hosts::core_endpoint(channel).unwrap();
+        retired.location = Some(HostedLocation {
+            host: "herdr_core".into(),
+            execution_node: endpoint.execution_node,
+            endpoint_config_key: endpoint.key,
+            socket_addr: endpoint.socket_path.display().to_string(),
+            named_session: crate::domain::provider::naming::build_hosted_session_name(channel),
+            pane_id: "orphan-pane".into(),
+        });
+        sqlx::query("UPDATE sessions SET hosted_execution=$2 WHERE session_key=$1")
+            .bind(&key)
+            .bind(serde_json::to_value(retired).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        accepts(channel).await;
+        assert_eq!(
+            outage_stage.load(AtomicOrdering::SeqCst),
+            1,
+            "the retry must wait for actual PG metadata recovery before booting"
+        );
+        assert_eq!(log.count("writer actor stopped"), 1);
+        assert_eq!(retained_bytes(root.path(), channel, &source), original);
+    } else {
+        if wake != Wake::EarlySource {
+            std::fs::rename(&saved, &source.path).unwrap();
+        }
+        if wake != Wake::ReplayedBinding {
+            accepts(channel).await;
+        }
     }
-    accepts(channel).await;
     if wake == Wake::AlternatingReasons {
         use crate::services::tui_o::store::fault::{self, Keep, Step};
         let spool = root.path().join(format!("o_store/{channel}/spool"));
@@ -1093,10 +1335,18 @@ async fn scenario(wake: Wake) {
         host::process_readiness().hosted_by(channel),
         Some(generation)
     );
+    let quarantined = wake == Wake::ReplayedBinding;
+    if quarantined {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(5)).await;
+        tokio::time::resume();
+        assert!(!host::channel_accepts(channel));
+    }
     assert_eq!(log.count("stage=\"hosted\" status=\"start\""), 2);
-    assert!(
-        !crate::services::tui_o::alarm::health_reasons()
-            .contains(&format!("tui_o:halted:{channel}"))
+    assert_eq!(
+        crate::services::tui_o::alarm::health_reasons()
+            .contains(&format!("tui_o:halted:{channel}")),
+        quarantined,
     );
     assert!(
         !store
@@ -1116,6 +1366,9 @@ async fn scenario(wake: Wake) {
         log.count("stage=\"hosted\" status=\"start\"")
     );
     server.abort();
+    if let Some(guard) = outage.take() {
+        guard.finish();
+    }
     pool.close().await;
 }
 
@@ -1126,6 +1379,26 @@ async fn dormant_claude_retires_the_disappeared_source_and_resumes_pg() {
         "::dormant_claude_retires_the_disappeared_source_and_resumes_pg"
     )) {
         scenario(Wake::ClaudeDormant).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dormant_claude_retires_the_missing_source_at_boot_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::dormant_claude_retires_the_missing_source_at_boot_pg"
+    )) {
+        scenario(Wake::ClaudeDormantAtBoot).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dormant_claude_preserves_unresolved_post_and_holds_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::dormant_claude_preserves_unresolved_post_and_holds_pg"
+    )) {
+        scenario(Wake::ClaudeDormantUnknownPost).await;
     }
 }
 
@@ -1186,6 +1459,36 @@ async fn missing_halt_source_returns_before_wait_pg() {
         "::missing_halt_source_returns_before_wait_pg"
     )) {
         scenario(Wake::EarlySource).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn missing_halt_execution_retirement_releases_claim_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::missing_halt_execution_retirement_releases_claim_pg"
+    )) {
+        scenario(Wake::Retire).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn missing_halt_replayed_binding_is_not_new_evidence_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::missing_halt_replayed_binding_is_not_new_evidence_pg"
+    )) {
+        scenario(Wake::ReplayedBinding).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn missing_halt_retry_waits_for_current_pg_publication_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::missing_halt_retry_waits_for_current_pg_publication_pg"
+    )) {
+        scenario(Wake::InterruptedPresence).await;
     }
 }
 

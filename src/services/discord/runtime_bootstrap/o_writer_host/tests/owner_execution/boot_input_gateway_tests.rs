@@ -193,8 +193,10 @@ async fn wait_for_writer(channel: u64) {
 
 #[derive(Clone, Copy)]
 enum Stall {
+    Direct(usize),
     Thread(usize),
     Parent(usize),
+    Cold,
 }
 
 async fn check_stall(f: &mut Fixture, stall: Stall) {
@@ -205,22 +207,36 @@ async fn check_stall(f: &mut Fixture, stall: Stall) {
     let serenity::FullEvent::Message { mut new_message } = gateway_message(f) else {
         unreachable!()
     };
-    let thread = ready_thread_writer(f).await;
+    if !matches!(stall, Stall::Direct(_)) {
+        let thread = ready_thread_writer(f).await;
+        let ctx = f.shared.http.cached_serenity_ctx.get().unwrap();
+        new_message.channel_id = thread;
+        if matches!(stall, Stall::Cold) {
+            assert!(session_runtime::known_thread_parent(thread).is_none());
+            assert!(
+                cutover::boot_snapshot()
+                    .unwrap()
+                    .child(thread.get())
+                    .is_none()
+            );
+        } else {
+            assert_eq!(
+                session_runtime::observe_intake_channel(&ctx.http, thread)
+                    .await
+                    .effective_channel_id()
+                    .get(),
+                f.channel
+            );
+        }
+    }
     let ctx = f.shared.http.cached_serenity_ctx.get().unwrap();
-    new_message.channel_id = thread;
-    assert_eq!(
-        session_runtime::observe_intake_channel(&ctx.http, thread)
-            .await
-            .effective_channel_id()
-            .get(),
-        f.channel
-    );
-    let channel = thread.get();
+    let channel = new_message.channel_id.get();
     let reads = discord_mock::hang_channel_reads(
         channel,
         match stall {
-            Stall::Thread(n) => n,
+            Stall::Direct(n) | Stall::Thread(n) => n,
             Stall::Parent(_) => 0,
+            Stall::Cold => 2,
         },
     );
     let parent = if let Stall::Parent(n) = stall {
@@ -230,7 +246,9 @@ async fn check_stall(f: &mut Fixture, stall: Stall) {
     };
     let hung = parent.as_ref().unwrap_or(&reads);
     let data = f.gateway_data();
-    let event = serenity::FullEvent::Message { new_message };
+    let event = serenity::FullEvent::Message {
+        new_message: new_message.clone(),
+    };
     let mut intake = Box::pin(router::handle_event(ctx, &event, &data));
     tokio::select! {
         started = tokio::time::timeout(Duration::from_secs(5), hung.1.entered.notified()) => started.expect("the first channel read actually stalled"),
@@ -240,6 +258,15 @@ async fn check_stall(f: &mut Fixture, stall: Stall) {
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(60)).await;
     tokio::time::resume();
+    if matches!(stall, Stall::Cold) {
+        tokio::select! {
+            started = tokio::time::timeout(Duration::from_secs(5), hung.1.entered.notified()) => started.expect("retry without resend"),
+            r = &mut intake => panic!("discarded before recovery: {r:?}"),
+        }
+        assert_eq!(reads.1.reaction_count(f.message), 0);
+        assert!(starts.try_recv().is_err());
+        hung.1.release.notify_waiters();
+    }
     let end = tokio::time::Instant::now() + Duration::from_secs(10);
     tokio::time::timeout_at(end, intake)
         .await
@@ -258,15 +285,60 @@ async fn check_stall(f: &mut Fixture, stall: Stall) {
         reads.1.reaction_count(f.message) > 0,
         "no first reaction at dispatch"
     );
+    if matches!(stall, Stall::Cold) {
+        new_message.id = serenity::MessageId::new(f.message + 1);
+        let foreign = crate::services::discord::Data {
+            provider: ProviderKind::Codex,
+            ..f.gateway_data()
+        };
+        let foreign_event = serenity::FullEvent::Message { new_message };
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            Box::pin(router::handle_event(ctx, &foreign_event, &foreign)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(reads.1.reaction_count(f.message + 1), 0);
+    }
     drop((parent, reads));
     deliver_gateway(f, &event).await;
-    assert!(starts.try_recv().is_err(), "redelivery");
+    assert!(starts.try_recv().is_err(), "redelivery or foreign dispatch");
     assert!(
         f.gateway_posts
             .written_texts()
             .iter()
             .all(|text| !text.starts_with("⛔"))
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn registered_gateway_read_timeout_has_one_intake_budget_pg() {
+    const CASE: &str =
+        "boot_input_gateway_tests::registered_gateway_read_timeout_has_one_intake_budget_pg";
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::registered_gateway_read_timeout_has_one_intake_budget_pg"
+    )) {
+        return;
+    }
+    for (channel, stall) in [
+        (73_369_883, Stall::Direct(1)),
+        (73_369_887, Stall::Direct(usize::MAX)),
+    ] {
+        scenario(CASE, channel, "mac-a", |f| Box::pin(check_stall(f, stall))).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cold_thread_waits_before_intake_then_recovers_once_pg() {
+    scenario(
+        "boot_input_gateway_tests::cold_thread_waits_before_intake_then_recovers_once_pg",
+        73_369_884,
+        "mac-a",
+        |f| Box::pin(check_stall(f, Stall::Cold)),
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -185,6 +185,54 @@ async fn persistent_restore_hold_exhausts_budget_and_releases_only_its_boot_slot
     assert_eq!(evidence.matches("RetryCapReached").count(), 1, "{evidence}");
 }
 
+#[tokio::test]
+async fn sigterm_during_the_retry_wait_stops_and_gives_up_the_slot_once() {
+    let _hold = ClaudeHold::exclusive().await;
+    let claude = barrier(3);
+    let (latch, sigterm) = watch::channel(false);
+    let mut latch = Some(latch);
+    let gate = await_native_boot(
+        &ProviderKind::Claude,
+        &claude,
+        sigterm.clone(),
+        Duration::from_secs(3600),
+        || {
+            if let Some(latch) = latch.take() {
+                tokio::spawn(async move {
+                    latch.send_replace(true);
+                    std::future::pending::<()>().await
+                });
+            }
+            async { NativeBoot::RestoreHeld(BUSY.into()) }
+        },
+    );
+    let ready = tokio::time::timeout(Duration::from_secs(5), gate)
+        .await
+        .expect("SIGTERM ends the retry wait");
+    assert!(!ready);
+    assert!(stopped(&claude));
+    assert!(claude.restart.restart_pending.load(Ordering::Acquire));
+    assert_eq!(remaining(&claude), 2);
+    let (ready, _) = run_busy_then_ready(0, &claude, sigterm).await;
+    assert!(!ready, "a ready attempt after the request starts nothing");
+    assert_eq!(remaining(&claude), 2, "decremented once");
+}
+
+#[tokio::test]
+async fn a_ready_attempt_after_sigterm_starts_nothing() {
+    let _hold = ClaudeHold::exclusive().await;
+    let claude = barrier(3);
+    let (latch, sigterm) = watch::channel(false);
+    let ready = await_native_boot(&ProviderKind::Claude, &claude, sigterm, TICK, || {
+        latch.send_replace(true);
+        async { NativeBoot::Ready }
+    })
+    .await;
+    assert!(!ready, "the request arrived while restore ran");
+    assert!(stopped(&claude));
+    assert_eq!(remaining(&claude), 2);
+}
+
 const CHILD_DIR: &str = "ADK_TEST_NATIVE_BOOT_SIGTERM_DIR";
 const TESTS: &str = "services::discord::runtime_bootstrap::queued_recovery::native_input::tests::";
 
@@ -222,22 +270,24 @@ async fn register_preferred_node(pool: &sqlx::PgPool, instance: &str) {
 
 const TOKEN: &str = "discord_7465737467617465";
 
-fn sigterm_child(dir: std::path::PathBuf) {
+fn sigterm_child(dir: std::path::PathBuf, lone: bool) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
     runtime.block_on(async move {
-        let claude = barrier(2);
-        let codex = crate::services::discord::make_shared_data_for_tests_with_barrier(
-            None,
-            claude.restart.shutdown_remaining.clone(),
-        );
-        let _handler = super::super::super::shutdown::run_bot_spawn_sigterm_handler(
-            &codex,
-            ProviderKind::Codex,
-        );
+        let claude = barrier(if lone { 1 } else { 2 });
+        let _handler = (!lone).then(|| {
+            let codex = crate::services::discord::make_shared_data_for_tests_with_barrier(
+                None,
+                claude.restart.shutdown_remaining.clone(),
+            );
+            super::super::super::shutdown::run_bot_spawn_sigterm_handler(
+                &codex,
+                ProviderKind::Codex,
+            )
+        });
         let release = dir.join("release");
         let mut announced = false;
         let ready = await_native_boot(
@@ -333,6 +383,22 @@ fn run_sigterm_child_in(
     (status, seen)
 }
 
+fn assert_ended(test: &str, marker: &str, default: bool) {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (status, seen) = run_sigterm_child_in(test, marker, dir.path());
+    assert!(
+        !seen.iter().any(|line| line.contains("RUNTIME_START")),
+        "Claude started after SIGTERM: {seen:?}"
+    );
+    let status = status.unwrap_or_else(|| panic!("SIGTERM did not end the process: {seen:?}"));
+    let by_default = default && status.signal() == Some(libc::SIGTERM);
+    assert!(
+        status.code() == Some(0) || by_default,
+        "{status:?} {seen:?}"
+    );
+}
+
 fn child_mode() -> Option<std::path::PathBuf> {
     std::env::var(CHILD_DIR).ok().map(Into::into)
 }
@@ -389,20 +455,25 @@ async fn real_sigterm_ends_process_after_lease_failure_in_either_release_order()
 #[test]
 fn real_sigterm_while_restore_is_held_stops_claude_and_ends_the_barrier() {
     if let Some(dir) = child_mode() {
-        return sigterm_child(dir);
+        return sigterm_child(dir, false);
     }
-    let dir = tempfile::tempdir().unwrap();
-    let (status, seen) = run_sigterm_child_in(
+    assert_ended(
         "real_sigterm_while_restore_is_held_stops_claude_and_ends_the_barrier",
         "HELD",
-        dir.path(),
+        false,
     );
-    assert!(
-        !seen.iter().any(|line| line.contains("RUNTIME_START")),
-        "Claude started after SIGTERM: {seen:?}"
+}
+
+#[test]
+fn real_sigterm_in_the_retry_wait_of_a_lone_claude_ends_the_process() {
+    if let Some(dir) = child_mode() {
+        return sigterm_child(dir, true);
+    }
+    assert_ended(
+        "real_sigterm_in_the_retry_wait_of_a_lone_claude_ends_the_process",
+        "HELD",
+        true,
     );
-    let status = status.unwrap_or_else(|| panic!("SIGTERM did not end the process: {seen:?}"));
-    assert_eq!(status.code(), Some(0), "{status:?} {seen:?}");
 }
 
 #[tokio::test]

@@ -2,7 +2,7 @@ use super::gateway_lease_recovery::{
     PROMOTION_HANDOFF_CAP, PromotionHandoffOutcome, STANDBY_PROMOTION, StandbyPromotionAttempt,
     StandbyPromotionState, attempt_clean_standby_promotion, follow_promotion_handoff_chain,
     gateway_lease_application_name_for, recover_cancelled_promotion, restart_file_nonce,
-    restart_request_artifact_path, try_create_restart_marker,
+    restart_request_artifact_path, standby_until_fenced, try_create_restart_marker,
 };
 use crate::services::discord::ProviderKind;
 
@@ -154,6 +154,76 @@ async fn proven_standby_promotion_survives_the_exact_follow_deadline() {
         std::fs::write(root.path().join(artifact), "nonce=a\n").unwrap();
         assert_eq!(followed.await, expected);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn fenced_standby_promotion_wakes_both_provider_retries_without_acquisition() {
+    use crate::services::cluster::intake_worker_capabilities::{
+        GatewayCandidate, capabilities_with_runtime_state,
+    };
+    use crate::services::discord::shared_state::gateway_lease_diagnostics::{
+        Diagnostics, LeaseResult,
+    };
+
+    let (promotion, mut claude) = tokio::sync::watch::channel(StandbyPromotionState::InProgress);
+    let mut codex = promotion.subscribe();
+    let token = "fixture-fenced-promotion";
+    let claude_candidate = GatewayCandidate::register("claude", token);
+    let codex_candidate = GatewayCandidate::register("codex", token);
+    let advertised = |provider: &str| {
+        capabilities_with_runtime_state(&serde_json::json!({}))["discord_gateway_candidates"]
+            [provider]
+            .as_array()
+            .is_some_and(|tokens| tokens.iter().any(|value| value.as_str() == Some(token)))
+    };
+    assert!(advertised("claude") && advertised("codex"));
+    let claude_diagnostics = Diagnostics::default();
+    let codex_diagnostics = Diagnostics::default();
+    let started = tokio::time::Instant::now();
+    let blocking_retry = || tokio::time::sleep(std::time::Duration::from_secs(30));
+    tokio::join!(
+        standby_until_fenced(
+            &mut claude,
+            &claude_diagnostics,
+            claude_candidate,
+            blocking_retry()
+        ),
+        standby_until_fenced(
+            &mut codex,
+            &codex_diagnostics,
+            codex_candidate,
+            blocking_retry()
+        ),
+        async {
+            promotion.send_replace(StandbyPromotionState::FencedUnproved);
+        },
+    );
+    assert_eq!(started.elapsed(), std::time::Duration::ZERO);
+    assert_eq!(
+        claude_diagnostics.projection().last_result,
+        Some(LeaseResult::Err)
+    );
+    assert_eq!(
+        codex_diagnostics.projection().last_result,
+        Some(LeaseResult::Err)
+    );
+    assert!(!advertised("claude") && !advertised("codex"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn unresolved_standby_promotion_stops_following_without_clearing_the_marker() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("restart_pending");
+    std::fs::write(&path, "nonce=a\nsource=deploy\n").unwrap();
+    let started = tokio::time::Instant::now();
+    let followed = follow_promotion_handoff_chain(root.path(), "a".into());
+    let (outcome, ()) = tokio::join!(followed, tokio::time::advance(PROMOTION_HANDOFF_CAP));
+    assert_eq!(outcome, PromotionHandoffOutcome::Unproved);
+    assert_eq!(started.elapsed(), PROMOTION_HANDOFF_CAP);
+    assert_eq!(
+        restart_file_nonce(root.path(), "restart_pending").as_deref(),
+        Some("a")
+    );
 }
 
 #[tokio::test]

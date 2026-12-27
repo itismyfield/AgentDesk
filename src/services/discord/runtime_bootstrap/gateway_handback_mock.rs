@@ -260,6 +260,26 @@ pub(super) async fn advance_to_handback(fixture: &Fixture, (pid, started): (i32,
     eprintln!("live waiter observation: {:?}", started.elapsed());
 }
 
+pub(super) async fn wait_for_handback_health(
+    registry: &health::HealthRegistry,
+    expected: &[String],
+) {
+    crate::test_support::wait::poll_within(
+        async || {
+            let reasons = handback_health(registry).await;
+            if reasons == expected {
+                Ok(())
+            } else {
+                Err(format!("expected {expected:?}, observed {reasons:?}"))
+            }
+        },
+        Duration::from_secs(40),
+        "published handback health",
+    )
+    .await
+    .unwrap();
+}
+
 impl Fixture {
     pub(super) async fn backup_with_breaker(&self, mut breaker: GatewayHandbackBreaker) -> Running {
         let shared =
