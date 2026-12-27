@@ -426,39 +426,16 @@ mod tests {
         let not_thread = Some("not a Discord thread");
         let unconfirmed = Some("did not confirm archival");
         let retried = &["remove", "open", "remove", "close"][..];
+        let removed_first = &["remove", "close"][..];
         for (expect_parent, kind, already_archived, confirmed, removal, error, expected) in [
             ("101", 11, false, true, Some(204), foreign, &[][..]),
             ("100", 11, false, true, None, None, &["close"][..]),
             ("100", 12, true, true, None, None, &[][..]),
             ("100", 0, false, true, None, not_thread, &[][..]),
             ("100", 10, false, false, None, unconfirmed, &["close"][..]),
-            (
-                "100",
-                11,
-                false,
-                true,
-                Some(204),
-                None,
-                &["remove", "close"][..],
-            ),
-            (
-                "100",
-                11,
-                false,
-                true,
-                Some(404),
-                None,
-                &["remove", "close"][..],
-            ),
-            (
-                "100",
-                11,
-                false,
-                true,
-                Some(403),
-                None,
-                &["remove", "close"][..],
-            ),
+            ("100", 11, false, true, Some(204), None, removed_first),
+            ("100", 11, false, true, Some(404), None, removed_first),
+            ("100", 11, false, true, Some(403), None, removed_first),
             ("100", 12, true, true, Some(204), None, &["remove"][..]),
             ("100", 12, true, true, Some(400), None, retried),
         ] {
@@ -490,13 +467,10 @@ mod tests {
                     "/api/v10/channels/300",
                     get(move || async move { Json(channel) }).patch(
                         move |body: Bytes| async move {
-                            let body = serde_json::from_slice::<Value>(&body).ok();
-                            let event = if body == Some(json!({ "archived": true })) {
-                                "close"
-                            } else if body == Some(json!({ "archived": false })) {
-                                "open"
-                            } else {
-                                "unexpected"
+                            let event = match &body[..] {
+                                br#"{"archived":true}"# => "close",
+                                br#"{"archived":false}"# => "open",
+                                _ => "unexpected",
                             };
                             patched.lock().unwrap().push(event);
                             Json(updated)
