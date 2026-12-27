@@ -3,7 +3,7 @@ use crate::services::session_host::{TmuxSourceAuthority, with_tmux_source_author
 
 #[cfg(all(test, unix))]
 #[path = "codex_hook/herdr_resume_tests.rs"]
-mod herdr_resume_tests;
+mod hosted_resume_tests;
 
 pub fn register_launched_tmux_runtime_binding(tmux_session_name: &str, binding: TuiRuntimeBinding) {
     with_tmux_source_authority(tmux_session_name, |authority| {
@@ -19,7 +19,7 @@ pub fn register_launched_tmux_runtime_binding_under_source_authority(
         .is_some_and(Persisted::published)
 }
 
-pub fn register_codex_herdr_placeholder(logical: &str, channel_id: u64) {
+pub fn register_codex_hosted_placeholder(logical: &str, channel_id: u64) {
     with_tmux_source_authority(logical, |authority| {
         register_placeholder(authority, channel_id)
     });
@@ -38,7 +38,7 @@ fn register_placeholder(authority: &TmuxSourceAuthority<'_>, channel: u64) {
     });
 }
 
-pub fn restore_pending_codex_herdr_source(
+pub fn restore_pending_codex_hosted_source(
     authority: &TmuxSourceAuthority<'_>,
     channel: u64,
     nonce: &str,
@@ -53,7 +53,7 @@ pub fn restore_pending_codex_herdr_source(
     if !crate::services::session_host::execution_closing(nonce)
         && observe_spawn_nonce_marker(logical) == SpawnNonceMarker::Known(nonce.to_owned())
         && runtime_binding_for_tmux_session_under_source_authority(authority).is_none()
-        && restore_herdr_execution_under_source_authority(authority, nonce)
+        && restore_hosted_execution_under_source_authority(authority, nonce)
     {
         register_placeholder(authority, channel);
     }
@@ -118,7 +118,7 @@ pub fn observe_codex_hook(
     })
 }
 
-pub fn observe_codex_herdr_hook(
+pub fn observe_codex_hosted_hook(
     payload_session: &str,
     hook: &HookSignal,
     envelope: Option<&HookBindingEnvelope>,
@@ -127,7 +127,7 @@ pub fn observe_codex_herdr_hook(
         return None;
     };
     with_tmux_source_authority(&context.tmux_session, |authority| {
-        if !herdr_execution_is(&context.tmux_session, &context.execution_nonce) {
+        if !hosted_execution_is(&context.tmux_session, &context.execution_nonce) {
             return None;
         }
         Some(observe_codex_hook_under_source_authority(
@@ -161,7 +161,7 @@ fn resolve_pending_source(authority: &TmuxSourceAuthority<'_>, channel: u64) {
     let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(authority.session()) else {
         return;
     };
-    if herdr_listed_execution(authority.session()).is_some_and(|listed| listed != nonce) {
+    if hosted_listed_execution(authority.session()).is_some_and(|listed| listed != nonce) {
         return;
     }
     let pending = binding_events::codex::pending_hook(channel, authority.session(), &nonce);
@@ -216,7 +216,7 @@ pub fn codex_delivery_start(
         Some(later @ 1..) => Ok((0, Some(bound[later].1))),
         None if !bound.is_empty() => Err("Codex source is not bound to its execution".into()),
         _ => Ok((
-            binding_context::herdr_resume::start_offset(&context, &source)?,
+            binding_context::hosted_resume::start_offset(&context, &source)?,
             None,
         )),
     }
@@ -299,7 +299,7 @@ fn observe_codex_hook_under_source_authority(
         }
     };
     let start_offset = if context.launch_mode == "resume"
-        && herdr_execution_is(&context.tmux_session, &context.execution_nonce)
+        && hosted_execution_is(&context.tmux_session, &context.execution_nonce)
     {
         #[cfg(unix)]
         let bound = match binding_events::codex::bound_sources(context) {
@@ -315,7 +315,7 @@ fn observe_codex_hook_under_source_authority(
         let offset = (|| {
             use crate::services::cluster::stream_relay::SourceFileIdentity;
             if first_source.is_none() && hook.cause() != binding_events::BindingCause::Resume {
-                return Err("Codex Herdr resume needs its Resume SessionStart".to_string());
+                return Err("Codex Hosted resume needs its Resume SessionStart".to_string());
             }
             let Some(verified) = verified.as_ref() else {
                 return first_source
@@ -335,14 +335,14 @@ fn observe_codex_hook_under_source_authority(
             if first_source.is_some_and(|first| first != &source) {
                 return Ok(0);
             }
-            binding_context::herdr_resume::start_offset(context, &source)
+            binding_context::hosted_resume::start_offset(context, &source)
         })();
         #[cfg(not(unix))]
-        let offset: Result<u64, String> = Err("Codex Herdr resume needs file identity".into());
+        let offset: Result<u64, String> = Err("Codex Hosted resume needs file identity".into());
         match offset {
             Ok(offset) => offset,
             Err(error) => {
-                tracing::warn!(%error, payload_session, "Codex Herdr resume source rejected");
+                tracing::warn!(%error, payload_session, "Codex Hosted resume source rejected");
                 return reject(NotApplicableReason::CodexSourceRejected, payload_session);
             }
         }

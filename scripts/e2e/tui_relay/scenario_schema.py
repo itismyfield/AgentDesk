@@ -8,7 +8,6 @@ STEP_OPTIONS = {
     "send_prompt": None, "send_discord_prompt": None,
     "wait_for_discord_text": None, "wait_for_raw_discord_text": None, "wait_idle_s": None,
     "deliver_prompt": {"text", "source"}, "restart_dcserver": {"target", "allowed_target_queue_depth"},
-    "kill_tui_process": {"timeout_s"}, "observe_provider_exit": {"timeout_s"},
     "capture_provider_session": {"label"},
     "send_prompts_concurrent": {"prompts"}, "fixture_followup_probe": {"prompt"}, "replay_fixture": {"kind", "provider", "frames"},
     "local_control_then_prompt": {"control", "notice", "prompt", "notice_timeout_s", "admission_timeout_s", "quiet_s", "poll_interval_s"},
@@ -88,24 +87,20 @@ def validate_scenario_schema(scenario):
                     raise ValueError("deliver_result requires nonempty delivery allowed values")
     if any("deliver_prompt" in step for step in scenario.get("steps", [])) and not any("deliver_result" in spec for spec in scenario.get("assertions", [])):
         raise ValueError("deliver_prompt requires deliver_result before any POST")
-    if scenario.get("id") == "E-8322" or any(
-            {"kill_tui_process", "observe_provider_exit", "interrupted_tool_result"} & entry.keys()
-            for kind in ("steps", "assertions") for entry in scenario.get(kind, [])):
-        actions = [next(iter(STEP_OPTIONS.keys() & entry.keys())) for entry in scenario.get("steps", [])]
-        if (scenario.get("id") != "E-8322" or scenario.get("cells") != ["claude-herdr"]
-                or scenario.get("explicit_only") is not True or scenario.get("destructive") is not True
-                or scenario.get("isolation") != "required" or scenario.get("coverage_class") != "live"
-                or scenario.get("agent_mode") != "real_live"
-                or actions != ["send_discord_prompt", "kill_tui_process", "observe_provider_exit",
-                               "send_discord_prompt", "wait_for_discord_text",
-                               "send_discord_prompt", "wait_for_discord_text"]
-                or scenario.get("assertions") != [{"interrupted_tool_result": {}}]):
-            raise ValueError("E-8322 requires its isolated, explicit Claude Herdr interruption sequence")
-        for action, step in zip(actions, scenario["steps"]):
-            if action in {"kill_tui_process", "observe_provider_exit", "wait_for_discord_text"}:
-                limit = 90 if action == "kill_tui_process" else 120
-                options = step if action == "wait_for_discord_text" else step[action]
-                timeout = options.get("timeout_s", limit)
-                if type(timeout) not in (int, float) or not 0 < timeout <= limit:
-                    raise ValueError(f"E-8322 {action} requires a timeout in (0, {limit}]")
     known_gap.validate_known_failing(scenario)
+
+
+def normal_intake_steps(scenario):
+    steps = []
+    checks = list(scenario["assertions"])
+    for request in scenario["steps"]:
+        marker = request["body_marker"]
+        wait = {"wait_for_discord_text": request.get("hold_marker", marker), "relay_author": "provider"}
+        if "hold_marker" in request:
+            wait["absent_until_followup"] = marker
+        steps.extend((request, wait))
+        if request["request_key"] == "QB":
+            queued = next(item for item in scenario["steps"] if item["request_key"] == "QA")
+            steps.append({"wait_for_discord_text": queued["body_marker"], "relay_author": "provider"})
+        checks.extend(({"no_duplicate_marker": marker}, {"text_present": marker}))
+    return {**scenario, "steps": steps, "assertions": checks}

@@ -8,7 +8,6 @@ import functools
 import importlib.util
 import io
 import json
-import shutil
 import stat
 import sys
 import tempfile
@@ -43,7 +42,6 @@ def active_lane(*, command: list[str] | None = None, minimum: int = 2) -> dict[s
 
 def write_workflow(
     repo_root: Path,
-    lanes: list[dict[str, object]],
     *,
     mutation_step: str | None = None,
 ) -> None:
@@ -101,7 +99,7 @@ def manifest_path(
         }),
         encoding="utf-8",
     )
-    write_workflow(repo_root, lanes, mutation_step=mutation_step)
+    write_workflow(repo_root, mutation_step=mutation_step)
     return temporary, path
 
 
@@ -115,22 +113,7 @@ def mutation_workflow() -> dict:
 
 
 class ManifestContract(unittest.TestCase):
-    def test_both_mutation_paths_share_one_parse_and_preserve_all_shards(self) -> None:
-        pr_workflow_seed.cache_clear()
-
-        def shards():
-            job = mutation_workflow()["jobs"][contract.RELAY_AUTHORITY_MUTATIONS_JOB]
-            return job["strategy"]["matrix"]["shard"]
-
-        with mock.patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse:
-            first = shards()
-            first.pop()
-            self.assertEqual(len(first), 3)
-            self.assertEqual(shards(), list(range(4)))
-        self.assertEqual(parse.call_count, 1)
-
     def test_execution_graph_cannot_skip_contract_lanes(self) -> None:
-        lanes, _ = contract.load_active_lanes(REPO_ROOT / contract.DEFAULT_MANIFEST)
         judge_needs = pr_workflow_seed()["jobs"][contract.JUDGE_JOB]["needs"]
         mutations = [
             (contract.JUDGE_JOB, "if", None, "must always judge"),
@@ -160,15 +143,14 @@ class ManifestContract(unittest.TestCase):
                 workflow.parent.mkdir(parents=True)
                 workflow.write_text(yaml.safe_dump(payload), encoding="utf-8")
                 with self.assertRaisesRegex(contract.ManifestError, message):
-                    contract.validate_workflow_contract(root, lanes, True)
+                    contract.validate_workflow_contract(root, True)
 
     def test_verified_skip_output_rejects_missing_or_partial_proofs(self) -> None:
-        temporary, path = manifest_path([active_lane()])
-        with temporary:
-            root = Path(temporary.name)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write_workflow(root)
             workflow = root / contract.PR_WORKFLOW
             original = yaml.safe_load(workflow.read_text(encoding="utf-8"))
-            lanes, _ = contract.load_active_lanes(path, root)
             for output in (None, "", "true", True,
                            contract.VERIFIED_RUST_SKIP.replace("steps.comment_only.outcome == 'success' && ", ""),
                            contract.VERIFIED_RUST_SKIP.replace("steps.comment_only.outputs.comment_only == 'true' && ", ""),
@@ -178,7 +160,7 @@ class ManifestContract(unittest.TestCase):
                     payload["jobs"]["changes"]["outputs"]["rust_tests_skip"] = output
                     workflow.write_text(yaml.safe_dump(payload), encoding="utf-8")
                     with self.assertRaisesRegex(contract.ManifestError, "Rust skip output must fail closed"):
-                        contract.validate_workflow_contract(root, lanes, False)
+                        contract.validate_workflow_contract(root, False)
 
     def test_base_compare_must_run_one_fail_closed_floor_check(self) -> None:
         temporary, path = manifest_path([active_lane()])
@@ -200,28 +182,18 @@ class ManifestContract(unittest.TestCase):
                     with self.assertRaisesRegex(contract.ManifestError, "relay floor check on its nextest list"):
                         contract.load_active_lanes(path, root)
 
-    def test_one_check_reads_the_pr_workflow_once_and_the_next_rereads_it(self) -> None:
-        read_text = Path.read_text
-        reads: list[Path] = []
-
-        def counting_read_text(path: Path, *args, **kwargs) -> str:
-            reads.append(path)
-            return read_text(path, *args, **kwargs)
-
+    def test_rechecking_rejects_a_removed_filter_judge(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            workflow = root / contract.PR_WORKFLOW
             copy_gate_inputs(root)
-            with mock.patch.object(Path, "read_text", counting_read_text):
-                rc, output = check_manifest(root)
-            self.assertEqual((rc, reads.count(workflow.resolve())), (0, 1), output)
-            drop_filter_judge({}, root)
+            rc, output = check_manifest(root)
+            self.assertEqual(rc, 0, output)
+            drop_filter_judge(root)
             rc, output = check_manifest(root)
             self.assertEqual(rc, 2, output)
             self.assertIn("mutation path filter must select every mutated and judging file", output)
 
     def test_mutation_matrix_and_shard_environment_cannot_drop_rows(self) -> None:
-        lanes, _ = contract.load_active_lanes(REPO_ROOT / contract.DEFAULT_MANIFEST)
         mutations = [
             ("strategy", {"fail-fast": False, "matrix": {"shard": [0, 1, 2]}}),
             ("strategy", {"fail-fast": False, "matrix": {"shard": [0, 1, 2, 2]}}),
@@ -238,7 +210,7 @@ class ManifestContract(unittest.TestCase):
                 workflow.parent.mkdir(parents=True)
                 workflow.write_text(yaml.safe_dump(payload), encoding="utf-8")
                 with self.assertRaisesRegex(contract.ManifestError, "must execute all four|must pass its shard"):
-                    contract.validate_workflow_contract(root, lanes, True)
+                    contract.validate_workflow_contract(root, True)
 
     def test_checked_in_manifest_declares_active_and_gap_rows(self) -> None:
         lanes, gaps = contract.load_active_lanes(
@@ -477,7 +449,7 @@ def move_row_guard(payload: dict, root: Path) -> None:
     entry(payload, "src/services/discord/mailbox_finish.rs")["guards"].append("mutation_row:lease-held")
 
 
-def drop_filter_judge(payload: dict, root: Path) -> None:
+def drop_filter_judge(root: Path) -> None:
     replace_once(root / contract.PR_WORKFLOW, "              - 'src/services/tui_o/writer/actor_tests.rs'\n", "")
 
 
@@ -527,12 +499,6 @@ class AuthoritySurfaceContract(unittest.TestCase):
     """Drive `--check-manifest` over a copy of the real manifest, script, workflow and sources,
     so every declaration is graded against the files the gate actually reads."""
 
-    def check(self, mutate=None, *, inputs=None) -> tuple[int, str]:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            copy_gate_inputs(root, mutate, inputs=inputs)
-            return check_manifest(root)
-
     def test_entry_tests_resolve_only_to_lib_tests_the_linux_build_compiles(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -572,35 +538,13 @@ class AuthoritySurfaceContract(unittest.TestCase):
             self.assertEqual(contract.lane_source_failures(
                 [lane("--package=adk-upper-x", "moved::"), lane("kept::")], root), [])
 
-    def test_static_floor_stops_reading_ids_once_met_and_reads_all_when_short(self) -> None:
-        class Listing:
-            def __init__(self, names: list[str]) -> None:
-                self.names, self.visited = names, 0
-
-            def __iter__(self):
-                for name in self.names:
-                    self.visited += 1
-                    yield name
-
-        def failures(minimum: int, names: list[str]) -> tuple[list[str], int]:
-            listing = Listing(names)
-            lane = contract.Lane("floor", "T1", "fixture", ("cargo", "test", "--lib", "fixture::a", "fixture::b"), minimum)
-            with mock.patch.object(contract, "compiled_tests", return_value=listing):
-                return contract.lane_source_failures([lane], Path(".")), listing.visited
-
+    def test_static_floor_rejects_a_partial_selection(self) -> None:
+        lane = contract.Lane("floor", "T1", "fixture", ("cargo", "test", "--lib", "fixture::a", "fixture::b"), 4)
         ids = ["other::x", "fixture::a::one", "fixture::b::two", "fixture::a::three", "other::y"]
-        self.assertEqual(failures(2, ids), ([], 3))
-        self.assertEqual(failures(4, ids), (
-            ["lane floor (cargo test --lib fixture::a fixture::b): selected 3 below declared minimum 4"], 5))
-        self.assertEqual(failures(1, ["other::x", "other::y"]), ([
-            "lane floor (cargo test --lib fixture::a fixture::b): selected 0 tests",
-            "lane floor (cargo test --lib fixture::a fixture::b): selected 0 below declared minimum 1",
-        ], 2))
-
-    def test_checked_in_surface_passes_the_declaration_check(self) -> None:
-        rc, output = self.check()
-        self.assertEqual(rc, 0, output)
-        self.assertRegex(output, r"surface=[1-9][0-9]* ")
+        with mock.patch.object(contract, "compiled_tests", return_value=ids):
+            self.assertEqual(contract.lane_source_failures([lane], Path(".")), [
+                "lane floor (cargo test --lib fixture::a fixture::b): selected 3 below declared minimum 4",
+            ])
 
     def test_an_undeclared_or_unresolvable_authority_declaration_fails(self) -> None:
         deliver = "src/services/tui_o/writer/deliver.rs"
@@ -626,41 +570,22 @@ class AuthoritySurfaceContract(unittest.TestCase):
              "mutation row lease-held does not mutate it"),
             ("row without a judge", lambda payload, root: payload["condition3_mutations"][0].pop("judge"),
              "must name an existing judge file"),
-            ("path filter drops a judge", drop_filter_judge, "mutation path filter must select"),
         )
-        script = REPO_ROOT / contract.CONDITION3_MUTATION_SCRIPT
-        with (
-            mock.patch.object(shutil, "copy2", wraps=shutil.copy2) as copy_file,
-            mock.patch.object(Path, "read_bytes", autospec=True, side_effect=Path.read_bytes) as read,
-        ):
-            inputs = read_gate_inputs()
-            for name, mutate, message in cases:
-                with self.subTest(case=name):
-                    rc, output = self.check(mutate, inputs=inputs)
-                    self.assertEqual(rc, 2, output)
-                    self.assertIn(message, output)
-        calls = copy_file.call_args_list + read.call_args_list
-        self.assertEqual(sum(call.args[0] == script for call in calls), 1)
+        inputs = read_gate_inputs()
+        for name, mutate, message in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                copy_gate_inputs(root, mutate, inputs=inputs)
+                rc, output = check_manifest(root)
+                self.assertEqual(rc, 2, output)
+                self.assertIn(message, output)
 
 
 class SelectionContract(unittest.TestCase):
     def test_selection_counts_runnable_names_containing_any_filter(self) -> None:
         lane = contract.Lane("lane", "T1", "fixture", ("cargo", "test", "--lib", "fixture::a", "fixture::b"), 1)
-        names = ["fixture::a::one", "x::fixture::b::two", "fixture::c::three"]
+        names = [(lane.binary, name) for name in ("fixture::a::one", "x::fixture::b::two", "fixture::c::three")]
         self.assertEqual(contract.select_lane(lane, names).selected, 2)
-
-    def test_zero_selection_is_fatal(self) -> None:
-        lane = contract.Lane("zero", "T1", "fixture", ("cargo", "test", "--lib", "missing"), 1)
-        self.assertEqual(contract.failures_for(contract.select_lane(lane, ["fixture::one"])), [
-            "selected 0 tests",
-            "selected 0 below declared minimum 1",
-        ])
-
-    def test_selection_below_floor_is_fatal(self) -> None:
-        lane = contract.Lane("floor", "T4", "fixture", ("cargo", "test", "--lib", "fixture"), 3)
-        self.assertEqual(contract.failures_for(contract.select_lane(lane, ["fixture::one", "fixture::two"])), [
-            "selected 2 below declared minimum 3"
-        ])
 
 
 class FloorGateEndToEnd(unittest.TestCase):

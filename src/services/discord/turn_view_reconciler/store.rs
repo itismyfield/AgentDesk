@@ -149,20 +149,6 @@ impl TurnViewReconciler {
         })
     }
 
-    pub(super) fn resolve_persisted_identity(
-        &self,
-        record: &PersistedTargetState,
-        shared: &SharedData,
-        source: &'static str,
-    ) -> Option<ResolvedIdentity> {
-        ResolvedIdentity::persisted(
-            record,
-            &shared.token_hash,
-            source,
-            self.identity_lookup(shared),
-        )
-    }
-
     pub(super) fn persisted_target_path(target: TurnViewTarget) -> Option<PathBuf> {
         runtime_store::discord_turn_view_reconciler_root().map(|root| {
             root.join(target.kind.as_str()).join(format!(
@@ -232,7 +218,12 @@ impl TurnViewReconciler {
             let _ = fs::remove_file(&path);
             return None;
         }
-        let identity = self.resolve_persisted_identity(&record, shared, source)?;
+        let identity = ResolvedIdentity::persisted(
+            &record,
+            &shared.token_hash,
+            source,
+            self.identity_lookup(shared),
+        )?;
         let mut legacy_queue_reactions = Vec::new();
         if record.version <= QUEUED_MARKER_ONLY_STATE_VERSION && recorded_applied.is_queue_marker()
         {
@@ -270,29 +261,11 @@ impl TurnViewReconciler {
         shared: &SharedData,
         source: &'static str,
     ) {
-        if applied.applied == TurnViewState::None && applied.legacy_queue_reactions.is_empty() {
-            self.delete_persisted_target(target, source);
-            return;
-        }
         let Some(path) = Self::persisted_target_path(target) else {
             return;
         };
-        let applied_state = applied
-            .legacy_queue_reactions
-            .iter()
-            .find_map(|emoji| match emoji {
-                '📬' => Some(TurnViewState::Queued),
-                '➕' => Some(TurnViewState::QueuedMerged),
-                '🔄' => Some(TurnViewState::QueuedReconcile),
-                _ => None,
-            })
-            .unwrap_or(applied.applied);
         let record = PersistedTargetState {
-            version: if applied.legacy_queue_reactions.contains(&'⏳') {
-                LEGACY_QUEUED_HOURGLASS_STATE_VERSION
-            } else if !applied.legacy_queue_reactions.is_empty() {
-                QUEUED_MARKER_ONLY_STATE_VERSION
-            } else if applied.applied.is_queue_marker() {
+            version: if applied.applied.is_queue_marker() {
                 LIVE_QUEUED_MARKER_STATE_VERSION
             } else {
                 PERSISTED_STATE_VERSION
@@ -303,7 +276,7 @@ impl TurnViewReconciler {
             message_id: target.message_id.get(),
             owner_generation: applied.owner.generation,
             owner_turn_id: applied.owner.turn_id.clone(),
-            applied: applied_state.as_str().to_string(),
+            applied: applied.applied.as_str().to_string(),
             identity_label: applied.identity.label.clone(),
             token_hash: applied.identity.token_hash.clone(),
             start_attempt_id: applied.start_attempt.map(TurnStartAttempt::get),

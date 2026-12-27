@@ -224,7 +224,7 @@ jobs:
             relay_contract:
               - 'docs/relay-state-contract.md'
               - 'scripts/check_contract_symbol_refs.py'
-              - 'src/services/discord/herdr_terminate.rs'
+              - 'src/services/discord/session_termination.rs'
               - 'src/services/discord/mailbox_finish.rs'
               - 'src/services/discord/recovery_known_ids.rs'
               - 'src/services/discord/receipt_settle.rs'
@@ -310,7 +310,6 @@ jobs:
               - 'src/services/reminders/**'
               - 'src/services/krx_config_tests/**'
               - 'src/services/mcp_config/antigravity*.rs'
-              # queue/ and the cancel lookup wire the forced Herdr cancel behind cfg(unix).
               - 'src/services/queue/**'
               - 'src/services/session_forwarding/acp_cancel.rs'
               - 'src/services/session_forwarding/cancel_lookup.rs'
@@ -321,7 +320,6 @@ jobs:
               - 'src/services/session_resume/background.rs'
               - 'src/services/session_selector_validity/transcript.rs'
               - 'src/services/session_resume/catalog/tests.rs'
-              # The Herdr close owner is unix-gated production code.
               - 'src/services/termination_audit/**'
               - 'src/services/tmux_common/runtime_hint_fence.rs'
               - 'src/services/tmux_common/session_markers.rs'
@@ -350,7 +348,7 @@ jobs:
               - 'src/services/discord/commands/**'
               - 'src/services/discord/decisions/**'
               - 'src/services/discord/delegation_card.rs'
-              - 'src/services/discord/dl_herdr_terminate_test_host.rs'
+              - 'src/services/discord/dl_session_termination_test_host.rs'
               - 'src/services/discord/dl_misc_test_host.rs'
               - 'src/services/discord/dl_recovery_engine_test_host.rs'
               - 'src/services/discord/dl_turn_bridge_test_host.rs'
@@ -432,7 +430,7 @@ jobs:
               - 'src/services/git/**'
               # Cover Windows-compiled cfg consumers outside the relay tree;
               # the source-wide derivation test rejects newly uncovered owners.
-              - 'src/services/herdr_launch/**'
+              - 'src/services/hosted_launch/**'
               - 'src/services/maintenance/**'
               - 'src/services/memory/**'
               - 'src/services/observability/**'
@@ -468,7 +466,7 @@ jobs:
               - 'src/services/tui_o/writer/deliver/prepared.rs'
               - 'src/services/tui_o/writer/actor_tests.rs'
               - 'src/services/tui_o/writer/mod.rs'
-              - 'src/services/discord/herdr_terminate.rs'
+              - 'src/services/discord/session_termination.rs'
               - 'src/services/discord/herdr_terminate_tests.rs'
               - 'src/services/discord/turn_finalizer.rs'
               - 'src/services/discord/turn_finalizer/episode.rs'
@@ -919,7 +917,6 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Lost tests against the comparison base fail unless scripts/ci/test-removal-justifications.txt names them.
   # A job of its own, so the workers start at the plan upload rather than after a base plan rebuild.
       - name: Summarize runner memory
         if: always()
@@ -1027,7 +1024,7 @@ jobs:
           BASH_ENV: /dev/null
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GH_TOKEN: ${{ github.token }}
-          ADK_TEST_HERDR_BIN: ${{ steps.setup.outputs.herdr-bin }}
+          ADK_TEST_HC_BIN: ${{ steps.setup.outputs.hc-bin }}
         run: bash scripts/ci/nextest-pr-worker.sh ${{ matrix.worker }} scope
       - name: Stop PostgreSQL service
         if: always()
@@ -1094,7 +1091,7 @@ jobs:
           BASH_ENV: /dev/null
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GH_TOKEN: ${{ github.token }}
-          ADK_TEST_HERDR_BIN: ${{ steps.setup.outputs.herdr-bin }}
+          ADK_TEST_HC_BIN: ${{ steps.setup.outputs.hc-bin }}
         run: bash scripts/ci/nextest-pr-worker.sh ${{ matrix.worker }}
       - name: Stop PostgreSQL service
         if: always()
@@ -1257,7 +1254,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py bffa2392abe9ff00531454a0417eb4a89eeaf7ee18b8f0f8a339de647128c9a5
-          pin scripts/check-ci-runner-hardening.sh cff72595cca2bc248d9ff200151dac22505c4adf3cfcb444bd88ec7e9a8e86dc
+          pin scripts/check-ci-runner-hardening.sh 288e7ad28da0d579260e5bfd6e3e29bec68e1a3d08ac5ed9c8beaffeffb4775a
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run

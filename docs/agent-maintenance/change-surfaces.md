@@ -104,7 +104,7 @@ Session watchers retain turn ownership, host reconciliation and mailbox wakeups.
 There is no checked-in lib-test manifest. Adding or renaming a Rust lib test needs only the
 standard test attribute and a reachable `mod`: `rust_build` lists the compiled tests with nextest and,
 in the PR `base_compare` job, `scripts/ci/rust_test_sources.py compare` fails when the source walk and the list disagree. In
-`scripts/ci/test-removal-justifications.txt`, removals accept exact IDs or name prefixes ending in `*`.
+`scripts/ci/test-removals/<slice-name>.txt`, removals accept exact IDs or name prefixes ending in `*`.
 Changing to `#[ignore]` requires an exact ID. `test_evidence` audits that every planned test ran.
 
 ## Surface Map (by feature)
@@ -342,16 +342,16 @@ Removed in #9278 along with the policy pipeline and phase gates.
 
 Removed in #9278 along with the legacy dispatch delivery, auto-queue and kanban modules.
 
-### Managed Herdr session relay
+### Managed session relay
 
 Managed tmux session creation, watcher restore and kill routes retired in T3.
 The live execution, durable row, source identity, and output delivery receipt
-are separate authorities. The Herdr reader can reattach only the same recorded
+are separate authorities. The session reader can reattach only the same recorded
 execution. Successful output delivery must precede offset advancement; cancellation
 or a replacement's stale nonce cannot acknowledge another execution's output.
 
-- Session restart and reattachment: src/services/discord/recovery_engine/herdr_reader.rs.
-- Exact stop and retirement: src/services/discord/herdr_terminate.rs.
+- Session restart and reattachment: src/services/discord/recovery_engine/session_reader.rs.
+- Exact stop and retirement: src/services/discord/session_termination.rs.
 - Output: src/services/tui_o/writer/.
 - Turn completion: src/services/discord/turn_finalizer/.
 - Compare [historical watcher review surface](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/docs/agent-maintenance/change-surfaces.md#tmux_watcher) for pre-T3 audits only.
@@ -565,20 +565,15 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/agy_acp/relay/recorded_output.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`
 - `src/services/agy_acp/relay/tests/streams.rs`
-- `src/services/claude/herdr_turn.rs`
 - `src/services/claude/herdr_turn/handoff.rs`
-- `src/services/codex/herdr_turn.rs`
-- `src/services/discord/commands/restart/herdr.rs`
-- `src/services/discord/herdr_terminate.rs`
+- `src/services/discord/commands/restart/hosted.rs`
 - `src/services/discord/previous_provider_session.rs`
 - `src/services/discord/router/message_handler/intake_turn.rs`
 - `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs`
+- `src/services/discord/session_termination.rs`
 - `src/services/discord/turn_finalizer/active_supply.rs`
 - `src/services/discord/turn_presence/activity.rs`
-- `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
-- `src/services/session_host/herdr_gate.rs`
-- `src/services/session_host/registry.rs`
 - `src/services/tui_o/writer/agy_delivery/live.rs`
 - `src/services/tui_o/writer/deliver.rs`
 - `src/services/tui_o/writer/rotation/owe.rs`

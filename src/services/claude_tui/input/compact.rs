@@ -1,10 +1,9 @@
-use super::{PromptReadinessKind, TuiInputAction};
+use super::PromptReadinessKind;
 use crate::services::claude_tui::{
     composer_lock,
-    host_input::{CurrentPane, InputRefusal, InputRun, run_plan},
-    readiness,
+    host_input::{InputRefusal, InputRun},
 };
-use crate::services::session_host::{HerdrTarget, HostStatusObservation};
+use crate::services::session_host::HostStatusObservation;
 use std::time::{Duration, Instant};
 
 const COMMAND: &str = "/compact";
@@ -83,28 +82,4 @@ fn outcome(run: InputRun) -> Outcome {
         InputRun::Refused(reason) => refused(reason),
         InputRun::Indeterminate { cause, .. } => Outcome::Indeterminate(format!("{cause:?}")),
     }
-}
-
-pub fn send(pane: &HerdrTarget, logical: &str, current: &BoundCheck<'_>) -> Outcome {
-    submit(
-        logical,
-        || HostStatusObservation::Silent,
-        || readiness::control_ready(logical, Some(pane.execution_nonce())),
-        |command, current| {
-            readiness::compacting(
-                logical,
-                || {
-                    run_plan(
-                        pane,
-                        &CurrentPane { pane, current },
-                        &TuiInputAction::command(command),
-                        None,
-                    )
-                },
-                |run| *run == InputRun::Applied,
-            )
-        },
-        current,
-        Duration::from_millis(50),
-    )
 }

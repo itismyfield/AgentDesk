@@ -113,23 +113,17 @@ class Watch(unittest.TestCase):
         self.assertEqual(polls[-1]["reactions"], ["⚠"])
 
 
-def detail(*herdr_channels):
-    return {"herdr": {"configured_channels": list(herdr_channels)}} if herdr_channels else {}
+def detail():
+    return {}
 
 
-def host_run(tmux_up, herdr_rows):
-    def run(argv, **_kwargs):
-        if argv[0] == "tmux":
-            return subprocess.CompletedProcess(argv, 0 if tmux_up else 1, "", "" if tmux_up else "can't find session: x")
-        if herdr_rows is None:
-            raise subprocess.CalledProcessError(1, argv)
-        return subprocess.CompletedProcess(argv, 0, json.dumps({"executions": herdr_rows}), "")
-    return run
+def host_run(tmux_up, _rows):
+    return lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0 if tmux_up else 1, "", "" if tmux_up else "can't find session: x")
 
 
 def host_context():
     return surface.surface_context(base_url="http://127.0.0.1:1", provider="claude", agent="a", channel_id=THREAD,
-                                   parent_channel_id=PARENT, thread=True, herdr_status_bin="agentdesk")
+                                   parent_channel_id=PARENT, thread=True)
 
 
 def check_host(spec, health, run, before=None):
@@ -146,26 +140,24 @@ class SessionHost(unittest.TestCase):
         return check_host(spec, health, run, before)
 
     def test_thread_must_run_on_the_parent_configured_host(self):
-        spec = {"session_host": {"expect": "configured"}}
-        herdr_row = [{"channel": THREAD, "provider": "claude", "state": "bound", "pane": "provider_running",
-                      "launch_evidence": "recorded"}]
-        self.assertEqual(self.check(spec, detail(PARENT), host_run(False, herdr_row))["status"], "pass")
-        anonymous = {"record": "unreadable", "session_row": 1}
-        unreadable = {"record": "unreadable", "channel": PARENT}
-        self.assertEqual(self.check(spec, detail(PARENT), host_run(False, [anonymous, unreadable, *herdr_row]))["status"], "pass")
-        with self.assertRaises(driver.HarnessEvidenceError):
-            self.check(spec, detail(PARENT), host_run(False, [dict(unreadable, channel=THREAD), *herdr_row]))
-        self.assertEqual(self.check(spec, detail(), host_run(True, None))["status"], "pass")
-        with self.assertRaisesRegex(assertions.AssertionError, r"session on \['tmux'\], expected herdr"):
-            self.check(spec, detail(PARENT), host_run(True, []))
-        with self.assertRaises(driver.HarnessEvidenceError):
-            self.check(spec, detail(PARENT), host_run(False, None))
+        health = {"tui_o_writer_readiness": [{"channel_id": PARENT, "provider": "claude",
+                  "session_host": {"engine":"hc","endpoint":"test","local":True,"node":"here"}}],
+                  "session_cores":{"hc/test":"reachable"}}
+        for live in (True, False):
+            state = {"provider":"claude", "bound_session_id": "native" if live else None}
+            probe = surface.probe_hosts(host_context(), mock.Mock(side_effect=[(200,health),(200,state)]), host_run(False,None))
+            if live:
+                surface.judge_session_host(probe, "configured")
+            else:
+                with self.assertRaises(assertions.AssertionError):
+                    surface.judge_session_host(probe, "configured")
+
 
     def test_first_thread_message_must_start_a_session(self):
         spec = {"thread_session_started": True}
-        empty = {"configured": "tmux", "hosts": {"tmux": False, "herdr": False}}
+        empty = {"configured": "tmux", "hosts": {"tmux": False, "hc": False}}
         self.assertEqual(self.check(spec, detail(), host_run(True, None), before=empty)["status"], "pass")
-        running = {"configured": "tmux", "hosts": {"tmux": True, "herdr": False}}
+        running = {"configured": "tmux", "hosts": {"tmux": True, "hc": False}}
         self.assertEqual(self.check(spec, detail(), host_run(True, None), before=running)["status"], "not_applicable")
         with self.assertRaisesRegex(assertions.AssertionError, "started no session"):
             self.check(spec, detail(), host_run(False, None), before=empty)
@@ -214,29 +206,6 @@ class ReviewFindings(unittest.TestCase):
             judge(INJECT, {"reaction_watch": {"2": {**row, "polls": polls}}})
         self.assertIsNone(watch.poll({**row, "read_after": None})["turn_end"])
 
-    def test_failed_tmux_read_or_non_running_herdr_row_is_not_a_session(self):
-        spec, context = {"session_host": {"expect": "configured"}}, host_context()
-        denied = lambda argv, **_: subprocess.CompletedProcess(argv, 1, "", "error connecting to socket (Permission denied)")
-        record = {"prompt_sends": [{"step": "send_discord_prompt", "send_state": "acknowledged", "message_id": MID}]}
-        with mock.patch.object(driver, "_read_api_json", return_value=(200, detail())):
-            surface.before_steps({"assertions": [{"thread_session_started": True}]}, record, lambda: context,
-                                 driver._read_api_json, denied)
-        record["session_probe_after_first"] = surface.probe_hosts(context, lambda *_: (200, detail()), host_run(True, None))
-        with self.assertRaises(driver.HarnessEvidenceError):
-            judge({"thread_session_started": True}, record)
-        for pane, error in (("missing", "no host"), ("unreadable", None)):
-            row = [{"channel": THREAD, "provider": "claude", "state": "bound", "pane": pane, "launch_evidence": "recorded"}]
-            with self.subTest(pane=pane):
-                if error:
-                    with self.assertRaisesRegex(assertions.AssertionError, error) as caught:
-                        check_host(spec, detail(PARENT), host_run(False, row))
-                    self.assertNotIsInstance(caught.exception, driver.HarnessEvidenceError)
-                else:
-                    with self.assertRaises(driver.HarnessEvidenceError):
-                        check_host(spec, detail(PARENT), host_run(False, row))
-        with self.assertRaises(driver.HarnessEvidenceError):
-            check_host(spec, detail(PARENT), host_run(False, [{"session_row": 1, "record": "unreadable"}]))
-
     def test_reaction_reads_reach_the_final_report_json(self):
         polls = [read(0.5), failed(1.0), read(1.5, "➕")]
         record = {"assertions": [], "reaction_watch": {"2": {"message_id": MID, "acked_at": 100.0, "polls": polls}}}
@@ -246,8 +215,8 @@ class ReviewFindings(unittest.TestCase):
         self.assertEqual(report["reaction_watch"]["2"]["polls"], polls)
 
     def test_first_thread_input_must_be_a_discord_message(self):
-        empty = {"configured": "tmux", "hosts": {"tmux": False, "herdr": False}}
-        running = {"configured": "tmux", "hosts": {"tmux": True, "herdr": False}}
+        empty = {"configured": "tmux", "hosts": {"tmux": False, "hc": False}}
+        running = {"configured": "tmux", "hosts": {"tmux": True, "hc": False}}
         for step, message_id in (("send_prompt", None), ("send_prompt", MID), ("send_discord_prompt", None)):
             record = {"surface_context": host_context(), "session_probe_before": empty,
                       "session_probe_after_first": running,
@@ -266,7 +235,7 @@ class Loader(unittest.TestCase):
             with self.subTest(spec=spec), self.assertRaises(ValueError):
                 driver.validate_scenario_schema({"assertions": [spec]})
         root = Path(__file__).resolve().parents[3] / "tests/e2e/tui_relay/scenarios"
-        loaded = {s["id"]: s for s in driver.load_scenarios(root, cell="claude-herdr")}
+        loaded = {s["id"]: s for s in driver.load_scenarios(root, cell="claude-hc")}
         operations = {next(iter(spec)) for spec in loaded["E-63"]["assertions"]}
         self.assertLessEqual({"reaction_history", "busy_injection_within"}, operations)
 
@@ -379,7 +348,7 @@ class OperationalAlerts(unittest.TestCase):
 
     def test_both_clean_smoke_scenarios_require_operational_alert_assertion(self):
         root = Path(__file__).resolve().parents[3] / "tests/e2e/tui_relay/scenarios"
-        for cell, sid in (("claude-herdr", "E-50"), ("codex-herdr", "E-51")):
+        for cell, sid in (("claude-hc", "E-50"), ("codex-hc", "E-51")):
             loaded = {scenario["id"]: scenario for scenario in driver.load_scenarios(root, cell=cell)}
             with self.subTest(scenario=sid):
                 self.assertIn({OP: {"allow": []}}, loaded[sid]["assertions"])

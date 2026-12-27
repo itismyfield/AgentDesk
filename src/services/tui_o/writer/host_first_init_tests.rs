@@ -122,6 +122,15 @@ async fn new_thread_replies_once_after_parent_node_override_returns_pg() {
             .unwrap();
             polls(3).await;
             assert!(gateway.calls().contains(&("facts", channel)));
+            if !fresh {
+                let candidate = cutover::boot_snapshot()
+                    .unwrap()
+                    .output_candidate_for_test(channel)
+                    .unwrap();
+                assert_eq!(candidate.late_adoption_reason(), Some("node override"));
+                assert!(gateway.alarms.halted().is_empty());
+                assert!(gateway.alarms.released().is_empty());
+            }
             assert!(!ready.accepts(channel));
             assert!(!harness.store.has_channel_dir(channel));
             assert!(harness.port.posts().is_empty());
@@ -576,7 +585,7 @@ async fn deleted_sessionless_startup_without_incarnation_posts_only_the_next_lau
 
 #[cfg(unix)]
 #[test]
-fn a_retired_herdr_pending_closes_the_older_own_pane_prefix_at_boot() {
+fn a_retired_hosted_pending_closes_the_older_own_pane_prefix_at_boot() {
     use crate::services::tui_o::writer::binding::{
         BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget,
     };
@@ -587,7 +596,7 @@ fn a_retired_herdr_pending_closes_the_older_own_pane_prefix_at_boot() {
 
     const CHANNEL: u64 = 9_299_103;
     let root = crate::config::TestRuntimeRootGuard::new();
-    let pane = "expired-before-a-second-herdr-execution";
+    let pane = "expired-before-a-second-hosted-execution";
     let prepare = |native| {
         PreparedIncarnation::prepare_at(
             "claude",

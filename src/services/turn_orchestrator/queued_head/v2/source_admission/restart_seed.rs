@@ -232,7 +232,7 @@ impl Owner {
                 next.items.remove(0);
             }
             SeedStopAuthority::Reserved { attempt, proof } => {
-                if !self.seed_attempt(&attempt) || !proof.herdr_user_stop() {
+                if !self.seed_attempt(&attempt) || !proof.hosted_user_stop() {
                     return Err(STALE_SEED.into());
                 }
                 proof.into_reason(&serde_json::to_value(&attempt).map_err(|e| e.to_string())?)?;

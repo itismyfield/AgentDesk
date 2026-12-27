@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdtempDisposableSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
@@ -64,7 +64,7 @@ function fixture(t: TestContext, allowSend = true) {
       }
     },
   }
-  const env = { DISCORD_BOT_TOKEN: 'fixture', VOICE_GUILD_ID: '1', VOICE_CHANNEL_ID: '2' }
+  const env = { VOICE_HOST: hostname(), DISCORD_BOT_TOKEN: 'fixture', VOICE_GUILD_ID: '1', VOICE_CHANNEL_ID: '2' }
   const enabled = { ...env, VOICE_ENABLED: '1' }
   const run = (on = true) => startVoice(on ? enabled : env, e => events.push(e), transport)
   function dispatch(type: string, data: object) {
@@ -74,10 +74,11 @@ function fixture(t: TestContext, allowSend = true) {
   function joinRoom() {
     hello()
     dispatch('READY', { user: { id: 'bot' } })
+    dispatch('GUILD_CREATE', { id: '1', voice_states: [] })
     ready()
   }
   return {
-    run, hello, events, requests, sent,
+    run, hello, dispatch, events, requests, sent,
     connect() {
       const call = run()!
       t.after(() => call.leave())
@@ -195,4 +196,21 @@ test('voice_gateway_opt_in_and_rolling_identify_limit', t => {
   f.hello()
   assert.equal(f.requests.length, 21)
   next.leave()
+})
+
+test('voice_two_node_call', t => {
+  const f = fixture(t)
+  const first = f.run()!
+  f.hello()
+  f.dispatch('READY', { user: { id: 'bot' } })
+  f.dispatch('GUILD_CREATE', { id: '1', voice_states: [{ user_id: 'bot', channel_id: '2' }] })
+  assert.deepEqual(f.requests, [2])
+  first.leave()
+  const second = f.connect()
+  const state = { guild_id: '1', user_id: 'bot', channel_id: '2' }
+  f.dispatch('VOICE_STATE_UPDATE', { ...state, session_id: 'local' })
+  f.dispatch('VOICE_STATE_UPDATE', { ...state, session_id: 'remote' })
+  assert.ok(f.events.some(e => e.type === 'left'))
+  assert.equal(second.play({ userId: 'one', generation: 1, pcm16: Buffer.alloc(640) }), false)
+  assert.deepEqual(f.requests, [2, 2, '2'])
 })

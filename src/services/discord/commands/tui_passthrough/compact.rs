@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
-use super::{COMPACT, ProviderKind, SharedData, herdr_settings};
+use super::{COMPACT, ProviderKind, SharedData, hosted_settings};
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedState};
 use crate::domain::provider::ProviderCompactionAdapter as Compact;
 use crate::services::claude_tui::input::compact::Outcome;
@@ -54,7 +54,7 @@ pub(super) async fn prepare(
         HostDecision::Hold(reason) => return Err(reason.to_string()),
     };
     let (record, owned, native) =
-        herdr_settings::target_at(shared, provider, channel, Some((&key, &node))).await?;
+        hosted_settings::target_at(shared, provider, channel, Some((&key, &node))).await?;
     if owned != logical {
         return Err("채널의 현재 세션이 바뀌었습니다".into());
     }
@@ -109,7 +109,7 @@ pub(super) async fn notice(
     channel: ChannelId,
     logical: &str,
 ) -> String {
-    let _order = herdr_settings::Command::begin(shared, channel).await;
+    let _order = hosted_settings::Command::begin(shared, channel).await;
     let name = COMPACT;
     let approved = match prepare(shared, provider, channel, logical).await {
         Ok(approved) => approved,

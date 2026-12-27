@@ -7,4 +7,4 @@ mod codex_stop_delivery_tests;
 
 #[cfg(unix)]
 #[path = "turn_stop/herdr_stop_pane_tests.rs"]
-mod herdr_stop_pane_tests;
+mod hosted_stop_pane_tests;

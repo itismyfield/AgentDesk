@@ -160,7 +160,7 @@ channel after its primary session disconnects (#7513, #8710).
    any change, ambiguity or failed check. The operator ends only the
    verified dedicated session with `tmux -S "$socket" kill-session -t "$session_id"`
    using its literal tmux ID. Never select by name pattern or remove binding
-   history, inflight files, ordinary sessions, routine sessions or Herdr panes.
+   history, inflight files, ordinary sessions, routine sessions or hosted sessions.
 5. Repeat the inventory. Record node, socket, UTC time, before and after counts,
    retired IDs and unresolved count in the deployment record. Require zero
    remaining and zero unresolved on **every** node and verify ordinary and

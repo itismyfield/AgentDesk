@@ -7,12 +7,12 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::herdr_terminate::route_tests::{
+use crate::services::discord::session_termination::route_tests::{
     JSON, LOOPBACK, body, capture, closed_pool, current_thread, in_child, post, post_to, refusal,
     switch, unreachable_pool,
 };
-use crate::services::discord::herdr_terminate::{
-    OperatorTerminate, TerminationResult, terminate_registered_herdr,
+use crate::services::discord::session_termination::{
+    OperatorTerminate, TerminationResult, terminate_registered_session,
 };
 
 const REMOTE: &str = "100.64.0.5:1234";
@@ -90,7 +90,7 @@ fn act_route_switch_off_refuses_before_any_read() {
             execution_nonce: "n".into(),
         };
         let direct =
-            terminate_registered_herdr(empty.as_ref(), closed_pool().await, request, "r".into());
+            terminate_registered_session(empty.as_ref(), closed_pool().await, request, "r".into());
         assert_eq!(direct.await, TerminationResult::Disabled);
         assert!(
             results.take().is_empty(),
@@ -156,7 +156,7 @@ async fn serve(app: Router) -> SocketAddr {
 }
 
 async fn http(addr: SocketAddr, headers: &[(&str, &str)]) -> (u16, Value) {
-    http_to(addr, "/herdr/terminate", headers).await
+    http_to(addr, "/hosted/terminate", headers).await
 }
 
 async fn http_to(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> (u16, Value) {
@@ -228,7 +228,7 @@ fn act_route_token_mode_requires_server_admin() {
         }
         for token in [None, Some(TOKEN)] {
             let bare = Router::new()
-                .route("/herdr/terminate", axum::routing::post(super::terminate))
+                .route("/hosted/terminate", axum::routing::post(super::terminate))
                 .with_state(state(token, pool.clone()));
             let addr = serve(bare).await;
             let headers = [("authorization", bearer.as_str())];

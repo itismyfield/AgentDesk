@@ -5,7 +5,7 @@ use crate::services::discord::turn_presence::activity::unbound::live::fixture_te
 use crate::services::provider::ProviderKind;
 
 #[tokio::test(flavor = "current_thread")]
-async fn s1_restarted_admitted_herdr_rejects_archived_source_and_reads_current_transcript_pg() {
+async fn s1_restarted_admitted_hosted_rejects_archived_source_and_reads_current_transcript_pg() {
     let rig = Rig::new_on(make, 69_185_101, true, false).await;
     let provider = ProviderKind::Claude;
     let name = rig.name();
@@ -56,7 +56,7 @@ async fn s1_restarted_admitted_herdr_rejects_archived_source_and_reads_current_t
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn s1_saved_retired_herdr_row_never_publishes_after_its_owner_proof_disappears_pg() {
+async fn s1_saved_retired_hosted_row_never_publishes_after_its_owner_proof_disappears_pg() {
     use crate::services::discord::turn_presence::activity::{Activity, observed};
     let rig = Rig::new_on(make, 69_185_109, true, true).await;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(rig.channel.get());

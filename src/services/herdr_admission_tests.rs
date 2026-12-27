@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn herdr_admission_stop_file_latches_until_restart_and_any_env_value_but_on_stops() {
+fn hosted_admission_stop_file_latches_until_restart_and_any_env_value_but_on_stops() {
     let root = tempfile::tempdir().unwrap();
     let stop = root.path().join("herdr").join("admission-off");
     let admission = Admission::new(true, Some(stop.clone()));
@@ -57,7 +57,7 @@ fn herdr_admission_stop_file_latches_until_restart_and_any_env_value_but_on_stop
 
 #[cfg(unix)]
 #[test]
-fn herdr_admission_failed_stop_file_check_stops_only_that_call() {
+fn hosted_admission_failed_stop_file_check_stops_only_that_call() {
     let root = tempfile::tempdir().unwrap();
     let blocked = root.path().join("blocked");
     std::fs::write(&blocked, b"").unwrap();
