@@ -44,7 +44,8 @@ mod tests {
     use futures::future::BoxFuture;
 
     use crate::services::routines::discord_port::{
-        RoutineBotHttpResult, RoutineInputTarget, RoutineTurnStartOutcome, RoutineTurnStartRequest,
+        RoutineBotHttpResult, RoutineInputTarget, RoutineNotice, RoutineTurnStartOutcome,
+        RoutineTurnStartRequest,
     };
 
     use super::super::{
@@ -70,7 +71,7 @@ mod tests {
                 &'a self,
                 _: &'a RoutineInputTarget,
                 _: u64,
-                _: String,
+                _: RoutineNotice,
             ) -> BoxFuture<'a, Result<u64>> {
                 panic!("log fallback must not post a routine input notice")
             }

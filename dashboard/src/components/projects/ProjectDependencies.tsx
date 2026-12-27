@@ -1,10 +1,10 @@
 import { useIsFetching, useQueries, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useState, type PointerEvent } from "react";
-import { getProjectItem, type Project, type ProjectItem } from "../../api/projects";
+import type { Project, ProjectItem } from "../../api/projects";
 import { plainLine } from "../../lib/plainLine";
 import { readLocalStorageValue, removeLocalStorageValue, writeLocalStorageValue } from "../../lib/useLocalStorage";
 import { cn, TONE_COLOR } from "../common/KitPrimitives";
-import { boardKey, itemKey, type Board } from "./projectQueries";
+import { boardKey, itemKey, itemOptions, type Board } from "./projectQueries";
 import { connections, crosses, edgeKey, layout, place, readTies, retained, width, type Point, type Tie } from "./projectTies";
 import { cardName, itemNumber, itemState, type Tr } from "./projectView";
 
@@ -47,8 +47,7 @@ function useConnections({ project, board, visible }: Props, all: boolean) {
   const refreshing = useIsFetching({ queryKey: boardKey(project.id) });
   const boardState = client.getQueryState(boardKey(project.id));
   const reads = useQueries({ queries: board.items.map((item) => ({
-    queryKey: itemKey(project.id, item.id), queryFn: () => getProjectItem(project.id, item.id),
-    enabled: all || visible.has(item.id), retry: false, staleTime: Infinity,
+    ...itemOptions(project.id, item.id), enabled: all || visible.has(item.id),
   })) });
   const failed: typeof reads = [];
   const keys = new Set<string>();

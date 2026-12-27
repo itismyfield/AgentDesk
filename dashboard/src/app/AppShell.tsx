@@ -610,7 +610,6 @@ export default function AppShell({
                         isKo,
                         isMobileViewport,
                         navigateToRoute,
-                        notifications,
                         openDefaultAgentInfo,
                         pushNotification,
                         setAgentsPageTab,
@@ -675,7 +674,6 @@ export default function AppShell({
           showTweaksPanel,
           themePreference,
           tr,
-          wsConnected,
         }}
       />
 

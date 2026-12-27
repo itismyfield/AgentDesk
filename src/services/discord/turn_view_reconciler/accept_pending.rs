@@ -187,16 +187,7 @@ impl TurnViewReconciler {
             return true;
         };
         let delivery = self
-            .apply_diff_or_cold_terminal(
-                shared,
-                target,
-                view.applied,
-                state,
-                false,
-                &view.legacy_queue_reactions,
-                &view.identity,
-                source,
-            )
+            .apply_view_change(shared, target, &view, state, source)
             .await;
         match delivery {
             TurnViewDelivery::Failed => return false,

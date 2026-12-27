@@ -199,20 +199,20 @@ impl Child {
             let names = nodes.nodes.iter().filter_map(|by| by[field].as_str());
             BTreeSet::from_iter(names.map(str::to_owned))
         };
-        let best = |nodes: Vec<&Value>| {
-            let ours = nodes.into_iter().filter_map(|by| {
-                let (url, number) = pull_request(by["url"].as_str()?, &repo)?;
-                let state = by["state"].as_str()?.to_lowercase();
-                let place = ["open", "merged", "closed"]
-                    .iter()
-                    .position(|by| *by == state)?;
-                Some((place, -number, url, state))
-            });
-            ours.min()
+        let rank = |by: &Value| {
+            let (url, number) = pull_request(by["url"].as_str()?, &repo)?;
+            let state = by["state"].as_str()?.to_lowercase();
+            let place = ["open", "merged", "closed"]
+                .iter()
+                .position(|by| *by == state)?;
+            Some((place, -number, url, state))
         };
         let closing = self.closed_by_pull_requests_references.nodes.iter();
         let mentions = self.mentions.nodes.iter().map(|by| &by["source"]);
-        let pull = best(closing.collect()).or_else(|| best(mentions.collect()));
+        let pull = closing
+            .filter_map(rank)
+            .min()
+            .or_else(|| mentions.filter_map(rank).min());
         json!({
             "repo": repo, "number": self.number, "title": self.title,
             "state": self.state.to_lowercase(), "labels": sorted(&self.labels, "name"),
@@ -309,11 +309,15 @@ async fn issue(
     Ok(data["repository"]["issue"].take())
 }
 
-async fn read(
+pub(super) struct Umbrella(Value, Vec<Child>);
+
+pub(super) async fn read_project(
     adapter: &dyn GitHubAdapter,
-    repo: &str,
-    umbrella: i64,
-) -> Result<(Value, Vec<Child>)> {
+    project: &Project,
+) -> Result<Umbrella> {
+    let (Some(repo), Some(umbrella)) = (&project.repo, project.umbrella_issue) else {
+        return Ok(Umbrella(Value::Null, Vec::new()));
+    };
     let mut children = Vec::new();
     let mut after = None;
     let query = format!("{CHILDREN} {COMMENT_FIELDS}");
@@ -328,26 +332,13 @@ async fn read(
         }
         let next = page.page_info["endCursor"].as_str().map(str::to_owned);
         if page.page_info["hasNextPage"] != json!(true) {
-            return Ok((listed, children));
+            return Ok(Umbrella(listed, children));
         }
         if next.is_none() || next == after {
             bail!("sub-issue page has no next cursor");
         }
         after = next;
     }
-}
-
-pub(super) struct Umbrella(Value, Vec<Child>);
-
-pub(super) async fn read_project(
-    adapter: &dyn GitHubAdapter,
-    project: &Project,
-) -> Result<Umbrella> {
-    let (umbrella, children) = match (&project.repo, project.umbrella_issue) {
-        (Some(repo), Some(number)) => read(adapter, repo, number).await?,
-        _ => (Value::Null, Vec::new()),
-    };
-    Ok(Umbrella(umbrella, children))
 }
 
 pub(super) async fn save_project(

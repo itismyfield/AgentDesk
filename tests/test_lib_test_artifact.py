@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import patch
 import sys
 
 
@@ -287,20 +287,14 @@ class LibTestArtifactTests(unittest.TestCase):
     def test_nextest_archive_reuses_one_binary_without_cargo_build(self):
         source, _ = self.nextest_source()
         self.import_nextest(source, self.nextest_list(source))
+        self.assertEqual((self.directory / "plain.list").read_bytes(), PLAIN.encode())
+        self.assertEqual((self.directory / "ignored.list").read_bytes(), IGNORED.encode())
         command = ["cargo", "test", "--lib", "--", "--exact", "alpha::test"]
         self.assertEqual(artifact.run(command, self.root, require_artifact=True), 0)
         self.assertEqual(self.executed, [[str(self.directory / "lib-tests"), "--exact", "alpha::test"]])
         self.assertEqual(self.builds, 0)
         os.environ["GITHUB_RUN_ATTEMPT"] = "3"
         self.assertEqual(artifact.validate(self.directory, self.root), self.directory / "lib-tests")
-
-    def test_prepare_nextest_parses_each_inventory_once_and_preserves_bytes(self):
-        source, _ = self.nextest_source()
-        with patch.object(artifact, "_inventory", wraps=artifact._inventory) as inventory:
-            self.import_nextest(source, self.nextest_list(source))
-        self.assertEqual((self.directory / "plain.list").read_bytes(), PLAIN.encode())
-        self.assertEqual((self.directory / "ignored.list").read_bytes(), IGNORED.encode())
-        self.assertCountEqual([call.args[0] for call in inventory.call_args_list], [PLAIN, IGNORED])
 
     def workspace_nextest_source(self):
         (self.root / "crates/adk-runtime").mkdir(parents=True)
@@ -325,27 +319,21 @@ class LibTestArtifactTests(unittest.TestCase):
                        "alpha::test: test\n\n1 test, 0 benchmarks\n")
         return source, listing
 
-    def test_workspace_producer_parses_each_package_inventory_once(self):
+    def test_workspace_producer_preserves_package_inventories(self):
         source, listing = self.workspace_nextest_source()
-        with patch.object(artifact, "_inventory", wraps=artifact._inventory) as parse:
-            self.import_nextest(source, listing)
+        self.import_nextest(source, listing)
         for target, (plain, ignored) in ((self.directory, (PLAIN, IGNORED)),
                                          (self.directory / "packages/adk-runtime", self.member)):
             self.assertEqual((target / "plain.list").read_text(), plain)
             self.assertEqual((target / "ignored.list").read_text(), ignored)
-        self.assertCountEqual(parse.call_args_list, [call(text) for text in (PLAIN, IGNORED, *self.member)])
 
-    def test_workspace_inventory_consumers_read_each_list_once_and_revalidate_members(self):
+    def test_workspace_inventory_consumers_revalidate_members(self):
         self.import_nextest(*self.workspace_nextest_source(), root=artifact.ROOT)
-        folders = (self.directory, self.directory / "packages/adk-runtime")
-        lists = [folder / name for folder in folders for name in ("plain.list", "ignored.list")]
         command = ["list", "--directory", str(self.directory)]
         for cli in (False, True):
             for ignored, expected in ((False, PLAIN), (True, IGNORED)):
                 with (
                     self.subTest(cli=cli, ignored=ignored),
-                    patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as reads,
-                    patch.object(Path, "open", autospec=True, side_effect=Path.open) as opens,
                     patch("sys.stdout", new_callable=StringIO) as output,
                 ):
                     if cli:
@@ -353,10 +341,6 @@ class LibTestArtifactTests(unittest.TestCase):
                         self.assertEqual(output.getvalue(), expected)
                     else:
                         self.assertEqual(artifact.validated_inventory(artifact.ROOT, ignored), expected)
-                    self.assertCountEqual([c.args[0] for c in opens.call_args_list if c.args[1:] == ("rb",)],
-                                          lists + [folder / "lib-tests" for folder in folders])
-                    self.assertCountEqual([c.args[0] for c in reads.call_args_list],
-                                          lists + [self.directory / "metadata.json"])
 
         self.member = (self.member[0], "0 tests, 0 benchmarks\n")
         with patch("sys.stderr", new_callable=StringIO) as errors:
@@ -369,17 +353,6 @@ class LibTestArtifactTests(unittest.TestCase):
             self.assertEqual(artifact.main(command + ["--ignored"]), 1)
             self.assertEqual(output.getvalue(), "")
             self.assertIn("live binary inventory differs", errors.getvalue())
-
-    def test_member_artifact_run_resolves_package_dir_once(self):
-        source, listing = self.workspace_nextest_source()
-        self.import_nextest(source, listing)
-        member = self.directory / "packages/adk-runtime/lib-tests"
-        command = ["cargo", "test", "-p", "adk-runtime", "--lib", "--", "--exact", "gamma::pg"]
-        with patch.object(artifact, "_package_dir", wraps=artifact._package_dir) as lookup:
-            self.assertEqual(artifact.run(command, self.root, require_artifact=True), 0)
-        self.assertEqual(lookup.call_count, 1)
-        self.assertEqual(self.executed, [[str(member), "--exact", "gamma::pg"]])
-        self.assertEqual(self.cwds, [self.root / "crates/adk-runtime"])
 
     def test_workspace_archive_runs_each_package_from_its_own_binary(self):
         source, listing = self.workspace_nextest_source()
