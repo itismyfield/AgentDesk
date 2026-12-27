@@ -118,8 +118,8 @@ pub(super) fn run_bot_build_shared_data(
         .0,
         turn_view_reconciler:
             crate::services::discord::turn_view_reconciler::TurnViewReconciler::default(),
-        router_ports: router::ROUTER_PORTS,
-        runtime_ports: catch_up::RUNTIME_PORTS,
+        router_ports: crate::services::discord::router::ROUTER_PORTS,
+        runtime_ports: crate::services::discord::catch_up::RUNTIME_PORTS,
     })
 }
 
