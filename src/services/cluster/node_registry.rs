@@ -643,7 +643,7 @@ mod tests {
 
     #[tokio::test]
     async fn heartbeat_brings_a_node_online_after_its_first_registration_failed_pg() {
-        use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+        use adk_test_support::test_support::wait::{WAIT_CAP, await_within, poll_within};
 
         const CHILD: &str = "ADK_TEST_FAILED_REGISTRATION_CHILD";
         if std::env::var_os(CHILD).is_none() {
