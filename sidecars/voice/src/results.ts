@@ -8,10 +8,11 @@ type Result = {
   terminal?: { outcome: string; status: string; confirmed_at: string; answer_absence_reason?: string; final_answer_text: string; summary?: string; final_answer_boundary?: { turn_id: string } }
 }
 
+const running = '지금 작업이 돌고 있어.'
 export const snowflake = (id: unknown): id is string =>
   typeof id === 'string' && /^[1-9]\d{14,18}$/.test(id) && BigInt(id) < 8_000_000_000_000_000_000n
 
-export function results({ agentId, channelId, parentId }: Target, read: Read, say: (text: string, fixed?: boolean) => void) {
+export function results({ agentId, channelId, parentId }: Target, read: Read, say: (text: string, fixed?: boolean, talked?: boolean) => void, idle: () => boolean) {
   const base = '/api/agents/' + encodeURIComponent(agentId)
   const prefix = 'discord:' + channelId + ':'
   const waiting = new Set<string>(), ignored = new Set<string>(), spoken = new Set<string>()
@@ -27,11 +28,11 @@ export function results({ agentId, channelId, parentId }: Target, read: Read, sa
   }
 
   async function control(stop: boolean, id?: string) {
-    if (!id) return say('확인된 전경 작업이 없어요.')
-    if (!stop) return say('현재 작업이 실행 중이에요.')
+    if (!id) return say('지금 확인된 작업은 없어.', true, true)
+    if (!stop) return say(running, true, true)
     const reply = await read<{ ok: boolean }>(`/api/turns/${channelId}/cancel`, { expected_message_id: id })
       .catch(() => ({ ok: false }))
-    say(reply.ok ? '중단을 요청했어요.' : '중단 여부를 확인하지 못했어요.')
+    say(reply.ok ? '작업을 멈춰 달라고 했어.' : '작업이 멈췄는지 확인 못 했어.', true, true)
   }
 
   async function discover() {
@@ -68,9 +69,9 @@ export function results({ agentId, channelId, parentId }: Target, read: Read, sa
     const id = await watcher().catch(failed)
     if (id) {
       if (!ignored.has(id)) waiting.add(id)
-      if (Date.now() >= nextStatus) {
+      if (Date.now() >= nextStatus && idle()) {
         nextStatus = Date.now() + 30_000
-        say('현재 작업이 실행 중이에요.')
+        say(running)
       }
     }
     await discover().catch(failed)

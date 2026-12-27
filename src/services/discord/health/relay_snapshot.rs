@@ -3,6 +3,7 @@ use super::session_enrichment::SessionEnrichment;
 use crate::services::discord::relay_health::{
     RelayActiveTurn, RelayHealthSnapshot, observation_age_secs,
 };
+use crate::services::discord::turn_presence::activity::observed_alive;
 use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 #[cfg(unix)]
 use crate::services::{provider::ProviderKind, session_host::surface_policy::uses_relay};
@@ -12,10 +13,20 @@ pub(super) fn build_relay_health_snapshot(
     channel_id: u64,
     snapshot: &ChannelMailboxSnapshot,
     session: &SessionEnrichment,
-    (tmux_session, tmux_alive): (Option<String>, Option<bool>),
-    active_turn: RelayActiveTurn,
+    tmux_session: Option<String>,
 ) -> RelayHealthSnapshot {
+    let tmux_alive = session
+        .tmux_session
+        .as_deref()
+        .and_then(|name| observed_alive(provider, channel_id, name));
     let mailbox_has_cancel_token = snapshot.cancel_token.is_some();
+    let active_turn = if !mailbox_has_cancel_token && snapshot.active_user_message_id.is_none() {
+        RelayActiveTurn::None
+    } else if snapshot.active_turn_kind.is_background() {
+        RelayActiveTurn::ExplicitBackground
+    } else {
+        RelayActiveTurn::Foreground
+    };
     let mailbox_active_user_msg_id =
         redaction::visible_serenity_message_id(snapshot.active_user_message_id);
     let mailbox_turn_started_at_ms = snapshot
@@ -26,7 +37,7 @@ pub(super) fn build_relay_health_snapshot(
     let writer_active = mailbox_has_cancel_token
         && match ProviderKind::from_str(provider) {
             Some(provider) if uses_relay(&provider, channel_id) => {
-                crate::services::tui_o::writer::agy_delivery::custody_open(channel_id)
+                crate::services::discord::agy_delivery::custody_open(channel_id)
             }
             Some(ProviderKind::Claude | ProviderKind::Codex) => {
                 crate::services::tui_o::cutover::owns_output(channel_id)

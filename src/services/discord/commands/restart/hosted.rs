@@ -541,7 +541,7 @@ async fn resume_agy(
     request: &HostedResumeRequest,
     epoch: &Epoch,
 ) -> Result<HostedResumeResult, HostedResumeError> {
-    use crate::services::{agy_acp::session_files, tui_o::writer::agy_delivery};
+    use crate::services::{agy_acp::session_files, discord::agy_delivery};
     use adk_engine::services::session_selector_validity::agy_transcript;
     let database = |error: anyhow::Error| HostedResumeError::Database(error.to_string());
     let clear = resume_plan::operator_clear_pg(&target.pool, &target.record.owner, request.row_id)
@@ -904,10 +904,7 @@ fn verify_resume_target(target: &OperatorTarget) -> Result<(), HostedResumeError
     observed.map_err(HostedResumeError::TargetTranscriptMissing)
 }
 
-pub(in crate::services::discord) enum SeedBlocked {
-    Refused(String),
-    Unsettled(String),
-}
+use crate::services::discord::shared_state::SeedBlocked;
 
 pub(in crate::services::discord) async fn seed_permit(
     shared: &Arc<SharedData>,

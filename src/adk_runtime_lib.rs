@@ -148,7 +148,7 @@ pub mod services {
         pub mod channel_policy;
         pub mod cutover;
         pub mod ownership;
-        mod payload;
+        pub mod payload;
         pub mod repost;
         pub mod shadow;
         mod size_estimate;

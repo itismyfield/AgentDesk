@@ -2,10 +2,12 @@ use super::{ChannelId, ProviderKind, SharedData};
 use crate::services::session_host::surface_policy::uses_relay;
 #[cfg(unix)]
 use crate::services::tui_o::store::agy_spool::AgyTarget;
-use crate::services::tui_o::{
-    cutover::{self, intake_route::relay_gate},
-    ownership::{GatewayOwnership, OwnershipGate},
-    writer::agy_delivery::idle_scan_complete,
+use crate::services::{
+    discord::agy_delivery::idle_scan_complete,
+    tui_o::{
+        cutover::{self, intake_route::relay_gate},
+        ownership::{GatewayOwnership, OwnershipGate},
+    },
 };
 use std::{
     num::NonZeroU64,

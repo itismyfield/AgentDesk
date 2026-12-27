@@ -259,7 +259,7 @@ pub(super) fn is_user_prefixed_subagent_notification_machine_event(prompt: &str)
     saw_user_prefix && starts_with_xmlish_tag(current.trim_start(), "subagent_notification")
 }
 
-fn strip_provider_session_reuse_prologue(normalized: &str) -> Option<&str> {
+pub(in crate::services) fn strip_provider_session_reuse_prologue(normalized: &str) -> Option<&str> {
     const RESUMED_THREAD_PROLOGUE: &str = "The prior authoritative Discord, role, and tool \
          instructions already present in this Codex thread still apply. Treat only this turn's \
          user request, reply context, uploaded files, and memory recall below as new actionable \

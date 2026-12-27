@@ -107,11 +107,11 @@ test('voice_approval_once', async t => {
   assert.equal(await classify(w.scope, { ...owner, userId: 'guest' }, decide('status')), undefined)
   assert.equal(await classify(w.scope, { ...owner, confidence: 0.2 }, decide('status')), undefined)
   assert.equal(seen.length, 0)
-  for (const [intent, text] of [['work', '삭제해'], ['approval', '응, 해']]) {
+  for (const [intent, text, route] of [['work', '삭제해', 'approval-draft'], ['approval', '승인할게', 'none']]) {
     const voice = { ...owner, text }
     const result = await classify(w.scope, voice, decide(intent))
-    assert.deepEqual(result, { intent, route: 'approval-draft' })
-    assert.deepEqual(turnRequest(w.scope, voice, result as Classified), { request: text, note: '음성에서 온 요청, 잘못 들었을 수 있음. 글 승인 전 실행하지 않는다.' })
+    assert.deepEqual(result, { intent, route })
+    assert.deepEqual(turnRequest(w.scope, voice, result as Classified), intent === 'approval' ? undefined : { request: text, note: '음성에서 온 요청, 잘못 들었을 수 있음. 글 승인 전 실행하지 않는다.' })
   }
   for (const intent of ['status', 'research', 'stop']) {
     const result = await classify(w.scope, owner, decide(intent))
@@ -123,7 +123,7 @@ test('voice_approval_once', async t => {
   assert.deepEqual(draft, { intent: 'work', route: 'approval-draft' })
   assert.deepEqual(turnRequest(w.scope, owner, draft as Classified), { request: owner.text, note: '음성에서 온 요청, 잘못 들었을 수 있음. 글 승인 전 실행하지 않는다.' })
   assert.equal(await classify(w.scope, { ...owner, confidence: 0.8 }, decide('work', 0.8)), undefined)
-  for (const [intent, minimum] of [['status', 0], ['chat', 0], ['research', 0.7], ['work', 0.8], ['approval', 0.9], ['stop', 0.9]] as const) {
+  for (const [intent, minimum] of [['status', 0.7], ['chat', 0], ['stop_speaking', 0.5], ['research', 0.7], ['work', 0.8], ['approval', 0.9], ['stop', 0.9]] as const) {
     assert.notEqual(await classify(w.scope, owner, decide(intent, minimum)), 'clarify')
     for (const unsure of [minimum - 0.01, 1.01, null]) assert.equal(await classify(w.scope, owner, decide(intent, unsure)), 'clarify')
   }

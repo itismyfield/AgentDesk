@@ -1,5 +1,3 @@
-use crate::db::dispatched_session_canonical_identity::upsert_legacy_hook_session_pg;
-use crate::db::dispatched_sessions::HookSessionUpsert;
 use crate::services::discord::adk_session;
 use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
@@ -31,25 +29,15 @@ impl LegacyFixture {
             None,
         )
         .await;
-        let channel = id.to_string();
-        let shell = HookSessionUpsert {
-            session_key: &exact_key,
-            instance_id: Some("test-node"),
-            agent_id: None,
-            provider: "claude",
-            status: "idle",
-            session_info: None,
-            model: None,
-            tokens: Some(0),
-            cwd: None,
-            thread_channel_id: None,
-            channel_id: Some(&channel),
-            claude_session_id: None,
-            raw_provider_session_id: None,
-            turn_start_nonce: None,
-            dispatched_origin: false,
-        };
-        upsert_legacy_hook_session_pg(pool, shell).await.unwrap();
+        crate::services::discord::host_key_derivation::test_support::seed_row(
+            pool,
+            provider.as_str(),
+            None,
+            &exact_key,
+            id,
+            None,
+        )
+        .await;
         Self {
             rig,
             exact_key,

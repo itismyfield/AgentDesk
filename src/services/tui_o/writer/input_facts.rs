@@ -931,10 +931,11 @@ fn scoped_facts(
     if binding.provider == ShadowProvider::Claude {
         let row = ClaudeRecord::new(value);
         let local = command.observe(value, first);
-        if row
-            .session_id()
-            .is_some_and(|id| id != binding.source.session_id)
-        {
+        if row.continuing_stop_summary() {
+            return (Vec::new(), None);
+        }
+        let session = binding.source.session_id.as_str();
+        if row.session_id().is_some_and(|id| id != session) {
             return (classify(binding.provider, value), None);
         }
         if local {
@@ -952,10 +953,7 @@ fn scoped_facts(
         }
         if let Some(target) = prompts.refused(row) {
             return match prompts.first() {
-                Some(next) => (
-                    vec![RecordFact::TurnStart(Some(next.to_owned()))],
-                    Some(target),
-                ),
+                Some(next) => (vec![RecordFact::TurnStart(Some(next.into()))], Some(target)),
                 None => (vec![RecordFact::Idle(Some(target))], None),
             };
         }
