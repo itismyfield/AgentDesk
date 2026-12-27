@@ -68,7 +68,6 @@ adk-runtime services::claude_tui::hook_relay::ordered_queue::tests::tq_tests::se
 adk-runtime services::claude_tui::hook_server::observation_ingress::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::claude_tui::host_input::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 adk-runtime services::claude_tui::input::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
-adk-runtime services::cluster::input_fallback::tests::staged_input_recovers_after_gateway_gap_without_new_input | removed | #9307 중간 Snapshot과 함께 제거. 직접 복사한 입력끼리 비교했고 실제 후속 입력의 순서·출처·첨부 보존은 input_fallback_queued_followers_resume_in_order_without_new_input_pg가 확인한다.
 adk-runtime services::codex::herdr_turn::busy::tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
 adk-runtime services::codex::herdr_turn::coldstop_input_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::codex::herdr_turn::composer_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host

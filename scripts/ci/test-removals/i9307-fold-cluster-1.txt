@@ -1,0 +1,1 @@
+adk-runtime services::cluster::input_fallback::tests::staged_input_recovers_after_gateway_gap_without_new_input | removed | #9307 중간 Snapshot과 함께 제거. 직접 복사한 입력끼리 비교했고 실제 후속 입력의 순서·출처·첨부 보존은 input_fallback_queued_followers_resume_in_order_without_new_input_pg가 확인한다.
