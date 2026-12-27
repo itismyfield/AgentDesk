@@ -3,7 +3,6 @@ use super::{Projection, ShadowProvider, origin, project, record};
 #[test]
 fn discord_uploads_never_post_as_direct_input() {
     use crate::services::tui_input::human_frame::plain_inject;
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
     let body = "[File uploaded] a.txt → /tmp/a.txt (3 bytes)\n\n확인해줘";
     for tag in ["d34f3605", ""] {
         let prompt = plain_inject("discord", "8", "bob", tag, body);
@@ -20,7 +19,6 @@ fn discord_uploads_never_post_as_direct_input() {
 
 #[test]
 fn an_unrecorded_tagged_header_in_typed_input_keeps_its_notice() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
     for typed in [
         "typed in the terminal",
         "[User: bob (ID: 8) · beef] hi",
@@ -39,7 +37,6 @@ fn an_unrecorded_tagged_header_in_typed_input_keeps_its_notice() {
 #[test]
 fn a_quoted_idle_header_after_another_header_keeps_the_notice() {
     use crate::services::tui_prompt_dedupe::{PromptObservation, observe_codex_prompt_in_turn_at};
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
     let quote = "이 형식 봐줘: [User: bob (ID: 5)] hi";
     let v1 =
         format!("[User: ann (ID: 7) · 📱 v1 mode=inject source=discord:7:9 · abcdef12]\n{quote}");
@@ -72,7 +69,6 @@ async fn empty_migration_cohort_still_floors_unfrozen_sources() {
     use crate::services::tui_o::writer::test_support::Harness;
     use std::sync::atomic::Ordering;
 
-    let runtime = crate::config::TestRuntimeRootGuard::new();
     let fixture = Harness::new();
     let mut writer = fixture.writer();
     let wrap = |entry| LedgerEntry::InputNotice {
@@ -130,5 +126,4 @@ async fn empty_migration_cohort_still_floors_unfrozen_sources() {
     let ready = writer.reconcile_notice_migration(&admitted).unwrap();
     assert_eq!(ready, [admitted[1].clone(), admitted[3].clone()]);
     assert_eq!(fixture.port.history_reads.load(Ordering::SeqCst), 0);
-    drop(runtime);
 }
