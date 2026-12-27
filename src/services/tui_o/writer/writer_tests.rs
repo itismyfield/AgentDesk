@@ -190,25 +190,16 @@ fn interrupted_last(
 
 #[tokio::test(start_paused = true)]
 async fn history_settles_a_lost_response_only_when_one_piece_matches_the_echo() {
-    for (name, earlier, current, settled) in [
-        (
-            "trimmed piece",
-            "never sent",
-            "  was sent\n",
-            PieceOutcome::Posted(1000),
-        ),
-        (
-            "echo shared with an earlier piece",
-            "  was sent\n",
-            "was sent",
-            PieceOutcome::Ambiguous(vec![1000]),
-        ),
+    use PieceOutcome::{Ambiguous, Posted};
+    for (earlier, current, settled) in [
+        ("never sent", "  was sent\n", Posted(1000)),
+        ("  was sent\n", "was sent", Ambiguous(vec![1000])),
     ] {
         let harness = interrupted_posts(earlier, current);
         harness.port.say(BOT, "was sent");
         let mut writer = harness.writer();
         writer.settle_open().await.unwrap();
-        assert_eq!(outcome(&mut writer, "c1"), Some(settled), "{name}");
+        assert_eq!(outcome(&mut writer, "c1"), Some(settled), "{earlier:?}");
     }
 }
 

@@ -140,12 +140,8 @@ fn codex_count_after_pending(pending_nonce: &str) -> usize {
 
 #[test]
 fn codex_pending_counts_only_readers_of_the_current_execution() {
-    for (pending_nonce, readers) in [("ended", 1), ("current", 2)] {
-        assert_eq!(
-            codex_count_after_pending(pending_nonce),
-            readers,
-            "{pending_nonce}"
-        );
+    for (nonce, readers) in [("ended", 1), ("current", 2)] {
+        assert_eq!(codex_count_after_pending(nonce), readers, "{nonce}");
     }
 }
 
