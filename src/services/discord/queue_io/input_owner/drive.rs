@@ -472,10 +472,7 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
         } else {
             None
         };
-        let next_timer = [due, recheck.at, warn, look]
-            .into_iter()
-            .flatten()
-            .min();
+        let next_timer = [due, recheck.at, warn, look].into_iter().flatten().min();
         tokio::select! {
             biased;
             _ = drive.mailbox.recovery_done().wait_for_retirement() => {}

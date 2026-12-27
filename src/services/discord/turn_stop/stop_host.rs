@@ -36,10 +36,7 @@ impl StopTarget {
         Self::judge(token.tmux_session_name(), None)
     }
 
-    pub(super) fn judge(
-        name: Option<String>,
-        approved: Option<Option<&str>>,
-    ) -> Self {
+    pub(super) fn judge(name: Option<String>, approved: Option<Option<&str>>) -> Self {
         let Some(name) = name else {
             return Self::Process;
         };
