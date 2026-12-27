@@ -966,16 +966,6 @@ where
     end_core(*target, unsent, end).await?;
     #[cfg(any(test, feature = "test-support"))]
     run_probe(&AFTER_CLOSE).await;
-    let endpoints = crate::config::session_hosts::local_cores();
-    if !record
-        .location
-        .as_ref()
-        .is_some_and(|at| endpoints.iter().any(|core| at.on_endpoint(core)))
-    {
-        return Err(TerminationResult::Indeterminate(
-            "no local endpoint after the close".into(),
-        ));
-    }
     retire_confirmed(pool, row, record).await
 }
 
