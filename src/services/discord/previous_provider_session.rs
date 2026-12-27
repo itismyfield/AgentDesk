@@ -14,19 +14,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
     self as hosted, HostedLookup, HostedLookupKey, HostedObservation,
 };
 #[cfg(unix)]
-async fn canonical_row(
-    pool: &sqlx::PgPool,
-    token_hash: &str,
-    provider: &ProviderKind,
-    channel: ChannelId,
-) -> Option<HostedObservation> {
-    match canonical_lookup(pool, token_hash, provider, channel).await {
-        HostedLookup::Found(row) => Some(row),
-        _ => None,
-    }
-}
-
-#[cfg(unix)]
 async fn canonical_lookup(
     pool: &sqlx::PgPool,
     token_hash: &str,
@@ -745,14 +732,15 @@ impl ExpiryTurn {
     async fn legacy_selector_matches(&self, pool: &sqlx::PgPool, key: &str) -> bool {
         use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
         let (shared, provider) = (&self.shared, &self.provider);
-        let row = canonical_row(pool, &shared.token_hash, provider, self.channel).await;
-        let Some(row) = row.filter(|row| match &row.record {
-            HostedRecord::Legacy => true,
-            HostedRecord::Known(record) => record.state == HostedState::Retired,
-            _ => false,
-        }) else {
+        let lookup = canonical_lookup(pool, &shared.token_hash, provider, self.channel).await;
+        let HostedLookup::Found(row) = lookup else {
             return false;
         };
+        match &row.record {
+            HostedRecord::Legacy => {}
+            HostedRecord::Known(record) if record.state == HostedState::Retired => {}
+            _ => return false,
+        }
         let stored = stored_selector(shared, provider, self.channel, Some(key)).await;
         matches!(stored, Ok((Some(ids), ..))
             if row.session_key() == Some(ids.resolved_session_key.as_str())
