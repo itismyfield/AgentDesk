@@ -831,11 +831,10 @@ async fn boot_input_recovery_clears_writer_starting_notice_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn boot_input_recovery_keeps_writer_after_lease_socket_eof_pg() {
+    use crate::services::discord::runtime_bootstrap::GatewayHandbackBreaker;
     use crate::services::discord::runtime_bootstrap::gateway_lease::{
-        run_bot_spawn_gateway_lease_keepalive, try_acquire_discord_gateway_lease,
-    };
-    use crate::services::discord::runtime_bootstrap::{
-        GatewayHandbackBreaker, request_gateway_release,
+        request_gateway_release, run_bot_spawn_gateway_lease_keepalive,
+        try_acquire_discord_gateway_lease,
     };
     use crate::services::discord::shared_state::gateway_lease_diagnostics::LeaseResult;
     use crate::test_support::wait::{await_within, poll_within};
