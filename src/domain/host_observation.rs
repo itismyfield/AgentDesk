@@ -8,17 +8,32 @@ enum_labels!(
     pub fn as_str(self) -> &'static str
 );
 
+const ENGINES: &[(HostKind, &[u8], &[&str])] = &[
+    (HostKind::HerdrCore, b"HC_", &["HC_SOCKET"]),
+    (HostKind::Rex, b"REX_", &["REX_SERVER", "REX_RUNTIME_DIR"]),
+];
+
+pub fn hosted_kinds() -> impl Iterator<Item = HostKind> {
+    ENGINES.iter().map(|&(kind, _, _)| kind)
+}
+
+pub fn endpoint_vars() -> impl Iterator<Item = &'static str> {
+    ENGINES.iter().flat_map(|&(_, _, vars)| vars).copied()
+}
+
+pub fn terminal_env(key: &[u8]) -> bool {
+    ENGINES.iter().any(|&(_, p, _)| key.starts_with(p))
+}
+
 impl HostKind {
     pub fn from_persisted(value: &str) -> Option<Self> {
-        [Self::Retired, Self::HerdrCore, Self::Rex]
-            .into_iter()
+        hosted_kinds()
+            .chain([Self::Retired])
             .find(|kind| kind.as_str() == value)
     }
 
     pub fn from_label(value: &str) -> Option<Self> {
-        [Self::HerdrCore, Self::Rex]
-            .into_iter()
-            .find(|kind| kind.label() == value)
+        hosted_kinds().find(|kind| kind.label() == value)
     }
 
     pub fn label(self) -> &'static str {
@@ -26,10 +41,6 @@ impl HostKind {
             Self::HerdrCore => "hc",
             host => host.as_str(),
         }
-    }
-
-    pub fn reports_choice_windows(self) -> bool {
-        matches!(self, Self::HerdrCore | Self::Rex)
     }
 }
 

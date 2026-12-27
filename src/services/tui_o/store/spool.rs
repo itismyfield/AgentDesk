@@ -12,7 +12,6 @@ use super::{
     CURSOR_DIR, ChannelStore, HaltReason, InitSource, Initialized, SPOOL_DIR, StoreError, damage,
     durable,
 };
-use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match, stat};
 use crate::services::tui_o::shadow::{CaptureBatch, CapturedRecord, IDENTITY_VERSION, SourceId};
 
@@ -149,7 +148,7 @@ struct Segment {
 
 #[derive(Clone, Debug)]
 pub(super) struct SourceSpool {
-    cursor: Cursor,
+    pub(super) cursor: Cursor,
     settled_replay: Option<super::ledger::settlement::SettledReplayProof>,
     spool_tip: Option<SpoolTip>,
     segments: Vec<Segment>,
@@ -178,17 +177,14 @@ impl SourceSpool {
 
 #[cfg_attr(test, tracing::instrument(level = "trace", skip_all))]
 pub fn source_key(source: &SourceId) -> String {
-    hex::encode(&Sha256::digest(source_key_input(source).as_bytes())[..16])
-}
-
-pub(crate) fn source_key_input(source: &SourceId) -> String {
     let SourceId {
         session_id,
         path,
         dev,
         ino,
     } = source;
-    format!("{session_id}\0{}\0{dev}\0{ino}", path.to_string_lossy())
+    let input = format!("{session_id}\0{}\0{dev}\0{ino}", path.to_string_lossy());
+    hex::encode(&Sha256::digest(input.as_bytes())[..16])
 }
 
 fn gap(detail: String) -> StoreError {
@@ -240,14 +236,14 @@ fn write_cursor(
     spool_tip: Option<&SpoolTip>,
 ) -> Result<(), StoreError> {
     let path = dir.join(CURSOR_DIR).join(format!("{key}.json"));
-    Ok(durable::replace(
+    durable::replace_json(
         &path,
-        &serde_json::to_vec(&CursorDocument {
+        &CursorDocument {
             cursor,
             settled_replay,
             spool_tip,
-        })?,
-    )?)
+        },
+    )
 }
 
 fn listed(dir: &Path, suffix: &str) -> io::Result<Vec<(String, PathBuf)>> {
@@ -422,8 +418,7 @@ fn recover_source(
             };
             let span = (start, end);
             if gc.contains(&span) {
-                fs::remove_file(&path)?;
-                fsync_parent_dir(&path)?;
+                durable::unlink_synced(&path, false)?;
                 continue;
             }
         }
@@ -717,8 +712,7 @@ impl ChannelStore {
                 && last.identity_version != IDENTITY_VERSION
                 && last.start == last.end
             {
-                fs::remove_file(&last.path)?;
-                fsync_parent_dir(&last.path)?;
+                durable::unlink_synced(&last.path, false)?;
                 spool.segments.pop();
             }
             if spool.segments.last().is_none_or(|segment| {
@@ -925,8 +919,7 @@ impl ChannelStore {
             if let Some(detail) = store.ledger.violation() {
                 return Err(rejected(&format!("GC entry broke the ledger: {detail}")));
             }
-            fs::remove_file(&segment.path)?;
-            fsync_parent_dir(&segment.path)?;
+            durable::unlink_synced(&segment.path, false)?;
             if let Some(spool) = store.sources.get_mut(&key) {
                 spool.segments.remove(0);
                 if spool.segments.is_empty() {

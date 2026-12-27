@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::config::test_instance::environment as instance_env;
@@ -22,143 +21,65 @@ pub use crate::domain::provider_auth_profile::{
 pub mod queries;
 pub mod repository;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AuthProfileError {
+    #[error("invalid auth_profile id '{0}'")]
     InvalidProfileId(String),
+    #[error("auth_profile id 'default' is reserved and must not be cataloged")]
     ReservedProfileId,
+    #[error("unknown provider '{0}' in provider_auth_profiles")]
     UnknownProvider(String),
+    #[error("unknown auth_profile '{0}'")]
     UnknownProfile(String),
+    #[error(
+        "auth_profile '{profile_id}' provider '{actual}' does not match turn provider '{expected}'"
+    )]
     ProviderMismatch {
         profile_id: String,
         expected: String,
         actual: String,
     },
+    #[error("auth_profile '{profile_id}' for {provider} requires home")]
     HomeRequired {
         profile_id: String,
         provider: String,
     },
-    HomeMissing {
-        profile_id: String,
-        home: String,
-    },
-    ProfileHomeAlreadyExists {
-        profile_id: String,
-        home: String,
-    },
-    ProfileHomeSymlinkForbidden {
-        profile_id: String,
-        home: String,
-    },
-    ProfileParentSymlinkForbidden {
-        profile_id: String,
-        home: String,
-    },
+    #[error("auth_profile '{profile_id}' home '{home}' does not exist")]
+    HomeMissing { profile_id: String, home: String },
+    #[error(
+        "auth_profile '{profile_id}' home '{home}' already exists; use reconnect or unlink explicitly"
+    )]
+    ProfileHomeAlreadyExists { profile_id: String, home: String },
+    #[error("auth_profile '{profile_id}' home '{home}' must not be a symlink")]
+    ProfileHomeSymlinkForbidden { profile_id: String, home: String },
+    #[error("auth_profile '{profile_id}' managed parent for '{home}' must not be a symlink")]
+    ProfileParentSymlinkForbidden { profile_id: String, home: String },
+    #[error("extra-account login is not supported for '{0}'")]
     UnsupportedLogin(String),
-    GlobalHomeForbidden {
-        provider: String,
-        home: String,
-    },
+    #[error("refusing to use global {provider} home '{home}' as an extra account")]
+    GlobalHomeForbidden { provider: String, home: String },
+    #[error(
+        "auth_profile '{profile_id}' for {provider} must use its managed extra-account home, not '{home}'"
+    )]
     UnmanagedHomeForbidden {
         profile_id: String,
         provider: String,
         home: String,
     },
+    #[error("auth_profile '{profile_id}' cannot set environment key '{key}' for {provider}")]
     UnsupportedEnvironmentKey {
         profile_id: String,
         provider: String,
         key: String,
     },
+    #[error("auth_profile '{0}' already exists")]
     AlreadyCataloged(String),
-    CredentialsMissing {
-        profile_id: String,
-        home: String,
-    },
+    #[error("auth_profile '{profile_id}' home '{home}' has no provider credentials yet")]
+    CredentialsMissing { profile_id: String, home: String },
+    #[error("cannot resolve extra-account root: user home directory is unavailable")]
     UserHomeUnavailable,
+    #[error("{0}")]
     Io(String),
-}
-
-impl fmt::Display for AuthProfileError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidProfileId(id) => write!(f, "invalid auth_profile id '{id}'"),
-            Self::ReservedProfileId => {
-                write!(
-                    f,
-                    "auth_profile id 'default' is reserved and must not be cataloged"
-                )
-            }
-            Self::UnknownProvider(provider) => {
-                write!(f, "unknown provider '{provider}' in provider_auth_profiles")
-            }
-            Self::UnknownProfile(id) => write!(f, "unknown auth_profile '{id}'"),
-            Self::ProviderMismatch {
-                profile_id,
-                expected,
-                actual,
-            } => write!(
-                f,
-                "auth_profile '{profile_id}' provider '{actual}' does not match turn provider '{expected}'"
-            ),
-            Self::HomeRequired {
-                profile_id,
-                provider,
-            } => write!(
-                f,
-                "auth_profile '{profile_id}' for {provider} requires home"
-            ),
-            Self::HomeMissing { profile_id, home } => write!(
-                f,
-                "auth_profile '{profile_id}' home '{home}' does not exist"
-            ),
-            Self::ProfileHomeAlreadyExists { profile_id, home } => write!(
-                f,
-                "auth_profile '{profile_id}' home '{home}' already exists; use reconnect or unlink explicitly"
-            ),
-            Self::ProfileHomeSymlinkForbidden { profile_id, home } => write!(
-                f,
-                "auth_profile '{profile_id}' home '{home}' must not be a symlink"
-            ),
-            Self::ProfileParentSymlinkForbidden { profile_id, home } => write!(
-                f,
-                "auth_profile '{profile_id}' managed parent for '{home}' must not be a symlink"
-            ),
-            Self::UnsupportedLogin(provider) => {
-                write!(f, "extra-account login is not supported for '{provider}'")
-            }
-            Self::GlobalHomeForbidden { provider, home } => write!(
-                f,
-                "refusing to use global {provider} home '{home}' as an extra account"
-            ),
-            Self::UnmanagedHomeForbidden {
-                profile_id,
-                provider,
-                home,
-            } => write!(
-                f,
-                "auth_profile '{profile_id}' for {provider} must use its managed extra-account home, not '{home}'"
-            ),
-            Self::UnsupportedEnvironmentKey {
-                profile_id,
-                provider,
-                key,
-            } => write!(
-                f,
-                "auth_profile '{profile_id}' cannot set environment key '{key}' for {provider}"
-            ),
-            Self::AlreadyCataloged(id) => write!(f, "auth_profile '{id}' already exists"),
-            Self::CredentialsMissing { profile_id, home } => write!(
-                f,
-                "auth_profile '{profile_id}' home '{home}' has no provider credentials yet"
-            ),
-            Self::UserHomeUnavailable => {
-                write!(
-                    f,
-                    "cannot resolve extra-account root: user home directory is unavailable"
-                )
-            }
-            Self::Io(error) => write!(f, "{error}"),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,8 +88,6 @@ pub enum ManagedHomeValidationMode {
     Existing,
     New,
 }
-
-impl std::error::Error for AuthProfileError {}
 
 pub fn named_profile_requires_home(provider: &ProviderKind) -> bool {
     matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
@@ -287,36 +206,24 @@ pub fn resolve(
     agent_auth_profile: Option<&str>,
     catalog: &HashMap<String, ProviderAuthProfileDef>,
 ) -> Result<ProviderAuthOverlay, AuthProfileError> {
-    if let Some(overlay) = instance_env::resolve_profile(
-        provider.as_str(),
-        selected_profile_id(channel_auth_profile, agent_auth_profile),
-    )
-    .map_err(AuthProfileError::Io)?
+    let profile_id = selected_profile_id(channel_auth_profile, agent_auth_profile);
+    if let Some(overlay) = instance_env::resolve_profile(provider.as_str(), profile_id)
+        .map_err(AuthProfileError::Io)?
     {
         return Ok(overlay);
     }
-    if selected_profile_id(channel_auth_profile, agent_auth_profile).is_none() {
+    let Some(profile_id) = profile_id else {
         return Ok(ProviderAuthOverlay::default_for(provider));
-    }
-    resolve_at(
-        &extra_accounts_root()?,
-        provider,
-        channel_auth_profile,
-        agent_auth_profile,
-        catalog,
-    )
+    };
+    resolve_at(&extra_accounts_root()?, provider, profile_id, catalog)
 }
 
 fn resolve_at(
     managed_root: &Path,
     provider: ProviderKind,
-    channel_auth_profile: Option<&str>,
-    agent_auth_profile: Option<&str>,
+    profile_id: &str,
     catalog: &HashMap<String, ProviderAuthProfileDef>,
 ) -> Result<ProviderAuthOverlay, AuthProfileError> {
-    let Some(profile_id) = selected_profile_id(channel_auth_profile, agent_auth_profile) else {
-        return Ok(ProviderAuthOverlay::default_for(provider));
-    };
     let def = catalog
         .get(profile_id)
         .ok_or_else(|| AuthProfileError::UnknownProfile(profile_id.to_string()))?;
@@ -696,8 +603,7 @@ pub fn create_empty_profile_home_at(
     Ok(home)
 }
 
-pub fn login_script_contents(overlay: &ProviderAuthOverlay, argv: &[&str]) -> String {
-    let mut body = String::from("#!/bin/bash\nset -euo pipefail\n");
+fn append_shell_env(body: &mut String, overlay: &ProviderAuthOverlay) {
     for key in &overlay.unset {
         body.push_str("unset ");
         body.push_str(key);
@@ -710,6 +616,11 @@ pub fn login_script_contents(overlay: &ProviderAuthOverlay, argv: &[&str]) -> St
         body.push_str(&crate::services::process::shell_escape(value));
         body.push('\n');
     }
+}
+
+pub fn login_script_contents(overlay: &ProviderAuthOverlay, argv: &[&str]) -> String {
+    let mut body = String::from("#!/bin/bash\nset -euo pipefail\n");
+    append_shell_env(&mut body, overlay);
     let command = argv
         .iter()
         .map(|arg| crate::services::process::shell_escape(arg))
@@ -724,18 +635,7 @@ pub fn login_script_contents(overlay: &ProviderAuthOverlay, argv: &[&str]) -> St
 pub fn overlay_shell_env_lines(overlay: &ProviderAuthOverlay) -> Result<String, String> {
     validate_instance_overlay(overlay)?;
     let mut body = String::new();
-    for key in &overlay.unset {
-        body.push_str("unset ");
-        body.push_str(key);
-        body.push('\n');
-    }
-    for (key, value) in &overlay.env {
-        body.push_str("export ");
-        body.push_str(key);
-        body.push('=');
-        body.push_str(&crate::services::process::shell_escape(value));
-        body.push('\n');
-    }
+    append_shell_env(&mut body, overlay);
     body.push_str(&instance_env::provider_shell_environment(overlay)?);
     Ok(body)
 }
@@ -816,8 +716,7 @@ mod tests {
             let overlay = resolve_at(
                 dir.path(),
                 provider.clone(),
-                Some(id),
-                None,
+                id,
                 &catalog_with(
                     id,
                     ProviderAuthProfileDef {
@@ -841,8 +740,7 @@ mod tests {
         let overlay = resolve_at(
             dir.path(),
             ProviderKind::Codex,
-            Some("work"),
-            None,
+            "work",
             &catalog_with(
                 "work",
                 ProviderAuthProfileDef {
@@ -887,8 +785,7 @@ mod tests {
         let overlay = resolve_at(
             dir.path(),
             ProviderKind::Codex,
-            Some("work"),
-            Some("other"),
+            selected_profile_id(Some("work"), Some("other")).unwrap(),
             &catalog,
         )
         .unwrap();
@@ -911,14 +808,7 @@ mod tests {
                 env: BTreeMap::new(),
             },
         );
-        let err = resolve_at(
-            dir.path(),
-            ProviderKind::Codex,
-            Some("work"),
-            None,
-            &catalog,
-        )
-        .unwrap_err();
+        let err = resolve_at(dir.path(), ProviderKind::Codex, "work", &catalog).unwrap_err();
         assert!(matches!(err, AuthProfileError::ProviderMismatch { .. }));
 
         let catalog = catalog_with(
@@ -933,14 +823,7 @@ mod tests {
                 env: BTreeMap::new(),
             },
         );
-        let err = resolve_at(
-            dir.path(),
-            ProviderKind::Codex,
-            Some("work"),
-            None,
-            &catalog,
-        )
-        .unwrap_err();
+        let err = resolve_at(dir.path(), ProviderKind::Codex, "work", &catalog).unwrap_err();
         assert!(matches!(err, AuthProfileError::HomeMissing { .. }));
     }
 
@@ -973,8 +856,7 @@ mod tests {
         let overlay = resolve_at(
             dir.path(),
             ProviderKind::Codex,
-            Some("codex-alt"),
-            None,
+            "codex-alt",
             &catalog_with(
                 "codex-alt",
                 ProviderAuthProfileDef {
@@ -994,8 +876,7 @@ mod tests {
         let err = resolve_at(
             dir.path(),
             ProviderKind::Codex,
-            Some("codex-alt"),
-            None,
+            "codex-alt",
             &catalog_with(
                 "codex-alt",
                 ProviderAuthProfileDef {
