@@ -1334,13 +1334,9 @@ mod store {
         root: &Root,
         state: &State,
     ) -> (super::super::boot::ActivationRoot, std::path::PathBuf) {
-        let active = super::super::boot::ActivationRoot::activate(
-            &root.0,
-            &root.1,
-            "codex/passive-fixture",
-            || Ok(()),
-        )
-        .unwrap();
+        let active =
+            super::super::boot::ActivationRoot::activate(&root.0, &root.1, "codex/passive-fixture")
+                .unwrap();
         drop(active.open(CHANNEL).unwrap());
         let file = root.1.join(format!(
             "runtime/native-settlement/codex~passive-fixture/{CHANNEL}.json"

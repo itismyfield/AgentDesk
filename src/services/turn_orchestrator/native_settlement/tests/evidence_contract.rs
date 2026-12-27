@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::tui_input::human_frame::history::v2::{
-    Registry, native, native::Settlement, native_support::Fixture,
+    Registry, native,
+    native_support::{Fixture, Outcome, Settlement},
 };
 use crate::services::tui_o::{
     shadow::{self, ShadowProvider, SourceBinding},
@@ -264,7 +265,7 @@ fn stored_interrupt() -> (Settlement, Settlement, [u64; 2], [Barrier; 2]) {
     };
     assert_eq!(proof.disposition, native::Disposition::Cancelled);
     assert_eq!(proof.range, (own, end));
-    let outcome = native::Outcome {
+    let outcome = Outcome {
         disposition: proof.disposition.clone(),
         range: Some([proof.range.0, proof.range.1]),
         extra: FromIterator::from_iter([("native_proof".into(), json!(proof))]),
@@ -1376,8 +1377,7 @@ fn inode_address_reuse_preserves_old_identity_and_refuses_live_alias() {
     let base = dir.path().canonicalize().unwrap();
     let lease = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
     let active =
-        super::super::boot::ActivationRoot::activate(&lease, &base, "claude/token", || Ok(()))
-            .unwrap();
+        super::super::boot::ActivationRoot::activate(&lease, &base, "claude/token").unwrap();
     let old = base.join("old.jsonl");
     let new = base.join("new.jsonl");
     std::fs::write(&old, "").unwrap();

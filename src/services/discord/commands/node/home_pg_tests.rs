@@ -358,8 +358,7 @@ mod movement_tests {
         let authority =
             adk_runtime::services::dcserver_singleton::acquire_for_tests(root.path()).unwrap();
         let namespace = format!("{}/{TOKEN}", provider.as_str());
-        let activation =
-            ActivationRoot::activate(&authority, root.path(), &namespace, || Ok(())).unwrap();
+        let activation = ActivationRoot::activate(&authority, root.path(), &namespace).unwrap();
         let owners = discord::shared_state::ChannelOwners::new(activation)
             .unwrap()
             .with_clear_ports(discord::commands::control::native::clear_ports());

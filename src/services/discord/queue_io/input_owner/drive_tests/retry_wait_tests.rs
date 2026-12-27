@@ -873,7 +873,7 @@ async fn native_delivery_clears_its_posted_delay_notice_across_a_failed_edit_and
         let (provider, token) = (ProviderKind::Claude, "native-delay");
         let id = ChannelId::new(channel);
         let queue = v2_queue(&QueuePersistenceContext::new(&provider, token, None), id).unwrap();
-        let active = ActivationRoot::activate(&singleton, &base, &queue.1, || Ok(())).unwrap();
+        let active = ActivationRoot::activate(&singleton, &base, &queue.1).unwrap();
         let owners = ChannelOwners::new(active).unwrap();
         let native = owners.channel(channel).await.unwrap();
         let registry = ChannelMailboxRegistry::default();
