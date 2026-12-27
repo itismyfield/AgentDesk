@@ -6,6 +6,7 @@ import type { Notification } from "../components/NotificationCenter";
 import { IconButton } from "../kit/free/icon-button-clean";
 import { Kbd } from "../kit/free/kbd-clean";
 import { RunningNow, type RunningNowLabels, type RunningNowTask } from "../kit/pro/running-now";
+import { useI18n } from "../i18n";
 import { DashboardLogout } from "./DashboardAuthGate";
 import type { AppRouteEntry } from "./routes";
 import { formatRelativeTime, notificationTone } from "./shellFormatting";
@@ -23,6 +24,7 @@ interface AppTopBarProps {
   recentNotifications: Notification[];
   resolvedTheme: Exclude<ThemePreference, "auto">;
   runningTasks?: RunningNowTask[];
+  agentsFailed?: boolean;
   onOpenRunningTask?: (taskId: string) => void;
   onStopRunningTask?: (taskId: string) => void;
   onViewAllRunning?: () => void;
@@ -103,6 +105,7 @@ export function AppTopBar({
   recentNotifications,
   resolvedTheme,
   runningTasks = [],
+  agentsFailed = false,
   onOpenRunningTask,
   onStopRunningTask,
   onViewAllRunning,
@@ -113,6 +116,8 @@ export function AppTopBar({
   toggleShellTheme,
 }: AppTopBarProps) {
   const tr = (ko: string, en: string) => (isKo ? ko : en);
+  const { t } = useI18n();
+  const agentLoadFailure = t({ ko: "에이전트 목록을 불러오지 못했어요", en: "Could not load agents", ja: "エージェント一覧を読み込めませんでした", zh: "无法加载代理列表" });
   const routeLabel = currentRoute ? (isKo ? currentRoute.labelKo : currentRoute.labelEn) : tr("홈", "Home");
   const workspaceName = useProjectScope()?.workspace.name ?? "AgentDesk";
   const [runningOpen, setRunningOpen] = useState(false);
@@ -217,8 +222,9 @@ export function AppTopBar({
       open: tr("열기", "Open"),
       pause: tr("응답 중단", "Stop turn"),
       resume: tr("재개", "Resume"),
-      empty: tr("지금 일하는 에이전트가 없어요.", "No agents or lanes are running right now."),
-      idle: isMobileViewport ? "0" : tr("실행 없음", "0 running"),
+      empty: agentsFailed ? agentLoadFailure : tr("지금 일하는 에이전트가 없어요.", "No agents or lanes are running right now."),
+      idle: agentsFailed ? (isMobileViewport ? t({ ko: "조회 실패", en: "Load failed", ja: "取得失敗", zh: "加载失败" }) : agentLoadFailure)
+        : isMobileViewport ? "0" : tr("실행 없음", "0 running"),
       viewAll:
         currentRoute?.id === "home"
           ? tr("에이전트에서 모두 보기", "See all in Agents")
@@ -226,7 +232,7 @@ export function AppTopBar({
       close: tr("닫기", "Close"),
       steps: (done, total) => tr(`단계 ${done}/${total} 완료`, `Step ${done}/${total} done`),
     }),
-    [currentRoute?.id, isKo, isMobileViewport],
+    [currentRoute?.id, isKo, isMobileViewport, agentsFailed, agentLoadFailure, t],
   );
 
   const openCommandPalette = (event: MouseEvent<HTMLButtonElement>) => {

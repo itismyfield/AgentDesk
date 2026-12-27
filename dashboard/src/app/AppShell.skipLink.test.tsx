@@ -112,6 +112,7 @@ describe("AppShell skip-to-content link", () => {
   async function renderShell(options?: {
     language?: CompanySettings["language"];
     initialPath?: string;
+    agentsFailed?: boolean;
   }) {
     const settings: CompanySettings = {
       ...DEFAULT_SETTINGS,
@@ -124,7 +125,7 @@ describe("AppShell skip-to-content link", () => {
           <MemoryRouter initialEntries={[options?.initialPath ?? "/home"]}>
             <OverlayProvider>
               <WorkspaceProvider
-                initialAgents={[]}
+                initialAgents={options?.agentsFailed ? null : []}
                 initialSessions={[]}
                 pushNotification={() => ""}
               >
@@ -143,6 +144,47 @@ describe("AppShell skip-to-content link", () => {
       );
     });
   }
+
+  it("shows an agent read failure instead of an empty running list and clears it after recovery", async () => {
+    const originalMatchMedia = window.matchMedia;
+    const languages = [
+      ["ko", "에이전트 목록을 불러오지 못했어요", "조회 실패"],
+      ["en", "Could not load agents", "Load failed"],
+      ["ja", "エージェント一覧を読み込めませんでした", "取得失敗"],
+      ["zh", "无法加载代理列表", "加载失败"],
+    ] as const;
+    try {
+      for (const [language, failure, compact] of languages) {
+        for (const mobile of [false, true]) {
+          window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+            matches: mobile && ["(max-width: 899px)", "(max-width: 419px)", "(max-width: 359px)"].includes(query),
+            media: query,
+            addListener: vi.fn(), removeListener: vi.fn(),
+            addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
+          }));
+          vi.mocked(fetch).mockImplementation(async () => new Response('{"error":"offline"}', { status: 503 }));
+          await renderShell({ language, agentsFailed: true });
+          const trigger = container.querySelector<HTMLButtonElement>(".aui-running-now-trigger")!;
+          const empty = () => container.querySelector(".aui-running-now-empty")?.textContent;
+          expect(trigger.querySelector(".aui-running-now-word")?.textContent).toBe(mobile ? compact : failure);
+          await act(async () => trigger.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
+          expect(container.querySelector(".aui-running-now-panel")?.hasAttribute("open")).toBe(true);
+          expect(empty()).toBe(failure);
+
+          vi.mocked(fetch).mockImplementation(async (input) => String(input).endsWith("/api/agents")
+            ? new Response('{"agents":[]}', { status: 200, headers: { "Content-Type": "application/json" } })
+            : new Response('{"error":"offline"}', { status: 503 }));
+          await act(async () => window.dispatchEvent(new CustomEvent("pcd-ws-event", { detail: { type: "agent_created" } })));
+          expect(trigger.querySelector(".aui-running-now-word")?.textContent).toBe(mobile ? "0" : language === "ko" ? "실행 없음" : "0 running");
+          expect(empty()).toBe(language === "ko" ? "지금 일하는 에이전트가 없어요." : "No agents or lanes are running right now.");
+          await act(async () => root.unmount());
+          root = createRoot(container);
+        }
+      }
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
 
   it("renders as the first focusable element inside app-shell-frame in Korean and focuses main on activation", async () => {
     await renderShell({ language: "ko" });
