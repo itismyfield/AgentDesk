@@ -4,8 +4,8 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::definition::{Definition, Stage, Tool, digest, elements};
-use super::run::{Draft, Input, Outcome, Ref, Run, Spec, State};
+use super::definition::{Definition, Stage, Tool, digest, elements, same_level};
+use super::run::{Draft, Executor, Input, Outcome, Ref, Run, Spec, State};
 
 #[derive(Clone, Debug)]
 pub struct Case {
@@ -55,10 +55,27 @@ impl Board {
 }
 
 impl Case {
-    pub(super) fn skipped(&self, stage: &Stage) -> bool {
+    pub(super) fn outside_level(&self, stage: &Stage) -> bool {
+        let excluded = |by: &Stage| {
+            let holds = |run: &&Run| {
+                let asking = run.open() && run.executor == Executor::Decision;
+                asking || run.worked() || run.started_at.is_some()
+            };
+            let mut held = self.runs.iter().filter(holds).map(|run| &run.stage_id);
+            by.level.is_some()
+                && !held.clone().any(|id| id == &by.id)
+                && (!same_level(&by.level, self.level.as_deref())
+                    || held.any(|id| by.successors.contains(id)))
+        };
+        let judged = stage.judges().and_then(|id| self.definition.stage(id));
+        excluded(stage) || judged.is_some_and(excluded)
+    }
+
+    pub fn skipped(&self, stage: &Stage) -> bool {
         let maker = self.definition.made_by(stage);
         let optional = maker.filter(|maker| maker.optional());
         optional.is_some_and(|maker| self.spec.skip.contains(&maker.id))
+            || self.outside_level(stage)
     }
 
     pub fn board(&self) -> Board {
@@ -208,8 +225,11 @@ impl Case {
         };
         let definition = &self.definition;
         let judges = definition.judges_of(stage).filter(|_| !made.accepted());
-        let early = definition.early(stage).filter(|_| stage.maker().is_some());
-        let mut others = judges.chain(early.filter(|maker| !self.skipped(maker)));
+        let early = definition
+            .early(stage)
+            .filter(|need| stage.maker().is_some() && !self.skipped(need))
+            .filter_map(|judge| definition.made_by(judge));
+        let mut others = judges.chain(early).filter(|other| !self.skipped(other));
         others.all(|other| self.feeding(board, other, stage, key).is_some())
     }
 
