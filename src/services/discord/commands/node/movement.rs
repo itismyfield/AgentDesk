@@ -21,6 +21,7 @@ async fn family(
     runtime: IdleClear<'_>,
     parent: u64,
 ) -> Result<Vec<u64>> {
+    use crate::services::discord::http::is_missing_message_or_channel;
     use crate::services::discord::session_runtime::read_thread_parent;
     use crate::services::session_host::surface_policy::{Relation, known_thread_parent, relation};
     ensure!(relation(parent) == Relation::NotChild);
@@ -28,7 +29,7 @@ async fn family(
         cutover::with_boot_channels(|boot| boot.map(|b| b.thread_relations())).unwrap_or_default();
     let mut children = std::collections::BTreeMap::new();
     let routed = sqlx::query_as::<_, (String, Option<bool>)>(
-        "SELECT channel_id, CASE WHEN bool_or(external) THEN NULL ELSE bool_or(policy=$2) END FROM (
+        "SELECT channel_id, bool_or(policy=$2) FILTER (WHERE channel_id<>policy) FROM (
            SELECT channel_id, routing_plan #>> '{home_proof,policy_channel}' AS policy, FALSE AS external FROM intake_outbox WHERE provider=$1
            UNION ALL SELECT s.channel_id, s.hosted_execution #>> '{ownership,external_owned,parent_channel_id}',
              COALESCE(s.discord_token_hash=$4 AND (e.bind_state='registered' OR e.bind_state='managed' AND e.release_requested), FALSE)
@@ -44,13 +45,16 @@ async fn family(
     .await?;
     for (id, ours) in routed {
         let id = id.parse::<std::num::NonZeroU64>()?.get();
-        let ours = match (ours, relation(id)) {
-            (Some(ours), _) => ours,
-            (None, Relation::Child { parent: p }) => p == parent,
-            (None, _) => {
-                let found = read_thread_parent(runtime.0, id.into()).await?;
-                found.context(UNRESOLVED)? == serenity::ChannelId::new(parent)
-            }
+        let known = match relation(id) {
+            Relation::Child { parent } => Some(parent),
+            _ => known_thread_parent(id.into()),
+        };
+        let ours = match ours.or(known.map(|p| p == parent)) {
+            Some(ours) => ours,
+            None => match read_thread_parent(runtime.0, id.into()).await {
+                Err(error) if is_missing_message_or_channel(&error) => false,
+                found => found?.context(UNRESOLVED)? == serenity::ChannelId::new(parent),
+            },
         };
         children.insert(id, ours);
     }
