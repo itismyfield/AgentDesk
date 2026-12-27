@@ -78,6 +78,17 @@ async fn poll(record: &HostedExecution, idle: bool) -> io::Result<IdleRelay> {
             })
             .await??
         }
+        Err(error)
+            if !idle
+                && matches!(
+                    error.kind(),
+                    io::ErrorKind::UnexpectedEof
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::BrokenPipe
+                ) =>
+        {
+            return Ok(IdleRelay::Retiring);
+        }
         Err(error) => return Err(error),
     };
     Ok(match ended {
