@@ -1079,7 +1079,7 @@ async fn agy_compact_posts_confirmation_after_empty_end_turn() {
         }
         let confirmed = (
             TerminalOutcome::Completed,
-            vec!["대화를 줄였어요".to_owned()],
+            vec!["압축을 마쳤어요.".to_owned()],
         );
         assert_eq!(
             (joined, answers),

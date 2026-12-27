@@ -159,6 +159,14 @@ pub async fn observe_source_busy(
     Some(busy)
 }
 
+pub fn expect_compact_end(channel: u64, expected: bool) {
+    let presence = lock(&PRESENCE).get(&channel).cloned();
+    if let Some(mut presence) = presence.as_deref().map(lock) {
+        let source = presence.source.clone().filter(|_| expected);
+        presence.compact = source.and_then(|s| Some((std::fs::metadata(&s).ok()?.len(), s)));
+    }
+}
+
 pub fn snapshot() -> serde_json::Value {
     let mut channels = adk_runtime::services::agy_acp::relay::launch::recorded_channels();
     channels.extend(lock(&PRESENCE).keys().copied());
@@ -235,6 +243,7 @@ pub struct Presence {
     queue_held: Option<(&'static str, DateTime<Utc>, Instant)>,
     held_noticed: bool,
     mismatch: Option<(String, String)>,
+    compact: Option<(u64, String)>,
 }
 
 impl Presence {
@@ -505,10 +514,19 @@ impl<E: Effects> Supervisor<E> {
                 actions
             })
             .await;
-        let Some(actions) = published else {
+        let Some(mut actions) = published else {
             tracing::debug!(channel, "[turn_presence] superseded reading not published");
             return;
         };
+        let compact = lock(presence).compact.clone();
+        if reading.observed.activity == Activity::Idle
+            && let Some((from, _)) = compact.filter(|kept| reading.source() == Some(&*kept.1))
+            && let Some(watch) = &reading.watch
+            && let Some(end) = lock(watch).compact_end(from)
+            && lock(presence).compact.take().is_some()
+        {
+            actions.insert(0, Action::Notice(end.into()));
+        }
         self.watch_target(channel, presence, &reading).await;
         for action in actions {
             self.act(channel, presence, action).await;
@@ -608,14 +626,13 @@ impl<E: Effects> Supervisor<E> {
                 });
             }
             Action::Notice(text) => {
-                tracing::warn!(channel, "[turn_presence] unknown_notice channel={channel}");
+                tracing::info!(channel, "[turn_presence] notice channel={channel}");
                 let effects = self.effects.clone();
-                let notice = async move {
+                tokio::spawn(async move {
                     if let Err(error) = effects.notice(channel, text).await {
                         tracing::warn!(channel, %error, "[turn_presence] notice failed");
                     }
-                };
-                tokio::spawn(notice);
+                });
             }
         }
     }

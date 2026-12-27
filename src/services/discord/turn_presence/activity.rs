@@ -110,6 +110,17 @@ impl Watch {
             _ => None,
         }
     }
+
+    pub fn compact_end(&self, from: u64) -> Option<&'static str> {
+        let (facts, from) = (self.facts()?, Some(from));
+        let closed = facts.last_closed_range().map(|((start, _), _)| start) >= from;
+        Some(match facts.last_close_aborted() {
+            _ if facts.compacted >= from && (closed || facts.local) => "압축을 마쳤어요.",
+            _ if !closed => return None,
+            Some(true) => "압축이 취소됐어요.",
+            _ => "압축하지 못했어요.",
+        })
+    }
 }
 
 impl Default for Watch {

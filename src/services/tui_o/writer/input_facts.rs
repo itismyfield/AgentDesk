@@ -104,8 +104,9 @@ pub struct InputFacts {
     last_closed_range: Option<((u64, u64), u64)>,
     open_range: Option<(u64, u64)>,
     pub last_closed_at: Option<chrono::DateTime<chrono::Utc>>,
-    local: bool,
+    pub local: bool,
     compact_pending: bool,
+    pub compacted: Option<u64>,
     queued: queued::QueuedInputs,
     open_after: Option<u64>,
     assistant_only_from: Option<u64>,
@@ -182,6 +183,7 @@ impl InputFacts {
             last_closed_at: None,
             local: false,
             compact_pending: false,
+            compacted: None,
             queued: queued::QueuedInputs::default(),
             open_after: None,
             assistant_only_from: None,
@@ -642,6 +644,9 @@ impl InputFacts {
             let row = row_key(&value);
             let was_open = matches!(self.state, TurnState::Open { .. });
             let range = (record.start, record.end);
+            if value["type"] == "compacted" || value["compactMetadata"]["trigger"] == "manual" {
+                self.compacted = Some(record.start);
+            }
             #[cfg(all(any(test, feature = "test-support"), unix))]
             let event_start = self.events.len();
             let facts = scoped_facts(
@@ -916,12 +921,14 @@ fn scoped_facts(
 }
 
 fn aborted(provider: ShadowProvider, value: &Value) -> bool {
-    match provider {
-        ShadowProvider::Claude => value["type"] == "user" || ClaudeRecord::new(value).refusal(),
-        ShadowProvider::Codex => {
-            value["type"] == "event_msg" && value["payload"]["type"] == "turn_aborted"
+    let canceled = value["content"].to_string().contains("Compaction canceled");
+    canceled
+        || match provider {
+            ShadowProvider::Claude => value["type"] == "user" || ClaudeRecord::new(value).refusal(),
+            ShadowProvider::Codex => {
+                value["type"] == "event_msg" && value["payload"]["type"] == "turn_aborted"
+            }
         }
-    }
 }
 
 #[cfg(test)]
