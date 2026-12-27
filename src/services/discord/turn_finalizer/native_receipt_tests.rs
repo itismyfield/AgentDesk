@@ -4625,6 +4625,10 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 reply,
                 Reply::LateHook | Reply::LateHookThread | Reply::Background
             );
+            if matches!(reply, Reply::LateHook) {
+                case.append_claude_row(json!({"type":"queue-operation","operation":"enqueue",
+                "sessionId":"parent","content":"next-local"}));
+            }
             if closed {
                 case.append_claude_row(json!({"type":"system","subtype":"stop_hook_summary",
                 "sessionId":"parent","timestamp":chrono::Utc::now(),"toolUseID":"stop",
@@ -4685,6 +4689,14 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 case.append_claude_row(json!({"type":"assistant","sessionId":"parent",
                 "timestamp":chrono::Utc::now(),"message":{"role":"assistant","stop_reason":"tool_use",
                 "content":[{"type":"tool_use","id":"asked","name":name,"input":input}]}}));
+            }
+            if matches!(reply, Reply::LateHook) {
+                let (queued, _) =
+                    runtime.block_on(begin_slash_stop(&shared, provider, case.channel));
+                assert!(matches!(queued, CommandStop::HostRefused));
+                assert!(core.world().sessions[0].keys.is_empty());
+                case.append_claude_row(json!({"type":"queue-operation","operation":"remove",
+                "sessionId":"parent","content":"next-local"}));
             }
             let (logs, _capture) = capture_stop_events();
             let (stop, _) = runtime.block_on(begin_slash_stop(&shared, provider, case.channel));
