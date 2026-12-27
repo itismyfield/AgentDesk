@@ -53,14 +53,12 @@ fn channel_state(recovering: bool, active: Option<bool>) -> &'static str {
 }
 
 async fn stored_session(
-    shared: &SharedData,
+    pool: &sqlx::PgPool,
+    token_hash: &str,
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> Result<Option<(String, Option<String>)>, String> {
-    let Some(pool) = shared.pg_pool.as_ref() else {
-        return Ok(None);
-    };
-    let row = current_row(pool, &shared.token_hash, provider, channel_id.get()).await?;
+    let row = current_row(pool, token_hash, provider, channel_id.get()).await?;
     let Some((_, key)) = row else {
         return Ok(None);
     };
@@ -70,12 +68,16 @@ async fn stored_session(
 }
 
 async fn diagnostic_keys(
-    shared: &SharedData,
+    pool: Option<&sqlx::PgPool>,
+    token_hash: &str,
     provider: &ProviderKind,
     channel_id: ChannelId,
     cached_name: Option<String>,
 ) -> (Option<String>, Option<String>, Option<String>) {
-    let stored = stored_session(shared, provider, channel_id).await;
+    let stored = match pool {
+        Some(pool) => stored_session(pool, token_hash, provider, channel_id).await,
+        None => Ok(None),
+    };
     let stored = stored.unwrap_or_else(|error| {
         tracing::warn!(%channel_id, %error, "stored channel session unreadable");
         None
@@ -83,8 +85,7 @@ async fn diagnostic_keys(
     let (key, cwd) = stored.map_or((None, None), |(key, cwd)| (Some(key), cwd));
     let key = key.or_else(|| {
         let name = provider.build_tmux_session_name(&cached_name?);
-        let hash = &shared.token_hash;
-        Some(build_namespaced_session_key(hash, provider, &name))
+        Some(build_namespaced_session_key(token_hash, provider, &name))
     });
     let terminal = key.as_deref().filter(|_| provider.supports_tui_hosting());
     (terminal.and_then(tmux_name_from_session_key), key, cwd)
@@ -135,8 +136,14 @@ pub(in crate::services::discord) async fn build_health_report(
             data.sessions.len(),
         )
     };
-    let (tmux_session_name, session_key, stored_cwd) =
-        diagnostic_keys(shared, provider, channel_id, session_channel_name).await;
+    let (tmux_session_name, session_key, stored_cwd) = diagnostic_keys(
+        shared.pg_pool.as_ref(),
+        &shared.token_hash,
+        provider,
+        channel_id,
+        session_channel_name,
+    )
+    .await;
     let active_request = running.holds(channel_id);
     let queued_count = channel_snapshot.queue_depth();
 
@@ -249,8 +256,14 @@ pub(in crate::services::discord) async fn build_status_report(
             session.and_then(|s| s.channel_name.clone()),
         )
     };
-    let (tmux_session_name, session_key, stored_cwd) =
-        diagnostic_keys(shared, provider, channel_id, session_channel_name).await;
+    let (tmux_session_name, session_key, stored_cwd) = diagnostic_keys(
+        shared.pg_pool.as_ref(),
+        &shared.token_hash,
+        provider,
+        channel_id,
+        session_channel_name,
+    )
+    .await;
     let active_request = observed_channel_turn(shared, channel_id).await;
     let active_owner = channel_snapshot.active_request_owner;
     let queued_count = channel_snapshot.queue_depth();
