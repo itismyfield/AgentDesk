@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(test)]
 #[test]
 fn i7441a2_dispatch_retention_boundary() {
     let now = DISK_TTL_MS + 10;

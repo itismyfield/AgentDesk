@@ -659,6 +659,8 @@ pub mod projection {
             let (owner, awaits_receipt) = owners.import_delivery(&self.0, &delivery).await?;
             for &message in &delivery.messages {
                 if message != id {
+                    use discord::runtime_store::dispatched::record_joined;
+                    record_joined(&self.0.provider, channel, message)?;
                     self.0
                         .turn_view_reconciler
                         .confirm_joined(&self.0, channel, message)
