@@ -48,6 +48,9 @@ impl IdleClear<'_> {
 }
 
 pub struct RuntimePorts {
+    pub is_e2e_channel: fn(ChannelId) -> bool,
+    #[cfg(unix)]
+    pub resume_effort_owed: for<'a> fn(&'a Arc<SharedData>, ChannelId) -> PortFuture<'a, ()>,
     pub catch_up_retry_sweep: CatchUpRetrySweep,
     #[cfg(unix)]
     pub consent_endpoint: fn(u64) -> Option<crate::services::hosted_launch::HostedLaunchEndpoint>,

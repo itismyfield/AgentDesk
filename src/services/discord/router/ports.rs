@@ -20,9 +20,6 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
         super::HeadlessTurnReservation::opening(),
     )),
     owner_wake: super::message_handler::owner_wake,
-    is_e2e_channel: super::super::e2e_control::is_e2e_channel,
-    #[cfg(unix)]
-    resume_effort_owed: |shared, channel| Box::pin(super::super::commands::effort_restart::resume_owed(shared, channel)),
     promote_readiness_blocked,
     owned_original: super::input_payload::owned_original,
     #[cfg(unix)]

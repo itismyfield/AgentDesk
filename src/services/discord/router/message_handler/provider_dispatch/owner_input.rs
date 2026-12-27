@@ -352,7 +352,7 @@ pub(in crate::services::discord) fn owner_drive(
                 let channel = ChannelId::new(channel);
                 let shared = shared.clone();
                 tokio::spawn(async move {
-                    (shared.router_ports.resume_effort_owed)(&shared, channel).await
+                    (shared.runtime_ports.resume_effort_owed)(&shared, channel).await
                 });
             }
             let runtime = notice_runtime.clone();

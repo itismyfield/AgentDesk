@@ -6,7 +6,7 @@ use crate::services::cluster::attachment_transfer::{materialize, uploads::Upload
 use crate::services::discord::commands::{reset_provider_session_if_pending, turn_launch_settings};
 use crate::services::discord::mailbox_finish::release_unstarted_turn;
 use crate::services::discord::previous_provider_session::{self, ExpiryTarget};
-use crate::services::discord::session_transition::ResetStart;
+use crate::services::turn_orchestrator::ResetStart;
 use crate::services::discord::{adk_session, session_identity, session_locator};
 use crate::services::provider::session_prompt;
 #[cfg(unix)]
@@ -414,7 +414,7 @@ pub(super) async fn handle_text_message(
         let memory_scope_channel_id = resolved_role_binding.memory_channel_id(channel_id);
         let role_binding = resolved_role_binding.role_binding;
 
-        let provider = if route.role.is_some() || (shared.router_ports.is_e2e_channel)(channel_id) {
+        let provider = if route.role.is_some() || (shared.runtime_ports.is_e2e_channel)(channel_id) {
             role_binding
                 .as_ref()
                 .and_then(|rb| rb.provider.clone())
