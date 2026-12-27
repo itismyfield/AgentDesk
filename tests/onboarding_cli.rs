@@ -240,3 +240,36 @@ async fn first_run_botless_setup_matches_cli_and_web_pg() {
         "setup guidance, overwrite required, matching rejection, unchanged settings"
     );
 }
+
+#[test]
+fn config_validate_reports_only_local_repo_problems_without_failing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for args in [
+        "init repo",
+        "-C repo remote add origin https://github.com/owner/repo.git",
+    ] {
+        adk_runtime::services::git::GitCommand::new()
+            .repo(root)
+            .args(args.split_whitespace())
+            .run_output()
+            .unwrap();
+    }
+    fs::write(root.join("check.yaml"), "server: {}\ndatabase: {enabled: false}\ncluster: {instance_id: local}\ngithub:\n  repo_dirs: {owner/repo: repo, owner/other: repo, owner/missing: absent}").unwrap();
+    let check = |node| {
+        let output = isolated_command(root)
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("AGENTDESK_INSTANCE_ID", node)
+            .args(["config", "validate", "check.yaml"])
+            .output()
+            .unwrap();
+        let warnings = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{warnings}");
+        warnings
+    };
+    let warnings = check("local");
+    assert!(warnings.contains("github.repo_dirs.owner/missing") && warnings.contains("absent"));
+    assert!(warnings.contains("github.repo_dirs.owner/other") && warnings.contains("owner/repo"));
+    assert!(!warnings.contains("github.repo_dirs.owner/repo"));
+    assert!(!check("elsewhere").contains("github.repo_dirs"));
+}

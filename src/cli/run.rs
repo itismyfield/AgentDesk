@@ -407,7 +407,21 @@ pub(crate) fn execute(
 
 fn validate_config_file(path: &std::path::Path) -> Result<(), String> {
     crate::config::load_from_path(path)
-        .and_then(|cfg| crate::config::session_hosts::audit_tui_hosts(&cfg))
+        .and_then(|cfg| {
+            crate::config::session_hosts::audit_tui_hosts(&cfg)?;
+            if let (Some(node), Ok(local)) = (
+                &cfg.cluster.instance_id,
+                std::env::var("AGENTDESK_INSTANCE_ID"),
+            ) && node.trim() != local.trim()
+            {
+                return Ok(());
+            }
+            for why in crate::services::git::repo_resolver::repo_warnings(&cfg) {
+                let why = crate::utils::redact::redact_known_secrets(&why);
+                eprintln!("warning (local): {why}");
+            }
+            Ok(())
+        })
         .map_err(|error| crate::utils::redact::redact_known_secrets(&format!("{error:#}")))
 }
 
