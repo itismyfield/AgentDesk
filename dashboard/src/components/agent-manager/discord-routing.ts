@@ -1,5 +1,4 @@
 import type { DiscordChannelInfo } from "../../api";
-import type { DiscordBinding } from "../../api/client";
 import type { DispatchedSession } from "../../types";
 
 const PROVIDER_PREFIXES = [
@@ -16,6 +15,13 @@ export interface DiscordTargetSummary {
   subtitle: string | null;
   webUrl: string | null;
   deepLink: string | null;
+}
+
+const RAW_SNOWFLAKE_RE = /^#?(\d{15,22})$/;
+
+export function extractRawChannelSnowflake(value: string): string | null {
+  const match = value.trim().match(RAW_SNOWFLAKE_RE);
+  return match ? match[1] : null;
 }
 
 export function isDiscordSnowflake(value: string | null | undefined): value is string {
@@ -139,14 +145,6 @@ export function describeDiscordTarget(
     webUrl: null,
     deepLink: null,
   };
-}
-
-export function describeDiscordBinding(
-  binding: Pick<DiscordBinding, "channelId">,
-  channelInfo?: DiscordChannelInfo | null,
-  parentInfo?: DiscordChannelInfo | null,
-): DiscordTargetSummary {
-  return describeDiscordTarget(binding.channelId, channelInfo, parentInfo);
 }
 
 export function describeDispatchedSession(

@@ -113,6 +113,11 @@ impl RoutineTurnStartStatus {
     }
 }
 
+pub enum RoutineNotice {
+    Text(String),
+    Detection(String),
+}
+
 pub trait RoutineBotHttpPort: Send + Sync {
     fn previous_input<'a>(
         &'a self,
@@ -148,7 +153,7 @@ pub trait RoutineBotHttpPort: Send + Sync {
         &'a self,
         target: &'a RoutineInputTarget,
         channel: u64,
-        content: String,
+        content: RoutineNotice,
     ) -> BoxFuture<'a, Result<u64>>;
     fn start_agent_turn<'a>(
         &'a self,
