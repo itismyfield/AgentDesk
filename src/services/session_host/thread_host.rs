@@ -117,12 +117,12 @@ pub fn recorded_seat(channel: u64, logical: u64) -> Option<RecordedSeat> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) static DIRECT_FOR_TEST: std::sync::Mutex<std::collections::BTreeSet<u64>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
 fn runs_directly(_channel: u64) -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if DIRECT_FOR_TEST.lock().unwrap().contains(&_channel) {
         return true;
     }
