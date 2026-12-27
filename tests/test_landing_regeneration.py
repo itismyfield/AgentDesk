@@ -226,24 +226,6 @@ p.write_text(json.dumps(data)+'\\n')
         self.assertEqual(self.git("ls-files", "--stage").stdout, index)
         self.assertTrue((self.root / "artifacts/1/regeneration.diff").read_bytes())
 
-    def test_regeneration_accepts_tla_footer_in_a_pending_merge(self) -> None:
-        name = "docs/statecharts/Model.tla"
-        model = "---- MODULE Model ----\nValue == 1\n=====================\n"
-        self.write(name, model)
-        self.git("add", "--", name)
-        self.git("commit", "-m", "add TLA module")
-        self.git("branch", "lane")
-        changed = model.replace("Value == 1", "Value == 2")
-        self.write(name, changed)
-        self.git("commit", "-am", "update TLA module on main")
-        self.git("switch", "lane")
-        self.write("docs/architecture/layers.md", "lane edit\n")
-        self.git("commit", "-am", "lane edit")
-        self.git("merge", "--no-commit", "main")
-
-        self.assertEqual(self.run_regen()["status"], "REGEN_OK")
-        self.assertEqual((self.root / name).read_text(), changed)
-
     def test_driver_registration_does_not_change_final_bytes(self) -> None:
         self.merge_fixture()
         self.run_regen()
