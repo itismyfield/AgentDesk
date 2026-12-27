@@ -6,9 +6,8 @@ use crate::services::observability::turn_lifecycle::{
 };
 use crate::services::turn_orchestrator::TurnAdmissionOrder;
 use poise::serenity_prelude::{ChannelId, MessageId};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, LazyLock};
 
 pub(crate) use crate::services::turn_orchestrator::{
     HeadlessTurnStartError, HeadlessTurnStartOutcome,
@@ -104,40 +103,17 @@ const HEADLESS_TURN_MESSAGE_ID_EPOCH_MILLIS: u64 = 1_700_000_000_000;
 const HEADLESS_TURN_MESSAGE_IDS_PER_MILLI: u64 = 1_024;
 
 fn next_headless_turn_message_id() -> MessageId {
-    static HEADLESS_TURN_MESSAGE_ID_SEQ: AtomicU64 = AtomicU64::new(0);
-    ensure_headless_turn_message_id_seeded(&HEADLESS_TURN_MESSAGE_ID_SEQ);
-    MessageId::new(HEADLESS_TURN_MESSAGE_ID_SEQ.fetch_add(1, Ordering::Relaxed))
-}
-
-fn ensure_headless_turn_message_id_seeded(sequence: &AtomicU64) {
-    if sequence.load(Ordering::Acquire) != 0 {
-        return;
-    }
-    let _ = sequence.compare_exchange(
-        0,
-        headless_turn_message_id_seed(current_unix_millis(), std::process::id()),
-        Ordering::AcqRel,
-        Ordering::Acquire,
-    );
-}
-
-fn current_unix_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis().try_into().unwrap_or(u64::MAX))
-        .unwrap_or(0)
-}
-
-fn headless_turn_message_id_seed(now_millis: u64, process_id: u32) -> u64 {
-    let max_elapsed_millis =
-        (u64::MAX - HEADLESS_TURN_MESSAGE_ID_BASE - (HEADLESS_TURN_MESSAGE_IDS_PER_MILLI - 1))
-            / HEADLESS_TURN_MESSAGE_IDS_PER_MILLI;
-    let elapsed_millis = now_millis
-        .saturating_sub(HEADLESS_TURN_MESSAGE_ID_EPOCH_MILLIS)
-        .min(max_elapsed_millis);
-    HEADLESS_TURN_MESSAGE_ID_BASE
-        + (elapsed_millis * HEADLESS_TURN_MESSAGE_IDS_PER_MILLI)
-        + (u64::from(process_id) % HEADLESS_TURN_MESSAGE_IDS_PER_MILLI)
+    static NEXT: LazyLock<AtomicU64> = LazyLock::new(|| {
+        let elapsed_millis = u64::try_from(chrono::Utc::now().timestamp_millis())
+            .unwrap_or(0)
+            .saturating_sub(HEADLESS_TURN_MESSAGE_ID_EPOCH_MILLIS);
+        AtomicU64::new(
+            HEADLESS_TURN_MESSAGE_ID_BASE
+                + elapsed_millis * HEADLESS_TURN_MESSAGE_IDS_PER_MILLI
+                + u64::from(std::process::id()) % HEADLESS_TURN_MESSAGE_IDS_PER_MILLI,
+        )
+    });
+    MessageId::new(NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
 pub(in crate::services::discord) fn owner_headless_turn(
@@ -156,12 +132,8 @@ pub(in crate::services::discord) fn owner_headless_turn(
 
 pub(in crate::services::discord) fn reserve_headless_turn() -> HeadlessTurnReservation {
     HeadlessTurnReservation {
-        user_msg_id: next_headless_turn_message_id(),
         admission: TurnAdmissionOrder::Immediate,
-        http_input: false,
-        agy_compact: false,
-        opening: false,
-        preserve_prompt_whitespace: false,
+        ..owner_headless_turn(next_headless_turn_message_id())
     }
 }
 
@@ -242,9 +214,6 @@ pub(super) async fn emit_planned_session_strategy(
     let Some(pool) = shared.pg_pool.as_ref() else {
         return;
     };
-    let awaits_proof = matches!(host, TurnHost::Hosted(_) | TurnHost::Refused(_));
-    let planned_fresh = (selection.0.is_none() && selection.2.is_some())
-        .then(|| session_strategy_lifecycle_event(None, selection.1, selection.2));
     if selection.0.is_none()
         && let Some(pairs) = selection.2
     {
@@ -255,7 +224,9 @@ pub(super) async fn emit_planned_session_strategy(
             pairs,
         );
     }
-    if awaits_proof {
+    if matches!(host, TurnHost::Hosted(_) | TurnHost::Refused(_)) {
+        let planned_fresh = (selection.0.is_none() && selection.2.is_some())
+            .then(|| session_strategy_lifecycle_event(None, selection.1, selection.2));
         let pool = pool.clone();
         let turn = turn_id.to_owned();
         let key = session_key.map(str::to_owned);
@@ -283,15 +254,18 @@ pub(super) async fn emit_planned_session_strategy(
                 });
             },
         );
-    }
-    let Some(event) = planned_session_strategy_event(
-        awaits_proof,
-        selection.0.as_deref(),
-        selection.1,
-        selection.2,
-    ) else {
         return;
+    }
+    let provider_session_id = selection
+        .0
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let reason = match selection.1 {
+        "selector_loaded" => "db_provider_session_restored",
+        reason => reason,
     };
+    let event = session_strategy_lifecycle_event(provider_session_id, reason, selection.2);
     if let TurnEvent::SessionResumed(details) = &event
         && details.reason != "db_provider_session_restored"
         && !session_start_is_cold(pool, provider, channel_id.get(), session_key, mode).await
@@ -335,30 +309,7 @@ async fn emit_session_strategy_lifecycle(
     }
 }
 
-pub(super) fn planned_session_strategy_event(
-    awaits_proof: bool,
-    provider_session_id: Option<&str>,
-    reason: &'static str,
-    recovery_message_count: Option<usize>,
-) -> Option<TurnEvent> {
-    if awaits_proof {
-        return None;
-    }
-    let provider_session_id = provider_session_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let reason = match reason {
-        "selector_loaded" => "db_provider_session_restored",
-        _ => reason,
-    };
-    Some(session_strategy_lifecycle_event(
-        provider_session_id,
-        reason,
-        recovery_message_count,
-    ))
-}
-
-pub(super) fn session_strategy_lifecycle_event(
+fn session_strategy_lifecycle_event(
     provider_session_id: Option<&str>,
     reason: &'static str,
     recovery_message_count: Option<usize>,

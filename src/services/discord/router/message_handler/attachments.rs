@@ -5,7 +5,7 @@ use crate::services::cluster::attachment_transfer::{
 };
 
 mod busy_inject;
-pub(in crate::services::discord::router) use busy_inject::prepare_busy_inject_uploads;
+pub(in crate::services::discord) use busy_inject::prepare_busy_uploads;
 
 const FILE_DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const BUNDLE_DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
@@ -191,6 +191,21 @@ fn persist_attachment(
     Ok((dest, upload_record))
 }
 
+async fn post_status(
+    http: &Arc<serenity::http::Http>,
+    channel_id: serenity::ChannelId,
+    shared: &Arc<SharedData>,
+    text: String,
+) {
+    rate_limit_wait(shared, channel_id).await;
+    let _ = crate::services::discord::http::dispatch_channel_message(
+        http,
+        channel_id,
+        serenity::CreateMessage::new().content(text),
+    )
+    .await;
+}
+
 pub(in crate::services::discord::router) async fn prepare_admitted_local_attachment(
     http: &Arc<serenity::http::Http>,
     channel_id: serenity::ChannelId,
@@ -199,25 +214,14 @@ pub(in crate::services::discord::router) async fn prepare_admitted_local_attachm
     _permit: &LocalAttachmentPreparationPermit,
 ) -> Result<PendingUploads, Error> {
     let Some(save_dir) = channel_upload_dir(channel_id) else {
-        rate_limit_wait(shared, channel_id).await;
-        let _ = crate::services::discord::http::dispatch_channel_message(
-            http,
-            channel_id,
-            serenity::CreateMessage::new().content("Cannot resolve upload directory."),
-        )
-        .await;
+        let text = "Cannot resolve upload directory.".to_string();
+        post_status(http, channel_id, shared, text).await;
         return Err("cannot resolve upload directory".into());
     };
 
     if let Err(e) = fs::create_dir_all(&save_dir) {
-        rate_limit_wait(shared, channel_id).await;
-        let _ = crate::services::discord::http::dispatch_channel_message(
-            http,
-            channel_id,
-            serenity::CreateMessage::new()
-                .content(format!("Failed to prepare upload directory: {}", e)),
-        )
-        .await;
+        let text = format!("Failed to prepare upload directory: {}", e);
+        post_status(http, channel_id, shared, text).await;
         return Err(e.into());
     }
 
@@ -225,34 +229,19 @@ pub(in crate::services::discord::router) async fn prepare_admitted_local_attachm
         tokio::time::timeout(BUNDLE_DOWNLOAD_TIMEOUT, download_all(attachments)).await??;
     let mut upload_records = Vec::new();
     for (attachment, entry) in attachments.iter().zip(downloaded) {
-        let buf = entry.bytes;
-        let file_name = &attachment.filename;
-
-        let file_size = buf.len();
         let ts = chrono::Utc::now().timestamp_millis();
-        let (dest, upload_record) = match persist_attachment(&save_dir, attachment, &buf, ts) {
-            Ok(saved) => saved,
-            Err(e) => {
-                rate_limit_wait(shared, channel_id).await;
-                let _ = crate::services::discord::http::dispatch_channel_message(
-                    http,
-                    channel_id,
-                    serenity::CreateMessage::new().content(format!("Failed to save file: {}", e)),
-                )
-                .await;
-                return Err(e.into());
-            }
-        };
+        let (dest, upload_record) =
+            match persist_attachment(&save_dir, attachment, &entry.bytes, ts) {
+                Ok(saved) => saved,
+                Err(e) => {
+                    let text = format!("Failed to save file: {}", e);
+                    post_status(http, channel_id, shared, text).await;
+                    return Err(e.into());
+                }
+            };
 
-        let msg_text = format!("Saved: {}\n({} bytes)", dest.display(), file_size);
-        rate_limit_wait(shared, channel_id).await;
-        let _ = crate::services::discord::http::dispatch_channel_message(
-            http,
-            channel_id,
-            serenity::CreateMessage::new().content(&msg_text),
-        )
-        .await;
-        debug_assert!(upload_record.starts_with(&format!("[File uploaded] {file_name} → ")));
+        let text = format!("Saved: {}\n({} bytes)", dest.display(), entry.bytes.len());
+        post_status(http, channel_id, shared, text).await;
         upload_records.push(upload_record.into());
     }
 

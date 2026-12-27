@@ -1,5 +1,6 @@
 use super::binary_resolver;
 use crate::services::process::{configure_child_process_group, wait_with_output_timeout};
+use std::ffi::OsStr;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
@@ -11,17 +12,18 @@ fn is_blank_session_name(session_name: &str) -> bool {
     session_name.trim().is_empty()
 }
 
-fn tmux_command() -> std::io::Result<Command> {
-    let mut cmd = binary_resolver::runtime_command("tmux")?;
+fn tmux_command(program: &OsStr) -> std::io::Result<Command> {
+    let mut cmd = binary_resolver::runtime_command(program)?;
     crate::config::test_instance::configure_tmux_command(&mut cmd)?;
     cmd.arg("-u");
     Ok(cmd)
 }
 
-fn tmux_output<S: AsRef<std::ffi::OsStr>>(
+fn tmux_output<S: AsRef<OsStr>>(
+    program: &OsStr,
     args: impl IntoIterator<Item = S>,
 ) -> std::io::Result<Output> {
-    let mut command = tmux_command()?;
+    let mut command = tmux_command(program)?;
     command.args(args);
     instance_scope::validate_command(&command)?;
     command.output()
@@ -47,11 +49,11 @@ pub(crate) mod session_identity;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod session_identity_tests;
 
-pub fn has_session(session_name: &str) -> bool {
+pub fn has_session(program: &OsStr, session_name: &str) -> bool {
     if is_blank_session_name(session_name) {
         return false;
     }
-    let Ok(mut command) = tmux_command() else {
+    let Ok(mut command) = tmux_command(program) else {
         return false;
     };
     command.args(["has-session", "-t", &exact_target(session_name)]);
@@ -60,13 +62,15 @@ pub fn has_session(session_name: &str) -> bool {
 }
 
 pub fn create_session_with_identity(
+    program: &OsStr,
     session_name: &str,
     working_dir: Option<&str>,
     shell_command: &str,
     identity: &crate::domain::session_identity::managed::ManagedIdentity,
 ) -> Result<Output, String> {
     validate_target(session_name).map_err(|e| e.to_string())?;
-    let mut cmd = tmux_command().map_err(|e| format!("Failed to create tmux session: {e}"))?;
+    let mut cmd =
+        tmux_command(program).map_err(|e| format!("Failed to create tmux session: {e}"))?;
     cmd.args(["new-session", "-d", "-s", session_name]);
     cmd.args(["-e", &identity.environment_assignment()?]);
     if let Some(dir) = working_dir {
@@ -78,17 +82,17 @@ pub fn create_session_with_identity(
         .map_err(|e| format!("Failed to create tmux session: {e}"))
 }
 
-pub fn kill_session(session_name: &str, reason: &str) -> bool {
+pub fn kill_session(program: &OsStr, session_name: &str, reason: &str) -> bool {
     let ts = chrono::Local::now().format("%H:%M:%S");
     if is_blank_session_name(session_name) {
         tracing::warn!("  [{ts}] ⚠ refusing tmux kill for blank session name reason={reason}");
         return false;
     }
-    if session_identity::require_managed(session_name).is_err() {
+    if session_identity::require_managed(program, session_name).is_err() {
         return false;
     }
     tracing::info!("  [{ts}] ✂ tmux kill requested: session={session_name} reason={reason}");
-    let output = tmux_output(["kill-session", "-t", &exact_target(session_name)]);
+    let output = tmux_output(program, ["kill-session", "-t", &exact_target(session_name)]);
     let ts = chrono::Local::now().format("%H:%M:%S");
     match output {
         Ok(output) if output.status.success() => {
@@ -109,8 +113,11 @@ pub fn kill_session(session_name: &str, reason: &str) -> bool {
     false
 }
 
-pub fn set_option(session_name: &str, key: &str, value: &str) {
-    let _ = tmux_output(["set-option", "-t", &exact_target(session_name), key, value]);
+pub fn set_option(program: &OsStr, session_name: &str, key: &str, value: &str) {
+    let _ = tmux_output(
+        program,
+        ["set-option", "-t", &exact_target(session_name), key, value],
+    );
 }
 
 #[cfg(test)]
@@ -120,81 +127,29 @@ mod target_safety_tests {
     #[test]
     fn tmux_command_enables_utf8_mode() {
         assert_eq!(
-            tmux_command().expect("tmux on PATH").get_args().next(),
-            Some(std::ffi::OsStr::new("-u")),
+            tmux_command("tmux".as_ref())
+                .expect("tmux on PATH")
+                .get_args()
+                .next(),
+            Some(OsStr::new("-u")),
             "every tmux invocation must request UTF-8 output",
         );
     }
 
     #[test]
     fn blank_session_name_is_not_a_valid_target() {
-        assert!(!has_session(""));
-        assert!(!kill_session("", "unit test blank guard"));
+        assert!(!has_session("tmux".as_ref(), ""));
+        assert!(!kill_session("tmux".as_ref(), "", "unit test blank guard"));
     }
 }
 
 #[cfg(all(test, unix))]
 mod timeout_tests {
     use super::*;
-    use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
-
-    struct PathOverride {
-        _guard: std::sync::MutexGuard<'static, ()>,
-        previous: Option<std::ffi::OsString>,
-    }
-
-    impl PathOverride {
-        fn prepend(path: &std::path::Path) -> Self {
-            let guard = crate::config::shared_test_env_lock()
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            let previous = std::env::var_os("PATH");
-            let joined = match &previous {
-                Some(old) => {
-                    let mut paths = vec![path.to_path_buf()];
-                    paths.extend(std::env::split_paths(old));
-                    std::env::join_paths(paths).expect("join PATH")
-                }
-                None => path.as_os_str().to_os_string(),
-            };
-            unsafe { std::env::set_var("PATH", joined) };
-            Self {
-                _guard: guard,
-                previous,
-            }
-        }
-    }
-
-    impl Drop for PathOverride {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(value) => unsafe { std::env::set_var("PATH", value) },
-                None => unsafe { std::env::remove_var("PATH") },
-            }
-        }
-    }
-
-    fn write_fake_tmux(dir: &std::path::Path, body: &str) {
-        let path = dir.join("tmux");
-        let mut file = std::fs::File::create(&path).expect("fake tmux");
-        writeln!(file, "#!/bin/sh").expect("shebang");
-        writeln!(file, "while [ \"${{1#-}}\" != \"$1\" ]; do shift; done")
-            .expect("flag skip preamble");
-        writeln!(file, "{body}").expect("body");
-        let mut permissions = std::fs::metadata(&path).expect("metadata").permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(path, permissions).expect("chmod");
-    }
 
     #[test]
     fn tmux_command_names_runtime_path_tmux_by_absolute_path() {
-        let temp = tempfile::TempDir::new().expect("temp dir");
-        write_fake_tmux(temp.path(), "exit 0");
-        let _path = PathOverride::prepend(temp.path());
-
-        let command = tmux_command().expect("fake tmux on PATH");
-        assert_eq!(command.get_program(), temp.path().join("tmux").as_os_str());
+        let command = tmux_command("tmux".as_ref()).expect("tmux on PATH");
         assert!(std::path::Path::new(command.get_program()).is_absolute());
         assert!(
             command

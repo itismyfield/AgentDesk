@@ -1,22 +1,11 @@
 #![cfg(unix)]
 
-use std::io::Write as _;
-use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 
 use super::super::ProviderKind;
 use super::*;
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
 use crate::services::session_host;
-
-#[derive(Clone, Copy, Debug)]
-pub enum Server {
-    Live,
-    Missing,
-    NoSocket,
-}
-
-pub const SERVERS: [Server; 3] = [Server::Live, Server::Missing, Server::NoSocket];
 
 #[derive(Clone, Copy, Debug)]
 pub enum Mark {
@@ -29,21 +18,11 @@ pub enum Mark {
 
 pub const NOT_TMUX: [Mark; 4] = [Mark::Hosted, Mark::Process, Mark::Zellij, Mark::Unreadable];
 
-pub fn preserve_stop_cases(server: Server) -> impl Iterator<Item = (Mark, bool)> {
-    let refused: &[(Mark, bool)] = match server {
-        Server::Live => &[(Mark::Hosted, true), (Mark::Process, false)],
-        Server::Missing => &[(Mark::Zellij, true), (Mark::Unreadable, false)],
-        Server::NoSocket => &[
-            (Mark::Process, true),
-            (Mark::Hosted, false),
-            (Mark::Zellij, false),
-            (Mark::Unreadable, true),
-        ],
-    };
-    refused
-        .iter()
-        .copied()
-        .chain([(Mark::Absent, true), (Mark::Absent, false)])
+pub fn stop_cases() -> impl Iterator<Item = (Mark, bool)> {
+    NOT_TMUX
+        .into_iter()
+        .chain([Mark::Absent])
+        .flat_map(|host| [(host, true), (host, false)])
 }
 
 pub fn mark(name: &str, mark: Mark) {
@@ -61,8 +40,6 @@ pub fn mark(name: &str, mark: Mark) {
 }
 
 pub struct Fixture {
-    _env: crate::config::TestEnvVarGuard,
-    dir: tempfile::TempDir,
     codex: std::process::Child,
     _root: crate::config::TestRuntimeRootGuard,
 }
@@ -70,35 +47,7 @@ pub struct Fixture {
 impl Fixture {
     pub fn new() -> Self {
         let root = crate::config::TestRuntimeRootGuard::new();
-        let dir = tempfile::TempDir::new().expect("tmux dir");
-        let binary = dir.path().join("tmux");
-        let mut file = std::fs::File::create(&binary).expect("tmux");
-        let identity = crate::services::session_identity_metadata::runtime_identity("stop-fixture")
-            .unwrap()
-            .environment_assignment()
-            .unwrap();
-        let identity = crate::services::process::shell_escape(&identity);
-        writeln!(
-            file,
-            "#!/bin/sh\n[ \"$1\" = -u ] && shift\nd=\"$(dirname \"$0\")\"\n\
-             case \"$*\" in *show-environment*AGENTDESK_IDENTITY*)\n\
-             case \"$(cat \"$d/mode\")\" in\n\
-             live) printf '%s\\n' {identity}; exit 0 ;;\n\
-             missing) exit 127 ;;\n\
-             *) echo \"no server running on $d/socket\" >&2; exit 1 ;;\nesac ;;\nesac\n\
-             echo \"$*\" >> \"$d/calls\"\ncase \"$(cat \"$d/mode\")\" in\n\
-             missing) exit 127 ;;\n\
-             nosocket) echo \"no server running on $d/socket\" >&2; exit 1 ;;\nesac\n\
-             case \"$1\" in\nsend-keys) [ -f \"$d/reject_escape\" ] && exit 1; exit 0 ;;\ndisplay-message) cat \"$d/pane_pid\"; exit 0 ;;\n\
-             list-panes) echo 0; exit 0 ;;\n\
-             capture-pane) [ -f \"$d/reject_capture\" ] && exit 1; r=\"$(cat \"$d/ready\" 2>/dev/null)\"\n\
-             [ -n \"$r\" ] && case \"$*\" in *\"-t $r -S\"*) echo 'Ready for input (type message + Enter)'; exit 0 ;; esac\n\
-             [ -f \"$d/pane\" ] && {{ cat \"$d/pane\"; exit 0; }}\n\
-             echo '· Actioning… (4m 7s · esc to interrupt)'; exit 0 ;;\nesac\nexit 0"
-        )
-        .expect("tmux body");
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let codex_path = dir.path().join("codex");
+        let codex_path = root.path().join("codex");
         std::os::unix::fs::symlink("/bin/sleep", &codex_path).unwrap();
         let codex = std::process::Command::new(&codex_path)
             .arg("600")
@@ -114,31 +63,7 @@ impl Fixture {
         while !listed() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        std::fs::write(dir.path().join("pane_pid"), codex.id().to_string()).unwrap();
-        let mut paths = vec![dir.path().to_path_buf()];
-        paths.extend(std::env::split_paths(
-            &std::env::var_os("PATH").unwrap_or_default(),
-        ));
-        let path = std::env::join_paths(paths).expect("join PATH");
-        let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
-        let env = set("PATH", std::path::Path::new(&path));
-        let fixture = Self {
-            _root: root,
-            dir,
-            _env: env,
-            codex,
-        };
-        fixture.serve(Server::Live);
-        fixture
-    }
-
-    pub fn serve(&self, server: Server) {
-        let mode = match server {
-            Server::Live => "live",
-            Server::Missing => "missing",
-            Server::NoSocket => "nosocket",
-        };
-        std::fs::write(self.dir.path().join("mode"), mode).unwrap();
+        Self { codex, _root: root }
     }
 
     pub fn pid(&self) -> u32 {
@@ -147,20 +72,6 @@ impl Fixture {
 
     pub fn child_running(&mut self) -> bool {
         self.codex.try_wait().expect("poll fixture child").is_none()
-    }
-
-    pub fn calls(&self) -> Vec<String> {
-        std::fs::read_to_string(self.dir.path().join("calls"))
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_string)
-            .collect()
-    }
-
-    pub fn take_calls(&self) -> Vec<String> {
-        let calls = self.calls();
-        let _ = std::fs::remove_file(self.dir.path().join("calls"));
-        calls
     }
 }
 

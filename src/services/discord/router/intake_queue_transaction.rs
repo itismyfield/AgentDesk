@@ -1,10 +1,10 @@
-mod queue_payload;
-
 use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
 
 use super::super::{Intervention, MailboxEnqueueOutcome};
-use crate::services::turn_orchestrator::EnqueueRefusalReason;
+use crate::services::turn_orchestrator::{
+    EnqueueRefusalReason, retry_prompt_codec::RetryPromptContext,
+};
 
 enum_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,21 +25,6 @@ pub(super) enum IntakeQueuePendingReactionPolicy {
 pub(super) struct PendingReactionRepair {
     pub(super) emoji: char,
     pub(super) delivered: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct IntakeQueueCommitOptions {
-    pub(super) pending_reaction: IntakeQueuePendingReactionPolicy,
-    pub(super) advance_checkpoint: bool,
-}
-
-impl Default for IntakeQueueCommitOptions {
-    fn default() -> Self {
-        Self {
-            pending_reaction: IntakeQueuePendingReactionPolicy::QueueState,
-            advance_checkpoint: true,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -78,17 +63,7 @@ impl SoftInterventionSpec {
 pub(super) struct SoftInterventionCommitRequest {
     pub(super) source: IntakeQueueCommitSource,
     pub(super) intervention: SoftInterventionSpec,
-    pub(super) options: IntakeQueueCommitOptions,
-}
-
-impl SoftInterventionCommitRequest {
-    fn channel_id(&self) -> serenity::ChannelId {
-        self.intervention.channel_id
-    }
-
-    fn message_id(&self) -> serenity::MessageId {
-        self.intervention.message_id
-    }
+    pub(super) pending_reaction: IntakeQueuePendingReactionPolicy,
 }
 
 #[derive(Clone, Debug)]
@@ -146,11 +121,14 @@ pub(super) async fn commit_soft_intervention_transaction<E>(
 where
     E: IntakeQueueCommitEffects,
 {
-    let channel_id = request.channel_id();
-    let message_id = request.message_id();
-    let source = request.source;
-    let options = request.options;
-    let intervention = request.intervention.mark_raw();
+    let SoftInterventionCommitRequest {
+        source,
+        mut intervention,
+        pending_reaction,
+    } = request;
+    let (channel_id, message_id) = (intervention.channel_id, intervention.message_id);
+    intervention.reply_context =
+        RetryPromptContext::raw(intervention.reply_context.take()).encode();
     let save = crate::logging::intake_stage::Span::start(message_id.get(), "queue_commit");
     let mailbox_outcome = effects.enqueue_soft_intervention(intervention).await;
     let mut outcome = IntakeQueueCommitOutcome {
@@ -183,7 +161,7 @@ where
     }
     let repair = if accepted || (!failed && duplicate) {
         effects
-            .repair_queued_source_pending_reaction(channel_id, message_id, options.pending_reaction)
+            .repair_queued_source_pending_reaction(channel_id, message_id, pending_reaction)
             .await
     } else {
         None
@@ -208,7 +186,7 @@ where
         None => "skip:refused".to_string(),
     };
 
-    if accepted && options.advance_checkpoint {
+    if accepted {
         outcome.checkpoint_advanced_to = Some(effects.advance_checkpoint(channel_id, message_id));
         steps.push("checkpoint_advanced");
     }
@@ -338,7 +316,9 @@ pub(super) mod tests {
         }
     }
 
-    fn request(options: IntakeQueueCommitOptions) -> SoftInterventionCommitRequest {
+    fn request(
+        pending_reaction: IntakeQueuePendingReactionPolicy,
+    ) -> SoftInterventionCommitRequest {
         SoftInterventionCommitRequest {
             source: IntakeQueueCommitSource::DrainMode,
             intervention: SoftInterventionSpec {
@@ -353,23 +333,20 @@ pub(super) mod tests {
                 merge_consecutive: true,
                 pending_uploads: Vec::new(),
             },
-            options,
+            pending_reaction,
         }
     }
 
     #[tokio::test]
     async fn accepted_commit_applies_reaction_and_advances_checkpoint() {
-        let queue = IntakeQueueCommitOptions::default();
-        let fixed = IntakeQueueCommitOptions {
-            pending_reaction: IntakeQueuePendingReactionPolicy::Static('🔄'),
-            ..queue
-        };
+        let queue = IntakeQueuePendingReactionPolicy::QueueState;
+        let fixed = IntakeQueuePendingReactionPolicy::Static('🔄');
         let channel = serenity::ChannelId::new(42);
         let message = serenity::MessageId::new(100);
         let queued = (channel, message, '📬');
         let custom = (channel, message, '🔄');
 
-        for (options, merged, reaction_succeeds, reactions) in [
+        for (policy, merged, reaction_succeeds, reactions) in [
             (queue, false, true, vec![queued]),
             (queue, true, true, vec![queued]),
             (fixed, false, true, vec![custom]),
@@ -386,8 +363,7 @@ pub(super) mod tests {
                 repair_reaction: Some('📬'),
                 ..Default::default()
             };
-            let outcome =
-                commit_soft_intervention_transaction(&mut effects, request(options)).await;
+            let outcome = commit_soft_intervention_transaction(&mut effects, request(policy)).await;
 
             let (notices, operations) = if reaction_succeeds {
                 (vec![], vec!["enqueue", "repair", "checkpoint"])
@@ -420,8 +396,11 @@ pub(super) mod tests {
             ..FakeEffects::default()
         };
 
-        let outcome =
-            commit_soft_intervention_transaction(&mut effects, request(Default::default())).await;
+        let outcome = commit_soft_intervention_transaction(
+            &mut effects,
+            request(IntakeQueuePendingReactionPolicy::QueueState),
+        )
+        .await;
 
         assert!(outcome.failed());
         assert!(effects.reactions.is_empty());
@@ -449,7 +428,7 @@ pub(super) mod tests {
             };
             let outcome = commit_soft_intervention_transaction(
                 &mut effects,
-                request(IntakeQueueCommitOptions::default()),
+                request(IntakeQueuePendingReactionPolicy::QueueState),
             )
             .await;
             assert!(!outcome.accepted());
@@ -483,7 +462,7 @@ pub(super) mod tests {
         };
         let outcome = commit_soft_intervention_transaction(
             &mut effects,
-            request(IntakeQueueCommitOptions::default()),
+            request(IntakeQueuePendingReactionPolicy::QueueState),
         )
         .await;
         assert!(outcome.failed());

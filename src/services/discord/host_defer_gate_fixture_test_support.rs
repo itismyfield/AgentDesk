@@ -1,6 +1,4 @@
 use crate::services::session_host;
-use std::io::Write as _;
-use std::os::unix::fs::PermissionsExt as _;
 
 use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
@@ -67,83 +65,6 @@ pub async fn map_channel(shared: &SharedData, channel: ChannelId, channel_name: 
         born_generation: shared.restart.current_generation,
     };
     shared.core.lock().await.sessions.insert(channel, session);
-}
-
-pub struct ScriptedTmux {
-    dir: tempfile::TempDir,
-    _env: crate::config::TestEnvVarGuard,
-}
-
-impl ScriptedTmux {
-    pub fn install() -> Self {
-        let dir = tempfile::TempDir::new().expect("tmux dir");
-        let binary = dir.path().join("tmux");
-        let mut file = std::fs::File::create(&binary).expect("scripted tmux");
-        writeln!(
-            file,
-            "#!/bin/sh\n[ \"$1\" = -u ] && shift\nd=\"$(dirname \"$0\")\"\n\
-             echo \"$*\" >> \"$d/calls\"\n\
-             [ \"$1\" = list-sessions ] && {{ cat \"$d/listed\" 2>/dev/null; exit 0; }}\n\
-             [ -f \"$d/fail\" ] && {{ echo 'error connecting to socket' >&2; exit 1; }}\n\
-             live_target() {{ [ -f \"$d/live\" ] && grep -Fxq -- \"$1\" \"$d/live\"; }}\n\
-             if [ \"$1\" = display-message ] && [ -f \"$d/cwd\" ] && live_target \"$4\"; then\n\
-                 cat \"$d/cwd\"; exit 0\n\
-             fi\n\
-             if live_target \"$3\"; then\n\
-                 [ \"$1\" = list-panes ] && echo 0; exit 0\n\
-             fi\n\
-             echo \"can't find session: $3\" >&2; exit 1"
-        )
-        .expect("scripted tmux body");
-        let permissions = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(&binary, permissions).unwrap();
-        let mut paths = vec![dir.path().to_path_buf()];
-        paths.extend(std::env::split_paths(
-            &std::env::var_os("PATH").unwrap_or_default(),
-        ));
-        let path = std::env::join_paths(paths).expect("join PATH");
-        let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
-        let env = set("PATH", std::path::Path::new(&path));
-        Self { dir, _env: env }
-    }
-
-    pub fn list(&self, names: &[&str]) {
-        let listed: String = names.iter().map(|name| format!("{name}\n")).collect();
-        std::fs::write(self.dir.path().join("listed"), listed).unwrap();
-    }
-
-    pub fn fail_probes(&self, fail: bool) {
-        let flag = self.dir.path().join("fail");
-        if fail {
-            std::fs::write(flag, "").unwrap();
-        } else {
-            let _ = std::fs::remove_file(flag);
-        }
-    }
-
-    pub fn live(&self, name: &str) {
-        let mut live = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.dir.path().join("live"))
-            .unwrap();
-        writeln!(live, "={name}:").unwrap();
-    }
-
-    pub fn cwd(&self, path: &std::path::Path) {
-        std::fs::write(
-            self.dir.path().join("cwd"),
-            path.as_os_str().as_encoded_bytes(),
-        )
-        .unwrap();
-    }
-
-    pub fn take_calls(&self) -> Vec<String> {
-        let log = self.dir.path().join("calls");
-        let calls = std::fs::read_to_string(&log).unwrap_or_default();
-        let _ = std::fs::remove_file(log);
-        calls.lines().map(str::to_string).collect()
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
