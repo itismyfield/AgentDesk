@@ -53,7 +53,7 @@ fn inspect(record: &HostedExecution) -> io::Result<Option<(PathBuf, Header, Pref
 async fn poll(record: &HostedExecution, idle: bool) -> io::Result<IdleRelay> {
     let scope = record.clone();
     let read = tokio::task::spawn_blocking(move || inspect(&scope)).await??;
-    let Some((dir, header, prefix, end)) = read else {
+    let Some((dir, header, mut prefix, end)) = read else {
         return Ok(match idle {
             true => IdleRelay::Pending,
             false => IdleRelay::Sealed,
@@ -72,22 +72,14 @@ async fn poll(record: &HostedExecution, idle: bool) -> io::Result<IdleRelay> {
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
             ) =>
         {
-            tokio::task::spawn_blocking(move || match idle {
-                true => relay::sealed_quiet(prefix, end),
-                false => relay::ended(&dir, prefix, end),
+            tokio::task::spawn_blocking(move || {
+                let end = prefix.durable_end()?;
+                match idle {
+                    true => relay::sealed_quiet(prefix, end),
+                    false => relay::ended(&dir, prefix, end),
+                }
             })
             .await??
-        }
-        Err(error)
-            if !idle
-                && matches!(
-                    error.kind(),
-                    io::ErrorKind::UnexpectedEof
-                        | io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::BrokenPipe
-                ) =>
-        {
-            return Ok(IdleRelay::Retiring);
         }
         Err(error) => return Err(error),
     };
@@ -98,14 +90,19 @@ async fn poll(record: &HostedExecution, idle: bool) -> io::Result<IdleRelay> {
 }
 
 pub async fn end_relay(record: &HostedExecution, idle: bool) -> io::Result<IdleRelay> {
-    let mut relay = poll(record, idle).await?;
-    while relay == IdleRelay::Retiring {
-        tokio::time::sleep(POLL).await;
-        if matches!(poll(record, idle).await, Ok(IdleRelay::Sealed)) {
-            relay = IdleRelay::Sealed;
+    loop {
+        let relay = match poll(record, idle).await {
+            Err(error) if error.kind() != io::ErrorKind::TimedOut => {
+                tokio::time::sleep(POLL).await;
+                poll(record, idle).await?
+            }
+            relay => relay?,
+        };
+        if relay != IdleRelay::Retiring {
+            return Ok(relay);
         }
+        tokio::time::sleep(POLL).await;
     }
-    Ok(relay)
 }
 
 pub async fn leave_quiet(record: &HostedExecution) -> io::Result<bool> {
