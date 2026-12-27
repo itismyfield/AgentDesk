@@ -1,6 +1,6 @@
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use crate::services::agent_protocol::{CodexTurnError, NativeTerminalKind, StreamMessage};
-use crate::services::codex_tui::rollout_tail::following_source::{TailClock, tail_with_clock};
+use crate::services::codex_tui::rollout_tail::following_source::tail_with_clock;
 use crate::services::provider::{CancelToken, ProviderKind, ReadOutputResult};
 use serde_json::json;
 use std::cell::Cell;
@@ -58,21 +58,6 @@ pub(in crate::services::codex_tui::rollout_tail) fn append(path: &Path, bytes: &
     file.write_all(bytes.as_bytes()).unwrap();
 }
 
-struct RolloutClock {
-    elapsed: Cell<Duration>,
-}
-
-impl TailClock for RolloutClock {
-    fn sleep(&self, duration: Duration) {
-        let elapsed = self.elapsed.get() + duration;
-        assert!(
-            elapsed <= crate::test_support::wait::WAIT_CAP,
-            "tail did not finish"
-        );
-        self.elapsed.set(elapsed);
-    }
-}
-
 pub(in crate::services::codex_tui::rollout_tail) fn read_rollout(
     path: &Path,
     token: &Arc<CancelToken>,
@@ -87,17 +72,22 @@ fn read_rollout_from(
     token: &Arc<CancelToken>,
     mut pane_alive: impl FnMut(Duration, &Receiver<StreamMessage>) -> bool,
 ) -> (ReadOutputResult, Vec<StreamMessage>) {
-    let clock = RolloutClock {
-        elapsed: Cell::new(Duration::ZERO),
-    };
+    let elapsed = Cell::new(Duration::ZERO);
     let (tx, frames) = mpsc::channel();
     let result = tail_with_clock(
         (path, offset, Some("hosted-session".into())),
         &tx,
         Some(token.clone()),
-        || pane_alive(clock.elapsed.get(), &frames),
+        || pane_alive(elapsed.get(), &frames),
         None,
-        &clock,
+        |duration| {
+            let next = elapsed.get() + duration;
+            assert!(
+                next <= crate::test_support::wait::WAIT_CAP,
+                "tail did not finish"
+            );
+            elapsed.set(next);
+        },
     )
     .unwrap();
     (result, frames.try_iter().collect())
