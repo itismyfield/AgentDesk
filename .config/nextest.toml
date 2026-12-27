@@ -53,7 +53,7 @@ test(/_pg$/) & not (
         not test(/^services::discord::(router|runtime_bootstrap|dl_turn_finalizer_unix_test_host|commands|tui_prompt_relay|dl_turn_presence_test_host|dl_session_termination_test_host|dl_recovery_engine_unix_test_host)::/) &
         not test(/^ke_assembly_test_host::slot_reset_host_pg_tests::/)) |
     ((binary_id(=adk-engine) | binary_id(=adk-runtime) | binary_id(=adk-store)) &
-        not test(/discord|tui_o|hosted|herdr_core|tmux/))
+        not test(/discord|tui_o|hosted|session_host::hc::|tmux/))
 )
 '''
 test-group = "serial-pg-b"

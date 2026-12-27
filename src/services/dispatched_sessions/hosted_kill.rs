@@ -13,7 +13,7 @@ use crate::services::turn_cancel_finalizer::{
 use crate::services::turn_lifecycle::{TurnLifecycleTarget, cleanup_policy_observability_surface};
 use crate::services::turn_orchestrator::{Released, RetiredExclusion};
 
-pub(super) const HOSTED_TERMINATE: &str = "herdr-terminate";
+pub(super) const HOSTED_TERMINATE: &str = "hosted-terminate";
 
 pub(super) struct HostedKillEffects<R> {
     pub(super) failed: Option<String>,

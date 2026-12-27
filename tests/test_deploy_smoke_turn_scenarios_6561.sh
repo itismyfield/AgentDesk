@@ -74,7 +74,7 @@ row = {"cell": args.cell, "channel_id": args.channel_id, "run_id": run_id, "id":
 if args.filter == "E-35":
     row["durable_record_probe"] = {"status": "evaluated"}
 if mode == "rotation":
-    content = "세션을 초기화하지 못했어요: herdr clear refused: rotation_unsettled(59)"
+    content = "세션을 초기화하지 못했어요: session clear refused: rotation_unsettled(59)"
     row.update(status="fail", reason="assertion: text !clear refused by the server: " + content,
                marker_counts={m: (0 if m.endswith(":AFTER_CLEAR]") else 1) for m in counts},
                clear_refusal={"stage": "clear_ack", "after_id": "100", "reply": {
@@ -82,7 +82,7 @@ if mode == "rotation":
     status = "fail"
 if mode in {"e1_gap", "e1_other"}:
     row.update(status="fail", reason="RuntimeError: turn/start HTTP 422: " + json.dumps({
-        "status": "invalid_target", "error": "herdr turn refused: " + (
+        "status": "invalid_target", "error": "session turn refused: " + (
             "executor_not_wired" if mode == "e1_gap" else "other")}))
     status = "fail"
 row["assertions"] = []
@@ -389,7 +389,7 @@ hc_cells="$two_cells"
 root=$(run_case rotation 1000000000000047611 "$hc_cells" 0 FAKE_MODE_E_50=rotation)
 grep -q '^RC=1$' "$root/out" || fail_test "rotation: rc"
 grep -q '^COVERAGE=E-50=FAIL E-51=pass E-65=skipped$' "$root/out" || fail_test "rotation: coverage"
-grep -q '^FAIL: relay E-50 cell=claude-hc result=FAIL path=hc .*세션을 초기화하지 못했어요: herdr clear refused: rotation_unsettled(59)' "$root/evidence" \
+grep -q '^FAIL: relay E-50 cell=claude-hc result=FAIL path=hc .*세션을 초기화하지 못했어요: session clear refused: rotation_unsettled(59)' "$root/evidence" \
     || fail_test "rotation: refusal not reported as FAIL $(cat "$root/evidence")"
 grep -q 'relay E-50 cell=claude-hc result=FAIL' "$root/alert" || fail_test "rotation: no alert"
 root=$(run_case hc_pass 1000000000000047611 "$hc_cells" 0)

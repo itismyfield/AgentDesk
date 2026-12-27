@@ -637,21 +637,21 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 
 | 실행 | 진입점에서 마지막 효과까지 |
 |---|---|
-| `CoreExecution`: hc·rex Claude 채널의 이어지는 글 | `src/services/discord/router/message_handler/provider_dispatch.rs:325` → `src/services/session_host/hosted_turn_launch.rs:111` → `src/services/session_host/hosted_turn_launch.rs:520` → `src/services/session_host/registry.rs:574` → hc `terminal.send` `src/services/session_host/herdr_core/host.rs:115`, rex `block.event`와 `send-key enter` `src/services/session_host/rex/host.rs:190` |
+| `CoreExecution`: hc·rex Claude 채널의 이어지는 글 | `src/services/discord/router/message_handler/provider_dispatch.rs:325` → `src/services/session_host/hosted_turn_launch.rs:111` → `src/services/session_host/hosted_turn_launch.rs:520` → `src/services/session_host/registry.rs:574` → hc `terminal.send` `src/services/session_host/hc/host.rs:115`, rex `block.event`와 `send-key enter` `src/services/session_host/rex/host.rs:190` |
 | `HerdrTarget`: Herdr 채널의 `/stop` | `src/services/discord/turn_stop/judged_stop.rs:217` → `src/services/discord/turn_stop/codex_stop_delivery.rs:401` → `src/services/discord/turn_stop/codex_stop_delivery.rs:683` → `src/services/discord/turn_stop/codex_stop_delivery.rs:899` → `src/services/session_host/hosted_run.rs:70` → Escape `PaneSendKeys` `src/services/session_host/herdr_gate.rs:655` |
 
 ### 2. 호스트마다 마지막에 보내는 것
 
 | 효과 | hc | rex | Herdr |
 |---|---|---|---|
-| 생성 | `terminal.run` `src/services/session_host/herdr_core/host.rs:79` | `session.create` `src/services/session_host/rex/host.rs:78` | `WorkspaceCreate`·`TabCreate` `src/services/session_host/herdr/launch_host/placement.rs:57`, 명령은 `PaneSendInput` `src/services/session_host/herdr/launch_host.rs:731` |
-| 만든 것 다시 찾기 | 라벨 `terminal.list` `src/services/session_host/herdr_core/host.rs:97` | `session.list`·`session.view`의 블록 라벨 `src/services/session_host/rex/host.rs:146` | 판의 표식을 훑는다 `src/services/herdr_launch/unplaced.rs:268` |
-| 입력 | `terminal.send` `src/services/session_host/herdr_core/host.rs:109` | `block.event` 붙여넣기 뒤 Enter `src/services/session_host/rex/host.rs:175` | `PaneSendText`·`PaneSendKeys` `src/services/session_host/submit.rs:18` |
-| 중단 | `terminal.interrupt`. 멈춤·종료·아직 도는 중을 답한다 `src/services/session_host/herdr_core/host.rs:141` | Escape 키. 늘 `SentUnverified` `src/services/session_host/rex/host.rs:209` | Escape 키 `src/services/session_host/herdr_gate.rs:659` |
-| 종료 | `terminal.kill` 뒤 `terminal.rm` `src/services/session_host/herdr_core/host.rs:165` | `session.destroy` `src/services/session_host/rex/host.rs:220` | `PaneClose` `src/services/session_host/termination.rs:10` |
-| 관찰: 생존·PID·작업 폴더 | `terminal.get` `src/services/session_host/herdr_core/host.rs:56` | `terminal.process` `src/services/session_host/rex/host.rs:66` | `SessionSnapshot`·`PaneProcessInfo` `src/services/session_host/herdr_gate.rs:919` |
-| 관찰: 일하는 중·승인 대기 | `terminal.get`의 상태 `src/services/session_host/herdr_core/host.rs:194` | `program_status` `src/services/session_host/rex/host.rs:254` | 창 제목 `src/services/session_host/herdr_gate.rs:699` |
-| 관찰: 이벤트 | 구독 `src/services/session_host/herdr_core/host.rs:207` | 구독 `src/services/session_host/rex/host.rs:289` | 없음 |
+| 생성 | `terminal.run` `src/services/session_host/hc/host.rs:79` | `session.create` `src/services/session_host/rex/host.rs:78` | `WorkspaceCreate`·`TabCreate` `src/services/session_host/herdr/launch_host/placement.rs:57`, 명령은 `PaneSendInput` `src/services/session_host/herdr/launch_host.rs:731` |
+| 만든 것 다시 찾기 | 라벨 `terminal.list` `src/services/session_host/hc/host.rs:97` | `session.list`·`session.view`의 블록 라벨 `src/services/session_host/rex/host.rs:146` | 판의 표식을 훑는다 `src/services/herdr_launch/unplaced.rs:268` |
+| 입력 | `terminal.send` `src/services/session_host/hc/host.rs:109` | `block.event` 붙여넣기 뒤 Enter `src/services/session_host/rex/host.rs:175` | `PaneSendText`·`PaneSendKeys` `src/services/session_host/submit.rs:18` |
+| 중단 | `terminal.interrupt`. 멈춤·종료·아직 도는 중을 답한다 `src/services/session_host/hc/host.rs:141` | Escape 키. 늘 `SentUnverified` `src/services/session_host/rex/host.rs:209` | Escape 키 `src/services/session_host/herdr_gate.rs:659` |
+| 종료 | `terminal.kill` 뒤 `terminal.rm` `src/services/session_host/hc/host.rs:165` | `session.destroy` `src/services/session_host/rex/host.rs:220` | `PaneClose` `src/services/session_host/termination.rs:10` |
+| 관찰: 생존·PID·작업 폴더 | `terminal.get` `src/services/session_host/hc/host.rs:56` | `terminal.process` `src/services/session_host/rex/host.rs:66` | `SessionSnapshot`·`PaneProcessInfo` `src/services/session_host/herdr_gate.rs:919` |
+| 관찰: 일하는 중·승인 대기 | `terminal.get`의 상태 `src/services/session_host/hc/host.rs:194` | `program_status` `src/services/session_host/rex/host.rs:254` | 창 제목 `src/services/session_host/herdr_gate.rs:699` |
+| 관찰: 이벤트 | 구독 `src/services/session_host/hc/host.rs:207` | 구독 `src/services/session_host/rex/host.rs:289` | 없음 |
 | 관찰: 이어 열 명령 | 없음(`Unsupported`) | `program_resume_records` `src/services/session_host/rex/host.rs:266` | 없음(`Unsupported`) |
 | 관찰: 화면 | 없음(`Unsupported`) | 없음(`Unsupported`) | `PaneRead` `src/services/session_host/herdr_host.rs:117` |
 
@@ -670,7 +670,7 @@ hc·rex 칸은 모두 통과다. Herdr 칸은 통과라고 적은 것 말고는 
 | C3 자리를 못 찾은 생성 회수 | 다음 턴(C1·C2), 재시작 복구 `src/services/discord/recovery_engine/herdr_reader.rs:207` | `src/services/session_host/hosted_turn_launch.rs:365` → `src/services/session_host/hosted_turn_launch.rs:385` | `src/services/claude/herdr_turn/pending.rs:106`, `src/services/codex/herdr_turn.rs:543`, `src/services/discord/recovery_engine/herdr_reader.rs:443` → `src/services/herdr_launch/unplaced.rs:268` | C1·C2와 함께 / 생성 키로 다시 찾는 `find_by_idempotency_key`, `src/services/herdr_launch/unplaced.rs:34` |
 | C4 agy 중계 프로세스 | `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:237` → `src/services/tui_o/writer/agy_delivery/producer.rs:392` | 해당 없음. agy 채널은 `/terminal`을 거절한다 `src/services/session_host/terminal_switch.rs:121` | `src/services/tui_o/writer/agy_delivery/producer.rs:664` → `launch_as`(C1과 같음) | agy 중계를 Herdr 없이 띄우기로 정한 뒤. 지금 그 결정이 없다 / ACP 중계 자체(`src/services/agy_acp/relay/`)는 호스트 효과가 아니므로 남는다 |
 | C5 외부 세션 입양 | `src/server/routes/herdr_terminate.rs:236` → `src/services/discord/external_adopt.rs`, 부팅 `src/services/discord/runtime_bootstrap/owner_execution.rs:157` | 찾기 `src/services/session_host/herdr/external_probe.rs:200` → 증거 읽기 `src/services/session_host/registry.rs:409`, 연결과 부팅 `src/services/session_host/registry.rs:728`. Claude만 된다. Codex는 거절한다 `src/services/session_host/herdr/external_probe.rs:140` | 찾기 `src/services/session_host/herdr/external_probe.rs:168`(어댑터 안) → 승인 저장 `src/services/discord/external_adopt.rs` → 연결과 부팅 `src/services/session_host/registry.rs:730` | 묶어 둔 Herdr 세션이 모두 풀리고 Codex도 hc·rex에서 묶을 수 있게 된 뒤(#11414) / 입양 기록 `adopt_external_pg`, `src/services/session_host/adopted.rs` |
-| C6 서버 띄우기·정책 확인 | 입력 보류 확인 `src/services/discord/recovery_engine/herdr_server_replaced.rs:447`, 회수 `src/services/discord/recovery_engine/herdr_server_replaced.rs:308` | hc는 소켓이 없으면 `hc ls`로 깨운다 `src/services/session_host/herdr_core/transport.rs:58`. rex는 스스로 띄우지 않는다 `src/services/session_host/rex/cli.rs:64` | `src/services/discord/recovery_engine/herdr_server_replaced.rs:232`, `src/services/discord/recovery_engine/herdr_server_replaced.rs:100` | Herdr 실행 행이 하나도 남지 않은 뒤 / 없음 |
+| C6 서버 띄우기·정책 확인 | 입력 보류 확인 `src/services/discord/recovery_engine/herdr_server_replaced.rs:447`, 회수 `src/services/discord/recovery_engine/herdr_server_replaced.rs:308` | hc는 소켓이 없으면 `hc ls`로 깨운다 `src/services/session_host/hc/transport.rs:58`. rex는 스스로 띄우지 않는다 `src/services/session_host/rex/cli.rs:64` | `src/services/discord/recovery_engine/herdr_server_replaced.rs:232`, `src/services/discord/recovery_engine/herdr_server_replaced.rs:100` | Herdr 실행 행이 하나도 남지 않은 뒤 / 없음 |
 
 #### 입력
 
