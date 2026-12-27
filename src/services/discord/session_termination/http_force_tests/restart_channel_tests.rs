@@ -209,7 +209,6 @@ fn restart_common_retires_disconnects_keeps_selector_and_wakes_owner_pg() {
     ) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         seed_selector(&node).await;
@@ -622,7 +621,6 @@ fn restart_common_cancelled_request_still_caches_its_completed_operation_pg() {
     ) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         seed_selector(&node).await;
@@ -667,7 +665,6 @@ fn restart_common_full_queue_still_terminates_and_preserves_waiting_originals_pg
     ) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         use crate::services::discord::queue_io::input_owner::admission::{
             Admission, AdmissionTicket, admit,
@@ -900,7 +897,6 @@ fn restart_common_commits_the_greeting_before_the_close_and_answers_a_replay_fro
     ) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         seed_selector(&node).await;
@@ -969,7 +965,6 @@ fn restart_common_failed_close_answers_first_then_withdraws_its_greeting_pg() {
     ) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         seed_selector(&node).await;
@@ -1037,7 +1032,6 @@ fn restart_seed_left_before_the_close_is_refused_at_boot_and_never_reaches_the_l
     ) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         seed_selector(&node).await;
@@ -1360,7 +1354,6 @@ fn restart_common_retired_clear_before_seed_admission_leaves_no_successor_pg() {
     ) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     crate::services::platform::shell::with_hostname_for_test(hosted::NODE, || {
         runtime.block_on(clear_before_seed(&rig, false, None));
     });
@@ -1374,7 +1367,6 @@ fn restart_common_clear_keeps_the_gate_until_seed_withdrawal_is_confirmed_pg() {
     ) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     crate::services::platform::shell::with_hostname_for_test(hosted::NODE, || {
         for fault in [Step::CreateTemp, Step::ParentSync] {
             runtime.block_on(clear_before_seed(&rig, false, Some(fault)));
@@ -1389,7 +1381,6 @@ fn restart_seed_left_after_the_retirement_detaches_its_captured_dispatch_at_boot
     ) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind(&rig, hosted::HostedState::Retired, Some(DISPATCH)).await;
         seed_selector(&node).await;
@@ -1435,7 +1426,6 @@ fn restart_seed_never_joins_a_live_execution_it_was_not_queued_against_pg() {
     ) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         node.sql("UPDATE sessions SET status='idle', active_dispatch_id=NULL, last_heartbeat=NULL WHERE session_key=$1 AND $2::TEXT IS NULL", None).await;
@@ -1993,7 +1983,6 @@ fn restart_closes_a_rowless_active_hosted_turn_pg() {
     else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         seed_selector(&node).await;
@@ -2078,8 +2067,7 @@ fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
     let Some((rig, runtime)) = rig_child(name) else {
         return;
     };
-    let guard = crate::config::TestRuntimeRootGuard::new();
-    let root = guard.path().canonicalize().unwrap();
+    let root = crate::config::runtime_root().unwrap().canonicalize().unwrap();
     runtime.block_on(async {
         let provider = ProviderKind::Codex;
         let state = hosted::HostedState::Bound;
@@ -2445,8 +2433,7 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fai
     let Some((rig, runtime)) = rig_child(test) else {
         return;
     };
-    let guard = crate::config::TestRuntimeRootGuard::new();
-    let root = guard.path().canonicalize().unwrap();
+    let root = crate::config::runtime_root().unwrap().canonicalize().unwrap();
     runtime.block_on(async {
         let node = Node::bind_for(&rig, Some(hosted::HostedState::Bound), None, &provider).await;
         install_owner(&node).await;
