@@ -105,7 +105,7 @@ impl Edits {
             return false;
         }
         let minimal = row.meta.minimal;
-        if matches!(change, ReplChange::Inner(..) | ReplChange::Settled(_)) {
+        if !matches!(change, ReplChange::Error(_) | ReplChange::Dispatch(_)) {
             if row.status != '?' && !row.accepts_inner() {
                 self.calls.remove(id);
             }
