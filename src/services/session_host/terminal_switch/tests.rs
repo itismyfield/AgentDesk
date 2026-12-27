@@ -623,10 +623,7 @@ async fn keeps_its_conversation(provider: ProviderKind, first: u64) {
             channel += 1;
             let case = format!("{provider:?} under {parent:?}, officially={officially}");
             let mut rig = Rig::open(HostKind::Rex, provider.clone(), channel, parent).await;
-            let _store = crate::services::hosted_launch::o_store_for_test(
-                std::path::Path::new(&crate::config::runtime_root().unwrap()),
-                &[channel],
-            );
+            let _writer = rig.ready_writer();
             rig.answers();
             let mut conversation = id.to_owned();
             if !officially {
@@ -644,7 +641,6 @@ async fn keeps_its_conversation(provider: ProviderKind, first: u64) {
             let prompt = std::mem::take(&mut rig.prompt);
             assert_eq!(rig.turn(), Ok(()), "{case}: opening");
             assert_eq!(mode(channel), Ok(Mode::Tui), "{case}");
-            assert_eq!(switch_mode(channel), None, "{case}");
             if provider == ProviderKind::Codex {
                 rig.notes_settings(&conversation);
             }
@@ -652,6 +648,7 @@ async fn keeps_its_conversation(provider: ProviderKind, first: u64) {
             for input in 1..=2 {
                 assert_eq!(rig.turn(), Ok(()), "{case}: input {input}");
                 assert_eq!(rig.conversation(), conversation, "{case}: input {input}");
+                assert_eq!(switch_mode(channel), None, "{case}: input {input}");
             }
 
             let moving = changing(&rig, Mode::Stream, None, unopened()).await;

@@ -518,11 +518,8 @@ fn interrupted_binding_publication_recovers_the_whole_clear_or_rebind() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn official_range_excludes_only_its_own_records() {
-    use crate::services::session_host::terminal_choice::{Range, install_ranges};
-
-    let message = |provider, role: &str, id: &str, text: &str| match (provider, role) {
+fn message(provider: ShadowProvider, role: &str, id: &str, text: &str) -> Vec<u8> {
+    match (provider, role) {
         (ShadowProvider::Claude, "assistant") => row(id, text),
         (ShadowProvider::Claude, _) => codex_line(serde_json::json!({
             "type": "user", "uuid": id, "timestamp": Utc::now().to_rfc3339(),
@@ -531,7 +528,78 @@ async fn official_range_excludes_only_its_own_records() {
             "timestamp": Utc::now().to_rfc3339(), "payload": {
             "type": "message", "role": role, "id": id,
             "content": [{"type": "output_text", "text": text}]}})),
+    }
+}
+
+async fn first_bind_after_official(channel: u64, provider: ShadowProvider, unread: bool) {
+    use crate::services::session_host::terminal_choice::{Range, install_ranges};
+    use crate::services::tui_o::writer::test_support::switched_over_with_session;
+
+    let (harness, _, before) = switched_over_with_session(channel, "s0", b"");
+    harness.gate.acquired();
+    let path = harness._runtime.path().join("official.jsonl");
+    let (mut body, mut ranges) = (Vec::new(), Vec::new());
+    for (id, official) in [("m1", true), ("m2", false), ("m3", true)] {
+        let from = body.len() as u64;
+        let text = if official { "official" } else { "on screen" };
+        body.extend(message(provider, "assistant", id, text));
+        std::fs::write(&path, &body).unwrap();
+        if official {
+            ranges.push(Range {
+                conversation: "s1".into(),
+                file: Some(path.canonicalize().unwrap()),
+                from,
+                to: Some(body.len() as u64),
+            });
+        }
+    }
+    install_ranges(channel, ranges);
+    let source = source_id_for("s1", &path).unwrap();
+    let bindings = Arc::new(FakeBindings::new());
+    let bind = |seq, old: Option<&SourceId>, new: &SourceId, cause| {
+        let mut event = bound(seq, old, BindingTarget::Source(new.clone()), cause, None);
+        (event.channel_id, event.provider) = (channel, provider);
+        bindings.commit(event);
     };
+    if unread {
+        bind(1, None, &source, BindingCause::Startup);
+        bind(2, Some(&source), &before, BindingCause::Clear);
+    } else {
+        bind(1, None, &before, BindingCause::Startup);
+    }
+    let (stop, task) = spawn_with(harness.writer(), provider, bindings.clone());
+    polls(3).await;
+    let seq = if unread { 3 } else { 2 };
+    bind(seq, Some(&before), &source, BindingCause::Resume);
+    polls(20).await;
+    halt(stop, task).await;
+    install_ranges(channel, Vec::new());
+    if unread {
+        let pending = WriterAlarm::BoundaryPending { source };
+        assert_eq!(harness.alarms.taken(), [pending], "{provider:?}");
+        assert_eq!(harness.port.posts(), Vec::<String>::new(), "{provider:?}");
+    } else {
+        assert_eq!(harness.alarms.taken(), [], "{provider:?}");
+        assert_eq!(harness.port.posts(), ["on screen"], "{provider:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_bind_posts_the_screen_answer_between_two_official_ranges() {
+    first_bind_after_official(88340011, ShadowProvider::Claude, false).await;
+    first_bind_after_official(88340012, ShadowProvider::Codex, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unread_past_bind_still_alarms_after_official_ranges() {
+    first_bind_after_official(88340013, ShadowProvider::Claude, true).await;
+    first_bind_after_official(88340014, ShadowProvider::Codex, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn official_range_excludes_only_its_own_records() {
+    use crate::services::session_host::terminal_choice::{Range, install_ranges};
+
     for provider in [ShadowProvider::Claude, ShadowProvider::Codex] {
         let (harness, path, source, bindings) = started(b"");
         let (stop, task) = spawn_with(harness.writer(), provider, bindings.clone());
