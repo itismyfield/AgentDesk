@@ -5,16 +5,14 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
-use poise::serenity_prelude::ChannelId;
 use serde::{Deserialize, Serialize};
 
-use crate::app_state::AppState;
 use crate::db::agents::{
     AgentChannelBindings, load_agent_channel_bindings_pg, load_all_agent_channel_bindings_pg,
 };
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::services::agents::delegation::{self, DelegationRow, channel_owner};
-use crate::services::channel_roles::config_projection::known_thread_parent;
+use crate::services::agents::delegation::{self, DelegationRow};
+use crate::services::channel_roles::config_projection::channel_owner;
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::routines::store::{AutomationRow, RoutineRequester};
 use crate::services::routines::{RoutineStore, builtin_check};
@@ -145,6 +143,7 @@ pub(crate) struct Automations {
     pub(crate) store: RoutineStore,
     pub(crate) registry: Option<Arc<dyn LiveInputs>>,
     pub(crate) nodes: ForwardCallerContext,
+    pub(crate) thread_parent: fn(u64) -> Option<u64>,
 }
 
 fn actions(live: bool) -> &'static [&'static str] {
@@ -251,19 +250,6 @@ pub(crate) fn forbidden(reason: &str) -> AppError {
 }
 
 impl Automations {
-    pub(crate) fn new<R: LiveInputs + 'static>(state: &AppState<R>) -> AppResult<Self> {
-        let registry = state.health_registry.clone();
-        Ok(Self {
-            store: RoutineStore::new_with_timezone_and_checkpoint_limit(
-                Arc::new(state.require_pg_pool()?.clone()),
-                state.config.routines.default_timezone.clone(),
-                state.config.routines.max_checkpoint_bytes,
-            ),
-            registry: registry.map(|registry| registry as Arc<dyn LiveInputs>),
-            nodes: ForwardCallerContext::from(state),
-        })
-    }
-
     pub(crate) async fn routine_requester(
         &self,
         agent: &str,
@@ -276,7 +262,7 @@ impl Automations {
             .collect();
         let channel = resolved(channel).filter(|id| *id != 0);
         let channel = channel.filter(|id| {
-            let parent = known_thread_parent(ChannelId::new(*id));
+            let parent = (self.thread_parent)(*id);
             owned.contains(id) || parent.is_some_and(|parent| owned.contains(&parent))
         });
         let channel = channel.ok_or_else(|| forbidden("requester_channel_not_of_agent"))?;
@@ -414,9 +400,8 @@ impl Automations {
         };
         let channel = item.channel_id.as_ref().and_then(|id| id.parse().ok());
         let owner = channel.filter(|id| *id != 0).and_then(|id: u64| {
-            let channel = ChannelId::new(id);
-            let parent = known_thread_parent(channel).map(ChannelId::new);
-            channel_owner(Some(&self.nodes.config), channel, parent)
+            let parent = (self.thread_parent)(id);
+            channel_owner(Some(&self.nodes.config), id, parent)
         });
         item.requested_by(user) || owner.is_some_and(|owner| owner.to_string() == *user)
     }

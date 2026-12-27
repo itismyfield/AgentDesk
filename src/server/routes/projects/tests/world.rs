@@ -574,6 +574,7 @@ impl World {
             let pool = pool.unwrap();
             let woken = || subscribe(&pool, Topic::ProjectEngine).into_stream();
             let engine = Engine {
+                agent_ports: crate::server::worker_registry::project_agent_ports(),
                 close_decision: crate::services::discord::decisions::project::conclude,
                 pool: pool.clone(),
                 node: node.clone(),
