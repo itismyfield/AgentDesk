@@ -5400,6 +5400,37 @@ async fn parked_timer_reservation_retries_the_claimed_nonce_without_taking_new_i
     assert_eq!(restored[0].lease, timer);
 }
 
+pub(crate) async fn restarted_footer(
+    root: &std::path::Path,
+    launch: &crate::services::agy_acp::relay::launch::RelayLaunch,
+    request: crate::services::agy_acp::relay::launch::RecordedRequest<'_>,
+    observer: &mut impl crate::services::agy_acp::relay::launch::RecordedObserver,
+) -> String {
+    let (gate, key) = (OwnershipGate::default(), request.key);
+    let (epoch, channel) = (gate.acquired(), key.destination.get());
+    let lease = TurnLease {
+        key,
+        revision: NonZeroU64::MIN,
+    };
+    let source = (launch.header().execution_nonce, &[][..], None);
+    drop(LiveReplay::reserve_recorded(root, &gate, epoch, lease, source, None).unwrap());
+    crate::services::agy_acp::relay::launch::prompt_recorded(
+        launch,
+        request,
+        (&gate, epoch),
+        observer,
+    )
+    .await
+    .unwrap();
+    gate.acquired();
+    record_custody_scan(root, [channel]);
+    let (relay, wire) = ((launch.dir(), launch.header(), None, None), Wire::default());
+    let recovered = recover_custody(root, channel, relay, &gate, &wire, &Delivery, &Settled);
+    assert!(recovered.await.unwrap());
+    let messages = wire.messages.lock().unwrap();
+    messages.last().unwrap().content.clone()
+}
+
 pub(crate) async fn check_timer_settlement(
     root: &std::path::Path,
     prompt: &crate::services::agy_acp::relay::output::RecordedPrompt,

@@ -937,7 +937,7 @@ mod agy_delivery_tests;
 pub(crate) mod recovery_tests {
     use super::*;
     pub(crate) use agy_delivery_tests::{
-        Delivery, Settled, Wire, check_timer_settlement, contents,
+        Delivery, Settled, Wire, check_timer_settlement, contents, restarted_footer,
     };
 
     pub(crate) fn share(wire: &Wire) -> Wire {
