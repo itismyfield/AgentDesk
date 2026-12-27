@@ -73,5 +73,7 @@ pub(in crate::services::discord) async fn settle_rowless(
     finalize::settle(shared, provider, key, token).await
 }
 
+#[cfg(all(test, unix))]
+mod native_input_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
