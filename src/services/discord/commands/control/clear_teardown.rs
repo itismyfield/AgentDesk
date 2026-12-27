@@ -182,8 +182,8 @@ pub(super) async fn settle_relay_before_clear(
     channel: serenity::ChannelId,
     deadline: tokio::time::Instant,
 ) -> Result<(), String> {
+    use crate::services::discord::agy_delivery::wait_for_channel_writers;
     use crate::services::discord::turn_stop::ChannelStop;
-    use crate::services::tui_o::writer::agy_delivery::wait_for_channel_writers;
     if let Ok(Some(stop)) = ChannelStop::judge(shared, provider, channel, None).await
         && !stop.refused()
         && !stop.token().is_completion_cleanup()
@@ -203,7 +203,7 @@ pub(super) async fn close_agy_journal(
     execution: Option<&str>,
 ) -> Result<(), String> {
     use crate::services::agy_acp::dialect::Dialect;
-    use crate::services::tui_o::{cutover, writer::agy_delivery};
+    use crate::services::{discord::agy_delivery, tui_o::cutover};
     if Dialect::named(provider.as_str()).is_none() {
         return Ok(());
     }
@@ -348,7 +348,7 @@ pub(super) async fn end_hosted(
         _ => return unconfirmed(report),
     };
     if parent.is_none() && (record.direct || record.state == HostedState::Retired) {
-        use crate::services::tui_o::writer::agy_delivery;
+        use crate::services::discord::agy_delivery;
         use crate::services::turn_host::expected_owner;
         if record.direct
             && expected_owner(provider, channel, Some(key)).as_ref() != Some(&record.owner)
@@ -475,7 +475,7 @@ pub(super) async fn stop_released_turn(
     let Some(token) = token else {
         return true;
     };
-    let target = StopTarget::for_token(provider, &token);
+    let target = StopTarget::for_token(&token);
     #[cfg(unix)]
     let hosted = {
         use super::super::super::turn_stop::{hosted_marked, stop_host::StopRefusal};

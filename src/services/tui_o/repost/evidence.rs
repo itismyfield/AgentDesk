@@ -5,7 +5,7 @@ use crate::services::tui_o::payload::{echo_text, payload_sha256};
 use crate::services::tui_o::repost::o_piece_attempts::AttemptRow;
 use crate::services::tui_o::repost::o_piece_delivery::{DeliveryRow, PieceKey};
 
-pub(crate) const MATCHER_VERSION: i32 = 3;
+pub const MATCHER_VERSION: i32 = 3;
 pub const FIRST_PASS_AFTER: Duration = Duration::from_secs(10);
 pub const SECOND_PASS_AFTER: Duration = Duration::from_secs(20);
 
@@ -20,15 +20,15 @@ pub struct RunScope {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EvidenceScope {
     pub key: PieceKey,
-    pub(crate) payload_sha256: String,
-    pub(crate) echo_sha256: String,
+    pub payload_sha256: String,
+    pub echo_sha256: String,
     pub sender_id: u64,
-    pub(crate) identity_version: i32,
-    pub(crate) split_version: i32,
-    pub(crate) matcher_version: i32,
-    pub(crate) row_revision: i64,
-    pub(crate) checked_slots: Vec<u8>,
-    pub(crate) original_anchor: u64,
+    pub identity_version: i32,
+    pub split_version: i32,
+    pub matcher_version: i32,
+    pub row_revision: i64,
+    pub checked_slots: Vec<u8>,
+    pub original_anchor: u64,
     pub run: RunScope,
 }
 

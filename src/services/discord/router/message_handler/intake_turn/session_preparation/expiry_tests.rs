@@ -535,12 +535,12 @@ fn agy_transcript(home: &std::path::Path, id: &str) -> std::path::PathBuf {
 async fn an_expired_direct_stream_is_not_resumed_in_interactive_mode_pg() -> anyhow::Result<()> {
     use super::{ChannelId, ExpiryTarget, ProviderKind, expire_before_resume};
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::services::discord::agy_delivery::recorded_resume_selector;
     use crate::services::discord::runtime_store::channel_prefs::{
         change_surface, restore_direct_mode,
     };
     use crate::services::discord::{adk_session, make_shared_data_for_tests_with_storage};
     use crate::services::session_host::terminal_choice::Mode;
-    use crate::services::tui_o::writer::agy_delivery::recorded_resume_selector;
     use crate::services::turn_host::{ExecutionMode, expected_owner};
     use std::time::{Duration, SystemTime};
 
@@ -628,10 +628,10 @@ async fn an_expired_direct_stream_is_not_resumed_in_interactive_mode_pg() -> any
 async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow::Result<()> {
     use super::{EXPIRED, ExpiryTarget, Selection, expire_before_resume, for_channel};
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::services::discord::agy_delivery::recorded_resume_selector;
     use crate::services::discord::{adk_session, make_shared_data_for_tests_with_storage};
     use crate::services::provider::ProviderKind;
     use crate::services::tui_input::human_frame::history::v2::transcript_evidence::MAX_IDLE;
-    use crate::services::tui_o::writer::agy_delivery::recorded_resume_selector;
     use poise::serenity_prelude::ChannelId;
     use std::time::{Duration, SystemTime};
 

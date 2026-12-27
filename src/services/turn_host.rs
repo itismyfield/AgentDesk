@@ -137,7 +137,7 @@ fn hosted_trace(row: &RowRead) -> Option<Option<HostedState>> {
     }
 }
 
-pub(crate) async fn read_row(pool: Option<&PgPool>, session_key: Option<&str>) -> RowRead {
+pub async fn read_row(pool: Option<&PgPool>, session_key: Option<&str>) -> RowRead {
     let pool = pool.filter(|pool| !pool.is_closed()).ok_or("no database")?;
     let Some(session_key) = session_key else {
         return Ok(None);

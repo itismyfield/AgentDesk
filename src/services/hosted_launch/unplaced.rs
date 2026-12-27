@@ -38,7 +38,7 @@ impl Drop for LaunchInFlight {
     }
 }
 
-pub(crate) fn quiet_since(nonce: &str, created: SystemTime, quiet: Duration) -> Result<(), String> {
+pub fn quiet_since(nonce: &str, created: SystemTime, quiet: Duration) -> Result<(), String> {
     let since = match in_flight().get(nonce) {
         Some(None) => return Err("launch in flight".into()),
         Some(Some(ended)) => *ended,
@@ -51,8 +51,8 @@ pub(crate) fn quiet_since(nonce: &str, created: SystemTime, quiet: Duration) -> 
     Ok(())
 }
 
-pub(crate) type BorrowedLease<'a> = &'a UnplacedLease;
-pub(crate) type OwnedLease = UnplacedLease;
+pub type BorrowedLease<'a> = &'a UnplacedLease;
+pub type OwnedLease = UnplacedLease;
 
 pub fn quiet() -> Duration {
     #[cfg(any(test, feature = "test-support"))]

@@ -15,7 +15,7 @@ use crate::services::agy_acp::relay::launch::RelayLaunch;
 use crate::services::session_host::{HostLiveness, registry};
 use crate::services::tui_o::ownership::OwnershipGate;
 
-pub(crate) fn launch(
+pub fn launch(
     pool: &PgPool,
     relay: Arc<RelayLaunch>,
     (gate, epoch): (&OwnershipGate, u64),
@@ -67,7 +67,7 @@ async fn record_process(
     }
 }
 
-pub(crate) async fn settle(
+pub async fn settle(
     pool: &PgPool,
     record: &HostedExecution,
     quiet: Result<(), String>,
