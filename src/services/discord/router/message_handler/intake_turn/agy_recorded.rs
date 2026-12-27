@@ -316,6 +316,7 @@ impl Candidate {
             (
                 input.model.map(str::to_owned),
                 input.effort.map(str::to_owned),
+                None,
                 compact_percent,
             ),
             input.cwd.to_owned(),
@@ -324,13 +325,13 @@ impl Candidate {
         let request = tokio::task::spawn_blocking(move || {
             crate::services::platform::with_provider_execution_context(context, || {
                 ProviderTurnRequest::for_discord_turn(
+                    (ProviderKind::Antigravity, Some(channel)),
                     prompt,
                     system,
                     tools,
                     launch_options,
                     cwd.into(),
                     Duration::from_secs(300),
-                    Some(channel),
                 )
             })
         })
@@ -493,7 +494,9 @@ impl Start {
 fn recorded_failure(failure: ProduceFailure) -> SetupError {
     match failure {
         ProduceFailure::TimerWoken => SetupError::TimerWoken,
-        ProduceFailure::Unsent(reason) | ProduceFailure::Held(reason) => SetupError::Failed(reason),
+        ProduceFailure::Unsent(reason)
+        | ProduceFailure::Refused(reason)
+        | ProduceFailure::Held(reason) => SetupError::Failed(reason),
     }
 }
 
@@ -4191,13 +4194,13 @@ mod tests {
         )
         .unwrap();
         let request = ProviderTurnRequest::for_discord_turn(
+            (ProviderKind::Antigravity, Some(channel.get())),
             state.user_text.clone(),
             None,
             ToolPolicy::default(),
-            (None, None, None),
+            Default::default(),
             root.into(),
             Duration::from_secs(1),
-            Some(channel.get()),
         )
         .unwrap();
         let handoff = Handoff {

@@ -706,6 +706,11 @@ impl<'a> LiveReplay<'a> {
     }
 
     pub(super) fn seal_unsent(&mut self, cause: FailureCause) -> Result<Plan, Error> {
+        let provider = crate::services::provider::ProviderKind::Antigravity;
+        self.seal_refused(&failure_notice(&provider, cause, None))
+    }
+
+    pub(super) fn seal_refused(&mut self, notice: &str) -> Result<Plan, Error> {
         if self.journal.state().sealed() {
             let plan = self.journal.state().restore_plan()?;
             if plan.last_seq != 0 {
@@ -716,12 +721,7 @@ impl<'a> LiveReplay<'a> {
         if self.slots() != 0 {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
-        let provider = crate::services::provider::ProviderKind::Antigravity;
-        let footer = format!(
-            "{}\n{}",
-            render(Outcome::Failed, Footer::default()),
-            failure_notice(&provider, cause, None)
-        );
+        let footer = format!("{}\n{notice}", render(Outcome::Failed, Footer::default()));
         self.save_seal(0, Terminal::Failed, footer, Vec::new(), None)
     }
 

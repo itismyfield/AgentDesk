@@ -4602,6 +4602,7 @@ IFS= read -r stop
                              reattach: bool,
                              budget: Duration| {
             let request = ProviderTurnRequest::for_discord_turn(
+                (ProviderKind::Antigravity, Some(channel)),
                 if selector.is_some() {
                     "followup"
                 } else {
@@ -4610,10 +4611,9 @@ IFS= read -r stop
                 .into(),
                 None,
                 ToolPolicy::default(),
-                (None, None, None),
+                Default::default(),
                 root.into(),
                 budget,
-                Some(channel),
             )
             .unwrap();
             let transcript = TranscriptSource {

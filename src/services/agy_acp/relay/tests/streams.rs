@@ -197,6 +197,7 @@ impl Stream {
             system: None,
             model: None,
             effort: None,
+            fast: None,
             resume: Some(self.agent.session()),
             cancel: None,
             budget: WAIT_CAP,
@@ -530,6 +531,101 @@ async fn missing_session_opens_a_new_conversation_and_active_writer_holds_the_fr
             })
             .await;
         }
+    }
+}
+
+#[tokio::test]
+async fn adapter_options_follow_advertised_capabilities() {
+    let select = |id: &str, current: &str, values: &[&str]| {
+        let options: Vec<_> = values.iter().map(|value| json!({"value": value})).collect();
+        json!({"id": id, "type": "select", "currentValue": current, "options": options})
+    };
+    let claude = |levels: &[&str]| {
+        vec![
+            select("effort", "default", levels),
+            select("ultracode", "off", &["on", "off"]),
+            select("fast", "off", &["on", "off"]),
+        ]
+    };
+    let codex = vec![
+        select("reasoning_effort", "medium", &["medium", "high"]),
+        select("fast-mode", "off", &["off", "fast", "ultrafast"]),
+    ];
+    let levels = ["default", "low", "high"];
+    for (dialect, offered, effort, written, refused) in [
+        (
+            Dialect::Claude,
+            claude(&levels),
+            "ultra",
+            vec![("ultracode", "on"), ("fast", "on")],
+            false,
+        ),
+        (
+            Dialect::Claude,
+            claude(&levels),
+            "max",
+            vec![("fast", "on")],
+            false,
+        ),
+        (Dialect::Claude, Vec::new(), "high", Vec::new(), false),
+        (
+            Dialect::Codex,
+            codex,
+            "high",
+            vec![("reasoning_effort", "high"), ("fast-mode", "fast")],
+            false,
+        ),
+        (
+            Dialect::Claude,
+            claude(&levels),
+            "high",
+            vec![("effort", "high")],
+            true,
+        ),
+    ] {
+        within(async {
+            let mut stream = Stream::start(dialect).await;
+            let request = RecordedRequest {
+                effort: Some(effort),
+                fast: Some(true),
+                ..stream.relay.request(None)
+            };
+            let (done, _) = stream
+                .turn(request, async |agent: &mut Agent| {
+                    agent.greet().await;
+                    let id = agent.peer.request("session/new").await;
+                    let mut opened = agent.opened();
+                    let options = opened["configOptions"].as_array_mut().unwrap();
+                    options.extend(offered);
+                    agent.reply(id, opened.clone()).await;
+                    for (config, value) in written {
+                        let write = agent.frame().await;
+                        assert_eq!(write["method"], "session/set_config_option");
+                        assert_eq!(write["params"]["configId"], config);
+                        assert_eq!(write["params"]["value"], value);
+                        let id = write["id"].as_u64().unwrap();
+                        if refused {
+                            let error = json!({"code": -32602, "message": "Invalid params"});
+                            return agent.refuse(id, error).await;
+                        }
+                        for option in opened["configOptions"].as_array_mut().unwrap() {
+                            if option["id"] == config {
+                                option["currentValue"] = value.into();
+                            }
+                        }
+                        let options = opened["configOptions"].clone();
+                        agent.reply(id, json!({"configOptions": options})).await;
+                    }
+                    let id = agent.peer.request("session/prompt").await;
+                    agent.end(id).await;
+                })
+                .await;
+            assert_eq!(matches!(done, Err(PromptFailure::Refused(_))), refused);
+            assert_eq!(done.is_ok(), !refused, "{done:?}");
+            let sent = stream.relay.accepted("session/prompt");
+            assert_eq!(sent, usize::from(!refused));
+        })
+        .await;
     }
 }
 

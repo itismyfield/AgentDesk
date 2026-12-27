@@ -395,8 +395,9 @@ impl RelayLaunch {
 }
 
 fn identity_env(env: &[(String, String)]) -> impl Iterator<Item = &(String, String)> {
+    use crate::services::agy_acp::{AUTO_COMPACT_ENV, CODE_MODE_ENV};
     env.iter()
-        .filter(|(key, _)| key != crate::services::agy_acp::AUTO_COMPACT_ENV)
+        .filter(|(key, _)| ![AUTO_COMPACT_ENV, CODE_MODE_ENV].contains(&key.as_str()))
 }
 
 fn resolved_env(provider: &Launch) -> Vec<(String, String)> {
@@ -448,6 +449,7 @@ pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) 
     }
     #[cfg(unix)]
     command.env_remove(RELAY_ENV);
+    command.env_remove(CONTEXT_ENV);
     command.envs(
         spec.env
             .into_iter()
@@ -686,6 +688,7 @@ mod recorded_tests {
                 system: None,
                 model: None,
                 effort: None,
+                fast: None,
                 resume: None,
                 cancel,
                 budget: WAIT_CAP,

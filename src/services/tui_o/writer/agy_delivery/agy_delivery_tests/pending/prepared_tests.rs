@@ -60,13 +60,13 @@ struct Rig {
 impl Rig {
     fn request(&self, prompt: &str) -> ProviderTurnRequest {
         ProviderTurnRequest::for_discord_turn(
+            (ProviderKind::Antigravity, Some(CHANNEL)),
             prompt.into(),
             None,
             ToolPolicy::default(),
-            (None, None, None),
+            Default::default(),
             self.root.clone(),
             WAIT_CAP,
-            Some(CHANNEL),
         )
         .unwrap()
     }

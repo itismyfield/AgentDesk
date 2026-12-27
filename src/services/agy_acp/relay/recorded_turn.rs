@@ -37,6 +37,7 @@ pub struct RecordedRequest<'a> {
     pub system: Option<&'a str>,
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
+    pub fast: Option<bool>,
     pub resume: Option<&'a str>,
     pub cancel: Option<&'a CancelToken>,
     pub budget: Duration,
@@ -84,6 +85,7 @@ pub trait RecordedObserver: Send {
 pub enum PromptFailure {
     TimerWoken,
     Unsent(String),
+    Refused(String),
     Held(String),
 }
 
@@ -94,7 +96,7 @@ impl PromptFailure {
             _ => reason,
         };
         match self {
-            Self::TimerWoken => Self::TimerWoken,
+            Self::TimerWoken | Self::Refused(_) => self,
             Self::Unsent(reason) => Self::Unsent(name(reason)),
             Self::Held(reason) => Self::Held(name(reason)),
         }
@@ -462,20 +464,20 @@ async fn drive(
         };
         if let Some(params) = selection {
             let model = params["value"].clone();
-            let selected = driver.call("session/set_config_option", params).await?;
+            let selected = driver.configure(params).await?;
             if !models.update(&selected)
                 || !(dialect.streams() || model.as_str().is_some_and(|model| models.applied(model)))
             {
                 return Err("agy did not confirm the recorded model".into());
             }
         }
-        let effort = models
-            .effort_selection(&id, request.model, request.effort)
-            .filter(|_| !dialect.streams());
-        if let Some(params) = effort {
-            let level = params["value"].clone();
-            let selected = driver.call("session/set_config_option", params).await?;
-            if !models.update(&selected) || !models.runs_effort(&level) {
+        for (config, wanted) in dialect.settings(request.model, request.effort, request.fast) {
+            let Some(params) = models.setting(&id, config, wanted) else {
+                continue;
+            };
+            let value = params["value"].clone();
+            let selected = driver.configure(params).await?;
+            if !models.update(&selected) || !(dialect.streams() || models.runs(config, &value)) {
                 return Err("agy did not confirm the recorded effort".into());
             }
         }
@@ -1310,6 +1312,22 @@ impl Driver<'_> {
         self.call_reply(method, params)
             .await?
             .map_err(|error| self.refusal(&error, method))
+    }
+
+    async fn configure(&mut self, params: Value) -> Result<Value, PromptFailure> {
+        let method = "session/set_config_option";
+        let setting = format!("{}: {}", params["configId"], params["value"]);
+        let reply = self.call_reply(method, params).await?;
+        reply.map_err(|error| {
+            if !self.dialect.streams() {
+                return self.refusal(&error, method).into();
+            }
+            PromptFailure::Refused(format!(
+                "{}가 설정을 받지 않아 메시지를 보내지 않았어요. ({setting}) {}",
+                self.dialect.label(),
+                error.message
+            ))
+        })
     }
 
     async fn call_reply(
@@ -2730,6 +2748,7 @@ done
                     system: Some("launch policy"),
                     model: None,
                     effort: None,
+                    fast: None,
                     resume: None,
                     cancel: Some(&first_token),
                     budget: WAIT_CAP,
@@ -2948,6 +2967,7 @@ for line in sys.stdin:
                 },
                 model,
                 effort,
+                fast: None,
                 resume: bound.as_deref(),
                 ..relay.request(None)
             };

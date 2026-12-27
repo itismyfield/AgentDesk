@@ -20,6 +20,7 @@ use crate::services::agy_acp::ProviderTurnRequest;
 pub use crate::services::agy_acp::relay::launch::PromptFailure as ProduceFailure;
 use crate::services::agy_acp::{
     self,
+    dialect::Dialect,
     plan::{Driver, ExecutionPlan, RecordedStdio},
     relay::{
         launch::{RecordedObserver, RecordedRequest, RelayLaunch, prompt_recorded},
@@ -325,10 +326,9 @@ pub async fn prepare_recorded(
     context: ProviderExecutionContext,
     admission: PendingAdmission<'_>,
 ) -> Result<(Placement, TurnHost), ProduceFailure> {
-    let provider = ProviderKind::Antigravity;
-    if request.provider != provider {
-        return Err("agy recorded placement has another provider".into());
-    }
+    let provider = request.provider.clone();
+    let dialect =
+        Dialect::named(provider.as_str()).ok_or("agy recorded placement has another provider")?;
     let owner = turn_host::expected_owner(&provider, channel, Some(session_key))
         .filter(|owner| {
             owner.discord_token_hash == token_hash && Path::new(&owner.runtime_root) == root
@@ -391,7 +391,7 @@ pub async fn prepare_recorded(
     }
     if selector
         .as_deref()
-        .is_some_and(|selector| !agy_acp::session_files::is_native_session_id(selector))
+        .is_some_and(|selector| !dialect.is_session_id(selector))
     {
         return Err("agy recorded resume selector is invalid".into());
     }
@@ -407,9 +407,9 @@ pub async fn prepare_recorded(
     .await
     .map_err(problem)??;
     let root = root.join("ar");
-    let launch_request = request.clone();
-    let provider_launch = tokio::task::spawn_blocking(move || {
-        crate::services::platform::with_provider_execution_context(context, || {
+    let (launch_request, launch_context) = (request.clone(), context.clone());
+    let mut provider_launch = tokio::task::spawn_blocking(move || {
+        crate::services::platform::with_provider_execution_context(launch_context, || {
             agy_acp::installed(&launch_request, channel)
         })
     })
@@ -417,7 +417,10 @@ pub async fn prepare_recorded(
     .map_err(problem)?
     .map_err(|error| {
         tracing::warn!(channel, ?error, "agy CLI setup failed");
-        "cli_launch_failed"
+        match dialect.streams() {
+            true => ProduceFailure::Refused(error),
+            false => "cli_launch_failed".into(),
+        }
     })?;
     let mut place = RecordedStdio {
         logical_channel,
@@ -458,13 +461,21 @@ pub async fn prepare_recorded(
     let reattach = resident_launch.is_some();
     let launch = match resident_launch {
         Some(launch) => launch,
-        None => tokio::task::spawn_blocking(move || {
-            let entry = std::env::current_exe().map_err(problem)?;
-            let config_id = place.endpoint.config_key.clone();
-            RelayLaunch::prepare(&root, place, &provider_launch, config_id, &entry).map_err(problem)
-        })
-        .await
-        .map_err(problem)??,
+        None => {
+            let (request, resume) = (request.clone(), selector.clone());
+            tokio::task::spawn_blocking(move || {
+                crate::services::platform::with_provider_execution_context(context, || {
+                    provider_launch.start_new(&request, channel, resume.as_deref())
+                })
+                .map_err(ProduceFailure::Refused)?;
+                let entry = std::env::current_exe().map_err(problem)?;
+                let config_id = place.endpoint.config_key.clone();
+                RelayLaunch::prepare(&root, place, &provider_launch, config_id, &entry)
+                    .map_err(|error| ProduceFailure::from(problem(error)))
+            })
+            .await
+            .map_err(problem)??
+        }
     };
     Ok((
         Placement {
@@ -478,18 +489,18 @@ pub async fn prepare_recorded(
 }
 
 pub type PromptHandedOff<'a> = Box<dyn FnOnce() + Send + Sync + 'a>;
+type LaunchOptions = (Option<String>, Option<String>, Option<bool>, Option<u64>);
 
 impl ProviderTurnRequest {
     pub fn for_discord_turn(
+        (provider, channel_id): (ProviderKind, Option<u64>),
         prompt: String,
         system_prompt: Option<String>,
         tool_policy: agy_acp::ToolPolicy,
-        (model, effort, compact_percent): (Option<String>, Option<String>, Option<u64>),
+        (model, effort, fast, compact_percent): LaunchOptions,
         working_directory: std::path::PathBuf,
         timeout: std::time::Duration,
-        channel_id: Option<u64>,
     ) -> Result<Self, String> {
-        let provider = ProviderKind::Antigravity;
         let auth_overlay =
             crate::services::discord::org_schema::spawn_auth_overlay(provider.clone(), channel_id)
                 .map_err(|error| format!("provider auth profile resolution failed: {error}"))?;
@@ -500,7 +511,10 @@ impl ProviderTurnRequest {
             tool_policy,
             model,
             effort,
+            fast,
             compact_percent,
+            env: Vec::new(),
+            code_mode: None,
             working_directory,
             timeout,
             auth_overlay,
@@ -553,14 +567,9 @@ pub async fn produce_recorded<'a>(
         Ok(plan) => return Ok((plan, live)),
         Err(failure) => failure,
     };
-    let cause = match &failure {
-        ProduceFailure::Unsent(reason) if crate::services::agy_acp::login_required(reason) => {
-            FailureCause::Authentication
-        }
-        _ => FailureCause::Other,
-    };
     let retry = match &failure {
         ProduceFailure::TimerWoken => true,
+        ProduceFailure::Refused(_) => false,
         ProduceFailure::Unsent(reason) => matches!(
             reason.as_str(),
             "relay_ended"
@@ -579,9 +588,14 @@ pub async fn produce_recorded<'a>(
         return Err(failure);
     }
     tracing::warn!(channel, ?failure, "agy recorded prompt failed before send");
-    let plan = live
-        .seal_unsent(cause)
-        .map_err(|error| ProduceFailure::Unsent(problem(error)))?;
+    let plan = match &failure {
+        ProduceFailure::Refused(notice) => live.seal_refused(notice),
+        ProduceFailure::Unsent(reason) if crate::services::agy_acp::login_required(reason) => {
+            live.seal_unsent(FailureCause::Authentication)
+        }
+        _ => live.seal_unsent(FailureCause::Other),
+    }
+    .map_err(|error| ProduceFailure::Unsent(problem(error)))?;
     Ok((plan, live))
 }
 
@@ -725,6 +739,7 @@ async fn launch_and_prompt(
         system: request.system_prompt.as_deref(),
         model: request.model.as_deref(),
         effort: request.effort.as_deref(),
+        fast: request.fast,
         resume: turn.placement.selector.as_deref(),
         cancel: turn.cancel.as_deref(),
         budget: request.timeout,

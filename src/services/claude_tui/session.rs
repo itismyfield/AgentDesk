@@ -442,6 +442,25 @@ fn write_launch_script(
     Ok(())
 }
 
+pub fn official_env() -> Vec<(String, String)> {
+    use crate::services::claude_compact_context::{
+        CLAUDE_AUTO_COMPACT_WINDOW_ENV, configured_launch_auto_compact_window,
+    };
+    let window = configured_launch_auto_compact_window().map(|window| window.to_string());
+    [
+        ("CLAUDE_CODE_RESUME_PROMPT", Some("_".to_owned())),
+        ("CLAUDE_CODE_RESUME_INTERRUPTED_TURN", Some("0".to_owned())),
+        (
+            "CLAUDE_CODE_THINKING_DISPLAY",
+            Some("summarized".to_owned()),
+        ),
+        (CLAUDE_AUTO_COMPACT_WINDOW_ENV, window),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| Some((key.to_owned(), value?)))
+    .collect()
+}
+
 #[cfg(test)]
 #[path = "session/auto_compact_launch_tests.rs"]
 mod auto_compact_launch_tests;
