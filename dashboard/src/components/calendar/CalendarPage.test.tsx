@@ -46,7 +46,7 @@ function respond(method: string, url: URL, body: Record<string, unknown>): [numb
   }
   if (url.pathname === "/api/my-tasks") {
     taskReads += 1;
-    const tasks = [task("보내는 일", "pending", null), task("기기에서 바뀐 일", "failed", "changed_on_device")];
+    const tasks = [task("보내는 일", "pending", null), { ...task("기기에서 바뀐 일", "failed", "changed_on_device"), notes: "sync:2026-12-23:2\n준비물 챙기기" }];
     return server.authenticated ? [200, { tasks, lists: [{ id: "l", name: "집" }], sources: { reminders: OK }, next_cursor: null }] : refusal("owner_required");
   }
   const source = url.searchParams.get("source") as CalendarSourceName;
@@ -147,4 +147,7 @@ it("keeps one pairing request while the task list refetches, then shows how each
   document.dispatchEvent(new Event("visibilitychange"));
   await shown("기기에 반영하는 중이에요");
   await shown("기기에서 먼저 바뀌어 기기 내용을 남겼어요");
+  expect(document.body.textContent).not.toContain("sync:2026-12-23:2");
+  await act(async () => [...document.querySelectorAll("button")].find((item) => item.textContent?.includes("준비물"))!.click());
+  expect(document.querySelector("textarea")!.value).toBe("sync:2026-12-23:2\n준비물 챙기기");
 });
