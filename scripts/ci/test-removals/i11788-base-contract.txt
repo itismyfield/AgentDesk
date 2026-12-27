@@ -1,0 +1,10 @@
+adk-base domain::bot_role::* | removed | #11788 same test names and bodies now run in adk-runtime; only binary ID moved.
+adk-base domain::intake_identity::* | removed | #11788 same test names and bodies now run in adk-runtime; only binary ID moved.
+adk-base domain::provider::* | removed | #11788 same test names and bodies now run in adk-runtime; only binary ID moved.
+adk-base domain::provider_auth_profile::* | removed | #11788 same test names and bodies now run in adk-runtime; only binary ID moved.
+adk-base domain::session_identity::* | removed | #11788 same test names and bodies now run in adk-runtime; only binary ID moved.
+adk-base domain::tool_text::* | removed | #11788 same test names and bodies now run in adk-runtime; only binary ID moved.
+adk-base utils::dag::* | removed | #11788 same test names and bodies now run in adk-runtime; only binary ID moved.
+adk-base utils::github_links::* | removed | #11788 same test names and bodies now run in adk-runtime; only binary ID moved.
+adk-base utils::home_path::* | removed | #11788 same test names and bodies now run in adk-runtime; only binary ID moved.
+adk-base utils::redact::* | removed | #11788 same test names and bodies now run in adk-runtime; only binary ID moved.

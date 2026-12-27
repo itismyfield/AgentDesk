@@ -13,7 +13,7 @@ path = "../../src/adk_runtime_lib.rs"
 workspace = true
 
 [features]
-dashboard-ts = ["dep:ts-rs", "adk-base/dashboard-ts"]
+dashboard-ts = ["dep:ts-rs"]
 # Opens the test-only items that parent tests reach; the parent enables this only through its
 # dev-dependency, so release builds never carry it.
 test-support = ["dep:adk-test-support", "dep:filetime", "dep:tower", "tokio/test-util"]
@@ -70,6 +70,9 @@ uuid = { version = "1", features = ["v4", "v5", "serde"] }
 which = "8.0.2"
 zstd = { version = "=0.13.4", default-features = false }
 
+[target.'cfg(unix)'.dependencies]
+sha2 = { version = "0.10", features = ["asm"] }
+
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1.11"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
@@ -78,7 +81,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Secur
 plist = "1.8"
 
 [dev-dependencies]
-adk-base = { path = "../adk-base", features = ["test-support", "dashboard-ts"] }
+adk-base = { path = "../adk-base", features = ["test-support"] }
 adk-test-support = { path = "../adk-test-support" }
 filetime = "0.2"
 plist = "1.8"
