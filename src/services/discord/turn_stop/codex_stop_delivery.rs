@@ -217,12 +217,7 @@ pub(super) async fn stop_restarted(
             }
             let turn = match &identity {
                 TurnIdentity::Claude(turn) => {
-                    let seen = target.reported();
-                    let now = activity::observe_restarted_stop(
-                        &logical,
-                        seen == Some(Osc7501State::Working),
-                        seen == Some(Osc7501State::Blocked),
-                    );
+                    let now = activity::observe_for_stop(&logical, target.reported());
                     if !turn.still_current() {
                         return Err(Refused("identity"));
                     }
@@ -832,8 +827,11 @@ fn deliver(
             if !held() {
                 return Err(Holder);
             }
-            let foreground = (*provider == ProviderKind::Claude)
-                .then(|| ForegroundEvidence::observe(logical, &binding.output_path, Some(nonce)));
+            let observe = || {
+                let reported = target.reported();
+                ForegroundEvidence::observe(logical, &binding.output_path, Some(nonce), reported)
+            };
+            let foreground = (*provider == ProviderKind::Claude).then(observe);
             let mut generation = SpentOnUnwind {
                 generation: Some(
                     token
@@ -874,9 +872,9 @@ fn deliver(
             }
             if !source_current()
                 || (!matches!(provider, ProviderKind::Codex) && !identity_current())
-                || foreground.as_ref().is_some_and(|evidence| {
-                    !evidence.still_active(logical, &binding.output_path, Some(nonce))
-                })
+                || foreground
+                    .as_ref()
+                    .is_some_and(|evidence| !evidence.still_active(&observe()))
             {
                 target.drop_pin();
                 return Err(Identity);

@@ -106,7 +106,7 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_turn_end() {
         activity::advance_clock_for_tests(session, chrono::Duration::seconds(31));
         assert_eq!(activity::observe(session).foreground, Foreground::Unknown);
         assert_eq!(
-            activity::observe_for_stop(session).foreground,
+            activity::observe_for_stop(session, None).foreground,
             Foreground::Tool
         );
         assert_eq!(
@@ -114,10 +114,10 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_turn_end() {
             TuiTurnState::Streaming
         );
         let observe =
-            |nonce| ForegroundEvidence::observe(session, path.to_str().unwrap(), Some(nonce));
+            |nonce| ForegroundEvidence::observe(session, path.to_str().unwrap(), Some(nonce), None);
         let evidence = observe(nonce);
         assert_eq!(evidence.phase(), ActiveGeneration);
-        assert!(evidence.still_active(session, path.to_str().unwrap(), Some(nonce)));
+        assert!(evidence.still_active(&observe(nonce)));
         assert_eq!(observe("replacement").phase(), Ambiguous);
         writeln!(
             transcript,
@@ -129,7 +129,7 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_turn_end() {
         .unwrap();
         assert_eq!(observe_claude_jsonl_turn_state(path), TuiTurnState::Idle);
         assert_eq!(observe(nonce).phase(), PromptReady);
-        assert!(!evidence.still_active(session, path.to_str().unwrap(), Some(nonce)));
+        assert!(!evidence.still_active(&observe(nonce)));
     });
 }
 
