@@ -4,12 +4,12 @@ use sqlx::PgPool;
 
 use super::{HostedTurn, load, start_logged};
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedLookup, HostedOwner, HostedRecord, HostedState,
+    HostedExecution, HostedLookup, HostedOwner, HostedRecord, HostedState,
 };
 use crate::domain::retry_wait::RetryCause as Cause;
 use crate::services::claude_tui::busy_inject::Screen;
 
-pub type CauseRead = Box<dyn FnMut() -> Screen + Send>;
+pub type CauseRead = Box<dyn FnMut(fn(&HostedExecution) -> bool) -> Screen + Send>;
 
 pub type RetryObservation = (Cause, CauseRead);
 
@@ -57,7 +57,8 @@ pub(crate) fn read(
     session: String,
     cause: Cause,
 ) -> CauseRead {
-    Box::new(move || {
+    let mut waiting = false;
+    Box::new(move |blocked| {
         let Some(nonce) = cause.nonce() else {
             return Screen::Gone;
         };
@@ -74,20 +75,22 @@ pub(crate) fn read(
             HostedRecord::Legacy => return Screen::Ready,
             HostedRecord::Unknown(_) => return Screen::Unknown,
         };
-        let other = record.execution_nonce != nonce;
-        let ended = matches!(record.state, HostedState::Bound | HostedState::Retired);
-        let cleared = match &cause {
-            Cause::PendingUnplaced { .. } => other || record.state == HostedState::Retired,
-            Cause::PendingUnproven { .. } => other || ended || record.expected.is_some(),
-            _ => {
-                let logical = owner.logical_key.as_str();
-                other || ended || start_logged(channel, logical, nonce, &session)
+        if record.execution_nonce != nonce || record.state == HostedState::Retired {
+            return Screen::Ready;
+        }
+        match cause {
+            Cause::PendingUnplaced { .. } => Screen::Unknown,
+            _ if record.state == HostedState::Bound => Screen::Ready,
+            Cause::PendingUnproven { .. } if record.expected.is_none() => Screen::Unknown,
+            Cause::PendingUnproven { .. } => Screen::Ready,
+            _ if blocked(&record) => {
+                waiting = true;
+                Screen::Blocked
             }
-        };
-        if cleared {
-            Screen::Ready
-        } else {
-            Screen::Unknown
+            _ if waiting || start_logged(channel, &owner.logical_key, nonce, &session) => {
+                Screen::Ready
+            }
+            _ => Screen::Unknown,
         }
     })
 }
