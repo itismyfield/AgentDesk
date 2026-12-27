@@ -58,26 +58,42 @@ async fn diagnostic_keys(
     provider: &ProviderKind,
     channel_id: ChannelId,
     cached_name: Option<String>,
-) -> (Option<String>, Option<String>, Option<String>) {
+) -> (Option<String>, Option<String>, Option<String>, String) {
     let mut key = cached_name.map(|name| {
         let name = provider.build_tmux_session_name(&name);
         build_namespaced_session_key(token_hash, provider, &name)
     });
     let mut cwd = None;
+    let mut node = "확인 불가".to_owned();
     if let Some(pool) = pool
-        && let Ok(Some((_, stored))) = current_row(pool, token_hash, provider, channel_id.get())
+        && let Ok(stored) = current_row(pool, token_hash, provider, channel_id.get())
             .await
             .inspect_err(|error| tracing::warn!(%channel_id, %error, "stored session unreadable"))
     {
-        let row = load_session_event_payload_pg(pool, &stored).await;
-        cwd = row
-            .ok()
-            .flatten()
-            .and_then(|row| Some(row["cwd"].as_str()?.to_owned()));
-        key = Some(stored);
+        let payload = match stored {
+            Some((_, stored)) => {
+                let result = load_session_event_payload_pg(pool, &stored).await;
+                key = Some(stored);
+                result
+            }
+            None => Ok(None),
+        };
+        if let Ok(row) = payload {
+            node = "실행 중인 세션 없음".to_owned();
+            if let Some(row) = row {
+                cwd = row["cwd"].as_str().map(str::to_owned);
+                if row["status"] != crate::db::session_status::DISCONNECTED {
+                    node = row["instance_id"]
+                        .as_str()
+                        .unwrap_or("확인 불가")
+                        .to_owned();
+                }
+            }
+        }
     }
     let terminal = key.as_deref().filter(|_| provider.supports_tui_hosting());
-    (terminal.and_then(tmux_name_from_session_key), key, cwd)
+    let name = terminal.and_then(tmux_name_from_session_key);
+    (name, key, cwd, node)
 }
 
 fn pane_line(provider: &ProviderKind, pane: &str) -> String {
@@ -125,7 +141,7 @@ pub(in crate::services::discord) async fn build_health_report(
             data.sessions.len(),
         )
     };
-    let (tmux_session_name, session_key, stored_cwd) = diagnostic_keys(
+    let (tmux_session_name, session_key, stored_cwd, _) = diagnostic_keys(
         shared.pg_pool.as_ref(),
         &shared.token_hash,
         provider,
@@ -245,7 +261,7 @@ pub(in crate::services::discord) async fn build_status_report(
             session.and_then(|s| s.channel_name.clone()),
         )
     };
-    let (tmux_session_name, session_key, stored_cwd) = diagnostic_keys(
+    let (tmux_session_name, session_key, stored_cwd, node) = diagnostic_keys(
         shared.pg_pool.as_ref(),
         &shared.token_hash,
         provider,
@@ -265,6 +281,10 @@ pub(in crate::services::discord) async fn build_status_report(
     let raw_provider_session_id_text = raw_provider_session_id.as_deref().unwrap_or("없음");
     let (tmux_alive, live_cwd) =
         diagnostic_pane(shared, provider, channel_id, tmux_name, true).await;
+    let tmux_alive = match tmux_alive {
+        "unsupported-host" | "probe-failed" => "확인 불가",
+        other => other,
+    };
     let channel_recovering = channel_snapshot.recovery_started_at.is_some();
     let channel_state = channel_state(channel_recovering, active_request);
     let owner_text = active_owner
@@ -282,6 +302,7 @@ pub(in crate::services::discord) async fn build_status_report(
         "\
 **Channel Status**
 - provider: `{}`
+- 실행 노드: `{node}`
 - namespace: `{}`
 - state: `{}`
 {}
