@@ -491,7 +491,7 @@ mod bootstrap_tests {
     }
 
     #[test]
-    fn restored_settings_count_only_enabled_channels_and_parse_reset_keys() {
+    fn restored_settings_count_only_enabled_channels() {
         let mut settings = DiscordBotSettings::default();
         settings.channel_fast_modes.insert("20".to_string(), true);
         settings.channel_fast_modes.insert("100".to_string(), true);
@@ -499,35 +499,8 @@ mod bootstrap_tests {
         settings
             .channel_fast_modes
             .insert("not-a-channel".to_string(), true);
-        settings
-            .channel_fast_mode_reset_pending
-            .insert("codex:500".to_string());
-        settings
-            .channel_fast_mode_reset_pending
-            .insert("400".to_string());
-        settings
-            .channel_fast_mode_reset_pending
-            .insert("claude:400".to_string());
-        settings
-            .channel_fast_mode_reset_pending
-            .insert("bad-reset-entry".to_string());
 
         assert_eq!(restored_fast_mode_count(&settings.channel_fast_modes), 2);
-        let (entries, channels) = restored_fast_mode_resets(&settings);
-        let mut entries: Vec<_> = entries.into_iter().collect();
-        entries.sort_unstable();
-        assert_eq!(
-            entries,
-            vec![
-                "400".to_string(),
-                "bad-reset-entry".to_string(),
-                "claude:400".to_string(),
-                "codex:500".to_string(),
-            ]
-        );
-        let mut channels: Vec<_> = channels.into_iter().map(|id| id.get()).collect();
-        channels.sort_unstable();
-        assert_eq!(channels, vec![400, 500]);
     }
 
     #[test]
@@ -564,26 +537,6 @@ mod bootstrap_tests {
             started.elapsed()
         );
         drop(listener);
-    }
-
-    #[test]
-    fn bootstrap_session_reset_pending_excludes_restored_model_overrides() {
-        let model_only_channel = ChannelId::new(123);
-        let fast_mode_reset_channel = ChannelId::new(456);
-        let mut settings = DiscordBotSettings::default();
-        settings
-            .channel_model_overrides
-            .insert(model_only_channel.to_string(), "gpt-5.5".into());
-        settings
-            .channel_fast_mode_reset_pending
-            .insert(fast_mode_reset_channel.to_string());
-        let (_, pending) = restored_fast_mode_resets(&settings);
-
-        assert!(
-            !pending.contains(&model_only_channel),
-            "restoring a persisted model override must not force a fresh provider session"
-        );
-        assert!(pending.contains(&fast_mode_reset_channel));
     }
 
     #[test]

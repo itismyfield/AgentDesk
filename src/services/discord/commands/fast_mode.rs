@@ -172,7 +172,15 @@ pub(in crate::services::discord) async fn fast_save_notice(
             shared_with_parent,
         ));
     }
-    let reset_pending = shared.overrides.session_reset_pending.contains(&channel_id);
+    let reset_pending = shared
+        .settings
+        .read()
+        .await
+        .fast_reset_pending(channel_id, None)
+        || shared
+            .overrides
+            .model_session_reset_pending
+            .contains(&channel_id);
     let notice = if next_enabled {
         build_fast_enabled_notice(effective_provider, reset_pending)
     } else {

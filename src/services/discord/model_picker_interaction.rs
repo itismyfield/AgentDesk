@@ -402,7 +402,6 @@ mod truthful_tests {
         )
         .await;
         let response = serde_json::to_value(model_picker_save_result_response(result)).unwrap();
-        let pending_at_save = shared.overrides.session_reset_pending.contains(&channel);
         for _ in 0..3 {
             reset_provider_session_if_pending(
                 &discord.http,
@@ -431,8 +430,6 @@ mod truthful_tests {
             "{content}"
         );
         assert_eq!(response["data"]["flags"], 4);
-        assert!(!pending_at_save);
-        assert!(!shared.overrides.session_reset_pending.contains(&channel));
         assert_eq!(
             shared.core.lock().await.sessions[&channel]
                 .session_id
@@ -491,12 +488,11 @@ mod truthful_tests {
         assert!(content.contains("저장하지 못했습니다"), "{response}");
         assert!(!content.contains("저장했습니다"), "{response}");
         assert!(!shared.overrides.model_overrides.contains_key(&channel));
+        let saved = crate::services::discord::settings::load_bot_settings("test-token");
         assert!(
-            !shared
-                .overrides
-                .model_session_reset_pending
-                .contains(&channel)
+            !saved
+                .channel_model_overrides
+                .contains_key(&channel.to_string())
         );
-        assert!(!shared.overrides.session_reset_pending.contains(&channel));
     }
 }
