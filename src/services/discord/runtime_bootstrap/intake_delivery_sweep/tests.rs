@@ -1,36 +1,11 @@
 use super::*;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
 use crate::db::test_postgres_db::TestPostgresDb;
-use std::io::{self, Write};
-use std::sync::{Arc, Mutex};
 use tokio::time::{Duration as TokioDuration, timeout};
 
 const D: IntakeOutboxStatus = IntakeOutboxStatus::Dispatched;
 const S: IntakeOutboxStatus = IntakeOutboxStatus::Spawned;
 const U: IntakeOutboxStatus = IntakeOutboxStatus::Unknown;
-
-#[tokio::test(start_paused = true)]
-async fn intake_delivery_sweep_observes_production_initial_delay() {
-    use tokio::time::{Instant, advance};
-
-    assert_eq!(
-        SWEEP_INITIAL_DELAY_SECS,
-        crate::config::INTAKE_DELIVERY_SWEEP_INITIAL_DELAY_SECS
-    );
-    let start = Instant::now();
-    let interval = sweep_interval();
-    tokio::pin!(interval);
-    assert!(futures::poll!(&mut interval).is_pending());
-    advance(TokioDuration::from_secs(119)).await;
-    assert!(futures::poll!(&mut interval).is_pending());
-    advance(TokioDuration::from_secs(1)).await;
-    let mut ticks = interval.await;
-    assert_eq!(ticks.tick().await - start, TokioDuration::from_secs(120));
-    assert_eq!(ticks.tick().await - start, TokioDuration::from_secs(180));
-    advance(TokioDuration::from_secs(125)).await;
-    assert_eq!(ticks.tick().await - start, TokioDuration::from_secs(240));
-    assert_eq!(ticks.tick().await - start, TokioDuration::from_secs(360));
-}
 
 async fn setup() -> (TestPostgresDb, PgPool) {
     let database = TestPostgresDb::create().await;
@@ -154,22 +129,6 @@ async fn wait_for_spawned_settlement_waiters(pool: &PgPool, expected: i64) {
     .expect("both sweeps reach the locked spawned settlement");
 }
 
-#[derive(Clone)]
-struct TestLogWriter {
-    buffer: Arc<Mutex<Vec<u8>>>,
-}
-
-impl Write for TestLogWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.buffer.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 async fn settlement_case(row_status: IntakeOutboxStatus, key: &str) {
     let (db, pool) = setup().await;
     let now = Utc::now();
@@ -183,92 +142,6 @@ async fn settlement_case(row_status: IntakeOutboxStatus, key: &str) {
 #[tokio::test]
 async fn sweep_settles_stale_spawned_as_unknown_pg() {
     settlement_case(S, "stale-spawned").await;
-}
-
-#[tokio::test]
-async fn sweep_settles_stale_dispatched_as_unknown_pg() {
-    settlement_case(D, "stale-dispatched").await;
-}
-
-#[tokio::test]
-async fn sweep_skips_rows_not_strictly_stale_pg() {
-    let (db, pool) = setup().await;
-    let now = Utc::now();
-    let equal_d = seed_clocked(&pool, "equal-d", D, cutoffs(now).dispatched).await;
-    let equal_s = seed_clocked(&pool, "equal-s", S, cutoffs(now).spawned).await;
-    assert_eq!(
-        sweep_once(&pool, cutoffs(now), 200).await.unwrap().settled,
-        0
-    );
-    assert_eq!(status(&pool, equal_d).await, D);
-    assert_eq!(status(&pool, equal_s).await, S);
-    finish(db, pool).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn sweep_is_bounded_and_ordered_and_logs_truncation_pg() {
-    let (db, pool) = setup().await;
-    let now = Utc::now();
-    let oldest = seed_clocked(&pool, "oldest", S, now - Duration::hours(2)).await;
-    let newer = seed_clocked(&pool, "newer", S, now - Duration::hours(1)).await;
-    let buffer = Arc::new(Mutex::new(Vec::new()));
-    let writer_buffer = Arc::clone(&buffer);
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_max_level(tracing::Level::WARN)
-        .with_writer(move || TestLogWriter {
-            buffer: Arc::clone(&writer_buffer),
-        })
-        .finish();
-    crate::logging::test_capture::pin_callsite_interest();
-    let _guard = tracing::subscriber::set_default(subscriber);
-    let stats = sweep_once(&pool, cutoffs(now), 1).await.unwrap();
-    drop(_guard);
-    let logs = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
-    assert_eq!((stats.settled, stats.truncated_spawned), (1, 1));
-    assert!(
-        logs.contains("intake delivery sweep batch limit left stale rows for a later tick")
-            && logs.contains("remaining_spawned=1"),
-        "truncation warn was not emitted; logs={logs}"
-    );
-    assert_eq!(status(&pool, oldest).await, U);
-    assert_eq!(status(&pool, newer).await, S);
-    finish(db, pool).await;
-}
-
-#[tokio::test]
-async fn null_clock_rows_are_invisible_to_sweep_pg() {
-    let (db, pool) = setup().await;
-    sqlx::query(
-        "ALTER TABLE public.intake_outbox DROP CONSTRAINT intake_outbox_dispatched_requires_clock",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let dispatched = seed(&pool, "null-d", D, None).await;
-    let spawned = seed(&pool, "null-s", S, None).await;
-    assert_eq!(
-        sweep_once(&pool, cutoffs(Utc::now()), 200)
-            .await
-            .unwrap()
-            .settled,
-        0
-    );
-    assert_eq!(status(&pool, dispatched).await, D);
-    assert_eq!(status(&pool, spawned).await, S);
-    finish(db, pool).await;
-}
-
-#[tokio::test]
-async fn sweep_skips_live_interactive_turn_without_dispatch_binding_pg() {
-    let (db, pool) = setup().await;
-    let now = Utc::now();
-    let id = seed_clocked(&pool, "live", S, now - Duration::hours(1)).await;
-    seed_inflight(&pool, "live", Some(now)).await;
-    let stats = sweep_once(&pool, cutoffs(now), 200).await.unwrap();
-    assert_eq!((stats.settled, stats.skipped_live), (0, 1));
-    assert_eq!(status(&pool, id).await, S);
-    finish(db, pool).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

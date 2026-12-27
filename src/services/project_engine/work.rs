@@ -190,7 +190,6 @@ pub(super) fn entry(open: &Open, run: &Run, api: &str) -> Value {
     let (case, item) = (&open.case, &open.item);
     let direct = |old: &&Run| old.worked() && (run.kind != Kind::Skip || old.agent().is_some());
     let mut worked = past(case, run).filter(direct);
-    let judged = worked.clone().count();
     let earlier = worked.clone().map(
         |old| json!({"attempt": case.round(old), "outcome": old.outcome, "failures": old.failures}),
     );
@@ -199,7 +198,7 @@ pub(super) fn entry(open: &Open, run: &Run, api: &str) -> Value {
         json!({
             "run_id": old.id, "attempt": case.round(old), "outcome": old.outcome,
             "inputs": inputs(case, old, api), "outputs": old.outputs,
-            "failures": old.failures, "handle": old.handle, "judged": judged,
+            "failures": old.failures, "handle": old.handle, "judged": earlier.len(),
         })
     });
     json!({
@@ -222,11 +221,7 @@ fn form(case: &Case, stage: &Stage, run: &Run, criteria: &[Criterion]) -> Value 
     }
     match &stage.part {
         Part::Maker(maker) => {
-            let outputs = maker
-                .outputs
-                .iter()
-                .map(|(name, kind)| (name.clone(), json!(kind)));
-            let outputs = outputs.collect::<Map<_, _>>();
+            let outputs = &maker.outputs;
             match maker.candidates.unwrap_or(1) {
                 1 => json!({"status": "ok", "outputs": outputs}),
                 most => json!({"status": "ok", "candidates": [{"outputs": outputs}], "most": most}),
@@ -305,10 +300,9 @@ pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
 pub(super) fn prompt(open: &Open, run: &Run, agent: &str) -> String {
     let (id, token) = (run.id, run.evidence["token"].as_str().unwrap_or_default());
     let round = open.case.round(run);
-    let head = match run.evidence["say"].as_str() {
-        Some(say) => say.to_owned(),
-        None => "프로젝트 엔진이 맡긴 일입니다.".to_owned(),
-    };
+    let head = run.evidence["say"]
+        .as_str()
+        .unwrap_or("프로젝트 엔진이 맡긴 일입니다.");
     format!(
         "{head}\n\n{} ({round}회차)\n\n\
          1. `agentdesk project run show {id}`로 할 일, 완료 기준, 입력, 떨어진 이유, 제출 형식을 읽으세요.\n\

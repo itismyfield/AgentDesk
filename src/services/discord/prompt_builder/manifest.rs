@@ -82,23 +82,18 @@ pub(super) fn truncate_prompt_manifest_preview(input: &str, max_bytes: usize) ->
         return input.to_string();
     }
 
-    let mut boundary = max_bytes;
-    while boundary > 0 && !input.is_char_boundary(boundary) {
-        boundary -= 1;
-    }
-    let mut truncated = input[..boundary].trim_end().to_string();
-    truncated.push_str("\n[... truncated]");
-    truncated
+    let prefix = crate::utils::format::safe_prefix(input, max_bytes);
+    format!("{}\n[... truncated]", prefix.trim_end())
 }
 
 pub(super) fn role_prompt_manifest_layer(
     binding: &RoleBinding,
-    enabled: bool,
-    full_content: Option<String>,
+    full_content: Option<&str>,
 ) -> PromptManifestLayer {
+    let enabled = full_content.is_some();
     let content = full_content.unwrap_or_default();
     let redacted_preview = (!content.trim().is_empty())
-        .then(|| truncate_prompt_manifest_preview(&content, ADK_PROMPT_MANIFEST_PREVIEW_MAX_BYTES));
+        .then(|| truncate_prompt_manifest_preview(content, ADK_PROMPT_MANIFEST_PREVIEW_MAX_BYTES));
     let mut layer = PromptManifestLayer::from_content(
         ROLE_PROMPT_LAYER_NAME,
         enabled,
@@ -125,18 +120,11 @@ pub(super) fn prompt_manifest_profile(profile: DispatchProfile) -> &'static str 
 pub(super) fn build_prompt_manifest(
     turn_id: Option<&str>,
     channel_id: ChannelId,
-    profile: DispatchProfile,
+    profile: &str,
     layers: Vec<PromptManifestLayer>,
 ) -> Option<PromptManifest> {
-    if layers.is_empty() {
-        return None;
-    }
-    let Some(turn_id) = turn_id else {
-        return None;
-    };
-
-    let mut builder = PromptManifestBuilder::new(turn_id, channel_id.get().to_string())
-        .profile(prompt_manifest_profile(profile));
+    let mut builder =
+        PromptManifestBuilder::new(turn_id?, channel_id.get().to_string()).profile(profile);
     for layer in layers {
         builder = builder.layer(layer);
     }
