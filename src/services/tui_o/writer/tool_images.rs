@@ -51,10 +51,10 @@ pub(crate) fn recorded(result: &Value) -> Vec<ToolImage> {
     ))
 }
 
-pub(super) fn image_label(media_type: &str, sha256: &str) -> Option<(String, String)> {
-    let ext = media_type.strip_prefix("image/")?;
-    let filename = format!("{}.{ext}", &sha256[..12]);
-    let payload = format!("-# 🖼️ {filename}");
+pub(super) fn image_label(mime: &str, hash: &str, text: Option<&str>) -> Option<(String, String)> {
+    let ext = mime.strip_prefix("image/")?;
+    let filename = format!("{}.{ext}", &hash[..12]);
+    let payload = format!("-# 🖼️ {}", text.unwrap_or("도구 이미지"));
     Some((filename, payload))
 }
 
