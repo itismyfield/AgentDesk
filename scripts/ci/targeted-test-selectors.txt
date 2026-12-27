@@ -19,6 +19,7 @@ services::discord::turn_admission::allowed_turn_sender_tests
 services::discord::formatting::delivery::attachment_delivery_tests
 =services::discord::catch_up::classification_order_tests::catch_up_human_visible_marker_recovers_and_strips_but_bot_marker_is_rejected
 services::discord::router::intake_gate::gate::tests
+server::outbox_actionable_delivery::tests
 services::observability::events::
 services::message_outbox::dedupe_key_tests
 
