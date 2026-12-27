@@ -1,7 +1,7 @@
 use super::super::enqueued::{
     Input, Stage, finish_taken, match_dequeue, matching_inputs, settle_removed,
 };
-use super::window::{Window, accepts_row};
+use super::window::accepts_row;
 use super::*;
 use std::collections::HashMap;
 
@@ -78,7 +78,6 @@ pub(super) fn reduce(
             (r.candidate || terminal::superseding(r, &superseding_rows)) && r.matches(binding)
         })
         .collect();
-    let windows: Vec<_> = registered.iter().map(|r| Window::new(r)).collect();
     let mut frames = BodyIndex::default();
     for (i, registration) in registered.iter().enumerate() {
         frames.push(i, std::slice::from_ref(&registration.frame_hash));
@@ -89,6 +88,26 @@ pub(super) fn reduce(
             enqueues.push(at, body);
         }
     }
+    let unique_enqueue = |owner: usize, body: &[String]| {
+        let start = receipt::source_offset(registered[owner]);
+        enqueues
+            .candidates(body)
+            .into_iter()
+            .filter(|&at| records[at].range.0 >= start)
+            .take(2)
+            .count()
+            == 1
+    };
+    let exact_enqueue = |body: &[String], start: u64, owner: usize| {
+        enqueues.candidates(body).into_iter().any(|index| {
+            let enqueue = &records[index];
+            enqueue.range.0 == start
+                && enqueue
+                    .receipt
+                    .as_ref()
+                    .is_some_and(|fact| fact.hashes.contains(&registered[owner].exact_frame_hash))
+        })
+    };
     let mut bodies = BodyIndex::default();
     let mut fifo_head = 0;
     let mut inputs: Vec<Input<'_, Vec<String>>> = vec![];
@@ -160,11 +179,10 @@ pub(super) fn reduce(
                         let Some(pending) = &input.pending else {
                             continue;
                         };
-                        let window = &windows[owner];
                         let opens_command = input.command
                             && record.event.is_none()
                             && pending.range.0 >= previous_boundary
-                            && window.contains(record.range.0)
+                            && receipt::source_offset(registration) <= record.range.0
                             && pending
                                 .row
                                 .as_ref()
@@ -185,7 +203,7 @@ pub(super) fn reduce(
                                 pending.range
                             },
                             row: if prompt_matches {
-                                record.row.as_deref().map(str::to_string)
+                                record.row.clone()
                             } else {
                                 pending.row.clone()
                             },
@@ -229,7 +247,7 @@ pub(super) fn reduce(
                 }
             }
         }
-        let eligible = |i: usize| windows[i].contains(record.range.0);
+        let eligible = |i: usize| receipt::source_offset(registered[i]) <= record.range.0;
         let candidate = |body: &[String], receipt: bool| {
             let candidates: Vec<_> = frames
                 .candidates(body)
@@ -249,8 +267,7 @@ pub(super) fn reduce(
         };
         match event {
             Event::Enqueue(body) => {
-                let owner = candidate(body, false)
-                    .filter(|&i| windows[i].unique_enqueue(records, &enqueues, body));
+                let owner = candidate(body, false).filter(|&i| unique_enqueue(i, body));
                 bodies.push(inputs.len(), body);
                 inputs.push(Input {
                     exact: exact(record).map(Into::into),
@@ -327,13 +344,7 @@ pub(super) fn reduce(
                         && let Some(next) = records.get(index + 1)
                         && let Some(command) = &next.receipt
                         && command.is_command()
-                        && enqueues.candidates(body).into_iter().any(|enqueue_index| {
-                            let enqueue = &records[enqueue_index];
-                            enqueue.range.0 == inputs[*at].start
-                                && enqueue.receipt.as_ref().is_some_and(|fact| {
-                                    fact.hashes.contains(&registered[owner].exact_frame_hash)
-                                })
-                        })
+                        && exact_enqueue(body, inputs[*at].start, owner)
                         && remove.hashes.contains(&registered[owner].exact_frame_hash)
                         && command.hashes.contains(&registered[owner].exact_frame_hash)
                         && accepts_row(registered[owner], next)
@@ -370,13 +381,10 @@ pub(super) fn reduce(
                 {
                     continue;
                 }
-                let matches = matching_inputs(
-                    &mut inputs,
-                    bodies.candidates(body),
-                    absorption,
-                    command,
-                    exact(record),
-                );
+                let candidates = bodies.candidates(body);
+                let known = !candidates.is_empty();
+                let matches =
+                    matching_inputs(&mut inputs, candidates, absorption, command, exact(record));
                 let at = (matches.len() == 1).then(|| matches[0]);
                 let owner = receipt
                     .or_else(|| {
@@ -384,7 +392,7 @@ pub(super) fn reduce(
                             .filter(|i| accepts_row(registered[*i], record))
                     })
                     .or_else(|| {
-                        if absorption || !bodies.candidates(body).is_empty() {
+                        if absorption || known {
                             return None;
                         }
                         let fact = record.receipt.as_ref()?;
@@ -396,18 +404,12 @@ pub(super) fn reduce(
                 if let Some(at) = at {
                     if absorption
                         && let Some(bound) = inputs[at].owner
-                        && windows[bound].contains(record.range.0)
-                        && windows[bound].unique_enqueue(records, &enqueues, body)
+                        && eligible(bound)
+                        && unique_enqueue(bound, body)
                         && record.absorbed_hashes.as_ref().is_some_and(|hashes| {
                             hashes.contains(&registered[bound].exact_frame_hash)
                         })
-                        && enqueues.candidates(body).into_iter().any(|index| {
-                            let enqueue = &records[index];
-                            enqueue.range.0 == inputs[at].start
-                                && enqueue.receipt.as_ref().is_some_and(|fact| {
-                                    fact.hashes.contains(&registered[bound].exact_frame_hash)
-                                })
-                        })
+                        && exact_enqueue(body, inputs[at].start, bound)
                     {
                         inputs[at].absorbed = true;
                         inputs[at].absorbed_range = Some(record.range);
@@ -429,7 +431,7 @@ pub(super) fn reduce(
                     input.fifo = false;
                     input.pending = Some(PendingMembership {
                         range: record.range,
-                        row: record.row.as_deref().map(str::to_string),
+                        row: record.row.clone(),
                     });
                     input.stage = if run.is_some() {
                         Stage::Running
@@ -499,7 +501,7 @@ pub(super) fn reduce(
                             }),
                             run: current.clone(),
                             range: record.range,
-                            row: record.row.as_deref().map(str::to_string),
+                            row: record.row.clone(),
                         });
                     }
                 }
