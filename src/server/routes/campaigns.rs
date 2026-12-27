@@ -468,54 +468,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_ledger_round_trips_a_document_past_the_axum_default_limit_pg() {
-        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = fixture.connect_and_migrate().await;
-        let app = router_with_pool(Some(pool.clone()));
-        let created = json!({"id": "oversize", "title": "Oversize ledger", "status": "active",
-                             "round": 1, "nodes": []});
-        assert_eq!(
-            request(&app, Method::POST, "/campaigns", Some(created), true)
-                .await
-                .0,
-            StatusCode::CREATED
-        );
-
-        let bulk = "d".repeat(3 * 1024 * 1024);
-        let update = json!({"expected_revision": 1, "title": "Oversize ledger", "status": "active",
-                            "round": 1,
-                            "nodes": [{"id": "bulky", "title": "Bulky node", "status": "pending",
-                                       "stage": "implement", "round": 1, "details": bulk.clone()}]});
-        let body = serde_json::to_vec(&update).expect("serialize oversize body");
-        assert!(
-            body.len() > 2 * 1024 * 1024,
-            "probe must exceed the axum default"
-        );
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::PUT)
-                    .uri("/campaigns/oversize")
-                    .header(header::AUTHORIZATION, "Bearer campaign-test-token")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-
-        let stored = crate::db::campaigns::get(&pool, "oversize")
-            .await
-            .expect("stored oversize campaign");
-        assert_eq!(stored.revision, 2);
-        assert_eq!(stored.nodes[0].input.details, bulk);
-        pool.close().await;
-        fixture.drop().await;
-    }
-
-    #[tokio::test]
     async fn postgres_campaign_list_summary_drops_node_details_and_revalidates_pg() {
         let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;

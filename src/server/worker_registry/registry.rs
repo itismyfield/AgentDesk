@@ -143,12 +143,6 @@ impl SupervisedWorkerRegistry {
                 let shutdown = self.shutdown.clone();
                 let tick_health_registry = self.health_registry.clone();
                 self.register_thread(spec, "policy-tick", move || {
-                    #[cfg(test)]
-                    record_policy_tick_captured_registry(
-                        tick_health_registry
-                            .as_ref()
-                            .map(|registry| Arc::as_ptr(registry) as usize),
-                    );
                     let rt = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
                         .build()

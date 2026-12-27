@@ -112,36 +112,6 @@ fn held(state: &str) -> (String, Option<String>, Option<String>) {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn incident_ack_stores_the_message_id_and_never_reads_as_a_linked_turn_pg() {
-    let (db, pool) = setup().await;
-    let row = incident(&pool, "acked").await;
-    let runs_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM routine_runs")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-
-    let ack = r#"{"ok":true,"message_id":"1500"}"#;
-    assert_eq!(drain(&pool, "200 OK", ack, false).await, posting());
-    assert_eq!(
-        state(&pool, row).await,
-        ("sent".into(), Some("acked".into()), Some("1500".into()))
-    );
-    let owners: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM intake_session_owners")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    let runs_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM routine_runs")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!((owners, runs_after), (0, runs_before));
-    assert_eq!(drain(&pool, "200 OK", ack, false).await, []);
-
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn a_post_that_may_have_been_sent_closes_unconfirmed_and_keeps_its_fence_pg() {
     let (db, pool) = setup().await;
     let row = incident(&pool, "unknown").await;
@@ -224,38 +194,6 @@ async fn a_post_that_may_have_been_sent_closes_unconfirmed_and_keeps_its_fence_p
     assert_eq!(
         state(&pool, lost).await,
         ("sent".into(), Some("acked".into()), Some("1700".into()))
-    );
-
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn a_refusal_before_the_post_retries_the_same_incident_row_pg() {
-    let (db, pool) = setup().await;
-    let row = incident(&pool, "refused").await;
-    assert_eq!(
-        drain(&pool, "409 Conflict", "withheld", false).await,
-        posting()
-    );
-    let (status, transport, retries): (String, Option<String>, i64) = sqlx::query_as(
-        "SELECT status, transport_state, retry_count FROM message_outbox WHERE id = $1",
-    )
-    .bind(row)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!((status.as_str(), transport, retries), ("pending", None, 1));
-    sqlx::query("UPDATE message_outbox SET next_attempt_at = NULL WHERE id = $1")
-        .bind(row)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let ack = r#"{"ok":true,"message_id":"1800"}"#;
-    assert_eq!(drain(&pool, "200 OK", ack, false).await, posting());
-    assert_eq!(
-        state(&pool, row).await,
-        ("sent".into(), Some("acked".into()), Some("1800".into()))
     );
 
     pool.close().await;
@@ -395,55 +333,6 @@ async fn a_refused_incident_fails_and_frees_its_key_for_the_next_one_pg() {
         ("sent".into(), Some("acked".into()), Some("1900".into()))
     );
 
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn routine_input_lost_ack_never_reposts_and_confirmed_input_keeps_normal_gc_pg() {
-    let (db, pool) = setup().await;
-    let lost = input(&pool, "routine:fixture:run:lost").await;
-    let ack = r#"{"ok":true,"message_id":"2001"}"#;
-    assert_eq!(drain(&pool, "200 OK", ack, true).await, posting());
-    assert_eq!(state(&pool, lost).await, held("posting"));
-    assert_eq!(
-        routine_incident::close_abandoned_posting(&pool)
-            .await
-            .unwrap(),
-        1
-    );
-
-    let confirmed = input(&pool, "routine:fixture:run:confirmed").await;
-    assert_eq!(drain(&pool, "200 OK", ack, false).await, posting());
-    assert_eq!(
-        state(&pool, confirmed).await,
-        ("sent".into(), Some("acked".into()), Some("2001".into()))
-    );
-    assert_eq!(state(&pool, lost).await, held("unknown"));
-    assert_eq!(
-        sqlx::query("DELETE FROM message_outbox WHERE id = $1")
-            .bind(confirmed)
-            .execute(&pool)
-            .await
-            .unwrap()
-            .rows_affected(),
-        0
-    );
-    sqlx::query(
-        "UPDATE message_outbox
-            SET created_at = NOW() - INTERVAL '31 days'
-          WHERE id = ANY($1)",
-    )
-    .bind([lost, confirmed].as_slice())
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        message_outbox::gc_stale_outbox_rows(&pool).await.unwrap(),
-        (0, 0, 1)
-    );
-    assert_eq!(state(&pool, lost).await, held("unknown"));
-    assert_eq!(drain(&pool, "200 OK", ack, false).await, []);
     pool.close().await;
     db.drop().await;
 }

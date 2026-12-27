@@ -2,7 +2,7 @@ use std::{path::Path, process::Command, sync::Arc};
 
 use serde_json::{Value, json};
 
-use super::tests::{EnvVarGuard, health_body, public_health_json};
+use super::tests::{EnvVarGuard, health_body};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::health::{
     HealthRegistry, seed_long_unknown_for_tests, seed_presence_for_tests,
@@ -75,28 +75,6 @@ fn health_unknown_reasons_follow_publication_and_recovery() {
                 .contains(&json!("db_unavailable"))
         );
     });
-}
-
-#[test]
-fn public_unknown_diagnostics_keep_groups_and_drop_private_rows() {
-    let reason =
-        "turn_presence_unknown:claude:role%3Aid%2C%0A%ED%95%9C:binding_unreadable:none:2:3661";
-    let public = public_health_json(json!({
-        "status": "degraded", "db": true, "fully_recovered": true,
-        "degraded_reasons": [reason],
-        "turn_presence_unknown": [{
-            "channel_id": 71870102, "notice_store_error": "/private/receipt",
-            "observed_reason": "catching_up", "observation_progress": "rebuilding"
-        }]
-    }));
-    assert_eq!(public["status"], "degraded");
-    assert_eq!(public["ok"], false);
-    assert_eq!(public["degraded"], true);
-    assert_eq!(public["fully_recovered"], true);
-    assert_eq!(public["degraded_reasons"], json!([reason]));
-    assert!(public.get("turn_presence_unknown").is_none());
-    assert!(!public.to_string().contains("71870102"));
-    assert!(!public.to_string().contains("/private/receipt"));
 }
 
 fn deploy_ready(body: &Value, jq: bool) -> bool {

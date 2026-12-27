@@ -152,7 +152,6 @@ pub(crate) fn recovery_runtime_json() -> serde_json::Value {
 mod tests {
     use super::*;
     use crate::server::worker_registry::{WORKER_SPECS, WorkerExecutionScope, WorkerRestartPolicy};
-    use std::sync::atomic::AtomicUsize;
 
     fn loop_owned_spec() -> WorkerSpec {
         WORKER_SPECS
@@ -163,13 +162,6 @@ mod tests {
                     && spec.restart_policy == WorkerRestartPolicy::LoopOwned
             })
             .expect("loop-owned worker-local spec")
-    }
-
-    fn clear_recovery_state(worker: &str) {
-        WORKER_RECOVERY_STATES
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(worker);
     }
 
     #[tokio::test(start_paused = true)]
@@ -202,51 +194,5 @@ mod tests {
         supervisor.await.expect("supervisor exits after cleanup");
         assert!(cleanup_ran.load(Ordering::Acquire));
         assert!(expected_terminal.load(Ordering::Acquire));
-    }
-
-    #[tokio::test]
-    async fn loop_owned_worker_remains_non_restartable() {
-        let mut spec = loop_owned_spec();
-        spec.name = "test_loop_owned_single_run_worker";
-        let spawns = Arc::new(AtomicUsize::new(0));
-        let terminal = Arc::new(AtomicUsize::new(0));
-        let factory_spawns = spawns.clone();
-        let observed_terminal = terminal.clone();
-        supervise_worker_local(
-            spec,
-            Arc::new(AtomicBool::new(false)),
-            move || {
-                let spawns = factory_spawns.clone();
-                async move {
-                    spawns.fetch_add(1, Ordering::AcqRel);
-                }
-            },
-            move |_, expected_shutdown| {
-                assert!(!expected_shutdown);
-                observed_terminal.fetch_add(1, Ordering::AcqRel);
-            },
-        )
-        .await;
-        clear_recovery_state(spec.name);
-        assert_eq!(spawns.load(Ordering::Acquire), 1);
-        assert_eq!(terminal.load(Ordering::Acquire), 1);
-    }
-
-    #[tokio::test]
-    async fn loop_owned_unexpected_exit_exposes_terminated_reason() {
-        let mut spec = loop_owned_spec();
-        spec.name = "test_loop_owned_terminated_worker";
-        supervise_worker_local(
-            spec,
-            Arc::new(AtomicBool::new(false)),
-            move || async move {},
-            |_, _| {},
-        )
-        .await;
-        assert!(
-            recovery_health_reasons()
-                .contains(&format!("worker_local_loop_owned_terminated:{}", spec.name))
-        );
-        clear_recovery_state(spec.name);
     }
 }

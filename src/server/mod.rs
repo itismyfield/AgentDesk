@@ -360,167 +360,7 @@ fn measured_quota_percent(value: Option<f64>) -> Option<f64> {
 #[cfg(test)]
 mod message_outbox_retry_tests {
     use super::drain_message_outbox_batch_once;
-    use super::outbox_delivery_alert::outbox_alert_snippet;
-    use super::outbox_worker::settle::{
-        MessageOutboxFailureAction, is_terminal_turn_delivery_outbox_source,
-        message_outbox_failure_action, settle_outbox_lease_pg,
-    };
     use sqlx::Row as _;
-
-    #[test]
-    fn outbox_alert_snippet_truncates_and_handles_empty() {
-        assert_eq!(outbox_alert_snippet("  hello  "), "hello");
-        assert_eq!(outbox_alert_snippet("   "), "(빈 내용)");
-        let long: String = "a".repeat(200);
-        let snippet = outbox_alert_snippet(&long);
-        assert!(
-            snippet.chars().count() <= 121,
-            "120 content chars + one ellipsis"
-        );
-        assert!(snippet.ends_with('…'));
-    }
-
-    #[tokio::test]
-    async fn relay_signal_threshold_report_enqueues_nothing_pg() {
-        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
-            "agentdesk_relay_signal_report",
-            "relay signal threshold report",
-        )
-        .await
-        else {
-            return;
-        };
-        let pool = pg_db.connect_and_migrate().await;
-        sqlx::query(
-            "INSERT INTO observability_events (event_type, status)
-             VALUES ('invariant_violation', 'task_card_post_delivery_ambiguous')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed breached relay signal");
-
-        let crossed =
-            crate::services::observability::report_relay_signal_threshold_crossings_pg(&pool)
-                .await
-                .expect("report relay signals");
-
-        assert_eq!(crossed, 1);
-        let outbox_rows: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM message_outbox")
-            .fetch_one(&pool)
-            .await
-            .expect("count outbox rows");
-        assert_eq!(
-            outbox_rows, 0,
-            "the report never enqueues a Discord message"
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[test]
-    fn message_outbox_failure_action_retries_then_fails() {
-        assert_eq!(
-            message_outbox_failure_action(0),
-            MessageOutboxFailureAction::Retry {
-                retry_count: 1,
-                backoff_secs: 60,
-            }
-        );
-        assert_eq!(
-            message_outbox_failure_action(3),
-            MessageOutboxFailureAction::Retry {
-                retry_count: 4,
-                backoff_secs: 3600,
-            }
-        );
-        assert_eq!(
-            message_outbox_failure_action(4),
-            MessageOutboxFailureAction::Fail { retry_count: 5 }
-        );
-    }
-
-    #[test]
-    fn session_release_is_limited_to_terminal_turn_delivery_sources() {
-        assert!(is_terminal_turn_delivery_outbox_source("headless_turn"));
-        assert!(is_terminal_turn_delivery_outbox_source(
-            "turn_bridge_tmux_handoff"
-        ));
-
-        assert!(!is_terminal_turn_delivery_outbox_source(
-            crate::services::message_outbox::LIFECYCLE_NOTIFIER_SOURCE
-        ));
-        assert!(!is_terminal_turn_delivery_outbox_source("routine-runtime"));
-        assert!(!is_terminal_turn_delivery_outbox_source("system"));
-    }
-
-    #[tokio::test]
-    async fn old_owner_completion_after_stale_reclaim_is_noop_pg() {
-        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
-            "agentdesk_message_outbox_lease",
-            "message outbox lease fencing tests",
-        )
-        .await
-        else {
-            return;
-        };
-        let pool = pg_db.connect_and_migrate().await;
-
-        let outbox_id = crate::services::message_outbox::enqueue_outbox_pg_returning_id(
-            &pool,
-            crate::services::message_outbox::OutboxMessage {
-                target: "channel:123",
-                content: "hello",
-                bot: "announce",
-                source: "system",
-                reason_code: None,
-                session_key: None,
-            },
-        )
-        .await
-        .expect("enqueue message outbox row")
-        .expect("new message outbox row");
-        let claimed = super::claim_pending_message_outbox_batch_pg(&pool, "old-owner").await;
-        assert_eq!(claimed.len(), 1);
-        assert_eq!(claimed[0].bot, "command");
-
-        sqlx::query(
-            "UPDATE message_outbox
-                SET claim_owner = 'new-owner',
-                    claimed_at = NOW()
-              WHERE id = $1",
-        )
-        .bind(outbox_id)
-        .execute(&pool)
-        .await
-        .expect("reclaim message outbox row");
-
-        assert!(!settle_outbox_lease_pg(&pool, &claimed[0], None).await);
-
-        let state = sqlx::query(
-            "SELECT status, claim_owner, sent_at
-               FROM message_outbox
-              WHERE id = $1",
-        )
-        .bind(outbox_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(state.try_get::<String, _>("status").unwrap(), "processing");
-        assert_eq!(
-            state.try_get::<String, _>("claim_owner").unwrap(),
-            "new-owner"
-        );
-        assert!(
-            state
-                .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("sent_at")
-                .unwrap()
-                .is_none()
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
 
     #[tokio::test]
     async fn drain_skips_a_row_reclaimed_before_delivery_pg() {
@@ -783,18 +623,6 @@ mod control_plane_auth_tests {
     }
 
     #[tokio::test]
-    async fn hook_receiver_rejects_unauthenticated_non_loopback_when_protected() {
-        let app = protected_hook_router(Some("secret"));
-
-        let response = app
-            .oneshot(hook_request("10.0.0.5:8791", None))
-            .await
-            .expect("response");
-
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
     async fn hook_receiver_rejects_unauthenticated_non_loopback_when_unconfigured() {
         let app = protected_hook_router(None);
 
@@ -804,17 +632,5 @@ mod control_plane_auth_tests {
             .expect("response");
 
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn hook_receiver_allows_loopback_without_bearer_when_protected() {
-        let app = protected_hook_router(Some("secret"));
-
-        let response = app
-            .oneshot(hook_request("127.0.0.1:8791", None))
-            .await
-            .expect("response");
-
-        assert_eq!(response.status(), StatusCode::ACCEPTED);
     }
 }

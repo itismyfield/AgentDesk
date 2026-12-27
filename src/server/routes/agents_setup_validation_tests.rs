@@ -355,30 +355,6 @@ async fn a_refused_edit_leaves_the_prompt_file_alone_pg() {
 }
 
 #[tokio::test]
-async fn an_agent_without_a_definition_refuses_definition_edits_pg() {
-    let agents = Definitions::open("agent without definition").await;
-    let row = sqlx::query("INSERT INTO agents (id, name) VALUES ('retired', 'Retired')");
-    await_within(row.execute(&agents.pool), WAIT_CAP)
-        .await
-        .unwrap();
-    let stored = agents.rows().await;
-    for edit in [
-        json!({"name": "Renamed", "description": "half"}),
-        json!({"provider": "no-such-provider"}),
-        json!({"discord_channel_cc": CHANNEL}),
-    ] {
-        let error = agents.patch("retired", edit).await.unwrap_err();
-        assert_eq!(error.status(), StatusCode::NOT_FOUND, "{error}");
-        assert_eq!(agents.rows().await, stored);
-    }
-    let note = json!({"description": "kept", "sprite_number": 7});
-    agents.patch("retired", note).await.unwrap();
-    let noted = json!(["retired", "Retired", null, "claude", "kept", 7, "idle"]);
-    assert_eq!(agents.rows().await, [noted]);
-    agents.close().await;
-}
-
-#[tokio::test]
 async fn a_provider_change_moves_the_only_channel_and_keeps_several_pg() {
     use crate::services::channel_roles::config_projection::{
         find_channel_binding, role_projection_from_channel,

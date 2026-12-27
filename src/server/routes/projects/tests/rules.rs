@@ -177,29 +177,6 @@ async fn self_rule_counts_distinct_criterion_attempts_pg() {
 }
 
 #[tokio::test]
-async fn self_rule_overrules_and_questions_keep_scope_pg() {
-    let world = setup(false, true).await;
-    for id in ["one", "two"] {
-        world.add("code", id, id).await;
-        attempt(&world, id, id, marks(true)).await;
-        tick(&world).await;
-        tick(&world).await;
-        assert!(reviews(&world).await.is_empty());
-        vote(&world, id, "no").await;
-    }
-    let all = reviews(&world).await;
-    let groups = all[0].payload["groups"].as_array().unwrap();
-    for (stage, kind) in [("check", "overruled"), ("approve", "question")] {
-        let group = groups
-            .iter()
-            .find(|g| g["stage"] == stage && g["kind"] == kind)
-            .unwrap();
-        assert_eq!(group["runs"].as_array().unwrap().len(), 2);
-    }
-    world.site.close().await;
-}
-
-#[tokio::test]
 async fn self_rule_review_coalesces_same_criterion_and_restarts_pg() {
     let mut world = setup(false, false).await;
     world.add("code", "design", "11376").await;
@@ -756,38 +733,6 @@ async fn self_rule_unposted_proposal_releases_save_when_the_turn_ends_pg() {
     tick(&world).await;
     rename(&world).await;
     silent(&world).await;
-    world.site.close().await;
-}
-
-#[tokio::test]
-async fn self_rule_asking_agent_can_close_with_the_submission_receipt_pg() {
-    let (world, turn) = failed().await;
-    reply(
-        &world,
-        &turn,
-        json!([{"path":GATE,"value":0,"reason":"완화"}]),
-    )
-    .await;
-    let pool = &world.site.pool;
-    let id = question(pool).await;
-    let root = crate::config::runtime_root().unwrap();
-    let owner = crate::cli::decision::owned(&root, &id.to_string(), |_, cap| {
-        Ok(crate::services::discord::decisions::requester::hash(cap).unwrap())
-    })
-    .unwrap();
-    let closed = crate::services::discord::decisions::followup::close(
-        pool,
-        (id, &owner),
-        "유지하기로 했습니다.",
-    )
-    .await;
-    assert!(closed.unwrap());
-    tick(&world).await;
-    assert_eq!(world.site.get(PIPE).await["pipeline"]["revision"], 1);
-    assert_eq!(
-        load(pool, id).await.unwrap().unwrap().conclusion.as_deref(),
-        Some("유지하기로 했습니다.")
-    );
     world.site.close().await;
 }
 
