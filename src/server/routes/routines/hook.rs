@@ -7,8 +7,6 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use rand::{RngCore, rngs::OsRng};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -22,12 +20,6 @@ use crate::{
     server::routes::{AppState, auth::is_tailnet_peer},
     services::routines::HookClaim,
 };
-
-pub(super) fn issue_hook_token() -> String {
-    let mut secret = [0u8; 32];
-    OsRng.fill_bytes(&mut secret);
-    URL_SAFE_NO_PAD.encode(secret)
-}
 
 pub(crate) async fn routine_hook(
     State(state): State<AppState>,

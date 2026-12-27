@@ -1,27 +1,14 @@
-use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::config::RoutinesConfig;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::routines::RoutineScriptLoader;
-use crate::services::routines::execution_mode::is_definition_constraint_violation;
+use crate::services::routines::RoutineStore;
 use crate::services::routines::store::RoutineRecord;
-use crate::services::routines::{RoutineStore, is_resume_routine_requires_next_due_at};
-
-pub(super) fn unprocessable(message: String) -> AppError {
-    AppError::new(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        ErrorCode::Validation,
-        message,
-    )
-}
-
-pub(super) fn definition_store_error(error: anyhow::Error) -> AppError {
-    if is_definition_constraint_violation(&error) {
-        return AppError::conflict(error.to_string());
-    }
-    store_error(error)
-}
+use crate::services::routines::{
+    RoutineRequestError, definition_failure, missing_routine, store_failure,
+};
+use axum::http::StatusCode;
 
 pub(super) async fn routine_view(
     config: &RoutinesConfig,
@@ -116,9 +103,28 @@ pub(super) fn public_record(
     }
 }
 
-pub(super) fn store_error(error: anyhow::Error) -> AppError {
-    if is_resume_routine_requires_next_due_at(&error) {
-        return AppError::conflict(error.to_string());
+pub(super) fn request_error(error: RoutineRequestError) -> AppError {
+    match error {
+        RoutineRequestError::Invalid(message) => AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Validation,
+            message,
+        ),
+        RoutineRequestError::BadRequest(message) => AppError::bad_request(message),
+        RoutineRequestError::Conflict(message) => AppError::conflict(message),
+        RoutineRequestError::Database(message) => AppError::database(message),
+        RoutineRequestError::Missing(message) => AppError::not_found(message),
     }
-    AppError::database(error.to_string())
+}
+
+pub(super) fn definition_store_error(error: anyhow::Error) -> AppError {
+    request_error(definition_failure(error))
+}
+
+pub(super) fn store_error(error: anyhow::Error) -> AppError {
+    request_error(store_failure(error))
+}
+
+pub(super) fn missing(status: &str, routine_id: &str) -> AppError {
+    request_error(missing_routine(status, routine_id))
 }
