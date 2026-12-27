@@ -48,7 +48,6 @@ async fn front_ids(mailbox: &ChannelMailboxHandle) -> Vec<u64> {
 
 #[tokio::test(flavor = "current_thread")]
 async fn session_transition_preserves_queued_head_order_until_release() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = runtime();
     let channel = ChannelId::new(4_794_200);
     let mailbox = add(&shared, channel, &[4_794_201, 4_794_202]).await;
@@ -99,7 +98,6 @@ async fn session_transition_preserves_queued_head_order_until_release() {
 
 #[tokio::test]
 async fn queued_user_message_is_kickable_under_background_turn_and_cancels_token() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = runtime();
     let provider = ProviderKind::Claude;
     for (channel, kind, should_cancel) in [
@@ -143,7 +141,6 @@ async fn queued_user_message_is_kickable_under_background_turn_and_cancels_token
 
 #[tokio::test]
 async fn residual_v1_marker_does_not_create_an_owner_or_wake() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = runtime();
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(3_167_902);
@@ -165,7 +162,6 @@ async fn residual_v1_marker_does_not_create_an_owner_or_wake() {
 
 #[tokio::test]
 async fn local_completion_releases_claim_and_unblocks_next_head() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = runtime();
     let channel = ChannelId::new(3_167_903);
     let mailbox = add(&shared, channel, &[902, 903]).await;
@@ -203,7 +199,6 @@ async fn local_completion_releases_claim_and_unblocks_next_head() {
 
 #[tokio::test]
 async fn stale_success_cleanup_cannot_abandon_same_identity_successor_claim() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = runtime();
     let channel = ChannelId::new(4_797_904);
     let mailbox = add(&shared, channel, &[4_797_905]).await;

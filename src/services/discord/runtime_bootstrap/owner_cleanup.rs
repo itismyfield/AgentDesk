@@ -283,7 +283,6 @@ mod tests {
         )) {
             return;
         }
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let channel = 73_369_323;
         let fx = Fixture::with_native(channel, None).await;
         let row = fx.row().await;
@@ -563,7 +562,6 @@ mod tests {
             return;
         };
         runtime.block_on(async {
-            let _root = crate::config::TestRuntimeRootGuard::new();
             let (fx, shared, key, _switches) = bound(&rig, channel, Selector::Absent).await;
             let request = OperatorTerminate {
                 session_key: key,
@@ -673,7 +671,6 @@ mod tests {
         )) {
             return;
         }
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let channel = 73369321;
         let fx = Fixture::with_native(channel, None).await;
         let config:crate::config::Config=serde_json::from_value(serde_json::json!({"server":{},"cluster":{"enabled":true,"instance_id":"mac-b","gateway_preferred_instance_id":"mac-a"},"agents":[{"id":"custody-agent","name":"owner","channels":{"claude":{"id":channel.to_string(),"runtime":"tui"}}}],"tui_o":{"writer":{"channels":[channel]}}})).unwrap();

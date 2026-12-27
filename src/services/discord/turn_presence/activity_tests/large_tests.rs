@@ -81,7 +81,6 @@ async fn s1_large_default_limits_reads_idle_and_wakes_exact_head() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn s1_unbound_restored_owner_without_core_is_not_idle() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
     let root = tempfile::tempdir().unwrap();
     let _binding = BindingRoot::enter(root.path());
     let shared = crate::services::discord::make_shared_data_for_tests();
