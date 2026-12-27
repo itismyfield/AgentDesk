@@ -667,7 +667,7 @@ async fn agy_repeated_image_reads_post_once_across_delivery_restart() {
     let posted = contents(&wire);
     assert_eq!(posted.len(), 2);
     assert!(posted[0].contains("Read ×2") && posted[0].contains('✓'));
-    assert!(posted[1].contains(".png"));
+    assert!(posted[1].starts_with("-# 🖼️ ") && posted[1].ends_with("/read.png"));
     assert_eq!(*wire.attachments.lock().unwrap(), [png.to_vec()]);
 }
 
