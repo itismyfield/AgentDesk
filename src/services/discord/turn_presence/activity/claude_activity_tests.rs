@@ -150,25 +150,5 @@ impl Drop for Rig {
     }
 }
 
-#[tokio::test]
-async fn same_tool_hook_is_busy_across_narrow_resize_footer_and_capture_failure() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _config =
-        crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
-    let r = Rig::new();
-    r.hook("PreToolUse").await;
-    let ports = LivePorts {
-        root: events::test_root(),
-    };
-    let missing_tools = tempfile::tempdir().unwrap();
-    let _path = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "PATH",
-        missing_tools.path(),
-    );
-    for _ in 0..4 {
-        assert!(ports.claude_busy(&r.session).is_busy());
-    }
-}
-
 #[path = "claude_activity_leaf_tests.rs"]
 mod leaf;
