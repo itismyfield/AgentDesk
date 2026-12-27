@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
 
+use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
 use crate::db::test_postgres_db::TestPostgresDb;
 
 use crate::services::dispatched_sessions::{
@@ -111,6 +112,21 @@ async fn listing_projects_session_activity_and_leaves_rows_unchanged_pg() {
         .execute(&pool)
         .await
         .unwrap();
+    let owner = test_support::owner("123456789012345");
+    for (key, host, state) in [
+        ("recent", "rex", HostedState::Bound),
+        ("background", "herdr_core", HostedState::Bound),
+        ("idle", "rex", HostedState::Retired),
+    ] {
+        let mut execution = test_support::record(&owner, key, state);
+        execution.location.as_mut().unwrap().host = host.into();
+        sqlx::query("UPDATE sessions SET hosted_execution = $1 WHERE session_key = $2")
+            .bind(test_support::wire(&execution))
+            .bind(format!("s410-remote:AgentDesk-claude-{key}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
     let before = session_rows(&pool).await;
     for include_all in [false, true] {
         let actual = list_dispatched_sessions_pg(&pool, include_all)
@@ -124,6 +140,14 @@ async fn listing_projects_session_activity_and_leaves_rows_unchanged_pg() {
             .unwrap();
         assert_eq!(recent["session_info"], "── phase-gate dispatch ──");
         assert_eq!(recent["session_info_raw"], "── phase-gate dispatch ──");
+        let backend = |key: &str| {
+            let key = format!("s410-remote:AgentDesk-claude-{key}");
+            let row = actual.iter().find(|row| row["session_key"] == key.as_str());
+            row.and_then(|row| row["backend"].as_str())
+        };
+        assert_eq!(backend("recent"), Some("rex"));
+        assert_eq!(backend("background"), Some("herdr_core"));
+        assert_eq!(backend("idle"), None);
         if include_all {
             let stale = actual
                 .iter()
