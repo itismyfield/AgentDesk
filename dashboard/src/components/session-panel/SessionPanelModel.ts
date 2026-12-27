@@ -5,10 +5,9 @@ import type { PersonaState } from "../AgentPersona";
 import { parseChannelNameFromSessionKey } from "../agent-manager/discord-routing";
 import type { Translator } from "../agent-manager/types";
 import { STALE_ACTIVE_TURN_MS, agentStateLabel, recordedStatus, type HomeAgentState } from "../home/homeModel";
-import { cleanupStaleIdleSession, reconcileStaleSessionTurn, type ReconcileStaleTurnResponse } from "../home/useHomeData";
+import { cleanupStaleIdleSession, reconcileStaleSessionTurn } from "../home/useHomeData";
 
 export { cleanupStaleIdleSession, reconcileStaleSessionTurn };
-export type ReconcileStaleResult = ReconcileStaleTurnResponse;
 
 export const STALE_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 export const LIVE_SESSION_STATUSES = new Set(["turn_active", "working", "awaiting_bg", "awaiting_user", "idle"]);

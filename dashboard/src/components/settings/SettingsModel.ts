@@ -5,6 +5,7 @@ import {
   settingKeyOrder,
   type RelatedSetting,
   type SettingsCategory,
+  type SettingKeyMeta,
 } from "./SettingsCopy";
 import { isDangerousConfigKey } from "./settingsDangerousConfig";
 
@@ -89,8 +90,7 @@ export function resolveCategory(params: URLSearchParams): CategoryFilter {
   return LEGACY_PANEL_CATEGORY[params.get("settingsPanel") ?? ""] ?? "all";
 }
 
-function describe(key: string, isKo: boolean): string {
-  const meta = settingKeyMeta(key);
+function describe(meta: SettingKeyMeta | undefined, isKo: boolean): string {
   return (isKo ? meta?.descKo : meta?.descEn) ?? "";
 }
 
@@ -105,7 +105,7 @@ export function configItems(entries: ConfigEntry[], edits: Record<string, Config
       source: "config",
       category: meta?.category ?? "other",
       label: (isKo ? entry.label_ko : entry.label_en) || entry.key,
-      description: describe(entry.key, isKo),
+      description: describe(meta, isKo),
       input: readOnly ? "readonly" : meta?.input ?? "text",
       saved,
       draft: entry.key in edits ? String(edits[entry.key]) : null,
@@ -143,7 +143,7 @@ export function runtimeItems(runtime: RuntimeSnapshot, resetOnRestart: boolean, 
       source: "runtime",
       category: meta?.category ?? "other",
       label: (isKo ? meta?.labelKo : meta?.labelEn) ?? key,
-      description: describe(key, isKo),
+      description: describe(meta, isKo),
       input: meta?.input ?? (typeof sample === "boolean" ? "toggle" : typeof sample === "number" ? "number" : "text"),
       saved,
       draft: runtime.changedKeys.has(key) ? asText(runtime.draft[key]) : null,
@@ -174,7 +174,7 @@ export function appItems(saved: { language: string; theme: string }, drafts: Rec
       source: "app",
       category: "system",
       label: (isKo ? meta?.labelKo : meta?.labelEn) ?? key,
-      description: describe(key, isKo),
+      description: describe(meta, isKo),
       input: "choice",
       options: options.map(([value, ko, en]) => ({ value, label: isKo ? ko : en })),
       saved: saved[key],
@@ -221,7 +221,6 @@ export function catalogCounts(items: CatalogItem[]) {
   const byCategory: Partial<Record<SettingsCategory, number>> = {};
   for (const item of items) byCategory[item.category] = (byCategory[item.category] ?? 0) + 1;
   return {
-    total: items.length,
     byCategory,
     differs: items.filter((item) => item.overridden).length,
     restart: items.filter((item) => item.restartNeeded).length,
