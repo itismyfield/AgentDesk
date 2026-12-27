@@ -57,11 +57,14 @@ pub async fn on_reading(
     }
     let nonce = &record.execution_nonce;
     match retire_pg(pool, row, &record.owner, nonce).await {
-        Ok(HostedCasOutcome::Written) => Ok(Retired {
-            nonce: nonce.clone(),
-            now: true,
-            hold: release_hold(nonce),
-        }),
+        Ok(HostedCasOutcome::Written) => {
+            super::note_ended(&record.owner);
+            Ok(Retired {
+                nonce: nonce.clone(),
+                now: true,
+                hold: release_hold(nonce),
+            })
+        }
         Ok(HostedCasOutcome::Stale) => Err(RetireRefusal::Changed("row changed since read".into())),
         Err(error) => Err(RetireRefusal::Changed(format!("{error:?}"))),
     }

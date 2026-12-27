@@ -98,6 +98,7 @@ impl Recording {
                     .append(Record::WriteResult {
                         accepted_start: accepted.start,
                         complete: true,
+                        unsent: false,
                     })
                     .unwrap();
             } else {
@@ -407,6 +408,7 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
         .append(Record::WriteResult {
             accepted_start: accepted.start,
             complete: true,
+            unsent: false,
         })
         .unwrap();
     let restored = recorded_prompt(&log.relay.dir, &header, key)
@@ -1263,7 +1265,10 @@ async fn exited_relay_without_descendants_does_not_wait_for_group_grace() {
     let relay = Relay::create(&tmp.path().join("relay"), header).unwrap();
     let mut command = std::process::Command::new("/bin/sh");
     configure_child_process_group(&mut command);
-    let mut child = RelayChild::Std(command.args(["-c", "exit 7"]).spawn_reaping().unwrap());
+    let mut child = RelayChild::Std(
+        command.args(["-c", "exit 7"]).spawn_reaping().unwrap(),
+        relay.dir.with_file_name(super::CHILD),
+    );
     let pid = child.pid().unwrap();
     let mut sigchld = signal(SignalKind::child()).unwrap();
     crate::test_support::wait::await_within(
@@ -1554,6 +1559,7 @@ async fn soft_cancel_after_broken_stdin_arms_one_retirement_deadline() {
                 if let Record::WriteResult {
                     accepted_start,
                     complete,
+                    ..
                 } = entry.record
                     && accepted_start == failed.start
                 {

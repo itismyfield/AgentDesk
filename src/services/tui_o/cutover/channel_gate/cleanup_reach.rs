@@ -8,7 +8,7 @@ pub enum CleanupReach {
 }
 
 pub fn cleanup_reach(channel: u64) -> CleanupReach {
-    if crate::services::tui_o::turn_mode::transcript_turns(channel) {
+    if crate::services::tui_o::turn_mode::confirmed(channel) {
         return CleanupReach::O;
     }
     super::super::test_override::with_channels(|snapshot| {

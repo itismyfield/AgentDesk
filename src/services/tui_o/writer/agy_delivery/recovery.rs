@@ -193,7 +193,6 @@ pub async fn recover_custody(
                         .zip(Some(prompt.terminal_at.unwrap_or_else(chrono::Utc::now)))
                         .filter(|(started, ended)| started <= ended);
                     let quota = if times.is_some()
-                        && !prompt.output.dialect.streams()
                         && let Some(pool) = projection.usage_pool()
                         && source.is_some_and(|source| source.default_usage_profile)
                         && crate::services::discord::runtime_store::usage_footer::enabled(
@@ -202,19 +201,21 @@ pub async fn recover_custody(
                         )
                         .await
                     {
-                        crate::services::turn_summary_line::quota::antigravity::for_recorded_prompt(
-                            pool,
-                            prompt.output.model.as_ref().map(|model| model.id.as_str()),
-                        )
-                        .await
+                        use crate::services::provider_auth_profile::DEFAULT_PROFILE_ID;
+                        use crate::services::turn_summary_line::quota;
+                        let model = prompt.output.model.as_ref().map(|model| model.id.as_str());
+                        let dialect = prompt.output.dialect;
+                        let profile = (dialect.id(), DEFAULT_PROFILE_ID);
+                        match dialect.streams() {
+                            true => quota::for_profile(profile, channel, chrono::Utc::now()),
+                            false => quota::antigravity::for_recorded_prompt(pool, model).await,
+                        }
                     } else {
                         None
                     };
-                    let members = projection
-                        .steering_members(key, execution)
-                        .await
-                        .map_err(StoreError::Rejected)?;
-                    let sealed = activity.seal(&prompt, times, &members, quota);
+                    let steering = projection.steering(&prompt).await;
+                    let steering = steering.map_err(StoreError::Rejected)?;
+                    let sealed = activity.seal(&prompt, times, steering, quota);
                     plan = Some(sealed.map_err(failed("source seal held"))?);
                 }
             } else {
