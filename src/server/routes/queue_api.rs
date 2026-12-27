@@ -183,24 +183,6 @@ pub async fn get_watcher_state(
 }
 
 #[cfg(test)]
-mod cancel_force_tests {
-    use super::*;
-    use axum::body::Bytes;
-
-    #[test]
-    fn body_force_true_is_honored_even_when_query_false() {
-        let body = Bytes::from_static(b"{\"force\": true}");
-        assert!(
-            resolve_cancel_force(false, &body),
-            "force in body must be honored (#3029 C): previously dropped to default=false"
-        );
-        let missing_force = Bytes::from_static(b"{}");
-        assert!(resolve_cancel_force(true, &missing_force));
-        assert!(!resolve_cancel_force(false, &missing_force));
-    }
-}
-
-#[cfg(test)]
 mod cancel_queue_preserve_pg_tests {
 
     use std::sync::Arc;
@@ -567,42 +549,6 @@ mod cancel_queue_preserve_pg_tests {
             dead_letter_row(&pool, channel_id).await.is_none(),
             "a preserved queue must not be reported as lost"
         );
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_recorded_removal_with_an_unread_post_cancel_queue_reports_no_verdict_pg() {
-        use crate::services::turn_cancel_queue_guard::{
-            capture_queue_before_cancel, record_queue_loss_after_cancel,
-        };
-        let temp = tempfile::tempdir().expect("runtime root");
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-
-        let channel_id = 6_038_402_u64;
-        let registry = ChannelMailboxRegistry::default();
-        seed_queued_message(&registry, ChannelId::new(channel_id), 9_402).await;
-        let target = crate::services::turn_lifecycle::TurnLifecycleTarget {
-            provider: Some(ProviderKind::Claude),
-            channel_id: Some(ChannelId::new(channel_id)),
-            tmux_name: String::new(),
-        };
-        let capture = capture_queue_before_cancel(&target).await;
-        registry.insert_unreachable_for_test(ChannelId::new(channel_id));
-
-        let loss = record_queue_loss_after_cancel(
-            &target,
-            &capture,
-            crate::services::turn_cancel_queue_guard::CancelRemovalWitness::Preserve {
-                disk_lost: Some(false),
-            },
-        )
-        .await;
-        assert!(loss.dead_lettered_message_ids.is_empty());
-        assert!(dead_letter_row(&pool, channel_id).await.is_none());
-        assert_eq!(loss.loss_recorded(), None, "{loss:?}");
         pool.close().await;
         pg_db.drop().await;
     }

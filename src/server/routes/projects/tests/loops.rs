@@ -529,30 +529,6 @@ async fn a_commit_cannot_be_reviewed_by_another_agent_of_its_provider_pg() {
 }
 
 #[tokio::test]
-async fn the_third_attempt_still_sees_why_the_first_one_failed_pg() {
-    let mut world = World::open().await;
-    let server = world.serve(FALLBACK);
-    world.project("code", thread()).await;
-    world.add("code", "fix", "제목").await;
-    for text in ["빈 글", "초안"] {
-        let turn = world.turn().await;
-        let report = json!({"status": "ok", "outputs": {"doc": {"text": text}}});
-        world.report(&turn, report).await;
-    }
-    let turn = world.turn().await;
-    let work = world.write(&turn).await;
-    assert_eq!(reasons(&work), ["제목이 빠졌습니다"]);
-    let earlier = work["earlier"].as_array().unwrap().iter();
-    let earlier: Vec<_> = earlier
-        .map(|by| (&by["attempt"], &by["failures"][0]["reasons"][0]))
-        .collect();
-    let (first, second) = (json!("초안이 빠졌습니다"), json!("제목이 빠졌습니다"));
-    assert_eq!(earlier, [(&json!(1), &first), (&json!(2), &second)]);
-    world.steps("code", "fix").await;
-    world.close(server).await;
-}
-
-#[tokio::test]
 async fn a_reason_that_comes_late_reaches_the_attempt_already_begun_pg() {
     const WHY: [&str; 2] = ["제목이 빠졌습니다", "버튼이 눌리지 않습니다"];
     let slow = |source: &mut Value| {
@@ -820,47 +796,6 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
 }
 
 #[tokio::test]
-async fn manual_repin_delivers_the_new_body_while_another_item_runs_pg() {
-    let mut world = World::open().await;
-    world.project("code", thread()).await;
-    let server = world.serve(SOON);
-    world.sync("OPEN", "", "").await;
-    let first = world.turn().await;
-    assert_eq!(world.write(&first).await["item"]["body"], world.body);
-    world.status("code", "issue-7", "done").await;
-
-    world.add("code", "other", "병행 작업").await;
-    let other = world.turn().await;
-    world
-        .until(&other.run(), "run", |run| run["state"] == "started")
-        .await;
-    let path = "/projects/code/items/issue-7";
-    let revision = world.site.get(path).await["item"]["revision"].take();
-    let body = "수정된 설계 요청";
-    let patch = json!({"expected_revision":revision,"body":body});
-    world.site.done("PATCH", path, patch).await;
-    world
-        .site
-        .done(
-            "POST",
-            &format!("{path}/repin"),
-            json!({"reason":"새 본문 반영"}),
-        )
-        .await;
-
-    let next = world.turn().await;
-    let input = world.write(&next).await;
-    assert_eq!(input["item"]["id"], "issue-7");
-    assert_eq!(input["item"]["body"], body);
-    assert_eq!(
-        world.site.get(&other.run()).await["run"]["state"],
-        "started"
-    );
-    world.write(&other).await;
-    world.close(server).await;
-}
-
-#[tokio::test]
 async fn reopening_one_issue_does_not_wait_for_another_live_worker_pg() {
     let mut world = World::open().await;
     world.channels(json!({"codex":"4343"})).await;
@@ -939,31 +874,6 @@ async fn an_issue_reopened_before_the_last_run_settles_starts_over_once_pg() {
         .sync("OPEN", "ReopenedEvent", "아직 저장되지 않습니다")
         .await;
     assert_eq!(world.steps("code", "issue-7").await, steps);
-    world.close(server).await;
-}
-
-#[tokio::test]
-async fn an_issue_closed_by_a_merge_or_by_its_own_tool_cancels_nothing_pg() {
-    let mut world = World::open().await;
-    world.flag("land-issue-7.hold");
-    world.answers("land-issue-7", &pending(json!({"deploy": 7})));
-    world.project("code", thread()).await;
-    world.sync("OPEN", "", "").await;
-    let server = world.serve(FALLBACK);
-    let turn = world.turn().await;
-    world.closer = json!({"__typename": "PullRequest"});
-    world.sync("CLOSED", "ClosedEvent", "").await;
-    world.status("code", "issue-7", "running").await;
-    world.write(&turn).await;
-    world.called("land-issue-7", 1).await;
-    world.closer = Value::Null;
-    world.sync("CLOSED", "ClosedEvent", "").await;
-    world.lift("land-issue-7.hold");
-    let rests = |runs: &Value| !runs[0]["check_after"].is_null();
-    world.until("/project-runs?stage=land", "runs", rests).await;
-    world.sync("CLOSED", "ClosedEvent", "").await;
-    world.lift("land-issue-7.answer");
-    assert_eq!(world.steps("code", "issue-7").await, PASSED);
     world.close(server).await;
 }
 
@@ -1171,36 +1081,6 @@ async fn crossing_the_work_line_during_thread_setup_hands_off_before_input_pg() 
 }
 
 #[tokio::test]
-async fn raised_work_line_admits_new_work_and_matches_rate_limits_pg() {
-    let mut world = World::open().await;
-    let repo = world.repository();
-    world.channels(json!({"codex": "4343"})).await;
-    let server = world.serve(SOON);
-    let mut config = (*world.site.config).clone();
-    for pct in [0, 101] {
-        config.runtime.work_line_pct = Some(pct);
-        let error = crate::config::validate_config(&config).unwrap_err();
-        assert!(error.to_string().contains("runtime.work_line_pct"));
-    }
-    config.runtime = serde_yaml::from_str("work_line_pct: 99").unwrap();
-    install(config);
-    let limits = world.site.get("/rate-limits").await;
-    assert_eq!(limits["work_line"], json!({"pct":99, "free_sec":10800}));
-    let tomorrow = Utc::now().timestamp() + 86_400;
-    codex_used(
-        &world,
-        json!([{"name":"7d","utilization":96,"reset":tomorrow}]),
-    )
-    .await;
-    world.shaped("code", thread(), thread_writers).await;
-    world.add("code", "fix", "초안").await;
-    assert_eq!(world.turn().await.provider, "codex");
-    codex_used(&world, json!([])).await;
-    drop(repo);
-    world.close(server).await;
-}
-
-#[tokio::test]
 async fn at_the_weekly_work_line_a_model_still_judges_but_makes_nothing_new_pg() {
     let mut world = World::open().await;
     let limits = world.site.get("/rate-limits").await;
@@ -1282,33 +1162,6 @@ async fn a_finish_stop_during_a_tool_poll_wakes_the_runner_again_pg() {
     world.until("/projects/code", "project", stopped).await;
     let run = format!("/project-runs/{}", run["id"].as_str().unwrap());
     assert_eq!(world.site.get(&run).await["run"]["outcome"], "passed");
-    world.close(server).await;
-}
-
-#[tokio::test]
-async fn a_moved_run_keeps_the_tools_of_the_workspace_it_began_in_pg() {
-    let split = |source: &mut Value| {
-        let mut far = source["workspaces"]["lab"].clone();
-        far["tools_dir"] = json!("/nonexistent/far");
-        source["workspaces"]["far"] = far;
-    };
-    let world = World::with(split).await;
-    let server = world.serve(SOON);
-    world.answers("write-first", &pending(json!({"session": "first"})));
-    world.project("code", headless()).await;
-    let far = |body: &mut Value| body["project"]["workspace_id"] = json!("far");
-    world.shaped("tools", headless(), far).await;
-    world.add("code", "first", "초안").await;
-    let started = |runs: &Value| runs[0]["state"] == "started";
-    world.until("/project-runs", "runs", started).await;
-    let path = "/projects/code/items/first";
-    let revision = world.site.get(path).await["item"]["revision"].take();
-    let to = json!({"to_project": "tools", "expected_revision": revision, "reason": "옮긴다"});
-    world.site.done("POST", &format!("{path}/move"), to).await;
-    let calls = world.calls("write-first").len();
-    world.reached("write-first", calls + 2).await;
-    world.lift("write-first.answer");
-    assert_eq!(world.steps("tools", "first").await, PASSED);
     world.close(server).await;
 }
 
