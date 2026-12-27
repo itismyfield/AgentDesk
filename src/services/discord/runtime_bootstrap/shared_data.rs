@@ -220,8 +220,7 @@ pub(in crate::services::discord) mod test_fixture {
             use crate::services::discord::shared_state::ChannelOwners;
             use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
             let namespace = format!("{}/{}", shared.provider.as_str(), shared.token_hash);
-            let root = ActivationRoot::activate(&self.authority, &self.base, &namespace, || Ok(()))
-                .unwrap();
+            let root = ActivationRoot::activate(&self.authority, &self.base, &namespace).unwrap();
             let owners = ChannelOwners::new(root).unwrap();
             assert!(shared.restart.native_channel_owners.set(owners).is_ok());
         }
