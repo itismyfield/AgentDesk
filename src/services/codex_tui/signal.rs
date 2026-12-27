@@ -9,7 +9,9 @@ use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 
 pub trait CodexPane: HostedPane {
     fn asks_approval(&self) -> Result<bool, HostError>;
-    fn admit(&self, rollout: &Path) -> Result<(), Veto>;
+    fn admit(&self, _rollout: &Path) -> Result<(), Veto> {
+        self.alive().then_some(()).ok_or(Veto::PaneUnavailable)
+    }
 }
 
 impl CodexPane for HerdrTarget {
