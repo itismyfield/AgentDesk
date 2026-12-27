@@ -3,7 +3,7 @@ use std::sync::Arc;
 use sqlx::PgPool;
 
 use super::{
-    record_periodic_job_execution_pg, release_pg_singleton_lock, try_acquire_pg_singleton_lock,
+    record_github_sync_execution_pg, release_pg_singleton_lock, try_acquire_pg_singleton_lock,
 };
 
 const GITHUB_SYNC_ADVISORY_LOCK_ID: i64 = 7_801_002;
@@ -53,13 +53,7 @@ pub(super) async fn github_sync_loop(pg_pool: Arc<PgPool>, interval_minutes: u64
             Ok(repos) => repos,
             Err(error) => {
                 tracing::error!(target: TRACING_TARGET, "[github-sync] Failed to list repos from PG: {error}");
-                record_periodic_job_execution_pg(
-                    &pg_pool,
-                    "github_sync",
-                    "error",
-                    sync_start.elapsed(),
-                )
-                .await;
+                record_github_sync_execution_pg(&pg_pool, "error", sync_start.elapsed()).await;
                 if let Some(conn) = advisory_lock.take() {
                     release_pg_singleton_lock(conn, GITHUB_SYNC_ADVISORY_LOCK_ID, "github-sync")
                         .await;
@@ -105,9 +99,8 @@ pub(super) async fn github_sync_loop(pg_pool: Arc<PgPool>, interval_minutes: u64
         }
         crate::github::sync::sync_projects(&pg_pool, None).await;
 
-        record_periodic_job_execution_pg(
+        record_github_sync_execution_pg(
             &pg_pool,
-            "github_sync",
             if had_errors { "error" } else { "ok" },
             sync_start.elapsed(),
         )

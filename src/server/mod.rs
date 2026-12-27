@@ -221,24 +221,19 @@ pub(crate) async fn run(
     Ok(())
 }
 
-async fn record_periodic_job_execution_pg(
+async fn record_github_sync_execution_pg(
     pg_pool: &PgPool,
-    label: &str,
     status: &str,
     elapsed: std::time::Duration,
 ) {
     let now_ms = chrono::Utc::now().timestamp_millis().to_string();
     let elapsed_ms = elapsed.as_millis().to_string();
-    let key_ms = format!("last_tick_{}_ms", label);
-    let key_status = format!("last_tick_{}_status", label);
-    let key_duration = format!("last_tick_{}_duration_ms", label);
-
     for (key, value) in [
-        (key_ms, now_ms.as_str()),
-        (key_status, status),
-        (key_duration, elapsed_ms.as_str()),
+        ("last_tick_github_sync_ms", now_ms.as_str()),
+        ("last_tick_github_sync_status", status),
+        ("last_tick_github_sync_duration_ms", elapsed_ms.as_str()),
     ] {
-        let _ = crate::db::postgres::shared_config::put_kv_meta(pg_pool, &key, value).await;
+        let _ = crate::db::postgres::shared_config::put_kv_meta(pg_pool, key, value).await;
     }
 }
 
