@@ -305,6 +305,104 @@ mod greeting {
         (source, line)
     }
 
+    enum Read {
+        Never,
+        First,
+        Retired,
+        Otherwise,
+    }
+
+    #[test]
+    fn a_handed_over_conversation_resumes_only_past_proven_lines() {
+        use crate::services::session_host::terminal_choice::{Range, install_ranges};
+        use crate::services::tui_o::store::spool::Cursor;
+        use dedupe::binding_context::ResumeStart;
+
+        const HANDED: u64 = 8_834_300;
+        const OFFICIAL: (&str, bool) = ("task_complete", true);
+        const SCREEN: (&str, bool) = ("task_complete", false);
+        const SETTINGS: (&str, bool) = ("thread_settings_applied", false);
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let runtime = crate::config::runtime_root().unwrap();
+        let cursors = runtime.join(format!("o_store/{HANDED}/cursor"));
+        std::fs::create_dir_all(&cursors).unwrap();
+        let store = OStore::existing(&runtime).unwrap();
+        let path = runtime.canonicalize().unwrap().join("rollout.jsonl");
+        let resumed = |read: Read, said: &[(&str, bool)]| {
+            let (mut body, mut ranges, mut first) = (String::new(), Vec::new(), 0);
+            for (kind, official) in said {
+                let from = body.len() as u64;
+                let row = serde_json::json!({"type": "event_msg", "payload": {"type": kind}});
+                body += &format!("{row}\n");
+                let to = Some(body.len() as u64);
+                if *official {
+                    ranges.push(Range {
+                        conversation: "s1".into(),
+                        file: Some(path.clone()),
+                        from,
+                        to,
+                    });
+                }
+                if from == 0 {
+                    first = body.len();
+                }
+            }
+            std::fs::write(&path, &body).unwrap();
+            install_ranges(HANDED, ranges);
+            let meta = std::fs::metadata(&path).unwrap();
+            let source = SourceId {
+                session_id: "s1".into(),
+                path: path.clone(),
+                dev: meta.dev(),
+                ino: meta.ino(),
+            };
+            let kept = cursors.join("source.json");
+            let hashed = match read {
+                Read::Otherwise => "another prefix",
+                _ => &body[..first],
+            };
+            let cursor = Cursor {
+                source: source.clone(),
+                captured_through: first as u64,
+                prefix_hash: hex::encode(Sha256::digest(hashed)),
+                retired: matches!(read, Read::Retired),
+                transition_cleanup: None,
+            };
+            match read {
+                Read::Never => drop(std::fs::remove_file(kept)),
+                _ => std::fs::write(kept, serde_json::to_vec(&cursor).unwrap()).unwrap(),
+            }
+            let start = ResumeStart::capture_for_test("on".into(), HANDED, &source, &store);
+            start.map(|start| start.offset == meta.len())
+        };
+        assert_eq!(resumed(Read::Never, &[OFFICIAL, SETTINGS]), Ok(true));
+        let twice = [OFFICIAL, SETTINGS, OFFICIAL, SETTINGS];
+        assert_eq!(resumed(Read::Never, &twice), Ok(true));
+        let carried = [SCREEN, OFFICIAL, SETTINGS];
+        assert_eq!(resumed(Read::First, &carried), Ok(true));
+        assert_eq!(resumed(Read::First, &[OFFICIAL, SETTINGS]), Ok(true));
+
+        let refused = [
+            ("retired", resumed(Read::Retired, &carried)),
+            ("another prefix", resumed(Read::Otherwise, &carried)),
+            (
+                "a turn after the settings",
+                resumed(Read::Never, &[OFFICIAL, SETTINGS, SCREEN]),
+            ),
+            (
+                "a turn between official ranges",
+                resumed(Read::Never, &[OFFICIAL, SCREEN, OFFICIAL]),
+            ),
+            (
+                "an unknown line",
+                resumed(Read::Never, &[OFFICIAL, ("unheard", false)]),
+            ),
+        ];
+        install_ranges(HANDED, Vec::new());
+        let accepted: Vec<_> = refused.iter().filter(|(_, it)| it.is_ok()).collect();
+        assert!(accepted.is_empty(), "{accepted:?}");
+    }
+
     #[test]
     fn fresh_start_selects_its_hook_source_not_a_newer_direct_rollout() {
         let _root = crate::config::TestRuntimeRootGuard::new();
