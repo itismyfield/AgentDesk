@@ -109,6 +109,19 @@ pub(super) fn prepare_runner(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err("cannot check the runner configuration location".into()),
     }
+    #[cfg(windows)]
+    run_async(async {
+        use crate::services::onboarding::{dependencies, require_provider};
+        for program in dependencies::windows_programs().await {
+            if program.state != dependencies::ProgramState::Ready {
+                return Err(format!("{}: {}", program.name, program.manual));
+            }
+        }
+        for provider in ["claude", "codex", "antigravity"] {
+            require_provider(provider).await?;
+        }
+        Ok(())
+    })?;
     let options = crate::services::settings::startup::connect_options(&config)
         .map_err(|_| "invalid local PostgreSQL connection settings")?
         .ok_or("local PostgreSQL connection settings required")?;

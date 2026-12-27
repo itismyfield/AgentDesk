@@ -43,7 +43,43 @@ mod boot_switch {
     pub static ENABLED: AtomicBool = AtomicBool::new(false);
 }
 
+#[cfg(not(windows))]
 const ADAPTERS: &str = "acp-agents/node_modules/.bin";
+
+#[cfg(any(windows, test))]
+pub fn windows_adapter_entry(root: &std::path::Path, dialect: Dialect) -> std::io::Result<PathBuf> {
+    use std::io::{Error, ErrorKind};
+    let invalid = || {
+        Error::new(
+            ErrorKind::InvalidData,
+            "ACP adapter version or package is invalid",
+        )
+    };
+    let adapter = dialect.adapter().ok_or_else(invalid)?;
+    let name = format!("@agentclientprotocol/{}", adapter.entry);
+    let pins: serde_json::Value =
+        serde_json::from_str(include_str!("../../../sidecars/acp-agents/package.json"))
+            .map_err(|_| invalid())?;
+    let expected = pins["dependencies"][&name].as_str().ok_or_else(invalid)?;
+    let package = root.join("acp-agents/node_modules").join(&name);
+    let installed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(package.join("package.json"))?)
+            .map_err(|_| invalid())?;
+    if installed["version"].as_str() != Some(expected) {
+        return Err(invalid());
+    }
+    let entry = package.join("dist/index.js");
+    if !entry.metadata()?.is_file() {
+        return Err(invalid());
+    }
+    Ok(entry)
+}
+
+#[cfg(windows)]
+pub fn windows_node() -> Option<PathBuf> {
+    crate::services::platform::binary_resolver::resolve_binary_with_login_shell("node.exe")
+        .map(PathBuf::from)
+}
 
 pub static CLAUDE_CLI: OnceLock<fn() -> Result<BinaryResolution, String>> = OnceLock::new();
 
@@ -147,12 +183,24 @@ pub(crate) fn installed(request: &ProviderTurnRequest, destination: u64) -> Resu
             _ => format!("{} CLI not found", dialect.label()),
         })?;
     let (program, args) = if let Some(adapter) = dialect.adapter() {
-        let entry = crate::config::runtime_root()
-            .map(|root| root.join(ADAPTERS).join(adapter.entry))
-            .filter(|entry| entry.is_file())
-            .ok_or("공식 통신 프로그램이 설치되어 있지 않아요.")?;
         env.push((adapter.cli_env.into(), cli));
-        (entry, Vec::new())
+        #[cfg(windows)]
+        {
+            let root =
+                crate::config::runtime_root().ok_or("ACP adapter runtime root unavailable")?;
+            let entry = windows_adapter_entry(&root, dialect)
+                .map_err(|_| "고정 버전 통신 프로그램을 설치하고 초기화를 확인하세요.")?;
+            let node = windows_node().ok_or("Node.js 22 이상이 필요합니다.")?;
+            (node, vec![entry.to_string_lossy().into_owned()])
+        }
+        #[cfg(not(windows))]
+        {
+            let entry = crate::config::runtime_root()
+                .map(|root| root.join(ADAPTERS).join(adapter.entry))
+                .filter(|entry| entry.is_file())
+                .ok_or("공식 통신 프로그램이 설치되어 있지 않아요.")?;
+            (entry, Vec::new())
+        }
     } else {
         env.push(("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into()));
         if let Some(percent) = request
@@ -177,4 +225,46 @@ pub(crate) fn installed(request: &ProviderTurnRequest, destination: u64) -> Resu
         env,
         unset_env,
     })
+}
+
+#[cfg(test)]
+mod adapter_install_tests {
+    use super::*;
+
+    #[test]
+    fn windows_adapter_requires_the_pinned_package_and_real_javascript_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let pins: serde_json::Value =
+            serde_json::from_str(include_str!("../../../sidecars/acp-agents/package.json"))
+                .unwrap();
+        for dialect in [Dialect::Claude, Dialect::Codex] {
+            let name = format!("@agentclientprotocol/{}", dialect.adapter().unwrap().entry);
+            let package = root.path().join("acp-agents/node_modules").join(&name);
+            assert_eq!(
+                windows_adapter_entry(root.path(), dialect)
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::NotFound
+            );
+            std::fs::create_dir_all(package.join("dist")).unwrap();
+            std::fs::write(package.join("package.json"), r#"{"version":"0.0.0"}"#).unwrap();
+            assert_eq!(
+                windows_adapter_entry(root.path(), dialect)
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::InvalidData
+            );
+            let manifest = serde_json::json!({"version": pins["dependencies"][&name]});
+            std::fs::write(package.join("package.json"), manifest.to_string()).unwrap();
+            assert_eq!(
+                windows_adapter_entry(root.path(), dialect)
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::NotFound
+            );
+            let entry = package.join("dist/index.js");
+            std::fs::write(&entry, "").unwrap();
+            assert_eq!(windows_adapter_entry(root.path(), dialect).unwrap(), entry);
+        }
+    }
 }
