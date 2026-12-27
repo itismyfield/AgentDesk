@@ -1,6 +1,7 @@
+use super::super::stop::{self, TEXT_STOP};
 use super::*;
-use crate::services::discord::turn_stop::CommandStop;
-use crate::services::session_forwarding::{ForwardCallerContext, forward_remote_cancel_if_needed};
+use crate::services::discord::turn_stop::{CommandStop, begin_user_stop};
+use crate::services::session_forwarding::ForwardCallerContext;
 
 pub(super) async fn handle(
     ctx: &serenity::Context,
@@ -8,79 +9,27 @@ pub(super) async fn handle(
     data: &Data,
     channel_id: ChannelId,
 ) -> Result<bool, Error> {
-    {
-        let stop_lookup = super::super::super::turn_stop::begin_user_stop(
-            &data.shared,
-            &data.provider,
-            channel_id,
-            "!stop",
-        )
-        .await;
-        if matches!(
-            &stop_lookup,
-            CommandStop::NoActiveTurn | CommandStop::HostRefused
-        ) && data.shared.pg_pool.is_some()
-            && let Some(reply) = remote_reply(&data.shared, channel_id).await
-        {
-            let _ =
-                crate::services::discord::http::send_channel_message_reply(&ctx.http, msg, reply)
-                    .await;
-            return Ok(true);
-        }
-        match stop_lookup {
-            CommandStop::Stop(stop) => {
-                let policy = crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession;
-                let termination_recorded = stop.stop(policy, "!stop").await.termination_recorded;
-                super::super::stop::complete_text_stop(
-                    &data.shared,
-                    &data.provider,
-                    channel_id,
-                    "!stop",
-                    termination_recorded,
-                    stop.token(),
-                )
-                .await;
-            }
-            CommandStop::Observed(_)
-            | CommandStop::AlreadyStopping
-            | CommandStop::HostRefused
-            | CommandStop::ActiveTurnRefused
-            | CommandStop::NoActiveTurn => {
-                let _ = crate::services::discord::http::send_channel_message_reply(
-                    &ctx.http,
-                    msg,
-                    super::super::stop::command_text(&stop_lookup),
-                )
-                .await;
-            }
-            #[cfg(unix)]
-            CommandStop::Hosted(stop) => {
-                let _ = crate::services::discord::http::send_channel_message_reply(
-                    &ctx.http,
-                    msg,
-                    stop.reply(),
-                )
-                .await;
-            }
-        }
-        Ok(true)
+    let (shared, provider) = (&data.shared, &data.provider);
+    let local = begin_user_stop(shared, provider, channel_id, TEXT_STOP).await;
+    if let CommandStop::Stop(stop) = local {
+        stop::finish_native_stop(shared, provider, channel_id, TEXT_STOP, stop).await;
+        return Ok(true);
     }
-}
-
-async fn remote_reply(shared: &Arc<SharedData>, channel: ChannelId) -> Option<String> {
-    let forward = ForwardCallerContext::from_live_globals(shared.pg_pool.clone());
-    match forward_remote_cancel_if_needed(
-        &forward,
-        &axum::http::HeaderMap::new(),
-        &channel.to_string(),
-        &serde_json::json!({"force": false}),
-    )
-    .await
+    let remote = if matches!(local, CommandStop::NoActiveTurn | CommandStop::HostRefused)
+        && shared.pg_pool.is_some()
     {
-        Ok(answer) => answer.as_ref().map(super::super::stop::remote_cancel_reply),
-        Err(error) => {
-            tracing::warn!(channel_id = channel.get(), %error, "!stop remote cancel failed");
-            Some("중지 요청을 owner에 전달하지 못했어요. 잠시 후 다시 시도해 주세요.".into())
+        let forward = ForwardCallerContext::from_live_globals(shared.pg_pool.clone());
+        match stop::forward_cancel(&forward, channel_id).await {
+            Ok(reply) => reply,
+            Err(error) => {
+                tracing::warn!(channel_id = channel_id.get(), %error, "!stop remote cancel failed");
+                Some(stop::FORWARD_FAILED.into())
+            }
         }
-    }
+    } else {
+        None
+    };
+    let reply = remote.unwrap_or_else(|| stop::command_text(&local).into());
+    let _ = crate::services::discord::http::send_channel_message_reply(&ctx.http, msg, reply).await;
+    Ok(true)
 }
