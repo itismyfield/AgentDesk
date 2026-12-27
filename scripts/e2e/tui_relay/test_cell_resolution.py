@@ -549,12 +549,12 @@ class hcCells(unittest.TestCase):
                      redirect_stdout(io.StringIO()) as output:
                     result = driver.run_scenario(scenario, args=args, client=Forbidden(), run_id='dry')
                 self.assertFalse(result['real_provider_contacted'])
-                if driver.is_destructive(scenario):
-                    self.assertEqual(result["status"], "skipped")
-                    self.assertIn("destructive", result["reason"])
-                elif scenario.get("skip_reason"):
+                if scenario.get("skip_reason"):
                     self.assertEqual(result['status'], 'skipped')
                     self.assertEqual(result['reason'], str(scenario['skip_reason']))
+                elif driver.is_destructive(scenario):
+                    self.assertEqual(result["status"], "skipped")
+                    self.assertIn("destructive", result["reason"])
                 else:
                     self.assertEqual(result['status'], 'dry_run')
                     self.assertIn('[dry-run]', output.getvalue())
