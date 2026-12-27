@@ -8,9 +8,8 @@ pub fn format_task_notification_card(note: &TaskNotification, update_count: u64)
     let completion = has_completion_body(note);
     let status = note.status.as_deref().unwrap_or("");
     let mut header = if completion {
-        let summary = decode_entities_once(note.summary.as_deref().unwrap_or(""));
-        let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
-        let (icon, title) = notice_title(status, &summary);
+        let (icon, title) = note_title(note);
+        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
         format!("{icon} **{}**", sanitize_oneline(&title))
     } else if status.is_empty() {
         "📋 Task event".into()
@@ -99,6 +98,25 @@ pub fn format_task_notification_card(note: &TaskNotification, update_count: u64)
         lines.push(format!("-# {}", footer_parts.join(" · ")));
     }
     clamp_discord_message_content(&lines.join("\n"))
+}
+
+pub fn note_title(note: &TaskNotification) -> (&'static str, String) {
+    let summary = decode_entities_once(note.summary.as_deref().unwrap_or(""));
+    let summary = summary
+        .lines()
+        .filter(|line| {
+            ![
+                "<task-notification>",
+                "<task-id>",
+                "<tool-use-id>",
+                "<output-file>",
+            ]
+            .iter()
+            .any(|anchor| line.contains(anchor))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    notice_title(note.status.as_deref().unwrap_or(""), summary.trim())
 }
 
 pub fn notice_title(status: &str, summary: &str) -> (&'static str, String) {

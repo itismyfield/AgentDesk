@@ -184,3 +184,116 @@ async fn a_scheduled_fire_is_announced_by_the_hook_path_only_until_the_writer_ta
     );
     assert_eq!(post().await, Vec::<String>::new());
 }
+
+#[tokio::test]
+async fn a_finished_command_is_named_by_the_call_recorded_when_its_notice_is_sent_pg() {
+    use crate::services::tui_o::shadow::ShadowProvider;
+    use crate::services::tui_o::writer::actor::{Owing, spawn_projecting};
+    use crate::services::tui_o::writer::host::{OwedView, drained, process_readiness};
+    use crate::services::tui_o::writer::test_support::{
+        O_CHANNEL, append, halt, row, startup_log, switched_over,
+    };
+    use crate::test_support::wait::WAIT_CAP;
+    use serde_json::json;
+    use tokio::sync::watch;
+
+    let (harness, transcript, _) = switched_over(&row("before", "before"));
+    let _root = crate::config::set_agentdesk_root_for_test(harness._runtime.path());
+    let _turns = crate::services::tui_o::turn_mode::TestConfirmation::new(O_CHANNEL);
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    harness.gate.acquired();
+    let mut writer = harness.writer();
+    let bindings = startup_log(&mut writer);
+    let owing = Owing::default();
+    let owed = OwedView {
+        published: owing.published.subscribe(),
+        demand: owing.demand.clone(),
+    };
+    process_readiness().track_owed_for_test(O_CHANNEL, owed);
+    let (stop, stopped) = watch::channel(false);
+    let actor = spawn_projecting(
+        &crate::services::tui_o::writer::WriterConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        None,
+        writer,
+        ShadowProvider::Claude,
+        bindings,
+        (
+            stopped,
+            watch::channel(false).0,
+            watch::channel(None).0,
+            owing,
+        ),
+    )
+    .unwrap();
+    drained(O_CHANNEL, WAIT_CAP).await.unwrap();
+
+    let called_at = chrono::Utc::now() - chrono::TimeDelta::seconds(1);
+    let call = |id: &str, name: &str, input: serde_json::Value| {
+        json!({"type": "assistant", "uuid": format!("u-{id}"), "apiBlockIndex": 0,
+            "timestamp": called_at,
+            "isVirtual": name != "REPL", "message": {"id": id, "content": [
+                {"type": "tool_use", "id": id, "name": name, "input": input}]}})
+    };
+    let records = [
+        call("repl", "REPL", json!({"description": "저장소 점검"})),
+        json!({"type": "data-flow-records", "records": [
+            {"tool_use_id": "repl", "inner_call_index": 0, "tool_name": "Bash"},
+            {"tool_use_id": "repl", "inner_call_index": 1, "tool_name": "Bash"}]}),
+        call("inner", "Bash", json!({"command": "git status"})),
+        call(
+            "own",
+            "Bash",
+            json!({"command": "git status", "description": "작업 트리 확인"}),
+        ),
+    ];
+    let channel = ChannelId::new(O_CHANNEL);
+    let mut finished = Vec::new();
+    for id in ["inner", "own", "unrecorded"] {
+        let raw = format!(
+            r#"<task-notification><task-id>{id}</task-id><tool-use-id>{id}</tool-use-id><status>completed</status><summary>Background command "git status" completed (exit code 0)</summary></task-notification>"#
+        );
+        let prompt = observed(&format!("finished-{id}"), &raw);
+        let decision = relay_observed_prompt_injected_prompt_decision(&raw);
+        let event = task_notification_prompt::observe(&prompt, channel, decision.injected_class);
+        finished.push((prompt, decision, event));
+    }
+    let lines: String = records.iter().map(|record| format!("{record}\n")).collect();
+    append(&transcript, lines.as_bytes());
+    drained(O_CHANNEL, WAIT_CAP).await.unwrap();
+    for (prompt, decision, event) in &finished {
+        synthetic_start_wiring::post_passive_prompt_notice(
+            &shared,
+            prompt,
+            channel,
+            decision,
+            event.as_ref(),
+        )
+        .await;
+    }
+    halt(stop, actor).await;
+
+    let notices: Vec<String> = sqlx::query_scalar("SELECT content FROM message_outbox ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let visible = notices.iter().map(|notice| {
+        crate::domain::outbound::alert_origin::strip_operational_alert_origin(notice)
+            .0
+            .into_owned()
+    });
+    assert_eq!(
+        visible.collect::<Vec<_>>(),
+        [
+            "-# ✅ 끝남 · 저장소 점검",
+            "-# ✅ 끝남 · 작업 트리 확인",
+            "-# ✅ 끝남 · 배경 명령",
+        ]
+    );
+    pool.close().await;
+    db.drop().await;
+}

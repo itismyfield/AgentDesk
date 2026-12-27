@@ -36,10 +36,9 @@ impl TaskCardPayload {
                 card::format_task_notification_card(note, count)
             }
             Self::Task(note) => {
-                let status = note.status.as_deref().unwrap_or("");
-                let summary = card::decode_entities_once(note.summary.as_deref().unwrap_or(""));
-                let result = card::decode_entities_once(note.result.as_deref().unwrap_or(""));
                 if self.is_monitor() {
+                    let summary = card::decode_entities_once(note.summary.as_deref().unwrap_or(""));
+                    let result = card::decode_entities_once(note.result.as_deref().unwrap_or(""));
                     let description = summary
                         .trim()
                         .strip_prefix("Monitor event:")
@@ -55,7 +54,7 @@ impl TaskCardPayload {
                     };
                     inline::finish(format!("-# 📡 {detail} · {count}회"))
                 } else {
-                    let (icon, detail) = card::notice_title(status, summary.trim());
+                    let (icon, detail) = card::note_title(note);
                     prepend_inline_operational_alert_origin(&inline::subtext(icon, &detail))
                 }
             }
