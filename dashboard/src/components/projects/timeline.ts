@@ -121,7 +121,7 @@ export function projectSummary(items: TimelineItem[], { from, to }: Window) {
   for (const item of items) {
     const last = Date.parse(item.last_at ?? "");
     if (item.status === "done" && last > from && last <= to) completed++;
-    for (const run of item.runs) {
+    for (const run of item.runs.filter((run) => !run.decision)) {
       const start = Math.max(from, Date.parse(run.start));
       const end = run.end ? Math.min(to, Date.parse(run.end)) : to;
       if (end <= start) continue;
