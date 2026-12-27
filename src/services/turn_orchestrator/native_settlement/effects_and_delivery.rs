@@ -46,12 +46,12 @@ impl TargetIdentity {
 }
 
 impl EffectCapture {
-    fn stopped(&self, outcome: Outcome) -> bool {
+    fn stopped(&self, outcome: Outcome, cleared: bool) -> bool {
         matches!(
             outcome.disposition,
             Disposition::Cancelled | Disposition::Withdrawn
         ) && self.reason == EffectReason::Outcome
-            && self.proof.is_some()
+            && (cleared || self.proof.is_some())
     }
 
     fn validate(&self, channel: u64, input: &Attempt, outcome: Outcome) -> Result<(), Refusal> {
@@ -412,9 +412,7 @@ impl ChannelSettlement {
                     debt.capture = None;
                 }
                 let ran = claim.outcome.disposition.ran();
-                if matches!(claim.step, TerminalReceipt | ObserveAck)
-                    && (ran || claim.capture.stopped(claim.outcome))
-                {
+                if matches!(claim.step, TerminalReceipt | ObserveAck) {
                     let primary = match claim.step {
                         TerminalReceipt => Some(
                             claim
@@ -519,7 +517,9 @@ impl ChannelSettlement {
         {
             return Err(Refusal::EffectMismatch);
         }
-        let stopped = capture.stopped(outcome);
+        let cleared =
+            (next.clear.as_ref()).is_some_and(|clear| clear.holds_cancel_effect(&attempt));
+        let stopped = capture.stopped(outcome, cleared);
         if (executed || stopped)
             && !covered_by_owner
             && let Some(message) = delivery_primary(attr)

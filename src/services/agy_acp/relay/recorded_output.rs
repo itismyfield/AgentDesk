@@ -722,6 +722,13 @@ impl Fold {
                             return Err(invalid("duplicate agy prompt response"));
                         }
                     } else if let Some(member) = self.members.get_mut(&response_id) {
+                        if !self.session.turn.dialect.streams()
+                            && let Ok(reply) = &outcome
+                            && wire::parse_stop_reason(reply) == StopReason::Cancelled
+                            && let Some((_, RecordedTerminal::Stop(stop))) = &mut self.foreground
+                        {
+                            *stop = StopReason::Cancelled;
+                        }
                         let ok = if self.session.turn.dialect.streams() {
                             steered(&outcome) == Steered::Joined
                         } else {

@@ -258,19 +258,21 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
                     Ok(Some(true))
                 )
             {
-                store.return_ended(&mailbox, id).await.map_err(store_error)?;
+                store
+                    .return_ended(&mailbox, id)
+                    .await
+                    .map_err(store_error)?;
                 markers.extend(originals.into_iter().map(|message| {
-                    shared.turn_view_reconciler.native_marker(shared, channel, message.into(), Queued)
+                    shared.turn_view_reconciler.native_marker(
+                        shared,
+                        channel,
+                        message.into(),
+                        Queued,
+                    )
                 }));
             } else {
-                let bound = store.settlement().attempt(&id);
-                let seq = bound.and_then(|it| it.phase.source()).map(|it| it.ordinal);
                 drop(store);
-                if let (Some(port), Some(seq)) = (logged_port(shared.clone(), channel.get()), seq)
-                    && let Err(detail) = port.settle_answered(&owner, ticket, seq).await
-                {
-                    tracing::debug!(channel_id = channel.get(), %detail, "ended input has no answer");
-                }
+                settle_if_answered(shared, &owner, &id).await;
                 let mut store = owner.lock().await;
                 if store.restart_group(&id, nonce).is_some() {
                     for message in originals {
@@ -283,7 +285,8 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
             }
         }
         Ok(())
-    }.await;
+    }
+    .await;
     if !futures::future::join_all(markers).await.is_empty() {
         (shared.router_ports.owner_wake)(shared, channel);
     }
@@ -520,6 +523,24 @@ pub async fn settle_ended(
     NativeEffectPorts::new(shared)
         .drive_execution(owner, id, true)
         .await
+}
+
+pub async fn settle_if_answered(shared: &Arc<SharedData>, owner: &ChannelOwner, id: &AttemptId) {
+    let (ticket, seq) = {
+        let store = owner.lock().await;
+        let bound = store.settlement().attempt(id);
+        let seq = bound.and_then(|it| it.phase.source()).map(|it| it.ordinal);
+        (store.native_ticket(id), seq)
+    };
+    let (Some(ticket), Some(seq)) = (ticket, seq) else {
+        return;
+    };
+    let channel_id = ticket.channel_id;
+    if let Some(port) = logged_port(shared.clone(), channel_id)
+        && let Err(detail) = port.settle_answered(owner, ticket, seq).await
+    {
+        tracing::debug!(channel_id, %detail, "ended input has no answer");
+    }
 }
 
 async fn recover_terminated(

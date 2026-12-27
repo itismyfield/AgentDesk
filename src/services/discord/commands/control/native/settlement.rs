@@ -17,7 +17,9 @@ use adk_discord::services::discord::{
     shared_state::PortFuture,
     turn_finalizer::{
         TurnKey,
-        active_supply::{cancel_captured, canonical_host, recover_ended, settle_ended},
+        active_supply::{
+            cancel_captured, canonical_host, recover_ended, settle_ended, settle_if_answered,
+        },
         cleanup::schedule_input_reaction,
         native_effects::NativeEffectPorts,
     },
@@ -136,6 +138,7 @@ async fn ack(store: &mut ChannelStore, ack: ClearAck) -> Result<(), String> {
 }
 
 async fn settle_episode(
+    shared: &Arc<SharedData>,
     owner: &ChannelOwner,
     fence: &ClearFence,
     retired: bool,
@@ -148,6 +151,7 @@ async fn settle_episode(
             .attempt(&episode.attempt)
             .is_some_and(|a| a.phase.unresolved());
         if pending && (retired || !fence.cancel_after_host()) {
+            settle_if_answered(shared, owner, &episode.attempt).await;
             cancel_captured(owner, &episode.attempt).await?;
         }
         let mut state = owner.lock().await;
@@ -219,7 +223,7 @@ pub(super) async fn commit_verified_clear_host(
         }
     }
     if let Some(fence) = deferred {
-        settle_episode(owner, &fence, true).await?;
+        settle_episode(shared, owner, &fence, true).await?;
     }
 
     let state = owner.lock().await;
@@ -591,7 +595,7 @@ pub(in super::super) async fn settle(
         .host
         .as_ref()
         .is_some_and(|host| host.execution.state == HostedState::Retired);
-    settle_episode(owner, &fence, retired).await?;
+    settle_episode(shared, owner, &fence, retired).await?;
     let effects_pending = !owner.lock().await.settlement().clear_removal_ready();
     let transition = if let Some(episode) = &fence.episode
         && effects_pending
