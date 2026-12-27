@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 #[cfg(unix)]
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -199,23 +199,13 @@ impl OfferLog {
 
 pub struct BindingLog;
 
-impl BindingLog {
-    fn read(channel: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
+impl BindingEvents for BindingLog {
+    fn binding_events_since(&self, channel: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
         let history = p5::binding_judgments(channel).map_err(|e| e.to_string())?;
         history
             .since(after)
             .map(|(event, reclaims)| judged_from_p5(event, reclaims))
             .collect()
-    }
-}
-
-impl BindingEvents for BindingLog {
-    fn binding_events_since(&self, channel: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
-        Self::read(channel, after)
-    }
-
-    fn binding_history(&self, channel: u64) -> Result<Vec<BindingEvent>, String> {
-        Self::read(channel, 0)
     }
 
     #[cfg(unix)]
@@ -316,14 +306,6 @@ impl BindingEvents for ChannelBindingLog {
         )
     }
 
-    fn binding_history(&self, channel: u64) -> Result<Vec<BindingEvent>, String> {
-        self.own(
-            channel,
-            || BindingLog.binding_history(channel),
-            |events| self.foreign(events),
-        )
-    }
-
     #[cfg(unix)]
     fn binding_events_snapshot(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
         self.own(
@@ -349,16 +331,12 @@ impl BindingEvents for ChannelBindingLog {
 }
 
 fn judged_from_p5(event: &p5::BindingEvent, reclaims: bool) -> Result<BindingEvent, String> {
-    let provider = match event.provider.as_str() {
-        "claude" => ShadowProvider::Claude,
-        "codex" => ShadowProvider::Codex,
-        other => {
-            return Err(format!(
-                "binding event {} names provider {other:?}",
-                event.seq
-            ));
-        }
-    };
+    let provider = ShadowProvider::parse(&event.provider).ok_or_else(|| {
+        format!(
+            "binding event {} names provider {:?}",
+            event.seq, event.provider
+        )
+    })?;
     let record = match &event.new {
         p5::BindingTarget::Source(source) => {
             bound(event, reclaims, BindingTarget::Source(source.clone()))
@@ -433,22 +411,10 @@ struct SourceOrigins {
 }
 
 #[cfg(unix)]
-type FileKey = (String, PathBuf, u64);
-
-#[cfg(unix)]
-#[derive(Default)]
-struct Refreshes {
-    max_seq: u64,
-    rows: Vec<usize>,
-}
-
-#[cfg(unix)]
 pub struct NativeBindings {
     events: Vec<BindingEvent>,
-    at: HashMap<u64, usize>,
-    resolved: HashMap<u64, usize>,
+    duplicate_seq: bool,
     sources: HashMap<SourceId, SourceOrigins>,
-    refreshes: HashMap<String, HashMap<FileKey, Refreshes>>,
     latest_bound: Option<usize>,
     version: Option<u64>,
     foreign: [Option<usize>; 2],
@@ -464,7 +430,7 @@ impl NativeBindings {
         {
             return Err(format!("foreign native binding event {}", event.seq));
         }
-        if self.at.len() != self.events.len() {
+        if self.duplicate_seq {
             return Err("native binding sequence is ambiguous".into());
         }
         Ok(())
@@ -484,13 +450,9 @@ impl NativeBindings {
 
     fn new(channel: u64, events: Vec<BindingEvent>, version: Option<u64>) -> Self {
         let own = |event: &BindingEvent| event.channel_id == channel;
-        let (mut at, mut resolved, mut resolutions) = (
-            HashMap::new(),
-            HashMap::new(),
-            HashMap::<u64, Vec<&SourceId>>::new(),
-        );
-        let (mut refreshes, mut latest_bound) =
-            (HashMap::<String, HashMap<FileKey, Refreshes>>::new(), None);
+        let mut sequences = HashSet::new();
+        let mut resolutions = HashMap::<u64, Vec<&SourceId>>::new();
+        let mut latest_bound = None;
         let mut foreign = [None; 2];
         for (index, event) in events.iter().enumerate() {
             for (found, provider) in foreign
@@ -501,28 +463,17 @@ impl NativeBindings {
                     found.get_or_insert(index);
                 }
             }
-            at.entry(event.seq).or_insert(index);
+            sequences.insert(event.seq);
             if let BindingRecord::Resolved {
                 resolves_seq,
                 source,
             } = &event.record
+                && own(event)
             {
-                resolved.entry(*resolves_seq).or_insert(index);
-                if own(event) {
-                    resolutions.entry(*resolves_seq).or_default().push(source);
-                }
+                resolutions.entry(*resolves_seq).or_default().push(source);
             }
             if own(event) && matches!(event.record, BindingRecord::Bound { .. }) {
                 latest_bound = Some(index);
-            }
-            if let Some((_, source)) = event.source_refresh() {
-                let entries = refreshes
-                    .entry(event.tmux_session.clone())
-                    .or_default()
-                    .entry((source.session_id.clone(), source.path.clone(), source.ino))
-                    .or_default();
-                entries.max_seq = entries.max_seq.max(event.seq);
-                entries.rows.push(index);
             }
         }
         let mut sources = HashMap::<SourceId, SourceOrigins>::new();
@@ -560,19 +511,13 @@ impl NativeBindings {
             }
         }
         Self {
+            duplicate_seq: sequences.len() != events.len(),
             events,
-            at,
-            resolved,
             sources,
-            refreshes,
             latest_bound,
             version,
             foreign,
         }
-    }
-
-    fn at(&self, seq: u64) -> Option<&BindingEvent> {
-        self.at.get(&seq).map(|index| &self.events[*index])
     }
 
     pub(super) fn latest_bound(&self) -> Option<&BindingEvent> {
