@@ -33,12 +33,7 @@ async fn admitted(pool: &PgPool, native_key: &str, payload: &str) -> PieceKey {
     let dir = tempfile::tempdir().unwrap();
     let mut log = ProvenanceLog::open(&dir.path().join("s.jsonl")).unwrap();
     let admitter = Admitter::new(pool, "node-a", BOT);
-    let original = OriginalAttempt {
-        serial: 3,
-        key: key(native_key),
-        payload: payload.into(),
-        anchor: 40,
-    };
+    let original = OriginalAttempt::for_test(3, key(native_key), payload.into(), 40);
     admitter.adopt_uncertain(&mut log, &original).await.unwrap();
     original.key
 }
@@ -198,12 +193,12 @@ impl BoundedTransport for Io {
                 return outcome;
             }
             let id = port.map_or(9_000, |port| port.say(BOT, &content).id);
-            WireOutcome::Created(CreatedMessage {
+            WireOutcome::Created(CreatedMessage::for_test(
                 id,
-                author_id: BOT,
+                BOT,
                 content,
-                footers: footer.into_iter().collect(),
-            })
+                footer.into_iter().collect(),
+            ))
         }
     }
 }

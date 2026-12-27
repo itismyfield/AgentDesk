@@ -603,6 +603,7 @@ mod tests {
             base: "injected".into(),
             body: Some(json!({"providers": [{"name": "antigravity", "connected": true}]})),
             error: None,
+            failure: None,
         };
         let checks = build_provider_checks(&config::Config::default(), &snapshot);
         let agy = checks

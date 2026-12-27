@@ -19,10 +19,7 @@ pub mod owed;
 pub mod physical_end;
 pub mod pieces;
 pub mod progress;
-#[cfg(not(any(test, feature = "test-support")))]
 mod replay;
-#[cfg(any(test, feature = "test-support"))]
-pub mod replay;
 pub mod reply_anchor;
 pub mod restart_end;
 mod stale_backlog;

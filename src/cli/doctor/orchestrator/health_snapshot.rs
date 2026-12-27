@@ -21,13 +21,14 @@ pub(super) fn fetch_health_snapshot(options: &DoctorOptions) -> HealthSnapshot {
             body: None,
             error: Some(
                 "non-loopback AGENTDESK_API_URL with configured auth token requires --allow-remote"
-                    .to_string(),
+                    .into(),
             ),
+            failure: Some(HealthFailure::RemoteBlocked),
         };
     }
 
     match crate::cli::client::get_json_at(&base, "/api/health/detail").or_else(|detail_error| {
-        if detail_error.contains("(404)") {
+        if detail_error.status == Some(404) {
             crate::cli::client::get_json_at(&base, "/api/health")
         } else {
             Err(detail_error)
@@ -37,11 +38,13 @@ pub(super) fn fetch_health_snapshot(options: &DoctorOptions) -> HealthSnapshot {
             base,
             body: Some(body),
             error: None,
+            failure: None,
         },
         Err(e) => HealthSnapshot {
             base,
             body: None,
-            error: Some(e.to_string()),
+            failure: e.status.map(HealthFailure::Status),
+            error: Some(e.message),
         },
     }
 }

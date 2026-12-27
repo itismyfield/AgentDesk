@@ -998,6 +998,7 @@ fn ready_for_recovery_tests(channel: ChannelId) -> Option<RecoveryReadyForTests>
 
 #[cfg(test)]
 mod catch_up_recovery_tests {
+    use super::api::FetchError;
     use super::classification_order_tests::{
         discord_message, message_id_with_age as recent_message_id_with_age, scoped_runtime_root,
         write_checkpoint as write_last_message_checkpoint,
@@ -1079,7 +1080,7 @@ mod catch_up_recovery_tests {
             &self,
             channel_id: ChannelId,
             request: super::CatchUpFetchRequest,
-        ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
+        ) -> BoxFuture<'_, Result<Vec<serenity::Message>, FetchError>> {
             Box::pin(async move {
                 let _ = (channel_id, request);
                 let fetch_attempt = self
@@ -1091,7 +1092,7 @@ mod catch_up_recovery_tests {
                     return Ok(Vec::new());
                 }
                 match self.fetch_error {
-                    Some(error) => Err(error.to_string()),
+                    Some(error) => Err(error.to_string().into()),
                     None => Ok(self.messages.clone()),
                 }
             })
