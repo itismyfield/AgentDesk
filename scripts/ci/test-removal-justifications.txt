@@ -74,7 +74,6 @@ adk-runtime services::codex::herdr_turn::composer_tests::* | removed | i7583-her
 adk-runtime services::codex::herdr_turn::input_hold::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 adk-runtime services::codex::herdr_turn::observed_input_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::codex::tui_session_launch::launch_policy::fresh_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
-adk-runtime services::codex::tui_session_launch::launch_policy::fresh_tests::native_hosted_launch_does_not_promote_the_retired_tmux_canary | removed | #9307 #11789 폐기된 tmux 카나리 승격을 채널 값만 바꿔 대조한다. 시작 전후 컨텍스트 불변은 실제 홈 선택과 훅 격리 시험에서 확인한다.
 adk-runtime services::codex::tui_session_launch::launch_policy::resume_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::codex::tui_session_launch::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::codex::verified_admission_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
