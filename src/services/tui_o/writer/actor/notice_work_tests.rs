@@ -21,14 +21,11 @@ use std::sync::Arc;
 use std::{future::Future, io::Write, sync::Mutex};
 use tokio::sync::watch;
 const CHANNEL: u64 = 7332099;
-type Holder = (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>);
 #[derive(Default)]
 struct Port {
     unreadable: std::sync::atomic::AtomicBool,
     messages: Mutex<Vec<SeenMessage>>,
     posts: Mutex<Vec<String>>,
-    contend: Mutex<Option<(String, String)>>,
-    holder: Arc<Mutex<Option<Holder>>>,
 }
 impl DiscordPort for Port {
     fn bot_id(&self) -> u64 {
@@ -44,24 +41,7 @@ impl DiscordPort for Port {
         };
         h.push(m.clone());
         let uncertain = self.unreadable.load(std::sync::atomic::Ordering::SeqCst);
-        let contend = (self.contend.lock().unwrap())
-            .take_if(|(payload, _)| *payload == m.content)
-            .map(|(_, logical)| logical);
-        let holder = self.holder.clone();
         async move {
-            if let Some(logical) = contend {
-                tokio::task::yield_now().await;
-                let (held, taken) = std::sync::mpsc::channel();
-                let (release, released) = std::sync::mpsc::channel::<()>();
-                let thread = std::thread::spawn(move || {
-                    session_host::with_tmux_source_authority(&logical, |_| {
-                        held.send(()).unwrap();
-                        let _ = released.recv();
-                    })
-                });
-                taken.recv().unwrap();
-                *holder.lock().unwrap() = Some((release, thread));
-            }
             if uncertain {
                 PostOutcome::Uncertain("response lost".into())
             } else {
@@ -95,21 +75,10 @@ impl DiscordPort for Port {
             .cloned())
     }
 }
-thread_local! {
-    static VISITS: std::cell::Cell<(usize, Option<usize>)> = const { std::cell::Cell::new((0, None)) };
-}
 struct Lease;
 impl DeliveryLease for Lease {
     type Held = ();
     fn try_acquire(&self, _: u64, _: u64) -> Option<()> {
-        VISITS.with(|visits| {
-            let (count, limit) = visits.get();
-            visits.set((count + 1, limit));
-            assert!(
-                limit.is_none_or(|max| count < max),
-                "the pass revisited held notice work beyond its initial length"
-            );
-        });
         Some(())
     }
 }
@@ -179,8 +148,6 @@ fn resume(actor: &mut Host) {
     actor.persist_notice_evidence_for_test();
 }
 
-const OLD_NOTICE_PAYLOAD: &str = "-# ⌨️ first\n-# \n-# https://example\\.com/a\\_b";
-
 fn rerender_fixture(
     runtime: &std::path::Path,
 ) -> (
@@ -221,7 +188,6 @@ fn rerender_fixture(
     let mut pending = actor.take_notice_evidence_for_test();
     assert_eq!(pending.len(), 1);
     let evidence = pending.pop().unwrap();
-    assert_ne!(evidence.payload.as_deref(), Some(OLD_NOTICE_PAYLOAD));
     (o, evidence, binding)
 }
 

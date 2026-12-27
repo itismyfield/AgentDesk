@@ -1,4 +1,4 @@
-use super::{BindingEvent, BindingRecord, BindingTarget, Logged, SourceId};
+use super::{BindingEvent, BindingRecord, BindingTarget, Logged, SourceId, bound_source};
 
 pub(super) enum Current {
     Known(SourceId),
@@ -22,9 +22,6 @@ impl Current {
         }
         let mut current = None;
         for event in named {
-            if !matches!(&event.record, BindingRecord::Bound { .. }) {
-                continue;
-            }
             match bound_target(raw, event, named) {
                 BoundTarget::Source(source) => current = Some(source.clone()),
                 BoundTarget::Waiting if event.seq > checkpoint => return Self::Unknown,
@@ -45,25 +42,36 @@ pub(super) enum BoundTarget<'a> {
     Waiting,
 }
 
-pub(super) fn bound_target<'a>(
-    raw: &[BindingEvent],
+pub(super) fn bound_targets<'a>(
     event: &'a BindingEvent,
-    named: &'a [BindingEvent],
-) -> BoundTarget<'a> {
-    let BindingRecord::Bound { new, .. } = &event.record else {
-        return BoundTarget::Skipped;
+    events: &'a [BindingEvent],
+) -> impl DoubleEndedIterator<Item = &'a SourceId> {
+    let pending = match &event.record {
+        BindingRecord::Bound {
+            new: BindingTarget::Pending { .. },
+            ..
+        } => events,
+        _ => &[],
     };
-    if let BindingTarget::Source(source) = new {
-        return BoundTarget::Source(source);
-    }
-    let resolved = named.iter().rev().find_map(|later| match &later.record {
+    let resolved = pending.iter().filter_map(move |later| match &later.record {
         BindingRecord::Resolved {
             resolves_seq,
             source,
         } if *resolves_seq == event.seq => Some(source),
         _ => None,
     });
-    if let Some(source) = resolved {
+    bound_source(event).into_iter().chain(resolved)
+}
+
+pub(super) fn bound_target<'a>(
+    raw: &[BindingEvent],
+    event: &'a BindingEvent,
+    named: &'a [BindingEvent],
+) -> BoundTarget<'a> {
+    if !matches!(event.record, BindingRecord::Bound { .. }) {
+        return BoundTarget::Skipped;
+    }
+    if let Some(source) = bound_targets(event, named).next_back() {
         return BoundTarget::Source(source);
     }
     let skipped = raw

@@ -1,3 +1,4 @@
+use super::current::bound_targets;
 use super::*;
 use crate::services::codex_tui::execution_end::identity::{self, SourceFailure};
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
@@ -8,11 +9,6 @@ pub(super) enum Fresh {
     Proven,
     Later,
     Refused,
-}
-
-#[cfg(test)]
-thread_local! {
-    static NATIVE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(super) fn held(boundary: &Boundary) -> bool {
@@ -28,35 +24,9 @@ fn names_file(bound: &SourceId, source: &SourceId) -> bool {
     session && bound.path == source.path
 }
 
-fn bound_targets(event: &BindingEvent, raw: &[BindingEvent]) -> Option<Vec<SourceId>> {
-    match &event.record {
-        BindingRecord::Bound {
-            new: BindingTarget::Source(source),
-            ..
-        }
-        | BindingRecord::Resolved { source, .. } => Some(vec![source.clone()]),
-        BindingRecord::Bound {
-            new: BindingTarget::Pending { .. },
-            ..
-        } => {
-            let resolved = raw.iter().filter_map(|later| match &later.record {
-                BindingRecord::Resolved {
-                    resolves_seq,
-                    source,
-                } if *resolves_seq == event.seq => Some(source.clone()),
-                _ => None,
-            });
-            let resolved: Vec<_> = resolved.collect();
-            (!resolved.is_empty()).then_some(resolved)
-        }
-        BindingRecord::Rejected { .. } => Some(Vec::new()),
-    }
-}
-
 impl<B: BindingEvents> Sources<B> {
     fn codex_fresh_candidate(&self, store: &ChannelStore, link: &SourceLink) -> bool {
-        self.provider == ShadowProvider::Codex
-            && held(&link.boundary)
+        held(&link.boundary)
             && link.parent.is_none()
             && link.hot_candidate.is_none()
             && self.resume_selected(&link.source)
@@ -82,8 +52,7 @@ impl<B: BindingEvents> Sources<B> {
                 ..
             }
         );
-        let names_source = bound_targets(event, raw)
-            .is_some_and(|targets| targets.iter().any(|t| stored(t).as_ref() == Some(source)));
+        let names_source = bound_targets(event, raw).any(|t| stored(t).as_ref() == Some(source));
         if self.provider != ShadowProvider::Codex
             || !unknown
             || !names_source
@@ -108,8 +77,9 @@ impl<B: BindingEvents> Sources<B> {
         }
         let mut execution = raw
             .iter()
-            .filter(|e| e.execution_nonce == event.execution_nonce);
-        let Some(first) = execution.next() else {
+            .filter(|e| e.execution_nonce == event.execution_nonce)
+            .peekable();
+        let Some(&first) = execution.peek() else {
             return Fresh::Refused;
         };
         let before = |other: &SourceId| match self.rotation.link(other) {
@@ -119,13 +89,13 @@ impl<B: BindingEvents> Sources<B> {
                 init.at < first.committed_at && init.sources.iter().any(|s| s.source_id == *other)
             }
         };
-        let earlier = std::iter::once(first).chain(execution);
-        for prior in earlier.take_while(|e| e.seq < seq) {
-            let Some(targets) = bound_targets(prior, raw) else {
+        for prior in execution.take_while(|e| e.seq < seq) {
+            let mut targets = bound_targets(prior, raw).peekable();
+            if targets.peek().is_none() && !matches!(prior.record, BindingRecord::Rejected { .. }) {
                 return Fresh::Refused;
-            };
+            }
             for target in targets {
-                let Some(target) = stored(&target) else {
+                let Some(target) = stored(target) else {
                     return Fresh::Refused;
                 };
                 if target != *source && !before(&target) {
@@ -154,8 +124,6 @@ impl<B: BindingEvents> Sources<B> {
             }
             native.dev = fingerprint.dev;
         }
-        #[cfg(test)]
-        NATIVE_CHECKS.with(|checks| checks.set(checks.get() + 1));
         match identity::verify_source_detail(&context, &native) {
             Ok(_) => Fresh::Proven,
             Err(SourceFailure::Pending(_)) => Fresh::Later,

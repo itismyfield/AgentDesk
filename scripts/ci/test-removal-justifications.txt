@@ -91,6 +91,7 @@ adk-runtime services::session_host::create::tests::herdr_create_sends_the_admitt
 adk-runtime services::tui_o::alarm::tests::* | removed | #11789 경보 재시도 슬롯의 내부 상태와 시도별 호출 시각·횟수를 고정한다. 동시 등록과 재시작 중복은 남긴다.
 adk-runtime services::tui_o::ownership::tests::* | removed | #11789 시험용 게이트 해제 도우미 안에서 닫기와 콜백 순서만 확인한다.
 adk-runtime services::tui_o::store::tool_card_switch::tests::* | removed | #11789 표시 기본값과 설정 토글을 반복하고 옛 판독기를 시험 안에 다시 만든다.
+adk-runtime services::tui_o::writer::input_facts::native::tests::an_unanswered_notification_leaves_the_input_before_it_waiting | removed | #9307 같은 알림 입력을 만드는 a_notification_turn_never_completes_an_unanswered_input에서 답변 전에도 앞선 입력의 완료 증거와 차단 기록이 없음을 확인한다.
 adk-runtime services::tui_o::writer::input_facts::native::tests::native_8487_an_executed_front_input_* | removed | #7819: native_8487_an_unfinished_slot_does_not_hide_an_executed_input 표의 'front input without a receipt' 행에서 두 입력의 같은 실행 판정을 확인한다.
 adk-runtime services::tui_o::writer::input_notices::tests::history_tests::empty_migration_cohort_still_floors_unfrozen_sources | removed | [platform=windows] The test requires the Unix-only crate::services::tui_o::writer::test_support::Harness, so it cannot compile on Windows. #[cfg(unix)] keeps it enabled on Linux and macOS (Refs #9064).
 adk-runtime services::tui_o::writer::tests::actor::rotation::recovery_tests::reader_owner_tests::codex_* | removed | #7819: codex_pending_counts_only_readers_of_the_current_execution 표의 ended·current 행에서 판독기 수 1과 2를 확인한다.
