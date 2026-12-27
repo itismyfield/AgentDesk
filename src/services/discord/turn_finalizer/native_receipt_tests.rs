@@ -937,7 +937,7 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
     for tick in 1..=2 {
         let (rows, reads) = checked().await;
         assert_eq!(rows, 0, "running tick {tick}");
-        assert!(reads > 0, "running tick {tick}");
+        assert_eq!(reads, 2, "running tick {tick}");
     }
 
     let writer = owes_nothing(tracked_writer(channel));
@@ -948,7 +948,7 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
         let asked = snapshots();
         poll_within(
             async || match checked().await {
-                (0, 1..) => Ok(()),
+                (0, 1..=2) => Ok(()),
                 (0, 0) => Err("the exit is not checked again yet".to_owned()),
                 read => panic!("exit attempt {attempt} read {read:?}"),
             },

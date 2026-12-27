@@ -344,7 +344,7 @@ def read_frame(raw):
         return bytes(raw[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode("utf-8")
 
 def joined_input(turn):
-    ready("✻ Working… (esc to interrupt)")
+    ready("✻ Working… (esc to interrupt)", status="working")
     prompt = read_frame(bytearray())
     received = stamp()
     codex = PROVIDER == "codex"
@@ -354,11 +354,17 @@ def joined_input(turn):
     hook("UserPromptSubmit", {"prompt": prompt, ("turn_id" if codex else "prompt_id"): prompt_id})
     record_input(prompt, at=received, turn=turn)
 
+def report(status):
+    os.write(1, f"\x1b]7501;state={status}\x1b\\".encode())
+
 def title(state=""):
+    if state == ASKS:
+        report("blocked:kind=permission")
     if PROVIDER == "codex":
         os.write(1, ("\x1b]0;" + state + (pathlib.Path.cwd().name or "/") + "\x07").encode())
 
-def ready(answer=""):
+def ready(answer="", *, status="idle"):
+    report(status)
     title()
     if PROVIDER == "codex":
         text = answer + "\r\n\r\n›\r\n\r\n  gpt-5.5 xhigh · " + os.getcwd()
@@ -378,7 +384,7 @@ def background_turn(options):
             "uuid": str(uuid.uuid4()), "apiBlockIndex": 0, "message": body})
     message("user", options.get("prompt", "<task-notification>background complete</task-notification>"))
     message("assistant", "working9884")
-    ready("✻ Working… (esc to interrupt)")
+    ready("✻ Working… (esc to interrupt)", status="working")
     atomic(CASE / "streaming.json", {"turn": turn})
     frame = bytearray()
     while not (CASE / "finish-background").exists():
@@ -526,7 +532,7 @@ def run(events):
             (wait_dialog_release if event.get("modal") else wait_file)(CASE / event["wait"])
             title()
         elif kind == "interrupt":
-            ready("• Working (1s • esc to interrupt)" if PROVIDER == "codex" else "· Actioning… (4m 7s · esc to interrupt)")
+            ready("• Working (1s • esc to interrupt)" if PROVIDER == "codex" else "· Actioning… (4m 7s · esc to interrupt)", status="working")
             atomic(CASE / "blocked.json", {"turn": turn})
             assert os.read(0, 1) == b"\x1b"
             atomic(CASE / "interrupted.json", {"turn": turn})
@@ -580,6 +586,7 @@ try:
     seq = 0
     while scripted or seq < len(steps):
         prompt = read_frame(raw)
+        report("working")
         seq += 1
         if scripted:
             current = record_input(prompt, seq=seq, session_id=session, source=str(source.resolve()),
