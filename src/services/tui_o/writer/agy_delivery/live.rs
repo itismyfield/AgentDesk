@@ -925,26 +925,17 @@ impl<'a> LiveReplay<'a> {
                 .map_err(|_| damage("invalid recorded image"))?;
             next.attachment = Some((image.filename.clone(), bytes));
         }
-        let previous = self.piece(card, &card.payload);
         let attempt = pending.attempt;
         let receipt = card.receipt.clone();
         let message = if let Some(receipt) = receipt.as_ref() {
+            let previous = self.piece(card, &card.payload);
             let edited = self
-                .edit(index, port, receipt.message, bot, (&previous, &next))
-                .await;
-            match edited {
-                Ok(Some(message)) => message,
-                Err(Error::Unconfirmed(_)) if !required => return self.finish_edits(index),
-                Ok(None) if self.cards()[index].pending.is_none() => {
-                    return Ok(Progress::Complete);
-                }
-                Ok(None) => {
-                    return Ok(Progress::Held(
-                        "agy activity edit awaits confirmation".into(),
-                    ));
-                }
-                Err(error) => return Err(error),
+                .edit(index, port, receipt, attempt, &previous, &next)
+                .await?;
+            if !edited {
+                return self.finish_edits(index);
             }
+            receipt.message
         } else {
             match attempt {
                 Attempt::Prepared => {
@@ -1068,55 +1059,53 @@ impl<'a> LiveReplay<'a> {
         &mut self,
         index: usize,
         port: &impl LiveTransport,
-        message: NonZeroU64,
-        bot: NonZeroU64,
-        (previous, next): (&Piece, &Piece),
-    ) -> Result<Option<NonZeroU64>, Error> {
+        receipt: &Receipt,
+        mut attempt: Attempt,
+        previous: &Piece,
+        next: &Piece,
+    ) -> Result<bool, Error> {
         let channel = self.lease.key.destination.get();
-        let read = bounded(port.activity(channel, message));
-        let current = guarded(self.gate, self.epoch, read, || Ok(()))
-            .await?
-            .map_err(Error::Unconfirmed)?
-            .filter(|found| {
-                found.id == message && found.channel == channel && found.bot == bot.get()
-            })
-            .map(|found| hash_echo(&found.content));
-        if current == Some(hash_echo(&next.payload)) {
-            return Ok(Some(message));
-        }
-        let prior = self.cards()[index].pending.clone();
-        if current != Some(hash_echo(&previous.payload))
-            || prior
-                .as_ref()
-                .is_some_and(|write| write.attempt != Attempt::Prepared)
-        {
-            self.finish_edits(index)?;
-            return Ok(None);
-        }
-        let request = guarded(
-            self.gate,
-            self.epoch,
-            port.edit_activity(channel, message, previous, next),
-            || {
-                Ok(self.journal.commit(|state| {
-                    activity_card(state, index).pending = Some(CardWrite {
-                        payload: next.payload.clone(),
-                        attempt: Attempt::HandedOff,
-                    });
-                })?)
-            },
-        );
-        match tokio::time::timeout(POST_TIMEOUT, request)
-            .await
-            .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
-        {
-            Post::Created(id) if id == message => Ok(Some(message)),
-            Post::NotSent(reason) if prior.is_none() => Err(Error::Unconfirmed(reason)),
-            Post::NotSent(_) => {
-                self.commit(|state| activity_card(state, index).pending = prior)?;
-                Ok(None)
+        let message = receipt.message;
+        loop {
+            let read = bounded(port.activity(channel, message));
+            let Ok(Some(found)) = guarded(self.gate, self.epoch, read, || Ok(())).await? else {
+                return Ok(false);
+            };
+            if (found.id, found.channel, found.bot) != (message, channel, receipt.bot.get()) {
+                return Ok(false);
             }
-            _ => Ok(None),
+            let current = super::echo_text(&found.content);
+            if current == super::echo_text(&next.payload) {
+                return Ok(true);
+            }
+            if current != super::echo_text(&previous.payload) {
+                return Ok(false);
+            }
+            let request = guarded(
+                self.gate,
+                self.epoch,
+                port.edit_activity(channel, message, previous, next),
+                || {
+                    if attempt == Attempt::Prepared {
+                        self.journal.commit(|state| {
+                            activity_card(state, index).pending = Some(CardWrite {
+                                payload: next.payload.clone(),
+                                attempt: Attempt::HandedOff,
+                            });
+                        })?;
+                    }
+                    Ok(())
+                },
+            );
+            match tokio::time::timeout(POST_TIMEOUT, request)
+                .await
+                .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
+            {
+                Post::Created(id) if id == message => return Ok(true),
+                Post::NotSent(_) => return Ok(false),
+                _ if attempt == Attempt::Prepared => attempt = Attempt::HandedOff,
+                _ => return Ok(false),
+            }
         }
     }
 
