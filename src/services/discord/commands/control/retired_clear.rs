@@ -125,10 +125,7 @@ pub(super) async fn clear(
                     && matches!(&current.record, HostedRecord::Known(now)
                      if now.execution_nonce == record.execution_nonce && now.owner == record.owner) =>
             {
-                crate::db::dispatched_sessions::provider_resume_fence::set_for_execution_pg(
-                    pool, &current, None,
-                )
-                .await
+                current.set_resume_fence_pg(pool, None).await
             }
             _ => Ok(false),
         };

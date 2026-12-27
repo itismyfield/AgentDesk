@@ -118,3 +118,40 @@ pub async fn detach_retired(
                 AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)")
         .bind(row).bind(key).bind(sqlx::types::Json(record)).execute(&mut **tx).await.map(|changed| changed.rows_affected()==1)
 }
+
+#[cfg(unix)]
+impl HostedObservation {
+    pub async fn set_resume_fence_pg(
+        &self,
+        pool: &PgPool,
+        selector: Option<&str>,
+    ) -> Result<bool, String> {
+        let Some((record, raw)) = self.execution() else {
+            return Ok(false);
+        };
+        let owner = &record.owner;
+        let updated = sqlx::query(
+            "UPDATE sessions
+         SET provider_resume_fence = CASE WHEN $2 = 'claude' THEN $6 ELSE provider_resume_fence END,
+             claude_session_id = NULL,
+             raw_provider_session_id = NULL, claude_session_id_recorded_at = NULL,
+             raw_provider_transcript_len_watermark = 0,
+             raw_provider_transcript_watermark_session_id = NULL,
+             raw_provider_transcript_growth_proven = FALSE
+         WHERE id = $1 AND provider = $2 AND identity_kind = 'discord_channel'
+           AND discord_token_hash = $3 AND channel_id = $4 AND hosted_execution = $5
+           AND ($7::TEXT IS NULL OR raw_provider_session_id = $7)",
+        )
+        .bind(self.session_id())
+        .bind(&owner.provider)
+        .bind(&owner.discord_token_hash)
+        .bind(&owner.channel_id)
+        .bind(raw)
+        .bind(crate::db::dispatched_sessions::provider_resume_fence::new_payload())
+        .bind(selector)
+        .execute(pool)
+        .await
+        .map_err(|error| format!("set exact execution provider resume fence: {error}"))?;
+        Ok(updated.rows_affected() == 1)
+    }
+}

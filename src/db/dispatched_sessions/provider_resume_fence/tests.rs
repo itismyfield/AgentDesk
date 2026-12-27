@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
+use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedObservation};
 
 fn observation(id: i64, record: &HostedExecution) -> HostedObservation {
     HostedObservation::for_test(id, Some(wire(record)))
@@ -163,7 +163,8 @@ async fn held_clear_requires_exact_execution_and_preserves_successor_pg() {
     let mut wrong = old.clone();
     wrong.owner.owner_node = "other-owner".into();
     assert!(
-        !set_for_execution_pg(&pool, &observation(id, &wrong), None)
+        !observation(id, &wrong)
+            .set_resume_fence_pg(&pool, None)
             .await
             .unwrap()
     );
@@ -175,7 +176,8 @@ async fn held_clear_requires_exact_execution_and_preserves_successor_pg() {
         .await
         .unwrap();
     assert!(
-        !set_for_execution_pg(&pool, &observation(id, &old), None)
+        !observation(id, &old)
+            .set_resume_fence_pg(&pool, None)
             .await
             .unwrap()
     );
@@ -185,7 +187,8 @@ async fn held_clear_requires_exact_execution_and_preserves_successor_pg() {
     );
     assert_eq!(load_by_resolved_key_pg(&pool, &key).await.unwrap(), None);
     assert!(
-        set_for_execution_pg(&pool, &observation(id, &successor), None)
+        observation(id, &successor)
+            .set_resume_fence_pg(&pool, None)
             .await
             .unwrap()
     );
@@ -310,7 +313,8 @@ async fn codex_selector_clear_does_not_install_an_unreleasable_claude_fence_pg()
     bound.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
     let (id, key) = seed(&pool, &owner, Some(wire(&bound))).await;
     assert!(
-        set_for_execution_pg(&pool, &observation(id, &bound), None)
+        observation(id, &bound)
+            .set_resume_fence_pg(&pool, None)
             .await
             .unwrap()
     );

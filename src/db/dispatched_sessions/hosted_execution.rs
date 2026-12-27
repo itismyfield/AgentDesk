@@ -67,7 +67,7 @@ impl PartialEq for HostedObservation {
 }
 
 impl HostedObservation {
-    pub(super) fn execution(&self) -> Option<(&HostedExecution, &Value)> {
+    fn execution(&self) -> Option<(&HostedExecution, &Value)> {
         let HostedRecord::Known(record) = &self.record else {
             return None;
         };

@@ -915,7 +915,6 @@ impl ExpiryTurn {
         row: &crate::db::dispatched_sessions::hosted_execution::HostedObservation,
     ) -> Result<(), &'static str> {
         use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
-        use crate::db::dispatched_sessions::provider_resume_fence::set_for_execution_pg;
         let HostedRecord::Known(record) = &row.record else {
             return Ok(());
         };
@@ -927,7 +926,7 @@ impl ExpiryTurn {
                 .await
                 .ok_or("expired_herdr_row_changed")?
         };
-        match set_for_execution_pg(pool, &current, Some(&self.id)).await {
+        match current.set_resume_fence_pg(pool, Some(&self.id)).await {
             Ok(true) => Ok(()),
             _ => Err("expired_herdr_row_changed"),
         }

@@ -62,7 +62,6 @@ fn fresh_launch(rig: &Rig, old: &str, forced: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn forced_old_original_cannot_bypass_the_clear_fence_pg() {
-    use crate::db::dispatched_sessions::provider_resume_fence;
     let hc = HostKind::HerdrCore;
     let rig = Rig::start(hc, ProviderKind::Claude, 75832303).await;
     rig.answers();
@@ -70,7 +69,8 @@ async fn forced_old_original_cannot_bypass_the_clear_fence_pg() {
     let old = rig.conversation();
     rig.end(hc);
     assert!(
-        provider_resume_fence::set_for_execution_pg(&rig.pool, &rig.row(), None)
+        rig.row()
+            .set_resume_fence_pg(&rig.pool, None)
             .await
             .unwrap()
     );
