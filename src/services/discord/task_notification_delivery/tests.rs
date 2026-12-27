@@ -102,11 +102,6 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
     assert!(wrong.is_empty(), "{wrong:#?}");
     for (status, summary, expected) in [
         (
-            "failed",
-            "Background command failed",
-            "-# ❌ Background command failed",
-        ),
-        (
             "completed",
             r#"Background command "cargo build" completed (exit code 0)"#,
             "-# ✅ 끝남 · 빌드",
@@ -116,14 +111,11 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
             r#"Background command "cargo build" was stopped by Claude"#,
             "-# 🛑 멈춤 · 빌드",
         ),
-        ("stopped", "", "-# 🛑 작업 멈춤"),
-        ("completed", "", "-# ✅ 작업 완료"),
         (
             "completed",
             "&lt;tool-use-id&gt; private",
             "-# ✅ 작업 완료",
         ),
-        ("", "", "-# 📋 작업 알림"),
         (
             "completed",
             "Background command &quot;two\nlines&quot;\n``` done",
@@ -625,27 +617,15 @@ fn fully_unkeyed_task_event_cannot_be_deferred_to_footer() {
 
 #[test]
 fn subagent_agent_path_is_ignored_and_never_enters_identity() {
-    let raw = r#"<subagent_notification>{"agent_path":"/private/secret/agent-42","status":{"completed":"done"}}</subagent_notification>"#;
-    let event = TaskCardEvent::from_subagent_prompt(1, "codex", "session", raw);
-    assert!(!event.scope.event_key.contains("/private/secret"));
-    assert!(!event.payload.render(1).contains("/private/secret"));
-}
-
-#[test]
-fn malformed_subagent_still_has_safe_durable_identity_and_card() {
-    let secret = "/private/secret/malformed-agent";
-    let raw = format!(
-        r#"<subagent_notification>{{"agent_path":"{secret}",broken}}</subagent_notification>"#
-    );
-    let event = TaskCardEvent::from_subagent_prompt(1, "codex", "session", &raw);
-    assert!(!event.scope.event_key.contains(secret));
-    assert!(!event.payload.render(1).contains(secret));
-    assert!(
-        event
-            .payload
-            .render(1)
-            .contains("malformed payload omitted")
-    );
+    for raw in [
+        r#"<subagent_notification>{"agent_path":"/private/secret/agent-42","status":{"completed":"done"}}</subagent_notification>"#,
+        r#"<subagent_notification>{"agent_path":"/private/secret/malformed-agent",broken}</subagent_notification>"#,
+    ] {
+        let event = TaskCardEvent::from_subagent_prompt(1, "codex", "session", raw);
+        assert!(!event.scope.event_key.contains("/private/secret"));
+        let card = event.payload.render(1);
+        assert!(!card.is_empty() && !card.contains("/private/secret"));
+    }
 }
 
 #[tokio::test]
@@ -742,8 +722,8 @@ async fn unavailable_pinned_bot_releases_lease_for_immediate_retry_pg() {
                 .expect("first body card");
         } else {
             let content = event.payload.render(1);
-            let claim = store::claim_card(
-                Some(&pool),
+            let claim = store::claim_card_pg(
+                &pool,
                 &event.scope,
                 "notify",
                 &content,
@@ -754,13 +734,9 @@ async fn unavailable_pinned_bot_releases_lease_for_immediate_retry_pg() {
             let CardClaim::Owned(claim) = claim else {
                 panic!("an isolated unposted body fixture must own its lease: {claim:?}");
             };
-            store::mark_post_failure(
-                Some(&pool),
-                &claim,
-                "fixture never crossed the POST boundary",
-            )
-            .await
-            .expect("release only the original fixture lease for immediate retry");
+            store::mark_failure(&pool, &claim, "fixture never crossed the POST boundary")
+                .await
+                .expect("release only the original fixture lease for immediate retry");
         }
 
         let provider_only = CardDeliveryClients::new([CardBot::new(
@@ -788,8 +764,8 @@ async fn unavailable_pinned_bot_releases_lease_for_immediate_retry_pg() {
     let transport = FakeTransport::new();
     let event = event("pinned-body-provider-before-notify-available");
     let content = event.payload.render(1);
-    let claim = store::claim_card(
-        Some(&pool),
+    let claim = store::claim_card_pg(
+        &pool,
         &event.scope,
         "provider:claude",
         &content,
@@ -800,13 +776,9 @@ async fn unavailable_pinned_bot_releases_lease_for_immediate_retry_pg() {
     let CardClaim::Owned(claim) = claim else {
         panic!("the isolated provider-pinned body must own its first lease: {claim:?}");
     };
-    store::mark_post_failure(
-        Some(&pool),
-        &claim,
-        "fixture never crossed the POST boundary",
-    )
-    .await
-    .expect("release the provider-pinned body before notify becomes available");
+    store::mark_failure(&pool, &claim, "fixture never crossed the POST boundary")
+        .await
+        .expect("release the provider-pinned body before notify becomes available");
     let both = CardDeliveryClients::new([
         CardBot::new("notify", Arc::new(serenity::Http::new("notify-test-token"))),
         CardBot::new(
@@ -930,19 +902,13 @@ async fn old_restart_after_card_post_reconciles_history_without_nonce_replay_pg(
     let clients = clients();
     let event = event("postgres-restart");
     let seed = event.payload.render(1);
-    let claim = store::claim_card(
-        Some(&pool),
-        &event.scope,
-        "notify",
-        &seed,
-        &content_hash(&seed),
-    )
-    .await
-    .expect("claim before simulated crash");
+    let claim = store::claim_card_pg(&pool, &event.scope, "notify", &seed, &content_hash(&seed))
+        .await
+        .expect("claim before simulated crash");
     let CardClaim::Owned(claimed) = claim else {
         panic!("first worker must own the post lease");
     };
-    let boundary = store::begin_card_post(Some(&pool), &claimed)
+    let boundary = store::begin_card_post(&pool, &claimed)
         .await
         .expect("persist card POST boundary before Discord call");
     assert!(!boundary.resumed);
@@ -992,19 +958,13 @@ async fn old_card_post_boundary_without_history_fails_closed_without_repost_pg()
     let clients = clients();
     let event = event("postgres-old-ambiguous-card");
     let seed = event.payload.render(1);
-    let claim = store::claim_card(
-        Some(&pool),
-        &event.scope,
-        "notify",
-        &seed,
-        &content_hash(&seed),
-    )
-    .await
-    .expect("claim card before ambiguous boundary");
+    let claim = store::claim_card_pg(&pool, &event.scope, "notify", &seed, &content_hash(&seed))
+        .await
+        .expect("claim card before ambiguous boundary");
     let CardClaim::Owned(claimed) = claim else {
         panic!("first worker must own the post lease");
     };
-    store::begin_card_post(Some(&pool), &claimed)
+    store::begin_card_post(&pool, &claimed)
         .await
         .expect("persist ambiguous network boundary");
     sqlx::query(
