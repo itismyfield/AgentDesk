@@ -24,8 +24,8 @@ use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 
 pub trait HostedRun: CodexPane {
     fn rests(&self) -> bool;
-    fn working(&self) -> bool {
-        false
+    fn reported(&self) -> Option<Osc7501State> {
+        None
     }
     fn ended(&self) -> bool;
     fn cancel_wait(&self) -> Duration;
@@ -87,9 +87,11 @@ impl HostedRun for CoreExecution {
         self.rests()
     }
 
-    fn working(&self) -> bool {
-        matches!(self.host().observe_status(self.session()),
-            HostStatusObservation::Reported(now) if now.state == Osc7501State::Working)
+    fn reported(&self) -> Option<Osc7501State> {
+        match self.host().observe_status(self.session()) {
+            HostStatusObservation::Reported(now) => Some(now.state),
+            _ => None,
+        }
     }
 
     fn ended(&self) -> bool {
