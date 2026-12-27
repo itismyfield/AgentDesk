@@ -14,7 +14,7 @@ use crate::services::tui_o::writer::{
 };
 
 impl AlarmRouter {
-    pub(crate) fn agy_post(&self, key: TurnKey, post: &UnconfirmedPost) {
+    pub fn agy_post(&self, key: TurnKey, post: &UnconfirmedPost) {
         let channel = key.destination.get();
         let turn_id = crate::db::turns::discord_turn_id(channel, key.id.get());
         let incident = format!("agy:{turn_id}:{}", post.serial);
@@ -72,7 +72,7 @@ impl AlarmRouter {
         }
     }
 
-    pub(crate) fn clear_agy_post(&self, key: TurnKey, serial: Option<u64>) {
+    pub fn clear_agy_post(&self, key: TurnKey, serial: Option<u64>) {
         let mut posts = locked(&self.health.agy_posts);
         let identity = (key.destination.get(), key.nonce);
         if let Some(serial) = serial {

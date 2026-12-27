@@ -3,6 +3,8 @@ pub mod checkpoint_lock;
 mod dump_tool;
 pub mod network;
 pub(crate) mod private_file;
+#[cfg(all(windows, feature = "test-support"))]
+pub use private_file::windows::open_owned;
 mod session_host_label;
 pub use session_host_label::session_host_label;
 #[cfg(any(test, feature = "test-support"))]

@@ -196,8 +196,8 @@ pub(super) async fn settle_relay_before_clear(
     channel: serenity::ChannelId,
     deadline: tokio::time::Instant,
 ) -> Result<(), String> {
+    use crate::services::discord::agy_delivery::wait_for_channel_writers;
     use crate::services::discord::turn_stop::ChannelStop;
-    use crate::services::tui_o::writer::agy_delivery::wait_for_channel_writers;
     if let Ok(Some(stop)) = ChannelStop::judge(shared, provider, channel, None).await
         && !stop.refused()
         && !stop.token().is_completion_cleanup()
@@ -218,7 +218,7 @@ pub(super) async fn close_agy_journal(
     execution: Option<&str>,
 ) -> Result<(), String> {
     use crate::services::agy_acp::dialect::Dialect;
-    use crate::services::tui_o::{cutover, writer::agy_delivery};
+    use crate::services::{discord::agy_delivery, tui_o::cutover};
     if Dialect::named(provider.as_str()).is_none() {
         return Ok(());
     }

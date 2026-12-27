@@ -119,7 +119,7 @@ pub enum SteeringOffer {
 }
 
 impl Active {
-    pub(crate) fn recovered(&self, header: &Header, key: TurnKey) -> Option<watch::Receiver<()>> {
+    pub fn recovered(&self, header: &Header, key: TurnKey) -> Option<watch::Receiver<()>> {
         (self.key == key && &self.header == header)
             .then(|| self.recovered.get().cloned())
             .flatten()

@@ -8,11 +8,11 @@ use crate::services::claude_tui::transcript_tail::claude_transcript_path;
 use crate::services::codex_tui::rollout_tail::{
     default_codex_home, find_rollout_by_session_id_under,
 };
+use crate::services::discord::agy_delivery::{Entry, replace_quiet};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::terminal_choice::{
     Mode, Range, open_ranges, switch_mode, switch_resume,
 };
-use crate::services::tui_o::writer::agy_delivery::{Entry, replace_quiet};
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 
 type Extent = Option<(PathBuf, u64)>;

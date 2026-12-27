@@ -24,7 +24,7 @@ pub(crate) fn claude_result_error(row: &Value) -> Option<(String, FailureEvidenc
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FailureCause {
+pub enum FailureCause {
     Limit,
     Model,
     Authentication,

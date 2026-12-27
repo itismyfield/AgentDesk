@@ -325,7 +325,7 @@ fn profile_quota(
     fresh(*fetched, now).then_some(*quota)?.current(now)
 }
 
-pub(crate) fn for_profile(
+pub fn for_profile(
     (provider, profile): (&str, &str),
     channel: u64,
     now: DateTime<Utc>,
