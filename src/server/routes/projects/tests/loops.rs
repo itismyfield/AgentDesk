@@ -454,9 +454,7 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
         if !pass {
             let extra = std::path::Path::new(&judge.cwd).join("extra");
             std::fs::write(&extra, "edit").unwrap();
-            let path = world.file("report.json", &result.to_string());
-            let line = review.told("run submit").replace("<JSON 파일>", &path);
-            assert_eq!(world.cli(&line).await.0, 409);
+            assert_eq!(world.submit(&review, &result).await.0, 409);
             git(&judge.cwd, "add extra");
             std::fs::write(extra.with_extension("json"), "left").unwrap();
             let stop = json!({"mode":"immediate","reason":"심사 중단"});
@@ -1482,6 +1480,17 @@ async fn deployment_receipt_starts_the_verifier_without_a_coordinator_pg() {
     let input = &world.work(&verify).await["inputs"];
     assert_eq!(input["merge"]["main_commit"]["hash"], commit);
     assert_eq!(input["deploy"]["rollout"]["value"]["deployed"], commit);
+    let mut failed = found(true);
+    failed["status"] = json!("failed");
+    let (status, refused) = world.submit(&verify, &failed).await;
+    assert_eq!(status, 422);
+    assert_eq!(refused["context"]["reason"], "failures_without_miss");
+    let run = &world.site.get(&verify.run()).await["run"];
+    assert!(run["outcome"].is_null());
+    assert_eq!(
+        world.site.get("/projects/release/items/release").await["item"]["status"],
+        "running"
+    );
     world.report(&verify, found(true)).await;
     assert_eq!(
         world.steps("release", "release").await,
