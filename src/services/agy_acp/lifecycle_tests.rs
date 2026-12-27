@@ -660,6 +660,41 @@ os._exit(0)"#;
     }
 
     #[tokio::test]
+    async fn complete_stdout_bytes_without_sync_never_enter_the_frontier() {
+        tokio::time::timeout(WAIT_CAP, async {
+            let tmp = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = tmp.path().join("episode");
+            let id = header();
+            let server = start(
+                &dir,
+                &id,
+                "while [ ! -f go ]; do sleep 0.02; done; echo inbound; read line",
+            );
+            let mut client = Controller::attach(&dir, &id).await.unwrap();
+            let before = client.frontier().await.unwrap();
+            let _fault = fault::plant(
+                &dir,
+                Step::Append(Keep::All),
+                std::io::ErrorKind::Other,
+                Some(1),
+            );
+            std::fs::write(dir.join("go"), []).unwrap();
+            assert_eq!(
+                server.await.unwrap().unwrap_err().kind(),
+                std::io::ErrorKind::Other
+            );
+            let physical_end = std::fs::metadata(dir.join(LOG)).unwrap().len();
+            assert!(physical_end > before);
+            assert!(client.frontier().await.is_err());
+            let mut prefix = Prefix::open(&dir, &id).unwrap();
+            assert_eq!(prefix.durable_end().unwrap(), before);
+            assert!(prefix.next_until(physical_end).is_err());
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn closed_stdin_records_failed_delivery_while_the_child_is_alive() {
         tokio::time::timeout(WAIT_CAP, async {
             let tmp = tempfile::tempdir_in("/tmp").unwrap();

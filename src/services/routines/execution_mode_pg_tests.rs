@@ -1503,6 +1503,75 @@ async fn prompt_post_failure_keeps_routine_succeeded_and_records_run_error_pg() 
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn prompt_post_uses_one_deadline_and_timeout_does_not_block_turn_start_pg() {
+    use crate::services::discord::test_fixtures::discord_http::serve_recording_rest;
+    use poise::serenity_prelude::HttpBuilder;
+    use tokio::time::{self, Duration as StdDuration, Instant};
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let temp = tempfile::tempdir().unwrap();
+    let prompt = long_prompt();
+    let (loader, script_ref) = input_script(temp.path(), &prompt);
+    let received = Arc::new(AtomicUsize::new(0));
+    let counter = received.clone();
+    let app = axum::Router::new().route(
+        &format!("/api/v10/channels/{PARENT}/messages"),
+        axum::routing::post(move || {
+            let first = counter.fetch_add(1, Ordering::SeqCst) == 0;
+            async move {
+                if first {
+                    time::pause();
+                    time::advance(StdDuration::from_secs(6)).await;
+                    time::resume();
+                    return axum::Json(message_json(
+                        900_001,
+                        PARENT,
+                        OWNER,
+                        "",
+                        "2026-10-02T00:00:00Z",
+                    ));
+                }
+                std::future::pending::<axum::Json<Value>>().await
+            }
+        }),
+    );
+    let (base, server) = serve_recording_rest(app).await;
+    let bot = InputBotHttp::new(Arc::new(
+        HttpBuilder::new("test-token")
+            .proxy(base)
+            .ratelimiter_disabled(true)
+            .build(),
+    ));
+    let id = attach_input(
+        &store,
+        &script_ref,
+        Some(RoutineExecutionMode::Channel),
+        None,
+    )
+    .await;
+    let started = Instant::now();
+    let (_, outcomes) = time::timeout(
+        StdDuration::from_secs(14),
+        run_due_tick(&store, &loader, Some(&bot), None, 1, false),
+    )
+    .await
+    .expect("10-second total posting deadline, not 10 seconds per message")
+    .unwrap();
+    server.abort();
+    assert!(started.elapsed() >= StdDuration::from_secs(10));
+    assert_eq!(received.load(Ordering::SeqCst), 2);
+    assert_eq!(outcomes.len(), 1);
+    bot.assert_start(PARENT, &prompt, &id, &outcomes[0].run_id, 1);
+    assert_post_failure(&store, &id, 1, "full").await;
+    assert_no_outbox(&pool).await;
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn routine_turn_start_passes_stable_run_origin_id_without_forbidden_keys_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;

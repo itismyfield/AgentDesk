@@ -579,6 +579,35 @@ fn subagent_text_stays_out_of_the_body() {
     assert!(turn.tools.is_empty() && payloads(turn).is_empty());
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_relay_whose_group_survives_the_kill_ends_without_a_seal() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let began = tokio::time::Instant::now();
+    assert!(!super::vanished(|| Ok(true)).await.unwrap());
+    assert!(began.elapsed() >= super::GROUP_EXIT);
+    let mut alive = 3;
+    let gone = super::vanished(|| {
+        alive -= 1;
+        Ok(alive > 0)
+    });
+    assert!(gone.await.unwrap());
+
+    for (gone, seals) in [(false, 0), (true, 1)] {
+        let mut log = Recording::new();
+        let exit = std::process::ExitStatus::from_raw(0);
+        let ended = super::record_exit(&log.relay.state, (exit, gone)).await;
+        assert_eq!(ended.is_ok(), gone);
+        let end = log.prefix.durable_end().unwrap();
+        let mut counts = (0, 0);
+        while let Some(entry) = log.prefix.next_until(end).unwrap() {
+            counts.0 += usize::from(matches!(entry.record, Record::Exit { .. }));
+            counts.1 += usize::from(matches!(entry.record, Record::Seal));
+        }
+        assert_eq!(counts, (1, seals));
+    }
+}
+
 #[test]
 fn acp_activity_preserves_order_and_updates_existing_card_identity() {
     let mut log = Recording::new();

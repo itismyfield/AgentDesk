@@ -43,6 +43,25 @@ fn a_compaction_no_idle_notice_closed_or_that_work_follows_holds_both_readings()
 }
 
 #[test]
+fn manual_compact_cannot_supply_a_missing_turn_end_or_consume_a_pending_input() {
+    use crate::services::tui_turn_state::idle_compaction_tests::manual_compaction;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    for pending in [false, true] {
+        let r = Rig::new();
+        r.assistant("checking the tally");
+        if pending {
+            r.terminal();
+            assert!(r.ready());
+            publish(&r, HookEventKind::UserPromptSubmit, Utc::now(), false);
+        }
+        for record in manual_compaction() {
+            r.append(record);
+        }
+        assert!(!r.ready(), "pending {pending}");
+    }
+}
+
+#[test]
 fn a_local_command_keeps_the_turn_state_it_found_and_a_prompt_command_opens_a_turn() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let user = |meta: bool, content: &str| json!({"type":"user","isMeta":meta,"promptId":"command","message":{"role":"user","content":content}});

@@ -563,4 +563,195 @@ mod tests {
             assert!(idle.expired(now + 600 * MINUTE), "{name}");
         }
     }
+
+    #[test]
+    fn cancelled_prompt_clears_only_its_session_tools_after_the_last_response() {
+        let mut idle = Activity::new(Instant::now());
+        idle.rpc(br#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"target"}}"#, true, None);
+        idle.rpc(br#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"target"}}"#, true, None);
+        idle.tools.extend([
+            ("target".into(), "one".into()),
+            ("foreign".into(), "two".into()),
+        ]);
+        idle.rpc(
+            br#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}"#,
+            false,
+            None,
+        );
+        assert_eq!(idle.tools.len(), 2);
+        idle.rpc(
+            br#"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"cancelled"}}"#,
+            false,
+            None,
+        );
+        assert_eq!(
+            idle.tools,
+            HashSet::from([("foreign".into(), "two".into())])
+        );
+    }
+
+    #[test]
+    fn sealed_setup_write_debt_releases_only_a_proven_unadmitted_relay() {
+        use crate::services::agy_acp::relay::Relay;
+        use serde_json::json;
+
+        for (complete, prompt, unknown, impostor, sealed, quiet) in [
+            (None, false, false, false, true, true),
+            (Some(false), false, false, false, true, true),
+            (None, true, false, false, true, false),
+            (Some(false), true, false, false, true, false),
+            (None, false, true, false, true, false),
+            (Some(false), false, false, true, true, false),
+            (None, false, false, false, false, false),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("relay");
+            let header = Header::new(42, uuid::Uuid::new_v4(), "fixture".into());
+            let relay = Relay::create(&dir, header.clone()).unwrap();
+            let mut state = relay.state.0.lock().unwrap();
+            let setup = state
+                .append(Record::Accepted {
+                    epoch: 1,
+                    action: Action {
+                        key: "setup:1".into(),
+                        cause: 0,
+                        members: Vec::new(),
+                        direction: Direction::Request,
+                        rpc_id: Some(json!(1)),
+                        raw: serde_json::to_vec(&json!({
+                            "jsonrpc":"2.0","id":1,
+                            "method": if impostor { "unrelated" } else { "initialize" }
+                        }))
+                        .unwrap(),
+                    },
+                })
+                .unwrap();
+            if let Some(complete) = complete {
+                state
+                    .append(Record::WriteResult {
+                        accepted_start: setup.start,
+                        complete,
+                        unsent: false,
+                    })
+                    .unwrap();
+            }
+            if unknown {
+                state
+                    .append(Record::WriteResult {
+                        accepted_start: setup.start - 1,
+                        complete: false,
+                        unsent: false,
+                    })
+                    .unwrap();
+            }
+            if prompt {
+                state
+                    .append(Record::Inbound {
+                        tool_images: Default::default(),
+                        terminal_at: None,
+                        raw: br#"{"jsonrpc":"2.0","id":1,"result":{}}"#.to_vec(),
+                    })
+                    .unwrap();
+                let admitted = state.append(Record::Accepted {
+                    epoch: 1,
+                    action: Action {
+                        key: "foreground-prompt:fixture".into(),
+                        cause: 0,
+                        members: Vec::new(),
+                        direction: Direction::Request,
+                        rpc_id: Some(json!(2)),
+                        raw: br#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s"}}"#.to_vec(),
+                    },
+                }).unwrap();
+                state
+                    .append(Record::WriteResult {
+                        accepted_start: admitted.start,
+                        complete: true,
+                        unsent: false,
+                    })
+                    .unwrap();
+                state
+                    .append(Record::Inbound {
+                        tool_images: Default::default(),
+                        terminal_at: None,
+                        raw: br#"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}"#
+                            .to_vec(),
+                    })
+                    .unwrap();
+            }
+            state
+                .append(Record::Exit {
+                    code: Some(0),
+                    signal: None,
+                })
+                .unwrap();
+            if sealed {
+                state.append(Record::Seal).unwrap();
+            }
+            let end = state.log.end();
+            drop(state);
+            assert_eq!(
+                sealed_quiet(Prefix::open(&dir, &header).unwrap(), end).unwrap(),
+                quiet
+            );
+            assert_eq!(
+                sealed_unadmitted(Prefix::open(&dir, &header).unwrap(), end).unwrap(),
+                quiet
+            );
+        }
+    }
+
+    #[test]
+    fn canceled_and_statusless_tool_patches_stay_quiet_in_the_sealed_relay() {
+        use crate::services::agy_acp::relay::Relay;
+
+        let root = tempfile::tempdir().unwrap();
+        for (terminal, partial) in [("canceled", false), ("completed", true)] {
+            let dir = root.path().join(terminal);
+            let header = Header::new(42, uuid::Uuid::new_v4(), "fixture".into());
+            let relay = Relay::create(&dir, header.clone()).unwrap();
+            let mut state = relay.state.0.lock().unwrap();
+            let update = |kind, status: Option<&str>| {
+                let mut update = serde_json::json!({
+                    "sessionUpdate": kind,
+                    "toolCallId": "a"
+                });
+                if let Some(status) = status {
+                    update["status"] = status.into();
+                }
+                Record::Inbound {
+                    tool_images: Default::default(),
+                    terminal_at: None,
+                    raw: serde_json::to_vec(&serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": { "sessionId": "fixture", "update": update }
+                    }))
+                    .unwrap(),
+                }
+            };
+            state.append(update("tool_call", None)).unwrap();
+            assert!(!state.idle.quiet());
+            state
+                .append(update("tool_call_update", Some(terminal)))
+                .unwrap();
+            assert!(state.idle.quiet(), "{terminal}");
+            if partial {
+                state.append(update("tool_call_update", None)).unwrap();
+                assert!(
+                    state.idle.quiet(),
+                    "partial update reopened a terminal tool"
+                );
+            }
+            state
+                .append(Record::Exit {
+                    code: Some(0),
+                    signal: None,
+                })
+                .unwrap();
+            let end = state.append(Record::Seal).unwrap().end;
+            drop(state);
+            assert!(sealed_quiet(Prefix::open(&dir, &header).unwrap(), end).unwrap());
+        }
+    }
 }

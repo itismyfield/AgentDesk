@@ -84,6 +84,32 @@ fn candidate(r: &Rig) -> Option<Proof> {
 }
 
 #[test]
+fn a_pinned_reply_with_matching_quiet_stop_reserves_once_after_resume() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = pinned();
+    let mut reply = end_turn();
+    reply["timestamp"] = json!(Utc::now());
+    r.append(reply);
+    let id = uuid::Uuid::new_v4().to_string();
+    r.append(
+        json!({"type":"attachment","attachment":{"type":"hook_success",
+        "hookName":"Stop","hookEvent":"Stop","toolUseID":id,"command":relay(&r),"stdout":QUIET}}),
+    );
+    let mut summary = quiet_summary();
+    summary["type"] = json!("system");
+    summary["subtype"] = json!("stop_hook_summary");
+    summary["toolUseID"] = json!(id);
+    r.append(summary);
+    r.append(json!({"type":"mode","mode":"normal"}));
+    r.append(json!({"type":"permission-mode","permissionMode":"bypassPermissions"}));
+    daemon_restart(&r.session);
+    let reservation = reserve(candidate(&r).unwrap()).unwrap();
+    assert!(reservation.current());
+    reservation.sent();
+    assert!(candidate(&r).is_none());
+}
+
+#[test]
 fn restored_reply_recovers_without_start_or_new_activity_and_reserves_once() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let r = pinned();

@@ -1,4 +1,7 @@
 use super::*;
+use adk_test_support::test_support::wait::{WAIT_CAP, join_within};
+use std::sync::Barrier;
+use std::thread;
 
 impl RoutineScriptLoader {
     fn execute_tick(
@@ -78,6 +81,56 @@ fn request_loader_reuses_runtime_lkg_during_backoff_and_recovers() {
             .name,
         "Recovered Request"
     );
+}
+
+#[test]
+fn concurrent_shared_loaders_singleflight_one_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = vec![dir.path().to_path_buf()];
+    let path = dir.path().join("concurrent.js");
+    std::fs::write(
+        &path,
+        "throw new Error('singleflight failure'); agentdesk.routines.register({});",
+    )
+    .unwrap();
+
+    let loaders = (0..8)
+        .map(|_| Arc::new(RoutineScriptLoader::new_shared(&roots).unwrap()))
+        .collect::<Vec<_>>();
+    let state = Arc::clone(&loaders[0].state);
+    let barrier = Arc::new(Barrier::new(loaders.len()));
+    let handles = loaders
+        .into_iter()
+        .map(|loader| {
+            let roots = roots.clone();
+            let barrier = Arc::clone(&barrier);
+            thread::spawn(move || {
+                barrier.wait();
+                loader.load_dirs(&roots).unwrap()
+            })
+        })
+        .collect::<Vec<_>>();
+
+    for handle in handles {
+        assert_eq!(join_within(handle, WAIT_CAP), 0);
+    }
+    assert_eq!(
+        state
+            .evaluation_attempts
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    let failure = state
+        .failed_scripts
+        .lock()
+        .unwrap()
+        .get(&candidate_failure_key(&path))
+        .unwrap()
+        .clone();
+    assert_eq!(failure.consecutive_failures, 1);
+    let retry_delay = failure.retry_at.saturating_duration_since(Instant::now());
+    assert!(retry_delay <= ROUTINE_LOAD_RETRY_BASE);
+    assert!(retry_delay > Duration::ZERO);
 }
 
 #[test]
@@ -281,4 +334,22 @@ fn bundled_sample_routines_load_and_validate() {
             .unwrap(),
         crate::services::routines::RoutineAction::Agent { .. }
     ));
+}
+
+#[test]
+fn loader_recovers_after_lock_poisoning() {
+    let loader = Arc::new(RoutineScriptLoader::new().unwrap());
+
+    let loader_clone = Arc::clone(&loader);
+    let handle = thread::spawn(move || {
+        std::panic::catch_unwind(|| {
+            let _lock = loader_clone.state.scripts.lock().unwrap();
+            panic!("intentional panic to poison the lock");
+        })
+    });
+    let result = join_within(handle, WAIT_CAP);
+    assert!(result.is_err(), "thread should have panicked");
+
+    let refs = loader.script_refs();
+    assert!(refs.is_ok(), "should recover from poison and not panic");
 }

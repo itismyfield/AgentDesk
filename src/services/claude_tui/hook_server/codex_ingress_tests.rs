@@ -372,6 +372,34 @@ fn codex_successive_clear_hooks_cannot_rebind_a_retired_session() {
 }
 
 #[test]
+fn codex_pending_claim_cannot_override_a_later_verified_source() {
+    let h = Harness::new();
+    assert_eq!(h.hook().0, 202);
+    let id = uuid::Uuid::new_v4().to_string();
+    let next = h
+        .path
+        .with_file_name(format!("rollout-2026-09-27T21-06-14-{id}.jsonl"));
+    let mut header = h.header.clone();
+    header["payload"]["id"] = json!(id);
+    write(&next, &header);
+    let mut payload = h.payload.clone();
+    payload["session_id"] = json!(id);
+    payload["transcript_path"] = json!(next);
+    assert_eq!(h.send(&payload, Some(h.context.clone()), "newer").0, 202);
+    let stable = h.snapshot();
+    write(&h.path, &h.header);
+    assert_eq!(
+        h.hook().1["binding_observation"],
+        "NotApplicable(CodexSourceRejected)"
+    );
+    assert_eq!(
+        h.snapshot(),
+        stable,
+        "superseded Pending cannot overwrite Source"
+    );
+}
+
+#[test]
 fn codex_restore_after_a_crash_between_source_and_marker_completes_the_hook_source() {
     use std::os::unix::fs::PermissionsExt;
     let h = Harness::new();

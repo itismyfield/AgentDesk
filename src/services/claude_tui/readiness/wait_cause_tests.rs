@@ -32,3 +32,14 @@ fn a_lost_source_settles_only_for_an_opted_in_launch_older_than_this_run() {
         "a launch of this run may still publish its source"
     );
 }
+
+#[test]
+fn an_open_fence_waits_and_names_it() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = restarted();
+    let key = (r.path.clone(), Some(r.ctx.execution_nonce.clone()));
+    ledger().unread_continuations.insert(key.clone());
+    let mut seen = watched(&r.session, None);
+    assert_eq!(seen.expired(), Expiry::Waits(WaitCause::Fenced));
+    ledger().unread_continuations.remove(&key);
+}

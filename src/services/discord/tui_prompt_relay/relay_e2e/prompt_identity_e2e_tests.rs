@@ -9,7 +9,7 @@ use tower::ServiceExt;
 
 use super::{PROVIDER_KEY, RelayE2eHarness, wait_until};
 use crate::services::claude_tui::hook_server::{
-    HookEvent, HookServerState, hook_receiver_router_with_state,
+    HookEvent, HookEventKind, HookServerState, hook_receiver_router_with_state,
 };
 use crate::services::tui_prompt_dedupe as dedupe;
 
@@ -33,16 +33,40 @@ const PROMPT_ID: &str = "7d4a7a0e-d052-488b-9a89-d0f3aac426bb";
 const QUIET: Duration = Duration::from_millis(1500);
 const WAIT: Duration = Duration::from_secs(10);
 
+struct Setup {
+    provider_timeout: Option<Duration>,
+    owner: bool,
+}
+
+const READY: Setup = Setup {
+    provider_timeout: Some(WAIT),
+    owner: true,
+};
+
+async fn start(
+    tmux: &str,
+    sessions: &[&str],
+    hooks: broadcast::Receiver<HookEvent>,
+    setup: Setup,
+) -> (RelayE2eHarness, Arc<AtomicUsize>) {
+    start_with_probe(tmux, sessions, hooks, setup, None).await
+}
+
 async fn start_with_probe(
     tmux: &str,
     sessions: &[&str],
     hooks: broadcast::Receiver<HookEvent>,
+    setup: Setup,
     probe: Option<Arc<super::super::HookObserverProbe>>,
 ) -> (RelayE2eHarness, Arc<AtomicUsize>) {
     let harness = RelayE2eHarness::start_with_health_registry().await;
     harness.cache_relay_transport();
-    harness.use_mock_provider_bot(WAIT).await;
-    dedupe::register_tmux_channel(tmux, super::CHANNEL_ID);
+    if let Some(timeout) = setup.provider_timeout {
+        harness.use_mock_provider_bot(timeout).await;
+    }
+    if setup.owner {
+        dedupe::register_tmux_channel(tmux, super::CHANNEL_ID);
+    }
     for session in sessions {
         dedupe::register_provider_session(PROVIDER_KEY, session, tmux);
     }
@@ -107,6 +131,10 @@ async fn wait_for_relays(relayed: &Arc<AtomicUsize>, count: usize) {
     assert!(done, "the relay never returned");
 }
 
+fn user_prompt_submit_payload(session: &str) -> serde_json::Value {
+    prompt_submit_payload(session, PROMPT)
+}
+
 fn prompt_submit_payload(session: &str, prompt: &str) -> serde_json::Value {
     serde_json::json!({
         "hook_event_name": "UserPromptSubmit",
@@ -132,6 +160,18 @@ async fn post_aliased_hook(hooks: &HookServerState, command: &str, session: &str
         .await
         .expect("hook response");
     assert!(response.status().is_success(), "{}", response.status());
+}
+
+fn hook_event(session: &str) -> HookEvent {
+    HookEvent {
+        original_context: None,
+        provider: PROVIDER_KEY.to_string(),
+        session_id: session.to_string(),
+        kind: HookEventKind::UserPromptSubmit,
+        received_at: chrono::Utc::now(),
+        payload: user_prompt_submit_payload(session),
+        fanout: None,
+    }
 }
 
 fn announcements(harness: &RelayE2eHarness) -> usize {
@@ -203,6 +243,7 @@ async fn an_aliased_hook_broadcast_twice_is_announced_once() {
         tmux,
         &[command, payload],
         hooks.subscribe(),
+        READY,
         Some(probe.clone()),
     )
     .await;
@@ -235,4 +276,29 @@ async fn an_aliased_hook_broadcast_twice_is_announced_once() {
     assert_eq!(probe.observation_calls.load(Ordering::SeqCst), 1);
     assert_eq!(settled_counts(&harness).await, (1, 1, 0));
     drop(hooks);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_resent_after_a_relay_without_a_post_is_announced_once() {
+    let tmux = "AgentDesk-claude-5845-resent-hook";
+    let session = "5845e2e0-0000-0000-0000-0000000000c9";
+    let (hook_tx, hook_rx) = broadcast::channel(8);
+    let setup = Setup {
+        owner: false,
+        ..READY
+    };
+    let (harness, relayed) = start(tmux, &[session], hook_rx, setup).await;
+    hook_tx
+        .send(hook_event(session))
+        .expect("observer subscribed");
+    wait_for_relays(&relayed, 1).await;
+
+    dedupe::register_tmux_channel(tmux, super::CHANNEL_ID);
+    dedupe::age_observed_prompt_records_for_tests(PROVIDER_KEY, tmux, Duration::from_secs(31));
+    hook_tx
+        .send(hook_event(session))
+        .expect("observer subscribed");
+    wait_for_announcement(&harness).await;
+    assert_eq!(settled_counts(&harness).await, (1, 1, 0));
+    drop(hook_tx);
 }

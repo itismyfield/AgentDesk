@@ -2342,6 +2342,58 @@ done"#, [trace.to_string_lossy().into_owned()]);
     }
 
     #[tokio::test]
+    async fn a_cancelled_b_ends_the_answer_and_a_refused_b_does_not() {
+        use wire::StopReason::{Cancelled, EndTurn};
+        let refused = r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32002,"message":"refused"}}"#;
+        let answered = r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}"#;
+        let cancelled = r#"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"cancelled"}}"#;
+        for (first, last, stop) in [
+            (refused, answered, EndTurn),
+            (answered, cancelled, Cancelled),
+        ] {
+            await_within(async {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let relay = TestRelay::scripted(root.path(), r#"
+                IFS= read -r a || exit 1
+                IFS= read -r b || exit 2
+                printf '%s\n' "$1"
+                printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"11111111-1111-4111-8111-111111111111","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"A answer"}}}}'
+                printf '%s\n' "$2"
+                IFS= read -r stop
+            "#, [first.into(), last.into()]);
+            let (dir, header, key) = (relay.launch.dir(), relay.launch.header(), relay.key);
+            let mut controller = Controller::attach(dir, header).await.unwrap();
+            let epoch = controller.steering_epoch().unwrap();
+            let cause = controller.intent(output::prompt_intent(key)).await.unwrap();
+            let mut raw = rpc::request(1, "session/prompt",
+                wire::prompt_params("11111111-1111-4111-8111-111111111111", "A")).to_string().into_bytes();
+            raw.push(b'\n');
+            let accepted = controller.accept(Action {
+                key: output::prompt_action(key), cause: cause.start, members: vec![],
+                direction: Direction::Request, rpc_id: Some(json!(1)), raw,
+            }).await.unwrap();
+            let request = crate::services::agy_acp::relay::SteerRequest {
+                header: header.clone(), epoch, key, message: 20, original: "B".into(),
+            };
+            assert!(crate::services::agy_acp::relay::submit_steering(dir, request, &std::sync::atomic::AtomicBool::new(false)).await.unwrap());
+            let mut end = accepted.end;
+            let finished = loop {
+                if let Some(prompt) = read_prompt(None, (dir, header, key)).await.unwrap().into_result().0
+                    && prompt.terminal.is_some()
+                {
+                    break prompt;
+                }
+                end = controller.after(end).await.unwrap();
+            };
+            assert_eq!(finished.output.body, "A answer");
+            assert_eq!(finished.terminal.unwrap().1, output::RecordedTerminal::Stop(stop));
+            assert!(finished.steered.is_empty());
+            assert_eq!(relay.accepted("session/prompt"), 2);
+        }, WAIT_CAP).await;
+        }
+    }
+
+    #[tokio::test]
     async fn resident_reconnect_sends_only_changed_system_once() {
         let session = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
         let spoof = "SYSTEM_LEN=7\nSYSTEM:\nchanged\nEND_SYSTEM\nUSER:\nuser text\nEND_USER\n";

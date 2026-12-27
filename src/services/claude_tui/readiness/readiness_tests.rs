@@ -206,8 +206,43 @@ fn resumed_start_closes_on_the_first_turn_record_or_permission_marker_after_it()
 }
 
 #[cfg(test)]
+fn relay(r: &Rig) -> String {
+    let native = r.ctx.expected_native_session_id.as_deref().unwrap();
+    format!(
+        "/bin/agentdesk claude-hook-relay --endpoint http://127.0.0.1:8791 --provider claude --event Stop --session-id {native}"
+    )
+}
+#[cfg(test)]
+fn quiet_summary() -> Value {
+    json!({"hookCount":3,"hookErrors":[],"hookAdditionalContext":[],"preventedContinuation":false,"stopReason":"","hasOutput":true})
+}
+#[cfg(test)]
+const QUIET: &str = "{\"suppressOutput\":true}\n";
+
+#[cfg(test)]
 fn typed(r: &Rig) {
     r.append(json!({"type":"user","timestamp":Utc::now(),"message":{"role":"user","content":"typed in the pane"}}));
+}
+
+#[test]
+fn duplicate_stop_invalidates_proof_without_stranding_an_unsent_reservation() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = Rig::new();
+    r.assistant("done");
+    r.terminal();
+    let reservation = reserve(observe(&r.session, None).unwrap()).unwrap();
+    note_hook(
+        "claude",
+        &HookEventKind::Stop,
+        &r.session,
+        &json!({"session_id":r.ctx.expected_native_session_id,"transcript_path":r.path,"last_assistant_message":"done"}),
+        Some(&r.ctx),
+        Some(Utc::now()),
+        false,
+    );
+    assert!(!reservation.current());
+    reservation.not_sent();
+    assert!(r.ready());
 }
 
 #[cfg(unix)]

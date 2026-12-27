@@ -205,6 +205,8 @@ use injected_steer::{Claim, InjectedSteer, claim_injected_steer};
 pub use injected_steer::{register_injected_steer, withdraw_injected_steer};
 #[cfg(any(test, feature = "test-support"))]
 pub use observation::*;
+#[cfg(any(test, feature = "test-support"))]
+pub use prompt_identity::age_observed_prompt_records_for_tests;
 pub use prompt_identity::extract_prompt_id_from_hook_payload;
 pub use runtime_binding::*;
 #[cfg(test)]
