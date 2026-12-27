@@ -3,20 +3,19 @@ use super::super::task_notification_delivery::{
 };
 use super::*;
 
-pub(super) async fn observe(
+pub(super) fn observe(
     prompt: &ObservedTuiPrompt,
     channel_id: ChannelId,
     injected_class: InjectedPromptClass,
 ) -> Option<TaskCardEvent> {
     if matches!(injected_class, InjectedPromptClass::TaskNotificationEvent) {
-        let event = TaskCardEvent::observe_task_prompt(
+        Some(TaskCardEvent::from_task_prompt_with_source_event_id(
             channel_id.get(),
             &prompt.provider,
             &prompt.tmux_session_name,
             &prompt.prompt,
             prompt.source_event_id.as_deref(),
-        );
-        Some(event.await)
+        ))
     } else if injected_class.is_subagent_notification_event() {
         Some(TaskCardEvent::from_subagent_prompt_with_source_event_id(
             channel_id.get(),
@@ -46,6 +45,7 @@ pub(super) async fn resolve_gate(
         && adk_runtime::services::discord::tui_task_card::parse_task_notification(&prompt.prompt)
             .is_background_status();
     if footer_only {
+        let event = &event.named();
         if let Err(error) = super::super::task_notification_delivery::record_footer_only(
             shared.pg_pool.as_ref(),
             event,
@@ -144,7 +144,7 @@ pub(super) async fn deliver_card(
         shared.as_ref(),
         &clients,
         &transport,
-        event,
+        &event.named(),
     )
     .await?;
     Ok((clients, outcome))

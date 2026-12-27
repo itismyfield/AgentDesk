@@ -75,6 +75,7 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
                 "<task-notification><task-id>one</task-id><tool-use-id>{tool}</tool-use-id><status>{status}</status><summary>{summary}</summary></task-notification>"
             ),
         )
+        .named()
     };
     let event = |status: &str, summary: &str| call("own", status, summary);
     let ok = ("completed", "completed (exit code 0)");

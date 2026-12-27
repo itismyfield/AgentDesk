@@ -100,16 +100,6 @@ pub fn format_task_notification_card(note: &TaskNotification, update_count: u64)
     clamp_discord_message_content(&lines.join("\n"))
 }
 
-pub fn name_command(note: &mut TaskNotification, stored_name: impl FnOnce(&str) -> Option<String>) {
-    let summary = decode_entities_once(note.summary.as_deref().unwrap_or(""));
-    let ("background", Some((kind, quoted))) = (note.kind(), summary.split_once('"')) else {
-        return;
-    };
-    let (command, ending) = quoted.rsplit_once('"').unwrap_or((quoted, ""));
-    let name = stored_name(command).unwrap_or_else(|| "배경 명령".into());
-    note.summary = Some(format!("{kind}\"{name}\"{ending}").replace('&', "&amp;"));
-}
-
 pub fn note_title(note: &TaskNotification) -> (&'static str, String) {
     let summary = decode_entities_once(note.summary.as_deref().unwrap_or(""));
     let summary = summary

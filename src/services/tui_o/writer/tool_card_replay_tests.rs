@@ -836,7 +836,7 @@ async fn background_command_is_named_by_its_stored_call_after_restart() {
         flush_repl(&mut writer, &mut stream).await;
         drop((writer, stream));
         let named = ["tool-inner", "tool-own", "tool-plain"]
-            .map(|id| harness.store.command_name(CHANNEL, id, "raw command"));
+            .map(|id| harness.store.command_name(CHANNEL, id));
         let expected = [Some("run checks".into()), Some("build".into()), None];
         assert_eq!(named, expected, "{level:?}");
     }

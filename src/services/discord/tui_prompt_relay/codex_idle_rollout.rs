@@ -76,16 +76,15 @@ impl SessionCards {
         match read.await.unwrap_or_else(|error| Err(error.to_string())) {
             Ok((tail, found)) => {
                 self.tail = Some(tail);
-                for done in found {
-                    let event = TaskCardEvent::observe_task_prompt(
+                self.pending.extend(found.iter().map(|done| {
+                    TaskCardEvent::from_task_prompt_with_source_event_id(
                         channel.get(),
                         ProviderKind::Codex.as_str(),
                         name,
                         &done.notification,
                         Some(&done.item_id),
-                    );
-                    self.pending.push_back(event.await);
-                }
+                    )
+                }));
             }
             Err(error) => {
                 tracing::debug!(%channel, %error, "Codex background completion read deferred");

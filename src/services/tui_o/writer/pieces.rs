@@ -694,11 +694,6 @@ impl UnitDeriver {
         self.cards.as_ref().map_or(0, ToolCardRun::projection_debt)
     }
 
-    pub(super) fn open_tool_calls(&self) -> Vec<String> {
-        let cards = self.cards.as_ref();
-        cards.map_or_else(Vec::new, ToolCardRun::open_calls)
-    }
-
     pub(super) fn notice_can_owe(&self, record: &CapturedRecord) -> bool {
         self.notices.enabled() && needs_origin(record)
     }

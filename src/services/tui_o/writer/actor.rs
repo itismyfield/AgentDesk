@@ -51,7 +51,6 @@ pub struct Undelivered {
     pub asked: u64,
     pub posting: usize,
     pub captured: Vec<(std::path::PathBuf, (u64, u64), u64)>,
-    pub open_calls: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -663,7 +662,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             asked,
             posting: self.writer.posts_in_flight().unwrap_or(0),
             captured,
-            open_calls: self.deriver.open_tool_calls(),
         })
     }
 

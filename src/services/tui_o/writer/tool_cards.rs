@@ -72,10 +72,6 @@ impl ToolCardRun {
         usize::from(!self.rows.is_empty()) + self.entries.len() + self.edits.dirty()
     }
 
-    pub(super) fn open_calls(&self) -> Vec<String> {
-        self.rows.iter().map(|row| row.meta.id.clone()).collect()
-    }
-
     pub(super) fn restore(&mut self, ledger: &LedgerState) {
         for (key, card) in ledger.tool_cards() {
             let posted = ledger.tool_card_message(key).is_some();

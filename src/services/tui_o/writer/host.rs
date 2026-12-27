@@ -346,15 +346,6 @@ impl Readiness {
         channel: u64,
         limit: std::time::Duration,
     ) -> Option<Undelivered> {
-        self.undelivered_when(channel, limit, |_| true).await
-    }
-
-    pub async fn undelivered_when(
-        &self,
-        channel: u64,
-        limit: std::time::Duration,
-        ready: impl Fn(&Undelivered) -> bool,
-    ) -> Option<Undelivered> {
         let view = self.undelivered(channel)?;
         let mut published = view.published;
         let wanting = view.demand.want();
@@ -365,7 +356,7 @@ impl Readiness {
                 let poll = published.borrow_and_update().clone();
                 if poll
                     .as_ref()
-                    .is_none_or(|poll| poll.asked >= wanting.asked() && ready(poll))
+                    .is_none_or(|poll| poll.asked >= wanting.asked())
                 {
                     return poll;
                 }
