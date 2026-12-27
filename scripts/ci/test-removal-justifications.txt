@@ -42,8 +42,6 @@ adk-discord services::discord::queue_io::transport::tests::a_global_stop_keeps_t
 adk-discord services::discord::recovery_engine::herdr_server_replaced::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 adk-discord services::discord::session_canonical_identity::krx_services_dl_tests::herdr_launch::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
 adk-discord services::discord::turn_presence::activity::unbound::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
-adk-engine services::discord_config_audit::role_map_retirement_tests::* | removed | #11789 폐기한 역할 맵의 키가 기본 보고서에 없는지만 확인한다.
-adk-engine services::github_issue_creation::tests::gh_* | removed | #11789 생성 도우미에 직접 주입한 오류를 그대로 비교하며 실제 CLI나 알림 전송을 거치지 않는다.
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::git_pointer_fallback_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recursion_tests::terminal_managed_worktree_is_swept_via_recursion | removed | [platform=windows] Windows lacks process cwd inventory. terminal_managed_worktree_is_preserved_without_cwd_inventory covers checkout retention there. Linux and macOS retain the removal test.
 adk-engine services::onboarding::role_map_retirement_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
@@ -55,7 +53,6 @@ adk-runtime config::session_hosts::user_default::tests::* | removed | i7583-herd
 adk-runtime config::session_hosts::user_default_validator_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 adk-runtime config::snapshot_reader_tests::snapshot_facades_keep_published_value_and_preserve_boot_fallback | removed | [platform=windows] keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime config::test_instance::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
-adk-runtime services::agent_identity::tests::test_009_model_short_and_identity_short | removed | #11789 모델별 표시 문구를 반복한다. 응답의 비밀값 노출 검증은 남긴다.
 adk-runtime services::claude::fresh_notice::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::claude::herdr_turn::coldstop_input_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
 adk-runtime services::claude::herdr_turn::composer::composer_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
@@ -91,7 +88,6 @@ adk-runtime services::codex_tui::rollout_tail::tests::task_complete_waits_for_pe
 adk-runtime services::codex_tui::rollout_tail::tests::terminal_drain_holds_final_line_without_newline | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::codex_tui::rollout_tail::tests::tool_search_pause_does_not_emit_premature_done | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::codex_tui::rollout_tail::tests::two_segments_with_long_pause_emits_full_response | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
-adk-runtime services::cswap::tests::cswap_subprocess_timeout_is_reported | removed | #11789 모의 실행기 자체의 시간 초과만 확인한다. 실제 목록 조회와 전환의 동시 실행 시험은 남긴다.
 adk-runtime services::herdr_admission::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::herdr_launch::clear_epoch::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::herdr_launch::retired_durability_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
