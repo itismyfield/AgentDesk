@@ -14,6 +14,7 @@ import {
 } from "../../lib/agentObservability";
 import { getProviderLabel } from "../../app/providerTheme";
 import { Badge } from "../../kit/free/badge-clean";
+import { IconButton } from "../../kit/free/icon-button-clean";
 import { Button } from "../../kit/free/button-clean";
 import type { TimingActor, TimingKind, TimingSpan } from "../../kit/pro/agent-timing";
 import type { TurnToolCall } from "./TurnToolCallList";
@@ -652,17 +653,15 @@ export default function TurnTranscriptPanel({
                         placeholder={tr("단계·명령어·출력 검색…", "Find in steps, commands, output…")}
                         aria-label={tr("실행 단계 검색", "Search steps")}
                         data-testid="turn-transcript-search-input"
-                        className="min-h-11 w-full rounded-(--r-sm) border border-(--line) bg-(--bg-2) pr-8 pl-8 text-xs text-(--fg) placeholder:text-(--fg-muted) focus:outline-2 focus:outline-offset-0 focus:outline-(--accent) sm:min-h-8"
+                        className="min-h-11 w-full rounded-(--r-sm) border border-(--line) bg-(--bg-2) pr-12 pl-8 sm:pr-9 text-xs text-(--fg) placeholder:text-(--fg-muted) focus:outline-2 focus:outline-offset-0 focus:outline-(--accent) sm:min-h-8 [&::-webkit-search-cancel-button]:hidden"
                       />
                       {stepQuery ? (
-                        <button
-                          type="button"
-                          aria-label={tr("검색어 지우기", "Clear search")}
+                        <IconButton
+                          icon={<X size={13} />}
+                          label={tr("검색어 지우기", "Clear search")}
                           onClick={() => setStepQuery("")}
-                          className="absolute right-1.5 grid h-7 w-7 place-items-center rounded text-(--fg-muted) hover:bg-(--bg-3) hover:text-(--fg)"
-                        >
-                          <X size={13} />
-                        </button>
+                          className="absolute! right-0 sm:right-1.5"
+                        />
                       ) : null}
                     </div>
                     {stepQuery.trim() ? (

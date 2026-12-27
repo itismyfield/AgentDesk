@@ -1,9 +1,10 @@
-import { useCallback, useState, type CSSProperties } from "react";
+import { Suspense, useCallback, useState, type CSSProperties } from "react";
 import { Link } from "react-router";
 import type { Project } from "../../api/projects";
 import type { RuntimeConfigResponse } from "../../api/settingsRuntime";
+import { lazyRoute } from "../../app/staleChunkReload";
 import { Button } from "../../kit/free/button-clean";
-import { UsageMeter, type UsageMeterLabels } from "../../kit/pro/usage-meter";
+import type { UsageMeterLabels } from "../../kit/pro/usage-meter";
 import { useNow } from "../../lib/useNow";
 import {
 Cap, CardNote, CardSkeleton, Chip, HeaderLink, InspSection, MeterBar, Row, RowLink, SectionCard, toneText,
@@ -21,6 +22,7 @@ type Tr
 } from "./homeModel";
 import { loadHomeRoutines, loadHomeUsage, loadRuntimeConfig, NO_TOPICS, TURN_TOPICS, useLiveRead, type Loaded } from "./useHomeData";
 
+const UsageMeter = lazyRoute(() => import("../../kit/pro/usage-meter").then(({ UsageMeter }) => ({ default: UsageMeter })));
 const PROJECT_ROWS = 4;
 const FULL_TOUCH_BUTTON_STYLE = {
   "--aui-button-clean-h": "44px",
@@ -225,17 +227,19 @@ export function HomeUsageCard({
         </>
       ) : (
         <InspSection className="gap-3 [&_.aui-usage-meter]:max-w-none! [&_.aui-usage-meter-card]:rounded-none! [&_.aui-usage-meter-card]:bg-transparent! [&_.aui-usage-meter-card]:shadow-none! [&_.aui-usage-meter-content]:p-0!" style={USAGE_METER_STYLE}>
-          {meters.filter((meter) => meter.rows.length > 0).map((meter) => (
-            <UsageMeter
-              key={meter.title}
-              layout="limits"
-              title={meter.title}
-              locale={isKo ? "ko-KR" : "en-US"}
-              limits={meter.rows.map((row) => ({ group: row.group ?? undefined, label: row.label, used: row.pct, total: 100, unit: "%", pace: row.expectedPct, detail: usageDetail(row, meter.rule, tr) }))}
-              {...meter.scale}
-              labels={usageLabels(tr, meter.rule)}
-            />
-          ))}
+          <Suspense fallback={<CardSkeleton label={tr("사용량 불러오는 중", "Loading usage")} />}>
+            {meters.filter((meter) => meter.rows.length > 0).map((meter) => (
+              <UsageMeter
+                key={meter.title}
+                layout="limits"
+                title={meter.title}
+                locale={isKo ? "ko-KR" : "en-US"}
+                limits={meter.rows.map((row) => ({ group: row.group ?? undefined, label: row.label, used: row.pct, total: 100, unit: "%", pace: row.expectedPct, detail: usageDetail(row, meter.rule, tr) }))}
+                {...meter.scale}
+                labels={usageLabels(tr, meter.rule)}
+              />
+            ))}
+          </Suspense>
           {unused.length > 0 ? (
             <Button variant="ghost" size="sm" aria-expanded={showUnused} onClick={() => setShowUnused(!showUnused)} className="justify-self-start">
               {showUnused ? tr("안 쓴 한도 숨기기", "Hide unused limits") : tr(`안 쓴 한도 ${unused.length}개 보기`, `Show ${unused.length} unused limits`)}
