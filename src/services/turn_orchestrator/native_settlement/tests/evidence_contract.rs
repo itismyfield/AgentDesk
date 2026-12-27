@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::tui_input::human_frame::history::v2::{
     Registry, native,
-    native_support::{Fixture, Outcome, Settlement},
+    native_support::{self, Fixture, Settlement},
 };
 use crate::services::tui_o::{
     shadow::{self, ShadowProvider, SourceBinding},
@@ -265,7 +265,7 @@ fn stored_interrupt() -> (Settlement, Settlement, [u64; 2], [Barrier; 2]) {
     };
     assert_eq!(proof.disposition, native::Disposition::Cancelled);
     assert_eq!(proof.range, (own, end));
-    let outcome = Outcome {
+    let outcome = native_support::Outcome {
         disposition: proof.disposition.clone(),
         range: Some([proof.range.0, proof.range.1]),
         extra: FromIterator::from_iter([("native_proof".into(), json!(proof))]),
