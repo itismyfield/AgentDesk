@@ -1,5 +1,5 @@
 use super::super::formatting::send_long_message_reply_ctx;
-use super::super::{Context, Error, check_auth};
+use super::super::{Context, Error};
 use crate::receipt;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, poise::ChoiceParameter)]
@@ -17,13 +17,7 @@ pub(in crate::services::discord) async fn cmd_usage(
     ctx: Context<'_>,
     #[description = "Period: ratelimit (default) or month"] period: Option<UsagePeriod>,
 ) -> Result<(), Error> {
-    let user_id = ctx.author().id;
-    let user_name = &ctx.author().name;
-    if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
-        return Ok(());
-    }
-
-    log_command_received!(ctx.channel_id().get(), user_name, "/usage");
+    authorize_command!(ctx, "/usage");
 
     ctx.defer().await?;
 
