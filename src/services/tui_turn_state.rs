@@ -464,24 +464,375 @@ mod tests {
         file
     }
 
-    fn assert_codex_s1_tail(events: &[&str], observer: TuiTurnState, drain: bool) {
-        let lines: Vec<String> = events
-            .iter()
-            .map(|event| match *event {
-                "turn.completed" => r#"{"type":"turn.completed"}"#.to_owned(),
-                "torn" => r#"{"type":"event_msg","payload":{"type":"task_started""#.to_owned(),
-                _ => {
-                    serde_json::json!({"type": "event_msg", "payload": {"type": event}}).to_string()
-                }
-            })
-            .collect();
-        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        let file = write_jsonl(&refs);
-        let actual = (
-            observe_codex_jsonl_turn_state(file.path()),
-            jsonl_strict_terminator_idle(&ProviderKind::Codex, file.path()),
-        );
-        assert_eq!(actual, (observer, drain), "{events:?}");
+    #[test]
+    fn latest_jsonl_records_decide_the_observed_turn_state() {
+        use ProviderKind::{Claude, Codex};
+        use TuiTurnState::{Idle, Streaming, Unknown, UserSubmitted};
+        let cases: [(&str, ProviderKind, &[&str], TuiTurnState); 30] = [
+            (
+                "result marks idle even when pane scrape would be ambiguous",
+                Claude,
+                &[
+                    r#"{"type":"user","message":{"content":"hello"}}"#,
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}"#,
+                    r#"{"type":"result","result":"done","session_id":"s"}"#,
+                ],
+                Idle,
+            ),
+            (
+                "user without terminal envelope is user submitted",
+                Claude,
+                &[r#"{"type":"user","message":{"content":"hello"}}"#],
+                UserSubmitted,
+            ),
+            (
+                "trailing bare user after assistant remains user submitted",
+                Claude,
+                &[
+                    r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"do something"}]}}"#,
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#,
+                    r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"and another thing"}]}}"#,
+                ],
+                UserSubmitted,
+            ),
+            (
+                "interrupt marker marks idle",
+                Claude,
+                &[
+                    r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"do something"}]}}"#,
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#,
+                    r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#,
+                ],
+                Idle,
+            ),
+            (
+                "interrupt marker for tool use marks idle",
+                Claude,
+                &[
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"running tool"}]}}"#,
+                    r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#,
+                ],
+                Idle,
+            ),
+            (
+                "interrupt marker then file history snapshot marks idle",
+                Claude,
+                &[
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#,
+                    r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#,
+                    r#"{"type":"file-history-snapshot","messageId":"x"}"#,
+                ],
+                Idle,
+            ),
+            (
+                "new prompt after interrupt marker is user submitted",
+                Claude,
+                &[
+                    r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#,
+                    r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"actually do this instead"}]}}"#,
+                ],
+                UserSubmitted,
+            ),
+            (
+                "user text mentioning interrupted stays user submitted",
+                Claude,
+                &[
+                    r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"why was the request interrupted by user earlier?"}]}}"#,
+                ],
+                UserSubmitted,
+            ),
+            (
+                "init without user envelope is idle",
+                Claude,
+                &[r#"{"type":"system","subtype":"init","session_id":"s"}"#],
+                Idle,
+            ),
+            (
+                "assistant without terminal envelope is streaming",
+                Claude,
+                &[r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}"#],
+                Streaming,
+            ),
+            (
+                "permission mode trailing does not fall back to previous result",
+                Claude,
+                &[
+                    r#"{"type":"user","message":{"content":"prev"}}"#,
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"old"}]}}"#,
+                    r#"{"type":"result","result":"done","session_id":"s-prev"}"#,
+                    r#"{"type":"permission-mode","permissionMode":"bypassPermissions","sessionId":"s-new"}"#,
+                ],
+                Unknown,
+            ),
+            (
+                "user after permission mode is user submitted",
+                Claude,
+                &[
+                    r#"{"type":"result","result":"done","session_id":"s-prev"}"#,
+                    r#"{"type":"permission-mode","permissionMode":"bypassPermissions","sessionId":"s-new"}"#,
+                    r#"{"type":"user","message":{"content":"new prompt"}}"#,
+                ],
+                UserSubmitted,
+            ),
+            (
+                "assistant after permission mode is streaming",
+                Claude,
+                &[
+                    r#"{"type":"result","result":"done","session_id":"s-prev"}"#,
+                    r#"{"type":"permission-mode","permissionMode":"bypassPermissions","sessionId":"s-new"}"#,
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}"#,
+                ],
+                Streaming,
+            ),
+            (
+                "permission mode partial line classified as unknown",
+                Claude,
+                &[
+                    r#"{"type":"result","result":"done","session_id":"s-prev"}"#,
+                    r#"{"type":"permission-mode","permissionMode":"bypassPermissions","sessionI"#,
+                ],
+                Unknown,
+            ),
+            (
+                "task complete marks idle",
+                Codex,
+                &[
+                    r#"{"type":"session_meta","payload":{"id":"rollout","cwd":"/tmp/repo"}}"#,
+                    r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}}"#,
+                    r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"hi"}}"#,
+                ],
+                Idle,
+            ),
+            (
+                "response item user marks user submitted",
+                Codex,
+                &[
+                    r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}}"#,
+                ],
+                UserSubmitted,
+            ),
+            (
+                "malformed latest line falls back to previous envelope",
+                Claude,
+                &[r#"{"type":"result"}"#, "{not-json"],
+                Idle,
+            ),
+            (
+                "partial user latest line marks user submitted",
+                Claude,
+                &[
+                    r#"{"type":"result"}"#,
+                    r#"{"type":"user","message":{"content":"hello""#,
+                ],
+                UserSubmitted,
+            ),
+            (
+                "partial assistant latest line marks streaming",
+                Claude,
+                &[
+                    r#"{"type":"result"}"#,
+                    r#"{"type":"assistant","message":{"content":[{"type":"text""#,
+                ],
+                Streaming,
+            ),
+            (
+                "partial user content type text does not override envelope type",
+                Claude,
+                &[
+                    r#"{"type":"result"}"#,
+                    r#"{"type":"user","message":{"content":"why does this say \"type\":\"assistant\"""#,
+                ],
+                UserSubmitted,
+            ),
+            (
+                "only unclassified malformed lines are unknown",
+                Claude,
+                &["{not-json"],
+                Unknown,
+            ),
+            (
+                "malformed latest line stays unknown",
+                Codex,
+                &[
+                    r#"{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}"#,
+                    r#"{"type":"response_item","payload":{"type":"message""#,
+                ],
+                Unknown,
+            ),
+            (
+                "turn completed marks idle",
+                Codex,
+                &[
+                    r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
+                    r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}"#,
+                    r#"{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}"#,
+                ],
+                Idle,
+            ),
+            (
+                "function call marks streaming",
+                Codex,
+                &[
+                    r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
+                    r#"{"type":"response_item","payload":{"type":"function_call","name":"run_cmd","arguments":"{}","call_id":"c1"}}"#,
+                ],
+                Streaming,
+            ),
+            (
+                "assistant with only thinking content stays streaming",
+                Claude,
+                &[
+                    r#"{"type":"user","message":{"content":"hello"}}"#,
+                    r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"reasoning"}]}}"#,
+                ],
+                Streaming,
+            ),
+            (
+                "system turn duration marks idle",
+                Claude,
+                &[
+                    r#"{"type":"user","message":{"content":"hi"}}"#,
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi back"}]}}"#,
+                    r#"{"type":"system","subtype":"turn_duration","duration_ms":1234}"#,
+                ],
+                Idle,
+            ),
+            (
+                "system stop hook summary marks idle",
+                Claude,
+                &[
+                    r#"{"type":"result","result":"done","session_id":"s"}"#,
+                    r#"{"type":"system","subtype":"stop_hook_summary","detail":"ok"}"#,
+                ],
+                Idle,
+            ),
+            (
+                "unknown system subtype falls back to previous envelope",
+                Claude,
+                &[
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#,
+                    r#"{"type":"system","subtype":"future_unknown_event","note":"x"}"#,
+                ],
+                Streaming,
+            ),
+            (
+                "completed agent message marks idle",
+                Codex,
+                &[
+                    r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
+                    r#"{"type":"item.completed","item":{"type":"agent_message","text":"done"}}"#,
+                ],
+                Idle,
+            ),
+            (
+                "trailing renamed mode walks back to terminator",
+                Claude,
+                &[
+                    r#"{"type":"result","result":"done","session_id":"s"}"#,
+                    r#"{"type":"model-mode","model":"opus"}"#,
+                ],
+                Idle,
+            ),
+        ];
+        for (name, provider, lines, expected) in cases {
+            let file = write_jsonl(lines);
+            assert_eq!(
+                observe_provider_jsonl_turn_state(&provider, file.path()),
+                expected,
+                "{provider:?}: {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_tail_events_decide_the_turn_state_and_drain() {
+        use TuiTurnState::{Idle, Streaming, Unknown};
+        let cases: [(&str, &[&str], TuiTurnState, bool); 11] = [
+            (
+                "task complete settings preserves drain",
+                &["task_complete", "thread_settings_applied"],
+                Idle,
+                true,
+            ),
+            (
+                "turn completed settings preserves drain",
+                &["turn.completed", "thread_settings_applied"],
+                Idle,
+                true,
+            ),
+            (
+                "new task after settings is busy after task_complete",
+                &["task_complete", "thread_settings_applied", "task_started"],
+                Streaming,
+                false,
+            ),
+            (
+                "new task after settings is busy after turn.completed",
+                &["turn.completed", "thread_settings_applied", "task_started"],
+                Streaming,
+                false,
+            ),
+            (
+                "complete token preserves idle after task_complete",
+                &["task_complete", "token_count"],
+                Idle,
+                true,
+            ),
+            (
+                "complete token preserves idle after turn.completed",
+                &["turn.completed", "token_count"],
+                Idle,
+                true,
+            ),
+            (
+                "item completed token is busy",
+                &["turn.completed", "item_completed", "token_count"],
+                Streaming,
+                false,
+            ),
+            (
+                "agent reasoning tail is busy",
+                &["turn.completed", "agent_reasoning"],
+                Streaming,
+                false,
+            ),
+            (
+                "unknown tail is busy",
+                &["turn.completed", "future_event"],
+                Streaming,
+                false,
+            ),
+            (
+                "settings only is unknown",
+                &["thread_settings_applied"],
+                Unknown,
+                false,
+            ),
+            (
+                "torn tail is unknown",
+                &["turn.completed", "torn"],
+                Unknown,
+                false,
+            ),
+        ];
+        for (name, events, observed, drain) in cases {
+            let lines: Vec<String> = events
+                .iter()
+                .map(|event| match *event {
+                    "turn.completed" => r#"{"type":"turn.completed"}"#.to_owned(),
+                    "torn" => r#"{"type":"event_msg","payload":{"type":"task_started""#.to_owned(),
+                    _ => serde_json::json!({"type": "event_msg", "payload": {"type": event}})
+                        .to_string(),
+                })
+                .collect();
+            let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+            let file = write_jsonl(&refs);
+            let actual = (
+                observe_codex_jsonl_turn_state(file.path()),
+                jsonl_strict_terminator_idle(&ProviderKind::Codex, file.path()),
+            );
+            assert_eq!(actual, (observed, drain), "{name}: {events:?}");
+        }
     }
 
     #[test]
@@ -644,182 +995,6 @@ mod tests {
     }
 
     #[test]
-    fn codex_s1_task_complete_settings_preserves_drain() {
-        assert_codex_s1_tail(
-            &["task_complete", "thread_settings_applied"],
-            TuiTurnState::Idle,
-            true,
-        );
-    }
-
-    #[test]
-    fn codex_s1_turn_completed_settings_preserves_drain() {
-        assert_codex_s1_tail(
-            &["turn.completed", "thread_settings_applied"],
-            TuiTurnState::Idle,
-            true,
-        );
-    }
-
-    #[test]
-    fn codex_s1_new_task_after_settings_is_busy() {
-        for complete in ["task_complete", "turn.completed"] {
-            assert_codex_s1_tail(
-                &[complete, "thread_settings_applied", "task_started"],
-                TuiTurnState::Streaming,
-                false,
-            );
-        }
-    }
-
-    #[test]
-    fn codex_s1_complete_token_preserves_idle() {
-        assert_codex_s1_tail(&["task_complete", "token_count"], TuiTurnState::Idle, true);
-        assert_codex_s1_tail(&["turn.completed", "token_count"], TuiTurnState::Idle, true);
-    }
-
-    #[test]
-    fn codex_s1_item_completed_token_is_busy() {
-        assert_codex_s1_tail(
-            &["turn.completed", "item_completed", "token_count"],
-            TuiTurnState::Streaming,
-            false,
-        );
-    }
-
-    #[test]
-    fn codex_s1_agent_reasoning_tail_is_busy() {
-        assert_codex_s1_tail(
-            &["turn.completed", "agent_reasoning"],
-            TuiTurnState::Streaming,
-            false,
-        );
-    }
-
-    #[test]
-    fn codex_s1_unknown_tail_is_busy() {
-        assert_codex_s1_tail(
-            &["turn.completed", "future_event"],
-            TuiTurnState::Streaming,
-            false,
-        );
-    }
-
-    #[test]
-    fn codex_s1_settings_only_is_unknown() {
-        assert_codex_s1_tail(&["thread_settings_applied"], TuiTurnState::Unknown, false);
-    }
-
-    #[test]
-    fn codex_s1_torn_tail_is_unknown() {
-        assert_codex_s1_tail(&["turn.completed", "torn"], TuiTurnState::Unknown, false);
-    }
-
-    #[test]
-    fn claude_result_marks_idle_even_when_pane_scrape_would_be_ambiguous() {
-        let file = write_jsonl(&[
-            r#"{"type":"user","message":{"content":"hello"}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}"#,
-            r#"{"type":"result","result":"done","session_id":"s"}"#,
-        ]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::Idle
-        );
-    }
-
-    #[test]
-    fn claude_user_without_terminal_envelope_is_user_submitted() {
-        let file = write_jsonl(&[r#"{"type":"user","message":{"content":"hello"}}"#]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::UserSubmitted
-        );
-    }
-
-    #[test]
-    fn claude_trailing_bare_user_after_assistant_remains_user_submitted() {
-        let file = write_jsonl(&[
-            r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"do something"}]}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#,
-            r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"and another thing"}]}}"#,
-        ]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::UserSubmitted
-        );
-    }
-
-    #[test]
-    fn claude_interrupt_marker_marks_idle() {
-        let file = write_jsonl(&[
-            r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"do something"}]}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#,
-            r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#,
-        ]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::Idle
-        );
-    }
-
-    #[test]
-    fn claude_interrupt_marker_for_tool_use_marks_idle() {
-        let file = write_jsonl(&[
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"running tool"}]}}"#,
-            r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#,
-        ]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::Idle
-        );
-    }
-
-    #[test]
-    fn claude_interrupt_marker_then_file_history_snapshot_marks_idle() {
-        let file = write_jsonl(&[
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#,
-            r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#,
-            r#"{"type":"file-history-snapshot","messageId":"x"}"#,
-        ]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::Idle
-        );
-    }
-
-    #[test]
-    fn claude_new_prompt_after_interrupt_marker_is_user_submitted() {
-        let file = write_jsonl(&[
-            r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#,
-            r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"actually do this instead"}]}}"#,
-        ]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::UserSubmitted
-        );
-    }
-
-    #[test]
-    fn claude_user_text_mentioning_interrupted_stays_user_submitted() {
-        let file = write_jsonl(&[
-            r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"why was the request interrupted by user earlier?"}]}}"#,
-        ]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::UserSubmitted
-        );
-    }
-
-    #[test]
     fn claude_interrupt_marker_prefixed_prose_stays_user_submitted() {
         let prose: Value = serde_json::from_str(
             r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user story]"}]}}"#,
@@ -893,110 +1068,6 @@ mod tests {
     }
 
     #[test]
-    fn claude_init_without_user_envelope_is_idle() {
-        let file = write_jsonl(&[r#"{"type":"system","subtype":"init","session_id":"s"}"#]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::Idle
-        );
-    }
-
-    #[test]
-    fn claude_assistant_without_terminal_envelope_is_streaming() {
-        let file = write_jsonl(&[
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}"#,
-        ]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::Streaming
-        );
-    }
-
-    #[test]
-    fn claude_permission_mode_trailing_does_not_fall_back_to_previous_result() {
-        let file = write_jsonl(&[
-            r#"{"type":"user","message":{"content":"prev"}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"old"}]}}"#,
-            r#"{"type":"result","result":"done","session_id":"s-prev"}"#,
-            r#"{"type":"permission-mode","permissionMode":"bypassPermissions","sessionId":"s-new"}"#,
-        ]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::Unknown
-        );
-    }
-
-    #[test]
-    fn claude_user_after_permission_mode_is_user_submitted() {
-        let file = write_jsonl(&[
-            r#"{"type":"result","result":"done","session_id":"s-prev"}"#,
-            r#"{"type":"permission-mode","permissionMode":"bypassPermissions","sessionId":"s-new"}"#,
-            r#"{"type":"user","message":{"content":"new prompt"}}"#,
-        ]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::UserSubmitted
-        );
-    }
-
-    #[test]
-    fn claude_assistant_after_permission_mode_is_streaming() {
-        let file = write_jsonl(&[
-            r#"{"type":"result","result":"done","session_id":"s-prev"}"#,
-            r#"{"type":"permission-mode","permissionMode":"bypassPermissions","sessionId":"s-new"}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}"#,
-        ]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::Streaming
-        );
-    }
-
-    #[test]
-    fn claude_permission_mode_partial_line_classified_as_unknown() {
-        let file = write_jsonl(&[
-            r#"{"type":"result","result":"done","session_id":"s-prev"}"#,
-            r#"{"type":"permission-mode","permissionMode":"bypassPermissions","sessionI"#,
-        ]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::Unknown
-        );
-    }
-
-    #[test]
-    fn codex_task_complete_marks_idle() {
-        let file = write_jsonl(&[
-            r#"{"type":"session_meta","payload":{"id":"rollout","cwd":"/tmp/repo"}}"#,
-            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}}"#,
-            r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"hi"}}"#,
-        ]);
-
-        assert_eq!(
-            observe_codex_jsonl_turn_state(file.path()),
-            TuiTurnState::Idle
-        );
-    }
-
-    #[test]
-    fn codex_response_item_user_marks_user_submitted() {
-        let file = write_jsonl(&[
-            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}}"#,
-        ]);
-
-        assert_eq!(
-            observe_codex_jsonl_turn_state(file.path()),
-            TuiTurnState::UserSubmitted
-        );
-    }
-
-    #[test]
     fn missing_jsonl_is_idle_for_first_entry() {
         let path = std::env::temp_dir().join(format!(
             "agentdesk-missing-turn-state-{}.jsonl",
@@ -1004,92 +1075,6 @@ mod tests {
         ));
 
         assert_eq!(observe_claude_jsonl_turn_state(&path), TuiTurnState::Idle);
-    }
-
-    #[test]
-    fn claude_malformed_latest_line_falls_back_to_previous_envelope() {
-        let file = write_jsonl(&[r#"{"type":"result"}"#, "{not-json"]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::Idle
-        );
-    }
-
-    #[test]
-    fn claude_partial_user_latest_line_marks_user_submitted() {
-        let file = write_jsonl(&[
-            r#"{"type":"result"}"#,
-            r#"{"type":"user","message":{"content":"hello""#,
-        ]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::UserSubmitted
-        );
-    }
-
-    #[test]
-    fn claude_partial_assistant_latest_line_marks_streaming() {
-        let file = write_jsonl(&[
-            r#"{"type":"result"}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text""#,
-        ]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::Streaming
-        );
-    }
-
-    #[test]
-    fn claude_partial_user_content_type_text_does_not_override_envelope_type() {
-        let file = write_jsonl(&[
-            r#"{"type":"result"}"#,
-            r#"{"type":"user","message":{"content":"why does this say \"type\":\"assistant\"""#,
-        ]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::UserSubmitted
-        );
-    }
-
-    #[test]
-    fn claude_only_unclassified_malformed_lines_are_unknown() {
-        let file = write_jsonl(&["{not-json"]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::Unknown
-        );
-    }
-
-    #[test]
-    fn codex_malformed_latest_line_stays_unknown() {
-        let file = write_jsonl(&[
-            r#"{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}"#,
-            r#"{"type":"response_item","payload":{"type":"message""#,
-        ]);
-
-        assert_eq!(
-            observe_codex_jsonl_turn_state(file.path()),
-            TuiTurnState::Unknown
-        );
-    }
-
-    #[test]
-    fn codex_turn_completed_marks_idle() {
-        let file = write_jsonl(&[
-            r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
-            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}"#,
-            r#"{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}"#,
-        ]);
-
-        assert_eq!(
-            observe_codex_jsonl_turn_state(file.path()),
-            TuiTurnState::Idle
-        );
     }
 
     #[test]
@@ -1273,98 +1258,6 @@ mod tests {
                 None,
             ),
             None
-        );
-    }
-
-    #[test]
-    fn codex_function_call_marks_streaming() {
-        let file = write_jsonl(&[
-            r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
-            r#"{"type":"response_item","payload":{"type":"function_call","name":"run_cmd","arguments":"{}","call_id":"c1"}}"#,
-        ]);
-
-        assert_eq!(
-            observe_codex_jsonl_turn_state(file.path()),
-            TuiTurnState::Streaming
-        );
-    }
-
-    #[test]
-    fn claude_assistant_with_only_thinking_content_stays_streaming() {
-        let file = write_jsonl(&[
-            r#"{"type":"user","message":{"content":"hello"}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"reasoning"}]}}"#,
-        ]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::Streaming
-        );
-    }
-
-    #[test]
-    fn claude_system_turn_duration_marks_idle() {
-        let file = write_jsonl(&[
-            r#"{"type":"user","message":{"content":"hi"}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi back"}]}}"#,
-            r#"{"type":"system","subtype":"turn_duration","duration_ms":1234}"#,
-        ]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::Idle
-        );
-    }
-
-    #[test]
-    fn claude_system_stop_hook_summary_marks_idle() {
-        let file = write_jsonl(&[
-            r#"{"type":"result","result":"done","session_id":"s"}"#,
-            r#"{"type":"system","subtype":"stop_hook_summary","detail":"ok"}"#,
-        ]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::Idle
-        );
-    }
-
-    #[test]
-    fn claude_unknown_system_subtype_falls_back_to_previous_envelope() {
-        let file = write_jsonl(&[
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#,
-            r#"{"type":"system","subtype":"future_unknown_event","note":"x"}"#,
-        ]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::Streaming
-        );
-    }
-
-    #[test]
-    fn codex_completed_agent_message_marks_idle() {
-        let file = write_jsonl(&[
-            r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
-            r#"{"type":"item.completed","item":{"type":"agent_message","text":"done"}}"#,
-        ]);
-
-        assert_eq!(
-            observe_codex_jsonl_turn_state(file.path()),
-            TuiTurnState::Idle
-        );
-    }
-
-    #[test]
-    fn claude_trailing_renamed_mode_walks_back_to_terminator() {
-        let file = write_jsonl(&[
-            r#"{"type":"result","result":"done","session_id":"s"}"#,
-            r#"{"type":"model-mode","model":"opus"}"#,
-        ]);
-
-        assert_eq!(
-            observe_claude_jsonl_turn_state(file.path()),
-            TuiTurnState::Idle
         );
     }
 
