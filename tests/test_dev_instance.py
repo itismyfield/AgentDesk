@@ -468,14 +468,14 @@ allowed_bot_ids: [900003]
             "tmpdir": str(root / "runtime/tmux"),
             "prefix": "AdkTest-" + self.instance_id,
         })
-        self.assertEqual(hosts["herdr"], {
-            "socket": str(root / "runtime/herdr/socket"),
-            "home": str(root / "herdr-home"),
+        self.assertEqual(hosts["hc"], {
+            "socket": str(root / "runtime/hc/socket"),
+            "home": str(root / "hc-home"),
             "session": "adk-test-" + self.instance_id,
             "endpoint_key": "test-" + self.instance_id,
         })
         configured = read_json(root / "config/agentdesk.yaml")["session_hosts"]["herdr_core"]
-        key = hosts["herdr"]["endpoint_key"]
+        key = hosts["hc"]["endpoint_key"]
         self.assertEqual(configured["channels"], dict.fromkeys(manifest["profile"]["channels"], key))
         self.assertEqual(configured["endpoints"], {key: {
             "execution_node": self.instance_id, "socket_path": str(root / "hc"),
@@ -485,7 +485,7 @@ allowed_bot_ids: [900003]
         self.assertEqual(environment["TMUX_TMPDIR"], hosts["tmux"]["tmpdir"])
         self.assertNotIn("TMUX", environment)
         self.assertNotIn("TMUX_PANE", environment)
-        for relative in ("runtime/tmux", "runtime/herdr", "herdr-home"):
+        for relative in ("runtime/tmux", "runtime/hc", "hc-home"):
             self.assertTrue((root / relative).is_dir())
 
     def test_manual_hc_owner_records_only_spawned_daemon_and_rejects_adoption(self):
@@ -747,7 +747,7 @@ allowed_bot_ids: [900003]
             ("manifest.json", lambda d: d["postgres"].update(dsn="postgresql://prod@127.0.0.1:15432/agentdesk")),
             ("manifest.json", lambda d: d["api"].update(host="192.0.2.1")),
             ("manifest.json", lambda d: d["hosts"]["tmux"].update(socket=str(self.home / "foreign.sock"))),
-            ("manifest.json", lambda d: d["hosts"]["herdr"].update(home=str(self.home / "foreign-herdr"))),
+            ("manifest.json", lambda d: d["hosts"]["hc"].update(home=str(self.home / "foreign-hc"))),
             ("config/agentdesk.yaml", lambda d: d["database"].update(port=5432)),
             ("config/agentdesk.yaml", lambda d: d["server"].update(allow_insecure_nonloopback_bind=0)),
             ("config/agentdesk.yaml", lambda d: d["data"].update(dir=str(self.home / "outside"))),
@@ -799,7 +799,7 @@ allowed_bot_ids: [900003]
         self.assertNotIn(SENTINEL, child.stdout + child.stderr)
         for key in ("HOME", "TMPDIR", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
             self.assertTrue(Path(observed[key]).is_dir(), key)
-        self.assertNotEqual(observed["HOME"], manifest["hosts"]["herdr"]["home"])
+        self.assertNotEqual(observed["HOME"], manifest["hosts"]["hc"]["home"])
 
     def test_prepared_org_catalog_binds_only_named_instance_profiles(self):
         manifest = self.prepare()

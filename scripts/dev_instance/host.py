@@ -63,7 +63,7 @@ def _publish_owner(root, record):
 
 
 def hc_endpoint(manifest):
-    return manifest["hosts"]["herdr"] | {"socket": str(hc_socket(Path(manifest["root"])))}
+    return manifest["hosts"]["hc"] | {"socket": str(hc_socket(Path(manifest["root"])))}
 
 
 def launchd_executable(pid):
@@ -169,7 +169,7 @@ def start_hc(base, instance_id, binary, ambient, *, spawn,
     environment = child_environment(manifest, ambient)
     environment.update({
         "XDG_STATE_HOME": str(home / "state"), "XDG_DATA_HOME": str(home / "data"),
-        "XDG_CACHE_HOME": str(home / "cache"), "XDG_RUNTIME_DIR": str(root / "runtime/herdr"),
+        "XDG_CACHE_HOME": str(home / "cache"), "XDG_RUNTIME_DIR": str(root / "runtime/hc"),
         "HC_SOCKET": declared["socket"],
         "SHELL": "/bin/sh", "TERM": "xterm-256color",
     })

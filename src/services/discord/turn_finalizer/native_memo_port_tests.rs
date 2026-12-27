@@ -24,7 +24,7 @@ fn activate(runtime: &Path, pool: Option<sqlx::PgPool>) -> (OwnedRuntimeRoot, Ar
     let singleton = adk_runtime::services::dcserver_singleton::acquire_for_tests(runtime).unwrap();
     let mut shared = b2b_shared(pool);
     let namespace = format!("claude/{}", shared.token_hash);
-    let root = ActivationRoot::activate(&singleton, runtime, &namespace, || Ok(())).unwrap();
+    let root = ActivationRoot::activate(&singleton, runtime, &namespace).unwrap();
     assert!(
         Arc::get_mut(&mut shared)
             .unwrap()
