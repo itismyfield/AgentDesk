@@ -1,0 +1,1 @@
+adk-runtime services::session_host::event_stream::contract_tests::the_event_stream_fails_only_after_its_last_retry | removed | #9307 모의 연결의 네 번째 오류 문구로 내부 재시도 횟수만 고정한다. 재연결 뒤 상태 전달과 중복 방지는 contract_event_stream_initial_snapshot_and_reconnect에서 확인한다.

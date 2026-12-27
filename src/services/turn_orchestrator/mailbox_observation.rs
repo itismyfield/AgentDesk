@@ -11,24 +11,8 @@ enum_labels!(
     pub const fn as_str(self) -> &'static str
 );
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
-thread_local! {
-    static ENUMERATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-fn count_enumeration() {
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    ENUMERATIONS.with(|count| count.set(count.get() + 1));
-}
-
 impl ChannelMailboxRegistry {
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    pub fn enumerations_for_tests() -> usize {
-        ENUMERATIONS.with(std::cell::Cell::get)
-    }
-
     pub async fn snapshot_all(&self) -> HashMap<ChannelId, ChannelMailboxSnapshot> {
-        count_enumeration();
         let handles: Vec<_> = self
             .handles
             .iter()
@@ -46,7 +30,6 @@ impl ChannelMailboxRegistry {
         required_channels: impl IntoIterator<Item = ChannelId>,
         deadline: tokio::time::Instant,
     ) -> HashMap<ChannelId, Result<ChannelMailboxSnapshot, MailboxObservationFailure>> {
-        count_enumeration();
         let handles: HashMap<_, _> = self
             .handles
             .iter()

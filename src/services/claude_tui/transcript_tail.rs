@@ -9,9 +9,6 @@ pub fn claude_transcript_path(
     session_id: &str,
     claude_home: Option<&Path>,
 ) -> Result<PathBuf, String> {
-    if uuid::Uuid::parse_str(session_id).is_err() {
-        return Err("invalid Claude session_id UUID".to_string());
-    }
     let candidates = claude_transcript_path_candidates(cwd, session_id, claude_home)?;
     Ok(candidates
         .iter()

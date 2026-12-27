@@ -7,7 +7,7 @@
 # #11789 0406 Retired PostgreSQL bridge, 0407 Retired pipe runtime: 지운 이름을 다시 막는 검사이고 실패 기록이 없다.
 # #11789 0440 Hardening guard의 두 번째 호출, 0560·0570·0580 script check 배선 시험, 0550 Fast compile 배선 시험: 실패가 배선 목록 갱신으로만 끝났다. hardening 본체는 CI required 작업이 계속 돈다.
 # #11789 0480·0520 Relay authority 검사기와 시험: 실패 1건도 이름 목록 갱신이고 변이가 살아남은 기록이 없다.
-# #11789 0530·0540 User feature map, 0590·0600 Statechart index: 실패가 생성물 재작성으로만 끝났다. 생성기는 남긴다.
+# #11789 0530·0540 User feature map: 실패가 생성물 재작성으로만 끝났다. 생성기는 남긴다.
 # #11789 0620 Nested libtest, 0630 Unfiltered cargo test, 0640 Shared lib artifact 배선, 0710 High-risk filter: 실패 5건이 선언 목록만 고쳤거나 기록이 없다.
 # #11789 0660 D4-B manifest, 0690 Test ROOT reference: 0660은 기록이 없고 0690은 검사기가 읽는 표기로만 바꿨다.
 # #11789 0830 env·CLI 참조, 0980 Generated documentation: 문서 재생성으로만 통과했다. 생성기는 남긴다.

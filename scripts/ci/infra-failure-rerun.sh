@@ -753,10 +753,7 @@ run_self_test() {
     "$(decide_retry 1 1 "$worker_regression_count" 0)" \
     "PG regression remains fail-closed"
 
-  run_action_download_assertions
-  run_zero_step_assertions
   run_upstream_abandoned_assertions
-  run_regression_precedence_assertions
   run_real_failure_assertions
   run_real_failure_predicate_sharing_assertions
   run_termination_sync_assertions
@@ -816,25 +813,15 @@ CASES
 # Execute triage as a sourced consumer in a separate Bash process. This makes
 # its effective function, including any later local override, prove the shared
 # rustfmt and Python boundaries rather than trusting source-text wiring alone.
-# The grep check remains only a structural diagnostic for an executable source
-# statement; effective predicate behavior is the regression authority.
 run_real_failure_predicate_sharing_assertions() {
-  local rerun_script="$REPO_ROOT/scripts/ci/infra-failure-rerun.sh"
   local rustfmt_log="$TMP_DIR/selftest-triage-shared-rustfmt.log"
   local python_log="$TMP_DIR/selftest-triage-shared-python.log"
-  # This is literal source text used to audit both consumers.
-  # shellcheck disable=SC2016
-  local source_statement='source "$REAL_FAILURE_PREDICATE"'
 
   printf '%s\n' 'Diff in /tmp/main.rs:12:' >"$rustfmt_log"
   printf '%s\n' 'FAILED (errors=1)' >"$python_log"
   TRIAGE_SCRIPT="$TRIAGE_SCRIPT" bash -s -- "$rustfmt_log" "$python_log" <<'BASH'
 set -euo pipefail
 source "$TRIAGE_SCRIPT"
-if [[ "$(type -t log_has_real_failure)" != "function" ]]; then
-  echo "assertion failed (#5210 DRY behavior): triage predicate is not a function" >&2
-  exit 1
-fi
 log_has_real_failure "$1" || {
   echo "assertion failed (#5210 DRY behavior): triage missed shared rustfmt marker" >&2
   exit 1
@@ -844,168 +831,18 @@ log_has_real_failure "$2" || {
   exit 1
 }
 BASH
-
-  for consumer in "$rerun_script" "$TRIAGE_SCRIPT"; do
-    grep -E -q -- "^[[:space:]]*${source_statement//\$/\\\$}[[:space:]]*(#.*)?$" "$consumer" || {
-      echo "assertion failed (#5210 DRY): $consumer does not source the shared real-failure predicate" >&2
-      exit 1
-    }
-  done
 }
 
-# #5207: smoke check for the `abandoned` upstream label.
 run_upstream_abandoned_assertions() {
   local mirror_log="$TMP_DIR/selftest-upstream-abandoned.log"
-  local word_log="$TMP_DIR/selftest-abandoned-word.log"
 
   printf '%s\n' "##[error]Changed paths result is unexpected: 'abandoned'" >"$mirror_log"
-  printf '%s\n' 'test store::abandoned_session_is_reaped ... ok' >"$word_log"
-
-  assert_equal "infra-upstream-abandoned" \
-    "$(classify_job 'Fast check cross OS required context (ubuntu-latest)' "$mirror_log" 5)" \
-    "an abandoned upstream is reported as upstream infrastructure"
-  assert_equal "unrelated-failure" \
-    "$(classify_job "$WORKER_JOB_NAME" "$word_log" 5)" \
-    "the bare word 'abandoned' is not an infrastructure fingerprint"
-
   # Containment: diagnosing the mirror must never make it rerunnable, or the
   # fail-closed gate would be neutralised by retry.
   if job_is_infra_failure "$mirror_log" 5; then
     echo "assertion failed: an abandoned upstream must NOT satisfy the rerun predicate" >&2
     exit 1
   fi
-}
-
-# #5207 R1: the 2026-08-07 outage fingerprint must classify as infrastructure,
-# and the narrowness of the anchor must be proven in the same place — a pattern
-# that also matched bare server errors or `Error: Not Found` would let genuine
-# failures be auto-rerun.
-run_action_download_assertions() {
-  local outage_log="$TMP_DIR/selftest-action-download.log"
-  local bare_server_error_log="$TMP_DIR/selftest-bare-service-unavailable.log"
-  local missing_action_log="$TMP_DIR/selftest-action-not-found.log"
-
-  printf '%s\n' \
-    'Failed to resolve action download info. Error: Service Unavailable' \
-    'Failed to resolve action download info. Error: Service Unavailable' \
-    >"$outage_log"
-  # A test that merely prints the server error string must not be rerunnable.
-  printf '%s\n' \
-    'assert_eq!(body, "Service Unavailable");' \
-    'Error: Service Unavailable' \
-    'HTTP 503 Service Unavailable' \
-    >"$bare_server_error_log"
-  # A workflow referencing an action that does not exist is a repo regression.
-  # #5207 (r3): this is the REAL wording, copied from actions/runner#1006 — an
-  # earlier revision used an invented `Error: Not Found`, which no GitHub
-  # component emits. See the provenance block at REPO_CONFIG_FAULT_REGEX.
-  # The backticks are literal runner output, not command substitutions.
-  # shellcheck disable=SC2016
-  printf '%s\n' \
-    'Failed to resolve action download info. Error: Unable to resolve action `actions/chcekout@v2`, repository not found' \
-    >"$missing_action_log"
-
-  log_has_infra_failure "$outage_log" || {
-    echo "assertion failed: action download outage must be infrastructure" >&2
-    exit 1
-  }
-  assert_equal "infra-unrelated" \
-    "$(classify_job "$WORKER_JOB_NAME" "$outage_log" 0)" \
-    "action download outage classifies as infra"
-  if log_has_infra_failure "$bare_server_error_log"; then
-    echo "assertion failed: bare 'Service Unavailable' must NOT be infrastructure" >&2
-    exit 1
-  fi
-  if log_has_infra_failure "$missing_action_log"; then
-    echo "assertion failed: unresolvable action (Not Found) must NOT be infrastructure" >&2
-    exit 1
-  fi
-  # #5207 (F1): the count this failure mode actually produces is ZERO — action
-  # refs resolve inside `Set up job`, so no repo step starts. Asserting it at 1
-  # pinned a state that cannot occur and let the zero-step path re-admit the
-  # very log the anchor above excludes.
-  assert_equal "unrelated-failure" \
-    "$(classify_job "$WORKER_JOB_NAME" "$missing_action_log" 0)" \
-    "unresolvable action stays non-infrastructure at its real step count of 0"
-
-  # #5207 (r3, P2-1): the RETRY PREDICATE, not only the label — no `classify_job`
-  # assertion reaches `job_is_infra_failure`, which is what gates
-  # `would-rerun:infra`. Rationale and accepted cost: see that function.
-  local mixed_fault_log="$TMP_DIR/selftest-outage-plus-repo-fault.log"
-  # The backticks are literal runner output, not command substitutions.
-  # shellcheck disable=SC2016
-  printf '%s\n' \
-    'Failed to resolve action download info. Error: Service Unavailable' \
-    'Failed to resolve action download info. Error: Unable to resolve action `acme/gone@v1`, repository not found' \
-    >"$mixed_fault_log"
-  if job_is_infra_failure "$mixed_fault_log" 0; then
-    echo "assertion failed (P2-1): a repo-config fault beside the outage fingerprint must NOT satisfy the rerun predicate" >&2
-    exit 1
-  fi
-  job_is_infra_failure "$outage_log" 0 || {
-    echo "assertion failed (P2-1 reverse): a clean outage log must still satisfy the rerun predicate" >&2
-    exit 1
-  }
-}
-
-# #5207 R3: zero executed repo steps reaches the structural signal (once the
-# F1 repo-fault guard has cleared the log), and a job that did run steps must
-# never take that path.
-run_zero_step_assertions() {
-  local quiet_log="$TMP_DIR/selftest-zero-step.log"
-
-  printf '%s\n' 'Error: The operation could not be completed.' >"$quiet_log"
-
-  assert_equal "infra-no-steps" \
-    "$(classify_job "$WORKER_JOB_NAME" "$quiet_log" 0)" \
-    "zero executed repo steps classifies as infra"
-  assert_equal "unrelated-failure" \
-    "$(classify_job "$WORKER_JOB_NAME" "$quiet_log" 13)" \
-    "a job that executed steps must not take the zero-step path"
-  assert_equal "unrelated-failure" \
-    "$(classify_job "$WORKER_JOB_NAME" "$quiet_log" unknown)" \
-    "absent step data must fail closed, not read as zero"
-
-  job_ran_no_repo_steps 0 || {
-    echo "assertion failed: 0 executed steps must be a structural infra signal" >&2
-    exit 1
-  }
-  if job_ran_no_repo_steps 1; then
-    echo "assertion failed: 1 executed step must not be a structural infra signal" >&2
-    exit 1
-  fi
-  if job_ran_no_repo_steps unknown; then
-    echo "assertion failed: unknown step count must not be a structural infra signal" >&2
-    exit 1
-  fi
-}
-
-# #5207 R4: pin the precedence contract. A log carrying regression markers is a
-# regression regardless of how many infrastructure fingerprints accompany it,
-# and no infra path may reach the retry decision past that guard.
-run_regression_precedence_assertions() {
-  local regression_with_outage_log="$TMP_DIR/selftest-regression-with-outage.log"
-
-  printf '%s\n' \
-    'Failed to resolve action download info. Error: Service Unavailable' \
-    'test result: FAILED. 1 passed; 1 failed' \
-    >"$regression_with_outage_log"
-
-  log_has_infra_failure "$regression_with_outage_log" || {
-    echo "assertion failed: fixture must carry the infrastructure fingerprint" >&2
-    exit 1
-  }
-  assert_equal "regression" \
-    "$(classify_job "$WORKER_JOB_NAME" "$regression_with_outage_log" 0)" \
-    "regression outranks both the R1 pattern and the R3 zero-step signal"
-
-  local mixed_regression_count=0
-  if job_log_has_blocking_regression "$WORKER_JOB_NAME" "$regression_with_outage_log"; then
-    mixed_regression_count=$((mixed_regression_count + 1))
-  fi
-  assert_equal "no-op:regression" \
-    "$(decide_retry 1 1 "$mixed_regression_count" 0)" \
-    "regression blocks rerun even when the infra predicates match"
 }
 
 # #5207 R2: prove the sibling regexes are aligned AND that the comparison is

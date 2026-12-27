@@ -17,43 +17,21 @@ use std::sync::Arc;
 
 pub(super) struct Adapter {
     pub(super) target: Arc<dyn HostedPane>,
-    pub(super) writer: Option<String>,
+    pub(super) writer: String,
     pub(super) observation: Option<BusyObservation>,
-}
-
-struct Prepared {
-    frame: String,
-    offset: u64,
 }
 
 impl Adapter {
     pub(super) fn submit(&self, request: &Request<'_>) -> BusyReport {
-        match self.prepare(request) {
-            Ok(prepared) => self.send(request, prepared),
-            Err(refusal) => refusal,
+        if let Err(reason) = owner_input::bind_writer(&self.writer) {
+            return BusyReport::refused(BusyRefusal::Other(reason));
         }
-    }
-
-    fn prepare(&self, request: &Request<'_>) -> Result<Prepared, BusyReport> {
-        let Some(writer) = self.writer.as_deref() else {
-            return Err(BusyReport::refused(BusyRefusal::Other(
-                "owner input without a writer".into(),
-            )));
-        };
-        if let Err(reason) = owner_input::bind_writer(writer) {
-            return Err(BusyReport::refused(BusyRefusal::Other(reason)));
-        }
+        let probe = || self.observation.as_ref().map(BusyObservation::probe);
         if !self.target.present() || !self.target.alive() {
-            return Err(BusyReport::not_sent(
-                Veto::PaneUnavailable,
-                self.observation.as_ref().map(BusyObservation::probe),
-            ));
+            return BusyReport::not_sent(Veto::PaneUnavailable, probe());
         }
         let Ok(offset) = std::fs::metadata(request.transcript).map(|meta| meta.len()) else {
-            return Err(BusyReport::not_sent(
-                Veto::TranscriptUnavailable,
-                self.observation.as_ref().map(BusyObservation::probe),
-            ));
+            return BusyReport::not_sent(Veto::TranscriptUnavailable, probe());
         };
         let frame = busy_inject::frame(
             request.source,
@@ -64,30 +42,27 @@ impl Adapter {
         );
         let who = ("claude", request.session, request.nonce);
         if history::validate_prepared_frame(who, request.transcript, offset, &frame).is_err() {
-            return Err(BusyReport::not_sent(Veto::LoadFailed, None));
+            return BusyReport::not_sent(Veto::LoadFailed, None);
         }
-        if owner_input::ready_payload().is_err() {
-            return Err(BusyReport::refused(BusyRefusal::Owner));
-        }
-        if let Some(observation) = self.observation.as_ref()
-            && !observation.admits(request)
-        {
+        let target_refusal = || {
+            let observation = self.observation.as_ref()?;
+            if observation.admits(request) {
+                return None;
+            }
             owner_input::first_key_held(&BusyRefusal::TargetChanged.detail());
-            return Err(observation.target_changed());
+            Some(observation.target_changed())
+        };
+        if owner_input::ready_payload().is_err() {
+            return BusyReport::refused(BusyRefusal::Owner);
         }
-        Ok(Prepared { frame, offset })
-    }
-
-    fn send(&self, request: &Request<'_>, prepared: Prepared) -> BusyReport {
-        let Prepared { frame, offset } = prepared;
+        if let Some(refusal) = target_refusal() {
+            return refusal;
+        }
         if owner_input::start_payload().is_err() {
             return BusyReport::refused(BusyRefusal::Owner);
         }
-        if let Some(observation) = self.observation.as_ref()
-            && !observation.admits(request)
-        {
-            owner_input::first_key_held(&BusyRefusal::TargetChanged.detail());
-            return observation.target_changed();
+        if let Some(refusal) = target_refusal() {
+            return refusal;
         }
         owner_input::keyed();
         BusyReport::outcome(match self.target.paste(&ProviderKind::Claude, &frame) {
@@ -101,10 +76,7 @@ impl Adapter {
             }
             InputRun::Refused(_) => {
                 owner_input::first_key_held("PaneUnavailable");
-                return BusyReport::not_sent(
-                    Veto::PaneUnavailable,
-                    self.observation.as_ref().map(BusyObservation::probe),
-                );
+                return BusyReport::not_sent(Veto::PaneUnavailable, probe());
             }
             InputRun::Indeterminate { confirmed: 0, .. } | InputRun::Cancelled { confirmed: 0 } => {
                 BusyOutcome::Uncertain("paste_failed")
@@ -230,11 +202,15 @@ pub fn observe(
     (target, writer, attempt_target): (Arc<dyn HostedPane>, String, serde_json::Value),
     output_ready: fn(u64) -> bool,
 ) -> BusyObservation {
-    let context = Arc::new(Context::new(
-        (channel, logical, nonce),
-        (target, writer, attempt_target),
+    let context = Arc::new(Context {
+        channel,
+        logical: logical.into(),
+        nonce: nonce.into(),
         output_ready,
-    ));
+        target,
+        writer,
+        attempt_target,
+    });
     let read = context.read();
     let source = read.source.filter(|_| context.accepts_output());
     BusyObservation {
@@ -267,22 +243,6 @@ impl Context {
                     .is_some_and(|source| source.id == expected.id)
             })
             && self.accepts_output()
-    }
-
-    fn new(
-        (channel, logical, nonce): (u64, &str, &str),
-        (target, writer, attempt_target): (Arc<dyn HostedPane>, String, serde_json::Value),
-        output_ready: fn(u64) -> bool,
-    ) -> Self {
-        Self {
-            channel,
-            logical: logical.into(),
-            nonce: nonce.into(),
-            output_ready,
-            target,
-            writer,
-            attempt_target,
-        }
     }
 
     fn current_source(&self, authority: &session_host::TmuxSourceAuthority<'_>) -> Option<Source> {

@@ -183,7 +183,6 @@ jobs:
               - 'src/services/platform/mod.rs'
               - 'src/services/session_activity.rs'
             rust_or_policy:
-              - 'docs/statecharts/input-single-path/PersonOriginQueue.trace.json'
               - 'dashboard/src/api/generated/**'
               - 'src/**'
               - 'crates/**'
@@ -236,7 +235,6 @@ jobs:
             # new `include_str!`/`include_bytes!`/`sqlx::migrate!`/`build.rs`
             # tracked paths.
             rust_compile:
-              - 'docs/statecharts/input-single-path/PersonOriginQueue.trace.json'
               - 'src/**'
               - 'crates/**'
               - 'tests/**'
@@ -1245,7 +1243,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 0b13db4cf72bf7129dad606a772190c916efa1bd92b0fd1b08d61f18339997a8
-          pin scripts/check-ci-runner-hardening.sh 9d9c1c61edf7abae563aeeda7c2c6a0e032b2ddd719c739646bc953fe83831fe
+          pin scripts/check-ci-runner-hardening.sh 4d0eab70c4acd9d8b6d27a1d3f9d7c78af24bca67ebbc8f4da6a2ee084da4e4d
           scripts/check-ci-runner-hardening.sh
       - name: Mark cancelled run
         id: cancellation
