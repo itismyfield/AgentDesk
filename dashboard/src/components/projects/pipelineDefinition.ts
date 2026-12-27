@@ -4,6 +4,7 @@ export type Gate = { measure: string; op: string; value: number | boolean | stri
 export type Stage = {
   id: string;
   name: string;
+  level?: Candidate["level"];
   run: { agent?: string; brief?: string; tool?: string; decision?: { ask: string } };
   needs?: string[];
   judges?: string;
