@@ -19,7 +19,7 @@ use super::thread_host::{
 };
 use super::thread_launch::{host_of, running_mode};
 use super::{HostKind, HostResumeObservation};
-use crate::config::session_hosts::boot::{local_cores, local_node};
+use crate::config::session_hosts::boot::{ChannelEndpoint, local_cores, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, LIVE, list_local_rows_pg, list_local_unplaced_pg,
 };
@@ -32,7 +32,10 @@ use crate::services::provider::ProviderKind;
 const SETTLE_WAIT: Duration = Duration::from_secs(120);
 
 pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
-    let restored = restore(pool).await;
+    let restored = match local_node().filter(|_| !local_cores().is_empty()) {
+        Some(node) => restore(pool, node).await,
+        None => Ok(()),
+    };
     withhold_modes(restored.as_ref().err().cloned());
     restored
 }
@@ -76,10 +79,7 @@ fn registered(name: &str) -> Option<HostKind> {
     hosted_kinds().find(|kind| kind.as_str() == name)
 }
 
-async fn restore(pool: &PgPool) -> Result<(), String> {
-    let Some(node) = local_node().filter(|_| !local_cores().is_empty()) else {
-        return Ok(());
-    };
+async fn restore(pool: &PgPool, node: String) -> Result<(), String> {
     let saved = terminals(pool).await?.into_iter();
     let known = |(channel, host): (u64, String)| Some((channel, registered(&host)?));
     install_choices(saved.filter_map(known).collect());
@@ -160,9 +160,8 @@ pub async fn forget_conversation(pool: &PgPool, channel: u64) -> Result<(), Stri
 pub type Opening = BoxFuture<'static, Result<bool, String>>;
 pub type Opener = Box<dyn FnOnce() -> Opening + Send>;
 
-#[derive(Clone, Copy)]
 enum Goal<'a> {
-    Engine(&'a str),
+    Engine(&'a str, Option<ChannelEndpoint>),
     Mode(Mode),
 }
 
@@ -228,7 +227,8 @@ impl Switch {
         engine: &str,
         conversation: Option<String>,
     ) -> Result<Self, String> {
-        Self::admit_to(at, Goal::Engine(engine), conversation).await
+        let core = (local_cores().into_iter()).find(|core| core.host.label() == engine);
+        Self::admit_to(at, Goal::Engine(engine, core), conversation).await
     }
 
     pub async fn admit_mode(
@@ -251,13 +251,12 @@ impl Switch {
             let provider = provider.as_str();
             return Err(format!("{provider} 채널은 터미널 엔진을 쓰지 않아요"));
         }
-        let chosen = match goal {
-            Goal::Engine(engine) => Some(
-                (local_cores().into_iter())
-                    .find(|core| core.host.label() == engine)
-                    .ok_or_else(|| format!("이 노드에 {engine} 소켓이 설정되어 있지 않아요"))?,
-            ),
-            Goal::Mode(_) => None,
+        let (engine, chosen, wanted) = match goal {
+            Goal::Engine(engine, core) => {
+                let missing = || format!("이 노드에 {engine} 소켓이 설정되어 있지 않아요");
+                (engine, Some(core.ok_or_else(missing)?), None)
+            }
+            Goal::Mode(wanted) => ("", None, Some(wanted)),
         };
         let _order = order(channel).await;
         let now = match parent_policy(channel) {
@@ -265,17 +264,17 @@ impl Switch {
             PolicyHost::Unconfigured => return Err("이 채널에는 세션 호스트가 없어요".into()),
             PolicyHost::Unknown(why) => return Err(format!("현재 호스트를 알 수 없어요({why})")),
         };
-        match (goal, &chosen) {
-            (Goal::Engine(engine), Some(core)) if now.host == core.host => {
+        match (wanted, &chosen) {
+            (_, Some(core)) if now.host == core.host => {
                 return Err(format!("이미 {engine}에서 실행해요"));
             }
             _ if switch_mode(channel).is_some() => {
                 return Err("모드 전환이 아직 끝나지 않았어요".into());
             }
-            (Goal::Mode(_), _) if switching(channel).is_some() => {
+            (Some(_), _) if switching(channel).is_some() => {
                 return Err("터미널 엔진 전환이 아직 끝나지 않았어요".into());
             }
-            (Goal::Mode(wanted), _) if mode(channel)? == wanted => {
+            (Some(wanted), _) if mode(channel)? == wanted => {
                 return Err(format!("이미 {}예요", wanted.label()));
             }
             _ => {}
@@ -307,10 +306,7 @@ impl Switch {
             outcome: Arc::new(Outcome {
                 channel,
                 host,
-                mode: match goal {
-                    Goal::Engine(_) => None,
-                    Goal::Mode(mode) => Some(mode),
-                },
+                mode: wanted,
                 lost: AtomicBool::default(),
                 begun: AtomicBool::default(),
                 waiting: AtomicBool::default(),

@@ -422,7 +422,7 @@ pub(super) async fn refresh(
                 let (result, pool_wait_us, execution_us) =
                     execution::read_refresh(pool, &read_pool, provider.as_str(), channel, local)
                         .await;
-                let result = read_mode(pool, channel).await.and(result);
+                let result = read_mode(&read_pool, channel).await.and(result);
                 (result, Some(pool_wait_us), execution_us)
             }
             (None, _) => (
