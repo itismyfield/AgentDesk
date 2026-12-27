@@ -26,6 +26,7 @@ use crate::services::discord::queue_io::input_owner::{
     delay_notice, held_watch, ingress, pump, restart_seed, start, target,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use crate::services::turn_host::TurnHost;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
@@ -223,6 +224,7 @@ pub(in crate::services::discord) fn owner_drive(
                 .await?;
             let origin = InputOrigin::from_context(kept.as_ref());
             let synthetic = !channel_input(origin, kept.as_ref());
+            let relayed = uses_relay(&provider, channel);
             let shared = runtime.as_ref();
             let handoff = match origin {
                 _ if !synthetic
@@ -240,9 +242,7 @@ pub(in crate::services::discord) fn owner_drive(
             let handed = |front| {
                 let hand = |front| async {
                     #[cfg(unix)]
-                    if provider == ProviderKind::Antigravity
-                        && let Some(shared) = shared
-                    {
+                    if relayed && let Some(shared) = shared {
                         acp_input::wait_for_turn(shared, &mailbox, channel, &front).await?;
                     }
                     idle(front).await
@@ -251,7 +251,7 @@ pub(in crate::services::discord) fn owner_drive(
             };
             let result = match handoff {
                 Err(error) => Err(error),
-                Ok(_) if provider == ProviderKind::Antigravity => handed(front).await,
+                Ok(_) if relayed => handed(front).await,
                 Ok(_) => match mailbox.has_active_turn().await {
                     Ok(active) => {
                         let running = if active {
