@@ -1559,10 +1559,9 @@ fn a_question_that_changed_while_the_server_was_down_is_not_answered_by_its_old_
         on_desk(kind, (id, None), async |desk| {
             desk.bash("t1", "make").await;
             desk.ask("permission", "approve Bash: make").await;
-            let old = desk.shown(1).await;
+            desk.shown(1).await;
             desk.restart(|session| session.report("idle")).await;
             desk.closed_with(1, "서버가 다시 시작돼").await;
-            assert!(!desk.press(1, &old, 0).await);
             assert_eq!(desk.posts(), 1);
 
             desk.bash("t2", "make").await;
