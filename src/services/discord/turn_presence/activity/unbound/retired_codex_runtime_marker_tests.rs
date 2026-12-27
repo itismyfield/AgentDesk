@@ -541,6 +541,26 @@ async fn retired_engine_history_leaves_the_channel_free_without_rewriting_eviden
     }
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn repeated_clear_before_first_input_accepts_an_unplaced_retired_execution_pg() {
+    let fixture = RetiredCodex::seed(69_186_909, HerdrCore, None).await;
+    let rig = &fixture.rig;
+    let _hosts = fixture.cores(&[&fixture.core]);
+    let http = Arc::new(poise::serenity_prelude::Http::new(""));
+    for _ in 0..2 {
+        let report = discord::commands::clear_channel_session_state(
+            &http,
+            &rig.shared,
+            &ProviderKind::Codex,
+            rig.channel,
+            "/clear",
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.reply(), discord::commands::SESSION_CLEARED_RESPONSE);
+    }
+}
+
 #[tokio::test]
 async fn first_clear_after_host_retirement_removes_the_selector_pg() {
     use crate::db::dispatched_sessions::hosted_execution::http_force::clear_retired_selector_pg;

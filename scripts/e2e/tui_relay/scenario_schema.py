@@ -88,3 +88,19 @@ def validate_scenario_schema(scenario):
     if any("deliver_prompt" in step for step in scenario.get("steps", [])) and not any("deliver_result" in spec for spec in scenario.get("assertions", [])):
         raise ValueError("deliver_prompt requires deliver_result before any POST")
     known_gap.validate_known_failing(scenario)
+
+
+def normal_intake_steps(scenario):
+    steps = []
+    checks = list(scenario["assertions"])
+    for request in scenario["steps"]:
+        marker = request["body_marker"]
+        wait = {"wait_for_discord_text": request.get("hold_marker", marker), "relay_author": "provider"}
+        if "hold_marker" in request:
+            wait["absent_until_followup"] = marker
+        steps.extend((request, wait))
+        if request["request_key"] == "QB":
+            queued = next(item for item in scenario["steps"] if item["request_key"] == "QA")
+            steps.append({"wait_for_discord_text": queued["body_marker"], "relay_author": "provider"})
+        checks.extend(({"no_duplicate_marker": marker}, {"text_present": marker}))
+    return {**scenario, "steps": steps, "assertions": checks}

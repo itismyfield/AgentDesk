@@ -442,5 +442,5 @@ pub(in crate::services::discord) async fn attach_restarted_hosted_source(
 }
 
 #[cfg(test)]
-#[path = "hosted_source_tests.rs"]
+#[path = "herdr_source_tests.rs"]
 pub(crate) mod tests;

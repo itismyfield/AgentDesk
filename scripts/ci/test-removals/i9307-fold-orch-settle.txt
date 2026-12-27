@@ -1,0 +1,1 @@
+adk-engine services::turn_orchestrator::native_settlement::settlement_tests::evidence_contract::native_receipt_hold_warns_only_when_a_keyed_input_ends_unreceipted | removed | #9307 #11789 로그 문구·수준·횟수 단언을 걷어내고 같은 시험에서 수신 확인, 비우기와 재시작 후 원본 복귀를 계속 검증한다.

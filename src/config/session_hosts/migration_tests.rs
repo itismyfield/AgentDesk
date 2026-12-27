@@ -244,21 +244,28 @@ async fn first_assignment_admits_a_session_already_on_that_core() {
 
 #[tokio::test]
 async fn a_live_channel_does_not_block_other_default_assignments() {
-    let mut candidate = fixture();
-    let hc = &mut candidate.config.herdr_core;
-    hc.default_endpoint = hc.channels.remove("41");
-    candidate
-        .cores
-        .insert(42, candidate.cores[&CHANNEL].clone());
     let mut empty = fixture();
     empty.cores.clear();
     empty.config.herdr_core.channels.clear();
-    for old in [empty, on_core("rex")] {
+    for (old, mut candidate, host) in [
+        (
+            empty.clone(),
+            remap(fixture(), "/fixture/new.sock"),
+            "herdr_core",
+        ),
+        (empty, fixture(), "rex"),
+        (on_core("rex"), fixture(), "rex"),
+    ] {
+        let hc = &mut candidate.config.herdr_core;
+        hc.default_endpoint = hc.channels.remove("41");
+        candidate
+            .cores
+            .insert(42, candidate.cores[&CHANNEL].clone());
         let mut live = located(HostedState::Bound);
         let HostedRecord::Known(record) = &mut live else {
             unreachable!()
         };
-        record.location.as_mut().unwrap().host = "rex".into();
+        record.location.as_mut().unwrap().host = host.into();
         let store = Store::new(Some(old.clone()));
         let rows = Rows::new(vec![row(live)]);
         let selected = select(candidate.clone(), &store, &rows, false)
@@ -551,4 +558,32 @@ async fn migration_unavailable_pending_marker_requires_snapshot_and_marker_repai
     }
     assert!(action.contains("Restore") && action.contains("repair or remove"));
     assert!(action.contains("restart"));
+}
+
+#[tokio::test]
+async fn refused_configuration_does_not_route_to_the_old_approved_endpoint() {
+    use crate::config::session_hosts::{core_endpoint, force_selected_for_test};
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    use crate::services::session_host::thread_host::{self, PolicyHost};
+
+    let approved = fixture();
+    let mut candidate = approved.clone();
+    candidate.cores.remove(&CHANNEL);
+    candidate
+        .held
+        .insert(CHANNEL, "channel is not registered".into());
+    let store = Store::new(Some(approved.clone()));
+    let rows = Rows::new(vec![row(located(HostedState::Bound))]);
+    let selection = select(candidate, &store, &rows, false).await;
+    assert_eq!(
+        selection.hosts().core_endpoint(CHANNEL),
+        approved.core_endpoint(CHANNEL)
+    );
+    let _boot = force_selected_for_test(selection);
+    let _relation = force_relation_for_test(CHANNEL, Relation::NotChild);
+    assert!(core_endpoint(CHANNEL).is_none());
+    assert!(matches!(
+        thread_host::parent_policy(CHANNEL),
+        PolicyHost::Unknown(_)
+    ));
 }

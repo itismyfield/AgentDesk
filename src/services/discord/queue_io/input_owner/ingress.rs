@@ -112,10 +112,8 @@ impl Intake {
 
     pub fn worker(self) -> Result<IntakeExecution, Error> {
         match self {
-            Self::Accepted => Ok(IntakeExecution::Executed),
             Self::Pending(_) => Ok(IntakeExecution::Deferred),
-            Self::Rejected(reason) | Self::Unpublished(reason) => Err(reason.into()),
-            Self::Refused(reason) => Err(reason.as_str().into()),
+            other => other.live(),
         }
     }
 }
@@ -354,14 +352,16 @@ impl Original {
     }
 
     async fn admit_first(
-        &self,
+        self,
         handle: &ChannelMailboxHandle,
         history: bool,
         observed: Option<crate::services::turn_orchestrator::ClaimObservation>,
         custody: Option<EnqueueCustody>,
     ) -> (Intake, Option<u64>, bool, Option<InputLocation>) {
         use super::admission::AdmissionState;
-        use crate::services::turn_orchestrator::queued_head::v2::source_admission::Admitted;
+        use crate::services::turn_orchestrator::queued_head::v2::source_admission::{
+            AdmitError, Admitted,
+        };
         let ticket = self.ticket.as_str().to_string();
         #[cfg(any(test, feature = "test-support"))]
         if let Ok(Some((entered, release))) =
@@ -371,65 +371,50 @@ impl Original {
             let _ = release.await;
         }
         let actor = handle.clone();
-        let item = self.item.clone();
+        let item = self.item;
         let result = commit_in_custody(custody, async move {
             actor
                 .v2_resume_ticket_at_head(item, ticket, same_input, history, observed)
                 .await
         })
         .await;
-        let Ok(result) = result else {
-            return (
-                Intake::Pending(OwnerPending(self.ticket.clone())),
-                None,
-                false,
-                None,
-            );
-        };
-        match result {
-            Ok((admission, item, idle_head, location)) => (
-                Intake::Accepted,
-                (admission == Admitted::Queued).then_some(item.queued_generation),
-                idle_head,
-                location,
-            ),
-            Err(error) if error.is_pending() => (
-                Intake::Pending(OwnerPending(self.ticket.clone())),
-                None,
-                false,
-                None,
-            ),
-            Err(error) => {
-                use crate::services::turn_orchestrator::queued_head::v2::source_admission::AdmitError;
-                let intake = match super::admission::status(handle, &self.ticket).await {
-                    Ok(AdmissionState::Committed) => {
-                        return (
-                            Intake::Accepted,
-                            None,
-                            false,
-                            Some(InputLocation::Unobserved),
-                        );
-                    }
-                    Ok(AdmissionState::Absent) => match error {
-                        AdmitError::Unpublished(reason) => Intake::Unpublished(reason),
-                        AdmitError::Full => {
-                            Intake::Refused(EnqueueRefusalReason::RecoveryQueueFull)
-                        }
-                        AdmitError::DiscardedByClear => {
-                            Intake::Refused(EnqueueRefusalReason::SupersededByClear)
-                        }
-                        AdmitError::ClaimedSinceObservation => {
-                            Intake::Refused(EnqueueRefusalReason::ClaimedSinceObservation)
-                        }
-                        error => Intake::Rejected(error.into()),
-                    },
-                    Ok(AdmissionState::Pending) | Err(_) => {
-                        Intake::Pending(OwnerPending(self.ticket.clone()))
-                    }
-                };
-                (intake, None, false, None)
+        let error = match result.unwrap_or(Err(AdmitError::Pending)) {
+            Ok((admission, item, idle_head, location)) => {
+                let queued = (admission == Admitted::Queued).then_some(item.queued_generation);
+                return (Intake::Accepted, queued, idle_head, location);
             }
-        }
+            Err(error) => error,
+        };
+        let status = if error.is_pending() {
+            AdmissionState::Pending
+        } else {
+            super::admission::status(handle, &self.ticket)
+                .await
+                .unwrap_or(AdmissionState::Pending)
+        };
+        let intake = match status {
+            AdmissionState::Committed => {
+                return (
+                    Intake::Accepted,
+                    None,
+                    false,
+                    Some(InputLocation::Unobserved),
+                );
+            }
+            AdmissionState::Pending => Intake::Pending(OwnerPending(self.ticket)),
+            AdmissionState::Absent => match error {
+                AdmitError::Unpublished(reason) => Intake::Unpublished(reason),
+                AdmitError::Full => Intake::Refused(EnqueueRefusalReason::RecoveryQueueFull),
+                AdmitError::DiscardedByClear => {
+                    Intake::Refused(EnqueueRefusalReason::SupersededByClear)
+                }
+                AdmitError::ClaimedSinceObservation => {
+                    Intake::Refused(EnqueueRefusalReason::ClaimedSinceObservation)
+                }
+                error => Intake::Rejected(error.into()),
+            },
+        };
+        (intake, None, false, None)
     }
 }
 
@@ -489,14 +474,6 @@ async fn adopt_on(
     let persistence = shared.queue_persistence_context(provider);
     handle.v2_ensure_channel(&persistence, channel).await?;
     installed(handle).await
-}
-
-pub(crate) async fn owner_will_take(
-    handle: &ChannelMailboxHandle,
-    execution: super::origin::Execution,
-    origin: super::origin::InputOrigin,
-) -> Result<bool, String> {
-    Ok(execution.owner_takes(origin) && installed(handle).await?)
 }
 
 #[derive(Clone, Copy)]

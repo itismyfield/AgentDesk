@@ -119,44 +119,6 @@ async fn thread_refusal(
     .find_map(|(held, refusal)| held.then_some(refusal)))
 }
 
-async fn insert_thread(
-    tx: &mut Transaction<'_, Postgres>,
-    owner: &HostedOwner,
-    session_key: &str,
-    cwd: &str,
-    session: &str,
-) -> sqlx::Result<()> {
-    let thread = &owner.channel_id;
-    let identity = OwnerIdentity::new(&owner.provider, thread);
-    sqlx::query(
-        "INSERT INTO intake_session_owners
-             (provider, raw_channel_id, owner_instance_id, generation, status, adopted_from_session)
-         VALUES ($1, $2, $3, 1, 'active', TRUE)",
-    )
-    .bind(identity.provider())
-    .bind(identity.raw_channel_id())
-    .bind(&owner.owner_node)
-    .execute(&mut **tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO sessions
-             (session_key, instance_id, provider, status, cwd, thread_channel_id,
-              channel_id, identity_kind, discord_token_hash, claude_session_id,
-              raw_provider_session_id, claude_session_id_recorded_at, last_heartbeat)
-         VALUES ($1, $2, $3, 'idle', $4, $5, $5, 'discord_channel', $6, $7, $7, NOW(), NOW())",
-    )
-    .bind(session_key)
-    .bind(&owner.owner_node)
-    .bind(&owner.provider)
-    .bind(cwd)
-    .bind(thread)
-    .bind(&owner.discord_token_hash)
-    .bind(session)
-    .execute(&mut **tx)
-    .await
-    .map(drop)
-}
-
 pub async fn register(
     tx: &mut Transaction<'_, Postgres>,
     owner: &HostedOwner,
@@ -181,29 +143,37 @@ pub async fn register(
     if let Err(refusal) = usable.await {
         return Ok(Err(refusal));
     }
-    insert_thread(tx, owner, key, cwd, &native).await?;
+    sqlx::query(
+        "INSERT INTO intake_session_owners
+             (provider, raw_channel_id, owner_instance_id, generation, status, adopted_from_session)
+         VALUES ($1, $2, $3, 1, 'active', TRUE)",
+    )
+    .bind(identity.provider())
+    .bind(identity.raw_channel_id())
+    .bind(&owner.owner_node)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO sessions
+             (session_key, instance_id, provider, status, cwd, thread_channel_id,
+              channel_id, identity_kind, discord_token_hash, claude_session_id,
+              raw_provider_session_id, claude_session_id_recorded_at, last_heartbeat)
+         VALUES ($1, $2, $3, 'idle', $4, $5, $5, 'discord_channel', $6, $7, $7, NOW(), NOW())",
+    )
+    .bind(key)
+    .bind(&owner.owner_node)
+    .bind(&owner.provider)
+    .bind(cwd)
+    .bind(thread)
+    .bind(&owner.discord_token_hash)
+    .bind(native.as_str())
+    .execute(&mut **tx)
+    .await?;
     sqlx::query("INSERT INTO external_threads(thread_id,bind_state) VALUES ($1,'registered')")
         .bind(thread)
         .execute(&mut **tx)
         .await?;
     Ok(Ok(()))
-}
-
-async fn cancel_open(
-    tx: &mut Transaction<'_, Postgres>,
-    identity: &OwnerIdentity,
-) -> sqlx::Result<()> {
-    let cancel = format!(
-        "UPDATE intake_outbox
-         SET status = 'failed_post_accept',
-             completed_at = NOW(), last_error = 'external_session_unbound'
-         WHERE channel_id = $1 AND status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})"
-    );
-    sqlx::query(sqlx::AssertSqlSafe(cancel))
-        .bind(identity.raw_channel_id())
-        .execute(&mut **tx)
-        .await
-        .map(drop)
 }
 
 pub async fn request_release(pool: &PgPool, thread: &str) -> sqlx::Result<Option<String>> {
@@ -233,6 +203,15 @@ pub(crate) async fn begin_release(
             WHERE channel_id=$1 AND provider=$2").bind(id).bind(thread.provider()).execute(&mut *tx).await?;
     sqlx::query("UPDATE intake_session_owners SET status='released', updated_at=NOW() WHERE raw_channel_id=$1 AND provider=$2 AND status='active'")
         .bind(id).bind(thread.provider()).execute(&mut *tx).await?;
-    cancel_open(&mut tx, thread).await?;
+    let cancel = format!(
+        "UPDATE intake_outbox
+         SET status = 'failed_post_accept',
+             completed_at = NOW(), last_error = 'external_session_unbound'
+         WHERE channel_id = $1 AND status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(cancel))
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     Ok(Some(tx))
 }

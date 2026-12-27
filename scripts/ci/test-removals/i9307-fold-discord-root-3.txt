@@ -1,0 +1,1 @@
+adk-discord services::discord::session_canonical_identity::tests::sanitize_and_truncate_collisions_do_not_change_canonical_dimensions | removed | #9307 #11789 이름 변환 표본과 서로 다른 채널 상수만 비교하는 부분을 삭제하고 실제 세션 키 검증은 제공자·토큰 시험에 합쳤다.

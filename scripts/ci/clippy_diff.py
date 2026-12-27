@@ -1,4 +1,5 @@
 from bisect import bisect_right
+from collections import Counter
 from functools import cache
 from pathlib import Path
 import re
@@ -39,6 +40,16 @@ def changed_paths(root, base, head):
         if after.endswith(".rs"):
             paths[after] = before
     return paths
+
+
+def renamed_counts(root, base, counts):
+    moves = {old: new for new, old in changed_paths(root, base, "HEAD").items() if old != new}
+    result = Counter()
+    for key, count in counts.items():
+        path = key if isinstance(key, str) else key[0]
+        new = moves.get(path, path)
+        result[new if isinstance(key, str) else (new, *key[1:])] += count
+    return result
 
 
 def path_in_checkout(root, value, directory):

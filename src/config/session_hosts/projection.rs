@@ -35,7 +35,7 @@ impl Projection {
     pub(super) fn into_hosts(self) -> anyhow::Result<BootSessionHosts> {
         let assigned = configured_assignments(&self.hosts)?;
         anyhow::ensure!(
-            assigned.default.is_none() && self.hosts.tmux_channels.is_empty(),
+            assigned.default.is_none() && assigned.held.is_empty(),
             "approval snapshot must contain resolved host assignments"
         );
         anyhow::ensure!(
@@ -47,6 +47,7 @@ impl Projection {
         Ok(BootSessionHosts {
             config: self.hosts,
             cores: assigned.cores,
+            held: assigned.held,
             local_node: self.local_node.map(|node| node.trim().to_owned()),
         })
     }

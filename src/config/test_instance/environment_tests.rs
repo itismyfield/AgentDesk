@@ -935,7 +935,7 @@ mod login_admission_tests {
             }
         }
         let ports = Ports(std::sync::atomic::AtomicUsize::new(0));
-        let rig = FakeCore::start(HostKind::HerdrCore);
+        let rig = FakeCore::start_in(HostKind::HerdrCore, home);
         let nonce = "00112233445566778899aabbccddee01";
         let logical = format!("{}-login", instance.tmux.prefix);
         let owner = HostedOwner {

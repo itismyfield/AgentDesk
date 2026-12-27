@@ -1,50 +1,38 @@
 use super::super::recovery_known_ids::RecoveryKnownIdArm;
 use super::classification::CatchUpClassification;
 use super::phase2::Phase2EnqueueCommit;
+use super::settled_frontier::SettledFrontier;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum FrontierEvidence {
-    Dispatched,
-    Open,
-}
-
-impl FrontierEvidence {
-    pub(super) fn of_known(
+impl SettledFrontier {
+    pub(super) fn record_skipped(
+        &mut self,
+        message_id: u64,
         outcome: CatchUpClassification,
         arm: Option<RecoveryKnownIdArm>,
-    ) -> Self {
+    ) {
+        use CatchUpClassification::*;
+        use RecoveryKnownIdArm::*;
+
         match outcome {
-            CatchUpClassification::Duplicate => arm.map_or(Self::Open, of_arm),
-            CatchUpClassification::SystemKind
-            | CatchUpClassification::SelfAuthored
-            | CatchUpClassification::TooOld
-            | CatchUpClassification::Settled
-            | CatchUpClassification::Empty
-            | CatchUpClassification::NotAllowed => Self::Dispatched,
-            CatchUpClassification::Recover => Self::Open,
+            Duplicate => match arm {
+                Some(
+                    ActiveTurn | Dispatched | V2Delivered | InjectedObserved | InjectedUnconfirmed,
+                ) => self.settle(message_id),
+                Some(Queued | AbsorbedActiveTurn) | None => self.seal(message_id),
+            },
+            SystemKind | SelfAuthored | TooOld | Settled | Empty | NotAllowed => {
+                self.settle(message_id)
+            }
+            Recover => self.seal(message_id),
         }
     }
 
-    pub(super) fn of_commit(commit: Phase2EnqueueCommit) -> Self {
+    pub(super) fn record_duplicate_commit(&mut self, message_id: u64, commit: Phase2EnqueueCommit) {
+        use Phase2EnqueueCommit::*;
+
         match commit {
-            Phase2EnqueueCommit::Accepted => Self::Dispatched,
-            Phase2EnqueueCommit::DuplicateQueued
-            | Phase2EnqueueCommit::NotYetEvidenced
-            | Phase2EnqueueCommit::Capacity
-            | Phase2EnqueueCommit::Deferred => Self::Open,
-        }
-    }
-}
-
-fn of_arm(arm: RecoveryKnownIdArm) -> FrontierEvidence {
-    match arm {
-        RecoveryKnownIdArm::ActiveTurn
-        | RecoveryKnownIdArm::Dispatched
-        | RecoveryKnownIdArm::V2Delivered
-        | RecoveryKnownIdArm::InjectedObserved
-        | RecoveryKnownIdArm::InjectedUnconfirmed => FrontierEvidence::Dispatched,
-        RecoveryKnownIdArm::Queued | RecoveryKnownIdArm::AbsorbedActiveTurn => {
-            FrontierEvidence::Open
+            Accepted => self.settle(message_id),
+            DuplicateQueued | NotYetEvidenced | Capacity | Deferred => self.seal(message_id),
         }
     }
 }

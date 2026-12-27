@@ -28,7 +28,8 @@ impl HostsBootSelection {
         &self.hosts
     }
 
-    fn new(hosts: BootSessionHosts, candidate: &BootSessionHosts) -> Self {
+    fn new(mut hosts: BootSessionHosts, candidate: &BootSessionHosts) -> Self {
+        hosts.held = candidate.held.clone();
         Self {
             hosts,
             candidate: candidate.clone(),
@@ -174,7 +175,10 @@ fn retain_live_assignments(
     for old in moved {
         if !blocking
             .iter()
-            .any(|row| approved.cores.get(&row.channel) == Some(old) || runs_on(row, old))
+            .any(|row| match approved.cores.get(&row.channel) {
+                Some(assigned) => assigned == old || runs_on(row, old),
+                None => !partial.cores.contains_key(&row.channel) && runs_on(row, old),
+            })
         {
             continue;
         }

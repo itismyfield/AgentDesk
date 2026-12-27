@@ -78,14 +78,8 @@ impl ProviderExecutionAdapter {
 
     pub const fn supported_capabilities(self) -> ProviderCapabilities {
         match self {
-            Self::Claude => ProviderCapabilities {
-                binary_name: "claude",
-                supports_structured_output: true,
-                supports_resume: true,
-                supports_tool_stream: true,
-            },
-            Self::Codex => ProviderCapabilities {
-                binary_name: "codex",
+            Self::Claude | Self::Codex => ProviderCapabilities {
+                binary_name: self.execution_surface(),
                 supports_structured_output: true,
                 supports_resume: true,
                 supports_tool_stream: true,
