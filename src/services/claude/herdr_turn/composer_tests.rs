@@ -797,7 +797,7 @@ fn a_turn_that_starts_inside_compact_stops_its_next_key() {
         if rig.sends().len() == 1 {
             ready.assistant("another turn runs");
         }
-        true
+        Some(true)
     });
     assert_ne!(outcome, Outcome::Sent);
     let sends = rig.sends();

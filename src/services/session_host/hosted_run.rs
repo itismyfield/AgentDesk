@@ -38,7 +38,7 @@ pub trait HostedRun: CodexPane {
     fn interrupt(&self) -> Result<HostMutation, HostError>;
     fn enter(&self, command: &str) -> InputRun;
     #[cfg(unix)]
-    fn compact(&self, claude: bool, logical: &str, current: &dyn Fn() -> bool) -> Outcome;
+    fn compact(&self, claude: bool, logical: &str, current: &compact::BoundCheck<'_>) -> Outcome;
 }
 
 pub fn of(record: &HostedExecution) -> Option<Box<dyn HostedRun>> {
@@ -78,10 +78,12 @@ impl HostedRun for HerdrTarget {
     }
 
     #[cfg(unix)]
-    fn compact(&self, claude: bool, logical: &str, current: &dyn Fn() -> bool) -> Outcome {
+    fn compact(&self, claude: bool, logical: &str, current: &compact::BoundCheck<'_>) -> Outcome {
         match claude {
             true => compact::send(self, logical, current),
-            false => crate::services::codex_tui::input::compact::send(self, logical, current),
+            false => crate::services::codex_tui::input::compact::send(self, logical, &|| {
+                current() == Some(true)
+            }),
         }
     }
 }
@@ -204,7 +206,7 @@ impl HostedRun for CoreExecution {
     }
 
     #[cfg(unix)]
-    fn compact(&self, claude: bool, logical: &str, current: &dyn Fn() -> bool) -> Outcome {
+    fn compact(&self, claude: bool, logical: &str, current: &compact::BoundCheck<'_>) -> Outcome {
         let observe = || self.host().observe_status(self.session());
         let ready = || !claude || readiness::control_ready(logical, Some(self.nonce()));
         let send = |command: &str, current: &dyn Fn() -> bool| {
