@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 29
-- Commands including nested subcommands: 57
+- Top-level commands: 28
+- Commands including nested subcommands: 52
 
 ## Global options
 
@@ -60,11 +60,6 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk dashboard`](#agentdesk-dashboard) | Open the dashboard, or print its address without a display |  |
 | [`agentdesk doctor`](#agentdesk-doctor) | Environment diagnostics |  |
 | [`agentdesk release-migrate-postgres`](#agentdesk-release-migrate-postgres) | Apply pending PostgreSQL migrations before release activation | hidden from `--help` |
-| [`agentdesk herdr`](#agentdesk-herdr) | Herdr-hosted executions on this node: read-only status, and retire of an ended one |  |
-| [`agentdesk herdr status`](#agentdesk-herdr-status) | Each local Herdr row, its pane as read now and the held inputs; changes nothing |  |
-| [`agentdesk herdr retire`](#agentdesk-herdr-retire) | Retire a channel's execution once its pane is gone or only its shell is left |  |
-| [`agentdesk herdr terminate`](#agentdesk-herdr-terminate) | Ask the local server to close one execution's pane and retire it; needs the live switch |  |
-| [`agentdesk herdr probe-user-default`](#agentdesk-herdr-probe-user-default) | Check the execution user's own herdr server once; reads no AgentDesk config or database |  |
 | [`agentdesk bind`](#agentdesk-bind) | Continue this Claude or Codex conversation in a new thread after exit |  |
 | [`agentdesk unbind`](#agentdesk-unbind) | Detach this conversation or a thread after its reply |  |
 | [`agentdesk bindings`](#agentdesk-bindings) |  |  |
@@ -508,58 +503,6 @@ Apply pending PostgreSQL migrations before release activation
 Notes: hidden from `--help`.
 
 Usage: `agentdesk release-migrate-postgres`
-
-## `agentdesk herdr`
-
-Herdr-hosted executions on this node: read-only status, and retire of an ended one
-
-Usage: `agentdesk herdr <COMMAND>`
-
-Subcommands:
-
-- `status` — Each local Herdr row, its pane as read now and the held inputs; changes nothing
-- `retire` — Retire a channel's execution once its pane is gone or only its shell is left
-- `terminate` — Ask the local server to close one execution's pane and retire it; needs the live switch
-- `probe-user-default` — Check the execution user's own herdr server once; reads no AgentDesk config or database
-
-### `agentdesk herdr status`
-
-Each local Herdr row, its pane as read now and the held inputs; changes nothing
-
-Usage: `agentdesk herdr status`
-
-### `agentdesk herdr retire`
-
-Retire a channel's execution once its pane is gone or only its shell is left
-
-Usage: `agentdesk herdr retire <CHANNEL>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<CHANNEL>` | `u64` |  | Discord channel id of the execution |
-
-### `agentdesk herdr terminate`
-
-Ask the local server to close one execution's pane and retire it; needs the live switch
-
-Usage: `agentdesk herdr terminate [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--session-key <SESSION_KEY>` (required) | `String` |  | Session key of the execution's row |
-| `--execution-nonce <EXECUTION_NONCE>` (required) | `String` |  | Execution nonce the row must still record |
-| `--reason <REASON>` (required) | `String` |  | Why it is terminated, kept in the server's result log |
-| `--verify-by-pane` | flag |  | With the channel's `.host_kind` marker absent, verify the pane alone: its root shell, provider and binding nonce must be the recorded ones |
-
-### `agentdesk herdr probe-user-default`
-
-Check the execution user's own herdr server once; reads no AgentDesk config or database
-
-Usage: `agentdesk herdr probe-user-default [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--socket <SOCKET>` | `std::path::PathBuf` |  | Absolute socket path; defaults to $HOME/.config/herdr/herdr.sock |
 
 ## `agentdesk bind`
 

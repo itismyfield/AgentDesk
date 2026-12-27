@@ -808,12 +808,11 @@ mod work_dispatch {
                     .await
                     .unwrap()
             };
-            let marker = crate::services::session_host::session_temp_path(logical, "host_kind");
-            let hidden = fixture.root.join("hidden-marker");
-            std::fs::rename(&marker, &hidden).unwrap();
+            rig.core.reachable(false);
             let failed = clear(ClearCommand::Slash).await;
-            std::fs::rename(&hidden, &marker).unwrap();
+            rig.core.reachable(true);
             assert!(!failed.confirmed());
+            assert!(!rig.pane_gone());
             assert!(rig.writes().is_empty());
             assert!(
                 owner

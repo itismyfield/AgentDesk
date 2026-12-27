@@ -108,14 +108,6 @@ USE_BINDING_MAX_PASSES = 8
 class PgInventory:
     tests: dict[str, str]
 
-    @property
-    def files(self) -> set[str]:
-        return set(self.tests.values())
-
-    @property
-    def modules(self) -> set[str]:
-        return {name.rpartition("::")[0] for name in self.tests}
-
 
 @dataclass(frozen=True)
 class Finding:
@@ -231,14 +223,6 @@ def _matching_brace(clean: str, opening: int, counter: list[int] | None = None) 
     if counter is not None:
         counter[0] += 1
     return _matching_brace_cached(clean, opening)
-
-
-def _opening_brace(clean: str, start: int) -> int | None:
-    brace = clean.find("{", start)
-    semicolon = clean.find(";", start)
-    if brace < 0 or (semicolon >= 0 and semicolon < brace):
-        return None
-    return brace
 
 
 def _function_body_opening(clean: str, start: int) -> int | None:

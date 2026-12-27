@@ -6,7 +6,7 @@ export interface SpokenClip { text: string; pcm16: Buffer }
 export type SpeechDecision = 'continued' | 'stop' | 'backchannel' | 'cough'
 interface Clip extends SpokenClip { userId: string; offset: number; filler: boolean }
 
-export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | undefined, delayMs = 1500) {
+export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | undefined, delayMs = 1500, heard?: (text: string) => void) {
   const history = spokenHistory()
   const pick = fillerCycle()
   const pending = new Map<string, number>()
@@ -45,7 +45,9 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
   }
 
   function finish(clip: Clip) {
-    if (!clip.filler && clip.offset === clip.pcm16.length) history.confirm(clip.text)
+    if (clip.filler || clip.offset !== clip.pcm16.length) return
+    history.confirm(clip.text)
+    heard?.(clip.text)
   }
 
   function pump() {
@@ -101,8 +103,17 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     }
   }
 
+  function say(clip: SpokenClip, source: number, userId: string) {
+    if (source !== generation || !clip.pcm16.length || clip.pcm16.length % 2) return
+    cancelTimer()
+    waiting = undefined
+    queue.push({ ...clip, userId, offset: 0, filler: false })
+    pump()
+  }
+
   return {
-    observe,
+    observe, say,
+    playing: () => (active ?? paused)?.text ?? '',
     speechDecision(source: number, userId: string, id: number, decision: SpeechDecision) {
       if (source !== generation || pending.get(userId) !== id) return
       pending.delete(userId)
@@ -121,10 +132,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
       return id
     },
     answer(clip: SpokenClip, source: number, userId: string, id: number) {
-      if (source !== generation || request?.id !== id || request.userId !== userId || !clip.pcm16.length || clip.pcm16.length % 2) return
-      cancelTimer(); waiting = undefined
-      queue.push({ ...clip, userId, offset: 0, filler: false })
-      pump()
+      if (request?.id === id && request.userId === userId) say(clip, source, userId)
     },
     echoCandidate(text: string) {
       const clip = active ?? paused

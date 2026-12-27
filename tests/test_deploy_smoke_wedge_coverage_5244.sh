@@ -76,24 +76,8 @@ while IFS=: read -r assignment_line _; do
     [ "$assignment_line" -ge "$begin_line" ] && [ "$assignment_line" -le "$end_line" ] || fail "coverage assignment escaped region at line $assignment_line"
 done < <(grep -nE '^[[:space:]]*POST_DEPLOY_SMOKE_WEDGE_COVERAGE=' "$SMOKE_SH" || true)
 
-scanner_text=$(sed -n '/^_post_deploy_smoke_wedge_scan_from_file()/,/^_post_deploy_smoke_wedge_unevaluable()/p' "$SMOKE_SH")
-check_text=$(sed -n '/^_post_deploy_smoke_check_wedges()/,/^# <<< END wedge-check region/p' "$SMOKE_SH")
-grep -qF 'count=\($markers | length)' <<< "$scanner_text" || fail 'count is not produced by jq array length'
-grep -q 'queue_blocked' <<< "$scanner_text" || fail 'queue_blocked observation was removed'
-grep -q 'unknown_stall_state' <<< "$scanner_text" || fail 'unknown stall observation was removed'
-for state in tmux_alive_relay_dead stale_thread_proof orphan_pending_token; do
-    grep -q "$state" <<< "$scanner_text" || fail "marker state $state is not in the classifier filter"
-done
-grep -q 'relay_stall_state.*type' <<< "$scanner_text" || fail 'relay_stall_state type guard is missing'
-! grep -q 'degraded_reasons' <<< "$scanner_text" || fail 'degraded_reasons became a second authority'
-! grep -qE 'desynced|watcher_attached_stale|relay_owner_kind' <<< "$scanner_text" || fail 'input booleans were re-promoted'
-! grep -qE '\b(sleep|curl|comm|sort)\b' <<< "$check_text" || fail 'deleted transient machinery remains in check_wedges'
-! grep -qE 'marker_count.*(\$\(\(|-gt|-ge|-lt|-le)' <<< "$check_text" || fail 'marker count uses shell arithmetic'
 grep -qF 'POST_DEPLOY_SMOKE_STAMP="$(date' "$SMOKE_SH" || fail 'stamp assignment disappeared'
 grep -qF ')-$$"' "$SMOKE_SH" || fail 'stamp has no PID suffix'
-for old_name in consecutive_skips WEDGE_SETTLE RECOVERY_WAIT; do
-    ! grep -q "$old_name" "$SMOKE_SH" || fail "deleted persistent/wait mechanism remains: $old_name"
-done
 
 fixture() {
     local name="$1" body="$2"

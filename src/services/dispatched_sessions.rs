@@ -41,6 +41,7 @@ mod hook;
 #[cfg(unix)]
 mod hosted_kill;
 #[cfg(all(any(test, feature = "test-support"), unix))]
+#[path = "dispatched_sessions/herdr_probe_tests.rs"]
 pub mod hosted_probe_tests;
 mod termination;
 pub use hook::{HookSessionQuery, hook_session_with_query};

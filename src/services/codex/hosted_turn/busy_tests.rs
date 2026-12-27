@@ -35,11 +35,15 @@ fn rig() -> Rig {
     let mut owner = test_support::owner("75832241");
     owner.provider = "codex".into();
     owner.logical_key = format!("AgentDesk-codex-{}", uuid::Uuid::new_v4());
-    let mut row = test_support::record(
-        &owner,
-        "00112233445566778899aabbccddee01",
-        HostedState::Bound,
-    );
+    let launch = crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::prepare(
+        "codex",
+        &owner.logical_key,
+        Some(75832241),
+        None,
+        false,
+    )
+    .unwrap();
+    let mut row = test_support::record(&owner, &launch.context.execution_nonce, HostedState::Bound);
     let hosts = rig.take_over(&mut row, &[]);
     let target = CoreExecution::of(&row).unwrap();
     let rollout = root.path().join("rollout.jsonl");
@@ -121,6 +125,65 @@ fn attempt(
     );
     let readies = *readies.lock().unwrap();
     (outcome, readies)
+}
+
+#[test]
+fn codex_approval_holds_the_followup_until_work_resumes() {
+    let rig = rig();
+    rig.rig.world().sessions[0].ask("permission", "Approve?");
+    assert_eq!(
+        attempt(&rig, 210, &Registered).0,
+        Outcome::NotSent(Veto::Modal)
+    );
+    assert!(rig.rig.world().sessions[0].typed.is_empty());
+
+    rig.rig.world().sessions[0].report("working");
+    assert_eq!(attempt(&rig, 210, &Registered).0, Outcome::Injected);
+    assert_eq!(rig.rig.world().sessions[0].typed.len(), 1);
+}
+
+#[test]
+fn a_codex_question_accepts_input_only_when_approvals_are_skipped() {
+    use crate::services::claude_tui::hook_server::HookEventKind;
+    use crate::services::codex::CodexLaunchOptions;
+    use crate::services::tui_prompt_dedupe::binding_context::execution_context;
+
+    for (case, (readonly, kind, hook, sends)) in [
+        (false, "question", false, true),
+        (true, "question", false, false),
+        (false, "permission", false, false),
+        (false, "question", true, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rig = rig();
+        let logical = &rig.row.owner.logical_key;
+        super::super::record_launch_for_test(
+            logical,
+            &rig.row.execution_nonce,
+            CodexLaunchOptions::new("").with_readonly_mode(readonly),
+        )
+        .unwrap();
+        rig.rig.world().sessions[0].ask(kind, "Continue?");
+        if hook {
+            crate::services::codex_tui::readiness::note_hook(
+                true,
+                "codex",
+                &HookEventKind::PermissionRequest,
+                &json!({"turn_id":"asking","transcript_path":rig.rollout}),
+                Some(&execution_context("codex", &rig.row.execution_nonce).unwrap()),
+                Some(chrono::Utc::now()),
+            );
+        }
+        let expected = if sends {
+            Outcome::Injected
+        } else {
+            Outcome::NotSent(Veto::Modal)
+        };
+        assert_eq!(attempt(&rig, 270 + case, &Registered).0, expected);
+        assert_eq!(rig.rig.world().sessions[0].typed.len(), usize::from(sends));
+    }
 }
 
 #[test]

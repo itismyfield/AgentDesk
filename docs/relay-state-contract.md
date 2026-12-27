@@ -312,7 +312,7 @@ state.
 
 ## I22. A turn is settled once, and settling admits the queue once
 
-- Definition: `sym:herdr_terminate::settle_captured` releases the captured
+- Definition: `sym:session_termination::settle_captured` releases the captured
   mailbox episode through `turn_finalizer::settle_rowless`, a direct release
   and bookkeeping call, not an additional actor or queue. The mailbox checks
   message, nonce, start bound and token identity together (I8). The direct
@@ -328,14 +328,14 @@ state.
   - only the invocation that removes the captured token clears reactions,
     lowers `global_active` by exactly one and publishes queue admission once;
   - a duplicate or a different active token is not released. The caller checks
-    `sym:herdr_terminate::confirm_captured_released` against the captured mailbox
+    `sym:session_termination::confirm_captured_released` against the captured mailbox
     before reporting retirement without winning a release;
   - an unreadable or replaced mailbox cannot prove retirement, and cancellation
     of the waiting HTTP caller does not cancel release bookkeeping already in
     the spawned settlement task.
 - Violation surface: two "queue eligible" events start two turns at once, or
   `global_active` drifts and the restart drain waits for a turn that is gone.
-- Enforcement: the tests in `herdr_terminate::tests` and the mailbox identity
+- Enforcement: the tests in `session_termination::tests` and the mailbox identity
   contract. The relay-authority mutation gate removes the exact token argument
   in `turn_finalizer::episode::claim` and must see
   `idle_cleanup_requires_the_same_expired_rowless_turn` fail.
