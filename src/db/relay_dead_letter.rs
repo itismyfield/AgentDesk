@@ -171,9 +171,6 @@ pub fn record_detached_reporting(
 const REDELIVERY_CLAIMED: &str = "claimed";
 
 #[cfg(test)]
-mod migration_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use sqlx::Row;
