@@ -687,6 +687,7 @@ mod movement_tests {
     async fn registered_external_thread_blocks_parent_movement_before_discovery_pg() {
         use crate::services::session_host::surface_policy::{Relation, relation};
         let (parent, child, other, foreign) = (7930731_u64, 7930732_u64, 7930733_u64, 7930734_u64);
+        let deleted = 7930735_u64;
         let _root = RuntimeRoot::new();
         let _id = local(NODE);
         let db = TestPostgresDb::create().await;
@@ -702,6 +703,7 @@ mod movement_tests {
         for (id, token, key) in [
             (child, TOKEN.to_string(), "bound"),
             (foreign, format!("{TOKEN}_other"), "foreign-bound"),
+            (deleted, TOKEN.to_string(), "deleted-bound"),
         ] {
             let mut owner = test_support::owner(&id.to_string());
             owner.discord_token_hash = token;
@@ -714,9 +716,14 @@ mod movement_tests {
         }
         let payload = json!({"id":child.to_string(),"guild_id":"1","parent_id":parent.to_string(),"type":11,"name":"thread","position":0,"permission_overwrites":[]});
         let reply = payload.clone();
-        let app = axum::Router::new().fallback(move || {
-            let body = reply.clone();
-            async move { axum::Json(body) }
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            let (status, body) = if uri.path().ends_with(&deleted.to_string()) {
+                (404, json!({"code":10003,"message":"Unknown Channel"}))
+            } else {
+                (200, reply.clone())
+            };
+            let status = axum::http::StatusCode::from_u16(status).unwrap();
+            async move { (status, axum::Json(body)) }
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let http = Arc::new(
@@ -740,6 +747,17 @@ mod movement_tests {
             Some(child)
         );
         assert!(movement::verify_family(idle, &[other], NODE).await.is_ok());
+        discord::session_runtime::remember_thread_parent_for_tests(deleted.into(), other.into());
+        let error = movement::verify_family(idle, &[other], NODE)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            error
+                .downcast_ref::<Blocked>()
+                .map(|blocked| blocked.channel),
+            Some(deleted)
+        );
         let pick = NodePickerPending {
             owner: 42.into(),
             target_channel_id: parent.into(),
