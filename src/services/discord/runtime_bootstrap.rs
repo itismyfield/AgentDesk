@@ -6,7 +6,6 @@ mod boot_sigterm;
 mod commit_latch;
 pub(super) use commit_latch::{committed_nonce, latch_commit};
 mod deferred_restart;
-mod framework_setup;
 mod gateway_handback_breaker;
 #[cfg(test)]
 mod gateway_handback_integration_tests;
@@ -45,7 +44,6 @@ mod shutdown;
 mod spawns;
 mod startup_doctor;
 
-pub(in crate::services::discord) use self::framework_setup::run_bot_build_slash_commands;
 use self::framework_setup::run_bot_framework_setup;
 use self::gateway_handback_breaker::GatewayHandbackBreaker;
 use self::gateway_lease::{
@@ -64,6 +62,68 @@ use self::shared_data::{ProcessLifecycleCounters, RuntimeServices, run_bot_build
 use self::shutdown::{run_bot_run_gateway_backend, run_bot_spawn_sigterm_handler};
 #[allow(unused_imports)]
 use self::{orphan_recovery::*, restored_state::*, session_gc::*, startup_doctor::*};
+
+mod framework_setup {
+    use super::*;
+
+    pub(super) async fn run_bot_framework_setup(
+        ctx: &serenity::Context,
+        ready: &serenity::Ready,
+        framework: &poise::Framework<Data, Error>,
+        shared: Arc<SharedData>,
+        provider_for_setup: ProviderKind,
+        token_owned: String,
+        reconcile: Arc<ReconcileBarrier>,
+    ) -> Result<Data, Error> {
+        let commands = &framework.options().commands;
+        if !commands.is_empty() {
+            for guild in &ready.guilds {
+                commands::registration::register(ctx, guild.id, commands).await;
+            }
+        }
+        tracing::info!("  ✓ Bot connected");
+        shared
+            .bot_connected
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = shared.http.cached_serenity_ctx.set(ctx.clone());
+        let health_registry_for_setup = &reconcile.health_registry;
+        super::super::chat_cards::recover(&shared, health_registry_for_setup);
+        super::super::decisions::worker::spawn(&shared, health_registry_for_setup.clone());
+        super::super::user_pairing::spawn(&shared);
+        super::spawn_turn_completion_idle_queue_listener(
+            shared.clone(),
+            provider_for_setup.clone(),
+        );
+        health_registry_for_setup
+            .register_http(provider_for_setup.as_str().to_string(), ctx.http.clone())
+            .await;
+
+        super::spawns::run_bot_spawn_skills_hot_reload(&shared, &provider_for_setup);
+
+        super::recovery_flush::run_bot_spawn_recovery_and_flush_restart_reports(
+            ctx,
+            &shared,
+            &provider_for_setup,
+            &reconcile,
+        );
+        super::spawns::run_bot_spawn_periodic_catch_up(
+            ctx.http.clone(),
+            &shared,
+            &provider_for_setup,
+        );
+
+        super::spawns::run_bot_spawn_upload_cleanup(&provider_for_setup);
+
+        super::spawns::run_bot_spawn_stale_session_gc(shared.clone());
+        super::intake_delivery_sweep::spawn_intake_delivery_sweep(shared.clone());
+
+        Ok(Data {
+            shared,
+            token: token_owned,
+            provider: provider_for_setup,
+        })
+    }
+}
 
 #[async_trait::async_trait]
 trait StartupDoctorEffects: Send + Sync + 'static {
