@@ -2240,12 +2240,13 @@ async fn a_refused_created_submit_proves_the_attempt_unsent_before_any_core_key_
                 .unwrap();
             }
             let run = move || {
+                let (commit, committed) = mpsc::channel();
                 let (result, proof) = owner_input::capture_scope(
                     owner.provider,
                     target,
                     channel,
                     Arc::new(move |_| {
-                        assert_eq!(case, "commit");
+                        commit.send(()).unwrap();
                         Err("payload commit refused".into())
                     }),
                     Arc::new(|_, _| Ok(())),
@@ -2256,6 +2257,11 @@ async fn a_refused_created_submit_proves_the_attempt_unsent_before_any_core_key_
                     },
                 );
                 let why = result.as_ref().unwrap_err();
+                assert_eq!(
+                    committed.try_recv().is_ok(),
+                    case == "commit",
+                    "{case}: {why}"
+                );
                 assert!(proof.expect(why).matches_attempt(&attempt));
                 tx.send(why.clone()).unwrap();
                 result
