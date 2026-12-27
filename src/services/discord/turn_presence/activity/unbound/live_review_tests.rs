@@ -361,7 +361,7 @@ async fn s1e_actual_reading_revalidates_absence_and_has_no_busy_identity_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn s1e_herdr_first_create_keeps_legacy_runtime_trace_pg() {
+async fn s1e_hosted_first_create_keeps_legacy_runtime_trace_pg() {
     let rig = Rig::new_on(make, 69_182_008, true, false).await;
     let read = settled_owner_observation(
         "A2_STABLE_OBSERVATION superseded_retries",

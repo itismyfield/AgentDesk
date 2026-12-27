@@ -16,8 +16,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tower::ServiceExt;
 
-#[path = "codex_herdr_ingress_tests.rs"]
-mod codex_herdr_ingress_tests;
+#[path = "codex_hosted_ingress_tests.rs"]
+mod codex_hosted_ingress_tests;
 
 struct Harness {
     _env: Vec<Guard>,

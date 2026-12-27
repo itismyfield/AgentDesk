@@ -4,7 +4,7 @@ use serde_json::Value;
 use super::*;
 use crate::config::session_hosts::force_for_test as force_hosts;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record};
-use crate::services::herdr_admission::{Admission, force_for_test as force_admission};
+use crate::services::hosted_admission::{Admission, force_for_test as force_admission};
 
 const CHANNEL: u64 = 42_401;
 const SESSION_KEY: &str = "claude/discord_0123456789abcdef/test-node:AgentDesk-claude-hosted";
@@ -30,7 +30,7 @@ fn recorded(state: HostedState) -> Option<Value> {
     Some(serde_json::to_value(record).unwrap())
 }
 
-fn refusal(host: TurnHost) -> HerdrRefusal {
+fn refusal(host: TurnHost) -> HostedRefusal {
     match host {
         TurnHost::Refused(refusal) => refusal,
         other => panic!("{other:?}"),
@@ -46,36 +46,36 @@ async fn configured_turn_refuses_provider_and_remote_endpoint_before_the_row_and
     };
     assert_eq!(
         judge(ProviderKind::Codex, CHANNEL).await,
-        HerdrRefusal::ProviderUnsupported {
+        HostedRefusal::ProviderUnsupported {
             provider: "codex".into()
         }
     );
     assert_eq!(
         judge(ProviderKind::Claude, 7).await,
-        HerdrRefusal::EndpointNotLocal {
+        HostedRefusal::EndpointNotLocal {
             node: "mac-book".into()
         }
     );
     assert!(matches!(
         judge(ProviderKind::Claude, CHANNEL).await,
-        HerdrRefusal::HostedRowUnreadable { .. }
+        HostedRefusal::HostedRowUnreadable { .. }
     ));
     let _unnamed = force_hosts(None, &[(CHANNEL, "mac-mini")]);
     assert_eq!(
         judge(ProviderKind::Claude, CHANNEL).await,
-        HerdrRefusal::EndpointNotLocal {
+        HostedRefusal::EndpointNotLocal {
             node: "mac-mini".into()
         },
         "a node without cluster.instance_id runs no endpoint"
     );
     assert!(matches!(
         for_turn(None, &ProviderKind::Claude, 8, Some(SESSION_KEY)).await,
-        TurnHost::Refused(HerdrRefusal::HostUnconfigured)
+        TurnHost::Refused(HostedRefusal::HostUnconfigured)
     ));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn unconfigured_channel_with_a_herdr_row_is_refused_and_a_configured_one_needs_a_readable_row_pg()
+async fn unconfigured_channel_with_a_hosted_row_is_refused_and_a_configured_one_needs_a_readable_row_pg()
  {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -91,7 +91,7 @@ async fn unconfigured_channel_with_a_herdr_row_is_refused_and_a_configured_one_n
     assert!(read_row(None, None).await.is_err());
     assert_eq!(
         refusal(judge().await),
-        HerdrRefusal::HostUnconfigured,
+        HostedRefusal::HostUnconfigured,
         "no sessions row"
     );
     for (raw, expected) in [
@@ -106,8 +106,8 @@ async fn unconfigured_channel_with_a_herdr_row_is_refused_and_a_configured_one_n
     ] {
         seed(&pool, raw.clone()).await;
         match (judge().await, expected) {
-            (TurnHost::Refused(HerdrRefusal::HostUnconfigured), None) => {}
-            (TurnHost::Refused(HerdrRefusal::HostedHerdrUnconfigured { state }), Some(want)) => {
+            (TurnHost::Refused(HostedRefusal::HostUnconfigured), None) => {}
+            (TurnHost::Refused(HostedRefusal::HostedUnconfigured { state }), Some(want)) => {
                 assert_eq!(state, want, "{raw:?}")
             }
             (host, _) => panic!("{raw:?}: {host:?}"),
@@ -118,7 +118,7 @@ async fn unconfigured_channel_with_a_herdr_row_is_refused_and_a_configured_one_n
     let _off = force_admission(Admission::new(false, None));
     assert!(matches!(
         refusal(judge().await),
-        HerdrRefusal::HostedRowUnreadable { .. }
+        HostedRefusal::HostedRowUnreadable { .. }
     ));
     seed(&pool, recorded(HostedState::Bound)).await;
     let channel_id: String =
@@ -133,7 +133,7 @@ async fn unconfigured_channel_with_a_herdr_row_is_refused_and_a_configured_one_n
     );
     assert_eq!(
         refusal(judge().await),
-        HerdrRefusal::AdmissionStopped {
+        HostedRefusal::AdmissionStopped {
             cause: StopCause::Env
         }
     );
@@ -159,7 +159,7 @@ async fn unconfigured_tui_refuses_without_refusing_nonterminal_channel_input_pg(
             ));
             assert_eq!(
                 refusal(judge(&provider, ExecutionMode::Interactive).await),
-                HerdrRefusal::HostUnconfigured
+                HostedRefusal::HostUnconfigured
             );
         }
         for state in [HostedState::Pending, HostedState::Bound] {
@@ -167,7 +167,7 @@ async fn unconfigured_tui_refuses_without_refusing_nonterminal_channel_input_pg(
             for mode in [ExecutionMode::Interactive, ExecutionMode::NonTerminal] {
                 assert_eq!(
                     refusal(judge(&provider, mode).await),
-                    HerdrRefusal::HostedHerdrUnconfigured { state: Some(state) },
+                    HostedRefusal::HostedUnconfigured { state: Some(state) },
                 );
             }
         }
@@ -185,7 +185,7 @@ async fn unconfigured_tui_refuses_without_refusing_nonterminal_channel_input_pg(
     pool.close().await;
     assert!(matches!(
         refusal(judge(&ProviderKind::Claude, ExecutionMode::NonTerminal).await),
-        HerdrRefusal::HostedRowUnreadable { .. },
+        HostedRefusal::HostedRowUnreadable { .. },
     ));
     db.drop().await;
 }
@@ -210,7 +210,7 @@ fn turn_host_writer_judgement_matches_the_writer_for_any_live_entry() {
 }
 
 #[tokio::test]
-async fn the_first_judgement_distinguishes_nonherdr_parent_from_unknown_relation() {
+async fn the_first_judgement_distinguishes_nonhosted_parent_from_unknown_relation() {
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (parent, child, tmux_child, held) = (8_118_300, 8_118_301, 8_118_302, 8_118_303);
@@ -237,11 +237,11 @@ async fn the_first_judgement_distinguishes_nonherdr_parent_from_unknown_relation
     };
     assert!(matches!(
         judged(tmux_child).await,
-        (Some(HerdrRefusal::HostUnconfigured), 1)
+        (Some(HostedRefusal::HostUnconfigured), 1)
     ));
     assert_eq!(
         judged(8_118_304).await,
-        (Some(HerdrRefusal::HostUnconfigured), 1)
+        (Some(HostedRefusal::HostUnconfigured), 1)
     );
     assert!(judged(held).await.0.is_some());
     assert_eq!(judged(child).await.1, 1);
@@ -289,7 +289,11 @@ fn bound_for_owner(owner: &HostedOwner, socket: &std::path::Path) -> Option<Valu
     location.execution_node = owner.owner_node.clone();
     location.endpoint_config_key = format!("{}-endpoint", owner.owner_node);
     location.socket_addr = socket.display().to_string();
-    location.named_session = "agentdesk".into();
+    location.host = session_host::HostKind::HerdrCore.as_str().into();
+    location.pane_id = "t0".into();
+    location.named_session = crate::domain::provider::naming::build_hosted_session_name(
+        owner.channel_id.parse().unwrap(),
+    );
     Some(serde_json::to_value(record).unwrap())
 }
 
@@ -324,11 +328,11 @@ async fn a_turn_refused_over_a_verified_bound_thread_keeps_its_recorded_pane_pg(
     let pool = db.connect_and_migrate().await;
     let (parent, child) = (8_118_320, 8_118_321);
     #[cfg(unix)]
-    let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();
+    let rig = session_host::session_fixture_tests::SessionFixture::start();
     #[cfg(unix)]
     let socket = rig.socket();
     #[cfg(not(unix))]
-    let socket = std::path::Path::new("/adk/herdr/agentdesk.sock");
+    let socket = std::path::Path::new("/adk/hosted/agentdesk.sock");
     let _hosts = crate::config::session_hosts::force_at_for_test(
         Some("test-node"),
         &[(parent, "test-node")],
@@ -343,12 +347,6 @@ async fn a_turn_refused_over_a_verified_bound_thread_keeps_its_recorded_pane_pg(
         bound_on_forced_endpoint(child, "test-node", socket),
     )
     .await;
-    #[cfg(unix)]
-    let _registry = {
-        let at = crate::config::session_hosts::herdr_endpoint(parent).unwrap();
-        rig.show_panes(&["pane-1"]);
-        rig.registry_as_on_this_thread(&at.execution_node, &at.key, &at.herdr_session)
-    };
     let _open = force_admission(Admission::new(true, None));
     let first = judge().await;
     assert!(
@@ -356,7 +354,7 @@ async fn a_turn_refused_over_a_verified_bound_thread_keeps_its_recorded_pane_pg(
             first,
             TurnHost::Hosted(_)
                 | TurnHost::Refused(
-                    HerdrRefusal::OWriterNotReady | HerdrRefusal::AdmissionStopped { .. }
+                    HostedRefusal::OWriterNotReady | HostedRefusal::AdmissionStopped { .. }
                 )
         ),
         "{first:?}"
@@ -368,7 +366,7 @@ async fn a_turn_refused_over_a_verified_bound_thread_keeps_its_recorded_pane_pg(
     let _stopped = force_admission(Admission::new(false, None));
     assert!(matches!(
         refusal(judge().await),
-        HerdrRefusal::AdmissionStopped { .. }
+        HostedRefusal::AdmissionStopped { .. }
     ));
     assert!(
         matches!(current_execution_cached(child), Execution::Hosted(_)),
@@ -377,7 +375,7 @@ async fn a_turn_refused_over_a_verified_bound_thread_keeps_its_recorded_pane_pg(
     seed_channel(&pool, child, Some(serde_json::json!({"schema": 99}))).await;
     assert!(matches!(
         refusal(judge().await),
-        HerdrRefusal::HostedRowUnreadable { .. } | HerdrRefusal::HostedHerdrUnconfigured { .. }
+        HostedRefusal::HostedRowUnreadable { .. } | HostedRefusal::HostedUnconfigured { .. }
     ));
     assert_eq!(current_execution_cached(child), Execution::Unknown);
     pool.close().await;
@@ -395,7 +393,7 @@ async fn a_refused_turn_without_a_verified_bound_row_records_no_current_pane() {
         let host = for_turn(None, &ProviderKind::Claude, child, Some(SESSION_KEY)).await;
         assert!(matches!(
             refusal(host),
-            HerdrRefusal::EndpointNotLocal { .. }
+            HostedRefusal::EndpointNotLocal { .. }
         ));
     }
     let _parent = force_hosts(Some("mac-mini"), &[(parent, "mac-mini")]);
@@ -405,9 +403,9 @@ async fn a_refused_turn_without_a_verified_bound_row_records_no_current_pane() {
 #[test]
 fn the_recorded_execution_is_the_verified_evidence_not_the_turns_permission() {
     let _hosts = force_hosts(Some("test-node"), &[(CHANNEL, "test-node")]);
-    let endpoint = launch_endpoint(crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap());
-    let planned = TurnHost::Hosted(Box::new(HerdrTurnPlan {
-        host: session_host::HostKind::Herdr,
+    let endpoint = launch_endpoint(crate::config::session_hosts::core_endpoint(CHANNEL).unwrap());
+    let planned = TurnHost::Hosted(Box::new(HostedTurnPlan {
+        host: session_host::HostKind::HerdrCore,
         endpoint,
         row: None,
         bootstrap: false,
@@ -416,21 +414,21 @@ fn the_recorded_execution_is_the_verified_evidence_not_the_turns_permission() {
     let refused = |refusal| recorded_execution(&TurnHost::Refused(refusal), true);
     assert_eq!(recorded_execution(&TurnHost::NonTerminal, true), None);
     for gate in [
-        HerdrRefusal::ProviderUnsupported {
+        HostedRefusal::ProviderUnsupported {
             provider: "codex".into(),
         },
-        HerdrRefusal::EndpointNotLocal { node: "n".into() },
-        HerdrRefusal::AdmissionStopped {
+        HostedRefusal::EndpointNotLocal { node: "n".into() },
+        HostedRefusal::AdmissionStopped {
             cause: StopCause::Env,
         },
-        HerdrRefusal::OWriterNotReady,
-        HerdrRefusal::ExecutorNotWired,
+        HostedRefusal::OWriterNotReady,
+        HostedRefusal::ExecutorNotWired,
     ] {
         assert_eq!(refused(gate.clone()), Some(true), "{gate:?}");
     }
     for row in [
-        HerdrRefusal::HostedHerdrUnconfigured { state: None },
-        HerdrRefusal::HostedRowUnreadable { detail: "x".into() },
+        HostedRefusal::HostedUnconfigured { state: None },
+        HostedRefusal::HostedRowUnreadable { detail: "x".into() },
     ] {
         assert_eq!(refused(row.clone()), None, "{row:?}");
     }
@@ -443,11 +441,11 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _hosts = force_hosts(Some("mac-mini"), &[(CHANNEL, "mac-mini")]);
     let _open = force_admission(Admission::new(true, None));
-    let endpoint = HerdrLaunchEndpoint {
+    let endpoint = HostedLaunchEndpoint {
         execution_node: "mac-mini".into(),
         config_key: "mac-mini-endpoint".into(),
-        socket_addr: "/adk/herdr/agentdesk.sock".into(),
-        herdr_session: "agentdesk".into(),
+        socket_addr: "/adk/hosted/agentdesk.sock".into(),
+        session_name: "agentdesk".into(),
     };
     let relay = |endpoint| RecordedStdio {
         logical_channel: CHANNEL,
@@ -469,12 +467,12 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
     let off = ExecutionPlan::select(false, true, Some(relay(endpoint.clone())));
     assert!(matches!(
         judge(off, CHANNEL).await,
-        TurnHost::Refused(HerdrRefusal::ProviderUnsupported { .. })
+        TurnHost::Refused(HostedRefusal::ProviderUnsupported { .. })
     ));
     for channel in [CHANNEL, 8] {
         assert!(matches!(
             for_turn(None, &agy, channel, None).await,
-            TurnHost::Refused(HerdrRefusal::ProviderUnsupported { .. })
+            TurnHost::Refused(HostedRefusal::ProviderUnsupported { .. })
         ));
         assert!(matches!(
             for_observation(None, &agy, channel, None).await,
@@ -485,15 +483,15 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
     let on = |endpoint| ExecutionPlan::select(true, true, Some(relay(endpoint)));
     let mut elsewhere = endpoint.clone();
     elsewhere.socket_addr = "/adk/other.sock".into();
-    let held = HerdrRefusal::RecordedPlanHeld { detail: "endpoint" };
+    let held = HostedRefusal::RecordedPlanHeld { detail: "endpoint" };
     assert_eq!(refusal(judge(on(elsewhere), CHANNEL).await), held);
     assert_eq!(
         refusal(judge(on(endpoint.clone()), 8).await),
-        HerdrRefusal::RecordedPlanHeld { detail: "owner" }
+        HostedRefusal::RecordedPlanHeld { detail: "owner" }
     );
     assert!(matches!(
         refusal(judge(on(endpoint), CHANNEL).await),
-        HerdrRefusal::HostedRowUnreadable { .. }
+        HostedRefusal::HostedRowUnreadable { .. }
     ));
     assert_eq!(recorded_execution(&TurnHost::Refused(held), true), None);
 }
@@ -510,7 +508,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let other = CHANNEL + 1;
-    let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();
+    let rig = session_host::session_fixture_tests::SessionFixture::start();
     let _hosts = session_hosts::force_at_for_test(
         Some("mac-mini"),
         &[(CHANNEL, "mac-mini"), (other, "mac-mini")],
@@ -524,7 +522,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     let agy = ProviderKind::Antigravity;
     let relay = RecordedStdio {
         logical_channel: CHANNEL,
-        endpoint: launch_endpoint(session_hosts::herdr_endpoint(CHANNEL).unwrap()),
+        endpoint: recorded_endpoint(CHANNEL, CHANNEL).unwrap(),
         owner: HostedOwner {
             provider: agy.as_str().into(),
             ..owner(&CHANNEL.to_string())
@@ -541,13 +539,13 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     assert!(plan.recorded.is_some());
     assert!(matches!(
         for_turn(Some(&pool), &agy, CHANNEL, Some(SESSION_KEY)).await,
-        TurnHost::Refused(HerdrRefusal::ProviderUnsupported { .. })
+        TurnHost::Refused(HostedRefusal::ProviderUnsupported { .. })
     ));
     for channel in [CHANNEL, CHANNEL + 3] {
         let mode = ExecutionMode::NonTerminal;
         assert!(matches!(
             for_key(Some(&pool), &agy, channel, Some(SESSION_KEY), mode).await,
-            TurnHost::Refused(HerdrRefusal::ProviderUnsupported { .. })
+            TurnHost::Refused(HostedRefusal::ProviderUnsupported { .. })
         ));
     }
     for legacy in [false, true] {
@@ -561,14 +559,14 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
             assert!(
                 matches!(
                     host,
-                    TurnHost::Refused(HerdrRefusal::RecordedPlanHeld { .. })
+                    TurnHost::Refused(HostedRefusal::RecordedPlanHeld { .. })
                 ),
                 "{host:?}"
             );
             assert_eq!(current_execution_cached(channel), prior);
         }
         let host = for_planned_turn(Some(&pool), &plan, &agy, CHANNEL, Some(SESSION_KEY)).await;
-        assert!(matches!(host, TurnHost::Hosted(herdr) if herdr.row.is_some() == legacy));
+        assert!(matches!(host, TurnHost::Hosted(hosted) if hosted.row.is_some() == legacy));
     }
     drop(enabled);
     let child = CHANNEL + 2;
@@ -576,7 +574,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     let key = "antigravity/discord_0123456789abcdef/mac-mini:AgentDesk-agy-hosted";
     assert!(matches!(
         for_turn(Some(&pool), &agy, child, Some(key)).await,
-        TurnHost::Refused(HerdrRefusal::RecordedPlanHeld { .. })
+        TurnHost::Refused(HostedRefusal::RecordedPlanHeld { .. })
     ));
     assert!(matches!(
         for_turn(None, &agy, child, Some(key)).await,
@@ -584,9 +582,6 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     ));
     let owner = expected_owner(&agy, child, Some(key)).unwrap();
     seed_owned(&pool, key, &owner, bound_for_owner(&owner, rig.socket())).await;
-    rig.show_panes(&["pane-1"]);
-    let at = session_hosts::herdr_endpoint(CHANNEL).unwrap();
-    let _registry = rig.registry_as_on_this_thread(&at.execution_node, &at.key, &at.herdr_session);
     let judge = || for_turn(Some(&pool), &agy, child, Some(key));
     for host in [
         judge().await,
@@ -595,7 +590,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
         assert!(
             matches!(
                 host,
-                TurnHost::Refused(HerdrRefusal::RecordedPlanHeld { .. })
+                TurnHost::Refused(HostedRefusal::RecordedPlanHeld { .. })
             ),
             "{host:?}"
         );
@@ -613,7 +608,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     let _mismatch = force_hosts(Some("mac-mini"), &[(CHANNEL, "mac-book")]);
     assert_eq!(
         refusal(judge().await),
-        HerdrRefusal::HostedHerdrUnconfigured {
+        HostedRefusal::HostedUnconfigured {
             state: Some(HostedState::Bound)
         }
     );
@@ -646,7 +641,7 @@ async fn cold_dispatch_rechecks_the_selected_row_before_start_pg() {
 }
 
 #[tokio::test]
-async fn unnamed_herdr_requests_respect_admission_before_and_after_binding_pg() {
+async fn unnamed_hosted_requests_respect_admission_before_and_after_binding_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -658,7 +653,7 @@ async fn unnamed_herdr_requests_respect_admission_before_and_after_binding_pg() 
         for_key(Some(&pool), &provider, CHANNEL, Some(SESSION_KEY), mode)
     };
     let cold = judge().await;
-    let socket = std::path::Path::new("/adk/herdr/agentdesk.sock");
+    let socket = std::path::Path::new("/adk/hosted/agentdesk.sock");
     seed(
         &pool,
         bound_on_forced_endpoint(CHANNEL, "test-node", socket),
@@ -670,7 +665,7 @@ async fn unnamed_herdr_requests_respect_admission_before_and_after_binding_pg() 
     for host in [cold, bound] {
         assert_eq!(
             refusal(host),
-            HerdrRefusal::AdmissionStopped {
+            HostedRefusal::AdmissionStopped {
                 cause: StopCause::Env
             }
         );
