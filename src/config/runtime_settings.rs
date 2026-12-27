@@ -31,10 +31,6 @@ pub struct RuntimeSettingsConfig {
     pub dispatch_rate_limit_gate_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_rate_limit_gate_danger_pct: Option<u8>,
-    #[serde(skip_serializing, deserialize_with = "ignore_retired")]
-    pub herdr_turn_enabled: (),
-    #[serde(skip_serializing, deserialize_with = "ignore_retired")]
-    pub herdr_codex_turn_enabled: (),
     #[serde(rename = "herdr_cancel_enabled", skip_serializing)]
     pub retired_cancel: Option<bool>,
     #[serde(rename = "herdr_terminate_enabled", skip_serializing)]
