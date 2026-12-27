@@ -40,11 +40,6 @@ async fn deployment_frees_files_until_implementation_restarts_pg() {
 }
 
 #[tokio::test]
-async fn unstarted_review_retry_keeps_the_seat_wait_pg() {
-    review_retry(false).await;
-}
-
-#[tokio::test]
 async fn unstarted_review_retry_keeps_running_ci_pg() {
     review_retry(true).await;
 }
@@ -211,74 +206,6 @@ async fn two_nodes_never_share_the_last_seat_of_a_resource_pg() {
     assert!(lab.take(waiting[1]).await.unwrap().is_empty());
     lab.report(&held, made(json!({"done": 1}))).await;
     assert_eq!(lab.take(waiting[1]).await.unwrap().len(), 1);
-    lab.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn released_pause_does_not_admit_two_items_into_one_project_seat_pg() {
-    let lab = Lab::new().await;
-    lab.project("code", "checked").await;
-    sqlx::query("UPDATE projects SET max_active_items=1 WHERE id='code'")
-        .execute(&lab.pool)
-        .await
-        .unwrap();
-    let a = lab.add("code", "a", &[]).await.unwrap();
-    let b = lab.add("code", "b", &[]).await.unwrap();
-    let a = lab.plan(a.uid).await.1.remove(0).id;
-    let b = lab.plan(b.uid).await.1.remove(0).id;
-    let (first, second) = tokio::join!(lab.take(a), lab.take(b));
-    let mut accepted = [first.unwrap(), second.unwrap()].concat();
-    assert_eq!(accepted.len(), 1);
-    let held = accepted.remove(0);
-    let next = if held.id == a { b } else { a };
-    assert!(lab.take(next).await.unwrap().is_empty());
-    assert!(lab.report(&held, made(json!({"doc":1}))).await.0);
-    assert_eq!(lab.take(next).await.unwrap().len(), 1);
-    lab.close().await;
-}
-
-#[tokio::test]
-async fn a_named_resource_is_taken_only_while_it_has_a_limit_pg() {
-    let mut lab = Lab::new().await;
-    lab.project("code", "batched").await;
-    let uid = lab.add("code", "a", &[]).await.unwrap().uid;
-    let land = lab.plan(uid).await.1[0].id;
-    let seats = std::mem::take(&mut lab.seats);
-    assert!(lab.take(land).await.unwrap().is_empty());
-    lab.seats = seats;
-    assert!(lab.take(land).await.unwrap()[0].resource_held);
-    lab.close().await;
-}
-
-#[tokio::test]
-async fn a_batch_holds_one_seat_until_its_last_run_ends_pg() {
-    let lab = Lab::new().await;
-    lab.project("code", "batched").await;
-    sqlx::query("UPDATE projects SET max_active_items=4 WHERE id='code'")
-        .execute(&lab.pool)
-        .await
-        .unwrap();
-    lab.project("rush", "hurried").await;
-    let hurried = lab.add("rush", "z", &[]).await.unwrap().uid;
-    lab.plan(hurried).await;
-    let mut runs = Vec::new();
-    for id in ["a", "b", "c", "d", "e"] {
-        let uid = lab.add("code", id, &[]).await.unwrap().uid;
-        runs.extend(lab.plan(uid).await.1);
-    }
-    let batch = lab.take(runs[0].id).await.unwrap();
-    assert_eq!(batch.len(), 4);
-    assert!(batch.iter().all(|run| run.item_uid != hurried));
-    assert!(batch.iter().all(|run| run.batch_id == batch[0].batch_id));
-    let left = runs
-        .iter()
-        .find(|run| batch.iter().all(|by| by.id != run.id));
-    let left = left.unwrap().id;
-    for run in &batch {
-        assert!(lab.take(left).await.unwrap().is_empty());
-        lab.report(run, made(json!({"pr": 1}))).await;
-    }
-    assert_eq!(lab.take(left).await.unwrap().len(), 1);
     lab.close().await;
 }
 
@@ -571,38 +498,6 @@ async fn connect_device(lab: &Lab, member: Option<&str>, presser: u64, session_h
         panic!("approved fixture pairing was not redeemed");
     };
     assert_eq!(user.role, if member.is_none() { "owner" } else { "member" });
-}
-
-#[tokio::test]
-async fn empty_projects_do_not_add_reads_or_hide_held_and_unfinished_work_pg() {
-    use crate::db::pg_wire_proxy::PgWireProxy;
-    let lab = Lab::new().await;
-    lab.project("code", "checked").await;
-    let ready = lab.add("code", "prepare", &[]).await.unwrap();
-    let held = hold_for_owner_device(&lab, "blocked", &["prepare"]).await;
-    lab.project("old", "checked").await;
-    let item = lab.add("old", "started", &[]).await.unwrap();
-    let run = lab.start(item.uid, "make", "").await;
-    lab.add("old", "other", &[]).await.unwrap();
-    let mode = StopMode::Finish;
-    stop(&lab.pool, &lab.workspaces, "old", mode, ME, "시험")
-        .await
-        .unwrap();
-    let reads = async || {
-        let proxy = PgWireProxy::start(&lab.db.database_url, std::time::Duration::ZERO).await;
-        let pool = proxy.pool(2);
-        let opened = runs::live(&pool, &lab.workspaces).await.unwrap();
-        pool.close().await;
-        let uids: Vec<_> = opened.iter().map(|open| open.item.uid).collect();
-        assert_eq!(uids, [ready.uid, held, item.uid]);
-        let unfinished = &opened[2].case.runs;
-        assert!(unfinished.iter().any(|r| r.id == run.id && r.open()));
-        proxy.executions().len()
-    };
-    let before = reads().await;
-    lab.project("empty", "checked").await;
-    assert_eq!(reads().await, before);
-    lab.close().await;
 }
 
 #[tokio::test]

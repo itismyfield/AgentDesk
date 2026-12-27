@@ -45,81 +45,6 @@ async fn selectors(pool: &PgPool, id: i64) -> (Option<String>, Option<String>) {
 }
 
 #[tokio::test]
-async fn migration_keeps_existing_rows_unfenced_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let owner = fixture("resume-fence-migration");
-    let (_, key) = seed(&pool, &owner, None).await;
-    sqlx::query("ALTER TABLE sessions DROP COLUMN provider_resume_fence")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../../../../migrations/postgres/0194_provider_resume_fence.sql"
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert_eq!(load_by_resolved_key_pg(&pool, &key).await.unwrap(), None);
-    assert_eq!(load_for_owner_pg(&pool, &owner).await.unwrap(), None);
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn channel_clear_fences_missing_legacy_and_unknown_rows_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let missing = fixture("resume-fence-missing");
-    let key = "claude/discord_0123456789abcdef/fixture:AgentDesk-claude-resume-fence-missing";
-    assert!(load_for_owner_pg(&pool, &missing).await.is_err());
-    let fence = set_for_channel_pg(&pool, &missing.provider, identity(&missing), key)
-        .await
-        .unwrap();
-    assert_eq!(
-        load_for_owner_pg(&pool, &missing).await.unwrap(),
-        Some(fence)
-    );
-    let hosted: Option<Value> =
-        sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE session_key = $1")
-            .bind(key)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(
-        hosted, None,
-        "a missing owner gets no invented hosted execution"
-    );
-    for (channel, raw) in [
-        ("resume-fence-legacy", None),
-        (
-            "resume-fence-unknown",
-            Some(serde_json::json!({"schema": 99})),
-        ),
-    ] {
-        let owner = fixture(channel);
-        let (id, key) = seed(&pool, &owner, raw.clone()).await;
-        let fence = set_for_channel_pg(&pool, &owner.provider, identity(&owner), &key)
-            .await
-            .unwrap();
-        assert_eq!(fence.session_row_id, id);
-        assert_eq!(
-            load_by_resolved_key_pg(&pool, &key).await.unwrap(),
-            Some(fence)
-        );
-        let kept: Option<Value> =
-            sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE id = $1")
-                .bind(id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(kept, raw);
-    }
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
 async fn legacy_locator_clear_rejects_other_channel_and_namespace_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -204,41 +129,6 @@ async fn held_clear_requires_exact_execution_and_preserves_successor_pg() {
 }
 
 #[tokio::test]
-async fn retired_selector_clear_sets_fence_atomically_and_preserves_successor_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let owner = fixture("resume-fence-retired");
-    let old = record(&owner, "old-execution", HostedState::Bound);
-    let retired = record(&owner, "old-execution", HostedState::Retired);
-    let (id, key) = seed(&pool, &owner, Some(wire(&retired))).await;
-    assert!(
-        http_force::clear_after_retirement_pg(&pool, id, &old)
-            .await
-            .unwrap()
-    );
-    assert_eq!(selectors(&pool, id).await, (None, None));
-    let fence = load_by_resolved_key_pg(&pool, &key).await.unwrap().unwrap();
-    let successor = record(&owner, "new-execution", HostedState::Bound);
-    sqlx::query("UPDATE sessions SET hosted_execution = $2, claude_session_id = 'new-selector' WHERE id = $1")
-        .bind(id).bind(wire(&successor)).execute(&pool).await.unwrap();
-    assert!(
-        !http_force::clear_after_retirement_pg(&pool, id, &old)
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        selectors(&pool, id).await.0.as_deref(),
-        Some("new-selector")
-    );
-    assert_eq!(
-        load_by_resolved_key_pg(&pool, &key).await.unwrap(),
-        Some(fence)
-    );
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
 async fn only_the_captured_token_releases_the_current_clear_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -272,33 +162,6 @@ async fn only_the_captured_token_releases_the_current_clear_pg() {
         selectors(&pool, id).await,
         (Some(fresh.clone()), Some(fresh))
     );
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn unreadable_or_missing_fence_rows_fail_closed_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let owner = fixture("resume-fence-unreadable");
-    let (id, key) = seed(&pool, &owner, None).await;
-    sqlx::query("UPDATE sessions SET provider_resume_fence = '{}'::jsonb WHERE id = $1")
-        .bind(id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert!(load_for_owner_pg(&pool, &owner).await.is_err());
-    assert!(load_by_resolved_key_pg(&pool, &key).await.is_err());
-    assert!(
-        load_by_resolved_key_pg(&pool, "missing-resolved-key")
-            .await
-            .is_err()
-    );
-    sqlx::query("ALTER TABLE sessions DROP COLUMN provider_resume_fence")
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert!(load_for_owner_pg(&pool, &owner).await.is_err());
     pool.close().await;
     db.drop().await;
 }

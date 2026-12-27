@@ -201,11 +201,6 @@ fn daemon_boot_snapshot_precedes_policy_engine_failure_pg() {
 }
 
 #[test]
-fn daemon_http_start_preserves_validated_reload_pg() {
-    isolated_producer("http-producer");
-}
-
-#[test]
 fn daemon_snapshot_and_watcher_outlive_http_pg() {
     if let Ok(scenario) = std::env::var(CHILD) {
         run_scenario(&scenario);

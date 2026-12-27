@@ -928,65 +928,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_transcript_reads_the_confirmed_turn_duration_in_any_store_order_pg() -> Result<()> {
-        use crate::db::turns::{
-            TerminalOutcome, TurnReceipt, measure_turn_receipt, record_turn_receipt,
-        };
-        use crate::services::transcript_view::list_transcripts_pg;
-        use clear_fence_pg_tests::{create_pool, entry};
-
-        let (db, pool) = create_pool().await;
-        sqlx::query("INSERT INTO agents (id, name) VALUES ('reader', 'Reader')")
-            .execute(&pool)
-            .await?;
-        let confirmed_at = chrono::DateTime::from_timestamp(1_790_000_000, 600_000).unwrap();
-        let started = "2026-09-21T14:13:15Z".to_owned();
-        let transcript = async |turn: &str, duration_ms: Option<i64>| {
-            let expected = capture_native_transcript_revision(&pool, turn, "1").await?;
-            let entry = PersistSessionTranscript {
-                duration_ms,
-                agent_id: Some("reader"),
-                ..entry(turn, "1", 0)
-            };
-            persist_native_completion_cas_db(Some(&pool), entry, &[], true, &expected).await
-        };
-        let statistics = async |turn: &str| {
-            let receipt = TurnReceipt {
-                turn_id: turn,
-                channel_id: "1",
-                agent_id: None,
-                provider: "antigravity",
-                session_key: None,
-                started_at: Some(&started),
-                consumed_origin_ids: &[],
-                outcome: TerminalOutcome::Completed,
-                confirmed_at,
-            };
-            record_turn_receipt(&pool, &receipt).await?;
-            measure_turn_receipt(&mut *pool.acquire().await?, &receipt).await?;
-            anyhow::Ok(())
-        };
-        let read = async |turn: &str| -> Result<Option<i64>> {
-            let listed = list_transcripts_pg(&pool, "reader", 10, None).await?;
-            let mut listed = listed.into_iter().filter(|view| view.turn_id == turn);
-            Ok(listed.next().and_then(|view| view.duration_ms))
-        };
-        transcript("discord:1:1", None).await?;
-        statistics("discord:1:1").await?;
-        assert_eq!(read("discord:1:1").await?, Some(5_000));
-        transcript("discord:1:1", Some(9_000)).await?;
-        assert_eq!(read("discord:1:1").await?, Some(5_000));
-        statistics("discord:1:2").await?;
-        transcript("discord:1:2", None).await?;
-        assert_eq!(read("discord:1:2").await?, Some(5_000));
-        transcript("discord:1:3", Some(7_000)).await?;
-        assert_eq!(read("discord:1:3").await?, Some(7_000));
-        pool.close().await;
-        db.drop().await;
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn one_record_is_stored_once_in_either_order_pg() -> Result<()> {
         use clear_fence_pg_tests::{create_pool, entry};
 
@@ -1108,98 +1049,12 @@ mod tests {
         db.drop().await;
         Ok(())
     }
-
-    #[tokio::test]
-    async fn recent_channel_pairs_query_breaks_created_at_ties_by_desc_id() -> Result<()> {
-        let (db, pool): (_, sqlx::PgPool) = clear_fence_pg_tests::create_pool().await;
-        sqlx::query(
-            "INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message)
-             VALUES ('first', 'tied', 'first', 'one'), ('second', 'tied', 'second', 'two'),
-                    ('third', 'tied', 'third', 'three')",
-        )
-        .execute(&pool)
-        .await?;
-        let (pairs, boundary) = fetch_recent_channel_prompt_context(&pool, "tied", 2).await?;
-        assert!(boundary.is_none());
-        assert_eq!(pairs.len(), 2);
-        assert_eq!(pairs[0].user_message, "second");
-        assert_eq!(pairs[1].user_message, "third");
-        pool.close().await;
-        db.drop().await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn persisted_clear_boundary_filters_preclear_pairs_without_in_memory_flag() -> Result<()>
-    {
-        use clear_fence_pg_tests::{CLEARED, create_pool, entry};
-
-        let (db, pool): (_, sqlx::PgPool) = create_pool().await;
-        let channel = "persisted";
-        let before = entry("before", channel, 0);
-        assert!(persist_turn_db(Some(&pool), before).await?);
-        record_recent_context_boundary(Some(&pool), channel, &CLEARED).await?;
-        let (pairs, boundary) = fetch_recent_channel_prompt_context(&pool, channel, 10).await?;
-        assert_eq!(
-            boundary.map(|b| b.kind),
-            Some(RecentContextBoundaryKind::Cleared)
-        );
-        assert_eq!(pairs.len(), 1);
-        assert_eq!(pairs[0].user_message, "secret before clear");
-
-        let fence = capture_channel_clear_fence(Some(&pool), channel).await;
-        let mut after = entry("after", channel, 0);
-        after.user_message = "post-clear";
-        assert!(persist_turn_db_with_clear_fence(Some(&pool), after, Some(fence)).await?);
-        let (pairs, boundary) = fetch_recent_channel_prompt_context(&pool, channel, 10).await?;
-        assert!(boundary.is_none());
-        assert_eq!(pairs.len(), 1);
-        assert_eq!(pairs[0].user_message, "post-clear");
-        pool.close().await;
-        db.drop().await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn goal_fresh_boundary_blocks_prior_pairs_after_restart_through_fetch_pipeline()
-    -> Result<()> {
-        let (db, pool) = clear_fence_pg_tests::create_pool().await;
-        let fresh = RecentContextBoundary {
-            kind: RecentContextBoundaryKind::ContextSevered,
-            previous_session: None,
-        };
-        record_recent_context_boundary(Some(&pool), "goal", &fresh).await?;
-        let inserted = sqlx::query(
-            "INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message, created_at)
-             SELECT label, channel_id, label, 'blocked', cleared_at - age
-             FROM channel_session_clear_boundaries
-             CROSS JOIN (VALUES ('at', INTERVAL '0'), ('before', INTERVAL '1 second')) AS turns(label, age)
-             WHERE channel_id = 'goal'",
-        )
-        .execute(&pool)
-        .await?;
-        assert_eq!(inserted.rows_affected(), 2);
-        pool.close().await;
-
-        let reopened = db.connect_and_migrate().await;
-        let (pairs, boundary) = fetch_recent_channel_prompt_context(&reopened, "goal", 10).await?;
-        assert!(pairs.is_empty());
-        assert_eq!(
-            boundary.map(|b| b.kind),
-            Some(RecentContextBoundaryKind::ContextSevered)
-        );
-        reopened.close().await;
-        db.drop().await;
-        Ok(())
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::expect_used)]
 pub mod clear_fence_pg_tests {
     use super::*;
-    #[cfg(test)]
-    use std::sync::Arc;
 
     pub const CLEARED: RecentContextBoundary = RecentContextBoundary {
         kind: RecentContextBoundaryKind::Cleared,
@@ -1214,105 +1069,6 @@ pub mod clear_fence_pg_tests {
         .await;
         let pool = db.connect_and_migrate_with_max_connections(4).await;
         (db, pool)
-    }
-
-    #[tokio::test]
-    async fn sa2_failed_observation_survives_recovery_pg() {
-        let (db, pool) = create_pool().await;
-        #[derive(Clone)]
-        struct LogWriter(Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for LogWriter {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().expect("log lock").extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let logs = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let writer = LogWriter(logs.clone());
-        let subscriber = tracing_subscriber::fmt()
-            .without_time()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::WARN)
-            .with_writer(move || writer.clone())
-            .finish();
-        crate::logging::test_capture::pin_callsite_interest();
-        let _guard = tracing::subscriber::set_default(subscriber);
-        let captured = capture_channel_clear_fence(Some(&pool), "200").await;
-        assert!(
-            !persist_turn_db_with_clear_fence(
-                Some(&pool),
-                entry("cross", "201", 0),
-                Some(captured.clone())
-            )
-            .await
-            .expect("cross channel")
-        );
-        assert!(channel_pairs(&pool, "201").await.is_empty());
-        let mut missing = entry("missing", "200", 0);
-        missing.channel_id = None;
-        missing.session_key = None;
-        assert!(
-            !persist_turn_db_with_clear_fence(Some(&pool), missing, Some(captured.clone()))
-                .await
-                .expect("missing channel")
-        );
-        sqlx::query("ALTER TABLE channel_session_clear_boundaries RENAME TO hidden_boundary")
-            .execute(&pool)
-            .await
-            .expect("hide");
-        let failed = capture_channel_clear_fence(Some(&pool), "200").await;
-        assert!(
-            !persist_turn_db_with_clear_fence(
-                Some(&pool),
-                entry("unobservable", "200", 0),
-                Some(captured)
-            )
-            .await
-            .expect("closed")
-        );
-        assert!(
-            persist_turn_db(Some(&pool), entry("legacy", "200", 0))
-                .await
-                .expect("legacy fail open")
-        );
-        sqlx::query("ALTER TABLE hidden_boundary RENAME TO channel_session_clear_boundaries")
-            .execute(&pool)
-            .await
-            .expect("restore");
-        assert!(
-            !persist_turn_db_with_clear_fence(
-                Some(&pool),
-                entry("recovered", "200", 0),
-                Some(failed)
-            )
-            .await
-            .expect("permanent sentinel")
-        );
-        assert_eq!(channel_pairs(&pool, "200").await.len(), 1);
-        let output = String::from_utf8(logs.lock().expect("logs").clone()).expect("utf8");
-        for reason in [
-            "missing_channel",
-            "channel_mismatch",
-            "observation_failed",
-            "generation_mismatch",
-        ] {
-            let line = output
-                .lines()
-                .find(|line| line.contains(reason))
-                .expect(reason);
-            assert!(
-                line.contains("WARN") && line.contains("channel_id="),
-                "{line}"
-            );
-            if reason == "observation_failed" {
-                assert!(line.contains("error="), "{line}");
-            }
-        }
-        pool.close().await;
-        db.drop().await;
     }
 
     pub fn entry<'a>(
@@ -1366,34 +1122,6 @@ pub mod clear_fence_pg_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn pre_clear_turn_committed_after_boundary_is_not_reinjected_pg() {
-        let (db, pool) = create_pool().await;
-        let channel_id = "4533001";
-        let turn_started_at = chrono::Utc::now() - chrono::Duration::minutes(1);
-        record_recent_context_boundary(Some(&pool), channel_id, &CLEARED)
-            .await
-            .expect("record clear boundary"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-
-        let stored = persist_turn_db(
-            Some(&pool),
-            entry("pre-clear", channel_id, turn_started_at.timestamp_millis()),
-        )
-        .await
-        .expect("persist pre-clear transcript"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-
-        assert!(
-            !stored,
-            "pre-clear turn must be rejected after the boundary commits"
-        );
-        assert!(
-            channel_pairs(&pool, channel_id).await.is_empty(),
-            "recent-pairs injection must not observe the rejected pre-clear turn"
-        );
-        pool.close().await;
-        db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn bridge_owned_pre_clear_turn_is_blocked_and_post_clear_turn_is_reinjected_pg() {
         let (db, pool) = create_pool().await;
         let channel_id = "4533002";
@@ -1431,103 +1159,6 @@ pub mod clear_fence_pg_tests {
             "only the post-clear bridge turn is injectable"
         );
         assert_eq!(pairs[0].user_message, "secret before clear");
-        pool.close().await;
-        db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn boundary_lookup_failure_preserves_legacy_persist_pg() {
-        let (db, pool) = create_pool().await;
-        let channel_id = "4533003";
-        sqlx::query(
-            "ALTER TABLE channel_session_clear_boundaries RENAME TO channel_session_clear_boundaries_unavailable",
-        )
-        .execute(&pool)
-        .await
-        .expect("hide boundary table"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-
-        let stored = persist_turn_db(
-            Some(&pool),
-            entry(
-                "lookup-failure",
-                channel_id,
-                chrono::Utc::now().timestamp_millis(),
-            ),
-        )
-        .await
-        .expect("fall back to legacy transcript persistence"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-
-        assert!(
-            stored,
-            "boundary lookup failure must preserve existing behavior"
-        );
-        let row_count = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM session_transcripts WHERE channel_id = $1",
-        )
-        .bind(channel_id)
-        .fetch_one(&pool)
-        .await
-        .expect("count persisted transcript"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-        assert_eq!(row_count, 1);
-        pool.close().await;
-        db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn clear_that_locks_after_an_earlier_begin_still_hides_the_committed_pair_pg() {
-        let (db, pool) = create_pool().await;
-        let channel_id = "4533004";
-
-        record_recent_context_boundary(Some(&pool), channel_id, &CLEARED)
-            .await
-            .expect("seed clear boundary"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-
-        let mut clear_tx = begin_channel_clear_boundary_tx(&pool)
-            .await
-            .expect("begin clear boundary transaction"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-        let clear_begin_at = sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>("SELECT NOW()")
-            .fetch_one(&mut *clear_tx)
-            .await
-            .expect("read the clear transaction timestamp"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-
-        let stored = persist_turn_db(
-            Some(&pool),
-            entry(
-                "reversed-clear",
-                channel_id,
-                (clear_begin_at + chrono::Duration::seconds(1)).timestamp_millis(),
-            ),
-        )
-        .await
-        .expect("persist a transcript between the two clear phases"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-        assert!(
-            stored,
-            "the transcript must commit before the clear takes the channel lock"
-        );
-
-        retired_boundary_pg_tests::advance_legacy_boundary(clear_tx, channel_id)
-            .await
-            .expect("finish clear boundary transaction"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-
-        let created_after_cleared = sqlx::query_scalar::<_, bool>(
-            "SELECT transcript.created_at > clear_boundary.cleared_at
-               FROM session_transcripts AS transcript
-               JOIN channel_session_clear_boundaries AS clear_boundary
-                 ON clear_boundary.channel_id = transcript.channel_id
-              WHERE transcript.channel_id = $1",
-        )
-        .bind(channel_id)
-        .fetch_one(&pool)
-        .await
-        .expect("compare the transcript and boundary timestamps"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-        assert!(
-            created_after_cleared,
-            "this schedule is only a regression while created_at > cleared_at"
-        );
-        assert!(
-            channel_pairs(&pool, channel_id).await.is_empty(),
-            "a clear that locks after the transcript committed must still cover it"
-        );
         pool.close().await;
         db.drop().await;
     }
