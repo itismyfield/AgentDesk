@@ -371,7 +371,6 @@ async fn cold_claude_boot(channel: u64, binding: ColdBinding) {
     use crate::services::tui_o::writer::{ProducerObservation, ProducerPresence};
     use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
-    let runtime = crate::config::TestRuntimeRootGuard::new();
     let hosts = crate::config::session_hosts::force_for_test(None, &[(channel, "local")]);
     let config = serde_json::from_value(serde_json::json!({
         "server": {},
@@ -562,7 +561,7 @@ async fn cold_claude_boot(channel: u64, binding: ColdBinding) {
             .all(|cursor| cursor.source != old)
     );
     abort(tasks);
-    drop((selected, hosts, runtime));
+    drop((selected, hosts));
 }
 
 #[cfg(unix)]
@@ -595,7 +594,7 @@ fn a_retired_hosted_pending_closes_the_older_own_pane_prefix_at_boot() {
     use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
     const CHANNEL: u64 = 9_299_103;
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let pane = "expired-before-a-second-hosted-execution";
     let prepare = |native| {
         PreparedIncarnation::prepare_at(
@@ -604,16 +603,16 @@ fn a_retired_hosted_pending_closes_the_older_own_pane_prefix_at_boot() {
             Some(CHANNEL),
             Some(native),
             false,
-            Some(root.path().to_owned()),
+            Some(root.clone()),
         )
         .unwrap()
     };
     let (old, next) = (prepare("old"), prepare("next"));
-    let path = root.path().join("old.jsonl");
+    let path = root.join("old.jsonl");
     std::fs::write(&path, b"old file that was already settled").unwrap();
     let source = source_id_for("old", &path).unwrap();
     std::fs::remove_file(path).unwrap();
-    let pending_path = root.path().join("next.jsonl");
+    let pending_path = root.join("next.jsonl");
     let bind = |seq, nonce: &str, old, new| BindingEvent {
         seq,
         channel_id: CHANNEL,

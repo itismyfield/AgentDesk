@@ -57,7 +57,6 @@ fn terminate_exclusion_blocks_write_then_releases_and_wakes_once_pg() {
     let Some((rig, runtime)) = rig_child(name) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     assert_eq!(runtime.block_on(wakes(&rig, false)), (0, 1));
 }
 
@@ -67,13 +66,11 @@ fn clear_postlude_removed_front_is_not_revived_pg() {
     let Some((rig, runtime)) = rig_child(name) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     assert_eq!(runtime.block_on(wakes(&rig, true)), (0, 0));
 }
 
 #[tokio::test]
 async fn claude_retire_withholds_same_nonce_admission_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut owner = owner(&CHANNEL.to_string());
