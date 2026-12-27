@@ -6,6 +6,7 @@ use super::{COMPACT, ProviderKind, SharedData, hosted_settings};
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedState};
 use crate::domain::provider::ProviderCompactionAdapter as Compact;
 use crate::services::claude_tui::input::compact::Outcome;
+use crate::services::discord::turn_presence::supervisor::expect_compact_end;
 use crate::services::session_host::host_decision::HostDecision;
 use crate::services::session_host::hosted_run;
 
@@ -83,7 +84,8 @@ impl Approved {
             };
             let logical = self.record.owner.logical_key.clone();
             let original = std::cell::RefCell::new(self);
-            run.compact(claude, &logical, &|| {
+            let sent_at = std::cell::Cell::new(chrono::Utc::now());
+            let sent = run.compact(claude, &logical, &|| {
                 let mut pinned = original.borrow_mut();
                 let now = runtime
                     .block_on(prepare(&shared, &pinned.provider, channel, &logical))
@@ -94,9 +96,14 @@ impl Approved {
                 if pinned.native.is_none() {
                     pinned.native.clone_from(&now.native);
                 }
+                sent_at.set(chrono::Utc::now());
                 (*pinned == now)
                     .then_some(now.record.state == HostedState::Bound && now.native.is_some())
-            })
+            });
+            if sent == Outcome::Sent {
+                expect_compact_end(channel.get(), sent_at.get());
+            }
+            sent
         })
         .await
         .unwrap_or_else(|error| Outcome::Indeterminate(error.to_string()))
