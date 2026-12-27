@@ -714,12 +714,14 @@ impl ChannelMailboxState {
         let provider = persistence
             .or(self.last_persistence.as_ref())
             .map(|context| &context.provider);
-        crate::services::tui_prompt_dedupe::terminal_sources::terminal(
-            provider,
-            message,
-            Instant::now(),
-        )
-        .is_some()
+        let joined = crate::services::discord::runtime_store::dispatched::joined;
+        match provider {
+            Some(provider) => joined(provider, message),
+            None => crate::domain::provider::provider_catalog()
+                .iter()
+                .filter_map(|entry| entry.kind())
+                .any(|provider| joined(&provider, message)),
+        }
     }
 
     pub(super) fn record_claim(&mut self) {
