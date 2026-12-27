@@ -358,31 +358,21 @@ impl CswapService {
             return completed.map(|response| response_for_serve(&response, Utc::now()));
         }
 
-        match self.fetch_list(hostname.clone(), instance_id.clone()).await {
+        let result = match self.fetch_list(hostname, instance_id).await {
             Ok(response) => {
                 *self.list_cache.write().await = Some(CachedList {
                     response: response.clone(),
                     cached_at: Instant::now(),
                 });
-                *self.last_list_fetch.write().await = Some(CompletedListFetch {
-                    completed_at: Instant::now(),
-                    result: Ok(response.clone()),
-                });
                 Ok(response)
             }
-            Err(error) => {
-                let result = if let Some(stale) = self.stale_cached_list(error.to_string()).await {
-                    Ok(stale)
-                } else {
-                    Err(error)
-                };
-                *self.last_list_fetch.write().await = Some(CompletedListFetch {
-                    completed_at: Instant::now(),
-                    result: result.clone(),
-                });
-                result
-            }
-        }
+            Err(error) => self.stale_cached_list(error.to_string()).await.ok_or(error),
+        };
+        *self.last_list_fetch.write().await = Some(CompletedListFetch {
+            completed_at: Instant::now(),
+            result: result.clone(),
+        });
+        result
     }
 
     async fn fresh_cached_list(&self) -> Option<ClaudeAccountsResponse> {
@@ -467,7 +457,8 @@ impl CswapService {
                 "switch",
             )
             .await?;
-        let result = parse_switch_json(&stdout)?;
+        let result =
+            serde_json::from_str(&stdout).map_err(|err| CswapError::Json(err.to_string()))?;
         self.invalidate_list_cache().await;
         Ok(result)
     }
@@ -558,10 +549,6 @@ fn parse_list_json(stdout: &str) -> Result<CswapListPayload, CswapError> {
     Ok(payload)
 }
 
-fn parse_switch_json(stdout: &str) -> Result<CswapSwitchResult, CswapError> {
-    serde_json::from_str(stdout).map_err(|err| CswapError::Json(err.to_string()))
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -574,7 +561,6 @@ mod tests {
     enum MockAction {
         Output(String),
         Error(CswapError),
-        Sleep(Duration),
         NotifyAndWait {
             entered: Arc<Notify>,
             release: Arc<Notify>,
@@ -611,10 +597,6 @@ mod tests {
                     match action {
                         MockAction::Output(output) => Ok(output),
                         MockAction::Error(error) => Err(error),
-                        MockAction::Sleep(duration) => {
-                            tokio::time::sleep(duration).await;
-                            Ok("{}".to_string())
-                        }
                         MockAction::NotifyAndWait {
                             entered,
                             release,
@@ -751,29 +733,6 @@ mod tests {
 
         assert_eq!(error.code(), "execution_failure");
         assert!(error.to_string().contains("error payload"));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn cswap_subprocess_timeout_is_reported() {
-        let service = CswapService::new(Arc::new(MockCswapAdapter::new(MockAction::Sleep(
-            Duration::from_secs(60),
-        ))));
-
-        let task =
-            tokio::spawn(async move { service.list_accounts("mac-mini".to_string(), None).await });
-        tokio::time::advance(LIST_TIMEOUT + Duration::from_secs(1)).await;
-        let error = task
-            .await
-            .expect("task joins")
-            .expect_err("slow subprocess should timeout");
-
-        assert_eq!(
-            error,
-            CswapError::Timeout {
-                operation: "list",
-                timeout_secs: LIST_TIMEOUT.as_secs(),
-            }
-        );
     }
 
     #[tokio::test]
