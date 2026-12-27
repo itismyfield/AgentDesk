@@ -105,7 +105,7 @@ export function startVoice(
     emit({ type: 'error', stage: 'negotiation', fatal: true, generation: 0 })
     return
   }
-  const bots = new Set<string>()
+  const bots = new Set<string>(), present = new Set<string>()
   let self: string
   let link: AudioLink | undefined
   let audio: ReturnType<typeof connectAudio> | undefined
@@ -243,12 +243,20 @@ export function startVoice(
         enter()
       } else if (packet.t === 'GUILD_CREATE' && packet.d.id === guildId) {
         for (const member of packet.d.members ?? []) if (member.user?.bot) bots.add(member.user.id)
+        for (const state of packet.d.voice_states ?? []) if (state.channel_id === channelId) present.add(state.user_id)
       } else if (packet.t === 'VOICE_SERVER_UPDATE' && packet.d.guild_id === guildId) {
         adapter?.onVoiceServerUpdate(packet.d)
       } else if (packet.t === 'VOICE_STATE_UPDATE' && packet.d.guild_id === guildId) {
         const state = packet.d
         if (state.member?.user?.bot) bots.add(state.user_id)
-        if (state.user_id !== self) return
+        if (state.user_id !== self) {
+          const here = state.channel_id === channelId
+          if (audio && !bots.has(state.user_id) && present.has(state.user_id) !== here)
+            emit({ type: 'participant', generation, userId: state.user_id, present: here })
+          if (here) present.add(state.user_id)
+          else present.delete(state.user_id)
+          return
+        }
         if (leaving && state.channel_id === null) enter()
         else if (!leaving && state.channel_id !== channelId) fail(stage())
         else adapter?.onVoiceStateUpdate(state)
