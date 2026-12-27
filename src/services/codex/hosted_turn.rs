@@ -903,45 +903,7 @@ fn read_reply(
 }
 
 #[cfg(all(test, unix))]
-mod observed_input_tests {
-    use super::*;
-    use crate::services::provider::cancel_token_claude_interrupt::HOSTED_SETTLEMENT_OVERRIDE;
-
-    #[test]
-    fn a_followup_builds_its_turn_start_only_under_settlement() {
-        let owner = HostedOwner {
-            provider: "codex".into(),
-            discord_token_hash: "hash".into(),
-            channel_id: "1".into(),
-            logical_key: "AgentDesk-codex-observed".into(),
-            owner_node: "node".into(),
-            runtime_root: "/tmp".into(),
-        };
-        let mut seen = Vec::new();
-        for settled in [false, true] {
-            HOSTED_SETTLEMENT_OVERRIDE.set(settled);
-            let token = CancelToken::new();
-            token.prepare_hosted_interrupt(ProviderKind::Codex, &owner);
-            let calls = std::cell::RefCell::new(Vec::new());
-            let start = || {
-                calls.borrow_mut().push("start");
-                None
-            };
-            let write = || {
-                calls.borrow_mut().push("write");
-                PlanRun {
-                    run: InputRun::Applied,
-                    composer_mutated: true,
-                    enter_attempted: true,
-                }
-            };
-            assert!(observed_input(Some(&token), "nonce", start, write).is_ok());
-            seen.push(calls.into_inner());
-        }
-        HOSTED_SETTLEMENT_OVERRIDE.set(true);
-        assert_eq!(seen, [vec!["write"], vec!["start", "write"]]);
-    }
-}
+mod observed_input_tests;
 
 #[cfg(test)]
 #[cfg(unix)]

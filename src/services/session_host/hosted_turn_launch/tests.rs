@@ -2190,3 +2190,41 @@ mod recorded_relay {
         planned.admit(create()).unwrap();
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_unstarted_claude_resumes_deliver_the_child_original_once_to_a_fresh_session_pg() {
+    let hc = HostKind::HerdrCore;
+    let rig = Rig::open(hc, ProviderKind::Claude, 7_583_391, Some(7_583_390)).await;
+    rig.answers();
+    rig.turn().unwrap();
+    let prior = rig.conversation();
+    rig.end(hc);
+    let retry = |cancel| {
+        HostedTurn::with_claimed_child_original(
+            rig.channel,
+            || Ok((71, 8)),
+            || rig.turn_with(cancel, None),
+        )
+    };
+    for _ in 0..2 {
+        let cancel = Arc::new(CancelToken::new());
+        let stop = cancel.clone();
+        rig.core(hc).world().on_create = Some(Box::new(move |_| {
+            stop.cancelled.store(true, Ordering::Relaxed);
+        }));
+        assert!(retry(cancel).is_err());
+        let session = rig.record();
+        let launch = execution_context("claude", &session.execution_nonce).unwrap();
+        assert_eq!(launch.expected_native_session_id.as_ref(), Some(&prior));
+        rig.end(hc);
+    }
+    rig.answers();
+    retry(Arc::new(CancelToken::new())).unwrap();
+    assert_ne!(rig.conversation(), prior);
+    let world = rig.core(hc).world();
+    assert_eq!(
+        taken(&world),
+        [(false, 1), (false, 0), (false, 0), (true, 1)]
+    );
+    assert_eq!(world.sessions[3].typed, [PROMPT]);
+}
