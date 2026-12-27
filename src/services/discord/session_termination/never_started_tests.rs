@@ -189,7 +189,24 @@ fn late_start_on(kind: session_host::HostKind, name: &str) {
         let handle = &record.location.as_ref().unwrap().pane_id;
         for _ in 0..2 {
             recover(&node.shared, channel(), claim).await;
-            assert_eq!(host.sessions().unwrap(), std::slice::from_ref(handle));
+            let live = core
+                .world()
+                .sessions
+                .iter()
+                .enumerate()
+                .filter(|(_, session)| {
+                    session.live && (kind != session_host::HostKind::Rex || !session.destroyed)
+                })
+                .map(|(index, _)| match kind {
+                    session_host::HostKind::Rex => format!("session:{index}|block:{index}"),
+                    _ => format!("t{index}"),
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(live, std::slice::from_ref(handle));
+            assert_eq!(
+                host.liveness(session_host::HostSessionRef { kind, name: handle }),
+                session_host::HostLiveness::Live
+            );
             assert_eq!(state(node).await, Some(Pending));
             assert_eq!(kept(node, claim).await, (true, true));
         }

@@ -552,7 +552,10 @@ fn contract_interrupt_and_terminate_liveness() {
 
         core.world().down = true;
         assert_eq!(host.liveness(session), HostLiveness::ProbeError);
-        assert_eq!(host.presence(session), HostPresence::ProbeFailed);
+        assert_eq!(
+            HostPresence::from(host.liveness(session)),
+            HostPresence::ProbeFailed
+        );
         core.world().down = false;
         assert_eq!(host.liveness(session), HostLiveness::Live);
 
