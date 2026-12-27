@@ -164,6 +164,12 @@ pub fn streamed_until(channel: u64, conversation: &str, path: &Path) -> Option<u
         .to
 }
 
+pub fn handed_over_at(channel: u64, conversation: &str, path: &Path, read: u64) -> Option<u64> {
+    let ended = streamed_until(channel, conversation, path)?;
+    let length = path.metadata().ok()?.len();
+    (read <= ended && ended <= length).then_some(ended)
+}
+
 pub fn started_streaming(conversation: &str, path: &Path) -> bool {
     let choices = choices();
     let mut ranges = choices.ranges.values().flatten();

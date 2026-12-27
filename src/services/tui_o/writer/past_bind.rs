@@ -21,7 +21,15 @@ pub(super) fn unread_before(
     })
 }
 
-pub(super) fn first_boundary(cause: BindingCause, parented: bool, unread: bool) -> Boundary {
+pub(super) fn first_boundary(
+    cause: BindingCause,
+    parented: bool,
+    unread: bool,
+    handed_over: Option<u64>,
+) -> Boundary {
+    if let Some(from) = handed_over {
+        return Boundary::Owed { from };
+    }
     match (cause, parented) {
         _ if unread => Boundary::Pending {
             candidates: vec![0],

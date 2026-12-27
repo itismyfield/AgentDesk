@@ -11,6 +11,7 @@ use crate::services::tui_o::writer::input_facts::native::{
     Observation, Registration, exact_hashes,
 };
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
+use crate::services::tui_o::writer::test_support::switched_over_with_session;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -622,15 +623,35 @@ fn anchored_answers(h: &Harness) -> Vec<(String, Option<u64>)> {
         .collect()
 }
 
-async fn official_round_trips(channel: u64, provider: ShadowProvider) {
+#[derive(Clone, Copy, PartialEq)]
+enum Began {
+    OnScreen,
+    Officially,
+    OfficiallyAfterClear,
+}
+
+async fn official_round_trips(channel: u64, provider: ShadowProvider, began: Began) {
     const FIRST: u64 = 1_585_470_000_000_000_001;
-    let (h, path, source) = switched_over_on(channel, b"");
-    h.gate.acquired();
     let bindings = Arc::new(FakeBindings::new());
-    let target = BindingTarget::Source(source.clone());
-    let mut startup = bound(1, None, target, BindingCause::Startup, None);
-    (startup.channel_id, startup.provider) = (channel, provider);
-    bindings.commit(startup);
+    let bind = |seq, old: Option<&SourceId>, new: &SourceId, cause| {
+        let mut event = bound(seq, old, BindingTarget::Source(new.clone()), cause, None);
+        (event.channel_id, event.provider) = (channel, provider);
+        bindings.commit(event);
+    };
+    let (h, cleared) = match began {
+        Began::OnScreen | Began::Officially => {
+            (Harness::build_channel(channel, |_| Vec::new()), None)
+        }
+        Began::OfficiallyAfterClear => {
+            let (h, _, cleared) = switched_over_with_session(channel, "s0", b"");
+            bind(1, None, &cleared, BindingCause::Startup);
+            (h, Some(cleared))
+        }
+    };
+    h.gate.acquired();
+    let path = h._runtime.path().join("conversation.jsonl");
+    std::fs::write(&path, b"").unwrap();
+    let source = source_id_for("s1", &path).unwrap();
     if provider == ShadowProvider::Codex {
         let meta = json!({"type": "session_meta", "payload": {"id": "s1"}});
         append(&path, &line(meta));
@@ -639,6 +660,29 @@ async fn official_round_trips(channel: u64, provider: ShadowProvider) {
     let inputs = Arc::new(Inputs::default());
     let (stop, task) = spawn_bound(h.writer(), provider, bindings.clone(), &inputs);
     let (mut ranges, mut sent) = (Vec::<Range>::new(), Vec::new());
+    if began == Began::OnScreen {
+        bind(1, None, &source, BindingCause::Startup);
+    } else {
+        append(&path, &turn(provider, "official-0", true));
+        ranges.push(Range {
+            conversation: source.session_id.clone(),
+            file: Some(path.canonicalize().unwrap()),
+            from: 0,
+            to: Some(end()),
+        });
+        install_ranges(channel, ranges.clone());
+        if provider == ShadowProvider::Codex {
+            let applied = json!({"type": "thread_settings_applied", "thread_settings": {}});
+            append(
+                &path,
+                &line(json!({"type": "event_msg", "payload": applied})),
+            );
+        }
+        let seq = 1 + u64::from(cleared.is_some());
+        bind(seq, cleared.as_ref(), &source, BindingCause::Resume);
+    }
+    polls(5).await;
+    assert_eq!(h.alarms.taken(), [], "before any input");
     for round in 0..3 {
         if round > 0 {
             ranges.push(Range {
@@ -690,16 +734,34 @@ async fn official_round_trips(channel: u64, provider: ShadowProvider) {
     assert_eq!(*inputs.finished.lock().unwrap(), released);
     assert_eq!(anchored_answers(&h), answers);
     assert_eq!(*inputs.direct_runs.lock().unwrap(), []);
+    assert_eq!(h.alarms.taken(), []);
     halt(stop, task).await;
     install_ranges(channel, Vec::new());
 }
 
 #[tokio::test(start_paused = true)]
 async fn claude_inputs_after_each_return_from_the_official_mode_close_their_own_turn() {
-    official_round_trips(88340001, ShadowProvider::Claude).await;
+    official_round_trips(88340001, ShadowProvider::Claude, Began::OnScreen).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn codex_inputs_after_each_return_from_the_official_mode_close_their_own_turn() {
-    official_round_trips(88340002, ShadowProvider::Codex).await;
+    official_round_trips(88340002, ShadowProvider::Codex, Began::OnScreen).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn claude_conversation_begun_officially_answers_on_screen() {
+    official_round_trips(88340003, ShadowProvider::Claude, Began::Officially).await;
+    official_round_trips(
+        88340004,
+        ShadowProvider::Claude,
+        Began::OfficiallyAfterClear,
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn codex_conversation_begun_officially_answers_on_screen() {
+    official_round_trips(88340005, ShadowProvider::Codex, Began::Officially).await;
+    official_round_trips(88340006, ShadowProvider::Codex, Began::OfficiallyAfterClear).await;
 }
