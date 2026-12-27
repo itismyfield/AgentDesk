@@ -4375,6 +4375,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
     use super::*;
     use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
     use crate::services::claude_tui::activity;
+    use crate::services::discord::admin_host_guard::tests::start_writer_session;
     use crate::services::discord::make_shared_data_for_tests_with_storage as make;
     use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
     use crate::services::discord::turn_stop::codex_stop_delivery::{HostedDelivery, HostedStop};
@@ -4406,6 +4407,10 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         ToolRunning,
         ToolDone,
         Compacted,
+        Question,
+        Permission,
+        BackgroundPermission,
+        OtherQuestion,
         AfterCompact,
         AfterCompactThread,
     }
@@ -4413,7 +4418,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
     #[test]
     fn slash_stop_reaches_the_codex_input_sent_during_compaction_once_pg() {
         check_stops(
-            109720,
+            109730,
             &[
                 (Rex, Codex, Reply::AfterCompact),
                 (HerdrCore, Codex, Reply::AfterCompactThread),
@@ -4434,6 +4439,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 (Rex, Claude, Thread),
                 (Rex, Codex, Several),
                 (HerdrCore, Codex, Several),
+                (HerdrCore, Codex, Thread),
                 (Rex, Claude, Ended),
                 (HerdrCore, Claude, Blocked),
             ],
@@ -4467,6 +4473,20 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 (HerdrCore, Claude, ToolRunning),
                 (Rex, Claude, ToolDone),
                 (Rex, Claude, Compacted),
+            ],
+        );
+    }
+
+    #[test]
+    fn slash_stop_reaches_a_restarted_claude_turn_waiting_for_an_answer_pg() {
+        use Reply::*;
+        check_stops(
+            109720,
+            &[
+                (HerdrCore, Claude, Question),
+                (HerdrCore, Claude, Permission),
+                (HerdrCore, Claude, BackgroundPermission),
+                (HerdrCore, Claude, OtherQuestion),
             ],
         );
     }
@@ -4511,7 +4531,13 @@ pub(in crate::services::discord) mod restarted_stop_tests {
             } else {
                 (hosts, None)
             };
-            let status = if matches!(reply, Reply::Blocked) {
+            let asked = match reply {
+                Reply::Question | Reply::OtherQuestion => Some(("AskUserQuestion", json!({}))),
+                Reply::Permission => Some(("Bash", json!({}))),
+                Reply::BackgroundPermission => Some(("Bash", json!({"run_in_background":true}))),
+                _ => None,
+            };
+            let status = if asked.is_some() || matches!(reply, Reply::Blocked) {
                 "blocked"
             } else {
                 "working"
@@ -4528,14 +4554,12 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 Reply::First => 1,
                 _ => 4,
             };
+            runtime.block_on(record_reply(&before, &case, dir, &record, count));
             let compact = matches!(reply, Reply::AfterCompact | Reply::AfterCompactThread);
-            let shared = if compact {
+            if compact {
                 runtime.block_on(input_during_compact(&before, &case, dir, &record));
-                before
-            } else {
-                runtime.block_on(record_reply(&before, &case, dir, &record, count));
-                runtime.block_on(stored.restart(before))
-            };
+            }
+            let shared = runtime.block_on(stored.restart(before));
             activity::forget_for_tests(&case.owner.logical_key);
             if matches!(reply, Reply::Direct | Reply::Ended | Reply::Retired) {
                 case.append_claude_row(json!({"type":"system","subtype":"turn_duration"}));
@@ -4570,7 +4594,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 "message":{"role":"user","content":"This session is being continued"}}));
                 case.append_claude_row(part(9));
             }
-            if matches!(reply, Reply::Direct) {
+            if matches!(reply, Reply::Direct | Reply::OtherQuestion) {
                 case.append_claude_row(json!({"type":"user","uuid":"other","sessionId":"parent",
                 "timestamp":chrono::Utc::now(),"message":{"role":"user","content":"private direct input"}}));
                 case.append_claude_row(part(9));
@@ -4579,6 +4603,11 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                     &case.owner.logical_key,
                     chrono::Duration::seconds(8),
                 );
+            }
+            if let Some((name, input)) = asked {
+                case.append_claude_row(json!({"type":"assistant","sessionId":"parent",
+                "timestamp":chrono::Utc::now(),"message":{"role":"assistant","stop_reason":"tool_use",
+                "content":[{"type":"tool_use","id":"asked","name":name,"input":input}]}}));
             }
             let (logs, _capture) = capture_stop_events();
             let (stop, _) = runtime.block_on(begin_slash_stop(&shared, provider, case.channel));
@@ -4605,11 +4634,11 @@ pub(in crate::services::discord) mod restarted_stop_tests {
             let events = logs.lock().unwrap();
             let keys = core.world().sessions[0].keys.clone();
             let ok = match reply {
-                Reply::Direct | Reply::Blocked => {
-                    let reason = if matches!(reply, Reply::Direct) {
-                        "foreign_prompt"
-                    } else {
+                Reply::Direct | Reply::OtherQuestion | Reply::Blocked => {
+                    let reason = if matches!(reply, Reply::Blocked) {
                         "foreground"
+                    } else {
+                        "foreign_prompt"
                     };
                     matches!(stop, CommandStop::HostRefused)
                         && keys.is_empty()
@@ -4682,6 +4711,12 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         let (id, key) = reserve_receipt(shared, channel, channel + 2, &source, &frame, false).await;
         r3_keyed(shared, channel, &id, &key).await;
         case.append_claude_row(json!({"type":"compacted","payload":{"turn_id":"turn-a"}}));
+        for row in codex_reply("turn-a", "done", "final_answer") {
+            case.append_claude_row(row);
+        }
+        let owner = active_owner(shared, channel).await;
+        let f = receipt_fixture(&owner, &id, &dir.join("next-frames.json")).await;
+        let mut capture = SupplyCapture::new(&f, &dir.join("next-writer"), true);
         case.next_codex_turn()();
         for row in codex_input("turn-b", &frame).into_iter().chain(codex_reply(
             "turn-b",
@@ -4690,9 +4725,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         )) {
             case.append_claude_row(row);
         }
-        let owner = active_owner(shared, channel).await;
-        let f = receipt_fixture(&owner, &id, &dir.join("frames.json")).await;
-        let mut capture = SupplyCapture::new(&f, &dir.join("writer"), true);
+        native_poll(&mut capture, shared).await;
         native_poll(&mut capture, shared).await;
         assert!(!owned_receipts(&owner, &id).await.is_empty());
     }
@@ -4710,15 +4743,15 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         r3_keyed(shared, channel, &id, &key).await;
         let owner = active_owner(shared, channel).await;
         let f = receipt_fixture(&owner, &id, &dir.join("frames.json")).await;
-        let nonce = &f.ticket.owning_episode.as_ref().unwrap().turn_nonce;
-        sqlx::query(
-            "UPDATE sessions SET status='turn_active', active_turn_nonce=$2 WHERE channel_id=$1",
-        )
-        .bind(channel.to_string())
-        .bind(nonce)
-        .execute(shared.pg_pool.as_ref().unwrap())
-        .await
-        .unwrap();
+        let mut run = b2b_context(channel, channel + 1);
+        run.turn_nonce = Some(f.ticket.owning_episode.as_ref().unwrap().turn_nonce.clone());
+        run.session_key =
+            sqlx::query_scalar("SELECT session_key FROM sessions WHERE channel_id=$1")
+                .bind(channel.to_string())
+                .fetch_one(shared.pg_pool.as_ref().unwrap())
+                .await
+                .unwrap();
+        start_writer_session(shared, &run).await;
         if case.provider == Codex {
             for row in codex_input("turn-a", "go") {
                 case.append_claude_row(row);

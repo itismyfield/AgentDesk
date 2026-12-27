@@ -22,7 +22,7 @@ use crate::services::provider::cancel_token_claude_interrupt::{
 };
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::hosted_run::{self, HostedRun};
-use crate::services::session_host::{self, HostMutation};
+use crate::services::session_host::{self, HostMutation, Osc7501State};
 use crate::services::turn_orchestrator::native_settlement::{
     NativeControlKind, NativeControlResult,
 };
@@ -217,7 +217,12 @@ pub(super) async fn stop_restarted(
             }
             let turn = match &identity {
                 TurnIdentity::Claude(turn) => {
-                    let now = activity::observe_restarted_stop(&logical, target.working());
+                    let seen = target.reported();
+                    let now = activity::observe_restarted_stop(
+                        &logical,
+                        seen == Some(Osc7501State::Working),
+                        seen == Some(Osc7501State::Blocked),
+                    );
                     if !turn.still_current() {
                         return Err(Refused("identity"));
                     }
@@ -268,7 +273,7 @@ pub(super) async fn stop_restarted(
                 if now.opener.as_ref() != Some(row)
                     || input.source.path != path
                     || input.source.ino != source.ino
-                    || !target.working()
+                    || target.reported() != Some(Osc7501State::Working)
                 {
                     return Err(Refused("foreign_prompt"));
                 }
