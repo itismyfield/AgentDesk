@@ -4,8 +4,8 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use super::identity::{ProcessIdentity, ProcessIdentityProbe};
 use super::reaping::output_within;
-use super::{ProcessIdentity, kill_pid_tree_if_identity_matches};
 
 pub(crate) const RUN_ENV: &str = "AGENTDESK_ACP_RUN";
 
@@ -54,14 +54,16 @@ pub(crate) fn end_orphaned_tool_shells(run: uuid::Uuid) -> io::Result<()> {
     let tool = |line: &&str| line.contains("/shell-snapshots/snapshot-");
     for shell in processes.lines().filter(tool).filter_map(pid) {
         let identity = ProcessIdentity::capture(shell);
-        let in_session = |pid: &&u32| unsafe { libc::getsid(**pid as i32) } == shell as i32;
+        let (group, session) = (shell as i32, shell as i32);
+        let in_session = |pid: &&u32| unsafe { libc::getsid(**pid as i32) } == session;
         let members = parents.keys().filter(in_session).map(u32::to_string);
         let members = members.collect::<Vec<_>>().join(",");
         let env = listed(&[with_env, "-o", "args=", "-p", &members]).unwrap_or_default();
         let has = |entry: String| env.split_whitespace().any(|word| word == entry);
         let orphaned = |cli| env.contains(" CLAUDE_PID=") && !has(format!("CLAUDE_PID={cli}"));
-        if has(format!("{RUN_ENV}={run}")) && parents.get(&shell).is_some_and(orphaned) {
-            kill_pid_tree_if_identity_matches(shell, identity);
+        let ours = has(format!("{RUN_ENV}={run}")) && parents.get(&shell).is_some_and(orphaned);
+        if ours && identity.probe(shell) == ProcessIdentityProbe::Same {
+            OwnedGroup { group, session }.end()?;
         }
     }
     Ok(())
@@ -81,16 +83,14 @@ impl OwnedGroup {
         }
     }
 
-    pub(crate) fn end(&self, run: uuid::Uuid) -> io::Result<bool> {
+    pub(crate) fn end(&self) -> io::Result<bool> {
         for signal in [libc::SIGTERM, libc::SIGKILL] {
-            end_orphaned_tool_shells(run)?;
             if !self.runs()? {
                 return Ok(true);
             }
             unsafe { libc::kill(-self.group, signal) };
             std::thread::sleep(Duration::from_secs(1));
         }
-        end_orphaned_tool_shells(run)?;
         self.runs().map(|runs| !runs)
     }
 

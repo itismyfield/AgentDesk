@@ -342,7 +342,9 @@ pub(in crate::services::agy_acp) fn ended(
         child => {
             let group: crate::services::process::tree::OwnedGroup =
                 serde_json::from_reader(child?)?;
-            return group.end(run);
+            crate::services::process::tree::end_orphaned_tool_shells(run)?;
+            let ended = group.end()?;
+            return crate::services::process::tree::end_orphaned_tool_shells(run).map(|()| ended);
         }
     }
     Ok(!accepted)

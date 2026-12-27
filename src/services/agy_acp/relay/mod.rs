@@ -709,15 +709,14 @@ async fn reap(
     } else {
         group.signal_orphans(false)?
     };
-    let forced = remaining && {
+    if remaining {
         sleep_until(deadline).await;
-        group.signal_orphans(true)?
-    };
-    let gone = vanished(|| group.has_orphans()).await?;
-    if forced {
-        end_orphaned_tools().await;
+        if group.signal_orphans(true)? {
+            vanished(|| group.has_orphans()).await?;
+            end_orphaned_tools().await;
+        }
     }
-    Ok((status, gone))
+    Ok((status, vanished(|| group.has_orphans()).await?))
 }
 
 #[cfg(unix)]
