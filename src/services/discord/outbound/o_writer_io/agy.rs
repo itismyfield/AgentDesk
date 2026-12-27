@@ -1147,6 +1147,13 @@ mod tests {
                     )
                     .await
                     .unwrap();
+                if id == stopped {
+                    let known = discord::runtime_store::dispatched::read(
+                        &projection.0.provider,
+                        ChannelId::new(steered),
+                    );
+                    assert!(known.contains(&steered) && !known.contains(&id));
+                }
                 let (receipt, assistant, events): (
                     String,
                     Option<String>,
@@ -1208,6 +1215,12 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn late_injected_steer_blocks_thread_reentry_pg() {
+        codex_steers_pg("retry").await;
+    }
+
+    #[cfg(unix)]
     async fn codex_steers_pg(answer: &str) {
         use crate::db::test_postgres_db::TestPostgresDb;
         use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
@@ -1228,7 +1241,8 @@ mod tests {
             id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
             case "$line" in
                 *'"initialize"'*) reply='{"agentInfo":{"name":"@agentclientprotocol/codex-acp"}}';;
-                *_session/steering*) [ "$1" = late ] && { steer=$id; continue; }
+                *fixture/inject*) id=$steer; steer=; reply='{"outcome":"injected"}';;
+                *_session/steering*) [ "$1" != joined ] && { steer=$id; continue; }
                     reply='{"outcome":"injected"}';;
                 *session/prompt*) prompt=$id; continue;;
                 *) [ -n "$steer" ] && printf '{"jsonrpc":"2.0","id":%s,"result":{"outcome":"promptRequired"}}\n' "$steer"
@@ -1353,30 +1367,66 @@ mod tests {
         let gateway = crate::services::tui_o::ownership::gate("codex").acquired();
         let _seat = steering_tests::seat(&mut controller, &dir, &header, key, gateway).await;
         let sent = match answer {
-            "late" => &[first][..],
+            "late" | "retry" => &[first][..],
             _ => &[first, second],
         };
         for &message in sent {
             let seat = active(channel.get()).unwrap();
-            let admit = |act: &mut dyn FnMut()| {
-                act();
-                true
+            let offer = |id| {
+                seat.offer(
+                    &pool,
+                    &shared.token_hash,
+                    id,
+                    same.clone(),
+                    |act| {
+                        act();
+                        true
+                    },
+                    discord::runtime_store::dispatched::record_joined,
+                )
             };
-            let offer = seat.offer(
-                &pool,
-                &shared.token_hash,
-                message,
-                same.clone(),
-                admit,
-                discord::runtime_store::dispatched::record_joined,
-            );
-            let held = SteeringOffer::Held;
-            let expected = if answer == "late" {
-                held
+            if answer == "retry" {
+                use discord::runtime_store::dispatched;
+                let id = MessageId::new(message);
+                assert_eq!(offer(opening).await, SteeringOffer::Joined);
+                assert!(!dispatched::joined(
+                    &shared.provider,
+                    MessageId::new(opening)
+                ));
+                assert_eq!(offer(message).await, SteeringOffer::Held);
+                assert!(!dispatched::joined(&shared.provider, id));
+                let inject = (json!("inject"), "inject".to_owned());
+                send(&mut controller, inject, None, ("fixture/inject", json!({}))).await;
+                poll_within(
+                    async || match offer(message).await {
+                        SteeringOffer::Joined => Ok(()),
+                        SteeringOffer::Held => Err("waiting for late injection".into()),
+                        SteeringOffer::Queue => panic!("accepted input was returned"),
+                    },
+                    WAIT_CAP,
+                    "late steering accepted",
+                )
+                .await
+                .unwrap();
+                assert!(dispatched::joined(&shared.provider, id));
+                assert!(
+                    !discord::mailbox_try_start_turn(
+                        &shared,
+                        ChannelId::new(message),
+                        Arc::new(CancelToken::new()),
+                        UserId::new(200),
+                        id
+                    )
+                    .await
+                );
             } else {
-                SteeringOffer::Joined
-            };
-            assert_eq!(offer.await, expected);
+                let expected = if answer == "late" {
+                    SteeringOffer::Held
+                } else {
+                    SteeringOffer::Joined
+                };
+                assert_eq!(offer(message).await, expected);
+            }
         }
         let finish = (json!("finish"), "finish".to_owned());
         send(&mut controller, finish, None, ("fixture/finish", json!({}))).await;
@@ -1399,6 +1449,10 @@ mod tests {
             let found = projection.steering(&prompt).await.unwrap();
             (found.joined, found.refused, found.unread)
         };
+        if answer == "retry" {
+            pool.close().await;
+            return db.drop().await;
+        }
         if answer == "late" {
             let fault = async |next| {
                 let set = mailbox.v2_request(move |slot| {
