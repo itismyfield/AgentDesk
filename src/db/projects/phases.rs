@@ -31,7 +31,7 @@ macro_rules! listed {
                              WHEN 'item_released' THEN 'needs' WHEN 'deployment' THEN 'deploy'
                              WHEN 'decision' THEN 'approval' ELSE 'hold' END
                          WHEN w.waiting->>'reason' = 'agent_question' THEN 'review'
-                         WHEN c.reason IN ('lane_full','agent_runs_full') THEN 'seat'
+                         WHEN c.reason = 'agent_runs_full' THEN 'seat'
                          ELSE c.reason
                      END AS pause,
                      CASE WHEN c.reason IS NOT NULL THEN jsonb_build_object(
@@ -63,7 +63,6 @@ macro_rules! listed {
                              WHEN 'stuck' THEN '이어서 할 일을 찾지 못했어요'
                              WHEN 'unknown' THEN '실행이 살아 있는지 확인하지 못했어요'
                              WHEN 'seat' THEN '시작할 자리가 나기를 기다려요'
-                             WHEN 'lane_full' THEN '시작할 자리가 나기를 기다려요'
                              WHEN 'agent_runs_full' THEN '시작할 자리가 나기를 기다려요'
                              ELSE '이어서 할 차례를 기다려요' END) END AS pending
                  FROM project_items i JOIN projects p ON p.id = i.project_id

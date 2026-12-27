@@ -192,12 +192,9 @@ async fn registered_tools_receive_the_assigned_branch_and_close_policy_pg() {
         let created = world.site.done("POST", "/projects/code/items", body).await;
         let uid = created["item"]["uid"].as_str().unwrap();
         assert_eq!(world.steps("code", id).await, world::PASSED);
-        let lane = world.called(&format!("lane-{id}"), 1).await;
         let land = world.called(&format!("land-{id}"), 1).await;
-        let assigned = &lane[0]["assignment"]["branch"];
         let item = &land[0]["runs"][0]["item"];
-        assert_eq!(assigned, &json!(format!("project/{id}-{}", &uid[..8])));
-        assert_eq!(&item["branch"], assigned);
+        assert_eq!(item["branch"], format!("project/{id}-{}", &uid[..8]));
         assert_eq!(item["closes_issue"].as_bool(), Some(closes_issue));
     }
     world.close(server).await;
@@ -294,59 +291,52 @@ async fn landing_requires_measurements_from_the_registered_verifier_pg() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn paused_build_node_keeps_commit_lanes_unclaimed_and_runs_other_stages_pg() {
+async fn a_paused_node_leaves_its_tools_unclaimed_and_runs_other_stages_pg() {
     let mut world = world::World::with(|source| {
         source["projects"]["paused_build_nodes"] = json!(["here"]);
         source["workspaces"]["lab"]["pause_safe_tools"] = json!(["check"]);
     })
     .await;
     let server = world.serve(world::SOON);
-    world.answers("lane-build", &world::built());
-    world
-        .shaped("paused", world::headless(), world::commits)
-        .await;
+    world.project("paused", world::headless()).await;
     world.add("paused", "build", "초안").await;
     let waits = |runs: &Value| runs[0]["stage_id"] == "make" && runs[0]["state"] == "reserved";
     world.until("/project-runs", "runs", waits).await;
-    for (project, writer) in [("talk", world::thread()), ("probe", world::headless())] {
-        let checked = |body: &mut Value| {
-            let stages = body["pipeline"]["stages"].as_array_mut();
-            stages.unwrap().truncate(2);
-        };
-        world.shaped(project, writer, checked).await;
-        world.add(project, project, "초안").await;
-        if project == "talk" {
-            let turn = world.turn().await;
-            world.write(&turn).await;
-        }
-        let steps = world.steps(project, project).await;
-        assert_eq!(steps, ["make passed", "check passed"]);
-    }
-    assert!(world.calls("lane-build").is_empty());
+    let checked = |body: &mut Value| {
+        let stages = body["pipeline"]["stages"].as_array_mut();
+        stages.unwrap().truncate(2);
+    };
+    world.shaped("talk", world::thread(), checked).await;
+    world.add("talk", "talk", "초안").await;
+    let turn = world.turn().await;
+    world.write(&turn).await;
+    let steps = world.steps("talk", "talk").await;
+    assert_eq!(steps, ["make passed", "check passed"]);
+    assert!(world.calls("write-build").is_empty());
 
     let mut config = (*world.site.config).clone();
     config.projects.paused_build_nodes.clear();
     crate::config_live_reload::install(config);
     assert_eq!(world.steps("paused", "build").await, world::PASSED);
-    world.called("lane-build", 1).await;
+    world.called("write-build", 1).await;
     world.close(server).await;
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_paused_make_frees_project_and_lane_seats_in_the_same_tick_pg() {
+async fn a_paused_tool_frees_the_project_seat_in_the_same_tick_pg() {
     use crate::db::projects::runs;
     use crate::services::project_engine::Engine;
     let world = world::World::with(|source| {
         source["projects"]["paused_build_nodes"] = json!(["here"]);
-        source["workspaces"]["lab"]["pause_safe_tools"] = json!(["check"]);
+        source["workspaces"]["lab"]["pause_safe_tools"] = json!(["write"]);
     })
     .await;
     world.shaped("code", world::headless(), |body| {
         body["project"]["max_active_items"] = json!(1);
         body["pipeline"]["stages"] = json!([
-            {"id":"design","name":"설계","run":{"agent":"writer","brief":"설계한다"},"outputs":{"doc":"data"},"optional":true},
-            {"id":"make","name":"구현","needs":["design"],"run":{"agent":"writer","brief":"만든다"},"outputs":{"doc":"data","commit":"commit"}},
+            {"id":"design","name":"설계","run":world::headless(),"outputs":{"doc":"data"},"optional":true},
+            {"id":"make","name":"구현","needs":["design"],"run":{"tool":"ship"},"outputs":{"doc":"data"}},
             {"id":"package","name":"등록 도구","needs":["design"],"run":{"tool":"land"},"outputs":{"main":"data"}}
         ]);
     }).await;
@@ -441,7 +431,7 @@ async fn a_paused_make_frees_project_and_lane_seats_in_the_same_tick_pg() {
 }
 
 #[cfg(unix)]
-async fn overbooked_after_pause(role: Value) -> (world::World, Config) {
+async fn overbooked_after_pause() -> (world::World, Config) {
     use crate::db::projects::runs;
     let world = world::World::with(|source| {
         source["projects"]["paused_build_nodes"] = json!(["here"]);
@@ -449,7 +439,7 @@ async fn overbooked_after_pause(role: Value) -> (world::World, Config) {
     })
     .await;
     world
-        .shaped("code", role, |body| {
+        .shaped("code", world::thread(), |body| {
             body["project"]["max_active_items"] = json!(1);
             body["pipeline"]["stages"] = json!([
                 {"id": "design", "name": "설계", "optional": true,
@@ -526,74 +516,8 @@ fn observes(body: &mut Value) {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_capped_reservation_leaves_the_idle_lane_to_other_projects_pg() {
-    let (world, config) = overbooked_after_pause(world::headless()).await;
-    let second = item_runs(&world, "code", "second").await;
-    let aged = "UPDATE stage_runs SET reserved_at=NOW()-INTERVAL '11 minutes' WHERE id=$1";
-    world.sql(aged, &second[0]).await;
-    world.shaped("probe", world::headless(), observes).await;
-    world.add("probe", "p1", "초안").await;
-    let engine = tick_engine(&world, None);
-    engine.tick(&config).await.unwrap();
-    let probe = item_runs(&world, "probe", "p1").await;
-    assert_eq!(probe.len(), 1);
-    assert_eq!(probe[0]["state"], "reserved");
-    engine.tick(&config).await.unwrap();
-    let second = world.site.get("/projects/code/items/second").await["item"].clone();
-    let waits = second["status_reason"]["waiting"].as_array();
-    assert!(!waits.is_some_and(|by| by.iter().any(|by| by["reason"] == "no_node")));
-    world.site.close().await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn unconsumed_reservations_over_the_project_cap_hold_no_extra_lane_pg() {
-    let world = world::World::with(|source| {
-        source["projects"]["paused_build_nodes"] = json!(["mac", "wsl"]);
-        source["projects"]["resources"]["lane"] = json!(2);
-        source["workspaces"]["lab"]["nodes"] = json!(["mac", "wsl"]);
-    })
-    .await;
-    let mut config = (*world.site.config).clone();
-    config.cluster.enabled = true;
-    sqlx::query("INSERT INTO worker_nodes (instance_id, last_heartbeat_at) VALUES ('mac', NOW())")
-        .execute(&world.site.pool)
-        .await
-        .unwrap();
-    world
-        .shaped("code", world::headless(), |body| {
-            body["project"]["max_active_items"] = json!(1);
-            observes(body);
-            world::commits(body);
-        })
-        .await;
-    let engine = tick_engine(&world, None);
-    for id in ["first", "second"] {
-        world.add("code", id, "초안").await;
-        engine.tick(&config).await.unwrap();
-        assert_eq!(item_runs(&world, "code", id).await[0]["state"], "reserved");
-    }
-
-    config
-        .projects
-        .paused_build_nodes
-        .retain(|node| node == "mac");
-    world.shaped("probe", world::headless(), observes).await;
-    for id in ["p1", "p2"] {
-        world.add("probe", id, "초안").await;
-    }
-    engine.tick(&config).await.unwrap();
-    let mut held = item_runs(&world, "probe", "p1").await;
-    held.extend(item_runs(&world, "probe", "p2").await);
-    assert_eq!(held.len(), 1);
-    assert_eq!(held[0]["state"], "reserved");
-    world.site.close().await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
 async fn a_capped_thread_reservation_leaves_its_slot_to_the_next_project_pg() {
-    let (world, config) = overbooked_after_pause(world::thread()).await;
+    let (world, config) = overbooked_after_pause().await;
     world.shaped("probe", world::thread(), observes).await;
     world.add("probe", "p1", "초안").await;
     let mut roomy = config.clone();
@@ -605,72 +529,18 @@ async fn a_capped_thread_reservation_leaves_its_slot_to_the_next_project_pg() {
         "reserved"
     );
     let live = tick_engine(&world, Some(world.bots()));
+    let aged = "UPDATE stage_runs SET reserved_at=NOW()-INTERVAL '11 minutes' WHERE id=$1";
+    let second = item_runs(&world, "code", "second").await;
+    world.sql(aged, &second[0]).await;
+    live.tick(&config).await.unwrap();
     live.tick(&config).await.unwrap();
     let second = item_runs(&world, "code", "second").await;
     assert_eq!(second[0]["state"], "reserved");
+    assert_ne!(second[0]["evidence"]["idle"], true);
     assert_eq!(
         item_runs(&world, "probe", "p1").await[0]["state"],
         "started"
     );
-    world.site.close().await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn an_unrelated_paused_node_does_not_hide_an_active_workspaces_lane_pg() {
-    use crate::services::project_engine::Engine;
-    let world = world::World::with(|source| {
-        source["projects"]["paused_build_nodes"] = json!(["other-node"]);
-        source["projects"]["resources"]["lane_alt"] = json!(1);
-        source["workspaces"]["lab"]["nodes"] = json!(["active-node"]);
-        source["workspaces"]["lab"]["tools"]["lane"]["lane"] = json!(["claude", "codex"]);
-        let mut alt = source["workspaces"]["lab"]["tools"]["lane"].clone();
-        alt["resource"] = json!("lane_alt");
-        source["workspaces"]["lab"]["tools"]["lane_alt"] = alt;
-    })
-    .await;
-    let pool = &world.site.pool;
-    let mut config = (*world.site.config).clone();
-    config.cluster.enabled = true;
-    sqlx::query(
-        "INSERT INTO worker_nodes (instance_id, last_heartbeat_at) VALUES ('active-node', NOW())",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
-    let engine = Engine {
-        close_decision: crate::services::discord::decisions::project::conclude,
-        pool: pool.clone(),
-        node: "active-node".to_owned(),
-        bots: None,
-    };
-    world
-        .shaped("build", world::headless(), world::commits)
-        .await;
-    world.add("build", "b1", "초안").await;
-    engine.tick(&config).await.unwrap();
-    let build = world.site.get("/projects/build/items/b1").await["item"].clone();
-    let first = world.runs(&build).await;
-    assert_eq!(first[0]["state"], "reserved");
-    assert_eq!(first[0]["executor"]["lane"], "lane");
-
-    world
-        .shaped(
-            "review",
-            json!({"lane":"lane","provider":"codex"}),
-            |body| {
-                body["pipeline"]["roles"]["writer"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({"lane":"lane_alt","provider":"codex"}));
-            },
-        )
-        .await;
-    world.add("review", "r1", "초안").await;
-    engine.tick(&config).await.unwrap();
-    let review = world.site.get("/projects/review/items/r1").await["item"].clone();
-    let reserved = world.runs(&review).await;
-    assert_eq!(reserved[0]["executor"]["lane"], "lane_alt");
     world.site.close().await;
 }
 
@@ -691,9 +561,9 @@ async fn rules_turned_on_mid_run_still_collect_started_runs_pg() {
     world
         .shaped("code", world::headless(), world::commits)
         .await;
-    world.answers("lane-ship", &world::built());
+    world.answers("write-ship", &world::built());
     world.answers("land-ship", &world::pending(json!("merging")));
-    world.answers("lane-live", &world::pending(json!({"session": "live"})));
+    world.answers("write-live", &world::pending(json!({"session": "live"})));
     let path = "/projects/code/items";
     world.site.done("POST", path, measured("ship")).await;
     let landing = reached("land", "state", "started");
@@ -706,7 +576,7 @@ async fn rules_turned_on_mid_run_still_collect_started_runs_pg() {
     config.projects.paused_build_nodes.insert("here".to_owned());
     crate::config_live_reload::install(config);
     world.lift("land-ship.answer");
-    world.answers("lane-live", &world::built());
+    world.answers("write-live", &world::built());
     let landed = reached("land", "outcome", "passed");
     world.until("/project-runs", "runs", landed).await;
     let made = |runs: &Value| {
@@ -800,7 +670,7 @@ async fn a_landing_that_never_started_still_obeys_the_pause_and_the_rules_pg() {
     let mut config = (*world.site.config).clone();
     config.projects.paused_build_nodes.insert("here".to_owned());
     let lab = config.workspaces.get_mut("lab").unwrap();
-    lab.pause_safe_tools.insert("check".to_owned());
+    lab.pause_safe_tools = ["check", "write"].map(str::to_owned).into();
     crate::config_live_reload::install(config);
     let checked = |body: &mut Value| {
         let stages = body["pipeline"]["stages"].as_array_mut();
@@ -1231,12 +1101,7 @@ async fn a_refused_save_leaves_the_revision_pg() {
             .collect()
     };
     let mut expected = vec![String::new()];
-    expected.extend(
-        tools
-            .iter()
-            .filter(|(_, t)| t.lane.is_empty())
-            .map(|(id, _)| id.clone()),
-    );
+    expected.extend(tools.keys().cloned());
     assert_eq!(values(&options["actions"]), expected);
     for action in &actions[1..] {
         let tool = &tools[action["value"].as_str().unwrap()];
@@ -1245,7 +1110,7 @@ async fn a_refused_save_leaves_the_revision_pg() {
         assert!(action.get("argv").is_none());
     }
     assert_eq!(values(&options["roles"]), ["judge"]);
-    assert_eq!(options["roles"][0]["models"][0]["provider"], "Codex");
+    assert_eq!(options["roles"][0]["models"][0]["provider"], "Claude");
     assert_eq!(values(&options["stages"]), ["make", "check", "ship"]);
     assert_eq!(values(&options["operators"]), ["==", "<=", ">="]);
     for (first, need, at, detail) in [
@@ -1311,43 +1176,87 @@ async fn a_refused_save_leaves_the_revision_pg() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_replaced_model_stays_offered_while_its_lane_is_registered_pg() {
-    let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let _live = crate::config_live_reload::test_live_guard(lock);
-    let mut source = serde_yaml::from_str(FIXTURE).unwrap();
-    world::also_codex(&mut source);
-    let site = Site::of(&source).await;
-    let (lane, thread) = (world::headless(), world::thread());
-    let unused = json!({"lane": "lane", "provider": "claude", "model": "opus"});
-    let mut definition = pipeline("reviewed");
-    definition["roles"]["judge"] = json!([lane, thread]);
-    definition["roles"]["judge"][0]["level"] = json!("top");
-    let project = json!({"id": "doc", "workspace_id": "lab", "name": "문서"});
-    let body = json!({"project": project, "pipeline": definition});
-    site.done("POST", "/projects", body).await;
-    let path = "/projects/doc/pipeline";
-    definition["roles"]["judge"] = json!([world::codex(), world::codex()]);
-    let save = json!({"definition": definition, "expected_revision": 1, "reason": "교체"});
-    site.done("PUT", path, save).await;
-    let models = async || site.get(path).await["options"]["roles"][0]["models"].take();
-    let offers = |models: &Value, by: &Value| {
-        let mut listed = models.as_array().unwrap().iter();
-        listed.any(|model| model["by"] == *by)
+async fn a_code_role_offers_saved_threads_and_their_known_models_pg() {
+    let world = world::World::open().await;
+    world.channels(json!({"codex": "4343"})).await;
+    world.shaped("code", world::thread(), world::commits).await;
+    let path = "/projects/code/pipeline";
+    let offered = async |role: &str| -> Vec<Value> {
+        let shown = world.site.get(path).await;
+        let mut roles = shown["options"]["roles"].as_array().unwrap().iter();
+        let role = roles.find(|by| by["value"] == role).unwrap();
+        let models = role["models"].as_array().unwrap().iter();
+        models.map(|model| model["by"].clone()).collect()
     };
-    let listed = models().await;
-    for by in [&lane, &thread, &unused, &world::codex()] {
-        assert!(offers(&listed, by), "{by} is not in {listed}");
+    let plain = json!({"agent": "lab-agent", "provider": "codex"});
+    assert!(offered("writer").await.contains(&plain));
+    let mut definition = world.site.get(path).await["pipeline"]["definition"].take();
+    definition["roles"]["writer"] = json!([world::codex()]);
+    definition["roles"]["triage"] = json!([world::thread()]);
+    let save = json!({"definition": definition, "expected_revision": 1, "reason": "교체"});
+    world.site.done("PUT", path, save.clone()).await;
+    let models = offered("writer").await;
+    let known = json!({"agent": "lab-agent", "provider": "claude", "model": "opus"});
+    for by in [world::thread(), known, world::codex()] {
+        assert!(models.contains(&by), "{by} in {models:?}");
     }
+    let models = offered("triage").await;
+    assert!(models.contains(&plain), "{models:?}");
+    for by in models {
+        let mut save = save.clone();
+        save["definition"]["roles"]["triage"] = json!([by]);
+        save["expected_revision"] = json!(2);
+        save["dry_run"] = json!(true);
+        world.site.done("PUT", path, save).await;
+    }
+    world.site.close().await;
+}
 
-    let mut config = (*site.config).clone();
-    let lab = config.workspaces.get_mut("lab").unwrap();
-    lab.tools.get_mut("lane").unwrap().lane = vec!["codex".to_owned()];
-    crate::config_live_reload::install(config);
-    let listed = models().await;
-    for (by, offered) in [(&lane, false), (&unused, false), (&thread, true)] {
-        assert_eq!(offers(&listed, by), offered, "{by} in {listed}");
+#[cfg(unix)]
+#[tokio::test]
+async fn an_item_done_by_a_lane_waits_until_it_is_repinned_to_threads_pg() {
+    let mut world = world::World::open().await;
+    let server = world.serve(world::SOON);
+    world.project("code", world::thread()).await;
+    world.pass("code", "old").await;
+    let lane = json!({"type": "agent", "lane": "lane_mac", "provider": "codex"});
+    let stored = [
+        "UPDATE stage_runs SET executor = $1 WHERE stage_id = 'make'",
+        "UPDATE project_pipeline_revisions
+         SET definition = jsonb_set(definition, '{roles,writer}', jsonb_build_array($1 - 'type'))",
+    ];
+    for stored in stored {
+        let stored = sqlx::query(stored).bind(&lane);
+        stored.execute(&world.site.pool).await.unwrap();
     }
-    site.close().await;
+    let item = "/projects/code/items/old";
+    let redo = json!({"action": "redo", "stage": "make", "key": "", "reason": "다시"});
+    let again = format!("{item}/actions");
+    world.site.done("POST", &again, redo).await;
+    let waiting = world.waits("code", "old", "no_candidate").await;
+    assert_eq!(
+        world.runs(&waiting).await[0]["executor"]["lane"],
+        "lane_mac"
+    );
+    assert!(world.quiet());
+
+    let path = "/projects/code/pipeline";
+    let mut shown = world.site.get(path).await;
+    let offered = shown["options"]["roles"][0]["models"][0]["by"].take();
+    assert_eq!(offered, world::thread());
+    let mut changed = shown["pipeline"]["definition"].take();
+    changed["pipeline"] = json!("threads");
+    let mut save = json!({"definition": changed, "expected_revision": 1, "reason": "교체"});
+    let refused = world.site.send("PUT", path, save.clone()).await;
+    refused.refused(422, "pipeline_invalid");
+    save["definition"]["roles"]["writer"] = json!([offered]);
+    world.site.done("PUT", path, save).await;
+    let why = json!({"reason": "스레드로 잇는다"});
+    world.site.done("POST", &format!("{item}/repin"), why).await;
+    let turn = world.turn().await;
+    world.write(&turn).await;
+    world.status("code", "old", "done").await;
+    world.close(server).await;
 }
 
 #[tokio::test]

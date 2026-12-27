@@ -67,11 +67,11 @@ export function changeWork(s: Stage, action: Action, options: PipelineOptions): 
   return next;
 }
 
-export const modelKey = (by: Candidate) => [by.agent, by.lane, by.provider, by.model, by.effort].join("/");
+export const modelKey = (by: Candidate) => [by.agent, by.provider, by.model, by.effort].join("/");
 
 export function changeModel(def: Definition, role: string, index: number, chosen: Candidate): Definition {
   const list = def.roles![role].map((c, i) => i !== index ? c : {
-    ...c, agent: chosen.agent, lane: chosen.lane, provider: chosen.provider, model: chosen.model, effort: chosen.effort,
+    ...c, agent: chosen.agent, lane: undefined, provider: chosen.provider, model: chosen.model, effort: chosen.effort,
   });
   return { ...def, roles: { ...def.roles, [role]: list } };
 }

@@ -31,12 +31,7 @@ impl Case {
         let report = report.map_err(|error| Refusal::new("malformed", error.to_string()))?;
         run.handle = report.handle.clone().or(run.handle);
         run.cost_usd = report.cost_usd.filter(|usd| *usd >= 0.0).or(run.cost_usd);
-        let lane_session = run.agent().is_some_and(|by| by.lane.is_some())
-            && run
-                .handle
-                .as_ref()
-                .is_some_and(|handle| handle["session"].is_string());
-        if report.started != Some(false) || lane_session {
+        if report.started != Some(false) {
             run.started_at = run.started_at.or(Some(self.now));
         }
         let skip = report.measures.get("skip") == Some(&Value::Bool(true));
@@ -117,7 +112,6 @@ impl Case {
     }
 
     fn defer(&self, run: &mut Run, report: &Report) -> Option<Outcome> {
-        let lane = run.agent().is_some_and(|by| by.lane.is_some());
         let stopping = run.evidence["cancel"] == true;
         let wait = report.check_after_s.filter(|by| !stopping || *by < CHECK_S);
         let wait = Duration::seconds(wait.unwrap_or(CHECK_S).into());
@@ -125,12 +119,8 @@ impl Case {
         if report.started == Some(false) {
             run.resource_held = false;
             run.batch_id = None;
-            if lane && run.started_at.is_some() {
-                run.state = State::Started;
-            }
-            let leaves = lane || run.evidence["released"] == true;
-            let idle = run.started_at.is_none() || lane && report.limited;
-            return (leaves && !(lane && stopping) && idle).then_some(Outcome::NotStarted);
+            let idle = run.started_at.is_none() && run.evidence["released"] == true;
+            return idle.then_some(Outcome::NotStarted);
         }
         run.state = State::Started;
         None
@@ -342,12 +332,8 @@ impl Case {
         let mut cancel = Vec::new();
         for index in 0..self.runs.len() {
             let run = &self.runs[index];
-            let uncertain_lane = (run.state == State::Unknown || run.evidence["cancel"] == true)
-                && run.agent().is_some_and(|by| by.lane.is_some());
-            let deferred = run.check_after.is_some()
-                && !run.resource_held
-                && !uncertain_lane
-                && !run.external_action();
+            let deferred =
+                run.check_after.is_some() && !run.resource_held && !run.external_action();
             if !run.open() {
                 continue;
             } else if run.executor == Executor::Decision || deferred {

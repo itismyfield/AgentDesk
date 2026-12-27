@@ -49,6 +49,19 @@ pub(super) fn past<'a>(
     case.runs.iter().filter(earlier)
 }
 
+pub(super) fn commit(run: &Run) -> Option<&str> {
+    let drafts = run.outputs.iter().flatten();
+    let mut made = drafts.flat_map(|draft| draft.outputs.values());
+    made.find(|by| by.kind == OutputKind::Commit)
+        .map(|by| &*by.hash)
+}
+
+pub(super) fn base<'a>(case: &'a Case, run: &'a Run) -> Option<&'a str> {
+    let given = |id| case.runs.iter().find(|by| by.id == id).and_then(commit);
+    let own = past(case, run).rev().find_map(commit);
+    own.or_else(|| run.input.refs.iter().find_map(|by| given(by.run_id)))
+}
+
 pub(super) fn feedback(case: &Case, run: &Run) -> Vec<Value> {
     let judged = |old: &&Run| old.worked() && !old.ended(Outcome::Errored);
     let mut rounds = past(case, run).rev().filter(judged);

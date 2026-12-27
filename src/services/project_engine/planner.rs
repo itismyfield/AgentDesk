@@ -18,7 +18,6 @@ use crate::db::projects::{self, Control, Project, StopMode, evals};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
 use crate::domain::pipeline::{Candidate, Executor, Outcome, Owner, Run, Stage, State};
-use crate::domain::provider::ProviderKind;
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::discord::internal_api;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
@@ -144,8 +143,7 @@ impl Room {
             && run.handle.is_none()
             && run.check_after.is_none()
             && !run.resource_held
-            && !threaded(run)
-            && pause_restricted(run, Some(&open.case.definition), Some(workspace))
+            && pause_restricted(run, Some(workspace))
     }
 
     fn add(&mut self, config: &Config, open: &Open, reserved: impl IntoIterator<Item = Run>) {
@@ -192,38 +190,18 @@ impl Room {
         if asked.is_some_and(|asked| *asked != json!(by)) {
             return Err("not_asked");
         }
-        let limits = &config.projects;
         let makes = stage.role() == Some(role) && stage.judges().is_none();
         let code = stage.role() == Some(role) && open.case.definition.code_stage(stage);
-        let claude_lane = by.lane.is_some() && by.provider == ProviderKind::Claude.as_str();
-        let routed = claude_lane || code && by.agent.is_some();
-        self.provider(&by.provider, routed, makes && !claude_lane)?;
+        self.provider(&by.provider, code, makes)?;
         let judged = stage.gate(role, by);
         let judged = judged.filter(|_| !open.case.definition.judges_commit(stage, role));
         if asked.is_none() && judged.is_some_and(|key| !self.trusted.contains(&key)) {
             return Err("judge_not_evaluated");
         }
-        let held = |run: &&Run| {
-            !self.parked(run)
-                && (by.lane.is_none()
-                    || run.resource_held
-                    || run.state == State::Reserved
-                    || run.check_after.is_none())
-        };
-        let taken = self.open.iter().filter(held);
-        if let Some(lane) = &by.lane {
-            let tool = open.case.tools.get(lane);
-            let name = tool.and_then(|by| by.resource.as_ref());
-            let used = taken.clone().filter(|run| run.resource.as_ref() == name);
-            let seats = name.and_then(|name| limits.resources.get(name));
-            if seats.is_some_and(|seats| used.count() >= *seats as usize) {
-                return Err("lane_full");
-            }
-        } else {
-            let threads = taken.clone().filter(|run| working(run) && threaded(run));
-            if threads.count() + self.reviews >= limits.max_agent_runs as usize {
-                return Err("agent_runs_full");
-            }
+        let taken = self.open.iter().filter(|run| !self.parked(run));
+        let threads = taken.clone().filter(|run| working(run) && threaded(run));
+        if threads.count() + self.reviews >= config.projects.max_agent_runs as usize {
+            return Err("agent_runs_full");
         }
         Ok(taken.filter(|run| run.agent() == Some(by)).count())
     }
@@ -377,8 +355,8 @@ impl Engine {
         }
         let slots = (&mut room.slots, room.danger);
         match run.agent() {
-            Some(by) if by.lane.is_none() => self.tend_thread(config, open, run, by, slots).await,
-            _ => Ok(()),
+            Some(by) => self.tend_thread(config, open, run, by, slots).await,
+            None => Ok(()),
         }
     }
 
