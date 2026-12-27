@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -12,22 +12,8 @@ use uuid::Uuid;
 use super::error::{ProjectError, Result};
 use super::events::{Place, record};
 use super::{Project, claim_issue, conflict, find, invalid, lock, missing, named, pipelines};
-use crate::domain::pipeline::{Criterion, ItemStatus, Spec};
+use crate::domain::pipeline::{Condition, Criterion, ItemInput, ItemStatus, Priority, Spec};
 use crate::utils::dag::{self, DagError};
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectItemPriority"))]
-pub enum Priority {
-    #[serde(rename = "0")]
-    Now,
-    #[serde(rename = "0'")]
-    Next,
-    #[serde(rename = "1")]
-    Normal,
-    #[serde(rename = "2")]
-    Later,
-}
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
@@ -57,26 +43,8 @@ pub struct Item {
     pub board_stage: String,
     #[serde(skip_serializing)]
     #[cfg_attr(feature = "dashboard-ts", ts(skip))]
-    pub hold_condition: Option<super::waiting::Condition>,
+    pub hold_condition: Option<Condition>,
     pub revision: i64,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ItemInput {
-    pub id: String,
-    pub title: String,
-    pub body: String,
-    pub acceptance: Vec<Criterion>,
-    pub input: Map<String, Value>,
-    pub skip: Vec<String>,
-    pub repo: Option<String>,
-    pub issue_number: Option<i64>,
-    pub closes_issue: bool,
-    pub priority: Option<Priority>,
-    pub roi: Option<i16>,
-    pub level: Option<String>,
-    pub depends_on: Vec<String>,
 }
 
 impl Item {

@@ -8,18 +8,15 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::{
-    Asked as Queried, Author, Body, Patch, Reason, Scope, cursor_position, database_unavailable,
-    default_limit, error, explained, json_result, next_cursor, page_limit, revalidated,
-    strict_body, strict_query,
+    Asked as Queried, Author, Body, Patch, Reason, Scope, cursor_position, default_limit, error,
+    explained, json_result, next_cursor, page_limit, revalidated, strict_body, strict_query,
 };
-use crate::db::projects::board::{self, ItemFilter, ProjectItemCard, Sources};
-use crate::db::projects::control::{self, Action};
-use crate::db::projects::items::{self, ItemInput};
-use crate::db::projects::missing;
-use crate::db::projects::moving::{self, Move};
+use crate::db::projects::board::{self, ProjectItemCard, Sources};
+use crate::db::projects::control;
+use crate::db::projects::items;
+use crate::db::projects::moving;
 use crate::db::projects::runs::{self, Asked};
-use crate::db::projects::waiting::Hold;
-use crate::domain::pipeline::Run;
+use crate::domain::pipeline::{Action, Hold, ItemInput, ItemVersion, Move, Moved, Run};
 use crate::error::AppResult;
 
 #[derive(Serialize)]
@@ -40,7 +37,7 @@ pub struct ProjectItemResponse {
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProjectItemMoveResponse {
-    moved: moving::Moved,
+    moved: Moved,
 }
 
 #[derive(Serialize)]
@@ -80,17 +77,18 @@ pub async fn list(
     let limit = page_limit(query.limit)?;
     let within = json!([id, query.board_stage, query.waiting]);
     let before = cursor_position(&within, query.cursor.as_deref())?;
-    let by = ItemFilter {
-        id: None,
-        board_stage: query.board_stage.as_deref(),
-        waiting: query.waiting,
-    };
     let mut tx = scope.snapshot().await?;
-    let sources = board::sources(&mut tx, &id, scope.sync_minutes()).await;
-    let sources = sources.map_err(database_unavailable)?;
-    let sources = sources.ok_or_else(|| error(missing("project", &id)))?;
-    let page = board::items(&mut tx, &id, by, before, query.limit + 1).await;
-    let mut rows = page.map_err(database_unavailable)?;
+    let (mut rows, sources) = board::item_page(
+        &mut tx,
+        &id,
+        query.board_stage.as_deref(),
+        query.waiting,
+        before,
+        query.limit + 1,
+        scope.sync_minutes(),
+    )
+    .await
+    .map_err(error)?;
     let next_cursor = next_cursor(&mut rows, limit, &within, |row| json!(row.0));
     let page = ProjectItemListResponse {
         items: rows.into_iter().map(|row| row.1).collect(),
@@ -101,19 +99,9 @@ pub async fn list(
 }
 
 async fn read(scope: &Scope, conn: &mut PgConnection, id: &str, item: &str) -> AppResult<Value> {
-    let views = runs::views(conn, id, Some(item), &scope.config.workspaces).await;
-    let mut view = json!(views.map_err(error)?.remove(0));
-    let by = ItemFilter {
-        id: Some(item),
-        ..ItemFilter::default()
-    };
-    let cards = board::items(conn, id, by, None, 1).await;
-    let card = cards.map_err(database_unavailable)?.pop();
-    let (_, card) = card.ok_or_else(|| error(missing("item", item)))?;
-    if let (Value::Object(view), Value::Object(card)) = (&mut view, json!(card)) {
-        view.extend(card);
-    }
-    Ok(view)
+    board::item_detail(conn, id, item, &scope.config.workspaces)
+        .await
+        .map_err(error)
 }
 
 async fn view(scope: &Scope, id: &str, item: &str) -> AppResult<Value> {
@@ -218,7 +206,7 @@ pub async fn repin(
 
 #[derive(Deserialize)]
 pub struct ItemAction {
-    expected: Option<control::ItemVersion>,
+    expected: Option<ItemVersion>,
     #[serde(flatten)]
     action: Action,
 }
