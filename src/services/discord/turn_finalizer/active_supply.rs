@@ -54,15 +54,26 @@ fn launching(state: Option<HostedState>, no_ended: bool) -> bool {
 
 pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEvents>) -> NativePort {
     NativePort {
-        inner: Arc::new(Port::new(channel, shared, bindings)),
+        inner: Arc::new(Port {
+            channel,
+            shared,
+            bindings,
+            provider_row: Default::default(),
+            mark_retry: Default::default(),
+        }),
     }
 }
 
 fn logged_port(shared: Arc<SharedData>, channel: u64) -> Option<Port> {
     use crate::services::tui_o::{shadow::ShadowProvider, writer::binding::ChannelBindingLog};
     let provider = ShadowProvider::parse(shared.provider.as_str())?;
-    let bindings = Arc::new(ChannelBindingLog::new(channel, provider));
-    Some(Port::new(channel, shared, bindings))
+    Some(Port {
+        channel,
+        shared,
+        bindings: Arc::new(ChannelBindingLog::new(channel, provider)),
+        provider_row: Default::default(),
+        mark_retry: Default::default(),
+    })
 }
 
 pub fn resume_at_boot(shared: Arc<SharedData>, channel: u64) {
@@ -97,16 +108,6 @@ struct Port {
 }
 
 impl Port {
-    fn new(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEvents>) -> Self {
-        Self {
-            channel,
-            shared,
-            bindings,
-            provider_row: Default::default(),
-            mark_retry: Default::default(),
-        }
-    }
-
     fn current_notice_registrations(
         &self,
         origin: &NoticeOrigin,
