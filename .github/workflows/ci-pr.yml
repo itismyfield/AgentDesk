@@ -1333,7 +1333,7 @@ jobs:
           mapfile -t ids < scripts/ci/pg15_required_runtime_ids.txt
           ((${#ids[@]} > 0))
           for id in "${ids[@]}"; do
-            cargo nextest run --archive-file "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" --extract-to "$RUNNER_TEMP/nextest-pg15" --extract-overwrite --no-tests fail -E "binary_id(=adk-runtime) & test(=$id)"
+            cargo nextest run --archive-file "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" --no-tests fail -E "binary_id(=adk-runtime) & test(=$id)"
           done
 
       - name: Stop PostgreSQL service
