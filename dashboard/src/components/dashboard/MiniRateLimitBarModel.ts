@@ -1,3 +1,5 @@
+import type { RateLimitBucket, RateLimitProviderPayload } from "../../api/generated/dashboardResponses";
+
 export type RateLimitLevel = "normal" | "warning" | "danger";
 
 export interface RLBucket {
@@ -18,23 +20,8 @@ export interface RLProvider {
   reason: string | null;
 }
 
-export interface RawRLBucket {
-  name: string;
-  limit: number;
-  used: number | null;
-  remaining: number | null;
-  reset: number | null;
-  utilization?: number | null;
-}
-
-export interface RawRLProvider {
-  provider: string;
-  profile_id?: string;
-  buckets: RawRLBucket[];
-  stale: boolean;
-  unsupported?: boolean;
-  reason?: string | null;
-}
+export type RawRLProvider = Pick<RateLimitProviderPayload, "provider" | "buckets" | "stale">
+  & Partial<Pick<RateLimitProviderPayload, "profile_id" | "unsupported" | "reason">>;
 
 interface TransformRLOptions {
   nowMs?: number;
@@ -70,7 +57,7 @@ function classifyRateLimitLevel(utilization: number | null): RateLimitLevel {
   return "normal";
 }
 
-function normalizeBucketUtilization(bucket: RawRLBucket): number | null {
+function normalizeBucketUtilization(bucket: RateLimitBucket): number | null {
   if (
     typeof bucket.utilization === "number" &&
     Number.isFinite(bucket.utilization) &&
