@@ -380,7 +380,7 @@ pub fn session_cancel_enabled() -> bool {
         static LOGGED: AtomicBool = AtomicBool::new(false);
         if !LOGGED.swap(true, Ordering::Relaxed) {
             tracing::warn!(
-                event = "herdr_stop_settlement_unavailable",
+                event = "hosted_stop_settlement_unavailable",
                 "hosted stop settlement not available; Escape disabled"
             );
         }
