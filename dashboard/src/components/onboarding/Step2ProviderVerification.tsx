@@ -4,22 +4,18 @@ import { Cap, type DotTone } from "../common/KitPrimitives";
 import type { ProviderBotEntry, ProviderStatus } from "../onboardingDraft";
 import { providerCliName } from "./providerConfig";
 import { EngineSection, type EngineSetup } from "./EngineSetup";
-import { STATUS_LIST, StatusRow, StepIntro } from "./OnboardingWizardSections";
+import { actionRow, btnPrimary, btnSecondary, stepBox, STATUS_LIST, StatusRow, StepIntro } from "./OnboardingWizardSections";
 
 type Tr = (ko: string, en: string) => string;
 
 interface Step2ProviderVerificationProps {
-  actionRow: string;
-  btnPrimary: string;
-  btnSecondary: string;
   checkingProviders: boolean;
-  engineSetup?: EngineSetup;
+  engineSetup?: EngineSetup | null;
   providerBots: ProviderBotEntry[];
   goToStep: (step: number) => void;
   onCheckProviders: () => Promise<void>;
   providerStatuses: Record<string, ProviderStatus>;
   providersReady: boolean;
-  stepBox: string;
   stepHeadingRef: RefObject<HTMLHeadingElement | null>;
   tr: Tr;
 }
@@ -58,9 +54,6 @@ export function buildCliReadiness(
 }
 
 export function Step2ProviderVerification({
-  actionRow,
-  btnPrimary,
-  btnSecondary,
   checkingProviders,
   engineSetup,
   providerBots,
@@ -68,7 +61,6 @@ export function Step2ProviderVerification({
   onCheckProviders,
   providerStatuses,
   providersReady,
-  stepBox,
   stepHeadingRef,
   tr,
 }: Step2ProviderVerificationProps) {
@@ -97,7 +89,7 @@ export function Step2ProviderVerification({
           </StatusRow>
         ))}
       </ul>
-      {engineSetup ? <EngineSection setup={engineSetup} button={btnSecondary} tr={tr} /> : null}
+      {engineSetup ? <EngineSection setup={engineSetup} tr={tr} /> : null}
 
       <div className="flex min-w-0 flex-col gap-3">
         <div className={actionRow}>

@@ -7,7 +7,7 @@ import { CopyWell } from "../agent-manager/CardDetailParts";
 import { Cap, type DotTone } from "../common/KitPrimitives";
 import { SettingsNotice } from "../settings/SettingsPrimitives";
 import { postOptions } from "./OnboardingWizardActions";
-import { STATUS_LIST, StatusRow, WizardSection } from "./OnboardingWizardSections";
+import { btnSecondary, inputStyle, STATUS_LIST, StatusRow, WizardSection } from "./OnboardingWizardSections";
 
 type Tr = (ko: string, en: string) => string;
 
@@ -40,7 +40,7 @@ export function checkHealth({ status, detail, evidence }: Pick<Check, "status" |
   return state === "skipped" || state === "missing_config" || /^(not installed|not configured|(\w+ )?disabled)/.test(detail) ? "off" : "ok";
 }
 
-export function SetupFollowUp({ channel, inputStyle, button, tr }: { channel?: string; inputStyle: string; button: string; tr: Tr }) {
+export function SetupFollowUp({ channel, tr }: { channel?: string; tr: Tr }) {
   const [checks, setChecks] = useState<Check[] | null>(null);
   const [memory, setMemory] = useState<OnboardingMemoryResponse | null>(null);
   const [saved, setSaved] = useState("");
@@ -90,9 +90,9 @@ export function SetupFollowUp({ channel, inputStyle, button, tr }: { channel?: s
               <input aria-label={tr("서버 주소", "Server address")} placeholder="https://" value={url} onChange={(event) => setUrl(event.target.value)} className={inputStyle} />
               <input aria-label={tr("접속 키", "Access key")} type="password" autoComplete="off" placeholder={tr("접속 키", "Access key")} value={key} onChange={(event) => setKey(event.target.value)} className={inputStyle} />
               <div className="flex flex-wrap gap-2">
-                <button type="button" disabled={busy || !url.trim() || !key.trim()} onClick={() => void choose("connect")} className={button}>{tr("이 서버에 연결", "Connect")}</button>
-                <button type="button" disabled={busy} onClick={() => void choose("agent")} className={button}>{tr("에이전트에게 보낼 설치 요청 준비", "Prepare an install request for the agent")}</button>
-                <button type="button" disabled={busy} onClick={() => void choose("skip")} className={button}>{tr("건너뛰기", "Skip")}</button>
+                <button type="button" disabled={busy || !url.trim() || !key.trim()} onClick={() => void choose("connect")} className={btnSecondary}>{tr("이 서버에 연결", "Connect")}</button>
+                <button type="button" disabled={busy} onClick={() => void choose("agent")} className={btnSecondary}>{tr("에이전트에게 보낼 설치 요청 준비", "Prepare an install request for the agent")}</button>
+                <button type="button" disabled={busy} onClick={() => void choose("skip")} className={btnSecondary}>{tr("건너뛰기", "Skip")}</button>
               </div>
               {memory.error ? <SettingsNotice tone="warn">{tr("연결하지 못했어요. ", "Could not connect. ")}{memory.error}</SettingsNotice> : null}
               {saved === "skip" ? <Cap role="status">{tr("파일에 기억해요. 나중에 이 화면을 다시 열어 연결할 수 있어요.", "Memory stays in files. Reopen this screen to connect later.")}</Cap> : null}
@@ -116,7 +116,7 @@ export function SetupFollowUp({ channel, inputStyle, button, tr }: { channel?: s
             <StatusRow key={id} state={health} tone={HEALTH[health][0]} name={name} lines={lines} label={tr(HEALTH[health][1], HEALTH[health][2])} />
           ))}
         </ul>
-        <button type="button" disabled={busy} onClick={() => void load()} className={button}>{tr("다시 확인", "Re-check")}</button>
+        <button type="button" disabled={busy} onClick={() => void load()} className={btnSecondary}>{tr("다시 확인", "Re-check")}</button>
       </WizardSection>
       <WizardSection title={tr("직접 확인할 목록", "Check these yourself")}>
         <ul className="m-0 pl-5 text-[13px] leading-6">

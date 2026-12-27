@@ -8,6 +8,14 @@ import {
   providerLabel,
 } from "./providerConfig";
 import {
+  actionRow,
+  borderInput,
+  borderLight,
+  btnPrimary,
+  btnSecondary,
+  btnSmall,
+  inputStyle,
+  stepBox,
   ChecklistPanel,
   StepIntro,
   WizardSection,
@@ -25,18 +33,11 @@ const TOKEN_INPUT_SEMANTICS = {
 } as const;
 
 interface Step1BotConnectionProps {
-  actionRow: string;
   commandBotInfo: BotInfo | null;
   commandReady: boolean;
   commandToken: string;
-  borderInput: string;
-  borderLight: string;
-  btnPrimary: string;
-  btnSecondary: string;
-  btnSmall: string;
   providerBots: ProviderBotEntry[];
   providerBotsReady: boolean;
-  inputStyle: string;
   makeInviteUrl: (botId: string, permissions: string) => string;
   notifyBotInfo: BotInfo | null;
   notifyToken: string;
@@ -45,11 +46,10 @@ interface Step1BotConnectionProps {
     provider: string;
     notify: string;
   };
-  setCommandToken: Dispatch<SetStateAction<string>>;
+  setCommandToken: (token: string) => void;
   setProviderBots: Dispatch<SetStateAction<ProviderBotEntry[]>>;
-  setNotifyToken: Dispatch<SetStateAction<string>>;
+  setNotifyToken: (token: string) => void;
   step1Checklist: ChecklistItem[];
-  stepBox: string;
   stepHeadingRef: RefObject<HTMLHeadingElement | null>;
   tr: Tr;
   validating: boolean;
@@ -69,18 +69,11 @@ function VerifiedBot({ info, inviteUrl, inviteLabel }: { info: BotInfo; inviteUr
 }
 
 export function Step1BotConnection({
-  actionRow,
   commandBotInfo,
   commandReady,
   commandToken,
-  borderInput,
-  borderLight,
-  btnPrimary,
-  btnSecondary,
-  btnSmall,
   providerBots,
   providerBotsReady,
-  inputStyle,
   makeInviteUrl,
   notifyBotInfo,
   notifyToken,
@@ -89,7 +82,6 @@ export function Step1BotConnection({
   setProviderBots,
   setNotifyToken,
   step1Checklist,
-  stepBox,
   stepHeadingRef,
   tr,
   validating,

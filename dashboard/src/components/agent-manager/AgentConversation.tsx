@@ -9,10 +9,10 @@ import { formatDurationSeconds } from "../../lib/formatDuration";
 import type { Agent, DispatchedSession } from "../../types";
 import AgentPersona from "../AgentPersona";
 import { DiscordText } from "../common/DiscordText";
-import { Cap, StatusDot, cn } from "../common/KitPrimitives";
+import { Cap, RowButton, StatusDot, cn } from "../common/KitPrimitives";
 import { SectionEmpty, SectionErrorRetry, SectionLoading } from "./AgentInfoCardSections";
 import { channelTitle, threadParentName, useAgentConversation, workingSessions } from "./agentConversationModel";
-import { useAgentDetailShared, useAgentSessions, useDiscordChannels, type AgentDetailShared } from "./useAgentDetailData";
+import { useDiscordChannels } from "./useAgentDetailData";
 
 type Tr = (ko: string, en: string) => string;
 
@@ -42,14 +42,14 @@ function RequestBubble({ text, at, isKo, tr }: { text: string; at: number; isKo:
       <div className="max-w-[88%] min-w-0 rounded-(--r-lg) bg-(--bg-3) px-3.5 py-2 text-[13.5px] leading-[1.6] sm:max-w-[80%]">
         <div className={cn("min-w-0", long && !open && "max-h-33 overflow-hidden")}><DiscordText>{text}</DiscordText></div>
         {long ? (
-          <button
-            type="button"
+          <Button
+            variant="ghost"
             aria-expanded={open}
             onClick={() => setOpen(!open)}
-            className="-mb-1 min-h-10 border-0 bg-transparent p-0 text-xs font-medium text-(--fg-dim) hover:text-(--fg) sm:min-h-7"
+            className="-mb-1 px-0! text-xs! text-(--fg-dim)! hover:text-(--fg)!"
           >
             {open ? tr("접기", "Show less") : tr("더 보기", "Show more")}
-          </button>
+          </Button>
         ) : null}
       </div>
       <Cap className="tabular-nums">{timeText(at, isKo)}</Cap>
@@ -65,12 +65,11 @@ function ToolGroup({ agentId, turn, isKo, tr }: { agentId: string; turn: Display
   if (tools === 0 && errors === 0) return null;
   return (
     <div className="min-w-0">
-      <button
-        type="button"
+      <RowButton
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         onClick={() => setOpen(!open)}
-        className="-ml-2 inline-flex min-h-10 max-w-full items-center gap-1.5 rounded-(--r-sm) border-0 bg-transparent px-2 text-left text-[13px] text-(--fg-dim) hover:bg-(--bg-3) sm:min-h-7"
+        className="-ml-2 w-fit max-w-full gap-1.5 rounded-(--r-sm) px-2 py-0 text-[13px] text-(--fg-dim) sm:min-h-7 sm:px-2"
       >
         <span className="min-w-0 truncate tabular-nums">
           {[tools > 0 ? tr(`도구 ${tools}개`, `${tools} tools`) : null, duration].filter(Boolean).join(" · ")}
@@ -79,7 +78,7 @@ function ToolGroup({ agentId, turn, isKo, tr }: { agentId: string; turn: Display
           <span className="inline-flex shrink-0 items-center gap-1.5 text-(--err-fg)"><StatusDot tone="err" />{tr(`실패 ${errors}`, `${errors} failed`)}</span>
         ) : null}
         <ChevronRight size={13} aria-hidden className={cn("shrink-0 text-(--fg-muted) transition-transform motion-reduce:transition-none", open && "rotate-90")} />
-      </button>
+      </RowButton>
       {open ? (
         <div id={id} className="mt-1 min-w-0 border-l border-(--line-soft) pl-3">
           <Suspense fallback={<SectionLoading label={tr("도구 기록을 불러오는 중이에요.", "Loading tool calls…")} />}>
@@ -290,17 +289,15 @@ function ChannelConversation({ agent, name, channelId, channels, places, session
   );
 }
 
-export default function AgentConversation({ agent, shared, locale, isKo, tr }: {
+export default function AgentConversation({ agent, sessions, locale, isKo, tr }: {
   agent: Agent;
-  shared?: AgentDetailShared;
+  sessions: DispatchedSession[] | null;
   locale: string;
   isKo: boolean;
   tr: Tr;
 }) {
   const [channelId, setChannelId] = useState<string | null>(null);
   const [channels, setChannels] = useState<ConversationChannel[]>([]);
-  const own = useAgentDetailShared(!shared, false);
-  const { sessions } = useAgentSessions(agent.id, (shared ?? own).bindings);
   const [read, setRead] = useState<ReadonlySet<string | null>>(new Set());
   const onPage = useCallback((page: ConversationPage) => {
     if (page.channels) setChannels(page.channels);
@@ -344,7 +341,7 @@ export default function AgentConversation({ agent, shared, locale, isKo, tr }: {
         channelId={channelId}
         channels={channels}
         places={places}
-        sessions={sessions?.live ?? null}
+        sessions={sessions}
         onPage={onPage}
         isKo={isKo}
         tr={tr}

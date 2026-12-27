@@ -23,22 +23,15 @@ function render(element: ReactNode): HTMLDivElement {
 function renderStep1(tr = english): HTMLDivElement {
   return render(
     <Step1BotConnection
-      actionRow=""
       commandBotInfo={null}
       commandReady={false}
       commandToken=""
-      borderInput=""
-      borderLight=""
-      btnPrimary=""
-      btnSecondary=""
-      btnSmall=""
       providerBots={[
         { provider: "claude", token: "", botInfo: null },
         { provider: "codex", token: "", botInfo: null },
       ]}
       providerBotsReady={false}
       goToStep={noop}
-      inputStyle=""
       makeInviteUrl={() => ""}
       notifyBotInfo={null}
       notifyToken=""
@@ -47,7 +40,6 @@ function renderStep1(tr = english): HTMLDivElement {
       setProviderBots={noop}
       setNotifyToken={noop}
       step1Checklist={[]}
-      stepBox=""
       stepHeadingRef={createRef<HTMLHeadingElement>()}
       tr={tr}
       validateStep1={asyncNoop}
@@ -131,7 +123,6 @@ describe("onboarding form semantics", () => {
   it("names agent prompt and custom-agent fields from their rendered context", () => {
     const target = render(
       <Step3AgentSelection
-        actionRow=""
         addCustomAgent={noop}
         agents={[
           {
@@ -143,10 +134,6 @@ describe("onboarding form semantics", () => {
             prompt: "Review carefully",
           },
         ]}
-        borderInput=""
-        btnPrimary=""
-        btnSecondary=""
-        btnSmall=""
         customDesc=""
         customDescEn=""
         customName=""
@@ -156,8 +143,6 @@ describe("onboarding form semantics", () => {
         generateAiPrompt={asyncNoop}
         generatingPrompt={false}
         goToStep={noop}
-        inputStyle=""
-        labelStyle=""
         removeAgent={noop}
         selectTemplate={noop}
         selectedTemplate={null}
@@ -168,7 +153,6 @@ describe("onboarding form semantics", () => {
         setCustomNameEn={noop}
         setExpandedAgent={noop}
         step3Checklist={[]}
-        stepBox=""
         stepHeadingRef={createRef<HTMLHeadingElement>()}
         tr={english}
       />,
@@ -198,11 +182,7 @@ describe("onboarding form semantics", () => {
 
   it("names server and per-agent channel controls in both channel modes", () => {
     const commonProps = {
-      actionRow: "",
       agents: [{ id: "reviewer", name: "Reviewer", description: "Review", prompt: "Review carefully", kind: "secretary" as const }],
-      borderInput: "",
-      btnPrimary: "",
-      btnSecondary: "",
       channelAssignments: [
         {
           agentId: "reviewer",
@@ -219,13 +199,10 @@ describe("onboarding form semantics", () => {
         { id: "guild-2", name: "Secondary", channels: [] },
       ],
       hasSelectedGuild: true,
-      inputStyle: "",
-      labelStyle: "",
       selectedGuild: "guild-1",
       setChannelAssignments: noop,
       setSelectedGuild: noop,
       step4Checklist: [],
-      stepBox: "",
       stepHeadingRef: createRef<HTMLHeadingElement>(),
       tr: english,
     };
@@ -266,13 +243,9 @@ describe("onboarding form semantics", () => {
   it("names the owner identifier independently of its numeric placeholder", () => {
     const target = render(
       <Step5OwnerConfirm
-        actionRow=""
         commandBotInfo={null}
         commandToken=""
         applySummary={[]}
-        borderInput=""
-        btnPrimary=""
-        btnSecondary=""
         channelAssignments={[]}
         providerBots={[]}
         completing={false}
@@ -283,14 +256,12 @@ describe("onboarding form semantics", () => {
         guilds={[]}
         handleComplete={asyncNoop}
         hasExistingSetup={false}
-        inputStyle=""
         notifyToken=""
         ownerId=""
         selectedGuild=""
         setConfirmRerunOverwrite={noop}
         setOwnerId={noop}
         step5Checklist={[]}
-        stepBox=""
         stepHeadingRef={createRef<HTMLHeadingElement>()}
         tr={english}
       />,
