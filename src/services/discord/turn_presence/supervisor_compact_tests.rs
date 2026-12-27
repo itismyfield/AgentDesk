@@ -44,12 +44,7 @@ fn end() -> Value {
     json!({"type":"system","subtype":"turn_duration"})
 }
 
-async fn posted(
-    channel: u64,
-    (probe, path): (Probe, std::path::PathBuf),
-    steps: &[(bool, Vec<Value>)],
-) -> Vec<String> {
-    let _confirmed = TestConfirmation::new(channel);
+fn observing(channel: u64, probe: Probe) -> (Supervisor<Fake>, Arc<Fake>) {
     probe.settle();
     let probe = Arc::new(probe);
     let fake = Fake::new(&[channel], BUSY);
@@ -57,6 +52,35 @@ async fn posted(
     *lock(&fake.reader) = Some(Arc::new(move |_| strict_reading(&read)));
     let mut supervisor = Supervisor::new(fake.clone());
     supervisor.presence(channel);
+    (supervisor, fake)
+}
+
+#[tokio::test]
+async fn compact_before_worker_and_late_registration_report_distinct_ends() {
+    let channel = 6_270_050;
+    let _confirmed = TestConfirmation::new(channel);
+    let root = tempfile::tempdir().unwrap();
+    let (probe, path) = claude(root.path(), &[prompt("a"), end()]);
+    ask(channel);
+    let second = Utc::now();
+    write_now(&path, &finished());
+    let (supervisor, fake) = observing(channel, probe);
+    supervisor.tick(Instant::now()).await;
+    expect_compact_end(channel, second);
+    write_now(&path, &rejected("Compaction canceled."));
+    supervisor.tick(Instant::now()).await;
+    lock(&PRESENCE).remove(&channel);
+    let told: Vec<_> = fake.notices().into_iter().map(|(_, text)| text).collect();
+    assert_eq!(told, ["압축을 마쳤어요.", "압축이 취소됐어요."]);
+}
+
+async fn posted(
+    channel: u64,
+    (probe, path): (Probe, std::path::PathBuf),
+    steps: &[(bool, Vec<Value>)],
+) -> Vec<String> {
+    let _confirmed = TestConfirmation::new(channel);
+    let (supervisor, fake) = observing(channel, probe);
     supervisor.tick(Instant::now()).await;
     for (asked, rows) in steps {
         if *asked {
@@ -82,6 +106,11 @@ async fn overlapping_requests_and_turns_keep_each_compact_end() {
             0,
             vec![(true, failed()), (true, finished())],
             vec!["압축하지 못했어요.", "압축을 마쳤어요."],
+        ),
+        (
+            4,
+            vec![(true, vec![]), (true, finished()), (false, failed())],
+            vec!["압축을 마쳤어요.", "압축하지 못했어요."],
         ),
         (1, vec![(true, turn())], vec![]),
         (
