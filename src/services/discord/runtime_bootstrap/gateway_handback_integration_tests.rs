@@ -1,6 +1,7 @@
 use super::gateway_handback_breaker::GatewayHandbackBreaker;
 use super::gateway_lease::{
-    GatewayLeaseAcquisition, try_acquire_discord_gateway_lease, try_acquire_observing_handback,
+    GatewayLeaseAcquisition, GatewayReleaseError, request_gateway_release,
+    try_acquire_discord_gateway_lease, try_acquire_observing_handback,
 };
 use super::*;
 use crate::db::postgres;

@@ -1,3 +1,4 @@
+use crate::services::discord::runtime_bootstrap::{ReconcileBarrier, RunBotContext, run_bot};
 use crate::services::session_host::ensure_sessions_dir_on_startup;
 use std::env;
 use std::fs;
@@ -776,7 +777,7 @@ pub fn handle_dcserver(
                 eprintln!("  ✖ HTTP 서버 오류: {error}");
             }
         });
-        let reconcile = services::discord::ReconcileBarrier::new(
+        let reconcile = ReconcileBarrier::new(
             startup_provider_count, health_registry.clone(), api_port,
             std::sync::Arc::new(ProcessStartupDoctorEffects { api_port }),
         );
@@ -792,10 +793,10 @@ pub fn handle_dcserver(
                 let provider = services::discord::resolve_discord_bot_provider(&token);
                 let shutdown_remaining =
                     std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(1));
-                services::discord::run_bot(
+                run_bot(
                     &token,
                     provider,
-                    services::discord::RunBotContext {
+                    RunBotContext {
                         #[cfg(unix)]
                         native_clear_ports,
                         global_active,
@@ -841,10 +842,10 @@ pub fn handle_dcserver(
                     let pg_pool_clone = Some(discord_pg_pool.clone());
                     let replay_restart = replay_restart.clone();
                     tasks.push(tokio::spawn(async move {
-                        services::discord::run_bot(
+                        run_bot(
                             &config.token,
                             config.provider,
-                            services::discord::RunBotContext {
+                            RunBotContext {
                                 #[cfg(unix)]
                                 native_clear_ports,
                                 global_active: ga,

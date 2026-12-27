@@ -10,7 +10,7 @@ mod deferred_restart;
 mod gateway_handback_breaker;
 #[cfg(test)]
 mod gateway_handback_integration_tests;
-mod gateway_lease;
+pub(crate) mod gateway_lease;
 mod gateway_lease_recovery;
 #[cfg(test)]
 mod gateway_lease_recovery_tests;
@@ -50,15 +50,12 @@ use self::gateway_handback_breaker::GatewayHandbackBreaker;
 use self::gateway_lease::{
     GatewayLeaseOutcome, run_bot_acquire_gateway_lease, run_bot_spawn_gateway_lease_keepalive,
 };
-pub(crate) use self::gateway_lease::{GatewayReleaseError, request_gateway_release};
 use self::gateway_lease_recovery::spawn_standby_gateway_retry;
 use self::gateway_runtime::run_bot_start_gateway_runtime;
 use self::intake::run_bot_maybe_spawn_intake_worker;
 pub(in crate::services::discord) use self::restored_state::{
     restore_model_overrides, restored_model_overrides,
 };
-#[cfg(test)]
-pub(in crate::services::discord) use self::shared_data::test_fixture;
 use self::shared_data::{ProcessLifecycleCounters, RuntimeServices, run_bot_build_shared_data};
 use self::shutdown::{run_bot_run_gateway_backend, run_bot_spawn_sigterm_handler};
 #[allow(unused_imports)]

@@ -1,6 +1,8 @@
 use super::{NativeBoot, await_native_boot};
 use crate::services::discord::SharedData;
 use crate::services::discord::health::boot_hold;
+use crate::services::discord::runtime_bootstrap::ReconcileBarrier;
+use crate::services::discord::startup_doctor::StartupDoctorEffects;
 use crate::services::provider::ProviderKind;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -104,9 +106,6 @@ async fn held_restore_is_retried_until_ready_and_health_shows_the_wait() {
 
 #[tokio::test]
 async fn refused_native_boot_releases_doctor_but_shutdown_does_not() {
-    use crate::services::discord::ReconcileBarrier;
-    use crate::services::discord::startup_doctor::StartupDoctorEffects;
-
     #[derive(Default)]
     struct Count(AtomicUsize);
     #[async_trait::async_trait]
@@ -571,7 +570,7 @@ async fn preferred_wait_sigterm_child(dir: &std::path::Path) {
         .unwrap();
         println!("PREFERRED_LEASE_HELD");
     };
-    let reconcile = crate::services::discord::ReconcileBarrier::inactive(Arc::new(
+    let reconcile = ReconcileBarrier::inactive(Arc::new(
         crate::services::discord::health::HealthRegistry::new(),
     ));
     let mut breaker =
