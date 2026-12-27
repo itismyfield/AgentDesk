@@ -68,7 +68,7 @@ export type InteractionEvent =
   | { type: 'text'; text: string }
   | { type: 'audio'; pcm16: Buffer }
   | { type: 'complete'; usage: unknown }
-  | { type: 'error'; status: number }
+  | { type: 'error'; status: number; rejected?: boolean }
 export interface VoiceTransport {
   decision(path: '/api/decision', body: unknown, signal: AbortSignal): Promise<{ status: number; body: unknown }>
   interaction(path: '/v1beta/interactions', body: InteractionRequest, signal: AbortSignal): AsyncIterable<InteractionEvent>
