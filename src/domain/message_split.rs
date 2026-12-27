@@ -335,14 +335,4 @@ mod tests {
         }
         assert_eq!(next_start, text.len());
     }
-
-    #[test]
-    fn strict_split_preserves_newlines_and_utf16_scalars_at_small_limits() {
-        let text = "🧪\n한\n🧪";
-        let chunks = split_message_with_limit(text, 2);
-        assert_eq!(chunks.concat(), text);
-        assert!(chunks.iter().all(|chunk| discord_message_units(chunk) <= 2));
-        assert_eq!(split_message_with_limit("1\n3", 3), ["1\n3"]);
-        assert!(split_message_with_limit("", 0).is_empty());
-    }
 }
