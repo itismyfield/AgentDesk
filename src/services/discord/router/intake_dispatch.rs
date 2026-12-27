@@ -283,16 +283,6 @@ async fn finish_admission(
     Ok(SourceDisposition::Checkpoint)
 }
 
-pub(crate) async fn finish_admitted_text_intake(
-    deps: &IntakeDeps<'_>,
-    permit: LocalAdmissionPermit,
-    submission: IntakeSubmission,
-) -> Result<(), super::super::Error> {
-    finish_admitted_local(deps, permit, submission)
-        .await
-        .map(|_| ())
-}
-
 pub(crate) async fn finish_admitted_local(
     deps: &IntakeDeps<'_>,
     permit: LocalAdmissionPermit,
@@ -423,21 +413,11 @@ async fn enqueue_live_submission(
         submission.preloaded_uploads,
     );
     let absorbed = request.source_message_ids.iter().copied();
-    for source in absorbed.filter(|&source| all_sources && source != request.user_msg_id) {
-        let generation = intervention.queued_generation;
-        let queued = match request.preserve_on_cancel {
-            true => {
-                crate::services::turn_orchestrator::SourceMessageQueuedGeneration::user_instruction(
-                    source, generation,
-                )
-            }
-            false => crate::services::turn_orchestrator::SourceMessageQueuedGeneration::new(
-                source, generation,
-            ),
-        };
-        intervention.source_message_ids.push(source);
-        intervention.source_message_queued_generations.push(queued);
-    }
+    super::response_format::append_queued_sources(
+        &mut intervention,
+        absorbed.filter(|&source| all_sources && source != request.user_msg_id),
+        request.preserve_on_cancel,
+    );
     let verified_single = request.prompt_origin.verified_human()
         && (request.source_message_ids.is_empty()
             || request.source_message_ids.as_slice() == [request.user_msg_id]);

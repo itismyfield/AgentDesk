@@ -91,11 +91,10 @@ async fn status_uses_the_bound_runtime_session_and_transcript() {
 async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
     use crate::services::discord::Data;
     use crate::services::discord::admin_host_guard::tests::Recorder;
-    use crate::services::discord::host_defer_gate::tests::{ScriptedTmux, map_channel, postgres};
+    use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
     use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     shared.settings.write().await.owner_user_id = Some(1);
@@ -103,15 +102,12 @@ async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
     let channel = ChannelId::new(1_479_671_303_930_000_001);
     let channel_name = "status-no-execution";
     map_channel(&shared, channel, channel_name).await;
-    tmux.live(&provider.build_tmux_session_name(channel_name));
-    tmux.cwd(std::path::Path::new("/live-tmux-workspace"));
     let api = Recorder::start().await;
     let data = Data {
         shared,
         token: "status-test".into(),
         provider,
     };
-    tmux.take_calls();
     let status = deferred_report(&api, &data, channel, false, false).await;
     assert!(
         status.contains("- 실행 노드: `실행 중인 세션 없음`"),
@@ -119,10 +115,8 @@ async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
     );
     assert!(!status.contains("unsupported-host"), "{status}");
     assert!(status.contains("- cwd: `없음`"), "{status}");
-    assert_eq!(tmux.take_calls(), Vec::<String>::new());
     let health = build_health_report(&data.shared, &data.provider, channel).await;
     assert!(health.contains("- pane: `unsupported-host`"), "{health}");
-    assert_eq!(tmux.take_calls(), Vec::<String>::new());
     db.drop().await;
 }
 

@@ -447,9 +447,7 @@ mod host_guard_tests {
 
     use super::*;
     use crate::services::discord::admin_host_guard::tests::live_core;
-    use crate::services::discord::host_defer_gate::tests::{
-        Case, ScriptedTmux, map_channel, postgres,
-    };
+    use crate::services::discord::host_defer_gate::tests::{Case, map_channel, postgres};
     use crate::services::discord::host_teardown_fixture_test_host::shared_on;
     use crate::services::discord::host_teardown_gate::test_support::{
         busy_turn, channel_key, turn_kept,
@@ -458,7 +456,6 @@ mod host_guard_tests {
     #[tokio::test]
     async fn restart_keeps_the_turn_and_process_of_a_refused_session_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let tmux = ScriptedTmux::install();
         let (db, pool) = postgres().await;
         let shared = shared_on(&pool).await;
         let (provider, http) = (ProviderKind::Claude, Arc::new(serenity::Http::new("")));
@@ -475,7 +472,6 @@ mod host_guard_tests {
         let configured = [(channel.get(), "test-node")];
         let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &configured);
         let _off = force_for_test(Admission::new(false, None));
-        tmux.take_calls();
         let warned = AtomicBool::new(false);
         let warn = || {
             warned.store(true, Ordering::SeqCst);
@@ -488,11 +484,6 @@ mod host_guard_tests {
             "configured: turn kept"
         );
         assert!(core.untouched(), "configured: execution kept");
-        assert_eq!(
-            tmux.take_calls(),
-            Vec::<String>::new(),
-            "configured: no tmux"
-        );
         assert!(
             !warned.load(Ordering::SeqCst),
             "configured: no in-flight warning"

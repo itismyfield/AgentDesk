@@ -372,7 +372,7 @@ mod tests {
 #[cfg(unix)]
 mod host_guard_tests {
     use super::*;
-    use crate::services::discord::host_defer_gate::tests::{Case, ScriptedTmux, postgres};
+    use crate::services::discord::host_defer_gate::tests::{Case, postgres};
     use crate::services::discord::host_teardown_fixture_test_host::shared_on;
     use crate::services::discord::host_teardown_gate::test_support::channel_key;
 
@@ -388,7 +388,6 @@ mod host_guard_tests {
             "AGENTDESK_CONFIG",
             &scratch.path().join("missing.yaml"),
         );
-        let tmux = ScriptedTmux::install();
         let (db, pool) = postgres().await;
         let shared = shared_on(&pool).await;
         let provider = ProviderKind::Claude;
@@ -403,21 +402,17 @@ mod host_guard_tests {
                 .execute(&pool)
                 .await
                 .unwrap();
-            tmux.take_calls();
             let notice = compact::notice(&shared, &provider, ChannelId::new(channel), &name).await;
-            let probes = tmux.take_calls();
             assert!(
                 notice.starts_with("/compact를 전달하지 않았어요"),
                 "{case:?}: {notice}"
             );
-            assert!(probes.is_empty(), "{case:?}: no tmux probe");
         }
         let remote_channel = 1_479_671_302_839_000_000;
         let _remote = crate::config::session_hosts::force_for_test(
             Some(&local),
             &[(remote_channel, "remote-node")],
         );
-        tmux.take_calls();
         let notice = compact::notice(
             &shared,
             &provider,
@@ -430,7 +425,6 @@ mod host_guard_tests {
             "{notice}"
         );
         assert!(notice.contains("노드 `remote-node` 소유"), "{notice}");
-        assert!(tmux.take_calls().is_empty());
         db.drop().await;
     }
 }

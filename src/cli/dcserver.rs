@@ -104,7 +104,7 @@ pub(crate) fn is_tmux_fallback_session_loaded(session_name: &str) -> bool {
     if config::test_instance::environment::refuse_service_management().is_err() {
         return false;
     }
-    crate::services::platform::tmux::has_session(session_name)
+    crate::services::platform::tmux::has_session("tmux".as_ref(), session_name)
 }
 
 #[cfg(target_os = "macos")]

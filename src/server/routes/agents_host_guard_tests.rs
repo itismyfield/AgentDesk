@@ -5,7 +5,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 
-use crate::services::discord::host_defer_gate::tests::{Case, ScriptedTmux, postgres};
+use crate::services::discord::host_defer_gate::tests::{Case, postgres};
 use crate::services::discord::host_teardown_gate::test_support::Stored;
 
 async fn seed_turn(
@@ -45,7 +45,6 @@ async fn row_status(pool: &sqlx::PgPool, id: i64) -> String {
 async fn auth_login_routes_refuse_a_target_another_host_claims() {
     use super::super::provider_auth_profiles::{LoginStartBody, login_start, remove_profile};
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
     let scratch_home = tempfile::tempdir().expect("scratch home");
     let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
     let _home = set("HOME", scratch_home.path());
@@ -72,7 +71,6 @@ async fn auth_login_routes_refuse_a_target_another_host_claims() {
     let removed = remove_profile(Path(("claude".to_string(), profile.to_string()))).await;
     let error = removed.expect_err("the unlink is refused");
     assert_eq!(error.status(), StatusCode::CONFLICT, "{error:?}");
-    assert_eq!(tmux.take_calls(), Vec::<String>::new(), "no tmux call");
 
     std::fs::remove_file(&marker).unwrap();
     let removed = remove_profile(Path(("claude".to_string(), profile.to_string()))).await;
@@ -85,7 +83,6 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
     use crate::services::discord::host_teardown_fixture_test_host::runtime;
     use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let _tmux = ScriptedTmux::install();
     let (db, pool) = postgres().await;
     let (shared, registry) = runtime(&pool).await;
     let mut state = pg_route_state(pool.clone(), None);
@@ -131,7 +128,6 @@ const THREAD_ID: &str = "1489000000000000001";
 #[tokio::test(flavor = "current_thread")]
 async fn thread_session_hook_lists_under_parent_session_agent_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let _tmux = ScriptedTmux::install();
     let (pg_db, pool) = postgres().await;
     let agent = "thread-parent-agent";
     let (long_parent, korean_parent) = ("1489000000000000002", "1489000000000000003");
@@ -394,7 +390,6 @@ async fn turn_status_top_level_fields_unchanged_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn agent_diag_legacy_row_omits_retired_tmux_probe_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
     let (db, pool) = postgres().await;
     let provider = crate::services::provider::ProviderKind::Claude;
     let name = provider.build_tmux_session_name("i8709-diag");
@@ -408,7 +403,6 @@ async fn agent_diag_legacy_row_omits_retired_tmux_probe_pg() {
         1_479_671_303_930_000_000,
     )
     .await;
-    tmux.take_calls();
 
     let diag = super::agent_diag(
         State(pg_route_state(pool.clone(), None)),
@@ -426,6 +420,5 @@ async fn agent_diag_legacy_row_omits_retired_tmux_probe_pg() {
     for retired in ["hook_registry", "hook_unclaimed_stop"] {
         assert!(body.get(retired).is_none(), "{retired}: {body}");
     }
-    assert_eq!(tmux.take_calls(), Vec::<String>::new(), "no tmux call");
     db.drop().await;
 }

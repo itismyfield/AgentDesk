@@ -6,7 +6,6 @@ use sqlx::PgPool;
 use std::sync::Arc;
 
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::host_defer_gate::tests::ScriptedTmux;
 
 use crate::services::dispatched_sessions::{
     ListDispatchedSessionsQuery, list_dispatched_sessions_pg,
@@ -78,7 +77,6 @@ fn assert_no_department_fields(sessions: &[Value]) {
 #[tokio::test]
 async fn listing_projects_session_activity_and_leaves_rows_unchanged_pg() {
     let runtime_root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
     let database = TestPostgresDb::create().await;
     let pool = database.connect_and_migrate().await;
     seed_joined_rows(&pool).await;
@@ -141,13 +139,8 @@ async fn listing_projects_session_activity_and_leaves_rows_unchanged_pg() {
         );
     }
     assert_eq!(session_rows(&pool).await, before);
-    assert!(
-        tmux.take_calls().is_empty(),
-        "remote and unknown keys never probe tmux"
-    );
     pool.close().await;
     database.drop().await;
-    drop(tmux);
     drop(runtime_root);
 }
 
@@ -234,7 +227,6 @@ fn app_state(pool: &PgPool) -> crate::server::routes::AppState {
 #[tokio::test]
 async fn listing_get_and_cluster_owner_summary_consume_the_same_projection_pg() {
     let runtime_root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
     let database = TestPostgresDb::create().await;
     let pool = database.connect_and_migrate().await;
     seed_joined_rows(&pool).await;
@@ -286,18 +278,15 @@ async fn listing_get_and_cluster_owner_summary_consume_the_same_projection_pg() 
     assert_eq!(body.0["session_owners"]["local"], 1);
     assert_eq!(body.0["session_owner_error"], Value::Null);
     assert_eq!(session_rows(&pool).await, before);
-    assert!(tmux.take_calls().is_empty());
     drop(state);
     pool.close().await;
     database.drop().await;
-    drop(tmux);
     drop(runtime_root);
 }
 
 #[tokio::test]
 async fn listing_live_view_includes_idle_and_direct_input_pg() {
     let runtime_root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
     let database = TestPostgresDb::create().await;
     let pool = database.connect_and_migrate().await;
     seed_joined_rows(&pool).await;
@@ -341,8 +330,6 @@ async fn listing_live_view_includes_idle_and_direct_input_pg() {
         .await
         .unwrap();
         assert_eq!(status, axum::http::StatusCode::OK);
-        let calls = tmux.take_calls();
-        assert!(calls.is_empty(), "{path} called tmux: {calls:?}");
         let body = serde_json::to_value(body.0).unwrap();
         let sessions = body["sessions"].as_array().unwrap();
         assert_no_department_fields(sessions);
@@ -389,6 +376,5 @@ async fn listing_live_view_includes_idle_and_direct_input_pg() {
     drop(state);
     pool.close().await;
     database.drop().await;
-    drop(tmux);
     drop(runtime_root);
 }

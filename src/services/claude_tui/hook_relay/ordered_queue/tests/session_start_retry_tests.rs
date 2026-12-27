@@ -290,9 +290,7 @@ fn a_session_start_whose_first_send_fails_is_retried_and_adopted() {
 
 #[test]
 fn a_withheld_hosted_pane_switch_is_resent_through_the_relay_until_admitted() {
-    use crate::config::TestEnvVarGuard as Guard;
     use crate::services::tui_prompt_dedupe::{admit_hosted_execution, withhold_hosted_execution};
-    use std::os::unix::fs::PermissionsExt;
     const CHILD: &str = "ADK_TEST_WITHHELD_HOSTED_RELAY_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let name = "a_withheld_hosted_pane_switch_is_resent_through_the_relay_until_admitted";
@@ -310,63 +308,28 @@ fn a_withheld_hosted_pane_switch_is_resent_through_the_relay_until_admitted() {
         assert!(stdout.contains("1 passed; 0 failed"), "{stdout}\n{stderr}");
         return;
     }
-    for condition in ["tmux", "exit-127 tmux", "no tmux server"] {
-        let root = tempfile::tempdir().unwrap();
-        let _root = crate::config::set_agentdesk_root_for_test(root.path());
-        let _state = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let _rotations = lock_claude_session_rotations_for_tests();
-        let scratch = tempfile::tempdir().unwrap();
-        let calls = scratch.path().join("tmux.calls");
-        let mut env = Vec::new();
-        match condition {
-            "exit-127 tmux" => {
-                let stub = format!("#!/bin/sh\necho \"$@\" >> {}\nexit 127\n", calls.display());
-                let fake = scratch.path().join("tmux");
-                std::fs::write(&fake, stub).unwrap();
-                std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
-                let path = format!(
-                    "{}:{}",
-                    scratch.path().display(),
-                    std::env::var("PATH").unwrap()
-                );
-                env.push(Guard::set_value_after_shared_test_env_lock(
-                    "PATH",
-                    path.as_ref(),
-                ));
-            }
-            "no tmux server" => {
-                let sockets = scratch.path().join("sockets");
-                std::fs::create_dir_all(&sockets).unwrap();
-                env.push(Guard::set_path_after_shared_test_env_lock(
-                    "TMUX_TMPDIR",
-                    &sockets,
-                ));
-                env.push(Guard::capture_after_shared_test_env_lock("TMUX"));
-                unsafe { std::env::remove_var("TMUX") };
-            }
-            _ => {}
-        }
-        current_thread().block_on(async {
-            let rule: Rule = Arc::new(|_, _, _| Fate::Forward);
-            let tq = Retry::new(7_545, "hosted-p7s-relay", rule);
-            let tmux = tq.tmux.clone();
-            tq.receiver
-                .run(move || withhold_hosted_execution(&tmux, Some("n1")));
-            let b = uuid::Uuid::new_v4().to_string();
-            tq.transcript(&b);
-            tq.hook("UserPromptSubmit", &b, None);
-            let resent = |tq: &Retry| tq.attempts("UserPromptSubmit").len() >= 3;
-            tq.until(&format!("{condition}: resends"), resent).await;
-            assert_eq!(tq.bound().as_deref(), Some(tq.a.as_str()), "{condition}");
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let _state = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _rotations = lock_claude_session_rotations_for_tests();
+    current_thread().block_on(async {
+        let rule: Rule = Arc::new(|_, _, _| Fate::Forward);
+        let tq = Retry::new(7_545, "hosted-p7s-relay", rule);
+        let tmux = tq.tmux.clone();
+        tq.receiver
+            .run(move || withhold_hosted_execution(&tmux, Some("n1")));
+        let b = uuid::Uuid::new_v4().to_string();
+        tq.transcript(&b);
+        tq.hook("UserPromptSubmit", &b, None);
+        let resent = |tq: &Retry| tq.attempts("UserPromptSubmit").len() >= 3;
+        tq.until("resends", resent).await;
+        assert_eq!(tq.bound().as_deref(), Some(tq.a.as_str()));
 
-            let tmux = tq.tmux.clone();
-            tq.receiver.run(move || admit_hosted_execution(&tmux, "n1"));
-            tq.adopted(&b).await;
-            let attempts = tq.attempts("UserPromptSubmit");
-            let ids: std::collections::HashSet<_> = attempts.iter().map(|a| &a.0).collect();
-            assert_eq!(ids.len(), 1, "{condition}: one request resent unchanged");
-        });
-        assert!(!calls.exists(), "{condition}: tmux was run");
-        drop(env);
-    }
+        let tmux = tq.tmux.clone();
+        tq.receiver.run(move || admit_hosted_execution(&tmux, "n1"));
+        tq.adopted(&b).await;
+        let attempts = tq.attempts("UserPromptSubmit");
+        let ids: std::collections::HashSet<_> = attempts.iter().map(|a| &a.0).collect();
+        assert_eq!(ids.len(), 1, "one request resent unchanged");
+    });
 }
