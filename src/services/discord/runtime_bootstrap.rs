@@ -218,7 +218,10 @@ pub(super) fn agy_imessage_writer(
     logical_channel: u64,
 ) -> Option<crate::services::imsg_reply::agy_input::WriterGate> {
     use crate::services::imsg_reply::agy_input::{WriterGate, WriterSelection};
-    use crate::services::tui_o::{cutover, ownership, writer::agy_delivery::idle_scan_complete};
+    use crate::services::{
+        discord::agy_delivery::idle_scan_complete,
+        tui_o::{cutover, ownership},
+    };
     let enabled = crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed);
     if !crate::services::agy_acp::plan::allows_input(enabled, provider) {
         return None;

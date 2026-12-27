@@ -844,10 +844,10 @@ mod tests {
     async fn agy_footer_shows_collected_gemini_quota_only_when_usage_footer_on_pg() {
         use super::cache_antigravity_usage;
         use crate::db::test_postgres_db::TestPostgresDb;
+        use crate::services::discord::agy_delivery::footer_quota;
         use crate::services::discord::runtime_store::usage_footer;
         use crate::services::provider::ProviderKind;
         use crate::services::provider_auth_profile::ProviderAuthOverlay;
-        use crate::services::tui_o::writer::agy_delivery::footer_quota;
         use crate::services::turn_summary_line::{Footer, Outcome, render};
         use serde_json::json;
 

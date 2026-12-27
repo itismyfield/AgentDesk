@@ -14,7 +14,7 @@ use crate::services::platform::private_file::windows;
 use crate::services::tui_input::input_key::{SYNTHETIC_KEY_BASE, is_discord_key};
 use uuid::Uuid;
 
-pub(crate) type Hash = [u8; 32];
+pub type Hash = [u8; 32];
 const DIR: &str = "agy-delivery";
 pub const READABLE_VERSIONS: [u32; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
@@ -26,7 +26,7 @@ pub struct TurnKey {
 }
 
 impl TurnKey {
-    pub(crate) fn autonomous(destination: NonZeroU64, execution: Uuid, start: u64) -> Self {
+    pub fn autonomous(destination: NonZeroU64, execution: Uuid, start: u64) -> Self {
         let (owner, low) = execution.as_u64_pair();
         let id = SYNTHETIC_KEY_BASE + (low ^ start) % (i64::MAX as u64 - SYNTHETIC_KEY_BASE);
         Self {
@@ -36,11 +36,11 @@ impl TurnKey {
         }
     }
 
-    pub(crate) fn is_autonomous(&self, execution: Uuid) -> bool {
+    pub fn is_autonomous(&self, execution: Uuid) -> bool {
         *self == Self::autonomous(self.destination, execution, self.nonce.as_u64_pair().1)
     }
 
-    pub(crate) fn discord_message(&self) -> Option<u64> {
+    pub fn discord_message(&self) -> Option<u64> {
         Some(self.id.get()).filter(|id| is_discord_key(*id))
     }
 }
@@ -56,7 +56,7 @@ pub enum QueueEvidence {
     DurableHandoff,
 }
 
-pub(crate) struct Seal {
+pub struct Seal {
     pub steered: Vec<u64>,
     pub key: TurnKey,
     pub last_seq: u64,
@@ -65,7 +65,7 @@ pub(crate) struct Seal {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) enum Terminal {
+pub enum Terminal {
     Done {
         conversation: Uuid,
         body: String,
@@ -83,7 +83,7 @@ fn is_zero(bytes: &usize) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Recorded {
+pub struct Recorded {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steered: Vec<u64>,
     pub terminal: Terminal,
@@ -100,7 +100,7 @@ pub(crate) struct Recorded {
     pub thoughts: Vec<usize>,
 }
 
-pub(crate) struct PlanStamp<'a> {
+pub struct PlanStamp<'a> {
     pub key: TurnKey,
     pub fingerprint: Hash,
     pub legacy_fingerprint: Hash,
@@ -111,7 +111,7 @@ pub(crate) struct PlanStamp<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum Stage {
+pub enum Stage {
     Footer,
     #[serde(rename = "Inflight")]
     Settle,
@@ -122,7 +122,7 @@ pub(crate) enum Stage {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum Attempt {
+pub enum Attempt {
     Prepared,
     HandedOff,
     HandedOffWithHistory {
@@ -132,13 +132,13 @@ pub(crate) enum Attempt {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum HistoryFloor {
+pub enum HistoryFloor {
     Empty,
     After(NonZeroU64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Receipt {
+pub struct Receipt {
     pub message: NonZeroU64,
     pub bot: NonZeroU64,
 }
@@ -160,7 +160,7 @@ pub struct TranscriptSource {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Live {
+pub struct Live {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<TranscriptSource>,
     pub execution_nonce: Uuid,
@@ -174,7 +174,7 @@ pub(crate) struct Live {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct CardImage {
+pub struct CardImage {
     pub key: String,
     pub filename: String,
     pub data: String,
@@ -182,7 +182,7 @@ pub(crate) struct CardImage {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Card {
+pub struct Card {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<CardImage>,
     pub ordinal: usize,
@@ -201,19 +201,19 @@ pub(crate) struct Card {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct CardWrite {
+pub struct CardWrite {
     pub payload: String,
     pub attempt: Attempt,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct State {
+pub struct State {
     version: u32,
     key: TurnKey,
     revision: NonZeroU64,
     fingerprint: Hash,
-    pub(crate) last_seq: u64,
+    pub last_seq: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     recorded: Option<Recorded>,
     pub receipts: Vec<Receipt>,
@@ -227,25 +227,20 @@ pub(crate) struct State {
 }
 
 impl State {
-    pub(crate) fn lease(&self) -> TurnLease {
+    pub fn lease(&self) -> TurnLease {
         TurnLease {
             key: self.key,
             revision: self.revision,
         }
     }
 
-    pub(crate) fn autonomous(&self) -> bool {
+    pub fn autonomous(&self) -> bool {
         self.live
             .as_ref()
             .is_some_and(|live| self.key.is_autonomous(live.execution_nonce))
     }
 
-    pub(crate) fn hand_off(
-        &mut self,
-        card: Option<usize>,
-        floor: Option<HistoryFloor>,
-        bot: NonZeroU64,
-    ) {
+    pub fn hand_off(&mut self, card: Option<usize>, floor: Option<HistoryFloor>, bot: NonZeroU64) {
         let attempt = match floor {
             Some(floor) => {
                 self.version = self.version.max(2);
@@ -256,7 +251,7 @@ impl State {
         self.set_attempt(card, attempt);
     }
 
-    pub(crate) fn set_attempt(&mut self, card: Option<usize>, attempt: Attempt) {
+    pub fn set_attempt(&mut self, card: Option<usize>, attempt: Attempt) {
         match card {
             Some(index) => {
                 let write = self.card_mut(index).pending.as_mut();
@@ -266,11 +261,11 @@ impl State {
         }
     }
 
-    pub(crate) fn card_mut(&mut self, index: usize) -> &mut Card {
+    pub fn card_mut(&mut self, index: usize) -> &mut Card {
         &mut self.live.as_mut().expect("open live journal").cards[index]
     }
 
-    pub(crate) fn has_receipt(&self, id: NonZeroU64) -> bool {
+    pub fn has_receipt(&self, id: NonZeroU64) -> bool {
         self.receipts
             .iter()
             .chain(&self.footer)
@@ -292,7 +287,7 @@ impl State {
         }
     }
 
-    pub(crate) fn recorded_source(&self) -> Result<(Seal, &Recorded), StoreError> {
+    pub fn recorded_source(&self) -> Result<(Seal, &Recorded), StoreError> {
         let Some(recorded) = &self.recorded else {
             return Err(damage("missing agy delivery source"));
         };
@@ -305,34 +300,34 @@ impl State {
         Ok((seal, recorded))
     }
 
-    pub(crate) fn sealed(&self) -> bool {
+    pub fn sealed(&self) -> bool {
         self.recorded.is_some()
     }
 
-    pub(crate) fn empty_reservation(&self) -> Option<&Live> {
+    pub fn empty_reservation(&self) -> Option<&Live> {
         self.live
             .as_ref()
             .filter(|live| !self.sealed() && self.last_seq == 0 && live.cards.is_empty())
     }
 
-    pub(crate) fn unsent_failure(&self) -> bool {
+    pub fn unsent_failure(&self) -> bool {
         self.sealed()
             && self.last_seq == 0
             && self.ended == Some(Stage::Complete)
             && self.live.as_ref().is_some_and(|live| live.cards.is_empty())
     }
 
-    pub(crate) fn cards_settled(&self) -> bool {
+    pub fn cards_settled(&self) -> bool {
         self.live
             .as_ref()
             .is_none_or(|live| live.cards.iter().all(|card| card.pending.is_none()))
     }
 
-    pub(crate) fn is_terminal(&self) -> bool {
+    pub fn is_terminal(&self) -> bool {
         matches!(self.ended, Some(Stage::Complete | Stage::Cleared)) && self.cards_settled()
     }
 
-    pub(crate) fn cleared(&self) -> bool {
+    pub fn cleared(&self) -> bool {
         self.ended == Some(Stage::Cleared) && self.valid_live()
     }
 
@@ -389,7 +384,7 @@ impl State {
             })
     }
 
-    pub(in super::super) fn validate_plan(&self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
+    pub fn validate_plan(&self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
         let fingerprint = match (self.version, plan.version, &self.recorded) {
             (1 | 2, 3, None) => plan.legacy_fingerprint,
             (3, 3, Some(source))
@@ -440,7 +435,7 @@ enum Backing<'a> {
 static JOURNAL_RELEASE: std::sync::OnceLock<tokio::sync::watch::Sender<()>> =
     std::sync::OnceLock::new();
 
-pub(crate) fn journal_release() -> tokio::sync::watch::Receiver<()> {
+pub fn journal_release() -> tokio::sync::watch::Receiver<()> {
     JOURNAL_RELEASE
         .get_or_init(|| tokio::sync::watch::channel(()).0)
         .subscribe()
@@ -460,7 +455,7 @@ impl Drop for JournalLock {
     }
 }
 
-pub(crate) struct Journal<'a> {
+pub struct Journal<'a> {
     backing: Backing<'a>,
     path: PathBuf,
     state: State,
@@ -468,7 +463,7 @@ pub(crate) struct Journal<'a> {
 }
 
 impl<'a> Journal<'a> {
-    pub(crate) fn open(
+    pub fn open(
         store: &'a mut ChannelStore,
         plan: PlanStamp<'_>,
         lease: Option<TurnLease>,
@@ -483,7 +478,7 @@ impl<'a> Journal<'a> {
         Self::open_at(Backing::Pane(store), &dir, plan, lease)
     }
 
-    pub(crate) fn open_recorded(root: &Path, plan: PlanStamp<'_>) -> Result<Self, StoreError> {
+    pub fn open_recorded(root: &Path, plan: PlanStamp<'_>) -> Result<Self, StoreError> {
         if plan.recorded.footer.is_none() {
             return Err(damage("recorded agy replay requires a recorded plan"));
         }
@@ -540,7 +535,7 @@ impl<'a> Journal<'a> {
         })
     }
 
-    pub(crate) fn live_recorded(
+    pub fn live_recorded(
         root: &Path,
         lease: TurnLease,
         (execution_nonce, inputs, transcript): (Uuid, &[String], Option<&TranscriptSource>),
@@ -639,7 +634,7 @@ impl<'a> Journal<'a> {
         Ok(journal)
     }
 
-    pub(crate) fn close_cleared(
+    pub fn close_cleared(
         root: &Path,
         lease: TurnLease,
         execution: Uuid,
@@ -685,7 +680,7 @@ impl<'a> Journal<'a> {
         Ok(true)
     }
 
-    pub(crate) fn discard_unsealed(self) -> Result<(), StoreError> {
+    pub fn discard_unsealed(self) -> Result<(), StoreError> {
         if !matches!(self.backing, Backing::Recorded { failed: false })
             || self.state.empty_reservation().is_none()
         {
@@ -701,7 +696,7 @@ impl<'a> Journal<'a> {
         Ok(())
     }
 
-    pub(crate) fn seal(&mut self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
+    pub fn seal(&mut self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
         if self.state.sealed() {
             return self.state.validate_plan(plan);
         }
@@ -762,15 +757,15 @@ impl<'a> Journal<'a> {
         Ok(durable::LockedFile::try_lock(file)?)
     }
 
-    pub(crate) fn state(&self) -> &State {
+    pub fn state(&self) -> &State {
         &self.state
     }
 
-    pub(crate) fn lease(&self) -> TurnLease {
+    pub fn lease(&self) -> TurnLease {
         self.state.lease()
     }
 
-    pub(crate) fn commit(&mut self, f: impl FnOnce(&mut State)) -> Result<(), StoreError> {
+    pub fn commit(&mut self, f: impl FnOnce(&mut State)) -> Result<(), StoreError> {
         let mut next = self.state.clone();
         f(&mut next);
         if next.live.as_ref().is_some_and(|live| {
@@ -873,7 +868,7 @@ fn directory_exists(path: &Path, _private: bool) -> Result<bool, StoreError> {
     }
 }
 
-pub(crate) fn writer_busy(root: &Path, key: TurnKey) -> Result<bool, StoreError> {
+pub fn writer_busy(root: &Path, key: TurnKey) -> Result<bool, StoreError> {
     let Some(dir) = recorded_dir(root, key.destination.get(), false)? else {
         return Ok(false);
     };
@@ -884,7 +879,7 @@ pub(crate) fn writer_busy(root: &Path, key: TurnKey) -> Result<bool, StoreError>
     }
 }
 
-pub(crate) fn holds_recorded(
+pub fn holds_recorded(
     root: &Path,
     key: TurnKey,
     execution_nonce: Uuid,
@@ -905,7 +900,7 @@ pub(crate) fn holds_recorded(
             .is_some_and(|live| live.execution_nonce == execution_nonce))
 }
 
-pub(crate) fn journal_channels(root: &Path) -> Result<Vec<u64>, StoreError> {
+pub fn journal_channels(root: &Path) -> Result<Vec<u64>, StoreError> {
     let base = root.join(super::STORE_DIR_NAME);
     let mut channels = Vec::new();
     if directory_exists(root, false)? && directory_exists(&base, false)? {
@@ -926,7 +921,7 @@ pub(crate) fn journal_channels(root: &Path) -> Result<Vec<u64>, StoreError> {
     Ok(channels)
 }
 
-pub(crate) fn survey(root: &Path, channel: u64) -> Result<Vec<State>, StoreError> {
+pub fn survey(root: &Path, channel: u64) -> Result<Vec<State>, StoreError> {
     let Some(dir) = recorded_dir(root, channel, false)? else {
         return Ok(Vec::new());
     };

@@ -26,23 +26,22 @@ use crate::services::discord::session_termination::restart_recovery::select;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::session_host::terminal_choice::switch_resume;
-use crate::services::tui_o::{
-    store::agy_delivery::TurnKey,
-    writer::agy_delivery::{
+use crate::services::turn_host::{TurnHost, recorded_endpoint};
+use crate::services::{
+    discord::agy_delivery::{
         ApprovedTurn, Effect, Placement, ProduceFailure, Projection, PromptHandedOff, SettledInput,
         TranscriptSource, TurnLease, finish_live_recorded, open_recorded, prepare_recorded,
         produce_recorded, settled_input, unfinished,
     },
+    tui_o::store::agy_delivery::TurnKey,
 };
-use crate::services::turn_host::{TurnHost, recorded_endpoint};
 
 use super::recorded_admission::{ReadyChannel, ready_channel, selected};
 use crate::services::tui_o::ownership::OwnershipGate;
 #[cfg(test)]
 use {
-    crate::services::tui_o::{
-        cutover, store::agy_spool::AgyTarget, writer::agy_delivery::idle_scan_complete,
-    },
+    crate::services::discord::agy_delivery::idle_scan_complete,
+    crate::services::tui_o::{cutover, store::agy_spool::AgyTarget},
     std::path::PathBuf,
 };
 
@@ -194,7 +193,7 @@ impl Candidate {
         session_key: Option<&str>,
         known: bool,
     ) -> Option<String> {
-        let selector = crate::services::tui_o::writer::agy_delivery::recorded_resume_selector(
+        let selector = crate::services::discord::agy_delivery::recorded_resume_selector(
             shared.pg_pool.as_ref()?,
             &shared.provider,
             (&self.channel.root, &shared.token_hash),
@@ -307,7 +306,7 @@ impl Candidate {
         let (kind, compact_token_limit) = (provider.clone(), input.compact_token_limit);
         let request = tokio::task::spawn_blocking(move || {
             crate::services::platform::with_provider_execution_context(context, || {
-                let mut request = ProviderTurnRequest::for_discord_turn(
+                let mut request = crate::services::discord::agy_delivery::for_discord_turn(
                     (kind, Some(channel)),
                     prompt,
                     system,
@@ -619,13 +618,13 @@ impl Handoff {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::discord::agy_delivery::{custody_open, finish_recorded};
     use crate::services::discord::router::offer_seat;
     use crate::services::session_host::{
         HostKind,
         registry::session_core_rig_tests::{FakeCore, boot_config},
     };
     use crate::services::tui_o::ownership;
-    use crate::services::tui_o::writer::agy_delivery::{custody_open, finish_recorded};
     use std::sync::atomic::Ordering;
 
     #[tokio::test(flavor = "current_thread")]
@@ -909,8 +908,8 @@ mod tests {
         use super::super::super::intake_gate::busy_inject::payload_tests::AcpSink;
         use crate::services::agy_acp::recorded_steering::active;
         use crate::services::agy_acp::relay::{launch::recover_prompt, output::recorded_prompt};
+        use crate::services::discord::agy_delivery::{recover_custody, unfinished};
         use crate::services::session_host::HostRecovery;
-        use crate::services::tui_o::writer::agy_delivery::{recover_custody, unfinished};
 
         let channel = header.destination;
         assert!(!shared.has_active_recorded_mailbox(channel).await.unwrap());
@@ -1224,12 +1223,10 @@ mod tests {
             },
         };
         use crate::services::routines::agent_executor::test_support::assert_assistant_transcript;
-        use crate::services::tui_o::{
-            channel_policy::BootChannels,
-            writer::agy_delivery::{
-                boot_recovery::{self, RecoveryScope},
-                idle_clear, recover_custody,
-            },
+        use crate::services::tui_o::channel_policy::BootChannels;
+        use crate::services::discord::agy_delivery::{
+            boot_recovery::{self, RecoveryScope},
+            idle_clear, recover_custody,
         };
         use crate::test_support::wait::{WAIT_CAP, await_within};
         use serde_json::json;
@@ -1304,7 +1301,7 @@ mod tests {
         let _enabled = bot.map(|id| {
             let enabled = steering_tests::enable();
             shared.restart.reconcile_done.store(true, Ordering::Release);
-            crate::services::tui_o::writer::agy_delivery::record_custody_scan(
+            crate::services::discord::agy_delivery::record_custody_scan(
                 root.path(),
                 [channel.get()],
             );
@@ -1375,7 +1372,7 @@ mod tests {
             prompt_context: None,
         });
         let reserve = |key, execution, transcript| {
-            crate::services::tui_o::writer::agy_delivery::LiveReplay::reserve_for_test(
+            crate::services::discord::agy_delivery::LiveReplay::reserve_for_test(
                 root.path(),
                 &gate,
                 gateway,
@@ -2126,7 +2123,7 @@ mod tests {
         let gate = Arc::new(OwnershipGate::default());
         let epoch = NonZeroU64::new(gate.acquired()).unwrap();
         let target = failure.is_none().then(|| {
-            use crate::services::tui_o::writer::agy_delivery::record_custody_scan;
+            use crate::services::discord::agy_delivery::record_custody_scan;
             let target = agy_target(channel);
             record_custody_scan(root.path(), [channel.get()]);
             assert!(idle_scan_complete(root.path()));
@@ -2335,8 +2332,8 @@ mod tests {
         use crate::services::session_host::{
             terminal_choice::Mode, terminal_switch::restore_choices,
         };
-        use crate::services::tui_o::{
-            channel_policy::BootChannels, writer::agy_delivery::record_custody_scan,
+        use crate::services::{
+            discord::agy_delivery::record_custody_scan, tui_o::channel_policy::BootChannels,
         };
 
         for (id, provider) in [
@@ -2535,6 +2532,7 @@ mod tests {
     async fn check_owned_waiting_inputs() {
         use super::super::OwnerTurn;
         use crate::db::turns::TerminalOutcome;
+        use crate::services::discord::agy_delivery::SettledInput;
         use crate::services::discord::{
             make_shared_data_for_tests,
             queue_io::input_owner::{
@@ -2546,7 +2544,6 @@ mod tests {
                 allocate_and_publish_process_generation_for_tests as boot, process_generation,
             },
         };
-        use crate::services::tui_o::writer::agy_delivery::SettledInput;
         use crate::services::turn_orchestrator::{DecisionHeld, Waiting, waiting_origin};
         let _root = crate::config::TestRuntimeRootGuard::new();
         let _process = boot(true);
@@ -3325,14 +3322,14 @@ mod tests {
     async fn clear_after_footer(overlap: FooterOverlap) {
         use super::super::super::intake_gate::busy_inject::payload_tests::AcpSink;
         use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+        use crate::services::discord::agy_delivery::{
+            DONE_FOOTER, Plan, QueueEvidence, recorded_resume_selector,
+        };
         use crate::services::discord::{
             adk_session::build_adk_session_key,
             commands::clear_channel_session_state,
             host_defer_gate::tests::{map_channel, postgres},
             mailbox_try_start_turn,
-        };
-        use crate::services::tui_o::writer::agy_delivery::{
-            DONE_FOOTER, Plan, QueueEvidence, recorded_resume_selector,
         };
 
         struct Paused<'a> {
@@ -3629,6 +3626,10 @@ mod tests {
         use crate::services::agy_acp::relay::{
             Action, Controller, Direction, Header, Relay, output, steering_tests,
         };
+        use crate::services::discord::agy_delivery::{
+            Evidence, LiveReplay, LiveTransport, Piece, Post, Transport, record_custody_scan,
+            recorded_resume_selector, recover_custody,
+        };
         use crate::services::discord::{
             commands::clear_channel_session_state,
             turn_view_reconciler::{
@@ -3636,10 +3637,6 @@ mod tests {
             },
         };
         use crate::services::session_host::HostRecovery;
-        use crate::services::tui_o::writer::agy_delivery::{
-            Evidence, LiveReplay, LiveTransport, Piece, Post, Transport, record_custody_scan,
-            recorded_resume_selector, recover_custody,
-        };
         use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
         use serde_json::json;
         use std::process::Stdio;
@@ -4023,10 +4020,10 @@ mod tests {
         key: &str,
     ) {
         use super::super::super::intake_gate::busy_inject::payload_tests::AcpSink;
-        use crate::services::discord::{commands::clear_channel_session_state, mailbox_snapshot};
-        use crate::services::tui_o::writer::agy_delivery::{
+        use crate::services::discord::agy_delivery::{
             DONE_FOOTER, Plan, record_custody_scan, recorded_resume_selector,
         };
+        use crate::services::discord::{commands::clear_channel_session_state, mailbox_snapshot};
         use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
         use tokio::sync::Notify;
 
@@ -4215,8 +4212,8 @@ mod tests {
         wire: &super::super::super::intake_gate::busy_inject::payload_tests::AcpSink,
         projection: &AgyProjection,
     ) {
+        use crate::services::discord::agy_delivery::{LiveReplay, recover_custody};
         use crate::services::session_host::HostRecovery;
-        use crate::services::tui_o::writer::agy_delivery::{LiveReplay, recover_custody};
 
         let gate = ownership::gate(projection.0.provider.as_str());
         let channel = turn.destination.get();
@@ -4252,10 +4249,10 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn restored_input_cleared_without_an_answer_is_reported_and_frees_the_channel() {
-        use crate::services::tui_o::store::agy_delivery::running_input;
-        use crate::services::tui_o::writer::agy_delivery::{
+        use crate::services::discord::agy_delivery::{
             LiveReplay, close_for_clear, record_custody_scan,
         };
+        use crate::services::tui_o::store::agy_delivery::running_input;
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let mut shared = crate::services::discord::make_shared_data_for_tests();
         Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
@@ -4355,7 +4352,7 @@ mod tests {
         use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
         use crate::db::dispatched_sessions::hosted_execution::test_support;
         use crate::services::agy_acp::{plan::RecordedStdio, relay::launch::RelayLaunch};
-        use crate::services::tui_o::writer::agy_delivery::LiveReplay;
+        use crate::services::discord::agy_delivery::LiveReplay;
         let storage = (!matches!(stage, FailedStage::PoolMissing)).then(|| pool.clone());
         let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(storage);
         let runtime = Arc::get_mut(&mut shared).unwrap();
@@ -4410,7 +4407,7 @@ mod tests {
             std::path::Path::new("/bin/false"),
         )
         .unwrap();
-        let request = ProviderTurnRequest::for_discord_turn(
+        let request = crate::services::discord::agy_delivery::for_discord_turn(
             (ProviderKind::Antigravity, Some(channel.get())),
             state.user_text.clone(),
             None,
