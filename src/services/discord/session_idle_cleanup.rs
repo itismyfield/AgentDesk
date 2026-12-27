@@ -1,5 +1,5 @@
 #[cfg(unix)]
-use super::SharedData;
+use super::{SharedData, session_transition::SessionTransitionLease};
 use crate::db::dispatched_sessions::termination;
 use poise::serenity_prelude::{self as serenity, ButtonKind, ChannelId, MessageId};
 use sqlx::PgPool;
@@ -8,33 +8,27 @@ use std::sync::Arc;
 
 const IDLE_RECAP_CLEAR_BUTTON_PREFIX: &str = "idle_recap:clear:";
 
-pub(super) fn content_looks_like_idle_recap_card(content: &str) -> bool {
-    let trimmed = content.trim_start();
-    trimmed == "📦" || trimmed.starts_with("📦 ")
-}
-
-fn component_is_idle_recap_clear_button(component: &serenity::ActionRowComponent) -> bool {
-    match component {
-        serenity::ActionRowComponent::Button(button) => match &button.data {
-            ButtonKind::NonLink { custom_id, .. } => {
-                custom_id.starts_with(IDLE_RECAP_CLEAR_BUTTON_PREFIX)
-            }
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
 fn message_is_idle_recap_card(message: &serenity::Message) -> bool {
-    content_looks_like_idle_recap_card(&message.content)
-        && message.components.iter().any(|row| {
-            row.components
-                .iter()
-                .any(component_is_idle_recap_clear_button)
+    let text = message.content.trim_start();
+    let mut components = message.components.iter().flat_map(|row| &row.components);
+    (text == "📦" || text.starts_with("📦 "))
+        && components.any(|component| {
+            matches!(
+                component,
+                serenity::ActionRowComponent::Button(serenity::Button {
+                    data: ButtonKind::NonLink { custom_id, .. }, ..
+                }) if custom_id.starts_with(IDLE_RECAP_CLEAR_BUTTON_PREFIX)
+            )
         })
 }
 
-pub(crate) async fn delete_previous_card(http: &serenity::Http, channel_id: u64, message_id: u64) {
+async fn clear_specific_idle_recap_card(
+    http: &serenity::Http,
+    pool: &PgPool,
+    session_key: &str,
+    channel_id: u64,
+    message_id: u64,
+) {
     let channel = ChannelId::new(channel_id);
     let message = MessageId::new(message_id);
     match adk_runtime::services::discord_http::admitted(http.get_message(channel, message)).await {
@@ -66,31 +60,7 @@ pub(crate) async fn delete_previous_card(http: &serenity::Http, channel_id: u64,
             );
         }
     }
-}
-
-pub(crate) async fn clear_recap_pointer(
-    pool: &PgPool,
-    session_key: &str,
-    expected_message_id: u64,
-) -> Result<bool, sqlx::Error> {
-    termination::clear_idle_recap_pg(pool, session_key, expected_message_id as i64).await
-}
-
-pub(crate) async fn lookup_active_recap_for_channel(
-    pool: &PgPool,
-    channel_id: u64,
-) -> Result<Option<(String, u64, u64)>, sqlx::Error> {
-    let row = sqlx::query_as::<_, (String, i64, i64)>(
-        "SELECT session_key, idle_recap_channel_id, idle_recap_message_id
-         FROM sessions
-         WHERE idle_recap_channel_id = $1
-           AND idle_recap_message_id IS NOT NULL
-         LIMIT 1",
-    )
-    .bind(channel_id as i64)
-    .fetch_optional(pool)
-    .await?;
-    Ok(row.map(|(k, c, m)| (k, c as u64, m as u64)))
+    let _ = termination::clear_idle_recap_pg(pool, session_key, message_id as i64).await;
 }
 
 pub async fn spawn_clear_captured_idle_recap_for_channel(
@@ -98,8 +68,18 @@ pub async fn spawn_clear_captured_idle_recap_for_channel(
     pool: PgPool,
     channel_id: u64,
 ) {
-    let captured = match lookup_active_recap_for_channel(&pool, channel_id).await {
-        Ok(Some((session_key, chan, msg))) => (session_key, chan, msg),
+    let captured = sqlx::query_as::<_, (String, i64)>(
+        "SELECT session_key, idle_recap_message_id
+         FROM sessions
+         WHERE idle_recap_channel_id = $1
+           AND idle_recap_message_id IS NOT NULL
+         LIMIT 1",
+    )
+    .bind(channel_id as i64)
+    .fetch_optional(&pool)
+    .await;
+    let (session_key, message) = match captured {
+        Ok(Some(row)) => row,
         Ok(None) => return,
         Err(e) => {
             tracing::warn!(
@@ -110,21 +90,10 @@ pub async fn spawn_clear_captured_idle_recap_for_channel(
             return;
         }
     };
-    let (session_key, chan, msg) = captured;
     tokio::spawn(async move {
-        clear_specific_idle_recap_card(&http, &pool, &session_key, chan, msg).await;
+        clear_specific_idle_recap_card(&http, &pool, &session_key, channel_id, message as u64)
+            .await;
     });
-}
-
-async fn clear_specific_idle_recap_card(
-    http: &serenity::Http,
-    pool: &sqlx::PgPool,
-    session_key: &str,
-    channel_id: u64,
-    message_id: u64,
-) {
-    delete_previous_card(http, channel_id, message_id).await;
-    let _ = clear_recap_pointer(pool, session_key, message_id).await;
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -216,13 +185,9 @@ pub mod test_support {
 
 #[cfg(test)]
 mod recap_cleanup_tests {
-    use super::test_support::{discord, pointer, seed_for_channel};
+    use super::test_support::{assert_cleared, discord, pointer, seed_for_channel};
     use super::*;
     use std::sync::atomic::Ordering;
-
-    async fn seed(pool: &PgPool, message: i64) {
-        seed_for_channel(pool, message, 777).await;
-    }
 
     #[tokio::test]
     async fn next_claim_deletes_recorded_idle_card_and_clears_pointer_pg() {
@@ -232,21 +197,10 @@ mod recap_cleanup_tests {
         )
         .await;
         let pool = db.connect_and_migrate().await;
-        seed(&pool, 4242).await;
+        seed_for_channel(&pool, 4242, 777).await;
         let (http, deletes, server) = discord("📦 응답 완료 · 이어서 질문 가능", true).await;
         spawn_clear_captured_idle_recap_for_channel(http, pool.clone(), 777).await;
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while pointer(&pool).await.is_some() {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the next claim must clear its recorded idle-card pointer");
-        assert_eq!(
-            deletes.load(Ordering::SeqCst),
-            1,
-            "the next claim must delete its recorded idle card exactly once"
-        );
+        assert_cleared(&pool, &deletes, "the next claim").await;
         let channel: Option<i64> = sqlx::query_scalar(
             "SELECT idle_recap_channel_id FROM sessions WHERE session_key = 'recap-cleanup'",
         )
@@ -267,7 +221,7 @@ mod recap_cleanup_tests {
         )
         .await;
         let pool = db.connect_and_migrate().await;
-        seed(&pool, 9999).await;
+        seed_for_channel(&pool, 9999, 777).await;
         for (content, with_button, expected_deletes) in [
             ("ordinary assistant answer", true, 0),
             ("📦 quoted ordinary answer", false, 0),
@@ -335,18 +289,11 @@ pub async fn cleanup_idle_agy(shared: &Arc<SharedData>) {
         }
     };
     for (raw_channel, candidate_nonce) in candidates {
-        let Ok(id) = raw_channel.parse::<u64>() else {
+        let Ok(id) = raw_channel.parse::<std::num::NonZeroU64>() else {
             continue;
         };
-        if id == 0 {
-            continue;
-        }
-        let channel = ChannelId::new(id);
-        let Ok(transition) = shared
-            .session_transition_locks
-            .lock(channel)
-            .try_lock_owned()
-        else {
+        let channel = ChannelId::from(id);
+        let Ok(_transition) = SessionTransitionLease::try_acquire(shared.as_ref(), channel) else {
             continue;
         };
         if let Err(error) = retire_idle_agy(
@@ -359,9 +306,8 @@ pub async fn cleanup_idle_agy(shared: &Arc<SharedData>) {
         )
         .await
         {
-            tracing::debug!(channel_id = id, %error, "recorded ACP idle execution preserved");
+            tracing::debug!(channel_id = id.get(), %error, "recorded ACP idle execution preserved");
         }
-        drop(transition);
     }
 }
 
@@ -374,9 +320,6 @@ async fn retire_idle_agy(
     channel: ChannelId,
     candidate_nonce: &str,
 ) -> Result<(), String> {
-    use crate::db::dispatched_session_canonical_identity::{
-        CanonicalSessionIdentity, SessionIdentityKind,
-    };
     use crate::db::dispatched_sessions::hosted_execution::{
         self, HostedCasOutcome, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
     };
@@ -384,11 +327,7 @@ async fn retire_idle_agy(
     use crate::services::agy_acp::IdleRelay;
 
     let raw = channel.get().to_string();
-    let identity = CanonicalSessionIdentity {
-        kind: SessionIdentityKind::DiscordChannel,
-        discord_token_hash: &shared.token_hash,
-        channel_id: &raw,
-    };
+    let identity = super::session_canonical_identity::channel_identity(&shared.token_hash, &raw);
     let HostedLookup::Found(row) = hosted_execution::load_hosted_execution_pg(
         pool,
         HostedLookupKey::Canonical {

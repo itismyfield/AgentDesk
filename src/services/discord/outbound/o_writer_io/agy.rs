@@ -1243,7 +1243,9 @@ mod tests {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
+        let own = Arc::get_mut(&mut shared).unwrap();
+        own.provider = ProviderKind::Codex;
+        own.router_ports.owner_wake = |_, _| {};
         let channel = ChannelId::new(8_834_501);
         let mailbox = shared.mailbox(channel);
         let context = QueuePersistenceContext::new(&shared.provider, &shared.token_hash, None);
@@ -1370,14 +1372,16 @@ mod tests {
         };
         if answer == "late" {
             for _ in 0..2 {
-                assert_eq!(settled().await, ([].into(), false, false));
-                assert_eq!(queue(&mailbox).await, [(first, "same words".to_owned())]);
+                let found = (settled().await, queue(&mailbox).await);
+                let waiting = vec![(first, "same words".to_owned())];
+                assert_eq!(found, (([].into(), false, false), waiting));
             }
             pool.close().await;
             return db.drop().await;
         }
-        assert_eq!(settled().await, ([first, second].into(), false, true));
-        assert!(queue(&mailbox).await.is_empty());
+        let found = (settled().await, queue(&mailbox).await);
+        let unread = ([first, second].into(), false, true);
+        assert_eq!(found, (unread, Vec::new()));
 
         std::fs::write(path, [before, turn("t1")].concat()).unwrap();
         for _ in 0..2 {

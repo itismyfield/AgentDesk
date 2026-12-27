@@ -60,9 +60,7 @@ pub(in crate::services::discord) use self::restored_state::{
 };
 #[cfg(test)]
 pub(in crate::services::discord) use self::shared_data::test_fixture;
-use self::shared_data::{
-    ProcessLifecycleCounters, RestoredSessionState, RuntimeServices, run_bot_build_shared_data,
-};
+use self::shared_data::{ProcessLifecycleCounters, RuntimeServices, run_bot_build_shared_data};
 use self::shutdown::{run_bot_run_gateway_backend, run_bot_spawn_sigterm_handler};
 #[allow(unused_imports)]
 use self::{orphan_recovery::*, restored_state::*, session_gc::*, startup_doctor::*};
@@ -273,7 +271,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     let provider_for_framework = provider.clone();
 
     let restored_model_overrides = restored_model_overrides(&bot_settings);
-    let restored_fast_mode_channels = restored_enabled_channels(&bot_settings.channel_fast_modes);
+    let fast_mode_count = restored_fast_mode_count(&bot_settings.channel_fast_modes);
 
     owner_execution::prepare(&provider, pg_pool.as_ref()).await;
     let shared = run_bot_build_shared_data(
@@ -291,10 +289,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
             global_finalizing,
             shutdown_remaining: shutdown_remaining.clone(),
         },
-        RestoredSessionState {
-            model_overrides: &restored_model_overrides,
-            fast_mode_channels: &restored_fast_mode_channels,
-        },
+        &restored_model_overrides,
     );
     if let Some(root) = replay_restart {
         let _ = shared.restart.replay_restart.set(root);
@@ -394,7 +389,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         gateway_waiter,
         handback_breaker,
         &restored_model_overrides,
-        &restored_fast_mode_channels,
+        fast_mode_count,
     )
     .await;
 }
@@ -442,13 +437,6 @@ pub(in crate::services::discord) async fn register_standby_and_settle_reconcile(
 #[cfg(test)]
 mod bootstrap_tests {
     use super::*;
-
-    fn sorted_channel_ids(channels: Vec<ChannelId>) -> Vec<u64> {
-        channels
-            .into_iter()
-            .map(|channel_id| channel_id.get())
-            .collect()
-    }
 
     #[test]
     fn startup_doctor_barrier_arrive_decrements_once_until_release() {
@@ -503,7 +491,7 @@ mod bootstrap_tests {
     }
 
     #[test]
-    fn restored_settings_filters_sort_parse_and_drop_disabled_entries() {
+    fn restored_settings_count_only_enabled_channels_and_parse_reset_keys() {
         let mut settings = DiscordBotSettings::default();
         settings.channel_fast_modes.insert("20".to_string(), true);
         settings.channel_fast_modes.insert("100".to_string(), true);
@@ -524,10 +512,7 @@ mod bootstrap_tests {
             .channel_fast_mode_reset_pending
             .insert("bad-reset-entry".to_string());
 
-        assert_eq!(
-            sorted_channel_ids(restored_enabled_channels(&settings.channel_fast_modes)),
-            vec![20, 100]
-        );
+        assert_eq!(restored_fast_mode_count(&settings.channel_fast_modes), 2);
         let (entries, channels) = restored_fast_mode_resets(&settings);
         let mut entries: Vec<_> = entries.into_iter().collect();
         entries.sort_unstable();
@@ -540,7 +525,7 @@ mod bootstrap_tests {
                 "codex:500".to_string(),
             ]
         );
-        let mut channels = sorted_channel_ids(channels.into_iter().collect());
+        let mut channels: Vec<_> = channels.into_iter().map(|id| id.get()).collect();
         channels.sort_unstable();
         assert_eq!(channels, vec![400, 500]);
     }
@@ -731,10 +716,7 @@ mod restart_lifecycle_characterization_tests {
                 global_finalizing: Arc::new(AtomicUsize::new(0)),
                 shutdown_remaining: shutdown_remaining.clone(),
             },
-            RestoredSessionState {
-                model_overrides: &[],
-                fast_mode_channels: &[],
-            },
+            &[],
         )
     }
 

@@ -42,17 +42,15 @@ impl<'a, S: SessionTransitionHost> SessionTransitionLease<'a, S> {
         channel: ChannelId,
         guard: &'a tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<Self, SessionTransitionBusy> {
-        if !Arc::ptr_eq(
-            tokio::sync::OwnedMutexGuard::mutex(guard),
-            &shared.transition_locks().lock(channel),
-        ) {
-            return Err(SessionTransitionBusy);
-        }
-        Ok(Self {
+        let lease = Self {
             shared,
             channel,
             hold: TransitionHold::Borrowed(guard),
-        })
+        };
+        lease
+            .matches(shared, channel)
+            .then_some(lease)
+            .ok_or(SessionTransitionBusy)
     }
 
     pub fn matches(&self, shared: &S, channel: ChannelId) -> bool {

@@ -4,7 +4,9 @@ use std::sync::LazyLock;
 use std::sync::{Mutex, PoisonError};
 
 use super::surface_policy::{Relation, relation};
-use crate::config::session_hosts::boot::{ChannelEndpoint, core_endpoint, local_cores, local_node};
+use crate::config::session_hosts::boot::{
+    ChannelEndpoint, assignment_held as held, core_endpoint, local_cores, local_node,
+};
 use crate::domain::host_observation::{EffortResume, HostKind};
 use crate::domain::provider::naming::build_hosted_session_name;
 
@@ -108,6 +110,9 @@ fn policy_for(channel: u64, relation: impl FnOnce() -> Relation) -> PolicyHost {
             Relation::Child { parent } => (core_endpoint(parent), Some(parent)),
         },
     };
+    if held(channel) || via_parent.is_some_and(held) {
+        return PolicyHost::Unknown("session host assignment withheld");
+    }
     let selected = selected_home(via_parent.unwrap_or(channel));
     let configured = match (&configured, selected) {
         (Some(base), Some(node)) => match base.on_node(&node) {

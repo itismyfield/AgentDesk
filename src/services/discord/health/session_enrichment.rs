@@ -11,7 +11,6 @@ pub(super) const WATCHER_STATE_DESYNC_STALE_MS: i64 = 30_000;
 #[derive(Debug)]
 pub(super) struct SessionEnrichment {
     pub attached: bool,
-    pub watcher_attached_stale: bool,
     pub watcher_owner_channel_id: Option<u64>,
     pub watcher_output_path: Option<String>,
     pub tmux_session: Option<String>,
@@ -94,7 +93,6 @@ impl SessionEnrichment {
         Self {
             attached: tmux_session.is_some(),
             watcher_owner_channel_id: tmux_session.as_ref().map(|_| channel.get()),
-            watcher_attached_stale: false,
             watcher_output_path,
             tmux_session,
             last_relay_offset,

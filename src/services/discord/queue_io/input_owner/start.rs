@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::admission::{Admission, AdmissionTicket, admit_with_context};
 use super::drive::{Drive, wake};
-use super::ingress::{Intake, OwnerPending, owner_will_take};
+use super::ingress::{Intake, OwnerPending, installed};
 use super::origin::{Execution, InputOrigin};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
@@ -12,7 +12,7 @@ pub async fn original(
     (turn, channel, text): (&str, u64, &str),
     context: &mut serde_json::Value,
 ) -> Result<(PendingQueueItem, AdmissionTicket), String> {
-    if super::effort_continue::is_continuation(Some(context)) {
+    if ChannelMailboxHandle::effort_input(Some(context)) {
         return super::effort_continue::original(mailbox, channel, context).await;
     }
     let identity =
@@ -37,15 +37,7 @@ pub async fn original(
     if let Some((_, raw)) = identity {
         ticket = AdmissionTicket::stored(&raw);
     }
-    let raw = ticket.as_str().to_string();
-    let original = mailbox
-        .v2_request(move |slot| {
-            slot.as_ref()
-                .ok_or("V2 not adopted")?
-                .retry_original(&raw, &original)
-        })
-        .await?;
-    Ok((original, ticket))
+    ticket.retry_original(mailbox, original).await
 }
 
 pub async fn admit_synthetic(
@@ -55,7 +47,10 @@ pub async fn admit_synthetic(
     provenance: serde_json::Value,
     preflight: impl std::future::Future<Output = Result<(), String>>,
 ) -> Option<Intake> {
-    match owner_will_take(&drive.mailbox, execution, origin).await {
+    if !execution.owner_takes(origin) {
+        return None;
+    }
+    match installed(&drive.mailbox).await {
         Ok(true) => {}
         Ok(false) => return None,
         Err(error) => return Some(Intake::Rejected(error)),

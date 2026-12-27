@@ -552,3 +552,31 @@ async fn migration_unavailable_pending_marker_requires_snapshot_and_marker_repai
     assert!(action.contains("Restore") && action.contains("repair or remove"));
     assert!(action.contains("restart"));
 }
+
+#[tokio::test]
+async fn refused_configuration_does_not_route_to_the_old_approved_endpoint() {
+    use crate::config::session_hosts::{core_endpoint, force_selected_for_test};
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    use crate::services::session_host::thread_host::{self, PolicyHost};
+
+    let approved = fixture();
+    let mut candidate = approved.clone();
+    candidate.cores.remove(&CHANNEL);
+    candidate
+        .held
+        .insert(CHANNEL, "channel is not registered".into());
+    let store = Store::new(Some(approved.clone()));
+    let rows = Rows::new(vec![row(located(HostedState::Bound))]);
+    let selection = select(candidate, &store, &rows, false).await;
+    assert_eq!(
+        selection.hosts().core_endpoint(CHANNEL),
+        approved.core_endpoint(CHANNEL)
+    );
+    let _boot = force_selected_for_test(selection);
+    let _relation = force_relation_for_test(CHANNEL, Relation::NotChild);
+    assert!(core_endpoint(CHANNEL).is_none());
+    assert!(matches!(
+        thread_host::parent_policy(CHANNEL),
+        PolicyHost::Unknown(_)
+    ));
+}

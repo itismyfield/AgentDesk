@@ -29,32 +29,11 @@ pub struct LatencyRangeQuery {
     scope: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LatencyWindow {
-    Day,
-    Week,
-}
-
-impl LatencyWindow {
-    fn parse(raw: Option<&str>) -> Option<Self> {
-        let raw = raw.map(str::trim).unwrap_or(Self::Day.label());
-        [Self::Day, Self::Week]
-            .into_iter()
-            .find(|value| value.label() == raw)
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Day => "24h",
-            Self::Week => "7d",
-        }
-    }
-
-    fn span_secs(self) -> i64 {
-        match self {
-            Self::Day => 24 * HOUR_SECS,
-            Self::Week => 7 * 24 * HOUR_SECS,
-        }
+fn latency_window(raw: Option<&str>) -> Option<(&'static str, Duration)> {
+    match raw.map(str::trim).unwrap_or("24h") {
+        "24h" => Some(("24h", Duration::days(1))),
+        "7d" => Some(("7d", Duration::days(7))),
+        _ => None,
     }
 }
 
@@ -96,24 +75,15 @@ pub(super) struct LatencyRangeResponse {
     buckets: Vec<LatencyBucket>,
 }
 
-fn hour_floor(epoch_secs: i64) -> i64 {
-    (epoch_secs + KST_OFFSET_SECS).div_euclid(HOUR_SECS) * HOUR_SECS - KST_OFFSET_SECS
-}
-
-fn window_end(now: DateTime<Utc>) -> DateTime<Utc> {
-    DateTime::from_timestamp(hour_floor(now.timestamp()), 0).unwrap_or(now)
-}
-
 async fn load_latency_range(
     pool: &PgPool,
-    window: LatencyWindow,
+    window: &'static str,
+    span: Duration,
     agent_id: Option<String>,
     now: DateTime<Utc>,
+    end: DateTime<Utc>,
 ) -> Result<LatencyRangeResponse, sqlx::Error> {
-    let end = window_end(now);
-    let start = end - Duration::seconds(window.span_secs());
-    let first_bucket = hour_floor(start.timestamp());
-    let count = (hour_floor(end.timestamp()) - first_bucket) / HOUR_SECS;
+    let start = end - span;
     let rows = sqlx::query(TURN_BUCKET_SQL)
         .bind(start)
         .bind(end)
@@ -137,13 +107,14 @@ async fn load_latency_range(
             (samples, percentile("p50")?, percentile("p95")?, max_ms),
         );
     }
-    let buckets = (0..count)
+    let buckets = (0..span.num_hours())
         .map(|index| {
-            let epoch = first_bucket + index * HOUR_SECS;
-            let (count, p50_ms, p95_ms, max_ms) =
-                by_bucket.remove(&epoch).unwrap_or((0, None, None, None));
+            let bucket_start = start + Duration::hours(index);
+            let (count, p50_ms, p95_ms, max_ms) = by_bucket
+                .remove(&bucket_start.timestamp())
+                .unwrap_or_default();
             LatencyBucket {
-                bucket_start: DateTime::from_timestamp(epoch, 0).unwrap_or(now),
+                bucket_start,
                 count,
                 p50_ms,
                 p95_ms,
@@ -152,7 +123,7 @@ async fn load_latency_range(
         })
         .collect();
     Ok(LatencyRangeResponse {
-        window: window.label(),
+        window,
         scope: TURN_SCOPE,
         source: "turns.duration_ms",
         window_start: start,
@@ -171,7 +142,7 @@ pub async fn latency_range(
     Query(params): Query<LatencyRangeQuery>,
     headers: HeaderMap,
 ) -> Result<Response, Reply> {
-    let window = LatencyWindow::parse(params.window.as_deref())
+    let (window, span) = latency_window(params.window.as_deref())
         .ok_or_else(|| respond::error(StatusCode::BAD_REQUEST, "window must be 24h or 7d"))?;
     if params
         .scope
@@ -185,17 +156,13 @@ pub async fn latency_range(
     }
     let agent_id = respond::trimmed_nonempty(params.agent_id.as_deref()).map(str::to_owned);
     let now = Utc::now();
-    let cache_key = serde_json::json!([
-        "latency_range",
-        window.label(),
-        TURN_SCOPE,
-        agent_id,
-        window_end(now)
-    ])
-    .to_string();
+    let hour = now.timestamp().div_euclid(HOUR_SECS) * HOUR_SECS;
+    let end = DateTime::from_timestamp(hour, 0).unwrap_or(now);
+    let cache_key =
+        serde_json::json!(["latency_range", window, TURN_SCOPE, agent_id, end]).to_string();
     analytics::cached_response(&headers, cache_key, async {
         let pool = state.pg_pool_ref().ok_or_else(respond::pool_unavailable)?;
-        load_latency_range(pool, window, agent_id, now)
+        load_latency_range(pool, window, span, agent_id, now, end)
             .await
             .map_err(|error| {
                 respond::error(
@@ -224,18 +191,18 @@ pub(super) async fn time_split(
     Query(params): Query<TimeSplitQuery>,
     headers: HeaderMap,
 ) -> AppResult<Response> {
-    let window = LatencyWindow::parse(params.window.as_deref())
+    let (window, span) = latency_window(params.window.as_deref())
         .ok_or_else(|| AppError::bad_request("window must be 24h or 7d"))?;
     let as_of = Utc::now();
     let window_end = as_of.duration_trunc(Duration::minutes(1)).unwrap_or(as_of);
     let cache_key =
-        serde_json::json!(["agent_time_split", agent_id, window.label(), window_end]).to_string();
+        serde_json::json!(["agent_time_split", agent_id, window, window_end]).to_string();
     analytics::cached_response(&headers, cache_key, async {
         agent_telemetry::load_time_split(
             require_db_pool(state.pg_pool_ref())?,
             agent_id,
-            window.label(),
-            Duration::seconds(window.span_secs()),
+            window,
+            span,
             window_end,
             as_of,
         )
