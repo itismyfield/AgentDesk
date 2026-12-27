@@ -302,6 +302,11 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
     });
     expect(container.querySelector('[data-testid="tweaks-panel"]')).toBeNull();
     expect(document.body.textContent).toContain("키보드 단축키");
+    const focusReturned = new Promise<Event>((resolve) => document.body.addEventListener("focus", resolve, { once: true }));
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "?", bubbles: true }));
+    });
+    await focusReturned;
   });
 
   it("focuses the active or first route item via [data-autofocus] instead of the close button when opening mobile More", async () => {
@@ -359,7 +364,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
       const closeBtn = sheet.querySelector<HTMLButtonElement>('[aria-label="더 보기 닫기"]')!;
       const currentItem = sheet.querySelector<HTMLButtonElement>('[data-testid="app-mobile-more-routines"]')!;
       expect(currentItem.hasAttribute("data-autofocus")).toBe(true);
-      expect(document.activeElement).toBe(currentItem);
+      await vi.waitFor(() => expect(document.activeElement).toBe(currentItem));
       expect(document.activeElement).not.toBe(closeBtn);
 
       const homeTab = container.querySelector<HTMLButtonElement>('[data-testid="app-mobile-tab-home"]')!;
@@ -381,7 +386,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
       const reopenedSheet = container.querySelector<HTMLElement>("#app-mobile-more-menu")!;
       const firstItem = reopenedSheet.querySelector<HTMLButtonElement>('[data-testid="app-mobile-more-my-tasks"]')!;
       expect(firstItem.hasAttribute("data-autofocus")).toBe(true);
-      expect(document.activeElement).toBe(firstItem);
+      await vi.waitFor(() => expect(document.activeElement).toBe(firstItem));
       expect(document.activeElement).not.toBe(reopenedSheet.querySelector('[aria-label="더 보기 닫기"]'));
     } finally {
       window.matchMedia = originalMatchMedia;

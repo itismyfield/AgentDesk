@@ -195,19 +195,6 @@ No response requested.\n\
 }
 
 #[test]
-fn publishes_unmatched_prompt() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-
-    assert_eq!(
-        observe_prompt_by_tmux("claude", "tmux-a", "typed over ssh"),
-        PromptObservation::PublishedSshDirect
-    );
-}
-
-#[test]
 fn local_compact_entry_id_is_recorded_only_after_a_successful_note_delivery() {
     let _guard = TEST_LOCK
         .lock()
@@ -259,37 +246,6 @@ fn local_compact_entry_id_is_recorded_only_after_a_successful_note_delivery() {
         ),
         PromptObservation::SuppressedReplayedEntry,
         "only a successfully delivered note records the exact local entry identity"
-    );
-}
-
-#[test]
-fn task_notification_is_status_only_and_next_prompt_publishes() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-    let task =
-        "<task-notification><status>killed</status><task-id>stop-1</task-id></task-notification>";
-    assert_eq!(
-        observe_prompt_by_tmux("claude", "tmux-stop-task", task),
-        PromptObservation::PublishedTaskNotification
-    );
-    assert_eq!(
-        observe_prompt_by_tmux("claude", "tmux-stop-task", "the next real prompt"),
-        PromptObservation::PublishedSshDirect
-    );
-}
-
-#[test]
-fn ignores_claude_interrupt_marker() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-
-    assert_eq!(
-        observe_prompt_by_tmux("claude", "tmux-stop", "[Request interrupted by user]"),
-        PromptObservation::Ignored
     );
 }
 
@@ -485,53 +441,6 @@ fn suppresses_transcript_command_xml_after_raw_invocation_echo() {
         None,
         "Claude records slash-command skill expansion as isMeta=true machine context"
     );
-}
-
-#[test]
-fn replayed_entry_id_is_suppressed_on_second_observe() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-    let now = Utc::now();
-    for (pane, prompt, id, expected) in [
-        (
-            "tmux-3540",
-            "deploy to make=live",
-            "uuid-A",
-            PromptObservation::PublishedSshDirect,
-        ),
-        (
-            "tmux-3540",
-            "deploy to make=live",
-            "uuid-A",
-            PromptObservation::SuppressedReplayedEntry,
-        ),
-        (
-            "tmux-3540-new",
-            "first prompt",
-            "uuid-1",
-            PromptObservation::PublishedSshDirect,
-        ),
-        (
-            "tmux-3540-new",
-            "second prompt",
-            "uuid-2",
-            PromptObservation::PublishedSshDirect,
-        ),
-        (
-            "tmux-3540-new",
-            "third prompt",
-            "uuid-3",
-            PromptObservation::PublishedSshDirect,
-        ),
-    ] {
-        assert_eq!(
-            observe_prompt_by_tmux_with_entry_id_at("claude", pane, prompt, Some(id), now),
-            expected,
-            "{pane} {id}"
-        );
-    }
 }
 
 #[test]

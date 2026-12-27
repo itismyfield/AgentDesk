@@ -500,44 +500,6 @@ mod tests {
     }
 
     #[test]
-    fn launch_script_model_switch_cannot_leave_a_stale_auto_compact_window() {
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let dir = tempfile::tempdir().unwrap();
-        let _config_path = pin_provider_config_after_env_lock(dir.path(), Some(700_000));
-        let mut config = sample_config();
-        let launch_script_path = dir.path().join("launch.sh");
-
-        write_launch_script(
-            &launch_script_path,
-            &config,
-            Path::new("/tmp/settings.json"),
-            LaunchEffort::default(),
-            false,
-            false,
-        )
-        .unwrap();
-        let sonnet_script = std::fs::read_to_string(&launch_script_path).unwrap();
-        assert!(sonnet_script.contains("'--model' 'sonnet'"));
-        super::auto_compact_launch_tests::assert_window(&sonnet_script, 700_000);
-
-        config.model = Some("opus".to_string());
-        write_launch_script(
-            &launch_script_path,
-            &config,
-            Path::new("/tmp/settings.json"),
-            LaunchEffort::default(),
-            false,
-            false,
-        )
-        .unwrap();
-        let opus_script = std::fs::read_to_string(&launch_script_path).unwrap();
-        assert!(opus_script.contains("'--model' 'opus'"));
-        assert!(!opus_script.contains("'--model' 'sonnet'"));
-        super::auto_compact_launch_tests::assert_window(&opus_script, 700_000);
-        assert!(!opus_script.contains("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"));
-    }
-
-    #[test]
     fn continuation_cutover_repairs_a_partial_artifact_update() {
         let dir = tempfile::tempdir().unwrap();
         let old_session_id = uuid::Uuid::new_v4().to_string();

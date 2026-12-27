@@ -1,9 +1,8 @@
 use std::borrow::Cow;
-use std::time::Duration;
 
 use super::message::{DiscordOutboundMessage, OutboundOperation, outbound_channel_id};
 use super::policy::LengthStrategy;
-use super::transport::{OutboundDedupClaim, OutboundDedupWait, OutboundDeduper};
+use super::transport::{OutboundDedupClaim, OutboundDeduper};
 use crate::domain::outbound::policy::DISCORD_MESSAGE_HARD_LIMIT_CHARS as DISCORD_HARD_LIMIT_CHARS;
 use crate::domain::outbound::port::{DiscordOutboundClient, DispatchMessagePostError};
 use crate::domain::outbound::result::{DeliveredMessage, DeliveryResult, FallbackUsed};
@@ -19,33 +18,27 @@ pub async fn deliver_outbound<C: DiscordOutboundClient>(
     message: DiscordOutboundMessage,
 ) -> DeliveryResult {
     let dedup_key = message.dedup_key();
+    let receipt = |raw: String| {
+        vec![DeliveredMessage::single_raw(
+            outbound_channel_id(message.target),
+            raw,
+        )]
+    };
     let reservation = if message.policy.idempotent {
         let key = serde_json::to_string(&dedup_key).unwrap_or_else(|_| format!("{dedup_key:?}"));
-        loop {
-            let stored = match dedup.reserve(&key) {
-                OutboundDedupClaim::Reserved(reservation) => break Some(reservation),
-                OutboundDedupClaim::Duplicate(stored) => stored,
-                OutboundDedupClaim::InFlight(pending) => {
-                    match pending.wait_for_delivery(Duration::from_secs(5)).await {
-                        OutboundDedupWait::Released => continue,
-                        OutboundDedupWait::Delivered(stored) => stored,
-                        OutboundDedupWait::TimedOut => {
-                            return DeliveryResult::Skip {
-                                reason: "outbound delivery already in flight".into(),
-                            };
-                        }
-                    }
-                }
-            };
-            return match serde_json::from_str(&stored) {
-                Ok(existing_messages) => DeliveryResult::Duplicate {
+        match dedup.reserve(&key, None).await {
+            OutboundDedupClaim::Reserved(reservation) => Some(reservation),
+            OutboundDedupClaim::Duplicate(raw) => {
+                return DeliveryResult::Duplicate {
                     dedup_key,
-                    existing_messages,
-                },
-                Err(error) => DeliveryResult::PermanentFailure {
-                    reason: format!("invalid outbound delivery receipt: {error}"),
-                },
-            };
+                    existing_messages: receipt(raw),
+                };
+            }
+            OutboundDedupClaim::TimedOut | OutboundDedupClaim::Conflict => {
+                return DeliveryResult::Skip {
+                    reason: "outbound delivery already in flight".into(),
+                };
+            }
         }
     } else {
         None
@@ -99,13 +92,10 @@ pub async fn deliver_outbound<C: DiscordOutboundClient>(
         }
         Err(error) => return post_failure_result(error),
     };
-    let messages = vec![DeliveredMessage::single_raw(
-        outbound_channel_id(message.target),
-        raw,
-    )];
     if let Some(mut reservation) = reservation {
-        reservation.record(&serde_json::to_string(&messages).unwrap_or_default());
+        reservation.record(&raw);
     }
+    let messages = receipt(raw);
     match fallback {
         Some((fallback_used, reason)) => DeliveryResult::Fallback {
             dedup_key,
@@ -221,6 +211,7 @@ mod tests {
     use serenity::model::id::MessageId;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     #[derive(Clone, Default)]
     struct MockClient {
@@ -514,13 +505,16 @@ mod tests {
         };
 
         let first = deliver_outbound(&client, &dedup, make()).await;
-        assert!(matches!(first, DeliveryResult::Sent { .. }));
+        let DeliveryResult::Sent { messages, .. } = first else {
+            panic!("expected first receipt");
+        };
         let second = deliver_outbound(&client, &dedup, make()).await;
 
         match second {
             DeliveryResult::Duplicate {
                 existing_messages, ..
             } => {
+                assert_eq!(existing_messages, messages);
                 assert_eq!(
                     existing_messages[0].raw_message_id,
                     "msg-ref-nonce-123-123-456-19"
@@ -603,17 +597,16 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn v3_dedup_reservation_suppresses_concurrent_retry_send() {
-        for (case, concurrent, fail_first) in [
-            ("2368", true, false),
-            ("2368:owner-fail", true, true),
-            ("2368:terminal-fail", false, true),
+        for (case, delay_ms, fail_first) in [
+            ("2368", 50, false),
+            ("2368:owner-fail", 50, true),
+            ("2368:terminal-fail", 0, true),
+            ("2368:timeout", 6000, false),
         ] {
             let client = MockClient::default();
-            if concurrent {
-                client.set_post_delay_ms(50);
-            }
+            client.set_post_delay_ms(delay_ms);
             if fail_first {
                 client.fail_next_send();
             }
@@ -631,42 +624,24 @@ mod tests {
                     ),
                 )
             };
-            let (first, second) = if concurrent {
-                tokio::join!(send(), send())
+            let (first, second) = if delay_ms > 0 {
+                tokio::join!(biased; send(), send())
             } else {
                 (send().await, send().await)
             };
-            let results = [&first, &second];
-            assert_eq!(
-                results
-                    .iter()
-                    .filter(|result| matches!(result, DeliveryResult::Sent { .. }))
-                    .count(),
-                1,
-                "{case}"
-            );
             if fail_first {
-                assert_eq!(
-                    results
-                        .iter()
-                        .filter(|result| matches!(result, DeliveryResult::TransientFailure { .. }))
-                        .count(),
-                    1,
+                assert!(
+                    matches!(first, DeliveryResult::TransientFailure { .. }),
                     "{case}"
                 );
+                assert!(matches!(second, DeliveryResult::Sent { .. }), "{case}");
             } else {
-                assert_eq!(
-                    results
-                        .iter()
-                        .filter(|result| matches!(result, DeliveryResult::Duplicate { .. }))
-                        .count(),
-                    1,
-                    "{case}"
-                );
-            }
-            if !concurrent {
-                assert!(matches!(first, DeliveryResult::TransientFailure { .. }));
-                assert!(matches!(second, DeliveryResult::Sent { .. }));
+                assert!(matches!(first, DeliveryResult::Sent { .. }), "{case}");
+                if delay_ms > 5000 {
+                    assert!(matches!(second, DeliveryResult::Skip { .. }), "{case}");
+                } else {
+                    assert!(matches!(second, DeliveryResult::Duplicate { .. }), "{case}");
+                }
             }
             assert_eq!(client.posts().len(), 1 + usize::from(fail_first), "{case}");
         }

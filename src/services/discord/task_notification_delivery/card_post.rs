@@ -17,7 +17,7 @@ pub(crate) fn nonce_retry_allowed(
 }
 
 pub(super) async fn deliver_card_post_claim<T: TaskCardTransport>(
-    pool: Option<&PgPool>,
+    pool: &PgPool,
     transport: &T,
     bot: &CardBot,
     claimed: &ClaimedCard,
@@ -27,7 +27,9 @@ pub(super) async fn deliver_card_post_claim<T: TaskCardTransport>(
     let attempt = store::begin_card_post(pool, claimed)
         .await
         .map_err(CardEnsureError::Store)?;
-    if attempt.resumed && !nonce_retry_allowed(attempt.started_at, chrono::Utc::now()) {
+    let message_id = if attempt.resumed
+        && !nonce_retry_allowed(attempt.started_at, chrono::Utc::now())
+    {
         match transport
             .reconcile_card_post(
                 bot,
@@ -38,16 +40,11 @@ pub(super) async fn deliver_card_post_claim<T: TaskCardTransport>(
             )
             .await
         {
-            CardPostReconcile::Found(message_id) => {
-                store::mark_posted(pool, claimed, message_id, content, hash)
-                    .await
-                    .map_err(CardEnsureError::Store)?;
-                return Ok(message_id);
-            }
+            CardPostReconcile::Found(message_id) => message_id,
             CardPostReconcile::Ambiguous(reason)
             | CardPostReconcile::Transient(reason)
             | CardPostReconcile::Permanent(reason) => {
-                store::mark_post_failure(pool, claimed, &reason)
+                store::mark_failure(pool, claimed, &reason)
                     .await
                     .map_err(CardEnsureError::Store)?;
                 crate::services::observability::record_invariant_check(
@@ -80,27 +77,27 @@ pub(super) async fn deliver_card_post_claim<T: TaskCardTransport>(
                 return Err(CardEnsureError::Ambiguous(reason));
             }
         }
-    }
-    match transport
-        .post_card(
-            bot,
-            claimed.scope.channel_id,
-            content,
-            &claimed.discord_nonce,
-        )
+    } else {
+        match transport
+            .post_card(
+                bot,
+                claimed.scope.channel_id,
+                content,
+                &claimed.discord_nonce,
+            )
+            .await
+        {
+            Ok(message_id) => message_id,
+            Err(error) => {
+                store::mark_failure(pool, claimed, &error.to_string())
+                    .await
+                    .map_err(CardEnsureError::Store)?;
+                return Err(map_transport_error(error));
+            }
+        }
+    };
+    store::mark_posted(pool, claimed, message_id, content, hash)
         .await
-    {
-        Ok(message_id) => {
-            store::mark_posted(pool, claimed, message_id, content, hash)
-                .await
-                .map_err(CardEnsureError::Store)?;
-            Ok(message_id)
-        }
-        Err(error) => {
-            store::mark_post_failure(pool, claimed, &error.to_string())
-                .await
-                .map_err(CardEnsureError::Store)?;
-            Err(map_transport_error(error))
-        }
-    }
+        .map_err(CardEnsureError::Store)?;
+    Ok(message_id)
 }
