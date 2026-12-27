@@ -36,7 +36,7 @@ fn reserve(owner: &mut Owner, (front, number): &(Front, u64)) -> Result<AttemptR
 
 fn attempt() -> AttemptIdentity {
     serde_json::from_value(json!({"nonce":"n","provider":"claude",
-        "target":{"host":"herdr","owner":"o","root":"/r","execution_nonce":"e"},
+        "target":{"host":"herdr_core","owner":"o","root":"/r","execution_nonce":"e"},
         "source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}}))
     .unwrap()
 }
