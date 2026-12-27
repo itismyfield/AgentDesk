@@ -198,7 +198,7 @@ pub(in crate::services) use extract::starts_with_xmlish_tag;
 pub use extract::*;
 use extract::{
     is_user_prefixed_subagent_notification_machine_event, normalize_provider,
-    record_relayed_entry_id, relayed_entry_id_already_seen, take_or_record_recent_observed_prompt,
+    relayed_entry_id_already_seen,
 };
 pub use injected_steer::retain_injected_steer;
 use injected_steer::{Claim, InjectedSteer, claim_injected_steer};
