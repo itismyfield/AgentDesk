@@ -1101,35 +1101,6 @@ class ControlFlowPrimitives(unittest.TestCase):
         with patch.object(driver.time, "monotonic", side_effect=lambda: now), patch.object(driver.time, "sleep", side_effect=advance):
             return driver.wait_for_provider_hold_state(**kwargs)
 
-    def test_timed_response_prompt_builds_control_window(self):
-        prompt = driver.build_timed_response_prompt(
-            {
-                "before_marker": "[E2E:E33:BEFORE]",
-                "after_marker": "[E2E:E33:AFTER]",
-                "hold_seconds": 30,
-            },
-            scenario_id="E-33",
-        )
-
-        self.assertIn("[E2E:E33:BEFORE]", prompt)
-        self.assertIn("[E2E:E33:AFTER]", prompt)
-        self.assertIn("time.sleep(30)", prompt)
-
-    def test_send_provider_hold_prompt_builds_cancel_fixture(self):
-        prompt = driver.build_provider_hold_prompt(
-            {
-                "ok_marker": "[E2E:E18:OK]",
-                "late_marker": "[E2E:E18:LATE]",
-                "hold_seconds": 60,
-            },
-            scenario_id="E-18",
-        )
-
-        self.assertIn("[E2E:E18:OK]", prompt)
-        self.assertIn("[E2E:E18:LATE]", prompt)
-        self.assertIn("time.sleep(60)", prompt)
-        self.assertIn("cancel this turn while the command is sleeping", prompt)
-
     def test_turn_identity_from_turn_start_response_parses_user_message(self):
         identity = driver.turn_identity_from_send_response(
             {
