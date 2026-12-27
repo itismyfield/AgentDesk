@@ -60,7 +60,10 @@ fn doctor_explains_a_running_server_without_bots() {
             let port = listener.local_addr().unwrap().port();
             fixture.write(&format!("server: {{host: 127.0.0.1, port: {port}}}"));
             match app {
-                Some(app) => drop(runtime.spawn(async move { axum::serve(listener, app).await })),
+                Some(app) => drop(runtime.spawn(async move {
+                    let service = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+                    axum::serve(listener, service).await
+                })),
                 None => drop(listener),
             }
             fetch_health_snapshot(&startup_options())
