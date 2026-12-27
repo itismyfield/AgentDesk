@@ -30,17 +30,3 @@ pub(super) fn restored_fast_mode_count(settings: &HashMap<String, bool>) -> usiz
         .filter(|(id, enabled)| **enabled && id.parse::<std::num::NonZeroU64>().is_ok())
         .count()
 }
-
-pub(super) fn restored_fast_mode_resets(
-    settings: &DiscordBotSettings,
-) -> (dashmap::DashSet<String>, dashmap::DashSet<ChannelId>) {
-    let entries = &settings.channel_fast_mode_reset_pending;
-    let channels = entries
-        .iter()
-        .filter_map(|entry| {
-            let id = entry.split_once(':').map_or(entry.as_str(), |(_, id)| id);
-            id.parse::<u64>().ok().map(ChannelId::new)
-        })
-        .collect();
-    (entries.iter().cloned().collect(), channels)
-}

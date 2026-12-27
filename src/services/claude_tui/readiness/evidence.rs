@@ -317,17 +317,18 @@ pub(super) fn activity_after(
         if row.session_id().is_some_and(|seen| seen != native) {
             return None;
         }
-        if matches!(row.kind, Kind::User | Kind::Assistant | Kind::Progress)
-            && after.is_none_or(|at| timestamp(&record).is_some_and(|seen| seen > at))
-        {
-            return Some((record_start, offset, timestamp(&record)));
+        if matches!(row.kind, Kind::User | Kind::Assistant | Kind::Progress) {
+            let seen = timestamp(&record);
+            if after.is_none_or(|at| seen.is_some_and(|seen| seen > at)) {
+                return Some((record_start, offset, seen));
+            }
         }
         line.clear();
     }
     None
 }
 
-fn timestamp(record: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
+pub(super) fn timestamp(record: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
     record["timestamp"]
         .as_str()
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
