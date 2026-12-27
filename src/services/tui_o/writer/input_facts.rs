@@ -7,7 +7,9 @@ use crate::services::codex_tui::rollout_index::strict_parent_session;
 use crate::services::tui_o::shadow::capture::{
     Fingerprint, SourceCapture, observation::ObservationCapture,
 };
-use crate::services::tui_o::shadow::identity::{self, RecordFact, classify, row_key};
+use crate::services::tui_o::shadow::identity::{
+    self, RecordFact, classify, codex_async_question, row_key,
+};
 use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
     CaptureOutcome, CaptureSource, CapturedRecord, ShadowProvider, SourceBinding,
@@ -64,6 +66,7 @@ pub struct Resume {
     pub after: u64,
     pub carried: TurnState,
     pub open_after: Option<u64>,
+    pub question_pending: bool,
 }
 
 pub struct PreparedPhysicalEnd {
@@ -105,6 +108,7 @@ pub struct InputFacts {
     open_range: Option<(u64, u64)>,
     pub last_closed_at: Option<chrono::DateTime<chrono::Utc>>,
     local: bool,
+    pub question_pending: bool,
     compact_pending: bool,
     queued: queued::QueuedInputs,
     open_after: Option<u64>,
@@ -181,6 +185,7 @@ impl InputFacts {
             open_range: None,
             last_closed_at: None,
             local: false,
+            question_pending: false,
             compact_pending: false,
             queued: queued::QueuedInputs::default(),
             open_after: None,
@@ -199,23 +204,23 @@ impl InputFacts {
         })
     }
 
+    fn carrying(mut self, resume: &Resume) -> Self {
+        self.awaiting_boundary = true;
+        self.carried = resume.carried.clone();
+        self.open_after = resume.open_after;
+        self.question_pending = resume.question_pending;
+        self
+    }
+
     pub fn resume(binding: SourceBinding, resume: &Resume) -> Result<Self, String> {
-        let mut facts = Self::open_at(binding, resume.after)?;
-        facts.awaiting_boundary = true;
-        facts.carried = resume.carried.clone();
-        facts.open_after = resume.open_after;
-        Ok(facts)
+        Ok(Self::open_at(binding, resume.after)?.carrying(resume))
     }
 
     pub fn open_observation_at(binding: SourceBinding, offset: u64) -> Result<Self, String> {
         Self::open_capture(binding, offset, true)
     }
     pub fn resume_observation(binding: SourceBinding, resume: &Resume) -> Result<Self, String> {
-        let mut facts = Self::open_observation_at(binding, resume.after)?;
-        facts.awaiting_boundary = true;
-        facts.carried = resume.carried.clone();
-        facts.open_after = resume.open_after;
-        Ok(facts)
+        Ok(Self::open_observation_at(binding, resume.after)?.carrying(resume))
     }
     pub fn resume_observation_checked(&self) -> Result<Self, String> {
         let Capture::Observation(old) = &self.capture else {
@@ -381,6 +386,7 @@ impl InputFacts {
             self.open_after = None;
             self.last_closed_at = None;
             self.local = false;
+            self.question_pending = false;
             self.last_close_aborted = None;
             self.last_closed_range = None;
             self.open_range = None;
@@ -657,7 +663,10 @@ impl InputFacts {
                 let session = &self.binding.source.session_id;
                 self.failure = (ClaudeRecord::new(&value).failed_reply(session)).then_some(range);
             }
+            self.question_pending |=
+                self.binding.provider == ShadowProvider::Codex && codex_async_question(&value);
             for fact in facts {
+                self.question_pending &= !matches!(fact, RecordFact::Prompt(..));
                 if self
                     .assistant_only_from
                     .is_some_and(|start| start <= record.start)
@@ -713,6 +722,7 @@ impl InputFacts {
                                 after,
                                 carried,
                                 open_after: self.open_after,
+                                question_pending: self.question_pending,
                             });
                             return Err(reason.clone());
                         }

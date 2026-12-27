@@ -1066,3 +1066,92 @@ fn osc7501_supervisor_reads_quiet_work_and_completion_without_settling_input_pg(
     ];
     assert_eq!(seen, [expected.clone(), expected].concat());
 }
+
+#[test]
+fn codex_async_question_waits_after_the_turn_ends_and_yields_to_the_next_input_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
+    };
+    use crate::services::discord::turn_presence::supervisor::{snapshot, tests::LiveSupervisor};
+    use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
+
+    for (id, kind) in [
+        (71_341_803, HostKind::HerdrCore),
+        (71_341_804, HostKind::Rex),
+    ] {
+        let provider = ProviderKind::Codex;
+        let core = FakeCore::start(kind);
+        let install = core.thread_installer(("test-node", &id.to_string(), &provider), &[]);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(install)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let rig = Rig::hosted_for(id, &provider).await;
+            let path = rig.root.path().join("parent.jsonl");
+            let question = json!({"type":"event_msg", "payload":{"type":"item_completed", "item":{
+                "type":"AgentMessage", "id":"call_q", "phase":"final_answer", "delivery":"async",
+                "questions":[{"title":"Choice?", "options":["One", "Two"]}],
+                "content":[{"type":"Text", "text":"Choice?\n- One\n- Two"}]
+            }}});
+            let answer = json!({"type":"response_item", "payload":{"type":"message",
+                "role":"user", "content":[{"type":"input_text", "text":"One"}]}});
+            write(&path, &[
+                json!({"type":"session_meta","payload":{"id":"parent","source":"cli","originator":"codex-tui","cwd":rig.root.path()}}),
+                codex("task_started", "a"),
+                question.clone(),
+                codex("task_complete", "a"),
+            ]);
+            let _turn = rig.bind_transcript(&provider, &path).await;
+            let name = provider.build_tmux_session_name(&format!("s1e-{id}"));
+            let key = crate::services::discord::adk_session::build_namespaced_session_key(&rig.shared.token_hash, &provider, &name);
+            let HostedLookup::Found(row) = load_hosted_execution_pg(rig.pool(), HostedLookupKey::SessionKey(&key)).await else { panic!("missing fixture") };
+            let HostedRecord::Known(mut record) = row.record else { panic!("missing execution") };
+            let _hosts = core.take_over_stored(rig.pool(), &mut record, &[]).await;
+            settled_reason(&rig.shared, &provider, id).await;
+            let mut now = tokio::time::Instant::now();
+            let supervisor = LiveSupervisor::new(rig.shared.clone(), provider.clone(), id);
+            let shown = || snapshot()[id.to_string()][0].clone();
+            for report in ["done", "idle"] {
+                core.world().sessions[0].report("working");
+                core.world().sessions[0].report(report);
+                supervisor.tick_at(now).await;
+                assert_eq!(shown(), "blocked", "{report}");
+                assert_eq!(supervisor.state()["activity"], "idle", "{report}");
+                now += LiveSupervisor::SUPERVISOR_TICK;
+            }
+            let open = activity_now(&rig.shared, &provider, rig.channel).await;
+            assert_eq!(open.activity, Activity::Idle);
+
+            drop(supervisor);
+            lock(&WATCHES).remove(&id);
+            settled_reason(&rig.shared, &provider, id).await;
+            let restarted = LiveSupervisor::new(rig.shared.clone(), provider.clone(), id);
+            restarted.tick_at(now).await;
+            assert_eq!(shown(), "blocked");
+            now += LiveSupervisor::SUPERVISOR_TICK;
+
+            write(&path, &[codex("task_started", "b"), answer]);
+            core.world().sessions[0].report("working");
+            restarted.tick_at(now).await;
+            assert_eq!(shown(), "working");
+            now += LiveSupervisor::SUPERVISOR_TICK;
+            write(&path, &[codex("task_complete", "b")]);
+            core.world().sessions[0].report("done");
+            restarted.tick_at(now).await;
+            assert_eq!(shown(), "done");
+            now += LiveSupervisor::SUPERVISOR_TICK;
+
+            write(&path, &[codex("task_started", "c"), question, codex("task_complete", "c")]);
+            restarted.tick_at(now).await;
+            assert_eq!(shown(), "blocked");
+            now += LiveSupervisor::SUPERVISOR_TICK;
+            core.world().sessions[0].end(Some(0));
+            restarted.tick_at(now).await;
+            assert_ne!(shown(), "blocked");
+            drop(restarted);
+            rig.close().await;
+        });
+    }
+}
