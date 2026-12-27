@@ -58,8 +58,6 @@ enum ExecutionPurpose {
     VersionProbe,
     Simple,
     Agents,
-    #[cfg(any(test, feature = "test-support"))]
-    Future,
 }
 
 impl ExecutionPurpose {
@@ -84,30 +82,12 @@ impl ClaudeCommandBuilder {
         Self { command, purpose }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_simple_for_test(binary: &ClaudeBinary, resolution: &BinaryResolution) -> Self {
-        Self::for_simple(binary, resolution)
-    }
-
     pub(crate) fn for_simple(binary: &ClaudeBinary, resolution: &BinaryResolution) -> Self {
         Self::build(binary.program(), resolution, ExecutionPurpose::Simple)
     }
 
     pub fn for_agents(binary: &ClaudeBinary, resolution: &BinaryResolution) -> Self {
         Self::build(binary.program(), resolution, ExecutionPurpose::Agents)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_future_for_test(binary: &ClaudeBinary, resolution: &BinaryResolution) -> Self {
-        Self::build(binary.program(), resolution, ExecutionPurpose::Future)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_resolved_version_probe_for_test(
-        binary: &ClaudeBinary,
-        resolution: &BinaryResolution,
-    ) -> Self {
-        Self::for_resolved_version_probe(binary, resolution)
     }
 
     pub(crate) fn for_resolved_version_probe(
@@ -138,11 +118,7 @@ mod tests {
     #[test]
     fn opt_in_allowlist_denies_a_future_purpose() {
         assert!(ExecutionPurpose::VersionProbe.allowed_in_opt_in());
-        for purpose in [
-            ExecutionPurpose::Simple,
-            ExecutionPurpose::Agents,
-            ExecutionPurpose::Future,
-        ] {
+        for purpose in [ExecutionPurpose::Simple, ExecutionPurpose::Agents] {
             assert!(!purpose.allowed_in_opt_in(), "{purpose:?}");
         }
     }

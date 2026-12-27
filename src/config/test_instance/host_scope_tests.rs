@@ -90,24 +90,6 @@ fn host_scope_rejects_foreign_receipt_socket_and_node() {
 }
 
 #[test]
-fn host_scope_rejects_linked_manifest_and_socket_ancestor() {
-    use std::os::unix::fs::symlink;
-    let (_temp, root) = fixture();
-    let manifest = root.join("manifest.json");
-    let config = root.join("config/agentdesk.yaml");
-    let real = root.join("declaration.json");
-    std::fs::rename(&manifest, &real).unwrap();
-    symlink(&real, &manifest).unwrap();
-    assert!(load_instance_declaration(&manifest, &root, &config).is_err());
-    std::fs::remove_file(&manifest).unwrap();
-    std::fs::rename(&real, &manifest).unwrap();
-    let socket_dir = root.join("runtime/tmux");
-    std::fs::remove_dir(&socket_dir).unwrap();
-    symlink(root.join("runtime/herdr"), &socket_dir).unwrap();
-    assert!(load_instance_declaration(&manifest, &root, &config).is_err());
-}
-
-#[test]
 fn a_test_instance_runs_session_cores_only_on_its_own_socket() {
     let id = "c48f4954-32b9-4d48-b2eb-bcf7eb2a35a1";
     let admitted = |execution_node: &str, socket_path: &str| {

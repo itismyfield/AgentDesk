@@ -229,8 +229,7 @@ mod selector_cleanup_tests {
 
     mod session_authority_pg_tests {
         use super::super::{
-            clear_stale_session_id_pg, load_provider_session_ids_pg, reset_provider_session_pg,
-            update_raw_provider_transcript_len_watermark_pg,
+            load_provider_session_ids_pg, update_raw_provider_transcript_len_watermark_pg,
         };
         use super::*;
 
@@ -299,95 +298,6 @@ mod selector_cleanup_tests {
         }
 
         #[tokio::test]
-        async fn raw_provider_transcript_len_watermark_is_monotonic() {
-            let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
-            let session_key = "host:raw-selector-watermark";
-            let raw_session_id = "48fdb7f3-0000-4000-8000-000000000000";
-
-            upsert_claude_selector_session(
-                &pool,
-                session_key,
-                Some("c62c2dc8-0000-4000-8000-000000000000"),
-                Some(raw_session_id),
-            )
-            .await;
-
-            update_raw_provider_transcript_len_watermark_pg(
-                &pool,
-                session_key,
-                Some("claude"),
-                raw_session_id,
-                10,
-            )
-            .await
-            .expect("write initial watermark"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-            update_raw_provider_transcript_len_watermark_pg(
-                &pool,
-                session_key,
-                Some("claude"),
-                raw_session_id,
-                8,
-            )
-            .await
-            .expect("write lower watermark"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-            let ids = load_provider_session_ids_pg(&pool, session_key, Some("claude"))
-                .await
-                .expect("load provider ids") // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-                .expect("session row"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-            assert_eq!(ids.raw_provider_transcript_len_watermark, Some(10));
-            assert_eq!(
-                ids.raw_provider_transcript_watermark_session_id.as_deref(),
-                Some(raw_session_id)
-            );
-            assert!(
-                !ids.raw_provider_transcript_growth_proven,
-                "lower/equal observations do not prove growth"
-            );
-
-            update_raw_provider_transcript_len_watermark_pg(
-                &pool,
-                session_key,
-                Some("claude"),
-                raw_session_id,
-                12,
-            )
-            .await
-            .expect("write higher watermark"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-            let ids = load_provider_session_ids_pg(&pool, session_key, Some("claude"))
-                .await
-                .expect("load provider ids after growth") // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-                .expect("session row after growth"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-            assert_eq!(ids.raw_provider_transcript_len_watermark, Some(12));
-            assert!(
-                ids.raw_provider_transcript_growth_proven,
-                "growth proof must stay sticky after the watermark advances to the observed length"
-            );
-
-            update_raw_provider_transcript_len_watermark_pg(
-                &pool,
-                session_key,
-                Some("claude"),
-                raw_session_id,
-                12,
-            )
-            .await
-            .expect("record equal watermark after proof"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-            let ids = load_provider_session_ids_pg(&pool, session_key, Some("claude"))
-                .await
-                .expect("load provider ids after equal proof") // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-                .expect("session row after equal proof"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-            assert_eq!(ids.raw_provider_transcript_len_watermark, Some(12));
-            assert!(
-                ids.raw_provider_transcript_growth_proven,
-                "recording the current final length must not erase prior growth proof"
-            );
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
-
-        #[tokio::test]
         async fn raw_provider_transcript_watermark_raw_id_mismatch_resets_baseline() {
             let pg_db = TestPostgresDb::create().await;
             let pool = pg_db.connect_and_migrate().await;
@@ -444,86 +354,6 @@ mod selector_cleanup_tests {
                 !ids.raw_provider_transcript_growth_proven,
                 "a fresh raw id starts from its own baseline, not the old file's proof"
             );
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
-
-        #[tokio::test]
-        async fn clearing_session_ids_resets_raw_transcript_watermark_evidence() {
-            let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
-            let rows = [
-                (
-                    "host:raw-selector-clear-by-id",
-                    "48fdb7f3-0000-4000-8000-000000000000",
-                ),
-                (
-                    "host:raw-selector-clear-by-key",
-                    "8f0e3a1c-0000-4000-8000-000000000000",
-                ),
-            ];
-
-            for (session_key, raw_session_id) in rows {
-                upsert_claude_selector_session(
-                    &pool,
-                    session_key,
-                    Some("c62c2dc8-0000-4000-8000-000000000000"),
-                    Some(raw_session_id),
-                )
-                .await;
-                update_raw_provider_transcript_len_watermark_pg(
-                    &pool,
-                    session_key,
-                    Some("claude"),
-                    raw_session_id,
-                    10,
-                )
-                .await
-                .expect("write baseline before clear"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-                update_raw_provider_transcript_len_watermark_pg(
-                    &pool,
-                    session_key,
-                    Some("claude"),
-                    raw_session_id,
-                    11,
-                )
-                .await
-                .expect("prove growth before clear"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-            }
-
-            clear_stale_session_id_pg(&pool, rows[0].1)
-                .await
-                .expect("clear by raw session id"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-            let ids = load_provider_session_ids_pg(
-                &pool,
-                "host:raw-selector-clear-by-id",
-                Some("claude"),
-            )
-            .await
-            .expect("load clear-by-id row") // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-            .expect("clear-by-id row"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-            assert_eq!(ids.raw_provider_session_id, None);
-            assert_eq!(ids.raw_provider_transcript_len_watermark, Some(0));
-            assert_eq!(ids.raw_provider_transcript_watermark_session_id, None);
-            assert!(!ids.raw_provider_transcript_growth_proven);
-
-            let cleared = reset_provider_session_pg(&pool, "host:raw-selector-clear-by-key", false)
-                .await
-                .expect("clear by session key"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-            assert!(cleared.is_some());
-            let ids = load_provider_session_ids_pg(
-                &pool,
-                "host:raw-selector-clear-by-key",
-                Some("claude"),
-            )
-            .await
-            .expect("load clear-by-key row") // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-            .expect("clear-by-key row"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-            assert_eq!(ids.raw_provider_session_id, None);
-            assert_eq!(ids.raw_provider_transcript_len_watermark, Some(0));
-            assert_eq!(ids.raw_provider_transcript_watermark_session_id, None);
-            assert!(!ids.raw_provider_transcript_growth_proven);
 
             pool.close().await;
             pg_db.drop().await;

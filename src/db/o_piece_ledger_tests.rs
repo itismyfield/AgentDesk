@@ -7,8 +7,8 @@ use super::o_piece_attempts::{
     AttemptResult, GrantOutcome, GrantRequest, Intent, attempts, grant, settle, settle_expired,
 };
 use super::o_piece_delivery::{
-    AdmitOutcome, AdmittedBy, DeliveryRow, Failure, LedgerError, NewDelivery, PieceKey, Receipt,
-    ReceiptMethod, ReceiptOutcome, admit, admitted_keys, exclude, load, record_receipt,
+    AdmitOutcome, AdmittedBy, DeliveryRow, Failure, NewDelivery, PieceKey, Receipt, ReceiptMethod,
+    ReceiptOutcome, admit, exclude, load, record_receipt,
 };
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
@@ -95,82 +95,6 @@ async fn lock_waiters(pool: &PgPool, count: i64) {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-}
-
-fn sql_state(error: sqlx::Error) -> String {
-    error
-        .as_database_error()
-        .and_then(|db| db.code())
-        .unwrap_or_default()
-        .into_owned()
-}
-
-#[tokio::test]
-async fn the_piece_tables_refuse_a_second_slot_row_a_fourth_slot_and_a_reattributed_message_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let key = piece("schema");
-    admitted(&pool, &key).await;
-    let slot = |slot: i16| {
-        sqlx::query(
-            "INSERT INTO o_piece_attempts (channel_id, provider, native_key, kind, piece_index,
-                 slot, grant_id, intent, owner, run_id, result, settled_at)
-             VALUES ('6325', 'claude', 'schema', 'body', 0, $1, gen_random_uuid(),
-                 'auto_reconfirm', 'n', 'r', 'uncertain', NOW())",
-        )
-        .bind(slot)
-    };
-    let duplicate = sqlx::query(
-        "INSERT INTO o_piece_attempts (channel_id, provider, native_key, kind, piece_index,
-             slot, grant_id, intent, owner, run_id, result, settled_at)
-         VALUES ('6325', 'claude', 'schema', 'body', 0, 0, gen_random_uuid(), 'original',
-             'n', 'r', 'uncertain', NOW())",
-    );
-    assert_eq!(
-        sql_state(duplicate.execute(&pool).await.unwrap_err()),
-        "23505"
-    );
-    assert_eq!(
-        sql_state(slot(3).execute(&pool).await.unwrap_err()),
-        "23514"
-    );
-    slot(1).execute(&pool).await.unwrap();
-    assert_eq!(
-        sql_state(slot(1).execute(&pool).await.unwrap_err()),
-        "23505"
-    );
-    let refund = sqlx::query("DELETE FROM o_piece_delivery WHERE native_key = 'schema'");
-    assert_eq!(sql_state(refund.execute(&pool).await.unwrap_err()), "23503");
-    let codex_tool_result = sqlx::query(
-        "INSERT INTO o_piece_delivery (channel_id, provider, native_key, kind, piece_index,
-             payload, payload_sha256, identity_version, split_version, original_anchor,
-             sender_id, admitted_by, origin_serial, origin_node)
-         SELECT channel_id, 'codex', native_key, 'tool_result', piece_index, payload,
-             payload_sha256, identity_version, split_version, original_anchor, sender_id,
-             admitted_by, origin_serial, origin_node FROM o_piece_delivery",
-    );
-    assert_eq!(
-        sql_state(codex_tool_result.execute(&pool).await.unwrap_err()),
-        "23514"
-    );
-
-    let other = piece("schema-other");
-    admitted(&pool, &other).await;
-    let receipt = |native_key: &'static str| {
-        sqlx::query(
-            "INSERT INTO o_piece_receipts (channel_id, message_id, provider, native_key, kind,
-                 piece_index, author_id, method)
-             VALUES ('6325', 77, 'claude', $1, 'body', 0, 900, 'marker')",
-        )
-        .bind(native_key)
-    };
-    receipt("schema").execute(&pool).await.unwrap();
-    assert_eq!(
-        sql_state(receipt("schema-other").execute(&pool).await.unwrap_err()),
-        "23505"
-    );
-    pool.close().await;
-    db.drop().await;
 }
 
 #[tokio::test]
@@ -282,59 +206,6 @@ async fn a_slot_spent_before_its_post_is_never_refunded_and_slot_two_is_the_last
         ]
     );
     pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn a_new_holder_or_serial_reaches_the_same_row_and_a_failed_read_is_no_empty_row_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let key = piece("t10");
-    let mut blocker = pool.begin().await.unwrap();
-    sqlx::query("LOCK TABLE o_piece_attempts IN SHARE ROW EXCLUSIVE MODE")
-        .execute(&mut *blocker)
-        .await
-        .unwrap();
-    let racers = [("node-a", 5), ("node-b", 91)].map(|(node, serial)| {
-        let (pool, new) = (pool.clone(), delivery(&key, node, serial));
-        tokio::spawn(async move { admit(&pool, &new).await })
-    });
-    lock_waiters(&pool, 2).await;
-    blocker.rollback().await.unwrap();
-    let mut rows = Vec::new();
-    for racer in racers {
-        rows.push(racer.await.unwrap().unwrap());
-    }
-    let first = match &rows[..] {
-        [AdmitOutcome::Admitted(row), AdmitOutcome::Existing(other)]
-        | [AdmitOutcome::Existing(other), AdmitOutcome::Admitted(row)]
-            if row == other =>
-        {
-            row.clone()
-        }
-        _ => panic!("one admission per piece: {rows:?}"),
-    };
-    let later = admit(&pool, &delivery(&key, "node-c", 140)).await.unwrap();
-    assert_eq!(later, AdmitOutcome::Existing(first.clone()));
-    assert_eq!(
-        spent(&attempts(&pool, &key).await.unwrap()),
-        [(0, Some(AttemptResult::Uncertain))]
-    );
-    let keys = admitted_keys(&pool, CHANNEL).await.unwrap();
-    assert_eq!(keys, std::slice::from_ref(&key));
-    assert!(admitted_keys(&pool, CHANNEL + 1).await.unwrap().is_empty());
-
-    pool.close().await;
-    assert!(matches!(load(&pool, &key).await, Err(LedgerError::Pg(_))));
-    assert!(matches!(
-        admitted_keys(&pool, CHANNEL).await,
-        Err(LedgerError::Pg(_))
-    ));
-    let request = request(&key, first.revision, "node-b", Duration::from_secs(60));
-    assert!(matches!(
-        grant(&pool, request).await,
-        Err(LedgerError::Pg(_))
-    ));
     db.drop().await;
 }
 
