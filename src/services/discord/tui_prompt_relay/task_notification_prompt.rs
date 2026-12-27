@@ -45,6 +45,7 @@ pub(super) async fn resolve_gate(
         && adk_runtime::services::discord::tui_task_card::parse_task_notification(&prompt.prompt)
             .is_background_status();
     if footer_only {
+        let event = &event.named();
         if let Err(error) = super::super::task_notification_delivery::record_footer_only(
             shared.pg_pool.as_ref(),
             event,
@@ -143,7 +144,7 @@ pub(super) async fn deliver_card(
         shared.as_ref(),
         &clients,
         &transport,
-        event,
+        &event.named(),
     )
     .await?;
     Ok((clients, outcome))

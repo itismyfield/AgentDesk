@@ -41,18 +41,65 @@ fn finished_background_notice_never_becomes_a_turn() {
     }
 }
 
+fn store_background_calls(root: &std::path::Path, channel: u64) {
+    let row = |id: &str, repl: Option<&str>, own: Option<&str>, parent: Option<&str>| {
+        serde_json::json!({
+            "key": {"channel_id": channel, "provider": "claude", "native_key": id, "kind": "tool"},
+            "status": "✓",
+            "meta": {"id": id, "label": "Bash", "summary": own, "repl_summary": repl,
+                "claude_poll": false, "described": own.is_some(), "repl_parent": parent}
+        })
+    };
+    let rows = [
+        row("repl", Some("저장소 & 점검"), None, None),
+        row("inner", None, None, Some("repl")),
+        row("own", None, Some("빌드"), Some("repl")),
+    ];
+    let line = serde_json::json!({"at": "2026-12-27T00:00:00Z",
+        "entry": {"type": "tool_card", "entry": {"state": "closed", "rows": rows}}});
+    let dir = root.join("o_store").join(channel.to_string());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ledger.jsonl"), format!("{line}\n")).unwrap();
+}
+
 #[test]
 fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
-    let event = |status: &str, summary: &str| {
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    store_background_calls(root.path(), 4912);
+    let call = |tool: &str, status: &str, summary: &str| {
         TaskCardEvent::from_task_prompt(
             4912,
             "claude",
             "fixture",
             &format!(
-                "<task-notification><task-id>one</task-id><status>{status}</status><summary>{summary}</summary></task-notification>"
+                "<task-notification><task-id>one</task-id><tool-use-id>{tool}</tool-use-id><status>{status}</status><summary>{summary}</summary></task-notification>"
             ),
         )
+        .named()
     };
+    let event = |status: &str, summary: &str| call("own", status, summary);
+    let ok = ("completed", "completed (exit code 0)");
+    let failed = ("failed", "failed with exit code 2");
+    let mut wrong = Vec::new();
+    for (tool, (status, ending), expected) in [
+        ("inner", ok, "✅ 끝남 · 저장소 & 점검"),
+        ("inner", failed, "❌ 실패 · 저장소 & 점검 (코드 2)"),
+        ("repl", ok, "✅ 끝남 · 저장소 & 점검"),
+        ("lost", ok, "✅ 끝남 · 배경 명령"),
+        ("lost", failed, "❌ 실패 · 배경 명령 (코드 2)"),
+        ("lost", ("killed", "was stopped"), "🛑 멈춤 · 배경 명령"),
+    ] {
+        let command = "cd /tmp/x &amp;&amp; grep -c \"a b\" log\nwc -l log";
+        let summary = format!("Background command \"{command}\" {ending}");
+        let event = call(tool, status, &summary);
+        for line in [event.footer_only_marker_content(), event.payload.render(1)] {
+            let line = visible(&line).into_owned();
+            if line != format!("-# {expected}") {
+                wrong.push((tool, line));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
     for (status, summary, expected) in [
         (
             "failed",
@@ -61,12 +108,12 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
         ),
         (
             "completed",
-            r#"Background command "빌드" completed (exit code 0)"#,
+            r#"Background command "cargo build" completed (exit code 0)"#,
             "-# ✅ 끝남 · 빌드",
         ),
         (
             "killed",
-            r#"Background command "빌드" was stopped by Claude"#,
+            r#"Background command "cargo build" was stopped by Claude"#,
             "-# 🛑 멈춤 · 빌드",
         ),
         ("stopped", "", "-# 🛑 작업 멈춤"),
@@ -79,8 +126,8 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
         ("", "", "-# 📋 작업 알림"),
         (
             "completed",
-            "Background command &quot;two\nlines&quot; ``` done",
-            "-# ✅ Background command \"two lines\" ` ` ` done",
+            "Background command &quot;two\nlines&quot;\n``` done",
+            "-# ✅ Background command \"빌드\" ` ` ` done",
         ),
     ] {
         assert_eq!(
@@ -96,7 +143,7 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
         (143, "🛑 멈춤 · 빌드"),
         (144, "🛑 멈춤 · 빌드"),
     ] {
-        let summary = format!(r#"Background command "빌드" failed with exit code {code}"#);
+        let summary = format!(r#"Background command "cargo build" failed with exit code {code}"#);
         let event = event("failed", &summary);
         assert_eq!(
             visible(&event.footer_only_marker_content()),

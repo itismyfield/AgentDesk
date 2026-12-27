@@ -145,7 +145,7 @@ async fn codex_command_finished_after_its_turn_posts_one_card_pg() {
         panic!("expected exactly one background completion card: {sent:?}");
     };
     assert!(card.starts_with(&format!("POST /api/v10/channels/{CHANNEL}/messages ")));
-    for shown in ["cargo test", "종료 코드 3", "a <b> & c", "BG_DONE", "7s"] {
+    for shown in ["배경 명령", "종료 코드 3", "a <b> & c", "BG_DONE", "7s"] {
         assert!(card.contains(shown), "{shown}: {card}");
     }
 
