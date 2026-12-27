@@ -11,7 +11,6 @@ use crate::services::tui_prompt_dedupe::binding_context::{PreparedIncarnation, t
 struct World {
     ctx: BindingContext,
     dir: tempfile::TempDir,
-    _tmux: crate::config::TestEnvVarGuard,
     _env: [crate::config::TestEnvVarGuard; 2],
     _root: tempfile::TempDir,
 }
@@ -19,12 +18,10 @@ struct World {
 impl World {
     fn launched(floor: DateTime<Utc>) -> Self {
         let (root, env) = support::fixture();
-        let tmux = support::fake_tmux(root.path());
         let ctx = Self::context(floor);
         Self {
             ctx,
             dir: tempfile::tempdir().unwrap(),
-            _tmux: tmux,
             _env: env,
             _root: root,
         }

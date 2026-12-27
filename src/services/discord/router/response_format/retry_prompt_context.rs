@@ -10,6 +10,11 @@ pub(in crate::services::discord) fn render(context: &RetryPromptContext) -> Opti
         .selected
         .wip
         .as_deref()
-        .and_then(super::format_turn_end_wip_warning_injection);
-    super::merge_reply_contexts(context.raw.clone(), wip)
+        .map(str::trim)
+        .filter(|warning| !warning.is_empty())
+        .map(|warning| {
+            format!("[WIP 리마인더 — 이전 턴 종료 시 커밋되지 않은 변경사항 감지]\n\n{warning}")
+        });
+    let parts: Vec<_> = wip.into_iter().chain(context.raw.clone()).collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }

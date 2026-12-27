@@ -1,7 +1,7 @@
 use super::*;
-use crate::services::cluster::attachment_transfer::materialize::{self, MaterializedUploads};
+use crate::services::cluster::attachment_transfer::materialize;
 
-pub(in crate::services::discord::router) async fn prepare_busy_inject_uploads(
+pub(in crate::services::discord) async fn prepare_busy_uploads(
     channel_id: serenity::ChannelId,
     uploads: &[Upload],
     pool: Option<&sqlx::PgPool>,
@@ -10,13 +10,6 @@ pub(in crate::services::discord::router) async fn prepare_busy_inject_uploads(
         return Ok(Vec::new());
     }
     let prepared = materialize::prepare(uploads, pool).await?;
-    retain_busy_uploads(channel_id, prepared).await
-}
-
-pub(in crate::services::discord::router) async fn retain_busy_uploads(
-    channel_id: serenity::ChannelId,
-    prepared: MaterializedUploads,
-) -> Result<Vec<String>, String> {
     if !prepared.has_materialized_files() {
         return Ok(prepared.records);
     }

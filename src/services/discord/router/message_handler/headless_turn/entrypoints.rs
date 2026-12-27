@@ -77,14 +77,6 @@ pub(in crate::services::discord) async fn start_owner_headless(
     .await
 }
 
-pub(super) async fn headless_session_key(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-    provider: &ProviderKind,
-) -> Option<String> {
-    build_adk_session_key(shared, channel, provider, None).await
-}
-
 pub(in crate::services::discord::router::message_handler) async fn planned_session_key(
     shared: &Arc<SharedData>,
     channel: ChannelId,
@@ -95,10 +87,10 @@ pub(in crate::services::discord::router::message_handler) async fn planned_sessi
 ) -> Option<String> {
     use crate::services::discord::session_locator;
     let Some(name) = hint.filter(|name| !name.trim().is_empty()) else {
-        return headless_session_key(shared, channel, provider).await;
+        return build_adk_session_key(shared, channel, provider, None).await;
     };
     if cold_parent.is_none()
-        && let Some(key) = headless_session_key(shared, channel, provider).await
+        && let Some(key) = build_adk_session_key(shared, channel, provider, None).await
     {
         return Some(key);
     }
@@ -152,15 +144,17 @@ pub(in crate::services::discord) async fn owner_start_pane(
     let channel_name = start_channel_name(shared, channel, hint).await;
     let named = channel_name.as_ref().ok().and_then(Option::as_deref);
     let provider = &shared.provider;
-    let mut pane = headless_tmux_session_name(provider, named);
+    let takes_pane = provider.supports_tui_hosting();
+    let mut pane = named
+        .filter(|_| takes_pane)
+        .map(|name| provider.build_tmux_session_name(name));
     if pane.is_none() {
-        let takes_pane = provider.supports_tui_hosting();
         return match channel_name {
             Err(unnamed) if takes_pane => Err(unnamed),
             _ => Ok(None),
         };
     }
-    let key = headless_session_key(shared, channel, provider).await;
+    let key = build_adk_session_key(shared, channel, provider, None).await;
     crate::services::discord::session_locator::headless_registration(&mut pane, key.as_deref());
     Ok(pane.map(|pane| (pane, true)))
 }
@@ -212,36 +206,6 @@ pub(in crate::services::discord) async fn start_headless_turn(
     metadata: Option<serde_json::Value>,
     channel_name_hint: Option<String>,
 ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
-    start_reserved_headless_turn(
-        ctx,
-        channel_id,
-        prompt,
-        request_owner_name,
-        shared,
-        token,
-        source,
-        metadata,
-        channel_name_hint,
-        None,
-        reserve_headless_turn(),
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) async fn start_reserved_headless_turn(
-    ctx: &serenity::Context,
-    channel_id: ChannelId,
-    prompt: &str,
-    request_owner_name: &str,
-    shared: &Arc<SharedData>,
-    token: &str,
-    source: Option<&str>,
-    metadata: Option<serde_json::Value>,
-    channel_name_hint: Option<String>,
-    is_dm_hint: Option<bool>,
-    reservation: HeadlessTurnReservation,
-) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
     start_reserved_headless_turn_with_owner(
         ctx,
         channel_id,
@@ -253,8 +217,8 @@ pub(in crate::services::discord) async fn start_reserved_headless_turn(
         source,
         metadata,
         channel_name_hint,
-        is_dm_hint,
-        reservation,
+        None,
+        reserve_headless_turn(),
     )
     .await
 }

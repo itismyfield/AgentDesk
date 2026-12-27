@@ -444,7 +444,6 @@ mod greeting {
             "AGENTDESK_INSTANCE_ID",
             "test".as_ref(),
         );
-        let tmux = binding_context::tests::fake_tmux(root.path());
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool: sqlx::PgPool = db.connect_and_migrate().await;
         let shared =
@@ -739,7 +738,7 @@ mod greeting {
         drop((signals, shared));
         pool.close().await;
         db.drop().await;
-        drop((binding, tmux, host_id, env, root, env_lock));
+        drop((binding, host_id, env, root, env_lock));
         Ok(())
     }
 

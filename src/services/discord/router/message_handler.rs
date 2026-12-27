@@ -22,7 +22,6 @@ pub(super) mod attachments;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use attachments::TEST_DOWNLOADS;
 mod busy_retry;
-mod control;
 mod headless_turn;
 #[cfg(all(test, unix))]
 pub(crate) use headless_turn::replay_start_tests::Host as HeadlessHost;
@@ -130,14 +129,12 @@ async fn try_start_intake_turn(
 
 pub(super) use self::attachments::{
     AttachmentDescriptor, LocalAttachmentPreparationPermit, describe_attachments,
-    prepare_admitted_local_attachment, prepare_busy_inject_uploads, prepare_portable_attachments,
+    prepare_admitted_local_attachment, prepare_portable_attachments,
 };
-pub(super) use self::control::{handle_refusal_choice, handle_text_command};
 #[cfg(unix)]
 pub(in crate::services::discord) use self::headless_turn::owner_start_session_key;
-#[allow(unused_imports)]
 pub(in crate::services::discord) use self::headless_turn::{
-    start_headless_turn, start_reserved_headless_turn, start_reserved_headless_turn_with_owner,
+    start_headless_turn, start_reserved_headless_turn_with_owner,
 };
 pub(in crate::services::discord) use self::intake_turn::IntakeDeps;
 pub(crate) use self::intake_turn::{IntakeRequest, execute_intake_turn_core};

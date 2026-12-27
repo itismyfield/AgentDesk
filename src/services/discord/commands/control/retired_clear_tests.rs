@@ -569,7 +569,6 @@ mod retired_selector {
         runtime(&rig).block_on(async {
             for case in ["legacy", "missing", "unknown", "boundary_failure"] {
                 let _root = crate::config::TestRuntimeRootGuard::new();
-                let _tmux = gate::ScriptedTmux::install();
                 let seeded = seeded(&rig, GENERAL, hosted::HostedState::Bound).await;
                 if case == "missing" {
                     sqlx::query("DELETE FROM sessions WHERE session_key = $1")

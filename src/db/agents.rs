@@ -84,9 +84,8 @@ impl AgentChannelBindings {
         }
     }
 
-    pub fn all_channels(&self) -> Vec<String> {
-        let mut channels = Vec::new();
-        for channel in [
+    pub(super) fn channel_values(&self) -> impl Iterator<Item = &str> {
+        [
             self.discord_channel_id.as_deref(),
             self.discord_channel_alt.as_deref(),
             self.discord_channel_cc.as_deref(),
@@ -95,9 +94,18 @@ impl AgentChannelBindings {
         .into_iter()
         .flatten()
         .map(str::trim)
+        .filter(|channel| !channel.is_empty())
         .chain(self.mapped_channels().map(|(_, channel)| channel))
-        {
-            if !channel.is_empty() && !channels.iter().any(|prior| prior == channel) {
+    }
+
+    pub fn binds_channel(&self, channel: &str) -> bool {
+        self.channel_values().any(|bound| bound == channel)
+    }
+
+    pub fn all_channels(&self) -> Vec<String> {
+        let mut channels = Vec::new();
+        for channel in self.channel_values() {
+            if !channels.iter().any(|prior| prior == channel) {
                 channels.push(channel.to_owned());
             }
         }
