@@ -1,8 +1,3 @@
-use super::super::recovery_known_ids::RecoveryKnownIdArm;
-use super::classification::CatchUpClassification;
-use super::frontier_evidence::FrontierEvidence;
-use super::phase2::Phase2EnqueueCommit;
-
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct SettledFrontier {
     newest_settled: Option<u64>,
@@ -18,7 +13,8 @@ impl SettledFrontier {
     }
 
     pub(super) fn can_settle(&self, message_id: u64) -> bool {
-        safe_durable_candidate(Some(message_id), self.first_blocked_id).is_some()
+        self.first_blocked_id
+            .is_none_or(|barrier| message_id < barrier)
     }
 
     pub(super) fn settle(&mut self, message_id: u64) {
@@ -37,28 +33,8 @@ impl SettledFrontier {
         );
     }
 
-    pub(super) fn record_skipped(
-        &mut self,
-        message_id: u64,
-        outcome: CatchUpClassification,
-        arm: Option<RecoveryKnownIdArm>,
-    ) {
-        self.record(message_id, FrontierEvidence::of_known(outcome, arm));
-    }
-
-    pub(super) fn record_duplicate_commit(&mut self, message_id: u64, commit: Phase2EnqueueCommit) {
-        self.record(message_id, FrontierEvidence::of_commit(commit));
-    }
-
-    fn record(&mut self, message_id: u64, evidence: FrontierEvidence) {
-        match evidence {
-            FrontierEvidence::Dispatched => self.settle(message_id),
-            FrontierEvidence::Open => self.seal(message_id),
-        }
-    }
-
     pub(super) fn newest(&self) -> Option<u64> {
-        safe_durable_candidate(self.newest_settled, self.first_blocked_id)
+        self.newest_settled.filter(|&id| self.can_settle(id))
     }
 
     pub(super) fn retained_barrier(
@@ -92,8 +68,4 @@ pub(super) struct RetainedBarrier {
 
 pub(super) fn clamp_retry_cursor(candidate: u64, barrier: Option<u64>) -> u64 {
     barrier.map_or(candidate, |b| candidate.min(b.saturating_sub(1)))
-}
-
-pub(super) fn safe_durable_candidate(candidate: Option<u64>, barrier: Option<u64>) -> Option<u64> {
-    candidate.filter(|&n| barrier.is_none_or(|b| n < b))
 }

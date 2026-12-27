@@ -6,6 +6,7 @@ pub(super) type AgentLabels = (String, String, Vec<String>);
 
 type AdmissionPolicyRow = (Option<String>, Value, Option<String>, String, Value);
 
+#[derive(Default)]
 pub(super) struct AdmissionPolicy {
     pub(super) agent: Option<Option<AgentLabels>>,
     pub(super) agent_id: Option<String>,
@@ -26,73 +27,53 @@ pub(super) async fn for_intake(
     .bind(channel)
     .fetch_all(pool)
     .await;
-    let snapshot = match rows {
-        Ok(mut rows) if rows.len() <= 1 => Some(rows.pop().unwrap_or((
-            None,
-            serde_json::json!({}),
-            None,
-            String::new(),
-            Value::Null,
-        ))),
+    let dependency = |detail| IntakeBlockedReason::RoutingDependencyFailed { detail };
+    let policy_error = |error| dependency(format!("execution policy lookup failed: {error}"));
+    let mut policy = AdmissionPolicy::default();
+    match rows {
+        Ok(mut rows) if rows.len() <= 1 => {
+            let Some((id, raw, node, provider, labels)) = rows.pop() else {
+                policy.agent = Some(None);
+                return Ok(policy);
+            };
+            policy.requirements = ExecutionRequirements::parse(raw).map_err(policy_error)?;
+            policy.agent_default = node;
+            policy.agent_id = id.clone();
+            policy.agent = Some(id.map(|id| {
+                let labels = labels
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str);
+                (id, provider, labels.map(str::to_owned).collect())
+            }));
+        }
         Err(error) if crate::db::retryable_pg_read(&error) => {
             return Err(IntakeBlockedReason::postgres(
                 "execution policy lookup failed",
                 error,
             ));
         }
-        _ => None,
-    };
-    let dependency = |detail| IntakeBlockedReason::RoutingDependencyFailed { detail };
-    let policy_error = |error| dependency(format!("execution policy lookup failed: {error}"));
-    let agent = snapshot.as_ref().map(|(id, _, _, provider, labels)| {
-        id.as_ref().map(|id| {
-            (
-                id.clone(),
-                provider.clone(),
-                labels
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect(),
-            )
-        })
-    });
-    let (agent_id, requirements, default_snapshot) = match snapshot {
-        Some((agent_id, raw, node, _, _)) => (
-            agent_id,
-            ExecutionRequirements::parse(raw).map_err(policy_error)?,
-            Some(node),
-        ),
-        None => (
-            None,
-            super::super::execution_requirements::for_channel(pool, channel)
+        _ => {
+            policy.requirements = super::super::execution_requirements::for_channel(pool, channel)
                 .await
-                .map_err(policy_error)?,
-            None,
-        ),
-    };
-    if !requirements.is_empty() && mode != IntakeRoutingMode::Enforce {
+                .map_err(policy_error)?;
+        }
+    }
+    if !policy.requirements.is_empty() && mode != IntakeRoutingMode::Enforce {
         return Err(dependency(
             "hard execution requirements require enforce routing".into(),
         ));
     }
-    let agent_default = match default_snapshot {
-        Some(node) => node,
-        None => super::super::agent_execution_node::for_channel(pool, channel)
+    if policy.agent.is_none() {
+        policy.agent_default = super::super::agent_execution_node::for_channel(pool, channel)
             .await
-            .map_err(|error| dependency(format!("agent execution node lookup failed: {error}")))?,
-    };
-    if agent_default.is_some() && mode != IntakeRoutingMode::Enforce {
+            .map_err(|error| dependency(format!("agent execution node lookup failed: {error}")))?;
+    }
+    if policy.agent_default.is_some() && mode != IntakeRoutingMode::Enforce {
         return Err(dependency(
             "agent default execution node requires enforce routing".into(),
         ));
     }
-    Ok(AdmissionPolicy {
-        agent,
-        agent_id,
-        requirements,
-        agent_default,
-    })
+    Ok(policy)
 }
