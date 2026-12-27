@@ -25,7 +25,8 @@ pub const CODEX_ASYNC_MESSAGE_VERSION: u32 = 14;
 pub const CODEX_REASONING_SUMMARY_VERSION: u32 = 15;
 pub(crate) const CODEX_BODYLESS_ABORT_VERSION: u32 = 16;
 pub(crate) const CODEX_ERROR_FOOTER_VERSION: u32 = 17;
-pub const IDENTITY_VERSION: u32 = CODEX_ERROR_FOOTER_VERSION;
+pub(crate) const CODEX_ASYNC_QUESTION_VERSION: u32 = 18;
+pub const IDENTITY_VERSION: u32 = CODEX_ASYNC_QUESTION_VERSION;
 
 pub use crate::domain::unit_identity::{ShadowProvider, UnitKey, UnitKind};
 

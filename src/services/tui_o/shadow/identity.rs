@@ -258,15 +258,8 @@ fn codex(record: &Value, identity_version: u32) -> Vec<RecordFact> {
             .get("item")
             .filter(|item| str_at(item, "type") == Some("AgentMessage"))
             .and_then(|item| str_at(item, "id"))
-            .map(|id| match codex_async_body(record) {
-                Some(text) => {
-                    let content = if identity_version < super::CODEX_ASYNC_MESSAGE_VERSION {
-                        UnitContent::PayloadIfStarted(text)
-                    } else {
-                        UnitContent::Payload(text)
-                    };
-                    RecordFact::Unit(id.to_owned(), UnitKind::Body, content)
-                }
+            .map(|id| match codex_async_body(record, identity_version) {
+                Some(content) => RecordFact::Unit(id.to_owned(), UnitKind::Body, content),
                 None => RecordFact::Announced(id.to_owned(), UnitKind::Body),
             }),
         _ => None,
@@ -329,13 +322,59 @@ pub(crate) fn codex_async_key(native_key: &str) -> bool {
     native_key.starts_with("call_")
 }
 
-fn codex_async_body(record: &Value) -> Option<String> {
+fn codex_async_body(record: &Value, version: u32) -> Option<UnitContent> {
     let item = record.pointer("/payload/item")?;
-    (str_at(item, "delivery") == Some("async")
-        && item.get("questions").is_none()
-        && str_at(item, "id").is_some_and(codex_async_key))
-    .then(|| codex_announced_body(record))
-    .flatten()
+    if item["delivery"] != "async" || !str_at(item, "id").is_some_and(codex_async_key) {
+        return None;
+    }
+    if item.get("questions").is_some() {
+        if version < super::CODEX_ASYNC_QUESTION_VERSION || item["phase"] != "final_answer" {
+            return None;
+        }
+        return Some(
+            codex_question_text(item)
+                .map(UnitContent::Payload)
+                .unwrap_or(UnitContent::Excluded("empty_payload")),
+        );
+    }
+    let text = codex_announced_body(record)?;
+    Some(if version < super::CODEX_ASYNC_MESSAGE_VERSION {
+        UnitContent::PayloadIfStarted(text)
+    } else {
+        UnitContent::Payload(text)
+    })
+}
+
+fn codex_question_text(item: &Value) -> Option<String> {
+    let questions = item["questions"].as_array()?;
+    if questions.is_empty() || item.get("text").is_some_and(|text| !text.is_null()) {
+        return None;
+    }
+    if item
+        .get("content")
+        .is_some_and(|content| !content.is_null())
+    {
+        let text = codex_text(item)?;
+        if !text.trim().is_empty() {
+            return Some(text);
+        }
+    }
+    let mut rendered = Vec::new();
+    for question in questions {
+        let mut text = str_at(question, "title")
+            .filter(|title| !title.trim().is_empty())?
+            .to_owned();
+        let options = match question.get("options") {
+            None | Some(Value::Null) => &[][..],
+            Some(options) => options.as_array()?,
+        };
+        for option in options {
+            text.push_str("\n- ");
+            text.push_str(option.as_str()?);
+        }
+        rendered.push(text);
+    }
+    Some(rendered.join("\n\n"))
 }
 
 pub(crate) fn codex_announced_body(record: &Value) -> Option<String> {
@@ -534,6 +573,79 @@ mod tests {
         let blocked = RecordFact::Blocked("unsupported response_item definitely_unknown".into());
         let unknown = classify(ShadowProvider::Codex, &item("definitely_unknown"));
         assert_eq!(unknown, [blocked]);
+    }
+
+    #[test]
+    fn codex_async_question_projects_only_public_text_and_keeps_other_facts() {
+        use super::{RecordFact, UnitContent, classify, classify_with_version};
+        use crate::services::tui_o::shadow::{CODEX_ASYNC_QUESTION_VERSION, UnitKind};
+
+        let mut row = json!({"type":"event_msg", "payload":{"type":"item_completed", "item":{
+            "type":"AgentMessage", "id":"call_a", "phase":"final_answer", "delivery":"async",
+            "questions":[{"title":"Choice?", "options":["One", "Two"]}],
+            "content":[{"type":"Text", "text":"Choice?\n- One\n- Two"}]
+        }}});
+        let body = |content| RecordFact::Unit("call_a".into(), UnitKind::Body, content);
+        let announced = RecordFact::Announced("call_a".into(), UnitKind::Body);
+        assert_eq!(
+            classify_with_version(
+                ShadowProvider::Codex,
+                &row,
+                CODEX_ASYNC_QUESTION_VERSION - 1
+            ),
+            [announced.clone()]
+        );
+        assert_eq!(
+            classify(ShadowProvider::Codex, &row),
+            [body(UnitContent::Payload("Choice?\n- One\n- Two".into()))]
+        );
+
+        row["payload"]["item"]["phase"] = json!("commentary");
+        assert_eq!(classify(ShadowProvider::Codex, &row), [announced]);
+        row["payload"]["item"]["phase"] = json!("final_answer");
+        row["payload"]["item"]["content"][0]["type"] = json!("Reasoning");
+        let excluded = body(UnitContent::Excluded("empty_payload"));
+        assert_eq!(classify(ShadowProvider::Codex, &row), [excluded]);
+    }
+
+    #[test]
+    fn codex_async_question_keeps_developer_text_and_free_form_questions() {
+        use super::{RecordFact, UnitContent, classify};
+        use crate::services::tui_o::shadow::UnitKind;
+
+        let key = "`API_KEY` 저장 방식을 고르세요\n- 환경변수\n- gh auth status";
+        let paths = "어느 파일?\n- src/services/tui_o/shadow/identity.rs\n- src/services/tui_o/writer/pieces.rs";
+        let options = json!([
+            "src/services/tui_o/shadow/identity.rs",
+            "src/services/tui_o/writer/pieces.rs"
+        ]);
+        for (questions, content, expected) in [
+            (
+                json!([{"title":"unused"}]),
+                json!([{"type":"Text", "text":key}]),
+                key,
+            ),
+            (
+                json!([{"title":"어느 파일?", "options":options}]),
+                json!(null),
+                paths,
+            ),
+            (
+                json!([{"title":"Which scope?"}, {"title":"Why?", "options":null}]),
+                json!(null),
+                "Which scope?\n\nWhy?",
+            ),
+        ] {
+            let row = json!({"type":"event_msg", "payload":{"type":"item_completed", "item":{
+                "type":"AgentMessage", "id":"call_q", "phase":"final_answer", "delivery":"async",
+                "questions":questions, "content":content
+            }}});
+            let body = UnitContent::Payload(expected.into());
+            assert_eq!(
+                classify(ShadowProvider::Codex, &row),
+                [RecordFact::Unit("call_q".into(), UnitKind::Body, body)]
+            );
+        }
     }
 
     #[test]
