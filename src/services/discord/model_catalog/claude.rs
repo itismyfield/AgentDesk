@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
-use super::{ModelCatalogEntry, is_safe_model_selector};
+use super::entry::{ModelCatalogEntry, is_safe_model_selector};
 use crate::services::discord::runtime_store;
 
 const GATEWAY_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -295,7 +295,7 @@ fn resolve_models(
 }
 
 pub(super) fn resolved_models() -> Vec<ModelCatalogEntry> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(entries) = tests::resolve_test_sources() {
         return entries;
     }
@@ -307,135 +307,9 @@ pub(super) fn resolved_models() -> Vec<ModelCatalogEntry> {
     )
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) use tests::with_test_claude_catalog_sources;
+#[cfg(any(test, feature = "test-support"))]
+pub use tests::with_test_claude_catalog_sources;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::tempdir;
-
-    struct TestSources {
-        gateway: PathBuf,
-        observations: PathBuf,
-        cache: RwLock<Vec<ModelCatalogEntry>>,
-    }
-
-    thread_local! {
-        static SOURCES: std::cell::RefCell<Option<TestSources>> = const { std::cell::RefCell::new(None) };
-    }
-
-    pub(super) fn resolve_test_sources() -> Option<Vec<ModelCatalogEntry>> {
-        SOURCES.with(|slot| {
-            slot.borrow().as_ref().map(|sources| {
-                resolve_models(
-                    &sources.cache,
-                    Some(&sources.gateway),
-                    Some(&sources.observations),
-                    now_ms(),
-                )
-            })
-        })
-    }
-
-    pub(in crate::services::discord) fn with_test_claude_catalog_sources<T>(
-        gateway: PathBuf,
-        observations: PathBuf,
-        operation: impl FnOnce() -> T,
-    ) -> T {
-        struct Reset;
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                SOURCES.with(|slot| slot.take());
-            }
-        }
-        SOURCES.with(|slot| {
-            assert!(slot.borrow().is_none());
-            slot.replace(Some(TestSources {
-                gateway,
-                observations,
-                cache: RwLock::new(Vec::new()),
-            }));
-        });
-        let reset = Reset;
-        let result = operation();
-        drop(reset);
-        result
-    }
-
-    #[test]
-    fn invariant_claude_model_catalog_invalid_and_stale_caches_fall_back_safely() {
-        let stale = serde_json::json!({"fetchedAt":1,"models":[{"id":"gateway-only"}]}).to_string();
-        let gateway = gateway_entries_from_raw(
-            stale.as_bytes(),
-            GATEWAY_CACHE_TTL.as_millis() as u64 + 10_000,
-        );
-        let entries = merge_entries(gateway, observations_from_raw(b"{"));
-        assert_eq!(entries.len(), CURATED_ALIASES.len());
-        assert_eq!(entries[0].label, "Fable");
-    }
-
-    #[test]
-    fn invariant_claude_model_catalog_gateway_base_url_and_unknown_fields_never_surface() {
-        let secret = "https://user:password@example.invalid/private?token=secret";
-        let raw = serde_json::json!({"baseUrl":secret,"credentials":{"token":"credential-secret"},
-            "fetchedAt":10_000,"models":[{"id":"claude-safe","display_name":"Safe label"}]})
-        .to_string();
-        let entries = merge_entries(
-            gateway_entries_from_raw(raw.as_bytes(), 10_000),
-            Observations::new(),
-        );
-        let rendered = format!("{entries:?}");
-        assert!(rendered.contains("claude-safe"));
-        assert!(!rendered.contains(secret));
-        assert!(!rendered.contains("credential-secret"));
-    }
-
-    #[test]
-    fn model_catalog_observation_concurrent_writes_preserve_aliases_and_complete_json() {
-        let directory = tempdir().unwrap();
-        let path = directory.path().join("observations.json");
-        std::thread::scope(|scope| {
-            for alias in CURATED_ALIASES
-                .iter()
-                .filter(|alias| alias.selector != "opusplan")
-            {
-                let path = &path;
-                scope.spawn(move || {
-                    let response = serde_json::json!({"type":"assistant", "message":{"model":"claude-observed"}});
-                    record_observation(path, alias.selector, &response).unwrap();
-                });
-            }
-        });
-        assert_eq!(
-            read_observations(Some(&path)).len(),
-            CURATED_ALIASES.len() - 1
-        );
-        assert!(serde_json::from_slice::<Observations>(&std::fs::read(path).unwrap()).is_ok());
-    }
-
-    #[test]
-    fn model_catalog_observation_rejects_oversized_files_and_untrusted_pairs() {
-        let directory = tempdir().unwrap();
-        let path = directory.path().join("observations.json");
-        std::fs::write(&path, vec![b' '; MAX_CACHE_BODY_BYTES + 1]).unwrap();
-        assert!(read_observations(Some(&path)).is_empty());
-        let raw = br#"{"opusplan":"claude-model","not-alias":"claude-model","fable":"<synthetic>","opus":"unsafe/model"}"#;
-        std::fs::write(&path, raw).unwrap();
-        assert!(read_observations(Some(&path)).is_empty());
-        let response =
-            serde_json::json!({"type":"assistant","message":{"model":"claude-observed"}});
-        record_observation(&path, "fable", &response).unwrap();
-        assert_eq!(
-            read_observations(Some(&path)).get("fable").unwrap(),
-            "claude-observed"
-        );
-        assert!(std::fs::read_dir(directory.path()).unwrap().all(|file| {
-            !file
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .ends_with(".tmp")
-        }));
-    }
-}
+#[cfg(any(test, feature = "test-support"))]
+#[path = "claude_tests.rs"]
+mod tests;
