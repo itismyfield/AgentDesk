@@ -6,7 +6,7 @@ use poise::serenity_prelude::ChannelId;
 use super::super::channel_settings::{SettingOutcome::*, SettingResult};
 use super::super::tui_passthrough::effort_saved;
 use super::intent::{self, Step, cancel_pending};
-use crate::services::discord::queue_io::resume_intent;
+use crate::services::discord::queue_io::resume_intent::{record_hosted, stored};
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::services::discord) enum Restart {
     Restarted { continues: bool, told: bool },
@@ -176,7 +176,7 @@ async fn restart(
     if idle_only && turn.is_some() {
         return kept("진행 중인 턴이 끝난 뒤 다시 시도해 주세요".into());
     }
-    if resume_intent::stored(shared, channel)
+    if stored(shared, channel)
         .await
         .is_some_and(|intent| intent.pending().is_some())
     {
@@ -200,7 +200,7 @@ async fn restart(
         },
         None => None,
     };
-    let operation = match resume_intent::record_hosted(
+    let operation = match record_hosted(
         shared,
         channel,
         &target.record,

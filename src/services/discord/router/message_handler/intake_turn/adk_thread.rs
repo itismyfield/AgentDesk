@@ -46,7 +46,8 @@ pub(super) async fn turn_binding(
             .return_intake_input(channel, (original, Some(cleared)))
             .await;
     }
-    let reject = matches.contains(&Some(false)) && (shared.runtime_ports.is_e2e_channel)(channel);
+    let reject = matches.contains(&Some(false))
+        && crate::services::discord::e2e_control::is_e2e_channel(channel);
     let refusal = if reject {
         format!("queued dispatch route conflicts with E2E channel {channel}")
     } else {

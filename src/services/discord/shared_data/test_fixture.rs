@@ -24,9 +24,6 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
 };
 
 pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
-    is_e2e_channel: |_| unexpected_port("is_e2e_channel"),
-    #[cfg(unix)]
-    resume_effort_owed: |_, _| unexpected_port("resume_effort_owed"),
     catch_up_retry_sweep: |_, _, _, _| unexpected_port("catch_up_retry_sweep"),
     #[cfg(unix)]
     consent_endpoint: super::super::recovery_engine::consent_endpoint::endpoint,

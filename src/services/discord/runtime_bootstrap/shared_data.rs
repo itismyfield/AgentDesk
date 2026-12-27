@@ -2,11 +2,6 @@ use super::*;
 use crate::services::discord::shared_state::RuntimePorts;
 
 pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
-    is_e2e_channel: crate::services::discord::e2e_control::is_e2e_channel,
-    #[cfg(unix)]
-    resume_effort_owed: |shared, channel| {
-        Box::pin(crate::services::discord::commands::effort_restart::resume_owed(shared, channel))
-    },
     catch_up_retry_sweep: crate::services::discord::catch_up::catch_up_missed_messages_for_retry,
     #[cfg(unix)]
     consent_endpoint: crate::services::discord::recovery_engine::consent_endpoint::endpoint,
