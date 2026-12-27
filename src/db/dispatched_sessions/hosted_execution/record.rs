@@ -78,6 +78,18 @@ pub struct ExpectedExecution {
     pub provenance: String,
 }
 
+impl ExpectedExecution {
+    pub fn created(owner: &HostedOwner, nonce: &str, process: ProcessStamp) -> Self {
+        Self {
+            binding_provider: owner.provider.clone(),
+            binding_nonce: nonce.to_owned(),
+            root: process.clone(),
+            provider_process: process,
+            provenance: "created by this launch".into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceRef {
@@ -158,6 +170,8 @@ pub struct HostedExecution {
     pub ownership: HostedOwnership,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<HostedLaunch>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct: bool,
     pub schema: u32,
     pub state: HostedState,
     pub execution_nonce: String,
@@ -180,6 +194,7 @@ pub(super) fn filled(values: &[&str]) -> bool {
 impl HostedExecution {
     pub fn on_retired_host(&self) -> bool {
         self.external().is_none()
+            && !self.direct
             && self.persisted_host() == RETIRED_HOST
             && self
                 .launch
@@ -209,6 +224,7 @@ impl HostedExecution {
         Self {
             ownership: HostedOwnership::Managed,
             launch: None,
+            direct: false,
             schema: HOSTED_EXECUTION_SCHEMA,
             state: HostedState::Pending,
             execution_nonce,
@@ -263,7 +279,9 @@ impl HostedExecution {
                 && filled(&[&e.root.start, &e.provider_process.start, &e.provenance])
         });
         let bound_ok = self.state != HostedState::Bound
-            || (self.location.is_some() && self.expected.is_some());
+            || (self.location.is_some() != self.direct && self.expected.is_some());
+        let direct_ok = !self.direct
+            || (self.is_recorded() && self.location.is_none() && self.launch.is_none());
         self.schema == HOSTED_EXECUTION_SCHEMA
             && filled(&[
                 &self.execution_nonce,
@@ -285,6 +303,7 @@ impl HostedExecution {
             && launch_ok
             && expected_ok
             && bound_ok
+            && direct_ok
             && self
                 .external()
                 .is_none_or(|adoption| adoption.matches(self))

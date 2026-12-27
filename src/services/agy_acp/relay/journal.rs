@@ -17,6 +17,7 @@ use crate::services::tui_o::store::{append_file_synced, replace_private};
 
 pub const LOG: &str = "relay.log";
 pub const SOCKET: &str = "control.sock";
+pub(super) const SPEC: &str = "spec.json";
 const FRONTIER: &str = "durable-end";
 pub const FORMAT_VERSION: u16 = 1;
 const VERSION: u16 = FORMAT_VERSION;
@@ -67,6 +68,26 @@ impl Header {
 
 pub(super) fn invalid(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
+}
+
+#[cfg(windows)]
+pub(super) fn exited(base: &Path) -> io::Result<bool> {
+    match lifetime_lock(base)?.try_lock() {
+        Ok(()) => Ok(true),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
+pub(super) fn lifetime_lock(base: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        File::open(base)
+    }
+    #[cfg(windows)]
+    {
+        open_private(&base.join(SPEC))
+    }
 }
 
 pub(super) fn create_directory(dir: &Path) -> io::Result<()> {
@@ -170,7 +191,6 @@ fn private(meta: &fs::Metadata, mode: u32) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
 pub(super) fn replace_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     replace_private(path, &serde_json::to_vec(value)?)
 }

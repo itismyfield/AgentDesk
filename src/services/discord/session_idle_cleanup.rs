@@ -1,9 +1,7 @@
-#[cfg(unix)]
 use super::{SharedData, session_transition::SessionTransitionLease};
 use crate::db::dispatched_sessions::termination;
 use poise::serenity_prelude::{self as serenity, ButtonKind, ChannelId, MessageId};
 use sqlx::PgPool;
-#[cfg(unix)]
 use std::sync::Arc;
 
 const IDLE_RECAP_CLEAR_BUTTON_PREFIX: &str = "idle_recap:clear:";
@@ -246,7 +244,6 @@ mod recap_cleanup_tests {
     }
 }
 
-#[cfg(unix)]
 pub async fn cleanup_idle_agy(shared: &Arc<SharedData>) {
     use crate::services::agy_acp::dialect::Dialect;
     use std::sync::atomic::Ordering;
@@ -311,7 +308,6 @@ pub async fn cleanup_idle_agy(shared: &Arc<SharedData>) {
     }
 }
 
-#[cfg(unix)]
 async fn retire_idle_agy(
     shared: &Arc<SharedData>,
     dialect: crate::services::agy_acp::dialect::Dialect,
@@ -346,10 +342,10 @@ async fn retire_idle_agy(
         || record.execution_nonce != candidate_nonce
         || record.owner.owner_node != node
         || std::path::Path::new(&record.owner.runtime_root) != root
-        || record
-            .location
-            .as_ref()
-            .is_none_or(|location| location.execution_node != node)
+        || match &record.location {
+            Some(location) => location.execution_node != node,
+            None => !record.direct,
+        }
     {
         return Ok(());
     }
@@ -396,7 +392,6 @@ async fn retire_idle_agy(
     Ok(())
 }
 
-#[cfg(unix)]
 pub(super) async fn agy_custody_settled(
     record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
     setup_only: bool,
@@ -418,7 +413,6 @@ pub(super) async fn agy_custody_settled(
     .unwrap_or(false)
 }
 
-#[cfg(unix)]
 pub(super) async fn end_agy_relay(
     record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
     setup_only: bool,
@@ -431,16 +425,7 @@ pub(super) async fn end_agy_relay(
     let ended = tokio::time::timeout(std::time::Duration::from_secs(6), async {
         let relay = end_relay(record, true).await;
         if matches!(relay, Ok(IdleRelay::Sealed)) {
-            loop {
-                let observed = record.clone();
-                let ended = tokio::task::spawn_blocking(move || {
-                    crate::services::session_host::registry::agy_process_ended(&observed)
-                });
-                if ended.await.unwrap_or(false) {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            }
+            crate::services::session_host::registry::wait_ended(record).await;
         }
         relay.map_err(|error| error.to_string())
     })
@@ -448,7 +433,6 @@ pub(super) async fn end_agy_relay(
     ended.unwrap_or(Ok(IdleRelay::Retiring))
 }
 
-#[cfg(unix)]
 async fn idle_agy_selector(
     tx: &mut sqlx::PgConnection,
     id: i64,
@@ -478,14 +462,12 @@ async fn idle_agy_selector(
     .await
 }
 
-#[cfg(unix)]
 pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId) -> bool {
     crate::services::agy_acp::recorded_steering::active(channel.get()).is_none()
         && !crate::services::tui_o::writer::agy_delivery::custody_open(channel.get())
         && !shared.delivery_lease(channel).is_held()
 }
 
-#[cfg(unix)]
 async fn idle_agy_local(
     shared: &Arc<SharedData>,
     dialect: crate::services::agy_acp::dialect::Dialect,

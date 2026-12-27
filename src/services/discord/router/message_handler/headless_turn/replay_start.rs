@@ -1,9 +1,7 @@
 use super::*;
 use crate::db::replay_disposition::write::CanonicalInput;
-#[cfg(unix)]
 use crate::domain::agent_handoff::InterruptPolicy;
 use crate::domain::human_input::ExternalHold;
-#[cfg(unix)]
 use crate::services::agy_acp::recorded_steering::SteeringOffer;
 use crate::services::discord::health::turn_deliver;
 use crate::services::discord::router::intake_dispatch::replay_admission::{
@@ -17,7 +15,6 @@ pub(super) struct Request<'a> {
     pub channel: ChannelId,
     pub text: &'a str,
     pub owner: UserId,
-    #[cfg(unix)]
     pub owner_name: &'a str,
     pub source: Option<&'a str>,
     pub metadata: Option<&'a serde_json::Value>,
@@ -34,7 +31,6 @@ impl Request<'_> {
         Ok(())
     }
 
-    #[cfg(unix)]
     fn steering_context(&self) -> Option<String> {
         let mut metadata = self.metadata.cloned();
         if let Some(serde_json::Value::Object(fields)) = metadata.as_mut() {
@@ -44,7 +40,6 @@ impl Request<'_> {
         build_headless_trigger_context(self.source, metadata.as_ref())
     }
 
-    #[cfg(unix)]
     pub(super) async fn steer(&self) -> Option<SteeringOffer> {
         use super::super::input_payload::steering_frame;
         use crate::services::discord::router::intake_gate::busy_inject::acp_steer;
@@ -152,9 +147,8 @@ impl Request<'_> {
         &self,
         refusal: Option<HostedRefusal>,
         bypass_unsupported: bool,
-        #[cfg(unix)] logical: ChannelId,
+        logical: ChannelId,
     ) -> Option<HostedRefusal> {
-        #[cfg(unix)]
         if !bypass_unsupported
             && match &refusal {
                 None | Some(HostedRefusal::ProviderUnsupported { .. }) => true,
@@ -174,7 +168,6 @@ impl Request<'_> {
         })
     }
 
-    #[cfg(unix)]
     pub(super) fn recorded_candidate(
         &self,
     ) -> Result<Option<super::super::agy_recorded::Candidate>, HeadlessTurnStartError> {
@@ -283,7 +276,6 @@ impl HeadlessTurnReservation {
         {
             return Some(ExternalHold::Busy);
         }
-        #[cfg(unix)]
         if crate::services::session_host::surface_policy::uses_relay(
             &shared.provider,
             channel.get(),

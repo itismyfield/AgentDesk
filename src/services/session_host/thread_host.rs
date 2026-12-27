@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::sync::{Mutex, PoisonError};
 
-use super::surface_policy::{Relation, relation};
+use super::surface_policy::{Relation, policy_channel, relation};
 use crate::config::session_hosts::boot::{
     ChannelEndpoint, assignment_held as held, core_endpoint, local_cores, local_node,
 };
@@ -86,8 +86,12 @@ pub fn parent_policy(channel: u64) -> PolicyHost {
     policy_for(channel, || relation(channel))
 }
 
-#[cfg(unix)]
-pub(crate) fn recorded_channel_endpoint(channel: u64, logical: u64) -> Option<ChannelEndpoint> {
+pub enum RecordedSeat {
+    Core(ChannelEndpoint),
+    Direct,
+}
+
+pub fn recorded_seat(channel: u64, logical: u64) -> Option<RecordedSeat> {
     let policy = policy_for(channel, || {
         if channel == logical {
             relation(channel)
@@ -95,10 +99,34 @@ pub(crate) fn recorded_channel_endpoint(channel: u64, logical: u64) -> Option<Ch
             Relation::Child { parent: logical }
         }
     });
-    let PolicyHost::Hosted { endpoint, .. } = policy else {
-        return None;
-    };
-    (local_node().as_ref() == Some(&endpoint.execution_node)).then_some(endpoint)
+    let node = local_node()?;
+    match policy {
+        PolicyHost::Hosted { endpoint, .. } => {
+            (node == endpoint.execution_node).then_some(RecordedSeat::Core(endpoint))
+        }
+        PolicyHost::Unconfigured if runs_directly(channel) => {
+            let parent = match channel == logical {
+                true => policy_channel(channel),
+                false => logical,
+            };
+            selected_home(parent)
+                .is_none_or(|home| home == node)
+                .then_some(RecordedSeat::Direct)
+        }
+        PolicyHost::Unconfigured | PolicyHost::Unknown(_) => None,
+    }
+}
+
+#[cfg(test)]
+pub(crate) static DIRECT_FOR_TEST: std::sync::Mutex<std::collections::BTreeSet<u64>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+fn runs_directly(_channel: u64) -> bool {
+    #[cfg(test)]
+    if DIRECT_FOR_TEST.lock().unwrap().contains(&_channel) {
+        return true;
+    }
+    cfg!(windows)
 }
 
 fn policy_for(channel: u64, relation: impl FnOnce() -> Relation) -> PolicyHost {

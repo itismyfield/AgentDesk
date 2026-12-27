@@ -10,19 +10,16 @@ use crate::services::discord::mailbox_finish::release_unstarted_turn;
 use crate::services::discord::previous_provider_session::{self, ExpiryTarget};
 use crate::services::discord::{adk_session, session_identity, session_locator};
 use crate::services::provider::session_prompt;
-#[cfg(unix)]
 use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::turn_host::{ExecutionMode, TurnHost};
 
 mod adk_thread;
-#[cfg(unix)]
 use super::agy_recorded;
 mod claim_bootstrap;
 mod host_refusal;
 pub(super) mod race_loss;
 pub(super) mod replay_start;
 mod retry_prompt;
-#[cfg(unix)]
 use replay_start::SetupError;
 pub(in crate::services::discord) mod session_preparation;
 pub(super) mod worker_entry;
@@ -97,7 +94,6 @@ pub(super) async fn handle_text_message(
             let settings = shared.settings.read().await;
             (settings.provider.clone(), settings.allowed_tools.clone())
         };
-        #[cfg(unix)]
         let early_channel_name = shared
             .core
             .lock()
@@ -106,7 +102,6 @@ pub(super) async fn handle_text_message(
             .get(&channel_id)
             .and_then(|session| session.channel_name.clone());
         let early_thread_parent = super::super::super::resolve_thread_parent(http, channel_id).await;
-        #[cfg(unix)]
         let agy_ready = {
             let early_resolved_channel_name = if early_channel_name.is_none() {
                 let (channel_name, _) = resolve_channel_category(http, cache, channel_id).await;
@@ -133,8 +128,6 @@ pub(super) async fn handle_text_message(
                 (channel_id, user_msg_id),
             )
         };
-        #[cfg(not(unix))]
-        let agy_ready = None;
         let inbound = (channel_id, channel_id);
         let input = (preloaded_uploads, agy_ready);
         let admitted = host_refusal::admitted_owner_uploads(http, shared, (&settings_provider, channel_lookup.as_ref()), inbound, owner.as_ref(), input);
@@ -541,13 +534,9 @@ pub(super) async fn handle_text_message(
         if super::super::intake_dispatch::boot_probe::dispatched(channel_id.get(), user_msg_id.get(), owner.is_some()) {
             return pre_admission_control::handled_locally(owner).await;
         }
-        #[cfg(unix)]
         let recorded_candidate =
             agy_recorded::candidate(shared, &provider, (channel_id, user_msg_id));
-        #[cfg(unix)]
         let recorded_selected = recorded_candidate.is_some();
-        #[cfg(not(unix))]
-        let recorded_selected = false;
         let prepared_prompt = retry_prompt::prepare(shared, &provider, channel_id, retry_prompt_context).await;
         crate::services::discord::increment_global_active(shared, "intake_after_mailbox_slot");
         let mut turn = ExecutionContext::new(
@@ -585,7 +574,6 @@ pub(super) async fn handle_text_message(
             session,
             cancel: cancel_token.clone(),
             owner,
-            #[cfg(unix)]
             recorded: recorded_candidate,
             headless: false,
             compact: false,
@@ -615,7 +603,6 @@ pub(super) async fn handle_text_message(
         }
         let running = match start.launch(prepared, wait_for_completion).await {
             Ok(running) => running,
-            #[cfg(unix)]
             Err(refused) => {
                 let SetupRefused { turn, error, owner } = refused;
                 let deferred = match owner {
@@ -632,17 +619,13 @@ pub(super) async fn handle_text_message(
                 }
                 return deferred;
             }
-            #[cfg(not(unix))]
-            Err(refused) => match refused {},
         };
         intake_latency.mark_input_written();
         intake_latency.log(channel_id.get(), provider.as_str(), "submitted");
         match running {
-            #[cfg(unix)]
             Running::Recorded(turn) => {
                 Ok(agy_recorded::Start::intake(wait_for_completion, |entry| turn.run(entry)).await?)
             }
-            #[cfg(unix)]
             Running::Opened => Ok(IntakeExecution::Executed),
             Running::Streaming(completion) => {
                 if wait_for_completion {
@@ -878,7 +861,6 @@ pub(super) struct TurnStart<'a> {
     pub session: Selection,
     pub cancel: Arc<CancelToken>,
     pub owner: Option<OwnerTurn>,
-    #[cfg(unix)]
     pub recorded: Option<agy_recorded::Candidate>,
     pub headless: bool,
     pub compact: bool,
@@ -908,23 +890,16 @@ pub(super) enum Unprepared {
 }
 
 pub(super) enum Running {
-    #[cfg(unix)]
     Recorded(Box<RecordedTurn>),
-    #[cfg(unix)]
     Opened,
     Streaming(tokio::task::JoinHandle<Result<(), String>>),
 }
 
-#[cfg(unix)]
 pub(super) struct SetupRefused {
     pub turn: ExecutionContext,
     pub error: SetupError,
     pub owner: Option<OwnerTurn>,
 }
-#[cfg(not(unix))]
-pub(super) enum SetupRefused {}
-
-#[cfg(unix)]
 pub(super) struct RecordedTurn {
     channel: ChannelId,
     handoff: agy_recorded::Handoff,
@@ -933,7 +908,6 @@ pub(super) struct RecordedTurn {
     shared: Arc<SharedData>,
 }
 
-#[cfg(unix)]
 impl RecordedTurn {
     pub(super) async fn run(
         self,
@@ -980,7 +954,6 @@ impl TurnStart<'_> {
         let memory = settings::memory_settings_for_binding(role);
         let injection =
             build_memory_injection_plan(provider, session.session_id.is_some(), session.dispatch);
-        #[cfg(unix)]
         let agy_resume = match self.recorded.as_mut() {
             Some(candidate) if !session.expired && !session.cleared => {
                 let known = session.session_id.is_some();
@@ -990,8 +963,6 @@ impl TurnStart<'_> {
             }
             _ => None,
         };
-        #[cfg(not(unix))]
-        let agy_resume: Option<String> = None;
         if self.compact && agy_resume.is_none() {
             return Err(Unprepared::NoConversation);
         }
@@ -1135,10 +1106,7 @@ impl TurnStart<'_> {
             effort = stage.effort.clone().or(effort);
         }
         let name = session.channel_name.as_deref();
-        #[cfg(unix)]
         let recorded = self.recorded.is_some();
-        #[cfg(not(unix))]
-        let recorded = false;
         post_adk_session_status_for_channel(
             shared,
             channel,
@@ -1163,11 +1131,10 @@ impl TurnStart<'_> {
         )
         .await;
         turn.turn_nonce = self.cancel.turn_nonce().map(str::to_owned);
-        #[cfg(unix)]
         {
-            use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion;
+            use crate::services::discord::turn_finalizer::terminal_handler::writer_completion;
             turn.agent_id =
-                native_completion::turn_role(pool, channel, name, session.key.as_deref())
+                writer_completion::turn_role(pool, channel, name, session.key.as_deref())
                     .await
                     .agent_id;
         }
@@ -1242,9 +1209,6 @@ impl TurnStart<'_> {
         );
         let compact_token_limit =
             adk_session::codex_compact_token_limit(pool, provider, model.as_deref()).await;
-        #[cfg(not(unix))]
-        let host: TurnHost = existing().await;
-        #[cfg(unix)]
         let (recorded, host): (_, TurnHost) = if self.recorded.is_some()
             || uses_relay(provider, channel.get())
         {
@@ -1277,10 +1241,7 @@ impl TurnStart<'_> {
         } else {
             (None, existing().await)
         };
-        #[cfg(unix)]
         let announces = !self.opening && !(self.headless && recorded.is_some());
-        #[cfg(not(unix))]
-        let announces = true;
         let turn_id = crate::db::turns::discord_turn_id(channel.get(), turn.user_msg_id);
         if !self.opening {
             emit_planned_session_strategy(
@@ -1298,7 +1259,6 @@ impl TurnStart<'_> {
             crate::logging::intake_stage::mark(turn.user_msg_id, "turn_start", None);
             typing_indicator::start_launched_turn(shared, http.clone(), provider, &turn, &host);
         }
-        #[cfg(unix)]
         if let Some(handoff) = recorded {
             if self.opening {
                 return match handoff
@@ -1381,7 +1341,6 @@ impl TurnStart<'_> {
             }
             succeeded
         });
-        #[cfg(unix)]
         if self.opening {
             if producer.await.is_ok_and(|opened| opened) {
                 return Ok(Running::Opened);

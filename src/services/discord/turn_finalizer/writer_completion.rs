@@ -1,22 +1,21 @@
-use super::{
-    ApiFrictionExtraction, ChannelId, ExecutionContext, ProviderKind, SessionTranscriptEvent,
-    SharedData, TurnTokenUsage,
-};
 use crate::db::{
     session_agent_resolution::session_row_agent_pg,
     session_status::IDLE,
-    turns::{self, PersistTurnOwned, TerminalOutcome, TurnMeasurement},
+    session_transcripts::SessionTranscriptEvent,
+    turns::{self, PersistTurnOwned, TerminalOutcome, TurnMeasurement, TurnTokenUsage},
 };
 use crate::domain::memory::{MemoryBackendKind, ResolvedMemorySettings};
+use crate::domain::provider::ProviderKind;
 use crate::services::api_friction::{
-    ApiFrictionRecordContext, PendingFrictionMemory, capture_api_friction_reports,
-    remember_api_friction,
+    ApiFrictionExtraction, ApiFrictionRecordContext, PendingFrictionMemory,
+    capture_api_friction_reports, remember_api_friction,
 };
+use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
 use crate::services::discord::turn_finalizer::recall_feedback::{
     analyze_recall_feedback_turn, transcript_contains_explicit_memento_tool_call,
 };
 use crate::services::discord::{
-    adk_session, metrics,
+    ChannelId, SharedData, adk_session, metrics,
     settings::{self, RoleBinding, SettingsChannel},
     turn_end_wip_warning,
 };
@@ -83,7 +82,7 @@ pub async fn post_terminal_idle(
     .await;
 }
 
-pub(super) async fn record_metadata(
+pub(in crate::services::discord::turn_finalizer) async fn record_metadata(
     shared: &SharedData,
     turn: &ExecutionContext,
     session: &str,

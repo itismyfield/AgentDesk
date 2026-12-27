@@ -209,6 +209,7 @@ pub(super) async fn emit_planned_session_strategy(
         Option<&str>,
     ),
 ) {
+    use crate::services::session_host::surface_policy::uses_relay;
     use crate::services::turn_host::{ExecutionMode, TurnHost, session_start_is_cold};
     let mode = ExecutionMode::for_request(provider, channel_id.get(), logical);
     let Some(pool) = shared.pg_pool.as_ref() else {
@@ -224,7 +225,9 @@ pub(super) async fn emit_planned_session_strategy(
             pairs,
         );
     }
-    if matches!(host, TurnHost::Hosted(_) | TurnHost::Refused(_)) {
+    if matches!(host, TurnHost::Hosted(_) | TurnHost::Refused(_))
+        || uses_relay(provider, channel_id.get())
+    {
         let planned_fresh = (selection.0.is_none() && selection.2.is_some())
             .then(|| session_strategy_lifecycle_event(None, selection.1, selection.2));
         let pool = pool.clone();

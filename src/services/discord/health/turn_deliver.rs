@@ -198,16 +198,10 @@ struct LivePorts {
     prepared_hosted: bool,
 }
 
-#[cfg(unix)]
 fn agy_turn_recorded(provider: &ProviderKind, channel: u64) -> bool {
     *provider == ProviderKind::Antigravity
         && (crate::services::agy_acp::recorded_steering::active(channel).is_some()
             || crate::services::tui_o::writer::agy_delivery::custody_open(channel))
-}
-
-#[cfg(not(unix))]
-fn agy_turn_recorded(_: &ProviderKind, _: u64) -> bool {
-    false
 }
 
 impl DeliveryPorts for LivePorts {

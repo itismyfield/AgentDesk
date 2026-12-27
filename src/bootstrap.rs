@@ -67,7 +67,7 @@ pub(crate) fn install_boot_snapshots(
     {
         use crate::domain::provider::ProviderKind;
         use crate::services::channel_roles::config_projection::binding_provider;
-        use crate::services::turn_host::recorded_endpoint;
+        use crate::services::turn_host::recorded_seat;
 
         let mut missing = std::collections::BTreeSet::new();
         for agent in &config.agents {
@@ -77,7 +77,7 @@ pub(crate) fn install_boot_snapshots(
                     && channel
                         .parse()
                         .ok()
-                        .and_then(|id| recorded_endpoint(id, id))
+                        .and_then(|id| recorded_seat(id, id))
                         .is_none()
                 {
                     missing.insert(channel);
