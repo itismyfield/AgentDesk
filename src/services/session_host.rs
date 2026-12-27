@@ -74,7 +74,7 @@ pub use model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
     HostLiveness, HostMutation, HostOscEvent, HostPresence, HostRecovery, HostRefusal,
     HostResumeObservation, HostSessionRef, HostStatusObservation, HostedMismatch,
-    HostedRuntimeLocator, HostedUnknown, InterruptOutcome, LiveSetting, Osc7501Record,
+    HostedUnknown, InterruptOutcome, LiveSetting, Osc7501Record,
     Osc7501State, Osc7577ResumeRecord, SettingApplied, SettingError, SettingRequest, SubmitAck,
     TerminateOutcome,
 };
