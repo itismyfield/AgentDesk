@@ -18,10 +18,7 @@ fn shared() -> Arc<SharedData> {
             global_finalizing: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             shutdown_remaining: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
         },
-        RestoredSessionState {
-            model_overrides: &[],
-            fast_mode_channels: &[],
-        },
+        &[],
     )
 }
 

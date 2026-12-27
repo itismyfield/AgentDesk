@@ -709,6 +709,12 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
         codex_channel(parent, LUNA, "low");
         runtime().block_on(async {
             let provider = ProviderKind::Codex;
+            let fast = |id, enabled| update_channel_fast_mode(shared, TOKEN, id, &provider, enabled, id);
+            let thread_fast = || async {
+                use super::provider_settings::ProviderSettingsExt;
+                let id = shared.feature_settings_channel_id(thread, Some(parent)).await;
+                channel_fast_mode_setting(shared, id).await
+            };
             let binding = direct_role_binding(parent, None);
             let launched = || async {
                 let turn = turn_launch_settings(shared, thread, binding.as_ref()).await;
@@ -726,6 +732,7 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
 
             {
                 let _parent = on_hosted(parent);
+                assert!(fast(parent, true).await.unwrap());
                 update_channel_model_override(shared, TOKEN, parent, &provider, Some(ASTRA.into()))
                     .await
                     .unwrap()
@@ -735,6 +742,10 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
                     .unwrap();
             }
             assert_eq!(launched().await, (ASTRA.into(), "ultra".into()));
+            assert_eq!(thread_fast().await, Some(true));
+            assert!(fast(thread, false).await.unwrap());
+            assert_eq!(thread_fast().await, Some(false));
+            assert_eq!(channel_fast_mode_setting(shared, parent).await, Some(true));
             let picker = effective_model_snapshot(shared, thread).await;
             assert_eq!(picker.override_model, None);
             assert_eq!(picker.default_model, ASTRA);

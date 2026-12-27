@@ -161,7 +161,7 @@ pub(in crate::services::discord) async fn channel_fast_mode_setting(
 }
 
 pub(in crate::services::discord) use super::super::shared_state::{
-    channel_fast_mode_enabled, clear_fast_mode_reset_pending_for_channel,
+    clear_fast_mode_reset_pending_for_channel,
     clear_fast_mode_reset_pending_for_provider, fast_mode_reset_entry_matches_provider,
     fast_mode_reset_pending_for_provider, fast_mode_reset_pending_key, sync_session_reset_pending,
 };
@@ -691,7 +691,8 @@ mod session_override_cluster_characterization_tests {
             crate::config::session_hosts::force_for_test(Some("local"), &[(6487, "remote")]);
         let shared = make_shared_data_for_tests();
         let channel = serenity::ChannelId::new(6487);
-        let result = test_rt().block_on(update_channel_fast_mode(
+        let rt = test_rt();
+        let result = rt.block_on(update_channel_fast_mode(
             &shared,
             "test-token",
             channel,
@@ -700,7 +701,7 @@ mod session_override_cluster_characterization_tests {
             channel,
         ));
         assert!(result.is_err());
-        assert!(!shared.overrides.fast_mode_channels.contains(&channel));
+        assert_eq!(rt.block_on(channel_fast_mode_setting(&shared, channel)), None);
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
     }
 }
