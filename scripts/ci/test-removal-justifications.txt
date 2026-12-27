@@ -37,7 +37,10 @@ adk-discord services::discord::turn_presence::supervisor::tests::injected_tests:
 adk-discord services::discord::turn_presence::supervisor::tests::notice_tests::* | removed | #11789 진행 중단 안내의 시각 형식과 문장 전체를 고정한다.
 adk-discord services::discord::turn_presence::typing_indicator::tests::* | removed | #11789 가상 시계에 맞춘 입력 표시 호출 횟수와 종료 시점을 고정한다.
 adk-discord services::discord::turn_view_reconciler::tests::* | removed | #11789 반응 순서와 내부 크기·잠금 수, 같은 재배정 경로와 이전 전용 판독기 복제를 걷어 낸다.
+adk-engine ke_services_unix_test_host::queued_head_owner_tests::conservation_tests::* | removed | #11789 속성 기반 시험이 만드는 다시 열기와 재제출 순서를 한 벌 더 확인한다.
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recursion_tests::terminal_managed_worktree_is_swept_via_recursion | removed | [platform=windows] Windows lacks process cwd inventory. terminal_managed_worktree_is_preserved_without_cwd_inventory covers checkout retention there. Linux and macOS retain the removal test.
+adk-engine services::turn_lifecycle::policy_observability_tests::* | removed | #11789 정리 정책의 관측 이름 문자열만 대조한다.
+adk-engine services::turn_orchestrator::* | removed | #11789 로그·오류 문구와 내부 필드, 없어진 공급자를 보고 영수증 상한과 비우기 거절을 경로만 바꿔 되풀이한다. 재시작·옛 자료·철회 시험은 남긴다.
 adk-runtime config::snapshot_reader_tests::snapshot_facades_keep_published_value_and_preserve_boot_fallback | removed | [platform=windows] keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::agy_acp::relay::normalization_tests::* | removed | #11789 카드 문구와 묶음별 줄 수, 노력 수준별 푸터 표기를 고정한다. 카드 갱신과 본문 복구는 남긴다.
 adk-runtime services::claude_tui::hook_bundle::statusline::tests::* | removed | #11789 상태줄 갱신 시각과 필드별 실행 횟수를 고정한다. 동시 실행과 비밀값 차단은 남긴다.
@@ -75,10 +78,12 @@ adk-runtime services::tui_o::writer::input_facts::native::tests::native_8487_an_
 adk-runtime services::tui_o::writer::input_notices::tests::history_tests::empty_migration_cohort_still_floors_unfrozen_sources | removed | [platform=windows] The test requires the Unix-only crate::services::tui_o::writer::test_support::Harness, so it cannot compile on Windows. #[cfg(unix)] keeps it enabled on Linux and macOS (Refs #9064).
 adk-runtime services::tui_o::writer::tests::actor::rotation::recovery_tests::reader_owner_tests::codex_* | removed | #7819: codex_pending_counts_only_readers_of_the_current_execution 표의 ended·current 행에서 판독기 수 1과 2를 확인한다.
 adk-runtime services::tui_o::writer::tool_cards::known_tests::posted_tool_card_records_each_member_key | removed | [platform=windows] #8705: Enabled OStore requires durable directory fsync, which Windows cannot provide; the receipt test remains on Unix.
+adk-runtime services::tui_prompt_dedupe::* | removed | #11789 읽기·복사 횟수와 시험용 잠금 관측 도구를 고정하고 같은 관측 함수의 값만 바꾼다. 재전송과 중복 장애 시험은 남긴다.
 adk-runtime services::tui_turn_state::tests::* | removed | #7819: latest_jsonl_records_decide_the_observed_turn_state와 codex_tail_events_decide_the_turn_state_and_drain 표에서 각 턴 상태와 drain 여부를 확인한다.
 adk-runtime utils::wip_detect::tests::* | removed | #9307 Git 상태별 시험 3개에서 반복한 파일 분류를 기존 혼합 상태 시험에서 각 목록의 파일명까지 확인한다.
 agentdesk krx_services_tests::cluster_fallback_route::input_fallback_cleanup_heads_never_promote_plan_less_custody_pg | removed | #9307 계획 없는 보관 행을 직접 만들던 시험을 계획 저장 실패 시 롤백과 같은 글의 단일 재배정을 검증하는 시험으로 교체했다.
 agentdesk krx_tui_o_unix_tests::store_thread_children::* | removed | #11789 스레드 저장 전환 때 쓰던 빌드 표지와 초기화 성공 여부만 대조한다.
+agentdesk launch::ke_turn_tests::turn_lifecycle_queue_truth::dropped_* | removed | #11789 대기열 번호 비교 도우미의 값만 바꾼다. 유실 판정과 끊긴 actor 시험은 남긴다.
 agentdesk server::routes::agents_input_result::tests::owner_records_alone_answer_for_every_bound_channel_pg | removed | [platform=windows] #7651: 입력 주인과 agy 전달 기록이 unix 전용이라 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 agentdesk server::routes::agents_input_result::tests::thread_worker_live_origin_lookup_and_stop_pg | removed | [platform=windows] #7651: 입력 주인과 agy 전달 기록이 unix 전용이라 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 agentdesk server::routes::agents_turn_deliver::pg_tests::different_origin_ids_accept_equal_text_inside_the_dedup_window_pg | removed | [platform=windows] #7651: 입력 주인과 agy 전달 기록이 unix 전용이라 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
@@ -114,3 +119,4 @@ agentdesk services::discord::runtime_bootstrap::owner_execution::* | removed | #
 agentdesk services::discord::runtime_bootstrap::shutdown::* | removed | #11789 시험용 신호 주입 도구를 자식 시험으로 다시 확인한다.
 agentdesk services::discord::runtime_bootstrap::snapshot_reader_tests::* | removed | #11789 선택 도우미를 채널 값만 바꿔 확인한다.
 agentdesk services::discord::runtime_bootstrap::spawns::* | removed | #11789 재시작 표지 파일을 쓰고 지우는 내부 단계를 되풀이한다. 확정 뒤 취소와 되돌리기는 남긴다.
+agentdesk services::discord::tui_prompt_relay::* | removed | #11789 명령 분류와 출력 코드블록의 문구만 대조한다. 안내 중복과 멘션 차단 시험은 남긴다.
