@@ -346,6 +346,7 @@ struct RedactedBotTokens {
 #[derive(Serialize)]
 pub struct OnboardingConnectionStatus {
     completed: bool,
+    bot_restart_required: bool,
     agent_count: i64,
     bot_tokens: RedactedBotTokens,
     bot_providers: BotProviders,
@@ -363,14 +364,19 @@ pub struct OnboardingConnectionStatus {
 
 pub async fn status(
     pool: Option<&sqlx::PgPool>,
+    boot: &crate::config::Config,
 ) -> AppResult<(StatusCode, Json<OnboardingConnectionStatus>)> {
-    let status = match pool {
+    let saved = saved_config();
+    let changed = saved
+        .as_ref()
+        .is_ok_and(|c| c.discord.bots != boot.discord.bots);
+    let mut status = match pool {
         Some(pool) => status_pg(pool).await,
-        None => status_config(),
-    };
-    status
-        .map(|value| (StatusCode::OK, Json(value)))
-        .map_err(AppError::internal)
+        None => saved.map(status_config),
+    }
+    .map_err(AppError::internal)?;
+    status.bot_restart_required = changed;
+    Ok((StatusCode::OK, Json(status)))
 }
 
 async fn onboarding_has_agents_pg(pool: &sqlx::PgPool) -> Result<bool, String> {
@@ -440,6 +446,7 @@ fn connection_status(
     let draft_available = root.is_some_and(|root| onboarding_draft_path(&root).is_file());
     OnboardingConnectionStatus {
         completed,
+        bot_restart_required: false,
         agent_count: agents.len() as i64,
         agents,
         guild_id,
@@ -471,8 +478,7 @@ pub fn engine_status() -> engine::OnboardingEnginesResponse {
     engine::status(&saved_config().unwrap_or_default())
 }
 
-fn status_config() -> Result<OnboardingConnectionStatus, String> {
-    let config = saved_config()?;
+fn status_config(config: crate::config::Config) -> OnboardingConnectionStatus {
     let agents = config
         .agents
         .iter()
@@ -492,7 +498,7 @@ fn status_config() -> Result<OnboardingConnectionStatus, String> {
         .collect();
     let bots = &config.discord.bots;
     let provider = |key: &str| bots.get(key).and_then(|bot| bot.provider.clone());
-    Ok(connection_status(
+    connection_status(
         config.discord.guild_id.is_some() && !config.agents.is_empty(),
         agents,
         config.discord.guild_id,
@@ -501,7 +507,7 @@ fn status_config() -> Result<OnboardingConnectionStatus, String> {
             provider: provider("provider"),
             provider2: provider("provider_2"),
         },
-    ))
+    )
 }
 
 pub async fn draft_get(

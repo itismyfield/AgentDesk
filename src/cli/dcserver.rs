@@ -17,7 +17,6 @@ pub(crate) const AGENTDESK_DCSERVER_TMUX_FALLBACK_SESSION: &str =
 pub(crate) const AGENTDESK_DCSERVER_LABEL_ENV: &str = "AGENTDESK_DCSERVER_LABEL";
 #[cfg(target_os = "macos")]
 const AGENTDESK_RELEASE_TMUX_SESSION_ENV: &str = "AGENTDESK_RELEASE_TMUX_SESSION";
-const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
 
 #[cfg(target_os = "macos")]
 pub fn current_launchd_domain() -> Option<String> {
@@ -236,29 +235,6 @@ pub fn current_dcserver_launchd_label() -> String {
         .unwrap_or_else(|| AGENTDESK_DCSERVER_LAUNCHD_LABEL.to_string())
 }
 
-fn dcserver_process_matches_instance(pid: u32) -> bool {
-    let Ok(output) = std::process::Command::new("ps")
-        .args(["eww", "-o", "command=", "-p", &pid.to_string()])
-        .output()
-    else {
-        return false;
-    };
-    let command = String::from_utf8_lossy(&output.stdout);
-    let command = command.trim();
-    if !output.status.success() || !command.contains("agentdesk dcserver") {
-        return false;
-    }
-
-    let Some((_, value)) = command.split_once(&format!(" {AGENTDESK_ROOT_DIR_ENV}=")) else {
-        return trimmed_env(AGENTDESK_ROOT_DIR_ENV).is_none();
-    };
-    config::runtime_root()
-        .as_deref()
-        .and_then(Path::to_str)
-        .and_then(|root| value.strip_prefix(root))
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
-}
-
 pub fn dcserver_instance_pids() -> Vec<u32> {
     if !cfg!(unix) {
         return Vec::new();
@@ -274,7 +250,7 @@ pub fn dcserver_instance_pids() -> Vec<u32> {
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| line.trim().parse::<u32>().ok())
-        .filter(|pid| dcserver_process_matches_instance(*pid))
+        .filter(|pid| services::dcserver_singleton::matches_instance(*pid))
         .collect()
 }
 
