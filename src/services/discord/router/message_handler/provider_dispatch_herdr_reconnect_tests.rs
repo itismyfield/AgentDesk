@@ -252,3 +252,35 @@ async fn a_stale_restart_row_cannot_leave_its_nonce_admitted_pg() {
     );
     assert!(dedupe::runtime_binding_for_tmux_session(logical).is_none());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restarted_pending_clear_is_bound_only_for_its_admitted_nonce_pg() {
+    use crate::services::discord::turn_presence::activity::admitted_session;
+    let kind = HostKind::HerdrCore;
+    let channel = 75832319;
+    let rig = Rig::start(kind, ProviderKind::Claude, channel).await;
+    rig.answers();
+    rig.turn().unwrap();
+    let record = rig.record();
+    let logical = &record.owner.logical_key;
+    let nonce = &record.execution_nonce;
+    rig.pending_claude_clear(kind);
+    dedupe::release_hosted_execution(logical, nonce);
+    dedupe::binding_events::forget_channel_for_tests(channel);
+    let mut shared = shared_for(&rig);
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .restart
+        .current_generation = 1;
+    let id = poise::serenity_prelude::ChannelId::new(channel);
+    let admitted = || admitted_session(&shared, &rig.provider, id);
+    tokio::task::block_in_place(|| {
+        reconnect_restarted_sessions_with_shared(&shared, &rig.provider)
+    });
+    let counts = reconnect_counts();
+    assert_eq!((counts.published, counts.withheld), (1, 0));
+    assert!(!dedupe::admitted_hosted_source_at(channel, logical, nonce));
+    assert_eq!(admitted().await.as_ref(), Some(logical));
+    dedupe::withhold_hosted_execution(logical, Some(nonce));
+    assert_eq!(admitted().await, None);
+}

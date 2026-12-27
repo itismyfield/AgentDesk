@@ -2288,3 +2288,67 @@ async fn a_refused_created_submit_proves_the_attempt_unsent_before_any_core_key_
         );
     }
 }
+
+impl Rig {
+    pub fn pending_claude_clear(&self, kind: HostKind) {
+        use events::{BindingCause, CauseSource, Proposal};
+        let fresh = uuid::Uuid::new_v4().to_string();
+        let path = claude_transcript_path(&self.home, &fresh, Some(&self.home)).unwrap();
+        assert!(!path.exists());
+        let payload = json!({"source":"clear", "session_id":fresh, "transcript_path":path});
+        let hook = HookSignal::from_payload_for_test("session_start", &payload);
+        let logical = &self.owner.logical_key;
+        with_tmux_source_authority(logical, |_| {
+            events::record_pending(&Proposal {
+                channel_id: self.channel,
+                provider: "claude",
+                tmux_session: logical,
+                session_id: Some(&fresh),
+                path: path.to_str().unwrap(),
+                replaced: None,
+                cause: CauseSource::Hook(BindingCause::Clear),
+                hook: Some(&hook),
+            })
+            .unwrap();
+        });
+        let envelope = Program::of(self)
+            .envelope(&self.core(kind).world().sessions[0])
+            .encode()
+            .unwrap();
+        let headers =
+            HeaderMap::from_iter([(BINDING_HEADER.parse().unwrap(), envelope.parse().unwrap())]);
+        let verdict = observation_ingress::observe_binding_hook(
+            "claude",
+            "SessionStart",
+            Some(&fresh),
+            Some(&fresh),
+            &payload,
+            &headers,
+        );
+        assert!(!verdict.refused_for_test(), "{verdict:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fresh_start_redelivered_before_its_transcript_exists_is_acknowledged_pg() {
+    let kind = HostKind::HerdrCore;
+    let rig = Rig::start(kind, ProviderKind::Claude, 75832318).await;
+    let (start, take) = (Program::of(&rig), Program::of(&rig));
+    let core = rig.core(kind);
+    core.world().program(
+        move |session| {
+            start.start(session);
+            let path =
+                claude_transcript_path(&start.home, &session.conversation, Some(&start.home))
+                    .unwrap();
+            assert!(!path.exists());
+            start.start(session);
+        },
+        move |session| take.take(session),
+    );
+    rig.turn().unwrap();
+    assert_eq!(rig.record().state, HostedState::Bound);
+    let world = core.world();
+    assert_eq!(creates(&world), 1);
+    assert_eq!(world.sessions[0].typed, [rig.typed()]);
+}
