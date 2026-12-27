@@ -32,7 +32,7 @@ pub(super) fn note(channel: u64, run: &HostReading) {
     });
     CHOICE_WINDOWS.send_if_modified(|windows| {
         let Some(record) = record else {
-            return windows.get_mut(&channel).and_then(Option::take).is_some();
+            return windows.insert(channel, None) != Some(None);
         };
         if let Some(Some(last)) = windows.get(&channel)
             && last.record == record

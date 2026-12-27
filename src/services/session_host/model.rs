@@ -105,12 +105,20 @@ pub enum BlockedKind {
     Auth,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
 pub struct Osc7501Record {
     pub state: Osc7501State,
     pub turn: Option<u64>,
     pub kind: Option<BlockedKind>,
+    pub reported_at: Option<i64>,
     window: Option<(u64, u64)>,
+}
+
+impl PartialEq for Osc7501Record {
+    fn eq(&self, other: &Self) -> bool {
+        (self.state, self.turn, self.kind, self.window)
+            == (other.state, other.turn, other.kind, other.window)
+    }
 }
 
 #[cfg(unix)]
@@ -136,6 +144,7 @@ impl Osc7501Record {
             state,
             turn,
             kind: None,
+            reported_at: None,
             window: None,
         };
         if state == Osc7501State::Blocked {

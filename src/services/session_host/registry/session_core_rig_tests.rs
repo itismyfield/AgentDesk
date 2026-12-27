@@ -69,6 +69,7 @@ pub struct CoreSession {
     pub status: Option<&'static str>,
     pub window: Option<(&'static str, String)>,
     pub turn: u64,
+    pub status_ms: i64,
     pub typed: Vec<String>,
     pub keys: Vec<String>,
     pub conversation: String,
@@ -115,11 +116,13 @@ impl CoreSession {
     fn reported(&self) -> Option<Value> {
         let state = self.status?;
         let (kind, msg) = self.window.as_ref().map(|(kind, msg)| (kind, msg)).unzip();
-        Some(json!({"app": "tui", "state": state, "kind": kind, "msg": msg}))
+        let at = chrono::DateTime::from_timestamp_millis(self.status_ms);
+        Some(json!({"app": "tui", "state": state, "kind": kind, "msg": msg, "updated_at": at}))
     }
 
     pub fn report(&mut self, state: &'static str) {
         self.window = None;
+        self.status_ms += 1;
         self.events.push(Event::Status(state));
         if self.status.replace(state) == Some("working") && state != "working" {
             self.turn += 1;
@@ -163,6 +166,7 @@ impl World {
             status: None,
             window: None,
             turn: 0,
+            status_ms: 1_700_000_000_000,
             typed: Vec::new(),
             keys: Vec::new(),
             conversation: "native".into(),
@@ -218,6 +222,7 @@ impl World {
             "state": if session.live { "live" } else { "finished" },
             "status": session.reported(),
             "reported": session.status.is_some(), "turn": session.turn,
+            "status_ms": session.status_ms,
             "foreground": self.foreground(index, &session.cwd),
         })
     }
