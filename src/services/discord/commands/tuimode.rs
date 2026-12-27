@@ -105,7 +105,6 @@ pub(in crate::services::discord) mod native {
                     return Err(error.to_string());
                 }
                 let now = official_range::conversation(selected().await, id).await;
-                official_range::settle(pool, id).await?;
                 Ok::<_, String>(before.is_some() && now != before)
             }) as _
         });

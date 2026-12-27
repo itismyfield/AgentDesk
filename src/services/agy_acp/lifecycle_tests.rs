@@ -121,6 +121,7 @@ mod recorded_relay {
         let child = Command::new("/bin/sh")
             .args(["-c", script])
             .current_dir(dir)
+            .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
