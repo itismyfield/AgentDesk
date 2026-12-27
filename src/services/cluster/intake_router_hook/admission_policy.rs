@@ -19,11 +19,11 @@ pub(super) async fn for_intake(
     channel: &str,
     mode: IntakeRoutingMode,
 ) -> Result<AdmissionPolicy, IntakeBlockedReason> {
-    let rows: Result<Vec<AdmissionPolicyRow>, _> = sqlx::query_as(
-        "SELECT id, execution_requirements, default_execution_node_id, provider,preferred_intake_node_labels FROM agents
-         WHERE discord_channel_id=$1 OR discord_channel_alt=$1
-            OR discord_channel_cc=$1 OR discord_channel_cdx=$1 LIMIT 2",
-    )
+    let rows: Result<Vec<AdmissionPolicyRow>, _> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT id, execution_requirements, default_execution_node_id, provider, preferred_intake_node_labels
+         FROM {} LIMIT 2",
+        crate::db::agents::CHANNEL_AGENTS_SQL
+    )))
     .bind(channel)
     .fetch_all(pool)
     .await;
