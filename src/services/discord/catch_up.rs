@@ -16,7 +16,7 @@ use super::shared_state::catch_up_retry::take_catch_up_retry_checkpoint_after_qu
 use super::shared_state::catch_up_retry::{
     CATCH_UP_RETRY_DEFERRED_REARM_LIMIT, CATCH_UP_RETRY_FETCH_FAILURE_LIMIT, CatchUpRetryState,
 };
-use super::shared_state::{PortFuture, RestartWork};
+use super::shared_state::{PortFuture, RestartWork, RuntimePorts};
 use super::*;
 
 fn catch_up_intervention_text(text: &str) -> String {
@@ -442,7 +442,13 @@ async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
     restore.await
 }
 
-pub(in crate::services::discord) fn catch_up_missed_messages_for_retry<'a>(
+pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
+    catch_up_retry_sweep: catch_up_missed_messages_for_retry,
+    #[cfg(unix)]
+    consent_endpoint: super::recovery_engine::consent_endpoint::endpoint,
+};
+
+fn catch_up_missed_messages_for_retry<'a>(
     http: &'a Arc<serenity::Http>,
     shared: &'a Arc<SharedData>,
     provider: &'a ProviderKind,

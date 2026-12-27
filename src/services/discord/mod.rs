@@ -279,11 +279,11 @@ pub(super) use crate::services::discord::health::state::session::CoreState;
 
 use adk_discord::services::discord::shared_data;
 #[cfg(test)]
-pub(crate) use runtime_bootstrap::test_fixture::make_shared_data_for_tests;
+pub(crate) use router::test_fixture::make_shared_data_for_tests;
 #[cfg(test)]
-pub(super) use runtime_bootstrap::test_fixture::make_shared_data_for_tests_with_barrier;
+pub(super) use router::test_fixture::make_shared_data_for_tests_with_barrier;
 #[cfg(test)]
-pub(crate) use runtime_bootstrap::test_fixture::make_shared_data_for_tests_with_storage;
+pub(crate) use router::test_fixture::make_shared_data_for_tests_with_storage;
 pub(crate) use shared_data::SharedData;
 
 #[cfg(test)]

@@ -492,7 +492,7 @@ fn codex_unobserved_stop_retries_when_its_reader_observes_new_records() {
 #[test]
 fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
     use crate::services::codex_tui::readiness::stop_hook_for_tests;
-    use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
+    use crate::services::discord::router::test_fixture::StoredRuntime;
     use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_CODEX_PIN;
     use crate::services::session_host::session_fixture_tests::NODE;
     use crate::services::tui_o::turn_mode::TestConfirmation;
@@ -616,8 +616,8 @@ async fn record_running_turn(case: &Case, shared: &SharedData, turn_nonce: &str)
 fn stop_restarted_turns(surfaces: &[&str]) {
     use crate::server::routes::{cancel_route_test_app, cancel_route_test_post};
     use crate::services::discord::health::HealthRegistry;
+    use crate::services::discord::router::test_fixture::StoredRuntime;
     use crate::services::discord::run_hosted_agent_stop;
-    use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
     use crate::services::session_host::session_fixture_tests::NODE;
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     use crate::services::tui_o::turn_mode::TestConfirmation;
