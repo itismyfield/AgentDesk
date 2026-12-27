@@ -17,7 +17,7 @@ import { BottomSheet } from "../src/components/common/overlay/BottomSheet";
 import { Drawer } from "../src/components/common/overlay/Drawer";
 import { ToastProvider, useToast } from "../src/components/common/overlay/ToastProvider";
 import { RoutineDetailBody } from "../src/components/dashboard/RoutineDetail";
-import { OnboardingWizardLayout, ONBOARDING_WIZARD_STYLES } from "../src/components/onboarding/OnboardingWizardLayout";
+import { OnboardingWizardLayout } from "../src/components/onboarding/OnboardingWizardLayout";
 import { Step3AgentSelection } from "../src/components/onboarding/Step3AgentSelection";
 import { Step4ChannelSetup } from "../src/components/onboarding/Step4ChannelSetup";
 import { I18nProvider } from "../src/i18n";
@@ -255,7 +255,6 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
     await render(
       <>
         <Step3AgentSelection
-          actionRow=""
           addCustomAgent={noop}
           chooseAgentKind={asyncNoop}
           agents={[
@@ -268,10 +267,6 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
               prompt: "Review carefully",
             },
           ]}
-          borderInput=""
-          btnPrimary={ONBOARDING_WIZARD_STYLES.btnPrimary}
-          btnSecondary=""
-          btnSmall=""
           customDesc=""
           customDescEn=""
           customName="custom"
@@ -280,8 +275,6 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
           generateAiPrompt={asyncNoop}
           generatingPrompt={false}
           goToStep={noop}
-          inputStyle={ONBOARDING_WIZARD_STYLES.inputStyle}
-          labelStyle=""
           removeAgent={noop}
           selectTemplate={noop}
           selectedTemplate={null}
@@ -292,16 +285,11 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
           setCustomNameEn={noop}
           setExpandedAgent={noop}
           step3Checklist={[]}
-          stepBox=""
           stepHeadingRef={createRef<HTMLHeadingElement>()}
           tr={(_ko, en) => en}
         />
         <Step4ChannelSetup
-          actionRow=""
           agents={[{ id: "reviewer", name: "Reviewer", description: "Review", prompt: "Review carefully", kind: "secretary" }]}
-          borderInput=""
-          btnPrimary=""
-          btnSecondary=""
           channelAssignments={[
             {
               agentId: "reviewer",
@@ -316,13 +304,10 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
           guild={undefined}
           guilds={[]}
           hasSelectedGuild={false}
-          inputStyle={ONBOARDING_WIZARD_STYLES.inputStyle}
-          labelStyle=""
           selectedGuild=""
           setChannelAssignments={noop}
           setSelectedGuild={noop}
           step4Checklist={[]}
-          stepBox=""
           stepHeadingRef={createRef<HTMLHeadingElement>()}
           tr={(_ko, en) => en}
         />
@@ -405,19 +390,17 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
       <>
         <OnboardingWizardLayout
           step={0}
-          totalSteps={5}
           isKo={false}
           tr={(_ko: string, en: string) => en}
-          styles={ONBOARDING_WIZARD_STYLES}
           stepStatusItems={[]}
           setItemRef={() => () => {}}
-          draftNoticeVisible={true}
-          draftNoticeTitle="Saved draft"
-          draftNoticeDetail="Resume"
-          setDraftNoticeVisible={() => {}}
-          resetDraft={() => {}}
+          draft={{ title: "Saved draft", detail: "Resume", reset: () => {}, dismiss: () => {} }}
+          hasExistingSetup={false}
+          completion={null}
           error="Token check failed"
-        />
+        >
+          {null}
+        </OnboardingWizardLayout>
       </>,
     );
 

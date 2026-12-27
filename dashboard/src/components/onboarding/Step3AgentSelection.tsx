@@ -8,6 +8,14 @@ import { SELECT_TOKEN_CLASS } from "../settings/SettingsPrimitives";
 import questions from "./secretaryAnswers.json";
 import { TEMPLATES } from "./templates";
 import {
+  actionRow,
+  borderInput,
+  btnPrimary,
+  btnSecondary,
+  btnSmall,
+  inputStyle,
+  labelStyle,
+  stepBox,
   ChecklistPanel,
   secretaryDescription,
   StepIntro,
@@ -20,13 +28,8 @@ type Tr = (ko: string, en: string) => string;
 const TEMPLATE_ICONS: Record<string, LucideIcon> = { delivery: Rocket, operations: Wrench, insight: Library };
 
 interface Step3AgentSelectionProps {
-  actionRow: string;
   addCustomAgent: () => void;
   agents: AgentDef[];
-  borderInput: string;
-  btnPrimary: string;
-  btnSecondary: string;
-  btnSmall: string;
   customDesc: string;
   customDescEn: string;
   customName: string;
@@ -36,8 +39,6 @@ interface Step3AgentSelectionProps {
   generateAiPrompt: (agentId: string) => Promise<void>;
   generatingPrompt: boolean;
   goToStep: (step: number) => void;
-  inputStyle: string;
-  labelStyle: string;
   removeAgent: (agentId: string) => void;
   selectTemplate: (key: string) => void;
   selectedTemplate: string | null;
@@ -48,15 +49,13 @@ interface Step3AgentSelectionProps {
   setCustomNameEn: Dispatch<SetStateAction<string>>;
   setExpandedAgent: Dispatch<SetStateAction<string | null>>;
   step3Checklist: ChecklistItem[];
-  stepBox: string;
   stepHeadingRef: RefObject<HTMLHeadingElement | null>;
   tr: Tr;
 }
 
-type SecretaryAnswerFieldsProps = Pick<Step3AgentSelectionProps, "borderInput" | "inputStyle" | "tr"> &
-  { agent: AgentDef; change: (id: string, next: Partial<AgentDef>) => void };
+type SecretaryAnswerFieldsProps = { tr: Tr; agent: AgentDef; change: (id: string, next: Partial<AgentDef>) => void };
 
-function SecretaryAnswerFields({ agent, borderInput, change, inputStyle, tr }: SecretaryAnswerFieldsProps) {
+function SecretaryAnswerFields({ agent, change, tr }: SecretaryAnswerFieldsProps) {
   const answers = agent.secretaryAnswers;
   return (
     <fieldset disabled={!answers} className="m-0 grid min-w-0 grid-cols-1 gap-2 border-0 p-0 pb-4 sm:grid-cols-2">
@@ -77,13 +76,8 @@ function SecretaryAnswerFields({ agent, borderInput, change, inputStyle, tr }: S
 }
 
 export function Step3AgentSelection({
-  actionRow,
   addCustomAgent,
   agents,
-  borderInput,
-  btnPrimary,
-  btnSecondary,
-  btnSmall,
   customDesc,
   customDescEn,
   customName,
@@ -93,8 +87,6 @@ export function Step3AgentSelection({
   generateAiPrompt,
   generatingPrompt,
   goToStep,
-  inputStyle,
-  labelStyle,
   removeAgent,
   selectTemplate,
   selectedTemplate,
@@ -105,7 +97,6 @@ export function Step3AgentSelection({
   setCustomNameEn,
   setExpandedAgent,
   step3Checklist,
-  stepBox,
   stepHeadingRef,
   tr,
 }: Step3AgentSelectionProps) {
@@ -186,7 +177,7 @@ export function Step3AgentSelection({
                     />
                   </div>
                   {agent.kind === "secretary" && (
-                    <SecretaryAnswerFields {...{ agent, borderInput, change, inputStyle, tr }} />
+                    <SecretaryAnswerFields {...{ agent, change, tr }} />
                   )}
                   {open && (
                     <div className="flex min-w-0 flex-col gap-2 pb-4">
