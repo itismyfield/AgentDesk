@@ -198,7 +198,7 @@ struct LivePorts {
     runtime: Result<(serenity::Context, String), String>,
     request: HumanInputRequest,
     reply: Option<ReplyObligation>,
-    prepared_herdr: bool,
+    prepared_hosted: bool,
 }
 
 #[cfg(unix)]
@@ -331,14 +331,14 @@ impl LivePorts {
             Err(error) => return StartAttempt::Unavailable(error.clone()),
         };
         #[cfg(unix)]
-        if self.prepared_herdr {
+        if self.prepared_hosted {
             return reservation
                 .start_prepared_human((ctx, &self.shared, token), request, metadata)
                 .await
                 .into();
         }
         #[cfg(not(unix))]
-        debug_assert!(!self.prepared_herdr);
+        debug_assert!(!self.prepared_hosted);
         let result = router::start_reserved_headless_turn_with_owner(
             ctx,
             request.channel_id,
@@ -509,14 +509,14 @@ async fn deliver_resolved(
         .await
         .map_err(HumanInputError::RuntimeUnavailable)?;
     authorize_on_shared(&shared, request.author_id).await?;
-    let prepared_herdr = preflight::host(&shared, &request.provider, request.channel_id).await?;
+    let prepared_hosted = preflight::host(&shared, &request.provider, request.channel_id).await?;
     let runtime = HealthRegistry::live_delivery_runtime(&shared).map_err(str::to_owned);
     let ports = LivePorts {
         shared,
         runtime,
         request,
         reply,
-        prepared_herdr,
+        prepared_hosted,
     };
     deliver_with_ports(&ports).await
 }

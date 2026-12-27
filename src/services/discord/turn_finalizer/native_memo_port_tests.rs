@@ -53,7 +53,7 @@ impl Rig {
         let metadata = std::fs::metadata(&transcript).unwrap();
         let source = Source {
             target: json!({
-                "host":"herdr", "root":root, "owner":"fixture-pane", "execution_nonce":"incarnation-1"
+                "host":"herdr_core", "root":root, "owner":"fixture-pane", "execution_nonce":"incarnation-1"
             }),
             provider: "claude".into(),
             session_id: "native".into(),
@@ -62,7 +62,7 @@ impl Rig {
             offset: 0,
             binding_watermark: None,
         };
-        super::terminal::bound_herdr_session(shared, channel, &source.target).await;
+        super::terminal::bound_session_name(shared, channel, &source.target).await;
         let (id, key) = r3_reserve(
             shared,
             channel,
@@ -386,7 +386,7 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
 
 mod ticketless_run {
     use super::super::native_redesign_red::{r3_boot, r3_keyed, r3_reserve_at, stop_shared};
-    use super::super::terminal::{bound_herdr_session, effect_fixture_on_transcript};
+    use super::super::terminal::{bound_session_name, effect_fixture_on_transcript};
     use super::super::*;
     use super::OwnedRuntimeRoot;
     use crate::db::test_postgres_db::TestPostgresDb;
@@ -591,8 +591,8 @@ mod ticketless_run {
         (channel, message): (u64, u64),
         script: Script,
     ) -> (Fixture, Script, String) {
-        let target = json!({"host":"herdr", "owner":"fixture-pane", "root":root, "execution_nonce":"incarnation-1"});
-        bound_herdr_session(shared, channel, &target).await;
+        let target = json!({"host":"herdr_core", "owner":"fixture-pane", "root":root, "execution_nonce":"incarnation-1"});
+        bound_session_name(shared, channel, &target).await;
         sqlx::query("INSERT INTO agents (id, name) VALUES ($1, $1) ON CONFLICT DO NOTHING")
             .bind(AGENT)
             .execute(pool)

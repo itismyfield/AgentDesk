@@ -51,7 +51,7 @@ async fn reject_foreign_session(
         HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
     };
     use crate::services::session_host::host_decision::HostDecision;
-    let herdr_local =
+    let hosted_local =
         crate::config::session_hosts::local_node().unwrap_or_else(|| local.to_owned());
     let mut execution_nodes = Vec::new();
     if let HostDecision::Hosted { execution_node, .. } =
@@ -75,12 +75,12 @@ async fn reject_foreign_session(
         execution_nodes.push(execution.owner.owner_node);
         execution_nodes.extend(execution.location.map(|location| location.execution_node));
     }
-    execution_nodes.retain(|node| *node != herdr_local);
+    execution_nodes.retain(|node| *node != hosted_local);
     if !execution_nodes.is_empty() {
         let online = online_nodes(pool).await?;
         execution_nodes.retain(|node| online.contains(node));
     }
-    reject_foreign_owner(&herdr_local, &execution_nodes, CLEAR_INSTRUCTION)?;
+    reject_foreign_owner(&hosted_local, &execution_nodes, CLEAR_INSTRUCTION)?;
     let owner = session_owner(pool, provider, channel, local).await?;
     reject_live_foreign_owner(&owner, local, "세션 초기화를", CLEAR_INSTRUCTION)
 }

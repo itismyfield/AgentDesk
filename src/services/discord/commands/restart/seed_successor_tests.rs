@@ -156,7 +156,7 @@ fn hosted_resume_rejects_eight_day_id_and_skips_to_six_day_source() {
             key: owner.logical_key.clone(),
             provider: ProviderKind::Claude,
             channel: ChannelId::new(channel),
-            endpoint_key: "herdr.default".into(),
+            endpoint_key: "hosted.default".into(),
             execution_node: owner.owner_node.clone(),
             current_cwd: Some(cwd.display().to_string()),
             current_session: Some(live.clone()),

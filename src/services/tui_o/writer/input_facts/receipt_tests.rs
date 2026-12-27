@@ -289,7 +289,7 @@ fn busy_dequeue_fallback_settles_one_matching_prompt() {
 
 #[cfg(unix)]
 #[test]
-fn a_long_held_herdr_turn_ends_on_its_own_abort() {
+fn a_long_held_hosted_turn_ends_on_its_own_abort() {
     use crate::services::tui_o::shadow::binding_reader::source_id_for;
 
     let poll_budget = 256 * 1024;

@@ -49,6 +49,13 @@ pub fn local_trace(name: &str) -> LocalTrace {
     };
     let marker = match session_host::read_host_kind_marker(name) {
         HostKindMarker::Unrecognized(raw) if raw.trim() == "tmux" => HostKindMarker::Absent,
+        stored if stored.is_retired() => {
+            return LocalTrace {
+                marker: HostKindMarker::Absent,
+                runtime: runtime
+                    .map(|kind| kind.filter(|r| *r == RuntimeHandoffKind::LegacyTmuxWrapper)),
+            };
+        }
         stored => stored,
     };
     LocalTrace { marker, runtime }
@@ -276,7 +283,6 @@ pub struct Snapshot {
     policy_host: PolicyHost,
     ended_at: Option<ChannelEndpoint>,
     nameless_session_free: bool,
-    pane_may_run: Option<bool>,
     pub files: Files,
     pub exact: HostedLookup,
     pub canonical: HostedLookup,
@@ -285,32 +291,6 @@ pub struct Snapshot {
     pub ownership: Option<ownership::OwnerInputs>,
     db_digest: Option<publication::UnboundDbDigest>,
     ports: Arc<LivePorts>,
-}
-#[cfg(unix)]
-async fn unrecorded_pane(provider: &ProviderKind, channel: u64) -> bool {
-    use crate::services::tui_prompt_dedupe::binding_context::{
-        BindingContext, context_of_env_path, execution_context,
-    };
-    use session_host::autostart::presence::{HostOs, Presence, classify};
-    let provider = provider.clone();
-    let named = provider.clone();
-    let ours = move |context: BindingContext| {
-        context.provider == named.as_str() && context.channel_id == Some(channel)
-    };
-    let owner = ours.clone();
-    session_host::unrecorded_launch_may_run(
-        move |nonce| execution_context(provider.as_str(), nonce).is_ok_and(&owner),
-        move |context| {
-            context_of_env_path(context).map_or(true, |context| context.is_some_and(&ours))
-        },
-        |socket| matches!(classify(socket, &HostOs), Presence::Absent(_)),
-    )
-    .await
-    .unwrap_or(false)
-}
-#[cfg(not(unix))]
-async fn unrecorded_pane(_: &ProviderKind, _: u64) -> bool {
-    false
 }
 #[cfg(unix)]
 async fn ended_elsewhere(
@@ -367,7 +347,7 @@ impl Snapshot {
         let effective = files.effective_registration(channel, registration);
         let pool = shared.pg_pool.as_ref().ok_or("database unavailable")?;
         let channel_text = channel.to_string();
-        let key = herdr_bound::canonical_key(shared, provider, &channel_text);
+        let key = hosted_bound::canonical_key(shared, provider, &channel_text);
         let canonical = load_hosted_execution_pg(pool, key).await;
         let nameless_session_free = files
             .candidates
@@ -382,14 +362,6 @@ impl Snapshot {
             )
             .await
             .is_ok_and(|saved| !saved);
-        let hosted_trace = |trace: &LocalTrace| trace.marker.names_a_session_host();
-        let rowless = matches!(canonical, HostedLookup::Missing)
-            && files.pristine_child.is_none()
-            && (nameless_session_free || files.traces.values().any(hosted_trace));
-        let pane_may_run = match rowless {
-            true => Some(unrecorded_pane(provider, channel.get()).await),
-            false => None,
-        };
         let recoverable = files.nameless_canonical_recoverable(&config, effective);
         let endpoint = registered_endpoint(&policy_host, effective).ok().flatten();
         let ended_at = match endpoint {
@@ -464,7 +436,6 @@ impl Snapshot {
             policy_host,
             ended_at,
             nameless_session_free,
-            pane_may_run,
             files,
             exact,
             canonical,
@@ -527,7 +498,6 @@ impl Snapshot {
             && self.policy_host == other.policy_host
             && self.ended_at == other.ended_at
             && self.nameless_session_free == other.nameless_session_free
-            && self.pane_may_run == other.pane_may_run
             && (!self.nameless_session_free || self.core_basis == other.core_basis)
             && self.files.same(&other.files)
             && self.exact == other.exact
@@ -569,8 +539,14 @@ impl Snapshot {
         if let HostedLookup::Found(row) = &self.canonical
             && matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
             && let Some(route) = session_host::thread_host::reattach_route(self.channel.get())
-            && herdr_bound::admitted_at(&shared, &self.provider, self.channel, row, &route.endpoint)
-                .is_some()
+            && hosted_bound::admitted_at(
+                &shared,
+                &self.provider,
+                self.channel,
+                row,
+                &route.endpoint,
+            )
+            .is_some()
         {
             return Err("herdr_admitted");
         }
@@ -719,11 +695,11 @@ pub struct Stamp {
 
 pub struct Quiet {
     wake: Option<Subscription>,
-    herdr: Mutex<HashMap<u64, HerdrStamp>>,
+    hosted: Mutex<HashMap<u64, HostedStamp>>,
     entries: Mutex<HashMap<u64, QuietStamp>>,
 }
 
-struct HerdrStamp {
+struct HostedStamp {
     at: Instant,
     generation: u64,
     found: HostedObservation,
@@ -738,16 +714,16 @@ struct QuietStamp {
 }
 
 impl Quiet {
-    pub(in crate::services::discord::turn_presence::activity) async fn admitted_herdr(
+    pub(in crate::services::discord::turn_presence::activity) async fn admitted_hosted(
         &self,
         shared: &SharedData,
         provider: &ProviderKind,
         channel: ChannelId,
         now: Instant,
-    ) -> Option<herdr_bound::Admitted> {
+    ) -> Option<hosted_bound::Admitted> {
         let id = channel.get();
         let pool = shared.pg_pool.as_ref()?;
-        let old = lock(&self.herdr).remove(&id);
+        let old = lock(&self.hosted).remove(&id);
         if let Some(mut stamp) = old
             && let Some(wake) = &self.wake
         {
@@ -759,31 +735,31 @@ impl Quiet {
             };
             if let Some((at, generation)) = sample
                 && let Some(record) =
-                    herdr_bound::admitted_on(shared, provider, channel, &stamp.found, &stamp.route)
+                    hosted_bound::admitted_on(shared, provider, channel, &stamp.found, &stamp.route)
             {
-                let admitted = herdr_bound::Admitted {
+                let admitted = hosted_bound::Admitted {
                     record: Box::new(record.clone()),
                     route: stamp.route.clone(),
                 };
                 (stamp.at, stamp.generation) = (at, generation);
-                lock(&self.herdr).insert(id, stamp);
+                lock(&self.hosted).insert(id, stamp);
                 return Some(admitted);
             }
         }
         let generation = self.generation();
-        let (admitted, found) = herdr_bound::read_admitted(shared, provider, channel).await?;
+        let (admitted, found) = hosted_bound::read_admitted(shared, provider, channel).await?;
         let keys = vec![channel.to_string()];
         if let Ok(index) = publication::query_index(pool, Some(&keys)).await
             && generation == self.generation()
         {
-            let stamp = HerdrStamp {
+            let stamp = HostedStamp {
                 at: now,
                 generation,
                 found,
                 route: admitted.route.clone(),
                 digest: (keys, index),
             };
-            lock(&self.herdr).insert(id, stamp);
+            lock(&self.hosted).insert(id, stamp);
         }
         Some(admitted)
     }
@@ -791,7 +767,7 @@ impl Quiet {
     pub(in crate::services::discord::turn_presence) fn new(pool: Option<&sqlx::PgPool>) -> Self {
         Self {
             wake: pool.map(|pool| pg_wakeup::subscribe(pool, Topic::PresenceUnbound)),
-            herdr: Mutex::default(),
+            hosted: Mutex::default(),
             entries: Mutex::default(),
         }
     }
@@ -811,7 +787,7 @@ impl Quiet {
         let due = lock(&self.entries)
             .values()
             .map(|entry| entry.read_at + FALLBACK)
-            .chain(lock(&self.herdr).values().map(|entry| entry.at + FALLBACK))
+            .chain(lock(&self.hosted).values().map(|entry| entry.at + FALLBACK))
             .min();
         if let (Some(wake), Some(due)) = (&mut wake, due) {
             let deadline = if due > now { due.min(next) } else { next };
@@ -864,11 +840,6 @@ impl Quiet {
             return false;
         };
         if !local.await.unwrap_or(false) {
-            return false;
-        }
-        if let Some(may_run) = snapshot.pane_may_run
-            && may_run != unrecorded_pane(&snapshot.provider, channel).await
-        {
             return false;
         }
         let expired = now.saturating_duration_since(entry.read_at) >= FALLBACK;

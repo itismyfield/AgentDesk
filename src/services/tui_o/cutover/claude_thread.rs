@@ -37,7 +37,7 @@ fn protected_context(channel: u64, session: &str) -> Option<BindingContext> {
     context.claude_thread_writer_parent().map(|_| context)
 }
 
-pub(crate) fn reserve_herdr_child(
+pub(crate) fn reserve_hosted_child(
     channel: u64,
     parent: u64,
     session: &str,
