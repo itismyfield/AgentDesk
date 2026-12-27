@@ -1,4 +1,7 @@
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use axum::{Router, http::header, response::Html, routing::get};
 
@@ -44,7 +47,7 @@ pub(super) fn router(
         );
     }
     let app = if dashboard_enabled {
-        dashboard_provision::serve_dashboard(app, dashboard_dir, true)
+        dashboard_provision::serve_dashboard(app, dashboard_dir)
     } else {
         app.route("/", get(runner_entry))
             .route("/settings", get(runner_entry))
@@ -79,6 +82,27 @@ async fn runner_entry() -> impl axum::response::IntoResponse {
 
 #[cfg(test)]
 mod tests;
+
+const WARN_INTERVAL: Duration = Duration::from_secs(60);
+const MAX_WARN_KEYS: usize = 1024;
+
+fn should_warn<K: Eq + std::hash::Hash>(warnings: &Mutex<HashMap<K, Instant>>, key: K) -> bool {
+    let now = Instant::now();
+    let Ok(mut last_warned) = warnings.lock() else {
+        return true;
+    };
+    if last_warned
+        .get(&key)
+        .is_some_and(|at| now.duration_since(*at) < WARN_INTERVAL)
+    {
+        return false;
+    }
+    if last_warned.len() >= MAX_WARN_KEYS {
+        last_warned.clear();
+    }
+    last_warned.insert(key, now);
+    true
+}
 
 fn redact_hook_path(path: &str) -> &str {
     match path
