@@ -1,15 +1,12 @@
 use super::*;
 use crate::services::tui_input::human_frame::history::CAPACITY;
-#[cfg(unix)]
 use crate::services::tui_input::human_frame::history::v2::{
     Source, native::Ticket as NativeTicket,
 };
-#[cfg(unix)]
 use crate::services::turn_orchestrator::queued_head::v2_types::cold_source::{
     BindingIntent, PreKeyPin,
 };
 
-#[cfg(unix)]
 impl Owner {
     pub fn pin_source(&mut self, ticket: NativeTicket, pin: PreKeyPin) -> Result<(), String> {
         self.recover()?;
@@ -126,21 +123,15 @@ impl Owner {
             let value = serde_json::to_value(source).map_err(|e| e.to_string())?;
             let key: AttemptRef =
                 serde_json::from_value(ticket.key.to_value()).map_err(|e| e.to_string())?;
-            for input in next
-                .head_injection
-                .iter_mut()
-                .chain(next.retained_inputs.iter_mut().map(|r| &mut r.input))
-            {
-                if key.matches(input) {
-                    if input
-                        .resolved_source
-                        .as_ref()
-                        .is_some_and(|old| *old != value)
-                    {
-                        return Err("source acknowledgement conflicts with active input".into());
-                    }
-                    input.resolved_source = Some(value.clone());
+            for input in next.live_attempts_mut().filter(|input| key.matches(input)) {
+                if input
+                    .resolved_source
+                    .as_ref()
+                    .is_some_and(|old| *old != value)
+                {
+                    return Err("source acknowledgement conflicts with active input".into());
                 }
+                input.resolved_source = Some(value.clone());
             }
             for bind in &mut next.admission_binds {
                 if let BindAt::Settled {

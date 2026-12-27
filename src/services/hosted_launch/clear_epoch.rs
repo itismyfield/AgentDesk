@@ -242,12 +242,6 @@ pub struct Launching {
 
 impl Launching {
     #[cfg(any(unix, test))]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn enter_for_test(owner: &HostedOwner) -> Result<Self, String> {
-        Self::enter(owner)
-    }
-
-    #[cfg(any(unix, test))]
     pub(crate) fn enter(owner: &HostedOwner) -> Result<Self, String> {
         let mut guard = Self::for_launch(owner)?;
         guard.previous = Some(CURRENT.with(|current| current.replace(Some(guard.scope()))));

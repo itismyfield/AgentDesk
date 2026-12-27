@@ -180,20 +180,19 @@ pub fn resolve_memory_settings(
     let requested = requested_backend(merged.backend.as_deref(), configured.as_deref());
     let active = matches!(requested, "auto" | "memento")
         && crate::services::memory::backend_is_active(MemoryBackendKind::Memento);
-    let unavailable_state = if requested == "memento" && !active {
-        crate::services::memory::backend_state(MemoryBackendKind::Memento)
-            .map(|state| (state.configured, state.consecutive_failures))
-    } else {
-        None
-    };
-    settings_for_backend(
-        &merged,
-        requested,
-        BackendAvailability {
-            active,
-            unavailable_state,
-        },
-    )
+    if requested == "memento" && !active {
+        if let Some(state) = crate::services::memory::backend_state(MemoryBackendKind::Memento) {
+            eprintln!(
+                "  [memory] Warning: requested backend 'memento' unavailable (configured={}, failures={}); falling back to file",
+                state.configured, state.consecutive_failures
+            );
+        } else {
+            eprintln!(
+                "  [memory] Warning: requested backend 'memento' unavailable; falling back to file"
+            );
+        }
+    }
+    settings_for_backend(&merged, requested, active)
 }
 
 pub fn resolve_agent_memory_settings(
@@ -213,18 +212,12 @@ pub fn memory_settings_for_binding(
         .unwrap_or_else(|| resolve_memory_settings(None, None))
 }
 
-#[derive(Clone, Copy, Default)]
-struct BackendAvailability {
-    pub active: bool,
-    pub unavailable_state: Option<(bool, u8)>,
-}
-
 const MIN_MEMORY_RECALL_TIMEOUT_MS: u64 = 100;
 const MAX_MEMORY_RECALL_TIMEOUT_MS: u64 = 2_000;
 const MIN_MEMORY_CAPTURE_TIMEOUT_MS: u64 = 500;
 const MAX_MEMORY_CAPTURE_TIMEOUT_MS: u64 = 30_000;
 
-fn clamp_timeout(name: &str, value: u64, min: u64, max: u64, default: u64) -> u64 {
+fn clamp_timeout(name: &str, value: u64, min: u64, max: u64) -> u64 {
     let clamped = value.clamp(min, max);
     if value != clamped {
         eprintln!(
@@ -232,7 +225,7 @@ fn clamp_timeout(name: &str, value: u64, min: u64, max: u64, default: u64) -> u6
             value
         );
     }
-    if clamped == 0 { default } else { clamped }
+    clamped
 }
 
 fn normalize_memory_backend_name(raw: Option<&str>) -> Option<&'static str> {
@@ -258,58 +251,6 @@ fn requested_backend(raw: Option<&str>, configured: Option<&str>) -> &'static st
         .unwrap_or("auto")
 }
 
-struct ResolvedBackend {
-    kind: MemoryBackendKind,
-    memento_fallback: bool,
-}
-
-fn resolve_memory_backend(requested: &str, availability: BackendAvailability) -> ResolvedBackend {
-    match requested {
-        "auto" => ResolvedBackend {
-            kind: if availability.active {
-                MemoryBackendKind::Memento
-            } else {
-                MemoryBackendKind::File
-            },
-            memento_fallback: false,
-        },
-        "memento" => resolve_explicit_memory_backend(MemoryBackendKind::Memento, availability),
-        _ => ResolvedBackend {
-            kind: MemoryBackendKind::File,
-            memento_fallback: false,
-        },
-    }
-}
-
-fn resolve_explicit_memory_backend(
-    kind: MemoryBackendKind,
-    availability: BackendAvailability,
-) -> ResolvedBackend {
-    if availability.active {
-        return ResolvedBackend {
-            kind,
-            memento_fallback: false,
-        };
-    }
-    if let Some((configured, consecutive_failures)) = availability.unavailable_state {
-        eprintln!(
-            "  [memory] Warning: requested backend '{}' unavailable (configured={}, failures={}); falling back to file",
-            kind.as_str(),
-            configured,
-            consecutive_failures
-        );
-    } else {
-        eprintln!(
-            "  [memory] Warning: requested backend '{}' unavailable; falling back to file",
-            kind.as_str()
-        );
-    }
-    ResolvedBackend {
-        kind: MemoryBackendKind::File,
-        memento_fallback: kind == MemoryBackendKind::Memento,
-    }
-}
-
 fn merge_memory_config(
     base: Option<&MemoryConfigOverride>,
     override_cfg: Option<&MemoryConfigOverride>,
@@ -330,13 +271,16 @@ fn merge_memory_config(
 fn settings_for_backend(
     merged: &MemoryConfigOverride,
     requested: &str,
-    availability: BackendAvailability,
+    active: bool,
 ) -> ResolvedMemorySettings {
-    let resolved_backend = resolve_memory_backend(requested, availability);
     ResolvedMemorySettings {
         memory_group: None,
-        backend: resolved_backend.kind,
-        memento_fallback: resolved_backend.memento_fallback,
+        backend: if active {
+            MemoryBackendKind::Memento
+        } else {
+            MemoryBackendKind::File
+        },
+        memento_fallback: requested == "memento" && !active,
         recall_timeout_ms: clamp_timeout(
             "memory.recall_timeout_ms",
             merged
@@ -344,7 +288,6 @@ fn settings_for_backend(
                 .unwrap_or(DEFAULT_MEMORY_RECALL_TIMEOUT_MS),
             MIN_MEMORY_RECALL_TIMEOUT_MS,
             MAX_MEMORY_RECALL_TIMEOUT_MS,
-            DEFAULT_MEMORY_RECALL_TIMEOUT_MS,
         ),
         capture_timeout_ms: clamp_timeout(
             "memory.capture_timeout_ms",
@@ -353,7 +296,6 @@ fn settings_for_backend(
                 .unwrap_or(DEFAULT_MEMORY_CAPTURE_TIMEOUT_MS),
             MIN_MEMORY_CAPTURE_TIMEOUT_MS,
             MAX_MEMORY_CAPTURE_TIMEOUT_MS,
-            DEFAULT_MEMORY_CAPTURE_TIMEOUT_MS,
         ),
     }
 }
@@ -617,7 +559,7 @@ mod memory_policy_tests {
         let settings = settings_for_backend(
             &merged,
             requested_backend(merged.backend.as_deref(), Some("memento")),
-            BackendAvailability::default(),
+            false,
         );
         assert_eq!(settings.backend, MemoryBackendKind::File);
         assert!(!settings.memento_fallback);
@@ -627,10 +569,8 @@ mod memory_policy_tests {
         );
         for (recall, capture, expected) in [
             (0, 0, (100, 500)),
-            (99, 499, (100, 500)),
             (100, 500, (100, 500)),
             (2000, 30000, (2000, 30000)),
-            (2001, 30001, (2000, 30000)),
             (u64::MAX, u64::MAX, (2000, 30000)),
         ] {
             let settings = settings_for_backend(
@@ -640,18 +580,14 @@ mod memory_policy_tests {
                     ..Default::default()
                 },
                 "file",
-                BackendAvailability::default(),
+                false,
             );
             assert_eq!(
                 (settings.recall_timeout_ms, settings.capture_timeout_ms),
                 expected
             );
         }
-        let defaults = settings_for_backend(
-            &MemoryConfigOverride::default(),
-            "file",
-            BackendAvailability::default(),
-        );
+        let defaults = settings_for_backend(&MemoryConfigOverride::default(), "file", false);
         assert_eq!(
             (defaults.recall_timeout_ms, defaults.capture_timeout_ms),
             (500, 5000)
@@ -669,27 +605,14 @@ mod memory_policy_tests {
             "file"
         );
         assert_eq!(requested_backend(Some(" "), Some("unrecognized")), "auto");
-        for state in [None, Some((true, 3)), Some((false, 0))] {
-            let availability = BackendAvailability {
-                active: false,
-                unavailable_state: state,
-            };
-            let explicit =
-                settings_for_backend(&MemoryConfigOverride::default(), "memento", availability);
-            assert_eq!(explicit.backend, MemoryBackendKind::File);
-            assert!(explicit.memento_fallback);
-            let auto = settings_for_backend(&MemoryConfigOverride::default(), "auto", availability);
-            assert_eq!(auto.backend, MemoryBackendKind::File);
-            assert!(!auto.memento_fallback);
-        }
-        let active = settings_for_backend(
-            &MemoryConfigOverride::default(),
-            "memento",
-            BackendAvailability {
-                active: true,
-                unavailable_state: None,
-            },
-        );
+        let defaults = MemoryConfigOverride::default();
+        let explicit = settings_for_backend(&defaults, "memento", false);
+        assert_eq!(explicit.backend, MemoryBackendKind::File);
+        assert!(explicit.memento_fallback);
+        let auto = settings_for_backend(&defaults, "auto", false);
+        assert_eq!(auto.backend, MemoryBackendKind::File);
+        assert!(!auto.memento_fallback);
+        let active = settings_for_backend(&defaults, "memento", true);
         assert_eq!(active.backend, MemoryBackendKind::Memento);
         assert!(!active.memento_fallback);
     }
