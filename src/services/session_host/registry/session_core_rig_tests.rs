@@ -113,7 +113,8 @@ impl CoreSession {
     fn reported(&self) -> Option<Value> {
         let state = self.status?;
         let (kind, msg) = self.window.as_ref().map(|(kind, msg)| (kind, msg)).unzip();
-        Some(json!({"app": "tui", "state": state, "kind": kind, "msg": msg}))
+        let at = chrono::DateTime::from_timestamp_millis(self.status_ms);
+        Some(json!({"app": "tui", "state": state, "kind": kind, "msg": msg, "updated_at": at}))
     }
 
     pub fn report(&mut self, state: &'static str) {
@@ -428,12 +429,7 @@ impl World {
                 if self.status_unavailable {
                     return Err((4, "unavailable"));
                 }
-                let mut root = self.sessions[index].reported();
-                if let Some(root) = &mut root {
-                    let at =
-                        chrono::DateTime::from_timestamp_millis(self.sessions[index].status_ms);
-                    root["updated_at"] = json!(at.unwrap().to_rfc3339());
-                }
+                let root = self.sessions[index].reported();
                 if let Some(after) = self.after_status.take() {
                     after(self);
                 }
