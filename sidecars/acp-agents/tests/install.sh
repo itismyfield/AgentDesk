@@ -42,5 +42,6 @@ pinned_adapters_initialize_without_replacing_last_good_install() {
     [ "$(ls "$ADK_REL/acp-agents/sets" | wc -l)" -eq 1 ] || fail "a failed install left files behind"
 }
 
+node --test "$SOURCE_ROOT/sidecars/acp-agents/tests/verify.test.js"
 pinned_adapters_initialize_without_replacing_last_good_install
 echo "PASS: pinned_adapters_initialize_without_replacing_last_good_install"
