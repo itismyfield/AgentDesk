@@ -177,12 +177,7 @@ pub(in crate::services::discord::router::message_handler::provider_dispatch) asy
         host,
         shared.map_or("", |shared| shared.token_hash.as_str()),
     );
-    let error = match prepare(
-        (mailbox, provider, origin),
-        (host, session),
-        front,
-        &observation,
-    ) {
+    let error = match prepare((mailbox, provider, origin), host, front, &observation) {
         Ok(registered) => {
             finish_identity_hold(mailbox, front)
                 .await
@@ -229,8 +224,6 @@ impl OwnerTurn {
         if owner.late.own_turn || !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
             return Ok(Some(owner));
         }
-        #[cfg(any(test, feature = "test-support"))]
-        probes::observed(channel.get(), false);
         let Some(session) = session.filter(|session| !session.is_empty()) else {
             return Ok(Some(owner));
         };
@@ -268,7 +261,7 @@ impl OwnerTurn {
         }
         let registered = match prepare(
             (&owner.mailbox, provider, owner.origin),
-            (&host, session),
+            &host,
             owner.front(),
             &observation,
         ) {
@@ -401,8 +394,6 @@ pub(super) fn late(
     if turn.force_fresh || *turn.provider != ProviderKind::Claude || own_turn {
         return legacy();
     }
-    #[cfg(any(test, feature = "test-support"))]
-    probes::observed(turn.channel_id, true);
     let Some(session) = turn.tmux_session_name.filter(|session| !session.is_empty()) else {
         return legacy();
     };
@@ -419,7 +410,7 @@ pub(super) fn late(
     }
     let registered = prepare(
         (mailbox, turn.provider, origin),
-        (turn.host, session),
+        turn.host,
         front,
         &observation,
     );
@@ -457,7 +448,7 @@ fn hold_late(
 
 fn prepare(
     (mailbox, provider, origin): (&ChannelMailboxHandle, &ProviderKind, InputOrigin),
-    (host, session): (&TurnHost, &str),
+    host: &TurnHost,
     front: &Front,
     observation: &BusyObservation,
 ) -> Result<Registration, Failure> {
@@ -477,9 +468,8 @@ fn prepare(
     let mut registered = Registration::observed(
         mailbox.clone(),
         (provider.as_str(), origin, true),
-        (host, session, Some((transcript, Some(native)))),
+        (host, Some((transcript, native))),
         &front.1,
-        None,
     )
     .map_err(|failure| {
         if failure.proof().surely_unsent() {
@@ -493,7 +483,6 @@ fn prepare(
     }
     registered.attempt["source"] = source;
     registered.transcript = transcript.into();
-    registered.until_done = None;
     registered.observation = Some(observation);
     Ok(registered)
 }
@@ -585,7 +574,7 @@ fn recoverable_probe(
     mailbox: &ChannelMailboxHandle,
     front: &Front,
 ) -> Option<BusyProbe> {
-    let guard = watch_guard(pool, host, mailbox.clone(), Some(front))?;
+    let guard = watch_guard(pool, host, mailbox.clone(), front)?;
     Some(guard(if observation.pane().is_some() {
         observation.probe()
     } else {
@@ -654,19 +643,7 @@ fn held_front(mut read: BusyProbe, mailbox: ChannelMailboxHandle, expected: Fron
 }
 
 #[cfg(any(test, feature = "test-support"))]
-type DrivePassObserver = std::sync::Arc<dyn Fn() + Send + Sync>;
-
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Default)]
-struct DriveObservation {
-    results: Vec<String>,
-    pass: Option<DrivePassObserver>,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-type DriveResults = std::collections::HashMap<u64, DriveObservation>;
-#[cfg(any(test, feature = "test-support"))]
-static DRIVE_RESULTS: std::sync::LazyLock<Mutex<DriveResults>> =
+static DRIVE_RESULTS: std::sync::LazyLock<Mutex<std::collections::HashMap<u64, Vec<String>>>> =
     std::sync::LazyLock::new(Default::default);
 
 #[cfg(any(test, feature = "test-support"))]
@@ -676,7 +653,6 @@ pub(super) fn note_drive_result(channel: u64, result: &Result<(), String>) {
         .unwrap_or_else(|error| error.into_inner())
         .entry(channel)
         .or_default()
-        .results
         .push(format!("{result:?}"));
 }
 
@@ -687,17 +663,12 @@ pub(super) fn observe_settlement(channel: u64, previous: Option<Owed>) -> Option
             let previous = previous.clone();
             Box::pin(async move {
                 previous().await;
-                let pass = {
-                    let mut all = DRIVE_RESULTS
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner());
-                    let observed = all.entry(channel).or_default();
-                    observed.results.push("loop-settled".into());
-                    observed.pass.clone()
-                };
-                if let Some(pass) = pass {
-                    pass();
-                }
+                DRIVE_RESULTS
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .entry(channel)
+                    .or_default()
+                    .push("loop-settled".into());
             })
         });
         observed
@@ -705,81 +676,13 @@ pub(super) fn observe_settlement(channel: u64, previous: Option<Owed>) -> Option
 }
 
 #[cfg(any(test, feature = "test-support"))]
-mod probes {
-    use super::*;
-
-    impl OwnerTurn {
-        pub(in crate::services::discord) fn drive_results(channel: u64) -> Vec<String> {
-            DRIVE_RESULTS
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .get(&channel)
-                .map(|observed| observed.results.clone())
-                .unwrap_or_default()
-        }
-
-        pub(in crate::services::discord) fn set_drive_pass_observer(
-            channel: u64,
-            observer: Option<DrivePassObserver>,
-        ) -> Option<DrivePassObserver> {
-            let mut all = DRIVE_RESULTS
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            std::mem::replace(&mut all.entry(channel).or_default().pass, observer)
-        }
-
-        #[cfg(any(test, feature = "test-support"))]
-        pub(in crate::services::discord) fn probes(channel: u64) -> (usize, usize) {
-            COUNTS
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .get(&channel)
-                .copied()
-                .unwrap_or_default()
-        }
-
-        #[cfg(any(test, feature = "test-support"))]
-        pub(in crate::services::discord) fn pause_late(
-            channel: u64,
-        ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
-            let (entered, observed) = std::sync::mpsc::channel();
-            let (release, wait) = std::sync::mpsc::channel();
-            PAUSES
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .insert(channel, (entered, wait));
-            (observed, release)
-        }
-    }
-
-    static COUNTS: std::sync::LazyLock<Mutex<std::collections::HashMap<u64, (usize, usize)>>> =
-        std::sync::LazyLock::new(Default::default);
-
-    type Pause = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
-
-    static PAUSES: std::sync::LazyLock<Mutex<std::collections::HashMap<u64, Pause>>> =
-        std::sync::LazyLock::new(Default::default);
-
-    pub(super) fn observed(channel: u64, late: bool) {
-        {
-            let mut counts = COUNTS.lock().unwrap_or_else(|error| error.into_inner());
-            let counts = counts.entry(channel).or_default();
-            if late {
-                counts.1 += 1;
-            } else {
-                counts.0 += 1;
-            }
-        }
-        if !late {
-            return;
-        }
-        let pause = PAUSES
+impl OwnerTurn {
+    pub(in crate::services::discord) fn drive_results(channel: u64) -> Vec<String> {
+        DRIVE_RESULTS
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .remove(&channel);
-        if let Some((entered, release)) = pause {
-            let _ = entered.send(());
-            let _ = release.recv_timeout(std::time::Duration::from_secs(20));
-        }
+            .get(&channel)
+            .cloned()
+            .unwrap_or_default()
     }
 }

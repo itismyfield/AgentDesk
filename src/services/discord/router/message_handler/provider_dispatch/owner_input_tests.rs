@@ -93,9 +93,8 @@ fn hosted_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement(
         let mut owner = Registration::observed(
             mailbox.clone(),
             ("claude", InputOrigin::Discord, false),
-            (&host, &name, None),
+            (&host, None),
             &front.1,
-            None,
         )
         .unwrap();
         owner.native = Some(native_input::tests::owned_for_test(&shared, &claim));

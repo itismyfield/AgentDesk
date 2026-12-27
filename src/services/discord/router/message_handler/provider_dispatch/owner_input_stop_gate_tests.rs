@@ -43,7 +43,6 @@ async fn busy_upload_failure_reaches_the_drive_as_a_held_unsent_original() {
                 let owner = Registration {
                     native: None,
                     mailbox,
-                    execution: Execution::LocalTui,
                     origin: InputOrigin::Discord,
                     phase: target::Phase::Busy,
                     attempt: Value::Null,
@@ -53,7 +52,6 @@ async fn busy_upload_failure_reaches_the_drive_as_a_held_unsent_original() {
                     author: AUTHOR.into(),
                     name: NAME.into(),
                     clock: Arc::new(|| 10_000),
-                    until_done: None,
                     observation: None,
                     recovery: Default::default(),
                 };
