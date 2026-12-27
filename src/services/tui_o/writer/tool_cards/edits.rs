@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use tokio::time::Instant;
 
-use super::{CardEntry, CardState, ReplChange, ReplError, Row, UnitKey, WINDOW, payload};
+use super::{CardEntry, CardState, ReplChange, ReplError, Row, ToolMeta, UnitKey, WINDOW, payload};
 
 #[derive(Default)]
 pub(in crate::services::tui_o::writer) struct Edits {
@@ -87,6 +87,7 @@ impl Edits {
         &mut self,
         id: &str,
         change: ReplChange,
+        inner: Option<Box<ToolMeta>>,
         entries: &mut Vec<CardEntry>,
     ) -> bool {
         let Some((key, at)) = self.calls.get(id).cloned() else {
@@ -114,7 +115,12 @@ impl Edits {
             }
             self.schedule();
         }
-        entries.push(CardEntry::Repl { key, at, change });
+        entries.push(CardEntry::Repl {
+            key,
+            at,
+            change,
+            inner,
+        });
         minimal
     }
 
@@ -156,6 +162,7 @@ impl Edits {
                     key: key.clone(),
                     at,
                     change,
+                    inner: None,
                 });
             }
         }

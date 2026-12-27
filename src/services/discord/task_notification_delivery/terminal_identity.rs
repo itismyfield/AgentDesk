@@ -1,6 +1,8 @@
 use poise::serenity_prelude::ChannelId;
 
+use super::super::tui_task_card as card;
 use super::*;
+use crate::services::tui_o::store::OStore;
 
 pub(in crate::services::discord) fn footer_background_marker_session_key(
     channel_id: ChannelId,
@@ -10,6 +12,25 @@ pub(in crate::services::discord) fn footer_background_marker_session_key(
 }
 
 impl TaskCardEvent {
+    pub fn named(&self) -> Self {
+        let mut event = self.clone();
+        let TaskCardPayload::Task(note) = &mut event.payload else {
+            return event;
+        };
+        let summary = card::decode_entities_once(note.summary.as_deref().unwrap_or(""));
+        let ("background", Some((kind, quoted))) = (note.kind(), summary.split_once('"')) else {
+            return event;
+        };
+        let ending = quoted.rsplit_once('"').map_or("", |(_, ending)| ending);
+        let stored = crate::config::runtime_root()
+            .and_then(|root| OStore::existing(&root))
+            .zip(self.tool_use_id.as_deref())
+            .and_then(|(store, call)| store.command_name(self.scope.channel_id, call));
+        let name = stored.as_deref().unwrap_or("배경 명령");
+        note.summary = Some(format!("{kind}\"{name}\"{ending}").replace('&', "&amp;"));
+        event
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn from_task_prompt(
         channel_id: u64,
@@ -33,7 +54,7 @@ impl TaskCardEvent {
         raw_prompt: &str,
         source_event_id: Option<&str>,
     ) -> Self {
-        let note = super::super::tui_task_card::parse_task_notification(raw_prompt);
+        let note = card::parse_task_notification(raw_prompt);
         let task_id = note.task_id.clone().and_then(clean_owned);
         let tool_use_id = note.tool_use_id.clone().and_then(clean_owned);
         let normalized_payload = normalized_task_payload_fingerprint(
@@ -97,7 +118,7 @@ impl TaskCardEvent {
                 tool_use_id: None,
                 payload_fingerprint: fingerprint(&[
                     "malformed-subagent",
-                    &super::super::tui_task_card::strip_terminal_controls(raw_prompt),
+                    &card::strip_terminal_controls(raw_prompt),
                 ]),
             }
         });
