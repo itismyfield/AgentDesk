@@ -17,7 +17,7 @@ import {
   type DailySeriesDescriptor,
   type TokenComposition,
 } from "./statsModel";
-import { NUMERIC_STYLE, StatsEmpty, StatsSwatch } from "./StatsCardPrimitives";
+import { NUMERIC_STYLE, StatsEmpty } from "./StatsCardPrimitives";
 
 const SECTION_CLASS = "flex min-w-0 flex-col gap-1.5 border-t border-[var(--line-soft)] pt-4";
 const HEADING_CLASS = "m-0 text-xs leading-4 font-semibold text-[var(--fg-muted)]";
@@ -49,7 +49,7 @@ function CompositionBlock({ t, composition, series }: { t: TFunction; compositio
       <ul className="m-0 list-none p-0">
         {parts.map((part) => (
           <li key={part.key} className="flex items-center gap-2 py-1.5 text-[13px] leading-5" style={NUMERIC_STYLE}>
-            <StatsSwatch color={part.color} />
+            <span aria-hidden="true" className="inline-block size-2 shrink-0 rounded-[2px]" style={{ background: part.color }} />
             <span className="min-w-0 flex-1 text-[var(--fg-dim)]">{part.label}</span>
             <span className="text-[var(--fg)]">{formatTokens(part.value)}</span>
             <span className="w-11 text-right text-xs text-[var(--fg-muted)]">{total > 0 ? shareText(part.ratio * 100) : "—"}</span>
