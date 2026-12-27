@@ -181,6 +181,17 @@ async fn direct_relay_restores_thread_mode_and_keeps_live_and_worker_inputs_pg()
         let mut shared = crate::services::discord::make_shared_data_for_tests();
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         let first = 100_000_011_360_410;
+        let running = Arc::new(crate::services::provider::CancelToken::new());
+        assert!(
+            crate::services::discord::mailbox_try_start_turn(
+                &shared,
+                channel,
+                running,
+                UserId::new(4350),
+                MessageId::new(first - 1)
+            )
+            .await
+        );
         for (id, source) in [
             (first, IntakeSource::Live),
             (first + 1, IntakeSource::RoutedWorker),
@@ -195,6 +206,23 @@ async fn direct_relay_restores_thread_mode_and_keeps_live_and_worker_inputs_pg()
             .unwrap()
             .unwrap();
         assert_eq!(queue.held_sources().owed, [first, first + 1]);
+        #[cfg(windows)]
+        {
+            use crate::services::discord::queue_io::waiting_inputs::list_waiting_inputs;
+            use crate::services::discord::router::message_handler::owner_recover;
+            drop(shared);
+            let mut restarted = crate::services::discord::make_shared_data_for_tests();
+            Arc::get_mut(&mut restarted).unwrap().provider = provider;
+            assert!(restore_direct_mode(&broken, channel.get()).await.is_err());
+            owner_recover(&restarted, channel).await;
+            restore_direct_mode(&pool, channel.get()).await.unwrap();
+            let waiting = list_waiting_inputs(&restarted.mailbox(channel))
+                .await
+                .unwrap();
+            let mut ids: Vec<_> = waiting.iter().map(|item| item.message_id).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, [first, first + 1]);
+        }
     }
     pool.close().await;
     db.drop().await;
