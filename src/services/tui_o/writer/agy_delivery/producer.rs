@@ -326,7 +326,7 @@ pub async fn prepare_recorded(
             if !record
                 .location
                 .as_ref()
-                .is_some_and(|at| at.is_at(&endpoint))
+                .is_some_and(|at| at.is_at(endpoint.location_fields(), &endpoint.session_name))
                 || !can_reattach(root, channel, nonce, selector.is_none(), record)
             {
                 return Err("agy recorded execution is still unsettled".into());

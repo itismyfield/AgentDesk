@@ -138,10 +138,9 @@ impl<'a> ThreadLaunchFacts<'a> {
                 if expected_owner(provider, self.channel, self.session_key).as_ref()
                     != Some(&record.owner)
                     || !record.ended_on_another_host(endpoint.host.as_str())
-                        && record
-                            .location
-                            .as_ref()
-                            .is_some_and(|at| !at.is_at(endpoint))
+                        && record.location.as_ref().is_some_and(|at| {
+                            !at.is_at(endpoint.location_fields(), &endpoint.session_name)
+                        })
                 {
                     return hold("hosted row is not this thread's execution");
                 }

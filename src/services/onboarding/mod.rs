@@ -1406,7 +1406,11 @@ async fn persist_onboarding_pg(
                 mapping.role_id
             )
         })?;
-        crate::db::postgres::upsert_agent_from_config_pg(&mut tx, &config.agents[index]).await?;
+        crate::services::settings::startup::upsert_agent_from_config_pg(
+            &mut tx,
+            &config.agents[index],
+        )
+        .await?;
     }
 
     tx.commit()

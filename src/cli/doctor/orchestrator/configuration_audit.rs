@@ -106,7 +106,7 @@ fn doctor_manifest_report(cfg: &crate::config::Config) -> skills::ManifestAuditR
         ));
     };
     runtime.block_on(async {
-        let pool = match crate::db::postgres::connect_options(cfg) {
+        let pool = match crate::services::settings::startup::connect_options(cfg) {
             Ok(Some(options)) => tokio::time::timeout(
                 std::time::Duration::from_secs(2),
                 sqlx::postgres::PgPoolOptions::new()
