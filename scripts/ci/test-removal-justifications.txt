@@ -188,6 +188,7 @@ agentdesk services::discord::dl_turn_presence_test_host::herdr_bound_tests::* | 
 agentdesk services::discord::dl_turn_presence_test_host::legacy_divergence_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 agentdesk services::discord::dl_turn_presence_test_host::live_review_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 agentdesk services::discord::dl_turn_presence_test_host::stale_binding_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::model_picker_interaction::truthful_tests::* | removed | #9307 #11789 모델 리셋 경고와 재시작 안내 문구만 검사한 두 시험을 지운다. 저장 실패와 기존 세션 유지 시험은 남긴다.
 agentdesk services::discord::model_picker_interaction::truthful_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 agentdesk services::discord::router::intake_dispatch::queued::decision_tests::held_input_wakes_when_its_blocked_route_changes_pg | removed | [platform=windows] #9307: TEST_WHY held_input_wakes_when_its_blocked_route_changes_pg keep: 막힌 입력을 주인이 다시 시작하는 경로는 unix에만 있고, V1 대기열은 지워졌다. unix 시험은 그대로 둔다.
 agentdesk services::discord::router::message_handler::provider_dispatch::codex_herdr_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
