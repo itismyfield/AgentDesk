@@ -400,7 +400,6 @@ async fn record_selector(
     shared: &Arc<SharedData>,
     turn: &ExecutionContext,
     session: &str,
-    generation: Option<u64>,
     started: chrono::DateTime<chrono::Utc>,
 ) -> bool {
     let rotated = turn
@@ -412,16 +411,13 @@ async fn record_selector(
         .map(|rotation| rotation.new_session_id);
     let session = rotated.as_deref().unwrap_or(session);
     let channel = ChannelId::new(turn.channel_id);
-    let current = |live: &crate::services::discord::DiscordSession| {
-        !live.cleared && generation.is_none_or(|expected| live.selector_generation == expected)
-    };
     if shared
         .core
         .lock()
         .await
         .sessions
         .get(&channel)
-        .is_some_and(|live| !current(live))
+        .is_some_and(|live| live.cleared)
     {
         return false;
     }
@@ -441,7 +437,7 @@ async fn record_selector(
         }
     }
     let mut data = shared.core.lock().await;
-    if let Some(live) = data.sessions.get_mut(&channel).filter(|live| current(live)) {
+    if let Some(live) = data.sessions.get_mut(&channel).filter(|live| !live.cleared) {
         live.restore_provider_session(Some(session.to_string()));
     }
     true
@@ -647,8 +643,7 @@ impl CompletionPayload {
             }
             None => None,
         };
-        let current =
-            end.retired_host || record_selector(shared, turn, end.session, None, started).await;
+        let current = end.retired_host || record_selector(shared, turn, end.session, started).await;
         drop(store);
         if current && self.source_digest.is_some() {
             let current_actor = if !end.retired_host
@@ -667,14 +662,9 @@ impl CompletionPayload {
             writer_completion::record_metadata(
                 shared,
                 turn,
-                writer_completion::End::Native {
-                    session: end.session,
-                    closed_at: self.closed_at,
-                    outcome: end.outcome,
-                },
-                self.usage,
+                end,
+                self,
                 current_actor.then_some(friction),
-                &self.events,
             )
             .await?;
         }
@@ -714,32 +704,4 @@ pub(in crate::services::discord::turn_finalizer) async fn completion_scope(
         )
         .await;
     (foreign, routine)
-}
-
-pub async fn finish_unowned(
-    shared: &Arc<SharedData>,
-    turn: &ExecutionContext,
-    selector: Option<&str>,
-    generation: Option<u64>,
-    started: chrono::DateTime<chrono::Utc>,
-    usage: TurnTokenUsage,
-    body: &str,
-) {
-    if let Some(session) = selector
-        && !record_selector(shared, turn, session, generation, started).await
-    {
-        return;
-    }
-    if let Err(error) = writer_completion::record_metadata(
-        shared,
-        turn,
-        writer_completion::End::Observed(selector),
-        usage,
-        Some(extract_api_friction_reports(body)),
-        &[],
-    )
-    .await
-    {
-        tracing::warn!(%error, "turn analytics row not stored");
-    }
 }

@@ -1,6 +1,6 @@
 use super::{
-    ApiFrictionExtraction, ChannelId, ExecutionContext, ProviderKind, SessionTranscriptEvent,
-    SharedData, TurnTokenUsage,
+    ApiFrictionExtraction, ChannelId, CompletionPayload, ExecutionContext, NativeEnd, ProviderKind,
+    SessionTranscriptEvent, SharedData, TurnTokenUsage,
 };
 use crate::db::{
     session_agent_resolution::session_row_agent_pg,
@@ -83,91 +83,61 @@ pub async fn post_terminal_idle(
     .await;
 }
 
-pub(super) enum End<'a> {
-    Native {
-        session: &'a str,
-        closed_at: Option<DateTime<Utc>>,
-        outcome: TerminalOutcome,
-    },
-    Observed(Option<&'a str>),
-}
-
 pub(super) async fn record_metadata(
     shared: &SharedData,
     turn: &ExecutionContext,
-    end: End<'_>,
-    usage: TurnTokenUsage,
+    NativeEnd {
+        session, outcome, ..
+    }: NativeEnd<'_>,
+    payload: &CompletionPayload,
     friction: Option<ApiFrictionExtraction>,
-    events: &[SessionTranscriptEvent],
 ) -> Result<(), String> {
     if turn.user_msg_id == 0 || turn.turn_nonce.as_deref().is_none_or(str::is_empty) {
         return Ok(());
     }
-    let (session, closed_at, outcome) = match end {
-        End::Native {
-            session,
-            closed_at,
-            outcome,
-        } => (Some(session), closed_at, outcome),
-        End::Observed(session) => (session, Some(Utc::now()), TerminalOutcome::Completed),
-    };
-    let native = matches!(end, End::Native { .. });
+    let pool = shared
+        .pg_pool
+        .as_ref()
+        .ok_or("native turn metadata storage unavailable")?;
     let channel = ChannelId::new(turn.channel_id);
     let provider = &shared.provider;
     let key = turn.session_key.as_deref();
-    let name = turn.channel_name.as_deref();
+    let closed_at = payload.closed_at;
     let duration = closed_at.and_then(|at| turns::completed_duration_ms(&turn.started_at, at));
     let turn_id = turns::discord_turn_id(turn.channel_id, turn.user_msg_id);
-    let pool = shared.pg_pool.as_ref();
     let role = if friction.is_some() || turn.agent_id.is_none() {
-        Some(turn_role(pool, channel, name, key).await)
+        Some(turn_role(Some(pool), channel, turn.channel_name.as_deref(), key).await)
     } else {
         None
     };
-    let mut agent = turn
-        .agent_id
-        .clone()
-        .or_else(|| role.as_ref().and_then(|role| role.agent_id.clone()));
-    if let Some(pool) = pool {
-        let mut thread = turn.thread_id;
-        if !native && thread.is_none() {
-            thread = name.and_then(adk_session::parse_thread_channel_id_from_name);
-        }
-        let entry = PersistTurnOwned {
-            turn_id: turn_id.clone(),
-            session_key: turn.session_key.clone(),
-            thread_id: thread.map(|id| id.to_string()),
-            thread_title: turn.thread_title.clone(),
-            channel_id: turn
-                .logical_channel_id
-                .unwrap_or(turn.channel_id)
-                .to_string(),
-            agent_id: agent.clone(),
-            provider: Some(provider.as_str().to_owned()),
-            session_id: session
-                .map(str::to_owned)
-                .or_else(|| turn.session_id.clone()),
-            started_at: Some(turn.started_at.clone()),
-            finished_at: closed_at
-                .filter(|_| duration.is_some())
-                .map(|at| at.to_rfc3339()),
-            duration_ms: duration,
-            token_usage: usage,
-        };
-        if native {
-            let Some(stored) = turns::complete_native_metadata(pool, &entry, outcome)
-                .await
-                .map_err(|error| error.to_string())?
-            else {
-                return Ok(());
-            };
-            agent = stored;
-        } else if let Err(error) = turns::upsert_turn_owned_db(Some(pool), &entry).await {
-            tracing::warn!(%error, "turn analytics row not stored");
-        }
-    } else if native {
-        return Err("native turn metadata storage unavailable".into());
-    }
+    let entry = PersistTurnOwned {
+        turn_id: turn_id.clone(),
+        session_key: turn.session_key.clone(),
+        thread_id: turn.thread_id.map(|id| id.to_string()),
+        thread_title: turn.thread_title.clone(),
+        channel_id: turn
+            .logical_channel_id
+            .unwrap_or(turn.channel_id)
+            .to_string(),
+        agent_id: turn
+            .agent_id
+            .clone()
+            .or_else(|| role.as_ref().and_then(|role| role.agent_id.clone())),
+        provider: Some(provider.as_str().to_owned()),
+        session_id: Some(session.to_owned()),
+        started_at: Some(turn.started_at.clone()),
+        finished_at: closed_at
+            .filter(|_| duration.is_some())
+            .map(|at| at.to_rfc3339()),
+        duration_ms: duration,
+        token_usage: payload.usage,
+    };
+    let Some(agent) = turns::complete_native_metadata(pool, &entry, outcome)
+        .await
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(());
+    };
     let at = closed_at
         .filter(|_| duration.is_some())
         .unwrap_or_else(Utc::now);
@@ -198,13 +168,21 @@ pub(super) async fn record_metadata(
             provider: provider.as_str(),
             turn_id: None,
         };
-        let pending = capture_api_friction_reports(pool, &context, &friction.reports)
+        let pending = capture_api_friction_reports(Some(pool), &context, &friction.reports)
             .await
             .unwrap_or_else(|error| {
                 tracing::warn!(%error, "writer API friction capture failed");
                 Vec::new()
             });
-        record_effects(shared, turn, role, session, (friction, pending), events).await
+        record_effects(
+            shared,
+            turn,
+            role,
+            Some(session),
+            (friction, pending),
+            &payload.events,
+        )
+        .await
     } else {
         TokenUsage::default()
     };
@@ -213,7 +191,7 @@ pub(super) async fn record_metadata(
         duration_ms: duration,
         first: true,
     };
-    measure_completion(shared, turn, (usage, memory), measured);
+    measure_completion(shared, turn, (payload.usage, memory), measured);
     Ok(())
 }
 

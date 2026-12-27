@@ -1297,7 +1297,6 @@ impl TurnStart<'_> {
         let timing = crate::logging::intake_timing::carry();
         #[cfg(unix)]
         let native_context = turn.stored();
-        let writer = writer_turn::WriterTurn::new(owner.is_some(), session.generation);
         let (tx, rx) = mpsc::channel();
         let (producer_shared, provider, producer_cancel) =
             (shared.clone(), provider.clone(), cancel.clone());
@@ -1347,7 +1346,7 @@ impl TurnStart<'_> {
             }
             succeeded
         });
-        Ok(Running::Streaming(writer.finish(
+        Ok(Running::Streaming(writer_turn::finish(
             shared.clone(),
             cancel,
             turn,

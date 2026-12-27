@@ -2900,51 +2900,6 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
 }
 
 #[tokio::test]
-async fn a_turn_finished_without_its_start_in_memory_keeps_its_tokens_pg() {
-    use crate::db::turns::{TurnTokenUsage, discord_turn_id};
-    use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::finish_unowned;
-
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let shared = b2b_shared(Some(pool.clone()));
-    let channel = 8_556_001;
-    let mut turn = b2b_context(channel, channel + 1);
-    turn.logical_channel_id = Some(channel + 2);
-    turn.thread_id = Some(channel);
-    let usage = TurnTokenUsage {
-        input_tokens: 7,
-        cache_create_tokens: 11,
-        cache_read_tokens: 13,
-        output_tokens: 42,
-    };
-    let now = chrono::Utc::now();
-    finish_unowned(&shared, &turn, None, None, now, usage, "answer").await;
-    let stored = poll_within(
-        async || {
-            sqlx::query_as::<_, (Vec<i64>, Option<String>, bool)>(
-                "SELECT ARRAY[input_tokens, cache_create_tokens, cache_read_tokens, output_tokens]::BIGINT[],
-                        thread_id, duration_ms IS NOT NULL
-                 FROM turns WHERE turn_id = $1",
-            )
-            .bind(discord_turn_id(channel, channel + 1))
-            .fetch_one(&pool)
-            .await
-            .map_err(|error| error.to_string())
-        },
-        WAIT_CAP,
-        "restarted turn row",
-    )
-    .await;
-    pool.close().await;
-    db.drop().await;
-    assert_eq!(
-        stored.unwrap(),
-        (vec![7, 11, 13, 42], Some(channel.to_string()), true)
-    );
-}
-
-#[tokio::test]
 async fn native_completion_after_restart_records_owned_metadata_once_pg() {
     records_owned_metadata_once_after_restart(&[
         (
@@ -3244,6 +3199,13 @@ async fn records_owned_metadata_once_after_restart(cases: &[(u64, ProviderKind, 
             assert!(session.history.is_empty());
         }
         retired(&owner, &id, ResultKind::Executed).await;
+        assert!(
+            matches!(
+                receipts(&pool, turn).await.as_slice(),
+                [(_, Some(outcome))] if outcome == "completed"
+            ),
+            "{provider:?}"
+        );
         assert_eq!(tokens(&pool, turn).await, expected_tokens, "{provider:?}");
         let metadata = poll_within(async || {
             let row = sqlx::query_as::<_, (Option<String>, Option<i64>, chrono::DateTime<chrono::Utc>, Option<String>)>(
