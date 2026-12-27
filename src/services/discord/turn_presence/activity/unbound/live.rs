@@ -269,7 +269,11 @@ async fn ended_elsewhere(
     let HostedRecord::Known(record) = &row.record else {
         return None;
     };
-    let moved = record.state == HostedState::Retired && !record.location.as_ref()?.is_at(endpoint);
+    let moved = record.state == HostedState::Retired
+        && !record
+            .location
+            .as_ref()?
+            .is_at(endpoint.location_fields(), &endpoint.session_name);
     (moved && session_host::registry::retired_ended(record).await)
         .then(|| session_host::adopted::endpoint(record))
         .flatten()

@@ -246,7 +246,7 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
         &config,
     )
     .unwrap();
-    crate::db::postgres::sync_agents_from_config_pg(&pool, &config.agents)
+    crate::services::settings::startup::sync_agents_from_config_pg(&pool, &config.agents)
         .await
         .unwrap();
     for id in ids {

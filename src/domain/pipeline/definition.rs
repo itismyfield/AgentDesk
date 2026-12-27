@@ -214,6 +214,37 @@ pub struct Tool {
     pub params: BTreeMap<String, Vec<Value>>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceConfig {
+    pub name: String,
+    pub decision_agent: String,
+    pub tools_dir: String,
+    #[serde(default)]
+    pub nodes: Vec<String>,
+    #[serde(default)]
+    pub tools: BTreeMap<String, Tool>,
+    #[serde(default)]
+    pub pause_safe_tools: BTreeSet<String>,
+    pub landing_rules: Option<LandingRules>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LandingRules {
+    pub tools: BTreeSet<String>,
+    pub verifier: String,
+    pub input: String,
+}
+
+impl WorkspaceConfig {
+    pub fn tool_hash(&self, name: &str) -> Option<String> {
+        let mut tool = serde_json::to_value(self.tools.get(name)?).ok()?;
+        tool.as_object_mut()?.remove("params");
+        Some(digest(&(&self.tools_dir, tool)))
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]

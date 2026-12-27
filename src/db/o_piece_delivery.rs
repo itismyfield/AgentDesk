@@ -4,8 +4,8 @@ use std::fmt;
 use sqlx::postgres::{PgArguments, PgRow};
 use sqlx::{AssertSqlSafe, PgExecutor, PgPool, Postgres, Row};
 
-use super::super::shadow::{ShadowProvider, UnitKey, UnitKind};
 use super::o_piece_attempts::{self, AttemptResult};
+use crate::domain::unit_identity::{ShadowProvider, UnitKey, UnitKind};
 
 type PgQuery<'q> = sqlx::query::Query<'q, Postgres, PgArguments>;
 

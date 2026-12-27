@@ -5,19 +5,20 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
-use crate::config::PromptManifestRetentionConfig;
-
-static PROMPT_MANIFEST_RETENTION_CONFIG: OnceLock<PromptManifestRetentionConfig> = OnceLock::new();
+static PROMPT_MANIFEST_RETENTION_CAPS: OnceLock<(Option<usize>, Option<usize>)> = OnceLock::new();
 
 pub const PROMPT_MANIFEST_RETENTION_CONFIG_APPLIED_AT: &str = "boot";
 pub const PROMPT_MANIFEST_RETENTION_CONFIG_SOURCE: &str = "agentdesk.yaml boot snapshot";
 
-pub fn install_retention_config(config: PromptManifestRetentionConfig) {
-    let _ = PROMPT_MANIFEST_RETENTION_CONFIG.set(config);
+pub fn install_retention_config(adk_cap: Option<usize>, user_cap: Option<usize>) {
+    let _ = PROMPT_MANIFEST_RETENTION_CAPS.set((adk_cap, user_cap));
 }
 
-pub(super) fn current_retention_config() -> Option<&'static PromptManifestRetentionConfig> {
-    PROMPT_MANIFEST_RETENTION_CONFIG.get()
+pub(super) fn current_retention_caps() -> (Option<usize>, Option<usize>) {
+    PROMPT_MANIFEST_RETENTION_CAPS
+        .get()
+        .copied()
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,17 +43,18 @@ macro_rules! expired_manifest_batch {
 
 pub async fn apply_retention_policy(
     pool: &PgPool,
-    config: &PromptManifestRetentionConfig,
+    enabled: bool,
+    full_content_days: u32,
     dry_run: bool,
 ) -> Result<PromptManifestRetentionReport> {
     let mut report = PromptManifestRetentionReport {
         dry_run,
         ..Default::default()
     };
-    if !config.enabled || config.full_content_days == 0 {
+    if !enabled || full_content_days == 0 {
         return Ok(report);
     }
-    let horizon = horizon_for(config);
+    let horizon = horizon_for(full_content_days);
     report.horizon_at = Some(horizon);
 
     (report.trimmed_full_content, report.deleted_manifests) = if dry_run {
@@ -82,7 +84,7 @@ pub async fn apply_retention_policy(
     Ok(report)
 }
 
-pub(super) fn horizon_for(config: &PromptManifestRetentionConfig) -> DateTime<Utc> {
-    let days = i64::from(config.full_content_days);
+pub(super) fn horizon_for(full_content_days: u32) -> DateTime<Utc> {
+    let days = i64::from(full_content_days);
     Utc::now() - chrono::Duration::days(days)
 }

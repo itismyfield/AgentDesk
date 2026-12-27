@@ -186,7 +186,8 @@ fn job_table(retention: crate::config::PromptManifestRetentionConfig) -> Vec<Mai
 }
 
 async fn recover_discord_audit(pool: PgPool) -> anyhow::Result<()> {
-    let published = crate::db::discord_audit::publish_pending(&pool, None).await;
+    let published =
+        crate::db::discord_audit::publish_pending(crate::config::runtime_root, &pool, None).await;
     crate::services::imsg_reply::audit_receipts::flush_originless(&pool).await;
     published.map_err(Into::into)
 }
@@ -199,9 +200,14 @@ async fn prompt_manifest_retention(
         tracing::debug!("skipping prompt_manifest_retention (disabled by config)");
         return Ok(());
     }
-    let report = crate::db::prompt_manifests::apply_retention_policy(&pool, &config, false)
-        .await
-        .map_err(|error| anyhow::anyhow!("prompt_manifest_retention failed: {error}"))?;
+    let report = crate::db::prompt_manifests::apply_retention_policy(
+        &pool,
+        config.enabled,
+        config.full_content_days,
+        false,
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!("prompt_manifest_retention failed: {error}"))?;
     if report.trimmed_full_content > 0 || report.deleted_manifests > 0 {
         tracing::info!(
             trimmed = report.trimmed_full_content,
