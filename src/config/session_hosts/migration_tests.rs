@@ -230,6 +230,19 @@ fn on_core(host: &str) -> BootSessionHosts {
 }
 
 #[tokio::test]
+async fn first_assignment_admits_a_session_already_on_that_core() {
+    let new = fixture();
+    let mut old = fixture();
+    old.config.herdr_core.channels.clear();
+    old.cores.clear();
+    let store = Store::new(Some(old));
+    let rows = Rows::new(vec![row(located(HostedState::Bound))]);
+    let selected = select(new.clone(), &store, &rows, false).await.into_hosts();
+    assert_eq!(reason(&selected), None);
+    assert_eq!(*selected, new);
+}
+
+#[tokio::test]
 async fn migration_to_from_and_between_session_cores_waits_for_the_live_execution() {
     let (hc, rex) = (fixture(), on_core("rex"));
     assert_eq!(Projection::of(&hc).into_hosts().unwrap(), hc);

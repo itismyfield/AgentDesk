@@ -39,11 +39,14 @@ pub struct HostedLocation {
 
 impl HostedLocation {
     pub fn is_at(&self, endpoint: &ChannelEndpoint) -> bool {
+        self.on_endpoint(endpoint) && self.named_session == endpoint.session_name
+    }
+
+    pub(crate) fn on_endpoint(&self, endpoint: &ChannelEndpoint) -> bool {
         self.host == endpoint.host.as_str()
             && self.execution_node == endpoint.execution_node
             && self.endpoint_config_key == endpoint.key
             && self.socket_addr == endpoint.socket_path.to_string_lossy()
-            && self.named_session == endpoint.session_name
     }
 }
 

@@ -285,8 +285,19 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
                 );
             }
         };
+        let needs_move = |row: &MigrationRow| {
+            let id = &row.channel;
+            if !approved.cores.contains_key(id)
+                && let Some(core) = candidate.cores.get(id)
+                && let HostedRecord::Known(record) = &row.record
+                && let Some(at) = &record.location
+            {
+                return !at.on_endpoint(core);
+            }
+            changes.contains(id)
+        };
         let blocking: Vec<_> = (live.iter())
-            .filter(|row| changes.contains(&row.channel) || runs_on(row, &moved))
+            .filter(|row| needs_move(row) || runs_on(row, &moved))
             .filter(|row| blocks(row))
             .collect();
         if !blocking.is_empty() {
