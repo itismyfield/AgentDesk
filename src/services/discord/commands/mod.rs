@@ -47,6 +47,7 @@ mod model_picker;
 mod model_ui;
 pub(crate) mod node;
 mod receipt;
+pub(super) mod registration;
 mod restart;
 mod session;
 mod session_owner;
