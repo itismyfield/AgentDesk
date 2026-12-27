@@ -2040,20 +2040,22 @@ async fn verified_existing_ingress_holds_before_auth_lookup_cleanup_or_launch() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn verified_preflight_and_archive_fail_before_any_pane_effect_pg() {
-    use crate::services::tui_prompt_dedupe::binding_context::CREATE_FAULT;
+    use crate::services::tui_prompt_dedupe::binding_context::context_path;
     let kind = HostKind::HerdrCore;
     let rig = Rig::start(kind, ProviderKind::Codex, 7_583_811).await;
-    for fault in ["file", "link", "parent"] {
-        let old = CREATE_FAULT.replace(Some(fault));
-        let result = rig.turn();
-        CREATE_FAULT.set(old);
-        assert!(
-            matches!(&result, Err(error) if error.contains(&format!("injected {fault}"))),
-            "{result:?}"
-        );
-        assert_eq!(rig.row().record, HostedRecord::Legacy);
-        assert!(rig.core(kind).world().sessions.is_empty());
-    }
+    rig.answers();
+    let context = context_path("codex", &"0".repeat(32)).unwrap();
+    let contexts = context.parent().unwrap();
+    std::fs::create_dir_all(contexts.parent().unwrap()).unwrap();
+    std::fs::write(contexts, "").unwrap();
+
+    assert!(rig.turn().is_err(), "the launch context cannot be stored");
+    assert_eq!(rig.row().record, HostedRecord::Legacy);
+    assert!(rig.core(kind).world().sessions.is_empty());
+
+    std::fs::remove_file(contexts).unwrap();
+    assert_eq!(rig.turn(), Ok(()));
+    assert_eq!(rig.core(kind).world().sessions.len(), 1);
 }
 
 #[cfg(test)]

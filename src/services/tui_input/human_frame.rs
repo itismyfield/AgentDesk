@@ -1,24 +1,22 @@
-use crate::utils::format::normalize_line_separators;
+use crate::utils::format::{normalize_line_separators, normalize_whitespace};
 
 pub mod history;
 
 pub fn author_name(name: &str, id: impl std::fmt::Display) -> String {
-    let collapsed = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    let base = if collapsed.is_empty() {
+    let base = if name.trim().is_empty() {
         format!("user {id}")
     } else {
-        collapsed
+        name.to_owned()
     };
     let sanitized = base
         .chars()
         .map(|ch| match ch {
-            '\r' | '\n' => ' ',
             '[' | '{' => '(',
             ']' | '}' => ')',
             _ => ch,
         })
         .collect::<String>();
-    sanitized.split_whitespace().collect::<Vec<_>>().join(" ")
+    normalize_whitespace(&sanitized)
 }
 
 pub fn display_name<'a>(
