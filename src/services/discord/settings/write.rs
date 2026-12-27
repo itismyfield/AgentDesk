@@ -404,6 +404,40 @@ mod runtime_settings_tests {
     }
 
     #[test]
+    fn bots_saving_at_the_same_time_keep_each_others_channel_models() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let yaml = crate::runtime_layout::config_file_path(root.path());
+        fs::create_dir_all(yaml.parent().unwrap()).unwrap();
+        fs::write(
+            yaml,
+            "server: {port: 8791}\ndiscord:\n  bots:\n    one: {token: bot-one, provider: claude}\n    two: {token: bot-two, provider: codex}\n",
+        )
+        .unwrap();
+        let bots = ["bot-one", "bot-two"];
+        for round in 0..40 {
+            let model = format!("model-{round}");
+            let start = std::sync::Barrier::new(bots.len());
+            std::thread::scope(|scope| {
+                for token in bots {
+                    let (model, start) = (&model, &start);
+                    scope.spawn(move || {
+                        let mut settings = load_bot_settings(token);
+                        settings
+                            .channel_model_overrides
+                            .insert("42".into(), model.clone());
+                        start.wait();
+                        settings.try_save_bot_settings(token).unwrap();
+                    });
+                }
+            });
+            for token in bots {
+                let saved = load_bot_settings(token);
+                assert_eq!(saved.channel_model_overrides.get("42"), Some(&model));
+            }
+        }
+    }
+
+    #[test]
     fn retired_runtime_keys_leave_model_and_effort_settings_in_force() {
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let yaml = crate::runtime_layout::config_file_path(root.path());
