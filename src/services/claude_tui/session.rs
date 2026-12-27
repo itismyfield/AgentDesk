@@ -104,46 +104,35 @@ pub fn persist_claude_continuation_session(
     Ok(changed)
 }
 
-fn uuid_after(content: &str, marker: &str) -> Vec<String> {
-    let mut remainder = content;
-    let mut values = Vec::new();
-    while let Some(index) = remainder.find(marker) {
-        remainder = &remainder[index + marker.len()..];
-        remainder = remainder.strip_prefix('\'').unwrap_or(remainder);
-        let value = &remainder[..remainder
-            .find(|character: char| !(character.is_ascii_hexdigit() || character == '-'))
-            .unwrap_or(remainder.len())];
-        if uuid::Uuid::parse_str(value).is_ok() && !values.iter().any(|existing| existing == value)
-        {
-            values.push(value.to_string());
-        }
-        remainder = &remainder[value.len()..];
-    }
-    values
-}
-
 fn single_artifact_session_id(
     label: &str,
     content: &str,
     markers: &[&str],
 ) -> Result<String, String> {
-    let mut values = Vec::new();
-    for marker in markers {
-        for value in uuid_after(content, marker) {
-            if !values.contains(&value) {
-                values.push(value);
+    let mut session_id = None;
+    for &marker in markers {
+        let mut remainder = content;
+        while let Some((_, after)) = remainder.split_once(marker) {
+            let after = after.strip_prefix('\'').unwrap_or(after);
+            let end = after
+                .find(|character: char| !(character.is_ascii_hexdigit() || character == '-'))
+                .unwrap_or(after.len());
+            let value = &after[..end];
+            remainder = &after[end..];
+            if uuid::Uuid::parse_str(value).is_err() {
+                continue;
             }
+            if session_id.is_some_and(|known| known != value) {
+                return Err(format!(
+                    "{label} contains multiple Claude session selectors"
+                ));
+            }
+            session_id = Some(value);
         }
     }
-    match values.as_slice() {
-        [value] => Ok(value.clone()),
-        [] => Err(format!(
-            "{label} contains no generated Claude session selector"
-        )),
-        _ => Err(format!(
-            "{label} contains multiple Claude session selectors"
-        )),
-    }
+    session_id
+        .map(str::to_owned)
+        .ok_or_else(|| format!("{label} contains no generated Claude session selector"))
 }
 
 pub(crate) fn atomic_replace_preserving_permissions(path: &Path, data: &str) -> Result<(), String> {
@@ -170,23 +159,14 @@ pub(crate) fn atomic_replace_preserving_permissions(path: &Path, data: &str) -> 
             .map_err(|error| format!("sync {}: {error}", temp_path.display()))?;
         fs::set_permissions(&temp_path, permissions)
             .map_err(|error| format!("chmod {}: {error}", temp_path.display()))?;
-        replace_existing_file(&temp_path, path)
+        #[cfg(not(unix))]
+        fs::remove_file(path).map_err(|error| format!("remove {}: {error}", path.display()))?;
+        fs::rename(&temp_path, path).map_err(|error| format!("replace {}: {error}", path.display()))
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temp_path);
     }
     result
-}
-
-#[cfg(unix)]
-fn replace_existing_file(temp_path: &Path, path: &Path) -> Result<(), String> {
-    fs::rename(temp_path, path).map_err(|error| format!("replace {}: {error}", path.display()))
-}
-
-#[cfg(not(unix))]
-fn replace_existing_file(temp_path: &Path, path: &Path) -> Result<(), String> {
-    fs::remove_file(path).map_err(|error| format!("remove {}: {error}", path.display()))?;
-    fs::rename(temp_path, path).map_err(|error| format!("replace {}: {error}", path.display()))
 }
 
 fn persist_claude_continuation_session_files(

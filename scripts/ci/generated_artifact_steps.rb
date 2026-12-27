@@ -1,7 +1,7 @@
 # Exact workflow settings for the generated reports published by contracts jobs.
 module GeneratedArtifactSteps
   DIRECTORY = "target/generated-contracts"
-  REPORTS = {"statechart-index" => "statechart index", "user-feature-map" => "user feature map"}.freeze
+  REPORTS = {"user-feature-map" => "user feature map"}.freeze
   LANDING_CHECK = {
     "name" => "Check landed user feature map",
     "run" => "python3 scripts/generate_user_feature_map.py --validate --base-ref HEAD",

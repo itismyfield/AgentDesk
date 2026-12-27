@@ -1,2 +1,0 @@
-key: 690-input-single-path-herdr-idle-meta
-| `input-single-path` Claude idle compaction and resume metadata (#8214, #8512) | `984d802d9f`, `4fd27898eb` | A permission marker can hide a closed turn. Before #8691 the owner kept the input forever. Later a verified pane accepted it as Busy. | A closed reply, measured duration or quiet Stop can prove Idle across session metadata. [Resume chart](input-single-path/herdr-idle-meta.resume.chart.mmd). [Report](input-single-path/herdr-idle-meta.report.md). |

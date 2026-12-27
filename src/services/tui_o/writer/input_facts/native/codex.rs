@@ -40,6 +40,10 @@ fn digest(parts: &Value) -> Option<String> {
 }
 
 impl Rollout {
+    pub(super) fn idle_at(&self, through: u64) -> bool {
+        through > 0 && self.closed_through == through && self.open.is_none()
+    }
+
     pub(super) fn read(
         &mut self,
         binding: &SourceBinding,

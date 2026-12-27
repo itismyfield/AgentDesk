@@ -10,10 +10,6 @@ duplicate/scope, three-way and sorted-order checks for these files.
 | `scripts/ci/rust_test_relocations.txt` | Source binary and test ID, with unique destination IDs per binary |
 | `scripts/ci/test_wait_allowlist.txt` | Repository-relative path |
 
-The guard also checks the three-way result for the configs registered under
-`docs/statecharts/expected/`. It validates and compares the merged cfg, module
-and rule sets using the TLC checker's expectation reader.
-
 In `scripts/ci`, put Rust test moves in the `rust_test_relocations`
 subdirectory, one six-field row per `.txt` file. Use the lowercase SHA-256 of the UTF-8 string
 `<base binary> <base test ID>` (one space, no newline) as the filename stem.

@@ -122,7 +122,6 @@ fn change(row: &str, queue: &mut Vec<Intervention>) {
 #[test]
 fn checked_purge_refuses_any_change_after_the_capture() {
     rooted(async {
-        let mut rows = 0;
         for (index, row) in CHANGES.into_iter().enumerate() {
             let channel = ChannelId::new(6_772_401 + index as u64);
             let registry = ChannelMailboxRegistry::default();
@@ -192,8 +191,6 @@ fn checked_purge_refuses_any_change_after_the_capture() {
                     "{row}: the change stays"
                 );
             }
-            rows += 1;
         }
-        assert_eq!(rows, CHANGES.len());
     });
 }
