@@ -1921,10 +1921,29 @@ async fn wake_notice_keeps_one_thread_card_or_the_existing_text_pg() {
     let store = store(&pool);
     insert_boot_agent(&pool).await;
     let many = "first\n".to_owned() + &"item\n".repeat(12);
-    for (full, output) in [(true, many.as_str()), (false, "private"), (true, "")] {
+    for (full, output, display) in [
+        (true, many.as_str(), Some("밀린 결정 확인")),
+        (true, many.as_str(), None),
+        (false, "private", None),
+        (true, "", None),
+    ] {
         let dir = tempfile::tempdir().unwrap();
-        let (loader, _) =
+        let (loader, id) =
             attach_command_watch(&store, dir.path(), RoutineExecutionMode::Thread, full).await;
+        if let Some(name) = display {
+            store
+                .patch_routine(
+                    &id,
+                    RoutinePatch {
+                        name: Some(name.into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let expected = display.unwrap_or("watch");
         std::fs::write(dir.path().join("detected"), output).unwrap();
         let mock = input_discord(None).await;
         let bot = InputBotHttp::new(mock.http.clone());
@@ -1935,6 +1954,16 @@ async fn wake_notice_keeps_one_thread_card_or_the_existing_text_pg() {
         assert!(posted_messages(&mock, PARENT).is_empty());
         let messages = posted_messages(&mock, FIRST_THREAD);
         assert_eq!(messages.len(), 1);
+        let path = format!("POST /api/v10/channels/{PARENT}/threads ");
+        let requests = mock.requests_for(PARENT);
+        let thread = requests
+            .iter()
+            .find_map(|request| request.strip_prefix(&path))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(thread).unwrap()["name"],
+            expected
+        );
         let post = &messages[0];
         if full && !output.is_empty() {
             let text = post["components"][0]["components"][0]["content"]
@@ -1942,7 +1971,7 @@ async fn wake_notice_keeps_one_thread_card_or_the_existing_text_pg() {
                 .unwrap();
             assert_eq!(
                 text,
-                format!("**watch**\nfirst\n{}외 5건", "item\n".repeat(7))
+                format!("**{expected}**\nfirst\n{}외 5건", "item\n".repeat(7))
             );
         } else {
             let body = post["content"].as_str().unwrap();
