@@ -41,6 +41,18 @@ pub(super) struct QueuedInputs {
     removed: usize,
 }
 
+impl super::InputFacts {
+    pub fn compact_end(&self, from: u64) -> Option<&'static str> {
+        let closed = self.last_closed_range.map(|((start, _), _)| start) >= Some(from);
+        match self.last_close_aborted {
+            _ if self.compacted >= Some(from) && (closed || self.local) => Some("압축을 마쳤어요."),
+            _ if !closed => None,
+            Some(true) => Some("압축이 취소됐어요."),
+            _ => Some("압축하지 못했어요."),
+        }
+    }
+}
+
 impl QueuedInputs {
     pub(super) fn owed(&self) -> usize {
         let waiting = self
