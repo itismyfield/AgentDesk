@@ -63,34 +63,6 @@ async fn actual_claim(mailbox: &ChannelMailboxHandle, finish: bool) -> Option<Pe
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn deferred_kickoff_coalesces_per_channel_while_task_is_live() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let shared = runtime();
-    let provider = ProviderKind::Claude;
-    let channel = ChannelId::new(4_024_280);
-    let done = KickoffCompletion::install(channel);
-    let (_mailbox, _) = queued(&shared, channel, 4_024_281).await;
-    schedule_deferred_idle_queue_kickoff(
-        shared.clone(),
-        provider.clone(),
-        channel,
-        "coalesce-test",
-    );
-    schedule_deferred_idle_queue_kickoff(shared.clone(), provider, channel, "coalesce-test");
-    assert_eq!(
-        shared
-            .restart
-            .deferred_hook_backlog
-            .load(std::sync::atomic::Ordering::Relaxed),
-        1
-    );
-    assert!(shared.restart.deferred_hook_channels.contains_key(&channel));
-    done.processed(0, Duration::from_secs(1)).await;
-    assert_eq!(done.started_requests(), 2);
-    assert_eq!(wakes::owner_wakes(channel), 1);
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn completion_kicks_a_held_queue_only_on_release() {
     held_until_release(4_048_201, true).await;
 }

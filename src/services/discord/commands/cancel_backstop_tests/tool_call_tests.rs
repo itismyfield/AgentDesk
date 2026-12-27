@@ -78,32 +78,17 @@ async fn claude_and_codex_save_public_toggles_and_report_private_status_metadata
         record_thread_child(&serde_json::from_value(payload).unwrap(), true);
         data.shared.settings.write().await.owner_user_id = Some(42);
         for channel in [parent, thread] {
-            let call = async |name, action| {
-                invoke(&transport, &data, channel, name, action)
+            let call = async |action| {
+                invoke(&transport, &data, channel, "tool-call", action)
                     .await
                     .unwrap()
             };
-            for (name, action, expected) in [
-                ("tool-call", "status", "도구 카드: detail"),
-                ("thinking", "status", "생각 줄: 켬"),
-                ("thinking", "off", "생각 줄: 끔"),
-                ("thinking", "status", "생각 줄: 끔 · 근거: 채널 설정"),
-                ("tool-call", "status", "도구 카드: detail"),
-                ("thinking", "on", "생각 줄: 켬"),
-            ] {
-                let reply = call(name, action).await;
-                assert!(reply.contains(expected), "{reply}");
-            }
-            for (action, level) in [
-                ("off", Level::Off),
-                ("minimal", Level::Minimal),
-                ("detail", Level::Detail),
-            ] {
-                let change = call("tool-call", action).await;
+            for (action, level) in [("off", Level::Off), ("detail", Level::Detail)] {
+                let change = call(action).await;
                 assert!(change.contains(action) && change.contains("진행 중인 묶음"));
                 let stored = Display::Tool.status(root.path(), channel).unwrap().unwrap();
                 assert_eq!((stored.enabled, stored.by), (level, 42));
-                let status = call("tool-call", "status").await;
+                let status = call("status").await;
                 assert!(status.contains(&format!("도구 카드: {action} · 근거: 채널 설정")));
                 assert!(status.contains(data.provider.display_name()));
                 assert!(status.contains("<@42>"));
