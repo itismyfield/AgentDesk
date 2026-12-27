@@ -1,10 +1,10 @@
-# 명령봇 음성 왕복 실험
+# 명령봇 음성 왕복과 로컬 듣기 실험
 
-Refs #9448. Rust 서버와 별개로 실행하는 Node 프로세스다. 기본값은 꺼짐이다. 음성 파일을 만들지 않고 STT, LLM, TTS를 호출하지 않는다.
+Refs #9448. Rust 서버와 별개로 실행하는 Node 프로세스다. 기본값은 꺼짐이다. 왕복 명령은 음성 파일을 만들지 않고 STT, LLM, TTS를 호출하지 않는다. 듣기 실험은 별도로 실행한다.
 
 ## 설치와 오프라인 시험
 
-`sidecars/voice`에서 Node 24.17.0 이상을 쓴다. 저장소 루트의 Node 버전과 다르다. `npm ci --ignore-scripts --no-audit --no-fund`로 잠금 파일을 설치한다. `npm test`는 타입을 검사하고 가짜 Gateway와 실제 Opus 코덱을 사용한다. Discord 연결이나 자격 증명이 필요 없다.
+`sidecars/voice`에서 Node 24.17.0 이상을 쓴다. 이 요구 조건은 이 패키지의 개발판에 해당한다. 루트의 `.nvmrc`는 22.22.0이며 음성 라이브러리 정식판 0.19.2의 요구 조건은 22.12 이상이다. `npm ci --ignore-scripts --no-audit --no-fund`로 잠금 파일을 설치한다. `npm test`는 타입을 검사하고 가짜 Gateway와 실제 Opus 코덱을 사용한다. Discord 연결이나 자격 증명이 필요 없다.
 
 사람이 먼저 입장했을 때의 수신 문제([discord.js #11653](https://github.com/discordjs/discord.js/issues/11653)) 때문에 `@discordjs/voice`를 `1.0.0-dev.1798070534-0dd570ad2`로 고정했다. `@snazzah/davey`는 `0.2.1`, `@evan/opus`는 `1.0.3`이다.
 
@@ -36,3 +36,39 @@ VOICE_ENABLED=1 npm --silent run roundtrip
 - 발화 신호가 있는 사용자별로 6초 동안 디코딩이 멈추면 음성 연결을 끊고 본인의 퇴장 확인 뒤 새로 입장한다. 무음 종료 패킷으로 기한을 연장하지 않는다. 같은 명령 Gateway를 유지하며 한 통화에서 최대 세 번 복구한다. 이후 다시 막히면 오류를 집계하고 종료한다.
 - `src/events.ts`의 `VoiceCall`과 `VoiceEvent`가 후속 조각의 경계다. `startVoice`의 수신 콜백은 연결 세대별로 `joined`, `frame`, `speechEnd`, `sent`, `playbackStopped`, `left`, `reconnecting`, `error`를 전달한다. 프레임에는 `generation`, `userId`, 16 kHz 모노 signed PCM16LE 버퍼 `pcm16`이 있다. 이벤트 원문은 기록하지 않는다.
 - `play`는 현재 세대의 한 발화만 받아 48 kHz 스테레오 Opus를 20 ms 단위로 보낸다. [Discord 음성 전송 규약](https://docs.discord.com/developers/topics/voice-connections)에 따라 정상 재생 끝에 무음 다섯 프레임을 붙인다. `stopPlayback`은 재생을 중단하고 `leave`는 연결을 정리한다.
+
+## 듣기 설정과 데이터 경계
+
+입장 전에 기존 참여자에게, 도중에 합류하면 그 사람에게도 다음 내용을 알리고 동의를 받은 뒤에만 듣기를 켠다. 이 실험에는 참여자 고지나 보관 기한 집행을 자동화한 통화 관리자가 없다.
+
+> 말한 내용은 이 기기에서 받아써 글로 기록합니다. 등록된 주인의 지시만 분류·답변·음성 합성 서비스에 글로 보낼 수 있습니다. 음성 원본은 저장하지 않습니다. 30일 보관은 음성 전용 기록에만 적용됩니다. 작업 요청은 연결된 글 채널에도 게시되고 세션 기록에는 90일, 보관본까지 포함하면 총 180일 남습니다.
+
+글 채널에는 그 채널의 보관 정책이 적용된다. 세션 기록은 [기존 보관 정책](../../docs/storage-retention.md)의 `session_transcripts`를 따른다. 통합 전에는 외부 전송을 끈다. 주인 퇴장 후 봇만 남으면 즉시 퇴장하고, 요금표에 없는 모델은 시작을 거부하며, 비정상 종료 때 미결제 예약은 다음 시작 시 새 예약 전에 전액 비용으로 확정하는 규칙은 통화·비용 관리 조각에서 검증한다. 기본 한도는 통화 60분, 월 20달러다. 모든 조각을 합쳐 실험비 10달러에 닿으면 멈춘다. 듣기 실험은 유료 키가 필요 없다.
+
+### 통화 연결 계약
+
+`listen(ownerId, hooks)`가 반환한 함수를 `startVoice`의 이벤트 수신자로 쓴다. `joined`에서 두 Python 프로세스를 시작하고 1초짜리 무음으로 예열한다. 모델 파일·전사 서버가 없거나 예열에 실패하면 작업 입력을 내지 않는다. `left`, 재연결, 치명적 오류 때 프로세스와 미확정 발화를 정리한다. 다른 세대 이벤트는 무시한다.
+
+- 프레임별 RMS가 300을 넘으면 발화로 본다. `playing()`에서 재생 문장을 먼저 얻고 `speech(userId)`로 로컬 재생 중단을 알린다. 마지막 음성부터 300ms를 기다린다. 패킷이 끊겨도 동작하며 `speechEnd`만으로 확정하지 않는다. 30초 분량을 넘긴 발화는 잘라 실행하지 않고 버린다.
+- [Smart Turn 추론 규약](https://github.com/pipecat-ai/smart-turn/blob/main/inference.py)에 맞춰 마지막 8초를 왼쪽부터 0으로 채워 CPU에서 읽는다. 종료 확률이 0.5를 넘으면 확정한다. 미완성은 2초간 이어 말하기를 기다린 뒤 버린다. 말이 이어지면 기존 PCM에 붙이고 이전 전사와 분류 결과를 무효화한다.
+- `record(turn)`은 로컬 전용이다. 비주인은 여기서 끝낸다. 재생 문장과 겹친 전사는 공백과 문장 부호를 제외한 부분 일치 또는 편집 거리 20% 이내이면 기록 전 버린다. 전사에 신뢰도가 없거나 0.8 미만이면 주인에게만 `clarify`를 보낸다. 같은 요청에 한 번만 되묻는 정책은 요청 전달 단계가 맡는다. 이 임계값은 실험 초깃값이다.
+- `classify(text)`는 주인의 유효한 전사만 받아 분류값을 반환한다. 말끝과 분류가 모두 확정된 뒤 `accept(turn, intent)`에서만 문구 재생이나 요청 전달을 시작한다. `turn`에는 연결 세대, 화자, 발화 번호, 본문, 전사 신뢰도가 있다. 오류는 `failed()`에서 본문 없이 집계한다.
+
+### 맥미니에서 측정
+
+`sidecars/voice`에서 실행한다. 모델과 음성은 WSL에 받지 않는다. Python 환경에는 `models/requirements.txt`의 패키지가 미리 있어야 한다. 부족한 의존성은 설치하지 말고 보고한다. 허용된 [Smart Turn](https://huggingface.co/pipecat-ai/smart-turn-v3)의 `smart-turn-v3.2-cpu.onnx` 절대 경로를 `VOICE_SMART_TURN`에, [FLEURS](https://huggingface.co/datasets/google/fleurs)의 `data/ko_kr` 경로를 `FLEURS_KO`에 지정한다. 그 아래 `test.tsv`와 `audio/test.tar.gz`만 읽는다.
+
+기존 Transcribe 2.0의 **격리된 시험용** 주소를 `VOICE_TRANSCRIBE_URL`에 설정한다. 현재 클라이언트가 가정한 계약은 `http://127.0.0.1:<port>/<path>`로 `audio/wav` 본문을 POST하고 HTTP 200과 JSON의 `text`, 선택적 숫자 `confidence`(0~1)를 받는 것이다. 실제 서버의 요청 형식과 대조한 뒤 측정한다. 프록시와 리디렉션을 사용하지 않는다. WAV는 메모리에서만 만든다. 서버와 전사 라이브러리도 성공·실패·중단 시 임시 WAV를 만드는지 시험 환경에서 파일 생성 기록으로 확인하고, 원본이 디스크에 쓰이면 통화 시험을 중단한다.
+
+```sh
+python3 -m unittest discover -s tests -p test_endpoint.py
+HF_HUB_OFFLINE=1 python3 -m bench.listen "$FLEURS_KO" --limit 100 --task 검색 --task 분석
+HF_HUB_OFFLINE=1 python3 -m bench.listen "$FLEURS_KO" --queue
+```
+
+- 첫 명령은 로컬 모의 서버만 사용한다. 기본 측정은 예열을 제외하고 16kHz 모노 PCM16LE를 입력한다. 같은 순서와 표본 수를 유지한다. 출력에는 원문을 포함하지 않는다. `cer`는 공백·문장 부호를 제외한 문자 편집 거리 합을 정답 문자 수로 나눈 값이다. `number_errors/numbers`는 숫자열이 달라진 문장 비율, `task_errors/tasks`는 지정한 작업명별 출현 횟수가 달라진 문장 비율이다. 분모가 0이면 미측정으로 표시한다. 실제 작업명이 있는 표본으로 `--task`를 반복 지정한다.
+- `early`는 문장 절반에서 멈춘 모의 쉼의 조기 종료율, `pause_ends/pauses`는 실제 300ms 이상 내부 쉼의 종료 판정률, `missed`는 문장 끝 누락률이다. `asr_ms`와 `end_ms`는 각각 전사 왕복과 300ms를 포함한 판정 지연의 p50·p95다. 두 지연은 실제 통화에서 겹친다.
+- `--queue`는 5초 이내 표본의 단독 왕복과 같은 소리를 5분으로 반복한 녹음 제출 직후의 왕복을 잰다. `extra_ms`는 두 값의 차이이며 서버 내부 대기 시간의 추정치다. 반복 측정에서 통화 지연에 영향을 줄 때만 별도 우선순위 변경을 검토한다.
+- [Qwen3-ASR-0.6B](https://github.com/QwenLM/Qwen3-ASR#streaming-inference) 비교는 같은 입력을 쓰는 실험용 스크립트를 저장소 밖에서만 실행한다. 공식 스트리밍 백엔드가 이미 준비된 경우에 한해 `VOICE_QWEN`에 승인된 로컬 모델 디렉터리를, `QWEN_EXPERIMENT`에 실험 스크립트 경로를 지정하고 `PYTHONPATH=. HF_HUB_OFFLINE=1 python3 "$QWEN_EXPERIMENT" "$FLEURS_KO" --limit 100 --task 검색 --task 분석`을 실행한다. 후보는 동시에 적재하지 않는다. 결과는 최종 CER와 처리 시간, 첫 부분 전사 계산 시간으로 구분한다.
+
+**실험 전 판정 기준**으로 한국어 문장 100개 이상에서 `early`가 5%를 넘거나, 통합 실기에서 실제 마지막 발화부터 실제 답변의 첫 소리가 들릴 때까지 p95가 5초를 넘으면 실시간 음성 API로 전환한다. 시간벌기 문구는 제외하고 말끝 확정·첫 문장 생성·합성·재생을 별도로 잰다. 실제 답변 시간이나 표본이 부족하면 통과로 처리하지 않는다. 전환 전에는 음성 자체의 외부 전송을 새로 고지하고 동의를 받는다.
