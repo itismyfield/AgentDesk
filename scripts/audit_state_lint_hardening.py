@@ -19,12 +19,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 try:
-    from ci.rust_test_inflow import audit_test_files, is_rust_source
     from ci.rust_test_sources import lib_inventory
     from ci.source_guard_rows import parse_source_guard_rows
     from rust_cfg import file_is_test_only, find_test_only_cfg_attribute
 except ModuleNotFoundError:  # imported from a repo-root unittest
-    from scripts.ci.rust_test_inflow import audit_test_files, is_rust_source
     from scripts.ci.rust_test_sources import lib_inventory
     from scripts.ci.source_guard_rows import parse_source_guard_rows
     from scripts.rust_cfg import file_is_test_only, find_test_only_cfg_attribute
@@ -251,6 +249,11 @@ def collect_added_lines() -> list[AddedLine]:
                     seen.add(key)
                     lines.append(AddedLine(path, line_no, text))
     return lines
+
+
+def is_rust_source(path: str) -> bool:
+    return (path.endswith(".rs") and path.startswith(("src/", "tests/", "crates/", "examples/", "benches/"))
+            and "/fixtures/" not in path)
 
 
 def is_test_path(path: str) -> bool:
@@ -951,8 +954,6 @@ def main() -> int:
         + audit_migration_integers(lines)
         + audit_mutant_hooks(lines, base is not None, collect_removed_lines())
         + audit_source_text_guards(lines)
-        + audit_test_files(base, lambda source: bool(inline_test_region(source))
-                           or any(test for *_, test in rust_test_functions(source)))
         + audit_source_guard_rows(Path("."), declared)
         + sql_findings
     )

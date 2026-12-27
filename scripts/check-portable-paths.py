@@ -61,7 +61,6 @@ PRIVATE_REPO = re.compile(r"(?<![\w.-])itismyfield/(?!AgentDesk(?:\.git)?(?![\w.
 REPO_DEFAULT = re.compile(r"--repo\b|github\.com|(?:repo|repository).{0,25}(?:=|:)|\$\{[^}]*:-", re.I)
 VAULT_REFERENCE = re.compile(r"\bop://[\w.-]+/[\w.-]+/", re.I)
 LITERAL_CREDENTIAL = re.compile(r"\b(?:gh[pousr]_|github_pat_|sk-)[A-Za-z0-9_-]{16,}\b|\b(?:tskey-[A-Za-z0-9_-]{10,}|(?:AIza|mfa\.)[A-Za-z0-9_-]{30,})\b", re.I)
-PIN_LEDGER = re.compile(r"scripts/test_only_module_skip_pin\.d/(?:mac-book-7353|mac-mini-(?:6871|7272|7339|7353|8127|8464)|win-wsl-8705)-[a-z0-9_]+\.txt")
 FIXTURE_HOME_NAMES = frozenset(("alice", "config.toml", "elsewhere", "fake", "fakeuser", "operator", "private", "remote", "space_head", "u", "x", "xdg"))
 FIXTURE_HOST_NAMES = frozenset(("mac-book", "mac-book-endpoint", "mac-book-release", "mac-mini", "mac-mini-endpoint", "mac-mini-release", "macbook", "win-desktop", "win-wsl"))
 FIXTURE_NETWORK_HOSTS = frozenset((
@@ -168,7 +167,7 @@ def portable_rules(path: str, line: str, fixture: bool) -> set[str]:
 
 def path_rules(path: str) -> set[str]:
     hits = portable_rules(path, path, False)
-    if HOST_ALIAS.search(path) and not PIN_LEDGER.fullmatch(path):
+    if HOST_ALIAS.search(path):
         hits.add("private-host")
     if VAULT_LAYOUT.search(path):
         hits.add("private-vault-fallback")

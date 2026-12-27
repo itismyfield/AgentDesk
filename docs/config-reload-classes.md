@@ -138,9 +138,9 @@ seconds with content comparison, independently of native filesystem notification
 | `routines.hot_reload` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
 | `routines.stale_paused_alert_secs` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
 | `routines.stale_paused_alert_ttl_secs` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
-| `routines.failure_pause_auto_resume_secs` | restart | `src/server/routes/routines/handlers.rs` run_routine_now (AppState.config) |
+| `routines.failure_pause_auto_resume_secs` | restart | `src/services/routines/requests.rs` Routines::run_claimed (AppState.config) |
 | `routines.startup_grace_secs` | live | `src/server/routine_runtime.rs` routine_runtime_loop (after_startup_grace with per-tick value) |
-| `routines.max_consecutive_failures` | restart | `src/server/routes/routines/handlers.rs` run_routine_now (AppState.config) |
+| `routines.max_consecutive_failures` | restart | `src/server/routes/routines/helpers.rs` log_run (AppState.config) |
 | `onboarding.guild_id` | restart | `src/server/routes/agents.rs` agent_dispatched_sessions (effective_guild_id) |
 | `onboarding.default_categories` | live | `src/services/onboarding/channel.rs` apply_runtime_config_defaults (current() -> OnboardingConfig::resolve_category) |
 | `onboarding.provider_suffix_map` | live | `src/services/provider/runtime.rs` ProviderRuntimeExt::from_channel_suffix (current()) |

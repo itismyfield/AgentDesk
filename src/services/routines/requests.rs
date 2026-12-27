@@ -1,0 +1,855 @@
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::Arc;
+
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use chrono::{DateTime, Days, Duration, NaiveDate, NaiveTime, Utc};
+use rand::{RngCore, rngs::OsRng};
+use serde::{Deserialize, Deserializer};
+use serde_json::{Value, json};
+
+use super::discord_port::RoutineBotHttpPort;
+use super::execution_mode::{
+    DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT, ExecutionProjection, PROMPT, RoutineExecutionMode,
+    definition_for_create, definition_for_patch, is_definition_constraint_violation,
+};
+use super::loader::RoutineScriptLoader;
+use super::provider_choice::{AgentProviderChannels, ProviderChoice, ProviderRouteError};
+use super::run_diagnostics::{self, RunEntryPath};
+use super::runtime::{RoutineRunOutcome, execute_claimed_script_run};
+use super::store::{
+    ClaimedRoutineRun, HookClaim, NewRoutine, RoutineLifecycle, RoutineMetrics, RoutinePatch,
+    RoutineRecord, RoutineRequester, RoutineRunDayCounts, RoutineRunRecord, RoutineRunSearchRecord,
+    RoutineStore, RunPlacement, hook_token_hash, is_resume_routine_requires_next_due_at,
+    source_message_channel, validate_routine_schedule,
+};
+use super::{builtin_check, script_refs};
+use crate::config::RoutinesConfig;
+use crate::services::session_forwarding::AuditCaller;
+
+type RequestResult<T> = Result<T, RoutineRequestError>;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttachRoutineBody {
+    pub hook: Option<bool>,
+    pub agent_id: Option<String>,
+    pub script_ref: Option<String>,
+    pub prompt: Option<String>,
+    pub provider: Option<String>,
+    #[serde(default, deserialize_with = "optional_line")]
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "optional_line")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub is_test: bool,
+    pub schedule: Option<String>,
+    pub next_due_at: Option<DateTime<Utc>>,
+    pub checkpoint: Option<Value>,
+    pub discord_thread_id: Option<String>,
+    pub source_message_url: Option<String>,
+    pub execution_mode: Option<String>,
+    pub runner: Option<Value>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    post_prompt: Option<Option<bool>>,
+    pub check_input: Option<Value>,
+    pub requester_channel_id: Option<String>,
+    pub wake_on_check: Option<bool>,
+    pub one_shot: Option<bool>,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PatchRoutineBody {
+    #[serde(default, deserialize_with = "required_name")]
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "description_patch")]
+    pub description: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    pub is_test: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    schedule: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    next_due_at: Option<Option<DateTime<Utc>>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    checkpoint: Option<Option<Value>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    discord_thread_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    source_message_url: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    execution_mode: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    runner: Option<Option<Value>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    agent_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    post_prompt: Option<Option<bool>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ResumeRoutineBody {
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    next_due_at: Option<Option<DateTime<Utc>>>,
+}
+
+fn deserialize_patch_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+fn optional_line<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let value = Option::<String>::deserialize(d)?;
+    let line = value.as_deref().unwrap_or_default().trim();
+    if line.contains(['\r', '\n', '\u{2028}', '\u{2029}']) {
+        return Err(serde::de::Error::custom("한 줄로 입력해 주세요."));
+    }
+    Ok((!line.is_empty()).then(|| line.to_owned()))
+}
+
+fn required_name<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let name = optional_line(d)?;
+    if name.is_none() {
+        return Err(serde::de::Error::custom("이름을 입력해 주세요."));
+    }
+    Ok(name)
+}
+
+fn description_patch<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    optional_line(d).map(Some)
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub enum RoutineRequestError {
+    Invalid(String),
+    BadRequest(String),
+    Conflict(String),
+    Database(String),
+    Missing(String),
+    LoaderTask(String),
+    ScriptRegistry(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub enum AttachRequestError<E> {
+    Definition(#[from] RoutineRequestError),
+    Requester(E),
+}
+
+pub fn definition_failure(error: anyhow::Error) -> RoutineRequestError {
+    if is_definition_constraint_violation(&error) {
+        return RoutineRequestError::Conflict(error.to_string());
+    }
+    error.into()
+}
+
+impl From<anyhow::Error> for RoutineRequestError {
+    fn from(error: anyhow::Error) -> Self {
+        if is_resume_routine_requires_next_due_at(&error) {
+            return Self::Conflict(error.to_string());
+        }
+        Self::Database(error.to_string())
+    }
+}
+
+fn invalid(message: impl ToString) -> RoutineRequestError {
+    RoutineRequestError::Invalid(message.to_string())
+}
+
+fn missing_routine(status: &str, routine_id: &str) -> RoutineRequestError {
+    RoutineRequestError::Missing(format!("{status}routine {routine_id} not found"))
+}
+
+fn validate_source_message(url: Option<&str>, requester: &RoutineRequester) -> RequestResult<()> {
+    if let Some(url) = url {
+        let channel = source_message_channel(url).map_err(invalid)?;
+        if requester
+            .channel_id
+            .as_deref()
+            .is_some_and(|id| id != channel)
+        {
+            return Err(invalid(
+                "source_message_url must match the requester channel",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn fallback_name(script_ref: &str) -> String {
+    std::path::Path::new(script_ref)
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string()
+}
+
+fn normalize_script_ref(script_ref: &str) -> RequestResult<String> {
+    script_refs::normalize_script_ref(script_ref)
+        .ok_or_else(|| RoutineRequestError::BadRequest("script_ref is required".into()))
+}
+
+fn validate_schedule_request(schedule: Option<&str>) -> RequestResult<()> {
+    let Some(schedule) = schedule else {
+        return Ok(());
+    };
+    validate_routine_schedule(schedule)
+        .map_err(|error| RoutineRequestError::BadRequest(error.to_string()))
+}
+
+async fn validate_agent_id_request(
+    pool: &sqlx::PgPool,
+    agent_id: Option<&str>,
+) -> RequestResult<Option<String>> {
+    let Some(agent_id) = agent_id.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    match crate::db::agents::resolve_existing_agent_id_with_pg(pool, agent_id).await {
+        Some(existing) => Ok(Some(existing)),
+        None => Err(RoutineRequestError::BadRequest(format!(
+            "routine agent_id references unknown agent '{agent_id}'"
+        ))),
+    }
+}
+
+fn issue_hook_token() -> String {
+    let mut secret = [0u8; 32];
+    OsRng.fill_bytes(&mut secret);
+    URL_SAFE_NO_PAD.encode(secret)
+}
+
+fn validate_post_prompt(value: Option<Option<bool>>) -> RequestResult<()> {
+    if value == Some(None) {
+        return Err(invalid("post_prompt cannot be cleared"));
+    }
+    Ok(())
+}
+
+fn kst_day_start(date: NaiveDate) -> DateTime<Utc> {
+    date.and_time(NaiveTime::MIN).and_utc() - Duration::hours(9)
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+struct PublicRoutineRecord {
+    id: String,
+    agent_id: Option<String>,
+    script_ref: Option<String>,
+    name: String,
+    description: Option<String>,
+    script_description: Option<String>,
+    is_test: bool,
+    schedule_timezone: String,
+    status: String,
+    schedule: Option<String>,
+    next_due_at: Option<DateTime<Utc>>,
+    last_run_at: Option<DateTime<Utc>>,
+    last_result: Option<String>,
+    checkpoint: Option<Value>,
+    discord_thread_id: Option<String>,
+    in_flight_run_id: Option<String>,
+    pause_reason: Option<String>,
+    post_prompt: bool,
+    source_message_url: Option<String>,
+    wake_on_check: bool,
+    one_shot: bool,
+    expires_at: Option<DateTime<Utc>>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub struct RoutineListItem {
+    #[serde(flatten)]
+    routine: PublicRoutineRecord,
+    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
+    #[serde(flatten)]
+    execution: Option<ExecutionProjection>,
+    last_run: Option<RoutineRunRecord>,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub struct RoutineRunArchive {
+    timezone: &'static str,
+    from: NaiveDate,
+    to: NaiveDate,
+    days: Vec<RoutineRunDayCounts>,
+    date: Option<NaiveDate>,
+    limit: i64,
+    runs: Vec<RoutineRunSearchRecord>,
+}
+
+pub enum HookRun {
+    Finished(Box<RoutineRunOutcome>),
+    Duplicate,
+    Busy,
+    NotFound,
+}
+
+pub struct Routines<'a> {
+    store: RoutineStore,
+    config: &'a RoutinesConfig,
+    bot_http: Option<&'a dyn RoutineBotHttpPort>,
+    node: Option<&'a str>,
+}
+
+impl<'a> Routines<'a> {
+    pub fn new(
+        pool: Arc<sqlx::PgPool>,
+        config: &'a RoutinesConfig,
+        bot_http: Option<&'a dyn RoutineBotHttpPort>,
+        node: Option<&'a str>,
+    ) -> Self {
+        Self {
+            store: RoutineStore::new_with_timezone_and_checkpoint_limit(
+                pool,
+                config.default_timezone.clone(),
+                config.max_checkpoint_bytes,
+            ),
+            config,
+            bot_http,
+            node,
+        }
+    }
+
+    pub fn store(&self) -> &RoutineStore {
+        &self.store
+    }
+
+    pub async fn list(
+        &self,
+        agent_id: Option<&str>,
+        status: Option<&str>,
+    ) -> RequestResult<Vec<RoutineListItem>> {
+        let routines = self.store.list_routines(agent_id, status).await?;
+        let ids: Vec<String> = routines.iter().map(|routine| routine.id.clone()).collect();
+        let mut last_runs: HashMap<String, RoutineRunRecord> = self
+            .store
+            .latest_runs(&ids)
+            .await?
+            .into_iter()
+            .map(|run| (run.routine_id.clone(), run))
+            .collect();
+        let mut executions = self.store.load_execution_definitions(&ids).await?;
+        let loader = self.shared_scripts();
+        Ok(routines
+            .into_iter()
+            .map(|routine| RoutineListItem {
+                last_run: last_runs.remove(&routine.id),
+                execution: executions.remove(&routine.id).map(|row| row.projection()),
+                routine: self.public_record(loader.as_ref(), routine),
+            })
+            .collect())
+    }
+
+    pub async fn view(&self, routine: RoutineRecord) -> RequestResult<Value> {
+        let execution = self
+            .store
+            .load_execution_definitions(std::slice::from_ref(&routine.id))
+            .await?
+            .remove(&routine.id)
+            .map(|row| row.projection());
+        let mut view = json!(self.public_record(self.shared_scripts().as_ref(), routine));
+        if let (Some(object), Some(execution)) = (view.as_object_mut(), execution)
+            && let Value::Object(fields) = json!(execution)
+        {
+            object.extend(fields);
+        }
+        Ok(view)
+    }
+
+    fn shared_scripts(&self) -> Option<RoutineScriptLoader> {
+        RoutineScriptLoader::new_shared(&self.config.script_dirs()).ok()
+    }
+
+    fn public_record(
+        &self,
+        loader: Option<&RoutineScriptLoader>,
+        routine: RoutineRecord,
+    ) -> PublicRoutineRecord {
+        PublicRoutineRecord {
+            id: routine.id,
+            agent_id: routine.agent_id,
+            script_description: loader
+                .and_then(|loader| script_description(loader, routine.script_ref.as_deref()?)),
+            description: routine.description,
+            is_test: routine.is_test,
+            schedule_timezone: self.config.default_timezone.clone(),
+            script_ref: routine.script_ref,
+            name: routine.name,
+            status: routine.status,
+            schedule: routine.schedule,
+            next_due_at: routine.next_due_at,
+            last_run_at: routine.last_run_at,
+            last_result: routine.last_result,
+            checkpoint: routine.checkpoint,
+            discord_thread_id: routine.discord_thread_id,
+            in_flight_run_id: routine.in_flight_run_id,
+            pause_reason: routine.pause_reason,
+            post_prompt: routine.post_prompt,
+            source_message_url: routine.source_message_url,
+            wake_on_check: routine.wake_on_check,
+            one_shot: routine.one_shot,
+            expires_at: routine.expires_at,
+            created_at: routine.created_at,
+            updated_at: routine.updated_at,
+        }
+    }
+
+    pub async fn metrics(
+        &self,
+        agent_id: Option<&str>,
+        since: Option<DateTime<Utc>>,
+    ) -> RequestResult<RoutineMetrics> {
+        Ok(self.store.metrics(agent_id, since).await?)
+    }
+
+    pub async fn archive(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+        date: Option<NaiveDate>,
+        limit: i64,
+    ) -> RequestResult<RoutineRunArchive> {
+        let mut counts: HashMap<_, _> = self
+            .store
+            .run_day_counts(kst_day_start(from), kst_day_start(to + Days::new(1)))
+            .await?
+            .into_iter()
+            .map(|day| (day.date, day))
+            .collect();
+        let days = from
+            .iter_days()
+            .take_while(|day| *day <= to)
+            .map(|date| {
+                counts.remove(&date).unwrap_or(RoutineRunDayCounts {
+                    date,
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let runs = match date {
+            Some(date) => {
+                self.store
+                    .runs_started_between(
+                        kst_day_start(date),
+                        kst_day_start(date + Days::new(1)),
+                        limit,
+                    )
+                    .await?
+            }
+            None => Vec::new(),
+        };
+        Ok(RoutineRunArchive {
+            timezone: "Asia/Seoul",
+            from,
+            to,
+            days,
+            date,
+            limit,
+            runs,
+        })
+    }
+
+    pub async fn runs(&self, routine_id: &str, limit: i64) -> RequestResult<Vec<RoutineRunRecord>> {
+        self.store
+            .get_routine(routine_id)
+            .await?
+            .ok_or_else(|| missing_routine("", routine_id))?;
+        Ok(self.store.list_runs(routine_id, limit).await?)
+    }
+
+    pub async fn watch_receipt(
+        &self,
+        run: &str,
+        bot_http: &dyn RoutineBotHttpPort,
+    ) -> RequestResult<bool> {
+        Ok(self.store.local_watch_receipt(run, bot_http).await?)
+    }
+
+    pub async fn attach<E, F>(
+        &self,
+        mut body: AttachRoutineBody,
+        resolve_requester: impl FnOnce(String, String) -> F + Send,
+    ) -> Result<(RoutineRecord, Option<String>), AttachRequestError<E>>
+    where
+        F: Future<Output = Result<RoutineRequester, E>> + Send,
+    {
+        validate_post_prompt(body.post_prompt)?;
+        let prompt = body.prompt.take();
+        let mut choice = ProviderChoice {
+            provider: body.provider.take(),
+            model: None,
+        };
+        if let Some(prompt) = &prompt {
+            if body.script_ref.is_some()
+                || body.runner.is_some()
+                || body.check_input.is_some()
+                || body.wake_on_check.is_some()
+                || body.hook.is_some()
+            {
+                return Err(invalid("prompt cannot be combined with script_ref, runner, check_input, wake_on_check or hook").into());
+            }
+            if body
+                .agent_id
+                .as_deref()
+                .is_none_or(|id| id.trim().is_empty())
+                || (body.schedule.is_none() && body.next_due_at.is_none())
+            {
+                return Err(invalid("prompt requires agent_id and schedule or next_due_at").into());
+            }
+            if body.schedule.is_none() {
+                body.one_shot = Some(true);
+            }
+            body.script_ref = Some(PROMPT.into());
+            body.execution_mode.get_or_insert_with(|| "channel".into());
+            body.name.get_or_insert_with(|| {
+                prompt
+                    .trim()
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(80)
+                    .collect()
+            });
+            body.check_input = Some(json!({"prompt": prompt}));
+        }
+        let script_ref = body
+            .script_ref
+            .as_deref()
+            .map(normalize_script_ref)
+            .transpose()?;
+        if prompt.is_none() && script_ref.as_deref() == Some(PROMPT) {
+            return Err(invalid("use prompt instead of script_ref: builtin/prompt").into());
+        }
+        validate_schedule_request(body.schedule.as_deref())?;
+        let agent_id =
+            validate_agent_id_request(self.store.pool(), body.agent_id.as_deref()).await?;
+        if choice.provider.is_some() || prompt.is_some() {
+            let agent = agent_id
+                .as_deref()
+                .ok_or_else(|| invalid("provider requires agent_id"))?;
+            let channels = AgentProviderChannels::load(self.store.pool(), agent)
+                .await
+                .map_err(|error| match error {
+                    ProviderRouteError::Database(_) => {
+                        RoutineRequestError::from(anyhow::Error::from(error))
+                    }
+                    _ => invalid(error),
+                })?;
+            let route = channels.route(agent, &choice).map_err(invalid)?;
+            if crate::config::channel_snowflake(&route.channel).is_none() {
+                return Err(invalid(format!(
+                    "agent {agent} has no valid {} channel for this routine",
+                    route.provider.as_str()
+                ))
+                .into());
+            }
+            if choice.provider.is_some() {
+                choice.provider = Some(route.provider.as_str().into());
+            }
+        }
+        let execution = definition_for_create(
+            body.execution_mode.as_deref(),
+            body.runner.as_ref(),
+            None,
+            script_ref.as_deref(),
+        )
+        .map_err(invalid)?;
+        let requester = match body.requester_channel_id.as_deref() {
+            Some(channel) => {
+                let agent = agent_id
+                    .as_deref()
+                    .ok_or_else(|| invalid("requester_channel_id requires agent_id"))?;
+                resolve_requester(agent.to_owned(), channel.to_owned())
+                    .await
+                    .map_err(AttachRequestError::Requester)?
+            }
+            None => RoutineRequester::default(),
+        };
+        validate_source_message(body.source_message_url.as_deref(), &requester)?;
+        let mut lifecycle = RoutineLifecycle {
+            requester,
+            check_state: None,
+            wake_on_check: body.wake_on_check.unwrap_or(false),
+            one_shot: body.one_shot.unwrap_or(false),
+            expires_at: body.expires_at,
+        };
+        if (lifecycle.wake_on_check || lifecycle.one_shot)
+            && (agent_id.is_none()
+                || execution
+                    .as_ref()
+                    .is_some_and(|definition| definition.mode == RoutineExecutionMode::Script))
+        {
+            return Err(invalid("a wake routine requires a channel or thread agent").into());
+        }
+        if lifecycle.wake_on_check && (script_ref.is_none() || body.hook == Some(true)) {
+            return Err(
+                invalid("wake_on_check requires a scheduled script_ref and no webhook").into(),
+            );
+        }
+        lifecycle.check_state = builtin_check::prepare(
+            script_ref.as_deref().unwrap_or_default(),
+            body.check_input,
+            lifecycle.wake_on_check,
+            lifecycle.one_shot,
+        )
+        .await
+        .map_err(invalid)?;
+        let name = body
+            .name
+            .unwrap_or_else(|| fallback_name(script_ref.as_deref().unwrap_or_default()));
+        let token = body.hook.filter(|hook| *hook).map(|_| issue_hook_token());
+        let token_hash = token.as_deref().map(hook_token_hash);
+        let routine = self
+            .store
+            .attach_routine_with_choice(
+                NewRoutine {
+                    agent_id,
+                    description: body.description,
+                    is_test: body.is_test,
+                    fallback_agent_id: None,
+                    max_retries: None,
+                    script_ref,
+                    name,
+                    status: None,
+                    execution_strategy: "fresh".into(),
+                    schedule: body.schedule,
+                    next_due_at: body.next_due_at,
+                    checkpoint: body.checkpoint,
+                    discord_thread_id: body.discord_thread_id,
+                    timeout_secs: None,
+                    post_prompt: body.post_prompt.flatten(),
+                    source_message_url: body.source_message_url,
+                },
+                execution.as_ref(),
+                DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT,
+                &choice,
+                token_hash.as_deref(),
+                lifecycle,
+            )
+            .await
+            .map_err(definition_failure)?;
+        Ok((routine, token))
+    }
+
+    pub async fn patch(&self, routine_id: String, body: PatchRoutineBody) -> RequestResult<Value> {
+        validate_post_prompt(body.post_prompt)?;
+        if let Some(Some(schedule)) = body.schedule.as_ref() {
+            validate_schedule_request(Some(schedule))?;
+        }
+        if let Some(Some(url)) = &body.source_message_url {
+            let requester = self
+                .store
+                .requester(&routine_id)
+                .await?
+                .ok_or_else(|| missing_routine("", &routine_id))?;
+            validate_source_message(Some(url), &requester)?;
+        }
+        let agent_id = match body.agent_id.as_ref() {
+            Some(None) => return Err(invalid("agent_id cannot be cleared")),
+            Some(Some(agent_id)) => {
+                validate_agent_id_request(self.store.pool(), Some(agent_id)).await?
+            }
+            None => None,
+        };
+        let current = self
+            .store
+            .load_execution_definitions(std::slice::from_ref(&routine_id))
+            .await?
+            .remove(&routine_id)
+            .ok_or_else(|| missing_routine("", &routine_id))?;
+        let execution_definition = definition_for_patch(
+            body.execution_mode.as_ref().map(|value| value.as_deref()),
+            body.runner.as_ref().map(Option::as_ref),
+            None,
+            &current,
+        )
+        .map_err(invalid)?;
+        let patch = RoutinePatch {
+            execution_definition,
+            agent_id,
+            post_prompt: body.post_prompt.flatten(),
+            source_message_url: body.source_message_url,
+            name: body.name,
+            description: body.description,
+            is_test: body.is_test,
+            schedule: body.schedule,
+            next_due_at: body.next_due_at,
+            checkpoint: body.checkpoint,
+            discord_thread_id: body.discord_thread_id,
+            ..Default::default()
+        };
+        let routine = self
+            .store
+            .patch_routine(&routine_id, patch)
+            .await
+            .map_err(definition_failure)?
+            .ok_or_else(|| missing_routine("", &routine_id))?;
+        self.view(routine).await
+    }
+
+    pub async fn pause(&self, routine_id: &str) -> RequestResult<()> {
+        if !self.store.pause_routine(routine_id).await? {
+            return Err(missing_routine("enabled ", routine_id));
+        }
+        Ok(())
+    }
+
+    pub async fn resume(&self, routine_id: &str, body: ResumeRoutineBody) -> RequestResult<()> {
+        if !self
+            .store
+            .resume_routine(routine_id, body.next_due_at)
+            .await
+            .map_err(definition_failure)?
+        {
+            return Err(missing_routine("paused ", routine_id));
+        }
+        Ok(())
+    }
+
+    pub async fn detach(&self, routine_id: &str) -> RequestResult<()> {
+        if !self.store.detach_routine(routine_id).await? {
+            return Err(RoutineRequestError::Conflict(format!(
+                "routine {routine_id} is missing, already detached, or currently running"
+            )));
+        }
+        Ok(())
+    }
+
+    pub async fn run_now_placement(&self, routine_id: &str) -> RequestResult<RunPlacement> {
+        let placement = self
+            .store
+            .run_placement(routine_id, None)
+            .await?
+            .ok_or_else(|| missing_routine("", routine_id))?;
+        if placement.wake_on_check {
+            return Err(RoutineRequestError::Conflict(
+                "wake_on_check runs only on its scheduled execution node".into(),
+            ));
+        }
+        Ok(placement)
+    }
+
+    pub async fn hook_placement(
+        &self,
+        routine_id: &str,
+        token: &str,
+    ) -> RequestResult<Option<RunPlacement>> {
+        Ok(self.store.run_placement(routine_id, Some(token)).await?)
+    }
+
+    pub async fn run_now(
+        &self,
+        routine_id: &str,
+        placement: &RunPlacement,
+        caller: AuditCaller,
+    ) -> RequestResult<RoutineRunOutcome> {
+        let loader = self.load_scripts().await?;
+        let claimed = self
+            .store
+            .claim_placed_run_now(routine_id, placement, Some(caller))
+            .await?
+            .ok_or_else(|| {
+                RoutineRequestError::Conflict(format!(
+                    "routine {routine_id} is not enabled or already running"
+                ))
+            })?;
+        self.run_claimed(&loader, claimed, RunEntryPath::Manual, None)
+            .await
+    }
+
+    pub async fn run_hook(
+        &self,
+        routine_id: &str,
+        token: &str,
+        key: &str,
+        placement: &RunPlacement,
+        trigger: Value,
+    ) -> RequestResult<HookRun> {
+        let claimed = match self
+            .store
+            .claim_hook_run(routine_id, token, key, placement)
+            .await?
+        {
+            HookClaim::NotFound => return Ok(HookRun::NotFound),
+            HookClaim::Duplicate => return Ok(HookRun::Duplicate),
+            HookClaim::Busy => return Ok(HookRun::Busy),
+            HookClaim::Claimed(claimed) => *claimed,
+        };
+        let loader = self.load_scripts().await;
+        if let Err(error) = &loader {
+            self.store
+                .fail_run(&claimed.run_id, &error.to_string(), None, None)
+                .await?;
+        }
+        let outcome = self
+            .run_claimed(&loader?, claimed, RunEntryPath::Hook, Some(trigger))
+            .await?;
+        Ok(HookRun::Finished(Box::new(outcome)))
+    }
+
+    async fn load_scripts(&self) -> RequestResult<RoutineScriptLoader> {
+        let dirs = self.config.script_dirs();
+        tokio::task::spawn_blocking(move || {
+            let loader = RoutineScriptLoader::new_shared(&dirs)?;
+            loader.load_dirs(&dirs)?;
+            Ok::<_, anyhow::Error>(loader)
+        })
+        .await
+        .map_err(|error| {
+            RoutineRequestError::LoaderTask(format!("routine loader task failed: {error}"))
+        })?
+        .map_err(|error| {
+            RoutineRequestError::ScriptRegistry(format!(
+                "routine script registry load failed: {error}"
+            ))
+        })
+    }
+
+    async fn run_claimed(
+        &self,
+        loader: &RoutineScriptLoader,
+        claimed: ClaimedRoutineRun,
+        entry_path: RunEntryPath,
+        hook: Option<Value>,
+    ) -> RequestResult<RoutineRunOutcome> {
+        let store = &self.store;
+        run_diagnostics::started(store, &claimed, entry_path, self.node).await;
+        let run_id = claimed.run_id.clone();
+        let Some(outcome) = execute_claimed_script_run(
+            store,
+            loader,
+            self.bot_http,
+            claimed,
+            self.config.failure_pause_auto_resume_secs > 0,
+            hook,
+        )
+        .await?
+        else {
+            return Err(RoutineRequestError::Conflict(format!(
+                "routine run {run_id} was already closed before outcome capture"
+            )));
+        };
+        run_diagnostics::outcome(store, &outcome).await;
+        Ok(outcome)
+    }
+}
+
+fn script_description(loader: &RoutineScriptLoader, script_ref: &str) -> Option<String> {
+    let key = script_refs::normalize_script_ref(script_ref)?;
+    let script = loader.get_script(&key).ok()??;
+    let text = script.metadata.get("description")?.as_str()?.trim();
+    (!text.contains(['\r', '\n', '\u{2028}', '\u{2029}'])
+        && text.chars().any(|ch| ('가'..='힣').contains(&ch)))
+    .then(|| text.to_string())
+}

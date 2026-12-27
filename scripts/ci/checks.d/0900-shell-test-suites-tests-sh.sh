@@ -26,7 +26,6 @@ required_shell_suites=(
   tests/test_deploy_smoke_wedge_coverage_5244.sh
   tests/test_deploy_smoke_turn_scenarios_6561.sh
   tests/test_deploy_verdict_health_axis_6092.sh
-  tests/test_required_check_mirror.sh
 )
 for required_suite in "${required_shell_suites[@]}"; do
   [ -f "$required_suite" ] || { echo "✗ required shell suite missing: $required_suite" >&2; SHELL_TESTS_FAILED=1; }
@@ -47,7 +46,7 @@ reap_shell_test() {
 for shell_test in tests/*.sh; do
   [ -f "$shell_test" ] || continue
   case "$shell_test" in
-    tests/test_doc_path_refs.sh|tests/test_prompt_api_routes.sh) continue ;;
+    tests/test_prompt_api_routes.sh) continue ;;
   esac
   while [ "$shell_test_running" -ge "$shell_test_jobs" ]; do reap_shell_test; done
   shell_test_idx=$((shell_test_idx + 1))

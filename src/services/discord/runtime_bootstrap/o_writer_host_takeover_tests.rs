@@ -179,7 +179,7 @@ fn reserve_as(provider: &str, channels: &[u64]) -> test_override::ChannelsGuard 
 }
 
 fn candidate(channel: u64) -> Candidate {
-    let candidate = test_override::with_channels(|boot| boot?.candidate(channel).cloned());
+    let candidate = test_override::with_channels(|boot| boot?.output_candidate_for_test(channel));
     candidate.unwrap()
 }
 

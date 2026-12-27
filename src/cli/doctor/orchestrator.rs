@@ -475,6 +475,13 @@ struct HealthSnapshot {
     base: String,
     body: Option<Value>,
     error: Option<String>,
+    failure: Option<HealthFailure>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum HealthFailure {
+    RemoteBlocked,
+    Status(u16),
 }
 
 fn dcserver_log_hint() -> String {
@@ -1077,6 +1084,7 @@ mod profile_filter_tests {
                 }]
             })),
             error: None,
+            failure: None,
         };
 
         let checks = check_mailbox_consistency(&snapshot);

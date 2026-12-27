@@ -197,7 +197,7 @@ async fn codex_policy_hidden_source_never_seals_an_empty_binding_prefix() {
     for during_fence in [false, true] {
         let f = Fixture::new();
         let candidate =
-            test_override::with_channels(|boot| boot.unwrap().candidate(CHANNEL).unwrap().clone());
+            test_override::with_channels(|boot| boot?.output_candidate_for_test(CHANNEL)).unwrap();
         let mut source = bound(1, source_id_for("s1", &f.path).unwrap());
         source.provider = ShadowProvider::Codex;
         let mut rejected = audit(1);
@@ -276,7 +276,7 @@ async fn late_adopt_rotated_closed_sources_commit_at_eof() {
     for newest in [2, 3] {
         let f = Fixture::new();
         let candidate =
-            test_override::with_channels(|boot| boot.unwrap().candidate(CHANNEL).unwrap().clone());
+            test_override::with_channels(|boot| boot?.output_candidate_for_test(CHANNEL)).unwrap();
         f.io.base.busy.store(true, Ordering::SeqCst);
         append(&f.path, &[row("old", "old answer"), closed()].concat());
         let mut events = vec![bound(1, source_id_for("s1", &f.path).unwrap())];
@@ -363,7 +363,7 @@ async fn late_eof_final_and_held_refusals_stop_before_retry_wait() {
     for held in [true, false] {
         let f = Fixture::new();
         let candidate =
-            test_override::with_channels(|boot| boot.unwrap().candidate(CHANNEL).unwrap().clone());
+            test_override::with_channels(|boot| boot?.output_candidate_for_test(CHANNEL)).unwrap();
         append(&f.path, &[row("old", "old answer"), closed()].concat());
         let mut first = bound(1, source_id_for("s1", &f.path).unwrap());
         let era = root(&f.harness).join(STORE_DIR_NAME).join(ERA_FILE);

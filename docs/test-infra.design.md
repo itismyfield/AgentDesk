@@ -410,11 +410,7 @@ fixture/known-gap/retired는 별도 수치다. 선언 coverage는 실행 PASS와
 `scripts/generate_user_feature_map.py --validate`는 입력 계약을 검사한다.
 착지에서 `--write`로 Markdown을 갱신하고, `--check`로 게시할 바이트를 비교한다.
 수기 행의 계약/적용 조합과 시나리오 claim이 어긋나면 문서 검사 실패다. feature·축·필수 단언 감축은 위 base-diff 사유 검사와 리뷰를 함께 거친다.
-CI 진입점은 `scripts/ci-script-checks.sh` contracts와 `scripts/ci/script_check_inputs.py:23`의 입력 선택이다.
-외부 prepush는 guards의 한 줄 Python audit/unittest만 추출하므로 contracts 등록만으로 static에 걸렸다고 하지 않는다.
-guards의 `"$PYTHON" -m unittest tests.test_user_feature_map_static`는 실제 생성기의 `--output-dir`로 별도 JSON을 만들고 검사한다.
-contracts는 매번 입력을 검증하고 CI에서는 변화량을 기록한다. 관련 입력이 바뀌거나 변경 목록을 확보하지 못하면 회귀 시험도 실행한다.
-base는 CI의 `TEST_LANE_BASELINE_REF`/`GFP_BASE_SHA`로 명시 전달하고, 로컬 static은 검증 가능한 origin/main base를 사용한다. base 부재·조회 실패를 초기 지도0/PASS로 축약하지 않는다.
+base는 명시 전달하고, 로컬 static은 검증 가능한 origin/main base를 사용한다. base 부재·조회 실패를 초기 지도0/PASS로 축약하지 않는다.
 base commit이 유효하나 rows가 아직 없는 **최초 도입**은 명시 bootstrap으로 처리한다. 이때도 §3.1 전체 기능 행이 존재하고 비어 있지 않아야 하며, commit 조회 오류와 구별한다.
 감축 사유는 제거된 feature/tuple/qualifier/assertion의 안정 key에 대응시켜 base의 옛 사유로 새 감축을 허용하지 않는다.
 생성 JSON은 schema_version·applicable·covered·missing·unsupported·by_feature와 source hash를 담는다.
