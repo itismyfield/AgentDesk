@@ -40,22 +40,17 @@ pub use replay::{
     TranscriptMetadata, TranscriptSource, Transport, TurnLease,
 };
 
-#[cfg(test)]
-use crate::services::tui_o::ownership::OwnershipGate;
-#[cfg(test)]
-use replay::{Progress, Replay};
-#[cfg(test)]
-use std::num::NonZeroU64;
-
 #[cfg(all(test, unix))]
 mod agy_delivery_tests;
 
 #[cfg(all(test, unix))]
 pub(crate) mod recovery_tests {
     use super::*;
+    use crate::services::tui_o::ownership::OwnershipGate;
     pub(crate) use agy_delivery_tests::{
         Delivery, Settled, Wire, check_timer_settlement, contents,
     };
+    use std::num::NonZeroU64;
 
     pub(crate) fn share(wire: &Wire) -> Wire {
         live::LatePort::late_port(wire)

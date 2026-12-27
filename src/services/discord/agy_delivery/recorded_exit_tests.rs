@@ -1,9 +1,21 @@
+use super::replay::Replay;
 use super::*;
+use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 use crate::services::tui_o::{store::agy_delivery::survey, writer::DeliveryLease};
 use std::io::Write;
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use uuid::Uuid;
+
+impl Replay<'_> {
+    pub(super) fn confirmed_bytes(&self) -> usize {
+        let end = self.journal.state().receipts.len();
+        self.plan.body[..end]
+            .last()
+            .map_or(0, |piece| piece.source.end)
+    }
+}
 
 fn lease() -> TurnLease {
     TurnLease {

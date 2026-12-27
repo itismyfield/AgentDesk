@@ -156,11 +156,6 @@ impl Plan {
         }
     }
 
-    #[cfg(all(test, unix))]
-    pub(crate) fn derive(seal: Seal, output_origin: Option<&Origin>) -> Result<Self, &'static str> {
-        Self::record(seal, output_origin, None, None)
-    }
-
     pub(crate) fn record(
         seal: Seal,
         output_origin: Option<&Origin>,

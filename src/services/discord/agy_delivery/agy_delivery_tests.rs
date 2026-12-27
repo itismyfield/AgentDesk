@@ -1,16 +1,19 @@
 use std::cell::{Cell, RefCell};
 use std::io;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::plan::{Seal, Terminal};
-use super::replay::clear_post_alarm;
+use super::replay::{Progress, Replay, clear_post_alarm};
 use super::*;
 use crate::db::session_transcripts::SessionTranscriptEvent;
 use crate::domain::message_split::DISCORD_MSG_LIMIT;
 use crate::domain::provider_error::FailureCause;
+use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::tui_o::alarm::UnconfirmedPost;
+use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::repost::io::probe::evidence::SECOND_PASS_AFTER;
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 use crate::services::tui_o::store::agy_delivery::{Attempt, Journal, Stage, State};
@@ -22,6 +25,45 @@ use crate::test_support::wait::{WAIT_CAP, await_within};
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 use uuid::Uuid;
+
+impl<'a> Replay<'a> {
+    fn open(
+        store: &'a mut ChannelStore,
+        gate: &'a OwnershipGate,
+        epoch: u64,
+        lease: TurnLease,
+        plan: &'a Plan,
+    ) -> Result<Self, Error> {
+        Self::open_journal(store, gate, epoch, plan, Some(lease))
+    }
+
+    fn recover(
+        store: &'a mut ChannelStore,
+        gate: &'a OwnershipGate,
+        epoch: u64,
+        plan: &'a Plan,
+    ) -> Result<Self, Error> {
+        Self::open_journal(store, gate, epoch, plan, None)
+    }
+
+    fn open_journal(
+        store: &'a mut ChannelStore,
+        gate: &'a OwnershipGate,
+        epoch: u64,
+        plan: &'a Plan,
+        lease: Option<TurnLease>,
+    ) -> Result<Self, Error> {
+        Self::under_gate(gate, epoch, plan, || {
+            Journal::open(store, plan.stamp(), lease)
+        })
+    }
+}
+
+impl Plan {
+    fn derive(seal: Seal, output_origin: Option<&Origin>) -> Result<Self, &'static str> {
+        Self::record(seal, output_origin, None, None)
+    }
+}
 
 const fn id(value: u64) -> NonZeroU64 {
     NonZeroU64::new(value).unwrap()
@@ -4513,8 +4555,8 @@ mod pending {
     ) {
         use super::*;
         let mismatch = case == 6;
+        use crate::services::agy_acp::ToolPolicy;
         use crate::services::agy_acp::relay::{Prefix, launch::serve, retire_quiet};
-        use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
         let channel = owner.channel_id.parse::<u64>().unwrap();
         let gate = match case {
             1 => crate::services::tui_o::ownership::gate("antigravity"),
@@ -4629,7 +4671,7 @@ IFS= read -r stop
                              selector: Option<String>,
                              reattach: bool,
                              budget: Duration| {
-            let request = ProviderTurnRequest::for_discord_turn(
+            let request = for_discord_turn(
                 (ProviderKind::Antigravity, Some(channel)),
                 if selector.is_some() {
                     "followup"

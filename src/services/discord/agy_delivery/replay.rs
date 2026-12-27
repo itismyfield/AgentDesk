@@ -18,8 +18,6 @@ use crate::services::tui_o::repost::io::probe::evidence::{
 use crate::services::tui_o::repost::io::probe::matcher::{AttributionSnapshot, ObservedMessage};
 use crate::services::tui_o::repost::io::probe::{ProbeRead, ProbeSession, Progress as Pass};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
-#[cfg(all(test, unix))]
-use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::StoreError;
 use crate::services::tui_o::store::agy_delivery::{
     Attempt, HistoryFloor, Journal, Receipt, Recorded, Stage, State, TurnKey,
@@ -289,40 +287,6 @@ pub(crate) struct Replay<'a> {
 }
 
 impl<'a> Replay<'a> {
-    #[cfg(all(test, unix))]
-    pub(crate) fn open(
-        store: &'a mut ChannelStore,
-        gate: &'a OwnershipGate,
-        epoch: u64,
-        lease: TurnLease,
-        plan: &'a Plan,
-    ) -> Result<Self, Error> {
-        Self::open_journal(store, gate, epoch, plan, Some(lease))
-    }
-
-    #[cfg(all(test, unix))]
-    pub(crate) fn recover(
-        store: &'a mut ChannelStore,
-        gate: &'a OwnershipGate,
-        epoch: u64,
-        plan: &'a Plan,
-    ) -> Result<Self, Error> {
-        Self::open_journal(store, gate, epoch, plan, None)
-    }
-
-    #[cfg(all(test, unix))]
-    fn open_journal(
-        store: &'a mut ChannelStore,
-        gate: &'a OwnershipGate,
-        epoch: u64,
-        plan: &'a Plan,
-        lease: Option<TurnLease>,
-    ) -> Result<Self, Error> {
-        Self::under_gate(gate, epoch, plan, || {
-            Journal::open(store, plan.stamp(), lease)
-        })
-    }
-
     pub(super) fn recover_recorded(
         root: &std::path::Path,
         gate: &'a OwnershipGate,
@@ -334,7 +298,7 @@ impl<'a> Replay<'a> {
         })
     }
 
-    fn under_gate(
+    pub(super) fn under_gate(
         gate: &'a OwnershipGate,
         epoch: u64,
         plan: &'a Plan,
@@ -351,14 +315,6 @@ impl<'a> Replay<'a> {
             plan,
             journal,
         })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn confirmed_bytes(&self) -> usize {
-        let end = self.journal.state().receipts.len();
-        self.plan.body[..end]
-            .last()
-            .map_or(0, |piece| piece.source.end)
     }
 
     pub(crate) async fn advance(

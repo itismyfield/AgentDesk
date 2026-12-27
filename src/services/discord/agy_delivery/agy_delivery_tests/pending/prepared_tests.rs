@@ -164,7 +164,7 @@ struct Rig {
 
 impl Rig {
     fn request(&self, prompt: &str) -> ProviderTurnRequest {
-        ProviderTurnRequest::for_discord_turn(
+        for_discord_turn(
             (self.dialect.provider(), Some(self.channel)),
             prompt.into(),
             None,
