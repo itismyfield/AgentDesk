@@ -38,10 +38,9 @@ impl HealthRegistry {
             .filter(|id| *id != 0)
             .ok_or("invalid selector channel")?;
         let channel = ChannelId::new(id);
-        let mut candidates =
-            super::runtime_resolve::collect_provider_runtimes(self, provider.as_str()).await;
+        let mut candidates = self.all_shared_for_provider(&provider).await;
         if let Some(token) = row.token.as_deref().filter(|token| !token.is_empty()) {
-            candidates.retain(|(_, shared)| shared.token_hash == token);
+            candidates.retain(|shared| shared.token_hash == token);
         }
         let (shared, _) =
             super::runtime_resolve::select_direct_channel_shared(&candidates, channel, &provider)

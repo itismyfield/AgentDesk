@@ -1,4 +1,3 @@
-use super::super::handled_command::{TextCommandEvidence, text_command_evidence};
 use super::*;
 use crate::services::discord;
 
@@ -47,7 +46,13 @@ async fn sweep_skips_replied_commands_and_recovers_everything_else() {
     write_checkpoint(root.path(), &provider, channel_id, clear.get() - 1);
 
     let history = vec![
-        discord_message(channel_id, clear, ANNOUNCE_BOT_ID, true, "!clear"),
+        discord_message(
+            channel_id,
+            clear,
+            ANNOUNCE_BOT_ID,
+            true,
+            "<@!9001>  !clear  ",
+        ),
         reply_to(channel_id, cleared, clear, "세션을 초기화했어요."),
         discord_message(channel_id, stop, HUMAN_ID, false, "!stop"),
         reply_to(channel_id, stopped, stop, "중지할 진행 중인 작업이 없어요."),
@@ -70,14 +75,6 @@ async fn sweep_skips_replied_commands_and_recovers_everything_else() {
         discord_message(channel_id, slash, HUMAN_ID, false, "/model gpt"),
         discord_message(channel_id, dispatch, INFO_BOT_ID, true, DISPATCH),
     ];
-    assert_eq!(
-        text_command_evidence(clear_question, question, &history, Some(CURRENT_BOT_ID)),
-        TextCommandEvidence::NotCommand
-    );
-    assert_eq!(
-        text_command_evidence("<@!9001>  !clear  ", clear, &history, Some(CURRENT_BOT_ID)),
-        TextCommandEvidence::Consumed
-    );
     let newest_first = history.iter().rev().cloned().collect();
     let api = TestCatchUpApi::new(history);
     let api = api

@@ -453,12 +453,9 @@ pub(super) async fn run_bot_acquire_gateway_lease(
     match shared.pg_pool.as_ref() {
         Some(pool) => {
             let diagnostics = &shared.restart.gateway_lease_diagnostics;
-            diagnostics.context(
-                pool,
-                "startup",
-                provider.as_str(),
-                discord_gateway_lock_id(token_hash),
-            );
+            let key = discord_gateway_lock_id(token_hash);
+            let context = |stage| diagnostics.context(pool, stage, provider.as_str(), key);
+            context("startup");
             let available = gateway_execution_available(pool, token_hash, provider).await;
             let preference = if available {
                 gateway_preference().await
@@ -477,41 +474,28 @@ pub(super) async fn run_bot_acquire_gateway_lease(
                     )
                     .await
                 }
-                (true, Some(pref)) => {
-                    match yield_to_preferred_gateway(pool, token_hash, pref, provider, shared).await
-                    {
-                        YieldEnd::RestartPending => Ok(GatewayLeaseAttempt::Held),
-                        YieldEnd::Acquire
-                            if gateway_execution_available(pool, token_hash, provider).await =>
-                        {
-                            diagnostics.context(
-                                pool,
-                                "startup",
-                                provider.as_str(),
-                                discord_gateway_lock_id(token_hash),
-                            );
-                            try_acquire_observing_handback(
-                                pool,
-                                token_hash,
-                                provider,
-                                handback_breaker,
-                                diagnostics,
-                            )
-                            .await
-                            .map(GatewayLeaseAttempt::from_lease)
-                        }
-                        YieldEnd::Acquire => Ok(GatewayLeaseAttempt::Held),
-                    }
+                (true, Some(pref))
+                    if yield_to_preferred_gateway(pool, token_hash, pref, provider, shared)
+                        .await
+                        == YieldEnd::RestartPending
+                        || !gateway_execution_available(pool, token_hash, provider).await =>
+                {
+                    Ok(GatewayLeaseAttempt::Held)
                 }
-                (true, None) => try_acquire_observing_handback(
-                    pool,
-                    token_hash,
-                    provider,
-                    handback_breaker,
-                    diagnostics,
-                )
-                .await
-                .map(GatewayLeaseAttempt::from_lease),
+                (true, pref) => {
+                    if pref.is_some() {
+                        context("startup");
+                    }
+                    try_acquire_observing_handback(
+                        pool,
+                        token_hash,
+                        provider,
+                        handback_breaker,
+                        diagnostics,
+                    )
+                    .await
+                    .map(GatewayLeaseAttempt::from_lease)
+                }
             };
             match acquired {
                 Ok(GatewayLeaseAttempt::Acquired(lease)) => {
@@ -533,12 +517,7 @@ pub(super) async fn run_bot_acquire_gateway_lease(
                     GatewayLeaseOutcome::Proceed(Some(lease))
                 }
                 Ok(GatewayLeaseAttempt::Held) => {
-                    diagnostics.context(
-                        pool,
-                        "standby",
-                        provider.as_str(),
-                        discord_gateway_lock_id(token_hash),
-                    );
+                    context("standby");
                     reconcile.arrive(None).await;
                     let ts = chrono::Local::now().format("%H:%M:%S");
                     tracing::info!(

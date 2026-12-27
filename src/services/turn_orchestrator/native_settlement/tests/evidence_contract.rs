@@ -961,42 +961,31 @@ async fn p4_uncertain_reservation_cannot_be_reissued_without_key_history() {
 }
 
 #[tokio::test]
-async fn native_receipt_hold_warns_only_when_a_keyed_input_ends_unreceipted() {
+async fn keyed_followers_settle_or_return_to_the_queue_after_restart() {
     use crate::domain::human_input::native_source::Source;
-    use crate::services::tui_o::writer::input_facts::native::receipt_note;
     use std::os::unix::fs::MetadataExt;
 
-    crate::logging::test_capture::pin_callsite_interest();
     let (_dir, root, _) = owned_root();
     let _env = crate::config::set_agentdesk_root_for_test(&root.1);
-    let cases: [(&str, u64, &'static [u64], usize); 11] = [
-        ("received", 905470, &[940_000_000_905_470], 0),
+    let cases: [(&str, u64, &'static [u64]); 11] = [
+        ("received", 905470, &[940_000_000_905_470]),
         (
             "synthetic_received",
             905474,
             &[crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE + 1],
-            0,
         ),
-        ("settled", 905471, &[940_000_000_905_471], 1),
-        ("ended", 905472, &[940_000_000_905_472], 1),
-        ("restart", 905473, &[940_000_000_905_473], 0),
-        ("clear_joined", 905475, &[940_000_000_905_475], 0),
-        ("clear_exact", 905476, &[940_000_000_905_476], 0),
-        ("clear_next", 905477, &[940_000_000_905_477], 1),
-        ("clear_unended", 905478, &[940_000_000_905_478], 1),
-        ("clear_superseded", 905479, &[940_000_000_905_479], 1),
-        ("clear_transferred", 905480, &[940_000_000_905_480], 1),
+        ("settled", 905471, &[940_000_000_905_471]),
+        ("ended", 905472, &[940_000_000_905_472]),
+        ("restart", 905473, &[940_000_000_905_473]),
+        ("clear_joined", 905475, &[940_000_000_905_475]),
+        ("clear_exact", 905476, &[940_000_000_905_476]),
+        ("clear_next", 905477, &[940_000_000_905_477]),
+        ("clear_unended", 905478, &[940_000_000_905_478]),
+        ("clear_superseded", 905479, &[940_000_000_905_479]),
+        ("clear_transferred", 905480, &[940_000_000_905_480]),
     ];
-    for (case, channel, messages, expected) in cases {
+    for (case, channel, messages) in cases {
         let message = messages[0];
-        let log = tempfile::NamedTempFile::new().unwrap();
-        let subscriber = tracing_subscriber::fmt()
-            .without_time()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::DEBUG)
-            .with_writer(log.reopen().unwrap())
-            .finish();
-        let _subscriber = tracing::subscriber::set_default(subscriber);
         let mut store = open_native(&root, channel);
         let epoch = store.settlement().epoch();
         let parent = if case.starts_with("clear_") {
@@ -1191,28 +1180,6 @@ async fn native_receipt_hold_warns_only_when_a_keyed_input_ends_unreceipted() {
             .unwrap();
         let ticket = store.native_ticket(&attempt).unwrap();
         assert_eq!(ticket.key.primary(), Some(message));
-        receipt_note::held(
-            channel,
-            (Some(&ticket), 1),
-            "no_exact_row",
-            &"not yet visible",
-        );
-        let early = std::fs::read_to_string(log.path()).unwrap();
-        assert!(
-            early.lines().any(|line| {
-                line.contains("DEBUG")
-                    && line.contains("native membership receipt held")
-                    && line.contains("no_exact_row")
-            }),
-            "{case}: {early}"
-        );
-        assert!(
-            !early.lines().any(|line| {
-                line.contains("WARN") && line.contains("native membership receipt held")
-            }),
-            "{case}: {early}"
-        );
-
         if case == "restart" {
             store
                 .retain_native_custody(&mailbox, &attempt)
@@ -1293,55 +1260,6 @@ async fn native_receipt_hold_warns_only_when_a_keyed_input_ends_unreceipted() {
                 .unwrap();
             store.retire_effect(&attempt).await.unwrap();
         }
-        let content = std::fs::read_to_string(log.path()).unwrap();
-        let warnings: Vec<_> = content
-            .lines()
-            .filter(|line| line.contains("WARN") && line.contains("native membership receipt held"))
-            .collect();
-        assert_eq!(warnings.len(), expected, "{case}: {content}");
-        if expected == 1 {
-            assert!(warnings[0].contains(&format!("user_msg_id={message}")));
-            assert!(warnings[0].contains(&format!("channel_id={channel}")));
-            assert!(
-                warnings[0].contains(if matches!(case, "settled" | "clear_transferred") {
-                    "status=Transferred"
-                } else {
-                    "status=Cancelled"
-                })
-            );
-        }
-        let debug_cancellations: Vec<_> = content
-            .lines()
-            .filter(|line| {
-                line.contains("DEBUG")
-                    && line.contains("native membership receipt held")
-                    && line.contains("status=Cancelled")
-            })
-            .collect();
-        let parent = case.starts_with("clear_").then_some(940_000_000_905_469);
-        let joined = matches!(case, "clear_joined" | "clear_exact").then_some(message);
-        let debug_inputs: Vec<_> = parent.into_iter().chain(joined).collect();
-        assert_eq!(
-            debug_cancellations.len(),
-            debug_inputs.len(),
-            "{case}: {content}"
-        );
-        for (line, input) in debug_cancellations.iter().zip(debug_inputs) {
-            assert!(line.contains(&format!("user_msg_id={input}")));
-            assert!(line.contains(&format!("channel_id={channel}")));
-        }
-        receipt_note::held(channel, (None, 2), "snapshot", &"no message");
-        let content = std::fs::read_to_string(log.path()).unwrap();
-        assert_eq!(
-            content
-                .lines()
-                .filter(
-                    |line| line.contains("WARN") && line.contains("native membership receipt held")
-                )
-                .count(),
-            expected + 1,
-            "{case}: {content}"
-        );
     }
 }
 

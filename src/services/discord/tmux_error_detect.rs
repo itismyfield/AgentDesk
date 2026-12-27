@@ -41,22 +41,17 @@ impl ProviderProseDiagnostic {
 }
 
 pub fn classify_provider_prose_diagnostic(text: &str) -> Option<ProviderProseDiagnostic> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    if is_auth_like_prose(trimmed) {
+    let lower = text.trim().to_lowercase();
+    if is_auth_like_prose(&lower) {
         Some(ProviderProseDiagnostic::Authentication)
-    } else if is_overload_like_prose(trimmed) {
+    } else if is_overload_like_prose(&lower) {
         Some(ProviderProseDiagnostic::Overload)
     } else {
         None
     }
 }
 
-fn is_auth_like_prose(text: &str) -> bool {
-    let lower = text.to_lowercase();
+fn is_auth_like_prose(lower: &str) -> bool {
     lower.contains("not logged in")
         || lower.contains("authentication error")
         || lower.contains("unauthorized")
@@ -70,27 +65,20 @@ fn is_auth_like_prose(text: &str) -> bool {
                 || lower.contains("already used")))
         || lower.contains("please log out and sign in again")
         || lower.contains("token expired")
-        || lower.contains("invalid api key")
         || (lower.contains("api key")
             && (lower.contains("missing")
                 || lower.contains("invalid")
                 || lower.contains("expired")))
 }
 
-fn is_overload_like_prose(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    lower.contains("selected model is at capacity")
-        || lower.contains("model is at capacity")
-        || (lower.contains("at capacity") && lower.contains("model"))
+fn is_overload_like_prose(lower: &str) -> bool {
+    (lower.contains("at capacity") && lower.contains("model"))
         || lower.contains("try a different model")
         || lower.contains("rate limit")
         || lower.contains("hit your limit")
         || lower.contains("usage limit")
         || lower.contains("limit to reset")
         || lower.contains("too many requests")
-        || lower.contains("provider overloaded")
-        || lower.contains("server overloaded")
-        || lower.contains("service overloaded")
         || lower.contains("overloaded")
         || lower.contains("please try again later")
 }
