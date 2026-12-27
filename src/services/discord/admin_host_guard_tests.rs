@@ -320,12 +320,11 @@ async fn reports_name_a_kept_host_without_probing_tmux_pg() {
         tmux.take_calls();
         let status = build_status_report(&shared, &provider, channel).await;
         let health = build_health_report(&shared, &provider, channel).await;
-        for report in [&status, &health] {
-            assert!(
-                report.contains("- pane: `unsupported-host`"),
-                "{case:?}: {report}"
-            );
-        }
+        assert!(status.contains("- pane: `확인 불가`"), "{case:?}: {status}");
+        assert!(
+            health.contains("- pane: `unsupported-host`"),
+            "{case:?}: {health}"
+        );
         let probes = tmux.take_calls();
         assert!(probes.is_empty(), "{case:?}: {probes:?}");
     }

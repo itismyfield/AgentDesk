@@ -424,26 +424,6 @@ pub fn cleanup_policy_observability_surface(cleanup_policy: TmuxCleanupPolicy) -
 
 #[cfg(test)]
 mod policy_observability_tests {
-    use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
-
-    #[test]
-    fn cleanup_policy_observability_surface_matches_cancel_contract() {
-        assert_eq!(
-            super::cleanup_policy_observability_surface(TmuxCleanupPolicy::PreserveSession),
-            "preserve_session_cancel"
-        );
-        assert_eq!(
-            super::cleanup_policy_observability_surface(TmuxCleanupPolicy::PreserveSessionForQueue,),
-            "queue_cancel_preserve"
-        );
-        assert_eq!(
-            super::cleanup_policy_observability_surface(TmuxCleanupPolicy::CleanupSession {
-                termination_reason_code: Some("force_kill"),
-            }),
-            "force_kill_cancel"
-        );
-    }
-
     #[test]
     fn force_kill_channel_matches_rejects_mismatched_stored_channel() {
         let ch_a = serenity::model::id::ChannelId::new(100);

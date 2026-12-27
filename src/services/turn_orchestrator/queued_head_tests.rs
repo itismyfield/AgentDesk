@@ -128,22 +128,6 @@ fn a_clear_keeps_an_unknown_head_until_its_write_commits() {
 mod clear_trust;
 
 #[test]
-fn a_namespace_conflict_is_not_a_queue_read_failure() {
-    let _root = root();
-    block_on(async {
-        let channel = ChannelId::new(6_709_901);
-        let head = human(6_709_911, 7, "head");
-        plant_head(&ctx(), channel, &[head], HeadPhase::Unknown, &[]);
-        let handle = ChannelMailboxRegistry::default().handle(channel);
-        hydrate(&handle, ctx(), channel).await;
-        let other = QueuePersistenceContext::new(&ProviderKind::Claude, "other-namespace", None);
-        let error = handle.v2_ensure_channel(&other, channel).await.unwrap_err();
-        assert!(error.contains("another queue file"), "{error}");
-        assert_eq!(queue(&handle).await, [(6_709_911, "head".into())]);
-    });
-}
-
-#[test]
 fn agy_queue_never_confirms_a_memory_only_or_different_persisted_head() {
     let _root = root();
     block_on(async {

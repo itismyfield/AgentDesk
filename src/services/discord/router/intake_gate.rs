@@ -222,6 +222,7 @@ pub(in crate::services::discord) async fn handle_event(
                 match observation.read_completed() {
                     Ok(true) => break,
                     _ if owned => break,
+                    Err(_) if crate::config::remote_agents::binding(channel_id.get()).is_some() => break,
                     Err(serenity::Error::Http(error)) if error.status_code().is_some_and(|status| matches!(status.as_u16(), 403 | 404)) => return Ok(()),
                     Ok(false) => return Ok(()),
                     _ => {}
@@ -262,7 +263,7 @@ pub(in crate::services::discord) async fn handle_event(
                 super::super::decisions::discussion::reply(new_message, data).await?;
                 return Ok(());
             }
-            if remote_agent::consumes(ctx, data, new_message, forum).await? {
+            if remote_agent::consumes(ctx, data, new_message, &observation).await? {
                 dedup.finish("remote_mailbox");
                 return Ok(());
             }
