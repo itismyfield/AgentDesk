@@ -115,6 +115,32 @@ export function projectRows(items: Item[]) {
   return items.map((item) => item.row).sort(order({ "needs-you": 0, failed: 1, scheduled: 2, running: 2, done: 3 }));
 }
 
+export function projectSummary(items: TimelineItem[], { from, to }: Window) {
+  const groups = new Map<string, Span[]>();
+  let completed = 0;
+  for (const item of items) {
+    const last = Date.parse(item.last_at ?? "");
+    if (item.status === "done" && last > from && last <= to) completed++;
+    for (const run of item.runs) {
+      const start = Math.max(from, Date.parse(run.start));
+      const end = run.end ? Math.min(to, Date.parse(run.end)) : to;
+      if (end <= start) continue;
+      const spans = groups.get(run.name) ?? [];
+      spans.push({ start, end });
+      groups.set(run.name, spans);
+    }
+  }
+  const stages = Array.from(groups, ([name, spans]) => ({
+    name, ms: elapsed(union(spans.sort((a, b) => a.start - b.start))),
+  })).sort((a, b) => b.ms - a.ms);
+  return { completed, stages };
+}
+
+export function stageMinutes(ms: number, tr: Tr) {
+  const minutes = Math.floor(ms / minute);
+  return minutes ? tr(`${minutes}분`, `${minutes}m`) : duration(ms, tr);
+}
+
 function projectRow(project: Project, items: Item[], window: Window, tr: Tr) {
   const changes = new Map<number, { busy: number; open: number }>();
   function add(time: number, busy: number, open: number) {
