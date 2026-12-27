@@ -587,6 +587,7 @@ pub mod regression_tests {
         let record = HostedExecution {
             ownership: Default::default(),
             launch: None,
+            direct: false,
             schema: 1,
             state: HostedState::Bound,
             execution_nonce: nonce.into(),

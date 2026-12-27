@@ -1,5 +1,5 @@
 use super::observe::RestoreUnverified;
-use super::provenance::{self, ProcessStart, StartIdentity};
+use super::provenance::{self, ProcessStart, start_text};
 use crate::db::dispatched_sessions::hosted_execution::ProcessStamp;
 use crate::services::codex_tui::rollout_index::read_rollout_session_meta;
 use std::collections::BTreeSet;
@@ -84,10 +84,9 @@ impl ProcessOs for HostOs {
                 _ => Err(RestoreUnverified::ProcessUnreadable),
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
-            let _ = pid;
-            Err(RestoreUnverified::PlatformUnsupported)
+            Ok(provenance::running_process(pid)?.is_some())
         }
     }
 
@@ -236,10 +235,4 @@ fn lsof_names(pid: u32, extra: &[&str]) -> Option<Vec<PathBuf>> {
             .map(PathBuf::from)
             .collect(),
     )
-}
-pub fn start_text(start: StartIdentity) -> String {
-    match start {
-        StartIdentity::Darwin { seconds, micros } => format!("darwin:{seconds}.{micros:06}"),
-        StartIdentity::LinuxTicks(ticks) => format!("linux-ticks:{ticks}"),
-    }
 }

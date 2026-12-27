@@ -86,18 +86,20 @@ async fn read_with_deadline<T, E>(
     result
 }
 
-#[cfg(unix)]
 async fn read_mode(pool: &sqlx::PgPool, channel: u64) -> Result<(), execution::ReadError> {
+    #[cfg(windows)]
+    use crate::services::discord::runtime_store::channel_prefs::restore_direct_mode as restore_mode;
+    #[cfg(unix)]
     use crate::services::session_host::terminal_switch::restore_mode;
     read_with_deadline("owner_execution.mode", restore_mode(pool, channel))
         .await
-        .unwrap_or_else(|_| Err("channel mode PG read timed out".into()))
+        .unwrap_or_else(|_| {
+            let error = Err("channel mode PG read timed out".into());
+            #[cfg(windows)]
+            let error = crate::services::session_host::terminal_choice::restored(error);
+            error
+        })
         .map_err(execution::ReadError::temporary)
-}
-
-#[cfg(not(unix))]
-async fn read_mode(_: &sqlx::PgPool, _: u64) -> Result<(), execution::ReadError> {
-    Ok(())
 }
 
 pub(in crate::services::discord) async fn prepare(

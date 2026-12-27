@@ -11,14 +11,16 @@ use crate::services::agy_acp::relay::{
 };
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
 use crate::services::claude_command::ClaudeBinary;
+use crate::services::discord::runtime_store::channel_prefs::{change_surface, restore_direct_mode};
 use crate::services::hosted_launch::retire;
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::session_host::registry::{
     self,
     session_core_rig_tests::{World, boot_config},
 };
-use crate::services::session_host::terminal_choice::{Mode, end_switch};
-use crate::services::session_host::thread_host::begin_move;
+use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+use crate::services::session_host::terminal_choice::Mode;
+use crate::services::session_host::thread_host::DIRECT_FOR_TEST;
 use crate::services::tui_o::store::agy_delivery::survey;
 use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override, ownership};
 use std::os::unix::fs::PermissionsExt;
@@ -36,7 +38,7 @@ done_with() {
   printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$1"
 }
 IFS= read -r line
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}'
 IFS= read -r line
 printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"%s"}}\n' "$sid"
 IFS= read -r line
@@ -56,7 +58,13 @@ esac
 while IFS= read -r line; do
   case "$line" in
     *session/prompt*)
-      say delivered
+      case "$line" in
+        *pauses*)
+          say 'before the pause'
+          while [ -s "${0%/*}/hold" ]; do sleep 0.01; done
+          say 'after the pause' ;;
+        *) say delivered ;;
+      esac
       done_with "$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')" ;;
   esac
 done
@@ -223,7 +231,13 @@ impl Rig {
     fn serve(&self, placement: &Placement) -> Log {
         let launch = placement.launch.clone();
         let spec = launch.dir().parent().unwrap().join("spec.json");
-        let running = tokio::spawn(async move { serve(&spec, |_, _| {}).await });
+        let direct = launch.plan().core.is_none();
+        let running = tokio::spawn(async move {
+            match direct {
+                true => std::future::pending().await,
+                false => serve(&spec, |_, _| {}).await,
+            }
+        });
         Log(
             launch.dir().to_owned(),
             launch.header().clone(),
@@ -414,7 +428,19 @@ fn official_turns(check: impl AsyncFn(&Rig, Log)) {
     }
 }
 
+fn direct_turns(check: impl AsyncFn(&mut Rig, Log)) {
+    for dialect in [Dialect::Agy, Dialect::Claude, Dialect::Codex] {
+        settled_on(dialect, true, "one", async |rig: &mut Rig, log: Log| {
+            check(rig, log).await
+        });
+    }
+}
+
 fn settled_turn(dialect: Dialect, first: &str, check: impl AsyncFnOnce(&mut Rig, Log)) {
+    settled_on(dialect, false, first, check);
+}
+
+fn settled_on(dialect: Dialect, direct: bool, first: &str, check: impl AsyncFnOnce(&mut Rig, Log)) {
     let runtime_root = crate::config::TestRuntimeRootGuard::new();
     let root = runtime_root.path().to_owned();
     let _enabled = steering_tests::enable();
@@ -424,7 +450,7 @@ fn settled_turn(dialect: Dialect, first: &str, check: impl AsyncFnOnce(&mut Rig,
         Dialect::Claude => (100, "AGENTDESK_CLAUDE_PATH", CLI, Some("claude-agent-acp")),
         Dialect::Codex => (200, "AGENTDESK_CODEX_PATH", CLI, Some("codex-acp")),
     };
-    let channel = CHANNEL + offset;
+    let channel = CHANNEL + offset + if direct { 1000 } else { 0 };
     let program = |path: PathBuf, script: &str| {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, script).unwrap();
@@ -436,8 +462,6 @@ fn settled_turn(dialect: Dialect, first: &str, check: impl AsyncFnOnce(&mut Rig,
             root.join("acp-agents/node_modules/.bin").join(adapter),
             ADAPTER,
         );
-        begin_move(channel, HostKind::HerdrCore, None, Some(Mode::Stream));
-        end_switch(channel, true);
         agy_acp::CLAUDE_CLI.get_or_init(|| || ClaudeBinary::resolve().map(|(_, found)| found));
     }
     let _cli = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -448,17 +472,21 @@ fn settled_turn(dialect: Dialect, first: &str, check: impl AsyncFnOnce(&mut Rig,
     let mut config = boot_config(
         ("test-node", &channel.to_string(), &provider),
         core.kind(),
-        &[&core],
+        &[&core][..usize::from(!direct)],
     );
     config.agy_acp.enabled = true;
-    let _home = dialect.streams().then(|| {
+    let _home = (direct || dialect.streams()).then(|| {
         let mut config = config.clone();
         let writer = serde_json::json!({"writer": {"channels": [channel]}});
         config.tui_o = Some(serde_json::from_value(writer).unwrap());
         test_override::force_boot(BootChannels::validate(&config).unwrap())
     });
-    config.session_hosts.herdr_core.channels.clear();
-    config.session_hosts.herdr_core.default_endpoint = Some("core".into());
+    if direct {
+        DIRECT_FOR_TEST.lock().unwrap().insert(channel);
+    } else {
+        config.session_hosts.herdr_core.channels.clear();
+        config.session_hosts.herdr_core.default_endpoint = Some("core".into());
+    }
     let force = move || force_config_for_test(&config);
     let _forced = force();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -470,10 +498,20 @@ fn settled_turn(dialect: Dialect, first: &str, check: impl AsyncFnOnce(&mut Rig,
     runtime.block_on(async {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
+        let parent = channel - 1;
+        let _thread = (direct && dialect.streams())
+            .then(|| force_relation_for_test(channel, Relation::Child { parent }));
+        if dialect.streams() {
+            let policy = if direct { parent } else { channel };
+            change_surface(&pool, policy, |saved| saved.mode = Some(Mode::Stream))
+                .await
+                .unwrap();
+            restore_direct_mode(&pool, channel).await.unwrap();
+        }
         let turns = async {
             let gate = match dialect {
-                Dialect::Agy => Arc::new(OwnershipGate::default()),
-                Dialect::Claude | Dialect::Codex => ownership::gate(dialect.id()),
+                Dialect::Agy if !direct => Arc::new(OwnershipGate::default()),
+                _ => ownership::gate(dialect.id()),
             };
             let mut owner = test_support::owner(&channel.to_string());
             owner.provider = dialect.id().into();
@@ -540,6 +578,142 @@ fn settled_turn(dialect: Dialect, first: &str, check: impl AsyncFnOnce(&mut Rig,
             running.abort();
         };
         await_within(turns, WAIT_CAP).await;
+    });
+    if direct {
+        DIRECT_FOR_TEST.lock().unwrap().remove(&channel);
+    }
+}
+
+async fn interrupted(rig: &Rig, log: &Log) -> PathBuf {
+    let hold = rig.root.join("hold");
+    std::fs::write(&hold, "silence").unwrap();
+    let request = rig.request("pauses");
+    let placement = rig.prepare(&request).await.unwrap();
+    assert!(placement.reattach);
+    tokio::select! {
+        ended = rig.produce(&request, placement, rig.channel + 11) => panic!("{ended:?}"),
+        () = log.holds("before the pause") => {}
+    }
+    hold
+}
+
+async fn restarted(rig: &mut Rig) {
+    rig.gate.lost();
+    rig.epoch = rig.gate.acquired();
+    let settled = async {
+        while !unfinished(&rig.root, rig.channel).unwrap().is_empty() {
+            rig.recover().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let settled = tokio::time::timeout(Duration::from_secs(10), settled).await;
+    settled.expect("the restarted channel stays busy");
+}
+
+fn posts_of(rig: &Rig, text: &str) -> usize {
+    let posts = contents(&rig.wire);
+    posts.iter().map(|post| post.matches(text).count()).sum()
+}
+
+async fn kill_direct(record: &HostedExecution) {
+    assert!(record.direct && record.location.is_none());
+    let pid = record.expected.as_ref().unwrap().root.pid.to_string();
+    let killed = std::process::Command::new("kill")
+        .args(["-9", &pid])
+        .status();
+    assert!(killed.unwrap().success());
+    registry::wait_ended(record).await;
+}
+
+#[test]
+fn an_answer_without_a_terminal_continues_once_after_a_server_restart_pg() {
+    direct_turns(async |rig: &mut Rig, log: Log| {
+        let bound = stored(&rig.pool, &rig.owner).await;
+        let hold = interrupted(rig, &log).await;
+        tokio::join!(restarted(rig), async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            std::fs::remove_file(&hold).unwrap();
+        });
+        for text in ["before the pause", "after the pause"] {
+            assert_eq!(posts_of(rig, text), 1, "{text}");
+        }
+        assert_eq!(log.sent().1, 2);
+        assert_eq!(stored(&rig.pool, &rig.owner).await, bound);
+        kill_direct(&bound).await;
+    });
+}
+
+#[test]
+fn an_input_lost_with_its_relay_is_not_sent_again_and_the_next_one_runs_pg() {
+    direct_turns(async |rig: &mut Rig, log: Log| {
+        let lost = stored(&rig.pool, &rig.owner).await;
+        let hold = interrupted(rig, &log).await;
+        kill_direct(&lost).await;
+        restarted(rig).await;
+        assert_eq!(log.sent().1, 2);
+        assert_eq!(posts_of(rig, "after the pause"), 0);
+        let settled = settled_input(&rig.root, rig.channel, id(rig.channel + 11)).unwrap();
+        assert_eq!(settled, Some(SettledInput::Reported));
+        std::fs::remove_file(&hold).unwrap();
+
+        let (next, answered) = rig.send("two", rig.channel + 12).await;
+        answered.unwrap();
+        assert_eq!(next.unwrap().sent().1, 1);
+        let current = stored(&rig.pool, &rig.owner).await;
+        assert_ne!(current.execution_nonce, lost.execution_nonce);
+        kill_direct(&current).await;
+    });
+}
+
+#[test]
+fn a_relay_whose_start_was_not_saved_is_adopted_instead_of_started_twice_pg() {
+    direct_turns(async |rig: &mut Rig, _log: Log| {
+        let first = stored(&rig.pool, &rig.owner).await;
+        kill_direct(&first).await;
+        let sql = async |statement: &'static str| {
+            sqlx::raw_sql(statement).execute(&rig.pool).await.unwrap();
+        };
+        sql(
+            "CREATE FUNCTION lose_start() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+                 IF NEW.hosted_execution->>'state' = 'pending'
+                    AND jsonb_typeof(NEW.hosted_execution->'expected') = 'object'
+                 THEN RAISE EXCEPTION 'connection lost'; END IF;
+                 RETURN NEW; END $$;
+             CREATE TRIGGER lose_start BEFORE UPDATE ON sessions
+                 FOR EACH ROW EXECUTE FUNCTION lose_start();",
+        )
+        .await;
+        let (started_relay, unsent) = rig.send("two", rig.channel + 11).await;
+        assert!(
+            matches!(unsent, Err(ProduceFailure::Unsent(_))),
+            "{unsent:?}"
+        );
+        sql("DROP TRIGGER lose_start ON sessions; DROP FUNCTION lose_start()").await;
+        let pending = stored(&rig.pool, &rig.owner).await;
+        assert_eq!(pending.state, HostedState::Pending);
+        assert!(pending.direct && pending.expected.is_none());
+
+        rig.gate.lost();
+        rig.epoch = rig.gate.acquired();
+        let adopted = async {
+            while stored(&rig.pool, &rig.owner).await.state == HostedState::Pending {
+                rig.recover().await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let adopted = tokio::time::timeout(Duration::from_secs(10), adopted).await;
+        adopted.expect("the started relay was never adopted");
+        let bound = stored(&rig.pool, &rig.owner).await;
+        assert_eq!(bound.execution_nonce, pending.execution_nonce);
+        let (started, answered) = rig.send("two", rig.channel + 11).await;
+        answered.unwrap();
+        assert!(started.is_none());
+        assert_eq!(started_relay.unwrap().sent().1, 1);
+        assert_eq!(
+            stored(&rig.pool, &rig.owner).await.execution_nonce,
+            pending.execution_nonce
+        );
+        kill_direct(&bound).await;
     });
 }
 

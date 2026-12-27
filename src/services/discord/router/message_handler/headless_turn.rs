@@ -1,5 +1,4 @@
 use super::super::super::mailbox_finish::unwind_unstarted_turn;
-#[cfg(unix)]
 use super::intake_turn::replay_start::{OwnedEnd, OwnedInput, SetupError};
 use super::*;
 use crate::services::discord::adk_session::build_namespaced_session_key;
@@ -161,7 +160,6 @@ async fn start_reserved_headless_turn_admitted(
         channel: channel_id,
         text: prompt,
         owner: request_owner,
-        #[cfg(unix)]
         owner_name: request_owner_name,
         source,
         metadata: metadata.as_ref(),
@@ -170,14 +168,9 @@ async fn start_reserved_headless_turn_admitted(
     if let Some(outcome) = replay_request.early().await? {
         return Ok(outcome);
     }
-    #[cfg(unix)]
     let local_channel = early_thread_parent.as_ref().map_or(channel_id, |p| p.0);
-    #[cfg(unix)]
     let recorded_candidate = replay_request.recorded_candidate()?;
-    #[cfg(unix)]
     let recorded_ready = recorded_candidate.is_some();
-    #[cfg(not(unix))]
-    let recorded_ready = false;
     if reservation.agy_compact && !recorded_ready {
         return Err(HeadlessTurnStartError::InvalidTarget(
             "agy recorded writer unavailable".into(),
@@ -215,7 +208,6 @@ async fn start_reserved_headless_turn_admitted(
                 .refusal(planned_name.as_deref(), cold_parent_name, initial_mode)
                 .await,
             recorded_ready,
-            #[cfg(unix)]
             local_channel,
         )
     };
@@ -233,7 +225,6 @@ async fn start_reserved_headless_turn_admitted(
         }
     }
     shared.record_channel_speaker(channel_id, request_owner, request_owner_name, false);
-    #[cfg(unix)]
     if http_input && recorded_ready && owner.is_none() && !queue_only {
         use crate::services::agy_acp::recorded_steering::SteeringOffer;
         match Box::pin(replay_request.steer()).await {
@@ -269,7 +260,6 @@ async fn start_reserved_headless_turn_admitted(
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }
     if queue_only {
-        #[cfg(unix)]
         if let Some(owner) = owner {
             owner.hold_before_submit("writer_not_ready").await;
             return Err(HeadlessTurnStartError::original_start_deferred());
@@ -304,7 +294,6 @@ async fn start_reserved_headless_turn_admitted(
     let (session_transition_guard, cancel_token) = match claimed {
         Ok(claim) => claim,
         Err(busy) => {
-            #[cfg(unix)]
             if let Some(owner) = owner {
                 owner.hold_before_submit("headless_turn_claim_lost").await;
                 return Err(HeadlessTurnStartError::original_start_deferred());
@@ -483,7 +472,6 @@ async fn start_reserved_headless_turn_admitted(
         session,
         cancel: cancel_token.clone(),
         owner,
-        #[cfg(unix)]
         recorded: recorded_candidate,
         headless: true,
         compact: reservation.agy_compact,
@@ -503,7 +491,6 @@ async fn start_reserved_headless_turn_admitted(
     };
     let turn_id = reservation.turn_id(channel_id);
     if !replay_request.checked_start(&cancel_token).await? {
-        #[cfg(unix)]
         if let Some(owner) = start.owner.take() {
             owner.settle(OwnedEnd::HandOff).await;
         }
@@ -511,7 +498,6 @@ async fn start_reserved_headless_turn_admitted(
     }
     let running = match start.launch(prepared, false).await {
         Ok(running) => running,
-        #[cfg(unix)]
         Err(super::intake_turn::SetupRefused {
             turn,
             error,
@@ -522,7 +508,6 @@ async fn start_reserved_headless_turn_admitted(
             settle(&http, shared, &turn, &cancel_token, owner, error).await;
             return Err(HeadlessTurnStartError::original_start_deferred());
         }
-        #[cfg(unix)]
         Err(refused) => {
             unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
             if matches!(refused.error, SetupError::TimerWoken) {
@@ -537,15 +522,11 @@ async fn start_reserved_headless_turn_admitted(
             }
             return Err(refused.error.into());
         }
-        #[cfg(not(unix))]
-        Err(refused) => match refused {},
     };
     match running {
-        #[cfg(unix)]
         Running::Recorded(turn) => {
             super::agy_recorded::Start::headless(|entry| turn.run(entry)).await?;
         }
-        #[cfg(unix)]
         Running::Opened => {}
         Running::Streaming(completion) => drop(completion),
     }

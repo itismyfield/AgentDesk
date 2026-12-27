@@ -2,10 +2,14 @@ use std::sync::atomic::Ordering;
 
 use super::{Arc, CancelToken, ChannelId, ProviderKind, SharedData, TmuxCleanupPolicy};
 use super::{StopOutcome, StopTarget, stop_active_turn_on};
+#[cfg(unix)]
+use crate::services::agents::turn::AgentHostedStop;
 use crate::services::provider::cancel_token_claude_interrupt::StopCancel;
 use crate::services::turn_orchestrator::{
     CancelActiveTurnResult, ChannelMailboxHandle, fenced_execution,
 };
+#[cfg(windows)]
+use std::convert::Infallible as AgentHostedStop;
 
 const CANCEL_REASON: &str = "mailbox_cancel_active_turn";
 
@@ -283,25 +287,19 @@ impl ChannelStop {
                 stop(shared, provider, channel, token, "/stop").await,
             ));
         }
-        #[cfg(unix)]
         if matches!(judgement, Ok(None)) {
             return restarted_stop(shared, provider, channel, None).await;
         }
-        let _ = judgement;
         None
     }
 }
 
-#[cfg(unix)]
 async fn restarted_stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    expected: Option<&crate::services::agents::turn::AgentHostedStop>,
+    expected: Option<&AgentHostedStop>,
 ) -> Option<CommandStop> {
-    use super::codex_stop_delivery::{HostedStop, RestartedStop, stop_restarted};
-    use crate::services::session_host::host_decision::{HostDecision, host_decision};
-
     if expected.is_none() {
         match shared.cancel_restarted_agy(channel.get()).await {
             Ok(None) => {}
@@ -312,34 +310,45 @@ async fn restarted_stop(
             }
         }
     }
-    let pool = shared.pg_pool.as_ref();
-    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
-        return None;
+    #[cfg(windows)]
+    {
+        let _ = provider;
+        None
     }
-    let token_hash = Some(shared.token_hash.as_str());
-    match host_decision(pool, token_hash, Some(provider), channel.get()).await {
-        HostDecision::Unconfigured => return None,
-        HostDecision::Hold(reason) => {
-            tracing::warn!(channel_id = channel.get(), %reason, "restarted stop host held");
-            return Some(CommandStop::HostRefused);
+    #[cfg(unix)]
+    {
+        use super::codex_stop_delivery::{HostedStop, RestartedStop, stop_restarted};
+        use crate::services::session_host::host_decision::{HostDecision, host_decision};
+
+        let pool = shared.pg_pool.as_ref();
+        if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+            return None;
         }
-        HostDecision::Hosted { .. } => {}
-    }
-    if !crate::services::tui_o::turn_mode::transcript_turns(channel.get()) {
-        return Some(CommandStop::NoActiveTurn);
-    }
-    let (reason, stop) = match stop_restarted(shared, provider, channel, expected).await {
-        RestartedStop::Idle => return Some(CommandStop::NoActiveTurn),
-        RestartedStop::Refused(reason) => (reason, CommandStop::HostRefused),
-        RestartedStop::Stop(stop @ HostedStop::Refused(why)) => {
-            (why.reason(), CommandStop::Hosted(stop))
+        let token_hash = Some(shared.token_hash.as_str());
+        match host_decision(pool, token_hash, Some(provider), channel.get()).await {
+            HostDecision::Unconfigured => return None,
+            HostDecision::Hold(reason) => {
+                tracing::warn!(channel_id = channel.get(), %reason, "restarted stop host held");
+                return Some(CommandStop::HostRefused);
+            }
+            HostDecision::Hosted { .. } => {}
         }
-        RestartedStop::Stop(stop) => return Some(CommandStop::Hosted(stop)),
-    };
-    let channel_id = channel.get();
-    let provider = provider.as_str();
-    tracing::warn!(channel_id, provider, reason, "restarted stop refused");
-    Some(stop)
+        if !crate::services::tui_o::turn_mode::transcript_turns(channel.get()) {
+            return Some(CommandStop::NoActiveTurn);
+        }
+        let (reason, stop) = match stop_restarted(shared, provider, channel, expected).await {
+            RestartedStop::Idle => return Some(CommandStop::NoActiveTurn),
+            RestartedStop::Refused(reason) => (reason, CommandStop::HostRefused),
+            RestartedStop::Stop(stop @ HostedStop::Refused(why)) => {
+                (why.reason(), CommandStop::Hosted(stop))
+            }
+            RestartedStop::Stop(stop) => return Some(CommandStop::Hosted(stop)),
+        };
+        let channel_id = channel.get();
+        let provider = provider.as_str();
+        tracing::warn!(channel_id, provider, reason, "restarted stop refused");
+        Some(stop)
+    }
 }
 
 async fn begin_judged_stop(
@@ -359,14 +368,11 @@ async fn begin_judged_stop(
         let stop = super::codex_stop_delivery::hosted_command_stop;
         return hosted_answer(stop(shared, provider, channel, token, reason).await);
     }
-    #[cfg(unix)]
     if reason.is_some() && matches!(judgement, Ok(None)) {
         return restarted_stop(shared, provider, channel, None)
             .await
             .unwrap_or(CommandStop::NoActiveTurn);
     }
-    #[cfg(not(unix))]
-    let _ = reason;
     if keeps_turn(&judgement) {
         return match judgement {
             Ok(Some(stop)) if stop.turn_in_progress() => CommandStop::ActiveTurnRefused,

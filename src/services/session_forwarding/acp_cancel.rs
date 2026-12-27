@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use std::future::Future;
 use std::io::ErrorKind::{ConnectionRefused, NotFound};
 use std::num::NonZeroU64;
