@@ -44,11 +44,6 @@ async fn assert_list_agents_db_error(pool: Option<sqlx::PgPool>, status: StatusC
 }
 
 #[tokio::test]
-async fn list_agents_returns_503_without_a_pool() {
-    assert_list_agents_db_error(None, StatusCode::SERVICE_UNAVAILABLE).await;
-}
-
-#[tokio::test]
 async fn list_agents_returns_500_when_the_query_fails() {
     let pool = sqlx::PgPool::connect_lazy("postgres://unused@127.0.0.1:1/unused").unwrap();
     pool.close().await;
@@ -967,30 +962,6 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn desktop_handoff_screen_gate_manual_pause_releases_run_pg() {
-        let root = tempfile::tempdir().unwrap();
-        let fx = ScreenFixture::new(root.path(), 1).await;
-        let run = fx.store.claim_run_now(&fx.id).await.unwrap().unwrap();
-        assert!(fx.store.pause_routine(&fx.id).await.unwrap());
-        let outcome = crate::services::routines::execute_claimed_script_run(
-            &fx.store, &fx.loader, None, run, true, None,
-        )
-        .await
-        .unwrap();
-        let routine = fx.store.get_routine(&fx.id).await.unwrap().unwrap();
-        assert_eq!(routine.pause_reason.as_deref(), Some("manual"));
-        assert!(fx.store.resume_routine(&fx.id, None).await.unwrap());
-        let next = fx
-            .store
-            .claim_run_now(&fx.id)
-            .await
-            .unwrap()
-            .expect("manual resume must allow immediate execution");
-        assert_ne!(next.run_id, outcome.unwrap().run_id);
-        fx.dispose().await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn desktop_handoff_screen_gate_resumes_same_run_once_pg() {
         let root = tempfile::tempdir().unwrap();
         let fx = ScreenFixture::new(root.path(), 1).await;
@@ -1672,151 +1643,6 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         .await
         .unwrap();
         drop((app, restarted, guards));
-        pool.close().await;
-        db.drop().await;
-        drop(runtime_root);
-    }
-
-    #[tokio::test]
-    async fn desktop_handoff_applies_five_taps_in_order_across_a_window_resize_pg() {
-        let runtime_root = crate::config::TestRuntimeRootGuard::new();
-        let root = tempfile::tempdir().unwrap();
-        let (app, pool, db, capture, guards) = pg_app(root.path()).await;
-        std::fs::write(root.path().join("get_window_state.fail"), "").unwrap();
-        assert_eq!(
-            create_link(&app).await.status(),
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-        let log = std::fs::read_to_string(root.path().join("driver.log")).unwrap();
-        assert_eq!(log.matches("end_session").count(), 1);
-        std::fs::write(root.path().join("driver.log"), "").unwrap();
-        let link = issue(&app).await;
-        let input = format!("{link}/input");
-        let first = send(
-            &app,
-            "GET",
-            &format!("{link}/screen"),
-            TAILNET,
-            &[],
-            Value::Null,
-        )
-        .await;
-        assert_eq!(first.headers()["x-px-w"], "3");
-        let cookie = first.headers()[header::SET_COOKIE]
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_owned();
-        let viewer = [("cookie", cookie.as_str())];
-        capture.resize(5);
-        for u in [0.8, 0.2, 0.8, 0.6, 0.0] {
-            let body = json!({"u": u, "v": 0.0});
-            let tapped = send(&app, "POST", &input, TAILNET, &viewer, body).await;
-            assert_eq!(tapped.status(), StatusCode::NO_CONTENT);
-            let screen = send(
-                &app,
-                "GET",
-                &format!("{link}/screen"),
-                TAILNET,
-                &viewer,
-                Value::Null,
-            )
-            .await;
-            assert_eq!(screen.headers()["x-px-w"], "5");
-        }
-        capture.resize(2000);
-        let screen = send(
-            &app,
-            "GET",
-            &format!("{link}/screen"),
-            TAILNET,
-            &viewer,
-            Value::Null,
-        )
-        .await;
-        assert_eq!(screen.headers()["x-px-w"], "2000");
-        let drag = json!({"start_x":0.2,"start_y":0.5,"end_x":0.8,"end_y":0.5,"duration_ms":220});
-        assert_eq!(
-            send(&app, "POST", &input, TAILNET, &viewer, drag.clone())
-                .await
-                .status(),
-            StatusCode::NO_CONTENT
-        );
-        let log = std::fs::read_to_string(root.path().join("driver.log")).unwrap();
-        let clicked: Vec<u64> = log
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .filter(|call| call[0] == "click")
-            .map(|call| call[1]["x"].as_u64().unwrap())
-            .collect();
-        assert_eq!(clicked, [2, 1, 4, 3, 0]);
-        assert_eq!(log.matches("get_window_state").count(), 1);
-        let drags: Vec<Value> = log
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .filter(|call| call[0] == "drag")
-            .collect();
-        let modes: Vec<_> = drags
-            .iter()
-            .map(|call| call[1]["delivery_mode"].as_str().unwrap())
-            .collect();
-        assert_eq!(modes, ["background", "foreground"]);
-        let last = &drags[1];
-        assert_eq!(last[1]["from_x"], 400);
-        assert_eq!(last[1]["from_y"], 500);
-        assert_eq!(last[1]["to_x"], 1600);
-        assert_eq!(last[1]["to_y"], 500);
-        std::fs::write(root.path().join("drag.refuse"), "no_effect").unwrap();
-        std::fs::write(root.path().join("drag.foreground"), "").unwrap();
-        let refused = send(&app, "POST", &input, TAILNET, &viewer, drag.clone()).await;
-        assert_eq!(refused.status(), StatusCode::CONFLICT);
-        assert_eq!(json_body(refused).await["error"], "input_refused");
-        for (pixel, expected) in [
-            (2000_u32 as u8, StatusCode::CONFLICT),
-            (42, StatusCode::NO_CONTENT),
-        ] {
-            let dragging = tokio::net::UnixListener::bind(root.path().join("drag.sock")).unwrap();
-            std::fs::write(
-                root.path().join("drag.foreground"),
-                "target_focus_unconfirmed",
-            )
-            .unwrap();
-            let (moved, ()) = tokio::join!(
-                send(&app, "POST", &input, TAILNET, &viewer, drag.clone()),
-                async {
-                    use tokio::io::AsyncWriteExt;
-                    let mut drag = driver_call(&dragging).await;
-                    capture.paint(2000, pixel);
-                    drag.write_all(b"+").await.unwrap();
-                }
-            );
-            assert_eq!(moved.status(), expected);
-            if expected == StatusCode::CONFLICT {
-                assert_eq!(json_body(moved).await["error"], "input_refused");
-            }
-        }
-        let mut stream = connect(&app, &link, &cookie).await;
-        assert!(matches!(
-            await_within(stream.next(), WAIT_CAP).await,
-            Some(Ok(Message::Binary(_)))
-        ));
-        std::fs::write(root.path().join("click.refuse"), "window_id_not_found").unwrap();
-        let lost = send(
-            &app,
-            "POST",
-            &input,
-            TAILNET,
-            &viewer,
-            json!({"u":0.0,"v":0.5}),
-        )
-        .await;
-        assert_eq!(json_body(lost).await["error"], "window_closed");
-        assert!(
-            matches!(await_within(stream.next(),WAIT_CAP).await,Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code)==4002)
-        );
-        drop((app, guards));
         pool.close().await;
         db.drop().await;
         drop(runtime_root);

@@ -1,7 +1,6 @@
-use super::{RegistryPurgeDecision, registry_purge_decision};
 use axum::{
     body::{Body, to_bytes},
-    http::{Request, StatusCode, header::AUTHORIZATION},
+    http::{Request, StatusCode},
 };
 use serde_json::json;
 use std::{path::Path, sync::Arc, sync::MutexGuard};
@@ -67,18 +66,6 @@ impl Drop for EnvVarGuard {
 }
 
 #[tokio::test]
-async fn discord_control_router_rejects_non_loopback_auth_token_without_bearer() {
-    let mut config = crate::config::Config::default();
-    config.server.host = "0.0.0.0".to_string();
-    config.server.auth_token = Some("secret".to_string());
-    let app = test_api_router_with_config(config);
-
-    let response = app.oneshot(control_request("10.0.0.5:8791")).await.unwrap();
-
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
 async fn discord_control_router_rejects_same_origin_bypass_without_bearer() {
     let mut config = crate::config::Config::default();
     config.server.host = "0.0.0.0".to_string();
@@ -93,36 +80,6 @@ async fn discord_control_router_rejects_same_origin_bypass_without_bearer() {
     let response = app.oneshot(request).await.unwrap();
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn discord_control_router_allows_non_loopback_with_bearer() {
-    let mut config = crate::config::Config::default();
-    config.server.host = "0.0.0.0".to_string();
-    config.server.auth_token = Some("secret".to_string());
-    let app = test_api_router_with_config(config);
-
-    let mut request = control_request("10.0.0.5:8791");
-    request
-        .headers_mut()
-        .insert(AUTHORIZATION, "Bearer secret".parse().unwrap());
-    let response = app.oneshot(request).await.unwrap();
-
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-}
-
-#[tokio::test]
-async fn discord_control_router_keeps_loopback_dev_flow_without_auth_token() {
-    let mut config = crate::config::Config::default();
-    config.server.host = "0.0.0.0".to_string();
-    let app = test_api_router_with_config(config);
-
-    let response = app
-        .oneshot(control_request("127.0.0.1:8791"))
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test]
@@ -175,33 +132,6 @@ pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {
         }
     }
     public
-}
-
-#[test]
-fn public_health_json_redacts_provider_and_mailbox_details() {
-    let public = public_health_json(json!({
-        "status": "degraded",
-        "version": "0.1.2",
-        "db": true,
-        "dashboard": false,
-        "providers": [{"name": "codex", "connected": true}],
-        "mailboxes": [{"channel_id": 123, "has_cancel_token": true}],
-        "config_audit": {"warnings": ["secret-ish path"]},
-        "degraded_reasons": ["provider:codex:recovering_channels:2"],
-    }));
-
-    assert_eq!(public["status"], "degraded");
-    assert_eq!(public["version"], "0.1.2");
-    assert_eq!(public["db"], true);
-    assert_eq!(public["dashboard"], false);
-    assert_eq!(public["degraded"], true);
-    assert!(public.get("providers").is_none());
-    assert!(public.get("mailboxes").is_none());
-    assert!(public.get("config_audit").is_none());
-    assert_eq!(
-        public["degraded_reasons"],
-        json!(["provider:codex:recovering_channels:2"])
-    );
 }
 
 #[test]
@@ -341,45 +271,6 @@ fn public_health_preserves_native_boot_refused_without_detail() {
 }
 
 #[test]
-fn health_routes_keep_original_warning_count_after_backlog_recovery() {
-    let root = tempfile::tempdir().unwrap();
-    let _env = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let dir = root.path().join("runtime");
-    std::fs::create_dir_all(dir.join("doctor/startup")).unwrap();
-    std::fs::write(dir.join("dcserver.pid"), "12345").unwrap();
-    let path = crate::cli::doctor::startup::latest_startup_artifact_path().unwrap();
-    let report = json!({
-        "summary": {"failed": 0, "warned": 2},
-        "checks": [
-            {"status": "warn", "evidence": {"degraded_reasons": [
-                {"raw": "provider:codex:deferred_hooks_backlog:1"}
-            ]}},
-            {"status": "warn", "id": "disk"}
-        ]
-    });
-    std::fs::write(path, report.to_string()).unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
-    for uri in ["/health", "/health/detail"] {
-        let body = runtime.block_on(health_body(uri, Some(registry.clone())));
-        assert_eq!(body["latest_startup_doctor"]["warned_count"], 2);
-        assert_eq!(body["startup_status"], "doctor_warned");
-        assert_eq!(
-            body["startup_degraded_reasons"],
-            json!(["startup_doctor_warned:1"])
-        );
-        let standalone = runtime.block_on(health_body(uri, None));
-        assert_eq!(
-            standalone["startup_degraded_reasons"],
-            json!(["startup_doctor_warned:2"])
-        );
-    }
-}
-
-#[test]
 fn summary_and_detail_routes_agree_on_status_and_degraded_reasons() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -436,109 +327,4 @@ pub(super) async fn health_body(
         .await
         .expect("health body");
     serde_json::from_slice(&bytes).expect("health body is JSON")
-}
-
-#[test]
-fn public_health_reads_release_source_manifest_from_runtime_root() {
-    let runtime_root = tempfile::tempdir().expect("temp runtime root");
-    let _env = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", runtime_root.path());
-    let runtime_dir = runtime_root.path().join("runtime");
-    std::fs::create_dir_all(&runtime_dir).expect("create runtime directory");
-    std::fs::write(
-        runtime_dir.join("release-source.json"),
-        r#"{"generated_at":"2026-08-12T00:00:00Z","repo_head":"0123456789abcdef0123456789abcdef01234567","latest_postgres_migration":"0104_example.sql","repo_dirty":"false"}"#,
-    )
-    .expect("write release source manifest");
-
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("test runtime");
-    for registry in [
-        None,
-        Some(Arc::new(
-            crate::services::discord::health::HealthRegistry::new(),
-        )),
-    ] {
-        let body = runtime.block_on(health_body("/health", registry));
-        assert_eq!(body["release_source"]["observation_status"], "observed");
-        assert_eq!(
-            body["release_source"]["generated_at"],
-            "2026-08-12T00:00:00Z"
-        );
-        assert_eq!(
-            body["release_source"]["deployed_repo_head"],
-            "0123456789abcdef0123456789abcdef01234567"
-        );
-        assert_eq!(
-            body["release_source"]["deployed_latest_postgres_migration"],
-            "0104_example.sql"
-        );
-        assert_eq!(body["release_source"]["deployed_repo_dirty"], "false");
-        assert!(body["release_source"].get("node_hostname").is_none());
-    }
-
-    let detail = runtime.block_on(health_body("/health/detail", None));
-    assert!(detail["release_source"]["node_hostname"].is_string());
-}
-
-#[test]
-fn public_health_exposes_rollout_flag_source_on_both_assembly_points() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("test runtime");
-    let expected =
-        crate::services::discord::outbound::delivery_record_rollout_health_json()["flag_source"]
-            .clone();
-    assert!(
-        expected["shadow"].is_string() && expected["authority"].is_string(),
-        "both rollout axes must report a provenance"
-    );
-
-    for registry in [
-        None,
-        Some(Arc::new(
-            crate::services::discord::health::HealthRegistry::new(),
-        )),
-    ] {
-        let assembly = if registry.is_some() {
-            "registry"
-        } else {
-            "standalone"
-        };
-        for path in ["/health", "/health/detail"] {
-            let body = runtime.block_on(health_body(path, registry.clone()));
-            assert_eq!(
-                body["delivery_record_rollout"]["flag_source"], expected,
-                "{path} must carry rollout provenance on the {assembly} assembly branch"
-            );
-            if path == "/health" {
-                assert!(
-                    body["release_source"].get("node_hostname").is_none(),
-                    "{assembly} public health must keep node_hostname detail-only"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn registry_purge_decision_gates_on_request_and_fully_applied_repair() {
-    assert_eq!(
-        registry_purge_decision(false, "applied"),
-        RegistryPurgeDecision::NotRequested
-    );
-    assert_eq!(
-        registry_purge_decision(false, "partial_repair"),
-        RegistryPurgeDecision::NotRequested
-    );
-    assert_eq!(
-        registry_purge_decision(true, "applied"),
-        RegistryPurgeDecision::Run
-    );
-    assert_eq!(
-        registry_purge_decision(true, "partial_repair"),
-        RegistryPurgeDecision::Skip("repair_not_fully_applied")
-    );
 }

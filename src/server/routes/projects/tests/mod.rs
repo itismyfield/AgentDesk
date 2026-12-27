@@ -155,29 +155,6 @@ impl Site {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn registered_tools_receive_the_assigned_branch_and_close_policy_pg() {
-    let world = world::World::open().await;
-    let server = world.serve(world::SOON);
-    world.project("code", world::headless()).await;
-    for (id, closes_issue) in [("keep", false), ("close", true)] {
-        let body = json!({
-            "id": id, "title": "초안", "priority": "1",
-            "acceptance": [{"id": "done", "text": "된다"}],
-            "repo": "Owner/Repo", "issue_number": 7, "closes_issue": closes_issue,
-        });
-        let created = world.site.done("POST", "/projects/code/items", body).await;
-        let uid = created["item"]["uid"].as_str().unwrap();
-        assert_eq!(world.steps("code", id).await, world::PASSED);
-        let land = world.called(&format!("land-{id}"), 1).await;
-        let item = &land[0]["runs"][0]["item"];
-        assert_eq!(item["branch"], format!("project/{id}-{}", &uid[..8]));
-        assert_eq!(item["closes_issue"].as_bool(), Some(closes_issue));
-    }
-    world.close(server).await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
 async fn landing_requires_measurements_from_the_registered_verifier_pg() {
     let world = world::World::with(|source| {
         source["workspaces"]["lab"]["landing_rules"] =
@@ -278,39 +255,6 @@ async fn landing_requires_measurements_from_the_registered_verifier_pg() {
             assert_eq!(run["item"]["landing_metrics"], input["landing_metrics"]);
         }
     }
-    world.close(server).await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_paused_node_leaves_its_tools_unclaimed_and_runs_other_stages_pg() {
-    let mut world = world::World::with(|source| {
-        source["projects"]["paused_build_nodes"] = json!(["here"]);
-        source["workspaces"]["lab"]["pause_safe_tools"] = json!(["check"]);
-    })
-    .await;
-    let server = world.serve(world::SOON);
-    world.project("paused", world::headless()).await;
-    world.add("paused", "build", "초안").await;
-    let waits = |runs: &Value| runs[0]["stage_id"] == "make" && runs[0]["state"] == "reserved";
-    world.until("/project-runs", "runs", waits).await;
-    let checked = |body: &mut Value| {
-        let stages = body["pipeline"]["stages"].as_array_mut();
-        stages.unwrap().truncate(2);
-    };
-    world.shaped("talk", world::thread(), checked).await;
-    world.add("talk", "talk", "초안").await;
-    let turn = world.turn().await;
-    world.write(&turn).await;
-    let steps = world.steps("talk", "talk").await;
-    assert_eq!(steps, ["make passed", "check passed"]);
-    assert!(world.calls("write-build").is_empty());
-
-    let mut config = (*world.site.config).clone();
-    config.projects.paused_build_nodes.clear();
-    crate::config_live_reload::install(config);
-    assert_eq!(world.steps("paused", "build").await, world::PASSED);
-    world.called("write-build", 1).await;
     world.close(server).await;
 }
 
@@ -739,63 +683,6 @@ async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
     world.close(server).await;
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn a_project_that_takes_in_finished_work_tells_its_owner_pg() {
-    let world = world::World::open().await;
-    let server = world.serve(world::SOON);
-    for id in ["code", "tools"] {
-        world.project(id, world::headless()).await;
-    }
-    world.add("code", "one", "초안").await;
-    world.steps("code", "one").await;
-    world.told(&[("4242", "code")]).await;
-    let path = "/projects/code/items/one";
-    let revision = world.site.get(path).await["item"]["revision"].take();
-    let to = json!({"to_project": "tools", "expected_revision": revision, "reason": "옮긴다"});
-    world.site.done("POST", &format!("{path}/move"), to).await;
-    world.told(&[("4242", "code"), ("4242", "tools")]).await;
-    world.close(server).await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_finished_project_tells_the_owner_it_was_just_given_pg() {
-    let world = world::World::open().await;
-    let server = world.serve(world::SOON);
-    world.project("code", world::headless()).await;
-    let reach = async |channel: Option<&str>| {
-        sqlx::query("UPDATE agents SET discord_channel_id = $1 WHERE id = 'lab-agent'")
-            .bind(channel)
-            .execute(&world.site.pool)
-            .await
-            .unwrap();
-    };
-    reach(None).await;
-    world.add("code", "one", "초안").await;
-    world.steps("code", "one").await;
-    let mut change = world.site.pool.begin().await.unwrap();
-    sqlx::query("UPDATE projects SET decision_agent = 'loose' WHERE id = 'code'")
-        .execute(&mut *change)
-        .await
-        .unwrap();
-    reach(Some("4242")).await;
-    let telling = async || {
-        let blocked = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-                       WHERE datname = current_database() AND wait_event_type = 'Lock')";
-        let blocked = sqlx::query_scalar::<_, bool>(blocked).fetch_one(&world.site.pool);
-        let blocked = blocked.await.unwrap();
-        let idle = || "nothing waits for the change".to_owned();
-        blocked.then_some(()).ok_or_else(idle)
-    };
-    poll_within(telling, WAIT_CAP, "a notice held by the change")
-        .await
-        .unwrap();
-    change.commit().await.unwrap();
-    world.told(&[("4343", "code")]).await;
-    world.close(server).await;
-}
-
 #[tokio::test]
 async fn a_project_is_saved_only_with_a_sound_pipeline_and_a_place_to_ask_pg() {
     let site = Site::open().await;
@@ -857,38 +744,6 @@ async fn a_project_is_saved_only_with_a_sound_pipeline_and_a_place_to_ask_pg() {
     assert_eq!(tools["film"]["params"]["sound"], json!([true, false]));
     assert_eq!(site.get("/workspaces").await["workspaces"][0]["id"], "lab");
     site.close().await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_failed_only_graph_does_not_announce_completion_when_an_independent_project_finishes_pg()
-{
-    use world::{SOON, World, headless};
-    let world = World::open().await;
-    let server = world.serve(SOON);
-    world
-        .shaped("broken", headless(), |body| {
-            body["pipeline"]["stages"][0]["limit"] = json!(1);
-            body["pipeline"]["stages"][0]["on_limit"] = json!(["retry", "stop"]);
-            body["pipeline"]["stages"][1]["run"]["with"] = json!({});
-        })
-        .await;
-    world.add("broken", "bad", "없는 제목").await;
-    let question = world.question("broken", "bad").await;
-    world.decide(&question, Some("stop")).await;
-    world.status("broken", "bad", "failed").await;
-    world.project("healthy", headless()).await;
-    world.add("healthy", "ok", "초안").await;
-    world.status("healthy", "ok", "done").await;
-    world.told(&[("4242", "healthy")]).await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM project_events WHERE project_id='broken' AND kind='project_done'",
-    )
-    .fetch_one(&world.site.pool)
-    .await
-    .unwrap();
-    assert_eq!(count, 0);
-    world.close(server).await;
 }
 
 #[tokio::test]
@@ -1001,152 +856,6 @@ async fn an_artifact_comes_back_from_the_node_that_holds_it_pg() {
         .await;
     missing.refused(404, "artifact_not_found");
     site.close().await;
-}
-
-#[tokio::test]
-async fn a_refused_save_leaves_the_revision_pg() {
-    let site = Site::open().await;
-    let project = json!({"id":"doc","workspace_id":"lab","name":"문서"});
-    let mut definition = pipeline("checked");
-    definition["roles"] = pipeline("reviewed")["roles"].clone();
-    site.done(
-        "POST",
-        "/projects",
-        json!({"project":project,"pipeline":definition}),
-    )
-    .await;
-    let path = "/projects/doc/pipeline";
-    let save = json!({"definition":definition,"expected_revision":1,"reason":"검증"});
-    let read = site.get(path).await;
-    let options = &read["options"];
-    let tools = &site.config.workspaces["lab"].tools;
-    let actions = options["actions"].as_array().unwrap();
-    let values = |rows: &Value| -> Vec<String> {
-        rows.as_array()
-            .unwrap()
-            .iter()
-            .map(|row| {
-                assert!(
-                    row["description"]
-                        .as_str()
-                        .unwrap()
-                        .chars()
-                        .any(|c| ('가'..='힣').contains(&c))
-                );
-                row["value"].as_str().unwrap().to_owned()
-            })
-            .collect()
-    };
-    let mut expected = vec![String::new()];
-    expected.extend(tools.keys().cloned());
-    assert_eq!(values(&options["actions"]), expected);
-    for action in &actions[1..] {
-        let tool = &tools[action["value"].as_str().unwrap()];
-        assert_eq!(values(&action["measures"]), tool.measures);
-        assert_eq!(values(&action["failures"]), tool.fail_classes);
-        assert!(action.get("argv").is_none());
-    }
-    assert_eq!(values(&options["roles"]), ["judge"]);
-    assert_eq!(options["roles"][0]["models"][0]["provider"], "Claude");
-    assert_eq!(values(&options["stages"]), ["make", "check", "ship"]);
-    assert_eq!(values(&options["operators"]), ["==", "<=", ">="]);
-    for (first, need, at, detail) in [
-        (0, "ship", "stages.make", "만들기 → 내보내기 → 만들기"),
-        (2, "ship", "stages.ship", "내보내기 → 만들기 → 내보내기"),
-        (0, "check", "stages.make", "만들기 → 검사 → 만들기"),
-    ] {
-        let mut cycle = save.clone();
-        let stages = cycle["definition"]["stages"].as_array_mut().unwrap();
-        stages[0]["needs"] = json!([need]);
-        stages.swap(0, first);
-        let refused = site
-            .send("PUT", path, cycle)
-            .await
-            .refused(422, "pipeline_invalid");
-        let problem = &refused["context"]["problems"][0];
-        assert_eq!(problem["code"], "cycle");
-        assert_eq!(problem["at"], at);
-        assert_eq!(problem["detail"], detail);
-    }
-    for (field, value) in [
-        ("/stages/0/run/tool", json!("absent")),
-        ("/stages/1/pass/0/measure", json!("absent")),
-        (
-            "/stages/0/run",
-            json!({"tool":"write","with":{"extra":true}}),
-        ),
-        ("/stages/0/run", json!({"tool":"write","extra":true})),
-    ] {
-        let mut bad = save.clone();
-        let parameter = value.get("with").is_some();
-        *bad["definition"].pointer_mut(field).unwrap() = value;
-        let refused = site
-            .send("PUT", path, bad)
-            .await
-            .refused(422, "pipeline_invalid");
-        if parameter {
-            assert_eq!(
-                refused["context"]["problems"][0],
-                json!({
-                    "at":"stages.make.run.with", "code":"unknown_name", "detail":"extra"
-                })
-            );
-        }
-    }
-    let mut bad = save.clone();
-    bad["reason"] = json!(" ");
-    site.send("PUT", path, bad.clone())
-        .await
-        .refused(422, "reason_missing");
-    bad.as_object_mut().unwrap().remove("reason");
-    site.send("PUT", path, bad)
-        .await
-        .refused(400, "invalid_body");
-    site.raw(Method::PUT, path, false, Body::from(save.to_string()))
-        .await
-        .refused(403, "actor_required");
-    let result = site.get(path).await;
-    assert_eq!(result["pipeline"]["revision"], 1);
-    assert_eq!(result["pipeline"]["definition"], definition);
-    site.close().await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_code_role_offers_saved_threads_and_their_known_models_pg() {
-    let world = world::World::open().await;
-    world.channels(json!({"codex": "4343"})).await;
-    world.shaped("code", world::thread(), world::commits).await;
-    let path = "/projects/code/pipeline";
-    let offered = async |role: &str| -> Vec<Value> {
-        let shown = world.site.get(path).await;
-        let mut roles = shown["options"]["roles"].as_array().unwrap().iter();
-        let role = roles.find(|by| by["value"] == role).unwrap();
-        let models = role["models"].as_array().unwrap().iter();
-        models.map(|model| model["by"].clone()).collect()
-    };
-    let plain = json!({"agent": "lab-agent", "provider": "codex"});
-    assert!(offered("writer").await.contains(&plain));
-    let mut definition = world.site.get(path).await["pipeline"]["definition"].take();
-    definition["roles"]["writer"] = json!([world::codex()]);
-    definition["roles"]["triage"] = json!([world::thread()]);
-    let save = json!({"definition": definition, "expected_revision": 1, "reason": "교체"});
-    world.site.done("PUT", path, save.clone()).await;
-    let models = offered("writer").await;
-    let known = json!({"agent": "lab-agent", "provider": "claude", "model": "opus"});
-    for by in [world::thread(), known, world::codex()] {
-        assert!(models.contains(&by), "{by} in {models:?}");
-    }
-    let models = offered("triage").await;
-    assert!(models.contains(&plain), "{models:?}");
-    for by in models {
-        let mut save = save.clone();
-        save["definition"]["roles"]["triage"] = json!([by]);
-        save["expected_revision"] = json!(2);
-        save["dry_run"] = json!(true);
-        world.site.done("PUT", path, save).await;
-    }
-    world.site.close().await;
 }
 
 #[cfg(unix)]

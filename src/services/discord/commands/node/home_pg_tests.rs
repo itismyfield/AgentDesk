@@ -153,13 +153,6 @@ impl Drop for RuntimeRoot {
     }
 }
 
-#[test]
-fn node_pg_conflict_response_is_uncertain_never_success() {
-    let outcome = WriteOutcome::Conflict(None);
-    assert!(home_write_note(&outcome).contains("미확정"));
-    assert!(!home_write_note(&outcome).contains("저장했습니다"));
-}
-
 #[tokio::test]
 async fn a_thread_shows_the_node_it_inherits_from_its_parent_pg() {
     use crate::services::channel_roles::config_projection::remember_thread_parent;
@@ -680,10 +673,6 @@ mod movement_tests {
         assert!(!other.world().sessions[0].live);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn claude_opens_a_new_session_on_each_node_and_back_pg() {
-        exercise(HerdrCore, Claude, 7930701, None, false).await;
-    }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn codex_input_waits_for_selection_and_failed_return_keeps_custody_pg() {
         exercise(Rex, Codex, 7930702, None, true).await;

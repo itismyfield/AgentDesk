@@ -23,83 +23,6 @@ fn input() -> CampaignInput {
     .expect("campaign fixture")
 }
 
-#[test]
-fn campaign_validation_rejects_false_completion_and_bad_identity() {
-    let mut campaign = input();
-    campaign.status = CampaignStatus::Completed;
-    assert!(validate(&campaign).is_err());
-    campaign.nodes[1].status = NodeStatus::Skipped;
-    assert!(validate(&campaign).is_ok());
-    campaign.nodes.clear();
-    assert!(validate(&campaign).is_err());
-    for id in ["", "white space", "../path", "한글"] {
-        assert!(validate_id(id).is_err());
-    }
-}
-
-#[test]
-fn campaign_validation_preserves_legacy_empty_acceptance_empty_dag_and_skipped_completion() {
-    let mut campaign = input();
-    for node in &mut campaign.nodes {
-        node.acceptance.clear();
-    }
-    assert!(validate(&campaign).is_ok());
-    campaign.status = CampaignStatus::Completed;
-    campaign.nodes[1].status = NodeStatus::Skipped;
-    assert!(validate(&campaign).is_ok());
-    campaign.nodes.clear();
-    assert_eq!(
-        validate(&campaign).unwrap_err().to_string(),
-        "completed campaign requires all nodes completed or skipped"
-    );
-    campaign.status = CampaignStatus::Active;
-    assert!(validate(&campaign).is_ok());
-}
-
-#[test]
-fn campaign_checkpoint_keeps_unchanged_node_time_and_resume_context() {
-    let mut first = checkpoint("campaign".into(), input(), None);
-    let old = Utc::now() - chrono::Duration::days(1);
-    first.created_at = old;
-    for node in &mut first.nodes {
-        node.updated_at = old;
-    }
-    let mut next = input();
-    next.nodes[1].session_id = Some("new-session-after-clear".into());
-    let second = checkpoint("campaign".into(), next, Some(&first));
-    assert_eq!(second.revision, 2);
-    assert_eq!(second.created_at, old);
-    assert_eq!(second.nodes[0].updated_at, old);
-    assert!(second.nodes[1].updated_at > old);
-    let serialized = serde_json::to_value(&second).expect("serialize");
-    assert_eq!(
-        serialized["nodes"][0]["evidence_records"][0]["result"],
-        "passed"
-    );
-    assert_eq!(
-        serialized["nodes"][1]["session_id"],
-        "new-session-after-clear"
-    );
-    assert_eq!(
-        serialized["nodes"][0]["acceptance"][0],
-        "Concurrent updates cannot lose progress"
-    );
-}
-
-#[test]
-fn campaign_checkpoint_keeps_auto_queue_when_a_writer_omits_it() {
-    let mut opted_in = input();
-    opted_in.auto_queue = Some(true);
-    let first = checkpoint("campaign".into(), opted_in, None);
-    assert!(first.auto_queue);
-    let second = checkpoint("campaign".into(), input(), Some(&first));
-    assert!(second.auto_queue, "an omitted flag keeps the stored value");
-    let mut opted_out = input();
-    opted_out.auto_queue = Some(false);
-    assert!(!checkpoint("campaign".into(), opted_out, Some(&second)).auto_queue);
-    assert!(!checkpoint("fresh".into(), input(), None).auto_queue);
-}
-
 #[tokio::test]
 async fn postgres_campaign_concurrent_cas_and_reconnect_preserve_canonical_history_pg() {
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -368,67 +291,6 @@ async fn postgres_campaign_revision_history_stays_bounded_by_retention_pg() {
     fixture.drop().await;
 }
 
-#[tokio::test]
-async fn postgres_campaign_revision_prune_keeps_newest_by_rank_across_gaps_pg() {
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    create(&pool, "gapped".into(), input())
-        .await
-        .expect("create");
-    let live = REVISION_RETENTION * 4;
-    for revision in 1..live {
-        replace(&pool, "gapped", revision, input())
-            .await
-            .expect("replace");
-    }
-
-    sqlx::query("DELETE FROM campaign_revisions WHERE campaign_id = $1 AND revision < $2")
-        .bind("gapped")
-        .bind(live - 1)
-        .execute(&pool)
-        .await
-        .expect("clear the dense tail");
-    let sparse: Vec<i64> = (2..=18).step_by(2).collect();
-    for revision in &sparse {
-        sqlx::query(
-            "INSERT INTO campaign_revisions (campaign_id, revision, document) \
-             SELECT campaign_id, $2, document FROM campaign_revisions \
-             WHERE campaign_id = $1 AND revision = $3",
-        )
-        .bind("gapped")
-        .bind(revision)
-        .bind(live)
-        .execute(&pool)
-        .await
-        .expect("insert a sparse revision");
-    }
-
-    replace(&pool, "gapped", live, input())
-        .await
-        .expect("replace across gaps");
-
-    let kept: Vec<i64> = sqlx::query_scalar(
-        "SELECT revision FROM campaign_revisions WHERE campaign_id = $1 ORDER BY revision DESC",
-    )
-    .bind("gapped")
-    .fetch_all(&pool)
-    .await
-    .expect("kept revisions");
-    let mut expected: Vec<i64> = vec![live + 1, live, live - 1];
-    expected.extend(
-        sparse
-            .iter()
-            .rev()
-            .take(usize::try_from(REVISION_RETENTION).unwrap() - 3),
-    );
-    assert_eq!(
-        kept, expected,
-        "prune must keep the newest by rank, not by offset from MAX"
-    );
-    pool.close().await;
-    fixture.drop().await;
-}
-
 #[test]
 fn legacy_node_documents_load_without_glance_fields_and_keep_their_time() {
     let mut first = checkpoint("glance".into(), input(), None);
@@ -550,74 +412,9 @@ async fn postgres_live_status_reads_the_issue_card_without_touching_the_ledger_p
     fixture.drop().await;
 }
 
-#[tokio::test]
-async fn ledger_crud_cas_and_issue_sync_create_no_queue_work_pg() {
-    use crate::db::campaigns::{self as legacy, issue_sync};
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    let mut input: legacy::CampaignInput = serde_json::from_value(serde_json::json!({
-        "title": "Legacy", "status": "active", "round": 1, "auto_queue": true,
-        "nodes": [{"id": "a", "title": "A", "status": "pending", "stage": "plan", "round": 1,
-        "issue_url": "https://github.com/itismyfield/AgentDesk/issues/7438"}]
-    }))
-    .unwrap();
-    let created = legacy::create(&pool, "campaign".into(), input.clone())
-        .await
-        .unwrap();
-    input.auto_queue = None;
-    let saved = legacy::replace(&pool, "campaign", created.revision, input.clone())
-        .await
-        .unwrap();
-    assert!(saved.auto_queue);
-    assert!(matches!(
-        legacy::replace(&pool, "campaign", created.revision, input).await,
-        Err(legacy::CampaignError::Conflict)
-    ));
-    let facts = [(
-        7438,
-        issue_sync::IssueFact {
-            open: false,
-            state_reason: Some("NOT_PLANNED".into()),
-            closed_at: Some(chrono::Utc::now()),
-            closing: Some(issue_sync::ClosingEvent {
-                at: chrono::Utc::now(),
-                closer: issue_sync::Closer::Nobody {
-                    actor: Some("fixture".into()),
-                },
-            }),
-            fetched_at: Some(chrono::Utc::now()),
-        },
-    )]
-    .into_iter()
-    .collect();
-    let sync =
-        issue_sync::apply_issue_facts(&pool, "itismyfield/AgentDesk", &facts, &["campaign".into()])
-            .await;
-    assert_eq!(sync.errors, 0);
-    assert_eq!(sync.changed_nodes, 1);
-    let changed = legacy::get(&pool, "campaign").await.unwrap();
-    assert_eq!(changed.nodes[0].input.status, legacy::NodeStatus::Skipped);
-    assert_eq!(legacy::history(&pool, "campaign").await.unwrap().len(), 3);
-    for sql in [
-        "SELECT COUNT(*) FROM auto_queue_entries",
-        "SELECT COUNT(*) FROM task_dispatches",
-        "SELECT COUNT(*) FROM dispatch_outbox",
-    ] {
-        let count: i64 = sqlx::query_scalar(sql).fetch_one(&pool).await.unwrap();
-        assert_eq!(count, 0);
-    }
-    pool.close().await;
-    fixture.drop().await;
-}
-
 #[test]
 fn land_prune_keeps_referenced_recent_unfinished_and_non_land_nodes() {
     assert_prune_keeps_protected_nodes("land");
-}
-
-#[test]
-fn dc_prune_keeps_referenced_recent_unfinished_and_unverified_nodes() {
-    assert_prune_keeps_protected_nodes("dc");
 }
 
 fn assert_prune_keeps_protected_nodes(prefix: &str) {

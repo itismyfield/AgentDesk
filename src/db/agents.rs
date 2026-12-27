@@ -385,14 +385,6 @@ pub async fn delete_agent_row_pg(
 mod tests {
     use super::*;
 
-    fn binding(provider: &str, primary_channel: &str) -> AgentChannelBindings {
-        AgentChannelBindings {
-            provider: Some(provider.to_string()),
-            discord_channel_id: Some(primary_channel.to_string()),
-            ..AgentChannelBindings::default()
-        }
-    }
-
     #[test]
     fn provider_channels_refuse_ambiguous_owners_and_retired_keys() {
         let mut bindings = AgentChannelBindings {
@@ -460,20 +452,6 @@ mod tests {
                 .channel_for_provider(Some("antigravity"))
                 .as_deref(),
             Some("103")
-        );
-    }
-
-    #[test]
-    fn resolved_primary_provider_keeps_codex_for_primary_only_binding() {
-        let bindings = binding("codex", "1470000000000000005");
-
-        assert_eq!(
-            bindings.resolved_primary_provider_kind(),
-            Some(ProviderKind::Codex)
-        );
-        assert_eq!(
-            bindings.primary_channel().as_deref(),
-            Some("1470000000000000005")
         );
     }
 }

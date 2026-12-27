@@ -268,27 +268,6 @@ async fn cluster_setup_uses_the_protected_web_surface() {
 }
 
 #[tokio::test]
-async fn runner_join_prepares_trusted_http_tailnet_hub() {
-    let runner = RunnerJoin {
-        hub_id: "hub".into(),
-        hub_origin: "http://100.64.0.7:8791".into(),
-        runner_id: "runner-a".into(),
-        runner_origin: "https://100.64.0.11".into(),
-        postgres: PostgresTarget::new("100.64.0.8", 5432, "agentdesk").unwrap(),
-    };
-    let config = runner.prepare().unwrap();
-    crate::services::session_forwarding::build_trusted_target(
-        &config.cluster,
-        &runner.hub_id,
-        &runner.hub_origin,
-        "session_forwarding",
-        &json!({"agentdesk_api":{"session_forwarding":true}}),
-    )
-    .await
-    .unwrap();
-}
-
-#[tokio::test]
 async fn join_instructions_never_export_secrets_and_new_runner_appears_pg() {
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;

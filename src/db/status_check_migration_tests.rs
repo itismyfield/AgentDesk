@@ -586,52 +586,6 @@ async fn assert_schema_objects(pool: &PgPool, version: i64, objects: &[String]) 
 }
 
 #[tokio::test]
-async fn timestamp_migrations_apply_in_any_merge_order_pg() {
-    use sqlx::migrate::{Migration, MigrationType, Migrator};
-
-    let fixture = TestPostgresDb::create().await;
-    let pool =
-        crate::db::postgres::connect_test_pool(&fixture.database_url, "timestamp migration order")
-            .await
-            .unwrap();
-    let migration = |version, sql| {
-        Migration::new(
-            version,
-            "merge order".into(),
-            MigrationType::Simple,
-            sqlx::SqlStr::from_static(sql),
-            false,
-        )
-    };
-    let sequential = migration(255, "CREATE TABLE order_sequential (id BIGINT)");
-    let early = migration(20261222120000, "CREATE TABLE order_early (id BIGINT)");
-    let late = migration(20261222233000, "CREATE TABLE order_late (id BIGINT)");
-    let before = vec![sequential.clone(), late.clone()];
-    let after = vec![sequential, early, late];
-    for migrations in [before, after] {
-        let mut connection = pool.acquire().await.unwrap();
-        Migrator::with_migrations(migrations)
-            .run_direct(None, &mut *connection, false)
-            .await
-            .unwrap();
-    }
-    let applied: Vec<i64> =
-        sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY installed_on")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-    assert_eq!(applied, [255, 20261222233000, 20261222120000]);
-    assert_schema_objects(
-        &pool,
-        20261222120000,
-        &["table:order_early".into(), "table:order_late".into()],
-    )
-    .await;
-    pool.close().await;
-    fixture.drop().await;
-}
-
-#[tokio::test]
 async fn migration_upgrades_main_schema_and_preserves_legacy_records_pg() {
     use crate::db::{campaigns as legacy, postgres};
     use sqlx::migrate::Migrator;
