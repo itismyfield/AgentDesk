@@ -38,20 +38,13 @@ import {
   resolveLocaleTag,
   type Period,
 } from "./stats/statsModel";
-import {
-  DailyTokenCompositionCard,
-  SkillUsageCard,
-  StatsBreakdown,
-  StatsSummaryGrid,
-} from "./stats/StatsCards";
+import { DailyTokenCompositionCard } from "./stats/StatsTokenCards";
+import { SkillUsageCard } from "./stats/StatsAgentCards";
+import { StatsBreakdown } from "./stats/StatsBreakdown";
+import { StatsSummaryGrid } from "./stats/StatsSummaryCards";
 import { StatsAccountLimits } from "./stats/StatsAccountLimits";
 import { PageFrame } from "../app/PageFrame";
-import {
-  readPersistedAnalytics,
-  readPersistedSkillRanking,
-  writePersistedAnalytics,
-  writePersistedSkillRanking,
-} from "./stats/statsStorage";
+import { readStats, writeStats } from "./stats/statsStorage";
 import { RefreshCw, RotateCcw } from "lucide-react";
 import { StatusDot } from "./common/KitPrimitives";
 
@@ -66,10 +59,9 @@ const SKILL_LIMIT = 500;
 
 export default function StatsPageView({ settings }: StatsPageViewProps) {
   const language = settings.language;
-  const localeTag = useMemo(() => resolveLocaleTag(language), [language]);
   const numberFormatter = useMemo(
-    () => new Intl.NumberFormat(localeTag),
-    [localeTag],
+    () => new Intl.NumberFormat(resolveLocaleTag(language)),
+    [language],
   );
   const t: TFunction = useCallback(
     (messages) => messages[language] ?? messages.ko,
@@ -83,22 +75,18 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
   const [analytics, setAnalytics] = useState<TokenAnalyticsResponse | null>(
     () =>
       getCachedTokenAnalytics(DEFAULT_PERIOD)?.data ??
-      readPersistedAnalytics(DEFAULT_PERIOD),
+      readStats("token-analytics", DEFAULT_PERIOD),
   );
   const [skillRanking, setSkillRanking] = useState<SkillRankingResponse | null>(
     () =>
       getCachedSkillRanking(DEFAULT_PERIOD, SKILL_LIMIT)?.data ??
-      readPersistedSkillRanking(DEFAULT_PERIOD),
+      readStats("skill-ranking", DEFAULT_PERIOD),
   );
   const [skillsRequested, setSkillsRequested] = useState(skillRanking !== null);
   const [catalog, setCatalog] = useState<SkillCatalogEntry[]>(
     () => getCachedSkillCatalog()?.data ?? [],
   );
-  const [loading, setLoading] = useState(
-    () =>
-      getCachedTokenAnalytics(DEFAULT_PERIOD) === null &&
-      readPersistedAnalytics(DEFAULT_PERIOD) === null,
-  );
+  const [loading, setLoading] = useState(analytics === null);
   const [skillLoading, setSkillLoading] = useState(false);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [analyticsError, setAnalyticsError] = useState<string | null>(null);
@@ -146,7 +134,7 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
 
     const load = async () => {
       const cachedAnalytics = getCachedTokenAnalytics(period);
-      const persistedAnalytics = cachedAnalytics ? null : readPersistedAnalytics(period);
+      const persistedAnalytics = cachedAnalytics ? null : readStats("token-analytics", period);
       setAnalytics(cachedAnalytics ? cachedAnalytics.data : persistedAnalytics);
       setLoading(!cachedAnalytics && persistedAnalytics === null);
       setAnalyticsError(null);
@@ -156,7 +144,7 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
         const next = await getTokenAnalytics(period, { forceRefresh, suppressErrorToast: true });
         if (!active) return;
         setAnalytics(next);
-        writePersistedAnalytics(period, next);
+        writeStats("token-analytics", period, next);
       } catch {
         if (!active) return;
         setAnalyticsError(
@@ -186,7 +174,7 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
 
     const load = async () => {
       const cachedRanking = getCachedSkillRanking(period, SKILL_LIMIT);
-      const persistedRanking = cachedRanking ? null : readPersistedSkillRanking(period);
+      const persistedRanking = cachedRanking ? null : readStats("skill-ranking", period);
       setSkillRanking(cachedRanking?.data ?? persistedRanking);
       setSkillLoading(!cachedRanking && persistedRanking === null);
       setSkillError(null);
@@ -195,7 +183,7 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
         const next = await getSkillRanking(period, SKILL_LIMIT, { suppressErrorToast: true });
         if (!active) return;
         setSkillRanking(next);
-        writePersistedSkillRanking(period, next);
+        writeStats("skill-ranking", period, next);
       } catch {
         if (!active) return;
         setSkillError(
@@ -222,33 +210,17 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
   const summary = analytics?.summary;
   const skillLoadError = skillError ?? catalogError;
   const series = useMemo(() => dailySeries(t), [t]);
-  const totalInputTokens = useMemo(
-    () => analytics?.daily.reduce((sum, day) => sum + day.input_tokens, 0) ?? 0,
-    [analytics],
-  );
-  const totalCacheReadTokens = useMemo(
-    () =>
-      analytics?.daily.reduce((sum, day) => sum + day.cache_read_tokens, 0) ??
-      0,
-    [analytics],
-  );
-  const totalCacheCreationTokens = useMemo(
-    () =>
-      analytics?.daily.reduce(
-        (sum, day) => sum + day.cache_creation_tokens,
-        0,
-      ) ?? 0,
-    [analytics],
-  );
-  const overallCacheHitRate = useMemo(
-    () =>
-      computeCacheHitRate(
-        totalInputTokens,
-        totalCacheReadTokens,
-        totalCacheCreationTokens,
-      ),
-    [totalCacheCreationTokens, totalCacheReadTokens, totalInputTokens],
-  );
+  const overallCacheHitRate = useMemo(() => {
+    let input = 0;
+    let read = 0;
+    let created = 0;
+    for (const day of analytics?.daily ?? []) {
+      input += day.input_tokens;
+      read += day.cache_read_tokens;
+      created += day.cache_creation_tokens;
+    }
+    return computeCacheHitRate(input, read, created);
+  }, [analytics]);
   const modelItems = useMemo(() => buildModelItems(analytics), [analytics]);
   const agentItems = useMemo(() => buildAgentItems(analytics), [analytics]);
   const skillRows = useMemo(
@@ -324,7 +296,7 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
             variant="secondary"
             data-testid="stats-refresh-button"
             icon={<RefreshCw className={cx((loading || skillLoading) && "animate-spin motion-reduce:animate-none")} />}
-            onClick={() => setReloadKey((value) => value + 1)}
+            onClick={retry}
           >
             {t(msg("새로고침", "Refresh", "再読み込み", "刷新"))}
           </Button>
