@@ -153,7 +153,6 @@ async fn native_direct_injection_stays_pending_until_join_and_never_shows_mailbo
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::tui_o::cutover::test_override::force_channels;
 
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let view = &shared.turn_view_reconciler;
     let target = target();
@@ -280,7 +279,6 @@ async fn native_return_requires_queue_custody_and_replaces_joined_even_after_res
 #[tokio::test]
 async fn native_clear_removes_only_cancelled_intake_marks() {
     use crate::domain::provider::ProviderKind;
-    let _root = scoped_runtime_root();
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
         let mut shared = crate::services::discord::make_shared_data_for_tests();
         Arc::get_mut(&mut shared).unwrap().provider = provider;
@@ -399,7 +397,6 @@ async fn native_clear_marks(shared: &SharedData) {
 
 #[tokio::test]
 async fn queued_states_are_marker_only() {
-    let _root = scoped_runtime_root();
 
     for (index, state, emoji) in [
         (0, TurnViewState::Queued, '📬'),
@@ -453,7 +450,6 @@ async fn intake_reaction_ack_is_the_actual_first_http_success_for_one_original()
         }
     }
 
-    let root = scoped_runtime_root();
     let effects = Arc::new(AtomicU64::new(0));
     let (seen, respond) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
     let reject = Arc::new(AtomicU16::new(0));
@@ -620,7 +616,6 @@ async fn intake_reaction_ack_is_the_actual_first_http_success_for_one_original()
         assert_eq!(effects.load(Ordering::SeqCst), after_done, "late markers must not follow completion");
     }.with_subscriber(subscriber)).await.expect("local Discord HTTP barrier completed");
     server.abort();
-    drop(root);
 }
 
 async fn seed_start_attempt(
@@ -645,7 +640,6 @@ async fn seed_start_attempt(
 
 #[tokio::test]
 async fn regression_4049_attempt_scoped_clear_removes_matching_pending() {
-    let _root = scoped_runtime_root();
     let reconciler = TurnViewReconciler::default();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_147, 100_000_000_000_148);
@@ -733,7 +727,6 @@ async fn assert_stale_attempt_clear_keeps_redispatch_pending(
 
 #[tokio::test]
 async fn regression_4049_dispatch_already_running_stale_clear_keeps_redispatch_pending() {
-    let _root = scoped_runtime_root();
     assert_stale_attempt_clear_keeps_redispatch_pending(
         target_with(100_000_000_000_149, 100_000_000_000_150),
         "dispatch-already-running-clear",
@@ -744,7 +737,6 @@ async fn regression_4049_dispatch_already_running_stale_clear_keeps_redispatch_p
 
 #[tokio::test]
 async fn persisted_v1_queued_state_is_invalidated_for_reapplication() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_155, 100_000_000_000_156);
     clear_persisted(target);
@@ -777,7 +769,6 @@ async fn persisted_v1_queued_state_is_invalidated_for_reapplication() {
 
 #[tokio::test]
 async fn persisted_v2_queued_promotion_clears_legacy_set_before_pending() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_165, 100_000_000_000_166);
     clear_persisted(target);
@@ -821,7 +812,6 @@ async fn persisted_v2_queued_promotion_clears_legacy_set_before_pending() {
 
 #[tokio::test]
 async fn persisted_v1_queued_cancel_clears_legacy_marker_before_promotion() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     for (index, generic) in [(0_u64, false), (2, true)] {
         let target = target_with(100_000_000_000_167 + index, 100_000_000_000_168 + index);
@@ -874,7 +864,6 @@ async fn persisted_v1_queued_cancel_clears_legacy_marker_before_promotion() {
 
 #[tokio::test]
 async fn regression_4049_attempt_scoped_clear_preserves_pending_without_start_attempt() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_157, 100_000_000_000_158);
     clear_persisted(target);
