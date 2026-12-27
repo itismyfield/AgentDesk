@@ -846,9 +846,10 @@ fn waiting_behind_codex_paste_never_stops_the_next_turn() {
         let (entered, active) = mpsc::channel();
         let (starting, started) = mpsc::channel();
         let (finished, done) = mpsc::channel();
+        let (leaving, left) = mpsc::channel();
         *AFTER_IDENTITY.lock().unwrap() = Some(Box::new(move || starting.send(()).unwrap()));
         std::thread::scope(|threads| {
-            let writer = threads.spawn(move || {
+            threads.spawn(move || {
                 try_with_composer_mutation_lock(&logical, || {
                     assert_eq!(
                         target.paste(&ProviderKind::Codex, "붙여 넣는 글"),
@@ -862,12 +863,13 @@ fn waiting_behind_codex_paste_never_stops_the_next_turn() {
                     );
                     next();
                 })
-                .unwrap()
+                .unwrap();
+                leaving.send(()).unwrap();
             });
             active.recv_timeout(Duration::from_secs(5)).unwrap();
             let stop = runtime.block_on(case.delivery("/stop"));
             let _ = finished.send(());
-            writer.join().unwrap();
+            left.recv_timeout(Duration::from_secs(5)).unwrap();
             assert_eq!(stop, HostedDelivery::NotSent(HostedNotSent::Identity));
             assert_eq!(case.rig.keys(), ["enter"]);
         });

@@ -2036,7 +2036,6 @@ async fn verified_existing_ingress_holds_before_auth_lookup_cleanup_or_launch() 
     }
 }
 
-#[cfg(test)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn verified_preflight_and_archive_fail_before_any_pane_effect_pg() {
     use crate::services::tui_prompt_dedupe::binding_context::CREATE_FAULT;
