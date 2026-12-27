@@ -6,7 +6,7 @@ use sqlx::{PgPool, Row};
 use super::approval_store::{ApprovalStore, Loaded};
 use super::projection::Projection;
 use super::{BootSessionHosts, ChannelEndpoint};
-use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
+use crate::db::dispatched_sessions::hosted_execution::{CleanupRow, HostedRecord, HostedState};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Diagnostic {
@@ -99,38 +99,20 @@ impl RowSource for PgRows<'_> {
         let pool = self.0.ok_or("postgres pool unavailable")?;
         let ids: Vec<String> = channels.iter().map(u64::to_string).collect();
         let hosts: Vec<_> = moved.iter().map(|core| core.host.as_str()).collect();
-        let rows = sqlx::query("SELECT id, provider, identity_kind, discord_token_hash, channel_id, hosted_execution FROM sessions WHERE channel_id = ANY($1) OR COALESCE(hosted_execution#>>'{location,host}', hosted_execution#>>'{launch,host}') = ANY($2) ORDER BY id")
+        let rows = sqlx::query("SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution FROM sessions WHERE channel_id = ANY($1) OR COALESCE(hosted_execution#>>'{location,host}', hosted_execution#>>'{launch,host}') = ANY($2) ORDER BY id")
             .bind(ids).bind(hosts).fetch_all(pool).await.map_err(|e| e.to_string())?;
         rows.into_iter()
             .map(|row| {
                 let channel: String = row.try_get("channel_id").map_err(|e| e.to_string())?;
-                let raw: Option<serde_json::Value> =
-                    row.try_get("hosted_execution").map_err(|e| e.to_string())?;
-                let mut record = HostedRecord::decode(raw.as_ref());
-                if let HostedRecord::Known(known) = &record {
-                    let mut mismatch = false;
-                    for (column, expected) in [
-                        ("provider", known.owner.provider.as_str()),
-                        ("identity_kind", "discord_channel"),
-                        (
-                            "discord_token_hash",
-                            known.owner.discord_token_hash.as_str(),
-                        ),
-                        ("channel_id", known.owner.channel_id.as_str()),
-                    ] {
-                        let value: Option<String> =
-                            row.try_get(column).map_err(|e| e.to_string())?;
-                        if value.as_deref() != Some(expected) {
-                            mismatch = true;
-                            break;
-                        }
-                    }
-                    if mismatch {
-                        record = HostedRecord::Unknown(raw.clone().unwrap_or_default());
-                    }
-                }
+                let source = CleanupRow::read_base(&row).map_err(|e| e.to_string())?;
+                let record = match source.hosted_record() {
+                    Ok(record) => record,
+                    Err(_) => HostedRecord::Unknown(
+                        row.try_get("hosted_execution").map_err(|e| e.to_string())?,
+                    ),
+                };
                 Ok(MigrationRow {
-                    id: row.try_get("id").map_err(|e| e.to_string())?,
+                    id: source.id,
                     channel: channel.parse::<u64>().map_err(|e| e.to_string())?,
                     record,
                 })
@@ -155,37 +137,35 @@ fn moved_cores(old: &BootSessionHosts, new: &BootSessionHosts) -> Vec<ChannelEnd
     old.filter(|core| !kept(core)).collect()
 }
 
-fn runs_on(row: &MigrationRow, moved: &[ChannelEndpoint]) -> bool {
+fn runs_on(row: &MigrationRow, core: &ChannelEndpoint) -> bool {
     let HostedRecord::Known(record) = &row.record else {
         return false;
     };
-    moved.iter().any(|core| {
-        let (host, key) = (core.host.as_str(), &core.key);
-        match (&record.location, &record.launch) {
-            (Some(at), _) => {
-                at.host == host
-                    && at.endpoint_config_key == *key
-                    && at.execution_node == core.execution_node
-            }
-            (None, Some(launch)) => launch.host == host && launch.endpoint_config_key == *key,
-            (None, None) => false,
+    let (host, key) = (core.host.as_str(), &core.key);
+    match (&record.location, &record.launch) {
+        (Some(at), _) => {
+            at.host == host
+                && at.endpoint_config_key == *key
+                && at.execution_node == core.execution_node
         }
-    })
+        (None, Some(launch)) => launch.host == host && launch.endpoint_config_key == *key,
+        (None, None) => false,
+    }
 }
 
-fn unblocked_assignments(
+fn retain_live_assignments(
+    partial: &mut BootSessionHosts,
     approved: &BootSessionHosts,
-    candidate: &BootSessionHosts,
     blocking: &[&MigrationRow],
     held: &BTreeSet<u64>,
     moved: &[ChannelEndpoint],
-) -> BootSessionHosts {
-    let mut partial = candidate.clone();
+) {
     partial.local_node = approved.local_node.clone();
     for old in moved {
-        if !blocking.iter().any(|row| {
-            approved.cores.get(&row.channel) == Some(old) || runs_on(row, std::slice::from_ref(old))
-        }) {
+        if !blocking
+            .iter()
+            .any(|row| approved.cores.get(&row.channel) == Some(old) || runs_on(row, old))
+        {
             continue;
         }
         let section = partial.config.core_mut(old.host).unwrap();
@@ -209,8 +189,7 @@ fn unblocked_assignments(
             partial.cores.entry(*id).or_insert_with(|| old.clone());
         }
     }
-    partial.config = Projection::of(&partial).hosts;
-    partial
+    partial.config = Projection::of(partial).hosts;
 }
 
 fn blocks(row: &MigrationRow) -> bool {
@@ -281,17 +260,9 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
             Loaded::Known(approved, warning) => (approved, warning),
         };
     let unchanged = Projection::of(&approved) == Projection::of(&candidate);
-    let changes = if unchanged {
-        BTreeSet::new()
-    } else {
-        affected(&approved, &candidate)
-    };
-    let applied = if unchanged {
-        candidate.clone()
-    } else {
-        approved.clone()
-    };
-    let mut selection = HostsBootSelection::new(applied, &candidate);
+    let changes = affected(&approved, &candidate);
+    let applied = if unchanged { &candidate } else { &approved };
+    let mut selection = HostsBootSelection::new(applied.clone(), &candidate);
     let recovering = warning == Some("approval_snapshot_not_durable");
     if let Some(reason) = warning.filter(|_| !recovering) {
         return selection.diagnose(reason, &changes, vec![]);
@@ -309,13 +280,6 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
     let moved = moved_cores(&approved, &candidate);
     let mut next = candidate;
     if !changes.is_empty() || !moved.is_empty() {
-        if !rows.available() {
-            return selection.diagnose(
-                "session_hosts_migration_unverified",
-                &changes,
-                vec!["postgres pool unavailable".into()],
-            );
-        }
         let live = match rows.rows(&changes, &moved).await {
             Ok(live) => live,
             Err(error) => {
@@ -327,18 +291,20 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
             }
         };
         let needs_move = |row: &MigrationRow| {
-            let id = &row.channel;
-            if !approved.cores.contains_key(id)
-                && let Some(core) = next.cores.get(id)
-                && let HostedRecord::Known(record) = &row.record
-                && let Some(at) = &record.location
-            {
-                return !at.on_endpoint(core);
+            let id = row.channel;
+            match (
+                approved.core_endpoint(id),
+                next.core_endpoint(id),
+                &row.record,
+            ) {
+                (None, Some(core), HostedRecord::Known(r)) => {
+                    r.location.as_ref().is_none_or(|at| !at.on_endpoint(core))
+                }
+                _ => changes.contains(&id),
             }
-            changes.contains(id)
         };
         let blocking: Vec<_> = (live.iter())
-            .filter(|row| needs_move(row) || runs_on(row, &moved))
+            .filter(|row| needs_move(row) || moved.iter().any(|core| runs_on(row, core)))
             .filter(|row| blocks(row))
             .collect();
         if !blocking.is_empty() {
@@ -346,7 +312,7 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
                 .map(|row| format!("channel {} row {}", row.channel, row.id))
                 .collect();
             let held = blocking.iter().map(|row| row.channel).collect();
-            next = unblocked_assignments(&approved, &next, &blocking, &held, &moved);
+            retain_live_assignments(&mut next, &approved, &blocking, &held, &moved);
             selection = selection.diagnose("session_hosts_migration_refused", &held, blockers);
             if next.cores == approved.cores {
                 return selection;
