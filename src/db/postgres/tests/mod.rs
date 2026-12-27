@@ -16,6 +16,16 @@ use std::sync::{
 use std::time::Duration;
 use tokio::sync::{Mutex, Notify};
 
+fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(message) = payload.downcast_ref::<String>() {
+        return message.clone();
+    }
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        return (*message).to_string();
+    }
+    "non-string panic payload".to_string()
+}
+
 pub(super) struct TestDatabase {
     admin_url: String,
     database_name: String,
