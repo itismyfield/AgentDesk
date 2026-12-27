@@ -62,6 +62,7 @@ pub(crate) struct DiscordMockState {
     pub(super) hold_next_note: Arc<AtomicBool>,
     pub(super) note_held: Arc<Notify>,
     pub(super) release_held_note: Arc<Notify>,
+    pub(crate) stall_message_read: Arc<AtomicU64>,
     pub(super) hold_edit: HeldEdit,
     pub(crate) invalid_post: HeldEdit,
     pub(crate) unconfirmed_write: HeldEdit,
@@ -114,6 +115,7 @@ impl DiscordMockState {
             hold_next_note: Arc::new(AtomicBool::new(false)),
             note_held: Arc::new(Notify::new()),
             release_held_note: Arc::new(Notify::new()),
+            stall_message_read: Arc::default(),
             hold_edit: Arc::new(Mutex::new(None)),
             invalid_post: Arc::default(),
             unconfirmed_write: Arc::default(),
@@ -783,6 +785,15 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
                 .parse::<u64>()
                 .ok()
         });
+    if method == Method::GET
+        && let Some(id) = message_id
+        && state
+            .stall_message_read
+            .compare_exchange(id, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    {
+        return std::future::pending().await;
+    }
     if method == Method::PATCH
         && let Some(id) = message_id
     {
