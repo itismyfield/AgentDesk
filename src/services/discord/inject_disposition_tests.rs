@@ -13,7 +13,6 @@ fn ring_ids(provider: &ProviderKind) -> Vec<u64> {
 
 #[test]
 fn the_table_drops_its_oldest_terminal_past_the_cap_and_the_ring_still_holds_it() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let provider = isolated("cap");
     let (channel, now) = (ChannelId::new(5_845_401), Instant::now());
     let outcome = InjectionOutcome::Observed;
@@ -55,7 +54,6 @@ fn a_table_terminal_answers_until_its_ttl() {
 
 #[test]
 fn a_ring_terminal_answers_a_scan_until_its_ttl() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let provider = isolated("disk-ttl");
     let (channel, message) = (ChannelId::new(5_845_421), MessageId::new(5_845_422));
     let at_ms = chrono::Utc::now().timestamp_millis();
@@ -79,7 +77,6 @@ fn a_ring_terminal_answers_a_scan_until_its_ttl() {
 
 #[test]
 fn a_full_ring_drops_its_oldest_entry_and_a_rerecorded_message_keeps_one() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let provider = isolated("disk-cap");
     let channel = ChannelId::new(5_845_431);
     let now_ms = chrono::Utc::now().timestamp_millis();
@@ -134,7 +131,6 @@ fn a_full_ring_drops_its_oldest_entry_and_a_rerecorded_message_keeps_one() {
 #[cfg(unix)]
 #[test]
 fn a_writer_between_read_and_write_holds_the_second_writer_off() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let provider = isolated("flock");
     let channel = ChannelId::new(5_845_441);
     let (first, second) = (MessageId::new(5_845_442), MessageId::new(5_845_443));
@@ -180,7 +176,6 @@ fn a_writer_between_read_and_write_holds_the_second_writer_off() {
 
 #[test]
 fn an_unreadable_ring_is_replaced_by_the_new_entry() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let provider = isolated("corrupt");
     let path = ring_path(&provider).unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();

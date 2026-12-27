@@ -111,7 +111,6 @@ fn a_pinned_reply_with_matching_quiet_stop_reserves_once_after_resume() {
 
 #[test]
 fn restored_reply_recovers_without_start_or_new_activity_and_reserves_once() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let r = pinned();
     assert!(!r.ready());
     let proof = candidate(&r).expect("the current launch's pinned reply recovers its lost proof");
