@@ -43,7 +43,7 @@ use crate::services::process::child_group::UnreapedChild;
 #[cfg(unix)]
 use crate::services::process::reaping::ReapingChild;
 #[cfg(unix)]
-use crate::services::process::tree::{self, Detached};
+use crate::services::process::tree::Owned;
 
 pub(crate) use cancel::CancelExecution;
 pub(super) use idle::{ended, sealed_quiet};
@@ -160,7 +160,8 @@ impl State {
             update["sessionUpdate"] == "tool_call_update"
                 && super::wire::tool_open(false, update["status"].as_str()) == Some(false)
         });
-        let observed_ms = (ended.is_some()
+        let observed_ms = (matches!(record, Record::Accepted { .. })
+            || ended.is_some()
             || update.is_some_and(|update| update["sessionUpdate"] == "tool_call"))
         .then(|| chrono::Utc::now().timestamp_millis());
         if observed_ms.is_some()
@@ -324,7 +325,7 @@ pub struct Relay {
 enum RelayChild {
     Tokio(Child),
     #[cfg(unix)]
-    Std(ReapingChild),
+    Std(ReapingChild, PathBuf),
 }
 
 impl RelayChild {
@@ -332,7 +333,7 @@ impl RelayChild {
     fn pid(&self) -> io::Result<u32> {
         match self {
             Self::Tokio(child) => child.id().ok_or_else(|| invalid("missing relay child")),
-            Self::Std(child) => Ok(child.id()),
+            Self::Std(child, _) => Ok(child.id()),
         }
     }
 
@@ -344,7 +345,7 @@ impl RelayChild {
                 child.stdout.take().ok_or_else(missing)?,
             )),
             #[cfg(unix)]
-            Self::Std(child) => Ok((
+            Self::Std(child, _) => Ok((
                 ChildStdin::from_std(child.stdin.take().ok_or_else(missing)?)?,
                 ChildStdout::from_std(child.stdout.take().ok_or_else(missing)?)?,
             )),
@@ -355,7 +356,7 @@ impl RelayChild {
         match self {
             Self::Tokio(child) => child.start_kill(),
             #[cfg(unix)]
-            Self::Std(child) => child.kill(),
+            Self::Std(child, _) => child.kill(),
         }
     }
 
@@ -363,7 +364,7 @@ impl RelayChild {
         match self {
             Self::Tokio(child) => child.wait().await,
             #[cfg(unix)]
-            Self::Std(child) => child.wait(),
+            Self::Std(child, _) => child.wait(),
         }
     }
 }
@@ -373,6 +374,8 @@ const SPAWN_FAILED: &str = "spawn_failed";
 const GROUP_EXIT: Duration = Duration::from_secs(10);
 #[cfg(unix)]
 const CHILD: &str = "child.json";
+#[cfg(unix)]
+const FOLLOW_EVERY: Duration = Duration::from_secs(1);
 
 fn seal_spawn_failure(log: &mut Journal) -> io::Result<()> {
     log.append(&Record::Intent {
@@ -496,7 +499,8 @@ impl Relay {
 
     #[cfg(unix)]
     pub(super) async fn run_reaping(self, child: ReapingChild) -> io::Result<()> {
-        self.run_child(RelayChild::Std(child)).await
+        let record = self.dir.with_file_name(CHILD);
+        self.run_child(RelayChild::Std(child, record)).await
     }
 
     async fn run_child(self, mut child: RelayChild) -> io::Result<()> {
@@ -653,6 +657,35 @@ async fn reap(
 }
 
 #[cfg(unix)]
+async fn follow(owned: &mut Owned, record: Option<&Path>) -> io::Result<()> {
+    let (mut next, record) = (owned.clone(), record.map(Path::to_owned));
+    let followed = tokio::task::spawn_blocking(move || {
+        if let (true, Some(record)) = (next.follow()?, record) {
+            journal::replace_json(&record, &next)?;
+        }
+        Ok::<_, io::Error>(next)
+    });
+    *owned = followed.await??;
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn keep_following(
+    owned: &mut Owned,
+    record: Option<&Path>,
+    mut progress: watch::Receiver<Progress>,
+) {
+    while progress.changed().await.is_ok() {
+        tokio::time::sleep(FOLLOW_EVERY).await;
+        progress.mark_unchanged();
+        if let Err(error) = follow(owned, record).await {
+            tracing::warn!(%error, "relay tools are not followed");
+        }
+    }
+    std::future::pending().await
+}
+
+#[cfg(unix)]
 async fn reap(
     child: &mut RelayChild,
     stdout_eof: tokio::sync::oneshot::Receiver<()>,
@@ -661,17 +694,23 @@ async fn reap(
 ) -> io::Result<(ExitStatus, bool)> {
     use tokio::signal::unix::{SignalKind, signal};
     let pid = child.pid()?;
-    let group = UnreapedChild::new(pid, matches!(child, RelayChild::Std(_)));
+    let record = match child {
+        RelayChild::Std(_, record) => Some(record.clone()),
+        RelayChild::Tokio(_) => None,
+    };
+    let group = UnreapedChild::new(pid, record.is_some());
+    let mut owned = Owned::of(pid);
     let mut child_exit = signal(SignalKind::child())?;
     let mut hangup = signal(SignalKind::hangup())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let (ended, drain) = tokio::select! {
         biased;
         result = await_exit(&group, &mut child_exit) => { result?; (true, false) }
-        result = wait_retirement(shared, progress) => { result?; (false, false) }
+        result = wait_retirement(shared, progress.clone()) => { result?; (false, false) }
         _ = hangup.recv() => (false, false),
         _ = terminate.recv() => (false, false),
         closed = stdout_eof => (false, closed.is_ok()),
+        () = keep_following(&mut owned, record.as_deref(), progress) => unreachable!(),
     };
     let grace = shared
         .with(move |s| {
@@ -683,17 +722,10 @@ async fn reap(
             Ok(s.idle.dialect().exit_grace())
         })
         .await?;
-    let tools = match ended {
-        true => Ok(Vec::new()),
-        false => tokio::task::spawn_blocking(move || tree::detached(pid)).await?,
-    };
+    let followed = follow(&mut owned, record.as_deref()).await;
     let deadline = Instant::now() + grace;
     let signalled = !ended && !group.exited()? && group.signal_group(false)?;
-    let signal_tools = |force| {
-        let tools = tools.iter().flatten();
-        tools.filter(|tool| tool.signal(force)).count() != 0
-    };
-    let detached = signal_tools(false);
+    let detached = owned.signal_tools(false);
     if !ended {
         match tokio::time::timeout_at(deadline, await_exit(&group, &mut child_exit)).await {
             Ok(result) => result?,
@@ -714,10 +746,10 @@ async fn reap(
     if remaining || detached {
         sleep_until(deadline).await;
         group.signal_orphans(true)?;
-        signal_tools(true);
+        owned.signal_tools(true);
     }
-    let left = || Ok(group.has_orphans()? || tools.iter().flatten().any(Detached::runs));
-    Ok((status, vanished(left).await? && tools.is_ok()))
+    let left = || Ok(group.has_orphans()? || owned.tools_run());
+    Ok((status, vanished(left).await? && followed.is_ok()))
 }
 
 #[cfg(unix)]

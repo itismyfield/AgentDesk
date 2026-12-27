@@ -538,6 +538,10 @@ async fn mode_switch_restarts_at_each_durable_boundary() {
         let resume = switch_resume(channel);
         let carried = resume.as_ref().map(|resume| &resume.native_session);
         assert_eq!(carried, Some(&conversation), "{provider:?}");
+        let at = (Some(&rig.pool), &provider, channel);
+        let again = Switch::admit_mode(at, Mode::Tui, Some(conversation.clone()), unopened());
+        assert!(again.await.is_err(), "{provider:?}");
+        assert_eq!(switch_mode(channel), Some(Mode::Stream), "{provider:?}");
 
         let arrived = settle_move(&rig.pool, channel, Some("herdr_core")).await;
         arrived.unwrap();
@@ -595,4 +599,18 @@ async fn mode_boot_corruption_is_channel_scoped() {
     restore_mode(&rig.pool, ranges).await.unwrap();
     assert_eq!(mode(ranges), Ok(Mode::Stream));
     assert!(mode(switch).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_execution_reads_mode_committed_by_previous_owner() {
+    let rig = Rig::start(HostKind::HerdrCore, ProviderKind::Claude, 7_583_459).await;
+    let channel = rig.channel;
+    assert_eq!(mode(channel), Ok(Mode::Tui));
+    let committed = change_surface(&rig.pool, channel, |surface| {
+        surface.mode = Some(Mode::Stream);
+        surface.applied = Mode::Stream;
+    });
+    committed.await.unwrap();
+    restore_mode(&rig.pool, channel).await.unwrap();
+    assert_eq!(mode(channel), Ok(Mode::Stream));
 }

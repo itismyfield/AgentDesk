@@ -93,10 +93,17 @@ pub fn read_latest_turn(path: &Path) -> Option<TurnRead> {
     latest_snapshot(path)?.1
 }
 
-pub fn landed(path: &Path, opening: &str, sent: &BTreeMap<u64, String>) -> Option<BTreeSet<u64>> {
-    let mut inputs = read_latest_turn(path)
-        .filter(|read| read.end == NativeEnd::Ended)?
-        .inputs;
+pub fn landed(
+    path: &Path,
+    (accepted_ms, opening): (i64, &str),
+    sent: &BTreeMap<u64, String>,
+) -> Option<BTreeSet<u64>> {
+    let read = read_latest_turn(path).filter(|read| read.end == NativeEnd::Ended)?;
+    let started = read.started_at?.parse::<chrono::DateTime<chrono::Utc>>();
+    if started.ok()?.timestamp_millis() < accepted_ms {
+        return None;
+    }
+    let mut inputs = read.inputs;
     let mut take = |text: &str| {
         let found = inputs
             .iter()

@@ -67,6 +67,46 @@ pub(super) struct Choices {
     pub(super) modes: HashMap<u64, SavedMode>,
     ranges: HashMap<u64, Vec<Range>>,
     pub(super) unread: Option<String>,
+    changes: u64,
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+pub(super) struct Restored {
+    pub(super) modes: HashMap<u64, SavedMode>,
+    pub(super) ranges: HashMap<u64, Vec<Range>>,
+    pub(super) moving: HashMap<u64, Moving>,
+    pub(super) settled: Option<u64>,
+    pub(super) resting: Option<u64>,
+}
+
+#[cfg(unix)]
+impl Restored {
+    pub(super) fn install(self, seen: u64) -> bool {
+        let mut choices = choices();
+        if choices.changes != seen {
+            return false;
+        }
+        choices.modes.retain(|_, saved| saved.is_ok());
+        choices.modes.extend(self.modes);
+        choices.ranges.extend(self.ranges);
+        choices.switching.extend(self.moving);
+        self.settled
+            .map(|channel| choices.switching.remove(&channel));
+        self.resting.map(|channel| choices.live.remove(&channel));
+        true
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn changes() -> u64 {
+    choices().changes
+}
+
+pub(super) fn changing() -> std::sync::MutexGuard<'static, Choices> {
+    let mut choices = choices();
+    choices.changes += 1;
+    choices
 }
 
 static CHOICES: LazyLock<Mutex<Choices>> = LazyLock::new(Default::default);
@@ -88,7 +128,7 @@ pub fn saved_mode(channel: u64) -> Option<Mode> {
 }
 
 pub fn end_switch(channel: u64, committed: bool) {
-    let mut choices = choices();
+    let mut choices = changing();
     let Some(moved) = choices.switching.remove(&channel).filter(|_| committed) else {
         return;
     };
@@ -99,11 +139,7 @@ pub fn end_switch(channel: u64, committed: bool) {
 }
 
 pub fn install_ranges(channel: u64, ranges: Vec<Range>) {
-    choices().ranges.insert(channel, ranges);
-}
-
-pub(super) fn restore_ranges(channel: u64, ranges: Vec<Range>) {
-    choices().ranges.entry(channel).or_insert(ranges);
+    changing().ranges.insert(channel, ranges);
 }
 
 pub fn open_ranges(channel: u64) -> Vec<Range> {
@@ -140,18 +176,11 @@ pub fn registration(channel: u64) -> Option<EffortResume> {
 
 pub fn note_live(channel: u64, live: Option<(HostKind, Mode)>) {
     let mut choices = choices();
-    match live {
+    let before = match live {
         Some(live) => choices.live.insert(channel, live),
         None => choices.live.remove(&channel),
     };
-}
-
-pub fn install_modes(read: HashMap<u64, SavedMode>) {
-    let modes = &mut choices().modes;
-    modes.retain(|_, saved| saved.is_ok());
-    for (channel, saved) in read {
-        modes.entry(channel).or_insert(saved);
-    }
+    choices.changes += u64::from(before != live);
 }
 
 #[cfg(unix)]

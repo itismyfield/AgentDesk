@@ -2,7 +2,7 @@ use super::super::*;
 use super::*;
 use crate::config::session_hosts::force_config_for_test;
 use crate::services::agy_acp::dialect::Dialect;
-use crate::services::agy_acp::lifecycle_tests::{alive, pid_file};
+use crate::services::agy_acp::lifecycle_tests::{alive, eventually, pid_file};
 use crate::services::agy_acp::relay::{
     Prefix, Record,
     launch::{recorded_state, serve},
@@ -12,7 +12,8 @@ use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
 use crate::services::claude_command::ClaudeBinary;
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::session_host::registry::session_core_rig_tests::{World, boot_config};
-use crate::services::session_host::terminal_choice::{Mode, install_modes};
+use crate::services::session_host::terminal_choice::{Mode, end_switch};
+use crate::services::session_host::thread_host::begin_move;
 use crate::services::tui_o::store::agy_delivery::survey;
 use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override, ownership};
 use std::os::unix::fs::PermissionsExt;
@@ -402,7 +403,8 @@ fn settled_turn(dialect: Dialect, first: &str, check: impl AsyncFnOnce(&Rig, Log
             root.join("acp-agents/node_modules/.bin").join(adapter),
             ADAPTER,
         );
-        install_modes([(channel, Ok(Some(Mode::Stream)))].into());
+        begin_move(channel, HostKind::HerdrCore, None, Some(Mode::Stream));
+        end_switch(channel, true);
         agy_acp::CLAUDE_CLI.get_or_init(|| || ClaudeBinary::resolve().map(|(_, found)| found));
     }
     let _cli = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -520,6 +522,14 @@ fn agy_first_input_after_retired_host_reaches_acp_once_pg() {
     });
 }
 
+async fn detached_tool(rig: &Rig) -> u32 {
+    let tool = pid_file(&rig.root, "tool.pid");
+    while unsafe { libc::getsid(tool as i32) } != tool as i32 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tool
+}
+
 #[test]
 fn recorded_close_requires_owned_children_gone_pg() {
     after_a_settled_turn("leaves-tool", async |rig: &Rig, log: Log| {
@@ -532,10 +542,23 @@ fn recorded_close_requires_owned_children_gone_pg() {
         assert!(!placement.reattach && !alive(tool));
     });
     after_a_settled_turn("detaches-tool", async |rig: &Rig, log: Log| {
-        let tool = pid_file(&rig.root, "tool.pid");
-        while unsafe { libc::getsid(tool as i32) } != tool as i32 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        let tool = detached_tool(rig).await;
+        let record = log.0.with_file_name("child.json");
+        let owned =
+            || std::fs::read_to_string(&record).is_ok_and(|r| r.contains(&tool.to_string()));
+        eventually(Duration::from_secs(5), owned);
+        log.2.abort();
+        log.stopped().await;
+        rig.world.lock().unwrap().sessions[0].end(None);
+        let placement = rig.prepare(&rig.request("followup")).await;
+        let survived = alive(tool);
+        if survived {
+            unsafe { libc::kill(tool as i32, libc::SIGKILL) };
         }
+        assert!(!survived && !placement.unwrap().reattach);
+    });
+    after_a_settled_turn("detaches-tool", async |rig: &Rig, log: Log| {
+        let tool = detached_tool(rig).await;
         loop {
             let end = Prefix::open(&log.0, &log.1).unwrap().durable_end().unwrap();
             if retire_quiet(&log.0, log.1.clone(), end).await.unwrap() {

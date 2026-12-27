@@ -61,13 +61,14 @@ where
     if let Some(response) = restart_gate::completed(&operation) {
         return say(response).await;
     }
-    let gate = match Gate::begin(&shared, channel) {
+    let changes_mode = switch.as_ref().is_some_and(|it| it.outcome.mode.is_some());
+    let gate = match Gate::begin(&shared, channel, changes_mode) {
         Ok(gate) => gate,
         Err(_) => {
             drop(switch);
             let held = restart_gate::held(&shared, channel);
             let waited = restart_gate::wait_completed(&operation).await;
-            return say(waited.unwrap_or_else(|| busy(held))).await;
+            return say(waited.unwrap_or_else(|| busy(held.map(|held| held.0)))).await;
         }
     };
     if let Some(response) = restart_gate::completed(&operation) {
@@ -382,7 +383,8 @@ async fn resume_inner(
 ) -> Result<HostedResumeResult, HostedResumeError> {
     let channel = request.channel;
     let provider = &request.provider;
-    let gate = Gate::begin(&shared, channel).map_err(|_| HostedResumeError::TransitionBusy)?;
+    let gate =
+        Gate::begin(&shared, channel, false).map_err(|_| HostedResumeError::TransitionBusy)?;
     let epoch = clear_epoch::snapshot(provider.as_str(), &shared.token_hash, channel.get());
     if !epoch.unchanged() {
         return Err(HostedResumeError::TransitionBusy);

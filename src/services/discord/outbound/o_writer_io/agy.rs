@@ -299,22 +299,15 @@ pub mod projection {
             prompt: &RecordedPrompt,
             sent: &BTreeMap<u64, String>,
         ) -> Option<BTreeSet<u64>> {
-            use std::time::Duration;
+            let accepted_ms = prompt.accepted_ms?;
             let (provider, id) = (self.0.provider.clone(), prompt.conversation.to_string());
             let channel = prompt.ownership().0.destination.get();
             let (opening, sent) = (prompt.text.clone(), sent.clone());
             let read = tokio::task::spawn_blocking(move || {
                 let find = discord::previous_provider_session::channel_transcript;
                 let path = find(&provider, channel, &id, None)?;
-                let deadline = Instant::now() + Duration::from_secs(2);
-                loop {
-                    let landed =
-                        crate::services::codex_tui::busy_inject::landed(&path, &opening, &sent);
-                    if landed.is_some() || Instant::now() >= deadline {
-                        return landed;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
+                let turn = (accepted_ms, opening.as_str());
+                crate::services::codex_tui::busy_inject::landed(&path, turn, &sent)
             });
             read.await.ok()?
         }
@@ -337,6 +330,22 @@ pub mod projection {
             let (provider, channel) = (&shared.provider, channel.into());
             let outcome = mailbox_enqueue_intervention(shared, provider, channel, input).await;
             outcome.enqueued || outcome.refusal_reason == Some(SourceIdAlreadyQueued)
+        }
+
+        #[cfg(unix)]
+        async fn give_back(
+            &self,
+            pool: &sqlx::PgPool,
+            prompt: &RecordedPrompt,
+            message: u64,
+            framed: &str,
+        ) -> Result<bool, String> {
+            let (key, execution) = prompt.ownership();
+            if !self.requeue(key.destination, message, framed).await {
+                return Ok(false);
+            }
+            let retracted = steering::retract(pool, key, execution, message).await;
+            retracted.map(|_| true).map_err(|error| error.to_string())
         }
 
         pub async fn note_released(&self, lease: TurnLease) {
@@ -441,7 +450,14 @@ pub mod projection {
             let pool = self.0.pg_pool.as_ref();
             let pool = pool.ok_or("agy steering pool is missing")?;
             let members = steering::members(pool, key, execution).await;
-            let members = members.map_err(|error| error.to_string())?;
+            let mut members = members.map_err(|error| error.to_string())?;
+            for (message, text) in &prompt.declined {
+                if members.contains(&message.to_string())
+                    && self.give_back(pool, prompt, *message, text).await?
+                {
+                    members.retain(|id| *id != message.to_string());
+                }
+            }
             let member = |id: &u64| members.contains(&id.to_string());
             let mut joined: BTreeSet<u64> = prompt.steered.iter().copied().filter(member).collect();
             let streams = self.0.provider != ProviderKind::Antigravity;
@@ -460,10 +476,8 @@ pub mod projection {
                 }
                 if completed
                     && landed.is_some()
-                    && self.requeue(key.destination, *message, text).await
+                    && self.give_back(pool, prompt, *message, text).await?
                 {
-                    let retracted = steering::retract(pool, key, execution, *message).await;
-                    retracted.map_err(|error| error.to_string())?;
                     joined.remove(message);
                 } else {
                     unread = true;
@@ -1162,11 +1176,22 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn codex_two_identical_steers_consume_distinct_evidence_pg() {
+    async fn late_declined_steer_returns_to_queue_once_pg() {
+        codex_steers_pg("late").await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_steers_are_judged_only_by_their_own_turn_pg() {
+        codex_steers_pg("joined").await;
+    }
+
+    #[cfg(unix)]
+    async fn codex_steers_pg(answer: &str) {
         use crate::db::test_postgres_db::TestPostgresDb;
         use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
         use crate::services::agy_acp::relay::{
-            Action, Controller, Direction, Header, Relay, output, steering_tests,
+            Action, Controller, Direction, Header, Prefix, Record, Relay, output, steering_tests,
         };
         use crate::services::tui_input::human_frame;
         use crate::services::turn_orchestrator::{
@@ -1181,9 +1206,11 @@ mod tests {
             id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
             case "$line" in
                 *'"initialize"'*) reply='{"agentInfo":{"name":"@agentclientprotocol/codex-acp"}}';;
-                *_session/steering*) reply='{"outcome":"injected"}';;
+                *_session/steering*) [ "$1" = late ] && { steer=$id; continue; }
+                    reply='{"outcome":"injected"}';;
                 *session/prompt*) prompt=$id; continue;;
-                *) id=$prompt; reply='{"stopReason":"end_turn"}';;
+                *) [ -n "$steer" ] && printf '{"jsonrpc":"2.0","id":%s,"result":{"outcome":"promptRequired"}}\n' "$steer"
+                    id=$prompt; reply='{"stopReason":"end_turn"}';;
             esac
             printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$reply"
         done"#;
@@ -1245,7 +1272,7 @@ mod tests {
         .await
         .unwrap();
         let child = tokio::process::Command::new("/bin/sh")
-            .args(["-c", AGENT])
+            .args(["-c", AGENT, "agent", answer])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -1256,21 +1283,69 @@ mod tests {
         let mut controller = Controller::attach(&dir, &header).await.unwrap();
         let hello = (json!("initialize"), "initialize".to_owned());
         send(&mut controller, hello, Some(1), ("initialize", json!({}))).await;
+        poll_within(
+            async || {
+                let mut log = Prefix::open(&dir, &header).unwrap();
+                let end = log.durable_end().unwrap();
+                std::iter::from_fn(|| log.next_until(end).unwrap())
+                    .any(|entry| matches!(entry.record, Record::Inbound { .. }))
+                    .then_some(())
+                    .ok_or_else(|| "the adapter has not answered".into())
+            },
+            WAIT_CAP,
+            "the adapter names itself",
+        )
+        .await
+        .unwrap();
+        let same = human_frame::idle("lane-user", "200", "same words");
+        let turn = |id: &str| {
+            let at = chrono::Utc::now().to_rfc3339();
+            let event = |payload: Value| {
+                json!({"timestamp":at,"type":"event_msg","payload":payload}).to_string() + "\n"
+            };
+            let heard = |text: &str| {
+                let item = json!({"type":"UserMessage","content":[{"type":"text","text":text}]});
+                event(json!({"type":"item_completed","turn_id":id,"item":item}))
+            };
+            [
+                event(json!({"type":"task_started","turn_id":id,"root_turn_id":id})),
+                heard("opening words"),
+                heard(&same),
+                event(json!({"type":"task_complete","turn_id":id})),
+            ]
+            .concat()
+        };
+        let sessions = host.codex_home.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let path = sessions.join(format!("rollout-2026-12-27T00-00-00-{THREAD}.jsonl"));
+        let meta = json!({"type":"session_meta","payload":{"id":THREAD}});
+        let before = format!("{meta}\n{}", turn("t0"));
+        std::fs::write(&path, &before).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         let prompt = (output::prompt_intent(key), output::prompt_action(key));
         let params = json!({"sessionId":THREAD,"prompt":[{"type":"text","text":"opening words"}]});
         let ask = ("session/prompt", params);
         send(&mut controller, prompt, Some(2), ask).await;
         let gateway = crate::services::tui_o::ownership::gate("codex").acquired();
         let _seat = steering_tests::seat(&mut controller, &dir, &header, key, gateway).await;
-        let same = human_frame::idle("lane-user", "200", "same words");
-        for message in [first, second] {
+        let sent = match answer {
+            "late" => &[first][..],
+            _ => &[first, second],
+        };
+        for &message in sent {
             let seat = active(channel.get()).unwrap();
             let admit = |act: &mut dyn FnMut()| {
                 act();
                 true
             };
             let offer = seat.offer(&pool, &shared.token_hash, message, same.clone(), admit);
-            assert_eq!(offer.await, SteeringOffer::Joined);
+            let held = SteeringOffer::Held;
+            let expected = if answer == "late" {
+                held
+            } else {
+                SteeringOffer::Joined
+            };
+            assert_eq!(offer.await, expected);
         }
         let finish = (json!("finish"), "finish".to_owned());
         send(&mut controller, finish, None, ("fixture/finish", json!({}))).await;
@@ -1293,26 +1368,18 @@ mod tests {
             let found = projection.steering(&prompt).await.unwrap();
             (found.joined, found.refused, found.unread)
         };
+        if answer == "late" {
+            for _ in 0..2 {
+                assert_eq!(settled().await, ([].into(), false, false));
+                assert_eq!(queue(&mailbox).await, [(first, "same words".to_owned())]);
+            }
+            pool.close().await;
+            return db.drop().await;
+        }
         assert_eq!(settled().await, ([first, second].into(), false, true));
         assert!(queue(&mailbox).await.is_empty());
 
-        let event = |payload: Value| json!({"type":"event_msg","payload":payload}).to_string();
-        let heard = |text: &str| {
-            let item = json!({"type":"UserMessage","content":[{"type":"text","text":text}]});
-            event(json!({"type":"item_completed","turn_id":"t1","item":item}))
-        };
-        let rollout = [
-            json!({"type":"session_meta","payload":{"id":THREAD}}).to_string(),
-            event(json!({"type":"task_started","turn_id":"t1","root_turn_id":"t1"})),
-            heard("opening words"),
-            heard(&same),
-            event(json!({"type":"task_complete","turn_id":"t1"})),
-            String::new(),
-        ];
-        let sessions = host.codex_home.path().join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
-        let path = sessions.join(format!("rollout-2026-12-27T00-00-00-{THREAD}.jsonl"));
-        std::fs::write(path, rollout.join("\n")).unwrap();
+        std::fs::write(path, [before, turn("t1")].concat()).unwrap();
         for _ in 0..2 {
             assert_eq!(settled().await, ([first].into(), false, false));
             let waiting = [(second, "same words".to_owned())];

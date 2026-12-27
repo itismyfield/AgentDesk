@@ -327,8 +327,8 @@ pub(in crate::services::agy_acp) fn ended(
     match super::journal::open_private(&relay.with_file_name(super::CHILD)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         child => {
-            let (group, session) = serde_json::from_reader(child?)?;
-            return crate::services::process::tree::end_group(group, session);
+            let mut owned: crate::services::process::tree::Owned = serde_json::from_reader(child?)?;
+            return owned.end();
         }
     }
     Ok(!accepted)

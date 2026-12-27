@@ -412,14 +412,6 @@ fn resolved_env(provider: &Launch) -> Vec<(String, String)> {
     resolved.chain(provider.env.iter().cloned()).collect()
 }
 
-#[cfg(unix)]
-fn record_child(base: &Path, group: u32) -> io::Result<()> {
-    let child = (group, unsafe { libc::getsid(0) });
-    let mut file = create_private(&base.join(super::CHILD), false)?;
-    file.write_all(&serde_json::to_vec(&child)?)?;
-    file.sync_all()
-}
-
 pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) -> io::Result<()> {
     let base = spec_path
         .parent()
@@ -485,7 +477,10 @@ pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) 
     #[cfg(unix)]
     match command.spawn_reaping() {
         Ok(child) => {
-            let recorded = record_child(base, child.id());
+            let recorded = super::journal::replace_json(
+                &base.join(super::CHILD),
+                &crate::services::process::tree::Owned::of(child.id()),
+            );
             if recorded.is_err() {
                 relay.state.with(|state| Ok(state.retire())).await?;
             }

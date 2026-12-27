@@ -18,10 +18,8 @@ pub enum PolicyHost {
     Unknown(&'static str),
 }
 
-use super::terminal_choice::{Choices, Moving, choices};
-pub use super::terminal_choice::{
-    Mode, end_switch, install_modes, note_live, registration, switch_resume,
-};
+use super::terminal_choice::{Choices, Moving, changing, choices};
+pub use super::terminal_choice::{Mode, end_switch, note_live, registration, switch_resume};
 
 #[cfg(unix)]
 pub async fn order(channel: u64) -> tokio::sync::OwnedMutexGuard<()> {
@@ -46,7 +44,7 @@ pub fn begin_switch(channel: u64, host: HostKind, resume: Option<EffortResume>) 
 
 pub fn begin_move(channel: u64, host: HostKind, resume: Option<EffortResume>, mode: Option<Mode>) {
     let moving = Moving { host, resume, mode };
-    choices().switching.insert(channel, moving);
+    changing().switching.insert(channel, moving);
 }
 
 pub fn switching(channel: u64) -> Option<HostKind> {

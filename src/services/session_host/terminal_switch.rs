@@ -10,10 +10,12 @@ use tokio::time::{Instant, sleep, timeout};
 
 use super::registry::{CoreExecution, core_host, hosted_kinds};
 use super::surface_policy::mode;
-use super::terminal_choice::{Mode, restore_ranges, switch_mode, withheld, withhold_modes};
+use super::terminal_choice::{
+    Mode, Moving as Pending, Restored, changes, switch_mode, withheld, withhold_modes,
+};
 use super::thread_host::{
-    PolicyHost, begin_move, install_choices, install_modes, note_live, order, parent_policy,
-    registration, switch_resume, switching,
+    PolicyHost, begin_move, install_choices, note_live, order, parent_policy, registration,
+    switch_resume, switching,
 };
 use super::thread_launch::{host_of, running_mode};
 use super::{HostKind, HostResumeObservation};
@@ -36,37 +38,38 @@ pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
 }
 
 pub async fn restore_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
-    let Err(held) = mode(channel) else {
-        return Ok(());
-    };
     match withheld() {
         true => restore_choices(pool).await?,
-        false => {
-            restore_modes(pool).await?;
-            if let Some(node) = local_node() {
-                restore_moves(pool, &node, Some(channel)).await?;
-            }
-        }
+        false => reread(pool, local_node(), Some(channel)).await?,
     }
-    mode(channel).map(drop).map_err(|_| held)
+    mode(channel).map(drop)
 }
 
-async fn restore_modes(pool: &PgPool) -> Result<(), String> {
-    let mut modes = HashMap::new();
-    for (channel, read) in surfaces(pool).await? {
-        let mode = read.map(|surface| {
-            restore_ranges(channel, surface.ranges);
-            surface.mode
-        });
-        modes.insert(channel, mode);
-    }
-    for (channel, moved) in terminal_moves(pool).await? {
-        if let Err(error) = moved {
-            modes.insert(channel, Err(error));
+async fn reread(pool: &PgPool, node: Option<String>, only: Option<u64>) -> Result<(), String> {
+    loop {
+        let seen = changes();
+        let mut saved = Restored::default();
+        for (channel, read) in surfaces(pool).await? {
+            let mode = read.map(|surface| {
+                saved.ranges.insert(channel, surface.ranges);
+                surface.mode
+            });
+            saved.modes.insert(channel, mode);
+        }
+        let mut moves = HashMap::new();
+        for (channel, moved) in terminal_moves(pool).await? {
+            match moved {
+                Ok(moved) => drop(moves.insert(channel, moved)),
+                Err(error) => drop(saved.modes.insert(channel, Err(error))),
+            }
+        }
+        if let Some(node) = &node {
+            read_moves(pool, node, only, moves, &mut saved).await?;
+        }
+        if saved.install(seen) {
+            return Ok(());
         }
     }
-    install_modes(modes);
-    Ok(())
 }
 
 fn registered(name: &str) -> Option<HostKind> {
@@ -77,22 +80,24 @@ async fn restore(pool: &PgPool) -> Result<(), String> {
     let Some(node) = local_node().filter(|_| !local_cores().is_empty()) else {
         return Ok(());
     };
-    restore_modes(pool).await?;
     let saved = terminals(pool).await?.into_iter();
     let known = |(channel, host): (u64, String)| Some((channel, registered(&host)?));
     install_choices(saved.filter_map(known).collect());
-    restore_moves(pool, &node, None).await
+    reread(pool, Some(node), None).await
 }
 
-async fn restore_moves(pool: &PgPool, node: &str, only: Option<u64>) -> Result<(), String> {
+async fn read_moves(
+    pool: &PgPool,
+    node: &str,
+    only: Option<u64>,
+    mut moves: HashMap<u64, TerminalMove>,
+    saved: &mut Restored,
+) -> Result<(), String> {
     let live = live_sessions(pool, node).await?;
-    for (channel, moved) in terminal_moves(pool).await? {
-        let Ok(moved) = moved else {
-            continue;
-        };
-        if only.is_some_and(|only| only != channel) {
-            continue;
-        }
+    moves.retain(|channel, _| only.is_none_or(|only| only == *channel));
+    saved.settled = only.filter(|channel| !moves.contains_key(channel));
+    saved.resting = only.filter(|channel| live.iter().all(|(at, ..)| at != channel));
+    for (channel, moved) in moves {
         let original = moved.resume.as_ref().and_then(|m| m.original.as_ref());
         if original.is_some_and(|at| at.node != node) {
             continue;
@@ -104,10 +109,11 @@ async fn restore_moves(pool: &PgPool, node: &str, only: Option<u64>) -> Result<(
             let elsewhere = moved.mode.is_some_and(|mode| mode != running_mode(record));
             *at == channel && (*now != host || elsewhere)
         };
-        if live.iter().any(stayed) && original.is_none() {
+        if original.is_some() || !live.iter().any(stayed) {
+            let (resume, mode) = (moved.resume, moved.mode);
+            saved.moving.insert(channel, Pending { host, resume, mode });
+        } else if only.is_none() {
             end_terminal_move(pool, channel, None).await?;
-        } else {
-            begin_move(channel, host, moved.resume, moved.mode);
         }
     }
     Ok(())
@@ -171,7 +177,7 @@ pub struct Switch {
 pub struct Outcome {
     channel: u64,
     host: HostKind,
-    mode: Option<Mode>,
+    pub mode: Option<Mode>,
     lost: AtomicBool,
     begun: AtomicBool,
     pub waiting: AtomicBool,
@@ -197,13 +203,12 @@ impl Moving {
             return;
         }
         let pool = &self.0.pool;
-        let mode = switch_mode(channel);
         let undone = match switching(channel) {
-            Some(host) if registration(channel).is_some() || mode.is_some() => {
+            Some(host) if registration(channel).is_some() => {
                 let moved = TerminalMove {
                     host: host.as_str().into(),
                     resume: switch_resume(channel),
-                    mode,
+                    mode: None,
                 };
                 begin_terminal_move(pool, channel, &moved).await
             }
@@ -260,18 +265,17 @@ impl Switch {
             PolicyHost::Unconfigured => return Err("이 채널에는 세션 호스트가 없어요".into()),
             PolicyHost::Unknown(why) => return Err(format!("현재 호스트를 알 수 없어요({why})")),
         };
-        let (pending, moving) = (switching(channel).is_some(), switch_mode(channel));
         match (goal, &chosen) {
             (Goal::Engine(engine), Some(core)) if now.host == core.host => {
                 return Err(format!("이미 {engine}에서 실행해요"));
             }
-            (Goal::Engine(_), _) if moving.is_some() => {
+            _ if switch_mode(channel).is_some() => {
                 return Err("모드 전환이 아직 끝나지 않았어요".into());
             }
-            (Goal::Mode(_), _) if pending && moving.is_none() => {
+            (Goal::Mode(_), _) if switching(channel).is_some() => {
                 return Err("터미널 엔진 전환이 아직 끝나지 않았어요".into());
             }
-            (Goal::Mode(wanted), _) if moving.is_none() && mode(channel)? == wanted => {
+            (Goal::Mode(wanted), _) if mode(channel)? == wanted => {
                 return Err(format!("이미 {}예요", wanted.label()));
             }
             _ => {}

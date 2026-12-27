@@ -1,7 +1,7 @@
 #[cfg(unix)]
 use super::child_group::{ProcessGroupProbe, unix_process_presence};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct ProcessIdentity {
     starttime: Option<u128>,
     macos_lstart_hash: Option<u128>,

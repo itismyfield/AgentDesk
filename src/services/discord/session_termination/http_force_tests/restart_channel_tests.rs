@@ -568,6 +568,23 @@ fn switch_interrupts_answer_and_keeps_two_waiting_inputs() {
             let _ = opening.send((switch_mode(CHANNEL), switch_resume(CHANNEL), handed));
             Box::pin(async { Err("this fixture opens no session".into()) }) as _
         });
+        let shared = node.shared.clone();
+        let (asked, clearing) = tokio::sync::oneshot::channel();
+        probe_restart_seed_admitted_for_tests(Box::new(move || {
+            Box::pin(async move {
+                let clear = async move {
+                    let http = Arc::new(serenity::Http::new(""));
+                    let provider = &ProviderKind::Claude;
+                    let cleared =
+                        clear_channel_session_state(&http, &shared, provider, channel(), "test");
+                    cleared.await.map(drop).map_err(|why| why.to_string())
+                };
+                let clear = futures::FutureExt::shared(Box::pin(clear));
+                let _ = futures::poll!(clear.clone());
+                tokio::spawn(clear.clone());
+                assert!(asked.send(clear).is_ok());
+            })
+        }));
         let data = data(&node);
         let switched = switch_mode_for_tests(&data, channel(), "900812851", open);
         let told = tokio::time::timeout(WAIT, switched).await.unwrap().unwrap();
@@ -587,7 +604,10 @@ fn switch_interrupts_answer_and_keeps_two_waiting_inputs() {
         .await;
         let first = (WAITING.to_owned(), Some(HostKind::HerdrCore));
         assert_eq!(*handed.lock().unwrap(), [first]);
-        assert_eq!(waiting_ids(&node).await, inputs);
+        let refused = clearing.await.unwrap().await;
+        assert_eq!(waiting_ids(&node).await, inputs, "{refused:?}");
+        let refused = refused.unwrap_err();
+        assert!(refused.contains("전환 중"), "{refused}");
         assert!(rig.writes().is_empty(), "{:?}", rig.writes());
         wake_probe::set_owner_wake_for_tests(channel(), previous);
         end_switch(CHANNEL, false);
