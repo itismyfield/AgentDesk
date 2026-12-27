@@ -409,28 +409,15 @@ impl HostIo for GatewayHost {
     }
 
     fn pane_adopted(&self, channel: u64, provider: host::PaneAdoptionProvider) {
-        pane_confirmation::publish(self, channel, provider);
-    }
-}
-
-mod pane_confirmation {
-    use super::host::PaneAdoptionProvider as ShadowProvider;
-    use super::{GatewayHost, ProviderKind};
-
-    impl GatewayHost {
-        fn adopted(&self, channel: u64, provider: ShadowProvider) {
-            let kind = match provider {
-                ShadowProvider::Claude => ProviderKind::Claude,
-                ShadowProvider::Codex => ProviderKind::Codex,
-            };
-            let confirm = super::super::turn_retirement::confirm_turn_channels;
-            let confirmed = confirm(Some(&self.turn), || vec![channel]);
-            super::super::turn_presence::supervisor::register(&kind, &confirmed);
-        }
-    }
-
-    pub(super) fn publish(host: &GatewayHost, channel: u64, provider: ShadowProvider) {
-        host.adopted(channel, provider);
+        let kind = match provider {
+            host::PaneAdoptionProvider::Claude => ProviderKind::Claude,
+            host::PaneAdoptionProvider::Codex => ProviderKind::Codex,
+        };
+        let confirmed =
+            super::super::turn_retirement::confirm_turn_channels(Some(&self.turn), || {
+                vec![channel]
+            });
+        super::super::turn_presence::supervisor::register(&kind, &confirmed);
     }
 }
 
