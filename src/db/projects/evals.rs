@@ -139,9 +139,7 @@ pub async fn replay(
     let Ok(input) = serde_json::from_value::<EvalInput>(row) else {
         return Ok(None);
     };
-    let lane = input.candidate.lane.as_ref();
-    let tools = &workspaces[&project.workspace_id].tools;
-    if lane.is_some_and(|id| tools.get(id).is_none_or(|t| t.paid.is_some())) {
+    if input.candidate.lane.is_some() {
         return Ok(None);
     }
     let mut tx = db.begin().await?;
@@ -221,7 +219,7 @@ fn answer<'a>(open: &'a Open, eval: &Value) -> Option<Option<&'a str>> {
     }
     let status = open.item.status_reason.as_ref();
     let waiting = status.and_then(|s| s["waiting"][0]["reason"].as_str());
-    let blocked = !matches!(waiting, None | Some("lane_full" | "agent_runs_full"));
+    let blocked = !matches!(waiting, None | Some("agent_runs_full"));
     (errors >= TRIES || trial && blocked && !open.case.runs.iter().any(Run::open)).then_some(None)
 }
 

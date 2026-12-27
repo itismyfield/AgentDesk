@@ -2,27 +2,24 @@ pipeline: code
 release_after: merge
 roles:
   designer:
-    - {lane: lane_mac, provider: claude, model: claude-opus-5-6, effort: max, level: top}
-    - {lane: lane_wsl, provider: claude, model: claude-opus-5-6, effort: max, level: top}
-    - {lane: lane_mac, provider: claude, model: claude-opus-5-6, effort: high}
-    - {lane: lane_mac, provider: codex, model: gpt-6.3-astra, effort: high}
-    - {lane: lane_mac, provider: antigravity, model: gemini-4-neon-high, effort: high}
+    - {agent: project-agentdesk, provider: claude, level: top}
+    - {agent: project-agentdesk, provider: claude}
+    - {agent: project-agentdesk, provider: codex}
+    - {agent: project-agentdesk, provider: antigravity}
   implementer:
-    - {lane: lane_wsl, provider: claude, model: claude-opus-5-6, effort: max, level: top}
-    - {lane: lane_mac, provider: claude, model: claude-opus-5-6, effort: max, level: top}
-    - {lane: lane_wsl, provider: codex, model: gpt-6.3-astra, effort: high}
-    - {lane: lane_wsl, provider: claude, model: claude-opus-5-6, effort: high}
-    - {lane: lane_dots, provider: codex, rework: false}
+    - {agent: project-agentdesk, provider: claude, model: claude-opus-5-6, effort: max, level: top}
+    - {agent: project-agentdesk, provider: codex, model: gpt-6.3-astra, effort: high}
+    - {agent: project-agentdesk, provider: claude, model: claude-opus-5-6, effort: high}
+    - {agent: ch-ad, provider: codex, rework: false}
   reviewer:
-    - {lane: lane_mac, provider: codex, model: gpt-6.3-astra, effort: high, level: top}
-    - {lane: lane_wsl, provider: codex, model: gpt-6.3-astra, effort: high, level: top}
-    - {lane: lane_mac, provider: claude, model: claude-opus-5-6, effort: high}
-    - {lane: lane_mac, provider: codex, model: gpt-6.3-astra, effort: high}
-    - {lane: lane_mac, provider: antigravity, model: gemini-4-neon-high, effort: high}
+    - {agent: project-agentdesk, provider: codex, model: gpt-6.3-astra, effort: high, level: top}
+    - {agent: project-agentdesk, provider: claude, model: claude-opus-5-6, effort: high}
+    - {agent: project-agentdesk, provider: codex, model: gpt-6.3-astra, effort: high}
+    - {agent: project-agentdesk, provider: antigravity, model: gemini-4-neon-high, effort: high}
   verifier:
-    - {lane: lane_mac, provider: claude, model: claude-opus-5-6, effort: high}
-    - {lane: lane_wsl, provider: codex, model: gpt-6.3-astra, effort: high}
-    - {lane: lane_mac, provider: antigravity, model: gemini-4-neon-high, effort: high}
+    - {agent: project-agentdesk, provider: claude}
+    - {agent: project-agentdesk, provider: codex}
+    - {agent: project-agentdesk, provider: antigravity}
   triage:
     - {agent: project-agentdesk, provider: claude}
 stages:

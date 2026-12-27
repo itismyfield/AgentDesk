@@ -117,11 +117,8 @@ pub(super) fn validate(
         }
         for name in &workspace.pause_safe_tools {
             ensure!(
-                workspace
-                    .tools
-                    .get(name)
-                    .is_some_and(|tool| tool.lane.is_empty()),
-                "workspaces.{id}.pause_safe_tools: {name} must be a registered tool without a lane"
+                workspace.tools.contains_key(name),
+                "workspaces.{id}.pause_safe_tools: {name} must be a registered tool"
             );
         }
         if let Some(rules) = &workspace.landing_rules {
@@ -138,21 +135,16 @@ pub(super) fn validate(
             );
             let verifier = workspace.tools.get(&rules.verifier);
             ensure!(
-                verifier.is_some_and(|tool| tool.lane.is_empty()
-                    && ["production_scale", "workload_size", "before_after"]
-                        .iter()
-                        .all(|name| tool
-                            .measures
-                            .iter()
-                            .any(|measure| measure.as_str() == *name))),
+                verifier.is_some_and(|tool| {
+                    let needed = ["production_scale", "workload_size", "before_after"];
+                    let listed = |name: &str| tool.measures.iter().any(|by| by == name);
+                    needed.into_iter().all(listed)
+                }),
                 "{at}.verifier must declare production_scale, workload_size and before_after"
             );
             for name in &rules.tools {
                 ensure!(
-                    workspace
-                        .tools
-                        .get(name)
-                        .is_some_and(|tool| tool.lane.is_empty())
+                    workspace.tools.contains_key(name)
                         && name != &rules.verifier
                         && !workspace.pause_safe_tools.contains(name),
                     "{at}.tools: {name} must be a registered landing tool, distinct from the verifier and not pause-safe"
@@ -231,10 +223,6 @@ mod tests {
         })
         .unwrap_err();
         assert!(pause_safe.to_string().contains("not pause-safe"));
-        let lane = load(|source| {
-            source["workspaces"]["agentdesk"]["pause_safe_tools"] = json!(["lane_mac"]);
-        });
-        assert!(lane.is_err());
         let verifier = load(|source| {
             source["workspaces"]["agentdesk"]["landing_rules"]["verifier"] = json!("ci_status");
         })

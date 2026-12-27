@@ -73,7 +73,7 @@ async fn workspace(open: &Open, run: &Run) -> Result<Option<String>> {
             let base = run.review_commit(target).context("review commit")?;
             (format!("{name}-review-{}", stage.id), Some(base))
         }
-        None => (name, super::lane::base(&open.case, run)),
+        None => (name, work::base(&open.case, run)),
     };
     let base = base.map(str::to_owned);
     tokio::task::spawn_blocking(move || {
