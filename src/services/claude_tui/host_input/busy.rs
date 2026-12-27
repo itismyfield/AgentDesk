@@ -148,17 +148,6 @@ pub struct BusyObservation {
     source: Option<hosted::Source>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl BusyObservation {
-    pub fn context_for_test(&self) -> Option<&hosted::Context> {
-        self.context.as_deref()
-    }
-
-    pub fn admits_for_test(&self, request: &Request<'_>) -> bool {
-        self.admits(request)
-    }
-}
-
 impl BusyObservation {
     pub fn only(state: BusyState) -> Self {
         Self {
