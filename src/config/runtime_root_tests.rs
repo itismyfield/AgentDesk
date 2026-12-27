@@ -81,14 +81,24 @@ fn missing_or_empty_runtime_root_uses_a_stable_process_temporary_root() {
         return;
     }
     let home = tempfile::tempdir().unwrap();
-    for value in [None, Some(""), Some(" \t ")] {
+    let inherited = home.path().join("operating");
+    for value in [None, Some(""), Some(" \t "), inherited.to_str()] {
+        let temp = tempfile::tempdir().unwrap();
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
             .args(["--exact", "config::runtime_root_tests::missing_or_empty_runtime_root_uses_a_stable_process_temporary_root", "--nocapture"])
             .env(CELL, "1")
             .env("HOME", home.path())
             .env("USERPROFILE", home.path())
+            .env("TMPDIR", temp.path())
+            .env("TMP", temp.path())
+            .env("TEMP", temp.path())
             .env_remove("AGENTDESK_ROOT_DIR");
+        if value == inherited.to_str() {
+            command
+                .env("NEXTEST", "1")
+                .env_remove("AGENTDESK_TEST_RUNTIME");
+        }
         if let Some(value) = value {
             command.env("AGENTDESK_ROOT_DIR", value);
         }
@@ -100,6 +110,8 @@ fn missing_or_empty_runtime_root_uses_a_stable_process_temporary_root() {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
     }
+    assert!(!inherited.exists());
     assert!(!home.path().join(".adk").exists());
 }

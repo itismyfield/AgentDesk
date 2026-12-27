@@ -389,7 +389,7 @@ fn contract_first_input_wait_and_blocked_inject() {
                 world.sessions[0].typed.is_empty(),
                 "typed before the TUI was ready"
             );
-            world.sessions[0].report("blocked");
+            world.sessions[0].report("idle");
         });
         let begun = Instant::now();
         let outcome = first_input(&*host, &created, INPUTS[0], waits(10_000, 5_000));

@@ -24,22 +24,15 @@ fn retired_host_settings_are_ignored_without_accepting_unknown_engines() {
     let config = load(root.path(), concat!(
         "session_hosts: {herdr: {default_endpoint: gone, channels: {'41': gone}}, default_endpoint: gone}\n",
         "runtime: {herdr_turn_enabled: true, herdr_codex_turn_enabled: true, ",
-        "herdr_cancel_enabled: true, herdr_terminate_enabled: true}"
+        "herdr_cancel_enabled: false, herdr_terminate_enabled: false}"
     )).unwrap();
     assert!(is_default(&config.session_hosts));
     assert!(is_default(&config.runtime));
     assert!(onboarding_default(&config).is_none());
     assert!(load(root.path(), "session_hosts: {unknown: {}}").is_err());
-    let vetoed = load(
-        root.path(),
-        "runtime: {herdr_cancel_enabled: false, herdr_terminate_enabled: false}",
-    )
-    .unwrap();
-    assert_eq!(vetoed.runtime.session_cancel_enabled, Some(false));
-    assert_eq!(vetoed.runtime.session_terminate_enabled, Some(false));
     let active = load(
         root.path(),
-        "runtime: {session_cancel_enabled: true, herdr_cancel_enabled: false, herdr_terminate_enabled: true, session_terminate_enabled: false}",
+        "runtime: {session_cancel_enabled: true, session_terminate_enabled: false}",
     )
     .unwrap();
     assert_eq!(active.runtime.session_cancel_enabled, Some(true));

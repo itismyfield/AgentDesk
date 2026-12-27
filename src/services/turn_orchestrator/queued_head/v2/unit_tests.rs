@@ -1,6 +1,5 @@
 use super::source_admission::Custody;
 use super::*;
-use crate::config::TestRuntimeRootGuard;
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::ChannelId;
 use serde_json::json;
@@ -71,7 +70,6 @@ fn named(item: &PendingQueueItem) -> Option<(String, String)> {
 #[tokio::test]
 async fn cancel_and_clear_leave_every_reserved_member_in_custody() {
     use super::super::super::{ChannelMailboxRegistry, QueuePersistenceContext};
-    let _root = TestRuntimeRootGuard::new();
     let ctx = || QueuePersistenceContext::new(&ProviderKind::Claude, "v2-unit", None);
     let registry = ChannelMailboxRegistry::default();
     let handle = registry.handle(ChannelId::new(727_206));
@@ -127,7 +125,6 @@ async fn cancel_and_clear_leave_every_reserved_member_in_custody() {
 fn refusing_another_input_keeps_the_unsubmitted_effort_original() {
     use crate::services::claude_tui::owner_input;
     use crate::services::turn_orchestrator::queued_head::v2_types::effort_restart::PROMPT;
-    let _root = TestRuntimeRootGuard::new();
     for ready in [false, true] {
         let channel = 821_720 + u64::from(ready);
         let mut owner = owner(channel);
@@ -175,7 +172,6 @@ fn deliver(owner: &mut Owner, nonce: &str) {
 #[test]
 fn unkeyed_evidence_leaves_in_the_commit_that_takes_its_original_out() {
     use crate::services::claude_tui::owner_input;
-    let _root = TestRuntimeRootGuard::new();
     let channel = 872_001;
     let _hold = owner_input::force_pre_key_hold_for_test(channel);
     let mut live = owner(channel);
