@@ -1,4 +1,3 @@
-use poise::serenity_prelude::ChannelId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -18,7 +17,7 @@ use crate::db::postgres::shared_config;
 use crate::db::turns::OriginReceipt;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
-use crate::services::channel_roles::config_projection::find_channel_binding;
+use crate::services::channel_roles::config_projection::channel_owner;
 use crate::services::provider::ProviderKind;
 
 pub mod thread_worker;
@@ -799,15 +798,6 @@ pub fn parse_click(custom_id: &str) -> Option<(Click, CardOrigin)> {
     Some((click, origin))
 }
 
-pub fn channel_owner(
-    config: Option<&Config>,
-    channel: ChannelId,
-    thread_parent: Option<ChannelId>,
-) -> Option<u64> {
-    let bound_owner = |channel| find_channel_binding(config?, channel, None)?.2.owner_id;
-    bound_owner(channel).or_else(|| thread_parent.and_then(bound_owner))
-}
-
 pub struct Actor {
     owner: Option<u64>,
     user: u64,
@@ -819,14 +809,14 @@ impl Actor {
         config: Option<&Config>,
         bot_owner: Option<u64>,
         user: u64,
-        channel: ChannelId,
-        thread_parent: Option<ChannelId>,
+        channel: u64,
+        thread_parent: Option<u64>,
     ) -> Self {
         let owner = channel_owner(config, channel, thread_parent).or(bot_owner);
         Self {
             owner,
             user,
-            channel: channel.get(),
+            channel,
         }
     }
 }
