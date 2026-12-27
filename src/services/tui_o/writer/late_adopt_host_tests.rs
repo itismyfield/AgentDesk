@@ -323,47 +323,31 @@ fn restarted(f: &Late, rows: usize) -> (Vec<SourceId>, u64) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn late_adopt_after_clear_without_a_new_turn_starts_at_retained_eof() {
+async fn late_adopt_starts_at_retained_eof_without_reposting() {
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
     if !test_override::isolated_binding_case(concat!(
         module_path!(),
-        "::late_adopt_after_clear_without_a_new_turn_starts_at_retained_eof"
+        "::late_adopt_starts_at_retained_eof_without_reposting"
     )) {
         return;
     }
-    let f = Late::new();
-    let source = source_id_for("s1", &f.path).unwrap();
-    startup_binds(&f, &[source]);
-    let history = [row("before-clear", "old payload"), closed()].concat();
-    append(&f.path, &history);
-    let handle = f.start();
-    f.assert_new_once(history.len() as u64).await;
-    await_within(handle.stop_and_join(), WAIT_CAP)
-        .await
-        .unwrap();
-}
-
-#[tokio::test(start_paused = true)]
-async fn late_adopt_zero_frontier_starts_at_eof_without_reposting() {
-    use crate::test_support::wait::{WAIT_CAP, await_within};
-
-    if !test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::late_adopt_zero_frontier_starts_at_eof_without_reposting"
-    )) {
-        return;
+    for (id, payload) in [
+        ("before-clear", "old payload"),
+        ("late-old", "old delivered payload"),
+    ] {
+        eprintln!("retained history: {id}");
+        let f = Late::new();
+        let source = source_id_for("s1", &f.path).unwrap();
+        startup_binds(&f, &[source]);
+        let history = [row(id, payload), closed()].concat();
+        append(&f.path, &history);
+        let handle = f.start();
+        f.assert_new_once(history.len() as u64).await;
+        await_within(handle.stop_and_join(), WAIT_CAP)
+            .await
+            .unwrap();
     }
-    let f = Late::new();
-    let source = source_id_for("s1", &f.path).unwrap();
-    startup_binds(&f, &[source]);
-    let history = [row("late-old", "old delivered payload"), closed()].concat();
-    append(&f.path, &history);
-    let handle = f.start();
-    f.assert_new_once(history.len() as u64).await;
-    await_within(handle.stop_and_join(), WAIT_CAP)
-        .await
-        .unwrap();
 }
 
 #[tokio::test(start_paused = true)]
