@@ -100,7 +100,6 @@ async fn early_hourglass_retired_clear_discard_removes_hourglass() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_recovery_discard_settles_each_removed_origin_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared =
@@ -301,7 +300,6 @@ mod retired_selector {
         }
         let rig = hosted::P11TerminationRig::boot(LIVE);
         runtime(&rig).block_on(async {
-            let _root = crate::config::TestRuntimeRootGuard::new();
             let seeded = seeded(&rig, LIVE, hosted::HostedState::Bound).await;
 
             let report = seeded.clear().await;
@@ -325,7 +323,6 @@ mod retired_selector {
         }
         let rig = hosted::P11TerminationRig::boot(KEPT);
         runtime(&rig).block_on(async {
-            let _root = crate::config::TestRuntimeRootGuard::new();
             let seeded = seeded(&rig, KEPT, hosted::HostedState::Bound).await;
             for refuse in [
                 "CREATE FUNCTION refuse_selector_clear() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'selector clear refused'; END $$",
@@ -611,7 +608,6 @@ mod retired_selector {
         }
         let rig = hosted::P11TerminationRig::boot(EXACT);
         runtime(&rig).block_on(async {
-            let _root = crate::config::TestRuntimeRootGuard::new();
             let seeded = seeded(&rig, EXACT, hosted::HostedState::Retired).await;
             let (id, record) = seeded.record().await;
             sqlx::query("UPDATE sessions SET status = 'turn_active', active_dispatch_id = 'k06-clear-retired', tokens = 70 WHERE id = $1")
@@ -708,7 +704,6 @@ mod retired_selector {
         }
         let rig = hosted::P11TerminationRig::boot(CHANNEL);
         runtime(&rig).block_on(async {
-            let _root = crate::config::TestRuntimeRootGuard::new();
             let seeded = seeded(&rig, CHANNEL, hosted::HostedState::Bound).await;
             let (_, record) = seeded.record().await;
             let startup =

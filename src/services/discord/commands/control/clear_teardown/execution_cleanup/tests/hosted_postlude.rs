@@ -70,7 +70,6 @@ fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
         return;
     };
     runtime.block_on(async {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (fx, shared, key, _switches) = bound(&rig, channel, selector).await;
         let mut row = cleanup::claim(&fx.pool, &fx.row().await).await.unwrap().unwrap();
         if matches!(selector, Selector::AgyProcess | Selector::OldNonce | Selector::OtherExecution) {

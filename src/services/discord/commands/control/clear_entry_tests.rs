@@ -1419,7 +1419,6 @@ async fn discord_audit_spool_handles_corrupt_utf8_pool_timeout_and_host_alias_pg
     use std::io::Write;
     use std::time::{Duration, Instant};
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let owner = OWNER.to_string();

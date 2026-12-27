@@ -34,7 +34,6 @@ fn count_line(report: &ClearReport) -> String {
 
 #[tokio::test]
 async fn clear_reply_counts_each_waiting_source_once() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(1_479_671_305_176_000_000);
     seed_session(&shared, channel).await;
@@ -250,7 +249,6 @@ async fn clear_reply_counts_each_waiting_source_once() {
 
 #[tokio::test]
 async fn clear_reply_never_counts_the_running_turns_absorbed_source() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_shared_data_for_tests();
     for (n, waiting) in [(0u64, 0usize), (1, 1)] {
         let channel = ChannelId::new(1_479_671_305_259_000_000 + n);
@@ -309,7 +307,6 @@ async fn clear_reply_leaves_retained_inputs_out_of_the_waiting_count() {
         ChannelSettlement, ClearAck, ClearEvent, ClearFence, ClearTargets, SelectorExpectation,
         SettlementEvent,
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_shared_data_for_tests();
     let persistence = QueuePersistenceContext::new(&PROVIDER, &shared.token_hash, None);
     for (n, waiting) in [(0u64, 0u64), (1, 1)] {

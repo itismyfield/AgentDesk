@@ -66,8 +66,8 @@ fn apply(
 
 #[tokio::test]
 async fn model_catalog_observation_reaches_actual_model_picker() {
-    let root = crate::config::TestRuntimeRootGuard::new();
-    observe(root.path(), "fable", MODEL, false, SESSION);
+    let root = crate::config::runtime_root().unwrap();
+    observe(&root, "fable", MODEL, false, SESSION);
     let entries = options();
     let alias = entries.iter().find(|entry| entry.value == "fable").unwrap();
     assert_eq!(alias.label, format!("Fable · {MODEL}"));
@@ -86,7 +86,7 @@ async fn model_catalog_observation_reaches_actual_model_picker() {
                     &entry.value
                 ))
     );
-    observe(root.path(), "fable", "claude-fable-next", false, SESSION);
+    observe(&root, "fable", "claude-fable-next", false, SESSION);
     assert_eq!(
         options()
             .iter()
@@ -99,8 +99,8 @@ async fn model_catalog_observation_reaches_actual_model_picker() {
 
 #[tokio::test]
 async fn model_catalog_observation_excludes_synthetic_errors_nonaliases_and_foreign_sessions() {
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let path = root.path().join("runtime/claude_model_observations.json");
+    let root = crate::config::runtime_root().unwrap();
+    let path = root.join("runtime/claude_model_observations.json");
     for (selector, model, error, session) in [
         ("fable", "<synthetic>", false, SESSION),
         ("fable", MODEL, true, SESSION),
@@ -108,7 +108,7 @@ async fn model_catalog_observation_excludes_synthetic_errors_nonaliases_and_fore
         ("opusplan", MODEL, false, SESSION),
         ("fable", MODEL, false, "other-session"),
     ] {
-        observe(root.path(), selector, model, error, session);
+        observe(&root, selector, model, error, session);
         assert!(
             !path.exists(),
             "must exclude {selector} / {model} / error={error} / {session}"
@@ -182,7 +182,7 @@ async fn model_catalog_observation_gateway_limit_keeps_new_full_id() {
 
 #[test]
 fn model_catalog_new_model_save_refuses_a_predecessors_hosted_observation() {
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(CHANNEL);
     shared
@@ -193,21 +193,9 @@ fn model_catalog_new_model_save_refuses_a_predecessors_hosted_observation() {
         .overrides
         .model_overrides
         .insert(channel, "opus".into());
-    apply(&shared, root.path(), "fable", MODEL, false, SESSION);
-    assert!(
-        !root
-            .path()
-            .join("runtime/claude_model_observations.json")
-            .exists()
-    );
-    apply(
-        &shared,
-        root.path(),
-        "opus",
-        "claude-opus-next",
-        false,
-        SESSION,
-    );
+    apply(&shared, &root, "fable", MODEL, false, SESSION);
+    assert!(!root.join("runtime/claude_model_observations.json").exists());
+    apply(&shared, &root, "opus", "claude-opus-next", false, SESSION);
     assert_eq!(
         options()
             .iter()
