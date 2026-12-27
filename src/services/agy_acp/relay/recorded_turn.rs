@@ -1,3 +1,8 @@
+#[path = "screen.rs"]
+mod screen;
+use screen::{ENDED, Log, STALLED, Step, UNREAD, is_command, question, squash};
+pub use screen::{Screen, ScreenHost};
+
 use std::collections::BTreeMap;
 use std::future::{pending, poll_fn};
 use std::path::Path;
@@ -28,6 +33,7 @@ use crate::services::agy_acp::{
     wire,
 };
 use crate::services::provider::{CancelSource, CancelToken, cancel_requested};
+use crate::services::session_host::model::{HostStatusObservation, Osc7501State};
 use crate::services::tui_o::ownership::{GatewayObservation, OwnershipGate};
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 
@@ -118,6 +124,15 @@ pub async fn prompt_recorded(
     authority: (&OwnershipGate, u64),
     observer: &mut impl RecordedObserver,
 ) -> Result<(), PromptFailure> {
+    prompt_on((launch, None), request, authority, observer).await
+}
+
+pub async fn prompt_on(
+    (launch, screen): (&RelayLaunch, Option<&Screen>),
+    request: RecordedRequest<'_>,
+    authority: (&OwnershipGate, u64),
+    observer: &mut impl RecordedObserver,
+) -> Result<(), PromptFailure> {
     if request.key.destination.get() != launch.header().destination || request.key.nonce.is_nil() {
         return Err(PromptFailure::Unsent(
             "agy recorded turn differs from the approved destination".into(),
@@ -135,14 +150,19 @@ pub async fn prompt_recorded(
     let mut handed_off = false;
     let result = {
         let (setup_done, mut setup) = tokio::sync::oneshot::channel();
-        let forward = drive(
-            (launch, dialect),
-            request,
-            authority,
-            observer,
-            &mut handed_off,
-            setup_done,
-        );
+        let handed_off = &mut handed_off;
+        let forward = async {
+            match screen {
+                Some(screen) => {
+                    let at = (launch, screen);
+                    drive_screen(at, request, authority, observer, handed_off, setup_done).await
+                }
+                None => {
+                    let at = (launch, dialect);
+                    drive(at, request, authority, observer, handed_off, setup_done).await
+                }
+            }
+        };
         tokio::pin!(forward);
         let bounded_setup = async {
             tokio::select! {
@@ -170,6 +190,8 @@ pub async fn prompt_recorded(
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
+
+const KEPT: &str = "이전 agy 대화를 열지 못했어요. 대화 파일은 남아 있어 새 대화로 바꾸지 않았어요. 잠시 뒤 다시 보내 주세요.";
 
 type Owner = (TurnKey, uuid::Uuid);
 type Source<'a> = (&'a Path, &'a Header, TurnKey);
@@ -200,7 +222,8 @@ pub fn recorded_state(channel: u64) -> Option<TurnDisplay> {
     let current = DISPLAYS.lock().ok()?.get(&channel)?.clone();
     current.gateway.has_changed().ok()?;
     let owned = current.gateway.borrow().epoch() == Some(current.epoch);
-    (owned && current.since.is_some() && current.log.is_file()).then_some(current)
+    let kept = current.log.as_os_str().is_empty() || current.log.is_file();
+    (owned && current.since.is_some() && kept).then_some(current)
 }
 
 fn begin_display((dir, header, key): Source<'_>, (gate, epoch): Authority<'_>, fresh: bool) {
@@ -220,7 +243,10 @@ fn begin_display((dir, header, key): Source<'_>, (gate, epoch): Authority<'_>, f
         execution: header.execution_nonce,
         gateway,
         epoch,
-        log: dir.join(LOG),
+        log: match dir.as_os_str().is_empty() {
+            true => dir.to_owned(),
+            false => dir.join(LOG),
+        },
         terminal: None,
         failed: false,
         since: None,
@@ -267,6 +293,211 @@ impl Drop for PermissionWait {
         update_display(self.0, self.1, |turn| {
             (turn.permission_pending, turn.state_since) = (false, Some(chrono::Utc::now()));
         });
+    }
+}
+
+const POLL: Duration = Duration::from_millis(500);
+const START_WAIT: Duration = Duration::from_secs(15);
+const REST_WAIT: Duration = Duration::from_secs(30);
+const UNSURE_POLLS: u32 = 6;
+
+async fn screen_ready(screen: &Screen) -> Result<(), PromptFailure> {
+    use HostStatusObservation::{Exited, Reported};
+    let until = Instant::now() + START_WAIT;
+    loop {
+        let refused = match screen.status().await? {
+            Reported(now) if now.rests() => return Ok(()),
+            Exited => return Err(PromptFailure::Refused(ENDED.into())),
+            _ if Instant::now() < until => {
+                tokio::time::sleep(POLL).await;
+                continue;
+            }
+            Reported(now) if now.state == Osc7501State::Blocked => question(now.kind),
+            Reported(_) => return Err("activity_not_quiet".into()),
+            _ => format!("{UNREAD} 글은 보내지 않았어요."),
+        };
+        return Err(PromptFailure::Refused(refused));
+    }
+}
+
+#[derive(Default)]
+struct ScreenTurn {
+    wanted: String,
+    started: bool,
+    answered: bool,
+    over: bool,
+    last: u64,
+}
+
+impl ScreenTurn {
+    fn apply(&mut self, step: Step, answer: &mut output::TurnOutput) {
+        if self.over {
+            return;
+        }
+        self.last = step.step_index;
+        match step.kind.as_str() {
+            "USER_INPUT" if self.started => self.over = self.answered,
+            "USER_INPUT" => self.started = squash(&step.content).contains(&self.wanted),
+            "PLANNER_RESPONSE" if self.started && step.status == "DONE" => {
+                self.answered = step.tool_calls.is_empty();
+                say(answer, &step.content, !self.answered);
+                let model = step.model.filter(|id| !id.is_empty());
+                answer.model = model.map_or(answer.model.take(), |id| {
+                    let (name, effort) = (None, None);
+                    Some(output::SelectedModel { id, name, effort })
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+fn say(turn: &mut output::TurnOutput, text: &str, more: bool) {
+    if !text.trim().is_empty() {
+        if !turn.body.is_empty() {
+            turn.body.push_str("\n\n");
+        }
+        turn.body.push_str(text.trim());
+    }
+    if more {
+        let spoken = (turn.body.len(), output::Activity::Message);
+        turn.activity.push(spoken);
+    }
+}
+
+async fn drive_screen(
+    (launch, screen): (&RelayLaunch, &Screen),
+    request: RecordedRequest<'_>,
+    authority: Authority<'_>,
+    observer: &mut impl RecordedObserver,
+    handed_off: &mut bool,
+    setup_done: tokio::sync::oneshot::Sender<()>,
+) -> Result<(), PromptFailure> {
+    let opening = request.prompt.is_empty();
+    if !opening {
+        begin_display(
+            (launch.dir(), launch.header(), request.key),
+            authority,
+            true,
+        );
+    }
+    let id = request.resume.ok_or("agy screen has no conversation")?;
+    let conversation = uuid::Uuid::parse_str(id).map_err(error)?;
+    let log = launch.profile.as_deref().and_then(|at| Log::of(at, id));
+    let log = log.ok_or_else(|| {
+        PromptFailure::Refused("따로 정한 Gemini 폴더에서는 화면 모드를 쓸 수 없어요.".into())
+    })?;
+    screen_ready(screen).await?;
+    observer.bind(id).await?;
+    observer.ready().await?;
+    if opening {
+        return Ok(());
+    }
+    if is_command(request.prompt) {
+        let why = "화면 모드에서는 아직 `/`나 `!`로 시작하는 명령을 보낼 수 없어요.";
+        return Err(PromptFailure::Refused(why.into()));
+    }
+    let (mut log, known) = screen::read(log).await?;
+    let told = known
+        .iter()
+        .rev()
+        .find_map(|step| match step.kind.as_str() {
+            "CHECKPOINT" => Some(String::new()),
+            "USER_INPUT" if step.content.contains("END_SYSTEM") => Some(squash(&step.content)),
+            _ => None,
+        });
+    let system = request.system.unwrap_or_default();
+    let heard = told.is_some_and(|told| told.contains(&format!("{}END_SYSTEM", squash(system))));
+    let text = match heard || system.is_empty() {
+        true => request.prompt.to_owned(),
+        false => crate::services::agy_acp::compose_envelope(system, request.prompt),
+    };
+    let mut turn = ScreenTurn {
+        wanted: squash(&text),
+        ..ScreenTurn::default()
+    };
+    if request.cancel.and_then(cancel_kind).is_some() {
+        return Err("agy recorded turn cancelled before its prompt".into());
+    }
+    let owner = (request.key, launch.header().execution_nonce);
+    let mut prompt = output::RecordedPrompt::begun(owner, (conversation, id.to_owned()), (1, 0));
+    *handed_off = true;
+    let epoch = authority.1;
+    if !screen.run(move |host| host.submit(&text, epoch)).await? {
+        return Err(output::UNSENT.into());
+    }
+    observer.on_handed_off();
+    if let Some(token) = request.cancel {
+        token.record_admitted_prompt(id, request.system, known.is_empty(), None);
+    }
+    let _ = setup_done.send(());
+    let (mut rested, mut stopping) = (None::<Instant>, None::<Instant>);
+    let mut unsure = 0;
+    let mut beat = Instant::now() + observer.heartbeat_interval();
+    loop {
+        if let Some(force) = request.cancel.and_then(cancel_kind)
+            && stopping.is_none_or(|since| since.elapsed() >= REST_WAIT)
+        {
+            screen.stop(force || stopping.is_some()).await?;
+            stopping = Some(Instant::now());
+        }
+        let seen = screen.status().await?;
+        let (read_on, steps) = screen::read(log).await?;
+        log = read_on;
+        let changed = !steps.is_empty();
+        for step in steps {
+            turn.apply(step, &mut prompt.output);
+        }
+        let gone = seen == HostStatusObservation::Exited;
+        let (resting, why) = match &seen {
+            HostStatusObservation::Reported(now) => match now.state {
+                Osc7501State::Working => (false, None),
+                Osc7501State::Blocked => (false, Some(question(now.kind))),
+                _ => (true, None),
+            },
+            _ => (gone, (!gone).then(|| UNREAD.to_owned())),
+        };
+        rested = rested
+            .filter(|_| resting && !changed)
+            .or_else(|| resting.then(Instant::now));
+        let rests_for = |wait| rested.is_some_and(|since| since.elapsed() >= wait);
+        unsure = why.as_ref().map_or(0, |_| unsure + 1);
+        update_display(owner, epoch, |shown| shown.permission_pending = unsure > 0);
+        let answered = turn.answered && stopping.is_none();
+        let terminal = if turn.over || resting && answered {
+            Some(output::RecordedTerminal::Stop(output::StopReason::EndTurn))
+        } else if stopping.is_some() && (gone || rests_for(POLL * 2)) {
+            Some(output::RecordedTerminal::Stop(
+                output::StopReason::Cancelled,
+            ))
+        } else if gone || rests_for(REST_WAIT) && (turn.started || screen.stop(true).await?) {
+            let why = if gone { ENDED } else { STALLED };
+            say(&mut prompt.output, why, false);
+            Some(output::RecordedTerminal::Refused)
+        } else {
+            None
+        };
+        let notice = why.filter(|_| unsure == UNSURE_POLLS);
+        if let Some(why) = &notice {
+            say(&mut prompt.output, why, true);
+        }
+        let ended = terminal.is_some();
+        if let Some(terminal) = terminal {
+            prompt.terminal = Some((turn.last + 1, terminal));
+            prompt.terminal_at = Some(chrono::Utc::now());
+        }
+        if changed || notice.is_some() || ended {
+            observer.observed(&prompt).await?;
+        }
+        prompt.display(epoch);
+        if ended {
+            return Ok(());
+        }
+        if Instant::now() >= beat {
+            observer.heartbeat().await?;
+            beat = Instant::now() + observer.heartbeat_interval();
+        }
+        tokio::time::sleep(POLL).await;
     }
 }
 
@@ -409,6 +640,13 @@ async fn drive(
                     Ok(result) => {
                         protocol::parse_resume(&result)?;
                         Some((selector.to_owned(), result))
+                    }
+                    Err(error)
+                        if protocol::resume_rejected(dialect, &error, selector)
+                            && launch.keeps(selector) =>
+                    {
+                        tracing::warn!(?error, "agy refused a conversation whose files remain");
+                        return Err(PromptFailure::Refused(KEPT.into()));
                     }
                     Err(error) if protocol::resume_rejected(dialect, &error, selector) => {
                         observer.discard(selector).await?;

@@ -447,8 +447,9 @@ pub mod projection {
             let channel = channel.map_err(|error| error.to_string())?;
             let here = record.location.as_ref().map(|at| at.host.as_str());
             let arrived = switching(channel).filter(|host| here == Some(host.as_str()));
+            let running = Mode::running(record.is_recorded());
             match (arrived, self.0.pg_pool.as_ref()) {
-                (Some(host), Some(pool)) if switch_mode(channel) != Some(Mode::Tui) => {
+                (Some(host), Some(pool)) if switch_mode(channel).is_none_or(|m| m == running) => {
                     settle_move(pool, channel, Some(host.as_str())).await
                 }
                 _ => Ok(()),

@@ -522,8 +522,9 @@ async fn configured_plan(
         return Err(HostedRefusal::EndpointNotLocal { node });
     }
     if execution {
+        let now = mode(provider, channel_id);
         let provider = provider.as_str().to_owned();
-        match mode(channel_id) {
+        match now {
             Ok(Mode::Tui) => {}
             Ok(Mode::Stream) => return Err(HostedRefusal::ProviderUnsupported { provider }),
             Err(_) => return Err(HostedRefusal::OWriterNotReady),

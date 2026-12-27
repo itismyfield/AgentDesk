@@ -4709,6 +4709,9 @@ IFS= read -r stop
                 launch,
                 selector,
                 reattach,
+                folder: None,
+                numbers: false,
+                numbered: false,
             };
             Box::pin(produce_recorded(
                 ApprovedTurn {

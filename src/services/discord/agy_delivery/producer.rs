@@ -14,6 +14,7 @@ use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
+use crate::db::dispatched_sessions::conversation_folder_pg;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedObservation,
     HostedOwner, HostedRecord, HostedState, bind_pg, load_hosted_execution_pg,
@@ -22,13 +23,17 @@ use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::ProviderTurnRequest;
 pub use crate::services::agy_acp::relay::launch::PromptFailure as ProduceFailure;
 use crate::services::agy_acp::{
-    self,
+    self, Settings,
     dialect::Dialect,
     plan::{Driver, ExecutionPlan, RecordedStdio},
     relay::{
-        launch::{RecordedObserver, RecordedRequest, RelayLaunch, prompt_recorded},
+        launch::{
+            RecordedObserver, RecordedRequest, RelayLaunch, Screen, ScreenHost, last_model_options,
+            prompt_on,
+        },
         output::RecordedPrompt,
     },
+    session_files::{Folder, homes},
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::discord::runtime_store::usage_footer;
@@ -37,14 +42,17 @@ use crate::services::hosted_launch::{
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{
-    HostLiveness,
+    HostLiveness, HostMutation, HostStatusObservation,
     hosted_turn_launch::Place,
     registry,
-    terminal_choice::{Mode, switch_mode, switch_resume},
+    surface_policy::mode,
+    terminal_choice::{Mode, saved_mode, switch_mode, switch_resume},
+    terminal_switch::forget_conversation,
     thread_host::recorded_channel_endpoint,
 };
 use crate::services::tui_o::store::agy_delivery::{Journal, TranscriptSource, TurnKey, TurnLease};
 use crate::services::tui_o::{ownership::OwnershipGate, writer::DeliveryLease};
+use adk_engine::services::session_selector_validity::agy_profile;
 use adk_runtime::services::provider_auth_profile::{DEFAULT_PROFILE_ID, ProviderAuthOverlay};
 use adk_runtime::services::provider_cli::ProviderExecutionContext;
 
@@ -56,6 +64,9 @@ pub struct Placement {
     pub(super) launch: Arc<RelayLaunch>,
     pub(super) selector: Option<String>,
     pub(super) reattach: bool,
+    pub(super) folder: Option<Folder>,
+    pub(super) numbers: bool,
+    pub(super) numbered: bool,
 }
 
 impl Placement {
@@ -66,11 +77,24 @@ impl Placement {
             launch,
             selector: None,
             reattach: false,
+            folder: None,
+            numbers: false,
+            numbered: false,
         }
     }
 
     pub fn resumes(&self) -> bool {
-        self.selector.is_some()
+        self.selector.is_some() && !self.numbered
+    }
+
+    pub fn numbers(&self) -> bool {
+        self.numbers
+    }
+
+    pub fn number(&mut self) -> Result<(), String> {
+        self.numbered = self.launch.screen() && self.selector.is_some();
+        let kept = self.numbered.then_some(());
+        kept.ok_or_else(|| "agy conversation number was not kept".into())
     }
 
     pub fn nonce(&self) -> Uuid {
@@ -101,8 +125,128 @@ pub fn can_reattach(
     record: &HostedExecution,
 ) -> bool {
     super::recovery::execution_complete(root, channel, execution, setup_only, || {
-        relay_spec(record).is_some_and(|spec| spec.unadmitted_before_prompt())
+        !record.is_recorded()
+            || relay_spec(record).is_some_and(|spec| spec.unadmitted_before_prompt())
     })
+}
+
+async fn home_of(pool: &PgPool, conversation: &str) -> Result<Option<Folder>, String> {
+    let saved = conversation_folder_pg(pool, conversation).await;
+    if let Some(folder) = saved.map_err(problem)? {
+        return Ok(Folder::named(&folder));
+    }
+    let homes = agy_profile().map(|profile| homes(&profile, conversation));
+    Ok(homes.unwrap_or_default().pop())
+}
+
+pub async fn keeps_own_conversation(pool: &PgPool, conversation: &str) -> bool {
+    home_of(pool, conversation).await != Ok(Some(Folder::Shared))
+}
+
+struct Choice {
+    selector: Option<String>,
+    folder: Folder,
+    screen: bool,
+}
+
+impl Choice {
+    fn numbers(&self) -> bool {
+        self.screen && self.selector.is_none()
+    }
+
+    fn fits(&self, record: &HostedExecution, settings: &Settings) -> bool {
+        if record.is_recorded() {
+            let folder = relay_spec(record).and_then(|spec| spec.folder());
+            return !self.screen && folder.is_none_or(|folder| folder == self.folder);
+        }
+        let kept = record.launch.as_ref();
+        let same = kept.is_some_and(|at| (&at.model, &at.effort) == (&settings.0, &settings.1));
+        self.screen && !self.numbers() && same
+    }
+}
+
+async fn chosen(
+    pool: &PgPool,
+    channel: u64,
+    record: Option<&HostedExecution>,
+    selector: Option<String>,
+) -> Result<Choice, String> {
+    let provider = &ProviderKind::Antigravity;
+    let home = match &selector {
+        Some(id) => home_of(pool, id).await?,
+        None => None,
+    };
+    let selector = selector.filter(|_| home.is_some() || record.is_some_and(|r| r.is_recorded()));
+    let wanted = mode(provider, channel) == Ok(Mode::Tui);
+    let own = switch_mode(channel).or_else(|| saved_mode(channel)) == Some(Mode::Tui);
+    let shared = home == Some(Folder::Shared);
+    let screen = wanted && (own || shared || selector.is_none());
+    Ok(Choice {
+        selector: selector.filter(|_| shared || !screen),
+        folder: match screen || shared {
+            true => Folder::Shared,
+            false => Folder::Own,
+        },
+        screen,
+    })
+}
+
+pub(super) async fn screen_at_rest(record: &HostedExecution) -> bool {
+    let expected = record.clone();
+    let rests = move || {
+        let core = registry::CoreExecution::of(&expected)?;
+        let seen = core.host().observe_status(core.session());
+        let quiet = matches!(seen, HostStatusObservation::Reported(now) if now.rests());
+        Some(quiet || core.gone())
+    };
+    record.state == HostedState::Retired
+        || matches!(tokio::task::spawn_blocking(rests).await, Ok(Some(true)))
+}
+
+async fn leave_screen(
+    pool: &PgPool,
+    current: &HostedObservation,
+    record: &HostedExecution,
+) -> Result<HostedObservation, ProduceFailure> {
+    let expected = record.clone();
+    let closed = tokio::task::spawn_blocking(move || {
+        let core = registry::CoreExecution::of(&expected)?;
+        core.end_scoped(true).ok()
+    });
+    if closed.await.map_err(problem)?.is_none() {
+        return Err("activity_not_quiet".into());
+    }
+    Ok(retire(pool, current, record).await?)
+}
+
+pub async fn stop_screen(
+    pool: &PgPool,
+    token_hash: &str,
+    channel: u64,
+    execution: Uuid,
+) -> Option<bool> {
+    let key = HostedLookupKey::Canonical {
+        provider: ProviderKind::Antigravity.as_str(),
+        identity: CanonicalSessionIdentity {
+            kind: SessionIdentityKind::DiscordChannel,
+            discord_token_hash: token_hash,
+            channel_id: &channel.to_string(),
+        },
+    };
+    let HostedLookup::Found(row) = load_hosted_execution_pg(pool, key).await else {
+        return None;
+    };
+    let HostedRecord::Known(record) = row.record else {
+        return None;
+    };
+    if record.is_recorded() || record.execution_nonce != execution.simple().to_string() {
+        return None;
+    }
+    let stop = move || registry::CoreExecution::of(&record)?.interrupt().ok();
+    Some(matches!(
+        tokio::task::spawn_blocking(stop).await,
+        Ok(Some(_))
+    ))
 }
 
 pub(super) type PendingAdmission<'a> = (unplaced::BorrowedLease<'a>, (&'a Arc<OwnershipGate>, u64));
@@ -133,9 +277,7 @@ pub(super) async fn available(
         if record.state != HostedState::Pending {
             return Ok(current);
         }
-        if record.source_ref.initial_source.is_none()
-            || unplaced::launch_in_flight(&record.execution_nonce)
-        {
+        if record.external().is_some() || unplaced::launch_in_flight(&record.execution_nonce) {
             return Err("agy pending launch is unverified".into());
         }
         let nonce = &record.execution_nonce;
@@ -299,8 +441,9 @@ pub(super) async fn inspect_bound(
     }
 }
 
-fn moved_selector(channel: u64) -> Option<String> {
-    let moved = switch_resume(channel).filter(|_| switch_mode(channel) == Some(Mode::Stream));
+fn moved_selector(dialect: Dialect, channel: u64) -> Option<String> {
+    let official = switch_mode(channel) == Some(Mode::Stream);
+    let moved = switch_resume(channel).filter(|_| official || !dialect.streams());
     moved.map(|moved| moved.native_session)
 }
 
@@ -319,15 +462,21 @@ pub async fn recorded_resume_selector(
     else {
         return None;
     };
-    if !matches!(&current.record, HostedRecord::Known(record) if record.owner == owner
-        && (dialect.streams() || record.source_ref.initial_source.is_some()))
-    {
+    let HostedRecord::Known(record) = &current.record else {
+        return None;
+    };
+    if record.owner != owner {
         return None;
     }
     let saved = current.provider_session_ids(pool).await.ok()??;
-    moved_selector(channel)
+    let selector = moved_selector(dialect, channel)
         .or(saved.raw_provider_session_id)
-        .filter(|id| dialect.is_session_id(id))
+        .filter(|id| dialect.is_session_id(id));
+    if dialect.streams() {
+        return selector;
+    }
+    let choice = chosen(pool, channel, Some(record), selector).await;
+    choice.ok()?.selector
 }
 
 pub async fn replace_quiet(
@@ -367,14 +516,33 @@ pub async fn prepare_recorded(
     let mut execution_nonce = Uuid::new_v4();
     let mut source = None;
     let mut selector = None;
+    let mut choice = match dialect.streams() {
+        true => None,
+        false => Some(chosen(pool, channel, None, None).await?),
+    };
+    let models = choice
+        .is_some()
+        .then(|| last_model_options(root, None))
+        .flatten();
+    let (model, effort) = (request.model.as_deref(), request.effort.as_deref());
+    let settings = models
+        .map(|models| models.screen(model, effort))
+        .unwrap_or_default();
+    let mut resident_screen = false;
     if let HostedRecord::Known(record) = &current.record {
         let initial = &record.source_ref.initial_source;
-        if (dialect.streams() && resume.is_some()) || (!dialect.streams() && initial.is_some()) {
+        if !dialect.streams() || resume.is_some() {
             selector = current
                 .provider_session_ids(pool)
                 .await?
                 .and_then(|row| row.raw_provider_session_id);
-            selector = moved_selector(channel).or(selector);
+            selector = moved_selector(dialect, channel).or(selector);
+        }
+        let known = selector.is_some();
+        if !dialect.streams() {
+            let found = chosen(pool, channel, Some(record), selector).await?;
+            selector = found.selector.clone();
+            choice = Some(found);
         }
         if record.state == HostedState::Bound {
             let nonce = Uuid::parse_str(&record.execution_nonce).map_err(problem)?;
@@ -397,12 +565,23 @@ pub async fn prepare_recorded(
                     return Err("agy recorded server or process is unverified".into());
                 }
             };
-            if !can_reattach(root, channel, nonce, live && selector.is_none(), record) {
+            if !can_reattach(root, channel, nonce, live && !known, record) {
                 return Err(unsettled.into());
             }
-            if live {
+            let stays = choice
+                .as_ref()
+                .is_none_or(|choice| choice.fits(record, &settings));
+            if live && !stays {
+                current = match record.is_recorded() {
+                    true => replace_quiet(pool, &current).await?,
+                    false => leave_screen(pool, &current, record).await?,
+                };
+            } else if live {
                 execution_nonce = nonce;
-                source = Some(initial.clone().ok_or("agy relay source is missing")?);
+                resident_screen = choice.as_ref().is_some_and(|choice| choice.screen);
+                if !resident_screen {
+                    source = Some(initial.clone().ok_or("agy relay source is missing")?);
+                }
             } else {
                 if let Some(spec) = relay_spec(record) {
                     spec.report_ended(selector.as_deref());
@@ -445,6 +624,12 @@ pub async fn prepare_recorded(
             false => "cli_launch_failed".into(),
         }
     })?;
+    let screen = choice.as_ref().is_some_and(|at| at.screen && !at.numbers());
+    match &choice {
+        Some(_) if screen => provider_launch.on_screen(selector.as_deref(), &settings),
+        Some(choice) => provider_launch.open_in(choice.folder),
+        None => {}
+    }
     let mut place = RecordedStdio {
         logical_channel,
         endpoint: turn_host::launch_endpoint(endpoint),
@@ -454,7 +639,11 @@ pub async fn prepare_recorded(
         witness,
     };
     let mut resident_launch = None;
-    if let Some(source) = source {
+    if resident_screen {
+        let resident =
+            RelayLaunch::on_screen(place.clone(), &provider_launch, settings.clone(), true);
+        resident_launch = Some(resident.map_err(problem)?);
+    } else if let Some(source) = source {
         let reopened = RelayLaunch::reopen(&root, place.clone(), &source, &provider_launch);
         let retired = match &reopened {
             Ok(launch) => inspect_bound(pool, &current, launch, selector.as_deref()).await?,
@@ -491,6 +680,10 @@ pub async fn prepare_recorded(
         None => {
             let (request, resume) = (request.clone(), selector.clone());
             tokio::task::spawn_blocking(move || {
+                if screen {
+                    return RelayLaunch::on_screen(place, &provider_launch, settings, false)
+                        .map_err(|error| ProduceFailure::from(problem(error)));
+                }
                 crate::services::platform::with_provider_execution_context(context, || {
                     provider_launch.start_new(&request, channel, resume.as_deref())
                 })
@@ -510,6 +703,9 @@ pub async fn prepare_recorded(
             launch: Arc::new(launch),
             selector,
             reattach,
+            numbers: choice.as_ref().is_some_and(Choice::numbers),
+            folder: choice.map(|choice| choice.folder),
+            numbered: false,
         },
         approved,
     ))
@@ -668,7 +864,8 @@ pub(super) async fn launch_bound(
                 Some(relay.clone()),
                 (&gate, epoch),
             )?;
-            let start = place.starter(None, None)?;
+            let (model, effort) = relay.settings();
+            let start = place.starter(model.as_deref(), effort.as_deref())?;
             start(
                 HostedLaunchRequest {
                     child: None,
@@ -752,6 +949,63 @@ async fn bound_execution(
     Ok((*record, raw))
 }
 
+pub async fn number_conversation(
+    placement: &Placement,
+    request: &ProviderTurnRequest,
+    at: (&PgPool, &Arc<OwnershipGate>, NonZeroU64),
+    turn: (TurnKey, &crate::services::provider::CancelToken),
+    projection: &(impl Projection + Sync),
+) -> Result<(), ProduceFailure> {
+    open_recorded(placement, request, at, turn, projection).await?;
+    let plan = placement.launch.plan();
+    let HostedLookup::Found(row) =
+        load_hosted_execution_pg(at.0, lookup(&plan.owner, plan.identity)).await
+    else {
+        return Err("agy recorded execution binding disappeared".into());
+    };
+    replace_quiet(at.0, &row).await?;
+    Ok(forget_conversation(at.0, turn.0.destination.get()).await?)
+}
+
+fn screen_of(
+    placement: &Placement,
+    record: &HostedExecution,
+    gate: &Arc<OwnershipGate>,
+) -> Result<Option<Screen>, ProduceFailure> {
+    if !placement.launch.screen() {
+        return Ok(None);
+    }
+    let core = registry::CoreExecution::of(record).ok_or("setup_incomplete")?;
+    Ok(Some(Screen(Arc::new(Hosted(core, gate.clone())))))
+}
+
+struct Hosted(registry::CoreExecution, Arc<OwnershipGate>);
+
+impl ScreenHost for Hosted {
+    fn status(&self) -> HostStatusObservation {
+        match self.0.gone() {
+            true => HostStatusObservation::Exited,
+            false => self.0.host().observe_status(self.0.session()),
+        }
+    }
+
+    fn submit(&self, text: &str, epoch: u64) -> bool {
+        let sent = |now| (now == epoch).then(|| self.0.submit(text));
+        match self.1.admit(sent).flatten() {
+            None => false,
+            Some(Ok(sent)) => !matches!(sent.mutation, HostMutation::Refused(_)),
+            Some(Err(_)) => true,
+        }
+    }
+
+    fn stop(&self, end: bool) -> Result<(), String> {
+        match end {
+            true => self.0.close().map_err(problem),
+            false => self.0.interrupt().map(drop).map_err(problem),
+        }
+    }
+}
+
 pub async fn open_recorded(
     placement: &Placement,
     request: &ProviderTurnRequest,
@@ -761,7 +1015,9 @@ pub async fn open_recorded(
 ) -> Result<(), ProduceFailure> {
     let channel = key.destination.get();
     let (record, raw) = bound_execution(pool, channel, placement, (gate, epoch)).await?;
+    let screen = screen_of(placement, &record, gate)?;
     let mut selected = Selected {
+        folder: placement.folder,
         projection,
         pool,
         request,
@@ -775,8 +1031,8 @@ pub async fn open_recorded(
         cancel: Some(cancel),
         ..recorded_request(key, request, placement)
     };
-    prompt_recorded(
-        &placement.launch,
+    prompt_on(
+        (&placement.launch, screen.as_ref()),
         recorded,
         (gate, epoch.get()),
         &mut selected,
@@ -817,7 +1073,9 @@ async fn launch_and_prompt(
     let channel = turn.lease.key.destination.get();
     let authority = (turn.gate, turn.epoch);
     let (record, raw) = bound_execution(turn.pool, channel, &turn.placement, authority).await?;
+    let screen = screen_of(&turn.placement, &record, turn.gate)?;
     let selected = Selected {
+        folder: turn.placement.folder,
         projection,
         pool: turn.pool,
         request: turn.request,
@@ -846,8 +1104,8 @@ async fn launch_and_prompt(
         cancel: turn.cancel.as_deref(),
         ..recorded_request(turn.lease.key, turn.request, &turn.placement)
     };
-    prompt_recorded(
-        &turn.placement.launch,
+    prompt_on(
+        (&turn.placement.launch, screen.as_ref()),
         recorded,
         (turn.gate, turn.epoch.get()),
         &mut observer,
@@ -863,6 +1121,7 @@ fn problem(error: impl std::fmt::Debug) -> String {
 }
 
 struct Selected<'a, J> {
+    folder: Option<Folder>,
     projection: &'a J,
     pool: &'a PgPool,
     request: &'a ProviderTurnRequest,
@@ -902,7 +1161,8 @@ impl<J: Projection + Sync> RecordedObserver for Selected<'_, J> {
 
     async fn bind(&mut self, session: &str) -> Result<(), String> {
         let (nonce, raw) = (self.turn_nonce.as_deref(), self.raw.as_deref());
-        let bind = self.record.bind_selector_pg(self.pool, session, raw, nonce);
+        let folder = self.folder.map(Folder::name);
+        let bind = (self.record).bind_selector_pg(self.pool, session, raw, nonce, folder);
         if !bind.await.map_err(problem)? {
             return Err("agy recorded selector no longer belongs to the launch".into());
         }

@@ -727,6 +727,11 @@ impl<'a> LiveReplay<'a> {
         self.save_seal(0, Terminal::Failed, footer, Vec::new(), None)
     }
 
+    pub(super) fn seal_interrupted(&mut self, notice: &str) -> Result<Plan, Error> {
+        let footer = format!("{}\n{notice}", render(Outcome::Failed, Footer::default()));
+        self.save_seal(1, Terminal::Failed, footer, Vec::new(), None)
+    }
+
     fn save_seal(
         &mut self,
         last_seq: u64,

@@ -169,7 +169,8 @@ pub async fn conversation(selected: Selected, channel: u64) -> Option<String> {
     let Selected::Target(target) = selected else {
         return moved;
     };
-    if target.live() && !target.record.is_recorded() {
+    let agy = target.record.owner.provider == ProviderKind::Antigravity.as_str();
+    if target.live() && !target.record.is_recorded() && !agy {
         let (provider, nonce) = (
             &target.record.owner.provider,
             &target.record.execution_nonce,

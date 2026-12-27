@@ -45,7 +45,7 @@ pub async fn restore_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
         true => restore_choices(pool).await?,
         false => reread(pool, local_node(), Some(channel)).await?,
     }
-    mode(channel).map(drop)
+    mode(&ProviderKind::Claude, channel).map(drop)
 }
 
 async fn reread(pool: &PgPool, node: Option<String>, only: Option<u64>) -> Result<(), String> {
@@ -174,6 +174,7 @@ pub struct Switch {
 }
 
 pub struct Outcome {
+    provider: ProviderKind,
     channel: u64,
     host: HostKind,
     pub mode: Option<Mode>,
@@ -247,7 +248,8 @@ impl Switch {
         goal: Goal<'_>,
         conversation: Option<String>,
     ) -> Result<Self, String> {
-        if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+        let agy = *provider == ProviderKind::Antigravity && matches!(goal, Goal::Mode(_));
+        if !agy && !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
             let provider = provider.as_str();
             return Err(format!("{provider} 채널은 터미널 엔진을 쓰지 않아요"));
         }
@@ -274,7 +276,7 @@ impl Switch {
             (Some(_), _) if switching(channel).is_some() => {
                 return Err("터미널 엔진 전환이 아직 끝나지 않았어요".into());
             }
-            (Some(wanted), _) if mode(channel)? == wanted => {
+            (Some(wanted), _) if mode(provider, channel)? == wanted => {
                 return Err(format!("이미 {}예요", wanted.label()));
             }
             _ => {}
@@ -291,7 +293,7 @@ impl Switch {
             .filter(|(_, _, record)| !record.is_recorded())
             .and_then(|(_, _, record)| CoreExecution::of(&record));
         let (host, socket, engine) = (core.host, core.socket_path, core.host.label());
-        let provider = provider.clone();
+        let (provider, asked) = (provider.clone(), provider.clone());
         let looked = spawn_blocking(move || {
             let told = running.map_or(Ok(None), |running| told(&running, &provider))?;
             if told.is_some() && conversation.is_some() && told != conversation {
@@ -304,6 +306,7 @@ impl Switch {
         });
         Ok(Self {
             outcome: Arc::new(Outcome {
+                provider: asked,
                 channel,
                 host,
                 mode: wanted,
@@ -345,7 +348,7 @@ impl Outcome {
         if switching(self.channel).is_some() {
             return "아직 열리지 않았어요. 다음 입력이 전환을 이어 가요.".into();
         }
-        match mode(self.channel) {
+        match mode(&self.provider, self.channel) {
             Ok(now) if now == wanted && self.lost.load(Ordering::Acquire) => format!(
                 "{}(으)로 바꿨어요. 이전 대화를 이어 갈 수 없어 새 대화로 시작해요.",
                 wanted.label()
@@ -404,7 +407,7 @@ fn told(running: &CoreExecution, provider: &ProviderKind) -> Result<Option<Strin
         ProviderKind::Codex => words.find(|word| *word == "resume").and(words.next()),
         _ => words
             .find_map(|word| match word {
-                "--resume" | "-r" => Some(None),
+                "--resume" | "-r" | "--conversation" => Some(None),
                 _ => word.strip_prefix("--resume=").map(Some),
             })
             .and_then(|joined| joined.or_else(|| words.next())),

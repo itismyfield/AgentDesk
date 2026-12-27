@@ -4,7 +4,11 @@ use super::terminal_choice::{Mode, choices};
 use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
-pub fn mode(channel: u64) -> Result<Mode, String> {
+pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
+    let unset = match provider {
+        ProviderKind::Antigravity => Mode::Stream,
+        _ => Mode::default(),
+    };
     let relation = relation(channel);
     let choices = choices();
     if let Some(error) = &choices.unread {
@@ -16,17 +20,17 @@ pub fn mode(channel: u64) -> Result<Mode, String> {
     let live = choices.live.get(&channel).map(|(_, mode)| *mode);
     match (moving(channel).or(live).or(own), relation) {
         (Some(mode), _) => Ok(mode),
-        (None, Relation::NotChild) => Ok(Mode::default()),
+        (None, Relation::NotChild) => Ok(unset),
         (None, Relation::Child { parent }) => match (moving(parent), saved(parent)?) {
             (Some(mode), _) | (None, Some(mode)) => Ok(mode),
-            (None, None) => Ok(Mode::default()),
+            (None, None) => Ok(unset),
         },
         (None, Relation::Unresolved) => Err("thread parent unresolved".into()),
     }
 }
 
 pub fn relayed(channel: u64) -> bool {
-    mode(channel) == Ok(Mode::Stream)
+    mode(&ProviderKind::Claude, channel) == Ok(Mode::Stream)
 }
 
 pub fn uses_relay(provider: &ProviderKind, channel: u64) -> bool {

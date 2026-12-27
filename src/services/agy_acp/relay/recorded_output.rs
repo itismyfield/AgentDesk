@@ -104,7 +104,7 @@ pub struct RecordedPrompt {
 }
 
 impl RecordedPrompt {
-    pub(super) fn begun(
+    pub(in crate::services::agy_acp::relay) fn begun(
         (key, execution_nonce): (TurnKey, Uuid),
         (conversation, session): (Uuid, String),
         (start, rpc_id): (u64, u64),

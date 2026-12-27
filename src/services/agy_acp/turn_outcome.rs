@@ -468,7 +468,7 @@ pub fn prompt_baseline(profile: &Path, session: &str) -> Option<PromptBaseline> 
     if !native || !std::fs::symlink_metadata(profile).ok()?.is_dir() {
         return None;
     }
-    let (conversations, _) = managed_path(profile, &["antigravity-acp", "conversations"], false)?;
+    let (conversations, _) = managed_path(profile, &["conversations"], false)?;
     let path = conversations.join(format!("{session}.db"));
     let session = session.to_owned();
     match std::fs::symlink_metadata(&path) {
@@ -501,13 +501,13 @@ pub fn read_prompt_step(
     turn_start: Option<&PromptBaseline>,
 ) -> Option<LastStep> {
     let (profile, name) = (
-        baseline.path.ancestors().nth(3)?,
+        baseline.path.ancestors().nth(2)?,
         baseline.path.file_name()?.to_str()?,
     );
     if !std::fs::symlink_metadata(profile).ok()?.is_dir() {
         return None;
     }
-    let (_, meta) = managed_path(profile, &["antigravity-acp", "conversations", name], true)?;
+    let (_, meta) = managed_path(profile, &["conversations", name], true)?;
     if baseline.identity.is_some() && identity(&meta) != baseline.identity {
         return None;
     }
@@ -536,7 +536,7 @@ mod tests {
     }
 
     fn steps_log(profile: &Path, rows: std::ops::RangeInclusive<i64>) -> PathBuf {
-        let dir = profile.join("antigravity-acp").join("conversations");
+        let dir = profile.join("conversations");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("s-1.db");
         let db = Connection::open(&path).unwrap();
@@ -592,7 +592,7 @@ mod tests {
             assert_eq!(read_prompt_step(&baseline, None), None);
 
             let fresh = tempfile::tempdir().unwrap();
-            std::fs::create_dir_all(fresh.path().join("antigravity-acp/conversations")).unwrap();
+            std::fs::create_dir_all(fresh.path().join("conversations")).unwrap();
             let baseline = prompt_baseline(fresh.path(), "s-1").unwrap();
             let foreign = tempfile::tempdir().unwrap();
             let foreign_log = steps_log(foreign.path(), 0..=1);
@@ -603,7 +603,7 @@ mod tests {
                     [ERROR_STEP_TYPE],
                 )
                 .unwrap();
-            let conversations = fresh.path().join("antigravity-acp/conversations");
+            let conversations = fresh.path().join("conversations");
             std::fs::remove_dir(&conversations).unwrap();
             std::os::unix::fs::symlink(foreign_log.parent().unwrap(), &conversations).unwrap();
             assert_eq!(read_prompt_step(&baseline, None), None);

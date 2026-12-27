@@ -574,6 +574,24 @@ pub(super) fn seal_unbound(
     Ok(())
 }
 
+const INTERRUPTED: &str = "화면 agy의 답을 끝까지 옮기지 못했어요. 답은 터미널 화면에 남아 있어요.";
+
+pub(super) fn seal_interrupted(
+    root: &Path,
+    gate: &OwnershipGate,
+    epoch: u64,
+    turn: &Unfinished,
+) -> Result<bool, StoreError> {
+    let states = survey(root, turn.lease.key.destination.get())?;
+    let state = states.iter().find(|state| state.lease() == turn.lease);
+    let live = state.and_then(|state| state.live.as_ref());
+    let origin = live.and_then(|live| live.origin.as_ref());
+    LiveReplay::open_recorded(root, gate, epoch, turn.lease, turn.execution, origin)
+        .and_then(|mut activity| activity.seal_interrupted(INTERRUPTED))
+        .map_err(failed("interrupted seal held"))?;
+    Ok(true)
+}
+
 pub(super) fn sealed_plans(root: &Path, channel: u64) -> Result<Vec<Plan>, StoreError> {
     survey(root, channel)?
         .into_iter()

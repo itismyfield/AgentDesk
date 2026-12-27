@@ -170,7 +170,7 @@ pub(super) fn host_of(record: &HostedExecution) -> Option<HostKind> {
 }
 
 pub(super) fn running_mode(record: &HostedExecution) -> Mode {
-    Mode::running(&record.owner.provider, record.is_recorded())
+    Mode::running(record.is_recorded())
 }
 
 fn hosted(endpoint: &ChannelEndpoint, kind: HostedLaunchKind) -> ThreadLaunch {

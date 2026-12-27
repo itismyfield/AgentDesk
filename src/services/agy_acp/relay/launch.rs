@@ -1,8 +1,9 @@
 #[path = "recorded_turn.rs"]
 mod recorded_turn;
 pub use recorded_turn::{
-    PromptFailure, RecordedObserver, RecordedRequest, TurnDisplay, last_model_options,
-    prompt_recorded, recorded_channels, recorded_state, recover_prompt,
+    PromptFailure, RecordedObserver, RecordedRequest, Screen, ScreenHost, TurnDisplay,
+    last_model_options, prompt_on, prompt_recorded, recorded_channels, recorded_state,
+    recover_prompt,
 };
 
 use std::fs;
@@ -18,7 +19,9 @@ use super::journal::{check_socket, create_directory, invalid, open_private};
 use super::{Controller, Header, Prefix, Relay};
 use crate::domain::host_observation as engines;
 use crate::services::agy_acp::Launch;
+use crate::services::agy_acp::model::Settings;
 use crate::services::agy_acp::plan::RecordedStdio;
+use crate::services::agy_acp::session_files::{Folder, homes};
 use crate::services::hosted_launch::HostedLaunchEndpoint;
 use crate::services::platform::private_file::create_private;
 #[cfg(unix)]
@@ -46,6 +49,10 @@ impl Spec {
     pub(crate) fn recorded(&self) -> bool {
         Prefix::header(&self.dir, self.header.log_id).is_ok_and(|header| header == self.header)
     }
+
+    pub fn folder(&self) -> Option<Folder> {
+        self.args.last().and_then(|name| Folder::named(name))
+    }
 }
 
 #[derive(Debug)]
@@ -56,6 +63,7 @@ pub struct RelayLaunch {
     cwd: PathBuf,
     command: String,
     profile: Option<PathBuf>,
+    screen: Option<Settings>,
 }
 
 pub struct CreateView<'a> {
@@ -171,7 +179,63 @@ fn run_detached() -> io::Result<()> {
     Ok(())
 }
 
+fn screen_command(provider: &Launch) -> io::Result<String> {
+    use crate::services::process::shell_escape;
+    let isolated = crate::config::test_instance::environment::relay_shell_environment()
+        .map_err(io::Error::other)?;
+    let mut hidden = provider.unset_env.clone();
+    hidden.extend(engines::endpoint_vars().map(str::to_owned));
+    let env = resolved_env(provider).into_iter();
+    let env = env.map(|(key, value)| shell_escape(&format!("{key}={value}")));
+    let program = provider.program.to_string_lossy();
+    let words = std::iter::once(&*program).chain(provider.args.iter().map(String::as_str));
+    let run: Vec<_> = env.chain(words.map(shell_escape)).collect();
+    let script = format!(
+        "unset {}; {isolated}exec env {}",
+        hidden.join(" "),
+        run.join(" ")
+    );
+    Ok(format!("/bin/sh -c {}", shell_escape(&script)))
+}
+
 impl RelayLaunch {
+    pub fn on_screen(
+        plan: RecordedStdio,
+        provider: &Launch,
+        settings: Settings,
+        running: bool,
+    ) -> io::Result<Self> {
+        let destination = plan.owner.channel_id.parse();
+        let destination =
+            destination.map_err(|_| invalid("screen destination is not a channel"))?;
+        let config_id = plan.endpoint.config_key.clone();
+        Ok(Self {
+            header: Header::new(destination, plan.execution_nonce, config_id),
+            plan,
+            dir: PathBuf::new(),
+            cwd: provider.cwd.clone(),
+            command: match running {
+                true => String::new(),
+                false => screen_command(provider)?,
+            },
+            profile: provider.data_folder(),
+            screen: Some(settings),
+        })
+    }
+
+    pub fn screen(&self) -> bool {
+        self.screen.is_some()
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.screen.clone().unwrap_or_default()
+    }
+
+    fn keeps(&self, conversation: &str) -> bool {
+        let profile = self.profile.as_deref().and_then(Path::parent);
+        profile.is_some_and(|profile| !homes(profile, conversation).is_empty())
+    }
+
     pub fn prepare(
         root: &Path,
         plan: RecordedStdio,
@@ -217,7 +281,8 @@ impl RelayLaunch {
             dir: spec.dir,
             cwd: provider.cwd.clone(),
             command,
-            profile: provider.transcript_profile(),
+            profile: provider.data_folder(),
+            screen: None,
         })
     }
 
@@ -325,7 +390,8 @@ impl RelayLaunch {
             dir,
             cwd: spec.cwd,
             command: String::new(),
-            profile: provider.transcript_profile(),
+            profile: provider.data_folder(),
+            screen: None,
         })
     }
 
@@ -346,6 +412,9 @@ impl RelayLaunch {
     }
 
     pub fn cancel_source(&self) -> Option<String> {
+        if self.screen() {
+            return None;
+        }
         Some(format!("{}:{}", self.header.log_id, self.dir.to_str()?))
     }
 
