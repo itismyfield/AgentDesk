@@ -85,9 +85,7 @@ pub fn register_provider_session(
     if provider_session_id.is_empty() || tmux_session_name.is_empty() {
         return;
     }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    state.tmux_by_provider_session.insert(
+    live_state().tmux_by_provider_session.insert(
         PromptKey::new(provider, provider_session_id),
         TimedValue {
             value: tmux_session_name.to_string(),
@@ -121,9 +119,7 @@ pub fn runtime_binding_for_tmux_session_under_source_authority(
 pub fn runtime_bindings_for_kind(
     runtime_kind: RuntimeHandoffKind,
 ) -> Vec<(String, TuiRuntimeBinding)> {
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    state
+    live_state()
         .runtime_by_tmux
         .iter()
         .filter(|(_, entry)| {
