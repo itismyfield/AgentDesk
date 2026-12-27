@@ -971,6 +971,46 @@ async fn open_osc_thread(
 }
 
 #[test]
+fn a_live_thread_warns_when_its_binding_stays_on_the_old_session_pg() {
+    use crate::services::discord::health::HealthRegistry;
+    use crate::services::discord::turn_presence::activity::Reading;
+    use crate::services::tui_prompt_dedupe as bindings;
+    let id = 71_341_836;
+    let core = FakeCore::start(crate::services::session_host::HostKind::HerdrCore);
+    presence_runtime(id).block_on(async {
+        let rig = Rig::new(id, true, false).await;
+        let (path, _held) = open_osc_thread(&rig, &core, id + 1).await;
+        let registry = HealthRegistry::new();
+        registry.register("claude".into(), rig.shared.clone()).await;
+        core.world().sessions[1].report("working");
+        Reading::supervised_for_tests(&rig.shared, rig.channel).await;
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        bindings::record_hook_adopted_claude_session_id(&rig.name(), "next");
+        let snapshot = registry.snapshot_watcher_state(id).await.unwrap();
+        assert_eq!(
+            snapshot.transcript_binding_stall,
+            "frozen_after_session_rotation"
+        );
+        core.world().sessions[1].end(Some(0));
+        Reading::supervised_for_tests(&rig.shared, rig.channel).await;
+        assert_eq!(
+            registry
+                .snapshot_watcher_state(id)
+                .await
+                .unwrap()
+                .transcript_binding_stall,
+            "none"
+        );
+        bindings::forget_hook_adopted_claude_session_id(&rig.name());
+        drop(registry);
+        rig.close().await;
+    });
+}
+
+#[test]
 fn osc7501_thread_rejects_late_completion_after_a_new_turn_or_execution_pg() {
     use crate::services::discord::turn_presence::activity::Reading;
     use crate::services::session_host::HostKind;
