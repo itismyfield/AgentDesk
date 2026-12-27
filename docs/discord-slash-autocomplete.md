@@ -72,3 +72,5 @@ ID를 생략하면 V2 `clear_waiting` 또는 V1 `discard_waiting_or_refused`로 
 실제 dispatcher 시험은 `runtime_bootstrap/gateway_runtime/slash_command_tests/cancel_queued_tests.rs`에 있다.
 등록, 읽기 전용 후보, 채널·provider·권한, 단일 취소, 저장 오류, 무인자 비우기,
 재시작·recover·안내, 잘못된 ID, follower claim, 실행 중 턴과 held watch를 검사한다.
+
+<!-- doc-path-refs: removed src/services/discord/runtime_bootstrap/framework_setup.rs -->
