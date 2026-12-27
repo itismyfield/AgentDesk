@@ -650,14 +650,22 @@ fn an_input_lost_with_its_relay_is_not_sent_again_and_the_next_one_runs_pg() {
         let hold = interrupted(rig, &log).await;
         kill_direct(&lost).await;
         restarted(rig).await;
+        assert_eq!(posts_of(rig, "provider가 응답을 완료하지 못했어요."), 1);
         assert_eq!(log.sent().1, 2);
         assert_eq!(posts_of(rig, "after the pause"), 0);
         let settled = settled_input(&rig.root, rig.channel, id(rig.channel + 11)).unwrap();
         assert_eq!(settled, Some(SettledInput::Reported));
         std::fs::remove_file(&hold).unwrap();
 
+        let reply = if rig.dialect.streams() {
+            "answer to two"
+        } else {
+            "initial"
+        };
+        let before = posts_of(rig, reply);
         let (next, answered) = rig.send("two", rig.channel + 12).await;
         answered.unwrap();
+        assert_eq!(posts_of(rig, reply), before + 1);
         assert_eq!(next.unwrap().sent().1, 1);
         let current = stored(&rig.pool, &rig.owner).await;
         assert_ne!(current.execution_nonce, lost.execution_nonce);
