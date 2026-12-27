@@ -229,7 +229,7 @@ async fn codex_takeover_reports_the_final_refusal_instead_of_the_wait() {
         _reserved,
     } = hosted_over_old(CODEX).await;
     let candidate =
-        test_override::with_channels(|boot| boot?.output_candidate_for_test(CODEX)).unwrap();
+        cutover::with_boot_channels(|boot| boot?.output_candidate_for_test(CODEX)).unwrap();
     assert!(candidate.late_adoption_reason().is_some());
     *io.facts.lock().unwrap() = Ok(ActivationFacts {
         runner_sessions: 1,
