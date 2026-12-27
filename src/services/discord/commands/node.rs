@@ -79,8 +79,13 @@ pub(in crate::services::discord) async fn channel_node_override(
 pub(crate) mod movement;
 
 #[derive(Debug, thiserror::Error)]
-#[error("answer in progress in channel {0}")]
-struct Answering(u64);
+#[error("{reason} (channel {channel})")]
+struct Blocked {
+    channel: u64,
+    reason: &'static str,
+}
+
+const UNCLEAR: &str = "현재 컴퓨터에서 대화를 안전하게 종료할 수 있는지 확인하지 못했어요. 연결과 대기 중인 글을 확인한 뒤 다시 시도해 주세요.";
 
 fn home_write_note(outcome: &WriteOutcome) -> &'static str {
     match outcome {
@@ -418,14 +423,15 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         Ok(outcome) => format!("`/node` {} · `{target}`", home_write_note(&outcome)),
         Err(error) => {
             tracing::warn!(channel_id = %pending.target_channel_id, %error, "node selection refused");
-            if cleared {
-                "대화는 비웠지만 옮기지 못했어요. 노드 상태를 확인해 주세요."
-            } else if error.is::<Answering>() {
-                "지금 답이 끝난 뒤에 다시 골라 주세요."
-            } else {
-                "현재 컴퓨터에서 대화를 안전하게 종료할 수 있는지 확인하지 못했어요. 연결과 대기 중인 글을 확인한 뒤 다시 시도해 주세요."
+            match error.downcast_ref::<Blocked>() {
+                _ if cleared => {
+                    "대화는 비웠지만 옮기지 못했어요. 노드 상태를 확인해 주세요.".to_owned()
+                }
+                Some(at) if at.channel != channel => {
+                    format!("<#{}> 스레드: {}", at.channel, at.reason)
+                }
+                at => at.map_or(UNCLEAR, |at| at.reason).to_owned(),
             }
-            .to_owned()
         }
     };
     component

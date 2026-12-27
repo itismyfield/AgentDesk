@@ -9,6 +9,13 @@ use adk_discord::services::discord::native_owners::IdleResult;
 use adk_discord::services::discord::shared_state::IdleClear;
 use anyhow::{Context as _, Result, ensure};
 
+const ANSWERING: &str = "지금 답이 끝난 뒤에 다시 골라 주세요.";
+const QUEUED: &str =
+    "아직 답하지 않은 글이 있어요. 답이 끝나거나 글을 취소한 뒤에 다시 골라 주세요.";
+const ATTACHED_SESSION: &str = "외부 세션이 연결되어 있어요. 연결을 푼 뒤에 다시 골라 주세요.";
+const SWITCHING: &str = "대화를 시작하거나 끝내는 중이에요. 잠시 뒤에 다시 골라 주세요.";
+const UNRESOLVED: &str = "어느 채널의 스레드인지 확인하지 못했어요. 잠시 뒤에 다시 골라 주세요.";
+
 async fn family(
     db: &mut sqlx::PgConnection,
     runtime: IdleClear<'_>,
@@ -41,7 +48,10 @@ async fn family(
                 .filter(|&p| p != 0 && p != id)
                 .or_else(|| known_thread_parent(id.into()));
             match parent_id.map(|p| p == parent).or(routed) {
-                Some(true) => anyhow::bail!("unresolved thread {id} of {parent}"),
+                Some(true) => anyhow::bail!(Blocked {
+                    channel: id,
+                    reason: UNRESOLVED
+                }),
                 None => {
                     check_idle(db, runtime, id, None, false).await?;
                 }
@@ -86,19 +96,21 @@ async fn check_idle(
 ) -> Result<bool> {
     let open = crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
     let persistence = shared.queue_persistence_context(&shared.provider);
-    let (busy, attached, answering): (bool, bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let (queued, busy, attached, answering, external): (bool, bool, bool, bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "WITH activity AS (SELECT * FROM sessions WHERE provider=$1 AND (channel_id=$2 OR thread_channel_id=$2))
          SELECT EXISTS(SELECT 1 FROM intake_outbox d WHERE provider=$1 AND channel_id=$2
            AND (routing_state='held' OR NOT replay_only AND status IN ({open}))
            AND NOT ($4 AND routing_state IN ('held','admitted') AND status <> 'dispatched' AND EXISTS (SELECT 1 FROM intake_outbox r
-             WHERE r.id=d.routing_receipt_id AND r.replay_disposition='registered_not_started')))
-         OR EXISTS(SELECT 1 FROM activity WHERE active_dispatch_id IS NOT NULL OR status='awaiting_bg'
+             WHERE r.id=d.routing_receipt_id AND r.replay_disposition='registered_not_started'))),
+         EXISTS(SELECT 1 FROM activity WHERE active_dispatch_id IS NOT NULL OR status='awaiting_bg'
            OR replay_session_held(current_replay_receipt_id, active_dispatch_id)
-           OR $3::text IS NOT NULL AND (status IS NULL OR status NOT IN ('idle','aborted','disconnected') OR hosted_execution->'ownership' IS NOT NULL)
+           OR $3::text IS NOT NULL AND (status IS NULL OR status NOT IN ('idle','aborted','disconnected'))
            OR $4 AND (hosted_execution->'owner'->>'owner_node' <> $3 OR status='idle' AND instance_id <> $3)), ({ATTACHED}),
          EXISTS(SELECT 1 FROM activity WHERE status IN ('turn_active','working') OR active_dispatch_id IS NOT NULL)
          OR EXISTS(SELECT 1 FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id
-           WHERE d.provider=$1 AND d.channel_id=$2 AND d.status IN ({open}) AND r.replay_disposition='started_unclassified')"
+           WHERE d.provider=$1 AND d.channel_id=$2 AND d.status IN ({open}) AND r.replay_disposition='started_unclassified'),
+         $3 IS NOT NULL AND (EXISTS(SELECT 1 FROM activity WHERE hosted_execution->'ownership' IS NOT NULL AND hosted_execution->>'state' IS DISTINCT FROM 'retired')
+           OR EXISTS(SELECT 1 FROM external_threads WHERE thread_id=$2 AND (bind_state='registered' OR bind_state='managed' AND release_requested)))"
         )))
         .bind(shared.provider.as_str())
         .bind(channel.to_string())
@@ -106,8 +118,11 @@ async fn check_idle(
         .bind(moving)
         .fetch_one(db)
         .await?;
-    ensure!(!answering, Answering(channel));
-    ensure!(!busy, "pending input or session conflict in {channel}");
+    let blocked = |reason| Blocked { channel, reason };
+    ensure!(!answering, blocked(ANSWERING));
+    ensure!(!external, blocked(ATTACHED_SESSION));
+    ensure!(!queued, blocked(QUEUED));
+    ensure!(!busy, blocked(UNCLEAR));
     let channel = serenity::ChannelId::new(channel);
     let mailbox = shared.mailbox(channel);
     mailbox
@@ -118,12 +133,12 @@ async fn check_idle(
         .try_snapshot()
         .await
         .map_err(|_| anyhow::anyhow!("mailbox unavailable for {channel}"))?;
-    ensure!(current.cancel_token.is_none(), Answering(channel.get()));
-    ensure!(current.v2_queue == Some((0, false)), "queued in {channel}");
+    ensure!(current.cancel_token.is_none(), blocked(ANSWERING));
+    ensure!(current.v2_queue == Some((0, false)), blocked(QUEUED));
     let transition = shared.session_transition_locks.lock(channel);
     ensure!(
         old.is_none() || transition.try_lock().is_ok(),
-        "transition in {channel}"
+        blocked(SWITCHING)
     );
     Ok(attached)
 }
