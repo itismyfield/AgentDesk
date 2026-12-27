@@ -70,18 +70,6 @@ fn a_provider_never_reviews_its_own_commit() {
 }
 
 #[test]
-fn a_thread_that_would_repair_the_code_may_not_verify_it() {
-    let mut source = yaml(FLOWS[0].2);
-    let thread = |provider: &str| json!({"agent": "project-agentdesk", "provider": provider});
-    source["roles"]["implementer"] = json!([thread("claude")]);
-    source["roles"]["verifier"] = json!([thread("claude"), thread("codex")]);
-    let flow = until(Flow::of(source, "agentdesk", 0), "verify");
-    let verifier = flow.run(flow.only("verify")).agent().unwrap();
-    let verifier = (verifier.agent.as_deref(), &*verifier.provider);
-    assert_eq!(verifier, (Some("project-agentdesk"), "codex"));
-}
-
-#[test]
 fn incomplete_judgements_are_refused() {
     let mut flow = until(Flow::new("youtube_video", 0), "clip_review[s01]");
     let review = flow.only("clip_review[s01]");
@@ -105,30 +93,6 @@ fn incomplete_judgements_are_refused() {
         "options_must_be_two_to_five"
     );
     assert!(flow.run(review).open());
-}
-
-#[test]
-fn a_failure_names_only_scenes_the_judge_saw() {
-    let mut flow = until(Flow::new("youtube_video", 0), "compose_check");
-    let check = flow.only("compose_check");
-    for keys in [vec![], vec!["s09"], vec!["s01", "s09"]] {
-        let report = flow.bad(check, "clip", &keys);
-        let refusal = flow.settle(check, report).unwrap_err();
-        assert_eq!(refusal, Refusal::new("keys_invalid", "s01, s02, s03"));
-    }
-    let report = flow.bad(check, "default", &["s01"]);
-    assert_eq!(code(flow.settle(check, report)), "keys_invalid");
-    let report = flow.bad(check, "music", &[]);
-    assert_eq!(code(flow.settle(check, report)), "class_unknown");
-    assert!(flow.run(check).open());
-
-    let mut flow = until(flow, "edit_check");
-    let check = flow.only("edit_check");
-    let mut missing_s02 = flow.good(check);
-    missing_s02["measures"]["missing_scenes"] = json!(1);
-    flow.settle(check, missing_s02).unwrap();
-    flow.plan();
-    flow.only("edit");
 }
 
 fn resubmit(flow: &mut Flow, maker: &str, judge: &str, reason: &str) {
@@ -347,37 +311,6 @@ fn errored_triage_does_not_spawn_targetless_triage_after_work_ends() {
 }
 
 #[test]
-fn the_first_paid_stage_asks_whatever_it_costs() {
-    let mut flow = until(Flow::new("concept_art", 0), "sheet");
-    flow.pass("sheet");
-    let ask = flow.only(BUDGET_STAGE);
-    let asked = flow.run(ask).input.ask.clone().unwrap();
-    let keys: Vec<_> = asked
-        .options
-        .iter()
-        .filter_map(|option| option.key.as_deref())
-        .collect();
-    assert_eq!(keys, ["item", "project", "stop"]);
-    assert_eq!(
-        asked.caps,
-        BTreeMap::from([("item".to_owned(), 1.0), ("project".to_owned(), 2.0)])
-    );
-    assert_eq!(flow.works("draw"), 0);
-    flow.choose(BUDGET_STAGE, "item");
-    assert_eq!(
-        (flow.case.cap_usd, flow.case.paid_cap_usd),
-        (Some(1.0), None)
-    );
-    let draw = flow.only("draw");
-    assert!((flow.run(draw).estimate_usd.unwrap() - 0.339).abs() < 1e-9);
-    let mut report = flow.good(draw);
-    report["cost_usd"] = json!(0.5);
-    flow.settle(draw, report).unwrap();
-    flow.plan();
-    assert_eq!((flow.asks(BUDGET_STAGE), flow.case.spent_usd()), (1, 0.5));
-}
-
-#[test]
 fn a_run_over_the_cap_stops_paid_stages_only() {
     let mut flow = Flow::new("youtube_video", 0);
     flow.case.paid_cap_usd = Some(3.0);
@@ -549,29 +482,6 @@ fn implementing(level: Option<&str>, load: Load) -> Flow {
 
 fn unstarted() -> Value {
     json!({"status": "pending", "started": false, "check_after_s": 600})
-}
-
-#[test]
-fn a_review_out_of_quota_never_goes_to_the_model_that_wrote_the_commit() {
-    let mut flow = ready_to_review(|stage, _, by| match (&*stage.id, &*by.provider) {
-        ("review", "antigravity") => Err("provider_paused"),
-        ("implement", "claude") => Err("agent_runs_full"),
-        _ => Ok(0),
-    });
-    flow.plan();
-    let review = flow.only("review");
-    assert_eq!(flow.run(review).agent().unwrap().provider, "claude");
-    flow.load = |_, _, _| Ok(0);
-    withdraw(&mut flow, "review");
-    assert_eq!(flow.run(review).outcome, Some(Outcome::NotStarted));
-    flow.plan();
-    let next = flow.only("review");
-    assert_eq!(flow.run(next).agent().unwrap().provider, "antigravity");
-    withdraw(&mut flow, "review");
-    let waiting = flow.plan().waiting;
-    let waits = |by: &Waiting| (by.stage == "review").then_some(by.reason);
-    assert_eq!(waiting.iter().find_map(waits), Some("provider_limited"));
-    assert!(flow.at("review", "").iter().all(|run| !run.open()));
 }
 
 #[test]

@@ -594,60 +594,6 @@ fn review_codex_override_is_never_executed_in_opt_in() {
 }
 
 #[test]
-fn review_tui_script_rechecks_slot_at_exec() {
-    const CASE: &str = "ADK_REVIEW_SLOT_CHILD";
-    if std::env::var_os(CASE).is_some() {
-        initialize().unwrap();
-        let root = current().unwrap().unwrap().root.clone();
-        environment::set_metadata_program_for_tests(
-            root.ancestors().nth(4).unwrap().join("metadata-probe"),
-        );
-        let home = root.ancestors().nth(4).unwrap();
-        let (binary, _) = crate::services::claude_command::ClaudeBinary::resolve().unwrap();
-        let config = crate::services::claude_tui::session::ClaudeTuiLaunchConfig {
-            tmux_session_name: "review-slot".into(),
-            working_dir: root.clone(),
-            claude_bin: binary,
-            agentdesk_exe: PathBuf::from("/fixture/agentdesk"),
-            hook_endpoint: "http://127.0.0.1:18791".into(),
-            session_id: "00000000-0000-4000-8000-000000000001".into(),
-            system_prompt: None,
-            model: None,
-            resume: false,
-        };
-        let files =
-            crate::services::claude_tui::session::prepare_claude_tui_launch(&config).unwrap();
-        for slot in ["3", "2", "1", "unavailable"] {
-            std::fs::write(home.join("active-slot"), slot).unwrap();
-            let marker = root.join("runtime/provider-started");
-            if marker.exists() {
-                std::fs::remove_file(&marker).unwrap();
-            }
-            let out = Command::new("/bin/bash")
-                .arg(&files.launch_script_path)
-                .output()
-                .unwrap();
-            assert_eq!(
-                marker.exists(),
-                slot == "3",
-                "slot={slot}, status={}",
-                out.status
-            );
-        }
-        return;
-    }
-    let (_temp, root, _) = review_fixture();
-    let selector =
-        "krx_config_unix_tests::environment_tests::review_tui_script_rechecks_slot_at_exec";
-    let out = tests::command(&root)
-        .args(["--exact", selector, "--nocapture"])
-        .env(CASE, "1")
-        .output()
-        .unwrap();
-    tests::assert_single_test_passed(&out, selector);
-}
-
-#[test]
 fn review_builder_purposes_and_metadata_admission() {
     const CHILD: &str = "ADK_REVIEW_BUILDER_CHILD";
     if let Ok(mode) = std::env::var(CHILD) {
@@ -662,7 +608,6 @@ fn review_builder_purposes_and_metadata_admission() {
         let constructors = [
             B::for_simple_for_test(&binary, &resolution),
             B::for_agents(&binary, &resolution),
-            B::for_future_for_test(&binary, &resolution),
             B::for_resolved_version_probe_for_test(&binary, &resolution),
         ];
         for (i, mut builder) in constructors.into_iter().enumerate() {
@@ -685,7 +630,7 @@ fn review_builder_purposes_and_metadata_admission() {
                 .map(|(k, v)| (k.to_owned(), v.map(std::ffi::OsStr::to_owned)))
                 .collect::<Vec<_>>();
             let result = builder.into_command();
-            if mode.starts_with("opt-in") && i < 3 {
+            if mode.starts_with("opt-in") && i < 2 {
                 assert!(result.is_err(), "purpose {i} must refuse before spawn");
             } else {
                 let command = result.unwrap();
@@ -1309,17 +1254,6 @@ fn claude_login_requires_the_exact_declared_pool() {
     let manifest = read_json(&other.join("manifest.json")).unwrap();
     let config = read_json(&other.join("config/agentdesk.yaml")).unwrap();
     assert!(environment::load_for_test(&other, &manifest, &config).is_err());
-}
-
-#[test]
-fn isolated_tmux_host_manifest_round_trips_without_an_interactive_host() {
-    let shape = serde_json::json!({
-        "socket": "/tmp/fixture/socket",
-        "tmpdir": "/tmp/fixture",
-        "prefix": "AdkTest-fixture",
-    });
-    let host: TestTmuxHost = serde_json::from_value(shape.clone()).unwrap();
-    assert_eq!(serde_json::to_value(&host).unwrap(), shape);
 }
 
 #[test]

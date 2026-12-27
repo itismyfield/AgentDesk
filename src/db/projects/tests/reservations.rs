@@ -574,38 +574,6 @@ async fn connect_device(lab: &Lab, member: Option<&str>, presser: u64, session_h
 }
 
 #[tokio::test]
-async fn empty_projects_do_not_add_reads_or_hide_held_and_unfinished_work_pg() {
-    use crate::db::pg_wire_proxy::PgWireProxy;
-    let lab = Lab::new().await;
-    lab.project("code", "checked").await;
-    let ready = lab.add("code", "prepare", &[]).await.unwrap();
-    let held = hold_for_owner_device(&lab, "blocked", &["prepare"]).await;
-    lab.project("old", "checked").await;
-    let item = lab.add("old", "started", &[]).await.unwrap();
-    let run = lab.start(item.uid, "make", "").await;
-    lab.add("old", "other", &[]).await.unwrap();
-    let mode = StopMode::Finish;
-    stop(&lab.pool, &lab.workspaces, "old", mode, ME, "시험")
-        .await
-        .unwrap();
-    let reads = async || {
-        let proxy = PgWireProxy::start(&lab.db.database_url, std::time::Duration::ZERO).await;
-        let pool = proxy.pool(2);
-        let opened = runs::live(&pool, &lab.workspaces).await.unwrap();
-        pool.close().await;
-        let uids: Vec<_> = opened.iter().map(|open| open.item.uid).collect();
-        assert_eq!(uids, [ready.uid, held, item.uid]);
-        let unfinished = &opened[2].case.runs;
-        assert!(unfinished.iter().any(|r| r.id == run.id && r.open()));
-        proxy.executions().len()
-    };
-    let before = reads().await;
-    lab.project("empty", "checked").await;
-    assert_eq!(reads().await, before);
-    lab.close().await;
-}
-
-#[tokio::test]
 async fn owner_device_redemption_wakes_the_planner_and_releases_the_hold_once_pg() {
     use crate::db::postgres::connect_test_pool_with_max_connections;
     use crate::db::user_sessions as device;

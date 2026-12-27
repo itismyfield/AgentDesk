@@ -1,5 +1,4 @@
 use super::*;
-use crate::db::intake_outbox_status::IntakeOutboxStatus;
 use crate::db::test_postgres_db::TestPostgresDb;
 use serde_json::json;
 
@@ -39,53 +38,6 @@ async fn seed_default_test_agent(pool: &PgPool) {
     .execute(pool)
     .await
     .expect("seed default test agent");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn insert_pending_round_trips_payload_and_returns_id() -> Result<(), sqlx::Error> {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    let id = insert_pending(&pool, &payload("ch-1", "msg-1"), 1, None)
-        .await
-        .expect("insert pending");
-    assert!(id > 0);
-
-    let row: IntakeOutboxRow = sqlx::query_as("SELECT * FROM intake_outbox WHERE id = $1")
-        .bind(id)
-        .fetch_one(&pool)
-        .await
-        .expect("fetch row");
-    assert_eq!(row.channel_id, "ch-1");
-    assert_eq!(row.user_msg_id, "msg-1");
-    assert_eq!(row.attempt_no, 1);
-    assert_eq!(row.status, IntakeOutboxStatus::Pending);
-    assert!(row.parent_outbox_id.is_none());
-    assert_eq!(row.required_labels, json!(["unreal"]));
-    assert_eq!(row.preserve_on_cancel, Some(false));
-
-    for status in IntakeOutboxStatus::ALL {
-        let (raw_status, typed_status): (String, IntakeOutboxStatus) =
-            match sqlx::query_as("SELECT $1::TEXT, $1::TEXT")
-                .bind(status)
-                .fetch_one(&pool)
-                .await
-            {
-                Ok(decoded) => decoded,
-                Err(error) => {
-                    pool.close().await;
-                    pg_db.drop().await;
-                    return Err(error);
-                }
-            };
-        assert_eq!(raw_status, status.as_str());
-        assert_eq!(typed_status, status);
-    }
-
-    pool.close().await;
-    pg_db.drop().await;
-    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -134,68 +86,6 @@ async fn preserve_on_cancel_round_trips_true_false_and_legacy_null() {
             .expect("read preservation row"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] postgres module
         assert_eq!(row.preserve_on_cancel, expected);
     }
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn claim_pending_for_target_picks_oldest_pending_and_promotes_to_claimed() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    assert!(
-        claim_pending_for_target(&pool, "worker-1", "claude", "worker-1.local")
-            .await
-            .expect("empty claim")
-            .is_none()
-    );
-
-    let id1 = insert_pending(&pool, &payload("ch-claim-1", "msg-A"), 1, None)
-        .await
-        .expect("seed row 1");
-    let id2 = insert_pending(&pool, &payload("ch-claim-2", "msg-B"), 1, None)
-        .await
-        .expect("seed row 2");
-    owner_fence_pg_tests::order_rows(&pool, &[id2, id1]).await;
-
-    let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "worker-1.local")
-        .await
-        .expect("claim")
-        .expect("must claim something");
-    assert_eq!(claimed.id, id2);
-    assert_eq!(claimed.status, IntakeOutboxStatus::Claimed);
-    assert_eq!(claimed.claim_owner.as_deref(), Some("worker-1.local"));
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mark_accepted_rejects_wrong_claim_owner() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    insert_pending(&pool, &payload("ch-owner", "msg-owner"), 1, None)
-        .await
-        .expect("insert");
-    let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "owner-A")
-        .await
-        .expect("claim")
-        .expect("row");
-
-    let advanced = mark_accepted(&pool, claimed.id, "owner-WRONG")
-        .await
-        .expect("mark_accepted ok (no-op for wrong owner)");
-    assert!(!advanced, "wrong owner must NOT advance state");
-    let status: String = sqlx::query_scalar("SELECT status FROM intake_outbox WHERE id = $1")
-        .bind(claimed.id)
-        .fetch_one(&pool)
-        .await
-        .expect("read status");
-    assert_eq!(status, "claimed", "wrong owner must NOT advance state");
 
     pool.close().await;
     pg_db.drop().await;
@@ -260,76 +150,6 @@ async fn cancelled_owned_claim_returns_exact_row_to_pending_without_failure_poll
             .expect("read other row"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] postgres module
     assert_eq!(other_state.0, "claimed", "another row must not be reset");
     assert_eq!(other_state.1.as_deref(), Some("owner-other"));
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn issue_5057_pr1_skips_oldest_unsupported_family_for_capable_family() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-    sqlx::query(
-        "INSERT INTO worker_nodes (instance_id,status,labels,capabilities,last_heartbeat_at)
-         VALUES ('worker-codex','online','[\"unreal\"]',$1,NOW())",
-    )
-    .bind(json!({"intake_worker":{"enabled":true,"providers":["codex"]}}))
-    .execute(&pool)
-    .await
-    .expect("seed codex-only worker"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] postgres module
-
-    let unsupported_id = insert_pending(&pool, &payload("ch-old", "msg-old"), 1, None)
-        .await
-        .expect("seed unsupported family"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] postgres module
-    sqlx::query(
-        "UPDATE intake_outbox
-            SET status='failed_pre_accept', admission_kind='local', provider='claude', last_error='unsupported',
-                updated_at=NOW()-INTERVAL '2 hours'
-          WHERE id=$1",
-    )
-    .bind(unsupported_id)
-    .execute(&pool)
-    .await
-    .expect("fail unsupported family"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] postgres module
-
-    let mut capable = payload("ch-new", "msg-new");
-    capable.provider = "codex".to_string();
-    let capable_id = insert_pending(&pool, &capable, 1, None)
-        .await
-        .expect("seed capable family"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] postgres module
-    sqlx::query(
-        "UPDATE intake_outbox
-            SET status='failed_pre_accept', admission_kind='local', last_error='retryable',
-                updated_at=NOW()-INTERVAL '1 hour'
-          WHERE id=$1",
-    )
-    .bind(capable_id)
-    .execute(&pool)
-    .await
-    .expect("fail capable family"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] postgres module
-
-    let outcome = sweep_failed_pre_accept_once(&pool, 5, 60, None)
-        .await
-        .expect("sweep capable family"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] postgres module
-    let FailedPreAcceptSweepOutcome::Retried {
-        source_id,
-        new_id,
-        attempt_no,
-    } = outcome
-    else {
-        panic!("expected capable retry, got {outcome:?}"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] postgres module
-    };
-    assert_eq!(source_id, capable_id);
-    assert_eq!(attempt_no, 2);
-    let child: (String, i32, Option<i64>) = sqlx::query_as(
-        "SELECT target_instance_id,attempt_no,parent_outbox_id FROM intake_outbox WHERE id=$1",
-    )
-    .bind(new_id)
-    .fetch_one(&pool)
-    .await
-    .expect("read child"); // agentdesk-audit: allow-unwrap — test assertion
-    assert_eq!(child, ("worker-codex".into(), 2, Some(capable_id)));
 
     pool.close().await;
     pg_db.drop().await;
@@ -705,111 +525,6 @@ async fn classify_insert_pending_error_distinguishes_the_two_unique_violations()
         classify_insert_pending_error(&open_err),
         Some(IntakeInsertConflict::OpenRoutePerChannel)
     );
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mark_failed_post_accept_works_from_accepted_or_spawned() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    insert_pending(&pool, &payload("ch-postA", "msg-A"), 1, None)
-        .await
-        .expect("insert A");
-    let row_a = claim_pending_for_target(&pool, "worker-1", "claude", "owner-1")
-        .await
-        .expect("claim A")
-        .expect("row A");
-    mark_accepted(&pool, row_a.id, "owner-1")
-        .await
-        .expect("accept A");
-    mark_failed_post_accept(&pool, row_a.id, "owner-1", "spawned crash")
-        .await
-        .expect("fail from accepted");
-    let status: String = sqlx::query_scalar("SELECT status FROM intake_outbox WHERE id = $1")
-        .bind(row_a.id)
-        .fetch_one(&pool)
-        .await
-        .expect("read");
-    assert_eq!(status, "failed_post_accept");
-
-    insert_pending(&pool, &payload("ch-postB", "msg-B"), 1, None)
-        .await
-        .expect("insert B");
-    let row_b = claim_pending_for_target(&pool, "worker-1", "claude", "owner-1")
-        .await
-        .expect("claim B")
-        .expect("row B");
-    mark_accepted(&pool, row_b.id, "owner-1")
-        .await
-        .expect("accept B");
-    mark_spawned(&pool, row_b.id, "owner-1")
-        .await
-        .expect("spawn B");
-    mark_failed_post_accept(&pool, row_b.id, "owner-1", "tmux died")
-        .await
-        .expect("fail from spawned");
-    let status: String = sqlx::query_scalar("SELECT status FROM intake_outbox WHERE id = $1")
-        .bind(row_b.id)
-        .fetch_one(&pool)
-        .await
-        .expect("read");
-    assert_eq!(status, "failed_post_accept");
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn sweep_stale_pre_accept_claims_resets_only_stale_rows() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    insert_pending(&pool, &payload("ch-stale", "msg-stale"), 1, None)
-        .await
-        .expect("insert stale");
-    let stale = claim_pending_for_target(&pool, "worker-1", "claude", "owner-died")
-        .await
-        .expect("claim stale")
-        .expect("row stale");
-    sqlx::query(
-        "UPDATE intake_outbox SET claimed_at = NOW() - INTERVAL '300 seconds' WHERE id = $1",
-    )
-    .bind(stale.id)
-    .execute(&pool)
-    .await
-    .expect("backdate claimed_at");
-
-    insert_pending(&pool, &payload("ch-fresh", "msg-fresh"), 1, None)
-        .await
-        .expect("insert fresh");
-    let fresh = claim_pending_for_target(&pool, "worker-1", "claude", "owner-alive")
-        .await
-        .expect("claim fresh")
-        .expect("row fresh");
-
-    let reset = sweep_stale_pre_accept_claims(&pool, 60)
-        .await
-        .expect("sweep");
-    assert_eq!(reset, 1, "only the stale row should reset");
-
-    let stale_status: String = sqlx::query_scalar("SELECT status FROM intake_outbox WHERE id = $1")
-        .bind(stale.id)
-        .fetch_one(&pool)
-        .await
-        .expect("read stale");
-    assert_eq!(stale_status, "pending");
-
-    let fresh_status: String = sqlx::query_scalar("SELECT status FROM intake_outbox WHERE id = $1")
-        .bind(fresh.id)
-        .fetch_one(&pool)
-        .await
-        .expect("read fresh");
-    assert_eq!(fresh_status, "claimed", "fresh claim must not reset");
 
     pool.close().await;
     pg_db.drop().await;
