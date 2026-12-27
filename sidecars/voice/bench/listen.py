@@ -83,7 +83,7 @@ def measure(recognize):
         start = perf_counter()
         incomplete = not complete(pcm)
         missed += incomplete
-        turn.append(1000 + (perf_counter() - start) * 1000 + 2000 * incomplete)
+        turn.append(1000 + (perf_counter() - start) * 1000 + 1000 * incomplete)
         start = perf_counter()
         text = recognize(pcm)["text"]
         asr.append((perf_counter() - start) * 1000)

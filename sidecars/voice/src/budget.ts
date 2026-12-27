@@ -38,6 +38,7 @@ export function openVoiceDb(dir: string, exclusive = false) {
       CREATE TABLE IF NOT EXISTS voice_requests(
         ref TEXT PRIMARY KEY, owner TEXT, channel TEXT, agent TEXT, content TEXT, decision TEXT UNIQUE,
         state TEXT, message TEXT, created INTEGER DEFAULT (voice_now())) STRICT;
+      CREATE TABLE IF NOT EXISTS voice_clips(text TEXT PRIMARY KEY, settings TEXT, pcm BLOB) STRICT;
       CREATE VIEW IF NOT EXISTS recent_voice_log AS SELECT * FROM voice_log WHERE ${fresh};
       CREATE VIEW IF NOT EXISTS recent_voice_requests AS SELECT * FROM voice_requests WHERE ${fresh}`)
     prune(db)
@@ -60,6 +61,7 @@ export class VoiceBudget {
   private experiment?: { approved: true; previousMicros: number }
   private blocked = false
   private onLimit?: () => void
+  private paused = new Map<MeteredModel, number>()
   private now: () => number
   private monotonic: () => number
   private monotonicEnd: number
@@ -84,6 +86,8 @@ export class VoiceBudget {
     this.onLimit?.()
   }
   remaining() { return this.blocked ? 0 : Math.max(0, Math.floor(Math.min(this.deadline - this.now(), this.monotonicEnd - this.monotonic()))) }
+  pause(model: MeteredModel, ms: number) { this.paused.set(model, Math.max(this.paused.get(model) ?? 0, this.now() + ms)) }
+  available(model: MeteredModel) { return (this.paused.get(model) ?? 0) <= this.now() }
   totals() {
     const row = this.db.prepare(`SELECT coalesce(sum(micros) FILTER (WHERE month=?),0) AS monthly,
       coalesce(sum(micros) FILTER (WHERE experiment=1),0) AS experiments FROM voice_usage`).get(this.month)!
