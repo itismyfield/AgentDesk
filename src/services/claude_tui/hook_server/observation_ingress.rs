@@ -152,7 +152,7 @@ pub fn observe_binding_hook(
         return IngressOutcome::Proceed(ProceedReason::NoSessionSwitch);
     };
     if provider == "codex"
-        && let Some(outcome) = crate::services::tui_prompt_dedupe::observe_codex_herdr_hook(
+        && let Some(outcome) = crate::services::tui_prompt_dedupe::observe_codex_hosted_hook(
             payload_session,
             &hook,
             envelope.as_ref(),

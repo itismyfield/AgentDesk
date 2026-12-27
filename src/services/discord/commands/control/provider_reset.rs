@@ -41,7 +41,7 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
     if reset_provider_state
         && active.as_ref().is_some_and(|token| {
             token.tmux_session_name().is_some()
-                || token.herdr_interrupt_state().is_some()
+                || token.hosted_interrupt_state().is_some()
                 || token.captured_child_process().is_some_and(|process| {
                     !process.identity.is_some_and(|identity| {
                         identity.probe(process.pid)

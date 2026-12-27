@@ -556,9 +556,10 @@ class Driver(Fixture):
 
 class Supervisor(Fixture):
     def test_scenario_capability_opens_that_scenario_only_past_the_provider_wide_gap(self):
-        manifest, e51, e1 = plan.load(), {"scenario": "E-51", "cell": "codex-herdr"}, {"scenario": "E-1", "cell": "codex-herdr"}
-        self.assertIsNone(plan.gate(manifest, e51, ["E-51/herdr"]))
-        for row, granted in ((e51, []), (e1, ["E-51/herdr"]), ({"scenario": "E-17", "cell": "claude-herdr"}, ["E-17/herdr"])):
+        manifest, e51, e1 = plan.load(), {"scenario": "E-51", "cell": "codex-hc"}, {"scenario": "E-1", "cell": "codex-hc"}
+        manifest["capability_gaps"]["codex/hc"] = {"status":"BLOCKED_CAPABILITY", "reason":"test"}
+        self.assertIsNone(plan.gate(manifest, e51, ["E-51/hc"]))
+        for row, granted in ((e51, []), (e1, ["E-51/hc"]), ({"scenario": "E-17", "cell": "claude-hc"}, ["E-17/hc"])):
             self.assertEqual(plan.gate(manifest, row, granted)[0], "BLOCKED_CAPABILITY", (row, granted))
 
     def requests(self):

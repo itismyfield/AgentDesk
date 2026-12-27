@@ -70,7 +70,7 @@ mod tests {
         )
         .unwrap();
         let key = "AgentDesk-codex-warm-evidence";
-        let nonce = "herdr-launch";
+        let nonce = "hosted-launch";
 
         use evidence::{LaunchOptionsMismatch, LaunchOptionsSnapshot};
         let judge = |options: &CodexLaunchOptions, nonce: &str| {

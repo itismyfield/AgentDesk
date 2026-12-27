@@ -47,11 +47,11 @@ agents:
   - id: beta
     name: 베타
 session_hosts:
-  herdr:
+  herdr_core:
     default_endpoint: book-local
     endpoints:
-      book-local: {{execution_node: book, socket_path: {home}/book.sock, herdr_home: {home}/herdr, herdr_session: s}}
-      mini-local: {{execution_node: mini, socket_path: /wrong/mini.sock, herdr_home: /wrong, herdr_session: s}}
+      book-local: {{execution_node: book, socket_path: {home}/book.sock}}
+      mini-local: {{execution_node: mini, socket_path: /wrong/mini.sock}}
     channels:
       "101": book-local
 agy_acp:
@@ -90,10 +90,10 @@ agents:
   - id: retired
     name: Retired
 session_hosts:
-  herdr:
+  herdr_core:
     default_endpoint: mini-local
     endpoints:
-      mini-local: {{execution_node: mini, socket_path: /mini/herdr.sock, herdr_home: /mini, herdr_session: s}}
+      mini-local: {{execution_node: mini, socket_path: /mini/hc.sock}}
 
 """
 
@@ -203,9 +203,9 @@ echo restart >>"{self.root}/restarted"
         expected = {key: yaml.safe_load(self.leader.read_text())[key] for key in SHARED}
         expected["discord"]["bots"]["provider"]["token"] = PEER_TOKEN
         expected["agents"][0]["channels"]["claude"]["workspace"] = f"{self.peer_home}/work/alpha"
-        herdr = expected["session_hosts"]["herdr"]
-        herdr["default_endpoint"] = "mini-local"
-        herdr["endpoints"]["mini-local"].update(socket_path="/mini/herdr.sock", herdr_home="/mini")
+        herdr_core = expected["session_hosts"]["herdr_core"]
+        herdr_core["default_endpoint"] = "mini-local"
+        herdr_core["endpoints"]["mini-local"].update(socket_path="/mini/hc.sock")
         actual = yaml.safe_load(text)
         self.assertEqual({key: actual[key] for key in SHARED}, expected)
 
@@ -276,17 +276,17 @@ echo restart >>"{self.root}/restarted"
         self.assertEqual(self.sync().returncode, 0)
         self.assertNotEqual(self.peer.read_text(), self.original)
 
-    def test_peer_keeps_its_own_herdr_when_the_leader_has_none(self):
-        own = yaml.safe_load(self.original)["session_hosts"]["herdr"]
-        for value in ({}, None, {"herdr": {}}, {"herdr": {"endpoints": {}}}, "absent"):
+    def test_peer_keeps_its_own_herdr_core_when_the_leader_has_none(self):
+        own = yaml.safe_load(self.original)["session_hosts"]["herdr_core"]
+        for value in ({}, None, {"herdr_core": {}}, {"herdr_core": {"endpoints": {}}}, "absent"):
             with self.subTest(value=value):
                 self.peer.write_text(self.original)
                 self.leader_config(lambda config: config.pop("session_hosts", None) if value == "absent"
                                    else config.update(session_hosts=value))
                 config, log = self.synced()
-                self.assertEqual(config["session_hosts"], {"herdr": own})
+                self.assertEqual(config["session_hosts"], {"herdr_core": own})
                 self.assertIn("shared differences remaining: 0", log)
-                self.assertIn("session_hosts.herdr.endpoints.mini-local", log)
+                self.assertIn("session_hosts.herdr_core.endpoints.mini-local", log)
                 self.assertIn("already in sync", self.synced()[1])
 
     def test_peer_without_bots_takes_the_rest_of_discord(self):

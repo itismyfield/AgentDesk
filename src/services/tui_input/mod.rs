@@ -2,7 +2,6 @@ pub(crate) mod ansi;
 pub mod human_frame;
 pub mod input_key;
 pub(crate) mod literal_chunks;
-pub(crate) mod plan;
 
 #[cfg(test)]
 mod human_frame_tests;

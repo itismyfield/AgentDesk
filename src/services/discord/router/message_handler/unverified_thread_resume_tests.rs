@@ -95,7 +95,7 @@ async fn unverified_thread_cold_resume_starts_fresh() {
     for (index, (name, turn)) in cases.into_iter().enumerate() {
         let (fresh, id) = (matches!(turn, Turn::Reply), 8_372_200 + index as u64);
         let (mut provider, mut history) = (Claude, "");
-        let (child, herdr) = (
+        let (child, hosted) = (
             !matches!(turn, Turn::NoThread),
             !matches!(turn, Turn::Unconfigured),
         );
@@ -108,7 +108,7 @@ async fn unverified_thread_cold_resume_starts_fresh() {
         let _policy = child.then(|| thread_child(id, PARENT));
         let hosts =
             || crate::config::session_hosts::force_for_test(Some("node"), &[(PARENT, "node")]);
-        let _hosts = herdr.then(hosts);
+        let _hosts = hosted.then(hosts);
         write_history(root.path(), id, history);
         assert_eq!(claude_thread::launch_policy(id).is_some(), child, "{name}");
         crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, "t").await;

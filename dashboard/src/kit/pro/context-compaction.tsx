@@ -74,7 +74,7 @@ const sample: ContextItem[] = [
   { id: 'sys', kind: 'system', label: 'Orchestrator rules', tokens: 6200 },
   { id: 'tools', kind: 'tools', label: 'Tool schemas', tokens: 14800 },
   { id: 'u1', kind: 'user', label: 'Restart the adk-cc session', tokens: 420 },
-  { id: 'a1', kind: 'assistant', label: 'Clear on Discord, not herdr', tokens: 1860 },
+  { id: 'a1', kind: 'assistant', label: 'Clear the Discord session', tokens: 1860 },
   { id: 't1', kind: 'tool', label: 'dcserver log', tokens: 9400, detail: '2' },
   { id: 'f1', kind: 'file', label: 'handoff-main-20261122.md', tokens: 5100 },
   { id: 's1', kind: 'summary', label: 'Earlier turns folded', tokens: 2400, detail: '2 entries · 18K' },
