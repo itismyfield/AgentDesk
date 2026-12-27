@@ -1,4 +1,4 @@
-//! vistool real-mode fixture: the upper member names lower items through `lower::core`.
+
 pub fn total() -> u32 {
     let config = lower::core::Config::new();
     config.limit + lower::core::helper()
