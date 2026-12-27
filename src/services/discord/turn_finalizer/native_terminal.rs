@@ -10,7 +10,7 @@ use crate::services::tui_o::writer::input_facts::native::terminal::{RawWitness, 
 use crate::services::tui_o::writer::input_facts::native::{Observation, Projection};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Take};
+use std::io::{Read, Seek, SeekFrom};
 
 pub(crate) fn source_id(source: &Source) -> SourceId {
     SourceId {
@@ -132,23 +132,6 @@ pub(in crate::services::discord::turn_finalizer) fn still_holds(
 }
 
 fn read_tail(source: &Source, tail: &Tail) -> Result<(Vec<u8>, std::fs::File), String> {
-    read_tail_with(source, tail, |reader, bytes| {
-        let count = reader.read_to_end(bytes)?;
-        #[cfg(any(test, feature = "test-support"))]
-        read_probe::after_read(bytes)?;
-        Ok(count)
-    })
-}
-
-#[cfg(any(test, feature = "test-support"))]
-#[path = "native_read_hook_test_support.rs"]
-pub mod read_probe;
-
-pub(in crate::services::discord::turn_finalizer) fn read_tail_with(
-    source: &Source,
-    tail: &Tail,
-    read: impl FnOnce(&mut Take<&File>, &mut Vec<u8>) -> io::Result<usize>,
-) -> Result<(Vec<u8>, File), String> {
     let mut file = File::open(&source.transcript).map_err(|e| e.to_string())?;
     let before = stamp(source, &file)?;
     let want = before.len.saturating_sub(tail.through);
@@ -158,7 +141,12 @@ pub(in crate::services::discord::turn_finalizer) fn read_tail_with(
     let mut bytes = Vec::new();
     file.seek(SeekFrom::Start(tail.through))
         .map_err(|e| e.to_string())?;
-    read(&mut (&file).take(want + 1), &mut bytes).map_err(|e| e.to_string())?;
+    (&file)
+        .take(want + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    #[cfg(any(test, feature = "test-support"))]
+    read_probe::after_read(&bytes).map_err(|e| e.to_string())?;
     if bytes.len() as u64 != want
         || blake3::hash(&bytes).to_hex().as_str() != tail.digest
         || stamp(source, &file)? != before
@@ -167,6 +155,10 @@ pub(in crate::services::discord::turn_finalizer) fn read_tail_with(
     }
     Ok((bytes, file))
 }
+
+#[cfg(any(test, feature = "test-support"))]
+#[path = "native_read_hook_test_support.rs"]
+pub mod read_probe;
 
 async fn ended(
     shared: &SharedData,
