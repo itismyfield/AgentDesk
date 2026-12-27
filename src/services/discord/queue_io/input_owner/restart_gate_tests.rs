@@ -1,4 +1,3 @@
-use crate::config::TestRuntimeRootGuard;
 use crate::services::discord::ChannelId;
 use crate::services::discord::queue_io::cancel_backstop_test_support as support;
 use crate::services::discord::queue_io::input_owner::restart_gate::{
@@ -16,7 +15,6 @@ impl Drop for WakeHook {
 
 #[tokio::test]
 async fn a_restart_waiter_finishes_when_its_observed_gate_is_replaced() {
-    let _root = TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let channel = ChannelId::new(8_128_331);
     let unrelated_channel = ChannelId::new(8_128_332);

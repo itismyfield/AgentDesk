@@ -317,7 +317,6 @@ async fn cancelled_source_is_not_reenqueued_by_its_committed_ticket() {
 
 #[tokio::test]
 async fn original_bot_and_human_rights_survive_the_real_queue_entry() {
-    let _root = TestRuntimeRootGuard::new();
     seed_generation();
     let shared = make_shared_data_for_tests();
     let (handle, _) = adopt(&shared, 727_454).await;
@@ -366,7 +365,6 @@ async fn an_owner_channel_http_start_is_admitted_by_the_owner_pg() {
     use axum::http::{Method, Request};
     use tower::ServiceExt;
 
-    let _root = TestRuntimeRootGuard::new();
     seed_generation();
     let channel = 7_272_582;
     let channel_id = ChannelId::new(channel);

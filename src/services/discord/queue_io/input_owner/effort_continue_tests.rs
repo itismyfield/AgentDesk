@@ -1,6 +1,5 @@
 #![cfg(unix)]
 use super::*;
-use crate::config::TestRuntimeRootGuard;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxRegistry, PendingQueueItem,
 };
@@ -80,7 +79,6 @@ fn boot_channels() -> Vec<poise::serenity_prelude::ChannelId> {
 
 #[tokio::test]
 async fn pending_continuation_is_held_and_in_boot_catalog() {
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let (handle, _) = owner(&registry).await;
     assert!(!handle.snapshot().await.holds_input());
@@ -106,7 +104,6 @@ async fn pending_continuation_is_held_and_in_boot_catalog() {
 
 #[tokio::test]
 async fn continuation_before_two_waiting_users_even_when_held() {
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let (handle, _) = owner(&registry).await;
     for id in [101_u64, 102] {
@@ -183,7 +180,6 @@ async fn continuation_before_two_waiting_users_even_when_held() {
 
 #[tokio::test]
 async fn continuation_is_machine_and_not_original_replay() {
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let (handle, _) = owner(&registry).await;
     let mut provenance = context(1, Some("episode-a"), true);
@@ -222,7 +218,6 @@ async fn continuation_is_machine_and_not_original_replay() {
 
 #[tokio::test]
 async fn coalesced_changes_owe_one_continuation() {
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let (handle, _) = owner(&registry).await;
     let mut first = None;
@@ -250,7 +245,6 @@ async fn coalesced_changes_owe_one_continuation() {
 
 #[tokio::test]
 async fn only_exact_first_submit_releases_barrier() {
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let (handle, _) = owner(&registry).await;
     let mut provenance = context(1, Some("episode-a"), true);
@@ -306,7 +300,6 @@ async fn only_exact_first_submit_releases_barrier() {
 
 #[tokio::test]
 async fn metadata_cannot_create_continuation_or_publish_ready() {
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let (handle, _) = owner(&registry).await;
     let mut forged = context(1, Some("episode-a"), true);
@@ -345,7 +338,6 @@ async fn metadata_cannot_create_continuation_or_publish_ready() {
 
 #[tokio::test]
 async fn continuation_has_one_reserved_slot_when_user_queue_is_full() {
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let (handle, _) = owner(&registry).await;
     for id in 1..=30 {

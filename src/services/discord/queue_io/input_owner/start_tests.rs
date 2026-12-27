@@ -1,6 +1,5 @@
 use super::super::routine::synthetic_original;
 use super::*;
-use crate::config::TestRuntimeRootGuard;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxRegistry};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -29,7 +28,6 @@ async fn items(mailbox: &ChannelMailboxHandle) -> usize {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_repeated_headless_start_is_admitted_once_under_its_reservation() {
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let channel = 7_272_712;
     let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));

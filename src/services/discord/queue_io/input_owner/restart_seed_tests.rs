@@ -3,7 +3,6 @@ use super::super::ingress::Intake;
 use super::super::origin::{Execution, InputOrigin};
 use super::super::start::admit_synthetic;
 use super::*;
-use crate::config::TestRuntimeRootGuard;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 use serde_json::json;
 use std::sync::Arc;
@@ -46,7 +45,6 @@ async fn queued(mailbox: &ChannelMailboxHandle) -> Vec<String> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restart_seed_is_created_once_joined_by_a_second_request_and_read_by_ticket() {
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let channel = 8_128_711;
     let mailbox = mailbox(&registry, channel).await;
@@ -104,7 +102,6 @@ async fn restart_seed_is_created_once_joined_by_a_second_request_and_read_by_tic
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restart_seed_needs_an_adopted_owner_and_no_other_ingress_admits_its_source() {
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let channel = 8_128_712;
     let unowned = registry.handle(poise::serenity_prelude::ChannelId::new(channel + 1));
