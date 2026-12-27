@@ -10,10 +10,11 @@ pub(super) fn attach_runtime_profile(json: &mut serde_json::Value, config: &crat
 
 #[cfg(unix)]
 pub(super) async fn attach_session_cores(json: &mut serde_json::Value) {
-    const CONNECT_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+    use crate::services::session_host::{InteractiveSessionHost, traits::ServerProbe};
     for core in crate::config::session_hosts::local_cores() {
-        let connect = tokio::net::UnixStream::connect(&core.socket_path);
-        let connected = matches!(tokio::time::timeout(CONNECT_WAIT, connect).await, Ok(Ok(_)));
+        let connected = ServerProbe(core.host, Some(&core.socket_path))
+            .reachable()
+            .await;
         let state = ["unreachable", "reachable"][usize::from(connected)];
         json["session_cores"][format!("{}/{}", core.host.label(), core.key)] = state.into();
     }

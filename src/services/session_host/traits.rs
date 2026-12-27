@@ -41,6 +41,18 @@ pub trait RecordedExecution: Send {
     fn capture(&self, history_lines: u32) -> Option<Captured>;
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "state", content = "error", rename_all = "snake_case")]
+pub enum CoreEngineUsability {
+    Absent,
+    Usable,
+    Unanswered(String),
+}
+
+#[cfg(unix)]
+pub struct ServerProbe<'a>(pub HostKind, pub Option<&'a std::path::Path>);
+
 pub trait InteractiveSessionHost: Send + Sync {
     fn kind(&self) -> HostKind;
     fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness;
@@ -51,6 +63,40 @@ pub trait InteractiveSessionHost: Send + Sync {
 
     fn capabilities(&self) -> HostCapabilities {
         HostCapabilities::default()
+    }
+
+    #[cfg(unix)]
+    fn socket(&self) -> Option<&std::path::Path>;
+
+    #[cfg(unix)]
+    fn list_response(&self, wait: Duration) -> CoreEngineUsability {
+        ServerProbe(self.kind(), self.socket()).list_response(wait)
+    }
+
+    #[cfg(unix)]
+    fn reachable(&self) -> futures::future::BoxFuture<'_, bool> {
+        Box::pin(async {
+            let Some(path) = self.socket() else {
+                return false;
+            };
+            let connect = tokio::net::UnixStream::connect(path);
+            let wait = Duration::from_millis(500);
+            matches!(tokio::time::timeout(wait, connect).await, Ok(Ok(_)))
+        })
+    }
+
+    #[cfg(unix)]
+    fn server_witness(&self) -> super::hosted::contract::Witnessed {
+        use super::{RestoreUnverified, ServerWitness, hosted::provenance};
+        let socket = self.socket().ok_or(RestoreUnverified::NoPeer)?;
+        let stream = std::os::unix::net::UnixStream::connect(socket)
+            .map_err(|_| RestoreUnverified::NoPeer)?;
+        let (pid, start) = provenance::socket_peer(&stream)?;
+        Ok(ServerWitness {
+            socket: socket.to_owned(),
+            pid,
+            start: start.identity,
+        })
     }
 
     fn answers(&self) -> Result<(), HostError> {
