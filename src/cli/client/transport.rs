@@ -1,10 +1,10 @@
 use super::*;
 
 pub(super) fn request_json(method: &str, path: &str, body: Option<&str>) -> Result<Value, String> {
-    request_json_at(&api_base(), method, path, body, Caller::Client)
+    request_json_at(&api_base(), method, path, body, Caller::Client).map_err(|error| error.message)
 }
 
-pub(crate) fn get_json_at(base: &str, path: &str) -> Result<Value, String> {
+pub(crate) fn get_json_at(base: &str, path: &str) -> Result<Value, RequestError> {
     request_json_at(base, "GET", path, None, Caller::Client)
 }
 
@@ -14,7 +14,8 @@ pub fn cmd_api(
     body: Option<&str>,
     agent: Option<&str>,
 ) -> Result<(), String> {
-    let value = request_json_at(&api_base(), method, path, body, Caller::Api(agent))?;
+    let value = request_json_at(&api_base(), method, path, body, Caller::Api(agent))
+        .map_err(|error| error.message)?;
     print_json(&value);
     Ok(())
 }
@@ -24,13 +25,28 @@ enum Caller<'a> {
     Api(Option<&'a str>),
 }
 
+#[derive(Debug)]
+pub(crate) struct RequestError {
+    pub status: Option<u16>,
+    pub message: String,
+}
+
+impl From<String> for RequestError {
+    fn from(message: String) -> Self {
+        Self {
+            status: None,
+            message,
+        }
+    }
+}
+
 fn request_json_at(
     base: &str,
     method: &str,
     path: &str,
     body: Option<&str>,
     caller: Caller<'_>,
-) -> Result<Value, String> {
+) -> Result<Value, RequestError> {
     config::test_instance::environment::validate_api_target(base)?;
     let url = if path.starts_with('/') {
         format!("{base}{path}")
@@ -49,7 +65,7 @@ fn request_json_at(
         "PATCH" => a.patch(&url),
         "PUT" => a.put(&url),
         "DELETE" => a.delete(&url),
-        other => return Err(format!("Unsupported method: {other}")),
+        other => return Err(format!("Unsupported method: {other}").into()),
     };
     if let Some(token) = auth_token() {
         req = req.set("Authorization", &format!("Bearer {token}"));
@@ -77,23 +93,31 @@ fn request_json_at(
                 && let Ok(json) = serde_json::from_str::<Value>(&body)
                 && let Some(context) = json.get("context")
             {
-                return Err(format!("{message}\n{context}"));
+                return Err(RequestError {
+                    status: Some(code),
+                    message: format!("{message}\n{context}"),
+                });
             }
-            return Err(message);
+            return Err(RequestError {
+                status: Some(code),
+                message,
+            });
         }
         Err(ureq::Error::Transport(err)) => {
             return Err(connection_error_hint(
                 &format!("Request failed: {err}"),
                 base,
                 "AGENTDESK_API_URL",
-            ));
+            )
+            .into());
         }
     };
 
     if config::test_instance::requested() && (300..400).contains(&resp.status()) {
-        return Err("test instance API redirect rejected".to_string());
+        return Err("test instance API redirect rejected".to_string().into());
     }
-    resp.into_json().map_err(|e| format!("Parse error: {e}"))
+    resp.into_json()
+        .map_err(|e| RequestError::from(format!("Parse error: {e}")))
 }
 
 #[derive(Debug, PartialEq, Eq)]

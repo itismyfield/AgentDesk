@@ -190,13 +190,13 @@ async fn owner_repost_real_http_revocation_preserves_unresolved_and_stops_pg() {
         "x".into(),
         RepostIds::for_piece(MARKER).unwrap(),
     );
-    envelope.output_origin = Some(origin.seal("x"));
+    envelope.set_output_origin_for_test(Some(origin.seal("x")));
     let good = send_within(&port, &envelope, always(), Duration::from_secs(5)).await;
-    assert!(matches!(good.outcome, WireOutcome::Created(_)));
-    assert_eq!(good.counted, 1);
+    assert!(matches!(good.outcome_for_test(), WireOutcome::Created(_)));
+    assert_eq!(good.counted_for_test(), 1);
     output::tests::revoke(&pool, &origin).await;
     let denied = send_within(&port, &envelope, always(), Duration::from_secs(5)).await;
-    assert_eq!(denied.wire, 0);
+    assert_eq!(denied.wire_for_test(), 0);
     assert_eq!(mock.seen.lock().unwrap().len(), 1);
     let runtime = tempfile::tempdir().unwrap();
     let mut opened = channel_store(runtime.path(), 73369490);
@@ -249,7 +249,7 @@ async fn owner_repost_real_http_revocation_preserves_unresolved_and_stops_pg() {
     assert_eq!(RepostWriter::reply_to(&writer, &key), Some(4242));
     RepostWriter::record(&mut writer, &denied).await;
     assert!(
-        matches!(denied.outcome, WireOutcome::Withheld(_)),
+        matches!(denied.outcome_for_test(), WireOutcome::Withheld(_)),
         "origin refusal must not be an ordinary Unsent"
     );
 
@@ -279,8 +279,8 @@ async fn owner_repost_wire_mentions_override_unsafe_client_defaults() {
     );
     let port = RepostHttp::at(http, mock.base.clone()).unwrap();
     let report = send_within(&port, &envelope(), always(), Duration::from_secs(5)).await;
-    assert!(matches!(report.outcome, WireOutcome::Created(_)));
-    assert_eq!(report.counted, 1);
+    assert!(matches!(report.outcome_for_test(), WireOutcome::Created(_)));
+    assert_eq!(report.counted_for_test(), 1);
     let requests = mock.requests();
     assert_eq!(requests.len(), 1);
     let body: Value = serde_json::from_slice(&requests[0].1).unwrap();
@@ -373,8 +373,11 @@ async fn transferred_owner_cannot_repost_an_unstamped_previous_answer_pg() {
         RepostIds::for_piece(MARKER).unwrap(),
     );
     let report = send_within(&port, &envelope, always(), Duration::from_secs(5)).await;
-    assert_eq!(report.wire, 0);
-    assert!(matches!(report.outcome, WireOutcome::Withheld(_)));
+    assert_eq!(report.wire_for_test(), 0);
+    assert!(matches!(
+        report.outcome_for_test(),
+        WireOutcome::Withheld(_)
+    ));
     assert!(mock.requests().is_empty());
     pool.close().await;
 }
