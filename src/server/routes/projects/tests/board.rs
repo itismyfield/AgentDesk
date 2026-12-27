@@ -479,6 +479,31 @@ async fn a_claimed_implementation_keeps_a_later_design_out_pg() {
 }
 
 #[tokio::test]
+async fn changing_level_does_not_answer_a_hold_pg() {
+    let site = design_pipeline("top").await;
+    let revision = site.item("fix").await["revision"].take();
+    let waiting = json!({"reason":"blocked","text":"작업을 시작해도 되는지 확인"});
+    let body = json!({"expected_item_revision":revision,"waiting":waiting});
+    site.send("PUT", "/projects/code/items/fix/waiting", body)
+        .await
+        .refused(422, "waiting_condition_required");
+    change_level(&site, "small").await;
+    let (path, implement) = ("/projects/code/items/fix/runs", json!({"stage":"ship"}));
+    site.send("POST", path, implement.clone())
+        .await
+        .refused(409, "stage_not_ready");
+    assert_eq!(site.item("fix").await["status"], "needs_decision");
+    let runs = site.get("/project-runs").await["runs"].take();
+    let id = runs[0]["id"].as_str().unwrap().parse().unwrap();
+    let workspaces = &site.config.workspaces;
+    crate::db::projects::runs::choose(&site.pool, workspaces, id, "go", None, "시험")
+        .await
+        .unwrap();
+    site.done("POST", path, implement).await;
+    site.close().await;
+}
+
+#[tokio::test]
 async fn a_pipeline_without_stage_levels_still_requires_its_original_inputs_pg() {
     let site = Site::open().await;
     site.project("code", "checked").await;
