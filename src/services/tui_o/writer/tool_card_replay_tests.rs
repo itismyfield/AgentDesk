@@ -805,6 +805,44 @@ async fn flush_repl(writer: &mut Writer, stream: &mut UnitDeriver) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn background_command_is_named_by_its_stored_call_after_restart() {
+    let call = |id: &str, name: &str, description: Option<&str>, inner: bool| {
+        let mut value: serde_json::Value = serde_json::from_slice(&tool(id, name).line).unwrap();
+        value["isVirtual"] = inner.into();
+        if let Some(text) = description {
+            value["message"]["content"][0]["input"]["description"] = text.into();
+        }
+        captured(value)
+    };
+    for level in [Level::Minimal, Level::Detail] {
+        let harness = Harness::new();
+        harness.gate.acquired();
+        let mut writer = harness.writer();
+        let mut stream = repl_stream(&mut writer, level);
+        let work = stream.derive(&call("root", "REPL", Some("run checks"), false));
+        publish_repl(&mut writer, &mut stream, work).await;
+        flush_repl(&mut writer, &mut stream).await;
+        for record in [
+            captured(serde_json::json!({"type":"data-flow-records","records":[
+                {"tool_use_id":"tool-root","inner_call_index":0,"tool_name":"Bash"}
+            ]})),
+            call("inner", "Bash", None, true),
+            call("own", "Bash", Some("build"), false),
+            call("plain", "Bash", None, false),
+        ] {
+            let work = stream.derive(&record);
+            publish_repl(&mut writer, &mut stream, work).await;
+        }
+        flush_repl(&mut writer, &mut stream).await;
+        drop((writer, stream));
+        let named = ["tool-inner", "tool-own", "tool-plain"]
+            .map(|id| harness.store.command_name(CHANNEL, id));
+        let expected = [Some("run checks".into()), Some("build".into()), None];
+        assert_eq!(named, expected, "{level:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn dispatched_repl_keeps_one_line_until_its_own_eval_settles() {
     let edited = |record: CapturedRecord, change: &dyn Fn(&mut serde_json::Value)| {
         let mut value = serde_json::from_slice(&record.line).unwrap();

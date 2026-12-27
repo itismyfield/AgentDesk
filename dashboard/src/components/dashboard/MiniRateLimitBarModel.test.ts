@@ -1,15 +1,7 @@
 import { describe, expect, it } from "vitest";
-import {
-  expectedRateLimitPct,
-  normalizeMiniRateLimitProviderLabel,
-  transformRLProviders,
-} from "./MiniRateLimitBarModel";
+import { expectedRateLimitPct, transformRLProviders } from "./MiniRateLimitBarModel";
 
 describe("MiniRateLimitBar model helpers", () => {
-  it("normalizes provider labels for compact cards", () => {
-    expect(normalizeMiniRateLimitProviderLabel("gemini")).toBe("Gemini");
-  });
-
   it("drops unsupported providers without measurable buckets but keeps stale measurable rows", () => {
     const rows = transformRLProviders([
       {

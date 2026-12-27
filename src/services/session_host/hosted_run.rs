@@ -34,7 +34,7 @@ pub trait HostedRun: CodexPane {
     fn interrupt(&self) -> Result<HostMutation, HostError>;
     fn enter(&self, command: &str) -> InputRun;
     #[cfg(unix)]
-    fn compact(&self, claude: bool, logical: &str, current: &dyn Fn() -> bool) -> Outcome;
+    fn compact(&self, claude: bool, logical: &str, current: &compact::BoundCheck<'_>) -> Outcome;
 }
 
 pub fn of(record: &HostedExecution) -> Option<Box<dyn HostedRun>> {
@@ -125,7 +125,7 @@ impl HostedRun for CoreExecution {
     }
 
     #[cfg(unix)]
-    fn compact(&self, claude: bool, logical: &str, current: &dyn Fn() -> bool) -> Outcome {
+    fn compact(&self, claude: bool, logical: &str, current: &compact::BoundCheck<'_>) -> Outcome {
         let observe = || self.host().observe_status(self.session());
         let ready = || !claude || readiness::control_ready(logical, Some(self.nonce()));
         let send = |command: &str, current: &dyn Fn() -> bool| {

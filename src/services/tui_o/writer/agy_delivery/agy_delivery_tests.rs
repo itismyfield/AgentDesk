@@ -745,14 +745,11 @@ async fn lost_group_message_ends_alone_and_later_tools_are_posted_once() {
         let mut live = LiveReplay::reserve_recorded(root, gate, epoch, lease, turn, None).unwrap();
         run(&mut live, "pwd");
         live.drain_all(&wire, &Delivery).await.unwrap();
-        let first = contents(&wire);
         run(&mut live, "git status");
         if deleted {
             wire.drop_last();
         } else {
-            wire.lose_next();
-            live.drain_all(&wire, &Delivery).await.unwrap();
-            wire.messages.lock().unwrap()[0].content = first[0].clone();
+            *wire.next.lock().unwrap() = Some(Post::NotSent("403".into()));
         }
         let progress = live.drain_all(&wire, &Delivery).await.unwrap();
         assert_eq!(progress, Progress::Complete, "deleted={deleted}");
@@ -1051,6 +1048,97 @@ async fn acp_display_switches_survive_replay_and_post_only_finished_thoughts() {
 }
 
 #[tokio::test]
+async fn agy_restart_settles_tool_edits_and_delivers_the_remaining_reply_once() {
+    use crate::services::agy_acp::relay::{Header, output};
+    use serde_json::json;
+
+    let _config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    let tool = |id, command| {
+        json!({"sessionUpdate":"tool_call","toolCallId":id,"kind":"execute",
+            "status":"completed","rawInput":{"CommandLine":command}})
+    };
+    let speech =
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"다음 글"}});
+    let updates = [tool("one", "git status"), speech, tool("two", "pwd")].map(|u| (u, None));
+    for (case, status) in [
+        ("interrupted", '✓'),
+        ("refused", '?'),
+        ("unreadable", '?'),
+        ("lost ack", '✓'),
+    ] {
+        let f = Fixture::new();
+        let root = f.root.path();
+        let dir = root.join("relay");
+        let header = Header::new(7, Uuid::new_v4(), "fixture".into());
+        let turn = (header.execution_nonce, &[][..], None);
+        let wire = Wire::default();
+        let effects = Effects::default();
+        effects.session.set(Some(f.lease));
+        effects.active.set(Some(f.lease));
+        let mut live =
+            LiveReplay::reserve_recorded(root, &f.gate, f.epoch(), f.lease, turn, None).unwrap();
+        let running = output::RenderedActivity {
+            ordinal: 0,
+            piece: 0,
+            tool_end: None,
+            body_offset: 0,
+            payload: "-# ▸ Bash  git status  ?".into(),
+        };
+        live.queue(running, true, None).unwrap();
+        live.drain_all(&wire, &Delivery).await.unwrap();
+        let original = wire.messages.lock().unwrap()[0].id;
+        recorded_fixture_log(
+            root,
+            &header,
+            f.key,
+            None,
+            &updates,
+            (None, json!({"stopReason":"end_turn"})),
+        );
+        let prompt = output::recorded_prompt(&dir, &header, f.key)
+            .unwrap()
+            .unwrap();
+        live.capture(root, &prompt.output, prompt.terminal.as_ref())
+            .unwrap();
+        if case == "interrupted" {
+            let (_send, block) = tokio::sync::oneshot::channel();
+            *wire.blocked.lock().unwrap() = Some(block);
+            assert!(futures::poll!(Box::pin(live.advance(0, &wire, &Delivery))).is_pending());
+        } else {
+            live.seal(&prompt, None, &[], None).unwrap();
+        }
+        drop(live);
+        let gate = OwnershipGate::default();
+        gate.acquired();
+        record_custody_scan(root, [7]);
+        let relay = (dir.as_path(), &header, None, None);
+        for _ in 0..2 {
+            match case {
+                "refused" => *wire.next.lock().unwrap() = Some(Post::NotSent("403".into())),
+                "unreadable" => *wire.unavailable.lock().unwrap() = Some((original, false)),
+                "lost ack" => wire.lose_next(),
+                _ => {}
+            }
+            let recovered = recover_custody(root, 7, relay, &gate, &wire, &Delivery, &effects);
+            assert!(recovered.await.unwrap(), "{case}");
+        }
+        let posted = contents(&wire);
+        assert_eq!(wire.messages.lock().unwrap()[0].id, original);
+        assert_eq!(posted.len(), 5, "{case}: {posted:?}");
+        assert!(posted[0].ends_with(status), "{case}: {posted:?}");
+        assert_eq!(posted[1], "다음 글");
+        assert!(posted[2].contains("pwd"));
+        assert_eq!(posted[3], "answer");
+        assert!(effects.session.get().is_none());
+        assert_eq!(effects.releases.get(), 1);
+        assert!(idle_clear(root, 7, header.execution_nonce));
+    }
+}
+
+#[tokio::test]
 async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     use crate::services::agy_acp::relay::output::RenderedActivity;
     use crate::services::tui_o::store::agy_delivery::{Journal, holds_recorded};
@@ -1122,10 +1210,8 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         Progress::More
     );
     *port.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
-    assert!(matches!(
-        live.advance(0, &port, &Delivery).await.unwrap(),
-        Progress::Held(_)
-    ));
+    live.advance(0, &port, &Delivery).await.unwrap();
+    assert_eq!(contents(&port), ["final card\n"]);
     assert_eq!(
         live.queue(revision("latest card"), true, None).unwrap(),
         Progress::More
@@ -2127,7 +2213,7 @@ async fn recorded_recovery_keeps_both_footer_times_when_controller_restarts_mid_
                 model: Model {
                     name: Some("Gemini"),
                     effort: Some("high"),
-                    fast: false,
+                    ..Model::default()
                 },
                 context_pct: Some(37),
                 quota: None,

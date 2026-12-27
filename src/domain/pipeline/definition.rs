@@ -47,6 +47,7 @@ pub struct Candidate {
 pub struct Stage {
     pub id: String,
     pub name: String,
+    pub level: Option<String>,
     #[serde(default)]
     pub needs: BTreeSet<String>,
     pub run: Work,
@@ -59,6 +60,8 @@ pub struct Stage {
     pub part: Part,
     #[serde(skip)]
     pub(super) digest: String,
+    #[serde(skip)]
+    pub(super) successors: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -297,6 +300,10 @@ pub(super) fn elements(value: &Value) -> Option<Vec<(String, &Value)>> {
         seen.insert(key).then(|| (key.to_owned(), element))
     });
     keyed.collect()
+}
+
+pub(super) fn same_level(required: &Option<String>, level: Option<&str>) -> bool {
+    required.as_deref() == level
 }
 
 impl Candidate {
@@ -567,8 +574,8 @@ impl Definition {
 
     pub(super) fn early<'a>(&'a self, stage: &'a Stage) -> impl Iterator<Item = &'a Stage> {
         let needs = self.needs(stage).into_iter();
-        let makers = needs.filter_map(|need| self.stage(self.stage(need)?.judges()?));
-        makers.filter(|maker| stage.judges() != Some(&*maker.id))
+        let judges = needs.filter_map(|id| self.stage(id));
+        judges.filter(|by| by.judges().is_some() && by.judges() != stage.judges())
     }
 
     pub(super) fn listed(&self, stage: &Stage, target: &str) -> bool {
@@ -581,7 +588,7 @@ impl Definition {
         let threads = role.iter().filter(|by| by.lane.is_none());
         let at = |level| {
             let threads = threads.clone();
-            threads.filter(move |by| by.level.as_deref() == level)
+            threads.filter(move |by| same_level(&by.level, level))
         };
         let pool: Vec<_> = at(level).collect();
         if pool.is_empty() {
@@ -605,7 +612,8 @@ impl Definition {
                 continue;
             }
             let made = format!("{}!", stage.id);
-            let others = self.judges_of(stage).chain(self.early(stage));
+            let early = self.early(stage).filter_map(|judge| self.made_by(judge));
+            let others = self.judges_of(stage).chain(early);
             let mut passed: BTreeSet<_> = others.map(|other| other.id.clone()).collect();
             passed.insert(made.clone());
             nodes.push((made, before));
@@ -614,8 +622,24 @@ impl Definition {
         nodes
     }
 
-    fn ordered(&self) -> Vec<usize> {
+    fn ordered(&mut self) -> Vec<usize> {
         let nodes = self.nodes();
+        let names = self.stages.iter().map(|s| (s.start(), s.id.clone()));
+        let starts: Vec<_> = names.collect();
+        let mut after: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (id, needs) in &nodes {
+            for need in needs {
+                after.entry(need).or_default().push(id);
+            }
+        }
+        for stage in self.stages.iter_mut().filter(|s| s.level.is_some()) {
+            let start = stage.start();
+            let later = dag::reachable(&start, &after);
+            let next = starts
+                .iter()
+                .filter(|(node, _)| later.contains(node.as_str()));
+            stage.successors = next.map(|(_, id)| id.clone()).collect();
+        }
         let mut order: Vec<&str> = Vec::new();
         loop {
             let listed = nodes.iter().map(|(id, needs)| (&**id, &**needs));
@@ -625,7 +649,7 @@ impl Definition {
             }
             order.extend(next);
         }
-        let place = |node: &str| self.stages.iter().position(|stage| stage.start() == node);
+        let place = |node: &str| starts.iter().position(|(start, _)| start == node);
         order.into_iter().filter_map(place).collect()
     }
 
@@ -707,6 +731,14 @@ impl Check<'_> {
         for need in &stage.needs {
             self.flag(definition.stage(need).is_none(), ".needs", UNKNOWN, need);
         }
+        let inputs = stage.needs.iter().map(|id| (".needs", id.as_str()));
+        let judged = stage.judges().map(|id| (".judges", id));
+        let each = definition.each(stage).map(|(id, _)| (".each", id));
+        for (field, id) in inputs.chain(judged).chain(each) {
+            let required = definition.stage(id).filter(|by| !by.optional());
+            let missing = required.is_some_and(|by| by.level.is_some() && by.level != stage.level);
+            self.flag(missing, field, NOT_HERE, id);
+        }
         let near = stage.needs.iter().filter_map(|need| definition.stage(need));
         let lists = near.chain([stage]).filter_map(|near| definition.each(near));
         let mixed = lists.collect::<BTreeSet<_>>().len() > 1;
@@ -769,8 +801,11 @@ impl Check<'_> {
         let each = maker.each.as_ref();
         let broken = each.is_some_and(|each| listed(each) != Some(true));
         self.flag(broken, ".each", NOT_HERE, "a data list of a required stage");
-        let picks = |judge: &&Stage| judge.tool().is_none();
-        let picked = definition.judges_of(stage).filter(picks).count() == 1;
+        let mut picks = definition.judges_of(stage).filter(|by| by.tool().is_none());
+        let picker = picks
+            .next()
+            .filter(|by| by.level.is_none() || by.level == stage.level);
+        let picked = picker.is_some() && picks.next().is_none();
         let file = maker.outputs.values().eq([&OutputKind::File]);
         let broken = stage.drafts() > 1 && !(file && picked);
         let rule = "2 or 3 need one file output and one agent or decision judge";
@@ -880,8 +915,9 @@ impl Check<'_> {
             return;
         };
         let candidates = definition.roles.values().flatten();
-        let levels = candidates.map(|by| by.level.as_deref());
-        for level in levels.chain([None]).collect::<BTreeSet<_>>() {
+        let only = stage.level.as_deref();
+        let levels = candidates.map(|by| only.or(by.level.as_deref()));
+        for level in levels.chain([only]).collect::<BTreeSet<_>>() {
             let pool = |role| definition.pool(role, level).into_iter();
             let subjects = |role| pool(role).map(Candidate::subject);
             let mut judges: BTreeSet<_> = subjects(role).collect();

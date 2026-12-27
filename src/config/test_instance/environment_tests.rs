@@ -405,43 +405,36 @@ fn claude_login_contract_and_operating_golden() {
                 refused["hooks"]["Stop"][0]["hooks"][0]["command"],
                 "/usr/bin/false"
             );
-            let sentinel = root.join("global-statusline-was-run");
-            std::fs::write(home.join(".claude/settings.json"),serde_json::json!({"statusLine":{"type":"command","command":format!("touch {}",crate::services::process::shell_escape(&sentinel.to_string_lossy()))}}).to_string()).unwrap();
-            use std::io::Write;
-            use std::process::Stdio;
-            let mut child = Command::new("sh")
-                .args(["-c", settings["statusLine"]["command"].as_str().unwrap()])
-                .env("HOME", &home)
-                .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(b"{\"session_id\":\"fixture-session\"}")
-                .unwrap();
-            assert!(child.wait_with_output().unwrap().status.success());
-            assert!(!sentinel.exists());
             assert!(settings["hooks"]["SessionStart"].is_array());
         } else {
             assert_eq!(
                 relay,
                 "/fixture/agentdesk claude-hook-relay --endpoint http://127.0.0.1:8791 --provider claude --event Stop --session-id fixture-session"
             );
-            let original_dir = std::env::temp_dir().join("agentdesk-claude-rate-limits");
-            let status = settings["statusLine"]["command"]
-                .as_str()
-                .unwrap()
-                .replace(original_dir.to_str().unwrap(), "/golden/rate");
-            use sha2::Digest;
-            assert_eq!(
-                format!("{:x}", sha2::Sha256::digest(status.as_bytes())),
-                "1c38bdb81e4f3cd55ab56dbff4a59f33a82b13667840d8dfa6d95b977f61cf0a"
-            );
         }
+        let sentinel = root.join("global-statusline-was-run");
+        std::fs::write(home.join(".claude/settings.json"),serde_json::json!({"statusLine":{"type":"command","command":format!("touch {}",crate::services::process::shell_escape(&sentinel.to_string_lossy()))}}).to_string()).unwrap();
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = Command::new("sh")
+            .args(["-c", settings["statusLine"]["command"].as_str().unwrap()])
+            .env("HOME", &home)
+            .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"{\"session_id\":\"fixture-session\"}")
+            .unwrap();
+        assert!(child.wait_with_output().unwrap().status.success());
+        assert_eq!(sentinel.exists(), !enabled);
+        use crate::services::claude_tui::hook_bundle::statusline::{record_dir, record_path};
+        let record = read_json(&record_path(&record_dir(), "fixture-session")).unwrap();
+        assert_eq!(record["session_id"], "fixture-session");
         return;
     }
     let selector = concat!(

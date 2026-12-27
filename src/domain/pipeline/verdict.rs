@@ -318,7 +318,8 @@ impl Case {
             OutputKind::Data => {
                 let address = Some(format!("{}.{name}", stage.id));
                 let spread = |by: &Stage| by.maker().is_some_and(|by| by.each == address);
-                let listed = self.definition.stages.iter().any(spread);
+                let mut stages = self.definition.stages.iter().filter(|by| spread(by));
+                let listed = stages.any(|by| !self.outside_level(by));
                 let sized = given.to_string().len() <= MAX_DATA_BYTES;
                 let valid = sized && (!listed || elements(given).is_some());
                 (valid, format!("sha256:{}", digest(given)))

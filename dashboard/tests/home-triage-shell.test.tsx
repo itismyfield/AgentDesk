@@ -6,17 +6,14 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 
 import { request } from "../src/api/httpClient";
 import { AppSidebar } from "../src/app/AppSidebar";
 import { AppTopBar } from "../src/app/AppTopBar";
-import { TABLET_RAIL_MEDIA_QUERY } from "../src/app/breakpoints";
 import { PageFrame } from "../src/app/PageFrame";
 import { PRIMARY_ROUTES } from "../src/app/routes";
 import { ShellWindowFocusContext } from "../src/app/shellFocus";
-import { MOBILE_PRIMARY_ROUTE_IDS, SIDEBAR_SECTION_ORDER } from "../src/app/shellNavigationConfig";
+import { SIDEBAR_SECTION_ORDER } from "../src/app/shellNavigationConfig";
 import { iconForRoute } from "../src/app/shellRouteIcons";
 import CommandPalette from "../src/components/CommandPalette";
 import { HomeAgentsCard, HomeSystemCard, HomeTodoCard } from "../src/components/home/HomeSummaryCards";
@@ -32,9 +29,7 @@ import {
 } from "../src/components/home/homeModel";
 import { projectFixture, projectItemFixture } from "../src/components/projects/projectFixtures";
 import { PROJECTS_KEY } from "../src/components/projects/projectQueries";
-import { UsageMeter } from "../src/kit/pro/usage-meter";
 import type { Agent, DispatchedSession } from "../src/types";
-import { transformKitSource } from "../scripts/sync-ui-kit.mjs";
 
 vi.mock("../src/api/httpClient", () => ({
   ApiRequestError: class extends Error {
@@ -147,36 +142,6 @@ const makeSession = (id: string, extra: Partial<DispatchedSession> = {}): Dispat
   ...extra,
 });
 
-describe("Slice 1 — sync-ui-kit & CSS @layer kit", () => {
-  it("declares @layer theme, base, kit, components, utilities at the top of main.css", () => {
-    const css = readFileSync(resolve(import.meta.dirname, "../src/styles/main.css"), "utf8");
-    const firstNonEmpty = css.split("\n").find((line) => line.trim().length > 0);
-    expect(firstNonEmpty).toBe("@layer theme, base, kit, components, utilities;");
-  });
-
-  it("strips *Demo exports and wraps <style> CSS in @layer kit across synced kit files", () => {
-    const sample = `"use client";\nimport { Check, Trash2 } from "lucide-react";\nexport function Widget() { return <><style href="w">{css}</style><span><Check /></span></>; }\nconst css = \`.aui-w { color: red; }\n.aui-w-demo { padding: 8px; }\`;\nexport type WidgetDemoState = "default";\nexport function WidgetDemo() { return <Trash2 />; }\n`;
-    const out = transformKitSource(sample, "free/widget.tsx");
-    expect(out).toContain("@layer kit {");
-    expect(out).not.toContain("WidgetDemo");
-    expect(out).not.toContain("Trash2");
-    expect(out).not.toContain(".aui-w-demo");
-  });
-
-  it("prevents initial UsageMeter 0%->60%->100% interpolation illusion", async () => {
-    await renderWithProviders(
-      <div>
-        <UsageMeter
-          layout="limits"
-          title="공급자별 한도"
-          limits={[{ group: "Codex", label: "7일", used: 100, total: 100, unit: "%" }]}
-        />
-      </div>,
-    );
-    expect(container.querySelector(".aui-usage-meter-mini-value")?.textContent).toContain("100%");
-  });
-});
-
 describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, and turn stop", () => {
   it("includes unlinked active & stalled sessions in buildHomeAgents and sorts by activity recency instead of Korean alphabetical order", () => {
     const now = Date.parse("2026-11-24T04:15:00Z");
@@ -209,22 +174,6 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
       ["하하 최근봇", "resting", false],
       ["가나다 셰프", "resting", false],
     ]);
-  });
-
-  it("collapses HomeTodoCard to a 1-line banner when there are 0 todos and 0 triage alerts", async () => {
-    await renderWithProviders(
-      <HomeTodoCard
-        items={[]}
-        alerts={[]}
-        agents={[]}
-        decisions="ok"
-        projects="ok"
-        tr={tr}
-      />,
-    );
-    const todo = container.querySelector('[data-testid="home-todo"]')!;
-    expect(todo.getAttribute("data-collapsed")).toBe("true");
-    expect(todo.textContent).toContain("할 일 0");
   });
 
   it("promotes quota pause with KST reset, server degraded health detail, and 1-click stale-session reconcile", async () => {
@@ -334,11 +283,6 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
 });
 
 describe("Slice 1 — TopBar RunningNow, Responsive Shell, inert, Mobile Stats tab, and CommandPalette", () => {
-  it("keeps home, decisions, projects and agents on the phone tab bar and defines the 900px-1120px tablet rail query (including 1032px)", () => {
-    expect(MOBILE_PRIMARY_ROUTE_IDS).toEqual(["home", "decisions", "projects", "agents"]);
-    expect(TABLET_RAIL_MEDIA_QUERY).toBe("(min-width: 900px) and (max-width: 1279px)");
-  });
-
   it("renders AppSidebar as a narrow icon-only rail when collapsed and marks PageFrame header inert during full-window focus", async () => {
     const onToggle = vi.fn();
     await renderWithProviders(

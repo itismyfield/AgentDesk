@@ -3,7 +3,7 @@ use std::sync::Arc;
 use poise::serenity_prelude::ChannelId;
 
 use super::{COMPACT, ProviderKind, SharedData, hosted_settings};
-use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
+use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedState};
 use crate::domain::provider::ProviderCompactionAdapter as Compact;
 use crate::services::claude_tui::input::compact::Outcome;
 use crate::services::session_host::host_decision::HostDecision;
@@ -34,8 +34,7 @@ const BUSY: &str = "지금은 /compact를 보낼 수 없어요. 현재 작업이
 #[derive(PartialEq, Eq)]
 pub(super) struct Approved {
     provider: ProviderKind,
-    logical: String,
-    native: String,
+    native: Option<String>,
     record: HostedExecution,
 }
 
@@ -46,31 +45,24 @@ pub(super) async fn prepare(
     logical: &str,
 ) -> Result<Approved, String> {
     let host = super::super::super::admin_host_guard::host_decision_of;
-    match host(shared, provider, channel.get()).await {
+    let (key, node) = match host(shared, provider, channel.get()).await {
         HostDecision::Hosted {
             endpoint_key,
             execution_node,
-        } => {
-            let (record, owned_logical, native) = hosted_settings::target_at(
-                shared,
-                provider,
-                channel,
-                Some((&endpoint_key, &execution_node)),
-            )
-            .await?;
-            if owned_logical != logical {
-                return Err("채널의 현재 세션이 바뀌었습니다".into());
-            }
-            Ok(Approved {
-                provider: provider.clone(),
-                logical: owned_logical,
-                native,
-                record,
-            })
-        }
-        HostDecision::Unconfigured => Err(super::live_session_required_notice(provider)),
-        HostDecision::Hold(reason) => Err(reason.to_string()),
+        } => (endpoint_key, execution_node),
+        HostDecision::Unconfigured => return Err(super::live_session_required_notice(provider)),
+        HostDecision::Hold(reason) => return Err(reason.to_string()),
+    };
+    let (record, owned, native) =
+        hosted_settings::target_at(shared, provider, channel, Some((&key, &node))).await?;
+    if owned != logical {
+        return Err("채널의 현재 세션이 바뀌었습니다".into());
     }
+    Ok(Approved {
+        provider: provider.clone(),
+        native,
+        record,
+    })
 }
 
 impl Approved {
@@ -78,11 +70,6 @@ impl Approved {
         let shared = Arc::clone(shared);
         tokio::task::spawn_blocking(move || {
             let runtime = tokio::runtime::Handle::current();
-            let current = || {
-                runtime
-                    .block_on(prepare(&shared, &self.provider, channel, &self.logical))
-                    .is_ok_and(|target| target == self)
-            };
             let claude = match self.provider.session_feature(|f| f.compact) {
                 Ok(Compact::ClaudeEnvironment) => true,
                 Ok(Compact::CodexCli) => false,
@@ -94,7 +81,22 @@ impl Approved {
             let Some(run) = hosted_run::of(&self.record) else {
                 return Outcome::Refused("pane endpoint 미확인".into());
             };
-            run.compact(claude, &self.logical, &current)
+            let logical = self.record.owner.logical_key.clone();
+            let original = std::cell::RefCell::new(self);
+            run.compact(claude, &logical, &|| {
+                let mut pinned = original.borrow_mut();
+                let now = runtime
+                    .block_on(prepare(&shared, &pinned.provider, channel, &logical))
+                    .ok()?;
+                if pinned.record.state == HostedState::Pending {
+                    pinned.record.state = now.record.state;
+                }
+                if pinned.native.is_none() {
+                    pinned.native.clone_from(&now.native);
+                }
+                (*pinned == now)
+                    .then_some(now.record.state == HostedState::Bound && now.native.is_some())
+            })
         })
         .await
         .unwrap_or_else(|error| Outcome::Indeterminate(error.to_string()))
@@ -113,7 +115,6 @@ pub(super) async fn notice(
         Ok(approved) => approved,
         Err(reason) => return format!("{name}를 전달하지 않았어요. {reason}"),
     };
-    let logical = approved.logical.clone();
     match approved.send(shared, channel).await {
         Outcome::Sent => "압축을 시작했어요.".into(),
         Outcome::TimedOut => super::prompt_ready_timeout_notice(provider),

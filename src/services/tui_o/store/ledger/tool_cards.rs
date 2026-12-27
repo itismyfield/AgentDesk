@@ -16,6 +16,8 @@ pub struct ToolMeta {
     #[serde(default)]
     pub(crate) detail: Option<String>,
     pub(crate) claude_poll: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) described: bool,
     #[serde(default)]
     pub(crate) repl_parent: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -99,6 +101,8 @@ pub enum CardEntry {
         key: UnitKey,
         at: usize,
         change: ReplChange,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inner: Option<Box<ToolMeta>>,
     },
 }
 
@@ -218,7 +222,9 @@ pub(super) fn apply(state: &mut LedgerState, entry: CardEntry) {
                 },
             );
         }
-        CardEntry::Repl { key, at, change } => {
+        CardEntry::Repl {
+            key, at, change, ..
+        } => {
             let posted = state.tool_card_message(&key).is_some();
             let Some(card) = state.tool_cards.groups.get_mut(&key) else {
                 return state.violate("REPL update missing card".into());

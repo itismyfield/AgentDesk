@@ -16,7 +16,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{
-    LiveSetting, SettingApplied, SettingError, SettingRequest, hosted_run, registry,
+    HostPresence, LiveSetting, SettingApplied, SettingError, SettingRequest, hosted_run, registry,
 };
 
 tokio::task_local! {
@@ -29,7 +29,7 @@ pub(super) fn command_wait() -> Duration {
         .unwrap_or(Duration::from_secs(45))
 }
 
-type Target = (HostedExecution, String, String);
+type Target = (HostedExecution, String, Option<String>);
 
 async fn recorded(
     shared: &SharedData,
@@ -79,56 +79,37 @@ async fn identity(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
-) -> Result<(String, String, String), String> {
-    let loaded = {
+    wait_for_id: bool,
+) -> Result<(Option<String>, Option<String>, String), String> {
+    {
         let core = shared.core.lock().await;
-        core.sessions
-            .get(&channel)
-            .filter(|session| session.session_id.is_some() || session.current_path.is_some())
-            .map(|session| {
-                (
-                    session.session_id.clone(),
-                    session.current_path.clone(),
-                    session.channel_name.clone(),
-                )
-            })
-    };
-    let (native, cwd, name) = match loaded {
-        Some(loaded) => loaded,
-        None => recorded_identity(shared, provider, channel).await?,
-    };
-    Ok((
-        native.ok_or("pane session_id 없음")?,
-        cwd.ok_or("채널 cwd 없음")?,
-        name.ok_or("pane logical key 없음")?,
-    ))
-}
-
-async fn recorded_identity(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel: ChannelId,
-) -> Result<(Option<String>, Option<String>, Option<String>), String> {
-    let missing = "live pane 세션 없음";
-    let pool = shared.pg_pool.as_ref().ok_or(missing)?;
+        if let Some(session) = core.sessions.get(&channel) {
+            if wait_for_id && session.cleared {
+                return Err("초기화된 세션입니다".into());
+            }
+            let id = &session.session_id;
+            if id.is_some() || session.current_path.is_some() {
+                if !wait_for_id && id.is_none() {
+                    return Err("pane session_id 없음".into());
+                }
+                let cwd = session.current_path.as_ref().ok_or("채널 cwd 없음")?;
+                let name = session
+                    .channel_name
+                    .as_ref()
+                    .ok_or("pane logical key 없음")?;
+                return Ok((id.clone(), Some(cwd.clone()), name.clone()));
+            }
+        }
+    }
     let HostedLookup::Found(row) = recorded(shared, provider, channel).await else {
-        return Err(missing.into());
+        return Err("live pane 세션 없음".into());
     };
-    let HostedRecord::Known(record) = &row.record else {
-        return Err(missing.into());
+    let HostedRecord::Known(record) = row.record else {
+        return Err("pane 실행 기록 미확인".into());
     };
-    let ids = row
-        .provider_session_ids(pool)
-        .await
-        .map_err(|e| format!("pane 실행 메타데이터: {e}"))?
-        .ok_or(missing)?;
     let parse = crate::services::provider::parse_provider_and_channel_from_tmux_name;
-    let name = parse(&record.owner.logical_key).map(|(_, name)| name);
-    Ok((ids.claude_session_id, ids.cwd, name))
-}
-
-async fn target(shared: &SharedData, channel: ChannelId) -> Result<Target, String> {
-    target_at(shared, &ProviderKind::Claude, channel, None).await
+    let (_, name) = parse(&record.owner.logical_key).ok_or("pane logical key 없음")?;
+    Ok((None, None, name))
 }
 
 pub(super) async fn target_at(
@@ -141,7 +122,8 @@ pub(super) async fn target_at(
         .check_settings_owner(provider, channel)
         .await
         .map_err(|e| e.to_string())?;
-    let (native, cwd, name) = identity(shared, provider, channel).await?;
+    let wait_for_id = endpoint.is_some() && *provider == ProviderKind::Claude;
+    let (cached_id, cached_cwd, name) = identity(shared, provider, channel, wait_for_id).await?;
     let logical = provider.build_tmux_session_name(&name);
     let pool = shared.pg_pool.as_ref().ok_or("pane 소유 기록 DB 없음")?;
     let lookup = crate::services::discord::host_key_derivation::derive_hosted_lookup(
@@ -159,7 +141,8 @@ pub(super) async fn target_at(
         return Err("pane 실행 기록 미확인".into());
     };
     let owner = &record.owner;
-    if record.state != HostedState::Bound
+    let pending = wait_for_id && record.state == HostedState::Pending && record.expected.is_some();
+    if (!pending && record.state != HostedState::Bound)
         || owner.provider != provider.as_str()
         || owner.discord_token_hash != shared.token_hash
         || owner.channel_id != channel.get().to_string()
@@ -195,10 +178,26 @@ pub(super) async fn target_at(
     .fetch_one(pool)
     .await
     .map_err(|e| format!("pane 실행 메타데이터: {e}"))?;
-    if metadata != (Some(cwd.clone()), agent, Some(native.clone()))
-        || registry::working_dir(record).as_deref() != Some(std::path::Path::new(&cwd))
+    let (cwd, recorded_agent, native) = metadata;
+    let cwd = cwd.ok_or("채널 cwd 없음")?;
+    if !wait_for_id && native.is_none() {
+        return Err("pane session_id 없음".into());
+    }
+    if recorded_agent != agent
+        || cached_cwd.is_some_and(|path| path != cwd)
+        || cached_id.is_some() && cached_id != native
     {
         return Err("pane cwd·agent·session_id가 채널 현재 값과 다릅니다".into());
+    }
+    let pane = registry::recorded(record).ok_or("pane endpoint 미확인")?;
+    if pending {
+        if pane.presence() != Some(HostPresence::Present) {
+            return Err("실행 중인 pane 미확인".into());
+        }
+        return Ok(((**record).clone(), logical, cached_id));
+    }
+    if pane.working_dir().as_deref() != Some(std::path::Path::new(&cwd)) {
+        return Err("pane cwd가 채널 현재 값과 다릅니다".into());
     }
     Ok(((**record).clone(), logical, native))
 }
@@ -248,15 +247,19 @@ impl<'a> Command<'a> {
         let timeout = command_wait();
         let (applied, _transition) = tokio::task::spawn_blocking(move || {
             let handle = tokio::runtime::Handle::current();
-            let original = handle.block_on(target(&reader, channel))?;
+            let target =
+                || handle.block_on(target_at(&reader, &ProviderKind::Claude, channel, None));
+            let original = target()?;
             let (record, logical, native) = &original;
             let run = hosted_run::of(record).ok_or_else(|| "pane endpoint 미확인".to_owned())?;
             let request = SettingRequest {
                 setting,
                 channel_model: model.as_deref(),
                 logical_key: logical,
-                provider_session: native,
-                current: &|| match handle.block_on(target(&reader, channel))? {
+                provider_session: native
+                    .as_deref()
+                    .ok_or_else(|| "pane session_id 없음".to_owned())?,
+                current: &|| match target()? {
                     now if now == original => Ok(()),
                     _ => Err("pane 소유 실행 변경".into()),
                 },

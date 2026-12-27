@@ -223,6 +223,7 @@ pub struct ProjectItemCard {
     revision: i64,
     status: ItemStatus,
     title: String,
+    priority: Option<super::items::Priority>,
     issue: Option<Issue>,
     board_stage: String,
     stage_entered_at: DateTime<Utc>,
@@ -486,7 +487,7 @@ pub async fn items(
     let rows: Vec<(i64, Json<ProjectItemCard>)> = sqlx::query_as(listed!(
         "SELECT i.item_seq, jsonb_build_object(
                     'id', i.id, 'project_id', i.project_id, 'revision', i.revision,
-                    'status', i.status, 'title', i.title, 'board_stage', i.place,
+                    'status', i.status, 'title', i.title, 'priority', i.priority, 'board_stage', i.place,
                     'stage_entered_at', i.since, 'phases', i.phases, 'waiting', i.waiting, 'pending', i.pending,
                     'labels', i.labels, 'updated_at', i.updated_at,
                     'pinned_pipeline_revision', v.revision,

@@ -54,14 +54,15 @@ struct Fixture {
     shared: Arc<SharedData>,
     record: std::path::PathBuf,
     logical: String,
-    bound: HostedExecution,
+    execution: HostedExecution,
     db: crate::db::test_postgres_db::TestPostgresDb,
-    _source_root: tempfile::TempDir,
+    source_root: tempfile::TempDir,
     _claude_home: tempfile::TempDir,
 }
 
 impl Fixture {
-    async fn new(rig: &SessionFixture) -> Self {
+    async fn new(rig: &SessionFixture, state: HostedState) -> Self {
+        let cached = (state == HostedState::Bound).then(native);
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared =
@@ -70,7 +71,7 @@ impl Fixture {
         {
             let mut core = shared.core.lock().await;
             let session = core.sessions.get_mut(&ChannelId::new(CHANNEL)).unwrap();
-            session.session_id = Some(native().into());
+            session.session_id = cached.map(String::from);
             session.current_path = Some("/work".into());
         }
         shared.settings.write().await.agent = Some("settings-agent".into());
@@ -109,11 +110,11 @@ impl Fixture {
             runtime_root: crate::config::runtime_root().unwrap().display().to_string(),
         };
         let at = configured_endpoint();
-        let bound = HostedExecution {
+        let execution = HostedExecution {
             ownership: Default::default(),
             launch: None,
             schema: 1,
-            state: HostedState::Bound,
+            state,
             execution_nonce: nonce.clone(),
             expected: Some(rig.expected(&nonce)),
             location: Some(HostedLocation {
@@ -142,7 +143,7 @@ impl Fixture {
             &logical,
         );
         sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,cwd,agent_id,claude_session_id,hosted_execution) VALUES ($1,'claude','idle','discord_channel',$2,$3,'/work','settings-agent',$4,$5)")
-            .bind(key).bind(&shared.token_hash).bind(CHANNEL.to_string()).bind(native()).bind(serde_json::to_value(&bound).unwrap()).execute(&pool).await.unwrap();
+            .bind(key).bind(&shared.token_hash).bind(CHANNEL.to_string()).bind(cached).bind(serde_json::to_value(&execution).unwrap()).execute(&pool).await.unwrap();
         let record = statusline::record_path(&statusline::record_dir(), native());
         let _ = std::fs::remove_file(&record);
         let source = source_root.path().join(format!("{}.jsonl", native()));
@@ -151,9 +152,9 @@ impl Fixture {
             shared,
             record,
             logical,
-            bound,
+            execution,
             db,
-            _source_root: source_root,
+            source_root: source_root,
             _claude_home: claude_home,
         }
     }
@@ -285,8 +286,8 @@ fn a_session_core_takes_effort_and_compact_at_rest_pg() {
         let configured = CHANNEL.to_string();
         let core_threads = core.thread_installer((NODE, &configured, &ProviderKind::Claude), &[]);
         runtime_with(&rig, core_threads).block_on(async {
-            let fx = Fixture::new(&rig).await;
-            let mut record = fx.bound.clone();
+            let fx = Fixture::new(&rig, HostedState::Bound).await;
+            let mut record = fx.execution.clone();
             let pool = fx.shared.pg_pool.as_ref().unwrap();
             let _hosts = core.take_over_stored(pool, &mut record, &[]).await;
             {
@@ -329,4 +330,78 @@ fn a_session_core_takes_effort_and_compact_at_rest_pg() {
             fx.finish().await;
         });
     }
+}
+
+#[test]
+fn compact_waits_for_the_claude_thread_binding_without_a_cached_id_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedCasOutcome, HostedLookup, HostedLookupKey, bind_published_source_pg,
+        load_hosted_execution_pg,
+    };
+    use crate::services::claude_tui::input::compact::Outcome;
+    use session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
+    use std::os::unix::fs::MetadataExt;
+
+    let _settings = SettingsFixture::new(false);
+    let (rig, core) = (
+        SessionFixture::start(),
+        FakeCore::start(HostKind::HerdrCore),
+    );
+    let (provider, channel) = (ProviderKind::Claude, ChannelId::new(CHANNEL));
+    let threads = core.thread_installer((NODE, &CHANNEL.to_string(), &provider), &[]);
+    runtime_with(&rig, threads).block_on(async {
+        let fx = Fixture::new(&rig, HostedState::Pending).await;
+        let mut record = fx.execution.clone();
+        let pool = fx.shared.pg_pool.as_ref().unwrap();
+        let _hosts = core.take_over_stored(pool, &mut record, &[]).await;
+        {
+            let session = &mut core.world().sessions[0];
+            session.cwd = json!("/work");
+            session.report("idle");
+        }
+        let approved = compact::prepare(&fx.shared, &provider, channel, &fx.logical)
+            .await
+            .unwrap();
+        let (checked, signal) = tokio::sync::oneshot::channel();
+        core.world().before_read = Some(Box::new(move || {
+            let _ = checked.send(());
+        }));
+        {
+            let send = approved.send(&fx.shared, channel);
+            tokio::pin!(send);
+            tokio::select! {
+                outcome = &mut send => panic!("before binding: {outcome:?}"),
+                seen = await_within(signal, WAIT_CAP) => seen.unwrap(),
+            }
+            assert!(core.world().sessions[0].typed.is_empty());
+            let key = crate::services::discord::adk_session::build_namespaced_session_key(
+                &fx.shared.token_hash,
+                &provider,
+                &fx.logical,
+            );
+            let HostedLookup::Found(row) =
+                load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(&key)).await
+            else {
+                panic!()
+            };
+            let source = fx.source_root.path().join(format!("{}.jsonl", native()));
+            let terminal = json!({"type":"system","subtype":"turn_duration","sessionId":native()});
+            std::fs::write(&source, format!("{terminal}\n")).unwrap();
+            let file = source.metadata().unwrap();
+            let proof = (native(), source.as_path(), (file.dev(), file.ino()));
+            let bound = bind_published_source_pg(
+                pool,
+                &row,
+                &record.owner,
+                &record.execution_nonce,
+                Some(proof),
+            )
+            .await
+            .unwrap();
+            assert_eq!(bound, HostedCasOutcome::Written);
+            assert_eq!(send.await, Outcome::Sent);
+        }
+        assert_eq!(core.world().sessions[0].typed, ["/compact"]);
+        fx.finish().await;
+    });
 }

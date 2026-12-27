@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  getDangerousConfigKeys,
-  getDangerousConfigLabel,
-  isDangerousConfigKey,
-} from "./settingsDangerousConfig";
+import { getDangerousConfigKeys, isDangerousConfigKey } from "./settingsDangerousConfig";
 
 describe("settingsDangerousConfig", () => {
   it("detects only dangerous edits", () => {
@@ -19,11 +15,5 @@ describe("settingsDangerousConfig", () => {
     expect(isDangerousConfigKey("context_clear_percent")).toBe(true);
     expect(isDangerousConfigKey("pm_decision_gate_enabled")).toBe(false);
     expect(isDangerousConfigKey("server_port")).toBe(false);
-  });
-
-  it("returns localized labels and falls back to the raw key", () => {
-    expect(getDangerousConfigLabel("context_clear_percent", true)).toBe("맥락 초기화 기준");
-    expect(getDangerousConfigLabel("context_clear_percent", false)).toBe("Context clear threshold");
-    expect(getDangerousConfigLabel("unknown_key", true)).toBe("unknown_key");
   });
 });

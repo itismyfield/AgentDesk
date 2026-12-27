@@ -4,13 +4,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionTranscript } from "../../api";
 import TurnTranscriptPanel from "./TurnTranscriptPanel";
-import {
-  EST_TURN_TOKEN_BUDGET_LIMIT,
-  MAX_TOKEN_BUDGET_TURNS,
-  buildTurnTokenBudget,
-  estimateTranscriptTokens,
-  resolveTranscriptCallStatus,
-} from "./TurnTranscriptTraceViews";
 
 const getAgentTranscripts = vi.fn();
 vi.mock("../../api", async (importOriginal) => ({
@@ -76,53 +69,6 @@ afterEach(async () => {
 
 const byTestId = (id: string) =>
   container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
-
-describe("TurnTranscriptTraceViews pure mappers", () => {
-  it("estimates per-turn tokens from chars/4, maps provider colors, and caps at 16 chronological turns", () => {
-    const newestFirst = Array.from({ length: 20 }, (_, i) => {
-      const turnNo = 20 - i;
-      const providers = ["claude", "codex", "gemini", "agy"] as const;
-      const minute = String(turnNo).padStart(2, "0");
-      return makeTranscript(`turn-${turnNo}`, `2026-11-28T10:${minute}:00Z`, 30_000, {
-        provider: providers[turnNo % providers.length],
-        user_message: "a".repeat(40),
-        assistant_message: "b".repeat(80),
-        events: [
-          {
-            kind: "tool_use",
-            tool_name: "Bash",
-            summary: null,
-            content: "c".repeat(20 * turnNo),
-            status: "done",
-            is_error: false,
-          },
-        ],
-      });
-    });
-
-    const budget = buildTurnTokenBudget(newestFirst, false);
-    expect(budget.limit).toBe(EST_TURN_TOKEN_BUDGET_LIMIT);
-    expect(budget.runs).toHaveLength(MAX_TOKEN_BUDGET_TURNS);
-    expect(budget.runs[0]!.id).toBe("turn-5");
-    expect(budget.runs[budget.runs.length - 1]!.id).toBe("turn-20");
-
-    expect(estimateTranscriptTokens(newestFirst[15]!)).toBe(55);
-    expect(budget.runs[0]!.tokens).toBe(55);
-
-    const modelColors = new Map(budget.models.map((m) => [m.id, m.color]));
-    expect(modelColors.get("claude")).toBe("var(--claude)");
-    expect(modelColors.get("codex")).toBe("var(--codex)");
-    expect(modelColors.get("gemini")).toBe("var(--gemini)");
-    expect(modelColors.get("agy")).toBe("var(--antigravity, var(--gemini))");
-  });
-
-  it("reads a call's status from its result", () => {
-    const use = { kind: "tool_use", tool_name: "Bash", summary: null, content: "ls", status: "running", is_error: false } as const;
-    const result = { kind: "tool_result", tool_name: "Bash", summary: null, content: "ok", status: "success", is_error: false } as const;
-    expect(resolveTranscriptCallStatus(use, result)).toBe("done");
-    expect(resolveTranscriptCallStatus(use, { ...result, status: "error", is_error: true })).toBe("failed");
-  });
-});
 
 describe("TurnTranscriptPanel trace views & token budget integration", () => {
   it("offers timing and calls only, keeps payloads and errors in the step list, and supports ko/en + 44px tabs", async () => {

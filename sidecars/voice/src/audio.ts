@@ -1,0 +1,138 @@
+import type { AudioPacket, AudioReceiveStream, VoiceReceiver } from '@discordjs/voice'
+import { Decoder, Encoder } from '@evan/opus'
+import type { PlaybackEnd, VoiceEvent, VoiceFrame } from './events.ts'
+
+const silence = Buffer.from([0xf8, 0xff, 0xfe])
+
+export interface AudioLink {
+  receiver: Pick<VoiceReceiver, 'speaking' | 'subscribe'>
+  send(packet: Buffer): boolean
+  stop(): void
+  destroy(): void
+}
+
+function* encode(pcm16: Buffer) {
+  const encoder = new Encoder({ sample_rate: 48000, channels: 2 })
+  const stereo = Buffer.alloc(960 * 4)
+  for (let offset = 0; offset < pcm16.length; offset += 640) {
+    stereo.fill(0)
+    for (let i = 0; i < 320 && offset + i * 2 < pcm16.length; i++) {
+      const pos = offset + i * 2
+      const a = pcm16.readInt16LE(pos)
+      const b = pos + 2 < pcm16.length ? pcm16.readInt16LE(pos + 2) : a
+      for (let k = 0; k < 3; k++) {
+        const sample = Math.round(a + (b - a) * k / 3)
+        stereo.writeInt16LE(sample, (i * 3 + k) * 4)
+        stereo.writeInt16LE(sample, (i * 3 + k) * 4 + 2)
+      }
+    }
+    yield Buffer.from(encoder.encode(stereo))
+  }
+  for (let i = 0; i < 5; i++) yield silence
+}
+
+export function connectAudio(
+  link: AudioLink, generation: number, bots: Set<string>,
+  emit: (event: VoiceEvent) => void, stalled: () => void,
+) {
+  const { speaking } = link.receiver
+  const inputs = new Map<string, {
+    stream?: AudioReceiveStream
+    deadline: NodeJS.Timeout
+    decoded: boolean
+  }>()
+  let playback: { userId: string; timer: NodeJS.Timeout } | undefined
+
+  const watch = () => setTimeout(stalled, 6000)
+
+  function start(userId: string) {
+    if (bots.has(userId)) return
+    const input = inputs.get(userId) ?? { stream: undefined, deadline: watch(), decoded: false }
+    if (input.stream) return
+    const stream = link.receiver.subscribe(userId)
+    input.stream = stream
+    inputs.set(userId, input)
+    let decoder: Decoder | undefined
+    let ssrc: number | undefined
+    function failed() {
+      if (input.stream === stream) emit({ type: 'error', generation, stage: 'receive', fatal: false })
+    }
+    stream.on('error', failed)
+    stream.on('data', (packet: AudioPacket) => {
+      if (input.stream !== stream || !packet.payload.length || packet.payload.equals(silence)) return
+      let pcm16: Buffer
+      try {
+        if (!decoder || packet.ssrc !== ssrc) {
+          decoder = new Decoder({ sample_rate: 16000, channels: 1 })
+          ssrc = packet.ssrc
+        }
+        pcm16 = Buffer.from(decoder.decode(packet.payload))
+        if (!pcm16.length) return
+      } catch {
+        return failed()
+      }
+      input.decoded = true
+      clearTimeout(input.deadline)
+      input.deadline = watch()
+      emit({ type: 'frame', generation, userId, pcm16 })
+    })
+  }
+
+  function end(userId: string) {
+    const input = inputs.get(userId)
+    if (!input) return
+    input.stream?.destroy()
+    input.stream = undefined
+    if (!input.decoded) return
+    clearTimeout(input.deadline)
+    inputs.delete(userId)
+    emit({ type: 'speechEnd', generation, userId })
+  }
+
+  function stop(reason: PlaybackEnd = 'interrupted') {
+    if (!playback) return
+    const { userId, timer } = playback
+    playback = undefined
+    clearInterval(timer)
+    link.stop()
+    emit({ type: 'playbackStopped', generation, userId, reason })
+  }
+
+  function play({ userId, pcm16, generation: source }: VoiceFrame) {
+    if (source !== generation || playback || !pcm16.length || pcm16.length % 2) return false
+    const packets = encode(pcm16)
+    let first = true
+    const timer = setInterval(() => {
+      try {
+        const packet = packets.next()
+        if (packet.done) return stop('finished')
+        if (!link.send(packet.value)) throw new Error()
+      } catch {
+        emit({ type: 'error', generation, stage: 'send', fatal: false })
+        return stop('failed')
+      }
+      if (first) emit({ type: 'sent', generation, userId })
+      first = false
+    }, 20)
+    playback = { userId, timer }
+    return true
+  }
+
+  speaking.on('start', start)
+  speaking.on('end', end)
+  for (const userId of speaking.users.keys()) start(userId)
+  return {
+    play, stop,
+    close() {
+      speaking.off('start', start)
+      speaking.off('end', end)
+      for (const input of inputs.values()) {
+        clearTimeout(input.deadline)
+        input.stream?.destroy()
+        input.stream = undefined
+      }
+      inputs.clear()
+      stop()
+    },
+  }
+}

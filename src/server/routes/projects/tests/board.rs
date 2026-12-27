@@ -11,7 +11,7 @@ use crate::github::GitHubAdapter;
 use crate::github::sync::sync_projects_with_adapter;
 use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 
-const CARD: [&str; 16] = [
+const CARD: [&str; 17] = [
     "agent",
     "board_stage",
     "id",
@@ -20,6 +20,7 @@ const CARD: [&str; 16] = [
     "pending",
     "phases",
     "pinned_pipeline_revision",
+    "priority",
     "project_id",
     "pull_request",
     "revision",
@@ -373,6 +374,154 @@ async fn a_hold_without_a_condition_leaves_the_active_hold_in_place_pg() {
     );
     let runs = site.get("/project-runs").await["runs"].take();
     assert_eq!(runs, json!([]));
+    site.close().await;
+}
+
+async fn design_pipeline(level: &str) -> Site {
+    let site = Site::open().await;
+    site.project("code", "checked").await;
+    let mut definition = design_definition();
+    definition["stages"][0]["optional"] = json!(true);
+    let save = json!({"definition":definition,"expected_revision":1,"reason":"설계 조건"});
+    site.done("PUT", "/projects/code/pipeline", save).await;
+    site.coord().await;
+    site.add("fix").await;
+    change_level(&site, level).await;
+    site
+}
+
+async fn change_level(site: &Site, level: &str) {
+    let patch = json!({"expected_revision":site.item("fix").await["revision"],"level":level});
+    site.done("PATCH", "/projects/code/items/fix", patch).await;
+}
+
+fn design_definition() -> Value {
+    let mut definition = pipeline("checked");
+    let stages = &mut definition["stages"];
+    stages[0]["name"] = json!("설계");
+    stages[0]["level"] = json!("top");
+    stages[1]["level"] = json!("top");
+    stages[2]["name"] = json!("구현");
+    definition
+}
+
+#[tokio::test]
+async fn matching_design_reaches_implementation_after_a_level_change_pg() {
+    let site = design_pipeline("top").await;
+    let path = "/projects/code/items/fix/runs";
+    let implement = json!({"stage":"ship"});
+    site.send("POST", path, implement.clone())
+        .await
+        .refused(409, "stage_not_ready");
+    site.finish("fix", "make", json!({"status":"pending"}))
+        .await;
+    let item = site.item("fix").await;
+    change_level(&site, "small").await;
+    let design = json!({"status":"ok","outputs":{"doc":1}});
+    site.finish("fix", "make", design).await;
+    let next = site.item("fix").await;
+    assert_eq!(seqs(&next["stages"]), ["make", "ship"]);
+    assert_eq!(next["board_stage"], "ship");
+    let run = site.done("POST", path, implement).await;
+    assert_eq!(
+        run["run"]["input"]["refs"][0]["run_id"],
+        item["stages"][0]["run_id"]
+    );
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_different_level_goes_straight_to_implementation_pg() {
+    let site = design_pipeline("small").await;
+    assert_eq!(seqs(&site.item("fix").await["stages"]), ["ship"]);
+    site.finish("fix", "ship", json!({"status":"pending"}))
+        .await;
+    change_level(&site, "top").await;
+    let built = json!({"status":"ok","outputs":{"done":1}});
+    site.finish("fix", "ship", built).await;
+    let done = site.item("fix").await;
+    assert_eq!(seqs(&done["stages"]), ["ship"]);
+    assert_eq!(done["status"], "done");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_claimed_design_keeps_its_result_after_a_level_change_pg() {
+    use crate::db::projects::runs;
+
+    let site = design_pipeline("top").await;
+    let path = "/projects/code/items/fix/runs";
+    let run = site.done("POST", path, json!({"stage":"make"})).await;
+    change_level(&site, "small").await;
+    let uid = site.item("fix").await["uid"].as_str().unwrap().parse();
+    let (uid, workspaces) = (uid.unwrap(), &site.config.workspaces);
+    runs::plan(&site.pool, workspaces, uid, runs::NO_SEAT, "server")
+        .await
+        .unwrap();
+    let id = run["run"]["id"].as_str().unwrap();
+    let path = format!("/project-runs/{id}/result");
+    let report = json!({"report":{"status":"ok","outputs":{"doc":1}}});
+    let sent = site.done("POST", &path, report).await;
+    assert_eq!(sent["accepted"], true);
+    assert_eq!(sent["run"]["outcome"], "passed");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_claimed_implementation_keeps_a_later_design_out_pg() {
+    let site = design_pipeline("small").await;
+    let path = "/projects/code/items/fix/runs";
+    site.done("POST", path, json!({"stage":"ship"})).await;
+    change_level(&site, "top").await;
+    site.send("POST", path, json!({"stage":"make"}))
+        .await
+        .refused(409, "stage_not_ready");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn changing_level_does_not_answer_a_hold_pg() {
+    let site = design_pipeline("top").await;
+    let revision = site.item("fix").await["revision"].take();
+    let waiting = json!({"reason":"blocked","text":"작업을 시작해도 되는지 확인"});
+    let body = json!({"expected_item_revision":revision,"waiting":waiting});
+    site.send("PUT", "/projects/code/items/fix/waiting", body)
+        .await
+        .refused(422, "waiting_condition_required");
+    change_level(&site, "small").await;
+    let (path, implement) = ("/projects/code/items/fix/runs", json!({"stage":"ship"}));
+    site.send("POST", path, implement.clone())
+        .await
+        .refused(409, "stage_not_ready");
+    assert_eq!(site.item("fix").await["status"], "needs_decision");
+    let runs = site.get("/project-runs").await["runs"].take();
+    let id = runs[0]["id"].as_str().unwrap().parse().unwrap();
+    let workspaces = &site.config.workspaces;
+    crate::db::projects::runs::choose(&site.pool, workspaces, id, "go", None, "시험")
+        .await
+        .unwrap();
+    site.done("POST", path, implement).await;
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_pipeline_without_stage_levels_still_requires_its_original_inputs_pg() {
+    let site = Site::open().await;
+    site.project("code", "checked").await;
+    let save = json!({"definition":design_definition(),"expected_revision":1,"reason":"설계 조건"});
+    let bad = site
+        .send("PUT", "/projects/code/pipeline", save)
+        .await
+        .refused(422, "pipeline_invalid");
+    assert_eq!(bad["context"]["problems"][0]["at"], "stages.ship.needs");
+    site.coord().await;
+    site.add("fix").await;
+    let design = json!({"status":"ok","outputs":{"doc":1}});
+    site.finish("fix", "make", design).await;
+    assert_eq!(site.item("fix").await["board_stage"], "check");
+    let judged = json!({"status":"ok","measures":{"score":9}});
+    site.finish("fix", "check", judged).await;
+    assert_eq!(site.item("fix").await["board_stage"], "ship");
     site.close().await;
 }
 
@@ -1125,6 +1274,8 @@ async fn board_lists_parallel_review_and_ci_once_after_implementation_pg() {
     );
     let cards = site.pages("board_stage=review").await;
     assert_eq!(cards.len(), 1);
+    assert_eq!(item["priority"], "1");
+    assert_eq!(cards[0]["priority"], item["priority"]);
     assert_eq!(cards[0]["phases"], item["phases"]);
     assert_eq!(cards[0]["stage_entered_at"], item["stage_entered_at"]);
     assert!(site.pages("board_stage=make").await.is_empty());

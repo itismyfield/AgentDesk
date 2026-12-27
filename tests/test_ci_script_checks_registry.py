@@ -130,6 +130,7 @@ SPLIT_INVENTORY = (
     ('cargo', 'Decision ask recommendation helper tests (#8211)'),
     ('cargo', 'Remote agent mailbox sidecar contracts'),
     ('cargo', 'Tracker usage ingest adapter'),
+    ('cargo', 'Voice gateway roundtrip'),
 )
 
 
