@@ -78,7 +78,6 @@ fn e07_initial_execution_identity_is_immutable_pg() {
     let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let mut node = Node::bind(&rig, hosted::HostedState::Bound, Some(DISPATCH)).await;
         for dispatch in [Some(DISPATCH), None] {
@@ -177,7 +176,6 @@ fn e08_initial_execution_identity_is_immutable_pg() {
     let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let undispatched = "UPDATE sessions SET active_dispatch_id = $2 WHERE session_key = $1";
         let mut node = Node::bind_e08(&rig, hosted::HostedState::Bound).await;
@@ -269,7 +267,6 @@ fn agy_http_force(name: &str, kill: bool) {
     let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind_for(
             &rig,
