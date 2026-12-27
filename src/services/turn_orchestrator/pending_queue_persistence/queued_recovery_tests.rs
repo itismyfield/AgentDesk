@@ -39,7 +39,6 @@ fn cleared_unconfirmed_snapshot() -> serde_json::Value {
 #[cfg(unix)]
 #[test]
 fn settled_history_leaves_cleared_unconfirmed_recovery_idle_without_hiding_inputs() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let provider = ProviderKind::Claude;
     let dir = namespace(&provider);
     fs::create_dir_all(&dir).unwrap();
@@ -142,7 +141,6 @@ fn settled_history_leaves_cleared_unconfirmed_recovery_idle_without_hiding_input
 
 #[test]
 fn readonly_v2_quarantine_logs_once_per_state() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let provider = ProviderKind::Claude;
     let dir = namespace(&provider);
     fs::create_dir_all(&dir).unwrap();

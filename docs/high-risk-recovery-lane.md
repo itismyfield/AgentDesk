@@ -8,15 +8,15 @@
 
 | Layer | Responsibility | Primary code path | Stable command |
 | --- | --- | --- | --- |
-| `unit` | 파일 단위 직렬화/저장 규약, mailbox state | `src/services/turn_orchestrator.rs`, `src/services/tui_o/store/` | 모듈별 `cargo test --lib <module::path>` (예: `cargo test -p adk-engine --lib services::turn_orchestrator::`) |
+| `unit` | 파일 단위 직렬화/저장 규약, mailbox state | `src/services/turn_orchestrator.rs`, `src/services/tui_o/store/` | 모듈별 `cargo nextest run --lib <module::path>` (예: `cargo nextest run -p adk-engine --lib services::turn_orchestrator::`) |
 | `state-transition integration` | DB + policy engine + dispatch 상태 전이 | PostgreSQL이 필요한 lib 시험(`scripts/ci/pg_test_classifier.py`가 분류) | `just test-postgres` (lib 시험 전체를 PG 시험 서버에 대고 실행, `POSTGRES_TEST_DATABASE_URL_BASE` 필요) |
-| `failure-recovery` | restart / reconcile / outbox delivery / delayed-worker recovery 경계 | `scripts/ci/targeted-test-selectors.txt`의 `High-risk recovery` 절 | `cargo test --lib <선택자>` |
+| `failure-recovery` | restart / reconcile / outbox delivery / delayed-worker recovery 경계 | `scripts/ci/targeted-test-selectors.txt`의 `High-risk recovery` 절 | `cargo nextest run --lib <선택자>` |
 
 ## Recovery Lane Commands
 
-- recovery gate: `cargo test --lib <선택자>`
+- recovery gate: `cargo nextest run --lib <선택자>`
 - 세부 영역별 CI 선택자는 중복 목록을 두지 않고 `scripts/ci/targeted-test-selectors.txt`의 `High-risk recovery` 절을 단일 정본으로 조회한다.
-- 테스트는 모두 lib에 있다. `--bin agentdesk`로 돌리면 0개가 돌고 성공으로 끝나므로 쓰지 않는다. 실행 수가 0이면(`running 0 tests`) 통과가 아니라 실패로 본다.
+- 테스트는 모두 lib에 있다. `--bin agentdesk`로 돌리면 0개가 돌고 성공으로 끝나므로 쓰지 않는다. 실행 수가 0이면(`0 tests run`) 통과가 아니라 실패로 본다.
 
 ## P0 Coverage Inventory
 

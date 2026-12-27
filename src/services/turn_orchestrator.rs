@@ -1572,8 +1572,7 @@ mod active_turn_kind_tests {
 
     #[test]
     fn background_start_yields_to_queued_backlog() {
-        use queued_head::root_test_support::{ctx, human, root, run};
-        let _root = root();
+        use queued_head::root_test_support::{ctx, human, run};
         run(async {
             let registry = ChannelMailboxRegistry::default();
             let start = |handle: &ChannelMailboxHandle, id, kind| {
@@ -1610,8 +1609,7 @@ mod active_turn_kind_tests {
 
     #[test]
     fn background_yields_during_dequeue_to_claim_window() {
-        use queued_head::root_test_support::{ctx, human, root, run};
-        let _root = root();
+        use queued_head::root_test_support::{ctx, human, run};
         run(async {
             let channel = ChannelId::new(3_167_211);
             let handle = ChannelMailboxRegistry::default().handle(channel);
@@ -1667,8 +1665,7 @@ mod active_turn_kind_tests {
 
     #[test]
     fn queued_user_message_survives_loop_injection_preemption() {
-        use queued_head::root_test_support::{ctx, human, root, run};
-        let _root = root();
+        use queued_head::root_test_support::{ctx, human, run};
         run(async {
             let channel = ChannelId::new(3_903_100);
             let handle = ChannelMailboxRegistry::default().handle(channel);
@@ -1967,12 +1964,11 @@ mod active_turn_kind_tests {
 #[cfg(test)]
 mod no_ttl_evict_tests {
     use super::*;
-    use queued_head::root_test_support::{ctx, root};
+    use queued_head::root_test_support::ctx;
     use queued_head::v2::source_admission::{Admitted, Custody};
 
     #[test]
     fn very_old_intervention_survives_prune() {
-        let _root = root();
         let channel = ChannelId::new(4_260_101);
         let (path, namespace) = v2_queue(&ctx(), channel).unwrap();
         let mut owner = queued_head::v2::Owner::adopt(path.clone(), namespace.clone()).unwrap();
@@ -1998,7 +1994,7 @@ mod no_ttl_evict_tests {
 #[cfg(test)]
 mod enqueue_refusal_reason_tests {
     use super::*;
-    use queued_head::root_test_support::{ctx, human, root, run};
+    use queued_head::root_test_support::{ctx, human, run};
     use queued_head::v2::source_admission::{AdmitError, Admitted};
 
     fn item(channel: ChannelId, intervention: &Intervention) -> PendingQueueItem {
@@ -2040,7 +2036,6 @@ mod enqueue_refusal_reason_tests {
 
     #[test]
     fn active_turn_partial_source_id_is_stripped_and_tail_enqueued() {
-        let _root = root();
         run(async {
             let channel = ChannelId::new(4_107_001);
             let handle = start(channel, 71).await;
@@ -2096,7 +2091,6 @@ mod enqueue_refusal_reason_tests {
 
     #[test]
     fn mailbox_enqueue_refuses_active_turn_source_id() {
-        let _root = root();
         run(async {
             let channel = ChannelId::new(4_107_002);
             let handle = start(channel, 73).await;
@@ -2112,7 +2106,6 @@ mod enqueue_refusal_reason_tests {
 
     #[test]
     fn upload_bearing_interventions_are_not_deduped_by_empty_text() {
-        let _root = root();
         run(async {
             let channel = ChannelId::new(4_107_003);
             let handle = ChannelMailboxRegistry::default().handle(channel);
@@ -2424,7 +2417,6 @@ mod purge_queue_tests {
 
     #[tokio::test]
     async fn purge_queue_is_idempotent_on_empty_mailbox() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let provider = ProviderKind::Claude;
         let registry = ChannelMailboxRegistry::default();
         let channel_id = ChannelId::new(2707);
@@ -2442,7 +2434,6 @@ mod purge_queue_tests {
 
     #[tokio::test]
     async fn force_purge_clears_cancelled_active_anchor() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let provider = ProviderKind::Claude;
         let registry = ChannelMailboxRegistry::default();
         let channel_id = ChannelId::new(30290);
@@ -2470,7 +2461,6 @@ mod purge_queue_tests {
 
     #[tokio::test]
     async fn force_purge_preserves_uncancelled_active_anchor() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let provider = ProviderKind::Claude;
         let registry = ChannelMailboxRegistry::default();
         let channel_id = ChannelId::new(30291);
