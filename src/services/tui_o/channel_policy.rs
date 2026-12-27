@@ -7,6 +7,7 @@ use anyhow::{Context, Result, ensure};
 use crate::config::{AgentChannelConfig, Config, RuntimeMode};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::alarm::AlarmRouter;
+use crate::services::tui_o::ownership::execution::{OwnerPermit, ReadError, View};
 use crate::services::tui_o::shadow::tap::TuiOConfig;
 use crate::services::tui_o::writer::WriterAlarm;
 
@@ -38,7 +39,7 @@ pub struct BootChannels {
     candidates: BTreeMap<u64, Candidate>,
     foreign_stores: BTreeMap<u64, Arc<Once>>,
     store_root: Option<std::path::PathBuf>,
-    execution: Arc<Mutex<BTreeMap<u64, super::ownership::execution::View>>>,
+    execution: Arc<Mutex<BTreeMap<u64, View>>>,
     execution_install: Arc<Mutex<()>>,
     execution_read_pool: Arc<Mutex<Option<ExecutionReadPool>>>,
 }
@@ -566,12 +567,14 @@ impl BootChannels {
         pool
     }
 
-    pub fn execution(&self, channel: u64) -> Option<super::ownership::execution::View> {
+    fn executions(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, View>> {
         self.execution
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&channel)
-            .cloned()
+    }
+
+    pub fn execution(&self, channel: u64) -> Option<View> {
+        self.executions().get(&channel).cloned()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -590,39 +593,20 @@ impl BootChannels {
     pub fn install_execution(
         &self,
         channel: u64,
-        permit: Option<Result<Arc<super::ownership::execution::OwnerPermit>, String>>,
+        permit: Option<Result<Arc<OwnerPermit>, String>>,
     ) {
-        self.install_execution_view(channel, permit, false, None);
+        self.install_execution_observation(
+            channel,
+            permit.transpose().map_err(ReadError::identity),
+        );
     }
 
     pub fn install_execution_observation(
         &self,
         channel: u64,
-        result: Result<
-            Option<Arc<super::ownership::execution::OwnerPermit>>,
-            super::ownership::execution::ReadError,
-        >,
+        result: Result<Option<Arc<OwnerPermit>>, ReadError>,
     ) {
-        match result {
-            Ok(permit) => self.install_execution(channel, permit.map(Ok)),
-            Err(error) => self.install_execution_view(
-                channel,
-                Some(Err(error.reason)),
-                error.temporary,
-                error.remote_owner,
-            ),
-        }
-    }
-
-    fn install_execution_view(
-        &self,
-        channel: u64,
-        permit: Option<Result<Arc<super::ownership::execution::OwnerPermit>, String>>,
-        temporary: bool,
-        remote_owner: Option<(String, bool)>,
-    ) {
-        use super::ownership::execution::View;
-        if !matches!(&permit, Some(Ok(_)))
+        if !matches!(&result, Ok(Some(_)))
             && let Some(reported) = self.foreign_stores.get(&channel)
         {
             self.foreign_store_alarm(channel, reported);
@@ -633,23 +617,12 @@ impl BootChannels {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let old = self.execution(channel);
-        if let (Some(old), Some(Ok(new))) = (&old, &permit)
+        if let (Some(old), Ok(Some(new))) = (&old, &result)
             && let Ok(prior) = &old.permit
             && let Some(bound) = prior.refresh_binding(new)
         {
-            self.execution
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(
-                    channel,
-                    View {
-                        permit: Ok(bound),
-                        candidate: old.candidate.clone(),
-                        retained: None,
-                        temporary: false,
-                        remote_owner: None,
-                    },
-                );
+            self.executions()
+                .insert(channel, View::active(bound, old.candidate.clone()));
             return;
         }
         if let Some(old) = old
@@ -657,20 +630,13 @@ impl BootChannels {
         {
             old.gate().close();
         }
-        let view = match permit {
-            None => {
-                self.execution
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&channel);
+        let view = match result {
+            Ok(None) => {
+                self.executions().remove(&channel);
                 return;
             }
-            Some(Err(reason)) => View {
-                temporary,
-                remote_owner,
-                ..View::held(reason)
-            },
-            Some(Ok(permit)) => {
+            Err(error) => View::held(error, None),
+            Ok(Some(permit)) => {
                 let candidate = match self.execution_child(channel) {
                     Some(Ok(child)) => child.candidate,
                     _ => {
@@ -680,41 +646,24 @@ impl BootChannels {
                         self.seed_candidate(channel, state)
                     }
                 };
-                View {
-                    permit: Ok(permit),
-                    candidate,
-                    retained: None,
-                    temporary: false,
-                    remote_owner: None,
-                }
+                View::active(permit, candidate)
             }
         };
-        self.execution
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(channel, view);
+        self.executions().insert(channel, view);
     }
 
     pub fn suspend_execution(&self, channel: u64, reason: String, temporary: bool) {
-        self.suspend_execution_view(channel, reason, temporary, None);
+        self.suspend_execution_observation(
+            channel,
+            ReadError {
+                reason,
+                temporary,
+                remote_owner: None,
+            },
+        );
     }
 
-    pub fn suspend_execution_observation(
-        &self,
-        channel: u64,
-        error: super::ownership::execution::ReadError,
-    ) {
-        self.suspend_execution_view(channel, error.reason, error.temporary, error.remote_owner);
-    }
-
-    fn suspend_execution_view(
-        &self,
-        channel: u64,
-        reason: String,
-        temporary: bool,
-        remote_owner: Option<(String, bool)>,
-    ) {
-        use super::ownership::execution::View;
+    pub fn suspend_execution_observation(&self, channel: u64, error: ReadError) {
         let _install = self
             .execution_install
             .lock()
@@ -722,36 +671,18 @@ impl BootChannels {
         let old = self.execution(channel);
         let prior = old.as_ref().and_then(View::verified);
         if let Some(prior) = &prior {
-            if temporary {
+            if error.temporary {
                 prior.gate().uncertain();
             } else {
                 prior.gate().close();
             }
         }
-        let candidate = old
-            .map(|view| view.candidate)
-            .unwrap_or_else(|| View::held(reason.clone()).candidate);
-        self.execution
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                channel,
-                View {
-                    permit: Err(reason),
-                    candidate,
-                    retained: prior.filter(|_| temporary),
-                    temporary,
-                    remote_owner,
-                },
-            );
+        let mut view = View::held(error, old.map(|view| view.candidate));
+        view.retained = prior.filter(|_| view.temporary);
+        self.executions().insert(channel, view);
     }
 
-    pub fn resume_execution(
-        &self,
-        channel: u64,
-        next: Option<&Arc<super::ownership::execution::OwnerPermit>>,
-    ) -> bool {
-        use super::ownership::execution::View;
+    pub fn resume_execution(&self, channel: u64, next: Option<&Arc<OwnerPermit>>) -> bool {
         let _install = self
             .execution_install
             .lock()
@@ -763,10 +694,7 @@ impl BootChannels {
             if old.verified().is_some() {
                 return false;
             }
-            self.execution
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&channel);
+            self.executions().remove(&channel);
             return true;
         };
         let Some(prior) = old.verified() else {
@@ -778,19 +706,8 @@ impl BootChannels {
         if restored.gate().current().epoch().is_none() && restored.gate().reacquired().is_none() {
             return false;
         }
-        self.execution
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                channel,
-                View {
-                    permit: Ok(restored),
-                    candidate: old.candidate,
-                    retained: None,
-                    temporary: false,
-                    remote_owner: None,
-                },
-            );
+        self.executions()
+            .insert(channel, View::active(restored, old.candidate));
         true
     }
 
