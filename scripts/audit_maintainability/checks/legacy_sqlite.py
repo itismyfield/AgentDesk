@@ -1,10 +1,4 @@
-"""Check: legacy SQLite references after the Postgres cutover.
-
-After the Postgres migration the only legitimate SQLite mentions live in
-``src/cli/migrate/`` (one-shot importers) and ``compat/``. References to
-``rusqlite``/``Sqlite`` types or ``.sqlite`` filename literals elsewhere are
-either stale comments or genuine legacy paths to remove.
-"""
+"""Check: legacy SQLite references after the Postgres cutover."""
 
 from __future__ import annotations
 
@@ -21,12 +15,6 @@ from ..common import (
     strip_rust_comments,
 )
 from . import CheckSpec
-
-ALLOWED_PARENTS = (
-    "src/cli/migrate",
-    "src/compat",
-    "src/db/legacy_sqlite",
-)
 
 PATTERN = re.compile(
     r"\brusqlite\b"
@@ -47,8 +35,6 @@ def _run(allowlist: set[str]) -> Iterable[Finding]:
     findings: list[Finding] = []
     for path in production_rust_files():
         rel = rel_posix(path)
-        if any(rel.startswith(parent) for parent in ALLOWED_PARENTS):
-            continue
         source = read_text(path)
         if not any(marker in source for marker in CANDIDATE_MARKERS):
             continue
@@ -90,9 +76,8 @@ CHECK = CheckSpec(
     key="legacy_sqlite_refs",
     title="Legacy SQLite references",
     description=(
-        "rusqlite / Sqlite* / .sqlite references outside cli/migrate, compat, "
-        "and db/legacy_sqlite, plus sqlite3 / agentdesk.sqlite in operational "
-        "shell scripts. Surfaces fossils after the Postgres cutover."
+        "rusqlite / Sqlite* / .sqlite references in production Rust, plus "
+        "sqlite3 / agentdesk.sqlite in operational shell scripts. Surfaces fossils after the Postgres cutover."
     ),
     hard_gate=True,
     runner=_run,
