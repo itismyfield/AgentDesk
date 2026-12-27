@@ -188,7 +188,7 @@ if scripted:
     executable = pathlib.Path(sys.argv[0]).resolve()
     assert executable == ROOT / "bin" / PROVIDER
     append(CASE / "provider-starts.jsonl", {"pid": os.getpid(), "script": str(executable),
-        "at": stamp(), "nonce": nonce})
+        "at": stamp(), "nonce": nonce, "ppid": os.getppid()})
     args = sys.argv[1:]
     if PROVIDER == "codex":
         import tomllib
