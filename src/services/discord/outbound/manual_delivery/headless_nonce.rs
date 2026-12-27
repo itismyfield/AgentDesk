@@ -11,32 +11,17 @@ pub(super) fn headless_delivery_nonce(
     source: &str,
     delivery_id: ManualOutboundDeliveryId<'_>,
 ) -> Option<String> {
-    resolve_headless_delivery_nonce(enabled, source, delivery_id)
-        .or_else(|| super::routine_incident_nonce::nonce(enabled, source, delivery_id))
+    if enabled && let Some(row_id) = durable_headless_outbox_row_id(source, delivery_id) {
+        return Some(outbound_fingerprint(&[
+            "headless-message-outbox-delivery",
+            &row_id.to_string(),
+        ]));
+    }
+    super::routine_incident_nonce::nonce(enabled, source, delivery_id)
 }
 
 pub(super) fn headless_discord_nonce_enabled(authorized_outbox_path: bool) -> bool {
-    resolve_rollout_enabled(
-        authorized_outbox_path,
-        crate::utils::env_flag(HEADLESS_DISCORD_NONCE_FLAG, false),
-    )
-}
-
-fn resolve_rollout_enabled(authorized_outbox_path: bool, rollout_flag_enabled: bool) -> bool {
-    authorized_outbox_path && rollout_flag_enabled
-}
-
-pub(super) fn resolve_headless_delivery_nonce(
-    enabled: bool,
-    source: &str,
-    delivery_id: ManualOutboundDeliveryId<'_>,
-) -> Option<String> {
-    enabled.then_some(())?;
-    let row_id = durable_headless_outbox_row_id(source, delivery_id)?;
-    Some(outbound_fingerprint(&[
-        "headless-message-outbox-delivery",
-        &row_id.to_string(),
-    ]))
+    crate::utils::env_flag(HEADLESS_DISCORD_NONCE_FLAG, false) && authorized_outbox_path
 }
 
 pub(super) fn image_delivery_nonce(
@@ -51,7 +36,7 @@ pub(super) fn image_delivery_nonce(
 }
 
 #[cfg(test)]
-fn resolve_opt_in_flag(raw: Option<&str>) -> bool {
+fn resolve_opt_in_flag(raw: Option<&str>, authorized: bool) -> bool {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let _restore = crate::config::TestEnvVarGuard::capture_after_shared_test_env_lock(
         HEADLESS_DISCORD_NONCE_FLAG,
@@ -60,7 +45,7 @@ fn resolve_opt_in_flag(raw: Option<&str>) -> bool {
         Some(raw) => unsafe { std::env::set_var(HEADLESS_DISCORD_NONCE_FLAG, raw) },
         None => unsafe { std::env::remove_var(HEADLESS_DISCORD_NONCE_FLAG) },
     }
-    headless_discord_nonce_enabled(true)
+    headless_discord_nonce_enabled(authorized)
 }
 
 fn durable_headless_outbox_row_id(
@@ -109,14 +94,12 @@ mod tests {
 
     #[test]
     fn flag_is_compiled_default_off_and_only_explicitly_enabled() {
-        assert!(!resolve_opt_in_flag(None));
-        assert!(!resolve_opt_in_flag(Some("0")));
-        assert!(!resolve_opt_in_flag(Some("false")));
-        assert!(resolve_opt_in_flag(Some("1")));
-        assert!(resolve_opt_in_flag(Some(" TRUE ")));
-        assert!(!resolve_rollout_enabled(false, true));
-        assert!(!resolve_rollout_enabled(true, false));
-        assert!(resolve_rollout_enabled(true, true));
+        assert!(!resolve_opt_in_flag(None, true));
+        assert!(!resolve_opt_in_flag(Some("0"), true));
+        assert!(!resolve_opt_in_flag(Some("false"), true));
+        assert!(resolve_opt_in_flag(Some("1"), true));
+        assert!(resolve_opt_in_flag(Some(" TRUE "), true));
+        assert!(!resolve_opt_in_flag(Some("1"), false));
     }
 
     #[test]
@@ -125,20 +108,20 @@ mod tests {
             "message_outbox:headless_turn:terminal:session-a",
             "message_outbox:41:deliver",
         );
-        assert!(resolve_headless_delivery_nonce(true, "headless_turn", complete).is_some());
+        assert!(headless_delivery_nonce(true, "headless_turn", complete).is_some());
         let other = delivery_id("message_outbox:system:other", "message_outbox:41:deliver");
         assert!(image_delivery_nonce("headless_turn", other).is_none());
         assert!(image_delivery_nonce("system", other).is_none());
         assert_eq!(
-            resolve_headless_delivery_nonce(false, "headless_turn", complete),
+            headless_delivery_nonce(false, "headless_turn", complete),
             None
         );
         assert_eq!(
-            resolve_headless_delivery_nonce(true, "lifecycle_notifier", complete),
+            headless_delivery_nonce(true, "lifecycle_notifier", complete),
             None
         );
         assert_eq!(
-            resolve_headless_delivery_nonce(
+            headless_delivery_nonce(
                 true,
                 "headless_turn",
                 delivery_id("manual:headless_turn", "message_outbox:41:deliver"),
