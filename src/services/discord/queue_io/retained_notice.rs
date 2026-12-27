@@ -127,17 +127,6 @@ pub async fn enqueue(
     enqueue_notice(pool, provider, channel, &body, reason_code, &key).await
 }
 
-pub async fn input_hold(
-    pool: &sqlx::PgPool,
-    provider: &str,
-    channel: u64,
-    (nonce, hold): (&str, &str),
-) -> Result<i64, String> {
-    let key = format!("input-hold:{nonce}:{hold}");
-    let body = "⚠️ 앞선 입력의 전달 기록을 확인하지 못해 미전달로 처리했습니다. 자동으로 다시 보내지 않습니다. 다음 입력은 계속 처리합니다. 필요하면 앞선 내용을 새 메시지로 보내 주세요.";
-    enqueue_notice(pool, provider, channel, body, "input.hold", &key).await
-}
-
 #[cfg(unix)]
 pub async fn provider_exit(
     pool: &sqlx::PgPool,

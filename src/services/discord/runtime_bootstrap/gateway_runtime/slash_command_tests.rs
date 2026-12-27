@@ -670,7 +670,7 @@ fn slow_session_discovery_returns_partial_results_before_the_shared_deadline_pg(
 
 #[cfg(unix)]
 #[test]
-fn registered_resume_autocomplete_finds_nameless_herdr_channel_by_row_identity_pg() {
+fn registered_resume_autocomplete_finds_nameless_hosted_channel_by_row_identity_pg() {
     isolated(session_catalog_fixture(Network::default(), false, true));
 }
 
@@ -1029,7 +1029,6 @@ fn effort_fixture(work: impl std::future::Future<Output = ()>) {
             Some(&local),
             &[(discord_mock::CHANNEL_ID, &local)],
         );
-        let _codex = crate::services::turn_host::force_codex_switch_for_test(Some(true));
         let levels = |count: usize| -> Vec<Value> {
             let listed = EFFORT_LEVELS[..count].iter();
             listed.map(|effort| json!({"effort": effort})).collect()
@@ -1290,11 +1289,11 @@ fn record_agy_models(channel: u64, opening: &str, families: &[&str], ids: &[&str
     owner.provider = "antigravity".into();
     let plan = crate::services::agy_acp::plan::RecordedStdio {
         logical_channel: channel,
-        endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
+        endpoint: crate::services::hosted_launch::HostedLaunchEndpoint {
             execution_node: owner.owner_node.clone(),
             config_key: "test".into(),
-            socket_addr: "/tmp/herdr-test.sock".into(),
-            herdr_session: "test".into(),
+            socket_addr: "/tmp/hosted-test.sock".into(),
+            session_name: "test".into(),
         },
         owner,
         identity: SessionIdentityKind::DiscordChannel,

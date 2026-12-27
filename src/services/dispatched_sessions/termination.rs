@@ -31,20 +31,20 @@ pub(super) struct ForceKillTermination {
 type AuditOutcome = Option<&'static str>;
 
 #[cfg(unix)]
-async fn herdr_reply<R: CancelRegistry + 'static>(
+async fn hosted_reply<R: CancelRegistry + 'static>(
     state: &AppState<R>,
     prepared: &Prepared<'_>,
     reason: &str,
 ) -> Option<(Reply, AuditOutcome)> {
-    use super::herdr_kill::{HERDR_TERMINATE, HerdrKill, herdr_force_kill};
-    let request = HerdrKill {
+    use super::hosted_kill::{HOSTED_TERMINATE, HostedKill, hosted_force_kill};
+    let request = HostedKill {
         hosted: prepared.hosted.as_ref(),
         requested_key: prepared.requested_key,
         provider: prepared.provider.as_ref(),
         channel_id: prepared.runtime_channel_id.as_deref(),
         pool: prepared.pool,
     };
-    let outcome = herdr_force_kill(state, request, reason).await?;
+    let outcome = hosted_force_kill(state, request, reason).await?;
     let audited = match outcome.result {
         "disabled" | "refused" | "gate_refused" | "not_sent" | "confirmation_required" => None,
         result => Some(result),
@@ -69,7 +69,7 @@ async fn herdr_reply<R: CancelRegistry + 'static>(
                 ok: true,
                 tmux_killed: false,
                 inflight_cleared: outcome.inflight_cleared,
-                lifecycle_path: HERDR_TERMINATE,
+                lifecycle_path: HOSTED_TERMINATE,
                 queued_remaining: outcome.queued_remaining,
                 queue_preserved: Some(true),
                 termination: Some(termination),
@@ -164,7 +164,7 @@ async fn execute_local<R: CancelRegistry + 'static>(
     reason: &str,
 ) -> (Reply, AuditOutcome) {
     #[cfg(unix)]
-    if let Some(reply) = herdr_reply(state, &prepared, reason).await {
+    if let Some(reply) = hosted_reply(state, &prepared, reason).await {
         return reply;
     }
     force_kill_process(state, prepared, reason).await
@@ -304,7 +304,7 @@ async fn force_kill_process<R: CancelRegistry>(
         return refused(None);
     }
     #[cfg(all(any(test, feature = "test-support"), unix))]
-    super::herdr_probe_tests::run_before_selection_probe().await;
+    super::hosted_probe_tests::run_before_selection_probe().await;
     let Some(lock) = execution.lock(pool, None).await else {
         return (changed(), None);
     };
