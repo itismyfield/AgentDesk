@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::super::herdr_core::HerdrCoreHost;
+use super::super::herdr_core::HcHost;
 use super::super::model::{CreateSpec, HostKind, HostSessionRef};
 use super::super::rex::RexHost;
 use super::super::session_temp_path;
@@ -742,7 +742,7 @@ impl FakeCore {
     pub fn host(&self) -> Arc<dyn InteractiveSessionHost> {
         match self.kind {
             HostKind::Rex => Arc::new(RexHost::new(self.rex_binary(), self.socket())),
-            _ => Arc::new(HerdrCoreHost::new(self.socket(), |at| {
+            _ => Arc::new(HcHost::new(self.socket(), |at| {
                 super::core_binary("hc", at)
             })),
         }

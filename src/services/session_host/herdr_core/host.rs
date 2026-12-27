@@ -20,7 +20,7 @@ use crate::services::session_host::traits::{
 use crate::services::session_host::host_action_gate::CORE_MUTATION_WAIT as MUTATION_WAIT;
 const OPERATION_LABEL: &str = "adk_op";
 
-pub struct HerdrCoreHost {
+pub struct HcHost {
     socket: CoreSocket,
 }
 
@@ -29,7 +29,7 @@ fn created(record: &Value) -> Option<CreatedSession> {
     Some(CreatedSession { handle })
 }
 
-impl HerdrCoreHost {
+impl HcHost {
     pub fn new(at: PathBuf, hc: fn(&Path) -> Option<PathBuf>) -> Self {
         Self {
             socket: CoreSocket { at, hc },
@@ -59,7 +59,7 @@ impl HerdrCoreHost {
     }
 }
 
-impl InteractiveSessionHost for HerdrCoreHost {
+impl InteractiveSessionHost for HcHost {
     fn kind(&self) -> HostKind {
         HostKind::HerdrCore
     }

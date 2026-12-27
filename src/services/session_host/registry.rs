@@ -18,7 +18,7 @@ use super::traits::{Captured, InteractiveSessionHost};
 #[cfg(unix)]
 use super::{
     HostedEndpointId, HostedExecutionReader, HostedPaneEvidence, HostedPaneReading, ServerWitness,
-    herdr_core::HerdrCoreHost, rex::RexHost, traits::ServerProbe,
+    herdr_core::HcHost, rex::RexHost, traits::ServerProbe,
 };
 use super::{HostedGateRefusal, PaneProvider, PaneReading, TerminationFence};
 use crate::config::session_hosts::boot::{ChannelEndpoint, local_node};
@@ -101,7 +101,7 @@ const HOSTS: &[Registered] = &[
         #[cfg(unix)]
         open: |socket| {
             let hc = |at: &Path| core_binary("hc", at);
-            Ok(Some(Box::new(HerdrCoreHost::new(socket.into(), hc))))
+            Ok(Some(Box::new(HcHost::new(socket.into(), hc))))
         },
         codex_args: &["-c", "tui.animations=false"],
         list_args: &["ls"],
