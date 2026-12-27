@@ -243,6 +243,45 @@ async fn first_assignment_admits_a_session_already_on_that_core() {
 }
 
 #[tokio::test]
+async fn a_live_channel_does_not_block_other_default_assignments() {
+    let mut candidate = fixture();
+    let hc = &mut candidate.config.herdr_core;
+    hc.default_endpoint = hc.channels.remove("41");
+    candidate
+        .cores
+        .insert(42, candidate.cores[&CHANNEL].clone());
+    let mut empty = fixture();
+    empty.cores.clear();
+    empty.config.herdr_core.channels.clear();
+    for old in [empty, on_core("rex")] {
+        let mut live = located(HostedState::Bound);
+        let HostedRecord::Known(record) = &mut live else {
+            unreachable!()
+        };
+        record.location.as_mut().unwrap().host = "rex".into();
+        let store = Store::new(Some(old.clone()));
+        let rows = Rows::new(vec![row(live)]);
+        let selected = select(candidate.clone(), &store, &rows, false)
+            .await
+            .into_hosts();
+        assert_eq!(selected.migration().unwrap().channels, [CHANNEL]);
+        assert_eq!(selected.core_endpoint(CHANNEL), old.core_endpoint(CHANNEL));
+        assert_eq!(selected.core_endpoint(42), candidate.core_endpoint(42));
+        let saved = store.saved.borrow()[0].clone().into_hosts().unwrap();
+        assert_eq!(saved, *selected);
+        let retry = select(
+            candidate.clone(),
+            &Store::new(Some(saved)),
+            &Rows::new(vec![]),
+            false,
+        )
+        .await
+        .into_hosts();
+        assert_eq!(*retry, candidate);
+    }
+}
+
+#[tokio::test]
 async fn migration_to_from_and_between_session_cores_waits_for_the_live_execution() {
     let (hc, rex) = (fixture(), on_core("rex"));
     assert_eq!(Projection::of(&hc).into_hosts().unwrap(), hc);

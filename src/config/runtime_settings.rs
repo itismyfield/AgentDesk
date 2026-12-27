@@ -33,16 +33,35 @@ pub struct RuntimeSettingsConfig {
     pub herdr_turn_enabled: (),
     #[serde(skip_serializing, deserialize_with = "ignore_retired")]
     pub herdr_codex_turn_enabled: (),
-    #[serde(skip_serializing, deserialize_with = "ignore_retired")]
-    pub herdr_cancel_enabled: (),
-    #[serde(skip_serializing, deserialize_with = "ignore_retired")]
-    pub herdr_terminate_enabled: (),
+    #[serde(skip_serializing)]
+    pub herdr_cancel_enabled: Option<bool>,
+    #[serde(skip_serializing)]
+    pub herdr_terminate_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_cancel_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_terminate_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub reset_overrides_on_restart: bool,
+}
+
+pub(super) fn read<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<RuntimeSettingsConfig, D::Error> {
+    let mut r = RuntimeSettingsConfig::deserialize(input)?;
+    let veto = |old: &mut Option<bool>| {
+        if old.is_some() {
+            warn_retired();
+        }
+        old.take().filter(|enabled| !enabled)
+    };
+    r.session_cancel_enabled = r
+        .session_cancel_enabled
+        .or(veto(&mut r.herdr_cancel_enabled));
+    r.session_terminate_enabled = r
+        .session_terminate_enabled
+        .or(veto(&mut r.herdr_terminate_enabled));
+    Ok(r)
 }
 
 impl RuntimeSettingsConfig {

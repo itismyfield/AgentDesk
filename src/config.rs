@@ -6,12 +6,16 @@ use std::path::{Path, PathBuf};
 
 fn ignore_retired<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(), D::Error> {
     <serde::de::IgnoredAny as serde::Deserialize>::deserialize(input)?;
+    warn_retired();
+    Ok(())
+}
+
+fn warn_retired() {
     static NOTICE: std::sync::Once = std::sync::Once::new();
     if tracing::enabled!(tracing::Level::WARN) {
         NOTICE
-            .call_once(|| tracing::warn!("Ignoring retired terminal settings. Select hc or rex."));
+            .call_once(|| tracing::warn!("Retired terminal settings found. Use session settings."));
     }
-    Ok(())
 }
 
 pub mod decision_gate;
@@ -147,7 +151,11 @@ pub struct Config {
     pub cluster: ClusterConfig,
     #[serde(default, skip_serializing_if = "is_default")]
     pub kanban: KanbanConfig,
-    #[serde(default, skip_serializing_if = "is_default")]
+    #[serde(
+        default,
+        deserialize_with = "runtime_settings::read",
+        skip_serializing_if = "is_default"
+    )]
     pub runtime: RuntimeSettingsConfig,
     #[serde(default, skip_serializing_if = "is_default")]
     pub routines: RoutinesConfig,

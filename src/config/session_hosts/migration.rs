@@ -173,6 +173,46 @@ fn runs_on(row: &MigrationRow, moved: &[ChannelEndpoint]) -> bool {
     })
 }
 
+fn unblocked_assignments(
+    approved: &BootSessionHosts,
+    candidate: &BootSessionHosts,
+    blocking: &[&MigrationRow],
+    held: &BTreeSet<u64>,
+    moved: &[ChannelEndpoint],
+) -> BootSessionHosts {
+    let mut partial = candidate.clone();
+    partial.local_node = approved.local_node.clone();
+    for old in moved {
+        if !blocking.iter().any(|row| {
+            approved.cores.get(&row.channel) == Some(old) || runs_on(row, std::slice::from_ref(old))
+        }) {
+            continue;
+        }
+        let section = partial.config.core_mut(old.host).unwrap();
+        section
+            .endpoints
+            .retain(|_, e| e.execution_node.trim() != old.execution_node);
+        section.endpoints.insert(
+            old.key.clone(),
+            super::CoreConfig {
+                execution_node: old.execution_node.clone(),
+                socket_path: old.socket_path.clone(),
+            },
+        );
+    }
+    let available: Vec<_> = partial.config.core_endpoints().collect();
+    partial
+        .cores
+        .retain(|id, core| !held.contains(id) && available.contains(core));
+    for (id, old) in &approved.cores {
+        if available.contains(old) {
+            partial.cores.entry(*id).or_insert_with(|| old.clone());
+        }
+    }
+    partial.config = Projection::of(&partial).hosts;
+    partial
+}
+
 fn blocks(row: &MigrationRow) -> bool {
     match &row.record {
         HostedRecord::Legacy => false,
@@ -241,7 +281,7 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
             Loaded::Known(approved, warning) => (approved, warning),
         };
     let unchanged = Projection::of(&approved) == Projection::of(&candidate);
-    let mut changes = if unchanged {
+    let changes = if unchanged {
         BTreeSet::new()
     } else {
         affected(&approved, &candidate)
@@ -251,7 +291,7 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
     } else {
         approved.clone()
     };
-    let selection = HostsBootSelection::new(applied, &candidate);
+    let mut selection = HostsBootSelection::new(applied, &candidate);
     let recovering = warning == Some("approval_snapshot_not_durable");
     if let Some(reason) = warning.filter(|_| !recovering) {
         return selection.diagnose(reason, &changes, vec![]);
@@ -267,6 +307,7 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
         );
     }
     let moved = moved_cores(&approved, &candidate);
+    let mut next = candidate;
     if !changes.is_empty() || !moved.is_empty() {
         if !rows.available() {
             return selection.diagnose(
@@ -288,7 +329,7 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
         let needs_move = |row: &MigrationRow| {
             let id = &row.channel;
             if !approved.cores.contains_key(id)
-                && let Some(core) = candidate.cores.get(id)
+                && let Some(core) = next.cores.get(id)
                 && let HostedRecord::Known(record) = &row.record
                 && let Some(at) = &record.location
             {
@@ -304,14 +345,19 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
             let blockers = (blocking.iter())
                 .map(|row| format!("channel {} row {}", row.channel, row.id))
                 .collect();
-            changes.extend(blocking.iter().map(|row| row.channel));
-            return selection.diagnose("session_hosts_migration_refused", &changes, blockers);
+            let held = blocking.iter().map(|row| row.channel).collect();
+            next = unblocked_assignments(&approved, &next, &blocking, &held, &moved);
+            selection = selection.diagnose("session_hosts_migration_refused", &held, blockers);
+            if next.cores == approved.cores {
+                return selection;
+            }
         }
     }
-    if let Err(error) = store.save(&candidate) {
+    if let Err(error) = store.save(&next) {
         return selection.diagnose("approval_snapshot_not_durable", &changes, vec![error]);
     }
-    HostsBootSelection::new(candidate.clone(), &candidate)
+    selection.hosts = next;
+    selection
 }
 
 #[cfg(all(test, unix))]
