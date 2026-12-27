@@ -114,7 +114,7 @@ mod merge_tests {
                 "head_injection":{
                     "identity":identity,"original":original,"phase":"may_have_sent",
                     "attempt":{"nonce":"input-attempt","provider":"claude",
-                        "target":{"host":"herdr","owner":"owner","root":"/tmp","execution_nonce":"execution"},
+                        "target":{"host":"herdr_core","owner":"owner","root":"/tmp","execution_nonce":"execution"},
                         "source":{"kind":"pre_source"}},
                     "payload":{"frame":"possibly sent","digest":"fixture",
                         "attribution":{"native_intent":{"Primary":{

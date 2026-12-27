@@ -2,8 +2,6 @@ use super::host_input;
 pub use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
 pub use crate::services::tui_input::prompt_plan::{TuiInputAction, plan_prompt_submit};
 
-#[cfg(unix)]
-pub mod compact;
 mod composer_lock;
 pub mod submission;
 pub(crate) use composer_lock::with_composer_mutation_lock;

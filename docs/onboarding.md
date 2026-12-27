@@ -3,7 +3,7 @@
 서버가 꺼져 있어도 `agentdesk onboarding`으로 현재 단계와 필요한 필드를 확인할 수 있다. `field`와 `action`부터 읽는다. 종료 코드 2는 입력 오류, 1은 검사·저장 실패, 3은 승인이나 외부 작업 대기다. 0은 설정 저장과 서비스 응답을 확인했다는 뜻이다.
 
 1. https://discord.com/developers/applications 에서 프로바이더 봇과 커맨드 봇을 만들고 서버에 초대한다. 각 봇의 Message Content Intent를 켠다. 두 봇에 채널 보기·기록 읽기·메시지 보내기, 새 채널을 만들 커맨드 봇에 채널 관리 권한을 준다.
-2. PostgreSQL 데이터베이스와 사용자를 준비하고 입력한 위치를 검사하도록 설정 셸에서 DATABASE_URL을 해제한다. Claude는 `claude auth login`, Codex는 `codex login`, agy는 `agy login`으로 직접 로그인한다. 사용할 수 있는 터미널 엔진이 여러 개라면 `draft.engine`에 표시된 이름을 넣는다. 설치는 승인한 항목만 별도 요청으로 보낸다. 예를 들어 `{"install":"hc"}`로 설치하고 상태를 다시 읽는다. 권유 프로그램은 건너뛸 수 있다. OS 권한은 직접 허용한다.
+2. PostgreSQL 데이터베이스와 사용자를 준비하고 입력한 위치를 검사하도록 설정 셸에서 DATABASE_URL을 해제한다. Claude는 `claude auth login`, Codex는 `codex login`, agy는 `agy login`으로 직접 로그인한다. 처음에는 고정된 기본 엔진이 없다. hc와 rex 중 하나만 응답하면 그 엔진을 선택한다. 둘 다 응답하면 hc가 먼저 표시된다. 이때 `draft.engine`에 표시된 이름을 넣는다. 설치는 승인한 항목만 별도 요청으로 보낸다. 예를 들어 `{"install":"hc"}`로 설치하고 상태를 다시 읽는다. hc는 macOS와 Linux에서 설치 스크립트를 실행한다. rex는 macOS에서 앱을 내려받고 Linux에서는 사용자 계정에 설치한다. 권유 프로그램은 건너뛸 수 있다. OS 권한은 직접 허용한다.
 3. 입력은 `agentdesk onboarding --input -`의 표준 입력 또는 Unix에서 본인 소유인 일반 파일로만 받는다. 파일은 만들기 전 `umask 077`을 설정하고 권한을 0600으로 맞춘다. `agentdesk onboarding --input ./setup.json`으로 검사한다. 토큰과 비밀번호를 인자, 로그, 대화에 쓰지 않는다. Windows에서는 표준 입력을 쓴다. 아래의 빈 비밀 칸과 예시 ID를 교체한다.
 
 ```json

@@ -182,11 +182,11 @@ pub fn jsonl_ready_for_input(
 }
 
 pub fn observe_claude_jsonl_turn_state(path: &Path) -> TuiTurnState {
-    crate::services::claude::herdr_unanswered_stop::or_idle(path, claude_meta::observe)
+    crate::services::claude::hosted_unanswered_stop::or_idle(path, claude_meta::observe)
 }
 
 pub fn observe_claude_jsonl_running_turn_state(path: &Path) -> TuiTurnState {
-    crate::services::claude::herdr_unanswered_stop::or_idle(path, claude_meta::observe_running)
+    crate::services::claude::hosted_unanswered_stop::or_idle(path, claude_meta::observe_running)
 }
 
 pub fn observe_codex_jsonl_turn_state(path: &Path) -> TuiTurnState {

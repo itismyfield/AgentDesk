@@ -1,10 +1,10 @@
-use crate::services::discord::commands::control::clear_teardown::record_herdr_clear;
+use crate::services::discord::commands::control::clear_teardown::record_hosted_clear;
 use crate::services::discord::host_defer_gate::host_decision_of;
 use std::sync::Arc;
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::domain::provider::ProviderKind;
-use crate::services::codex_tui::execution_end::herdr as codex_end;
+use crate::services::codex_tui::execution_end::hosted as codex_end;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptPhase, Attribution, ChannelStore, ClearAck, ClearEpisode, ClearEvent, ClearFence,
     ClearHostResult, ClearHostTarget, ClearProgress, ClearTargets, Control, SelectorExpectation,
@@ -215,7 +215,7 @@ pub(super) async fn commit_verified_clear_host(
         (discarded, superseded, deferred, ended)
     };
     if let Some(execution) = ended {
-        record_herdr_clear(channel.get(), &execution);
+        record_hosted_clear(channel.get(), &execution);
         if let Err(error) = codex_end::record_clear(channel.get(), &execution) {
             warn!(channel_id = channel.get(), %error, "codex clear retirement evidence unavailable");
         }
@@ -307,7 +307,7 @@ pub(in super::super) async fn settle(
     idle_only: bool,
 ) -> Result<ClearProgress, String> {
     let provider = &shared.provider;
-    let boot = crate::services::herdr_launch::clear_epoch::begin_clear(
+    let boot = crate::services::hosted_launch::clear_epoch::begin_clear(
         provider.as_str(),
         &shared.token_hash,
         channel.get(),
@@ -487,7 +487,7 @@ pub(in super::super) async fn settle(
                 != crate::db::dispatched_sessions::hosted_execution::HostedState::Retired
         }) && !crate::services::session_host::operation_policy::terminate_enabled()
         {
-            return Err("native clear requires Herdr termination permission".into());
+            return Err("native clear requires session termination permission".into());
         }
         drop(state);
         #[cfg(test)]
@@ -656,8 +656,8 @@ pub(in super::super) async fn settle(
         drop(transition);
     } else if let Some(host) = fence.host {
         drop(transition);
-        use adk_discord::services::discord::herdr_terminate::{
-            OperatorTerminate, TerminationResult, terminate_explicit_herdr,
+        use adk_discord::services::discord::session_termination::{
+            OperatorTerminate, TerminationResult, terminate_explicit_session,
         };
 
         let request = OperatorTerminate {
@@ -666,7 +666,7 @@ pub(in super::super) async fn settle(
         }
         .after_retire(|_| async { TerminationResult::Retired })
         .for_clear();
-        match terminate_explicit_herdr(request, shared.clone(), pool).await {
+        match terminate_explicit_session(request, shared.clone(), pool).await {
             TerminationResult::Retired => {}
             result => return Err(result.outcome().1),
         }

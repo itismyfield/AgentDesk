@@ -178,7 +178,7 @@ impl<C> ChannelOwners<C> {
     }
 
     pub async fn restore_detached(&self, pool: &sqlx::PgPool) {
-        use crate::services::herdr_launch::runtime_marker::{Release, release};
+        use crate::services::hosted_launch::runtime_marker::{Release, release};
         let Some((provider, token_hash)) = self.root.namespace().split_once('/') else {
             return;
         };
