@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOwner};
+use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOwner, HostedState};
 use tokio::sync::watch;
 
 pub static CHOICE_WINDOWS: LazyLock<watch::Sender<HashMap<u64, Option<ChoiceWindow>>>> =
@@ -24,18 +24,16 @@ pub(super) fn note(channel: u64, run: &HostReading) {
     if run.unread {
         return;
     }
-    let record = run.status.filter(|now| {
-        matches!(
-            now.kind,
-            Some(BlockedKind::Permission | BlockedKind::Question)
-        )
-    });
+    let record = run
+        .status
+        .as_ref()
+        .filter(|now| now.state == Osc7501State::Blocked);
     CHOICE_WINDOWS.send_if_modified(|windows| {
         let Some(record) = record else {
             return windows.insert(channel, None) != Some(None);
         };
         if let Some(Some(last)) = windows.get(&channel)
-            && last.record == record
+            && &last.record == record
             && last.nonce == run.nonce
             && last.owner == run.owner
         {
@@ -45,7 +43,7 @@ pub(super) fn note(channel: u64, run: &HostReading) {
             opened: uuid::Uuid::new_v4(),
             nonce: run.nonce.clone(),
             owner: run.owner.clone(),
-            record,
+            record: record.clone(),
         };
         windows.insert(channel, Some(window));
         true
@@ -66,6 +64,6 @@ pub async fn admitted_execution(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<HostedExecution> {
-    let (run, _) = unbound::hosted_bound::read_admitted(shared, provider, channel).await?;
-    Some(*run.record)
+    let (run, _) = unbound::hosted_bound::read_view(shared, provider, channel).await?;
+    (run.record.state == HostedState::Bound).then_some(*run.record)
 }
