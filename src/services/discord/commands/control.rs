@@ -749,7 +749,10 @@ async fn clear_idle(
 }
 
 #[cfg(windows)]
-pub(crate) async fn clear_idle(
+pub(crate) use clear_idle_direct as clear_idle;
+
+#[cfg(any(windows, test))]
+pub(crate) async fn clear_idle_direct(
     IdleClear(http, shared): IdleClear<'_>,
     channels: &[u64],
     actor: &str,

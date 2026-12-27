@@ -477,6 +477,80 @@ mod movement_tests {
         db.drop().await;
     }
 
+    #[tokio::test]
+    async fn windows_handback_preserves_parent_until_unsent_thread_retires_pg() {
+        use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+        use crate::services::agy_acp::{
+            lifecycle_tests::fake_launch, plan::RecordedStdio, relay::launch::RelayLaunch,
+        };
+        use discord::commands::control::clear_idle_direct;
+        let runtime_root = RuntimeRoot::new();
+        let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[]);
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let (http, shared, _root) = runtime(&pool, &ProviderKind::Antigravity);
+        let (parent, child) = (723412_u64, 723413_u64);
+        let provider = shared.provider.as_str();
+        sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,raw_provider_session_id)
+            VALUES ($1,$2,'disconnected','discord_channel',$3,$4,'parent-history')")
+            .bind(format!("{provider}/{TOKEN}/{NODE}:parent")).bind(provider).bind(TOKEN).bind(parent.to_string())
+            .execute(&pool).await.unwrap();
+        let root = crate::config::runtime_root().unwrap();
+        let mut owner = test_support::owner(&child.to_string());
+        owner.provider = provider.into();
+        owner.owner_node = NODE.into();
+        owner.runtime_root = root.display().to_string();
+        let plan = RecordedStdio {
+            logical_channel: child,
+            core: None,
+            owner: owner.clone(),
+            identity: SessionIdentityKind::DiscordChannel,
+            execution_nonce: Uuid::new_v4(),
+        };
+        let mut pending = test_support::pending(&owner, &plan.nonce());
+        let launch = RelayLaunch::prepare(
+            &root.join("ar"),
+            plan,
+            &fake_launch(runtime_root.root.path(), "uuid"),
+            "fixture".into(),
+            std::path::Path::new("/bin/false"),
+        )
+        .unwrap();
+        pending.launch = None;
+        pending.direct = true;
+        pending.source_ref.initial_source = launch.cancel_source();
+        test_support::insert_session(&pool, &pending).await;
+        let family = [parent, child];
+        let handback = || clear_idle_direct(IdleClear(&http, &shared), &family, "owner");
+        let blocked = handback().await;
+        let history = async || {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT raw_provider_session_id FROM sessions WHERE channel_id=$1",
+            )
+            .bind(parent.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let preserved = history().await;
+        crate::services::hosted_launch::retire_own_pending(
+            &pool,
+            &owner,
+            &pending.execution_nonce,
+            None,
+        )
+        .await
+        .unwrap();
+        let retried = handback().await;
+        let cleared = history().await;
+        pool.close().await;
+        db.drop().await;
+        assert_eq!(preserved.as_deref(), Some("parent-history"));
+        assert!(matches!(blocked, Err(false)));
+        assert!(retried.is_ok(), "an unsent thread blocked handback");
+        assert_eq!(cleared, None);
+    }
+
     async fn exercise(
         kind: HostKind,
         provider: ProviderKind,
