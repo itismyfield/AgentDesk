@@ -33,17 +33,16 @@ REGISTRY = Path("scripts/e2e/tui_relay/assertion_registry.py")
 SCENARIOS = Path("tests/e2e/tui_relay/scenarios")
 FEATURE_IDS = (
     "message-delivery", "busy-input", "reaction-display", "cancel-stop",
-    "reset-clear", "threads", "dm", "routines", "herdr-handoff",
+    "reset-clear", "threads", "dm", "routines", "hc-handoff",
     "effort-model", "campaigns",
 )
-AXES = {"host": {"tmux", "herdr", "hc", "rex"}, "provider": {"claude", "codex"},
+AXES = {"host": {"hc", "rex"}, "provider": {"claude", "codex"},
         "surface": {"channel", "thread", "dm"}, "state": {"idle", "busy"}}
 SOURCES = {"human", "allowed_bot", "legacy_automation"}
 QUALIFIERS = {"turn_origin": {"managed", "native"},
               "output_path": {"legacy", "tui_o", "unspecified"}, "input_source": SOURCES,
               "execution_node": {"default", "preferred"}, "ownership": {"unowned", "bound"}}
 CELLS = {"claude-hc": ("hc", "claude"), "codex-hc": ("hc", "codex")}
-BASE_CELLS = CELLS | {f"{p}-{c}": (h, p) for c, h in (("tui", "tmux"), ("herdr", "herdr")) for p in AXES["provider"]}
 CLASSES = {"live", "fixture", "unsupported-known-gap", "retired"}
 
 
@@ -194,7 +193,6 @@ def validate_rows(rows, assertion_options=ASSERTION_OPTIONS, *, allow_legacy_hos
             missing = required_assertions(app) - assertion_options.keys()
             require(missing <= pending_ids, f"schema: unsupported required assertion needs pending reason: {sorted(missing - pending_ids)}")
         index[fid] = feature
-    require(set(FEATURE_IDS) <= index.keys(), "schema: required initial feature inventory incomplete")
     comparisons = {}
     if not allow_legacy_host_parity or "host_parity" in rows:
         comparisons = validate_host_parity(rows.get("host_parity"), index)
@@ -403,19 +401,17 @@ def source_hash(root, paths, tests=()):
 
 
 def generate(root: Path, base_ref: str, *, assertion_options=ASSERTION_OPTIONS,
-             allow_legacy_host_parity=False, include_removals=False, rows_by_sha=None):
+             include_removals=False, rows_by_sha=None):
     root = Path(root).resolve()
     with input_context(f"{base_ref}:{ROWS}"):
         baseline = base_rows(root, base_ref, rows_by_sha)
     with input_context(ROWS):
         rows = load_yaml(root / ROWS) if rows_by_sha is None else base_rows(root, "HEAD", rows_by_sha)
-        index, comparisons = validate_rows(
-            rows, assertion_options, allow_legacy_host_parity=allow_legacy_host_parity,
-        )
+        index, comparisons = validate_rows(rows, assertion_options)
+        require(set(FEATURE_IDS) <= index.keys(), "schema: required initial feature inventory incomplete")
         removals = check_ratchet(rows, index, baseline, assertion_options)
         tests = test_sources(root, index)
-    known_cells = BASE_CELLS if allow_legacy_host_parity else CELLS
-    claims, counts, paths, references = scenario_claims(root, index, assertion_options, known_cells)
+    claims, counts, paths, references = scenario_claims(root, index, assertion_options, CELLS)
     report = {"schema_version": 1, "applicable": 0, "covered": 0, "missing": 0,
               "unsupported": 0, "by_feature": {}, "scenario_counts": counts,
               "source_hash": source_hash(root, paths, tests)}

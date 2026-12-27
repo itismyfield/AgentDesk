@@ -246,13 +246,13 @@ fn load_instance_declaration(
     }
     let tmux: TestTmuxHost = serde_json::from_value(manifest["hosts"]["tmux"].clone())
         .map_err(|_| rejected("declaration.tmux"))?;
-    let core: TestCoreHost = serde_json::from_value(manifest["hosts"]["herdr"].clone())
-        .map_err(|_| rejected("declaration.herdr"))?;
+    let core: TestCoreHost = serde_json::from_value(manifest["hosts"]["hc"].clone())
+        .map_err(|_| rejected("declaration.hc"))?;
     if tmux.socket != root.join("runtime/tmux/socket")
         || tmux.tmpdir != root.join("runtime/tmux")
         || tmux.prefix != format!("AdkTest-{id}")
-        || core.socket != root.join("runtime/herdr/socket")
-        || core.home != root.join("herdr-home")
+        || core.socket != root.join("runtime/hc/socket")
+        || core.home != root.join("hc-home")
         || core.session != format!("adk-test-{id}")
         || core.endpoint_key != format!("test-{id}")
     {

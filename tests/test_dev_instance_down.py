@@ -431,7 +431,7 @@ class InstanceDownTests(unittest.TestCase):
     def test_down_removes_unchanged_declaration_after_worktree_head_advances(self):
         config_path = self.root / 'config/agentdesk.yaml'
         config = json.loads(config_path.read_text())
-        endpoint_key = self.manifest['hosts']['herdr']['endpoint_key']
+        endpoint_key = self.manifest['hosts']['hc']['endpoint_key']
         config['session_hosts']['herdr_core']['endpoints'][endpoint_key]['execution_node'] = 'foreign'
         config_path.write_text(json.dumps(config))
         self.fixture.git('commit','--allow-empty','-qm','later clean head')

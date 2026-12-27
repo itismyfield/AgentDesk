@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::super::herdr_core::HerdrCoreHost;
+use super::super::hc::HcHost;
 use super::super::model::{
     CreateError, CreateSpec, CreatedSession, HostError, HostKey, HostKind, HostLiveness,
     HostMutation, HostOscEvent, HostPresence, HostRefusal, HostResumeObservation, HostSessionRef,
@@ -298,7 +298,7 @@ fn a_core_that_answers_nothing_does_not_hold_its_reader_past_the_deadline() {
     std::fs::write(&rex, "#!/bin/sh\nexec sleep 3\n").unwrap();
     std::fs::set_permissions(&rex, PermissionsExt::from_mode(0o755)).unwrap();
     let hosts: [Box<dyn InteractiveSessionHost>; 2] = [
-        Box::new(HerdrCoreHost::new(socket.clone(), |_| None)),
+        Box::new(HcHost::new(socket.clone(), |_| None)),
         Box::new(RexHost::new(rex, socket)),
     ];
     for host in hosts {
@@ -327,7 +327,7 @@ fn a_core_that_answers_byte_by_byte_does_not_hold_its_caller_past_the_deadline()
             std::thread::sleep(Duration::from_millis(50));
         }
     });
-    let host = HerdrCoreHost::new(socket, |_| None);
+    let host = HcHost::new(socket, |_| None);
     let session = HostSessionRef {
         kind: host.kind(),
         name: "t0",
@@ -636,7 +636,7 @@ fn osc7501_blocked_windows_survive_root_stream_deduplication() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("hc.sock");
     let listener = UnixListener::bind(&socket).unwrap();
-    let host = HerdrCoreHost::new(socket, |_| None);
+    let host = HcHost::new(socket, |_| None);
     let session = HostSessionRef {
         kind: host.kind(),
         name: "t1",
