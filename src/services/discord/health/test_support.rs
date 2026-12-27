@@ -43,7 +43,10 @@ pub(crate) fn admit_child_thread(
             })
     });
     let writer = crate::services::hosted_launch::force_writer_accepts(Some(true));
-    let admission = force_for_test(Admission::new(true, Some(root.join("herdr/admission-off"))));
+    let admission = force_for_test(Admission::new(
+        true,
+        Some(root.join("hosted/admission-off")),
+    ));
     (admission, writer, intake, boot)
 }
 

@@ -3,8 +3,15 @@ use super::*;
 #[test]
 fn hosted_admission_stop_file_latches_until_restart_and_any_env_value_but_on_stops() {
     let root = tempfile::tempdir().unwrap();
-    let stop = root.path().join("herdr").join("admission-off");
-    let admission = Admission::new(true, Some(stop.clone()));
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        root.path(),
+    );
+    let _restore =
+        crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("ADK_HOSTED_ADMISSION");
+    let stop = root.path().join("hosted/admission-off");
+    let admission = Admission::from_env(stop_file_path);
     assert_eq!(admission.check(), Ok(()), "no env value and no stop file");
     std::fs::create_dir_all(stop.parent().unwrap()).unwrap();
     std::fs::write(&stop, b"").unwrap();
@@ -16,16 +23,17 @@ fn hosted_admission_stop_file_latches_until_restart_and_any_env_value_but_on_sto
         "removing the file does not reopen admission"
     );
     assert_eq!(
+        Admission::from_env(stop_file_path).check(),
+        Ok(()),
+        "a restart after removing the file reopens admission"
+    );
+    assert_eq!(
         Admission::new(true, None).check(),
         Err(StopCause::ProbeError),
         "no runtime root"
     );
 
     let open = root.path().join("absent");
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let _restore =
-        crate::config::TestEnvVarGuard::capture_after_shared_test_env_lock(ADMISSION_ENV);
-    unsafe { std::env::remove_var(ADMISSION_ENV) };
     assert_eq!(Admission::from_env(|| Some(open.clone())).check(), Ok(()));
     for (value, expected) in [
         ("off", false),
@@ -41,7 +49,7 @@ fn hosted_admission_stop_file_latches_until_restart_and_any_env_value_but_on_sto
         ("", true),
         (" on", true),
     ] {
-        unsafe { std::env::set_var(ADMISSION_ENV, value) };
+        unsafe { std::env::set_var("ADK_HOSTED_ADMISSION", value) };
         let expected = if expected {
             Ok(())
         } else {
