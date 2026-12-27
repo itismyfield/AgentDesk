@@ -20,9 +20,8 @@ crate's tests link this one, so a gate is also test-only when every such
 feature-linked build that includes it is matched by the plain test build:
 ``any(test, feature = "test-support")`` qualifies, the feature alone does not.
 
-Callers must blank comments and strings before using the attribute finder.  It
-preserves the conservative convention established by
-``check_durable_frontier_writer_call_sites.py``.  Passing the unblanked
+Callers must blank comments and strings before using the attribute finder.
+Passing the unblanked
 ``source`` lets it read cfg string values; without it the alias is not seen.
 A gate that is test-only only through that feature excludes its item only when
 it stays test-only joined with every cfg around and inside the item, and a
