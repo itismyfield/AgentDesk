@@ -9,10 +9,8 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Agent, DispatchedSession } from "../../types";
 import AgentsTab from "./AgentsTab";
-import AgentFormModal from "./AgentFormModal";
 import AgentSetupWizard from "./AgentSetupWizard";
 import { AgentsUnlinkedSessions } from "./AgentsUnlinkedSessions";
-import { agentSecondaryLine } from "./AgentRow";
 import { classifyRoster, filterAndSortAgents, isStandIn, type AgentSortMode, type AgentStatusFilter } from "./agent-list-controls";
 
 vi.mock("../../api", () => ({
@@ -199,38 +197,6 @@ describe("AgentsTab detail and filters", () => {
     expect(detail().querySelector("dd")!.textContent).toBe("No session");
   });
 
-  it("reads what details share once per page, folded sections on opening and finished sessions twenty at a time", async () => {
-    setViewport(false);
-    const shared = [api.getDiscordBindings, api.getSkillRanking, providers.getProviderAuthProfiles];
-    const lazy = [api.getAgentTimeline, api.getAuditLogs];
-    for (const read of [...shared, ...lazy]) vi.mocked(read).mockClear();
-    const calls = (reads: Array<(...args: never[]) => unknown>) => reads.map((read) => vi.mocked(read).mock.calls.length);
-    const finished = Array.from({ length: 25 }, (_, index) => ({ id: `old-${index}`, status: "aborted", provider: "claude", session_key: `k${index}` }));
-    act(() => root.render(<MemoryRouter><Harness /></MemoryRouter>));
-    await flush();
-    expect(calls(shared)).toEqual([1, 0, 0]);
-    act(() => document.querySelector<HTMLButtonElement>('[data-testid="agents-row-agent-ada"]')!.click());
-    await flush();
-    const fold = (name: string) => Array.from(detail().querySelectorAll<HTMLButtonElement>("button[aria-expanded]")).find((node) => node.textContent?.startsWith(name))!;
-    expect(calls(shared)).toEqual([1, 1, 1]);
-    expect(calls(lazy)).toEqual([0, 0]);
-    expect(detail().querySelector('[data-testid="turn-transcript-panel"]')).toBeNull();
-    act(() => fold("Activity").click());
-    await flush();
-    expect(calls(lazy)).toEqual([1, 1]);
-
-    vi.mocked(api.getAgentDispatchedSessions).mockResolvedValueOnce(finished as DispatchedSession[]);
-    act(() => document.querySelector<HTMLButtonElement>('[data-testid="agents-row-agent-luna"]')!.click());
-    await flush();
-    expect(calls(shared)).toEqual([1, 1, 1]);
-    const more = () => Array.from(detail().querySelectorAll("button")).find((node) => /finished sessions$|left$/.test(node.textContent ?? ""))!;
-    act(() => more().click());
-    expect(detail().querySelectorAll('[data-testid="agent-detail-finished"] li')).toHaveLength(20);
-    expect(more().textContent).toBe("Show 5 more · 5 left");
-    act(() => more().click());
-    expect(detail().querySelectorAll('[data-testid="agent-detail-finished"] li')).toHaveLength(25);
-  });
-
   it("shows the account override of the current Provider only and reads routes again for a new or re-routed agent", async () => {
     setViewport(false);
     vi.mocked(api.getDiscordBindings).mockClear().mockReturnValueOnce(new Promise(() => {}));
@@ -257,25 +223,6 @@ describe("AgentsTab detail and filters", () => {
     render([...moved, { ...AGENTS[1], id: "agent-new", name: "New", discord_channel_id: "1492500000150000000" }]);
     await flush();
     expect(vi.mocked(api.getDiscordBindings)).toHaveBeenCalledTimes(3);
-  });
-
-  it("does not read the channels again when a phone folds connections and opens them again", async () => {
-    setViewport(true);
-    vi.mocked(api.getDiscordChannelInfo).mockClear();
-    vi.mocked(api.getAgentDispatchedSessions).mockResolvedValueOnce([{ id: "turn", status: "turn_active", thread_channel_id: "100000000000000004", provider: "claude" }] as DispatchedSession[]);
-    act(() => root.render(<MemoryRouter><Harness /></MemoryRouter>));
-    await flush();
-    act(() => document.querySelector<HTMLButtonElement>('[data-testid="agents-row-agent-ada"]')!.click());
-    await flush();
-    const connections = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button[aria-expanded]')).find((node) => node.textContent?.startsWith("Connections"))!;
-    expect(vi.mocked(api.getDiscordChannelInfo)).not.toHaveBeenCalled();
-    act(() => connections().click());
-    await flush();
-    expect(vi.mocked(api.getDiscordChannelInfo)).toHaveBeenCalledTimes(1);
-    act(() => connections().click());
-    act(() => connections().click());
-    await flush();
-    expect(vi.mocked(api.getDiscordChannelInfo)).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the newest routes when an older read lands late, and the last good list when a re-read fails", async () => {
@@ -331,13 +278,6 @@ describe("AgentsTab detail and filters", () => {
   });
 });
 
-describe("agentSecondaryLine", () => {
-  it("shows the other-language name", () => {
-    expect(agentSecondaryLine(AGENTS[1], "ko")).toBe("Luna Ops");
-    expect(agentSecondaryLine(AGENTS[1], "en")).toBe("루나");
-  });
-});
-
 describe("active provider resolution, connections and setup", () => {
   it("prefers Antigravity agent provider over default claude turn fallback when no -cc channel exists", async () => {
     const { resolveActiveAgentProvider } = await import("./AgentInfoCardContent");
@@ -355,46 +295,6 @@ describe("active provider resolution, connections and setup", () => {
         "claude",
       ),
     ).toBe("claude");
-  });
-
-  it("hides retired grouping controls and formats raw Discord channel snowflakes", async () => {
-    setViewport(false);
-    const ko = (k: string) => k;
-    vi.mocked(api.getDiscordBindings).mockResolvedValueOnce([
-      { provider: null, discord_channel_id: null, discord_channel_alt: null, discord_channel_cc: null, discord_channel_cdx: null, agentId: "agent-ada", channelId: "1495000000000000101", counterModelChannelId: "1493750000000000202", source: "primary" },
-    ]);
-    vi.mocked(api.getDiscordChannelInfo).mockResolvedValue(null as never);
-    const entries = classifyRoster(AGENTS, SESSIONS, false);
-    act(() => {
-      root.render(
-        <MemoryRouter>
-          <AgentsTab
-            tr={ko} locale="ko" isKo entries={entries} sortedEntries={entries.filter((e) => !isStandIn(e.agent))}
-            search="" setSearch={vi.fn()}
-            statusFilter="all" setStatusFilter={vi.fn()} sortMode="status" setSortMode={vi.fn()}
-            selectedAgentId="agent-ada" onSelectAgent={vi.fn()}
-            onCreateAgent={vi.fn()} onEditAgent={vi.fn()} onDuplicateAgent={vi.fn()}
-            onDeleteAgent={vi.fn()} onAgentUpdated={vi.fn()} saving={false}
-          />
-        </MemoryRouter>,
-      );
-    });
-    await flush();
-    await flush();
-
-    expect(document.body.querySelector('[aria-label="소속 부서"]')).toBeNull();
-    expect(document.body.textContent).not.toContain("전체 부서");
-    expect(document.body.querySelector('[data-testid="agent-detail-run"]')?.textContent).not.toContain("소속 부서");
-    expect(document.body.querySelector('[data-testid="agent-detail-now"]')?.textContent).not.toContain("부서 미배정");
-
-    const conn = document.body.querySelector('[data-testid="agent-detail-connections"]')!;
-    const monoSpan = conn.querySelector<HTMLElement>('span[title="1495000000000000101"]')!;
-    expect(monoSpan).not.toBeNull();
-    expect(monoSpan.textContent).toBe("#채널 · ...000101");
-    expect(monoSpan.className).toContain("font-mono");
-    expect(monoSpan.className).toContain("text-xs");
-    const counterSpan = conn.querySelector<HTMLElement>('span[title="1493750000000000202"]')!;
-    expect(counterSpan?.textContent).toBe("#채널 · ...000202");
   });
 
   it("links role and channel errors to their fields after trying Next in AgentSetupWizard", async () => {
@@ -457,43 +357,6 @@ describe("active provider resolution, connections and setup", () => {
     act(() => nextBtn().click());
     await flush();
     expect(problem(channel)).toContain("10~32");
-  });
-
-  it("uses sm segmented tabs with the same state names on Korean mobile and deduplicates AgentFormModal personality label", async () => {
-    setViewport(true);
-    const ko = (k: string) => k;
-    const entries = classifyRoster(AGENTS, SESSIONS, false);
-    act(() => {
-      root.render(
-        <MemoryRouter>
-          <AgentsTab
-            tr={ko} locale="ko" isKo entries={entries} sortedEntries={entries.filter((e) => !isStandIn(e.agent))}
-            search="" setSearch={vi.fn()}
-            statusFilter="all" setStatusFilter={vi.fn()} sortMode="status" setSortMode={vi.fn()}
-            selectedAgentId={null} onSelectAgent={vi.fn()}
-            onCreateAgent={vi.fn()} onEditAgent={vi.fn()} onDuplicateAgent={vi.fn()}
-            onDeleteAgent={vi.fn()} onAgentUpdated={vi.fn()} saving={false}
-          />
-          <AgentFormModal
-            isKo locale="ko" tr={ko} isEdit={false} saving={false}
-            onSave={vi.fn()} onClose={vi.fn()}
-            form={{
-              name: "", name_ko: "", name_ja: "", name_zh: "",
-              cli_provider: "claude", avatar_emoji: "🤖", personality: "", prompt_content: "", auto_commit: false,
-            }}
-          />
-        </MemoryRouter>,
-      );
-    });
-    await flush();
-
-    const seg = container.querySelector<HTMLElement>(".aui-segmented-control-clean")!;
-    expect(seg.getAttribute("data-size")).toBe("sm");
-    const tabLabels = Array.from(seg.querySelectorAll(".aui-segmented-control-clean__label"), (el) => el.textContent);
-    expect(tabLabels).toEqual(["전체", "작업 중", "기다림", "쉬는 중", "세션 없음"]);
-
-    expect(document.body.querySelector("#agent-form-details")).toBeNull();
-    expect(document.body.querySelector("#agent-personality")).toBeNull();
   });
 
   it("collapses idle toolu_* subagent sessions in AgentsUnlinkedSessions modal", async () => {

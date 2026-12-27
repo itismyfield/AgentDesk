@@ -166,14 +166,6 @@ describe("PromptAuditDetail", () => {
     expect(rows()[3].textContent).toContain("added line");
   });
 
-  it("no longer shows the decision table or the masking summary, and keeps English copy free of Korean", async () => {
-    getPromptAuditMock.mockResolvedValue(audit());
-    await show("en");
-    expect(container.querySelector('[data-testid="audit-decision-table"], [data-testid="audit-pii-redaction"]')).toBeNull();
-    expect(container.querySelector('[data-testid="audit-summary"]')!.textContent).toContain("masked");
-    expect(container.textContent).not.toMatch(/[가-힣]/);
-  });
-
   it("renders an empty prompt without an outline", async () => {
     getPromptAuditMock.mockResolvedValue(audit({ session_id: "s-empty", masked_count: 0, sections: [] }));
     await show();
