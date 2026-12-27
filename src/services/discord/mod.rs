@@ -6,17 +6,17 @@ pub(crate) use adk_discord::services::discord::agentdesk_config;
 pub(crate) use adk_discord::services::discord::command_audit;
 #[cfg(unix)]
 pub(crate) use adk_discord::services::discord::external_adopt;
-#[cfg(unix)]
-pub(crate) use adk_discord::services::discord::herdr_terminate;
 use adk_discord::services::discord::previous_provider_session;
 pub(crate) use adk_discord::services::discord::session_locator;
+#[cfg(unix)]
+pub(crate) use adk_discord::services::discord::session_termination;
 mod catch_up;
 #[cfg(all(test, unix))]
 pub(crate) mod session_locator_fixture_test_support;
 use adk_discord::services::discord::thread_api;
 pub(crate) mod commands;
 #[cfg(unix)]
-pub(crate) use commands::stop::run_herdr_agent_stop;
+pub(crate) use commands::stop::run_hosted_agent_stop;
 pub(crate) mod chat_cards;
 pub(crate) mod decision_forums;
 pub(crate) mod decisions;
@@ -112,15 +112,15 @@ use adk_discord::services::discord::turn_completion_events;
 use adk_discord::services::discord::turn_end_wip_warning;
 
 #[cfg(test)]
-mod dl_herdr_terminate_test_host;
-#[cfg(all(test, unix))]
-mod dl_herdr_terminate_unix_test_host;
-#[cfg(test)]
 mod dl_misc_test_host;
 #[cfg(all(test, unix))]
 mod dl_misc_unix_test_host;
 #[cfg(test)]
 mod dl_recovery_engine_test_host;
+#[cfg(test)]
+mod dl_session_termination_test_host;
+#[cfg(all(test, unix))]
+mod dl_session_termination_unix_test_host;
 #[cfg(test)]
 mod dl_turn_bridge_test_host;
 #[cfg(all(test, unix))]
@@ -134,15 +134,15 @@ mod dl_turn_finalizer_unix_test_host;
 mod dl_turn_presence_test_host;
 #[cfg(all(test, unix))]
 mod dl_turn_presence_unix_test_host;
-#[cfg(any(unix, test))]
-use adk_discord::services::discord::herdr_owner_port;
 #[cfg(test)]
 pub(crate) use adk_discord::services::discord::krx_session_host_test_host;
 #[cfg(test)]
 pub(crate) use adk_discord::services::discord::krx_tui_o_test_host;
+#[cfg(any(unix, test))]
+use adk_discord::services::discord::session_owner_port;
 use adk_discord::services::discord::turn_retirement;
 #[cfg(any(unix, test))]
-pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
+pub(crate) use session_owner_port::SESSION_OWNER_PORT;
 mod tui_prompt_relay;
 pub(crate) use crate::services::turn_orchestrator::HeadlessTurnStartError;
 use adk_discord::services::discord::turn_finalizer;
@@ -178,7 +178,7 @@ pub(crate) use queue_io::input_owner::{
     held_watch as owner_held_watch_for_test,
 };
 #[cfg(unix)]
-pub(crate) use recovery_engine::herdr_reader::local_reconnect_health as herdr_reconnect_health;
+pub(crate) use recovery_engine::session_reader::local_reconnect_health as session_reconnect_health;
 #[cfg(all(test, unix))]
 pub(crate) use router::TurnKind;
 #[cfg(test)]

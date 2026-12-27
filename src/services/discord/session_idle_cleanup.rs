@@ -438,7 +438,7 @@ async fn retire_idle_agy(
         == HostedCasOutcome::Written
     {
         tx.commit().await.map_err(db)?;
-        crate::services::tui_prompt_dedupe::withhold_herdr_execution(
+        crate::services::tui_prompt_dedupe::withhold_hosted_execution(
             &record.owner.logical_key,
             Some(candidate_nonce),
         );
@@ -497,7 +497,7 @@ pub(super) async fn end_agy_relay(
             if sealed {
                 let observed = record.clone();
                 if tokio::task::spawn_blocking(move || {
-                    crate::services::session_host::agy_process_ended(&observed)
+                    crate::services::session_host::registry::agy_process_ended(&observed)
                 })
                 .await
                 .unwrap_or(false)

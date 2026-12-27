@@ -36,7 +36,7 @@ pub trait QueueCancelPort: Send + Sync {
         channel_id: ChannelId,
     ) -> BoxFuture<'a, Option<String>>;
 
-    fn run_herdr_cancel<'a>(
+    fn run_hosted_cancel<'a>(
         &'a self,
         provider: &'a ProviderKind,
         channel: u64,

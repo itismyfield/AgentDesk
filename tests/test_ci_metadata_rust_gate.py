@@ -27,7 +27,7 @@ EXECUTION_FILES = (
     "scripts/ci/rust_test_sources.py",
     "scripts/ci/pg15_required_runtime_ids.txt",
     "scripts/check_relay_authority_contract.py",
-    "tests/fixtures/herdr_t14_fake_provider.py",
+    "tests/fixtures/hc_t14_fake_provider.py",
     "scripts/ci/new-worker-helper.py",
 )
 SRC_FILTER = "              - 'src/**'"

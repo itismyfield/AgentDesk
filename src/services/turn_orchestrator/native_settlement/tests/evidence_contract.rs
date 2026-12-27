@@ -145,7 +145,7 @@ pub(super) mod fixtures {
             }
             let attempt = serde_json::from_value(json!({
                 "nonce":nonce,"provider":"claude","source":{"kind":"pre_source"},
-                "target":{"host":"herdr","owner":format!("p4b-{channel}"),"root":"/test","execution_nonce":execution}
+                "target":{"host":"herdr_core","owner":format!("p4b-{channel}"),"root":"/test","execution_nonce":execution}
             })).unwrap();
             let key = if nonce == "first" || nonce == "held" {
                 owner.reserve_unit(attempt, |i| Some(("a".into(), i.text.clone())))?
@@ -187,7 +187,7 @@ pub(super) mod fixtures {
 
 fn prepared(dir: &std::path::Path, channel: u64) -> (Registry, native::Ticket) {
     let target =
-        json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"run","root":"/test"});
+        json!({"host":"herdr_core","owner":"fixture-pane","execution_nonce":"run","root":"/test"});
     let mut f = Fixture::at_message(dir.join("base.json"), channel, 42, true, target);
     let history = Registry::at(dir.join("frames.json"));
     let identity = json!({"primary":42,"queued_generation":5,"sources":[
@@ -766,7 +766,7 @@ async fn reserve_queued(
         let frame = (items.iter().map(|i| i.text.as_str())).collect::<Vec<_>>();
         let frame = frame.join("\n\n");
         let attempt = json!({"nonce":nonce,"provider":"claude","source":{"kind":"pre_source"},
-            "target":{"host":"herdr","owner":format!("answered-{:?}", items[0].channel_id),"root":"/test","execution_nonce":"run"}});
+            "target":{"host":"herdr_core","owner":format!("answered-{:?}", items[0].channel_id),"root":"/test","execution_nonce":"run"}});
         let attribution = json!({"native_intent":{"Primary":{
             "user_message_id":items[0].message_id,"turn_nonce":"turn","generation":91}}});
         let payload = json!({"frame":frame,"digest":hex::encode(Sha256::digest(frame.as_bytes())),
@@ -1053,7 +1053,7 @@ async fn native_receipt_hold_warns_only_when_a_keyed_input_ends_unreceipted() {
                 );
                 execution.state = HostedState::Retired;
                 execution.location = Some(serde_json::from_value(json!({
-                    "host":"herdr", "execution_node":"test", "endpoint_config_key":"test",
+                    "host":"herdr_core", "execution_node":"test", "endpoint_config_key":"test",
                     "socket_addr":parent.target.root, "named_session":"test", "pane_id":"test"
                 })).unwrap());
                 assert!(execution.is_consistent());

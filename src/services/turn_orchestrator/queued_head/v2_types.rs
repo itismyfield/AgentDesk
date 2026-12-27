@@ -321,7 +321,8 @@ pub enum StartFailureKind {
     ProviderUnsupported,
     EndpointNotLocal,
     ExecutorNotWired,
-    HostedHerdrUnconfigured,
+    #[serde(rename = "hosted_herdr_unconfigured")]
+    HostedUnconfigured,
     ThreadSessionMissing,
 }
 #[derive(Clone, Serialize, Deserialize)]
