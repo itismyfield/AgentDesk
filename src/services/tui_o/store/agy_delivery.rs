@@ -238,14 +238,34 @@ impl State {
             .is_some_and(|live| self.key.is_autonomous(live.execution_nonce))
     }
 
-    pub(crate) fn hand_off(&mut self, floor: Option<HistoryFloor>, bot: NonZeroU64) {
-        self.attempt = Some(match floor {
+    pub(crate) fn hand_off(
+        &mut self,
+        card: Option<usize>,
+        floor: Option<HistoryFloor>,
+        bot: NonZeroU64,
+    ) {
+        let attempt = match floor {
             Some(floor) => {
                 self.version = self.version.max(2);
                 Attempt::HandedOffWithHistory { floor, bot }
             }
             None => Attempt::HandedOff,
-        });
+        };
+        self.set_attempt(card, attempt);
+    }
+
+    pub(crate) fn set_attempt(&mut self, card: Option<usize>, attempt: Attempt) {
+        match card {
+            Some(index) => {
+                let write = self.card_mut(index).pending.as_mut();
+                write.expect("open activity").attempt = attempt;
+            }
+            None => self.attempt = Some(attempt),
+        }
+    }
+
+    pub(crate) fn card_mut(&mut self, index: usize) -> &mut Card {
+        &mut self.live.as_mut().expect("open live journal").cards[index]
     }
 
     pub(crate) fn has_receipt(&self, id: NonZeroU64) -> bool {
