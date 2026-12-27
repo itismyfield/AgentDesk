@@ -2028,7 +2028,7 @@ fn restart_keeps_unanswered_input_when_disconnect_also_fails_pg() {
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::turn_orchestrator::queued_head::v2::Fault;
 
-use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
+use crate::services::discord::router::test_fixture::StoredRuntime;
 use crate::services::discord::turn_finalizer::active_supply;
 
 async fn assert_join_not_replayed(

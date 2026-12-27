@@ -71,7 +71,7 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
         reconcile.arrive(Some(&provider_for_restore)).await;
 
         loop {
-            flush_restart_reports(
+            restart_report::flush_restart_reports(
                 &http_for_restart_reports,
                 &shared_for_restart_reports,
                 &provider_for_restore,
