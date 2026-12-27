@@ -357,7 +357,7 @@ async fn original_bot_and_human_rights_survive_the_real_queue_entry() {
 #[tokio::test(flavor = "current_thread")]
 async fn an_owner_channel_http_start_is_admitted_by_the_owner_pg() {
     use crate::services::discord::health::{
-        HealthRegistry, HerdrReadyChannel, hold_busy_channel, inject_hook, register_inject_runtime,
+        HealthRegistry, HostedReadyChannel, hold_busy_channel, inject_hook, register_inject_runtime,
     };
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionState, status};
     use crate::services::discord::queue_io::input_owner::ingress;
@@ -370,7 +370,7 @@ async fn an_owner_channel_http_start_is_admitted_by_the_owner_pg() {
     seed_generation();
     let channel = 7_272_582;
     let channel_id = ChannelId::new(channel);
-    let _herdr = HerdrReadyChannel::claude(channel);
+    let _hosted = HostedReadyChannel::claude(channel);
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     crate::db::agents::insert_agent_channels_for_tests(

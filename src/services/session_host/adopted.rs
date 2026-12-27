@@ -5,7 +5,7 @@ use crate::services::tui_o::shadow::{
     SourceId,
     capture::{SourceCapture, file_identity},
 };
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub const EXTERNAL_OWNED: &str = "external_owned_session";
 
@@ -16,8 +16,7 @@ pub fn endpoint(record: &HostedExecution) -> Option<ChannelEndpoint> {
         key: at.endpoint_config_key.clone(),
         execution_node: at.execution_node.clone(),
         socket_path: at.socket_addr.clone().into(),
-        herdr_home: PathBuf::new(),
-        herdr_session: at.named_session.clone(),
+        session_name: at.named_session.clone(),
     })
 }
 

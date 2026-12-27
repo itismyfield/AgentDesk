@@ -136,8 +136,7 @@ mod waiting_input_cancel {
     async fn http_cancel_matches_the_slash_command_on_both_hosts() {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let [(_, user, _), (_, bot, _), (_, synthetic, _)] = ITEMS;
-        for (herdr, base) in [(false, 7_849_710), (true, 7_849_720)] {
-            let _host = crate::services::turn_host::force_switch_for_test(Some(herdr));
+        for (hosted, base) in [(false, 7_849_710), (true, 7_849_720)] {
             let (api, slash) = (busy_rig(base, None).await, busy_rig(base + 1, None).await);
 
             let (provider, listed) = api
@@ -151,7 +150,7 @@ mod waiting_input_cancel {
                 .map(|input| (input.message_id, input.source))
                 .collect();
             let expected = [synthetic, bot, user];
-            assert_eq!(listed, expected.map(|id| (id, "queued")), "herdr={herdr}");
+            assert_eq!(listed, expected.map(|id| (id, "queued")), "hosted={hosted}");
 
             let one = api.cancel(Some(bot)).await;
             assert_eq!(
@@ -310,8 +309,11 @@ mod waiting_input_cancel {
         ) -> (StatusCode, serde_json::Value) {
             use tower::ServiceExt;
             let registry = Some(self.registry.clone());
-            let app =
-                crate::server::routes::herdr_terminate_test_app(None, registry, Some(pool.clone()));
+            let app = crate::server::routes::session_termination_test_app(
+                None,
+                registry,
+                Some(pool.clone()),
+            );
             let request = axum::http::Request::builder().method(method).uri(uri);
             let request = match content_type {
                 Some(value) => request.header("content-type", value),

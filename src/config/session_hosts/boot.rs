@@ -6,34 +6,27 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::host_observation::HostKind;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EndpointMode {
-    UserDefault,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionHostsConfig {
-    #[serde(default, skip_serializing_if = "crate::config::is_default")]
-    pub herdr: HerdrSection,
+    #[serde(
+        default,
+        skip_serializing,
+        deserialize_with = "crate::config::ignore_retired"
+    )]
+    pub herdr: (),
+    #[serde(
+        default,
+        skip_serializing,
+        deserialize_with = "crate::config::ignore_retired"
+    )]
+    pub default_endpoint: (),
     #[serde(default, skip_serializing_if = "crate::config::is_default")]
     pub herdr_core: CoreSection,
     #[serde(default, skip_serializing_if = "crate::config::is_default")]
     pub rex: CoreSection,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tmux_channels: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct HerdrSection {
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub endpoints: BTreeMap<String, EndpointConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_endpoint: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub channels: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -79,24 +72,10 @@ impl SessionHostsConfig {
                 key: key.clone(),
                 execution_node: core.execution_node.trim().to_owned(),
                 socket_path: core.socket_path.clone(),
-                herdr_home: PathBuf::new(),
-                herdr_session: String::new(),
+                session_name: String::new(),
             })
         })
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct EndpointConfig {
-    pub mode: EndpointMode,
-    pub execution_node: String,
-    #[serde(default)]
-    pub socket_path: PathBuf,
-    #[serde(default)]
-    pub herdr_home: PathBuf,
-    #[serde(default)]
-    pub herdr_session: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,21 +84,19 @@ pub struct ChannelEndpoint {
     pub key: String,
     pub execution_node: String,
     pub socket_path: PathBuf,
-    pub herdr_home: PathBuf,
-    pub herdr_session: String,
+    pub session_name: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BootSessionHosts {
     pub(super) config: SessionHostsConfig,
-    pub(super) channels: BTreeMap<u64, ChannelEndpoint>,
     pub(super) cores: BTreeMap<u64, ChannelEndpoint>,
     pub(super) local_node: Option<String>,
 }
 
 impl BootSessionHosts {
-    pub fn herdr_endpoint(&self, channel: u64) -> Option<&ChannelEndpoint> {
-        self.channels.get(&channel)
+    pub fn core_endpoint(&self, channel: u64) -> Option<&ChannelEndpoint> {
+        self.cores.get(&channel)
     }
 
     pub fn local_node(&self) -> Option<&str> {
@@ -134,12 +111,8 @@ impl BootSessionHosts {
         cores.filter(|core| core.execution_node == node).collect()
     }
 
-    pub fn channels(&self) -> &BTreeMap<u64, ChannelEndpoint> {
-        &self.channels
-    }
-
     pub fn channel_endpoints(&self) -> BTreeMap<u64, &str> {
-        self.channels
+        self.cores
             .iter()
             .map(|(id, endpoint)| (*id, endpoint.key.as_str()))
             .collect()
@@ -165,32 +138,8 @@ pub fn with_boot<R>(read: impl FnOnce(Option<&BootSessionHosts>) -> R) -> R {
     read(BOOT.get())
 }
 
-pub fn herdr_endpoint(channel: u64) -> Option<ChannelEndpoint> {
-    with_boot(|boot| boot.and_then(|boot| boot.herdr_endpoint(channel)).cloned())
-}
-
-#[cfg(unix)]
-pub(crate) fn recorded_channel_endpoint(
-    channel: u64,
-    logical_channel: u64,
-) -> Option<ChannelEndpoint> {
-    with_boot(|boot| {
-        let boot = boot?;
-        let endpoint = boot.herdr_endpoint(channel).or_else(|| {
-            (logical_channel != channel)
-                .then(|| boot.herdr_endpoint(logical_channel))
-                .flatten()
-        })?;
-        (boot.local_node() == Some(endpoint.execution_node.as_str())).then(|| endpoint.clone())
-    })
-}
-
-pub fn has_herdr_endpoint(channel: u64) -> bool {
-    with_boot(|boot| boot.is_some_and(|boot| boot.herdr_endpoint(channel).is_some()))
-}
-
 pub fn core_endpoint(channel: u64) -> Option<ChannelEndpoint> {
-    with_boot(|boot| boot.and_then(|boot| boot.cores.get(&channel)).cloned())
+    with_boot(|boot| boot.and_then(|boot| boot.core_endpoint(channel)).cloned())
 }
 
 pub fn local_cores() -> Vec<ChannelEndpoint> {
@@ -199,7 +148,7 @@ pub fn local_cores() -> Vec<ChannelEndpoint> {
 
 pub(crate) fn configured_channel_ids() -> Vec<String> {
     let ids = |boot: &BootSessionHosts| {
-        let ids = boot.channels.keys().chain(boot.cores.keys());
+        let ids = boot.cores.keys();
         ids.map(u64::to_string).collect()
     };
     with_boot(|boot| boot.map_or_else(Vec::new, ids))

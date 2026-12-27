@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::claude::herdr_turn::composer;
+use crate::services::claude::hosted_turn::composer;
 #[cfg(test)]
 use crate::services::claude_tui::host_input::InputRefusal;
 use crate::services::claude_tui::host_input::InputRun;

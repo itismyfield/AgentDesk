@@ -174,7 +174,7 @@ async fn reserve_busy_input(shared: &Arc<SharedData>, channel: ChannelId, pane: 
     .unwrap();
     let attempt = serde_json::from_value(json!({
         "nonce": "abcdef12", "provider": "codex",
-        "target": {"host": "herdr", "owner": pane, "root": "/fixture",
+        "target": {"host": "herdr_core", "owner": pane, "root": "/fixture",
             "execution_nonce": "execution-7651"},
         "source": {"kind": "existing", "session_id": "native-7651", "transcript": rollout,
             "file": [file.dev(), file.ino()], "offset": 0}

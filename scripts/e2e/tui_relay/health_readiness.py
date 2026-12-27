@@ -134,8 +134,6 @@ def classify_degraded_reasons(body, target_channel):
             code, channels = "o_stall", {channel_id(match[1])}
         elif match := QUEUE_REASON.fullmatch(reason):
             code, channels = "pending_queue_depth", _queue_owners(body, *match.groups())
-        elif reason.startswith("herdr_") and ATOM.fullmatch(reason):
-            code = "herdr"
         classifications.append((reason, code, _scope(target, channels)))
     if presence_error and body.get(PREFIX) and not any(unknown_family(r) for r in reasons):
         classifications.append((None, PREFIX, "unknown"))

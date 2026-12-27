@@ -42,7 +42,6 @@ tick job은 그대로 둔다. 끌 때 돌던 실행이 끝나며 켜짐으로 �
 칸 이름은 manifest의 칸이다. `usage_wait_s`(기본 20)는 한 턴의 사용량 기록을 기다리는 한도다.
 
 기존 배포 확인 설정의 `release_host.cells` 키를 `claude-hc`와 `codex-hc`로 바꾸고 채널 ID는 그대로 둔다.
-P의 E-50·E-51에는 `E-51/herdr` capability가 필요 없다.
 
 ## 주기
 
