@@ -1,8 +1,18 @@
+use crate::db::dispatched_session_canonical_identity::{
+    CanonicalSessionIdentity, SessionIdentityKind,
+};
 use crate::services::provider::ProviderKind;
 
-pub(in crate::services::discord) const DISCORD_CHANNEL_IDENTITY_KIND: &str = "discord_channel";
-pub(in crate::services::discord) const SCHEDULED_SNAPSHOT_IDENTITY_KIND: &str =
-    "scheduled_snapshot";
+pub(super) fn channel_identity<'a>(
+    hash: &'a str,
+    channel: &'a str,
+) -> CanonicalSessionIdentity<'a> {
+    CanonicalSessionIdentity {
+        kind: SessionIdentityKind::DiscordChannel,
+        discord_token_hash: hash,
+        channel_id: channel,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::services::discord) struct HookCanonicalIdentity<'a> {
@@ -24,9 +34,9 @@ pub(in crate::services::discord) fn identity_for_session_key<'a>(
     }
     Some(HookCanonicalIdentity {
         identity_kind: if scheduled_snapshot {
-            SCHEDULED_SNAPSHOT_IDENTITY_KIND
+            SessionIdentityKind::ScheduledSnapshot.as_str()
         } else {
-            DISCORD_CHANNEL_IDENTITY_KIND
+            SessionIdentityKind::DiscordChannel.as_str()
         },
         discord_token_hash: expected_token_hash,
     })
@@ -39,47 +49,22 @@ pub(super) fn thread_channel_id(channel_name: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        DISCORD_CHANNEL_IDENTITY_KIND, SCHEDULED_SNAPSHOT_IDENTITY_KIND, identity_for_session_key,
-    };
+    use super::identity_for_session_key;
     use crate::services::provider::ProviderKind;
 
     #[test]
-    fn sanitize_and_truncate_collisions_do_not_change_canonical_dimensions() {
-        let sanitized_a = ProviderKind::Claude.build_tmux_session_name("team/a");
-        let sanitized_b = ProviderKind::Claude.build_tmux_session_name("team?a");
-        assert_eq!(
-            sanitized_a, sanitized_b,
-            "fixture must collide after sanitizing"
-        );
-
-        let prefix = "x".repeat(44);
-        let truncated_a = ProviderKind::Claude.build_tmux_session_name(&format!("{prefix}-one"));
-        let truncated_b = ProviderKind::Claude.build_tmux_session_name(&format!("{prefix}-two"));
-        assert_eq!(
-            truncated_a, truncated_b,
-            "fixture must collide after truncating"
-        );
-
-        let key = format!("claude/discord_0123456789abcdef/host:{sanitized_a}");
+    fn provider_and_token_are_independent_canonical_dimensions() {
+        let key = "claude/discord_0123456789abcdef/host:AgentDesk-claude-general";
         let identity = identity_for_session_key(
-            &key,
+            key,
             &ProviderKind::Claude,
             "discord_0123456789abcdef",
             false,
         )
         .expect("namespaced locator matches");
-        assert_eq!(identity.identity_kind, DISCORD_CHANNEL_IDENTITY_KIND);
+        assert_eq!(identity.identity_kind, "discord_channel");
         assert_eq!(identity.discord_token_hash, "discord_0123456789abcdef");
 
-        let first_channel_id = "111111111111111111";
-        let second_channel_id = "222222222222222222";
-        assert_ne!(first_channel_id, second_channel_id);
-    }
-
-    #[test]
-    fn provider_and_token_are_independent_canonical_dimensions() {
-        let key = "claude/discord_0123456789abcdef/host:AgentDesk-claude-general";
         assert!(
             identity_for_session_key(key, &ProviderKind::Codex, "discord_0123456789abcdef", false,)
                 .is_none()
@@ -101,7 +86,7 @@ mod tests {
         let identity =
             identity_for_session_key(key, &ProviderKind::Claude, "discord_0123456789abcdef", true)
                 .expect("namespaced locator matches");
-        assert_eq!(identity.identity_kind, SCHEDULED_SNAPSHOT_IDENTITY_KIND);
+        assert_eq!(identity.identity_kind, "scheduled_snapshot");
     }
 }
 

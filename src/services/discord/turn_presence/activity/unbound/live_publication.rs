@@ -84,7 +84,7 @@ impl Stamp {
         if self
             .snapshot
             .as_ref()
-            .is_some_and(|snapshot| !snapshot.local_inputs_current(MemoryCheck::Collected))
+            .is_some_and(|snapshot| !snapshot.local_inputs_current())
         {
             return None;
         }
@@ -99,8 +99,8 @@ impl Stamp {
 
     pub(in crate::services::discord::turn_presence) fn local_poll_unchanged(&self) -> bool {
         self.snapshot
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.local_inputs_current(MemoryCheck::IdlePoll))
+            .as_deref()
+            .is_some_and(Snapshot::local_inputs_current)
     }
 
     pub(in crate::services::discord::turn_presence) async fn remote_db_unchanged(

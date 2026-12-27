@@ -1,0 +1,2 @@
+adk-runtime services::analytics::api_usage::tests::sort_provider_payloads_uses_stable_dashboard_order | removed | #9307 정렬 도우미에 만든 JSON을 넣어 표시 순서를 반복했다. 실제 DB 응답의 공급자와 기본 프로필 순서는 effective_rate_limit_source_selects_per_account_and_falls_back_at_deadline_pg에서 확인한다.
+adk-runtime services::provider_auth_profile::repository::tests::auth_projection_has_no_document_escape_or_recovery_publication | removed | #9307 소스 문자열을 나눠 함수명과 내부 위임 경로만 검사했다. 설정 보존과 잘못된 프로필 쓰기 거부, 인증 조회와 실행 시 조회 결과를 확인하는 시험은 남긴다.

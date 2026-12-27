@@ -110,9 +110,7 @@ pub fn claude(
         let attached = attach(turn, runtime, ports, &nonce, (&session, resumed))?;
         Ok((attached, Lineage::PendingAttached { nonce }))
     };
-    let ran = dispatch::execute_on::<CoreExecution>(turn, child, ports, sender, source);
-    place.settle();
-    ran
+    dispatch::execute_on::<CoreExecution>(turn, child, ports, sender, || place.settle(), source)
 }
 
 pub fn codex(
@@ -148,12 +146,15 @@ pub fn codex(
             Ok(false)
         };
     let launcher = || place.starter(None, None);
-    let still = registry::input_waits_for_still_screen(kind);
-    let ran = codex_turn::execute_on::<CoreExecution>(
-        turn, child, ports, sender, &launcher, &pending, still,
-    );
-    place.settle();
-    ran
+    codex_turn::execute_on::<CoreExecution>(
+        turn,
+        child,
+        ports,
+        sender,
+        (&launcher, &pending),
+        || place.settle(),
+        registry::registered(kind).map_or(&[], |host| host.codex_args),
+    )
 }
 
 #[derive(Clone)]
@@ -361,9 +362,7 @@ impl<'a> Place<'a> {
         });
         let create = || {
             if let Some(relay) = &self.relay {
-                let witness =
-                    super::hosted::transport::socket_witness(Path::new(&self.endpoint.socket_addr))
-                        .map_err(|e| format!("{e:?}"))?;
+                let witness = host.server_witness().map_err(|e| format!("{e:?}"))?;
                 relay.admit(CreateView {
                     endpoint: self.endpoint,
                     label: &self.owner.logical_key,

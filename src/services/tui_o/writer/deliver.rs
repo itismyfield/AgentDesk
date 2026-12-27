@@ -398,6 +398,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         self.alarms.raise(self.channel, alarm);
     }
 
+    pub(super) fn clear_alarm(&self, kind: &str) {
+        self.alarms.clear_alarm(self.channel, kind);
+    }
+
     pub fn halt_cleared(&self) {
         self.alarms.halt_cleared(self.channel);
     }
@@ -454,7 +458,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             Some(detail) => Err(self.stop(WriterAlarm::LedgerViolation { detail })),
             None => {
                 if let Some((serial, msg_id)) = posted {
-                    self.alarms.unresolved_cleared(self.channel);
+                    self.clear_alarm("unresolved");
                     self.boot.posted(self.store.ledger(), serial, msg_id);
                     note_posted(self.channel, msg_id);
                     if let Some(piece) = self.store.ledger().piece(serial)
@@ -726,7 +730,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             Some(Ok(started)) => started,
         };
         if std::mem::take(&mut self.paused) {
-            crate::services::tui_o::alarm::gateway_resumed(channel);
+            self.clear_alarm("paused_no_gateway");
         }
         let (outcome, held) = Self::finish_post(started, held, POST_TIMEOUT).await;
         let step = if attachment.is_some() {

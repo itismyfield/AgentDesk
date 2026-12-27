@@ -1,6 +1,9 @@
 use super::{OwnerIdentity, custody, fallback::Target, snapshot};
 use crate::db::channel_custody_lock;
 use crate::db::dispatched_sessions::hosted_execution::external;
+use crate::services::message_outbox::{
+    OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -51,13 +54,6 @@ impl Plan {
     }
 }
 
-fn owner(snapshot: &snapshot::Shared) -> Option<(String, i64, String)> {
-    snapshot
-        .owner
-        .as_ref()
-        .map(|o| (o.owner_instance_id.clone(), o.generation, o.status.clone()))
-}
-
 pub(crate) fn build(observation: &snapshot::Shared) -> Result<Option<Plan>, sqlx::Error> {
     let Target::Selected(target) = observation.target() else {
         return Ok(None);
@@ -70,7 +66,10 @@ pub(crate) fn build(observation: &snapshot::Shared) -> Result<Option<Plan>, sqlx
             .ok_or_else(|| sqlx::Error::Protocol("plan has no home".into()))?,
         target: target.into(),
         home_proof: observation.proof.clone(),
-        expected: owner(observation),
+        expected: observation
+            .owner
+            .as_ref()
+            .map(|o| (o.owner_instance_id.clone(), o.generation, o.status.clone())),
     }))
 }
 
@@ -86,9 +85,8 @@ pub async fn save_on_tx(
     };
     let target = plan.target.as_str();
     let fresh = snapshot::read_on_tx(tx, id, &observation.context).await?;
-    let proof_matches = fresh.proof == observation.proof;
-    if !proof_matches
-        || owner(&fresh) != owner(observation)
+    if fresh.proof != observation.proof
+        || fresh.owner != observation.owner
         || fresh.target() != Target::Selected(target)
     {
         return Ok(None);
@@ -237,7 +235,18 @@ pub(crate) async fn replan_stale(
         let Some(pair) = fallback.pair_for(id.raw_channel_id(), policy).cloned() else {
             let mut tx = pool.begin().await?;
             channel_custody_lock::lock(&mut tx, id).await?;
-            release_held_on_tx(&mut tx, id, RELEASED).await?;
+            let target = format!("channel:{}", id.raw_channel_id());
+            for delivery in settle_held_on_tx(&mut tx, id).await? {
+                notify_release(
+                    &mut tx,
+                    &target,
+                    RELEASED,
+                    "routing.held_released",
+                    &format!("routing-held:{delivery}"),
+                )
+                .await
+                .map_err(sqlx::Error::Protocol)?;
+            }
             tx.commit().await?;
             return Ok(None);
         };
@@ -265,31 +274,6 @@ async fn settle_held_on_tx(
     Ok(settled)
 }
 
-pub(crate) async fn release_held_on_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    id: &OwnerIdentity,
-    notice: &str,
-) -> Result<(), sqlx::Error> {
-    let target = format!("channel:{}", id.raw_channel_id());
-    for delivery in settle_held_on_tx(tx, id).await? {
-        let session = format!("routing-held:{delivery}");
-        crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
-            tx,
-            crate::services::message_outbox::OutboxMessage {
-                target: &target,
-                content: notice,
-                bot: super::event::BOT,
-                source: "lifecycle_notifier",
-                reason_code: Some("routing.held_released"),
-                session_key: Some(&session),
-            },
-        )
-        .await
-        .map_err(|error| sqlx::Error::Protocol(format!("{error:?}")))?;
-    }
-    Ok(())
-}
-
 pub async fn release_thread(
     pool: &PgPool,
     thread: OwnerIdentity,
@@ -304,31 +288,39 @@ pub async fn release_thread(
         return Ok(false);
     };
     crate::db::postgres::shared_config::delete_kv_meta(&mut *tx, &[&format!("{MOVE}{id}")]).await?;
-    let key = format!("bind-{id}");
-    notify_release(tx, thread, notice, &key).await
+    let failed = |error: sqlx::Error| error.to_string();
+    settle_held_on_tx(&mut tx, &thread).await.map_err(failed)?;
+    notify_release(
+        &mut tx,
+        &format!("channel:{id}"),
+        notice,
+        "external.unbound",
+        &format!("external-unbound:bind-{id}"),
+    )
+    .await?;
+    tx.commit().await.map_err(failed)?;
+    Ok(true)
 }
 
 async fn notify_release(
-    mut tx: Transaction<'_, Postgres>,
-    thread: OwnerIdentity,
-    notice: &str,
-    nonce: &str,
-) -> Result<bool, String> {
-    let failed = |error: sqlx::Error| error.to_string();
-    settle_held_on_tx(&mut tx, &thread).await.map_err(failed)?;
-    crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
-        &mut tx,
-        crate::services::message_outbox::OutboxMessage {
-            target: &format!("channel:{}", thread.raw_channel_id()),
-            content: notice,
+    tx: &mut Transaction<'_, Postgres>,
+    target: &str,
+    content: &str,
+    reason: &str,
+    session: &str,
+) -> Result<(), String> {
+    enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
+        tx,
+        OutboxMessage {
+            target,
+            content,
             bot: super::event::BOT,
             source: "lifecycle_notifier",
-            reason_code: Some("external.unbound"),
-            session_key: Some(&format!("external-unbound:{nonce}")),
+            reason_code: Some(reason),
+            session_key: Some(session),
         },
     )
     .await
     .map_err(|error| format!("{error:?}"))?;
-    tx.commit().await.map_err(failed)?;
-    Ok(true)
+    Ok(())
 }

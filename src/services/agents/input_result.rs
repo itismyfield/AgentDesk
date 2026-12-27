@@ -18,33 +18,28 @@ pub fn validate_public_origin(origin_id: Option<&str>) -> Result<(), &'static st
 }
 
 pub fn start_metadata_with_origin(
-    mut metadata: Option<Value>,
+    metadata: Option<Value>,
     origin_id: Option<&str>,
 ) -> Result<Option<Value>, &'static str> {
     validate_public_origin(origin_id)?;
     validate_public_origin(raw_metadata_origin(metadata.as_ref()))?;
-    clear_receipt_reference(&mut metadata);
     place_start_origin(metadata, origin_id)
 }
 
 pub(super) fn start_metadata_with_delegation(
-    mut metadata: Option<Value>,
+    metadata: Option<Value>,
     origin: &DelegationOrigin,
 ) -> Result<Option<Value>, &'static str> {
-    clear_receipt_reference(&mut metadata);
     place_start_origin(metadata, Some(&origin.id()))
 }
 
-fn clear_receipt_reference(metadata: &mut Option<Value>) {
+fn place_start_origin(
+    mut metadata: Option<Value>,
+    origin_id: Option<&str>,
+) -> Result<Option<Value>, &'static str> {
     if let Some(fields) = metadata.as_mut().and_then(Value::as_object_mut) {
         fields.remove(REFERENCE_FIELD);
     }
-}
-
-fn place_start_origin(
-    metadata: Option<Value>,
-    origin_id: Option<&str>,
-) -> Result<Option<Value>, &'static str> {
     let Some(origin) = origin_id.map(str::trim).filter(|origin| !origin.is_empty()) else {
         return Ok(metadata);
     };

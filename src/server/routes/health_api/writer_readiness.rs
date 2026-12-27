@@ -52,10 +52,7 @@ pub(super) fn attach(
                     "local": local.map(|node| node == endpoint.execution_node),
                 });
             }
-            if provider == "claude"
-                && let Some(reason) =
-                    candidate.and_then(|candidate| candidate.late_adoption_reason())
-            {
+            if let Some(reason) = candidate.and_then(|candidate| candidate.late_adoption_reason()) {
                 row["adoption_reason"] = reason.into();
             }
             Some(row)

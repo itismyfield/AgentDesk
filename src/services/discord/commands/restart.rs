@@ -353,24 +353,34 @@ pub(in crate::services::discord) async fn cmd_restart(ctx: Context<'_>) -> Resul
     run_restart(ctx, "/restart").await
 }
 
-#[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
-pub(in crate::services::discord) enum TerminalEngine {
-    #[name = "hc"]
-    Hc,
-    #[name = "rex"]
-    Rex,
+use crate::domain::host_observation::hosted_kinds;
+
+pub(in crate::services::discord) fn cmd_terminal() -> poise::Command<Data, Error> {
+    let mut command = terminal();
+    let labels: Vec<_> = hosted_kinds().map(|kind| kind.label()).collect();
+    let names = labels.join(" / ");
+    command.description = Some(format!("이 채널의 터미널 엔진({names})을 바꿉니다").into());
+    let option = &mut command.parameters[0];
+    option.description = Some(names.into());
+    option.type_setter = Some(|o| o.kind(serenity::CommandOptionType::Integer));
+    option.choices = labels
+        .into_iter()
+        .map(|name| poise::CommandParameterChoice {
+            name: name.into(),
+            localizations: Default::default(),
+            __non_exhaustive: (),
+        })
+        .collect();
+    command
 }
 
-#[doc = "이 채널의 터미널 엔진(hc / rex)을 바꿉니다"]
-#[poise::command(slash_command, rename = "terminal")]
-pub(in crate::services::discord) async fn cmd_terminal(
-    ctx: Context<'_>,
-    #[description = "hc / rex"] engine: TerminalEngine,
-) -> Result<(), Error> {
+#[poise::command(slash_command)]
+async fn terminal(ctx: Context<'_>, engine: usize) -> Result<(), Error> {
+    let kind = hosted_kinds().nth(engine).ok_or("unknown engine")?;
+    let engine = kind.label();
     authorize_command!(ctx, "/terminal");
     ctx.defer().await?;
     let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };
-    let engine = poise::ChoiceParameter::name(&engine);
     #[cfg(unix)]
     let by = (&*ctx.id().to_string(), ctx.author().name.as_str());
     #[cfg(unix)]

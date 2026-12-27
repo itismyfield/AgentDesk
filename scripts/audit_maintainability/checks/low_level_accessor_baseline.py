@@ -120,16 +120,26 @@ def baseline_growth(repo, rows, *, base_ref=None):
                 entries[path] = metadata.split()
         if not entries:
             return []
-        paths = {rule: path for rule in sorted(RULES) if (path := str(DIRECTORY / (rule + ".json"))) in entries}
-        if set(entries) != set(paths.values()) or any(kind != "blob" for _, kind, _ in entries.values()):
-            return ["PR base contains an incomplete accessor baseline"]
+        if any(kind != "blob" for _, kind, _ in entries.values()):
+            return ["invalid PR base accessor file"]
         old = []
-        for rule, text in zip(paths, _read_blobs(repo, [entries[path][2] for path in paths.values()])):
+        new_rules = set(RULES)
+        for path, text in zip(entries, _read_blobs(repo, [entry[2] for entry in entries.values()])):
             payload = json.loads(text)
-            if {key: payload.get(key) for key in _header(rule)} != _header(rule):
-                return ["PR base accessor/owner metadata changed"]
+            rule = Path(path).stem
+            if path != str(DIRECTORY / (rule + ".json")) or payload["rule"] != rule:
+                return ["invalid PR base accessor rule"]
+            if rule not in RULES:
+                if payload["sites"] != []:
+                    return ["cannot remove an accessor rule with approved sites"]
+                continue
+            new_rules.remove(rule)
+            header = _header(rule)
+            owners = header.pop("owned_paths")
+            if (any(payload.get(k) != v for k, v in header.items())
+                    or not set(owners).issubset(payload["owned_paths"])):
+                return ["PR base accessor changed or owner scope widened"]
             old.extend(payload["sites"])
-        new_rules = RULES.keys() - paths.keys()
         if any(row["rule"] in new_rules for row in rows):
             old.extend(row for row in _scan_ref(repo, base) if row["rule"] in new_rules)
         def counts(sites):

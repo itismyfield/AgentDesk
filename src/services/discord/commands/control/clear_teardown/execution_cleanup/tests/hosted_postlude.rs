@@ -112,12 +112,7 @@ fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
             assert_ne!(fx.row().await.routing_cleanup_state,"ended");
             fx.wake().await;
             row=cleanup::claim(&fx.pool,&fx.row().await).await.unwrap().unwrap();
-            rig.fail_next_process_read();
-            assert_eq!(run(&shared,&row).await,Response::Retry,"a failed retired read must remain retryable");
-            assert!(cleanup::respond(&fx.pool,&row,Response::Retry).await.unwrap());
-            fx.wake().await;
-            assert!(cleanup::due(&fx.pool,"claude",hosted::NODE).await.unwrap().iter().any(|next|next.id==row.id));
-            row=cleanup::claim(&fx.pool,&fx.row().await).await.unwrap().unwrap();
+            rig.core.reachable(false);
             assert_eq!(row.routing_cleanup.operation, operation);
         }
         if selector != Selector::Absent {

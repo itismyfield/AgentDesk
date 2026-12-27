@@ -276,6 +276,7 @@ class DuplicateConditionsTests(unittest.TestCase):
         self.assertTrue(any(r["count"] == 3 and "is_some_and" in r["sites"][0]["expression"] for r in rows))
 
     def test_cross_file_module_graph_and_aliased_accessor(self):
+        from audit_maintainability.checks import low_level_accessors
         self.write("src/lib.rs", "mod consumer; mod other; mod last; mod test_support;")
         self.write("src/other.rs", "pub use crate::config::session_hosts::core_endpoint as endpoint;"
                    "fn b(c: u64) { if endpoint(c).is_none() {} }")
@@ -286,6 +287,10 @@ class DuplicateConditionsTests(unittest.TestCase):
         self.assertEqual([r["count"] for r in rows], [3])
         self.assertEqual({s["path"] for s in rows[0]["sites"]},
                          {"src/consumer.rs", "src/other.rs", "src/last.rs"})
+
+        sites = low_level_accessors.scan(self.repo)
+        self.assertCountEqual([(s["rule"], s["path"]) for s in sites],
+                              [("core_endpoint", s["path"]) for s in rows[0]["sites"]])
 
     def test_unbound_symbols_are_not_alpha_locals(self):
         source = self.repeated("GLOBAL_ONE && x", 2)

@@ -19,7 +19,7 @@ export async function synthesize(scope: VoiceScope, u: Utterance, settings: Mode
     for await (const evt of io.interaction('/v1beta/interactions', request, signal)) {
       if (signal.aborted || !scope.accepts(u)) return { error: 'cancelled' }
       if (evt.type === 'error') {
-        if (evt.status === 429) scope.synthesisRateLimits++
+        settle(undefined, evt.status)
         return { error: evt.status === 429 ? 'rate-limit' : 'external' }
       }
       if (evt.type === 'audio') {

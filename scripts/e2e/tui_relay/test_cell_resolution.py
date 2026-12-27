@@ -462,7 +462,7 @@ class ScenarioFilter(unittest.TestCase):
 
     def test_codex_hc_documented_gaps_never_touch_live_boundaries(self):
         from argparse import Namespace
-        from unittest.mock import Mock, patch
+        from unittest.mock import Mock
         args = Namespace(cell="codex-hc", channel_id="41", dry_run=False)
         for scenario in driver.load_scenarios(self.scenarios_dir, cell=args.cell):
             if scenario["id"] not in {"E-27", "E-28"}:
@@ -552,6 +552,9 @@ class hcCells(unittest.TestCase):
                 if scenario.get("skip_reason"):
                     self.assertEqual(result['status'], 'skipped')
                     self.assertEqual(result['reason'], str(scenario['skip_reason']))
+                elif driver.is_destructive(scenario):
+                    self.assertEqual(result["status"], "skipped")
+                    self.assertIn("destructive", result["reason"])
                 else:
                     self.assertEqual(result['status'], 'dry_run')
                     self.assertIn('[dry-run]', output.getvalue())
@@ -580,7 +583,7 @@ class hcCells(unittest.TestCase):
         scenario = next(s for s in driver.load_scenarios(ROOT / 'tests/e2e/tui_relay/scenarios', cell=cell)
                         if s["id"] == "E-20")
         args = Namespace(cell=cell, channel_id="41", base_url="http://unused.test", dry_run=False,
-                         reset_before_each=False, allow_destructive=False,
+                         reset_before_each=False, allow_destructive=False, queue_runtime_root="unused",
                          final_refetches=1)
         actor = driver.assertions.provider_bot_id("codex")
         replies = [{"id": str(index), "content": f"[E2E:E20:{label}]",
@@ -589,7 +592,7 @@ class hcCells(unittest.TestCase):
         for idle in ({"status": "idle"}, None):
             client = Mock(handoff_from_agent="from", handoff_to_agent="to")
             client.send_control.return_value = {"id": "100"}
-            client.fetch_messages.return_value = replies
+            client.fetch_messages.side_effect = lambda *a, **kw: replies if client.send_prompt.called else []
             client.wait_for_message.side_effect = lambda channel, **kw: (
                 next(r for r in replies if kw["predicate"](r)), replies)
             rendezvous = Barrier(2)
@@ -598,9 +601,11 @@ class hcCells(unittest.TestCase):
                 rendezvous.wait(timeout=2)
                 return {"id": "input-a" if ":A]" in body else "input-b"}
             client.send_prompt.side_effect = send
-            with patch.object(driver, "_read_api_json", return_value=(200, {"mailboxes": [_idle_mailbox("41", "codex")]})), \
-                 patch.object(driver.time, "sleep"), \
-                 patch.object(driver, "_target_mailbox_idle_snapshot", return_value=idle):
+            clock = Mock(return_value=0)
+            mailboxes = [_idle_mailbox("41", "codex")] if idle else []
+            with patch.object(driver, "_read_api_json", return_value=(200, {"mailboxes": mailboxes})), \
+                 patch.object(driver.time, "sleep", side_effect=lambda seconds: setattr(clock, "return_value", clock() + seconds)), \
+                 patch.object(driver.time, "monotonic", clock):
                 result = driver.run_scenario(scenario, args=args, client=client, run_id="e20")
             client.send.assert_not_called()
             self.assertEqual(client.send_prompt.call_count, 2)
@@ -613,7 +618,7 @@ class hcCells(unittest.TestCase):
         from argparse import Namespace
         scenario = next(s for s in driver.load_scenarios(ROOT / 'tests/e2e/tui_relay/scenarios', cell='claude-hc') if s['id'] == 'E-36')
         args = Namespace(cell='claude-hc', channel_id='41', base_url='http://unused.test', dry_run=False,
-                         reset_before_each=False, allow_destructive=False,
+                         reset_before_each=False, allow_destructive=False, queue_runtime_root="unused",
                          phase_deadline_s=3540, final_refetches=1)
         rows, sent = [], []
         client = Mock()
@@ -632,7 +637,10 @@ class hcCells(unittest.TestCase):
         client.send.side_effect = send
         client.wait_for_message.side_effect = lambda channel, **k: (next((r for r in rows if k['predicate'](r)), None), list(rows))
         client.fetch_messages.side_effect = lambda *a, **k: list(rows)
-        with patch.object(driver.time, 'sleep'):
+        from tui_relay.test_driver_health import _idle_mailbox
+        with patch.object(driver.time, 'sleep'), patch.object(
+            driver, "_read_api_json", return_value=(200, {"mailboxes": [_idle_mailbox("41", "claude")]})
+        ):
             result = driver.run_scenario(scenario, args=args, client=client, run_id='phase')
         return result, client
 

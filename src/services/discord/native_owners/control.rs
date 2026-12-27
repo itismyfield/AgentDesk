@@ -4,8 +4,9 @@ use super::{ChannelOwner, ChannelOwners};
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, AttemptPhase, ControlFence, NativeControlKind, NativeControlPermit,
-    NativeControlResult, Receipt,
+    AttemptId,
+    AttemptPhase::{Abandoned, NotSent, Retired},
+    ControlFence, NativeControlKind, NativeControlPermit, NativeControlResult, Receipt,
 };
 use adk_runtime::services::provider::CancelToken;
 use serde_json::json;
@@ -23,6 +24,7 @@ pub(in crate::services::discord) enum ControlTurn<'a> {
     Restarted {
         execution: &'a HostedExecution,
         turn_nonce: Option<&'a str>,
+        codex_opener: Option<&'a str>,
     },
 }
 
@@ -116,55 +118,50 @@ pub(in crate::services::discord) async fn begin<C>(
         return Err("native control actor superseded".into());
     }
     let mut state = store.lock().await;
-    let matches: Vec<_> = state
-        .settlement()
-        .attempts()
-        .filter_map(|(id, candidate)| {
-            let attribution = candidate.attribution.as_ref()?;
-            let episode = attribution.owning_episode.as_ref()?;
-            let held = match turn {
-                ControlTurn::Live(token) => {
-                    token.turn_nonce() == Some(episode.turn_nonce.as_str())
-                        && snapshot.active_user_message_id.map(|id| id.get())
-                            == Some(episode.user_message_id)
-                        && !matches!(
-                            candidate.phase,
-                            AttemptPhase::Retired { .. }
-                                | AttemptPhase::NotSent { .. }
-                                | AttemptPhase::Abandoned { .. }
-                        )
-                }
-                ControlTurn::Restarted {
-                    execution,
-                    turn_nonce,
-                } => {
-                    turn_nonce == Some(episode.turn_nonce.as_str())
-                        && execution.holds_target(&json!(attribution.key.attempt.target))
-                        && candidate.phase.may_have_sent()
-                        && candidate.phase.unresolved()
-                }
-            };
-            held.then_some((id.clone(), candidate.phase.unresolved()))
-        })
-        .collect();
-    let id = match matches.as_slice() {
+    let settlement = state.settlement();
+    let active = snapshot.active_user_message_id.map(|id| id.get());
+    let matches = settlement.attempts().filter_map(|(id, candidate)| {
+        let attr = candidate.attribution.as_ref()?;
+        let phase = &candidate.phase;
+        let held = match turn {
+            ControlTurn::Live(token) => {
+                let episode = attr.owning_episode.as_ref()?;
+                token.turn_nonce() == Some(episode.turn_nonce.as_str())
+                    && active == Some(episode.user_message_id)
+                    && !matches!(phase, Retired { .. } | NotSent { .. } | Abandoned { .. })
+            }
+            ControlTurn::Restarted {
+                execution,
+                turn_nonce,
+                codex_opener,
+            } => {
+                let owned = match &attr.owning_episode {
+                    Some(e) => turn_nonce == Some(e.turn_nonce.as_str()),
+                    None => settlement.user_receipt(id)?.0 == codex_opener?,
+                };
+                owned
+                    && phase.may_have_sent()
+                    && phase.unresolved()
+                    && execution.holds_target(&json!(attr.key.attempt.target))
+            }
+        };
+        held.then(|| (id.clone(), phase.unresolved()))
+    });
+    let id = match matches.take(2).collect::<Vec<_>>().as_slice() {
         [] => return Ok(Authority::Ordinary),
         [(id, false)] => return Ok(Authority::Settled(store.clone(), id.clone())),
         [(id, true)] => id.clone(),
         _ => return Err("native control current attempt ambiguous".into()),
     };
     if kind == NativeControlKind::Stop
-        && state.settlement().native_control_result(&id)
-            == Some(NativeControlResult::InterruptAccepted)
+        && settlement.native_control_result(&id) == Some(NativeControlResult::InterruptAccepted)
     {
         return Ok(Authority::AlreadyRequested);
     }
-    let authority = state
-        .settlement()
-        .control_fence(&id)
+    let authority = settlement
+        .stop_fence(&id)
         .ok_or("native control has no committed key authority")?;
-    let event = state
-        .settlement()
+    let event = settlement
         .request_native_control(authority.clone(), &snapshot, kind)
         .map_err(|error| format!("{error:?}"))?;
     state

@@ -224,7 +224,7 @@ fn resolve_mcp_server(name: &str, server: &McpServerConfig) -> Option<ResolvedMc
 }
 
 fn load_runtime_mcp_servers() -> BTreeMap<String, ResolvedMcpServer> {
-    load_runtime_config()
+    crate::config::runtime_config_optional()
         .map(|config| resolved_mcp_servers(&config))
         .unwrap_or_default()
 }
@@ -271,10 +271,6 @@ fn memento_writer_hook_identity_uses_managed_url_and_requires_configured_auth() 
 
 fn runtime_config_contains_server(server_name: &str) -> bool {
     load_runtime_mcp_servers().contains_key(server_name)
-}
-
-fn load_runtime_config() -> Option<Config> {
-    crate::config::runtime_config_optional()
 }
 
 fn load_sync_state_from_path(path: &Path) -> McpSyncState {

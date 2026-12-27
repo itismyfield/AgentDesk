@@ -775,3 +775,103 @@ fn stop_restarted_turns(surfaces: &[&str]) {
         });
     }
 }
+
+#[test]
+fn codex_stop_retains_modal_guard() {
+    use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_CODEX_PIN;
+    for mode in ["asks", "asks after pin", "unread", "replaced after pin"] {
+        with_cases(|case, _, runtime| {
+            if case.provider != ProviderKind::Codex {
+                return;
+            }
+            let world = case.rig.core.shared_world();
+            let mut refusal = HostedNotSent::Unobserved;
+            match mode {
+                "asks" => case.show_approval_text(),
+                "replaced after pin" => {
+                    *AFTER_CODEX_PIN.lock().unwrap() = Some(case.next_codex_turn());
+                    refusal = HostedNotSent::Identity;
+                }
+                _ => {
+                    *AFTER_CODEX_PIN.lock().unwrap() = Some(Box::new(move || {
+                        let mut core = world.lock().unwrap();
+                        if mode == "unread" {
+                            core.down = true;
+                        } else {
+                            core.sessions[0].ask("approval", "Approve?");
+                        }
+                    }))
+                }
+            }
+            assert_eq!(
+                user_stop(case, runtime, "!stop"),
+                HostedStop::Requested(HostedDelivery::NotSent(refusal)),
+                "{mode}"
+            );
+            assert_eq!(case.escapes(), 0, "{mode}");
+        });
+    }
+}
+
+#[test]
+fn codex_stop_uses_a_live_turn_without_working_text_or_readable_screen() {
+    for status in [Some("idle"), None] {
+        with_cases(|case, _, runtime| {
+            if case.provider != ProviderKind::Codex {
+                return;
+            }
+            case.rig.core.world().sessions[0].status = status;
+            assert_eq!(
+                user_stop(case, runtime, "!stop"),
+                HostedStop::Requested(HostedDelivery::Sent)
+            );
+            assert_eq!(case.escapes(), 1);
+        });
+    }
+}
+
+#[test]
+fn waiting_behind_codex_paste_never_stops_the_next_turn() {
+    use crate::services::claude_tui::host_input::InputRun;
+    use crate::services::codex_tui::input::try_with_composer_mutation_lock;
+    use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_IDENTITY;
+    use std::{sync::mpsc, time::Duration};
+    with_cases(|case, _, runtime| {
+        if case.provider != ProviderKind::Codex {
+            return;
+        }
+        let target = crate::services::session_host::hosted_run::of(&case.record).unwrap();
+        let logical = case.owner.logical_key.clone();
+        let next = case.next_codex_turn();
+        let (entered, active) = mpsc::channel();
+        let (starting, started) = mpsc::channel();
+        let (finished, done) = mpsc::channel();
+        let (leaving, left) = mpsc::channel();
+        *AFTER_IDENTITY.lock().unwrap() = Some(Box::new(move || starting.send(()).unwrap()));
+        std::thread::scope(|threads| {
+            threads.spawn(move || {
+                try_with_composer_mutation_lock(&logical, || {
+                    assert_eq!(
+                        target.paste(&ProviderKind::Codex, "붙여 넣는 글"),
+                        InputRun::Applied
+                    );
+                    entered.send(()).unwrap();
+                    started.recv_timeout(Duration::from_secs(5)).unwrap();
+                    assert_eq!(
+                        done.recv_timeout(Duration::from_millis(250)),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                    );
+                    next();
+                })
+                .unwrap();
+                leaving.send(()).unwrap();
+            });
+            active.recv_timeout(Duration::from_secs(5)).unwrap();
+            let stop = runtime.block_on(case.delivery("/stop"));
+            let _ = finished.send(());
+            left.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(stop, HostedDelivery::NotSent(HostedNotSent::Identity));
+            assert_eq!(case.rig.keys(), ["enter"]);
+        });
+    });
+}
