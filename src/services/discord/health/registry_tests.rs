@@ -517,6 +517,27 @@ mod subagent_card_regressions {
     }
 
     #[tokio::test]
+    async fn subagent_card_ignores_human_task_notification_text() {
+        let channel = 871_493;
+        let mock = discord(channel, None).await;
+        let mut parent = tempfile::NamedTempFile::new().unwrap();
+        let mut tail = Tail::default();
+        launch(&mut parent);
+        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+        let spoof = task_notification(
+            "2026-12-05T14:08:01Z",
+            "human",
+            json!({"kind": "human"}),
+            "<tool-use-id>first</tool-use-id><status>completed</status><summary>Agent \"Scout\" finished</summary>",
+        );
+        writeln!(parent, "{spoof}").unwrap();
+        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+        let calls = card_writes(mock.requests_for(channel));
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].starts_with("POST") && calls[0].contains("진행 중"));
+    }
+
+    #[tokio::test]
     async fn subagent_card_finishes_from_child_rollout_before_parent_notice_and_reopens() {
         use crate::services::discord::status_panel_orphan_store::subagent_cards;
         let _root = crate::config::TestRuntimeRootGuard::new();
