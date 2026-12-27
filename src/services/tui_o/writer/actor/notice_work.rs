@@ -12,6 +12,9 @@ use crate::services::tui_o::store::ledger::input_notices::{
 };
 use sha2::Digest;
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! { pub static EVALUATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 fn notice(item: &Derived) -> Option<&PieceWork> {
     match item {
         Derived::Piece(piece) if piece.unit_key.kind == UnitKind::InputNotice => Some(piece),
@@ -300,7 +303,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             .evidence
             .iter()
             .filter(|(id, e)| changed.contains(*id) && !state.terminal(ledger, id, e))
-            .map(|(_, e)| e.clone().into_materialized())
+            .map(|(_, e)| {
+                #[cfg(any(test, feature = "test-support"))]
+                EVALUATIONS.set(EVALUATIONS.get() + 1);
+                e.clone().into_materialized()
+            })
             .collect::<Result<Vec<_>, _>>();
         let mut evidence = match evidence {
             Ok(evidence) => evidence,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::tui_o::writer::actor::notice_work::EVALUATIONS;
 
 #[tokio::test(start_paused = true)]
 async fn pending_notice_does_not_raise_waiting_alarm() {
@@ -27,6 +28,52 @@ async fn pending_notice_does_not_raise_waiting_alarm() {
     tokio::time::advance(overdue).await;
     actor.observe_waiting_for_test(true);
     assert!(actor.waiting_incident_for_test().is_some());
+}
+
+async fn evaluations(actor: &mut Host) -> usize {
+    EVALUATIONS.set(0);
+    actor.prepare_notices_for_test().await;
+    EVALUATIONS.get()
+}
+
+#[tokio::test(start_paused = true)]
+async fn ownership_pending_notice_lets_the_idle_poll_skip_until_it_is_due() {
+    let c = Case::new("pending-skip");
+    let mut actor = c.open();
+    let frame = c.frame();
+    c.owned("pending-skip", NoticeOwner::Pending);
+    append(&c.path, &row("pending-skip", &frame));
+    actor.read_sources_for_test();
+    actor.prepare_notices_for_test().await;
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    actor.prepare_notices_for_test().await;
+    assert_eq!(actor.progress_for_test().notice_pending.count, 1);
+    assert!(actor.progress_for_test().debt > 0);
+    assert!(
+        actor.debt_waits_for_test(),
+        "a pending notice on unchanged inputs lets the poll skip"
+    );
+    assert_eq!(
+        evaluations(&mut actor).await,
+        0,
+        "a skipped poll loses no work"
+    );
+    let mut waited = 0;
+    while actor.debt_waits_for_test() {
+        assert!(waited < 60, "the notice's retry never came due");
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        waited += 1;
+    }
+    assert_eq!(evaluations(&mut actor).await, 1, "due after {waited}s");
+
+    append(&c.path, &body("body-after-skip", "skip answer"));
+    assert!(!actor.debt_waits_for_test(), "new output ends the skip");
+    actor.read_sources_for_test();
+    actor.prepare_notices_for_test().await;
+    assert!(
+        !actor.debt_waits_for_test(),
+        "an owed body is never skipped"
+    );
 }
 
 #[tokio::test(start_paused = true)]

@@ -134,6 +134,11 @@ async fn observed_shape(length: usize, phantom: bool) {
 }
 
 #[tokio::test]
+async fn archive_boot_observed_small_eof_retires_and_replays_posted_once() {
+    observed_shape(175451, false).await;
+}
+
+#[tokio::test]
 async fn archive_boot_observed_large_phantom_retires_and_replays_posted_once() {
     observed_shape(43609627, true).await;
 }

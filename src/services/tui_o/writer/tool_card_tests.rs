@@ -85,6 +85,45 @@ fn closed_card(calls: Vec<(&str, Value)>) -> Vec<String> {
 }
 
 #[test]
+fn skill_and_tool_search_rows_show_only_validated_identity() {
+    let card = closed_card(vec![
+        ("Skill", json!({"skill":"review-pr","args":"SECRET_ARGS"})),
+        ("Skill", json!({"skill":"plugin:deploy"})),
+        ("Skill", json!({"args":"SECRET_ARGS"})),
+        (
+            "ToolSearch",
+            json!({"query":"select:Read,mcp__srv__get.item"}),
+        ),
+        (
+            "Skill",
+            json!({"skill":format!("<@123> {}{}", "ghp_", "abcdef0123456789")}),
+        ),
+        ("ToolSearch", json!({"query":"PRIVATE_QUERY select:Read"})),
+        ("Skill", json!({"skill":"abcdef0123456789".repeat(2)})),
+        ("ToolSearch", json!({"query":"select:Read,mcp__srv__"})),
+        (
+            "ToolSearch",
+            json!({"query":"select:Read,mcp__memento__memory_consolidate"}),
+        ),
+    ]);
+    assert_eq!(
+        card,
+        [
+            "-# ▸ Skill review-pr  ✓",
+            "-# ▸ Skill plugin:deploy  ✓",
+            "-# ▸ Skill  ✓",
+            "-# ▸ ToolSearch  도구 2개 선택  ✓",
+            "-# ▸ Skill  ✓",
+            "-# ▸ ToolSearch  ✓",
+            "-# ▸ Skill  ✓",
+            "-# ▸ ToolSearch  ✓",
+            "-# ▸ ToolSearch  도구 2개 선택  ✓",
+        ],
+        "{card:?}"
+    );
+}
+
+#[test]
 fn bash_and_read_details_stay_allowlisted() {
     let card = closed_card(vec![
         (

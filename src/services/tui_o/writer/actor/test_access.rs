@@ -151,6 +151,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         self.progress()
     }
 
+    pub fn debt_waits_for_test(&mut self) -> bool {
+        self.debt_waits()
+    }
+
     pub fn undelivered_for_test(&mut self, asked: u64) -> Option<Undelivered> {
         self.undelivered(asked)
     }
