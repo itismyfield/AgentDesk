@@ -146,7 +146,7 @@ fn provider_payloads(rows: Vec<sqlx::postgres::PgRow>) -> Vec<Value> {
             .map(str::to_string);
         let source_profile_id = parsed["source_profile_id"].as_str().map(str::to_string);
 
-        providers.push(json!(RateLimitProviderPayload {
+        providers.push(RateLimitProviderPayload {
             provider,
             profile_id,
             source_profile_id,
@@ -159,11 +159,11 @@ fn provider_payloads(rows: Vec<sqlx::postgres::PgRow>) -> Vec<Value> {
             available: row.get("available"),
             unsupported,
             reason,
-        }));
+        });
     }
 
-    sort_provider_payloads(&mut providers);
-    providers
+    providers.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));
+    providers.into_iter().map(|entry| json!(entry)).collect()
 }
 
 pub(crate) fn normalize_profile_id(value: Option<&str>) -> String {
@@ -173,37 +173,14 @@ pub(crate) fn normalize_profile_id(value: Option<&str>) -> String {
     }
 }
 
-fn sort_provider_payloads(providers: &mut [Value]) {
-    providers.sort_by(|left, right| {
-        provider_sort_key(
-            left.get("provider")
-                .and_then(|value| value.as_str())
-                .unwrap_or_default(),
-        )
-        .cmp(&provider_sort_key(
-            right
-                .get("provider")
-                .and_then(|value| value.as_str())
-                .unwrap_or_default(),
-        ))
-        .then_with(|| profile_sort_key(left).cmp(&profile_sort_key(right)))
-    });
-}
-
-fn profile_sort_key(entry: &Value) -> (u8, String) {
-    let profile_id = normalize_profile_id(entry.get("profile_id").and_then(Value::as_str));
-    if profile_id == "default" {
-        (0, profile_id)
-    } else {
-        (1, profile_id)
-    }
-}
-
-fn provider_sort_key(provider: &str) -> u8 {
-    match provider.to_lowercase().as_str() {
-        "claude" => 0,
-        "codex" => 1,
-        _ => 9,
+impl RateLimitProviderPayload {
+    fn sort_key(&self) -> (u8, bool, &str) {
+        let provider = match self.provider.to_lowercase().as_str() {
+            "claude" => 0,
+            "codex" => 1,
+            _ => 9,
+        };
+        (provider, self.profile_id != "default", &self.profile_id)
     }
 }
 
@@ -291,34 +268,10 @@ mod tests {
     }
 
     #[test]
-    fn sort_provider_payloads_uses_stable_dashboard_order() {
-        let mut providers = vec![
-            json!({"provider": "other"}),
-            json!({"provider": "codex"}),
-            json!({"provider": "claude"}),
-        ];
-
-        sort_provider_payloads(&mut providers);
-
-        let order = providers
-            .iter()
-            .map(|entry| entry["provider"].as_str().unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(order, vec!["claude", "codex", "other"]);
-    }
-
-    #[test]
     fn test_011_missing_profile_id_reads_as_default() {
         assert_eq!(normalize_profile_id(None), "default");
         assert_eq!(normalize_profile_id(Some("")), "default");
         assert_eq!(normalize_profile_id(Some("  ")), "default");
         assert_eq!(normalize_profile_id(Some("work")), "work");
-        let mut providers = vec![
-            json!({"provider": "claude", "profile_id": "work"}),
-            json!({"provider": "claude", "profile_id": "default"}),
-        ];
-        sort_provider_payloads(&mut providers);
-        assert_eq!(providers[0]["profile_id"], "default");
-        assert_eq!(providers[1]["profile_id"], "work");
     }
 }

@@ -69,12 +69,13 @@ pub enum SyncFailure {
     UnconfirmedDeviceChange,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, sqlx::FromRow)]
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "dashboard-ts", ts(rename = "MyTask"))]
 pub struct Task {
     pub id: Uuid,
     #[serde(flatten)]
+    #[sqlx(json)]
     pub fields: TaskFields,
     pub completed_at: Option<DateTime<Utc>>,
     pub revision: i64,
@@ -89,29 +90,10 @@ pub struct Task {
 
 #[derive(sqlx::FromRow)]
 struct SavedTask {
-    id: Uuid,
-    fields: Json<TaskFields>,
+    #[sqlx(flatten)]
+    task: Task,
     device: Option<Json<DeviceTask>>,
-    completed_at: Option<DateTime<Utc>>,
-    revision: i64,
-    sync_state: String,
-    sync_error: Option<SyncFailure>,
-    updated_at: DateTime<Utc>,
     deleted: bool,
-}
-
-impl SavedTask {
-    fn visible(&self) -> Task {
-        Task {
-            id: self.id,
-            fields: self.fields.0.clone(),
-            completed_at: self.completed_at,
-            revision: self.revision,
-            sync_state: self.sync_state.clone(),
-            sync_error: self.sync_error,
-            updated_at: self.updated_at,
-        }
-    }
 }
 
 pub struct Page {
@@ -180,7 +162,7 @@ pub async fn page(
     .await?;
     tx.commit().await?;
     Ok(Page {
-        tasks: tasks.iter().map(SavedTask::visible).collect(),
+        tasks: tasks.into_iter().map(|row| row.task).collect(),
         lists,
         as_of: source.map(|(date, _)| date),
         fresh: source.is_some_and(|(_, fresh)| fresh),
@@ -245,7 +227,7 @@ async fn insert_command(
 ) -> Result<(), sqlx::Error> {
     sqlx::query("INSERT INTO my_task_commands(owner_id,id,task_id,op,idempotency_key,desired,baseline,actor)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
-        .bind(owner).bind(Uuid::new_v4()).bind(row.id).bind(op).bind(key)
+        .bind(owner).bind(Uuid::new_v4()).bind(row.task.id).bind(op).bind(key)
         .bind(Json(desired)).bind(&row.device).bind(actor).execute(&mut *conn).await?;
     sqlx::query("SELECT pg_notify('adk_reminders_commands', '')")
         .execute(conn)
@@ -278,7 +260,7 @@ pub async fn create(
             let row = task(&mut tx, owner, id)
                 .await?
                 .ok_or(sqlx::Error::RowNotFound)?;
-            Ok(Ok(row.visible()))
+            Ok(Ok(row.task))
         };
     }
     if !list_exists(&mut tx, owner, &fields.list_id).await? {
@@ -299,7 +281,7 @@ pub async fn create(
     insert_command(&mut tx, owner, &row, "create", Some(key), &fields, &actor).await?;
 
     tx.commit().await?;
-    Ok(Ok(row.visible()))
+    Ok(Ok(row.task))
 }
 
 #[derive(Default)]
@@ -309,26 +291,6 @@ pub struct Patch {
     pub list_id: Option<String>,
     pub due_at: Option<Option<DateTime<Utc>>>,
     pub completed: Option<bool>,
-}
-
-impl Patch {
-    fn apply(self, fields: &mut TaskFields) {
-        if let Some(x) = self.title {
-            fields.title = x;
-        }
-        if let Some(x) = self.notes {
-            fields.notes = x;
-        }
-        if let Some(x) = self.list_id {
-            fields.list_id = x;
-        }
-        if let Some(x) = self.due_at {
-            fields.due_at = x;
-        }
-        if let Some(x) = self.completed {
-            fields.completed = x;
-        }
-    }
 }
 
 pub async fn change(
@@ -343,31 +305,37 @@ pub async fn change(
     let Some(row) = task(&mut tx, owner, id).await?.filter(|x| !x.deleted) else {
         return Ok(Err(Failure::Missing));
     };
-    if row.revision != expected {
-        return Ok(Err(Failure::Conflict(row.revision)));
+    if row.task.revision != expected {
+        return Ok(Err(Failure::Conflict(row.task.revision)));
     }
-    if row.sync_state == "pending" {
+    if row.task.sync_state == "pending" {
         return Ok(Err(Failure::Pending));
     }
     if row.device.is_none() {
         return Ok(Err(Failure::Uncertain));
     }
-    let mut fields = row.fields.0.clone();
-    let op = if let Some(patch) = patch {
-        patch.apply(&mut fields);
-        "update"
+    let current = &row.task.fields;
+    let (op, fields) = if let Some(patch) = patch {
+        let fields = TaskFields {
+            title: patch.title.unwrap_or_else(|| current.title.clone()),
+            notes: patch.notes.unwrap_or_else(|| current.notes.clone()),
+            list_id: patch.list_id.unwrap_or_else(|| current.list_id.clone()),
+            due_at: patch.due_at.unwrap_or(current.due_at),
+            completed: patch.completed.unwrap_or(current.completed),
+        };
+        if !valid_fields(&fields) {
+            return Ok(Err(Failure::Invalid));
+        }
+        if !list_exists(&mut tx, owner, &fields.list_id).await? {
+            return Ok(Err(Failure::MissingList));
+        }
+        if fields == *current && row.task.sync_state == "synced" {
+            return Ok(Ok(row.task));
+        }
+        ("update", fields)
     } else {
-        "delete"
+        ("delete", current.clone())
     };
-    if op == "update" && !valid_fields(&fields) {
-        return Ok(Err(Failure::Invalid));
-    }
-    if op == "update" && !list_exists(&mut tx, owner, &fields.list_id).await? {
-        return Ok(Err(Failure::MissingList));
-    }
-    if op == "update" && fields == row.fields.0 && row.sync_state == "synced" {
-        return Ok(Ok(row.visible()));
-    }
     let actor = user_actor(actor);
     let changed:SavedTask=sqlx::query_as("UPDATE my_tasks SET fields=$3,sync_state='pending',sync_error=NULL,
         revision=revision+1, updated_at=NOW(), actor=$4, completed_at=CASE WHEN ($3::jsonb->>'completed')::boolean THEN completed_at ELSE NULL END
@@ -376,7 +344,7 @@ pub async fn change(
     insert_command(&mut tx, owner, &row, op, None, &fields, &actor).await?;
 
     tx.commit().await?;
-    Ok(Ok(changed.visible()))
+    Ok(Ok(changed.task))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -490,9 +458,9 @@ pub async fn settle_command(
     let retain_device = error == Some(SyncFailure::UnconfirmedDeviceChange);
     let (fields, device, completed_at) = if retain_device {
         (
-            Some(previous.fields),
+            Some(Json(previous.task.fields)),
             previous.device,
-            previous.completed_at,
+            previous.task.completed_at,
         )
     } else {
         (fields.map(Json), confirmed_device, completed_at)
@@ -576,51 +544,47 @@ pub async fn ingest_snapshot(
                 "duplicate reminders identifier".into(),
             ));
         }
-        if let Some(row) = rows
+        let existing = if let Some(row) = rows
             .iter()
             .find(|r| r.device.as_ref().is_some_and(|x| x.0.id == remote.id))
         {
-            if row.sync_state == "pending" {
+            if row.task.sync_state == "pending" {
                 continue;
             }
-            if row.fields.0 == remote.fields() && row.completed_at == remote.completed_at {
+            if row.task.fields == remote.fields() && row.task.completed_at == remote.completed_at {
                 if row.device.as_ref().is_some_and(|d| d.0 == remote) {
                     continue;
                 }
                 sqlx::query("UPDATE my_tasks SET device=$3 WHERE owner_id=$1 AND id=$2")
                     .bind(owner)
-                    .bind(row.id)
+                    .bind(row.task.id)
                     .bind(Json(&remote))
                     .execute(&mut *tx)
                     .await?;
                 continue;
             }
-            sqlx::query("UPDATE my_tasks SET fields=$3,device=$4,completed_at=$5,revision=revision+1,updated_at=NOW(),actor=$6 WHERE owner_id=$1 AND id=$2")
-                .bind(owner).bind(row.id).bind(Json(remote.fields())).bind(Json(&remote)).bind(remote.completed_at)
-                .bind(sync_actor()).execute(&mut *tx).await?;
+            Some(row)
         } else {
             let marker = remote
                 .marker
                 .as_ref()
                 .filter(|m| counts.get(*m) == Some(&1))
                 .and_then(|m| unresolved.iter().find(|(id, _, _)| id == m));
-            if let Some((_, task_id, status)) = marker {
-                if status != "failed" {
-                    continue;
-                }
-                if let Some(row) = rows.iter().find(|r| {
-                    r.id == *task_id
+            match marker {
+                Some((_, _, status)) if status != "failed" => continue,
+                Some((_, task_id, _)) => rows.iter().find(|r| {
+                    r.task.id == *task_id
                         && r.device.is_none()
-                        && r.sync_error == Some(SyncFailure::UnconfirmedDeviceChange)
-                }) {
-                    sqlx::query("UPDATE my_tasks SET fields=$3,device=$4,completed_at=$5,revision=revision+1,updated_at=NOW(),actor=$6 WHERE owner_id=$1 AND id=$2")
-                        .bind(owner).bind(row.id).bind(Json(remote.fields())).bind(Json(&remote)).bind(remote.completed_at)
-                        .bind(sync_actor()).execute(&mut *tx).await?;
-
-                    changed = true;
-                    continue;
-                }
+                        && r.task.sync_error == Some(SyncFailure::UnconfirmedDeviceChange)
+                }),
+                None => None,
             }
+        };
+        if let Some(row) = existing {
+            sqlx::query("UPDATE my_tasks SET fields=$3,device=$4,completed_at=$5,revision=revision+1,updated_at=NOW(),actor=$6 WHERE owner_id=$1 AND id=$2")
+                .bind(owner).bind(row.task.id).bind(Json(remote.fields())).bind(Json(&remote)).bind(remote.completed_at)
+                .bind(sync_actor()).execute(&mut *tx).await?;
+        } else {
             let id = Uuid::new_v4();
             sqlx::query("INSERT INTO my_tasks(owner_id,id,fields,device,completed_at,sync_state,actor) VALUES($1,$2,$3,$4,$5,'synced',$6)")
                 .bind(owner).bind(id).bind(Json(remote.fields())).bind(Json(&remote)).bind(remote.completed_at)
@@ -629,14 +593,14 @@ pub async fn ingest_snapshot(
         changed = true;
     }
     for row in rows {
-        if row.sync_state == "pending"
-            || row.sync_error == Some(SyncFailure::UnconfirmedDeviceChange)
+        if row.task.sync_state == "pending"
+            || row.task.sync_error == Some(SyncFailure::UnconfirmedDeviceChange)
             || row.device.as_ref().is_none_or(|d| seen.contains(&d.0.id))
         {
             continue;
         }
         sqlx::query("UPDATE my_tasks SET device=NULL,deleted=TRUE,revision=revision+1,updated_at=NOW(),actor=$3 WHERE owner_id=$1 AND id=$2")
-            .bind(owner).bind(row.id).bind(sync_actor()).execute(&mut *tx).await?;
+            .bind(owner).bind(row.task.id).bind(sync_actor()).execute(&mut *tx).await?;
 
         changed = true;
     }

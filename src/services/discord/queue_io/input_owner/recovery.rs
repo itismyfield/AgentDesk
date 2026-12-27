@@ -44,18 +44,6 @@ pub async fn prepare_owner(
         .await
 }
 
-#[cfg(unix)]
-pub(super) async fn drive_state(
-    handle: &ChannelMailboxHandle,
-    notices: bool,
-) -> Option<crate::services::turn_orchestrator::queued_head::v2::DriveState> {
-    handle
-        .v2_request(move |slot| Ok(slot.as_ref().and_then(|owner| owner.drive_state(notices))))
-        .await
-        .ok()
-        .flatten()
-}
-
 #[cfg(all(test, unix))]
 #[path = "owed_drop_tests.rs"]
 mod owed_drop_tests;

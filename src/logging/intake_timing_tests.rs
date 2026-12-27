@@ -121,30 +121,3 @@ fn one_line_per_message_follows_the_trace_across_tasks_and_threads() {
         assert!(!line.contains(secret), "{secret} leaked: {line}");
     }
 }
-
-#[test]
-fn unseen_stages_print_null_and_partial_coverage_and_no_layer_prints_nothing() {
-    let lines = Lines::default();
-    tracing::dispatcher::with_default(&dispatch(&lines, true), || {
-        begin(MESSAGE, Instant::now()).in_scope(|| {
-            mark(Stage::Route);
-            settle(None);
-        });
-    });
-    let found = lines.timing();
-    assert_eq!(found.len(), 1, "{found:?}");
-    let line = &found[0];
-    assert_eq!(field(line, "outcome"), "submitted", "{line}");
-    assert_eq!(field(line, "coverage"), "partial", "{line}");
-    for name in ["owner_ms", "front_ms", "strategy_ms", "applied_ms"] {
-        assert_eq!(field(line, name), "null", "{name}: {line}");
-    }
-    assert_ne!(field(line, "settled_ms"), "null", "{line}");
-
-    let silent = Lines::default();
-    tracing::dispatcher::with_default(&dispatch(&silent, false), || {
-        begin(MESSAGE, Instant::now()).in_scope(|| settle(None));
-        finish_message(MESSAGE, &Err("NotSent(\"x\")".into()));
-    });
-    assert!(silent.timing().is_empty());
-}

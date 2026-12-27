@@ -180,9 +180,9 @@ impl PostConfirmation {
 }
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct LedgerLine {
+pub(super) struct LedgerLine<E = LedgerEntry> {
     pub(super) at: DateTime<Utc>,
-    pub(super) entry: LedgerEntry,
+    pub(super) entry: E,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -613,8 +613,7 @@ impl LedgerState {
                         approval.consumed_serial = Some(serial);
                     }
                 }
-                self.index_original(serial, &unit_key, piece_index, local_retry.is_none());
-                self.index_prepared(serial, &unit_key, piece_index);
+                self.index_prepared(serial, &unit_key, piece_index, local_retry.is_none());
                 let piece = PieceRecord {
                     tool_card_members,
                     unit_key,
@@ -767,12 +766,7 @@ pub(super) fn append_to(
 }
 
 fn line(at: DateTime<Utc>, entry: &LedgerEntry) -> Result<Vec<u8>, StoreError> {
-    #[derive(Serialize)]
-    struct LineRef<'a> {
-        at: DateTime<Utc>,
-        entry: &'a LedgerEntry,
-    }
-    let mut line = serde_json::to_vec(&LineRef { at, entry })?;
+    let mut line = serde_json::to_vec(&LedgerLine { at, entry })?;
     line.push(b'\n');
     Ok(line)
 }

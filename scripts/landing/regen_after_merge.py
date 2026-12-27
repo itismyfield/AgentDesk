@@ -15,7 +15,7 @@ from merge_autoresolve import generated_block
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 from list_merge import LISTS, REASONS, comments, merge_text, parse, render
-from nextest_removal import landed_rows
+from nextest_removal import REMOVAL_DIR, landed_rows
 from wait_allow_entries import dropped_entry_files
 
 BLOCKS = {
@@ -51,7 +51,7 @@ def git(root: Path, *args: str) -> bytes:
                           capture_output=True).stdout
 
 
-def merged_lists(root: Path, parents: list[str], *, check_head: bool = False, pr_head: bool = False) -> dict[str, bytes]:
+def merged_lists(root: Path, parents: list[str], *, check_head: bool = False, pr_head: bool = False) -> dict[str, bytes | None]:
     if len(parents) != 2:
         return {}
     try:
@@ -72,10 +72,16 @@ def merged_lists(root: Path, parents: list[str], *, check_head: bool = False, pr
     if REASONS in lists and (not pr_head or lists[REASONS].encode() != git(root, "show", f"HEAD:{REASONS}")):
         text = lists[REASONS]
         rows = parse(REASONS, text, REASONS)
-        for key in landed_rows(rows, root, base, root):
-            del rows[key]
-        lists[REASONS] = render(comments(text), rows)
-    return {path: text.encode() for path, text in lists.items()}
+        pattern = f":(glob){Path(REASONS).parent}/{REMOVAL_DIR}/*.txt"
+        paths = git(root, "ls-files", "-z", "--", pattern).decode().split("\0")
+        pieces = {path: parse(REASONS, (root / path).read_text("utf-8"), path)
+                  for path in paths if path and (root / path).is_file()}
+        landed = landed_rows(rows | {k: v for piece in pieces.values() for k, v in piece.items()}, root, base, root)
+        lists[REASONS] = render(comments(text), {k: v for k, v in rows.items() if k not in landed})
+        for path, piece in pieces.items():
+            if piece and piece.keys() <= landed:
+                lists[path] = None
+    return {path: text.encode() if text is not None else None for path, text in lists.items()}
 
 
 def manual_bytes(data: bytes, names: tuple[str, ...]) -> bytes:

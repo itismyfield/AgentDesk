@@ -30,22 +30,17 @@ impl InputOrigin {
     }
 
     pub fn from_context(context: Option<&serde_json::Value>) -> Self {
-        if super::effort_continue::is_continuation(context) {
+        use crate::services::turn_orchestrator::ChannelMailboxHandle;
+        if ChannelMailboxHandle::effort_input(context) {
             return Self::EffortContinue;
         }
-        if crate::services::turn_orchestrator::ChannelMailboxHandle::restart_seed_input(context) {
+        if ChannelMailboxHandle::restart_seed_input(context) {
             return Self::RestartSeed;
         }
-        if crate::services::turn_orchestrator::ChannelMailboxHandle::person_input(context) {
+        if ChannelMailboxHandle::person_input(context) {
             return match context {
                 None => Self::Discord,
-                Some(context)
-                    if crate::services::turn_orchestrator::ChannelMailboxHandle::decision_input(
-                        context,
-                    ) =>
-                {
-                    Self::Decision
-                }
+                Some(context) if ChannelMailboxHandle::decision_input(context) => Self::Decision,
                 Some(_) => Self::Imessage,
             };
         }

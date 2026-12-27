@@ -443,6 +443,7 @@ struct ControlRequest {
     instance_id: String,
     nonce: String,
     challenge: String,
+    #[serde(skip_serializing)]
     proof: String,
 }
 
@@ -489,11 +490,7 @@ pub fn prepare_control(
     }
     snapshot.verify(instance)?;
     let key = snapshot.control_key(instance)?;
-    let mut encoded = serde_json::to_value(&request).map_err(|_| rejected())?;
-    encoded
-        .as_object_mut()
-        .ok_or_else(rejected)?
-        .remove("proof");
+    let encoded = serde_json::to_value(&request).map_err(|_| rejected())?;
     let expected = signed_control(&key, b"agentdesk-test-control-v1/request\0", &encoded)?;
     if !super::lower_hex(&request.proof, 64)
         || !crate::utils::auth::constant_time_token_eq(&expected, &request.proof)
@@ -578,26 +575,16 @@ pub fn derive_control_key<'a>(
 
 #[cfg(unix)]
 pub fn control_hmac(key: &[u8; 32], bytes: &[u8]) -> [u8; 32] {
-    use sha2::Digest;
-    let mut inner = [0x36; 64];
-    let mut outer = [0x5c; 64];
-    for (index, byte) in key.iter().enumerate() {
-        inner[index] ^= byte;
-        outer[index] ^= byte;
-    }
-    let mut digest = sha2::Sha256::new();
-    digest.update(inner);
-    digest.update(bytes);
-    let inside = digest.finalize();
-    let mut digest = sha2::Sha256::new();
-    digest.update(outer);
-    digest.update(inside);
-    digest.finalize().into()
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
+    ring::hmac::sign(&key, bytes)
+        .as_ref()
+        .try_into()
+        .expect("SHA-256 tag is 32 bytes")
 }
 
 #[cfg(unix)]
 pub fn hex_digest(digest: [u8; 32]) -> String {
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    hex::encode(digest)
 }
 
 #[cfg(unix)]

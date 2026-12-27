@@ -24,13 +24,6 @@ fn recovery_known_id_arms(
     arms
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn recovery_known_message_ids(
-    snapshot: &ChannelMailboxSnapshot,
-) -> std::collections::HashSet<u64> {
-    recovery_known_id_arms(snapshot).into_keys().collect()
-}
-
 pub fn recovery_known_arms_and_ids(
     snapshot: &ChannelMailboxSnapshot,
 ) -> (
@@ -62,23 +55,6 @@ mod recovery_known_message_ids_tests {
         assert_eq!(
             arms.get(&ABSORBED),
             Some(&RecoveryKnownIdArm::AbsorbedActiveTurn)
-        );
-    }
-
-    #[test]
-    fn known_ids_are_exactly_the_arm_map_keys() {
-        let snapshot = ChannelMailboxSnapshot {
-            active_user_message_id: Some(MessageId::new(ACTIVE)),
-            active_absorbed_source_ids: vec![MessageId::new(ABSORBED)],
-            ..Default::default()
-        };
-        let (arms, ids) = recovery_known_arms_and_ids(&snapshot);
-        assert_eq!(ids, recovery_known_message_ids(&snapshot));
-        assert_eq!(
-            arms.keys()
-                .copied()
-                .collect::<std::collections::HashSet<_>>(),
-            ids
         );
     }
 

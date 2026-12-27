@@ -14,10 +14,7 @@ mod submitted {
     }
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 pub(crate) use submitted::Submitted;
-#[cfg(any(test, feature = "test-support"))]
-pub use submitted::Submitted;
 
 pub(crate) type Written<T> = Result<Option<Submitted<T>>, SubmissionError>;
 
@@ -470,7 +467,6 @@ pub(super) fn observe<T: Seat>(
     Ok(())
 }
 
-#[cfg(test)]
 #[test]
 fn c132_early_cancel_never_binds_or_announces_runtime() {
     regression_tests::c132_early_cancel_never_binds_or_announces_runtime();
@@ -480,7 +476,6 @@ fn c132_early_cancel_never_binds_or_announces_runtime() {
 pub mod regression_tests {
     use super::*;
 
-    #[cfg(test)]
     pub(super) fn c132_early_cancel_never_binds_or_announces_runtime() {
         use crate::services::session_host::{
             HostKind,

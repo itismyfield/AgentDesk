@@ -259,8 +259,13 @@ impl P11TerminationRig {
     pub fn end(&self) {
         self.core.world().sessions[0].end(Some(0));
     }
-    pub fn fail_next_process_read(&self) {
-        self.core.world().miss_one = true;
+    pub fn disconnect_after_close(&self) {
+        let world = self.core.shared_world();
+        self.core.world().before_kill = Some(Box::new(move || {
+            let after = world.clone();
+            world.lock().unwrap().before_read =
+                Some(Box::new(move || after.lock().unwrap().down = true));
+        }));
     }
     pub fn pause_end_check(&self) -> EndCheckPause {
         let (arrived, release, hook) = barrier();
@@ -391,8 +396,4 @@ pub fn child_command(path: &str, channel: u64, home: &std::path::Path) -> std::p
 
 pub fn is_child() -> bool {
     std::env::var_os(TERMINATE_TEST_CHILD).is_some()
-}
-
-pub fn clear_endpoints_here() {
-    std::mem::forget(crate::config::session_hosts::force_for_test(None, &[]));
 }

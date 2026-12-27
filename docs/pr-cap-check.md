@@ -1,6 +1,6 @@
 # Production PR size check
 
-<!-- doc-path-refs: removed scripts/lib_test_inventory_manifest.txt scripts/pg_test_lane_manifest.txt -->
+<!-- doc-path-refs: removed scripts/lib_test_inventory_manifest.txt scripts/pg_test_lane_manifest.txt scripts/sql_execution_surface_inventory.json -->
 
 Run `bash scripts/pr_cap_check.sh [commit-ish]` in the repository being measured.
 The target defaults to committed `HEAD`; an absolute helper path still measures
@@ -23,7 +23,7 @@ a test-module declaration without an inline body does not hide following code.
 Its `EXCLUDE` tuple skips: `tests/*`, `*/tests/*`, `*/fixtures/*`,
 `*/testdata/*`, `*.snap`, `docs/*`, `*.md`,
 `scripts/lib_test_inventory_manifest.txt`, `scripts/pg_test_lane_manifest.txt`,
-`scripts/sql_execution_surface_inventory.json`, and `*/generated/*`.
+and `*/generated/*`.
 `RUST_TEST_PATH` also skips `.rs` files under `test/`, `tests/`, `benches/` or `examples/`,
 `.rs` files whose stem is `test` or `tests`, files named `*_test.rs`, `*_tests.rs` or `tests_*.rs`,
 and paths where `test_support` is a whole name part, as in `*_test_support.rs`.

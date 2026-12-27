@@ -33,9 +33,10 @@ export function ProjectItemPanel({ project, id, listed, language, tr }: { projec
   const roster = useWorkspaceAgents();
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const missing = isMissing(query.error);
-  const detail = missing ? undefined : query.data;
-  const item = detail && listed && listed.revision > detail.revision ? listed : detail ?? listed;
-  const failure = query.isError ? (
+  const behind = query.data && listed && listed.revision > query.data.revision;
+  const detail = missing || behind ? undefined : query.data;
+  const item = missing ? undefined : detail ?? listed;
+  const failure = query.isError || (behind && !query.isFetching) ? (
     <SectionErrorRetry
       message={missing ? tr("이 일감을 찾지 못했어요.", "This item was not found.") : tr("일감 내용을 불러오지 못했어요.", "Could not load the item.")}
       retryLabel={tr("다시 시도", "Retry")}
@@ -45,7 +46,7 @@ export function ProjectItemPanel({ project, id, listed, language, tr }: { projec
   if (!item) return failure ?? <SectionLoading label={tr("일감을 불러오는 중", "Loading the item")} />;
   const agent = item.agent && roster?.find((known) => known.id === item.agent?.id);
   const number = itemNumber(item);
-  const unread = query.isError ? tr("불러오지 못했어요", "Could not load") : tr("불러오는 중이에요", "Loading");
+  const unread = failure ? tr("불러오지 못했어요", "Could not load") : tr("불러오는 중이에요", "Loading");
   const next = nextStep({ project, item, detail, unread, isKo: language === "ko", tr });
   const waiting = personWait(item);
   const decision = waiting?.decision_request_id;
@@ -53,7 +54,7 @@ export function ProjectItemPanel({ project, id, listed, language, tr }: { projec
   const over = item.status === "done" || item.status === "cancelled";
   const stages = detail?.stages.filter((stage) => !over || stage.started) ?? [];
   const stageName = (id: string) => project.board?.find((known) => known.id === id)?.name ?? id;
-  const threads = over || item !== detail ? [] : stages.flatMap((stage) => {
+  const threads = over ? [] : stages.flatMap((stage) => {
     const thread = stageThread(stage);
     return thread && (stage.state === "started" || stage.state === "consumed") ? [{ stage, thread }] : [];
   });

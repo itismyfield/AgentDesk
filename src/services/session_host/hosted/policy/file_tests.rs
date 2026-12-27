@@ -7,7 +7,7 @@ fn policy_file_same_descriptor_rejects_in_place_and_path_replacement() {
     let path = root.path().join("config.toml");
     for replace in [false, true] {
         std::fs::write(&path, b"old").unwrap();
-        let result = snapshot(&path, Some(LIMIT), true, || {
+        let result = snapshot(&path, Some(LIMIT), || {
             if replace {
                 let replacement = root.path().join("replacement");
                 std::fs::write(&replacement, b"new").unwrap();
@@ -26,7 +26,7 @@ fn policy_file_token_detects_changed_bytes_with_preserved_mtime() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("config.toml");
     std::fs::write(&path, b"false").unwrap();
-    let token = read(&path).unwrap().token;
+    let token = read(&path).unwrap();
     std::fs::write(&path, b"other").unwrap();
     File::options()
         .write(true)
@@ -63,18 +63,18 @@ fn policy_file_same_target_symlink_replacement_invalidates_token_and_read() {
         assert_ne!(before.symlink_chain, after.symlink_chain);
     };
 
-    let token = read(&logical).unwrap().token;
+    let token = read(&logical).unwrap();
     replace("./target");
-    only_chain_changed(&token, &read(&logical).unwrap().token);
+    only_chain_changed(&token, &read(&logical).unwrap());
     assert!(
         matches!(token.unchanged(), Err(Unverified::Changed)),
         "symlink chain token contract"
     );
 
     replace("target");
-    let before_read = read(&logical).unwrap().token;
-    let result = snapshot(&logical, Some(LIMIT), true, || replace("./target"));
-    only_chain_changed(&before_read, &read(&logical).unwrap().token);
+    let before_read = read(&logical).unwrap();
+    let result = snapshot(&logical, Some(LIMIT), || replace("./target"));
+    only_chain_changed(&before_read, &read(&logical).unwrap());
     assert!(
         matches!(result, Err(Unverified::Changed)),
         "symlink chain read contract"

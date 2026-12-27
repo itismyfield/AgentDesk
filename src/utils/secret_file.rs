@@ -111,10 +111,10 @@ pub fn replace_secret_file(path: &Path, contents: impl AsRef<str>) -> io::Result
 const CONFIG_LOCK_RETRY: Duration = Duration::from_millis(10);
 const CONFIG_LOCK_STALE: Duration = Duration::from_secs(10);
 
-pub(crate) struct ConfigLock(PathBuf);
+pub struct ConfigLock(PathBuf);
 
 impl ConfigLock {
-    pub(crate) fn acquire(config: &Path, wait: Duration) -> io::Result<Self> {
+    pub fn acquire(config: &Path, wait: Duration) -> io::Result<Self> {
         let path = config.with_added_extension("lock");
         let started = Instant::now();
         loop {

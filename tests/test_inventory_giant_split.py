@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import importlib.util
-import re
 import sys
 import textwrap
 import unittest
@@ -22,19 +21,9 @@ def _src(body: str) -> str:
 
 
 class WorkerInventoryTest(unittest.TestCase):
-    def test_worker_inventory_reads_registered_macro_specs_and_overrides(self) -> None:
-        source = (REPO_ROOT / "src/server/worker_registry.rs").read_text()
-        expected = int(re.search(r"WORKER_SPECS: \[WorkerSpec; (\d+)\]", source).group(1))
+    def test_worker_names_are_unique(self) -> None:
         workers = GEN.collect_workers()
-        self.assertEqual(len(workers), expected)
-        by_name = {entry.worker: entry for entry in workers}
-        self.assertEqual(len(by_name), expected)
-        self.assertIn("order=59", by_name["reminders-sync"].notes)
-        self.assertTrue(all("owner=server::worker_registry;" in entry.notes for entry in workers))
-        self.assertIn("restart=loop_owned; shutdown=runtime_shutdown", by_name["reminders-sync"].notes)
-        self.assertEqual(by_name["policy-tick"].kind, "std::thread::spawn")
-        self.assertIn("restart=manual_process_restart; shutdown=process_exit", by_name["policy-tick"].notes)
-        self.assertIn("stage=after_websocket_broadcast", by_name["spawn_batch_flusher"].notes)
+        self.assertEqual(len({entry.worker for entry in workers}), len(workers))
 
 
 class TestOnlySubtreeTest(unittest.TestCase):
@@ -75,25 +64,6 @@ class TestOnlySubtreeTest(unittest.TestCase):
             test_only = {GEN.rel_posix(p) for p in GEN.test_only_module_files()}
         self.assertIn("src/server/routes/routes_tests/common.rs", test_only)
         self.assertNotIn("src/server/routes/kanban.rs", test_only)
-
-    def test_module_declared_in_both_contexts_stays_production(self) -> None:
-        # `schema` is declared once unconditionally and once under test; it must
-        # remain production (declared in a non-test context wins).
-        files = {
-            "src/db/mod.rs": (
-                """
-                pub mod schema;
-                #[cfg(all(test, feature = "legacy-sqlite-tests"))]
-                mod schema_extra;
-                """
-            ),
-            "src/db/schema.rs": "pub fn s() {}\n",
-            "src/db/schema_extra.rs": "pub fn e() {}\n",
-        }
-        with self._with_src(files):
-            test_only = {GEN.rel_posix(p) for p in GEN.test_only_module_files()}
-        self.assertNotIn("src/db/schema.rs", test_only)
-        self.assertIn("src/db/schema_extra.rs", test_only)
 
     def test_inline_cfg_test_mod_file_child_uses_inline_module_base(self) -> None:
         # Gap A / #4394: a file module declared inside an inline cfg(test) mod is

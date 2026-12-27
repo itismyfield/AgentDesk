@@ -61,7 +61,7 @@ fn coldstop_claude_closed_never_begins_input_or_mutation() {
         )
         .unwrap();
         assert_eq!(
-            state.submission.lock().unwrap().phase,
+            state.submission.lock().unwrap().phase(),
             if untouched {
                 InputPhase::FinishedUntouched
             } else {

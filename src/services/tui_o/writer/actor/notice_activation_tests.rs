@@ -572,6 +572,7 @@ fn running(nonce: &str) {
     let owner = test_support::owner(&CHANNEL.to_string());
     let mut stored = test_support::record(&owner, nonce, HostedState::Bound);
     let location = stored.location.as_mut().unwrap();
+    location.named_session = crate::domain::provider::naming::build_hosted_session_name(CHANNEL);
     location.execution_node = "node".into();
     location.endpoint_config_key = "node-endpoint".into();
     location.socket_addr = "/adk/hosted/agentdesk.sock".into();
