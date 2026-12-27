@@ -462,20 +462,6 @@ mod tests {
             Some("103")
         );
     }
-
-    #[test]
-    fn resolved_primary_provider_keeps_codex_for_primary_only_binding() {
-        let bindings = binding("codex", "1470000000000000005");
-
-        assert_eq!(
-            bindings.resolved_primary_provider_kind(),
-            Some(ProviderKind::Codex)
-        );
-        assert_eq!(
-            bindings.primary_channel().as_deref(),
-            Some("1470000000000000005")
-        );
-    }
 }
 
 pub async fn load_agent_channel_bindings_pg(

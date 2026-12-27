@@ -319,11 +319,6 @@ impl TestInstance {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn configure_tmux_command_for_test(command: &mut Command) -> io::Result<()> {
-    configure_tmux_command(command)
-}
-
 pub(crate) fn configure_tmux_command(command: &mut Command) -> io::Result<()> {
     if let Some(instance) = current().map_err(io::Error::other)? {
         environment::validate_path(&instance.root).map_err(io::Error::other)?;

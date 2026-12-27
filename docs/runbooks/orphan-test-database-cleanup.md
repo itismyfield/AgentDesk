@@ -86,11 +86,7 @@ renamed, update the constants in that file; until then add the new sysid to
 
 **Tier B — this manual procedure.** Everything tier A keeps: unmarked
 databases, v1 markers, unmarked pending names, other hosts, unreadable owners,
-servers that are not opted in, and the canonical server. Throwaway clusters
-that the reclaim tests initialise under `$TMPDIR/agentdesk-pg-reclaim-test/`
-and that were left running by a killed test run are also cleaned up by hand
-(`pg_ctl -D <dir>/data stop`, then remove the directory); nothing removes
-another run's cluster automatically.
+servers that are not opted in, and the canonical server.
 
 ## Safeguards — all four are mandatory
 

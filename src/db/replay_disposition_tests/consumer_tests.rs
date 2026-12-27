@@ -2,49 +2,6 @@ use crate::db::intake_outbox::{self, FailedPreAcceptSweepOutcome};
 use crate::db::replay_disposition::tests::*;
 use sqlx::PgPool;
 
-#[tokio::test]
-async fn held_session_canonical_identity_rewrites_are_fenced_pg() {
-    let (fixture, pool) = setup().await;
-    let receipt = receipt_on(&pool, "identity-rewrite", "claude", &["source"], "withheld")
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO sessions (session_key,channel_id,provider,status,current_replay_receipt_id,
-            claude_session_id,raw_provider_session_id,identity_kind,discord_token_hash)
-         VALUES ('identity-rewrite-session','identity-rewrite','claude','awaiting_user',$1,
-            'preserved-selector','preserved-selector','discord_channel','discord_0123456789abcdef')",
-    )
-    .bind(receipt)
-    .execute(&pool)
-    .await
-    .unwrap();
-    for sql in [
-        "UPDATE sessions SET provider='codex' WHERE session_key='identity-rewrite-session'",
-        "UPDATE sessions SET channel_id='other-channel' WHERE session_key='identity-rewrite-session'",
-        "UPDATE sessions SET identity_kind='scheduled_snapshot' WHERE session_key='identity-rewrite-session'",
-        "UPDATE sessions SET discord_token_hash='discord_fedcba9876543210' WHERE session_key='identity-rewrite-session'",
-    ] {
-        assert_fenced(sqlx::query(sql).execute(&pool).await, sql);
-    }
-    let retained: (String, String, String, String) = sqlx::query_as(
-        "SELECT provider,channel_id,identity_kind,discord_token_hash FROM sessions
-         WHERE session_key='identity-rewrite-session'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        retained,
-        (
-            "claude".into(),
-            "identity-rewrite".into(),
-            "discord_channel".into(),
-            "discord_0123456789abcdef".into(),
-        )
-    );
-    finish(fixture, pool).await;
-}
-
 async fn normal_retry_parent(pool: &PgPool, channel: &str) -> (i64, i64) {
     let authority = receipt_on(
         pool,

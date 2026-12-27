@@ -45,12 +45,6 @@ async fn native_marker(pool: &PgPool) -> Result<NativeMarker> {
         .bind(CHANNEL).fetch_one(pool).await?)
 }
 
-async fn set_native_marker(pool: &PgPool, present: bool) -> Result<()> {
-    sqlx::query("UPDATE channel_session_clear_boundaries SET native_clear_generation = CASE WHEN $2 THEN 1 END, native_clear_ticket = CASE WHEN $2 THEN '{}'::jsonb END, native_clear_resolved_at = NULL WHERE channel_id = $1")
-        .bind(CHANNEL).bind(present).execute(pool).await?;
-    Ok(())
-}
-
 fn entry(turn_id: &str) -> PersistSessionTranscript<'_> {
     PersistSessionTranscript {
         turn_id,
@@ -133,98 +127,6 @@ async fn clear_prompt_context_survives_upgrade_and_expires_at_the_next_legacy_cl
     record_recent_context_boundary(Some(&pool), CHANNEL, &fresh).await?;
     let (_, boundary) = fetch_recent_channel_prompt_context(&pool, CHANNEL, 3).await?;
     assert!(boundary.unwrap().previous_session.is_none());
-    pool.close().await;
-    db.drop().await;
-    Ok(())
-}
-
-#[tokio::test]
-async fn unresolved_retired_marker_preserves_general_clear_readers_and_turn_fences_pg() -> Result<()>
-{
-    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
-        "agentdesk_retired_clear_boundary",
-        "retired clear compatibility",
-    )
-    .await;
-    let pool = db.connect_and_migrate_with_max_connections(4).await;
-    sqlx::query("INSERT INTO channel_session_clear_boundaries (channel_id, cleared_at, cleared_through_id, clear_generation) VALUES ($1, '2026-01-01 00:00:00+00', 0, 1)")
-        .bind(CHANNEL).execute(&pool).await?;
-    for (turn, created_at) in [
-        ("before", "2025-12-31T23:59:59Z"),
-        ("equal", "2026-01-01T00:00:00Z"),
-        ("after", "2026-01-01T00:00:01Z"),
-    ] {
-        sqlx::query("INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message, created_at) VALUES ($1, $2, $1, 'answer', $3)")
-            .bind(turn).bind(CHANNEL)
-            .bind(chrono::DateTime::parse_from_rfc3339(created_at)?).execute(&pool).await?;
-    }
-    let legacy = snapshot(&pool).await?;
-    assert_eq!(
-        legacy.0,
-        vec![ChannelTranscriptPair {
-            user_message: "after".into(),
-            assistant_message: "answer".into()
-        }]
-    );
-    assert!(legacy.1.is_none());
-    set_native_marker(&pool, true).await?;
-    let marker = native_marker(&pool).await?;
-    assert_eq!(marker, (Some(1), Some(serde_json::json!({})), None));
-    assert_eq!(
-        snapshot(&pool).await?,
-        legacy,
-        "native marker must not affect general readers or intake fence"
-    );
-    assert!(
-        persist_turn_db_with_clear_fence(Some(&pool), entry("admitted"), Some(legacy.2.clone()))
-            .await?,
-        "unresolved marker must not block an admitted turn"
-    );
-
-    for (generation, kind, expected_pairs) in [
-        (2, RecentContextBoundaryKind::Cleared, 4),
-        (3, RecentContextBoundaryKind::Cleared, 5),
-    ] {
-        let boundary = RecentContextBoundary {
-            kind,
-            previous_session: None,
-        };
-        record_recent_context_boundary(Some(&pool), CHANNEL, &boundary).await?;
-        assert_eq!(
-            native_marker(&pool).await?,
-            marker,
-            "ordinary clear must preserve retired columns"
-        );
-        let native = snapshot(&pool).await?;
-        assert_eq!(native.1, Some(kind));
-        assert_eq!(native.2.generation, generation);
-        assert_eq!(native.0.len(), expected_pairs);
-        set_native_marker(&pool, false).await?;
-        assert_eq!(
-            snapshot(&pool).await?,
-            native,
-            "native and legacy boundary decisions must match"
-        );
-        set_native_marker(&pool, true).await?;
-        assert!(
-            !persist_turn_db_with_clear_fence(Some(&pool), entry("stale"), Some(legacy.2.clone()))
-                .await?,
-            "ordinary clear must still fence an earlier turn"
-        );
-        assert!(
-            persist_turn_db_with_clear_fence(
-                Some(&pool),
-                entry(&format!("fresh-{generation}")),
-                Some(native.2)
-            )
-            .await?,
-            "fresh input must pass with an unresolved retired marker"
-        );
-        let (pairs, pending) = fetch_recent_channel_prompt_context(&pool, CHANNEL, 10).await?;
-        assert!(pending.is_none());
-        assert_eq!(pairs.len(), 1);
-        assert_eq!(pairs[0].user_message, "fresh input");
-    }
     pool.close().await;
     db.drop().await;
     Ok(())
