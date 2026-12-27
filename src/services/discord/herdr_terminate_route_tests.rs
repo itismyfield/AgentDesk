@@ -614,3 +614,48 @@ mod session_core_tests {
         });
     }
 }
+
+#[test]
+fn a_bound_close_interrupted_before_retirement_releases_the_turn_once_pg() {
+    use crate::services::discord::session_termination::{probe_after_close, test_turn};
+
+    let name = "a_bound_close_interrupted_before_retirement_releases_the_turn_once_pg";
+    with_node(name, Stored::Bound, async |rig, node| {
+        let channel = ChannelId::new(CHANNEL);
+        let token = test_turn::start(&node.shared, channel, 51, "turn-a").await;
+        let terminate = || {
+            let request = OperatorTerminate {
+                session_key: node.key.clone(),
+                execution_nonce: hosted::EXECUTION.into(),
+            };
+            terminate_explicit_session_for_test(request, node.shared.clone(), &node.pool)
+        };
+        let (closed, stopped) = tokio::sync::oneshot::channel();
+        probe_after_close(Box::new(move || {
+            Box::pin(async move {
+                closed.send(()).unwrap();
+                std::future::pending().await
+            })
+        }));
+        tokio::select! {
+            result = terminate() => panic!("retired before interruption: {result:?}"),
+            reached = stopped => reached.unwrap(),
+        }
+        assert_eq!(closes(rig), 1);
+        assert_eq!(node.row().await, node.bound());
+        assert!(hosted::held());
+        assert!(
+            test_turn::active(&node.shared, channel)
+                .await
+                .is_some_and(|active| Arc::ptr_eq(&active, &token))
+        );
+        assert_eq!(terminate().await, TerminationResult::Retired);
+        assert_eq!(closes(rig), 1);
+        assert_eq!(
+            node.row().await,
+            Some((hosted::HostedState::Retired, hosted::EXECUTION.into()))
+        );
+        assert!(!hosted::held());
+        assert!(test_turn::active(&node.shared, channel).await.is_none());
+    });
+}

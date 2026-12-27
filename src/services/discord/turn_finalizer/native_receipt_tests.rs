@@ -865,8 +865,7 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
     let rig = SessionFixture::start();
     let _registry = rig.register();
     let channel = 940_000_000_009_054;
-    super::terminal::ended_fixture(&pool, &shared, &rig, channel, "incarnation-1").await;
-    rig.core.world().sessions[0].live = true;
+    super::terminal::running_fixture(&pool, &shared, &rig, channel, "incarnation-1", None).await;
     let (f, id, owner) = effect_fixture_with_context(
         &shared,
         &root.join("runtime/lookups.json"),
@@ -945,6 +944,10 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
     rig.end();
     sessions("sessions", "sessions_away").await;
     for attempt in 1..=2 {
+        let world = rig.core.shared_world();
+        rig.core.world().before_read = Some(Box::new(move || {
+            world.lock().unwrap().miss_one = true;
+        }));
         let asked = snapshots();
         poll_within(
             async || match checked().await {
@@ -962,9 +965,9 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
         }
         poll_within(
             async || {
-                (snapshots() > asked)
+                (snapshots() > asked + 1)
                     .then_some(())
-                    .ok_or_else(|| "Hosted is not asked".to_owned())
+                    .ok_or_else(|| "missing confirmation probe".to_owned())
             },
             WAIT_CAP,
             "an unproven exit asks Hosted without its row being read again",

@@ -120,8 +120,6 @@
 ["src/services/tui_prompt_dedupe/binding_context.rs", "cfg-test-statement", "# [ cfg ( test ) ] thread_local ! { pub ( crate ) static CREATE_FAULT : std : : cell : : Cell < Option < & ' static str > > = const { std : : cell : : Cell : : new ( None ) } ; }", "site", 1]
 ["src/services/tui_prompt_dedupe/binding_events.rs", "cfg-test-statement", "# [ cfg ( test ) ] super : : after_check ( ) ;", "site", 1]
 ["src/services/tui_prompt_dedupe/runtime_binding.rs", "cfg-test-statement", "# [ cfg ( test ) ] let _publication = super : : state : : BindingPublicationHeld : : enter ( ) ;", "site", 1]
-["src/services/tui_prompt_dedupe/runtime_binding/adopt_skip.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) static HERDR_HOLD_LOOKUPS : std : : cell : : Cell < usize > = const { std : : cell : : Cell : : new ( 0 ) }", "site", 1]
-["src/services/tui_prompt_dedupe/runtime_binding/adopt_skip.rs", "cfg-test-statement", "# [ cfg ( test ) ] HERDR_HOLD_LOOKUPS . set ( HERDR_HOLD_LOOKUPS . get ( ) + 1 ) ;", "site", 1]
 ["src/services/tui_prompt_dedupe/runtime_binding/claude_source.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) fn after_check ( )", "site", 1]
 ["src/services/tui_prompt_dedupe/runtime_binding/claude_source.rs", "cfg-test-statement", "# [ cfg ( test ) ] after_check ( ) ;", "site", 1]
 ["src/services/tui_prompt_dedupe/runtime_binding/claude_source.rs", "cfg-test-statement", "# [ cfg ( test ) ] after_check ( ) ;", "site", 2]

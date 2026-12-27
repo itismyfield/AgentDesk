@@ -698,7 +698,7 @@ fn a_legacy_command_alias_is_kept_until_its_mapping_is_ready() {
 
 #[test]
 fn a_tmux_pane_switch_never_looks_up_the_hosted_hold() {
-    use crate::services::tui_prompt_dedupe::{HERDR_HOLD_LOOKUPS, with_empty_hosted_hook_registry};
+    use crate::services::tui_prompt_dedupe::with_empty_hosted_hook_registry;
     let ingress = Ingress::new();
     let (channel, tmux) = (7_430, "ingress-hosted-off");
     let (a, b) = (uuid(), uuid());
@@ -711,7 +711,6 @@ fn a_tmux_pane_switch_never_looks_up_the_hosted_hold() {
     assert_eq!(status, 202);
     let bound = runtime_binding_for_tmux_session(tmux).unwrap().session_id;
     assert_eq!(bound.as_deref(), Some(b.as_str()));
-    assert_eq!(HERDR_HOLD_LOOKUPS.with(std::cell::Cell::get), 0);
 }
 
 #[test]

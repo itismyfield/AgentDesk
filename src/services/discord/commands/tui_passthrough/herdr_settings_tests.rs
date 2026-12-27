@@ -62,6 +62,14 @@ struct Fixture {
 
 impl Fixture {
     async fn new(rig: &SessionFixture, state: HostedState) -> Self {
+        Self::for_provider(rig, state, ProviderKind::Claude).await
+    }
+
+    async fn for_provider(
+        rig: &SessionFixture,
+        state: HostedState,
+        provider: ProviderKind,
+    ) -> Self {
         let cached = (state == HostedState::Bound).then(native);
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -75,7 +83,7 @@ impl Fixture {
             session.current_path = Some("/work".into());
         }
         shared.settings.write().await.agent = Some("settings-agent".into());
-        let logical = ProviderKind::Claude.build_tmux_session_name("hosted-effort");
+        let logical = provider.build_tmux_session_name("hosted-effort");
         std::fs::write(
             session_host::session_temp_path(&logical, "host_kind"),
             "herdr_core",
@@ -89,7 +97,7 @@ impl Fixture {
             BindingContext, PreparedIncarnation,
         };
         let ctx: BindingContext = serde_json::from_value(json!({
-            "schema":1,"provider":"claude","created_at":chrono::Utc::now(),"execution_nonce":nonce,
+            "schema":1,"provider":provider.as_str(),"created_at":chrono::Utc::now(),"execution_nonce":nonce,
             "tmux_session":logical,"channel_id":CHANNEL,"owner_runtime_root":"test",
             "host":"herdr_core","expected_native_session_id":native(),"launch_mode":"fresh",
             "provider_root":source_root.path()
@@ -102,7 +110,7 @@ impl Fixture {
         )
         .unwrap();
         let owner = HostedOwner {
-            provider: "claude".into(),
+            provider: provider.as_str().into(),
             discord_token_hash: shared.token_hash.clone(),
             channel_id: CHANNEL.to_string(),
             logical_key: logical.clone(),
@@ -110,13 +118,15 @@ impl Fixture {
             runtime_root: crate::config::runtime_root().unwrap().display().to_string(),
         };
         let at = configured_endpoint();
+        let mut expected = rig.expected(&nonce);
+        expected.binding_provider = provider.as_str().into();
         let execution = HostedExecution {
             ownership: Default::default(),
             launch: None,
             schema: 1,
             state,
             execution_nonce: nonce.clone(),
-            expected: Some(rig.expected(&nonce)),
+            expected: Some(expected),
             location: Some(HostedLocation {
                 host: "herdr_core".into(),
                 execution_node: at.execution_node,
@@ -128,7 +138,7 @@ impl Fixture {
             source_ref: SourceRef {
                 runtime_root: owner.runtime_root.clone(),
                 channel: CHANNEL.to_string(),
-                provider: "claude".into(),
+                provider: provider.as_str().into(),
                 logical_key: logical.clone(),
                 execution_nonce: nonce,
                 initial_source: None,
@@ -139,11 +149,11 @@ impl Fixture {
         sqlx::query("INSERT INTO agents (id, name) VALUES ('settings-agent','Settings'), ('other-agent','Other')").execute(&pool).await.unwrap();
         let key = crate::services::discord::adk_session::build_namespaced_session_key(
             &shared.token_hash,
-            &ProviderKind::Claude,
+            &provider,
             &logical,
         );
-        sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,cwd,agent_id,claude_session_id,hosted_execution) VALUES ($1,'claude','idle','discord_channel',$2,$3,'/work','settings-agent',$4,$5)")
-            .bind(key).bind(&shared.token_hash).bind(CHANNEL.to_string()).bind(cached).bind(serde_json::to_value(&execution).unwrap()).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,cwd,agent_id,claude_session_id,hosted_execution) VALUES ($1,$6,'idle','discord_channel',$2,$3,'/work','settings-agent',$4,$5)")
+            .bind(key).bind(&shared.token_hash).bind(CHANNEL.to_string()).bind(cached).bind(serde_json::to_value(&execution).unwrap()).bind(provider.as_str()).execute(&pool).await.unwrap();
         let record = statusline::record_path(&statusline::record_dir(), native());
         let _ = std::fs::remove_file(&record);
         let source = source_root.path().join(format!("{}.jsonl", native()));
@@ -404,4 +414,145 @@ fn compact_waits_for_the_claude_thread_binding_without_a_cached_id_pg() {
         assert_eq!(core.world().sessions[0].typed, ["/compact"]);
         fx.finish().await;
     });
+}
+
+#[test]
+fn compact_targets_only_the_verified_codex_pane_pg() {
+    verified_compact(ProviderKind::Codex);
+}
+
+#[test]
+fn compact_targets_only_the_verified_claude_pane_pg() {
+    verified_compact(ProviderKind::Claude);
+}
+
+fn verified_compact(provider: ProviderKind) {
+    use session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
+    let _settings = SettingsFixture::new(false);
+    let rig = SessionFixture::start();
+    let core = FakeCore::start(HostKind::HerdrCore);
+    let channel = ChannelId::new(CHANNEL);
+    let threads = core.thread_installer((NODE, &CHANNEL.to_string(), &provider), &[]);
+    runtime_with(&rig, threads).block_on(async {
+        let fx = Fixture::for_provider(&rig, HostedState::Bound, provider.clone()).await;
+        let mut record = fx.execution.clone();
+        let pool = fx.shared.pg_pool.as_ref().unwrap();
+        let _hosts = core.take_over_stored(pool, &mut record, &[]).await;
+        {
+            let session = &mut core.world().sessions[0];
+            session.cwd = json!("/work");
+            session.ask("approval", "Approve?");
+        }
+        let foreign = compact::notice(&fx.shared, &provider, channel, "foreign-pane").await;
+        assert!(
+            foreign.starts_with("/compact를 전달하지 않았어요"),
+            "{foreign}"
+        );
+        assert!(
+            compact::prepare(
+                &fx.shared,
+                &provider,
+                ChannelId::new(CHANNEL + 1),
+                &fx.logical
+            )
+            .await
+            .is_err()
+        );
+        let send = compact::notice(&fx.shared, &provider, channel, &fx.logical);
+        let release = async {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            let session = &mut core.world().sessions[0];
+            assert!(session.typed.is_empty() && session.keys.is_empty());
+            session.report("idle");
+        };
+        let (reply, ()) = tokio::join!(send, release);
+        assert_eq!(reply, "압축을 시작했어요.");
+        {
+            let session = &core.world().sessions[0];
+            assert_eq!(session.typed, ["/compact"]);
+            if provider == ProviderKind::Codex {
+                assert_eq!(session.keys, ["enter"]);
+            } else {
+                assert_eq!(session.keys, ["ctrl+s", "enter"]);
+            }
+        }
+        assert!(rig.keys().is_empty());
+        fx.finish().await;
+    });
+}
+
+#[test]
+fn settings_reject_foreign_channel_cwd_or_agent_before_keys_pg() {
+    use session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
+    let _settings = SettingsFixture::new(false);
+    for case in ["channel", "cwd", "agent", "pane-cwd", "pending"] {
+        let (rig, core) = (
+            SessionFixture::start(),
+            FakeCore::start(HostKind::HerdrCore),
+        );
+        let threads =
+            core.thread_installer((NODE, &CHANNEL.to_string(), &ProviderKind::Claude), &[]);
+        runtime_with(&rig, threads).block_on(async {
+            let state = if case == "pending" {
+                HostedState::Pending
+            } else {
+                HostedState::Bound
+            };
+            let fx = Fixture::new(&rig, state).await;
+            let mut record = fx.execution.clone();
+            let pool = fx.shared.pg_pool.as_ref().unwrap();
+            let _hosts = core.take_over_stored(pool, &mut record, &[]).await;
+            {
+                let session = &mut core.world().sessions[0];
+                session.cwd = json!(if case == "pane-cwd" {
+                    "/other"
+                } else {
+                    "/work"
+                });
+                session.report("idle");
+            }
+            match case {
+                "channel" => {
+                    record.owner.channel_id = (CHANNEL + 1).to_string();
+                    record.source_ref.channel = record.owner.channel_id.clone();
+                    sqlx::query("UPDATE sessions SET hosted_execution=$1")
+                        .bind(serde_json::to_value(&record).unwrap())
+                        .execute(pool)
+                        .await
+                        .unwrap();
+                }
+                "cwd" => {
+                    sqlx::query("UPDATE sessions SET cwd='/other'")
+                        .execute(pool)
+                        .await
+                        .unwrap();
+                }
+                "agent" => {
+                    sqlx::query("UPDATE sessions SET agent_id='other-agent'")
+                        .execute(pool)
+                        .await
+                        .unwrap();
+                }
+                _ => {}
+            }
+            let notice = short_wait(fx.command()).await;
+            {
+                let session = &core.world().sessions[0];
+                assert!(
+                    session.typed.is_empty() && session.keys.is_empty(),
+                    "{case}: {notice}"
+                );
+            }
+            assert!(!notice.contains("적용했습니다"), "{case}: {notice}");
+            assert!(
+                notice.to_ascii_lowercase().contains("pane")
+                    || notice.contains("cwd")
+                    || notice.contains("agent")
+                    || notice.contains("입력")
+                    || notice.contains("refused"),
+                "{case}: {notice}"
+            );
+            fx.finish().await;
+        });
+    }
 }

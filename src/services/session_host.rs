@@ -48,8 +48,7 @@ mod resolve;
 #[cfg(unix)]
 mod rex;
 #[cfg(all(unix, any(test, feature = "test-support")))]
-#[path = "session_host/herdr_socket_rig_tests.rs"]
-pub mod session_fixture_tests;
+pub use registry::session_core_rig_tests::session_fixture_tests;
 mod session_record;
 mod source_fence;
 #[cfg(unix)]

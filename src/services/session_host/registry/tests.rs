@@ -318,3 +318,47 @@ case "$2" in "$TMPDIR"/*) exec /usr/bin/mktemp "$@" ;; *) exit 1 ;; esac
         .unwrap();
     assert!(status.success() && tmp.read_dir().unwrap().next().is_some());
 }
+
+#[test]
+fn notices_exclude_input_and_close_and_never_follow_an_ambiguous_execution() {
+    use crate::services::session_host::{adopted, restore_execution_fence, try_notice_fence};
+
+    each_record(|_, record| {
+        let endpoint = adopted::endpoint(record).unwrap();
+        let nonce = &record.execution_nonce;
+        let blocked = || {
+            assert!(try_notice_fence(&endpoint, nonce, || panic!("notice started")).is_err());
+        };
+        blocked();
+        assert!(restore_execution_fence(record));
+        let running = CoreExecution::of(record).unwrap();
+        let input = running.permit(Mutation::Input).unwrap();
+        blocked();
+        assert!(CoreExecution::of(record).unwrap().fence().is_err());
+        drop(input);
+        try_notice_fence(&endpoint, nonce, blocked).unwrap();
+        drop(running.fence().unwrap());
+        drop(running);
+        assert!(restore_execution_fence(record));
+        blocked();
+
+        let mut next = record.clone();
+        next.execution_nonce.push_str("-next");
+        next.expected.as_mut().unwrap().binding_nonce = next.execution_nonce.clone();
+        for state in [HostedState::Pending, HostedState::Retired] {
+            next.state = state;
+            assert!(!restore_execution_fence(&next));
+        }
+        next.state = HostedState::Bound;
+        assert!(restore_execution_fence(&next));
+        try_notice_fence(&endpoint, &next.execution_nonce, || ()).unwrap();
+        next.location.as_mut().unwrap().pane_id.push_str("-other");
+        assert!(restore_execution_fence(&next));
+        assert!(
+            try_notice_fence(&endpoint, &next.execution_nonce, || panic!(
+                "ambiguous notice"
+            ))
+            .is_err()
+        );
+    });
+}

@@ -1,4 +1,5 @@
 {
+  "src/services/claude/hosted_turn/first_input.rs": [{"symbol": "submitted", "signature": "not(test|test-support) pub ( crate ) ↔ pub use submitted : : Submitted ;", "kind": "visibility", "count": 1}],
   "src/services/discord/queue_io/input_owner/ingress.rs": [{"symbol": "Hold::waits_for_person", "signature": "cfg(not ( any ( unix , test , feature = \"test-support\" ) )) false", "kind": "behavior", "count": 1}],
   "src/services/provider.rs": [{"symbol": "CancelToken", "signature": "not(test|test-support) pub ( crate ) ↔ pub pid_kill_claim : AtomicU8 ,", "kind": "visibility", "count": 1}],
   "src/services/tui_o/channel_policy/adoption.rs": [{"symbol": "Candidate::init_scope", "signature": "not(test|test-support) { let _ = channel ; Err ( \"writer init has no boot policy view\" . into ( ) ) }", "kind": "behavior", "count": 1}],
