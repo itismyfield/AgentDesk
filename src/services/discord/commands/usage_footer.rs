@@ -1,7 +1,7 @@
 use crate::services::discord::text_reply;
 use poise::CreateReply;
 
-use super::super::{Context, Error, check_auth, runtime_store::usage_footer};
+use super::super::{Context, Error, runtime_store::usage_footer};
 
 #[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
 pub(in crate::services::discord) enum UsageFooterAction {
@@ -17,13 +17,8 @@ pub(in crate::services::discord) async fn cmd_usage_footer(
     ctx: Context<'_>,
     #[description = "on / off (생략하면 토글)"] action: Option<UsageFooterAction>,
 ) -> Result<(), Error> {
-    let user = ctx.author();
-    if !check_auth(user.id, &user.name, &ctx.data().shared, &ctx.data().token).await {
-        return Ok(());
-    }
-
+    authorize_command!(ctx, "/usage-footer");
     let channel = ctx.channel_id().get();
-    log_command_received!(channel, &user.name, "/usage-footer");
     ctx.defer_ephemeral().await?;
     let requested = action.map(|action| matches!(action, UsageFooterAction::On));
     let saved = usage_footer::update(ctx.data().shared.pg_pool.as_ref(), channel, requested).await;

@@ -357,21 +357,6 @@ pub async fn settled_reason(
     panic!("channel {channel} never finished catching up");
 }
 
-pub async fn companion_settled_activity(shared: &Arc<SharedData>, channel: u64) -> Observed {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let observed =
-                activity_now(shared, &ProviderKind::Codex, ChannelId::new(channel)).await;
-            if !matches!(observed.reason, "catching_up" | "facts_resumed") {
-                return observed;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("actual Codex binding-log worker did not finish")
-}
-
 pub fn companion_age_open_watch(channel: u64, age: Duration) {
     let watch = lock(&WATCHES)
         .get(&channel)
@@ -385,20 +370,8 @@ pub fn companion_age_open_watch(channel: u64, age: Duration) {
     watch.grew_at = Instant::now() - age;
 }
 
-pub async fn unbound_verdict_for_tests(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-) -> Result<String, String> {
-    super::unbound::live::fixture_tests::verdict_for_tests(shared, provider, channel).await
-}
-
 pub fn publish<R>(reading: &Reading, run: impl FnOnce() -> R) -> Option<R> {
     futures::executor::block_on(reading.publish_if_current(run))
-}
-
-pub fn small_tail_limits(channel: u64) -> impl Drop {
-    tail::overrides::Guard::new(channel, 1, 4096, 4096, 37)
 }
 
 #[cfg(test)]
@@ -481,21 +454,6 @@ pub async fn exercise_tail_switch_entry_order(
     drop(limits);
     rig.close().await;
     [cold_pool, full_pool]
-}
-
-pub struct HandoffMutation(tail::handoff::HandoffHook);
-
-impl HandoffMutation {
-    pub fn new(
-        channel: u64,
-        bootstrap: Option<Box<dyn FnOnce() + Send>>,
-        resume: Option<Box<dyn FnOnce() + Send>>,
-    ) -> Self {
-        Self(tail::handoff::HandoffHook::new(channel, bootstrap, resume))
-    }
-    pub fn calls(&self) -> usize {
-        self.0.calls()
-    }
 }
 
 pub struct NoticeReaderProbe {
