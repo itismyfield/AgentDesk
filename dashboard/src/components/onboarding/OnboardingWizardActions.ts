@@ -29,6 +29,10 @@ export function postOptions(body: unknown) {
   };
 }
 
+async function validateBotToken(token: string): Promise<BotInfo> {
+  return request("/api/onboarding/validate-token", postOptions({ token }), "OnboardingValidateTokenResponse");
+}
+
 export const ONBOARDING_INVITE_PERMISSIONS = {
   provider: (2048 + 65536 + 8192 + 17179869184 + 274877906944).toString(),
   command: "8",
@@ -103,7 +107,6 @@ export function useOnboardingWizardActions({
   selectedTemplate,
   setAgents,
   setCommandBotInfo,
-  setChannelAssignments,
   setCheckingProviders,
   setProviderBots,
   setCompleting,
@@ -125,11 +128,7 @@ export function useOnboardingWizardActions({
   setValidating,
   tr,
 }: UseOnboardingWizardActionsArgs) {
-  const validateBotToken = useCallback(async (token: string): Promise<BotInfo> => {
-    return request("/api/onboarding/validate-token", postOptions({ token }), "OnboardingValidateTokenResponse");
-  }, []);
-
-  const validateStep1 = useCallback(async () => {
+  async function validateStep1() {
     setValidating(true);
     setError("");
     try {
@@ -186,18 +185,7 @@ export function useOnboardingWizardActions({
     } finally {
       setValidating(false);
     }
-  }, [
-    commandToken,
-    providerBots,
-    notifyToken,
-    setCommandBotInfo,
-    setProviderBots,
-    setError,
-    setNotifyBotInfo,
-    setValidating,
-    tr,
-    validateBotToken,
-  ]);
+  }
 
   const providerCheck = useRef(0);
   const checkProviders = useCallback(async () => {
@@ -235,19 +223,16 @@ export function useOnboardingWizardActions({
     }
   }, [commandToken, providerBots, setError, setGuilds, setSelectedGuild, tr]);
 
-  const selectTemplate = useCallback(
-    (key: string) => {
-      const template = TEMPLATES.find((item) => item.key === key);
-      if (!template) return;
-      setSelectedTemplate(key);
-      setAgents(template.agents.map((agent) => ({ ...agent, custom: false })));
-    },
-    [setAgents, setSelectedTemplate],
-  );
+  function selectTemplate(key: string) {
+    const template = TEMPLATES.find((item) => item.key === key);
+    if (!template) return;
+    setSelectedTemplate(key);
+    setAgents(template.agents.map((agent) => ({ ...agent, custom: false })));
+  }
 
-  const addCustomAgent = useCallback(() => {
-    if (!customName.trim()) return;
+  function addCustomAgent() {
     const name = customName.trim();
+    if (!name) return;
     const desc = customDesc.trim();
     const nameEn = customNameEn.trim() || name;
     const descEn = customDescEn.trim() || desc || nameEn;
@@ -269,67 +254,46 @@ export function useOnboardingWizardActions({
     setCustomDesc("");
     setCustomNameEn("");
     setCustomDescEn("");
-  }, [
-    agents.length,
-    customDesc,
-    customDescEn,
-    customName,
-    customNameEn,
-    setAgents,
-    setCustomDesc,
-    setCustomDescEn,
-    setCustomName,
-    setCustomNameEn,
-    setExpandedAgent,
-  ]);
+  }
 
-  const removeAgent = useCallback(
-    (id: string) => {
-      setAgents((prev) => prev.filter((agent) => agent.id !== id));
-    },
-    [setAgents],
-  );
+  function removeAgent(id: string) {
+    setAgents((prev) => prev.filter((agent) => agent.id !== id));
+  }
 
-  const chooseAgentKind = useCallback(
-    async (agentId: string, kind: AgentKind | undefined) => {
-      const change = (next: (agent: AgentDef) => Partial<AgentDef>) =>
-        setAgents((prev) => prev.map((item) => (item.id === agentId ? { ...item, ...next(item) } : item)));
-      change(() => ({ kind, secretaryAnswers: null }));
-      if (kind !== "secretary") return;
-      const saved = await request(`/api/agents/${encodeURIComponent(agentId)}`, { suppressErrorToast: true }, "AgentResponse").then(
-        ({ agent }) => agent.secretary_answers,
-        (error) => (error instanceof ApiRequestError && error.status === 404 ? questions.map(() => null) : null),
-      );
-      change((agent) => (agent.kind === kind ? { secretaryAnswers: agent.secretaryAnswers ?? saved } : {}));
-    },
-    [setAgents],
-  );
+  async function chooseAgentKind(agentId: string, kind: AgentKind | undefined) {
+    const change = (next: (agent: AgentDef) => Partial<AgentDef>) =>
+      setAgents((prev) => prev.map((item) => (item.id === agentId ? { ...item, ...next(item) } : item)));
+    change(() => ({ kind, secretaryAnswers: null }));
+    if (kind !== "secretary") return;
+    const saved = await request(`/api/agents/${encodeURIComponent(agentId)}`, { suppressErrorToast: true }, "AgentResponse").then(
+      ({ agent }) => agent.secretary_answers,
+      (error) => (error instanceof ApiRequestError && error.status === 404 ? questions.map(() => null) : null),
+    );
+    change((agent) => (agent.kind === kind ? { secretaryAnswers: agent.secretaryAnswers ?? saved } : {}));
+  }
 
-  const generateAiPrompt = useCallback(
-    async (agentId: string) => {
-      const agent = agents.find((item) => item.id === agentId);
-      if (!agent) return;
-      setGeneratingPrompt(true);
-      try {
-        const data = await request("/api/onboarding/generate-prompt", postOptions({
-          name: agent.name,
-          description: agent.description,
-          provider: primaryProvider,
-        }), "OnboardingPromptResponse");
-        if (data.prompt) {
-          setAgents((prev) =>
-            prev.map((item) => (item.id === agentId ? { ...item, prompt: data.prompt ?? item.prompt } : item)),
-          );
-        }
-      } catch {
-        setError(tr("프롬프트 초안을 만들지 못했어요.", "Failed to generate prompt"));
+  async function generateAiPrompt(agentId: string) {
+    const agent = agents.find((item) => item.id === agentId);
+    if (!agent) return;
+    setGeneratingPrompt(true);
+    try {
+      const data = await request("/api/onboarding/generate-prompt", postOptions({
+        name: agent.name,
+        description: agent.description,
+        provider: primaryProvider,
+      }), "OnboardingPromptResponse");
+      if (data.prompt) {
+        setAgents((prev) =>
+          prev.map((item) => (item.id === agentId ? { ...item, prompt: data.prompt ?? item.prompt } : item)),
+        );
       }
-      setGeneratingPrompt(false);
-    },
-    [agents, primaryProvider, setAgents, setError, setGeneratingPrompt, tr],
-  );
+    } catch {
+      setError(tr("프롬프트 초안을 만들지 못했어요.", "Failed to generate prompt"));
+    }
+    setGeneratingPrompt(false);
+  }
 
-  const handleComplete = useCallback(async () => {
+  async function handleComplete() {
     if (!completionReady) {
       setError(
         tr(
@@ -356,15 +320,18 @@ export function useOnboardingWizardActions({
         engine,
         template: selectedTemplate || null,
         rerun_policy: hasExistingSetup && confirmRerunOverwrite ? "replace_existing" : "reuse_existing",
-        channels: channelAssignments.map((assignment) => ({
-          channel_id: assignment.channelId,
-          channel_name: assignment.channelName,
-          role_id: assignment.agentId,
-          description: agents.find((agent) => agent.id === assignment.agentId)?.description || null,
-          system_prompt: agents.find((agent) => agent.id === assignment.agentId)?.prompt || null,
-          kind: agents.find((agent) => agent.id === assignment.agentId)?.kind,
-          secretary_answers: agents.find((agent) => agent.id === assignment.agentId)?.secretaryAnswers,
-        })),
+        channels: channelAssignments.map((assignment) => {
+          const agent = agents.find((item) => item.id === assignment.agentId);
+          return {
+            channel_id: assignment.channelId,
+            channel_name: assignment.channelName,
+            role_id: assignment.agentId,
+            description: agent?.description || null,
+            system_prompt: agent?.prompt || null,
+            kind: agent?.kind,
+            secretary_answers: agent?.secretaryAnswers,
+          };
+        }),
       }));
       if (data.ok) {
         setResumeState("none");
@@ -389,28 +356,7 @@ export function useOnboardingWizardActions({
       setError(tr("설정을 마치지 못했어요. 잠시 뒤 다시 시도해 주세요.", "Failed to complete"));
     }
     setCompleting(false);
-  }, [
-    agents,
-    commandToken,
-    channelAssignments,
-    providerBots,
-    completionReady,
-    confirmRerunOverwrite,
-    engine,
-    hasExistingSetup,
-    notifyToken,
-    onComplete,
-    ownerId,
-    primaryProvider,
-    selectedGuild,
-    selectedTemplate,
-    setCompleting,
-    setCompletionChecklist,
-    setDraftNoticeVisible,
-    setError,
-    setResumeState,
-    tr,
-  ]);
+  }
 
   return {
     addCustomAgent,
