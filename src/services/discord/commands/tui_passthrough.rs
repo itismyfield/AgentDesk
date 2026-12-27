@@ -617,8 +617,10 @@ mod host_guard_tests {
             assert_eq!(observed_parent, Some((parent, Some("compact-parent".into()))));
             shared.http.cached_serenity_ctx.set(ctx).unwrap();
 
-            crate::services::turn_host::for_turn(Some(&pool), &provider, thread.get(), Some(&key)).await;
-            assert!(crate::services::session_host::thread_host::current_execution_cached(thread.get()).endpoint().is_some());
+            if !pending {
+                crate::services::turn_host::for_turn(Some(&pool), &provider, thread.get(), Some(&key)).await;
+                assert!(crate::services::session_host::thread_host::current_execution_cached(thread.get()).endpoint().is_some());
+            }
 
             assert!(rig.sends().is_empty());
             if codex {
@@ -640,6 +642,8 @@ mod host_guard_tests {
                 use crate::services::session_host::herdr_socket_rig_tests::HerdrRequest;
                 use std::os::unix::fs::MetadataExt;
 
+                let terminal = json!({"type":"system","subtype":"turn_duration","sessionId":native});
+                std::fs::write(&source, format!("{terminal}\n")).unwrap();
                 let approved = compact::prepare(&shared, &provider, thread, &logical).await.unwrap();
                 let checked = std::sync::Arc::new(tokio::sync::Notify::new());
                 let signal = checked.clone();
@@ -657,8 +661,6 @@ mod host_guard_tests {
                 assert!(rig.sends().is_empty());
                 let lookup = load_hosted_execution_pg(&pool, HostedLookupKey::SessionKey(&key)).await;
                 let HostedLookup::Found(row) = lookup else { panic!() };
-                let terminal = json!({"type":"system","subtype":"turn_duration","sessionId":native});
-                std::fs::write(&source, format!("{terminal}\n")).unwrap();
                 let file = source.metadata().unwrap();
                 let proof = (native.as_str(), source.as_path(), (file.dev(), file.ino()));
                 let bound = bind_published_source_pg(
