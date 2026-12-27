@@ -24,9 +24,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::domain::host_observation::EffortResume;
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
 use crate::services::agent_protocol::claude_record::{ClaudeKind, ClaudeRecord};
-use crate::services::agent_protocol::{
-    NativeTerminalKind, RuntimeHandoff, RuntimeHandoffKind, StreamMessage,
-};
+use crate::services::agent_protocol::{NativeTerminalKind, RuntimeHandoffKind, StreamMessage};
 use crate::services::claude::session_handoff;
 use crate::services::claude_tui::hook_server::{HookEvent, HookEventKind};
 use crate::services::claude_tui::host_input::{HostedPane, InputRun};

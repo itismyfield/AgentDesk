@@ -54,6 +54,28 @@ pub(super) fn first_record(path: &Path, native: &str, identity: Option<(u64, u64
             if session == native && identity.is_none_or(|id| id == (dev, ino)))
 }
 
+mod notice {
+    use crate::services::agent_protocol::{RuntimeHandoff, StreamMessage};
+
+    pub(super) fn init(session_id: String) -> StreamMessage {
+        StreamMessage::Init {
+            session_id: session_id.clone(),
+            raw_session_id: Some(session_id),
+        }
+    }
+
+    pub(super) fn ready(transcript_path: String, logical: &str, last_offset: u64) -> StreamMessage {
+        StreamMessage::RuntimeReady {
+            handoff: RuntimeHandoff::ClaudeTui {
+                transcript_path,
+                tmux_session_name: logical.to_owned(),
+                last_offset,
+                turn_read: None,
+            },
+        }
+    }
+}
+
 pub(super) fn submit<T: Seat>(
     turn: &HostedTurn<'_>,
     to: (Attached<T>, bool),
@@ -127,10 +149,7 @@ pub(crate) fn run_input<T>(
     if let Some(token) = cancel {
         token.observe_native_session(&session_id);
     }
-    let _ = sender.send(StreamMessage::Init {
-        session_id: session_id.clone(),
-        raw_session_id: Some(session_id),
-    });
+    let _ = sender.send(notice::init(session_id));
     let (before, started_at) = (length(), chrono::Utc::now());
     let start = || {
         let mut start = HostedTurnStart::at_end_of(&attached.nonce, path, Some(started_at));
@@ -452,14 +471,7 @@ pub(super) fn observe<T: Seat>(
     if unconfirmed {
         return Ok(());
     }
-    let _ = sender.send(StreamMessage::RuntimeReady {
-        handoff: RuntimeHandoff::ClaudeTui {
-            transcript_path: transcript,
-            tmux_session_name: logical.to_owned(),
-            last_offset: handoff_end(),
-            turn_read: None,
-        },
-    });
+    let _ = sender.send(notice::ready(transcript, logical, handoff_end()));
     Ok(())
 }
 
