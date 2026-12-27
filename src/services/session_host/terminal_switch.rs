@@ -42,13 +42,13 @@ pub async fn restore_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
     let withheld = choices().unread.is_some();
     match withheld {
         true => restore_choices(pool).await?,
-        false => reread(pool, local_node(), Some(channel)).await?,
+        false => reread(pool, local_node().as_deref(), Some(channel)).await?,
     }
     mode(channel).map(drop)
 }
 
-async fn reread(pool: &PgPool, node: Option<String>, only: Option<u64>) -> Result<(), String> {
-    restore_surfaces(pool, async |saved: &mut Restored| {
+async fn reread(pool: &PgPool, node: Option<&str>, only: Option<u64>) -> Result<(), String> {
+    restore_surfaces(pool, |mut saved| async move {
         let mut moves = HashMap::new();
         for (channel, moved) in terminal_moves(pool).await? {
             match moved {
@@ -56,10 +56,10 @@ async fn reread(pool: &PgPool, node: Option<String>, only: Option<u64>) -> Resul
                 Err(error) => drop(saved.modes.insert(channel, Err(error))),
             }
         }
-        if let Some(node) = &node {
-            read_moves(pool, node, only, moves, saved).await?;
+        if let Some(node) = node {
+            read_moves(pool, node, only, moves, &mut saved).await?;
         }
-        Ok(())
+        Ok(saved)
     })
     .await
 }
@@ -72,7 +72,7 @@ async fn restore(pool: &PgPool, node: String) -> Result<(), String> {
     let saved = terminals(pool).await?.into_iter();
     let known = |(channel, host): (u64, String)| Some((channel, registered(&host)?));
     install_choices(saved.filter_map(known).collect());
-    reread(pool, Some(node), None).await
+    reread(pool, Some(&node), None).await
 }
 
 async fn read_moves(

@@ -117,7 +117,7 @@ pub async fn change_surface(
 }
 
 pub async fn restore_direct_choices(pool: &PgPool) -> Result<(), String> {
-    restored(restore_surfaces(pool, async |_| Ok(())).await)
+    restored(restore_surfaces(pool, |saved| std::future::ready(Ok(saved))).await)
 }
 
 pub async fn restore_direct_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
@@ -125,9 +125,9 @@ pub async fn restore_direct_mode(pool: &PgPool, channel: u64) -> Result<(), Stri
     crate::services::session_host::surface_policy::mode(channel).map(drop)
 }
 
-pub(crate) async fn restore_surfaces(
+pub(crate) async fn restore_surfaces<F: Future<Output = Result<Restored, String>> + Send>(
     pool: &PgPool,
-    update: impl AsyncFn(&mut Restored) -> Result<(), String>,
+    update: impl Fn(Restored) -> F,
 ) -> Result<(), String> {
     loop {
         let seen = changes();
@@ -139,8 +139,7 @@ pub(crate) async fn restore_surfaces(
             });
             saved.modes.insert(channel, mode);
         }
-        update(&mut saved).await?;
-        if saved.install(seen) {
+        if update(saved).await?.install(seen) {
             return Ok(());
         }
     }
