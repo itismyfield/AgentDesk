@@ -2067,7 +2067,10 @@ fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
     let Some((rig, runtime)) = rig_child(name) else {
         return;
     };
-    let root = crate::config::runtime_root().unwrap().canonicalize().unwrap();
+    let root = crate::config::runtime_root()
+        .unwrap()
+        .canonicalize()
+        .unwrap();
     runtime.block_on(async {
         let provider = ProviderKind::Codex;
         let state = hosted::HostedState::Bound;
@@ -2433,7 +2436,10 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fai
     let Some((rig, runtime)) = rig_child(test) else {
         return;
     };
-    let root = crate::config::runtime_root().unwrap().canonicalize().unwrap();
+    let root = crate::config::runtime_root()
+        .unwrap()
+        .canonicalize()
+        .unwrap();
     runtime.block_on(async {
         let node = Node::bind_for(&rig, Some(hosted::HostedState::Bound), None, &provider).await;
         install_owner(&node).await;
