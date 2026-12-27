@@ -4145,6 +4145,10 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         ToolRunning,
         ToolDone,
         Compacted,
+        Question,
+        Permission,
+        BackgroundPermission,
+        OtherQuestion,
     }
 
     #[test]
@@ -4197,6 +4201,20 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         );
     }
 
+    #[test]
+    fn slash_stop_reaches_a_restarted_claude_turn_waiting_for_an_answer_pg() {
+        use Reply::*;
+        check_stops(
+            109720,
+            &[
+                (HerdrCore, Claude, Question),
+                (HerdrCore, Claude, Permission),
+                (HerdrCore, Claude, BackgroundPermission),
+                (HerdrCore, Claude, OtherQuestion),
+            ],
+        );
+    }
+
     fn check_stops(first: u64, cases: &[(HostKind, ProviderKind, Reply)]) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -4237,7 +4255,13 @@ pub(in crate::services::discord) mod restarted_stop_tests {
             } else {
                 (hosts, None)
             };
-            let status = if matches!(reply, Reply::Blocked) {
+            let asked = match reply {
+                Reply::Question | Reply::OtherQuestion => Some(("AskUserQuestion", json!({}))),
+                Reply::Permission => Some(("Bash", json!({}))),
+                Reply::BackgroundPermission => Some(("Bash", json!({"run_in_background":true}))),
+                _ => None,
+            };
+            let status = if asked.is_some() || matches!(reply, Reply::Blocked) {
                 "blocked"
             } else {
                 "working"
@@ -4290,7 +4314,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 "message":{"role":"user","content":"This session is being continued"}}));
                 case.append_claude_row(part(9));
             }
-            if matches!(reply, Reply::Direct) {
+            if matches!(reply, Reply::Direct | Reply::OtherQuestion) {
                 case.append_claude_row(json!({"type":"user","uuid":"other","sessionId":"parent",
                 "timestamp":chrono::Utc::now(),"message":{"role":"user","content":"private direct input"}}));
                 case.append_claude_row(part(9));
@@ -4299,6 +4323,11 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                     &case.owner.logical_key,
                     chrono::Duration::seconds(8),
                 );
+            }
+            if let Some((name, input)) = asked {
+                case.append_claude_row(json!({"type":"assistant","sessionId":"parent",
+                "timestamp":chrono::Utc::now(),"message":{"role":"assistant","stop_reason":"tool_use",
+                "content":[{"type":"tool_use","id":"asked","name":name,"input":input}]}}));
             }
             let (logs, _capture) = capture_stop_events();
             let (stop, _) = runtime.block_on(begin_slash_stop(&shared, provider, case.channel));
@@ -4309,11 +4338,11 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 CommandStop::Herdr(HerdrStop::Requested(HerdrDelivery::Sent))
             );
             let ok = match reply {
-                Reply::Direct | Reply::Blocked => {
-                    let reason = if matches!(reply, Reply::Direct) {
-                        "foreign_prompt"
-                    } else {
+                Reply::Direct | Reply::OtherQuestion | Reply::Blocked => {
+                    let reason = if matches!(reply, Reply::Blocked) {
                         "foreground"
+                    } else {
+                        "foreign_prompt"
                     };
                     matches!(stop, CommandStop::HostRefused)
                         && keys.is_empty()
