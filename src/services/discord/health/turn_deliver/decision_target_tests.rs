@@ -302,7 +302,10 @@ async fn cold_thread_starts_once(retired: bool) {
     let _intake = test_probe::answer_with(move |id| id == child.get() || id == parent.get());
     let _writer = crate::services::hosted_launch::force_writer_accepts(Some(true));
     use crate::services::hosted_admission::{Admission, force_for_test};
-    let _admission = force_for_test(Admission::new(true, Some(root.join("herdr/admission-off"))));
+    let _admission = force_for_test(Admission::new(
+        true,
+        Some(root.join("hosted/admission-off")),
+    ));
     let shared = discord::make_shared_data_for_tests_with_storage(Some(pg.pool.clone()));
     {
         let mut settings = shared.settings.write().await;
