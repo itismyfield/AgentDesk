@@ -238,3 +238,161 @@ fn claude_stop_keeps_its_turn_across_records_appended_during_the_host_identity_c
         assert_eq!(observed, expected);
     });
 }
+
+fn text_stop(
+    case: &Case,
+    runtime: &tokio::runtime::Runtime,
+) -> crate::services::discord::turn_stop::codex_stop_delivery::HostedStop {
+    use crate::services::discord::turn_stop::{CommandStop, begin_user_stop};
+    let _registry = case.rig.register();
+    let CommandStop::Hosted(stop) = runtime.block_on(begin_user_stop(
+        &case.shared,
+        &case.provider,
+        case.channel,
+        "!stop",
+    )) else {
+        panic!("expected a hosted stop")
+    };
+    stop
+}
+
+#[test]
+fn hosted_text_stop_escapes_streaming_without_recognizable_foreground_chrome() {
+    use crate::services::claude_tui::activity::{self, Foreground};
+    use crate::services::claude_tui::hook_server::HookEventKind::{PreToolUse, Stop};
+    use crate::services::discord::turn_stop::codex_stop_delivery::{
+        HostedDelivery, HostedNotSent, HostedStop,
+    };
+    use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
+
+    with_pool(|pool, root, runtime| {
+        for (n, state, keys) in [
+            (826, TuiTurnState::Streaming, 1),
+            (829, TuiTurnState::Idle, 0),
+        ] {
+            let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n));
+            case.append_claude_row(json!({
+                "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
+                    {"type":"tool_use","id":"fg","name":"Bash","input":{"command":"sleep 90"}}
+                ]}
+            }));
+            case.claude_tool_hook(PreToolUse, "fg");
+            activity::advance_clock_for_tests(
+                &case.owner.logical_key,
+                chrono::Duration::seconds(31),
+            );
+            let snapshot = activity::observe_for_stop(&case.owner.logical_key);
+            assert_eq!(snapshot.foreground, Foreground::Tool);
+            if state == TuiTurnState::Idle {
+                case.append_claude_row(json!({
+                    "type":"system","subtype":"turn_duration","sessionId":"parent"
+                }));
+                activity::deliver_hook_for_tests(&case.owner.logical_key, Stop, None);
+                assert_eq!(
+                    activity::observe_for_stop(&case.owner.logical_key).foreground,
+                    Foreground::Idle
+                );
+            }
+            assert_eq!(observe_claude_jsonl_turn_state(&case.path), state);
+            let stop = text_stop(&case, runtime);
+            assert_eq!(
+                stop.reply(),
+                if keys == 1 {
+                    HostedStop::Requested(HostedDelivery::Sent).reply()
+                } else {
+                    HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Idle)).reply()
+                },
+                "case {n}"
+            );
+            assert_eq!(case.escapes(), keys, "case {n}");
+        }
+    });
+}
+
+#[test]
+fn hosted_text_stop_rejects_finished_or_unwitnessed_foreground() {
+    use crate::services::claude_tui::activity::{self, Foreground};
+    use crate::services::claude_tui::hook_server::HookEventKind::{
+        PostToolUse, PreToolUse, Stop, UserPromptSubmit,
+    };
+    use crate::services::discord::turn_stop::codex_stop_delivery::{
+        HostedDelivery, HostedNotSent, HostedStop,
+    };
+
+    use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
+
+    with_pool(|pool, root, runtime| {
+        for (n, mode) in [
+            (830, "post-before-result"),
+            (831, "orphan"),
+            (832, "stop-recent"),
+            (833, "stop-expired"),
+        ] {
+            let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n));
+            let session = &case.owner.logical_key;
+            if matches!(mode, "stop-recent" | "stop-expired") {
+                activity::deliver_hook_for_tests(session, UserPromptSubmit, None);
+                case.append_claude_row(json!({
+                    "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent",
+                    "message":{"content":[{"type":"text","text":"Still drafting"}]}
+                }));
+                assert_eq!(
+                    activity::observe(session).foreground,
+                    Foreground::Generating
+                );
+                activity::deliver_hook_for_tests(session, Stop, None);
+                case.append_claude_row(json!({"type":"mode","sessionId":"parent"}));
+                if mode == "stop-expired" {
+                    activity::advance_clock_for_tests(session, chrono::Duration::seconds(3));
+                }
+                case.screen(false);
+            } else {
+                case.append_claude_row(json!({
+                    "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent",
+                    "message":{"content":[{"type":"tool_use","id":"fg","name":"Bash","input":{"command":"sleep 90"}}]}
+                }));
+                if mode == "post-before-result" {
+                    case.claude_tool_hook(PreToolUse, "fg");
+                    assert_eq!(
+                        activity::observe_for_stop(session).foreground,
+                        Foreground::Tool
+                    );
+                }
+                activity::advance_clock_for_tests(session, chrono::Duration::seconds(31));
+                if mode == "post-before-result" {
+                    case.claude_tool_hook(PostToolUse, "fg");
+                }
+            }
+            assert_eq!(
+                observe_claude_jsonl_turn_state(&case.path),
+                TuiTurnState::Streaming,
+                "{mode}"
+            );
+            assert_eq!(
+                activity::observe_for_stop(session).foreground,
+                Foreground::Unknown,
+                "{mode}"
+            );
+            let mut events = case.shared.turn_completion_events.subscribe();
+            let stop = text_stop(&case, runtime);
+            assert_eq!(
+                stop.reply(),
+                HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Idle)).reply(),
+                "{mode}"
+            );
+            assert_ne!(text_stop(&case, runtime).observation().delivery, "sent");
+            assert_eq!(case.escapes(), 0, "{mode}");
+            assert!(!case.token.cancelled.load(Ordering::Acquire));
+            assert!(events.try_recv().is_err());
+            let holder = runtime.block_on(crate::services::discord::mailbox_snapshot(
+                &case.shared,
+                case.channel,
+            ));
+            assert!(
+                holder
+                    .cancel_token
+                    .is_some_and(|token| Arc::ptr_eq(&token, &case.token))
+            );
+        }
+    });
+}
