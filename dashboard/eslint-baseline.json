@@ -19,8 +19,6 @@
   "dashboard/src/kit/free/select-clean.tsx:inline:f20472d1435fc2c2a7df416f171601aff6bf2493e79e6b6f5f0ce1b8480cd4bd",
   "dashboard/src/kit/free/text-area-clean.tsx:inline:6889b5b3345be54c9475c07ef55329c7531089fc167b7bb501a140f30c17d5d4",
   "dashboard/src/kit/free/text-area-clean.tsx:inline:8d4c5035dff056bf5979c7ee38deb81e2285832762b11cfd51d0c3c26e695cfd",
-  "dashboard/src/kit/free/text-field-clean.tsx:react-hooks/exhaustive-deps:4df68d7233fe467c98a09e2c8c9d8162f10426af7ffbe7b466ea8abcd62971f3",
-  "dashboard/src/kit/free/tree-view-clean.tsx:react-hooks/exhaustive-deps:72a13481cd166ef76501cb44de1f380c73e19e1ac6eb88a76dac6846edfda2d0",
   "dashboard/src/kit/pro/agent-monitor.tsx:inline:365f3a8d6e30daa77d36920f28c72766b20bef322103a17e70d2dab6ec0f97a3",
   "dashboard/src/kit/pro/agent-monitor.tsx:react-hooks/exhaustive-deps:8d1a62e8dbfe033e88897f32ed8b46180e2fabfc2d11afb74f75d0e494bae3d0",
   "dashboard/src/kit/pro/agent-monitor.tsx:react-hooks/exhaustive-deps:9972c9a0f28424747be1eccfeabbed9e17a092782e1dc94d6481d9e9b97d4f1b",

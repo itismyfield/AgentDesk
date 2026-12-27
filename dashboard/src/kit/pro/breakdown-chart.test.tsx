@@ -81,15 +81,12 @@ describe("BreakdownChart picker option focus visibility", () => {
     expect(styleEl).not.toBeNull();
     const css = styleEl?.textContent ?? "";
 
-    // Must not suppress focus outline with outline:none!important
     expect(css).not.toMatch(/\.aui-breakdown-chart-option:focus[^}]*outline\s*:\s*none/i);
 
-    // Keeps hover/focus background rule
     expect(css).toContain(
       ".aui-breakdown-chart-option:hover, .aui-breakdown-chart-option:focus { background:var(--aui-breakdown-chart-option-hover); }",
     );
 
-    // Applies inset 2px focus-visible outline using --aui-breakdown-chart-focus
     expect(css).toContain(
       ".aui-breakdown-chart .aui-breakdown-chart-option:focus-visible { outline:2px solid var(--aui-breakdown-chart-focus); outline-offset:-2px; }",
     );

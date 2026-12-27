@@ -240,28 +240,4 @@ const styles = `
 .aui-workflow-run-timeline-detail ol li{flex-wrap:wrap}
 .aui-workflow-run-timeline-phasebody{flex-basis:calc(100% - 24px)}
 }
-.aui-workflow-run-timeline-demo{width:100%;max-width:860px;min-width:0}
 `;
-
-const t = (time: string) => `2026-12-22T${time}`;
-const demoRuns: WorkflowRun[] = [
-  { id: 'r1', label: '#1283', subject: '야간 배포 점검', phases: [{ id: 'a', kind: 'trigger', title: '03:00 예약', start: t('08:00'), end: t('08:02') }, { id: 'b', kind: 'agent', title: '로그 분석', start: t('08:02'), end: t('08:40') }, { id: 'c', kind: 'approval', title: '롤백 여부 승인', start: t('08:40'), status: 'needs-you', note: '오류 3건' }] },
-  { id: 'r2', label: '#1284', subject: '릴레이 E2E', phases: [{ id: 'a', kind: 'trigger', title: '머지 감지', start: t('09:10'), end: t('09:11') }, { id: 'b', kind: 'action', title: '시나리오 실행', start: t('09:11'), end: t('09:50') }, { id: 'c', kind: 'record', title: '결과 기록', start: t('09:50'), end: t('09:52') }] },
-  { id: 'r3', label: '#1285', subject: '메모리 정리', phases: [{ id: 'a', kind: 'lookup', title: '파편 조회', start: t('10:00'), end: t('10:20') }, { id: 'b', kind: 'action', title: '중복 병합', start: t('10:20'), end: t('10:26'), status: 'failed', note: '권한 오류' }] },
-  { id: 'r4', label: '#1286', subject: '이슈 분류', until: t('12:30'), phases: [{ id: 'a', kind: 'agent', title: '열린 이슈 확인', start: t('10:45'), status: 'running' }] },
-  { id: 'r5', label: '#1287', subject: '주간 보고', scheduled: t('12:00'), phases: [] },
-];
-
-export type WorkflowRunTimelineDemoState = 'default' | 'read-only' | 'empty' | 'error' | 'long';
-export function WorkflowRunTimelineDemo({ state = 'default' }: { state?: WorkflowRunTimelineDemoState }) {
-  const [log, setLog] = useState('');
-  const wired = state !== 'read-only';
-  return <div className="aui-workflow-run-timeline-demo">
-    <WorkflowRunTimeline now={t('11:15')} from={t('08:00')} to={t('13:00')}
-      title={state === 'long' ? '머지 뒤 자동 검증과 배포 승인, 운영 반영 결과 기록까지 이어지는 아주 긴 루틴 이름' : '루틴 실행'}
-      runs={state === 'empty' ? [] : state === 'long' ? [{ id: 'l', label: '#1283-retry-20261222-verification', subject: 'agentdesk/release/workspaces/agentdesk/very-long-subject-without-any-spaces-at-all', phases: [{ id: 'a', kind: 'approval', title: '운영 배포를 지금 진행할지, 다음 배포 창까지 기다릴지 결정해 주세요', start: t('08:00'), status: 'needs-you', note: 'https://github.com/itismyfield/AgentDesk/pull/9966#discussion_r_very_long_identifier' }] }, ...demoRuns, ...Array.from({ length: 12 }, (_, index) => ({ id: `x${index}`, label: `#${1290 + index}`, subject: '정기 점검', phases: [{ id: 'a', kind: 'action' as const, title: '점검', start: t('09:00'), end: t('09:30') }] }))] : demoRuns}
-      error={state === 'error' ? '실행 기록을 읽지 못했어요 (503)' : undefined} onRetry={state === 'error' ? () => setLog('다시 시도') : undefined}
-      onShift={wired ? (direction) => setLog(direction < 0 ? '이전 기간' : '다음 기간') : undefined} onOpen={wired ? (run) => setLog(`실행 열기: ${run}`) : undefined} />
-    {log && <p role="status">{log}</p>}
-  </div>;
-}
