@@ -544,28 +544,6 @@ async fn unplaced_resume_chrome_alarms_without_stopping_but_a_body_still_halts()
     }
 }
 
-#[derive(Clone, Default)]
-struct WaitingAlarms {
-    raised: Arc<Mutex<Vec<WriterAlarm>>>,
-    cleared: Arc<AtomicUsize>,
-    active: Arc<AtomicBool>,
-}
-
-impl AlarmSink for WaitingAlarms {
-    fn raise(&self, _channel: u64, alarm: WriterAlarm) {
-        if matches!(alarm, WriterAlarm::WaitingTooLong { .. }) {
-            self.active.store(true, Ordering::SeqCst);
-            self.raised.lock().unwrap().push(alarm);
-        }
-    }
-
-    fn waiting_cleared(&self, _channel: u64) {
-        if self.active.swap(false, Ordering::SeqCst) {
-            self.cleared.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-}
-
 #[path = "rotation_tests.rs"]
 pub(crate) mod rotation;
 

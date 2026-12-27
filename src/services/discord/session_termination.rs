@@ -1006,7 +1006,7 @@ async fn idle_native_group(
     let settlement = state.settlement();
     let mut matching = settlement.attempts().filter_map(|(id, attempt)| {
         let fence = settlement.control_fence(id)?;
-        let episode = fence.episode();
+        let episode = fence.episode()?;
         if episode.user_message_id != turn.key.user_msg_id
             || Some(episode.turn_nonce.as_str()) != turn.nonce()
             || fence.execution_nonce() != record.execution_nonce
