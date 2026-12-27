@@ -14,19 +14,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
     self as hosted, HostedLookup, HostedLookupKey, HostedObservation,
 };
 #[cfg(unix)]
-async fn canonical_row(
-    pool: &sqlx::PgPool,
-    token_hash: &str,
-    provider: &ProviderKind,
-    channel: ChannelId,
-) -> Option<HostedObservation> {
-    match canonical_lookup(pool, token_hash, provider, channel).await {
-        HostedLookup::Found(row) => Some(row),
-        _ => None,
-    }
-}
-
-#[cfg(unix)]
 async fn canonical_lookup(
     pool: &sqlx::PgPool,
     token_hash: &str,
@@ -657,11 +644,11 @@ pub async fn expire_before_resume(
 #[cfg(unix)]
 fn retained_expiry_reason(reason: &'static str) -> Option<&'static str> {
     Some(match reason {
-        "expired_herdr_not_closed" => "live_pane_retained",
-        "expired_herdr_termination_disabled" => "termination_disabled",
-        "expired_herdr_evidence_changed" => "source_or_input_changed",
-        "expired_herdr_start_pending" => "start_pending",
-        "expired_herdr_location_unavailable" => "endpoint_unavailable",
+        "expired_hosted_not_closed" => "live_pane_retained",
+        "expired_hosted_termination_disabled" => "termination_disabled",
+        "expired_hosted_evidence_changed" => "source_or_input_changed",
+        "expired_hosted_start_pending" => "start_pending",
+        "expired_hosted_location_unavailable" => "endpoint_unavailable",
         _ => return None,
     })
 }
@@ -745,14 +732,15 @@ impl ExpiryTurn {
     async fn legacy_selector_matches(&self, pool: &sqlx::PgPool, key: &str) -> bool {
         use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
         let (shared, provider) = (&self.shared, &self.provider);
-        let row = canonical_row(pool, &shared.token_hash, provider, self.channel).await;
-        let Some(row) = row.filter(|row| match &row.record {
-            HostedRecord::Legacy => true,
-            HostedRecord::Known(record) => record.state == HostedState::Retired,
-            _ => false,
-        }) else {
+        let lookup = canonical_lookup(pool, &shared.token_hash, provider, self.channel).await;
+        let HostedLookup::Found(row) = lookup else {
             return false;
         };
+        match &row.record {
+            HostedRecord::Legacy => {}
+            HostedRecord::Known(record) if record.state == HostedState::Retired => {}
+            _ => return false,
+        }
         let stored = stored_selector(shared, provider, self.channel, Some(key)).await;
         matches!(stored, Ok((Some(ids), ..))
             if row.session_key() == Some(ids.resolved_session_key.as_str())
@@ -811,10 +799,10 @@ impl ExpiryTurn {
             }
             HostedRecord::Known(record) => record,
             HostedRecord::Legacy => return self.require_expired().await,
-            HostedRecord::Unknown(_) => return Err("expired_herdr_row_unverified"),
+            HostedRecord::Unknown(_) => return Err("expired_hosted_row_unverified"),
         };
         let owner = &record.owner;
-        let root = crate::config::runtime_root().ok_or("expired_herdr_root_unavailable")?;
+        let root = crate::config::runtime_root().ok_or("expired_hosted_root_unavailable")?;
         if owner.provider != self.provider.as_str()
             || owner.channel_id != self.channel.get().to_string()
             || owner.discord_token_hash != self.shared.token_hash
@@ -824,19 +812,19 @@ impl ExpiryTurn {
                 != Some(owner.owner_node.as_str())
             || endpoint.is_some_and(|at| owner.owner_node != at.execution_node)
         {
-            return Err("expired_herdr_owner_changed");
+            return Err("expired_hosted_owner_changed");
         }
         let pool = self.expiry_pool()?;
         if retired_recovery::current(pool, row).await.is_err()
             || !self.hosted_selector_matches(pool, row).await
         {
-            return Err("expired_herdr_row_changed");
+            return Err("expired_hosted_row_changed");
         }
         if self.provider == ProviderKind::Antigravity
             && record.state == HostedState::Bound
             && !super::session_idle_cleanup::agy_custody_settled(record, false).await
         {
-            return Err("expired_herdr_not_closed");
+            return Err("expired_hosted_not_closed");
         }
         match record.state {
             HostedState::Retired => {
@@ -844,45 +832,45 @@ impl ExpiryTurn {
                     crate::services::claude::hosted_turn::input_held(&record.execution_nonce),
                     Ok(false)
                 ) {
-                    return Err("expired_herdr_retirement_held");
+                    return Err("expired_hosted_retirement_held");
                 }
                 return self.require_expired().await;
             }
-            HostedState::Pending => return Err("expired_herdr_start_pending"),
+            HostedState::Pending => return Err("expired_hosted_start_pending"),
             HostedState::Bound => {}
         }
         let (Some(at), Some(endpoint)) = (record.location.as_ref(), endpoint) else {
-            return Err("expired_herdr_location_unavailable");
+            return Err("expired_hosted_location_unavailable");
         };
         if at.execution_node != endpoint.execution_node
             || at.endpoint_config_key != endpoint.config_key
             || at.socket_addr != endpoint.socket_addr
             || at.named_session != endpoint.session_name
         {
-            return Err("expired_herdr_endpoint_changed");
+            return Err("expired_hosted_endpoint_changed");
         }
         if !self.still_expired().await || !self.quiet().await {
-            return Err("expired_herdr_evidence_changed");
+            return Err("expired_hosted_evidence_changed");
         }
         let proof = registry::prove(row)
             .await
-            .map_err(|_| "expired_herdr_end_unverified")?;
+            .map_err(|_| "expired_hosted_end_unverified")?;
         if proof.ended {
             if session_termination::execution_end((**record).clone()).await != ExecutionEnd::Ended {
-                return Err("expired_herdr_end_unverified");
+                return Err("expired_hosted_end_unverified");
             }
             if !self.cached_selector_matches().await
                 || !self.hosted_selector_matches(pool, row).await
                 || !self.quiet().await
                 || !self.still_expired().await
             {
-                return Err("expired_herdr_evidence_changed");
+                return Err("expired_hosted_evidence_changed");
             }
             let retired = registry::retire_proven(pool, row, record, &proof)
                 .await
-                .map_err(|_| "expired_herdr_retirement_changed")?;
+                .map_err(|_| "expired_hosted_retirement_changed")?;
             if retired.hold != crate::services::claude::hosted_turn::HoldRelease::Released {
-                return Err("expired_herdr_retirement_held");
+                return Err("expired_hosted_retirement_held");
             }
             crate::services::tui_prompt_dedupe::withhold_hosted_execution(
                 &self.logical,
@@ -924,11 +912,11 @@ impl ExpiryTurn {
         } else {
             HostedObservation::retired_pg(pool, row.session_id(), record)
                 .await
-                .ok_or("expired_herdr_row_changed")?
+                .ok_or("expired_hosted_row_changed")?
         };
         match current.set_resume_fence_pg(pool, Some(&self.id)).await {
             Ok(true) => Ok(()),
-            _ => Err("expired_herdr_row_changed"),
+            _ => Err("expired_hosted_row_changed"),
         }
     }
 
@@ -949,16 +937,16 @@ impl ExpiryTurn {
                 || !self.still_expired().await
                 || !agy_delivery_idle(&self.shared, self.channel)
             {
-                return Err("expired_herdr_not_closed");
+                return Err("expired_hosted_not_closed");
             }
             match end_agy_relay(self.channel, record, false).await {
                 Ok(IdleRelay::Sealed) => {}
-                Ok(IdleRelay::Retiring) => return Err("expired_herdr_close_unfinished"),
-                Ok(IdleRelay::Pending) | Err(_) => return Err("expired_herdr_not_closed"),
+                Ok(IdleRelay::Retiring) => return Err("expired_hosted_close_unfinished"),
+                Ok(IdleRelay::Pending) | Err(_) => return Err("expired_hosted_not_closed"),
             }
             return session_termination::retire_confirmed(pool, row, record)
                 .await
-                .map_err(|_| "expired_herdr_retirement_changed");
+                .map_err(|_| "expired_hosted_retirement_changed");
         }
         let holds = async {
             matches!(

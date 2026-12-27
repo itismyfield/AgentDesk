@@ -5,7 +5,7 @@ export interface Utterance {
   generation: number
   userId: string
   text: string
-  confidence: number
+  confidence: number | null
 }
 export class VoiceScope {
   private owner: string
@@ -23,7 +23,7 @@ export class VoiceScope {
     return this.allowed && !this.consent.signal.aborted && this.budget.remaining() > 0
       && u.userId === this.owner && u.generation === this.generation
       && typeof u.text === 'string' && !!u.text.trim() && Buffer.byteLength(u.text) <= 8192
-      && Number.isFinite(u.confidence) && u.confidence >= 0.9 && u.confidence <= 1
+      && (u.confidence === null || (Number.isFinite(u.confidence) && u.confidence >= 0.9 && u.confidence <= 1))
   }
   begin(u: Utterance, model: Parameters<VoiceBudget['reserve']>[0], request: object, requestSignal?: AbortSignal) {
     if (!this.accepts(u) || requestSignal?.aborted) throw new Error('voice request not permitted')
