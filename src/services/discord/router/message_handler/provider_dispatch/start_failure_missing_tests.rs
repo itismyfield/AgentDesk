@@ -273,7 +273,8 @@ async fn agy_missing_endpoint_keeps_the_original_and_queues_one_notice_pg() {
 
 #[cfg(unix)]
 async fn project_stage(pool: &sqlx::PgPool, channel: u64) -> uuid::Uuid {
-    use crate::db::projects::{self, ProjectInput, ProjectStatus, items, runs};
+    use crate::db::projects::{self, items, runs};
+    use crate::domain::pipeline::{ProjectInput, ProjectStatus};
     let source: serde_json::Value = serde_yaml::from_str(include_str!(
         "../../../../../../tests/fixtures/pipeline/store.yaml"
     ))
