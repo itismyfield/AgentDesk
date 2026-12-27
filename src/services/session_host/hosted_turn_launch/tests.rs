@@ -2002,3 +2002,179 @@ pub async fn start_session(
     .await
     .unwrap()
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn verified_existing_ingress_holds_before_auth_lookup_cleanup_or_launch() {
+    use crate::services::provider::cancel_token_claude_interrupt::HOSTED_SETTLEMENT_OVERRIDE;
+    use crate::services::tui_prompt_dedupe::binding_context::context_path;
+    let kind = HostKind::HerdrCore;
+    let rig = Rig::start(kind, ProviderKind::Codex, 7_583_810).await;
+    rig.answers();
+    rig.turn().unwrap();
+    let record = rig.record();
+    let context = context_path("codex", &record.execution_nonce).unwrap();
+    let before = std::fs::read(&context).unwrap();
+    let calls = rig.core(kind).world().calls.clone();
+    let cancel = Arc::new(CancelToken::new());
+    cancel.cancelled.store(true, Ordering::Release);
+    let settle = HOSTED_SETTLEMENT_OVERRIDE.replace(true);
+    let result = rig.turn_with(cancel, None);
+    HOSTED_SETTLEMENT_OVERRIDE.set(settle);
+    assert_eq!(
+        result.unwrap_err(),
+        crate::services::codex_tui::input::PROMPT_READY_CANCELLED_ERROR
+    );
+    assert_eq!(rig.core(kind).world().calls, calls);
+    assert_eq!(std::fs::read(context).unwrap(), before);
+    assert_eq!(rig.record(), record);
+}
+
+#[cfg(test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn verified_preflight_and_archive_fail_before_any_pane_effect_pg() {
+    use crate::services::tui_prompt_dedupe::binding_context::CREATE_FAULT;
+    let kind = HostKind::HerdrCore;
+    let rig = Rig::start(kind, ProviderKind::Codex, 7_583_811).await;
+    for fault in ["file", "link", "parent"] {
+        let old = CREATE_FAULT.replace(Some(fault));
+        let result = rig.turn();
+        CREATE_FAULT.set(old);
+        assert!(
+            matches!(&result, Err(error) if error.contains(&format!("injected {fault}"))),
+            "{result:?}"
+        );
+        assert_eq!(rig.row().record, HostedRecord::Legacy);
+        assert!(rig.core(kind).world().sessions.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod recorded_relay {
+    use super::*;
+    use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+    use crate::services::agy_acp::{
+        lifecycle_tests::fake_launch, plan::RecordedStdio, relay::launch::RelayLaunch,
+    };
+    use crate::services::session_host::hosted::transport::socket_witness;
+
+    fn relay(rig: &Rig, change: impl FnOnce(&mut RecordedStdio)) -> Arc<RelayLaunch> {
+        let core = rig.core(HostKind::HerdrCore);
+        let mut plan = RecordedStdio {
+            logical_channel: rig.channel,
+            endpoint: crate::services::turn_host::launch_endpoint(
+                crate::config::session_hosts::core_endpoint(rig.channel).unwrap(),
+            ),
+            owner: rig.owner.clone(),
+            identity: SessionIdentityKind::DiscordChannel,
+            execution_nonce: uuid::Uuid::new_v4(),
+            witness: socket_witness(&core.socket()).unwrap(),
+        };
+        change(&mut plan);
+        let root = rig.root.path();
+        Arc::new(
+            RelayLaunch::prepare(
+                &root.join("ar"),
+                plan,
+                &fake_launch(root, "pending"),
+                "cfg".into(),
+                std::path::Path::new("/bin/false"),
+            )
+            .unwrap(),
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_relay_plan_for_another_owner_kind_or_endpoint_is_refused_before_any_io() {
+        let kind = HostKind::HerdrCore;
+        let rig = Rig::start(kind, ProviderKind::Antigravity, 7_583_812).await;
+        let endpoint = crate::services::turn_host::launch_endpoint(
+            crate::config::session_hosts::core_endpoint(rig.channel).unwrap(),
+        );
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://127.0.0.1:1/unused")
+            .unwrap();
+        for case in 0..3 {
+            let planned = relay(&rig, |plan| match case {
+                0 => plan.owner.logical_key.push_str("-other"),
+                1 => plan.identity = SessionIdentityKind::ScheduledSnapshot,
+                _ => plan.endpoint.socket_addr.push_str(".other"),
+            });
+            let request = HostedLaunchRequest {
+                child: None,
+                endpoint: Some(endpoint.clone()),
+                owner: rig.owner.clone(),
+                channel_id: Some(rig.channel),
+                expected_native_session_id: None,
+                resume: false,
+                resume_start: None,
+                provider_root: None,
+            };
+            let core = HostedLaunch {
+                host: kind.as_str().into(),
+                endpoint_config_key: endpoint.config_key.clone(),
+                socket_addr: endpoint.socket_addr.clone(),
+                model: None,
+                effort: None,
+            };
+            let reserved = reserve_alone(
+                &pool,
+                request,
+                Box::new(|_, _| panic!("prepared refused plan")),
+                None,
+                core,
+                &Some(planned),
+            )
+            .await;
+            assert!(matches!(
+                reserved,
+                Err(HostedLaunchError::Unsupported(
+                    crate::services::hosted_launch::RELAY_PLAN_DIFFERS
+                ))
+            ));
+            assert!(rig.core(kind).world().calls.is_empty());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_relay_create_naming_another_server_owner_or_host_never_reaches_the_host() {
+        let kind = HostKind::HerdrCore;
+        let rig = Rig::start(kind, ProviderKind::Antigravity, 7_583_813).await;
+        let planned = relay(&rig, |_| {});
+        let plan = planned.plan();
+        let nonce = plan.nonce();
+        let mut other = plan.witness.clone();
+        other.pid += 1;
+        let mut endpoint = plan.endpoint.clone();
+        endpoint.socket_addr.push_str(".other");
+        let create = || CreateView {
+            endpoint: &plan.endpoint,
+            label: &plan.owner.logical_key,
+            nonce: &nonce,
+            cwd: planned.cwd(),
+            command: planned.command(),
+            witness: &plan.witness,
+        };
+        for changed in [
+            CreateView {
+                witness: &other,
+                ..create()
+            },
+            CreateView {
+                label: "other",
+                ..create()
+            },
+            CreateView {
+                endpoint: &endpoint,
+                ..create()
+            },
+            CreateView {
+                nonce: "other",
+                ..create()
+            },
+        ] {
+            assert!(planned.admit(changed).is_err());
+        }
+        assert!(rig.core(kind).world().calls.is_empty());
+        planned.admit(create()).unwrap();
+    }
+}
