@@ -1,5 +1,5 @@
 if run_check guards "TUI relay e2e harness unit tests (#5065/#5997)"; then
-# self-test-inputs: @script-tests src/services/discord/session_notice/injected_prompt_policy.rs src/services/discord/commands/**
+# self-test-inputs: @script-tests docs/e2e-continuous/bundles.schema1.json src/services/discord/session_notice/injected_prompt_policy.rs src/services/discord/commands/**
 # #5997: only test_assertions was wired here, so eight sibling modules covering
 # the same scenario machinery compiled in review and executed nowhere.
 unittest_log="$(mktemp)" unittest_rc=0
@@ -25,6 +25,9 @@ unittest_log="$(mktemp)" unittest_rc=0
   scripts.e2e.tui_relay.test_matrix_runner \
   scripts.e2e.tui_relay.test_post_deploy_relay_continuity \
   scripts.e2e.tests.test_smoke_replay \
+  scripts.e2e.tests.test_continuous_runner \
+  scripts.e2e.tests.test_continuous_release_host \
+  scripts.e2e.tests.test_agy_daily \
   scripts.e2e.tui_relay.test_restart_queued_inputs \
   scripts.e2e.tui_relay.test_surface_assertions || unittest_rc=$?
 wait "$!" || unittest_rc=$?

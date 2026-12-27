@@ -797,6 +797,22 @@ class ManagedTmuxKillTests(unittest.TestCase):
             actual, subcounts = ratchet.scan(root)
         self.assertEqual(actual[self.CATEGORY], {lookalike: 1, "src/services/session_host/tmux_host.rs": 1})
 
+    def test_only_files_compiled_solely_for_tests_escape_the_unlink_count(self) -> None:
+        unlink = 'pub fn bad() { std::fs::remove_file("x").ok(); }\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "src/lib.rs", "#[cfg(not(test))]\nmod prod;\nmod foo;\n")
+            write(root, "src/prod.rs", '#[cfg(any(test, feature = "test-support"))]\nmod danger;\n')
+            write(root, "src/prod/danger.rs", unlink)
+            write(root, "src/foo.rs", "#[cfg(test)]\nmod tests;\n")
+            write(root, "src/foo/tests.rs", "")
+            write(root, "src/foo/tests/extra.rs", unlink)
+            write(root, "src/upper_lib.rs", "#[cfg(test)]\nmod foo { mod tests { mod extra; } }\n")
+            write(root, "src/bar_tests.rs", "mod helper;\n")
+            write(root, "src/bar_tests/helper.rs", unlink)
+            actual, _ = ratchet.scan(root)
+        self.assertEqual(actual["fs_unlink"], {"src/prod/danger.rs": 1})
+
     def test_fixed_non_managed_limits_allow_decreases_and_refuse_growth(self) -> None:
         allowed = {
             "src/server/routes/provider_auth_profiles.rs": 2,

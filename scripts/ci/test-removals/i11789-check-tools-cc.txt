@@ -15,4 +15,5 @@
 # #11789 0920 Audit tests, 0940 Repeated condition, 0960 Landing regeneration 시험: 검사기 자신의 시험이고 제품 결함 기록이 없다.
 # #11789 감사 하위검사 route_srp, service_server_backflow, direct_discord_reactions, manual_json_mapping, limit_clamp, legacy_sqlite, source_of_truth_alias, duplicate_conditions: 제품을 고치게 한 기록이 없다.
 # #11789 State/lint hardening의 새 *_tests.rs 금지: 20건 넘는 실패가 모두 시험 파일을 옮기는 것으로 끝났다.
-# #11789 e2e continuous 시험 4개와 manifest 시험, tests/*.sh 6개: CI에서 목록·문구만 고쳤고 배포 셸 시험은 남긴다.
+# #11789 e2e continuous 카탈로그 시험과 manifest 시험: 생성한 계획 목록과 문서의 일치만 보며 CI 이력은 세지 않았다. 배포 훅과 릴리스 호스트를 실행하는 runner·release_host·agy_daily 시험 3개는 남긴다.
+# #11789 tests/*.sh 6개: CI에서 목록·문구만 고쳤고 배포 셸 시험은 남긴다.
