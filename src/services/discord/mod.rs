@@ -2,7 +2,6 @@ use crate::services::discord::health::state::EngineRuntime;
 use adk_discord::services::discord::adk_session;
 pub(crate) mod admin_host_guard;
 pub(crate) mod agent_handoff;
-pub(crate) use adk_discord::services::discord::agentdesk_config;
 pub(crate) use adk_discord::services::discord::command_audit;
 #[cfg(unix)]
 pub(crate) use adk_discord::services::discord::external_adopt;
@@ -10,6 +9,7 @@ use adk_discord::services::discord::previous_provider_session;
 pub(crate) use adk_discord::services::discord::session_locator;
 #[cfg(unix)]
 pub(crate) use adk_discord::services::discord::session_termination;
+pub(crate) use adk_discord::services::discord::{agentdesk_config, agy_delivery};
 mod catch_up;
 #[cfg(all(test, unix))]
 pub(crate) mod session_locator_fixture_test_support;

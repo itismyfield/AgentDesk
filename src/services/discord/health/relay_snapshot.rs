@@ -26,7 +26,7 @@ pub(super) fn build_relay_health_snapshot(
     let writer_active = mailbox_has_cancel_token
         && match ProviderKind::from_str(provider) {
             Some(provider) if uses_relay(&provider, channel_id) => {
-                crate::services::tui_o::writer::agy_delivery::custody_open(channel_id)
+                crate::services::discord::agy_delivery::custody_open(channel_id)
             }
             Some(ProviderKind::Claude | ProviderKind::Codex) => {
                 crate::services::tui_o::cutover::owns_output(channel_id)

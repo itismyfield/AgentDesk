@@ -271,7 +271,7 @@ fn agy_compact_without_a_conversation_keeps_waiting_files_and_the_clear_mark_pg(
         return;
     }
     intake_replay_rt().block_on(async {
-        use crate::services::tui_o::{ownership, writer::agy_delivery::record_custody_scan};
+        use crate::services::{discord::agy_delivery::record_custody_scan, tui_o::ownership};
         let channel = ChannelId::new(1_090_702);
         let provider = ProviderKind::Antigravity;
         let host = Host::with_provider(&[channel], provider.clone()).await;
@@ -345,7 +345,7 @@ fn agy_start_failure_before_launch_frees_the_channel_pg() {
         use crate::services::cluster::attachment_transfer::uploads::{
             AttachmentMessageIdentity, BundleRef, Upload,
         };
-        use crate::services::tui_o::{ownership, writer::agy_delivery::record_custody_scan};
+        use crate::services::{discord::agy_delivery::record_custody_scan, tui_o::ownership};
         let channel = ChannelId::new(9_307_501);
         let provider = ProviderKind::Antigravity;
         let host = Host::with_provider(&[channel], provider.clone()).await;

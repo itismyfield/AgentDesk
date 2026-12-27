@@ -180,13 +180,11 @@ fn recorded_turn_open(channel: ChannelId, id: u64, nonce: &str) -> bool {
     else {
         return false;
     };
-    crate::services::tui_o::writer::agy_delivery::unfinished(&root, channel.get()).is_ok_and(
-        |turns| {
-            turns
-                .iter()
-                .any(|turn| turn.lease.key.id.get() == id && turn.lease.key.nonce == nonce)
-        },
-    )
+    crate::services::discord::agy_delivery::unfinished(&root, channel.get()).is_ok_and(|turns| {
+        turns
+            .iter()
+            .any(|turn| turn.lease.key.id.get() == id && turn.lease.key.nonce == nonce)
+    })
 }
 
 pub async fn capture_turn(
@@ -256,7 +254,7 @@ pub async fn execution_end(record: HostedExecution) -> ExecutionEnd {
 }
 
 async fn relay_ended(record: &HostedExecution) -> bool {
-    use crate::services::tui_o::writer::agy_delivery::autonomous;
+    use crate::services::discord::agy_delivery::autonomous;
     if let Ok(channel) = record.owner.channel_id.parse() {
         autonomous::stop(channel).await;
     }

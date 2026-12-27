@@ -296,7 +296,7 @@ impl CancelToken {
         self.set_cancel_source_kind_transactional(kind, |_| {});
     }
 
-    pub(crate) fn with_live_admission<R>(&self, admit: impl FnOnce() -> R) -> Option<R> {
+    pub fn with_live_admission<R>(&self, admit: impl FnOnce() -> R) -> Option<R> {
         let publication = self
             .cancellation_publication
             .lock()
