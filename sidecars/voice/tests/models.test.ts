@@ -88,11 +88,12 @@ test('voice_external_failure', async t => {
   assert.equal(result.audio, 'rate-limit')
   assert.equal(result.text, spoken)
   assert.deepEqual(clips, [])
-  assert.ok(w.charged() >= 915 + 16_384 * 6)
+  assert.equal(w.charged(), 915)
+  assert.equal(result.unspoken, spoken)
   const recorded = w.budget.usage()
   assert.equal(recorded.find(r => r.model === 'gemini-helium')?.thought, 100)
   const tts = recorded.find(r => r.model === 'gemini-3.8-flash-lite-tts')!
-  assert.equal(tts.limited, 1)
+  assert.equal(tts.limited, 2)
   assert.equal(tts.generated, 0)
 })
 
@@ -166,7 +167,24 @@ test('voice limit on second synthesis preserves the written answer without addin
   assert.equal(result.completed, true)
   assert.equal(result.audio, 'rate-limit')
   assert.deepEqual(clips, ['안녕하세요. '])
-  assert.equal(w.budget.usage().find(r => r.model === modelConfig().tts)?.limited, 1)
+  assert.equal(w.budget.usage().find(r => r.model === modelConfig().tts)?.limited, 2)
+  assert.equal(result.unspoken, spoken.slice('안녕하세요. '.length))
+})
+
+
+test('voice_budget_releases_only_confirmed_unprocessed_429', t => {
+  const w = world(t)
+  const rejected = w.budget.reserve('gemini-3.8-flash-lite-tts', 100)
+  const reserved = w.charged()
+  assert.ok(reserved > 0)
+  rejected(undefined, 429, true)
+  rejected(undefined, 429, true)
+  assert.equal(w.charged(), 0)
+  w.budget.reserve('gemini-3.8-flash-lite-tts', 100)()
+  assert.equal(w.charged(), reserved)
+  w.budget.reserve('gemini-3.8-flash-lite-tts', 100)(undefined, 429)
+  assert.equal(w.charged(), reserved * 2)
+  assert.equal(w.budget.usage()[0].limited, 2)
 })
 
 test('voice_budget_shared', t => {
@@ -274,4 +292,20 @@ test('aborting a streamed reply discards later chunks while retaining unknown us
   const tts = w.budget.usage().find(r => r.model === modelConfig().tts)!
   assert.equal(tts.generated, 0)
   assert.ok(Number(tts.charged) >= 16_384 * 6)
+})
+
+test('voice initial HTTP 429 retry success plays one completed sentence and charges only success', async t => {
+  const w = world(t), clips: SpokenClip[] = []
+  let attempts = 0
+  const result = await answer(w.scope, owner, modelConfig(), voiceTransport(async (_, body) => {
+    const request = body as InteractionRequest
+    if (request.response_format.type === 'text') return sse(start(1, 'model_output'), delta(1, { type: 'text', text: spoken }), success(usage))
+    return ++attempts === 1 ? new Response(null, { status: 429 }) : audio(request)
+  }), clip => clips.push(clip), false)
+  assert.equal(attempts, 2)
+  assert.equal(result.audio, 'ready')
+  assert.equal(result.unspoken, undefined)
+  assert.equal(clips.filter(c => c.stream === 'end').length, 1)
+  assert.equal(w.charged(), 915 + 23)
+  assert.equal(w.budget.usage().find(r => r.model === modelConfig().tts)?.limited, 1)
 })
