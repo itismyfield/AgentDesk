@@ -577,7 +577,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/turn_presence/activity.rs`
 - `src/services/hosted_launch.rs`
 - `src/services/onboarding/mod.rs`
-- `src/services/session_host/hosted_gate.rs`
+- `src/services/session_host/herdr_gate.rs`
 - `src/services/session_host/registry.rs`
 - `src/services/tui_o/writer/agy_delivery/live.rs`
 - `src/services/tui_o/writer/deliver.rs`
