@@ -1253,6 +1253,95 @@ async fn a_codex_model_changed_on_a_live_session_applies_to_the_next_turn_of_the
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_followup_waits_for_an_approval_and_is_typed_once_when_work_resumes() {
+    use crate::services::claude_tui::busy_inject::frame;
+    use crate::services::codex::CodexLaunchOptions;
+    use crate::services::codex::herdr_turn::{busy::inject, record_launch_for_test};
+    use crate::services::codex_tui::busy_inject::{Ledger, Outcome, Request, Veto};
+    use crate::services::tui_input::human_frame::history::v2::in_attempt;
+
+    struct Registered;
+    impl Ledger for Registered {
+        fn register(&self) -> bool {
+            true
+        }
+        fn withdraw(&self) {}
+    }
+    let fixture = "tests/fixtures/codex_busy_inject/model_turn.jsonl";
+    let fixture = Path::new(crate::runtime_layout::REPO_ROOT).join(fixture);
+    let working = std::fs::read_to_string(fixture).unwrap();
+    let held = || Outcome::NotSent(Veto::Modal);
+    for (kind, channel) in CORES.into_iter().zip(7_583_241..) {
+        let rig = Rig::start(kind, ProviderKind::Codex, channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        rig.swallows();
+        let day = rig.home.canonicalize().unwrap().join("sessions/2026/12/24");
+        let id = rig.conversation();
+        let rollout = day.join(format!("rollout-2026-12-24T07-00-00-{id}.jsonl"));
+        let lines = working.lines().take(11).map(serde_json::from_str);
+        append(&rollout, &lines.collect::<Result<Vec<_>, _>>().unwrap());
+        let (record, logical) = (rig.record(), rig.owner.logical_key.as_str());
+        let host = super::super::hosted_run::of(&record).unwrap();
+        let send = |case: usize| {
+            let nonce = format!("{case:032x}");
+            let request = Request {
+                session: logical,
+                rollout: &rollout,
+                source: "discord",
+                author: "7",
+                name: "tester",
+                nonce: &nonce,
+                text: "next question",
+                target_turn: "01a11d88-ef31-7860-9d48-88926c4b1809",
+            };
+            let text = frame("discord", "7", "tester", &nonce, request.text);
+            block_in_place(|| {
+                in_attempt(("codex", logical, &nonce, "7"), &rollout, 0, &text, || {
+                    inject(&*host, &request, &Registered)
+                })
+            })
+        };
+        for (case, (readonly, asks, expected)) in [
+            (false, "permission", held()),
+            (false, "question", Outcome::Injected),
+            (true, "question", held()),
+            (false, "hook", held()),
+            (true, "hook", held()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let options = CodexLaunchOptions::new("").with_readonly_mode(readonly);
+            record_launch_for_test(logical, &record.execution_nonce, options).unwrap();
+            let before = rig.core(kind).world().sessions[0].typed.len();
+            if asks == "hook" {
+                crate::services::codex_tui::readiness::note_hook(
+                    true,
+                    "codex",
+                    &HookEventKind::PermissionRequest,
+                    &json!({"turn_id": "asking", "transcript_path": rollout}),
+                    Some(&execution_context("codex", &record.execution_nonce).unwrap()),
+                    Some(Utc::now()),
+                );
+            } else {
+                rig.core(kind).world().sessions[0].ask(asks, "Approve?");
+            }
+            let at = format!("{kind:?} readonly={readonly} {asks}");
+            let typed = usize::from(expected == Outcome::Injected);
+            assert_eq!(send(2 * case + 1), expected, "{at}");
+            let now = || rig.core(kind).world().sessions[0].typed.len() - before;
+            assert_eq!(now(), typed, "{at}");
+            rig.core(kind).world().sessions[0].report("working");
+            if asks != "hook" {
+                assert_eq!(send(2 * case + 2), Outcome::Injected, "{at}");
+                assert_eq!(now(), typed + 1, "{at}");
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_claude_model_changed_on_a_resting_session_applies_to_the_next_turn_of_the_conversation()
 {
     let under = |parent, first| CORES.into_iter().zip(first..).map(move |it| (it, parent));
