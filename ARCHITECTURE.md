@@ -38,7 +38,7 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 | `src/services/tui_o/writer/` | The answer writer: posts transcript pieces under a delivery lease and settles unclear results from the channel history. |
 | `src/services/discord/session_runtime.rs` | Session bootstrap, path/worktree resolution, per-channel session state. |
 | [pre-T3 tmux](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux.rs) | Watcher lifecycle and restore. |
-| `src/services/discord/recovery_engine.rs` | Restart-time reattachment and retirement of Herdr executions. |
+| `src/services/discord/recovery_engine.rs` | Restart-time reattachment and retirement of hosted executions. |
 | `src/services/discord/gateway.rs` / `discord_io.rs` / `queue_io.rs` | Discord gateway bridge and outbound/inbound message plumbing. |
 | `src/services/discord/commands/` | Slash command handlers for session, config, diagnostics, models, receipts, skills. |
 | `src/services/discord/agentdesk_config.rs` | YAML/DB/legacy config source-of-truth handling. |
@@ -81,9 +81,9 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 
 ### Session died or output stopped
 
-1. `src/services/discord/recovery_engine/herdr_reader.rs` — exact Herdr execution reattachment and retirement.
+1. `src/services/discord/recovery_engine/session_reader.rs` — exact execution reattachment and retirement.
 2. `src/services/discord/turn_stop/mod.rs` — active turn cancellation and provider interruption.
-3. `src/services/discord/herdr_terminate.rs` — Herdr pane termination and durable row retirement.
+3. `src/services/discord/session_termination.rs` — Session termination and durable row retirement.
 4. `src/services/process.rs` — nonterminal provider process-tree cleanup.
 
 ### Worktree or cwd is wrong
@@ -113,7 +113,7 @@ See `src/services/discord/session_runtime.rs` for session path and worktree crea
 ### Interactive and headless providers
 
 1. Message intake: `src/services/discord/router/message_handler.rs`.
-2. Interactive turns launch the provider directly on a supported TUI host, including Herdr; Claude and Codex read native transcripts and send input through the verified host.
+2. Interactive turns launch the provider directly on hc or rex. Claude and Codex read native transcripts and send input through the verified host.
 3. Antigravity uses its ACP or existing headless path. Explicit headless execution uses the provider process and structured output, not a persistent wrapper or FIFO.
 
 ### Verified Codex fresh placement (B1b)

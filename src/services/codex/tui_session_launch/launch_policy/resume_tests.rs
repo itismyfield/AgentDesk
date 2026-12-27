@@ -5,8 +5,8 @@ use std::os::unix::fs::MetadataExt;
 
 const SESSION: &str = "019e660d-4859-7522-9cee-8ba7c4e7c745";
 
-fn launchable() -> CodexHerdrLaunchable {
-    CodexHerdrLaunchable {
+fn launchable() -> CodexHostedLaunchable {
+    CodexHostedLaunchable {
         codex_bin: "/usr/bin/true".into(),
         resolution: crate::services::platform::BinaryResolution {
             resolved_path: Some("/usr/bin/true".into()),
@@ -21,7 +21,7 @@ fn launchable() -> CodexHerdrLaunchable {
 }
 
 #[test]
-fn codex_herdr_prepare_resumes_only_with_exact_restart_source() {
+fn codex_hosted_prepare_resumes_only_with_exact_restart_source() {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let (root, _env) = binding_context::tests::fixture_after_shared_test_env_lock();
     let _tmux = binding_context::tests::fake_tmux(root.path());
@@ -60,11 +60,11 @@ fn codex_herdr_prepare_resumes_only_with_exact_restart_source() {
         ProviderKind::Codex,
     );
     let command =
-        prepare_codex_herdr_launch(&prepared, &launchable(), &options, &overlay, root.path())
-            .expect("an exact restart resume must reach the actual Herdr argv preparation");
+        prepare_codex_hosted_launch(&prepared, &launchable(), &options, &overlay, root.path())
+            .expect("an exact restart resume must reach the actual Hosted argv preparation");
     assert_eq!(command.cwd, root.path());
     let script = session_host::session_temp_path("restart-argv", "sh");
-    let typed = crate::services::herdr_launch::HerdrLaunchCommand {
+    let typed = crate::services::hosted_launch::HostedLaunchCommand {
         cwd: command.cwd,
         command: format!("bash {}", crate::services::process::shell_escape(&script)),
     }
@@ -100,7 +100,7 @@ fn codex_herdr_prepare_resumes_only_with_exact_restart_source() {
             .map(|value| (*value).to_owned())
             .collect::<Vec<_>>();
         assert!(
-            validate_herdr_launch_args(&prepared, &options, &args).is_err(),
+            validate_hosted_launch_args(&prepared, &options, &args).is_err(),
             "a restart must reject a changed rendered command: {invalid:?}"
         );
     }
@@ -128,7 +128,7 @@ fn codex_herdr_prepare_resumes_only_with_exact_restart_source() {
             path: prepared.path.clone(),
         };
         assert!(
-            prepare_codex_herdr_launch(&rejected, &launchable(), &options, &overlay, root.path())
+            prepare_codex_hosted_launch(&rejected, &launchable(), &options, &overlay, root.path())
                 .is_err(),
             "restart resume must reject {invalid} evidence"
         );

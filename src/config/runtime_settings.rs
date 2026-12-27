@@ -31,16 +31,39 @@ pub struct RuntimeSettingsConfig {
     pub dispatch_rate_limit_gate_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_rate_limit_gate_danger_pct: Option<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub herdr_turn_enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub herdr_codex_turn_enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing, deserialize_with = "ignore_retired")]
+    pub herdr_turn_enabled: (),
+    #[serde(skip_serializing, deserialize_with = "ignore_retired")]
+    pub herdr_codex_turn_enabled: (),
+    #[serde(skip_serializing)]
     pub herdr_cancel_enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing)]
     pub herdr_terminate_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_cancel_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_terminate_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub reset_overrides_on_restart: bool,
+}
+
+pub(super) fn read<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<RuntimeSettingsConfig, D::Error> {
+    let mut r = RuntimeSettingsConfig::deserialize(input)?;
+    let veto = |old: &mut Option<bool>| {
+        if old.is_some() {
+            warn_retired();
+        }
+        old.take().filter(|enabled| !enabled)
+    };
+    r.session_cancel_enabled = r
+        .session_cancel_enabled
+        .or(veto(&mut r.herdr_cancel_enabled));
+    r.session_terminate_enabled = r
+        .session_terminate_enabled
+        .or(veto(&mut r.herdr_terminate_enabled));
+    Ok(r)
 }
 
 impl RuntimeSettingsConfig {
@@ -168,43 +191,22 @@ pub(crate) fn effective_tui_request(
         .unwrap_or_else(|| provider_tui_hosting(config, provider_id))
 }
 
-pub(crate) fn tui_binding_ids(config: &Config) -> impl Iterator<Item = Option<u64>> + '_ {
+pub(crate) fn tui_binding_ids(
+    config: &Config,
+    acp: bool,
+) -> impl Iterator<Item = Option<u64>> + '_ {
     let bindings = config.agents.iter().flat_map(|agent| agent.channels.iter());
     bindings
-        .filter(|(provider, channel)| {
+        .filter(move |(provider, channel)| {
             let provider = channel.provider().unwrap_or_else(|| (*provider).to_owned());
-            matches!(
-                provider.trim().to_ascii_lowercase().as_str(),
-                "claude" | "codex"
-            ) && channel_effective_tui_request(config, channel, &provider)
+            acp && cfg!(unix) && provider.trim().eq_ignore_ascii_case("antigravity")
+                || matches!(
+                    provider.trim().to_ascii_lowercase().as_str(),
+                    "claude" | "codex"
+                ) && channel_effective_tui_request(config, channel, &provider)
         })
         .map(|(_, channel)| {
             let id = channel.channel_id()?.parse::<std::num::NonZeroU64>().ok()?;
             Some(id.get())
         })
-}
-
-#[cfg(test)]
-mod herdr_terminate_tests {
-    use super::*;
-
-    #[test]
-    fn m0_terminate_switch_defaults_off_and_round_trips() {
-        let absent: RuntimeSettingsConfig = serde_yaml::from_str("{}").unwrap();
-        assert_eq!(absent.herdr_terminate_enabled, None);
-        assert!(is_default(&absent));
-        for value in [false, true] {
-            let config: RuntimeSettingsConfig =
-                serde_yaml::from_str(&format!("herdr_terminate_enabled: {value}")).unwrap();
-            assert_eq!(config.herdr_terminate_enabled, Some(value));
-            assert!(!is_default(&config));
-            assert_eq!(
-                serde_yaml::from_str::<RuntimeSettingsConfig>(
-                    &serde_yaml::to_string(&config).unwrap()
-                )
-                .unwrap(),
-                config
-            );
-        }
-    }
 }
