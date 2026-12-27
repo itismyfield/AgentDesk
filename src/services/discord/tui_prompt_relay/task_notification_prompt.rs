@@ -1,5 +1,5 @@
 use super::super::task_notification_delivery::{
-    CardDeliveryClients, CardEnsureError, CardEnsureOutcome, TaskCardEvent,
+    CardDeliveryClients, CardEnsureError, TaskCardEvent,
 };
 use super::*;
 
@@ -29,17 +29,13 @@ pub(super) fn observe(
     }
 }
 
-pub(super) async fn resolve_gate(
+pub(super) async fn deliver_notification(
     shared: &Arc<SharedData>,
     prompt: &ObservedTuiPrompt,
     channel_id: ChannelId,
     injected_class: InjectedPromptClass,
-    event: Option<&TaskCardEvent>,
-) -> Option<Arc<serenity::Http>> {
-    let Some(event) = event else {
-        return legacy_notify_gate(shared, prompt, channel_id).await;
-    };
-
+    event: &TaskCardEvent,
+) {
     let footer_only = matches!(injected_class, InjectedPromptClass::TaskNotificationEvent)
         && event.supports_footer_deferral()
         && adk_runtime::services::discord::tui_task_card::parse_task_notification(&prompt.prompt)
@@ -58,45 +54,25 @@ pub(super) async fn resolve_gate(
                 error = %error,
                 "failed to persist footer-owned task notification"
             );
-            return None;
+            return;
         }
         if let Err(error) = event
             .enqueue_footer_only_marker(shared.pg_pool.as_ref())
             .await
         {
             tracing::warn!(channel_id = channel_id.get(), %error, "background completion outbox handoff failed");
-            return None;
         }
-        return None;
+        return;
     }
 
-    let (clients, outcome) = match deliver_card(shared, &prompt.provider, channel_id, event).await {
-        Ok(delivered) => delivered,
-        Err(error) => {
-            tracing::warn!(
-                provider = %prompt.provider,
-                channel_id = channel_id.get(),
-                error = %error,
-                "task-notification card authority could not confirm a card"
-            );
-            return None;
-        }
-    };
-    if injected_class.is_subagent_notification_event()
-        || outcome.disposition != super::super::task_notification_delivery::CardDisposition::Created
-    {
-        return None;
-    }
-    let Some(http) = clients.by_key(&outcome.bot_key).map(|bot| bot.http.clone()) else {
+    if let Err(error) = deliver_card(shared, &prompt.provider, channel_id, event).await {
         tracing::warn!(
             provider = %prompt.provider,
             channel_id = channel_id.get(),
-            task_card_bot = %outcome.bot_key,
-            "confirmed task card's pinned bot disappeared from the local client set"
+            error = %error,
+            "task-notification card authority could not confirm a card"
         );
-        return None;
-    };
-    Some(http)
+    }
 }
 
 pub(super) async fn deliver_card(
@@ -104,7 +80,7 @@ pub(super) async fn deliver_card(
     provider: &str,
     channel_id: ChannelId,
     event: &TaskCardEvent,
-) -> Result<(CardDeliveryClients, CardEnsureOutcome), CardEnsureError> {
+) -> Result<(), CardEnsureError> {
     let registry = shared.health_registry();
     let notify_role = crate::domain::bot_role::UtilityBotRole::Notify;
     let notify_http = if let Some(registry) = registry.as_ref() {
@@ -140,17 +116,17 @@ pub(super) async fn deliver_card(
     );
     let transport =
         super::super::task_notification_delivery::DiscordTaskCardTransport::new(shared.clone());
-    let outcome = super::super::task_notification_delivery::ensure_card_with_shared(
+    super::super::task_notification_delivery::ensure_card_with_shared(
         shared.as_ref(),
         &clients,
         &transport,
         &event.named(),
     )
     .await?;
-    Ok((clients, outcome))
+    Ok(())
 }
 
-async fn legacy_notify_gate(
+pub(super) async fn notify_http(
     shared: &Arc<SharedData>,
     prompt: &ObservedTuiPrompt,
     channel_id: ChannelId,

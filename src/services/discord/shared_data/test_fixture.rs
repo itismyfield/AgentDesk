@@ -21,14 +21,6 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     #[cfg(unix)]
     rehydrate_codex_rollout: |_, _, _| unexpected_port("rehydrate_codex_rollout"),
     #[cfg(unix)]
-    other_session_claimed_claude_transcripts: |_, _| {
-        unexpected_port("other_session_claimed_claude_transcripts")
-    },
-    #[cfg(unix)]
-    resolve_rehydrated_claude_channel: |_| unexpected_port("resolve_rehydrated_claude_channel"),
-    #[cfg(unix)]
-    claude_tui_launch_context: |_| unexpected_port("claude_tui_launch_context"),
-    #[cfg(unix)]
     owner_start_session_key: |_, _, _| unexpected_port("owner_start_session_key"),
 };
 
