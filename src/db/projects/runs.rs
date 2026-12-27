@@ -532,21 +532,20 @@ pub async fn refresh_board_stages(
 
 pub async fn live(pool: &PgPool, workspaces: &Workspaces) -> Result<Vec<Open>> {
     let mut conn = pool.acquire().await?;
+    let rows: Vec<(Json<Project>, Json<Vec<Item>>)> = sqlx::query_as(
+        "SELECT to_jsonb(p), jsonb_agg(i ORDER BY
+             i.eval IS NOT NULL, i.priority NULLS LAST, i.roi DESC NULLS LAST,
+             (SELECT COUNT(*) FROM project_item_deps e WHERE e.depends_on_uid = i.uid) DESC, i.id)
+         FROM project_items i JOIN projects p ON p.id = i.project_id
+         WHERE (p.status = 'active' AND p.control = 'running'
+                AND (i.status IN ('ready', 'running', 'needs_decision') OR i.hold_condition IS NOT NULL))
+            OR EXISTS (SELECT 1 FROM stage_runs r WHERE r.item_uid = i.uid AND r.state <> 'settled')
+         GROUP BY p.id ORDER BY p.id",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
     let mut opened = Vec::new();
-    for project in super::list(pool).await? {
-        let items: Vec<Json<Item>> = sqlx::query_scalar(
-            "SELECT to_jsonb(i) FROM project_items i
-             WHERE project_id = $1 AND ($2 AND (status IN ('ready', 'running', 'needs_decision') OR hold_condition IS NOT NULL)
-                 OR EXISTS (SELECT 1 FROM stage_runs r
-                            WHERE r.item_uid = i.uid AND r.state <> 'settled'))
-             ORDER BY eval IS NOT NULL, priority NULLS LAST, roi DESC NULLS LAST,
-                 (SELECT COUNT(*) FROM project_item_deps e WHERE e.depends_on_uid = i.uid) DESC, id",
-        )
-        .bind(&project.id)
-        .bind(project.live())
-        .fetch_all(&mut *conn)
-        .await?;
-        let items = items.into_iter().map(|item| item.0).collect();
+    for (Json(project), Json(items)) in rows {
         match load(&mut conn, &project, items, workspaces).await {
             Ok(found) => opened.extend(found),
             Err(error) => tracing::warn!(project = %project.id, %error, "project not read"),
