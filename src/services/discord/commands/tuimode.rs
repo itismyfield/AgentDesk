@@ -57,12 +57,12 @@ pub(in crate::services::discord) mod native {
     use super::super::config::provider_settings::ProviderSettingsExt;
     use super::super::restart::{hosted::select, known_conversation, run_switch};
     use crate::domain::provider::ProviderKind;
+    use crate::services::discord::agy_delivery::official_ready;
     use crate::services::discord::official_range;
     use crate::services::session_host::surface_policy::{Relation, mode, relation};
     pub(super) use crate::services::session_host::terminal_choice::Mode;
     use crate::services::session_host::terminal_choice::{saved_mode, switch_mode};
     use crate::services::session_host::terminal_switch::Switch;
-    use crate::services::tui_o::writer::agy_delivery::official_ready;
 
     const ALWAYS_OFFICIAL: &str = "이 채널은 늘 공식 통신 방식을 써요.";
     pub(in crate::services::discord::commands) const STOPS_ANSWER: &str =
