@@ -37,8 +37,8 @@ sccache_action=".github/actions/sccache-or-nothing/action.yml"
 early_helper_pins=()
 verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 
-verify_helper_hash scripts/ci/actions_supply_chain.rb bcfe03e2ea87426e95ea2c49d225571b3d18ab1bd2c3d2474a8669013a565f6b || exit 1
-verify_helper_hash scripts/ci/generated_artifact_steps.rb 66dc5c7c693903f15b6a039d8948cb63262568a7042c53eb913da94aaa2eba85 || exit 1
+verify_helper_hash scripts/ci/actions_supply_chain.rb 965108a92c571e701475f937ce6fed475a72e5b201b7c7a88b2fbd220fd1f42f || exit 1
+verify_helper_hash scripts/ci/generated_artifact_steps.rb 6b91efab5d482caa49368692cc81a6bb99c1f1f108306510f3cba20fc862ebf1 || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb 25e0e916ffd9aac6e642603b9ba9fa4d19010112d9f5a2fe6b5b44f96f1a9405 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 2b5aa542915f45e7b440e28b93bc126d96970b498fbdd2afa4a192882dc224e5 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 306d9945a4e74403f6a32378382748d80e9784f0e2253ce423d760ec3078d141 || exit 1

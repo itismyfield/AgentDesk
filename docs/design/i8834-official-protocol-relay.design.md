@@ -680,9 +680,9 @@ agy도 같은 순서로 옮긴다. agy가 보내는 메시지는 바꾸지 않�
 
 ## 11. 상태 차트
 
-이 문서는 코드를 바꾸지 않으므로 **0단계 상태 차트는 해당 없음**이다. 구현할 때는 아래 모델을 먼저 고치고 TLC를 통과시킨다. "지킬 불변식"은 지금 모델에 있는 이름이다.
+이 문서는 코드를 바꾸지 않으므로 **0단계 상태 차트는 해당 없음**이다. 구현할 때는 아래 불변식으로 상태도를 먼저 그려 보고, 저장소에 넣지 않고 반례와 결론만 이슈에 적는다. 모델 파일은 #10202에서 저장소에서 지웠으며 표의 이름은 지우기 전 기준이다.
 
-| 모델(`docs/statecharts/`) | 지킬 불변식 | 더할 것 | 단계 |
+| 모델(지우기 전 이름) | 지킬 불변식 | 더할 것 | 단계 |
 |---|---|---|---|
 | `agy-acp/AgyAcpRelay.tla` | `RelayAttachesOwnExecution`, `NoOwnRowLost`, `NoOtherRowKept`, `NoFailedReceiptOnOwn`, `NoBootRerun` | 호스트가 먼저 닫힘, 중계 강제 종료, 3초 대기. 새 불변식 "한 대화에 살아 있는 자식은 하나" | ②-1 |
 | `agy-acp/AgyAcpRecordedPrep.tla` | `SealOnlyAfterExactEnd`, `RetirementKeepsCustody`, `NoDuplicateLaunch`, `ExclusivePublisher`, `VerifiedExitBeforeSettlement`, `PromptNeedsQuiet` | 재개 응답 네 갈래(8.2), 호스트 생성 결과 불명 | ②-1, ②-3 |
