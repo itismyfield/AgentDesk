@@ -866,12 +866,11 @@ fn witness(cursor: &Cursor, fingerprint: Fingerprint, observed_at: SystemTime) -
 
 fn drained(reader: &Reader, cursor: &Cursor) -> bool {
     !cursor.retired
-        && reader.pending.is_none()
-        && reader.drain_to.is_none()
-        && reader.capture.as_ref().is_none_or(|c| {
-            c.captured_through() == cursor.captured_through
-                && c.read_through() == cursor.captured_through
-        })
+        && reader.quiescent()
+        && reader
+            .capture
+            .as_ref()
+            .is_none_or(|c| c.captured_through() == cursor.captured_through)
 }
 
 fn missing_reader(reader: &Reader) -> bool {

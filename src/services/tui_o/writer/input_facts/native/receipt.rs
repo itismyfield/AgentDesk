@@ -84,32 +84,41 @@ impl Fact {
         self.kind == "command"
     }
 }
-pub(super) fn exact(facts: &[&Fact], registration: &Registration, row: Option<&str>) -> bool {
-    if let Some(row) = row {
-        return registration.receipts.iter().any(|known| known == row);
-    }
-    let offset = registration
+
+pub(super) fn source_offset(registration: &Registration) -> u64 {
+    registration
         .ticket
         .source
         .as_ref()
-        .map_or(u64::MAX, |s| s.offset);
-    let enqueue = |f: &&&Fact| f.kind == "enqueue" && f.range.0 >= offset;
-    let hash = |f: &&&Fact| f.hashes.contains(&registration.exact_frame_hash);
-    facts.iter().filter(enqueue).filter(hash).count() == 1
+        .map_or(u64::MAX, |s| s.offset)
+}
+
+fn matching_count(facts: &[&Fact], registration: &Registration, kind: &str) -> usize {
+    let start = source_offset(registration);
+    facts
+        .iter()
+        .filter(|fact| {
+            fact.kind == kind
+                && fact.range.0 >= start
+                && fact.hashes.contains(&registration.exact_frame_hash)
+        })
+        .take(2)
+        .count()
+}
+
+pub(super) fn exact(facts: &[&Fact], registration: &Registration, row: Option<&str>) -> bool {
+    match row {
+        Some(row) => registration.receipts.iter().any(|known| known == row),
+        None => matching_count(facts, registration, "enqueue") == 1,
+    }
 }
 
 pub(super) fn repeated(facts: &[&Fact], registration: &Registration) -> bool {
-    let offset = registration
-        .ticket
-        .source
-        .as_ref()
-        .map_or(u64::MAX, |s| s.offset);
-    ["user", "command", "enqueue"].iter().any(|kind| {
-        let same = |f: &&&Fact| f.kind == *kind && f.range.0 >= offset;
-        let hash = |f: &&&Fact| f.hashes.contains(&registration.exact_frame_hash);
-        facts.iter().filter(same).filter(hash).count() > 1
-    })
+    ["user", "command", "enqueue"]
+        .iter()
+        .any(|kind| matching_count(facts, registration, kind) > 1)
 }
+
 pub(super) fn candidates(
     binding: &SourceBinding,
     facts: &[&Fact],
@@ -158,19 +167,14 @@ pub(super) fn candidates(
             .iter()
             .copied()
             .filter(|r| {
-                fact.hashes.contains(&r.exact_frame_hash)
+                owns_after(r, fact)
                     && (r.ticket.source.is_none()
                         || r.receipts.is_empty()
                         || (facts.iter().any(|known| r.receipts.contains(&known.row))
                             && !facts.iter().any(|known| {
                                 r.receipts.contains(&known.row) && known.kind == fact.kind
                             })))
-                    && (r.ticket.source.is_none()
-                        || (r.matches(binding)
-                            && r.ticket
-                                .source
-                                .as_ref()
-                                .is_some_and(|s| s.offset <= fact.range.0)))
+                    && (r.ticket.source.is_none() || r.matches(binding))
             })
             .collect();
         let [owner] = owners.as_slice() else {
@@ -188,31 +192,12 @@ pub(super) fn candidates(
             held("binding_mismatch");
             continue;
         }
-        let offset = owner.ticket.source.as_ref().map_or(u64::MAX, |s| s.offset);
-        let matching = |other: &&Fact| {
-            other.range.0 >= offset && other.hashes.contains(&owner.exact_frame_hash)
-        };
-        if facts
-            .iter()
-            .copied()
-            .filter(matching)
-            .filter(|other| other.kind == fact.kind)
-            .count()
-            != 1
-            || facts
-                .iter()
-                .copied()
-                .filter(matching)
-                .filter(|other| other.kind == "enqueue")
-                .count()
-                > 1
+        if matching_count(facts, owner, &fact.kind) != 1
+            || matching_count(facts, owner, "enqueue") > 1
         {
             held("repeated_body");
             continue;
         }
-        let Some(observed_hash) = fact.hashes.iter().find(|h| *h == &owner.exact_frame_hash) else {
-            continue;
-        };
         result.push(MembershipReceipt {
             joined: false,
             namespace: owner.namespace.clone(),
@@ -220,16 +205,18 @@ pub(super) fn candidates(
             row: fact.row.clone(),
             kind: fact.kind.clone(),
             range: fact.range,
-            frame_hash: observed_hash.clone(),
+            frame_hash: owner.exact_frame_hash.clone(),
             row_digest: fact.digest.clone(),
         });
     }
     let prompt = |f: &&&Fact| matches!(f.kind.as_str(), "user" | "command");
     for r in super::receipt_note::pending(binding.channel_id, registrations) {
-        let offset = r.ticket.source.as_ref().map_or(u64::MAX, |s| s.offset);
+        let offset = source_offset(r);
         let later = facts.iter().filter(prompt).filter(|f| f.range.0 >= offset);
-        if !facts.iter().filter(prompt).any(|f| owns_after(r, f)) && later.clone().count() > 0 {
-            let note = format!("{} prompt rows after offset {offset}", later.count());
+        if !later.clone().any(|f| owns_after(r, f))
+            && let count @ 1.. = later.count()
+        {
+            let note = format!("{count} prompt rows after offset {offset}");
             super::receipt_note::held(
                 binding.channel_id,
                 (Some(&r.ticket), 0),
