@@ -111,7 +111,7 @@ async fn producer_scenario(scenario: &str, config: &Config, path: &Path, pool: &
     edited.cluster.gateway_lease_idle_expiry_secs = EDIT_EXPIRY;
     write_config(path, &edited);
     assert!(matches!(
-        reload_from_path(path),
+        reload_from_path(path, crate::services::tui_o::channel_policy::writer_boot),
         ReloadOutcome::Applied { .. }
     ));
     assert_eq!(expiry(), Some(EDIT_EXPIRY));

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
-use std::sync::{Mutex, Once, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 use futures::FutureExt;
 use serde::Serialize;
@@ -75,22 +75,6 @@ pub fn health_json() -> serde_json::Value {
         .filter(|l| l.state != LoopState::Running)
         .collect();
     serde_json::json!({ "running": running, "stopped": stopped })
-}
-
-pub(crate) fn install_panic_hook() {
-    static INSTALLED: Once = Once::new();
-    INSTALLED.call_once(|| {
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            let location = info
-                .location()
-                .map(|at| format!("{}:{}", at.file(), at.line()));
-            let thread = std::thread::current().name().map(str::to_string);
-            let panic = panic_payload_summary(info.payload());
-            tracing::error!(location, thread, %panic, "panic");
-            previous(info);
-        }));
-    });
 }
 
 #[cfg(test)]

@@ -45,7 +45,10 @@ async fn owner_refresh_preserves_admission_when_runtime_pool_is_full_pg() {
     }
     await_within(refresh(&provider, Some(&pool)), WAIT_CAP).await;
     let refreshed = permit();
-    let health = pg_census::health_json(Some(&pool));
+    let health =
+        pg_census::health_json(Some(&pool), crate::db::postgres::pressure_snapshot, || {
+            crate::services::process_boot::initialize().id.as_str()
+        });
 
     drop(checked_out);
     drop(channels);
@@ -164,7 +167,12 @@ async fn i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg(
     let channels = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
     let provider = ProviderKind::Claude;
     let view = |channel| cutover::boot_snapshot().unwrap().execution(channel);
-    let reads = || pg_census::health_json(Some(&pool))["owner_refresh"]["attempts"].as_u64();
+    let reads = || {
+        pg_census::health_json(Some(&pool), crate::db::postgres::pressure_snapshot, || {
+            crate::services::process_boot::initialize().id.as_str()
+        })["owner_refresh"]["attempts"]
+            .as_u64()
+    };
     let tick = || refresh(&provider, Some(&pool));
     await_within(tick(), WAIT_CAP).await;
     assert!(view(local).unwrap().permit.is_ok(), "local owner admitted");

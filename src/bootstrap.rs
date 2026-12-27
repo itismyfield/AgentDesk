@@ -170,8 +170,8 @@ pub(crate) async fn prepare_session_hosts_boot(
     use crate::config::session_hosts::{approval_store::FileApprovalStore, migration};
     migration::select_for_boot(
         candidate,
-        &FileApprovalStore::runtime(),
-        &migration::PgRows(pool),
+        &FileApprovalStore::runtime(crate::services::discord::runtime_store::atomic_write),
+        &crate::services::settings::startup::PgRows(pool),
     )
     .await
 }
@@ -225,6 +225,7 @@ pub(crate) async fn prepare_dcserver_boot(
     crate::config_live_reload::start(
         crate::config::resolved_config_path(),
         config.config_hot_reload,
+        crate::services::tui_o::channel_policy::writer_boot,
     )
 }
 

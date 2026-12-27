@@ -15,7 +15,7 @@ pub use profile_root::codex_profile_for_sessions;
 
 use crate::domain::provider_auth_profile::ProfileOverrides;
 pub use crate::domain::provider_auth_profile::{
-    DEFAULT_PROFILE_ID, ProviderAuthOverlay, ProviderAuthProfileDef,
+    DEFAULT_PROFILE_ID, ProviderAuthOverlay, ProviderAuthProfileDef, provider_credential_env_keys,
 };
 
 pub mod queries;
@@ -178,15 +178,6 @@ pub fn profile_env_key_allowed(provider: &ProviderKind, key: &str) -> bool {
     provider_credential_env_keys(provider)
         .iter()
         .any(|candidate| *candidate == key)
-}
-
-pub fn provider_credential_env_keys(provider: &ProviderKind) -> &'static [&'static str] {
-    match provider {
-        ProviderKind::Claude => &["ANTHROPIC_API_KEY"],
-        ProviderKind::Codex => &["OPENAI_API_KEY"],
-        ProviderKind::Antigravity => &["NVIDIA_API_KEY"],
-        ProviderKind::Unsupported(_) => &[],
-    }
 }
 
 pub fn selected_profile_id<'a>(
@@ -380,7 +371,7 @@ pub fn validate_managed_profile_home_at(
     crate::config::test_instance::environment::validate_provider_home(provider.as_str(), home)
         .map_err(AuthProfileError::Io)?;
     validate_profile_id(profile_id)?;
-    let expected = instance_env::expected_profile_home(root, provider, profile_id);
+    let expected = extra_account_home_at(root, provider, profile_id);
     if home != expected {
         return Err(AuthProfileError::UnmanagedHomeForbidden {
             profile_id: profile_id.to_string(),
