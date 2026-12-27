@@ -668,6 +668,7 @@ mod movement_tests {
         let delivery = post(&rig.pool, NODE, "812").await;
         answer(&shared, NODE, delivery, || assert_eq!(rig.turn(), Ok(()))).await;
         assert_eq!(rig.record().owner.owner_node, NODE);
+        assert_eq!(detached_rows(&rig.pool, threads).await, detached);
         let world = rig.core(kind).world();
         assert_eq!(
             world
@@ -678,7 +679,6 @@ mod movement_tests {
             [(false, 1), (true, 1)]
         );
         assert!(!other.world().sessions[0].live);
-        assert_eq!(detached_rows(&rig.pool, threads).await, detached);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
