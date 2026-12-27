@@ -233,3 +233,111 @@ fn a_session_core_takes_a_busy_claude_input_once_also_while_it_asks() {
         );
     }
 }
+
+#[test]
+fn busy_codex_requires_a_live_writer_and_channel_attempt_before_submitting_once() {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::services::claude_tui::busy_inject;
+    use crate::services::session_host::{
+        HostKind,
+        registry::{CoreExecution, session_core_rig_tests::FakeCore},
+    };
+    use crate::services::tui_input::human_frame::history::v2::in_attempt;
+    use crate::services::tui_prompt_dedupe::{register_injected_steer, withdraw_injected_steer};
+
+    const TURN: &str = "01a11d88-ef31-7860-9d48-88926c4b1809";
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    let rollout = dir.path().join("rollout.jsonl");
+    let fixture = std::path::Path::new(crate::runtime_layout::REPO_ROOT)
+        .join("tests/fixtures/codex_busy_inject/model_turn.jsonl");
+    let records: String = std::fs::read_to_string(fixture)
+        .unwrap()
+        .lines()
+        .take(11)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(&rollout, records).unwrap();
+    let text = format!("{}\n@file", "line\n".repeat(512));
+    for kind in [HostKind::HerdrCore, HostKind::Rex] {
+        for (index, (live, registered, leased)) in [
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
+            (true, true, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let channel = 7_272_580 + index as u64;
+            let core = FakeCore::start(kind);
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            let mut owner = test_support::owner(&channel.to_string());
+            owner.provider = "codex".into();
+            owner.logical_key = format!("AgentDesk-codex-owner-{channel}");
+            let logical = &owner.logical_key;
+            let mut record =
+                test_support::record(&owner, &format!("{channel:032x}"), HostedState::Bound);
+            let _hosts = core.take_over(&mut record, &[]);
+            core.world().sessions[0].live = live;
+            let session = CoreExecution::of(&record).unwrap();
+            let writer = session.writer();
+            let expected = format!("{}:{writer}", kind.as_str());
+            let leaf = BusyCodex {
+                writer,
+                target: Arc::new(session),
+                input: CodexInput {
+                    session: logical.clone(),
+                    rollout: rollout.clone(),
+                    target_turn: TURN.into(),
+                    channel,
+                    message: None,
+                    source: "discord".into(),
+                    author: "7".into(),
+                    name: "tester".into(),
+                    nonce: nonce.clone(),
+                    text: text.clone(),
+                },
+            }
+            .leaf();
+            let frame = busy_inject::frame("discord", "7", "tester", &nonce, &text);
+            let completion = owner_input::with_scope(
+                "codex".into(),
+                json!({"host":kind.as_str()}),
+                channel,
+                Arc::new(|_| Ok(())),
+                Arc::new(move |_, key| {
+                    assert_eq!(key, expected);
+                    leased.then_some(()).ok_or_else(|| "writer busy".into())
+                }),
+                Arc::new(|_| Ok(())),
+                || {
+                    let submit = || leaf(frame.clone());
+                    if registered {
+                        in_attempt(("codex", logical, &nonce, "7"), &rollout, 0, &frame, submit)
+                    } else {
+                        submit()
+                    }
+                },
+            )
+            .unwrap();
+            if live && registered && leased {
+                assert_eq!(completion, Completion::Submitted);
+                assert_eq!(core.world().sessions[0].typed, [format!("{frame} ")]);
+            } else {
+                assert!(
+                    matches!(
+                        completion,
+                        Completion::Held(_) | Completion::NotSent(_) | Completion::Refused(_)
+                    ),
+                    "{completion:?}"
+                );
+                assert!(core.world().sessions[0].typed.is_empty());
+            }
+            assert!(register_injected_steer(
+                "codex", logical, &nonce, TURN, None
+            ));
+            withdraw_injected_steer("codex", logical, &nonce);
+        }
+    }
+}
