@@ -1,7 +1,6 @@
 pub mod activation;
 pub mod actor;
 pub mod adoption;
-pub mod agy_delivery;
 pub mod binding;
 pub mod boot;
 pub mod codex_adoption;
@@ -31,9 +30,9 @@ mod tool_cards;
 pub use tool_cards::ReplCalls;
 pub use tool_cards::render_activity_tool;
 pub(crate) use tool_cards::{ActivityTools, render_activity_thought};
-pub(crate) mod tool_images;
+pub mod tool_images;
 mod tool_results;
-mod translate;
+pub mod translate;
 pub(crate) mod turn_summary;
 #[cfg(test)]
 mod turn_summary_tests;

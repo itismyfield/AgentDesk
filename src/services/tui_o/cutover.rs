@@ -129,7 +129,7 @@ pub fn install_channel_lookup(provider: &str, lookup: ChannelLookup) {
     });
 }
 
-pub(super) fn channel_lookup(provider: &str) -> Option<ChannelLookup> {
+pub fn channel_lookup(provider: &str) -> Option<ChannelLookup> {
     with_lookups(|lookups| lookups.get(provider).cloned())
 }
 
