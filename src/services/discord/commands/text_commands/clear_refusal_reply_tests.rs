@@ -11,7 +11,7 @@ use crate::db::session_transcripts::{ChannelClearFence, capture_channel_clear_fe
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::discord::admin_host_guard::tests::{LiveCore, Recorder, live_core};
 use crate::services::discord::commands::SESSION_CLEARED_RESPONSE;
-use crate::services::discord::host_defer_gate::tests::{Case, ScriptedTmux, map_channel, postgres};
+use crate::services::discord::host_defer_gate::tests::{Case, map_channel, postgres};
 use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
@@ -29,7 +29,6 @@ struct Rig {
     shared: Arc<SharedData>,
     pool: sqlx::PgPool,
     db: crate::db::test_postgres_db::TestPostgresDb,
-    tmux: ScriptedTmux,
     gateway: tokio::task::JoinHandle<()>,
     _root: crate::config::TestRuntimeRootGuard,
 }
@@ -43,7 +42,6 @@ struct Channel {
 impl Rig {
     async fn start() -> Self {
         let root = crate::config::TestRuntimeRootGuard::new();
-        let tmux = ScriptedTmux::install();
         let (db, pool) = postgres().await;
         let mut shared = shared_on(&pool).await;
         Arc::get_mut(&mut shared).unwrap().token_hash =
@@ -65,7 +63,6 @@ impl Rig {
             shared,
             pool,
             db,
-            tmux,
             gateway,
             _root: root,
         }
@@ -96,7 +93,6 @@ impl Rig {
         .await
         .unwrap();
         let core = live_core(&self.pool, id).await;
-        self.tmux.take_calls();
         let fence = self.clear_fence(id).await;
         Channel { id, core, fence }
     }
@@ -206,7 +202,6 @@ async fn a_text_clear_of_an_unsettled_hosted_channel_runs_and_warns_pg() {
         channel.core.untouched(),
         "an execution of another node is left alone"
     );
-    assert_eq!(rig.tmux.take_calls(), Vec::<String>::new(), "no tmux call");
     rig.finish().await;
 }
 

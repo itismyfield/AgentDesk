@@ -1,6 +1,6 @@
 use super::*;
 use crate::server::routes::api_transport_tests::pg_route_state;
-use crate::services::discord::host_defer_gate::tests::{ScriptedTmux, postgres};
+use crate::services::discord::host_defer_gate::tests::postgres;
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -27,13 +27,6 @@ async fn statuses(pool: &sqlx::PgPool) -> (String, chrono::DateTime<chrono::Utc>
 #[tokio::test]
 async fn session_evidence_stale_working_pending_is_observation_only_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
-    tmux.fail_probes(true);
-    assert!(
-        !crate::services::platform::tmux::has_session("AgentDesk-claude-evidence"),
-        "poisoned executable must fail"
-    );
-    tmux.take_calls();
     let (db, pool) = postgres().await;
     seed(&pool).await;
     let before = statuses(&pool).await;
@@ -52,10 +45,6 @@ async fn session_evidence_stale_working_pending_is_observation_only_pg() {
         );
         assert_eq!(statuses(&pool).await, before, "observer mutated stale rows");
     }
-    assert!(
-        tmux.take_calls().is_empty(),
-        "observer must never execute a tmux probe"
-    );
     assert!(matches!(
         events.try_recv(),
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)

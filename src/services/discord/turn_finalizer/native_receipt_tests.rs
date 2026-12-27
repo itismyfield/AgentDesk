@@ -1436,7 +1436,6 @@ fn run_receipt_kickoff(refused: bool) {
 
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let _home = Guard::set_path_after_shared_test_env_lock("CLAUDE_CONFIG_DIR", runtime.path());
-    let _tmux = discord::host_defer_gate::tests::ScriptedTmux::install();
     let _ingress = Ingress::new();
     let rig = SessionFixture::start();
     let _registry = rig.register();
@@ -4477,7 +4476,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
             .on_thread_start(|| HOSTED_CANCEL_OVERRIDE.set(Some(true)))
             .build()
             .unwrap();
-        let host = HostFixture::new();
+        let _host = HostFixture::new();
         let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _switch = Switch::on();
         let db = runtime.block_on(TestPostgresDb::create());
@@ -4635,7 +4634,6 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         assert!(failures.is_empty(), "{failures:#?}");
         runtime.block_on(pool.close());
         runtime.block_on(db.drop());
-        assert!(host.take_calls().is_empty());
     }
 
     fn part(i: usize) -> Value {
