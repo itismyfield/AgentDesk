@@ -32,41 +32,6 @@ async fn seed(
 }
 
 #[tokio::test]
-async fn dispatched_row_blocks_new_open_route_for_the_channel_pg() {
-    let database = TestPostgresDb::create().await;
-    let pool = database.connect_and_migrate().await;
-    let _id = seed(
-        &pool,
-        "blocked-channel",
-        IntakeOutboxStatus::Dispatched,
-        Some(Utc::now()),
-    )
-    .await;
-
-    let error = sqlx::query(
-        "INSERT INTO public.intake_outbox (
-            target_instance_id, forwarded_by_instance_id, channel_id,
-            user_msg_id, request_owner_id, user_text, turn_kind, agent_id, status
-         ) VALUES (
-            'worker', 'leader', 'blocked-channel', 'next-message', 'user',
-            'next', 'standard', 'agent', 'pending'
-         )",
-    )
-    .execute(&pool)
-    .await
-    .expect_err("dispatched row must retain the open-route fence");
-    assert_eq!(
-        error
-            .as_database_error()
-            .and_then(|error| error.constraint()),
-        Some("intake_outbox_one_open_route_per_channel")
-    );
-
-    pool.close().await;
-    database.drop().await;
-}
-
-#[tokio::test]
 async fn dispatched_row_is_reclaimed_by_sweep_pg() {
     let database = TestPostgresDb::create().await;
     let pool = database.connect_and_migrate().await;

@@ -1,6 +1,6 @@
 use super::*;
 use sqlx::AssertSqlSafe as SafeSql;
-use test_db_reclaim::{mark_test_database, pause_at, pending_database_name, server_now_unix};
+use test_db_reclaim::{mark_test_database, pending_database_name, server_now_unix};
 
 pub async fn create_test_database(
     admin_url: &str,
@@ -90,10 +90,8 @@ async fn create_marked(
         sqlx::query(SafeSql(sql)).execute(admin_pool),
     )
     .await?;
-    pause_at("after_create", &pending);
     let finished = async {
         mark_test_database(admin_pool, &pending, created_at, label).await?;
-        pause_at("after_comment", &pending);
         let quoted_name = database_name.replace('"', "\"\"");
         let sql = format!("ALTER DATABASE \"{pending}\" RENAME TO \"{quoted_name}\"");
         run_test_postgres_sqlx_op(
@@ -114,8 +112,6 @@ async fn create_marked(
         if let Err(error) = dropped {
             tracing::warn!(label, error, "left pending postgres test db for the sweep");
         }
-    } else {
-        pause_at("after_rename", database_name);
     }
     finished
 }

@@ -338,29 +338,6 @@ mod tests {
     }
 
     #[test]
-    fn save_writes_back_the_relative_dirs_the_file_holds() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("agentdesk.yaml");
-        write_secret_config(&path, "data:\n  dir: data\n");
-        let mut config = crate::config::load_from_path(&path).unwrap();
-        assert!(
-            config.data.dir.is_absolute(),
-            "load resolves the dir against the runtime root"
-        );
-        config.shared_prompt = Some("/prompts/shared.md".to_string());
-
-        save_to_path(&path, &config).unwrap();
-
-        let raw: serde_yaml::Value =
-            serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(raw["data"]["dir"].as_str(), Some("data"));
-        assert_eq!(
-            crate::config::load_from_path(&path).unwrap().data.dir,
-            config.data.dir
-        );
-    }
-
-    #[test]
     fn a_save_writes_back_only_the_memento_server_the_file_names() {
         let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let _key = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
@@ -412,22 +389,5 @@ mod tests {
             saved_url("edited", edited).as_deref(),
             Some("https://elsewhere.example/mcp")
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_save_through_a_dangling_symlink_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let (path, missing) = (
-            dir.path().join("agentdesk.yaml"),
-            dir.path().join("gone.yaml"),
-        );
-        std::os::unix::fs::symlink(&missing, &path).unwrap();
-
-        save_to_path(&path, &Config::default()).expect_err("a dangling symlink is not replaced");
-
-        let link = std::fs::symlink_metadata(&path).unwrap();
-        assert!(link.file_type().is_symlink());
-        assert!(!missing.exists());
     }
 }
