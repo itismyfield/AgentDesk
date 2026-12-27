@@ -871,30 +871,12 @@ fn native_8487_dequeue_preserves_receipted_execution() {
 }
 
 #[test]
-fn native_8487_an_executed_front_input_is_not_withdrawn_without_a_receipt() {
-    let f = Fixture::new();
-    let first = f.register_as("first", "first", true);
-    let second = f.register("second", "second");
-    f.append(&[
-        queue("enqueue", "first"),
-        user("u1", "first"),
-        close(),
-        queue("enqueue", "second"),
-        queue("dequeue", ""),
-        user("u2", "second"),
-        close(),
-    ]);
-    let results = f.read();
-    for (ticket, row) in [(first, "u1"), (second, "u2")] {
-        let evidence = results.iter().find(|e| e.ticket == ticket).unwrap();
-        assert_eq!(evidence.disposition, Disposition::Executed);
-        assert_eq!(evidence.membership_row.as_deref(), Some(row));
-    }
-}
-
-#[test]
 fn native_8487_an_unfinished_slot_does_not_hide_an_executed_input() {
     for (case, earlier) in [
+        (
+            "front input without a receipt",
+            vec![queue("enqueue", "first")],
+        ),
         (
             "bookkeeping row after the dequeue",
             vec![

@@ -432,16 +432,17 @@ it("keeps parallel review and CI on the server clock and shows elapsed times for
 });
 
 it("keeps the details folded and opens each with one press as headings and lists", async () => {
-  const body = "> **내 부탁** 2026-12-26 — 한눈에 보이게\n\n<!-- adk-stage:start -->\n기계용 표시\n<!-- adk-stage:end -->\n<details><summary>자세히</summary>\n\n- 첫째\n\n### 옮기기 전 본문\n```text\n## 기계용 표시\n```\n</details>\n<details><summary>확인 기록</summary>\n\n- 둘째\n</details>";
+  const body = "> **내 부탁** 2026-12-26 — 한눈에 보이게\n\n<!-- adk-stage:start -->\n기계용 표시\n<!-- adk-stage:end -->\n<details><summary>자세히</summary>\n\n- 첫째\n\n### 옮기기 전 본문\n```text\n## 기계용 표시\n```\n</details>\n<details><summary>자세한 내용</summary>\n\n### 의존성\n```text\n- 둘째\n```\n\n### 실패 기록\n\n```text\n- 셋째\n```\n</details>";
   const unasked = { reason: "review", stage: null, text: "담당 에이전트의 판단을 기다려요" };
-  await openItem({ status: "needs_decision", phases: [phase("review")], pending: unasked }, { body, acceptance: [{ id: "c1", text: "한 줄 기준" }], stages: [step("implement", "needs_decision")] });
+  await openItem({ status: "needs_decision", phases: [phase("review")], pending: unasked }, { body, acceptance: [{ id: "c1", text: "`한 줄` 기준 1~2, 3~4" }], stages: [step("implement", "needs_decision")] });
   const panel = document.querySelector('[data-testid="project-item"]')!;
   expect(folds().map((fold) => [fold.textContent, fold.getAttribute("aria-expanded")])).toEqual([["단계0/1", "false"], ["완료 기준1", "false"], ["이슈 본문", "false"]]);
   expect(panel.querySelector("header p")?.textContent).toBe("한눈에 보이게");
   expect(panel.querySelector("li")).toBeNull();
   await act(async () => folds().forEach((fold) => fold.click()));
   await settle();
-  expect([...panel.querySelectorAll("h2, li")].map((part) => part.textContent)).toEqual(expect.arrayContaining(["구현 · one담당자 확인 기다림", "한 줄 기준", "자세히", "첫째", "확인 기록", "둘째"]));
+  expect([...panel.querySelectorAll("h2, h3, li, pre")].map((part) => part.textContent?.trim())).toEqual(expect.arrayContaining(["구현 · one담당자 확인 기다림", "한 줄 기준 1~2, 3~4", "자세히", "첫째", "자세한 내용", "의존성", "둘째", "- 셋째"]));
+  expect(panel.querySelector("del")).toBeNull();
   expect(panel.textContent).not.toMatch(/기계용 표시|<!--|adk-/);
 });
 
