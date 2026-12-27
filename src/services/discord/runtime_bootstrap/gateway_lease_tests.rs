@@ -481,7 +481,7 @@ async fn execution_owner_rows(pool: &sqlx::PgPool, channel: u64) -> Vec<serde_js
 #[tokio::test]
 async fn gateway_self_fence_keeps_the_execution_owner_and_native_session_pg() {
     use crate::services::tui_o::ownership::execution;
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let channel = 5_100_800_001;
@@ -530,7 +530,7 @@ async fn gateway_self_fence_keeps_the_execution_owner_and_native_session_pg() {
         !shared
             .bot_connected
             .load(std::sync::atomic::Ordering::SeqCst)
-            && root.path().join("restart_pending").exists(),
+            && root.join("restart_pending").exists(),
         "premise: the self-fence ran"
     );
     assert_eq!(
@@ -564,7 +564,6 @@ async fn saturated_pool_still_self_fences_when_a_peer_takes_the_lease_pg() {
     use std::time::Duration;
 
     const TOKEN: &str = "discord_7465737467617465";
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let direct = fixture.connect_and_migrate().await;
     let options = direct.connect_options();
