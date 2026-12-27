@@ -344,7 +344,7 @@ def read_frame(raw):
         return bytes(raw[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode("utf-8")
 
 def joined_input(turn):
-    ready("✻ Working… (esc to interrupt)")
+    ready("✻ Working… (esc to interrupt)", "working")
     prompt = read_frame(bytearray())
     received = stamp()
     codex = PROVIDER == "codex"
@@ -358,7 +358,12 @@ def title(state=""):
     if PROVIDER == "codex":
         os.write(1, ("\x1b]0;" + state + (pathlib.Path.cwd().name or "/") + "\x07").encode())
 
-def ready(answer=""):
+def report(status):
+    if os.isatty(1):
+        app = "claude-code" if PROVIDER == "claude" else PROVIDER
+        os.write(1, f"\x1b]7501;state={status}:app={app}\x1b\\".encode())
+
+def ready(answer="", status="idle"):
     title()
     if PROVIDER == "codex":
         text = answer + "\r\n\r\n›\r\n\r\n  gpt-5.5 xhigh · " + os.getcwd()
@@ -366,6 +371,7 @@ def ready(answer=""):
         line = "────────────────────────────────────────────────────"
         text = answer + "\r\n" + line + "\r\n❯ \r\n" + line + "\r\n  🤖 Opus(H) │ 7% │ MCP: 2"
     os.write(1, ("\x1b[2J\x1b[H\x1b[?2004h" + text).encode())
+    report(status)
 
 def background_turn(options):
     wait_file(CASE / "background")
@@ -378,7 +384,7 @@ def background_turn(options):
             "uuid": str(uuid.uuid4()), "apiBlockIndex": 0, "message": body})
     message("user", options.get("prompt", "<task-notification>background complete</task-notification>"))
     message("assistant", "working9884")
-    ready("✻ Working… (esc to interrupt)")
+    ready("✻ Working… (esc to interrupt)", "working")
     atomic(CASE / "streaming.json", {"turn": turn})
     frame = bytearray()
     while not (CASE / "finish-background").exists():
@@ -518,6 +524,7 @@ def run(events):
             title(ASKS if modal else "")
             os.write(1, ("\x1b[2J\x1b[H" + event["stream"] + ("\r\n" + DIALOG if modal else "")).encode())
             if modal:
+                report("blocked:kind=permission")
                 atomic(CASE / "blocked.json", {"turn": turn})
             atomic(CASE / "streaming.json", {"turn": turn})
         elif kind == "join":
@@ -525,10 +532,13 @@ def run(events):
         elif kind == "wait":
             (wait_dialog_release if event.get("modal") else wait_file)(CASE / event["wait"])
             title()
+            if event.get("modal") and turn:
+                report("working")
         elif kind == "interrupt":
-            ready("• Working (1s • esc to interrupt)" if PROVIDER == "codex" else "· Actioning… (4m 7s · esc to interrupt)")
+            ready("• Working (1s • esc to interrupt)" if PROVIDER == "codex" else "· Actioning… (4m 7s · esc to interrupt)", "working")
             atomic(CASE / "blocked.json", {"turn": turn})
             assert os.read(0, 1) == b"\x1b"
+            report("idle")
             atomic(CASE / "interrupted.json", {"turn": turn})
         elif kind == "record":
             row = stamped(event["record"])
@@ -552,6 +562,7 @@ def run(events):
         elif kind == "dialog":
             title(ASKS)
             os.write(1, ("\x1b[2J\x1b[H" + DIALOG).encode())
+            report("blocked:kind=permission")
             atomic(CASE / "blocked.json", {"turn": turn})
         elif kind == "mark":
             atomic(CASE / event["mark"], {"turn": turn, "at": stamp()})
@@ -562,6 +573,7 @@ def run(events):
             atomic(CASE / "moved.json", {"cwd": os.getcwd(), "source": str(source)})
         elif kind == "blank":
             os.write(1, b"\x1b[2J\x1b[H")
+            report("idle")
         elif kind == "ready":
             ready(event.get("ready", answer))
         else:
@@ -580,6 +592,7 @@ try:
     seq = 0
     while scripted or seq < len(steps):
         prompt = read_frame(raw)
+        report("working")
         seq += 1
         if scripted:
             current = record_input(prompt, seq=seq, session_id=session, source=str(source.resolve()),

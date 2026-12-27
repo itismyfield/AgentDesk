@@ -1277,9 +1277,18 @@ mod fake_discord {
             async {
                 let t = Scenario::start_for("codex", "placed9636", json!({})).await;
                 t.send("original9636");
-                t.visible("이 입력은 전달되지 않은 것을 확인해 원문을 보관했습니다")
-                    .await;
-                t.assert_handled();
+                adk_test_support::test_support::wait::poll_within(
+                    async || {
+                        t.assert_handled();
+                        (t.count("이 입력은 전달되지 않은 것을 확인해") == 1)
+                            .then_some(())
+                            .ok_or_else(|| "missing non-delivery notice".to_string())
+                    },
+                    FIRST_STATUS_WAIT + Duration::from_secs(12),
+                    "provider exited before accepting input",
+                )
+                .await
+                .unwrap();
                 t.send("!clear");
                 t.visible("세션을 초기화했어요.").await;
                 assert!(t.receipts("inputs").is_empty());
