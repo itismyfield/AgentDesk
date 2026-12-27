@@ -134,11 +134,7 @@ pub(in crate::services::discord) async fn attach_launched_hosted_source(
             return HostedSourceAttach::Refused(verdict);
         }
     }
-    let binding = TuiRuntimeBinding::claude(
-        transcript.display().to_string(),
-        Some(session_id.to_owned()),
-        std::fs::metadata(transcript).map_or(0, |meta| meta.len()),
-    );
+    let binding = claude_tui_rehydrated_binding(session_id, transcript);
     dedupe::register_tmux_channel(logical, channel);
     let child = matches!(
         session_host::thread_host::parent_policy(channel),
