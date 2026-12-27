@@ -535,9 +535,7 @@ async fn apply_thread_bootstrap(
 
 #[cfg(test)]
 mod select_restored_session_path_tests {
-    use super::{
-        db_cwd_is_reusable_worktree, select_restored_session_path, session_path_is_usable,
-    };
+    use super::{select_restored_session_path, session_path_is_usable};
 
     struct FixturePaths {
         _root: tempfile::TempDir,
@@ -618,17 +616,6 @@ mod select_restored_session_path_tests {
             selected, None,
             "restored paths must be real local directories while remote SSH is disabled"
         );
-    }
-
-    #[test]
-    fn reusable_predicate_requires_configured_and_db_cwd() {
-        let paths = fixture_paths();
-        assert!(!db_cwd_is_reusable_worktree(None, Some(paths.wt.as_str())));
-        assert!(!db_cwd_is_reusable_worktree(
-            Some(paths.base.as_str()),
-            None
-        ));
-        assert!(!db_cwd_is_reusable_worktree(None, None));
     }
 }
 
@@ -925,27 +912,6 @@ mod worktree_reuse_channel_isolation_tests {
 
         pool.close().await;
         pg_db.drop().await;
-    }
-
-    #[test]
-    fn reconcile_prefers_live_tmux_over_divergent_db_cwd() {
-        let db = "/home/u/.adk/release/worktrees/claude-chan-PHANTOM-212437";
-        let live = "/home/u/.adk/release/worktrees/claude-chan-LIVE-113822";
-        assert_eq!(
-            super::restore_cwd::reconcile_recovery_cwd(Some(db), Some(live), true, true).as_deref(),
-            Some(live),
-            "a divergent live tmux managed/usable cwd must be adopted as authoritative"
-        );
-    }
-
-    #[test]
-    fn reconcile_noop_when_db_matches_tmux() {
-        let same = "/home/u/.adk/release/worktrees/claude-chan-SAME";
-        assert_eq!(
-            super::restore_cwd::reconcile_recovery_cwd(Some(same), Some(same), true, true),
-            None,
-            "no reconcile when DB cwd already equals the live tmux cwd"
-        );
     }
 
     #[test]

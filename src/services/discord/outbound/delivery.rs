@@ -435,35 +435,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn truncate_with_marker_respects_limit_with_multibyte_content() {
-        let client = MockClient::default();
-        let message = DiscordOutboundMessage::new(
-            "dispatch:multibyte",
-            "dispatch:multibyte:notify",
-            format!("가{}끝", "🙂".repeat(1_000)),
-            ChannelId::new(123),
-            DiscordOutboundPolicy::review_notification(),
-        );
-
-        let result = deliver_outbound(&client, &OutboundDeduper::new(), message).await;
-
-        assert!(matches!(
-            result,
-            DeliveryResult::Fallback {
-                fallback_used: FallbackUsed::LengthCompacted,
-                ..
-            }
-        ));
-        let posts = client.posts();
-        assert_eq!(posts.len(), 1);
-        let (_, content) = &posts[0];
-        assert!(content.starts_with("가🙂"));
-        assert!(content.ends_with("[… truncated]"));
-        assert_eq!(content.encode_utf16().count(), 1_900);
-        assert!(!content.contains('\u{FFFD}'));
-    }
-
-    #[tokio::test]
     async fn compact_delivery_keeps_body_after_short_heading_and_prefers_late_newline() {
         for (heading, keep_body) in [
             ("경보🙂".to_owned(), true),

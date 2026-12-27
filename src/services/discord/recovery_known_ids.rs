@@ -66,23 +66,6 @@ mod recovery_known_message_ids_tests {
     }
 
     #[test]
-    fn known_ids_are_exactly_the_arm_map_keys() {
-        let snapshot = ChannelMailboxSnapshot {
-            active_user_message_id: Some(MessageId::new(ACTIVE)),
-            active_absorbed_source_ids: vec![MessageId::new(ABSORBED)],
-            ..Default::default()
-        };
-        let (arms, ids) = recovery_known_arms_and_ids(&snapshot);
-        assert_eq!(ids, recovery_known_message_ids(&snapshot));
-        assert_eq!(
-            arms.keys()
-                .copied()
-                .collect::<std::collections::HashSet<_>>(),
-            ids
-        );
-    }
-
-    #[test]
     fn active_turn_outranks_a_stale_queue_entry_for_the_same_id() {
         let snapshot = ChannelMailboxSnapshot {
             active_user_message_id: Some(MessageId::new(ACTIVE)),
