@@ -160,7 +160,7 @@ _PROMISE_HEDGE = re.compile(
 # subtree, so the references are co-located there rather than in one central
 # module.
 REFERENCE_SOURCE_MODULES: dict[str, tuple[str, ...]] = {
-    "herdr_terminate.rs": ("herdr_terminate",),
+    "session_termination.rs": ("session_termination",),
     "mailbox_finish.rs": ("mailbox_finish",),
     "recovery_known_ids.rs": ("recovery_known_ids",),
     "receipt_settle.rs": ("receipt_settle",),

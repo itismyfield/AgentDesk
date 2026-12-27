@@ -29,7 +29,7 @@ from tui_relay import assertions  # noqa: E402
 
 DEFAULT_CONFIG = Path.home() / ".adk" / "release" / "config" / "agentdesk.yaml"
 DEFAULT_SCENARIOS = Path("tests/e2e/tui_relay/scenarios")
-DEFAULT_CELLS = tuple(cell for cell in cell_driver.SUPPORTED_CELLS if cell_driver.cell_runtime(cell) == "herdr")
+DEFAULT_CELLS = cell_driver.SMOKE_CELLS
 
 
 def parse_args() -> argparse.Namespace:
@@ -47,9 +47,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--scenarios", default=str(DEFAULT_SCENARIOS))
     parser.add_argument("--cells", default=",".join(DEFAULT_CELLS))
     parser.add_argument("--phase-deadline-s", type=int, default=None, help="Exclusive E-36 phase: 3540 seconds.")
-    parser.add_argument("--herdr-isolated-server", action="store_true")
-    parser.add_argument("--herdr-endpoint", help="Endpoint key for selected Herdr cells.")
-    parser.add_argument("--herdr-status-bin", default="agentdesk")
+    parser.add_argument("--isolated-server", action="store_true")
     parser.add_argument("--filter", default=None)
     parser.add_argument("--output", default=None)
     parser.add_argument("--twice", action="store_true")
@@ -254,12 +252,8 @@ def run_cell(
     ]
     if getattr(args, "phase_deadline_s", None):
         cmd.extend(["--phase-deadline-s", str(args.phase_deadline_s)])
-    if getattr(args, "herdr_isolated_server", False):
-        cmd.append("--herdr-isolated-server")
-    if getattr(args, "herdr_endpoint", None):
-        cmd.extend(["--herdr-endpoint", args.herdr_endpoint])
-    if getattr(args, "herdr_status_bin", None):
-        cmd.extend(["--herdr-status-bin", args.herdr_status_bin])
+    if getattr(args, "isolated_server", False):
+        cmd.append("--isolated-server")
     if args.filter:
         # The matrix sends one filter to every cell and judges cells by their own pass status.
         cmd.extend(["--filter", args.filter, "--filter-skip-other-cells"])

@@ -172,7 +172,7 @@ fn a_host_retry_cap_survives_restart_and_changed_nonce_without_losing_the_next_i
         }
         let (front, number) = claim(&mut owner);
         assert_eq!(
-            owner.enter_retry_wait_claimed((&front, number), RetryCause::RootRecoveryHeld, 160_000),
+            owner.enter_retry_wait_claimed((&front, number), unstarted("execution-5"), 160_000),
             Ok(None)
         );
         assert!(!owner.claimed(31, &front));

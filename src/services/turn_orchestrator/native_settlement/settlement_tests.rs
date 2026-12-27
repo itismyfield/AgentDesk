@@ -125,7 +125,7 @@ fn targeted(mut event: SettlementEvent, execution: &str) -> SettlementEvent {
         *attribution = Some(serde_json::from_value(serde_json::json!({"key":{
             "identity":{"primary":ticket.input,"queued_generation":ticket.generation,"sources":[source]},
             "attempt":{"nonce":attempt.key,"provider":provider,"source":{"kind":"pre_source"},
-            "target":{"host":"herdr","owner":"fixture-pane","root":"/test","execution_nonce":execution}}
+            "target":{"host":"herdr_core","owner":"fixture-pane","root":"/test","execution_nonce":execution}}
         },"owning_episode":null})).unwrap());
     }
     event

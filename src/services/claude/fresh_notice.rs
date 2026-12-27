@@ -66,7 +66,7 @@ fn prepare(channel: Option<u64>, requested: &str, lost: Lost<'_>) -> Option<Noti
     })
 }
 
-pub(super) fn announce_herdr(
+pub(super) fn announce_hosted(
     runtime: &tokio::runtime::Handle,
     (pool, channel): (&sqlx::PgPool, u64),
     requested: &str,

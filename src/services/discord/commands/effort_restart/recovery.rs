@@ -39,14 +39,14 @@ async fn resolve_held(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
         let Some(cut) = &intent.cut else {
             return false;
         };
-        let Some(nonce) = &cut.herdr else {
+        let Some(nonce) = &cut.hosted else {
             return false;
         };
         let gate = crate::services::discord::queue_io::input_owner::restart_gate::inflight;
         if gate(provider.as_str(), &shared.token_hash, channel.get()) {
             return false;
         }
-        match super::herdr::ended(shared, provider, channel, nonce).await {
+        match super::hosted::ended(shared, provider, channel, nonce).await {
             None => return false,
             Some(false) => return cancel_pending(shared, channel, &intent.operation).await,
             Some(true) => {}

@@ -740,7 +740,7 @@ fn assert_prelaunch_init(f: &Reserved, floor: u64, sources: &[(SourceId, u64)]) 
 
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
-async fn a_new_herdr_claude_root_is_ready_before_its_first_launch_and_posts_its_first_output() {
+async fn a_new_hosted_claude_root_is_ready_before_its_first_launch_and_posts_its_first_output() {
     const CH: u64 = 8_657_001;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (f, _hosts, _) = prelaunched(CH, |_, _| None, |_, _| ()).await;
@@ -871,7 +871,7 @@ async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_post
 
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
-async fn a_herdr_claude_root_restarted_after_ended_legacy_sessions_posts_only_new_output() {
+async fn a_hosted_claude_root_restarted_after_ended_legacy_sessions_posts_only_new_output() {
     const CH: u64 = 8_657_002;
     const DEAD: &str = "dead0000-0000-4000-8000-000000008657";
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -968,13 +968,13 @@ async fn restarted_after_a_legacy_clear(ch: u64, legacy: Vec<u8>) {
 
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
-async fn a_herdr_claude_root_restarted_after_a_legacy_clear_takes_its_first_input() {
+async fn a_hosted_claude_root_restarted_after_a_legacy_clear_takes_its_first_input() {
     restarted_after_a_legacy_clear(8_657_007, closed_reply(SESSION, "old", "old answer")).await;
 }
 
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
-async fn a_cleared_legacy_pending_with_written_output_holds_a_herdr_claude_roots_first_input() {
+async fn a_cleared_legacy_pending_with_written_output_holds_a_hosted_claude_roots_first_input() {
     const CH: u64 = 8_657_011;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let tmux = Binds::new(CH).tmux;

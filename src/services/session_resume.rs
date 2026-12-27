@@ -322,7 +322,7 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
             use crate::services::discord::health::health_port::HostedResumeRequest;
             let refusal = || {
                 ResumeRebindError::HostUnsupported(
-                    "the Herdr session has no verified local runtime owner".into(),
+                    "the Hosted session has no verified local runtime owner".into(),
                 )
             };
             let shared = resume_runtime.as_ref().ok_or_else(refusal)?;
