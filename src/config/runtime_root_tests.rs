@@ -28,9 +28,8 @@ fn guard_keeps_approval_debug_and_children_in_tmp_and_restores_fallback_after_dr
                     "server": {}, "cluster": {"instance_id": "test-node"},
                     "agents": [{"id": "fixture", "name": "fixture", "channels": {
                         "claude": {"id": "41", "runtime": "tui"}
-                    }}], "session_hosts": {"herdr": {
-                        "endpoints": {"isolated": {"mode": "user_default", "execution_node": "other-node", "socket_path": root.join("herdr.sock"),
-                            "herdr_home": root.join("managed"), "herdr_session": "agentdesk"}},
+                    }}], "session_hosts": {"herdr_core": {
+                        "endpoints": {"isolated": {"execution_node": "other-node", "socket_path": root.join("hc.sock")}},
                         "channels": {"41": "isolated"}
                     }}
                 })).unwrap();
@@ -48,8 +47,8 @@ fn guard_keeps_approval_debug_and_children_in_tmp_and_restores_fallback_after_dr
                     )
                     .unwrap();
                     assert_eq!(
-                        snapshot["projection"]["hosts"]["herdr"]["endpoints"]["isolated"]["herdr_home"],
-                        root.join("managed").to_str().unwrap()
+                        snapshot["projection"]["hosts"]["herdr_core"]["endpoints"]["isolated"]["socket_path"],
+                        root.join("hc.sock").to_str().unwrap()
                     );
                 }
                 let output = Command::new(std::env::current_exe().unwrap())

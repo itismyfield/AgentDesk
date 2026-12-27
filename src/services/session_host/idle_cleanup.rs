@@ -52,7 +52,7 @@ pub fn idle_cleanup_support(
         || at.execution_node != owner.owner_node
         || !local_execution_enabled(&record)
     {
-        return Err(Unsupported("herdr_idle_cleanup_requires_core"));
+        return Err(Unsupported("idle_cleanup_requires_core"));
     }
     let marker = HostKindMarker::Known(HostKind::from_persisted(&at.host).ok_or(NotHosted)?);
     if crate::config::runtime_root().as_deref() != Some(std::path::Path::new(&owner.runtime_root))
@@ -231,16 +231,4 @@ impl CleanupHostRefusal {
             other => other.reason(),
         }
     }
-}
-
-#[cfg(unix)]
-pub fn agy_process_ended(
-    record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-) -> bool {
-    let registry = super::herdr_endpoints();
-    let (Some(view), Some(target)) = (registry.view(record), registry.target(record)) else {
-        return false;
-    };
-    let reading = view.read_execution();
-    view.ended(record, &reading) && target.provider_absent() == Ok(true)
 }

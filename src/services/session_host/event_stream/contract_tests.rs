@@ -78,7 +78,7 @@ fn state(event: Result<Option<HostOscEvent>, HostError>) -> Osc7501State {
 #[test]
 fn red_host_kind_osc_and_hosted_session_name() {
     for (host, stored, label) in [
-        (HostKind::Herdr, "herdr", "herdr"),
+        (HostKind::Retired, "herdr", "herdr"),
         (HostKind::HerdrCore, "herdr_core", "hc"),
         (HostKind::Rex, "rex", "rex"),
     ] {
@@ -157,7 +157,7 @@ fn korean_thread_and_agy_title_reach_the_host() {
                 assert_eq!(session.labels, "Antigravity");
             }
             HostKind::HerdrCore => assert_eq!(session.labels["adk_name"], KOREAN),
-            HostKind::Herdr => unreachable!(),
+            HostKind::Retired => unreachable!(),
         }
     });
 }

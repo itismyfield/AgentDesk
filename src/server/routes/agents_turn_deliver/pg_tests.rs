@@ -604,7 +604,7 @@ async fn owner_channel_deliver_is_admitted_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_896_402;
-    let _herdr = crate::services::discord::health::HerdrReadyChannel::claude(channel);
+    let _hosted = crate::services::discord::health::HostedReadyChannel::claude(channel);
     crate::db::agents::insert_agent_channels_for_tests(
         &pool,
         "owner-deliver-agent",
@@ -1956,7 +1956,7 @@ mod rotation {
             nonce: "sent-rotation".into(),
             provider: provider.as_str().into(),
             target: TargetIdentity {
-                host: "herdr".into(),
+                host: "herdr_core".into(),
                 owner: "pane".into(),
                 root: "/test".into(),
                 execution_nonce: "run".into(),

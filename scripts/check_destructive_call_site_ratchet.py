@@ -74,14 +74,14 @@ T3 has no managed watcher registry or watcher demotion. Keep the lexical
 ratchet and two-sided pairing check so a recreated registry or an unmatched
 binder fails closed.
 
-``host_terminate`` counts spellings of the Herdr close RPCs (``pane.close``,
+``host_terminate`` counts spellings of the Hosted close RPCs (``pane.close``,
 ``workspace.close``, ``tab.close``, ``group.close``, ``worktree_group.close``,
 ``server.stop``) across all of ``src/**`` including tests: each string or char
 literal after escape decoding, and ``stringify!`` tokens; pieces joined only by a
 real concatenation (``concat!`` arguments, ``+`` chains, ``[..].concat()`` or
 ``.join(sep)``, positional ``format!``-family arguments), counted when a match
 spans a join so no piece counts twice; and the method names as identifier word
-parts in any case style (``PaneClose``, ``RPCPaneClose``, ``herdr_server_stop``,
+parts in any case style (``PaneClose``, ``RPCPaneClose``, ``hosted_server_stop``,
 ``CLOSE_PANE``), which also covers ``use ... as`` aliases and wrapper
 definitions. Array elements, tuple items and call arguments are never joined, and
 completed-state names (``PANE_CLOSED``) do not count. Spellings are limited to
@@ -161,7 +161,7 @@ FENCE_BIND_COMMENT = (
     "T3 retires the watcher registry binder; the two-sided pairing rule remains enforced."
 )
 HOST_TERMINATE_COMMENT = (
-    "Herdr close RPC spellings (pane.close, server.stop, workspace.close, tab.close, "
+    "Hosted close RPC spellings (pane.close, server.stop, workspace.close, tab.close, "
     "group.close, worktree_group.close, their method names and aliases). Only "
     "src/services/termination_audit/host_terminate.rs uses this "
     "baseline map; its growth needs a reviewed diff here. Fixed declaration "
@@ -250,19 +250,6 @@ PRODUCTION_CANDIDATE_PATTERN = re.compile("|".join((
     "destructive_warrant_bind", r"(?:delete|edit)_\w*message", *sorted(tmux_boundary.TMUX_COMMAND_VERBS),
 )))
 HOST_TERMINATE_OWNER = "src/services/termination_audit/host_terminate.rs"
-# Fixed model, judged leaf and test spellings need no baseline growth;
-# any additional spelling still exceeds a measured per-file ceiling.
-HOST_TERMINATE_DECLARED_SITES = {
-    "src/services/discord/fixtures/herdr_termination_rig_socket.rs": 1,
-    "src/services/discord/tui_prompt_relay/relay_e2e/herdr_terminate_e2e_tests.rs": 1,
-    "src/services/discord/tui_prompt_relay/relay_e2e/herdr_terminate_o_real_tests.rs": 2,
-    "src/services/session_host/herdr/launch_host_tests.rs": 1,
-    "src/services/session_host/herdr/model.rs": 5,
-    "src/services/session_host/herdr_gate.rs": 6,
-    "src/services/session_host/herdr_gate_tests.rs": 4,
-    "src/services/session_host/herdr_host.rs": 2,
-    "src/services/session_host/herdr_terminate_real_tests.rs": 1,
-}
 HOST_TERMINATE_LITERAL_PATTERN = re.compile(
     r"(?i)\b(?:pane|workspace|tab|group|worktree_group)\s*\.\s*close\b"
     r"|\bserver\s*\.\s*stop\b"
@@ -276,8 +263,6 @@ HOST_TERMINATE_CANDIDATE_PATTERN = re.compile(
     rf"|[\"'}}]\w*{_LITERAL_GAP}\.?{_LITERAL_GAP}(?:close|stop)\b"
     r"|[\"'}](?:lose|ose|se|e|top|op|p)\b|\\[xu]|stringify"
 )
-# Word parts in any case style, so prefixes and suffixes (`herdr_pane_close`,
-# `RPCPaneClose`) still count while `pane_closed` and `PANE_CLOSED` do not.
 HOST_TERMINATE_IDENT_PATTERN = re.compile(
     r"(?:(?<![A-Za-z0-9])|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]))"
     r"(?i:(?:pane|workspace|tab|group|worktree_?group)_?close|server_?stop|"
@@ -722,11 +707,7 @@ def growth_errors(
     for category in CATEGORIES:
         expected = baseline.get(category, {})
         for path, found in sorted(actual.get(category, {}).items()):
-            pinned = (
-                HOST_TERMINATE_DECLARED_SITES.get(path, expected.get(path, 0))
-                if category == "host_terminate"
-                else expected.get(path, 0)
-            )
+            pinned = expected.get(path, 0)
             if found <= pinned:
                 continue
             if pinned == 0:
@@ -784,10 +765,10 @@ def owner_only_errors(
     actual: Mapping[str, Mapping[str, int]],
     baseline: Mapping[str, Mapping[str, int]],
 ) -> list[str]:
-    """Only the owner and fixed declaration sites may spell close RPCs."""
+    """Only the owner may spell close RPCs."""
     errors: list[str] = []
     for path, found in sorted(actual.get("host_terminate", {}).items()):
-        if path != HOST_TERMINATE_OWNER and path not in HOST_TERMINATE_DECLARED_SITES:
+        if path != HOST_TERMINATE_OWNER:
             errors.append(
                 f"host_terminate: close RPC spelled outside {HOST_TERMINATE_OWNER} "
                 f"in {path} ({found}x)"

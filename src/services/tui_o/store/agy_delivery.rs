@@ -476,7 +476,7 @@ impl<'a> Journal<'a> {
         }
         let dir = recorded_dir(root, plan.key.destination.get(), false)?
             .ok_or_else(|| damage("recorded agy journal is missing"))?;
-        crate::services::herdr_launch::clear_epoch::admit_recorded(
+        crate::services::hosted_launch::clear_epoch::admit_recorded(
             plan.key.destination.get(),
             || Self::open_at(Backing::Recorded { failed: false }, &dir, plan, None),
         )?
@@ -540,7 +540,7 @@ impl<'a> Journal<'a> {
         }
         let dir = recorded_dir(root, lease.key.destination.get(), only_new)?
             .ok_or_else(|| damage("recorded agy journal is missing"))?;
-        crate::services::herdr_launch::clear_epoch::admit_recorded(
+        crate::services::hosted_launch::clear_epoch::admit_recorded(
             lease.key.destination.get(),
             || {
                 Self::live_at(

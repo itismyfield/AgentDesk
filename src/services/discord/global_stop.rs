@@ -12,7 +12,7 @@ const RETRY: Duration = Duration::from_secs(5);
 
 #[cfg(unix)]
 async fn end_busy(shared: &Arc<SharedData>, channel: ChannelId) -> Result<(), String> {
-    use super::herdr_terminate::restart_recovery::{self as restart, Applied, Selected};
+    use super::session_termination::restart_recovery::{self as restart, Applied, Selected};
     let _gate = queue_io::input_owner::restart_gate::Gate::begin(shared, channel)?;
     let expected_busy = mailbox_probe::observed_channel_turn(shared, channel)
         .await
@@ -44,7 +44,7 @@ async fn end_busy(shared: &Arc<SharedData>, channel: ChannelId) -> Result<(), St
             return Ok(());
         }
     }
-    let epoch = crate::services::herdr_launch::clear_epoch::snapshot(
+    let epoch = crate::services::hosted_launch::clear_epoch::snapshot(
         shared.provider.as_str(),
         &shared.token_hash,
         channel.get(),

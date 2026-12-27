@@ -2,13 +2,13 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLocation, HostedObservation, HostedOwner, SourceRef,
 };
-use crate::services::herdr_launch::HerdrLaunchEndpoint;
-use crate::services::turn_host::HerdrTurnPlan;
+use crate::services::hosted_launch::HostedLaunchEndpoint;
+use crate::services::turn_host::HostedTurnPlan;
 
 const NODE: &str = "mac-mini";
-const SOCKET: &str = "/tmp/i8422-herdr.sock";
+const SOCKET: &str = "/tmp/i8422-hosted.sock";
 
-fn plan_and_record(provider: &str, channel: u64) -> (HerdrTurnPlan, HostedExecution) {
+fn plan_and_record(provider: &str, channel: u64) -> (HostedTurnPlan, HostedExecution) {
     let owner = HostedOwner {
         provider: provider.into(),
         discord_token_hash: "fixture".into(),
@@ -25,7 +25,7 @@ fn plan_and_record(provider: &str, channel: u64) -> (HerdrTurnPlan, HostedExecut
         state: HostedState::Bound,
         execution_nonce: nonce.into(),
         location: Some(HostedLocation {
-            host: "herdr".into(),
+            host: "herdr_core".into(),
             execution_node: NODE.into(),
             endpoint_config_key: "mini".into(),
             socket_addr: SOCKET.into(),
@@ -44,13 +44,13 @@ fn plan_and_record(provider: &str, channel: u64) -> (HerdrTurnPlan, HostedExecut
         },
         owner,
     };
-    let plan = HerdrTurnPlan {
-        host: crate::services::session_host::HostKind::Herdr,
-        endpoint: HerdrLaunchEndpoint {
+    let plan = HostedTurnPlan {
+        host: crate::services::session_host::HostKind::HerdrCore,
+        endpoint: HostedLaunchEndpoint {
             execution_node: NODE.into(),
             config_key: "mini".into(),
             socket_addr: SOCKET.into(),
-            herdr_session: "agentdesk".into(),
+            session_name: "agentdesk".into(),
         },
         row: Some(HostedObservation::known_fixture(record.clone())),
         bootstrap: false,
