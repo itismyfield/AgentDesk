@@ -98,12 +98,8 @@ pub(super) fn view_at<'a>(
     found: &'a HostedObservation,
     endpoint: &ChannelEndpoint,
 ) -> Option<&'a HostedExecution> {
-    let HostedRecord::Known(record) = &found.record else {
-        return None;
-    };
     let record = local_record_at(
         found,
-        record.state,
         endpoint,
         provider,
         channel.get(),

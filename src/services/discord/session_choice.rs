@@ -588,7 +588,7 @@ impl Worker {
         }
         self.nonce = None;
         let Some((window, prompt)) = now else {
-            return Ok(None);
+            return Ok(seen.flatten().map(|_| pg_wakeup::FALLBACK));
         };
         if self.seen().flatten().as_ref() != Some(&window) {
             return Ok(Some(Duration::ZERO));
@@ -617,6 +617,7 @@ impl Worker {
         let Some(mut prompt) = describe(window, project) else {
             return Ok(());
         };
+        prompt.reported_at = card.prompt.reported_at;
         let request = std::mem::replace(&mut prompt.request, card.prompt.request.clone());
         if card.state == State::Open && prompt == card.prompt {
             row.change(&self.pool, |card| {

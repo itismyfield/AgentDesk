@@ -351,13 +351,13 @@ impl Snapshot {
             && let Some(endpoint) = endpoint
             && let Some(record) = local_record_at(
                 found,
-                HostedState::Retired,
                 ended_at.as_ref().unwrap_or(endpoint),
                 provider,
                 channel.get(),
                 &shared.token_hash,
                 runtime_root.as_deref(),
             )
+            && record.state == HostedState::Retired
             && scope::logical_name(provider, &record.owner.logical_key)
         {
             files.recover(&record.owner.logical_key, &config, effective)?;
