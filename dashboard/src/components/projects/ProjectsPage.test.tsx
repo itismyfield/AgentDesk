@@ -40,7 +40,7 @@ const options = () => ({
   stages: server.stages.map(s => choice(String(s.id), String(s.name))),
   failures: [choice("default", "실패하면")], operators: [choice("==", "같음"), choice("<=", "이하")], booleans: [],
 });
-const server = { items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, previous: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null };
+const server = { timeline: null as object[] | null, items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, previous: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null };
 let calls: Call[] = [];
 let root: Root;
 let container: HTMLDivElement;
@@ -58,10 +58,10 @@ async function respond({ method, path, body }: Call): Promise<Reply> {
     const end = Date.parse("2026-12-25T18:00:00Z");
     const at = (minutes: number) => new Date(end - minutes * 60_000).toISOString();
     const run = (round: number, start: number, stop: number) => ({
-      id: String(round), round, repeats: true, name: "구현", start: at(start), end: at(stop), outcome: "passed",
+      id: String(round), stage_id: "implement", round, repeats: true, name: "구현", start: at(start), end: at(stop), outcome: "passed",
     });
     const item = { project_id: "p1", id: "fix", title: "[ui] 이름 고치기", status: "done", first_at: at(180), last_at: at(20), runs: [run(1, 180, 160), run(2, 40, 20)] };
-    return [200, { items: [item, { ...item, id: "other", title: "동시 작업", status: "running", first_at: at(50), last_at: at(10), runs: [run(1, 50, 10)] },
+    return [200, { items: server.timeline ?? [item, { ...item, id: "other", title: "동시 작업", status: "running", first_at: at(50), last_at: at(10), runs: [run(1, 50, 10)] },
       { ...item, id: "asked", title: "물어본 일감", first_at: at(170), last_at: at(50), runs: [{ ...run(1, 170, 50), decision: true }] },
       { ...item, id: "quiet", title: "시작 전 일감", first_at: null, last_at: null, runs: [] }] }];
   }
@@ -113,7 +113,7 @@ const show = (connected = true) => act(async () => root.render(
 beforeEach(async () => {
   vi.useFakeTimers({ now: new Date("2026-12-20T03:00:00Z") });
   calls = [];
-  Object.assign(server, { items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), previous: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null });
+  Object.assign(server, { timeline: null, items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), previous: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null });
   vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
     const call = { method: init.method ?? "GET", path, body: init.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(call);
@@ -458,6 +458,19 @@ const click = async (el: HTMLElement) => {
   await act(async () => el.click());
   await settle();
 };
+
+it("combines overlapping runs under the current stage name in the period summary (#7438)", async () => {
+  const end = "2026-12-25T18:00:00Z";
+  vi.setSystemTime(new Date("2026-12-26T05:00:00Z"));
+  const item = (id: string, name: string, start: string, stop: string) => ({
+    project_id: "p1", id, title: id, status: "done", first_at: start, last_at: stop,
+    runs: [{ id, stage_id: "review", name, start, end: stop, outcome: "passed" }],
+  });
+  server.timeline = [item("a", "독립 리뷰", "2026-12-25T10:11:00Z", "2026-12-25T13:00:00Z"),
+    item("b", "코드 심사", "2026-12-25T12:00:00Z", end)];
+  await mountTimeline(`?view=timeline&id=p1&range=24h&end=${end}`);
+  expect([...container.querySelectorAll("details li")].map((row) => row.textContent)).toEqual(["리뷰7시간 49분"]);
+});
 
 it("opens the same period from workspace to retry and back, including a copied item link", async () => {
   const up = () => click([...container.querySelectorAll<HTMLElement>("nav a")].at(-1)!);
