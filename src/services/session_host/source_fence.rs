@@ -59,50 +59,34 @@ fn source_authority_lock_for_key(key: &str) -> Arc<Mutex<()>> {
     lock
 }
 
-fn source_authority_probe() -> Option<fn(&str)> {
+fn lock_source_authority<'a>(lock: &'a Mutex<()>, _key: &str) -> LockResult<MutexGuard<'a, ()>> {
     #[cfg(any(test, feature = "test-support"))]
     if SOURCE_AUTHORITY_CONTENTION_ARMED.get()
         || SOURCE_AUTHORITY_CONTENDED.with_borrow(Option::is_some)
     {
-        return Some(|key| {
-            if let Some(contended) = SOURCE_AUTHORITY_CONTENDED.take() {
-                contended();
-            }
-            if SOURCE_AUTHORITY_CONTENTION_ARMED.replace(false) {
-                std::panic::resume_unwind(Box::new(SourceAuthorityContention(key.to_string())));
-            }
-        });
-    }
-    None
-}
-
-fn lock_source_authority<'a>(
-    lock: &'a Mutex<()>,
-    key: &str,
-    probe: Option<fn(&str)>,
-) -> LockResult<MutexGuard<'a, ()>> {
-    if let Some(contended) = probe {
         match lock.try_lock() {
             Ok(guard) => return Ok(guard),
             Err(std::sync::TryLockError::Poisoned(poison)) => return Err(poison),
-            Err(std::sync::TryLockError::WouldBlock) => contended(key),
+            Err(std::sync::TryLockError::WouldBlock) => {}
+        }
+        if let Some(contended) = SOURCE_AUTHORITY_CONTENDED.take() {
+            contended();
+        }
+        if SOURCE_AUTHORITY_CONTENTION_ARMED.replace(false) {
+            std::panic::resume_unwind(Box::new(SourceAuthorityContention(_key.to_string())));
         }
     }
     lock.lock()
-}
-
-fn with_source_authority_key<R>(key: &str, operation: impl FnOnce() -> R) -> R {
-    let lock = source_authority_lock_for_key(key);
-    let _guard = lock_source_authority(&lock, key, source_authority_probe())
-        .unwrap_or_else(|poison| poison.into_inner());
-    operation()
 }
 
 pub fn with_session_temp_source_authority<R>(
     session_temp_stem: &str,
     operation: impl FnOnce() -> R,
 ) -> R {
-    with_source_authority_key(session_temp_stem, operation)
+    let lock = source_authority_lock_for_key(session_temp_stem);
+    let _guard = lock_source_authority(&lock, session_temp_stem)
+        .unwrap_or_else(|poison| poison.into_inner());
+    operation()
 }
 
 pub fn with_tmux_source_authority<R>(
@@ -110,7 +94,7 @@ pub fn with_tmux_source_authority<R>(
     operation: impl FnOnce(&TmuxSourceAuthority<'_>) -> R,
 ) -> R {
     let key = session_temp_prefix(tmux_session_name.trim());
-    with_source_authority_key(&key, || {
+    with_session_temp_source_authority(&key, || {
         operation(&TmuxSourceAuthority(tmux_session_name.trim(), &key))
     })
 }
