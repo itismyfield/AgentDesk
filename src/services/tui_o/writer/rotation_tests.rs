@@ -626,3 +626,83 @@ async fn official_range_excludes_only_its_own_records() {
         install_ranges(CHANNEL, Vec::new());
     }
 }
+
+async fn check_boundary_after_clear(missing: bool) {
+    use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};
+    use crate::services::tui_o::writer::actor::run_channel;
+
+    for provider in [ShadowProvider::Claude, ShadowProvider::Codex] {
+        let (harness, path, first) = switched_over(b"");
+        harness.gate.acquired();
+        let bindings = Arc::new(FakeBindings::new());
+        let bind = |seq, old: Option<&SourceId>, new: &SourceId, cause| {
+            let mut event = bound(seq, old, BindingTarget::Source(new.clone()), cause, None);
+            event.provider = provider;
+            bindings.commit(event);
+        };
+        let start = || {
+            let health = Arc::new(AlarmHealth::default());
+            let writer = ChannelWriter::new(
+                harness.channel(),
+                harness.gate.clone(),
+                harness.port.clone(),
+                harness.lease.clone(),
+                AlarmRouter::new(None, None, health.clone()),
+            );
+            let (stop, stopped) = watch::channel(false);
+            let task = tokio::spawn(run_channel(
+                writer,
+                provider,
+                bindings.clone(),
+                stopped,
+                watch::channel(false).0,
+            ));
+            let pending = move || {
+                health
+                    .current_at(std::time::Instant::now())
+                    .contains(&format!("tui_o:boundary_pending:{CHANNEL}"))
+            };
+            (stop, task, pending)
+        };
+        bind(1, None, &first, BindingCause::Startup);
+        let previous = message(provider, "assistant", "previous", "already posted");
+        append(&path, &previous);
+        let (stop, task, pending) = start();
+        polls(3).await;
+        assert_eq!(harness.port.posts(), ["already posted"]);
+        let (_, old) = transcript(&path, "resume.jsonl", "resume", &previous);
+        bind(2, Some(&first), &old, BindingCause::Resume);
+        polls(3).await;
+        assert!(pending());
+        if missing {
+            append(
+                &old.path,
+                &message(provider, "assistant", "missing", "withheld"),
+            );
+        }
+        let fresh = message(provider, "assistant", "fresh", "new reply");
+        let (_, new) = transcript(&path, "fresh.jsonl", "fresh", &fresh);
+        bind(3, Some(&old), &new, BindingCause::Clear);
+        polls(14).await;
+        halt(stop, task).await;
+        assert!(retired(&harness, &old));
+        assert_eq!(harness.port.posts(), ["already posted", "new reply"]);
+        assert_eq!(pending(), missing, "{provider:?} after clear");
+
+        let (stop, task, pending) = start();
+        polls(3).await;
+        halt(stop, task).await;
+        assert_eq!(pending(), missing, "{provider:?} after restart");
+        assert_eq!(harness.port.posts(), ["already posted", "new reply"]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn i8834_boundary_alarm_clears_after_a_proven_switch_with_all_replies_posted() {
+    check_boundary_after_clear(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn i8834_boundary_alarm_survives_a_proven_switch_with_a_missing_reply() {
+    check_boundary_after_clear(true).await;
+}
