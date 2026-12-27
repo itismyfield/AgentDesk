@@ -29,14 +29,12 @@ export function DailyTokenCompositionCard({
   failed,
   daily,
   series,
-  className,
 }: {
   t: TFunction;
   loading: boolean;
   failed: boolean;
   daily: TokenAnalyticsDailyPoint[];
   series: DailySeriesDescriptor[];
-  className?: string;
 }) {
   const firstUsed = daily.findIndex((day) => day.total_tokens > 0);
   const allZero = daily.length > 0 && firstUsed === -1;
@@ -47,7 +45,6 @@ export function DailyTokenCompositionCard({
     <SectionCard
       title={t(msg("일별 추이", "Daily usage", "日別推移", "每日趋势"))}
       testId="stats-daily-token-chart"
-      className={className}
       aside={daily.length > 0 ? (
         <Button size="sm" variant="ghost" className="-my-3 min-h-11! min-[900px]:-my-1 min-[900px]:min-h-7!" aria-expanded={numbers} onClick={() => setNumbers(!numbers)}>
           {numbers ? t(msg("숫자 숨기기", "Hide numbers", "数字を隠す", "隐藏数字")) : t(msg("숫자로 보기", "Show numbers", "数字で見る", "查看数字"))}
