@@ -7,6 +7,7 @@ import { setImmediate } from 'node:timers/promises'
 import { AudioPacket, AudioReceiveStream, EndBehaviorType, SpeakingMap, VoiceConnectionStatus } from '@discordjs/voice'
 import { Decoder, Encoder } from '@evan/opus'
 import type { GatewayReceivePayload } from 'discord-api-types/v10'
+import { ttsFrameBytes } from '../src/model_config.ts'
 import type { VoiceEvent } from '../src/events.ts'
 import { roundtrip, startVoice, type Transport } from '../src/gateway.ts'
 
@@ -126,14 +127,14 @@ test('voice_gateway_roundtrip', async t => {
   assert.notDeepEqual(frames[1].pcm16, frames[0].pcm16)
   f.quiet('one')
   f.quiet('two')
-  call.play(frames[0])
+  call.play({ ...frames[0], microphone: true })
   t.mock.timers.tick(160)
   const output = new Decoder({ channels: 2, sample_rate: 48000 }).decode(f.sent[0])
   assert.equal(output.byteLength, 3840)
   assert.ok(output.some(Boolean))
   assert.ok(f.events.some(e => e.type === 'playbackStopped' && e.userId === 'one' && e.reason === 'finished'))
   assert.deepEqual(f.events.filter(e => e.type === 'playbackProgress').map(e => e.acceptedBytes), [640])
-  call.play(frames[0])
+  call.play({ ...frames[0], microphone: true })
   call.stopPlayback()
   const count = f.sent.length
   t.mock.timers.tick(6000)
@@ -213,4 +214,20 @@ test('voice_two_node_call', t => {
   assert.ok(f.events.some(e => e.type === 'left'))
   assert.equal(second.play({ userId: 'one', generation: 1, pcm16: Buffer.alloc(640) }), false)
   assert.deepEqual(f.requests, [2, 2, '2'])
+})
+
+test('voice gateway sends native 24 kHz TTS frames directly and reports source-byte progress', t => {
+  const f = fixture(t)
+  const call = f.connect()
+  const pcm16 = Buffer.alloc(ttsFrameBytes * 2)
+  for (let i = 0; i < pcm16.length / 2; i++) pcm16.writeInt16LE(Math.floor(8000 * Math.sin(i / 11)), i * 2)
+  assert.equal(call.play({ userId: 'one', generation: 1, pcm16, stream: 'chunk' }), true)
+  t.mock.timers.tick(40)
+  assert.equal(f.sent.length, 2)
+  assert.deepEqual(f.events.filter(e => e.type === 'playbackProgress').map(e => e.acceptedBytes), [ttsFrameBytes, ttsFrameBytes * 2])
+  assert.equal(new Decoder({ channels: 2, sample_rate: 48000 }).decode(f.sent[0]).byteLength, 3840)
+  assert.equal(call.play({ userId: 'one', generation: 1, pcm16: Buffer.alloc(0), stream: 'end' }), true)
+  t.mock.timers.tick(120)
+  assert.equal(f.sent.length, 7)
+  assert.equal(f.events.filter(e => e.type === 'playbackStopped' && e.reason === 'finished').length, 2)
 })

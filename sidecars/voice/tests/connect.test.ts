@@ -7,6 +7,7 @@ import { setImmediate } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 import { openVoiceDb, prune, VoiceBudget } from '../src/budget.ts'
 import { connectVoice } from '../src/connect.ts'
+import { ttsFrameBytes } from '../src/model_config.ts'
 
 const snow = (n: number) => String((BigInt(Date.now() - 1420070400000 + 1000) << 22n) + BigInt(n))
 const owner = snow(1), channel = snow(2), parent = snow(3), message = snow(4)
@@ -22,7 +23,7 @@ async function room(t: TestContext) {
   const state = {
     allowed: true, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, active: '', background: false,
     decision: {} as Record<string, unknown>, failedSend: false, pending: false, approvals: 0,
-    changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
+    chatTtsFailure: false, changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
   let key = ''
   async function api(path: string, init: RequestInit) {
@@ -78,8 +79,16 @@ async function room(t: TestContext) {
       failed() { state.failures++ },
       call: { leave() {}, stopPlayback() {}, play(frame) { played.push(frame.pcm16.toString('utf16le')); return true } },
       async *interaction(_path, body) {
-        spoken.push(body.input)
-        yield { type: 'audio', pcm16: Buffer.from(body.input, 'utf16le') }
+        if (body.response_format.type === 'text') yield { type: 'text', text: '테스트 대답.' }
+        else {
+          spoken.push(body.input)
+          if (state.chatTtsFailure) {
+            yield { type: 'audio', pcm16: Buffer.alloc(ttsFrameBytes, 3) }
+            yield { type: 'error', status: 429 }
+            return
+          }
+          yield { type: 'audio', pcm16: Buffer.from(body.input, 'utf16le') }
+        }
         yield { type: 'complete', usage: { total_input_tokens: 1, total_output_tokens: 1, total_tokens: 2 } }
       },
       models: () => ({
@@ -339,4 +348,20 @@ test('voice_interrupted_reply_is_not_heard', async t => {
   await f.leave()
   const log = f.db.prepare("SELECT transcript FROM recent_voice_log WHERE speaker='assistant'")
   assert.deepEqual(log.all().map(r => r.transcript), ['현재 작업이 실행 중이에요.'])
+})
+
+test('voice conversational synthesis failure is counted once without replay or incomplete text history', async t => {
+  const f = await room(t)
+  f.state.answer = 'chat'
+  f.state.chatTtsFailure = true
+  const before = f.state.failures
+  await f.say('간단한 대화')
+  assert.equal(f.state.failures, before + 1)
+  assert.equal(f.spoken.filter(x => x === '테스트 대답.').length, 1)
+  await f.progress(ttsFrameBytes)
+  await f.finishClip()
+  assert.equal(f.db.prepare("SELECT count(*) AS count FROM voice_log WHERE speaker='assistant' AND transcript='테스트 대답.'").get()!.count, 0)
+  await f.poll()
+  assert.equal(f.spoken.filter(x => x === '테스트 대답.').length, 1)
+  assert.deepEqual(f.posts, [])
 })
