@@ -7,10 +7,10 @@ export type Turn = Transcript & { userId: string; generation: number; utterance:
 type Models = ReturnType<typeof localModels>
 
 function worker<T>(name: string, limit = 12) {
-  const { PATH, VOICE_TRANSCRIBE_URL, VOICE_SMART_TURN, VOICE_SILERO } = process.env
+  const { PATH, VOICE_TRANSCRIBE_MODEL, VOICE_SMART_TURN, VOICE_SILERO } = process.env
   const child = spawn('python3', ['-u', '-m', 'models.worker', name], {
     cwd: new URL('../', import.meta.url), stdio: ['pipe', 'pipe', 'ignore'],
-    env: { PATH, VOICE_TRANSCRIBE_URL, VOICE_SMART_TURN, VOICE_SILERO, HF_HUB_OFFLINE: '1' },
+    env: { PATH, VOICE_TRANSCRIBE_MODEL, VOICE_SMART_TURN, VOICE_SILERO, HF_HUB_OFFLINE: '1' },
   })
   const pending: PromiseWithResolvers<T>[] = []
   let deadline: NodeJS.Timeout
