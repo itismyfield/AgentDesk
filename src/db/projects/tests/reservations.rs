@@ -543,8 +543,8 @@ async fn a_run_taken_just_before_its_withdrawal_goes_on_pg() {
     lab.close().await;
 }
 
-async fn hold_for_owner_device(lab: &Lab, id: &str) -> Uuid {
-    let item = lab.add("code", id, &[]).await.unwrap();
+async fn hold_for_owner_device(lab: &Lab, id: &str, needs: &[&str]) -> Uuid {
+    let item = lab.add("code", id, needs).await.unwrap();
     let hold = serde_json::from_value(json!({
         "reason": "blocked", "text": "소유자 기기 연결", "condition": {"kind": "owner_device"}
     }))
@@ -610,19 +610,51 @@ async fn connect_device(lab: &Lab, member: Option<&str>, presser: u64, session_h
 }
 
 #[tokio::test]
+async fn empty_projects_do_not_add_reads_or_hide_held_and_unfinished_work_pg() {
+    use crate::db::pg_wire_proxy::PgWireProxy;
+    let lab = Lab::new().await;
+    lab.project("code", "checked").await;
+    let ready = lab.add("code", "prepare", &[]).await.unwrap();
+    let held = hold_for_owner_device(&lab, "blocked", &["prepare"]).await;
+    lab.project("old", "checked").await;
+    let item = lab.add("old", "started", &[]).await.unwrap();
+    let run = lab.start(item.uid, "make", "").await;
+    lab.add("old", "other", &[]).await.unwrap();
+    let mode = StopMode::Finish;
+    stop(&lab.pool, &lab.workspaces, "old", mode, ME, "시험")
+        .await
+        .unwrap();
+    let reads = async || {
+        let proxy = PgWireProxy::start(&lab.db.database_url, std::time::Duration::ZERO).await;
+        let pool = proxy.pool(2);
+        let opened = runs::live(&pool, &lab.workspaces).await.unwrap();
+        pool.close().await;
+        let uids: Vec<_> = opened.iter().map(|open| open.item.uid).collect();
+        assert_eq!(uids, [ready.uid, held, item.uid]);
+        let unfinished = &opened[2].case.runs;
+        assert!(unfinished.iter().any(|r| r.id == run.id && r.open()));
+        proxy.executions().len()
+    };
+    let before = reads().await;
+    lab.project("empty", "checked").await;
+    assert_eq!(reads().await, before);
+    lab.close().await;
+}
+
+#[tokio::test]
 async fn owner_device_redemption_wakes_the_planner_and_releases_the_hold_once_pg() {
+    use crate::db::postgres::connect_test_pool_with_max_connections;
     use crate::db::user_sessions as device;
     use std::time::Duration;
     let lab = Lab::new().await;
     lab.project("code", "checked").await;
-    let uid = hold_for_owner_device(&lab, "waiting").await;
-    assert!(
-        runs::live(&lab.pool, &lab.workspaces)
-            .await
-            .unwrap()
-            .iter()
-            .any(|open| open.item.uid == uid)
-    );
+    let uid = hold_for_owner_device(&lab, "waiting", &[]).await;
+    let single = connect_test_pool_with_max_connections(&lab.db.database_url, "planner", 1)
+        .await
+        .unwrap();
+    let opened = runs::live(&single, &lab.workspaces).await.unwrap();
+    single.close().await;
+    assert!(opened.iter().any(|open| open.item.uid == uid));
     assert!(lab.plan(uid).await.1.is_empty());
     assert!(
         lab.view("code", "waiting")
@@ -686,7 +718,7 @@ async fn owner_device_redemption_wakes_the_planner_and_releases_the_hold_once_pg
     .await
     .unwrap();
     assert_eq!(released, 1);
-    let already = hold_for_owner_device(&lab, "already-connected").await;
+    let already = hold_for_owner_device(&lab, "already-connected", &[]).await;
     assert_eq!(lab.plan(already).await.1.len(), 1);
     lab.close().await;
 }
@@ -696,7 +728,7 @@ async fn owner_device_hold_ignores_member_expired_and_revoked_sessions_pg() {
     use crate::db::{dashboard_users, user_sessions as device};
     let lab = Lab::new().await;
     lab.project("code", "checked").await;
-    let uid = hold_for_owner_device(&lab, "waiting").await;
+    let uid = hold_for_owner_device(&lab, "waiting", &[]).await;
     let member = dashboard_users::add_member(&lab.pool, "fixture member", "#123456", 82)
         .await
         .unwrap()
