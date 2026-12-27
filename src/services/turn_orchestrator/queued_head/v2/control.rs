@@ -131,9 +131,6 @@ mod requeue_tests;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 impl Owner {
-    pub fn cancel_sequence_for_tests(&self) -> u64 {
-        self.last_success_sequence
-    }
     pub fn cancel_fault_for_tests(&mut self, before: bool) {
         self.fault = if before { Fault::Before } else { Fault::Sync };
     }

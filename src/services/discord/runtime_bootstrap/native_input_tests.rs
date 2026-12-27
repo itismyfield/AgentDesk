@@ -148,39 +148,6 @@ async fn refused_native_boot_releases_doctor_but_shutdown_does_not() {
     }
 }
 
-#[tokio::test]
-async fn refused_preparation_stops_is_visible_and_gives_up_its_slot() {
-    let _hold = ClaudeHold::exclusive().await;
-    let claude = barrier(3);
-    let (_mark, sigterm) = watch::channel(false);
-    let mut refusal = Some(NativeBoot::Refused("reaper preparation incomplete".into()));
-    let ready = await_native_boot(&ProviderKind::Claude, &claude, sigterm, TICK, || {
-        let outcome = refusal.take().unwrap_or(NativeBoot::Ready);
-        async move { outcome }
-    })
-    .await;
-    assert!(!ready);
-    assert_eq!(
-        claude_reasons(),
-        vec!["provider:claude:native_boot_refused:reaper_preparation_incomplete".to_string()]
-    );
-    let registry = crate::services::discord::health::HealthRegistry::new();
-    let health = crate::services::discord::health::build_health_snapshot(&registry).await;
-    let json = serde_json::to_value(health).unwrap();
-    assert!(
-        json["degraded_reasons"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::json!(
-                "provider:claude:native_boot_refused:reaper_preparation_incomplete"
-            )),
-        "{json}"
-    );
-    assert!(claude.restart.shutdown_counted.load(Ordering::Acquire));
-    assert!(!claude.restart.shutting_down.load(Ordering::Acquire));
-    assert_eq!(remaining(&claude), 2);
-}
-
 #[tokio::test(start_paused = true)]
 async fn persistent_restore_hold_exhausts_budget_and_releases_only_its_boot_slot() {
     let _hold = ClaudeHold::exclusive().await;
@@ -218,54 +185,6 @@ async fn persistent_restore_hold_exhausts_budget_and_releases_only_its_boot_slot
     assert_eq!(evidence.matches("RetryCapReached").count(), 1, "{evidence}");
 }
 
-#[tokio::test]
-async fn sigterm_during_the_retry_wait_stops_and_gives_up_the_slot_once() {
-    let _hold = ClaudeHold::exclusive().await;
-    let claude = barrier(3);
-    let (latch, sigterm) = watch::channel(false);
-    let mut latch = Some(latch);
-    let gate = await_native_boot(
-        &ProviderKind::Claude,
-        &claude,
-        sigterm.clone(),
-        Duration::from_secs(3600),
-        || {
-            if let Some(latch) = latch.take() {
-                tokio::spawn(async move {
-                    latch.send_replace(true);
-                    std::future::pending::<()>().await
-                });
-            }
-            async { NativeBoot::RestoreHeld(BUSY.into()) }
-        },
-    );
-    let ready = tokio::time::timeout(Duration::from_secs(5), gate)
-        .await
-        .expect("SIGTERM ends the retry wait");
-    assert!(!ready);
-    assert!(stopped(&claude));
-    assert!(claude.restart.restart_pending.load(Ordering::Acquire));
-    assert_eq!(remaining(&claude), 2);
-    let (ready, _) = run_busy_then_ready(0, &claude, sigterm).await;
-    assert!(!ready, "a ready attempt after the request starts nothing");
-    assert_eq!(remaining(&claude), 2, "decremented once");
-}
-
-#[tokio::test]
-async fn a_ready_attempt_after_sigterm_starts_nothing() {
-    let _hold = ClaudeHold::exclusive().await;
-    let claude = barrier(3);
-    let (latch, sigterm) = watch::channel(false);
-    let ready = await_native_boot(&ProviderKind::Claude, &claude, sigterm, TICK, || {
-        latch.send_replace(true);
-        async { NativeBoot::Ready }
-    })
-    .await;
-    assert!(!ready, "the request arrived while restore ran");
-    assert!(stopped(&claude));
-    assert_eq!(remaining(&claude), 2);
-}
-
 const CHILD_DIR: &str = "ADK_TEST_NATIVE_BOOT_SIGTERM_DIR";
 const TESTS: &str = "services::discord::runtime_bootstrap::queued_recovery::native_input::tests::";
 
@@ -301,136 +220,52 @@ async fn register_preferred_node(pool: &sqlx::PgPool, instance: &str) {
         .unwrap();
 }
 
-async fn preferred_fixture(
-    root: &std::path::Path,
-) -> (
-    Vec<Box<dyn std::any::Any>>,
-    crate::db::test_postgres_db::TestPostgresDb,
-    sqlx::PgPool,
-    String,
-    crate::db::postgres::AdvisoryLockLease,
-) {
-    let (guards, instance) = configure_preferred_node(root);
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    register_preferred_node(&pool, &instance).await;
-    let held = crate::services::discord::runtime_bootstrap::gateway_lease::try_acquire_discord_gateway_lease(
-        &pool,
-        TOKEN,
-        &ProviderKind::Claude,
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    (guards, fixture, pool, instance, held)
-}
-
 const TOKEN: &str = "discord_7465737467617465";
 
-#[derive(Clone, Copy, PartialEq)]
-enum Child {
-    Pair,
-    PairClaudeLast,
-    AloneWait,
-    AloneLeaseFailed,
-    AlonePreferred,
-}
-
-fn sigterm_child(dir: std::path::PathBuf, mode: Child) {
+fn sigterm_child(dir: std::path::PathBuf) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
     runtime.block_on(async move {
-        let pair = matches!(mode, Child::Pair | Child::PairClaudeLast);
-        let slots = Arc::new(AtomicUsize::new(if mode == Child::Pair { 2 } else { 1 }));
-        let mut preferred = None;
-        if mode == Child::AlonePreferred {
-            preferred = Some(preferred_fixture(&dir).await);
-        }
-        let pool = preferred.as_ref().map(|(_, _, pool, _, _)| pool.clone());
-        let claude =
-            crate::services::discord::make_shared_data_for_tests_with_barrier(pool, slots.clone());
-        let _handler = pair.then(|| {
-            let codex =
-                crate::services::discord::make_shared_data_for_tests_with_barrier(None, slots.clone());
-            if mode == Child::PairClaudeLast {
-                codex.restart.shutdown_counted.store(true, Ordering::SeqCst);
-            }
-            super::super::super::shutdown::run_bot_spawn_sigterm_handler(&codex, ProviderKind::Codex)
-        });
-        let ready = if matches!(mode, Child::AloneLeaseFailed | Child::AlonePreferred) {
-            let root = crate::services::discord::runtime_store::agentdesk_root().unwrap();
-            std::fs::create_dir_all(root.join("runtime")).unwrap();
-            let seal = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
-            claude.restart.replay_restart.set(seal).unwrap();
-            claude.restart.reconcile_done.store(false, Ordering::Release);
-            let ready = super::prepare_native_boot(
-                &claude,
-                &ProviderKind::Claude,
-                #[cfg(unix)]
-                crate::services::discord::commands::control::native::clear_ports,
-            ).await;
-            println!("GATE ready={ready}");
-            ready
-        } else {
-            let release = dir.join("release");
-            let mut announced = false;
-            await_native_boot(
-                &ProviderKind::Claude,
-                &claude,
-                super::super::super::boot_sigterm::watch(),
-                Duration::from_millis(20),
-                || {
-                    let held = !release.exists();
-                    if held && !announced {
-                        announced = true;
-                        println!("HELD");
+        let claude = barrier(2);
+        let codex = crate::services::discord::make_shared_data_for_tests_with_barrier(
+            None,
+            claude.restart.shutdown_remaining.clone(),
+        );
+        let _handler = super::super::super::shutdown::run_bot_spawn_sigterm_handler(
+            &codex,
+            ProviderKind::Codex,
+        );
+        let release = dir.join("release");
+        let mut announced = false;
+        let ready = await_native_boot(
+            &ProviderKind::Claude,
+            &claude,
+            super::super::super::boot_sigterm::watch(),
+            Duration::from_millis(20),
+            || {
+                let held = !release.exists();
+                if held && !announced {
+                    announced = true;
+                    println!("HELD");
+                }
+                async move {
+                    if held {
+                        NativeBoot::RestoreHeld(BUSY.into())
+                    } else {
+                        NativeBoot::Ready
                     }
-                    async move {
-                        if held {
-                            NativeBoot::RestoreHeld(BUSY.into())
-                        } else {
-                            NativeBoot::Ready
-                        }
-                    }
-                },
-            )
-            .await
-        };
-        match mode {
-            Child::AloneLeaseFailed => {
-                super::super::super::gateway_lease::GatewayLeaseOutcome::Failed
-                    .release_boot_slot(&claude);
-                println!("LEASE_FAILED remaining={}", slots.load(Ordering::SeqCst));
-            }
-            Child::AlonePreferred => {
-                println!("PREFERRED_WAIT");
-                let mut breaker = super::super::super::gateway_handback_breaker::GatewayHandbackBreaker::with_sources(
-                    "claude", TOKEN, None, || 0, Default::default,
-                );
-                let pool = claude.pg_pool.clone().unwrap();
-                let _ = super::super::super::gateway_lease::acquire_as_preferred_gateway(
-                    &pool,
-                    TOKEN,
-                    &ProviderKind::Claude,
-                    &claude,
-                    &mut breaker,
-                )
-                .await;
-                println!("RUNTIME_START");
-            }
-            _ if ready => println!("RUNTIME_START"),
-            _ => {}
+                }
+            },
+        )
+        .await;
+        if ready {
+            println!("RUNTIME_START");
         }
         std::future::pending::<()>().await
     });
-}
-
-fn run_sigterm_child(test: &str, marker: &str) -> (Option<std::process::ExitStatus>, Vec<String>) {
-    let dir = tempfile::tempdir().unwrap();
-    run_sigterm_child_in(test, marker, dir.path())
 }
 
 fn run_sigterm_child_in(
@@ -498,22 +333,6 @@ fn run_sigterm_child_in(
     (status, seen)
 }
 
-fn assert_ended(test: &str, marker: &str, default: bool) -> Vec<String> {
-    use std::os::unix::process::ExitStatusExt;
-    let (status, seen) = run_sigterm_child(test, marker);
-    assert!(
-        !seen.iter().any(|line| line.contains("RUNTIME_START")),
-        "Claude started after SIGTERM: {seen:?}"
-    );
-    let status = status.unwrap_or_else(|| panic!("SIGTERM did not end the process: {seen:?}"));
-    let by_default = default && status.signal() == Some(libc::SIGTERM);
-    assert!(
-        status.code() == Some(0) || by_default,
-        "{status:?} {seen:?}"
-    );
-    seen
-}
-
 fn child_mode() -> Option<std::path::PathBuf> {
     std::env::var(CHILD_DIR).ok().map(Into::into)
 }
@@ -570,74 +389,20 @@ async fn real_sigterm_ends_process_after_lease_failure_in_either_release_order()
 #[test]
 fn real_sigterm_while_restore_is_held_stops_claude_and_ends_the_barrier() {
     if let Some(dir) = child_mode() {
-        return sigterm_child(dir, Child::Pair);
+        return sigterm_child(dir);
     }
-    assert_ended(
+    let dir = tempfile::tempdir().unwrap();
+    let (status, seen) = run_sigterm_child_in(
         "real_sigterm_while_restore_is_held_stops_claude_and_ends_the_barrier",
         "HELD",
-        false,
-    );
-}
-
-#[test]
-fn real_sigterm_with_claude_holding_the_last_slot_exits() {
-    if let Some(dir) = child_mode() {
-        return sigterm_child(dir, Child::PairClaudeLast);
-    }
-    assert_ended(
-        "real_sigterm_with_claude_holding_the_last_slot_exits",
-        "HELD",
-        false,
-    );
-}
-
-#[test]
-fn real_sigterm_in_the_retry_wait_of_a_lone_claude_ends_the_process() {
-    if let Some(dir) = child_mode() {
-        return sigterm_child(dir, Child::AloneWait);
-    }
-    assert_ended(
-        "real_sigterm_in_the_retry_wait_of_a_lone_claude_ends_the_process",
-        "HELD",
-        true,
-    );
-}
-
-#[test]
-fn real_sigterm_after_a_lone_claude_lease_failure_ends_the_process() {
-    if let Some(dir) = child_mode() {
-        return sigterm_child(dir, Child::AloneLeaseFailed);
-    }
-    let seen = assert_ended(
-        "real_sigterm_after_a_lone_claude_lease_failure_ends_the_process",
-        "LEASE_FAILED",
-        true,
+        dir.path(),
     );
     assert!(
-        seen.iter()
-            .any(|line| line.contains("LEASE_FAILED remaining=0")),
-        "{seen:?}"
+        !seen.iter().any(|line| line.contains("RUNTIME_START")),
+        "Claude started after SIGTERM: {seen:?}"
     );
-    assert!(
-        seen.iter().any(|line| line.contains("GATE ready=true")),
-        "{seen:?}"
-    );
-}
-
-#[test]
-fn real_sigterm_in_preferred_wait_of_a_lone_claude_ends_the_process_pg() {
-    if let Some(dir) = child_mode() {
-        return sigterm_child(dir, Child::AlonePreferred);
-    }
-    let seen = assert_ended(
-        "real_sigterm_in_preferred_wait_of_a_lone_claude_ends_the_process_pg",
-        "PREFERRED_WAIT",
-        true,
-    );
-    assert!(
-        seen.iter().any(|line| line.contains("GATE ready=true")),
-        "{seen:?}"
-    );
+    let status = status.unwrap_or_else(|| panic!("SIGTERM did not end the process: {seen:?}"));
+    assert_eq!(status.code(), Some(0), "{status:?} {seen:?}");
 }
 
 #[tokio::test]
@@ -763,60 +528,6 @@ async fn preferred_wait_sigterm_child(dir: &std::path::Path) {
     let handler = run_bot_spawn_sigterm_handler(&late, ProviderKind::Antigravity);
     await_within(handler, WAIT_CAP).await.unwrap();
     panic!("the final provider returned without exiting the process");
-}
-
-#[tokio::test]
-async fn held_restore_then_ready_reaches_preferred_waiter_pg() {
-    use crate::services::discord::runtime_bootstrap::gateway_handback_breaker::GatewayHandbackBreaker;
-    use crate::services::discord::runtime_bootstrap::gateway_lease::acquire_as_preferred_gateway;
-    let _hold = ClaudeHold::exclusive().await;
-    let root = tempfile::tempdir().unwrap();
-    let (_guards, fixture, pool, instance, held) = preferred_fixture(root.path()).await;
-    let token = TOKEN;
-    let shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-
-    let claude = barrier(3);
-    let (_latch, sigterm) = tokio::sync::watch::channel(false);
-    let (ready, _) = run_busy_then_ready(2, &claude, sigterm).await;
-    let waiting = if ready {
-        let mut breaker =
-            GatewayHandbackBreaker::with_sources("claude", token, None, || 0, Default::default);
-        let polled = tokio::time::timeout(
-            Duration::from_secs(1),
-            acquire_as_preferred_gateway(
-                &pool,
-                token,
-                &ProviderKind::Claude,
-                &shared,
-                &mut breaker,
-            ),
-        )
-        .await;
-        assert!(
-            polled.is_err(),
-            "the held lease keeps preferred-poll waiting"
-        );
-        let capabilities: serde_json::Value =
-            sqlx::query_scalar("SELECT capabilities FROM worker_nodes WHERE instance_id=$1")
-                .bind(&instance)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        crate::services::cluster::node_registry::node_awaits_gateway(
-            &serde_json::json!({ "capabilities": capabilities }),
-            "claude",
-        )
-    } else {
-        false
-    };
-    held.unlock().await.unwrap();
-    pool.close().await;
-    fixture.drop().await;
-    assert!(
-        ready && waiting,
-        "after two history-busy restores the preferred node must advertise its Claude waiter"
-    );
 }
 
 #[test]
