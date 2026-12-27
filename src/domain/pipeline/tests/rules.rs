@@ -135,6 +135,14 @@ fn a_failure_names_only_scenes_the_judge_saw() {
     let report = flow.bad(check, "music", &[]);
     assert_eq!(code(flow.settle(check, report)), "class_unknown");
     assert!(flow.run(check).open());
+
+    let mut flow = until(flow, "edit_check");
+    let check = flow.only("edit_check");
+    let mut missing_s02 = flow.good(check);
+    missing_s02["measures"]["missing_scenes"] = json!(1);
+    flow.settle(check, missing_s02).unwrap();
+    flow.plan();
+    flow.only("edit");
 }
 
 #[test]
@@ -241,7 +249,12 @@ fn a_clip_revoked_by_remake_is_never_taken_as_best_again() {
     let report = flow.good(first);
     flow.settle(first, report.clone()).unwrap();
     flow.plan();
-    flow.miss("clip_check[s01]", "default", &[]);
+    let check = flow.only("clip_check[s01]");
+    let mut portrait = flow.good(check);
+    portrait["measures"]["height_px"] = json!(1920);
+    portrait["measures"]["aspect_error"] = json!(16.0 / 9.0 - 9.0 / 16.0);
+    flow.settle(check, portrait).unwrap();
+    flow.plan();
     let second = flow.only("clip[s01]");
     flow.settle(second, report.clone()).unwrap();
     let mut flow = until(flow, "compose_check");
