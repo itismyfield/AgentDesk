@@ -271,9 +271,9 @@ d2는 2번으로만 풀었다. 그러면 사람 턴이 이름 없는 종료로 �
 ### /stop (herdr)
 
 - #8081 조각 1의 현재 진행 중 조건: 현재 소유 실행의 source, 살아 있는 provider와 Cancel pin, `CodexStopTurnIdentity`가 읽는 이름 있는 자기 턴 Open. `readiness::stop_hook_matches`가 같은 턴의 Stop 훅 뒤 후속 활동이 없는 경우 키를 막는다. 다른 턴의 훅은 막지 않는다. 재시작 뒤에도 같은 규칙을 쓰되 턴 시작 시각이 현재 실행의 `created_at`보다 이르거나 없으면 거절한다.
-- d3에서는 [모달·사람 초안 veto](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input/herdr_cancel.rs#L15-L17)를 남기기로 했다. #9791에서 사람 초안 veto를 제거했고, #8081 조각 1에서 활성 표시 요구도 삭제했다. 그 뒤 #8081에서 `herdr_stop_modal`도 지웠고, 승인 대기는 `signal::awaits_answer`로 판정한다.
-- 일반 stop에서 rollout을 읽지 못하거나 Stop 훅/모달 때문에 중단할 수 없으면 `Unobserved`로 답하고 `late_stop`을 예약해 같은 토큰의 후속 기록에서 재판정한다. 완료가 증명되면 키 없이 `Idle`이다. 재시작 복구의 Stop 훅 판정은 키 없이 `Idle`로 끝내며 이 live 재시도 경로와 구별한다.
-- 잔여: 종료 기록이 아직 안 쓰였고 Stop 훅도 없는 창에서는 유휴 composer에 Esc 한 번이 갈 수 있다(`CodexStopAfterLateNoHook`). 일반 `deliver`와 `stop_restarted`의 pin 뒤 source·열린 자기 턴·Stop 훅·모달 재확인이 이 창을 줄이지만 없애지 못한다. 화면 판독도 스피너가 사라지기 전 같은 창을 가진다.
+- d3에서는 [모달·사람 초안 veto](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input/herdr_cancel.rs#L15-L17)를 남기기로 했다. #9791에서 사람 초안 veto를 제거했고, #8081 조각 1에서 활성 표시 요구도 삭제했다. 그 뒤 #8081에서 `herdr_stop_modal`도 지웠고, #11414에서 승인·질문 대기 판정도 없애 대기 중에도 Esc 한 번을 보낸다. 세션 상태를 읽지 못하면 `status_readable`이 막는다.
+- 일반 stop에서 rollout이나 세션 상태를 읽지 못하거나 Stop 훅 때문에 중단할 수 없으면 `Unobserved`로 답하고 `late_stop`을 예약해 같은 토큰의 후속 기록에서 재판정한다. 완료가 증명되면 키 없이 `Idle`이다. 재시작 복구의 Stop 훅 판정은 키 없이 `Idle`로 끝내며 이 live 재시도 경로와 구별한다.
+- 잔여: 종료 기록이 아직 안 쓰였고 Stop 훅도 없는 창에서는 유휴 composer에 Esc 한 번이 갈 수 있다(`CodexStopAfterLateNoHook`). 일반 `deliver`와 `stop_restarted`의 pin 뒤 source·열린 자기 턴·Stop 훅·세션 상태 재확인이 이 창을 줄이지만 없애지 못한다. 화면 판독도 스피너가 사라지기 전 같은 창을 가진다.
 
 ### 신호가 없거나 늦을 때
 
