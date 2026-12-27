@@ -8,12 +8,14 @@ use std::task::Poll;
 use sqlx::PgPool;
 use tokio::sync::{Mutex as TurnLock, MutexGuard, watch};
 
+use crate::domain::provider::ProviderKind;
 use crate::services::agy_acp::dialect::Dialect;
+use crate::services::agy_acp::relay::output::recorded_prompt;
 use crate::services::agy_acp::relay::{
     Header, SteerRequest, Steered, fence_steering, observe_steering_at_barrier, steering_outcome,
     submit_steering,
 };
-use crate::services::agy_acp::steering::{Joined, join, owns_message, retract};
+use crate::services::agy_acp::steering::{Joined, join, message_owner, retract};
 use crate::services::provider::{CancelSource, CancelToken, cancel_requested};
 use crate::services::tui_o::ownership::{self, OwnershipGate};
 use crate::services::tui_o::store::agy_delivery::TurnKey;
@@ -118,6 +120,41 @@ pub enum SteeringOffer {
     Held,
 }
 
+type RecordJoined = fn(&ProviderKind, u64, u64) -> Result<(), String>;
+
+pub async fn prior_offer(
+    pool: &PgPool,
+    channel: u64,
+    message: u64,
+    provider: ProviderKind,
+    record: RecordJoined,
+) -> SteeringOffer {
+    use SteeringOffer::{Held, Joined, Queue};
+    match message_owner(pool, channel, message).await {
+        Ok(Some((true, false))) => persist(provider, channel, message, record).await,
+        Ok(Some((true, true))) => Joined,
+        Ok(None) => Queue,
+        Ok(Some((false, _))) | Err(_) => Held,
+    }
+}
+
+async fn persist(
+    provider: ProviderKind,
+    channel: u64,
+    message: u64,
+    record: RecordJoined,
+) -> SteeringOffer {
+    let write = move || record(&provider, channel, message);
+    if crate::domain::human_input::is_discord_key(message) {
+        match tokio::task::spawn_blocking(write).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "joined input not recorded"),
+            Err(error) => tracing::warn!(%error, "joined input record panicked"),
+        }
+    }
+    SteeringOffer::Joined
+}
+
 impl Active {
     pub fn recovered(&self, header: &Header, key: TurnKey) -> Option<watch::Receiver<()>> {
         (self.key == key && &self.header == header)
@@ -154,67 +191,59 @@ impl Active {
         message: u64,
         original: String,
         admit: impl Fn(&mut dyn FnMut()) -> bool + Send + Sync,
+        record_joined: RecordJoined,
     ) -> SteeringOffer {
         let open = self.open.lock().await;
-        let gate = &self.gate;
+        let (key, header) = (self.key, &self.header);
+        let (channel, provider) = (key.destination.get(), self.dialect.provider());
+        let prior = prior_offer(pool, channel, message, provider, record_joined);
         let streams = self.dialect.streams();
         if !*open
             || !(streams || super::super::ENABLED.load(std::sync::atomic::Ordering::Relaxed))
-            || gate.current().epoch() != Some(self.gateway)
+            || self.gate.current().epoch() != Some(self.gateway)
             || cancel_requested(self.cancel.as_deref())
         {
-            return match owns_message(pool, self.key.destination.get(), message).await {
-                Ok(true) => SteeringOffer::Joined,
-                Ok(false) => SteeringOffer::Queue,
-                Err(_) => SteeringOffer::Held,
-            };
+            return prior.await;
         }
-        let snapshot = {
-            let (dir, header, key) = (self.dir.clone(), self.header.clone(), self.key);
-            tokio::task::spawn_blocking(move || {
-                crate::services::agy_acp::relay::output::recorded_prompt(&dir, &header, key)
-            })
-            .await
-        };
-        match snapshot {
+        let (dir, log) = (self.dir.clone(), header.clone());
+        match tokio::task::spawn_blocking(move || recorded_prompt(&dir, &log, key)).await {
             Ok(Ok(Some(prompt))) if prompt.terminal.is_none() => {}
-            Ok(Ok(_)) => {
-                return match owns_message(pool, self.key.destination.get(), message).await {
-                    Ok(true) => SteeringOffer::Joined,
-                    Ok(false) => SteeringOffer::Queue,
-                    Err(_) => SteeringOffer::Held,
-                };
-            }
+            Ok(Ok(_)) => return prior.await,
             _ => return SteeringOffer::Held,
         }
         let owner = (self.dialect.id(), token);
         let allowed = || admit(&mut || {});
-        match join(
-            pool,
-            self.key,
-            &self.header,
-            owner,
-            message,
-            &original,
-            allowed,
-        )
-        .await
-        {
+        let joined = join(pool, key, header, owner, message, &original, allowed).await;
+        let offer = match joined {
             Ok(Joined::AlreadyOwned) if streams => {
-                return self.judge(pool, message, std::time::Duration::ZERO).await;
+                self.judge(pool, message, std::time::Duration::ZERO).await
             }
-            Ok(Joined::AlreadyOwned) => return SteeringOffer::Joined,
-            Ok(Joined::Closed) => return SteeringOffer::Queue,
-            Ok(Joined::New) => {}
+            Ok(Joined::AlreadyOwned) => SteeringOffer::Joined,
+            Ok(Joined::Closed) => SteeringOffer::Queue,
+            Ok(Joined::New) => self.submit(pool, message, original, admit).await,
             Err(error) => {
-                tracing::warn!(channel = self.key.destination.get(), %error, "agy steering custody held");
-                return SteeringOffer::Held;
+                tracing::warn!(channel, %error, "agy steering custody held");
+                SteeringOffer::Held
             }
+        };
+        if offer == SteeringOffer::Joined && message != self.key.id.get() {
+            return persist(self.dialect.provider(), channel, message, record_joined).await;
         }
+        offer
+    }
+
+    async fn submit(
+        &self,
+        pool: &PgPool,
+        message: u64,
+        original: String,
+        admit: impl Fn(&mut dyn FnMut()) -> bool + Send + Sync,
+    ) -> SteeringOffer {
+        let (gate, key, epoch) = (&self.gate, self.key, self.epoch);
         let request = SteerRequest {
             header: self.header.clone(),
-            epoch: self.epoch,
-            key: self.key,
+            epoch,
+            key,
             message,
             original,
         };
@@ -230,11 +259,9 @@ impl Active {
                             return failed("agy steering gateway changed");
                         }
                         let mut poll = || {
-                            crate::services::hosted_launch::clear_epoch::admit_recorded(
-                                self.key.destination.get(),
-                                || submit.as_mut().poll(cx),
-                            )
-                            .unwrap_or_else(|error| Poll::Ready(Err(error)))
+                            use crate::services::hosted_launch::clear_epoch::admit_recorded;
+                            admit_recorded(key.destination.get(), || submit.as_mut().poll(cx))
+                                .unwrap_or_else(|error| Poll::Ready(Err(error)))
                         };
                         match &self.cancel {
                             Some(cancel) => cancel
@@ -250,25 +277,10 @@ impl Active {
         .await;
         let result = match result {
             Err(_) if started.load(Ordering::Relaxed) => {
-                match fence_steering(
-                    &self.dir,
-                    self.header.clone(),
-                    self.epoch,
-                    self.key,
-                    message,
-                )
-                .await
-                {
+                let (dir, header) = (&self.dir, &self.header);
+                match fence_steering(dir, header.clone(), epoch, key, message).await {
                     Ok(end) => {
-                        observe_steering_at_barrier(
-                            &self.dir,
-                            &self.header,
-                            self.key,
-                            message,
-                            self.epoch,
-                            end,
-                        )
-                        .await
+                        observe_steering_at_barrier(dir, header, key, message, epoch, end).await
                     }
                     Err(error) => Err(error),
                 }
@@ -277,7 +289,7 @@ impl Active {
             result => result,
         };
         match result {
-            Ok(true) if streams => self.judge(pool, message, STEERING_REPLY).await,
+            Ok(true) if self.dialect.streams() => self.judge(pool, message, STEERING_REPLY).await,
             Ok(true) => SteeringOffer::Joined,
             Ok(false) => self.withdraw(pool, message).await,
             Err(error) => {

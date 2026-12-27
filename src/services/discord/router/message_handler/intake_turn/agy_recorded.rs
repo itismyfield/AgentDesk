@@ -1203,7 +1203,6 @@ mod tests {
     ) {
         use super::super::super::intake_gate::busy_inject::payload_tests;
         use crate::services::discord::catch_up::classification_order_tests::injected_catch_up_tests::assert_bot_recovery;
-        use crate::services::discord::inject_disposition::{MEMORY_TTL, test_support::age};
         use crate::db::dispatched_sessions::hosted_execution::{
             HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedOwner,
             HostedState, install_pending_pg, load_hosted_execution_pg, test_support,
@@ -1439,8 +1438,6 @@ mod tests {
                 Box::pin(steer_http(&shared, channel, id)).await;
             } else {
                 let message = Box::pin(payload_tests::steer_bot(&shared, channel, id)).await;
-                Box::pin(assert_bot_recovery(&message, false)).await;
-                age(&provider, id, MEMORY_TTL);
                 Box::pin(assert_bot_recovery(&message, false)).await;
                 steered_bot = Some(message);
             }
@@ -3269,14 +3266,9 @@ mod tests {
             }
             Admission::Rejected(reason) => {
                 assert_eq!(reason, "SourceAlreadyKnown");
-                assert!(
-                    crate::services::discord::inject_disposition::terminal(
-                        Some(&provider),
-                        message,
-                        std::time::Instant::now(),
-                    )
-                    .is_some()
-                );
+                assert!(crate::services::discord::runtime_store::dispatched::joined(
+                    &provider, message
+                ));
             }
             Admission::Pending(_) => panic!("known completed input admission is pending"),
         }

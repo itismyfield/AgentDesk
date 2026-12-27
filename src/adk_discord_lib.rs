@@ -151,7 +151,6 @@ pub mod services {
 
     pub mod discord {
         pub(crate) use adk_engine::services::discord::health;
-        pub(crate) use adk_engine::services::discord::inject_disposition;
         pub(crate) use adk_engine::services::discord::internal_api;
         use adk_engine::services::discord::recovery_known_ids;
         use adk_engine::services::discord::synthetic_headless_message_id;
