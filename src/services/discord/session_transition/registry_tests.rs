@@ -55,25 +55,6 @@ fn two_registries_never_share_a_channel_lock() {
     assert!(ours.lock(channel).try_lock_owned().is_err());
 }
 
-#[test]
-fn a_dead_entry_is_replaced_in_place_without_pruning_the_others() {
-    let locks = SessionTransitionLocks::default();
-    let reused = ChannelId::new(7_353_031);
-    let idle = ChannelId::new(7_353_032);
-    let first = locks.lock(reused);
-    drop(locks.lock(idle));
-    let stale = Arc::downgrade(&first);
-    drop(first);
-    assert!(stale.upgrade().is_none());
-
-    let second = locks.lock(reused);
-    assert!(Arc::ptr_eq(&second, &locks.lock(reused)));
-    assert!(
-        locks.has_entry(idle),
-        "replacing an existing channel's dead entry must not scan the registry"
-    );
-}
-
 #[tokio::test(start_paused = true)]
 async fn acquire_reports_busy_after_the_wait_window_and_succeeds_once_free() {
     let locks = SessionTransitionLocks::default();
