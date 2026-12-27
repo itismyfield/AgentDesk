@@ -1,4 +1,5 @@
 pub mod first_input;
+#[path = "herdr_turn/handoff.rs"]
 pub mod handoff;
 pub mod hold_record;
 #[cfg(any(test, feature = "test-support"))]
@@ -129,10 +130,7 @@ pub(crate) trait Seat: HostedPane + Sized + 'static {
     ) -> first_input::Written<Self>;
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 pub(crate) use attached::Attached;
-#[cfg(any(test, feature = "test-support"))]
-pub use attached::Attached;
 pub use attached::ChildExecution;
 
 mod attached {

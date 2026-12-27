@@ -29,5 +29,5 @@ impl SessionIdleConfig {
 }
 
 #[cfg(test)]
-#[path = "session_idle_tests.rs"]
+#[path = "session_hosts/user_default_tests.rs"]
 mod tests;

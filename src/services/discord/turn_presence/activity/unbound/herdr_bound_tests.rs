@@ -782,10 +782,10 @@ async fn restarted_routine_thread_with_unread_routine_owner_stays_unknown_pg() {
     );
 }
 
-#[path = "hosted_chain_tests.rs"]
+#[path = "herdr_chain_tests.rs"]
 mod chain;
 
-#[path = "hosted_unsent_retire_tests.rs"]
+#[path = "herdr_unsent_retire_tests.rs"]
 mod unsent_retire;
 
 fn presence_runtime(id: u64) -> tokio::runtime::Runtime {

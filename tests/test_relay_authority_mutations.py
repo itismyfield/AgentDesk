@@ -48,7 +48,7 @@ JUDGE_FILES = {
     "lease-held": "src/services/discord/health/relay_state/lease.rs",
     "late-release": "src/services/discord/health/relay_state/lease.rs",
     "uncertain-post": "src/services/tui_o/writer/actor_tests.rs",
-    "foreign-claim": "src/services/discord/session_termination_tests.rs",
+    "foreign-claim": "src/services/discord/herdr_terminate_tests.rs",
 }
 # The gate's own wiring: editing either can change what the step proves. ci-pr.yml
 # itself is judged by the digest step, which compares only the relay jobs' resolved YAML.

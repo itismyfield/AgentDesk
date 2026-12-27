@@ -1,5 +1,3 @@
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::observe::RestoreUnverified;

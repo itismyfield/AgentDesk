@@ -7,9 +7,7 @@ use crate::services::session_host::HostError;
 
 pub trait CodexPane: HostedPane {
     fn asks_approval(&self) -> Result<bool, HostError>;
-    fn admit(&self, _rollout: &Path) -> Result<(), Veto> {
-        self.alive().then_some(()).ok_or(Veto::PaneUnavailable)
-    }
+    fn admit(&self, rollout: &Path) -> Result<(), Veto>;
 }
 
 pub fn awaits_answer(pane: &dyn CodexPane, nonce: &str, rollout: &Path) -> Result<bool, HostError> {
