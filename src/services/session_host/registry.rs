@@ -39,12 +39,12 @@ type Opened = Result<Option<Box<dyn InteractiveSessionHost>>, String>;
 
 struct Registered {
     kind: HostKind,
-    default_socket: Option<fn() -> Option<PathBuf>>,
+    default_socket: fn() -> Option<PathBuf>,
     open: fn(&Path) -> Opened,
     input_waits_for_still_screen: bool,
     #[cfg(unix)]
-    list: Option<fn(&mut Command, Option<&Path>)>,
-    onboarding: Option<(&'static str, EngineInstall)>,
+    list: fn(&mut Command, Option<&Path>),
+    onboarding: (&'static str, EngineInstall),
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -89,31 +89,31 @@ const REX_INSTALL: EngineInstall = if cfg!(target_os = "macos") {
 const HOSTS: [Registered; 2] = [
     Registered {
         kind: HostKind::HerdrCore,
-        default_socket: Some(hc_socket),
+        default_socket: hc_socket,
         open: herdr_core,
         input_waits_for_still_screen: true,
         #[cfg(unix)]
-        list: Some(list_hc),
-        onboarding: Some((
+        list: list_hc,
+        onboarding: (
             "hc는 공개 터미널 엔진이에요. Linux와 macOS에서 명령 한 줄로 설치해요.",
             install_script!(
                 "https://releases.herdr.dev/core/install.sh",
                 "",
                 r#"'mktemp() { if [ "$*" = -d ] && [ -n "${TMPDIR:-}" ]; then set -- -d "$TMPDIR/hc.XXXXXX"; fi; command mktemp "$@"; }' "#
             ),
-        )),
+        ),
     },
     Registered {
         kind: HostKind::Rex,
-        default_socket: Some(rex_socket),
+        default_socket: rex_socket,
         open: rex,
         input_waits_for_still_screen: false,
         #[cfg(unix)]
-        list: Some(list_rex),
-        onboarding: Some((
+        list: list_rex,
+        onboarding: (
             "Superlogical의 터미널이에요. Linux는 서버만, macOS는 앱으로 설치해요.",
             REX_INSTALL,
-        )),
+        ),
     },
 ];
 
@@ -135,32 +135,31 @@ pub enum CoreEngineUsability {
 }
 
 #[cfg(unix)]
-fn check_engine(host: &Registered, socket: Option<&Path>) -> Option<CoreEngineUsability> {
-    let list = host.list?;
+fn check_engine(host: &Registered, socket: Option<&Path>) -> CoreEngineUsability {
     let label = host.kind.label();
     let root = crate::config::runtime_root().unwrap_or_default();
     let binary = core_binary(label, &root.join(label));
-    Some(probe_engine(
+    probe_engine(
         binary,
-        |command| list(command, socket),
+        |command| (host.list)(command, socket),
         Duration::from_secs(5),
-    ))
+    )
 }
 
 pub fn onboarding_engines(_cores: &[ChannelEndpoint]) -> Vec<OnboardingEngine> {
     #[cfg(unix)]
     return HOSTS
         .iter()
-        .filter_map(|host| {
-            let (note, install) = host.onboarding?;
+        .map(|host| {
+            let (note, install) = host.onboarding;
             let core = _cores.iter().find(|core| core.host == host.kind);
-            let usability = check_engine(host, core.map(|core| core.socket_path.as_path()))?;
-            Some(OnboardingEngine {
+            let usability = check_engine(host, core.map(|core| core.socket_path.as_path()));
+            OnboardingEngine {
                 engine: host.kind.label(),
                 note,
                 usability,
                 install,
-            })
+            }
         })
         .collect();
     #[cfg(not(unix))]
@@ -258,9 +257,9 @@ fn run_bounded(mut command: Command, timeout: Duration, timed_out: &str) -> Resu
 
 pub fn install_engine(label: &str) -> Result<(), String> {
     let host = HostKind::from_label(label).and_then(registered);
-    match host.and_then(|host| host.onboarding) {
+    match host.map(|host| host.onboarding) {
         Some((_, install)) => install_selected(install),
-        _ => Err("No install command for this selection".into()),
+        None => Err("No install command for this selection".into()),
     }
 }
 
@@ -354,8 +353,8 @@ pub fn onboarding_core(_kind: HostKind, _cores: &[ChannelEndpoint]) -> Option<Pa
             .iter()
             .find(|core| core.host == _kind)
             .map(|core| core.socket_path.clone())
-            .or_else(host.default_socket?)?;
-        if socket.is_absolute() && check_engine(host, Some(&socket))? == CoreEngineUsability::Usable
+            .or_else(host.default_socket)?;
+        if socket.is_absolute() && check_engine(host, Some(&socket)) == CoreEngineUsability::Usable
         {
             return Some(socket);
         }
@@ -444,11 +443,6 @@ pub fn live_process(
         pid,
         start: start_text(start.identity),
     }))
-}
-
-#[cfg(unix)]
-fn shown<T>(read: Result<T, impl std::fmt::Debug>) -> Result<T, String> {
-    read.map_err(|why| format!("{why:?}"))
 }
 
 pub struct CoreExecution {
@@ -645,6 +639,11 @@ impl CoreExecution {
         }
     }
 
+    #[cfg(unix)]
+    pub fn check_child_close(&self) -> Result<(), String> {
+        self.closable().map_err(|why| format!("{why:?}"))
+    }
+
     pub fn fence(&self) -> Result<TerminationFence, HostedGateRefusal> {
         self.closable()?;
         close_recorded(&self.at, &self.nonce)
@@ -754,13 +753,6 @@ impl RecordedExecution for CoreExecution {
     fn capture(&self, history_lines: u32) -> Option<Captured> {
         let screen = self.host().capture_screen(self.session(), history_lines);
         (self.liveness() == HostLiveness::Live).then(|| (self.host().kind().as_str(), screen))
-    }
-}
-
-impl CoreExecution {
-    #[cfg(unix)]
-    pub fn check_child_close(&self) -> Result<(), String> {
-        shown(self.closable())
     }
 }
 
