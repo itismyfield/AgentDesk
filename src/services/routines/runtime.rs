@@ -124,11 +124,8 @@ fn action_detail(action: &RoutineAction) -> Option<String> {
             result_json,
             last_result,
             ..
-        } => last_result
-            .clone()
-            .or_else(|| reason.clone())
-            .or_else(|| result_json_summary(result_json.as_ref())),
-        RoutineAction::Pause {
+        }
+        | RoutineAction::Pause {
             reason,
             result_json,
             last_result,
@@ -419,7 +416,7 @@ async fn close_action(
     pause_on_terminal_failure: bool,
 ) -> Result<Option<RoutineRunOutcome>> {
     let action_name = action.action_name().to_string();
-    match action {
+    let (closed, status, result_json) = match action {
         RoutineAction::Complete {
             result_json,
             checkpoint,
@@ -435,18 +432,7 @@ async fn close_action(
                     next_due_at,
                 )
                 .await?;
-            if !closed {
-                return Ok(None);
-            }
-            Ok(Some(RoutineRunOutcome {
-                run_id: claimed.run_id,
-                routine_id: claimed.routine_id,
-                script_ref: claimed.script_ref,
-                action: action_name,
-                status: "succeeded".to_string(),
-                result_json,
-                error: None,
-            }))
+            (closed, "succeeded", result_json)
         }
         RoutineAction::Skip {
             reason,
@@ -458,26 +444,16 @@ async fn close_action(
             let result_json =
                 result_json.or_else(|| reason.as_ref().map(|reason| json!({ "reason": reason })));
             let closed = store
-                .skip_run(
+                .finish_script_run(
                     &claimed.run_id,
                     result_json.clone(),
                     checkpoint,
                     last_result.as_deref().or(reason.as_deref()),
                     next_due_at,
+                    true,
                 )
                 .await?;
-            if !closed {
-                return Ok(None);
-            }
-            Ok(Some(RoutineRunOutcome {
-                run_id: claimed.run_id,
-                routine_id: claimed.routine_id,
-                script_ref: claimed.script_ref,
-                action: action_name,
-                status: "skipped".to_string(),
-                result_json,
-                error: None,
-            }))
+            (closed, "skipped", result_json)
         }
         RoutineAction::Pause {
             reason,
@@ -537,18 +513,7 @@ async fn close_action(
                     }
                 }
             };
-            if !closed {
-                return Ok(None);
-            }
-            Ok(Some(RoutineRunOutcome {
-                run_id: claimed.run_id,
-                routine_id: claimed.routine_id,
-                script_ref: claimed.script_ref,
-                action: action_name,
-                status: "paused".to_string(),
-                result_json,
-                error: None,
-            }))
+            (closed, "paused", result_json)
         }
         RoutineAction::Agent {
             prompt,
@@ -612,7 +577,7 @@ async fn close_action(
                 CloseOutcome::Expired => return Ok(Some(expired_outcome(claimed))),
                 CloseOutcome::Unchanged => return Ok(None),
             }
-            Ok(Some(RoutineRunOutcome {
+            return Ok(Some(RoutineRunOutcome {
                 run_id: claimed.run_id,
                 routine_id: claimed.routine_id,
                 script_ref: claimed.script_ref,
@@ -620,7 +585,16 @@ async fn close_action(
                 status: status.to_string(),
                 result_json: Some(result_json),
                 error,
-            }))
+            }));
         }
-    }
+    };
+    Ok(closed.then(|| RoutineRunOutcome {
+        run_id: claimed.run_id,
+        routine_id: claimed.routine_id,
+        script_ref: claimed.script_ref,
+        action: action_name,
+        status: status.to_string(),
+        result_json,
+        error: None,
+    }))
 }

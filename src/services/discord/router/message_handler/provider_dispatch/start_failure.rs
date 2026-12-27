@@ -103,8 +103,9 @@ impl Failure {
         channel: poise::serenity_prelude::ChannelId,
         context: &serde_json::Value,
     ) -> Attempt {
-        use crate::services::discord::commands::{SeedBlocked, hosted_seed_permit};
-        let reason = match hosted_seed_permit(shared, channel, context).await {
+        use crate::services::discord::shared_state::SeedBlocked;
+        let reason = match (shared.router_ports.hosted_seed_permit)(shared, channel, context).await
+        {
             Ok(()) => return Ok(()),
             Err(SeedBlocked::Unsettled(reason)) => {
                 super::owner_input::hold_start(&self.mailbox, channel, &self.front).await;

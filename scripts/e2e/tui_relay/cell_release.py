@@ -37,7 +37,8 @@ def main(argv: list[str]) -> int:
             threads.extend(_routine_threads(attachment, runs, args.run_id))
         for thread in dict.fromkeys(threads):
             result = subprocess.run(
-                [args.agentdesk_bin, "discord", "thread-archive", thread, "--expect-parent", parent, "--json"],
+                [args.agentdesk_bin, "discord", "thread-archive", thread, "--expect-parent", parent,
+                 "--remove-owner", "--json"],
                 check=True, stdout=subprocess.PIPE, text=True, timeout=30,
             )
             archived = json.loads(result.stdout)
