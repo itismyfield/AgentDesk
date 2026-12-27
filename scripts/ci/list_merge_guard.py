@@ -22,7 +22,7 @@ import sys
 
 from list_merge import LISTS, REASONS, GuardError, comments, key_order, merge_rows, merge_text, parse, render
 from merge_candidate import pr_comparison_base
-from nextest_removal import landed_rows
+from nextest_removal import PlanError, landed_rows, parse_justifications
 from rust_test_relocations import RELOCATIONS, RELOCATION_DIR, parse_relocation_records, read_relocation_files
 from statecharts_tlc import CheckError, EXPECTED_REPO_PATH, is_expected_file, parse_expected_files, read_expected
 
@@ -172,9 +172,11 @@ def main(argv=None) -> int:
                 result = blobs[result_ref] if result_ref else (result_root / path).read_text(encoding="utf-8")
                 rows = parse(path, result, f"result:{path}")
                 wanted = parse(path, merge_text(path, *(blobs[ref] for ref in refs)), f"expected:{path}")
-                if path == REASONS and (missing := wanted.keys() - rows.keys()):
-                    for key in missing & landed_rows(wanted, repo, refs[0], result_root, result_ref):
-                        del wanted[key]
+                if path == REASONS:
+                    parse_justifications(result, path, blobs[refs[1]])
+                    if missing := wanted.keys() - rows.keys():
+                        for key in missing & landed_rows(wanted, repo, refs[0], result_root, result_ref):
+                            del wanted[key]
                 check_result(wanted, rows, path)
                 canonical = render(comments(result), rows)
                 if result != canonical and not args.normalize:
@@ -199,7 +201,7 @@ def main(argv=None) -> int:
         if args.normalize:
             for path, text in updates.items():
                 (result_root / path).write_text(text, encoding="utf-8", newline="\n")
-    except (GuardError, CheckError) as error:
+    except (GuardError, CheckError, PlanError) as error:
         print(f"FAIL {error}", file=sys.stderr)
         return 1
     except (InputError, OSError, UnicodeError, subprocess.CalledProcessError) as error:
