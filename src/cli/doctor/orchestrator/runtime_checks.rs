@@ -1,7 +1,7 @@
 use super::{
-    BTreeSet, Check, CheckGroup, CheckTemplate, FixSafety, HealthSnapshot, SecurityExposure,
-    Severity, Value, dcserver_log_hint, health, health_detail_endpoint, health_endpoint,
-    highest_reason_fix_safety, highest_reason_severity, json, observation_checks,
+    BTreeSet, Check, CheckGroup, CheckTemplate, FixSafety, HealthFailure, HealthSnapshot,
+    SecurityExposure, Severity, Value, dcserver_log_hint, health, health_detail_endpoint,
+    health_endpoint, highest_reason_fix_safety, highest_reason_severity, json, observation_checks,
 };
 
 pub(super) fn check_runtime_path() -> Check {
