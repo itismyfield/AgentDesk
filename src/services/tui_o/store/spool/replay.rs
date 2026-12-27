@@ -335,11 +335,27 @@ impl SourceSpool {
         (range.start < range.end && range.end <= segment.end).then_some(segment)
     }
 
+    pub(super) fn save_replay(
+        &mut self,
+        dir: &Path,
+        key: &str,
+        proof: SettledReplayProof,
+    ) -> Result<(), StoreError> {
+        write_cursor(
+            dir,
+            key,
+            &self.cursor,
+            Some(&proof),
+            self.spool_tip.as_ref(),
+        )?;
+        self.settled_replay = Some(proof);
+        Ok(())
+    }
+
     pub(super) fn certify(
         &self,
         (bind_seq, owed_from, projection): ReplayScope,
         holes: &[Range<u64>],
-        captured_any: bool,
         previous: Option<&SettledReplayProof>,
     ) -> Result<Option<SettledReplayProof>, StoreError> {
         if self.segments.is_empty() {
@@ -404,7 +420,7 @@ impl SourceSpool {
             owed_from,
             projection,
             identity_version: IDENTITY_VERSION,
-            captured_any,
+            captured_any: true,
             previous_through: previous.map(|p| p.captured_through),
             segment_manifests,
             open_holes,
@@ -468,8 +484,7 @@ impl ChannelStore {
             return None;
         }
         let proof = spool.replay_proof(&self.ledger)?;
-        (proof.scope() == scope
-            && proof.captured_through == spool.cursor.captured_through
+        (proof.captured_through == spool.cursor.captured_through
             && proof.open_holes.is_empty()
             && spool.usable(proof, scope).ok()?)
         .then_some(proof.captured_any)
@@ -497,16 +512,9 @@ impl ChannelStore {
             if (extend
                 || (spool.settled_replay.is_none()
                     && store.ledger.settled_replay(source).is_none()))
-                && let Some(proof) = spool.certify(scope, holes, true, None)?
+                && let Some(proof) = spool.certify(scope, holes, None)?
             {
-                write_cursor(
-                    &store.dir,
-                    &key,
-                    &spool.cursor,
-                    Some(&proof),
-                    spool.spool_tip.as_ref(),
-                )?;
-                spool.settled_replay = Some(proof);
+                spool.save_replay(&store.dir, &key, proof)?;
             }
             Ok(())
         })
@@ -526,7 +534,7 @@ impl ChannelStore {
                 && spool.segment_for(&coord.range).is_some()
             {
                 let logged = store.ledger.settled_replay(&coord.source);
-                coord.replay = spool.certify(scope, holes, true, logged)?.map(Box::new);
+                coord.replay = spool.certify(scope, holes, logged)?.map(Box::new);
             }
             Ok(())
         })

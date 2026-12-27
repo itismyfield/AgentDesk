@@ -212,6 +212,8 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
     };
     let unanswered = pass.unanswered;
     let current_bot = context.current_bot_user_id;
+    let parent = session_runtime::known_thread_parent(channel_id)
+        .unwrap_or_else(|| o_threads::policy_channel(provider, channel_id.get()));
     let noticed = classification::noticed_messages(history.scanned, current_bot);
     let owned = adk_runtime::services::remote_agent_mailbox::historical_messages(
         shared.pg_pool.as_ref(),
@@ -265,22 +267,21 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             pass.stats.record(outcome);
             continue;
         }
-        let forwarded = router::forwarded_message(msg);
-        if forwarded.is_some() {
-            let parent = session_runtime::known_thread_parent(channel_id)
-                .unwrap_or_else(|| o_threads::policy_channel(provider, channel_id.get()));
-            let settings = shared.settings.read().await;
-            if router::should_skip_for_missing_required_mention(
-                &settings,
-                ChannelId::new(parent),
-                &msg.content,
-                current_bot.map(serenity::UserId::new),
-            ) {
-                pass.frontier.settle(mid);
-                pass.stats.record(CatchUpClassification::NotAllowed);
-                continue;
+        if router::should_skip_for_missing_required_mention(
+            &*shared.settings.read().await,
+            ChannelId::new(parent),
+            &msg.content,
+            current_bot.map(serenity::UserId::new),
+        ) {
+            if current_bot.is_none() {
+                pass.defer(context, channel_id, mid, &history, Block::Deferred);
+                break;
             }
+            pass.frontier.settle(mid);
+            pass.stats.record(CatchUpClassification::NotAllowed);
+            continue;
         }
+        let forwarded = router::forwarded_message(msg);
         let msg = forwarded.as_deref().unwrap_or(msg);
         let age_reference =
             tenure_gate::credited_reference(shared, reference, *msg.id.created_at());

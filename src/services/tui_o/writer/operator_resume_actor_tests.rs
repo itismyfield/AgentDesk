@@ -1,10 +1,9 @@
 use super::*;
 
-fn seed_approval(harness: &Harness, provider: ShadowProvider) {
+fn seed_approval(harness: &Harness) {
     let mut channel = harness.channel();
     let mut key = unit("ledger-only");
     key.channel_id = harness.channel_id;
-    key.provider = provider;
     channel
         .append_ledger(LedgerEntry::Prepared {
             tool_card_members: Vec::new(),
@@ -33,38 +32,10 @@ fn seed_approval(harness: &Harness, provider: ShadowProvider) {
         .unwrap();
 }
 
-fn native(provider: ShadowProvider, id: &str, text: &str) -> Vec<u8> {
-    match provider {
-        ShadowProvider::Claude => row(id, text),
-        ShadowProvider::Codex => {
-            let line = |kind: &str, payload: serde_json::Value| {
-                format!("{}\n", serde_json::json!({"type":kind,"payload":payload}))
-            };
-            [
-                line(
-                    "event_msg",
-                    serde_json::json!({"type":"task_started","turn_id":id}),
-                ),
-                line(
-                    "response_item",
-                    serde_json::json!({"type":"message","role":"assistant","id":id,
-                    "content":[{"type":"output_text","text":text}]}),
-                ),
-                line(
-                    "event_msg",
-                    serde_json::json!({"type":"task_complete","turn_id":id}),
-                ),
-            ]
-            .concat()
-            .into_bytes()
-        }
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn operator_resume_projection_does_not_overtake_a_real_schema_blocked_record() {
     let (harness, path, _) = switched_over(b"");
-    seed_approval(&harness, ShadowProvider::Claude);
+    seed_approval(&harness);
     let line = serde_json::json!({"type":"assistant","uuid":"ambiguous","apiBlockIndex":0,
         "message":{"id":"ambiguous","content":[{"type":"text","text":"a"},{"type":"image"}]}});
     append(&path, format!("{line}\n").as_bytes());
@@ -97,7 +68,7 @@ async fn operator_resume_projection_does_not_overtake_a_real_schema_blocked_reco
 #[tokio::test(start_paused = true)]
 async fn an_approved_post_that_never_left_is_sent_after_restarts_and_posts_once() {
     let (harness, _path, _) = switched_over(b"");
-    seed_approval(&harness, ShadowProvider::Claude);
+    seed_approval(&harness);
     harness.gate.acquired();
     (harness.port.replies.lock().unwrap()).extend([Reply::NotSent, Reply::NotSent]);
     for _ in 0..4 {

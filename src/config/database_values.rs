@@ -23,15 +23,12 @@ impl Default for DatabaseConfig {
             dbname: "agentdesk".into(),
             user: "agentdesk".into(),
             password: None,
-            pool_max: default_database_pool_max(),
+            pool_max: 18,
             foreground_reserve: default_database_foreground_reserve(),
         }
     }
 }
 
-fn default_database_pool_max() -> u32 {
-    18
-}
 pub(super) fn default_database_foreground_reserve() -> u32 {
     6
 }

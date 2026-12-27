@@ -484,7 +484,7 @@ if __name__ == '__main__':
 | `src/services/cluster/session_matcher.rs` | prefix와 env suffix를 검사하던 `looks_like_agentdesk_session`은 `63f742b2f9`에서 삭제 | M 기반 조회; 위의 거절 사유만으로 관리 세션을 확정하지 않음 |
 | `src/services/discord/recovery_engine/state_extractors.rs:139` | 저장 tmux_session_name 또는 channel_name을 prefix로 구분하여 이름 재생성 여부 결정 | 필드 자체를 구분: tmux_session_name 있으면 무조건 실제 locator 사용, channel_name만 있으면 S/B/M legacy/new lookup |
 | `src/services/discord/tmux_reaper/host_guard.rs` (removed; former lines 155) | prefix + -t<thread> 정확한 suffix로 kill 신호 대상 검색 | T+S+M으로 대상 identity 조회 후 기존 teardown guard 유지 |
-| `src/services/discord/turn_presence/activity/unbound.rs:463` | namespace 안의 unresolved owner가 있으면 absence 판단 Hold | M의 unresolved managed identity를 Hold; 조회 실패도 Hold |
+| `src/services/discord/turn_presence/activity/unbound.rs` | namespace 안의 unresolved owner가 있으면 absence 판단 Hold | M의 unresolved managed identity를 Hold; 조회 실패도 Hold |
 | `src/services/discord/turn_presence/activity/unbound/hold_leaf.rs:70` | prefix가 맞는 unknown/unbound 개수를 진단에 기록 | M census의 managed/unknown 분류로 동일 진단 |
 | `src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs:116` | AgentDesk-provider-scheduled-smsg_ 이름으로 routine 후보 제한 | R/S; legacy decoder는 옛 receipt에만 |
 | `src/services/discord/tmux_reaper.rs` (removed; former lines 834) | wrapper --output-file basename 중 AgentDesk- 이후를 session 이름으로 추출 | wrapper 실행 컨텍스트 B 또는 별도 --logical-session-name 인자; 옛 wrapper만 기존 경로 판독. **새 이름만 바꾸면 orphan wrapper 탐지가 끊김** |

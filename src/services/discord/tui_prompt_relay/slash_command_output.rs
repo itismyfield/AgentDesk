@@ -49,7 +49,3 @@ pub(super) fn local_slash_control_note(
         .and_then(|command| format_slash_command_output_notice(&command, raw))
         .unwrap_or_else(|| format_slash_command_control_note(tmux_session_name, kind, raw))
 }
-
-#[cfg(test)]
-#[path = "slash_command_output_tests.rs"]
-mod tests;

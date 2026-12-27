@@ -10,6 +10,7 @@ use adk_runtime::services::discord_http::admitted;
 use std::future::Future;
 use std::time::Duration;
 
+use crate::db::o_channel_activation::{IntakeFence, fenced_activation_rows};
 use crate::services::channel_roles::config_projection::remember_channel_identity;
 use crate::services::discord::outbound::o_writer_io::{ChannelLeases, GatewayPort};
 use crate::services::tui_o::alarm::AlarmRouter;
@@ -81,21 +82,21 @@ impl GatewayHost {
         )
         .await
         .map_err(|error| format!("shared home read failed: {error}"))?;
-        let fenced = crate::db::o_channel_activation::fenced_activation_rows(
-            pool,
-            &id,
-            &local,
-            prelaunch.then_some(self.shared.provider.as_str()),
-        );
-        let fenced = fenced.await;
-        let (hold, rows, queued_bodies) =
-            fenced.map_err(|error| format!("activation fence: {error}"))?;
+        let node_override = node_override.or(agent_node);
+        let (hold, rows, queued_bodies) = if node_override.is_some() {
+            (IntakeFence::unheld(), Default::default(), 0)
+        } else {
+            let provider = prelaunch.then_some(self.shared.provider.as_str());
+            fenced_activation_rows(pool, &id, &local, provider)
+                .await
+                .map_err(|error| format!("activation fence: {error}"))?
+        };
         Ok(FencedFacts {
             hold,
             facts: ActivationFacts {
                 open_intake: rows.open_intake,
                 runner_sessions: rows.foreign_sessions,
-                node_override: node_override.or(agent_node),
+                node_override,
             },
             queued_bodies,
         })
@@ -409,28 +410,15 @@ impl HostIo for GatewayHost {
     }
 
     fn pane_adopted(&self, channel: u64, provider: host::PaneAdoptionProvider) {
-        pane_confirmation::publish(self, channel, provider);
-    }
-}
-
-mod pane_confirmation {
-    use super::host::PaneAdoptionProvider as ShadowProvider;
-    use super::{GatewayHost, ProviderKind};
-
-    impl GatewayHost {
-        fn adopted(&self, channel: u64, provider: ShadowProvider) {
-            let kind = match provider {
-                ShadowProvider::Claude => ProviderKind::Claude,
-                ShadowProvider::Codex => ProviderKind::Codex,
-            };
-            let confirm = super::super::turn_retirement::confirm_turn_channels;
-            let confirmed = confirm(Some(&self.turn), || vec![channel]);
-            super::super::turn_presence::supervisor::register(&kind, &confirmed);
-        }
-    }
-
-    pub(super) fn publish(host: &GatewayHost, channel: u64, provider: ShadowProvider) {
-        host.adopted(channel, provider);
+        let kind = match provider {
+            host::PaneAdoptionProvider::Claude => ProviderKind::Claude,
+            host::PaneAdoptionProvider::Codex => ProviderKind::Codex,
+        };
+        let confirmed =
+            super::super::turn_retirement::confirm_turn_channels(Some(&self.turn), || {
+                vec![channel]
+            });
+        super::super::turn_presence::supervisor::register(&kind, &confirmed);
     }
 }
 
@@ -672,13 +660,6 @@ mod fence_tests {
         let fixture = TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate_with_max_connections(1).await;
         sqlx::query(
-            "INSERT INTO agents (id, name, discord_channel_id, default_execution_node_id)
-             VALUES ('fence-agent', 'fence', '673702', 'worker-override')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
             "INSERT INTO sessions (session_key, provider, status, channel_id, instance_id)
              VALUES ('fence-foreign', 'claude', 'idle', '673702', 'foreign')",
         )
@@ -707,10 +688,7 @@ mod fence_tests {
                 .unwrap();
         assert_eq!(fenced.facts.runner_sessions, 1);
         assert_eq!(fenced.facts.open_intake, 0);
-        assert_eq!(
-            fenced.facts.node_override.as_deref(),
-            Some("worker-override")
-        );
+        assert_eq!(fenced.facts.node_override, None);
         assert_eq!(fenced.queued_bodies, 0);
         assert_eq!(
             pool.num_idle(),
@@ -725,6 +703,32 @@ mod fence_tests {
                 .runner_sessions,
             1
         );
+        sqlx::query(
+            "INSERT INTO agents (id, name, discord_channel_id, default_execution_node_id)
+             VALUES ('fence-agent', 'fence', '673702', 'worker-override')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let writer =
+            crate::db::postgres::connect_test_pool(&fixture.database_url, "concurrent intake")
+                .await
+                .unwrap();
+        let mut writing = writer.begin().await.unwrap();
+        sqlx::query("LOCK TABLE intake_outbox IN ROW EXCLUSIVE MODE")
+            .execute(&mut *writing)
+            .await
+            .unwrap();
+        for prelaunch in [true, false] {
+            let fenced = host.fence(673702, prelaunch).await.unwrap();
+            assert_eq!(
+                fenced.facts.node_override.as_deref(),
+                Some("worker-override")
+            );
+            fenced.hold.release().await.unwrap();
+        }
+        writing.rollback().await.unwrap();
+        writer.close().await;
         pool.close().await;
         fixture.drop().await;
     }

@@ -4,6 +4,7 @@ use axum::{
     http::header,
     response::IntoResponse,
 };
+use poise::serenity_prelude::ChannelId;
 use serde::Deserialize;
 
 use crate::db::{
@@ -44,52 +45,35 @@ pub(super) struct AuditQuery {
     provider: Option<String>,
 }
 
-async fn binding(
-    state: &AppState,
-    id: &str,
-    params: AuditQuery,
-) -> AppResult<(ProviderKind, u64, Option<String>)> {
-    let target = resolve_agent_turn_target(
-        require_config_pool(state.pg_pool_ref())?,
-        state.health_registry.as_deref(),
-        id,
-        params.provider.as_deref(),
-        None,
-    )
-    .await
-    .map_err(|(status, _)| AppError::new(status, ErrorCode::Config, "agent binding unavailable"))?;
-    let provider = target.provider;
-    let channel = target.channel_id;
-    let current = if let Some(shared) = match state.health_registry.as_ref() {
-        Some(registry) => {
-            registry
-                .shared_for_provider_on_channel(
-                    &provider,
-                    poise::serenity_prelude::ChannelId::new(channel),
-                )
-                .await
-        }
-        None => None,
-    } {
-        audit::current_session(&shared, &provider, channel).await
-    } else {
-        None
-    };
-    Ok((provider, channel, current))
-}
-
 fn database_error() -> AppError {
     AppError::database("prompt audit query failed")
 }
 
 async fn load_snapshot(
     pool: &sqlx::PgPool,
-    provider: &ProviderKind,
-    channel: u64,
-    current: Option<&str>,
-) -> AppResult<Option<Snapshot>> {
+    state: &AppState,
+    id: &str,
+    params: AuditQuery,
+) -> AppResult<(ProviderKind, Option<String>, Option<Snapshot>)> {
+    let registry = state.health_registry.as_deref();
+    let target = resolve_agent_turn_target(pool, registry, id, params.provider.as_deref(), None)
+        .await
+        .map_err(|(status, _)| {
+            AppError::new(status, ErrorCode::Config, "agent binding unavailable")
+        })?;
+    let provider = target.provider;
+    let channel = target.channel_id;
+    let current = if let Some(registry) = registry
+        && let Some(shared) = registry
+            .shared_for_provider_on_channel(&provider, ChannelId::new(channel))
+            .await
+    {
+        audit::current_session(&shared, &provider, channel).await
+    } else {
+        None
+    };
     let channel = channel.to_string();
-    match current {
+    let snapshot = match current.as_deref() {
         Some(session) => {
             provider_session_prompts::fetch(pool, provider.as_str(), &channel, session).await
         }
@@ -98,7 +82,8 @@ async fn load_snapshot(
     .map_err(|_| database_error())?
     .map(Snapshot::decode)
     .transpose()
-    .map_err(|_| database_error())
+    .map_err(|_| database_error())?;
+    Ok((provider, current, snapshot))
 }
 
 pub(super) async fn prompt(
@@ -106,9 +91,8 @@ pub(super) async fn prompt(
     Path(id): Path<String>,
     Query(query): Query<AuditQuery>,
 ) -> AppResult<impl IntoResponse> {
-    let (provider, channel, current) = binding(&state, &id, query).await?;
     let pool = require_config_pool(state.pg_pool_ref())?;
-    let snapshot = load_snapshot(pool, &provider, channel, current.as_deref()).await?;
+    let (provider, current, snapshot) = load_snapshot(pool, &state, &id, query).await?;
     let snapshot = snapshot.map(|snapshot| snapshot.saved);
     let manifest = match &snapshot {
         Some(snapshot) => {
@@ -136,14 +120,8 @@ pub(super) async fn anchors(
     Path(id): Path<String>,
     Query(query): Query<AuditQuery>,
 ) -> AppResult<impl IntoResponse> {
-    let (provider, channel, current) = binding(&state, &id, query).await?;
-    let snapshot = load_snapshot(
-        require_config_pool(state.pg_pool_ref())?,
-        &provider,
-        channel,
-        current.as_deref(),
-    )
-    .await?;
+    let pool = require_config_pool(state.pg_pool_ref())?;
+    let (provider, current, snapshot) = load_snapshot(pool, &state, &id, query).await?;
     let health = backend_state(crate::domain::memory::MemoryBackendKind::Memento);
     let canon = audit::canon(&state.config, &id, &provider);
     let body = anchors::response(&id, &provider, current, snapshot.as_ref(), health, &canon);

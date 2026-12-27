@@ -1,0 +1,3 @@
+{"accessor": "core_endpoints", "owned_paths": ["src/config/session_hosts.rs", "src/config/session_hosts/", "src/services/session_host/registry.rs"], "rule": "core_endpoints", "schema_version": 1, "sites": [
+
+]}

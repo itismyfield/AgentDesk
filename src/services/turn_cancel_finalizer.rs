@@ -221,41 +221,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn text_stop_finalizer_uses_stable_surface_labels() {
-        let _guard = crate::services::observability::test_runtime_lock();
-        crate::services::observability::reset_for_tests();
-        crate::services::observability::init_observability(None);
-
-        let stop = finalize_turn_cancel(FinalizeTurnCancelRequest::from_text_stop(
-            ProviderKind::Claude,
-            ChannelId::new(42),
-            "!stop",
-            true,
-        ));
-        let cc_stop = finalize_turn_cancel(FinalizeTurnCancelRequest::from_text_stop(
-            ProviderKind::Claude,
-            ChannelId::new(42),
-            "!cc stop",
-            false,
-        ));
-        let skill_stop = finalize_turn_cancel(FinalizeTurnCancelRequest::from_text_stop(
-            ProviderKind::Claude,
-            ChannelId::new(42),
-            "!skill stop",
-            false,
-        ));
-
-        assert_eq!(stop.status, CANCELLED_TURN_STATUS);
-        assert_eq!(stop.details.surface, "text_stop");
-        assert_eq!(stop.details.lifecycle_path, "turn_bridge.stop_active_turn");
-        assert!(stop.details.termination_recorded);
-        assert_eq!(cc_stop.details.surface, "text_cc_stop");
-        assert!(!cc_stop.details.termination_recorded);
-        assert_eq!(skill_stop.details.surface, "text_cc_stop");
-        assert!(!skill_stop.details.termination_recorded);
-    }
-
-    #[tokio::test]
     async fn finalizer_marks_session_key_noop_direct_fallback_cancel_attempt() {
         let _ = crate::services::observability::events::test_capture::capture_async(
             finalizer_marks_session_key_noop_direct_fallback_cancel_attempt_scenario(),

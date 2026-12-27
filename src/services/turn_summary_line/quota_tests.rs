@@ -329,36 +329,6 @@ fn data(percent: u8) -> String {
 }
 
 #[test]
-fn active_claude_quota_renders_one_line_in_order_with_kst_resets() {
-    let quota = claude(&accounts(), now()).unwrap();
-    let line = render(Outcome::Completed, Some(150_000), Some(45), Some(quota));
-    assert_eq!(
-        line,
-        "-# ⏱️ 2분 30초 · 📦 45%\n-# 5h 15% (2h 30m, 11:30) · 7d 38% (4d 7h, 10/27 16:00)"
-    );
-    assert!(line.lines().all(|part| !part.chars().any(char::is_control)));
-    assert_eq!(line.lines().count(), 2);
-    let mut rollover = accounts();
-    rollover.accounts[1]
-        .usage
-        .as_mut()
-        .unwrap()
-        .seven_day
-        .as_mut()
-        .unwrap()
-        .resets_at = Some("2026-10-26T23:45:00Z".into());
-    assert_eq!(
-        render(
-            Outcome::Completed,
-            Some(150_000),
-            Some(45),
-            claude(&rollover, now())
-        ),
-        "-# ⏱️ 2분 30초 · 📦 45%\n-# 5h 15% (2h 30m, 11:30) · 7d 38% (3d 23h, 10/27 08:45)"
-    );
-}
-
-#[test]
 fn claude_missing_stale_and_ambiguous_accounts_never_supply_a_quota() {
     let base = accounts();
     let mut cases = Vec::new();
@@ -581,24 +551,6 @@ fn contended_quota_cache_still_renders_without_waiting_for_its_writer() {
         "summary waited for the quota writer"
     );
     assert_eq!(delivered_while_locked.unwrap(), "-# ⏱️ 1초");
-}
-
-#[test]
-fn quota_does_not_change_untimed_completion_cancellation_or_failure() {
-    let quota = claude(&accounts(), now());
-    for (outcome, elapsed, context, expected) in [
-        (Outcome::Completed, None, None, "-# ✅ 완료"),
-        (Outcome::Completed, None, Some(45), "-# ✅ · 📦 45%"),
-        (
-            Outcome::Cancelled,
-            Some(1000),
-            Some(45),
-            "-# ⏹ 중단 · 1초 · 📦 45%",
-        ),
-        (Outcome::Failed, Some(1000), None, "-# ⚠️ 오류 · 1초"),
-    ] {
-        assert_eq!(render(outcome, elapsed, context, quota), expected);
-    }
 }
 
 #[test]

@@ -1,8 +1,4 @@
-use axum::{
-    Json,
-    extract::{Query, State},
-    http::StatusCode,
-};
+use axum::extract::{Query, State};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use sqlx::{PgPool, Row};
@@ -14,7 +10,7 @@ use std::{
 
 use super::{
     AppState,
-    respond::require_db_pool,
+    respond::{Reply, ok, require_db_pool},
     skill_usage_analytics::{UsageAggregate, collect_skill_usage_summary_pg},
 };
 use crate::error::{AppError, AppResult};
@@ -77,15 +73,12 @@ fn discover_skills_from_disk() -> DiscoveryResult {
                 continue;
             };
 
-            let Some(id) = (match kind {
-                SkillRootKind::MarkdownFile => skill_path.file_stem(),
-                SkillRootKind::Directory
-                | SkillRootKind::ManagedDirectory
-                | SkillRootKind::CachedDirectory => {
-                    skill_path.parent().and_then(|parent| parent.file_name())
-                }
-            })
-            .and_then(|stem| stem.to_str()) else {
+            let stem = if kind == SkillRootKind::MarkdownFile {
+                skill_path.file_stem()
+            } else {
+                skill_path.parent().and_then(|parent| parent.file_name())
+            };
+            let Some(id) = stem.and_then(|stem| stem.to_str()) else {
                 continue;
             };
 
@@ -114,15 +107,6 @@ fn discover_skills_from_disk() -> DiscoveryResult {
     }
 
     discovery
-}
-
-fn ranking_days(window: &str) -> Option<i64> {
-    match window {
-        "30d" => Some(30),
-        "90d" => Some(90),
-        "all" => None,
-        _ => Some(7),
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -293,13 +277,28 @@ impl From<SkillRankingOverallRow> for SkillCatalogEntry {
     }
 }
 
-fn overall_rows(
-    metadata: &mut HashMap<String, SkillMetadata>,
-    mut totals: HashMap<String, UsageAggregate>,
-    disk_skill_ids: &HashSet<String>,
+async fn skill_rows(
+    pool: &PgPool,
+    ranking_window: Option<&str>,
     include_stale: bool,
-    catalog: bool,
-) -> Vec<SkillRankingOverallRow> {
+) -> AppResult<(Vec<SkillRankingOverallRow>, Vec<SkillRankingByAgentRow>)> {
+    let disk_skill_ids = sync_skills_from_disk_pg(pool)
+        .await
+        .map_err(|error| AppError::database(format!("skill sync failed: {error}")))?;
+    let catalog = ranking_window.is_none();
+    let days = match ranking_window {
+        Some("30d") => Some(30),
+        Some("90d") => Some(90),
+        None | Some("all") => None,
+        _ => Some(7),
+    };
+    let (metadata, usage) = tokio::join!(
+        load_skill_metadata_pg(pool),
+        collect_skill_usage_summary_pg(pool, days, !catalog),
+    );
+    let mut metadata = metadata?;
+    let usage = usage?;
+    let mut totals = usage.overall;
     let mut rows = Vec::new();
     if catalog {
         rows.extend(metadata.drain().map(|(skill_id, metadata)| {
@@ -311,87 +310,26 @@ fn overall_rows(
             )
         }));
     }
-    rows.extend(totals.into_iter().map(|(skill_id, aggregate)| {
+    let usage_row = |id: &str, aggregate| {
         SkillRankingOverallRow::new(
-            &skill_id,
-            metadata.get(&skill_id).cloned(),
+            id,
+            metadata.get(id).cloned(),
             aggregate,
-            !catalog && disk_skill_ids.contains(&skill_id),
+            !catalog && disk_skill_ids.contains(id),
         )
-    }));
+    };
+    rows.extend(
+        totals
+            .into_iter()
+            .map(|(id, aggregate)| usage_row(&id, aggregate)),
+    );
     if !include_stale {
         rows.retain(|entry| entry.disk_present);
     }
     rows.sort_by(SkillRankingOverallRow::compare_overall);
-    rows
-}
-
-pub async fn catalog(
-    State(state): State<AppState>,
-    Query(params): Query<SkillCatalogQuery>,
-) -> AppResult<(StatusCode, Json<SkillCatalogResponse>)> {
-    let pool = require_db_pool(state.pg_pool_ref())?;
-    let disk_skill_ids = sync_skills_from_disk_pg(pool)
-        .await
-        .map_err(|error| AppError::database(format!("skill sync failed: {error}")))?;
-    let include_stale = params.include_stale.unwrap_or(false);
-    let (metadata_result, usage_result) = tokio::join!(
-        load_skill_metadata_pg(pool),
-        collect_skill_usage_summary_pg(pool, None, false),
-    );
-    let catalog = overall_rows(
-        &mut metadata_result?,
-        usage_result?.overall,
-        &disk_skill_ids,
-        include_stale,
-        true,
-    )
-    .into_iter()
-    .map(SkillCatalogEntry::from)
-    .collect();
-    Ok((
-        StatusCode::OK,
-        Json(SkillCatalogResponse {
-            catalog,
-            include_stale,
-        }),
-    ))
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub struct RankingQuery {
-    window: Option<String>,
-    limit: Option<i64>,
-    include_stale: Option<bool>,
-}
-
-pub async fn ranking(
-    State(state): State<AppState>,
-    Query(params): Query<RankingQuery>,
-) -> AppResult<(StatusCode, Json<SkillRankingResponse>)> {
-    let pool = require_db_pool(state.pg_pool_ref())?;
-    let disk_skill_ids = sync_skills_from_disk_pg(pool)
-        .await
-        .map_err(|error| AppError::database(format!("skill sync failed: {error}")))?;
-
-    let window = params.window.as_deref().unwrap_or("7d");
-    let limit = params.limit.unwrap_or(20);
-    let include_stale = params.include_stale.unwrap_or(false);
-    let days = ranking_days(window);
-    let (metadata_result, usage_result) = tokio::join!(
-        load_skill_metadata_pg(pool),
-        collect_skill_usage_summary_pg(pool, days, true),
-    );
-    let mut metadata = metadata_result?;
-    let usage = usage_result?;
-    let mut overall = overall_rows(
-        &mut metadata,
-        usage.overall,
-        &disk_skill_ids,
-        include_stale,
-        false,
-    );
-    overall.truncate(limit.max(0) as usize);
+    if catalog {
+        return Ok((rows, Vec::new()));
+    }
 
     let mut by_agent = usage
         .by_agent
@@ -400,12 +338,7 @@ pub async fn ranking(
             |((skill_id, agent_role_id, agent_name), aggregate)| SkillRankingByAgentRow {
                 agent_role_id,
                 agent_name,
-                skill: SkillRankingOverallRow::new(
-                    &skill_id,
-                    metadata.get(&skill_id).cloned(),
-                    aggregate,
-                    disk_skill_ids.contains(&skill_id),
-                ),
+                skill: usage_row(&skill_id, aggregate),
             },
         )
         .collect::<Vec<_>>();
@@ -419,13 +352,42 @@ pub async fn ranking(
             .then_with(|| a.skill.skill_name.cmp(&b.skill.skill_name))
     });
     by_agent.truncate(100);
-    Ok((
-        StatusCode::OK,
-        Json(SkillRankingResponse {
-            window: window.to_owned(),
-            include_stale,
-            overall,
-            by_agent,
-        }),
-    ))
+    Ok((rows, by_agent))
+}
+
+pub async fn catalog(
+    State(state): State<AppState>,
+    Query(params): Query<SkillCatalogQuery>,
+) -> AppResult<Reply<SkillCatalogResponse>> {
+    let pool = require_db_pool(state.pg_pool_ref())?;
+    let include_stale = params.include_stale.unwrap_or(false);
+    let (rows, _) = skill_rows(pool, None, include_stale).await?;
+    Ok(ok(SkillCatalogResponse {
+        catalog: rows.into_iter().map(SkillCatalogEntry::from).collect(),
+        include_stale,
+    }))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct RankingQuery {
+    window: Option<String>,
+    limit: Option<i64>,
+    include_stale: Option<bool>,
+}
+
+pub async fn ranking(
+    State(state): State<AppState>,
+    Query(params): Query<RankingQuery>,
+) -> AppResult<Reply<SkillRankingResponse>> {
+    let pool = require_db_pool(state.pg_pool_ref())?;
+    let window = params.window.as_deref().unwrap_or("7d");
+    let include_stale = params.include_stale.unwrap_or(false);
+    let (mut overall, by_agent) = skill_rows(pool, Some(window), include_stale).await?;
+    overall.truncate(params.limit.unwrap_or(20).max(0) as usize);
+    Ok(ok(SkillRankingResponse {
+        window: window.to_owned(),
+        include_stale,
+        overall,
+        by_agent,
+    }))
 }

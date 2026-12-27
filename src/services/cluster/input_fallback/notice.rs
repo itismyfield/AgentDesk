@@ -1,6 +1,6 @@
 use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
 pub(crate) use crate::services::cluster::intake_router_hook::owner_record::fallback::notice::{
-    Labels, Transition, prepare,
+    Transition, prepare,
 };
 #[cfg(test)]
 mod pg_tests;

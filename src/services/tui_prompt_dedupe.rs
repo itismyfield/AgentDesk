@@ -248,8 +248,6 @@ mod test_clock {
     use std::ops::{Add, AddAssign, Sub, SubAssign};
 
     static OFFSET: Mutex<Duration> = Mutex::new(Duration::ZERO);
-    static BEFORE_BOOT_UNDATABLE: std::sync::atomic::AtomicBool =
-        std::sync::atomic::AtomicBool::new(false);
 
     pub(super) fn offset() -> std::sync::MutexGuard<'static, Duration> {
         OFFSET.lock().unwrap_or_else(|poison| poison.into_inner())
@@ -258,22 +256,10 @@ mod test_clock {
     impl Instant {
         pub fn reset() {
             *offset() = Duration::ZERO;
-            BEFORE_BOOT_UNDATABLE.store(false, Ordering::SeqCst);
-        }
-
-        pub fn refuse_dates_before_boot() {
-            BEFORE_BOOT_UNDATABLE.store(true, Ordering::SeqCst);
         }
 
         pub fn advance(by: Duration) {
             *offset() += by;
-        }
-
-        pub fn checked_sub(self, by: Duration) -> Option<Self> {
-            if BEFORE_BOOT_UNDATABLE.load(Ordering::SeqCst) {
-                return None;
-            }
-            self.0.checked_sub(by).map(Self)
         }
     }
 
@@ -365,7 +351,7 @@ pub mod terminal_sources {
 
     #[derive(Default)]
     struct SourceTable {
-        terminal: HashMap<u64, (ChannelId, InjectionOutcome, Instant)>,
+        terminal: HashMap<u64, (InjectionOutcome, Instant)>,
         order: VecDeque<(u64, Instant)>,
     }
 
@@ -380,17 +366,10 @@ pub mod terminal_sources {
                     break;
                 }
                 self.order.pop_front();
-                if self.terminal.get(&id).is_some_and(|entry| entry.2 == at) {
+                if self.terminal.get(&id).is_some_and(|entry| entry.1 == at) {
                     self.terminal.remove(&id);
                 }
             }
-        }
-
-        fn fresh_terminal(&self, message: u64, now: Instant) -> Option<InjectionOutcome> {
-            let entry = self.terminal.get(&message);
-            entry
-                .filter(|entry| fresh(entry.2, now))
-                .map(|entry| entry.1)
         }
     }
 
@@ -406,7 +385,7 @@ pub mod terminal_sources {
 
     pub fn note_terminal(
         provider: &ProviderKind,
-        channel: ChannelId,
+        _channel: ChannelId,
         message: Option<MessageId>,
         outcome: InjectionOutcome,
         now: Instant,
@@ -417,7 +396,7 @@ pub mod terminal_sources {
         let mut tables = lock_table(TABLE.get_or_init(|| Mutex::new(HashMap::new())));
         let table = tables.entry(provider.as_str().to_string()).or_default();
         let id = message.get();
-        if table.terminal.insert(id, (channel, outcome, now)).is_some() {
+        if table.terminal.insert(id, (outcome, now)).is_some() {
             table.order.retain(|slot| slot.0 != id);
         }
         table.order.push_back((id, now));
@@ -429,21 +408,18 @@ pub mod terminal_sources {
         message: MessageId,
         now: Instant,
     ) -> Option<InjectionOutcome> {
+        let mut tables = lock_table(TABLE.get()?);
         let live = |table: &mut SourceTable| {
             table.prune(now);
-            table.fresh_terminal(message.get(), now)
+            table
+                .terminal
+                .get(&message.get())
+                .filter(|(_, at)| fresh(*at, now))
+                .map(|(outcome, _)| *outcome)
         };
-        find(provider, live)
-    }
-
-    fn find<T>(
-        provider: Option<&ProviderKind>,
-        mut pick: impl FnMut(&mut SourceTable) -> Option<T>,
-    ) -> Option<T> {
-        let mut tables = lock_table(TABLE.get()?);
         let found = match provider {
-            Some(provider) => tables.get_mut(provider.as_str()).and_then(&mut pick),
-            None => tables.values_mut().find_map(&mut pick),
+            Some(provider) => tables.get_mut(provider.as_str()).and_then(live),
+            None => tables.values_mut().find_map(live),
         };
         tables.retain(|_, table| !table.terminal.is_empty());
         found
@@ -458,11 +434,11 @@ pub mod terminal_sources {
             return Vec::new();
         };
         table.prune(now);
-        let live = table
+        table
             .terminal
             .iter()
-            .filter(|(_, entry)| fresh(entry.2, now));
-        live.map(|(id, entry)| (*id, entry.1)).collect()
+            .filter_map(|(&id, &(outcome, at))| fresh(at, now).then_some((id, outcome)))
+            .collect()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -479,7 +455,7 @@ pub mod terminal_sources {
         if let Some(table) = tables.get_mut(provider.as_str()) {
             let back = |at: Instant| at.checked_sub(by).expect("aged instant");
             if let Some(entry) = table.terminal.get_mut(&message) {
-                entry.2 = back(entry.2);
+                entry.1 = back(entry.1);
             }
             for slot in table.order.iter_mut().filter(|slot| slot.0 == message) {
                 slot.1 = back(slot.1);

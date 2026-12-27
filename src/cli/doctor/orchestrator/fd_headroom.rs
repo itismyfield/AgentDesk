@@ -3,32 +3,39 @@ use super::{
     fd_usage::{fd_usage_near_limit, fd_usage_percent},
 };
 use crate::cli::dcserver;
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::json;
 use std::path::PathBuf;
+use std::process::Command;
 
 pub(super) const FD_HEADROOM_WARN_PERCENT: u64 = 80;
 pub(super) const FD_HEADROOM_WARN_REMAINING: u64 = 64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
 enum FdLimitValue {
-    Finite(u64),
     Unlimited,
     Unknown,
+    #[serde(untagged)]
+    Finite(u64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct LaunchdMaxfilesLimit {
-    soft: FdLimitValue,
-    hard: FdLimitValue,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize)]
 struct FdUsageSample {
     process: &'static str,
     pid: u32,
     open_files: u64,
     soft_limit: FdLimitValue,
     limit_source: &'static str,
+    usage_percent: Option<u64>,
+}
+
+fn command_stdout(command: &mut Command) -> Option<String> {
+    let output = command.output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn parse_fd_limit_value(value: &str) -> Option<FdLimitValue> {
@@ -38,7 +45,8 @@ fn parse_fd_limit_value(value: &str) -> Option<FdLimitValue> {
     value.parse::<u64>().ok().map(FdLimitValue::Finite)
 }
 
-fn parse_launchctl_maxfiles_limit(stdout: &str) -> Option<LaunchdMaxfilesLimit> {
+fn read_launchctl_maxfiles_limit() -> Option<(FdLimitValue, FdLimitValue)> {
+    let stdout = command_stdout(Command::new("launchctl").args(["limit", "maxfiles"]))?;
     stdout.lines().find_map(|line| {
         let mut parts = line.split_whitespace();
         if parts.next()? != "maxfiles" {
@@ -46,72 +54,32 @@ fn parse_launchctl_maxfiles_limit(stdout: &str) -> Option<LaunchdMaxfilesLimit> 
         }
         let soft = parse_fd_limit_value(parts.next()?)?;
         let hard = parse_fd_limit_value(parts.next()?)?;
-        Some(LaunchdMaxfilesLimit { soft, hard })
+        Some((soft, hard))
     })
 }
 
-fn read_launchctl_maxfiles_limit() -> Option<LaunchdMaxfilesLimit> {
-    let output = std::process::Command::new("launchctl")
-        .args(["limit", "maxfiles"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_launchctl_maxfiles_limit(&String::from_utf8_lossy(&output.stdout))
-}
-
-fn launchagent_plist_path(label: &str) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(
-        PathBuf::from(home)
-            .join("Library")
-            .join("LaunchAgents")
-            .join(format!("{label}.plist")),
-    )
-}
-
 fn launchagent_plist_nofile_limit(label: &str) -> Option<u64> {
-    let plist_path = launchagent_plist_path(label)?;
-    let output = std::process::Command::new("/usr/libexec/PlistBuddy")
-        .arg("-c")
-        .arg("Print :SoftResourceLimits:NumberOfFiles")
-        .arg(&plist_path)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&output.stdout)
-        .trim()
-        .parse::<u64>()
-        .ok()
-}
-
-fn lsof_fd_column_counts_against_rlimit(fd: &str) -> bool {
-    fd.chars()
-        .next()
-        .map(|first| first.is_ascii_digit())
-        .unwrap_or(false)
+    let plist_path = PathBuf::from(std::env::var_os("HOME")?)
+        .join("Library/LaunchAgents")
+        .join(format!("{label}.plist"));
+    command_stdout(
+        Command::new("/usr/libexec/PlistBuddy")
+            .args(["-c", "Print :SoftResourceLimits:NumberOfFiles"])
+            .arg(plist_path),
+    )?
+    .trim()
+    .parse()
+    .ok()
 }
 
 fn open_file_count_for_pid(pid: u32) -> Option<u64> {
-    let output = std::process::Command::new("lsof")
-        .args(["-nP", "-p", &pid.to_string()])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
+    let stdout = command_stdout(Command::new("lsof").args(["-nP", "-p", &pid.to_string()]))?;
     Some(
-        String::from_utf8_lossy(&output.stdout)
+        stdout
             .lines()
             .skip(1)
-            .filter(|line| {
-                line.split_whitespace()
-                    .nth(3)
-                    .is_some_and(lsof_fd_column_counts_against_rlimit)
-            })
+            .filter_map(|line| line.split_whitespace().nth(3))
+            .filter(|fd| fd.starts_with(|c: char| c.is_ascii_digit()))
             .count() as u64,
     )
 }
@@ -124,31 +92,9 @@ fn fd_limit_display(limit: FdLimitValue) -> String {
     }
 }
 
-fn fd_limit_evidence(limit: FdLimitValue) -> Value {
-    match limit {
-        FdLimitValue::Finite(value) => json!(value),
-        FdLimitValue::Unlimited => json!("unlimited"),
-        FdLimitValue::Unknown => json!("unknown"),
-    }
-}
-
-fn sample_usage_percent(sample: &FdUsageSample) -> Option<u64> {
-    match sample.soft_limit {
-        FdLimitValue::Finite(limit) => Some(fd_usage_percent(sample.open_files, limit)),
-        FdLimitValue::Unlimited | FdLimitValue::Unknown => None,
-    }
-}
-
-fn sample_is_near_limit(sample: &FdUsageSample) -> bool {
-    match sample.soft_limit {
-        FdLimitValue::Finite(limit) => fd_usage_near_limit(sample.open_files, limit),
-        FdLimitValue::Unlimited | FdLimitValue::Unknown => false,
-    }
-}
-
 fn fd_sample_detail(sample: &FdUsageSample) -> String {
     let limit = fd_limit_display(sample.soft_limit);
-    match sample_usage_percent(sample) {
+    match sample.usage_percent {
         Some(percent) => format!(
             "{} pid {} uses {}/{} open files ({}%, source={})",
             sample.process, sample.pid, sample.open_files, limit, percent, sample.limit_source
@@ -160,62 +106,16 @@ fn fd_sample_detail(sample: &FdUsageSample) -> String {
     }
 }
 
-fn file_descriptor_evidence(
-    launchd_limit: Option<LaunchdMaxfilesLimit>,
-    launchd_job_loaded: bool,
-    plist_nofile_limit: Option<u64>,
-    samples: &[FdUsageSample],
-) -> Value {
-    let sample_evidence: Vec<Value> = samples
-        .iter()
-        .map(|sample| {
-            json!({
-                "process": sample.process,
-                "pid": sample.pid,
-                "open_files": sample.open_files,
-                "soft_limit": fd_limit_evidence(sample.soft_limit),
-                "limit_source": sample.limit_source,
-                "usage_percent": sample_usage_percent(sample),
-            })
-        })
-        .collect();
-
-    json!({
-        "launchctl_maxfiles_soft": launchd_limit
-            .map(|limit| fd_limit_evidence(limit.soft))
-            .unwrap_or_else(|| json!("unknown")),
-        "launchctl_maxfiles_hard": launchd_limit
-            .map(|limit| fd_limit_evidence(limit.hard))
-            .unwrap_or_else(|| json!("unknown")),
-        "launchd_job_loaded": launchd_job_loaded,
-        "plist_soft_number_of_files": plist_nofile_limit,
-        "warn_percent": FD_HEADROOM_WARN_PERCENT,
-        "warn_remaining": FD_HEADROOM_WARN_REMAINING,
-        "samples": sample_evidence,
-    })
-}
-
 pub(super) fn check_file_descriptor_headroom() -> Check {
     let label = dcserver::current_dcserver_launchd_label();
     let launchd_limit = read_launchctl_maxfiles_limit();
     let launchd_job_loaded = dcserver::is_launchd_job_loaded(&label);
     let plist_nofile_limit = launchagent_plist_nofile_limit(&label);
-    let launchd_soft_limit = launchd_limit
-        .map(|limit| limit.soft)
-        .unwrap_or(FdLimitValue::Unknown);
-    let dcserver_soft_limit = if launchd_job_loaded {
-        plist_nofile_limit
-            .map(FdLimitValue::Finite)
-            .unwrap_or(launchd_soft_limit)
-    } else {
-        launchd_soft_limit
+    let (soft, hard) = launchd_limit.unwrap_or((FdLimitValue::Unknown, FdLimitValue::Unknown));
+    let (soft_limit, limit_source) = match (launchd_job_loaded, plist_nofile_limit) {
+        (true, Some(limit)) => (FdLimitValue::Finite(limit), "launchd_plist"),
+        _ => (soft, "launchctl_maxfiles"),
     };
-    let resolved_limit_source = if launchd_job_loaded && plist_nofile_limit.is_some() {
-        "launchd_plist"
-    } else {
-        "launchctl_maxfiles"
-    };
-
     let mut samples = Vec::new();
     for pid in dcserver::dcserver_instance_pids() {
         if let Some(open_files) = open_file_count_for_pid(pid) {
@@ -223,24 +123,29 @@ pub(super) fn check_file_descriptor_headroom() -> Check {
                 process: "dcserver",
                 pid,
                 open_files,
-                soft_limit: dcserver_soft_limit,
-                limit_source: resolved_limit_source,
+                soft_limit,
+                limit_source,
+                usage_percent: match soft_limit {
+                    FdLimitValue::Finite(limit) => Some(fd_usage_percent(open_files, limit)),
+                    _ => None,
+                },
             });
         }
     }
-    let evidence = file_descriptor_evidence(
-        launchd_limit,
-        launchd_job_loaded,
-        plist_nofile_limit,
-        &samples,
-    );
-
     let tmpl = CheckTemplate::new(
         "file_descriptor_headroom",
         CheckGroup::Core,
         "File Descriptor Headroom",
     )
-    .with_evidence(evidence);
+    .with_evidence(json!({
+        "launchctl_maxfiles_soft": soft,
+        "launchctl_maxfiles_hard": hard,
+        "launchd_job_loaded": launchd_job_loaded,
+        "plist_soft_number_of_files": plist_nofile_limit,
+        "warn_percent": FD_HEADROOM_WARN_PERCENT,
+        "warn_remaining": FD_HEADROOM_WARN_REMAINING,
+        "samples": samples,
+    }));
 
     if launchd_limit.is_none() {
         return tmpl
@@ -252,16 +157,16 @@ pub(super) fn check_file_descriptor_headroom() -> Check {
             .with_next_steps(vec!["launchctl limit maxfiles".to_string()]);
     }
 
-    let pressured: Vec<&FdUsageSample> = samples
+    let pressured: Vec<_> = samples
         .iter()
-        .filter(|sample| sample_is_near_limit(sample))
+        .filter(|sample| match soft_limit {
+            FdLimitValue::Finite(limit) => fd_usage_near_limit(sample.open_files, limit),
+            _ => false,
+        })
+        .map(fd_sample_detail)
         .collect();
     if !pressured.is_empty() {
-        let detail = pressured
-            .iter()
-            .map(|sample| fd_sample_detail(sample))
-            .collect::<Vec<_>>()
-            .join("; ");
+        let detail = pressured.join("; ");
         return tmpl
             .warn(
                 detail.clone(),
@@ -282,17 +187,12 @@ pub(super) fn check_file_descriptor_headroom() -> Check {
             ]);
     }
 
-    let detail = if samples.is_empty() {
-        format!(
+    let detail = match samples.iter().max_by_key(|sample| sample.usage_percent) {
+        Some(sample) => fd_sample_detail(sample),
+        None => format!(
             "launchctl maxfiles soft={}, no dcserver process samples",
-            fd_limit_display(launchd_soft_limit)
-        )
-    } else {
-        let max_sample = samples
-            .iter()
-            .max_by_key(|sample| sample_usage_percent(sample).unwrap_or(0))
-            .expect("samples is not empty");
-        fd_sample_detail(max_sample)
+            fd_limit_display(soft)
+        ),
     };
 
     tmpl.ok(detail)

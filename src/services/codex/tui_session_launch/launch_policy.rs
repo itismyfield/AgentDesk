@@ -2,14 +2,12 @@ use super::*;
 use crate::services::session_host::session_temp_path;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn codex_tui_option_args_for_test(options: &CodexLaunchOptions) -> Vec<String> {
-    codex_tui_option_args(options)
-}
-
+pub use self::{
+    codex_tui_option_args as codex_tui_option_args_for_test,
+    prepare_codex_hosted_launch as prepare_codex_hosted_launch_for_test,
+};
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn resolve_codex_binary_for_test() -> crate::services::platform::BinaryResolution {
-    resolve_codex_binary()
-}
+pub use crate::services::codex::resolve_codex_binary as resolve_codex_binary_for_test;
 
 pub fn codex_tui_option_args(options: &CodexLaunchOptions) -> Vec<String> {
     let mut args = Vec::new();
@@ -108,21 +106,34 @@ fn validate_hosted_launch_args(
 }
 
 #[cfg(unix)]
-fn validate_hosted_resume_argv(args: &[String], session: &str) -> Result<(), String> {
-    let mut arguments = args.iter();
-    let mut command = false;
-    let mut selector = None;
+fn next_launch_arg<'a>(
+    arguments: &mut std::slice::Iter<'a, String>,
+    context: &str,
+) -> Result<Option<&'a str>, String> {
     while let Some(arg) = arguments.next() {
         match arg.as_str() {
             "-c" | "--config" | "-m" | "--model" | "--sandbox" | "-C" | "--cd" | "--add-dir"
             | "--profile" | "--enable" | "--disable" => {
                 if arguments.next().is_none() {
-                    return Err("codex hosted resume: option value is missing".into());
+                    return Err(format!("codex hosted {context}: option value is missing"));
                 }
             }
             "--no-daemon"
             | "--dangerously-bypass-hook-trust"
             | "--dangerously-bypass-approvals-and-sandbox" => {}
+            value => return Ok(Some(value)),
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(unix)]
+fn validate_hosted_resume_argv(args: &[String], session: &str) -> Result<(), String> {
+    let mut arguments = args.iter();
+    let mut command = false;
+    let mut selector = None;
+    while let Some(arg) = next_launch_arg(&mut arguments, "resume")? {
+        match arg {
             "resume" if !command => command = true,
             value if !value.starts_with('-') && command && selector.is_none() => {
                 selector = Some(value);
@@ -134,17 +145,6 @@ fn validate_hosted_resume_argv(args: &[String], session: &str) -> Result<(), Str
         return Err("codex hosted resume: rendered session selector differs".into());
     }
     Ok(())
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn prepare_codex_hosted_launch_for_test(
-    prepared: &PreparedIncarnation,
-    launchable: &CodexHostedLaunchable,
-    launch_options: &CodexLaunchOptions,
-    auth_overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
-    home: &std::path::Path,
-) -> Result<crate::services::hosted_launch::HostedLaunchCommand, String> {
-    prepare_codex_hosted_launch(prepared, launchable, launch_options, auth_overlay, home)
 }
 
 #[cfg(unix)]
@@ -201,27 +201,9 @@ pub fn validate_hosted_fresh_argv(
     resume: Option<&str>,
     args: &[String],
 ) -> Result<(), String> {
-    let mut arguments = args.iter();
-    let mut command = None;
-    while let Some(arg) = arguments.next() {
-        match arg.as_str() {
-            "-c" | "--config" | "-m" | "--model" | "--sandbox" | "-C" | "--cd" | "--add-dir"
-            | "--profile" | "--enable" | "--disable" => {
-                if arguments.next().is_none() {
-                    return Err("codex hosted launch: option value is missing".into());
-                }
-            }
-            "--no-daemon"
-            | "--dangerously-bypass-hook-trust"
-            | "--dangerously-bypass-approvals-and-sandbox" => {}
-            value if value.starts_with('-') => {
-                return Err("codex hosted launch: unknown fresh option".into());
-            }
-            value => {
-                command = Some(value);
-                break;
-            }
-        }
+    let command = next_launch_arg(&mut args.iter(), "launch")?;
+    if command.is_some_and(|arg| arg.starts_with('-')) {
+        return Err("codex hosted launch: unknown fresh option".into());
     }
     if mode != "fresh" || resume.is_some() || command == Some("resume") {
         return Err(

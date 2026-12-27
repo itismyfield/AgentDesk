@@ -122,3 +122,5 @@ settlement change only through their actor. Adapters call the `pub(super)` or
 
 The high-risk recovery lane tests this boundary indirectly
 (`docs/high-risk-recovery-lane.md`).
+
+<!-- doc-path-refs: removed recovery_engine/herdr_reader.rs -->

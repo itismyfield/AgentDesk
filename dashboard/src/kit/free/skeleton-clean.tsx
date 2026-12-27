@@ -1,31 +1,14 @@
 "use client";
 // Adapted from affectUI (https://github.com/flohoeller/affectui @ e610c3ba), MIT License, Copyright (c) 2026 Florian Höller (adfects). See LICENSE.affectui.
-// Changes: aui- class prefix; coarse-pointer targets at least 44px; max-width containment for phone, tablet and desktop.
 
 import type { ComponentPropsWithRef, CSSProperties } from "react";
-
-/*
- * Skeleton – a single self-contained file, clean style.
- * Skeleton: a gray shape that stands in for text, an avatar or a button while the data loads; a soft sheen sweeps
- * across it, every skeleton in step. Give it the size of what it replaces – with `line` it sits in a box one text line
- * tall, so a row keeps its height when the words land. Loading: wraps the skeletons of one area, tells screen readers
- * it is busy and fades them in a beat late, so a fast load never flashes them.
- * The styles are injected below, so no extra files are needed.
- */
 
 type Length = number | string;
 
 export type SkeletonProps = Omit<ComponentPropsWithRef<"span">, "children"> & {
-  /** px or any CSS length */
   width?: Length;
-  /** The shape's own height – px or any CSS length */
   height?: Length;
-  /** Corner radius – px, "50%" for a circle */
   radius?: Length;
-  /**
-   * Sits the shape in a box as tall as the text line it replaces (true = 1lh, or a length), centered in it –
-   * a 10px bar in a 20px line, so the row is exactly as tall as it will be with text
-   */
   line?: boolean | Length;
 };
 
@@ -40,7 +23,6 @@ export function Skeleton({ width = "100%", height = 12, radius, line, className,
   );
   return (
     <>
-      {/* React 19 hoists this into <head> once, no matter how many skeletons render */}
       <style href="ui-skeleton-clean" precedence="default">
         {css}
       </style>
@@ -61,14 +43,9 @@ export function Skeleton({ width = "100%", height = 12, radius, line, className,
 }
 
 export type LoadingProps = Omit<ComponentPropsWithRef<"div">, "role"> & {
-  /** What loads, for screen readers – "Loading runs" */
   label?: string;
 };
 
-/**
- * Wraps the skeletons that stand in for one area: role="status" with aria-busy, and a fade-in after 150ms.
- * Give it the real layout's class, so the grid or list is the same one the data fills.
- */
 export function Loading({ label = "Loading", className, children, ...rest }: LoadingProps) {
   return (
     <div {...rest} className={["aui-skeleton-clean-loading", className].filter(Boolean).join(" ")} role="status" aria-busy="true" aria-label={label}>
@@ -81,7 +58,6 @@ export function Loading({ label = "Loading", className, children, ...rest }: Loa
 }
 
 const css = /* css */ `
-/* Colors and motion as variables – override them on .aui-skeleton-clean (see Theming in the docs) */
 .aui-skeleton-clean {
   --ui-sklc-fill: rgba(0, 0, 0, 0.06);
   --ui-sklc-sheen: rgba(255, 255, 255, 0.7);
@@ -97,7 +73,6 @@ const css = /* css */ `
   border-radius: var(--aui-radius-sm, 6px);
   background: var(--ui-sklc-fill);
 }
-/* The sheen: every skeleton sweeps at the same time, so a whole list breathes as one */
 .aui-skeleton-clean::after {
   content: "";
   position: absolute;
@@ -108,10 +83,8 @@ const css = /* css */ `
 }
 @keyframes aui-skeleton-clean-sweep { 60%, 100% { translate: 100% 0; } }
 
-/* line: a box one text line tall, the shape centered in it */
 .aui-skeleton-clean__line { display: flex; align-items: center; min-width: 0; max-width: 100%; }
 
-/* The wrapper fades in a beat late – a load under 150ms never shows the skeletons at all */
 .aui-skeleton-clean-loading { --ui-sklc-delay: 150ms; animation: aui-skeleton-clean-in 300ms ease var(--ui-sklc-delay) both; }
 @keyframes aui-skeleton-clean-in { from { opacity: 0; } }
 
@@ -119,13 +92,11 @@ const css = /* css */ `
   .aui-skeleton-clean::after { display: none; }
 }
 
-/* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */
 :where(.dark, [data-theme="dark"]) .aui-skeleton-clean {
   --ui-sklc-fill: rgba(255, 255, 255, 0.09);
   --ui-sklc-sheen: rgba(255, 255, 255, 0.06);
 }
 
-/* Kit: keep the component inside its slot and grow touch targets. */
 .aui-skeleton-clean { max-width: 100%; min-width: 0; }
 @media (pointer: coarse) {
   .aui-skeleton-clean:where(button, a[href], input, select, textarea, [role="button"], [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="checkbox"], [role="radio"], [role="switch"], [role="slider"], [role="link"], [role="treeitem"]),

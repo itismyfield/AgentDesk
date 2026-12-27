@@ -64,7 +64,6 @@ fn assert_worker_reaped(pid_path: &Path) {
                 .next()
                 .unwrap();
             // SAFETY: PID belongs to this fixture; a null status pointer is allowed.
-            // Reap only after recording the failed /proc oracle.
             unsafe {
                 libc::waitpid(pid as i32, std::ptr::null_mut(), libc::WNOHANG);
             }

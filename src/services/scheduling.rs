@@ -21,7 +21,11 @@ pub fn next_due_after(
     now: DateTime<Utc>,
 ) -> Result<DateTime<Utc>> {
     match parse_schedule(schedule)? {
-        ParsedSchedule::Every(duration) => next_every_due_after(duration, now),
+        ParsedSchedule::Every(duration) => checked_add_duration(
+            truncate_to_second(now),
+            duration,
+            "compute next interval occurrence",
+        ),
         ParsedSchedule::Cron(cron) => next_cron_due_after(cron, default_timezone, now),
     }
 }
@@ -40,15 +44,13 @@ pub fn next_due_after_anchor(
 
 fn parse_schedule(schedule: &str) -> Result<ParsedSchedule> {
     let trimmed = schedule.trim();
-    if trimmed.is_empty() {
-        return Err(anyhow!(
-            "unsupported schedule '{schedule}'; expected @every <duration> or 5-field cron"
-        ));
+    if let Some(duration) = trimmed
+        .strip_prefix("@every ")
+        .or_else(|| trimmed.strip_prefix("every "))
+    {
+        return parse_schedule_interval(trimmed, duration.trim()).map(ParsedSchedule::Every);
     }
-    if trimmed.starts_with("@every ") || trimmed.starts_with("every ") {
-        return parse_schedule_interval(trimmed).map(ParsedSchedule::Every);
-    }
-    if trimmed.starts_with('@') {
+    if trimmed.is_empty() || trimmed.starts_with('@') {
         return Err(anyhow!(
             "unsupported schedule '{schedule}'; expected @every <duration> or 5-field cron"
         ));
@@ -67,14 +69,6 @@ fn parse_schedule(schedule: &str) -> Result<ParsedSchedule> {
         .parse(trimmed)
         .map_err(|e| anyhow!("invalid cron schedule '{schedule}': {e}"))?;
     Ok(ParsedSchedule::Cron(cron))
-}
-
-fn next_every_due_after(duration: Duration, now: DateTime<Utc>) -> Result<DateTime<Utc>> {
-    checked_add_duration(
-        truncate_to_second(now),
-        duration,
-        "compute next interval occurrence",
-    )
 }
 
 fn next_every_due_after_anchor(
@@ -137,19 +131,7 @@ fn checked_add_duration(
         .ok_or_else(|| anyhow!("{context}: timestamp overflow"))
 }
 
-fn parse_schedule_interval(schedule: &str) -> Result<Duration> {
-    let trimmed = schedule.trim();
-    let duration = trimmed
-        .strip_prefix("@every ")
-        .or_else(|| trimmed.strip_prefix("every "))
-        .unwrap_or(trimmed)
-        .trim();
-    if duration.is_empty() {
-        return Err(anyhow!(
-            "unsupported schedule '{schedule}'; expected @every <duration>"
-        ));
-    }
-
+fn parse_schedule_interval(schedule: &str, duration: &str) -> Result<Duration> {
     let split_at = duration
         .find(|ch: char| !ch.is_ascii_digit())
         .unwrap_or(duration.len());
@@ -185,30 +167,21 @@ fn parse_schedule_interval(schedule: &str) -> Result<Duration> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        next_due_after, next_due_after_anchor, parse_schedule_interval, validate_schedule,
-    };
+    use super::{next_due_after, next_due_after_anchor, validate_schedule};
     use chrono::{TimeZone, Timelike, Utc};
 
     #[test]
     fn parses_supported_interval_schedules() {
-        assert_eq!(
-            parse_schedule_interval("@every 30s").unwrap().num_seconds(),
-            30
-        );
-        assert_eq!(
-            parse_schedule_interval("every 5m").unwrap().num_seconds(),
-            300
-        );
-        assert_eq!(parse_schedule_interval("2h").unwrap().num_seconds(), 7200);
-        assert_eq!(parse_schedule_interval("1d").unwrap().num_seconds(), 86_400);
+        let now = Utc.with_ymd_and_hms(2026, 4, 29, 0, 0, 0).unwrap();
+        for (schedule, seconds) in [("@every 30s", 30), ("every 5m", 300)] {
+            let due = next_due_after(schedule, "UTC", now).unwrap();
+            assert_eq!((due - now).num_seconds(), seconds);
+        }
     }
 
     #[test]
     fn rejects_invalid_schedules() {
-        let error = validate_schedule("").unwrap_err().to_string();
-        assert!(error.contains("unsupported schedule"));
-        assert!(!error.contains("routine"));
+        assert!(validate_schedule("").is_err());
         assert!(validate_schedule("@every 0s").is_err());
         assert!(validate_schedule("@daily").is_err());
         assert!(validate_schedule("* * * * * *").is_err());

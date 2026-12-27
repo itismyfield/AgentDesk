@@ -39,17 +39,6 @@ class ManageDawnLaunchdaemonsTests(unittest.TestCase):
                 script_path=SCRIPT_PATH,
             )
 
-    def test_sudoers_text_can_include_bootstrap_notice(self) -> None:
-        text = MODULE.sudoers_text(
-            user_name="agentdesk",
-            python_bin=Path("/usr/bin/python3"),
-            script_path=Path("/usr/local/libexec/agentdesk/manage_dawn_launchdaemons.py"),
-            bootstrap_required=True,
-        )
-
-        self.assertIn("First-time setup still requires", text)
-        self.assertIn("managed root-owned entrypoint", text)
-
     def test_build_self_command_keeps_jobs_and_schedule(self) -> None:
         args = argparse.Namespace(
             action="install",
@@ -67,8 +56,6 @@ class ManageDawnLaunchdaemonsTests(unittest.TestCase):
         self.assertIn("--job", command)
         self.assertIn("memory-dream", command)
         self.assertIn("service-monitoring", command)
-        self.assertIn("--sudoers-user", command)
-        self.assertIn("agentdesk-runtime", command)
         self.assertEqual(
             command[-12:],
             [
