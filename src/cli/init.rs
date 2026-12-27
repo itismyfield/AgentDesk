@@ -1,4 +1,5 @@
 use crate::services::onboarding::{init, steps};
+use serde_json::Value;
 #[cfg(target_os = "macos")]
 use std::fmt::Write as FmtWrite;
 use std::fs;
@@ -6,11 +7,12 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::args::{EmitLaunchdPlistArgs, finish, reject_input};
 #[cfg(target_os = "macos")]
-use super::{args::LaunchdPlistFlavorArg, dcserver};
+use super::args::LaunchdPlistFlavorArg;
+use super::args::{EmitLaunchdPlistArgs, finish, reject_input};
+use super::dcserver;
 
-fn read_input(path: &Path) -> Option<serde_json::Value> {
+fn read_input(path: &Path) -> Option<Value> {
     let stream: Box<dyn Read> = if path == Path::new("-") {
         Box::new(io::stdin())
     } else {
@@ -43,24 +45,44 @@ pub(super) fn onboarding(path: Option<&Path>) -> ! {
     };
     let result = runtime.block_on(steps::run(input));
     let (reply, start) = result.unwrap_or_else(|reply| finish(reply));
-    let running = || {
-        let base = crate::config::runtime_config().server.local_base_url();
-        super::client::get_json_at(&base, "/api/health").is_ok()
-    };
-    if !running() {
-        let wait = |action| finish(steps::waiting("start", action));
+    let base = crate::config::runtime_config().server.local_base_url();
+    let get = |path: &str| super::client::get_json_at(&base, path).ok();
+    let result = ensure_started(start, get, dcserver::dcserver_process_running, activate);
+    finish(result.err().unwrap_or((0, reply)))
+}
+
+fn ensure_started(
+    start: bool,
+    get: impl Fn(&str) -> Option<Value>,
+    active: impl FnOnce() -> bool,
+    activate: impl FnOnce(bool) -> bool,
+) -> Result<(), steps::Reply> {
+    let running = || get("/api/health").is_some();
+    let changed = get("/api/onboarding/status").is_some_and(|s| s["bot_restart_required"] == true);
+    if changed || !running() {
+        let wait = |action| Err(steps::waiting("start", action));
         if !start {
-            wait("Approve service registration with start=true or run agentdesk dcserver")
+            return wait("Approve service registration with start=true or run agentdesk dcserver");
         }
-        if !super::dcserver::dcserver_process_running() && register().is_err() {
+        let active = active();
+        if (changed || !active) && !activate(active) {
             let action = "Check the service and binary, then run agentdesk onboarding again";
-            finish(steps::failed("start", action))
+            return Err(steps::failed("start", action));
         }
         if !running() {
-            wait("Check startup with agentdesk doctor and rerun agentdesk onboarding")
+            return wait("Check startup with agentdesk doctor and rerun agentdesk onboarding");
         }
     }
-    finish((0, reply))
+    Ok(())
+}
+
+fn activate(restart: bool) -> bool {
+    if !restart {
+        return register().is_ok();
+    }
+    dcserver::kickstart_launchd_job(&dcserver::current_dcserver_launchd_label())
+        || dcserver::restart_systemd_service()
+        || dcserver::restart_windows_service()
 }
 
 fn register() -> Result<(), String> {
@@ -352,33 +374,101 @@ mod tests {
     use crate::services::onboarding::{fixture as init, init::OnboardingAgentKind};
     use std::collections::BTreeMap;
 
+    #[test]
+    fn start_after_saving_bots_restarts_only_the_outdated_service() {
+        use crate::config::{Config, TestRuntimeRootGuard};
+        use crate::server::routes::{AppState, onboarding::status};
+        let root = TestRuntimeRootGuard::new();
+        let path = root.path().join("setup.yaml");
+        let _config = root.set_value("AGENTDESK_CONFIG", path.to_str().unwrap());
+        let mut saved = Config::default();
+        saved.discord.upsert_provider_bot(false, "sample", "codex");
+        crate::config::save_to_path(&path, &saved).unwrap();
+        let mut previous = saved.clone();
+        previous
+            .discord
+            .upsert_provider_bot(false, "previous", "codex");
+        for (boot, needs_restart) in [(saved, false), (Config::default(), true), (previous, true)] {
+            let state = AppState {
+                config: boot.into(),
+                pg_pool: None,
+                broadcast_tx: crate::eventbus::new_broadcast(),
+                batch_buffer: Default::default(),
+                health_registry: None,
+                cluster_instance_id: None,
+            };
+            let (_, axum::Json(status)) =
+                futures::executor::block_on(status(axum::extract::State(state))).unwrap();
+            let online = std::cell::Cell::new(false);
+            let get = |path: &str| match path {
+                "/api/onboarding/status" => Some(serde_json::json!(status)),
+                "/api/health" => online.get().then_some(serde_json::json!({"ok": true})),
+                _ => None,
+            };
+            let activate = |restart: bool| {
+                assert!(restart);
+                online.set(true);
+                true
+            };
+            let waiting = ensure_started(false, get, || true, activate).unwrap_err();
+            assert_eq!((waiting.0, online.get()), (3, false));
+            let result = ensure_started(true, get, || true, activate);
+            assert_eq!(
+                (result.err().map(|r| r.0), online.get()),
+                (if needs_restart { None } else { Some(3) }, needs_restart)
+            );
+        }
+        let starting = ensure_started(true, |_| None, || true, |_| panic!("still starting"));
+        assert_eq!(starting.unwrap_err().0, 3);
+    }
+
     #[cfg(unix)]
     #[test]
     fn repeat_start_without_root_recognizes_only_the_default_service() {
         use crate::config::{TestEnvVarGuard, runtime_root};
-        use std::os::unix::fs::PermissionsExt;
-
+        use crate::test_support::wait::{WAIT_CAP, join_within};
+        use std::os::unix::{fs::PermissionsExt, process::CommandExt};
         let bin = tempfile::tempdir().unwrap();
         let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let _unset = TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_ROOT_DIR");
-        let _service = TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "SERVICE_ROOT",
-            &runtime_root().unwrap(),
-        );
-        for (name, body) in [
-            ("pgrep", "echo 41; echo 42"),
-            (
-                "ps",
-                r#"suffix=; [ "$5" = 42 ] && suffix=-other
-echo "agentdesk dcserver AGENTDESK_ROOT_DIR=$SERVICE_ROOT$suffix PATH=/bin""#,
-            ),
-        ] {
-            let path = bin.path().join(name);
-            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = runtime_root().unwrap();
+        fs::write(bin.path().join("dcserver"), "read input\n").unwrap();
+        let mut children = ["", "/", "-other", " copy", " OTHER=value"].map(|suffix| {
+            Command::new("/bin/sh")
+                .arg0("agentdesk")
+                .arg("dcserver")
+                .current_dir(bin.path())
+                .env_clear()
+                .env("AGENTDESK_ROOT_DIR", format!("{}{suffix}", root.display()))
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        });
+        let ids = children.each_ref().map(|child| child.id());
+        let mut script = String::from("#!/bin/sh\n");
+        for pid in ids {
+            script.push_str(&format!("echo {pid}\n"));
         }
+        let path = bin.path().join("pgrep");
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
         let _path = TestEnvVarGuard::prepend_path_after_shared_test_env_lock(bin.path());
-        assert_eq!(crate::cli::dcserver::dcserver_instance_pids(), [41]);
+        let found = crate::cli::dcserver::dcserver_instance_pids();
+        let _explicit = TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            &root.join(""),
+        );
+        let explicit = crate::cli::dcserver::dcserver_instance_pids();
+        join_within(
+            std::thread::spawn(move || {
+                for child in &mut children {
+                    child.wait().unwrap();
+                }
+            }),
+            WAIT_CAP,
+        );
+        assert_eq!(found, ids[..2]);
+        assert_eq!(explicit, ids[..2]);
     }
 
     fn write_test_config(root: &Path, token: &str, provider: &str, reconfigure: bool) -> PathBuf {
