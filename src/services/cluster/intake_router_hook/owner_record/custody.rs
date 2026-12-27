@@ -41,8 +41,8 @@ pub struct StageRequest<'a> {
 pub(crate) async fn stage_with_plan(
     pool: &PgPool,
     payload: &InsertPendingPayload,
-    observed: &snapshot::Shared,
-) -> Result<(i64, Option<plan::Plan>), sqlx::Error> {
+    observed: &super::snapshot::Shared,
+) -> Result<(i64, Option<super::plan::Plan>), sqlx::Error> {
     let request = StageRequest {
         payload,
         home_revision: observed.raw_revision,
@@ -60,8 +60,8 @@ pub async fn stage(pool: &PgPool, request: StageRequest<'_>) -> Result<i64, sqlx
 async fn stage_inner(
     pool: &PgPool,
     request: StageRequest<'_>,
-    observed: Option<&snapshot::Shared>,
-) -> Result<(i64, Option<plan::Plan>), sqlx::Error> {
+    observed: Option<&super::snapshot::Shared>,
+) -> Result<(i64, Option<super::plan::Plan>), sqlx::Error> {
     let p = request.payload;
     let id = OwnerIdentity::new(&p.provider, &p.channel_id);
     if request.grace_seconds < 0 {
@@ -132,7 +132,7 @@ async fn stage_inner(
         RETURNING NOT EXISTS(SELECT 1 FROM intake_outbox h WHERE h.provider=d.provider AND h.channel_id=d.channel_id AND h.routing_state='held' AND h.id<d.id)")
         .bind(outbox_id).bind(receipt.id).bind(revision).bind(request.wait_generation).bind(request.grace_seconds).fetch_one(&mut *tx).await?;
     let plan = if let Some(observed) = observed {
-        let saved = plan::save_on_tx(&mut tx, &id, outbox_id, observed)
+        let saved = super::plan::save_on_tx(&mut tx, &id, outbox_id, observed)
             .await?
             .ok_or_else(|| invalid("input changed during staging"))?;
         first.then_some(saved)
@@ -304,7 +304,7 @@ async fn retire_open_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
     target: &str,
-    plan: Option<&plan::Plan>,
+    plan: Option<&super::plan::Plan>,
 ) -> Result<(), sqlx::Error> {
     #[derive(sqlx::FromRow)]
     struct Retiring {
