@@ -1309,7 +1309,7 @@ async fn core_claude_compact_holds_followup_and_setting_retirement_until_its_out
             let host = super::super::hosted_run::of(&before).unwrap();
             rig.swallows();
             assert_eq!(
-                block_in_place(|| host.compact(true, &logical, &|| true)),
+                block_in_place(|| host.compact(true, &logical, &|| Some(true))),
                 Outcome::Sent
             );
             rig.answers();
@@ -1353,7 +1353,7 @@ fn compact_reobserves_the_execution_under_the_composer_lock_before_sending() {
         reads.set(reads.get() + 1);
         HostStatusObservation::Silent
     };
-    let current = || reads.get() < 2;
+    let current = || (reads.get() < 2).then_some(true);
     let ready = || reads.get() < 2;
     let result = submit(
         "fake-compact-recheck",

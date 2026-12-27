@@ -256,3 +256,33 @@ it("isolates task scopes and falls back to original lines for damaged or incompa
   }
   expect(calls.every((call) => call.startsWith("GET "))).toBe(true);
 });
+
+it("orders all unfinished tasks before paging and restores the status list after filtering", async () => {
+  const waiting = { reason: "decision", text: "승인 대기", decision_request_id: null };
+  items = [
+    ...Array.from({ length: 30 }, (_, i) => task(String(i))),
+    { ...task("match-later"), priority: "2", waiting },
+    { ...task("match-old"), priority: "1", updated_at: "2026-12-18T00:00:00Z" },
+    { ...task("match-new"), priority: "1" },
+    { ...task("match-next"), priority: "0'", waiting },
+    { ...task("match-done"), priority: "0", board_stage: "$done" },
+    { ...task("match-now"), priority: "0", updated_at: "2026-12-17T00:00:00Z" },
+  ];
+  await show();
+  const rows = () => buttons().flatMap((b) => b.dataset.taskId ? [b.dataset.taskId] : []);
+  const original = rows();
+  expect(original).not.toContain("match-now");
+  await click("우선순위순");
+  const ordered = ["match-now", "match-next", "match-new", "match-old", "match-later"];
+  expect(rows().slice(0, 6)).toEqual([...ordered, "0"]);
+  const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+  await input(search, "match");
+  expect(rows()).toEqual(ordered);
+  await click("확인 필요2");
+  expect(rows()).toEqual(["match-next", "match-later"]);
+  expect(container.textContent).toContain("승인 대기");
+  await click("확인 필요2");
+  await input(search, "");
+  await click("우선순위순");
+  expect(rows()).toEqual(original);
+});

@@ -1,0 +1,24 @@
+export type VoiceStage = 'negotiation' | 'receive' | 'send' | 'reconnect'
+export type PlaybackEnd = 'finished' | 'interrupted' | 'failed'
+
+export interface VoiceFrame {
+  generation: number
+  userId: string
+  pcm16: Buffer
+}
+
+export type VoiceEvent =
+  | (VoiceFrame & { type: 'frame' })
+  | ({ generation: number } & (
+      | { type: 'joined' | 'left' }
+      | { type: 'reconnecting'; attempt: number }
+      | { type: 'speechEnd' | 'sent'; userId: string }
+      | { type: 'playbackStopped'; userId: string; reason: PlaybackEnd }
+      | { type: 'error'; stage: VoiceStage; fatal: boolean }
+    ))
+
+export interface VoiceCall {
+  play(frame: VoiceFrame): boolean
+  stopPlayback(): void
+  leave(): void
+}
