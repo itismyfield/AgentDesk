@@ -3,9 +3,9 @@
 mod http_force_tests;
 
 #[cfg(unix)]
-#[path = "herdr_terminate_exit_tests.rs"]
+#[path = "session_termination_exit_tests.rs"]
 mod exit_tests;
 
 #[cfg(unix)]
-#[path = "herdr_terminate_route_tests.rs"]
+#[path = "session_termination_route_tests.rs"]
 mod route_tests;

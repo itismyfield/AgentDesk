@@ -15,9 +15,9 @@ use serde_json::Value;
 use super::response_window::{budget_millis, may_publish, respond_by};
 use super::{
     FAILURE_MARKER_WORKER_ENV, HookRelayFailureMarker, HookRelayFailureMarkerWriteRequest,
-    NON_WAIT_RELAY_WORKER_ENV, failure_marker_dir, marker_component,
-    relay_hook_event_response_with_request_timeout, relay_hook_event_with_request,
-    transport_retry::RelayFailure, write_hook_relay_failure_marker,
+    NON_WAIT_RELAY_WORKER_ENV, OrderedHookRelayRequest, OrderedHookRelayResponseTarget,
+    failure_marker_dir, marker_component, post_hook_event, transport_retry::RelayFailure,
+    write_hook_relay_failure_marker,
 };
 use crate::services::claude_tui::hook_server::relay_receipts::{DELIVERY_TTL, LEDGER_RETENTION};
 
@@ -38,28 +38,6 @@ const RELAY_RECOVERY_REPROBE: Duration = Duration::from_millis(250);
 const MAX_ACTIVE_QUEUE_FILES: usize = 4096;
 const MAX_QUARANTINE_FILES: usize = 256;
 const MAX_ORPHAN_RESPONSE_FILES: usize = 1024;
-
-#[derive(Debug, Serialize, Deserialize)]
-struct OrderedHookRelayRequest {
-    request_id: String,
-    published_at: DateTime<Utc>,
-    delivery_deadline: DateTime<Utc>,
-    endpoint: String,
-    provider: String,
-    event: String,
-    session_id: String,
-    payload: Value,
-    #[serde(default)]
-    binding: Option<HookBindingEnvelope>,
-    marker_dir: PathBuf,
-    response: Option<OrderedHookRelayResponseTarget>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct OrderedHookRelayResponseTarget {
-    path: PathBuf,
-    timeout_millis: u64,
-}
 
 #[derive(Debug, Serialize, Deserialize)]
 struct OrderedHookRelayResponse {
@@ -202,18 +180,9 @@ fn sync_atomic_stage(
 }
 
 fn queue_request_paths(queue_dir: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut paths = std::fs::read_dir(queue_dir)
-        .map_err(|err| format!("read hook relay queue {}: {err}", queue_dir.display()))?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.ends_with(".request.json"))
-        })
-        .collect::<Vec<_>>();
-    paths.sort();
-    Ok(paths)
+    let entries = std::fs::read_dir(queue_dir)
+        .map_err(|err| format!("read hook relay queue {}: {err}", queue_dir.display()))?;
+    Ok(sorted_paths(entries, ".request.json"))
 }
 
 fn queue_ingress_paths(queue_dir: &Path) -> Result<Vec<PathBuf>, String> {
@@ -228,17 +197,21 @@ fn queue_ingress_paths(queue_dir: &Path) -> Result<Vec<PathBuf>, String> {
             ));
         }
     };
+    Ok(sorted_paths(entries, ".ingress.json"))
+}
+
+fn sorted_paths(entries: std::fs::ReadDir, suffix: &str) -> Vec<PathBuf> {
     let mut paths = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.ends_with(".ingress.json"))
+                .is_some_and(|name| name.ends_with(suffix))
         })
         .collect::<Vec<_>>();
     paths.sort();
-    Ok(paths)
+    paths
 }
 
 fn sequence_from_embedded_filename(path: &Path) -> Option<u64> {
@@ -423,18 +396,14 @@ pub(super) fn enqueue_ordered_hook_relay_request_with_binding(
     let delivery_deadline = published_at
         + chrono::Duration::from_std(DELIVERY_TTL)
             .map_err(|err| format!("convert hook relay delivery TTL: {err}"))?;
-    let response = respond_until
-        .map(|until| {
-            Ok::<_, String>(OrderedHookRelayResponseTarget {
-                path: queue_dir.join("responses").join(format!(
-                    "{}-{}.response.json",
-                    request_id,
-                    uuid::Uuid::new_v4().simple(),
-                )),
-                timeout_millis: budget_millis(until),
-            })
-        })
-        .transpose()?;
+    let response = respond_until.map(|until| OrderedHookRelayResponseTarget {
+        path: queue_dir.join("responses").join(format!(
+            "{}-{}.response.json",
+            request_id,
+            uuid::Uuid::new_v4().simple(),
+        )),
+        timeout_millis: budget_millis(until),
+    });
     let response_path = response.as_ref().map(|response| response.path.clone());
     let request = OrderedHookRelayRequest {
         request_id: request_id.clone(),
@@ -591,7 +560,6 @@ fn run_ordered_hook_relay_worker(request: OrderedHookRelayWorkerRequest) -> Resu
     let Some(worker_lock) = lock_relay_queue_file(&queue_dir.join("worker.lock"), true)? else {
         return Ok(());
     };
-    let mut worker_lock = Some(worker_lock);
     let mut backoff = super::too_early::Backoff::default();
     let mut windows = super::too_early::CallerWindows::default();
     loop {
@@ -601,7 +569,7 @@ fn run_ordered_hook_relay_worker(request: OrderedHookRelayWorkerRequest) -> Resu
             std::thread::sleep(RELAY_QUEUE_IDLE_GRACE);
             promote_ordered_hook_relay_ingress(&queue_dir)?;
             if queue_request_paths(&queue_dir)?.is_empty() {
-                drop(worker_lock.take());
+                drop(worker_lock);
                 return Ok(());
             }
             continue;
@@ -719,30 +687,30 @@ fn process_ordered_hook_relay_request(
         let _ = record_request_failure(&request, &error);
         return Ok(OrderedHookRelayProcessOutcome::Quarantine(error));
     }
-    let respond_by =
-        (request.response.as_ref()).map(|r| respond_by(request.published_at, r.timeout_millis));
-    if let Some(response) =
-        (request.response.as_ref()).filter(|_| may_publish(respond_by, Utc::now()))
-    {
-        let result = relay_hook_event_response_with_request_timeout(
-            &request.endpoint,
-            &request.provider,
-            &request.event,
-            &request.session_id,
-            request.payload.clone(),
-            &request.request_id,
-            request.published_at,
-            request.delivery_deadline,
-            respond_by,
-            request.binding.as_ref(),
-            super::RELAY_TIMEOUT,
-        );
-        let pin_mismatch = match result {
-            Err(RelayFailure::Status(425)) => return Ok(OrderedHookRelayProcessOutcome::TooEarly),
-            Err(RelayFailure::Status(409)) => true,
-            _ => false,
-        };
-        let result = result.map_err(|error| error.to_string());
+    let respond_by = request
+        .response
+        .as_ref()
+        .map(|r| respond_by(request.published_at, r.timeout_millis));
+    let response = request
+        .response
+        .as_ref()
+        .filter(|_| may_publish(respond_by, Utc::now()));
+    let timeout = if response.is_some() {
+        super::RELAY_TIMEOUT
+    } else {
+        super::worker_relay_timeout()
+    };
+    let result = post_hook_event(&request, respond_by, timeout);
+    if matches!(result, Err(RelayFailure::Status(425))) {
+        return Ok(OrderedHookRelayProcessOutcome::TooEarly);
+    }
+    if let Some(response) = response {
+        let pin_mismatch = matches!(result, Err(RelayFailure::Status(409)));
+        let result = result.map_err(|error| error.to_string()).and_then(|reply| {
+            reply
+                .into_json()
+                .map_err(|error| format!("parse hook receiver response: {error}"))
+        });
         let encoded = serde_json::to_vec(&OrderedHookRelayResponse { result })
             .map_err(|err| format!("serialize ordered hook relay response: {err}"))?;
         if may_publish(respond_by, Utc::now()) {
@@ -757,20 +725,8 @@ fn process_ordered_hook_relay_request(
         }
         return Ok(OrderedHookRelayProcessOutcome::Completed);
     }
-    match relay_hook_event_with_request(
-        &request.endpoint,
-        &request.provider,
-        &request.event,
-        &request.session_id,
-        request.payload.clone(),
-        &request.request_id,
-        request.published_at,
-        request.delivery_deadline,
-        respond_by,
-        request.binding.as_ref(),
-    ) {
-        Ok(()) => Ok(OrderedHookRelayProcessOutcome::Completed),
-        Err(RelayFailure::Status(425)) => Ok(OrderedHookRelayProcessOutcome::TooEarly),
+    match result {
+        Ok(_) => Ok(OrderedHookRelayProcessOutcome::Completed),
         Err(error) => {
             if super::transport_retry::retries(&request.provider, &request.event, &error) {
                 return Ok(OrderedHookRelayProcessOutcome::Retry);
@@ -1278,7 +1234,6 @@ mod tests {
                     "claude",
                     event,
                     event,
-                    "relay",
                     &mut &b"{}"[..],
                     &mut stdout,
                     &mut stderr,

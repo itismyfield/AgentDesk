@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axum::{
     Json, Router,
@@ -15,9 +15,6 @@ use axum::{
 
 use super::host_allowlist::HostAllowlist;
 use crate::config::{BrowserGuardMode, Config};
-
-const WARN_INTERVAL: Duration = Duration::from_secs(60);
-const MAX_WARN_KEYS: usize = 1024;
 
 pub(crate) const RAW_JSON_ROUTES: &[&str] = &[
     "/api/agents/{}/turn/deliver",
@@ -133,23 +130,6 @@ impl BrowserGuard {
         None
     }
 
-    fn should_warn(&self, key: String, now: Instant) -> bool {
-        let Ok(mut last_warned) = self.last_warned.lock() else {
-            return true;
-        };
-        if last_warned
-            .get(&key)
-            .is_some_and(|at| now.duration_since(*at) < WARN_INTERVAL)
-        {
-            return false;
-        }
-        if last_warned.len() >= MAX_WARN_KEYS {
-            last_warned.clear();
-        }
-        last_warned.insert(key, now);
-        true
-    }
-
     fn report(&self, violation: Violation, req: &Request, peer: IpAddr) {
         let total = self.flagged_total.fetch_add(1, Ordering::Relaxed) + 1;
         let headers = req.headers();
@@ -162,7 +142,7 @@ impl BrowserGuard {
             req.method(),
             super::redact_hook_path(req.uri().path())
         );
-        if !self.should_warn(key, Instant::now()) {
+        if !super::should_warn(&self.last_warned, key) {
             return;
         }
         tracing::warn!(

@@ -11,12 +11,19 @@ fn overflow_events<'a>(queue_exit_events: &[&'a QueueExitEvent]) -> Vec<&'a Queu
         .collect()
 }
 
-pub(super) fn record_queue_overflow_dead_letters(
+const OVERFLOW_NOTICE: &str = "⏏ **큐에서 제거됨** — 대기열 용량을 초과해 이 메시지를 처리하지 못했습니다. 처리가 필요하면 대기열이 줄어든 뒤 다시 보내 주세요.";
+
+pub(super) fn handle_queue_overflow(
     shared: &SharedData,
     channel_id: ChannelId,
     queue_exit_events: &[&QueueExitEvent],
 ) {
-    for event in overflow_events(queue_exit_events) {
+    let events = overflow_events(queue_exit_events);
+    let overflow = events.len();
+    if overflow == 0 {
+        return;
+    }
+    for event in events {
         let intervention = &event.intervention;
         crate::db::relay_dead_letter::record_detached(
             shared.pg_pool.as_ref(),
@@ -30,19 +37,6 @@ pub(super) fn record_queue_overflow_dead_letters(
                     .to_string(),
             },
         );
-    }
-}
-
-const OVERFLOW_NOTICE: &str = "⏏ **큐에서 제거됨** — 대기열 용량을 초과해 이 메시지를 처리하지 못했습니다. 처리가 필요하면 대기열이 줄어든 뒤 다시 보내 주세요.";
-
-pub(super) fn maybe_notify_queue_overflow(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    queue_exit_events: &[&QueueExitEvent],
-) {
-    let overflow = overflow_events(queue_exit_events).len();
-    if overflow == 0 {
-        return;
     }
     let Some(pool) = shared.pg_pool.clone() else {
         return;

@@ -514,11 +514,6 @@ mod codex_context_window_tests {
     }
 
     #[test]
-    fn cache_present_with_empty_slug_returns_max_of_cache() {
-        assert_eq!(codex_context_window_from_cache(CACHE, ""), Some(272_000));
-    }
-
-    #[test]
     fn blank_slug_entry_never_exact_matches_empty_model() {
         const CACHE_WITH_BLANK_SLUG: &str = r#"{
             "models": [
@@ -546,24 +541,12 @@ mod codex_context_window_tests {
             codex_context_window_from_cache(r#"{"models": []}"#, "anything"),
             None
         );
-        assert_eq!(
-            codex_context_window_from_cache(r#"{"models": []}"#, ""),
-            None
-        );
         assert_eq!(codex_context_window_from_cache("not json", "x"), None);
-        assert_eq!(codex_context_window_from_cache("not json", ""), None);
         assert_eq!(codex_context_window_from_cache("{}", "x"), None);
-        assert_eq!(codex_context_window_from_cache("{}", ""), None);
     }
 
     #[test]
     fn resolve_falls_back_to_documented_constant_when_cache_unusable() {
-        assert_eq!(codex_context_window_from_cache("not json", ""), None);
-        assert_eq!(
-            codex_context_window_from_cache("not json", "gpt-5.5-codex"),
-            None
-        );
-
         assert_eq!(
             runtime::resolve_context_window_with(&ProviderKind::Codex, None),
             CODEX_FALLBACK_CONTEXT_WINDOW

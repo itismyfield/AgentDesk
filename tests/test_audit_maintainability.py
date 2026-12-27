@@ -2285,8 +2285,10 @@ def external_program_sites(path: Path):
 def external_program_catalog() -> set[str]:
     catalog = (REPO_ROOT / "src/services/onboarding/dependencies.rs").read_text(encoding="utf-8")
     names = set(re.findall(r'\bentry\(\s*"([^"\n]+)"', catalog))
-    for names_in_group in re.findall(r'\b(?:Engines|Other)\(\s*"([^"\n]+)"\s*,?\s*\)', catalog):
+    for names_in_group in re.findall(r'\bOther\(\s*"([^"\n]+)"\s*,?\s*\)', catalog):
         names.update(names_in_group.split())
+    registry = (REPO_ROOT / "src/services/session_host/registry.rs").read_text(encoding="utf-8")
+    names.update(re.findall(r'\bcore_binary\(\s*"([^"\n]+)"', registry))
     return names
 
 

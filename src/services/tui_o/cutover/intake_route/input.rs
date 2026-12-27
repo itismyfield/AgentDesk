@@ -3,10 +3,6 @@ use crate::services::tui_o::writer::host;
 
 const FRESH_REFUSAL: &str = "O writer refused fresh input";
 
-fn fresh_input_refused(detail: &str) -> bool {
-    detail.starts_with(FRESH_REFUSAL)
-}
-
 pub async fn for_input_placement(provider: &str, channel: u64) -> IntakeRoute {
     classify_input_placement(provider, channel)
         .await
@@ -65,7 +61,7 @@ pub fn transient_placement(
 }
 
 pub fn check_hold(provider: &str, channel: u64, detail: &str) -> Result<(), &'static str> {
-    if fresh_input_refused(detail) {
+    if detail.starts_with(FRESH_REFUSAL) {
         return Err("fresh_input_refused");
     }
     let seen = super::Observed::now(provider, channel);
@@ -120,14 +116,13 @@ async fn input_route(
         return claude_missing_route(provider, channel, super::route(provider, channel)).await;
     }
     let provider = provider.to_owned();
-    blocking_route(move || {
-        super::route_parsed_with(
-            &provider,
-            || Some(channel),
-            |provider, channel, kind| judge_at(provider, channel, kind, phase, row),
-        )
+    tokio::task::spawn_blocking(move || {
+        super::route_parsed_with(&provider, Some(channel), |provider, channel, kind| {
+            judge_at(provider, channel, kind, phase, row)
+        })
     })
     .await
+    .unwrap_or_else(observation_failed)
 }
 
 pub async fn held_input_channels(provider: &str) -> Result<Vec<String>, String> {
@@ -185,12 +180,6 @@ pub(crate) fn selected_codex_input(provider: &str, channel: u64) -> bool {
     provider.trim().eq_ignore_ascii_case("codex")
         && channel == crate::services::codex_tui::canary::CANARY_CHANNEL
         && super::super::owned_kind(channel) == Some(RuntimeHandoffKind::CodexTui)
-}
-
-async fn blocking_route(work: impl FnOnce() -> IntakeRoute + Send + 'static) -> IntakeRoute {
-    tokio::task::spawn_blocking(work)
-        .await
-        .unwrap_or_else(observation_failed)
 }
 
 fn observation_failed(error: tokio::task::JoinError) -> IntakeRoute {

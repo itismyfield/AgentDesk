@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axum::{
     Json, Router,
@@ -13,9 +13,6 @@ use axum::{
 };
 
 use crate::config::PeerFilterMode;
-
-const WARN_INTERVAL: Duration = Duration::from_secs(60);
-const MAX_WARNED_PEERS: usize = 1024;
 
 #[derive(Clone)]
 pub(super) struct PeerFilter {
@@ -39,43 +36,6 @@ impl PeerFilter {
         }
         router.layer(axum::middleware::from_fn_with_state(self, filter))
     }
-
-    fn should_warn(&self, peer: IpAddr, now: Instant) -> bool {
-        let Ok(mut last_warned) = self.last_warned.lock() else {
-            return true;
-        };
-        if last_warned
-            .get(&peer)
-            .is_some_and(|at| now.duration_since(*at) < WARN_INTERVAL)
-        {
-            return false;
-        }
-        if last_warned.len() >= MAX_WARNED_PEERS {
-            last_warned.clear();
-        }
-        last_warned.insert(peer, now);
-        true
-    }
-}
-
-enum_labels!(
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum PeerClass {
-        Loopback => "loopback",
-        Tailscale => "tailscale",
-        Outside => "outside",
-    }
-    fn as_str(self) -> &'static str
-);
-
-fn classify_peer(ip: IpAddr) -> PeerClass {
-    if ip.to_canonical().is_loopback() {
-        PeerClass::Loopback
-    } else if crate::cluster_join::is_tailnet_ip(ip) {
-        PeerClass::Tailscale
-    } else {
-        PeerClass::Outside
-    }
 }
 
 async fn filter(State(filter): State<PeerFilter>, mut req: Request, next: Next) -> Response {
@@ -87,8 +47,7 @@ async fn filter(State(filter): State<PeerFilter>, mut req: Request, next: Next) 
         return next.run(req).await;
     };
     let peer = socket.ip();
-    let class = classify_peer(peer);
-    if matches!(class, PeerClass::Loopback | PeerClass::Tailscale) {
+    if peer.to_canonical().is_loopback() || crate::cluster_join::is_tailnet_ip(peer) {
         if super::cluster_setup::matches_path(req.uri().path())
             && filter.mode == PeerFilterMode::TailnetOnly
             && !matches!(socket, SocketAddr::V6(address) if address.scope_id() != 0)
@@ -99,10 +58,10 @@ async fn filter(State(filter): State<PeerFilter>, mut req: Request, next: Next) 
         return next.run(req).await;
     }
     let total = filter.flagged_total.fetch_add(1, Ordering::Relaxed) + 1;
-    if filter.should_warn(peer, Instant::now()) {
+    if super::should_warn(&filter.last_warned, peer) {
         tracing::warn!(
             peer_ip = %peer,
-            peer_class = %class.as_str(),
+            peer_class = %"outside",
             method = %req.method(),
             path = super::redact_hook_path(req.uri().path()),
             mode = filter.mode.as_str(),
