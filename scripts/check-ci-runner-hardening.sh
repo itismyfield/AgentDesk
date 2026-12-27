@@ -757,16 +757,23 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "if" => built_gate,
     "runs_on" => "ubuntu-24.04",
     "job_timeout_minutes" => 50,
-    "job_sha256" => "736a87fc316efd089728d83054383c5067f2d0e4b3c276a9c381d7e36bb5b6eb",
+    "job_sha256" => "95bc2efbdd8136f926a92c8f388fb5684a9d7070ef40430f505415117395bbc7",
     "cargo_steps" => {
-      "Reuse archived lib test binary" => {
-        "commands" => ['python3 scripts/ci/lib-test-artifact.py prepare-nextest --source "$RUNNER_TEMP/nextest" --directory "$RUNNER_TEMP/lib-test-artifact"'],
+      "Verify archive and plan" => {
+        "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker 0 --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-0.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],
         "timeout_minutes" => 5, "env" => {"BASH_ENV" => "/dev/null"},
       },
       "PostgreSQL 15 exact owner proof" => {
-        "commands" => ["python3 scripts/run_test_lane.py --lane pg --max-summaries 4 --expected-ids scripts/ci/pg15_required_runtime_ids.txt -- env -u AGENTDESK_ROOT_DIR python3 scripts/ci/lib-test-artifact.py run --require-artifact -- cargo test -p adk-runtime --lib -- --exact db::postgres::tests::postgres_json_extract_0058_up_and_down_preserve_array_path_behavior db::postgres::tests::production_literal_sql_prepares_against_migrated_schema_pg"],
+        "commands" => [
+          "set -euo pipefail",
+          "mapfile -t ids < scripts/ci/pg15_required_runtime_ids.txt",
+          '((${#ids[@]} > 0))',
+          'for id in "${ids[@]}"; do',
+          'cargo nextest run --archive-file "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" --no-tests fail -E "binary_id(=adk-runtime) & test(=$id)"',
+          "done",
+        ],
         "timeout_minutes" => 40,
-        "env" => {"ADK_LIB_TEST_ARTIFACT" => "${{ runner.temp }}/lib-test-artifact", "BASH_ENV" => "/dev/null"},
+        "env" => {"BASH_ENV" => "/dev/null"},
       },
     },
   },

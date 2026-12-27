@@ -40,108 +40,11 @@ Selection observer required gate가 red로 만드는 observer 사망은 **프로
 **참인지**만 검사하며 관측이 충분한지는 검사하지 않는다. invocation 하한을
 제거했으므로 truthful all-zero summary도 통과한다.
 
-### PG15 exact owner proof의 판정 wrapper (#5185)
+### PG15 exact owner proof와 CI 구조 핀 (#5185)
 
-PR·main·nightly는 nextest 한 번으로 모든 lib 시험을 돌린다. `scripts/run_test_lane.py`는 PR의
-`PostgreSQL 15 exact owner proof`만 감싸며, 기대 집합은 `-p adk-runtime`용
-`scripts/ci/pg15_required_runtime_ids.txt`를 `--expected-ids`로 지정해 읽는다.
-
-이 wrapper는 **실행 건수 임계를 쓰지
-않는다.** 임계는 집합의 스칼라 요약이고, 실측된 두 회피가 모두 임계를 통과했다:
-한 모듈을 402건 축소하면 `executed=6539`, 213건 모듈을 비활성화하면
-`executed=6708`로 둘 다 floor 6500 위에 남아 **GATE_RC=0**을 반환했다.
-
-대신 wrapper는 계획된 **test id 집합**을
-실제 보고된 집합과 비교해 **양쪽 차분을 id 이름으로 출력하며** 실패한다.
-`--skip`은 wrapper와 cargo 양쪽에 선언되어야 하고 둘이 다르면 레인 실행 전에
-실패한다. `#[ignore]`는 선택 집합을 유지한 채 실행만 줄이는 우회로이므로
-원장(`ignored` 모드)에 집합으로 핀된다. libtest 요약줄이 `--max-summaries`를
-넘으면 실패하며(테스트 바이너리를 재실행하는 테스트가 자식 요약을 상속 stdout에
-쓴다), 주 요약줄은 계획된 기대 집합과 교차검증된다.
-
-libtest는 병렬 모드에서 `test <id> ... `과 판정을 **동기화되지 않은 두 번의
-write**로 내보내고, 그 stdout은 모든 테스트 스레드와 상속받은 자식 프로세스가
-공유한다. 실제 스윕에서 launchd-plist 헬퍼의 write가 이름 앞·이름과 판정 사이
-양쪽에 끼어드는 것이 관측됐다. 그래서 wrapper는 한 줄을 통째로 매치하지 않고
-`test <id> ... ` 조각을 `finditer`로 훑은 뒤 조각 사이 구간의 **맨 앞 또는 맨
-끝**에서만 판정을 인정한다(경로 중간의 `ok`는 판정이 아니다).
-
-<!-- doc-path-refs: external library/test/ -->
-한 줄에 이름이 둘 이상 미결로 남을 때의 LIFO 귀속은 **증명이 아니라 선택**이다.
-rust 1.94 `library/test/src/formatters/pretty.rs`(rust-lang/rust 저장소)는 병렬 모드에서 콘솔 스레드
-하나가 이름과 판정을 연달아 쓴다는 것만 보장하며, 그래서 **한 libtest
-프로세스는 이름을 둘 미결로 둘 수 없다**. `test A ... test B ... ok`는 부모와
-중첩 자식이 상속 stdout을 공유할 때만 나오고, 그 경우 두 가지 순서가 **바이트
-단위로 동일**하다. LIFO는 그중 하나를 답으로 고정한다.
-
-**이 wrapper가 막는 것과 막지 못하는 것.** 이전 판본은 "파서 오류가 false
-green으로 바뀌지 않는다"고 적었고, 그 전칭은 **실측으로 반증됐다**. `executed`,
-`failed`, `selected`는 모두 **스칼라**이므로 **서로 상쇄되는 두 개의 오독**은 셋을
-동시에 만족시킨다: 실패한 테스트가 외래 텍스트의 끝 `ok`를 가져가고 통과한
-테스트가 다른 외래 텍스트의 끝 `FAILED`를 가져가면 rc=0, unexpected=0, stale=0
-으로 **미등재 실패가 조용히 초록**이 된다.
-
-그래서 판정 귀속은 더 이상 개수로 판단하지 않는다. libtest는 실패한 id를
-`failures:` 블록에 스스로 나열하므로, wrapper는 그 **집합**을 파싱 집합과
-대조하고 양쪽 차분을 id로 출력한다. 집합 차분에는 상쇄가 없다. 정확히:
-
-* FAILED가 유실·날조되거나 **LIFO 선택이 틀려** 다른 id에 귀속되면 레인이 id를
-  지목하며 실패한다,
-* 요약이 실패를 보고하는데 `failures:` 블록을 복구할 수 없으면 실패한다(어느
-  id가 실패했는지 판정 자체가 불가능하므로),
-* `ignored` 오독은 원장 대비 양방향 집합 핀에 걸린다,
-* 테스트 자신의 stdout이 만들어낸 id는 `lane-extra`, 판정을 보고하지 않은 id는
-  `lane-missing`으로 실패한다.
-
-**아직 닫히지 않은 것 — 전수 5건.** 이전 판본은 아래 1·2만 적었고, 그것은 코드보다
-좁은 서술이었다.
-
-1. 통과한 두 판정끼리의 뒤바뀜. 양쪽 모두 executed·pass로 남으므로 무해하다.
-2. `failures:` 블록 자체가 인터리빙으로 오염되는 경우. 이름이 붙은 집합 차분,
-   즉 **false green이 아니라 false red**로 나타난다.
-3. **어떤 테스트든 상속 stdout에 `failures:` 한 줄만 써도** 스캐너가 블록 모드에
-   들어가고, 뒤따르는 4-스페이스 들여쓴 `a::b` 줄들이 `declared_failures`가 된다.
-   전부 초록인 런이 `declared-not-parsed`로 red가 된다. fail-closed이고 현재 이
-   레인에 그런 테스트는 없지만, 금지하는 장치도 없다.
-4. **중첩 자식 libtest**가 같은 상속 stdout에 자기 `failures:` 블록을 쓰면 그 id가
-   부모 것과 **union**된다. 자식이 부모가 선택하지도 않은 id로 실패하면 레인은
-   매니페스트에 없는 id를 지목하며 red가 된다. `--max-summaries 2`를 선언하게 만든
-   바로 그 재실행 경로이므로 가정이 아니라 **구성상 도달 가능**하다. fail-closed.
-5. 세그먼트 **시작**이 판정 단어이고 그 뒤가 **non-word 문자**인 외래 텍스트는
-   여전히 판정을 훔친다. lookahead가 `\W` 후속을 허용하므로 `ok: connect refused`는
-   `ok`로, `ignored, using default`는 `ignored`로 읽힌다 — 후자는 실제
-   `ignored, <#[ignore] 이유>`와 구분 불가하고, `drain_verdicts`의 `,` 분기가
-   바로 그 형상을 위해 있다. 즉 잔여는 `ok|FAILED|ignored`로 **끝나는** 외래
-   텍스트에 한정되지 않는다.
-
-   그 잔여에서 **빠진 것은 판정 단어 뒤가 word 문자인 경우**다. 경계가 아예 없던
-   시절 `okhttp: connect`·`FAILED_upload_error`는 판정으로 읽혔으나,
-   `VERDICT_AT_START`의 lookahead `(?=ok|FAILED|ignored|\W|$)`가 둘을 거부한다.
-
-   **`\b` 형태의 워드 경계는 여기서 유일하게 배제된 형태다**: `ok` 뒤의 `\b`는
-   다음 문자가 non-word이기를 요구하는데, 이 파서가 존재하는 이유인 병합 write
-   `okok`(개행이 유실된 연속 두 판정)은 다음 문자가 word라서 두 번째 판정이
-   유실되고 그 id가 `lane-missing`으로 레인을 red로 만든다. required context에서
-   false red는 그것이 막는 false green보다 나쁘다. 다음 판정 단어 자체를 경계로
-   인정하는 lookahead는 이 논거의 대상이 아니고, 그래서 그 형태가 적용돼 있다.
-
-   `VERDICT_AT_END`는 **의도적으로 경계를 두지 않는다**. 손실이 경계 위치에
-   달렸기 때문이다: 판정 단어 **앞**에 두면 실측된 `/var/….plist: OKok` 형상을
-   잃는다(`OKok`의 `ok` 앞 문자가 word인 `K`). **뒤**에 두면 잃지 않는다(매치가
-   이미 세그먼트 끝에서 끝난다). 선행 경계 해석에서만 손실이 성립하므로 end
-   앵커는 그대로 두고, §4h-6이 `OKok`의 판정 유지를 핀한다.
-
-   두 앵커 모두 false green 방향은 위 `failures:` 집합 대조로 좁혀져 있고,
-   그래서 이 잔여는 닫지 않고 안고 간다.
-
-2의 폐쇄 논증에는 명시되지 않은 전제가 있다: **블록 오염은 삽입 전용**이라는 것.
-블록 내용을 파싱 집합과 일치하도록 **치환**하면 rc=0이 나오지만, 인터리빙은 다른
-write 사이에 끼어드는 것이라 바이트를 **추가**할 수 있을 뿐 libtest 자신의 write를
-**대체할 수 없다**. 그 블록을 제자리에서 다시 쓸 수 있는 메커니즘이 생기면 이
-집합 대조는 더 이상 폐쇄가 아니다.
-
-이 레인의 아카이브 전사 76개(73건 실패의 poison cascade 1개 포함)를 재생했을 때
-블록 집합과 파싱 집합은 전부 일치했으므로, 이 검사의 실측 false-red 비용은 0이다.
+PR·main·nightly는 nextest로 모든 lib 시험을 돌린다. PR의 `PostgreSQL 15 exact owner proof`는
+`scripts/ci/pg15_required_runtime_ids.txt`의 id마다 `cargo nextest run --no-tests fail`을 따로 실행하므로,
+빠지거나 무시되거나 실패한 id와 빈 목록이 모두 실패로 끝난다.
 
 `scripts/check-ci-runner-hardening.sh`의 `targets`에 등재된 `rust_build`·`rust_tests`·
 `test_evidence`·`pg15_owner_proof`·`relay_authority_mutations`·`check_fast_cross_os`·
@@ -265,7 +168,7 @@ nextest worker 와 PR `pg15_owner_proof` 는 **각자의 job 에서 `Start Postg
 
 ### Serial execution
 
-- PR `pg15_owner_proof`(`PostgreSQL 15 owner proof`)는 `rust_build`와 같은 `needs`·`if`로 `postgres:15`를 띄우고, `server_version_num`이 15가 아니면 실패한다. `scripts/ci/pg15_required_runtime_ids.txt`(`-p adk-runtime`)의 시험만 `--exact`·`--test-threads=1`로 실행하며 `run_test_lane.py --expected-ids`가 누락·추가·미실행·빈 목록을 실패로 판정한다. `required_contexts`의 `Fast targeted tests (ubuntu-latest)` 판정이 `rust_tests` 필터로 이 결과도 확인한다(`docs/ci/postgres-service-image.md`).
+- PR `pg15_owner_proof`(`PostgreSQL 15 owner proof`)는 `rust_build`와 같은 `needs`·`if`로 `postgres:15`를 띄우고, `server_version_num`이 15가 아니면 실패한다. `scripts/ci/pg15_required_runtime_ids.txt`(`-p adk-runtime`)의 시험마다 `cargo nextest run --no-tests fail`을 따로 실행해 누락·미실행·빈 목록을 실패로 판정한다. `required_contexts`의 `Fast targeted tests (ubuntu-latest)` 판정이 `rust_tests` 필터로 이 결과도 확인한다(`docs/ci/postgres-service-image.md`).
 - PR infra retry는 `Rust tests (worker N)`의 인프라 장애와 모든 잡의 명시적 시간 초과를 후보로 본다. Actions 잡의 결론이 `timed_out`이거나 잡 로그에 최대 실행 시간 초과가 명시돼야 시간 초과로 판정한다. 취소 신호와 경과 시간만으로는 자동 재실행하지 않는다. 판정 잡 외에 별도 실패가 있으면 시간 초과 잡도 재실행하지 않는다. #5207에 따라 저장소 설정 오류는 장애 신호가 함께 있거나 실행 단계가 없어도 인프라 장애로 분류하지 않는다. 로그가 infra로 분류된 워커만 `classify-worker --infra-evidence`로 넘기고, 워커 아티팩트에 시험 실패·읽을 수 없는 결과가 있거나 분류되지 않은 워커·내려받기 실패·만료된 아티팩트·plan 부재가 있거나, 워커의 시험 단계 로그에 nextest 실패(`LEAK-FAIL`, `error: test run failed`, runner의 `##[error]Process completed with exit code 100.` 줄)가 있으면 아티팩트가 없어도 모든 워커의 재시도를 막는다. 최초 attempt에서만 한 번 요청하며 default branch checkout과 요청 전 stale-attempt·PR head 검사는 유지한다.
 - PR과 Main의 Linux MinGW 교차 검사 `scripts_windows`는 12분으로 제한한다. GitHub 호스팅 러너의 MinGW 패키지 캐시는 PR·Main·Nightly 모두 이미지 버전이 바뀌면 이전 Ubuntu 24.04 캐시를 복원하고 필요한 패키지만 갱신한다.
 - PR 네이티브 Windows 잡은 `check_fast_cross_os`에 45분, `check_fast_cross_os_targets`에 95분을 배정한다. `check_fast_cross_os_targets`(`Windows exact targets`)의 `Writer namespace exact Windows targets` step 예산은 `timeout-minutes: 60`이다. 값은 `check-ci-runner-hardening.sh` 가 고정한다. 2026-10-15~16 PR CI 실측 약 40회가 24~46분(p90 약 42분)이었고 45분 예산에서 #7021(2회) 등 세 건이 시간 초과로 끊겼다. p90 이 40분을 넘었으므로 step 분할을 후속으로 검토한다. 그 뒤 같은 job 이 Windows nextest list 로 `rust_test_sources.py compare --platform windows` 를 30분 예산으로 실행한다.
@@ -289,10 +192,10 @@ nextest worker 와 PR `pg15_owner_proof` 는 **각자의 job 에서 `Start Postg
 
 | 실패 형태 | identifier 패턴 | 재현 커맨드 (issue body 에 기록) | Follow-up owner label |
 | --- | --- | --- | --- |
-| Full tests 개별 케이스 red | `<mod>::<test>` (e.g. `pipeline::tests::…`) | `cargo test -p agentdesk <identifier> -- --exact --nocapture` | `agent:project-agentdesk` |
-| PG tests 개별 케이스 red | `<mod>::…_pg_…` / `postgres_…` | `cargo test -p agentdesk <identifier> -- --exact --nocapture` | `agent:project-agentdesk` |
+| Full tests 개별 케이스 red | `<mod>::<test>` (e.g. `pipeline::tests::…`) | `cargo nextest run --workspace --lib -E 'test(=<identifier>)' --no-capture` | `agent:project-agentdesk` |
+| PG tests 개별 케이스 red | `<mod>::…_pg_…` / `postgres_…` | `cargo nextest run --workspace --lib -E 'test(=<identifier>)' --no-capture` | `agent:project-agentdesk` |
 | High-risk recovery job 자체 red (로그에서 test id 추출 실패) | `job::High-risk recovery` (job 이름의 ` (main)` 접미사는 식별자에서 제거) | `_job-level failure; see failing workflow job_` | `agent:project-agentdesk` |
-| High-risk recovery 개별 시나리오 red | `<mod>::<test>` (`scripts/ci/targeted-test-selectors.txt` 의 `High-risk recovery` 선택자 일치 시험) | `cargo test -p agentdesk <identifier> -- --exact --nocapture` | `agent:project-agentdesk` |
+| High-risk recovery 개별 시나리오 red | `<mod>::<test>` (`scripts/ci/targeted-test-selectors.txt` 의 `High-risk recovery` 선택자 일치 시험) | `cargo nextest run --workspace --lib -E 'test(=<identifier>)' --no-capture` | `agent:project-agentdesk` |
 | 인프라 종료(job-level, test id 추출 실패 + SIGTERM/signal 15/exit 143/cancel, **real-failure 신호 없음**) | 2회까지 flaky skip, 같은 job 3회 연속이면 `infra::job::<name>` | `_job-level failure; see failing workflow job_` (승격 시) | `agent:project-agentdesk` (승격 시) |
 | Job-level red + 공유 술어 `scripts/ci/real-failure-predicate.sh` 의 real-failure 신호 — SIGTERM 노이즈 혼재 여부 무관 | `job::<name>` | `_job-level failure; see failing workflow job_` | `agent:project-agentdesk` |
 

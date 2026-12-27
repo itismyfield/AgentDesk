@@ -31,33 +31,12 @@ pub struct RuntimeSettingsConfig {
     pub dispatch_rate_limit_gate_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_rate_limit_gate_danger_pct: Option<u8>,
-    #[serde(rename = "herdr_cancel_enabled", skip_serializing)]
-    pub retired_cancel: Option<bool>,
-    #[serde(rename = "herdr_terminate_enabled", skip_serializing)]
-    pub retired_terminate: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_cancel_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_terminate_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub reset_overrides_on_restart: bool,
-}
-
-pub(super) fn read<'de, D: serde::Deserializer<'de>>(
-    input: D,
-) -> Result<RuntimeSettingsConfig, D::Error> {
-    let mut r = RuntimeSettingsConfig::deserialize(input)?;
-    let veto = |old: &mut Option<bool>| {
-        if old.is_some() {
-            warn_retired();
-        }
-        old.take().filter(|enabled| !enabled)
-    };
-    r.session_cancel_enabled = r.session_cancel_enabled.or(veto(&mut r.retired_cancel));
-    r.session_terminate_enabled = r
-        .session_terminate_enabled
-        .or(veto(&mut r.retired_terminate));
-    Ok(r)
 }
 
 impl RuntimeSettingsConfig {

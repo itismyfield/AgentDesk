@@ -23,7 +23,6 @@ fn owner(path: std::path::PathBuf) -> Owner {
 }
 #[test]
 fn first_failure_retries_and_second_retains() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let temp = queue_dir();
     let mut owner = owner(temp.path().join("q.json"));
     let (front, n) = claim(&mut owner);
