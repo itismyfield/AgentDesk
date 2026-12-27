@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use notify::{EventKind, PollWatcher, RecursiveMode, Watcher};
 
 use crate::config::Config;
-use crate::config::reload_classes::{BootWriterReader, ReloadClass};
+use crate::config::reload_classes::ReloadClass;
+use crate::config::runtime_settings::BootWriterReader;
 
 #[cfg(test)]
 #[path = "config/readers_live_reload_tests.rs"]

@@ -563,9 +563,9 @@ pub fn install(config: &Config) -> Result<()> {
     Ok(())
 }
 
-pub fn writer_boot() -> Option<crate::config::reload_classes::BootWriter> {
+pub fn writer_boot() -> Option<crate::config::runtime_settings::BootWriter> {
     let boot = boot()?;
-    Some(crate::config::reload_classes::BootWriter {
+    Some(crate::config::runtime_settings::BootWriter {
         selected: boot.selected(),
         dormant: boot.dormant_channels(),
         late_adopt: boot.late_adopt_capable(),

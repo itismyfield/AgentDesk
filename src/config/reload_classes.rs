@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use super::Config;
+use super::{Config, runtime_settings::BootWriterReader};
 
 enum_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,15 +13,6 @@ enum_labels!(
     }
     pub fn as_str(self) -> &'static str
 );
-
-#[derive(Clone, Copy)]
-pub struct BootWriter {
-    pub selected: &'static std::collections::BTreeSet<u64>,
-    pub dormant: &'static std::collections::BTreeSet<u64>,
-    pub late_adopt: bool,
-}
-
-pub type BootWriterReader = fn() -> Option<BootWriter>;
 
 #[derive(Clone, Copy)]
 pub enum Detect {

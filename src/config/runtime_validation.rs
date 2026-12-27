@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 
 use anyhow::{Result, ensure};
 
-use crate::domain::agent_handoff::RuntimeHandoffKind;
+use crate::domain::runtime_handoff::RuntimeHandoffKind;
 
 use super::runtime_settings::Site;
 use super::{AgentChannelConfig, Config, RuntimeMode, TuiOConfig};
@@ -45,25 +45,24 @@ pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
             }
         }
     }
-    Ok(())
+    config.decision_gate.validate()?;
+    validate_writer(config)?.validate_remote_agents(config)
 }
 
 pub fn tui_o_of(config: &Config) -> &TuiOConfig {
     TuiOConfig::or_default(config.tui_o.as_ref())
 }
 
-pub(crate) fn configured_channels(config: &Config) -> BTreeSet<u64> {
-    let writer = &tui_o_of(config).writer;
-    if !writer.all_tui() {
-        return writer.channels.clone();
+impl Config {
+    pub(crate) fn configured_channels(&self) -> BTreeSet<u64> {
+        let writer = &tui_o_of(self).writer;
+        if !writer.all_tui() {
+            return writer.channels.clone();
+        }
+        selected_kinds(self, false)
+            .map(|kinds| kinds.into_keys().collect())
+            .unwrap_or_default()
     }
-    selected_kinds(config, false)
-        .map(|kinds| kinds.into_keys().collect())
-        .unwrap_or_default()
-}
-
-pub(crate) fn configured_dormant_channels(config: &Config) -> BTreeSet<u64> {
-    tui_o_of(config).writer.dormant_channels.clone()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -297,7 +296,7 @@ pub(crate) struct ValidatedWriter {
 pub(crate) fn validate_writer(config: &Config) -> Result<ValidatedWriter> {
     let kinds = selected_kinds(config, true)?;
     let all_selected: BTreeSet<u64> = kinds.keys().copied().collect();
-    let dormant_channels = configured_dormant_channels(config);
+    let dormant_channels = tui_o_of(config).writer.dormant_channels.clone();
     ensure!(
         !dormant_channels.contains(&0),
         "tui_o.writer.dormant_channels rejects channel 0"

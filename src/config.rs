@@ -684,9 +684,6 @@ pub fn load_from_path(path: &Path) -> Result<Config> {
 pub fn validate_config(config: &Config) -> Result<()> {
     test_instance::environment::validate_config(config).map_err(anyhow::Error::msg)?;
     runtime_validation::validate(config)?;
-    config.decision_gate.validate()?;
-    let writer = runtime_validation::validate_writer(config)?;
-    writer.validate_remote_agents(config)?;
     config.cluster.runtime_profile.validate(&config.cluster)?;
     session_hosts::validate(config)?;
     workspaces::validate(&config.projects, &config.workspaces)?;
