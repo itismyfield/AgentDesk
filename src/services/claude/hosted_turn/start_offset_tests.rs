@@ -1,3 +1,4 @@
+use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -64,7 +65,7 @@ fn latch(path: &Path) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender
         path,
         Box::new(move || {
             observed_tx.send(()).unwrap();
-            release_rx.recv().unwrap();
+            recv_within(&release_rx, WAIT_CAP);
         }),
     );
     (observed_rx, release_tx)
@@ -72,8 +73,7 @@ fn latch(path: &Path) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender
 
 #[cfg(test)]
 fn observed(rx: std::sync::mpsc::Receiver<()>) {
-    rx.recv_timeout(std::time::Duration::from_secs(5))
-        .expect("the reader observed no eligible complete record");
+    recv_within(&rx, std::time::Duration::from_secs(5));
 }
 
 #[test]
@@ -124,7 +124,7 @@ fn a_missing_file_and_metadata_or_whole_json_without_newline_commit_no_start() {
     writer.write_all(b"\r\n").unwrap();
     writer.flush().unwrap();
     release_unterminated.send(()).unwrap();
-    let start = reader.join().unwrap().unwrap().unwrap();
+    let start = join_within(reader, WAIT_CAP).unwrap().unwrap();
     assert_eq!(start, metadata.len() as u64);
 
     let assistant = serde_json::json!({"type": "assistant", "timestamp": stamp().to_rfc3339(),
