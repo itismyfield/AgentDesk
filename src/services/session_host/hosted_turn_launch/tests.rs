@@ -2205,7 +2205,7 @@ async fn two_unstarted_claude_resumes_deliver_the_child_original_once_to_a_fresh
             || rig.turn_with(cancel, None),
         )
     };
-    for _ in 0..2 {
+    for resume in [true, true, false] {
         let cancel = Arc::new(CancelToken::new());
         let stop = cancel.clone();
         rig.core(hc).world().on_create = Some(Box::new(move |_| {
@@ -2214,7 +2214,7 @@ async fn two_unstarted_claude_resumes_deliver_the_child_original_once_to_a_fresh
         assert!(retry(cancel).is_err());
         let session = rig.record();
         let launch = execution_context("claude", &session.execution_nonce).unwrap();
-        assert_eq!(launch.expected_native_session_id.as_ref(), Some(&prior));
+        assert_eq!(launch.expected_native_session_id.unwrap() == prior, resume);
         rig.end(hc);
     }
     rig.answers();
@@ -2223,9 +2223,9 @@ async fn two_unstarted_claude_resumes_deliver_the_child_original_once_to_a_fresh
     let world = rig.core(hc).world();
     assert_eq!(
         taken(&world),
-        [(false, 1), (false, 0), (false, 0), (true, 1)]
+        [(false, 1), (false, 0), (false, 0), (false, 0), (true, 1)]
     );
-    assert_eq!(world.sessions[3].typed, [PROMPT]);
+    assert_eq!(world.sessions[4].typed, [PROMPT]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
