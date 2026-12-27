@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use super::{Activity, Observed, Outcome, Watch, observed};
+use super::{Activity, Observed, Watch, observed};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClosedBoundary {
@@ -36,11 +36,7 @@ pub(super) fn closed_boundary(
     if answer != observed(Activity::Idle, "closed") {
         return Err(NoBoundary::because(answer.reason));
     }
-    let facts = match &guard.outcome {
-        Outcome::Source { facts, .. } => facts.as_ref(),
-        Outcome::Tail(reader) => &reader.facts,
-        _ => return Err(NoBoundary::because("no_facts")),
-    };
+    let facts = guard.facts().ok_or(NoBoundary::because("no_facts"))?;
     if facts.pending_receipt() {
         return Err(NoBoundary {
             reason: "pending_receipt",
