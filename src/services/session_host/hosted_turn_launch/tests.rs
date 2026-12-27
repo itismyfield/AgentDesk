@@ -49,7 +49,9 @@ use crate::services::session_host::surface_policy::{
 use crate::services::session_host::thread_host::{
     begin_switch, end_switch, note_live, registration,
 };
-use crate::services::session_host::{session_temp_path, with_tmux_source_authority};
+use crate::services::session_host::{
+    HostStatusObservation, session_temp_path, with_tmux_source_authority,
+};
 use crate::services::tui_o::cutover::test_override::force_channels;
 use crate::services::tui_o::shadow::capture::file_identity;
 use crate::services::tui_o::store::spool::{Cursor, source_key};
@@ -1203,6 +1205,41 @@ async fn a_codex_session_that_took_no_prompt_is_replaced_unless_it_works() {
             [(false, 0), (true, 1)],
             "{kind:?}"
         );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_session_that_waits_for_sign_in_is_kept_and_its_first_prompt_arrives_once() {
+    use crate::services::claude_tui::busy_inject::Screen;
+    use crate::services::session_host::hosted_run;
+
+    for (kind, channel) in CORES.into_iter().zip(7_583_991..) {
+        let rig = Rig::start(kind, ProviderKind::Codex, channel).await;
+        rig.answers();
+        let starts = Program::of(&rig);
+        rig.core(kind).world().on_create = Some(Box::new(move |session| {
+            starts.start(session);
+            session.ask("auth", "sign in");
+        }));
+        for attempt in 0..3 {
+            assert!(rig.turn().is_err(), "{kind:?} {attempt}");
+            let world = rig.core(kind).world();
+            assert_eq!(taken(&world), [(true, 0)], "{kind:?} {attempt}");
+        }
+        let (_, mut read) = retry_probe::take().expect("the input waits for the answer");
+        let mut look = || {
+            block_in_place(|| {
+                read(|record| hosted_run::of(record).unwrap().asks_approval() == Ok(true))
+            })
+        };
+        assert_eq!(look(), Screen::Blocked, "{kind:?}");
+        rig.answers();
+        rig.core(kind).world().sessions[0].report("idle");
+        assert_eq!(look(), Screen::Ready, "{kind:?}");
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        let world = rig.core(kind).world();
+        let typed: Vec<_> = world.sessions.iter().flat_map(|it| &it.typed).collect();
+        assert_eq!(typed, [&rig.typed()], "{kind:?}");
     }
 }
 
