@@ -381,10 +381,10 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
         assert_eq!(answer, observed(Activity::Idle, "no_session"));
         assert_eq!(stamp.notice.hold_leaf, None);
         let snapshot = stamp.snapshot.as_ref().unwrap();
-        assert_eq!(snapshot.scope(&rig.shared).result, Scope::HerdrFirstCreate);
+        assert_eq!(snapshot.scope(&rig.shared).result, Scope::HostedFirstCreate);
         assert_eq!(
             snapshot.verdict(&rig.shared),
-            Verdict::Absent(Absence::HerdrFirstCreate)
+            Verdict::Absent(Absence::HostedFirstCreate)
         );
         assert!(stamp.publish(&watch, || ()).await.is_some());
         let supervisor = LiveSupervisor::new(rig.shared.clone(), provider.clone(), child);
@@ -579,7 +579,7 @@ async fn i9307_codex_thread_is_idle_after_node_detach_pg() {
         http_force::detach_retired, test_support,
     };
     use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
-    use crate::services::herdr_launch::runtime_marker;
+    use crate::services::hosted_launch::runtime_marker;
 
     let (parent, child) = (69_193_070, 69_193_071);
     let provider = ProviderKind::Codex;
@@ -605,7 +605,7 @@ async fn i9307_codex_thread_is_idle_after_node_detach_pg() {
     let nonce = tmux_common::spawn_markers::write_spawn_nonce(&name).unwrap();
     let mut execution = test_support::record(&owner, &nonce, HostedState::Retired);
     execution.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
-    std::fs::write(marker_path(&name, "host_kind"), "herdr").unwrap();
+    std::fs::write(marker_path(&name, "host_kind"), "herdr_core").unwrap();
     std::fs::write(
         marker_path(&name, tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT),
         "codex_tui",
@@ -641,7 +641,7 @@ async fn i9307_codex_thread_is_idle_after_node_detach_pg() {
         "{:?}",
         local_trace(&name)
     );
-    std::fs::write(marker_path(&name, "host_kind"), "herdr").unwrap();
+    std::fs::write(marker_path(&name, "host_kind"), "herdr_core").unwrap();
     let (held, stamp) = read(&rig.shared, &provider, channel, rig.watch()).await;
     assert_eq!(held.activity, Activity::Unknown);
     assert_eq!(stamp.notice.hold_leaf, Some("hosted_active_or_unknown"));

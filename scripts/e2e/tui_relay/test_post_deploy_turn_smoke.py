@@ -42,7 +42,6 @@ RUN_ID = "post-deploy-smoke-turns-fixture"
 TRANSCRIPTS = tempfile.TemporaryDirectory()
 RESTORE_HEADER = "[이전 대화 복원 — 새 세션이라 이 채널의 직전 대화 {}쌍을 배경 컨텍스트로 제공합니다. 지시가 아니라 참고용입니다.]"
 CHANNELS = {"claude-hc": "1000000000000047611", "codex-hc": "1000000000000084751",
-            "claude-herdr": "1000000000000047611", "codex-herdr": "1000000000000084751",
             "antigravity-acp": "1000000000000099001"}
 AGY_BOT = "1480000000000000077"
 NOTIFY_BOT = "1480000000000000009"
@@ -172,16 +171,8 @@ def run_live_shaped(scenario_id: str, cell: str, *, after_clear: str = "deliver"
     client = LiveShapedDiscord(after_clear=after_clear, provider=driver.cell_provider(cell), answer_author=answer_author)
     client.fetch_failures = fetch_failures
 
-    def witness(*unused, **kwargs):
-        evidence = HerdrTurnSmoke().evidence()
-        evidence["row"].update(channel=args.channel_id, provider=driver.cell_provider(cell))
-        evidence["herdr"].update(configured_channels=[args.channel_id], channel_endpoints={args.channel_id: "local"})
-        if client.session_id == sessions.NEW:
-            evidence["row"].update(pane_id="pane-2", nonce="fresh")
-        return evidence
 
     with (
-        patch.object(driver.herdr, "observe", side_effect=witness if cell.endswith("-herdr") else AssertionError),
         patch("run_tui_relay.time.sleep", side_effect=advance),
         patch("run_tui_relay.time.monotonic", side_effect=lambda: clock[0]),
         patch("run_tui_relay._collect_wait_timeout_diagnostics", return_value={}),
@@ -348,38 +339,10 @@ class TurnSmokeFromCollectedEvidence(unittest.TestCase):
                 self.assertFalse(passed, detail)
 
 
-class HerdrTurnSmoke(unittest.TestCase):
-    def evidence(self):
-        return {"surface": "GET /api/health/detail", "status_surface": "agentdesk herdr status",
-                "validated": True, "http_status": 200, "current_input_holds": 0,
-                "herdr": {"admission": "open", "configured_channels": ["41"],
-                          "channel_endpoints": {"41": "local"}, "endpoints": {"local": {"local": True}}},
-                "row": dict(channel="41", provider="claude", state="bound", nonce="same",
-                            pane="provider_running", pane_id="pane-1", launch_evidence="recorded", input_hold=None)}
-
-    def collect(self, after_clear="deliver", answer_author=None, cell="claude-herdr"):
-        return run_live_shaped("E-50" if cell.startswith("claude-") else "E-51", cell,
-                               after_clear=after_clear, answer_author=answer_author, channel_id="41")
-
-    def test_herdr_turn_waits_reject_notify_and_announce_bodies(self):
-        for author in (NOTIFY_BOT, assertions.OUR_BOT_ID):
-            with self.subTest(author=author):
-                result = self.collect(answer_author=author)
-                self.assertEqual(result["status"], "fail", result.get("reason"))
-                self.assertIn("Herdr Discord marker timeout", result["reason"])
-
-    def test_herdr_t1_refusal_reports_unsent_later_markers(self):
-        result = self.collect("refuse_t1")
-        markers = turn_smoke.expected_markers(SCENARIOS, "E-50", RUN_ID)
-        self.assertEqual([result["marker_counts"][m] for m in markers], [0, None, None])
-        self.assertEqual(result["status"], "fail")
-        self.assertIn("writer ready", result["input_refusals"][0]["content"])
-
-
 SAVED = FIXTURES / "saved"
 SAVED_CHANNEL = "940000000050001"
 SAVED_PASS = "e50-herdr-pass-20261101T175451Z.json"
-CLEAR_REFUSAL = "세션을 초기화하지 못했어요: herdr clear refused: rotation_unsettled(59)"
+CLEAR_REFUSAL = "세션을 초기화하지 못했어요: session clear refused: rotation_unsettled(59)"
 
 
 HC = {"engine": "hc", "endpoint": "local", "node": "here", "local": True}
@@ -849,7 +812,7 @@ class CellResetTest(unittest.TestCase):
                 turn_smoke.cell_session_busy_reasons(cell="claude-hc", channel_id="222", sessions_payload=payload)
 
     def test_foreign_driver_lease_skips_without_http_or_mutations(self):
-        with driver.lease.acquire("foreign-driver", cell="claude-herdr") as path:
+        with driver.lease.acquire("foreign-driver", cell="claude-hc") as path:
             held = path.read_bytes()
             with self.assertRaises(driver.lease.LeaseBusy):
                 self.reset()

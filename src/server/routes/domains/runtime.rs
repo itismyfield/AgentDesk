@@ -166,7 +166,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .merge(decision_inbox_routes().with_state(dashboard.clone()))
             .merge(user_session_routes().with_state(dashboard.clone()))
             .merge(user_routes().with_state(dashboard))
-            .merge(herdr_routes()),
+            .merge(hosted_routes()),
         state.clone(),
     )
     .merge(handoff)
@@ -290,21 +290,22 @@ fn user_session_routes() -> Router<DashboardState> {
         .route_layer(from_fn(seated))
 }
 
-fn herdr_routes() -> ApiRouter {
+fn hosted_routes() -> ApiRouter {
     let routes = Router::new();
     #[cfg(unix)]
     let routes = routes
         .route(
-            "/herdr/terminate",
-            post(super::super::herdr_terminate::terminate),
+            "/hosted/terminate",
+            post(super::super::session_termination::terminate),
         )
         .route(
             "/sessions/adopt-external",
-            post(super::super::herdr_terminate::adopt).get(super::super::herdr_terminate::list),
+            post(super::super::session_termination::adopt)
+                .get(super::super::session_termination::list),
         )
         .route(
             "/sessions/adopt-external/{thread_id}",
-            delete(super::super::herdr_terminate::unbind),
+            delete(super::super::session_termination::unbind),
         );
     routes
 }
