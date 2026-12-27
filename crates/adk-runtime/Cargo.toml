@@ -36,6 +36,7 @@ chrono-tz = "0.10"
 dashmap = "6"
 dirs = "6.0.0"
 futures = "0.3"
+hashbrown = { version = "0.17", default-features = false, features = ["raw-entry"] }
 hex = "0.4"
 libc = "0.2"
 log = "0.4"

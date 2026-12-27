@@ -12,7 +12,8 @@ export type VoiceEvent =
   | ({ generation: number } & (
       | { type: 'joined' | 'left' }
       | { type: 'reconnecting'; attempt: number }
-      | { type: 'speechEnd' | 'sent'; userId: string }
+      | { type: 'speechStart' | 'speechEnd' | 'sent'; userId: string }
+      | { type: 'playbackProgress'; userId: string; acceptedBytes: number }
       | { type: 'playbackStopped'; userId: string; reason: PlaybackEnd }
       | { type: 'error'; stage: VoiceStage; fatal: boolean }
     ))
