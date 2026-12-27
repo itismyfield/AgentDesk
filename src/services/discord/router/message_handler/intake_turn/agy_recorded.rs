@@ -2572,6 +2572,8 @@ mod tests {
                     failed
                 })
                 .await;
+                let (_, wait) = shared.restart.queue_release_waits.remove(&channel).unwrap();
+                wait.abort();
                 assert_eq!(
                     owned_inputs(shared, channel).await,
                     [front.get(), behind.get()]
