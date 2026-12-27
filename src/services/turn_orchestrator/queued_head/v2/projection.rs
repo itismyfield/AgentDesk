@@ -137,7 +137,6 @@ impl ChannelMailboxState {
         front.map(|front| front.message_id) == message.map(|message| message.get())
     }
 
-    #[cfg(unix)]
     pub(crate) fn v2_front(&self) -> Option<FrontState> {
         self.queued_head.v2.as_ref()?.front_state()
     }

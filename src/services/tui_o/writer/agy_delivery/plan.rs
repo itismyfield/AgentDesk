@@ -80,7 +80,7 @@ impl State {
 }
 
 impl Plan {
-    #[cfg(all(unix, any(test, feature = "test-support")))]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn sealed_answer_for_test(
         root: &std::path::Path,
         lease: super::TurnLease,
