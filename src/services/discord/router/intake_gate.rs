@@ -1,21 +1,17 @@
-use super::super::queue_reactions;
 use super::super::*;
 use super::intake_queue_transaction::{
-    IntakeQueueCommitOptions, IntakeQueueCommitOutcome, IntakeQueueCommitSource,
-    IntakeQueuePendingReactionPolicy, SoftInterventionCommitRequest,
-    commit_soft_intervention_transaction,
+    IntakeQueueCommitSource, commit_soft_intervention_transaction,
 };
 use crate::logging::intake_stage::{self, Span};
 
 pub(super) mod busy_inject;
-mod busy_queue;
 mod component_events;
 #[cfg(all(test, unix))]
 mod decision_guard_tests;
 mod gate;
 #[cfg(all(test, unix))]
 mod live_entry_tests;
-mod queue_effects;
+pub(super) mod queue_effects;
 mod remote_agent;
 mod reply_context;
 
@@ -28,31 +24,8 @@ use super::super::session_runtime::scope_intake_reads;
 use gate::{
     should_admit_turn_message, should_start_attachment_only_turn, strip_leading_bot_mention,
 };
-use queue_effects::IntakeGateQueueEffects;
 pub(in crate::services::discord) use reply_context::build_reply_context;
 pub(in crate::services::discord::router) use reply_context::thread_starter_context;
-
-async fn report_queue_save_failure(
-    ctx: &serenity::Context,
-    data: &Data,
-    commit: &IntakeQueueCommitOutcome,
-) -> Result<(), Error> {
-    if !commit.failed() {
-        return Ok(());
-    }
-    rate_limit_wait(&data.shared, commit.channel_id).await;
-    let _ = crate::services::discord::http::send_channel_message(
-        &ctx.http,
-        commit.channel_id,
-        "⚠️ 메시지 큐 저장 중 오류가 감지되어 접수 표시를 생략했어.",
-    )
-    .await;
-    Err(format!(
-        "message queue save failed in channel {} for message {}",
-        commit.channel_id, commit.message_id
-    )
-    .into())
-}
 
 async fn append_pending_uploads(
     shared: &std::sync::Arc<SharedData>,
@@ -462,7 +435,6 @@ pub(in crate::services::discord) async fn handle_event(
             } else {
                 IntakePromptOrigin::from_discord_message(new_message)
             };
-            let preserve_on_cancel = false;
             if gate::left_for_remote_writer(data, channel_id.get()) {
                 return Ok(());
             }
@@ -474,40 +446,39 @@ pub(in crate::services::discord) async fn handle_event(
                 shared: &data.shared,
                 token: &data.token,
             };
-            let attachments = super::message_handler::describe_attachments(new_message);
-            let mut attachment_local_permit = None;
-            let mut admitted_attachment_submission = None;
-            if !attachments.is_empty() {
-                let has_reply_boundary = new_message.message_reference.is_some();
-                let reply_context = build_reply_context(&ctx.http, channel_id, new_message).await;
-                let turn_kind = crate::services::cluster::intake_turn::TurnKind::Foreground;
-                let submission = super::IntakeSubmission {
-                    provider: data.provider.clone(),
-                    request: super::IntakeRequest {
-                        intake_outbox_id: None,
-                        channel_id,
-                        user_msg_id: new_message.id,
-                        source_message_ids: Vec::new(),
-                        request_owner: user_id,
-                        request_owner_name: user_name.to_string(),
-                        user_text: text.to_string(),
-                        reply_to_user_message: false,
-                        defer_watcher_resume: false,
-                        wait_for_completion: false,
-                        merge_consecutive: false,
-                        reply_context: reply_context.clone(),
-                        has_reply_boundary,
-                        dm_hint: Some(false),
-                        turn_kind,
-                        prompt_origin,
-                        preserve_on_cancel,
-                    },
-                    origin: super::IntakeOrigin::RawAttachment,
-                    has_nonportable_uploads: false,
-                    attachments: attachments.clone(),
-                    preloaded_uploads: Vec::new(),
-                    owner: None,
-                };
+            let mut submission = super::IntakeSubmission {
+                provider: data.provider.clone(),
+                request: super::IntakeRequest {
+                    intake_outbox_id: None,
+                    channel_id,
+                    user_msg_id: new_message.id,
+                    source_message_ids: Vec::new(),
+                    request_owner: user_id,
+                    request_owner_name: user_name.to_string(),
+                    user_text: text.to_string(),
+                    reply_to_user_message: false,
+                    defer_watcher_resume: false,
+                    wait_for_completion: false,
+                    merge_consecutive: false,
+                    reply_context: None,
+                    has_reply_boundary: new_message.message_reference.is_some(),
+                    dm_hint: Some(false),
+                    turn_kind: super::TurnKind::Foreground,
+                    prompt_origin,
+                    preserve_on_cancel: false,
+                },
+                origin: super::IntakeOrigin::LiveMessage,
+                has_nonportable_uploads: false,
+                attachments: super::message_handler::describe_attachments(new_message),
+                preloaded_uploads: Vec::new(),
+                owner: None,
+            };
+            let reply_context = || build_reply_context(&ctx.http, channel_id, new_message);
+            let attachment_local_permit = if submission.attachments.is_empty() {
+                None
+            } else {
+                submission.origin = super::IntakeOrigin::RawAttachment;
+                submission.request.reply_context = reply_context().await;
                 let attachments = Span::start(message, "attachments_route");
                 let admission = super::admit_text_intake(&deps, &submission).await;
                 let placement = super::resolve_attachment_admission(admission);
@@ -516,16 +487,15 @@ pub(in crate::services::discord) async fn handle_event(
                 } else {
                     "nonlocal"
                 });
-                match placement {
-                    Ok(permit) => {
-                        attachment_local_permit = Some(permit);
-                        admitted_attachment_submission = Some(submission);
-                    }
+                let permit = match placement {
+                    Ok(permit) => permit,
                     Err(nonlocal) => {
-                        let finish = super::finish_nonlocal_attachment_admission;
-                        return finish(&deps, nonlocal, submission).await;
+                        return super::finish_nonlocal_attachment_admission(
+                            &deps, nonlocal, submission,
+                        )
+                        .await;
                     }
-                }
+                };
 
                 if deferred_attachment_unbound_check
                     && !can_route_unbound_direct_session(
@@ -545,9 +515,7 @@ pub(in crate::services::discord) async fn handle_event(
                     );
                     return Ok(());
                 }
-            }
 
-            let upload_records = if let Some(permit) = attachment_local_permit.as_ref() {
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(
                     "  [{ts}] ◀ [{user_name}] Upload: {} file(s)",
@@ -557,13 +525,10 @@ pub(in crate::services::discord) async fn handle_event(
                 let attachments = Span::start(message, "attachments");
                 let prepared = super::prepare_admitted_live_attachments(
                     &deps,
-                    permit,
+                    &permit,
                     channel_id,
                     effective_channel_id,
-                    &admitted_attachment_submission
-                        .as_ref()
-                        .expect("local attachment admission keeps its submission")
-                        .attachments,
+                    &submission.attachments,
                 )
                 .await;
                 attachments.finish(if prepared.is_ok() {
@@ -571,18 +536,18 @@ pub(in crate::services::discord) async fn handle_event(
                 } else {
                     "failed"
                 });
-                prepared?
-            } else {
-                Vec::new()
+                submission.preloaded_uploads = prepared?;
+                submission.attachments.clear();
+                submission.origin = super::IntakeOrigin::LiveMessage;
+                Some(permit)
             };
-            let mut upload_records_appended_to_session = false;
-
-            let attachment_only_turn =
-                should_start_attachment_only_turn(text, upload_records.len());
-            let text = if attachment_only_turn { "" } else { text };
-            if text.is_empty() && !attachment_only_turn {
+            let uploads = &submission.preloaded_uploads;
+            if should_start_attachment_only_turn(text, uploads.len()) {
+                submission.request.user_text.clear();
+            } else if text.is_empty() {
                 return Ok(());
             }
+            let text = submission.request.user_text.as_str();
 
             if has_monitor_auto_turn_origin {
                 let ts = chrono::Local::now().format("%H:%M:%S");
@@ -594,6 +559,7 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
 
+            let mut upload_records_appended_to_session = false;
             let cmd_text = strip_leading_bot_mention(text);
             if super::super::catch_up::handled_command::is_text_command(&cmd_text) {
                 super::super::catch_up::consumed_commands::record(
@@ -603,7 +569,7 @@ pub(in crate::services::discord) async fn handle_event(
                 )
                 .await;
                 upload_records_appended_to_session =
-                    append_pending_uploads(&data.shared, channel_id, &upload_records).await;
+                    append_pending_uploads(&data.shared, channel_id, uploads).await;
                 let command = super::message_handler::handle_text_command(
                     ctx, new_message, data, channel_id, &cmd_text,
                 );
@@ -618,27 +584,15 @@ pub(in crate::services::discord) async fn handle_event(
 
             restore.finish("checked");
 
-            let (has_reply_boundary, reply_context) =
-                if let Some(admitted) = admitted_attachment_submission.as_ref() {
-                    (
-                        admitted.request.has_reply_boundary,
-                        admitted.request.reply_context.clone(),
-                    )
-                } else {
-                    let has_reply_boundary = new_message.message_reference.is_some();
-                    let reply_context = build_reply_context(&ctx.http, channel_id, new_message).await;
-                    (has_reply_boundary, reply_context)
-                };
-            let merge_consecutive = false;
+            if attachment_local_permit.is_none() {
+                submission.request.reply_context = reply_context().await;
+            }
             let live = busy_inject::LiveText {
                 channel_id,
                 message: new_message,
-                verified_human_origin: prompt_origin.verified_human(),
                 text,
-                reply_context: reply_context.as_deref(),
-                has_reply_boundary,
-                uploads: &upload_records,
-                merge_consecutive,
+                reply_context: submission.request.reply_context.as_deref(),
+                uploads,
             };
             let actor = Span::start(message, "owner_actor");
             let adoption =
@@ -655,73 +609,27 @@ pub(in crate::services::discord) async fn handle_event(
 
             let direct = adoption == Ok(true)
                 && crate::services::tui_o::cutover::owns_output(channel_id.get());
-            if data.shared.channel_restart_recovery_pending(channel_id) {
-                let mut queue_effects = IntakeGateQueueEffects { ctx, data };
-                let commit = commit_soft_intervention_transaction(
-                    &mut queue_effects,
-                    SoftInterventionCommitRequest {
-                        source: IntakeQueueCommitSource::ReconcileGate,
-                        intervention: busy_queue::spec(&live),
-                        options: IntakeQueueCommitOptions {
-                            pending_reaction: IntakeQueuePendingReactionPolicy::Static(
-                                queue_reactions::QUEUE_RECONCILE_PENDING_REACTION,
-                            ),
-                            ..IntakeQueueCommitOptions::default()
-                        },
-                    },
-                )
-                .await;
-                report_queue_save_failure(ctx, data, &commit).await?;
-                return Ok(());
-            }
-
-            if data
-                .shared
-                .restart
-                .restart_pending
-                .load(std::sync::atomic::Ordering::Relaxed)
-                || (!direct && data.shared.restart.input_grants.stopped())
+            let restart = &data.shared.restart;
+            let source = if data.shared.channel_restart_recovery_pending(channel_id) {
+                Some(IntakeQueueCommitSource::ReconcileGate)
+            } else if restart.restart_pending.load(std::sync::atomic::Ordering::Relaxed)
+                || (!direct && restart.input_grants.stopped())
             {
-                let is_shutting_down = data
-                    .shared
-                    .restart
-                    .shutting_down
-                    .load(std::sync::atomic::Ordering::Relaxed);
-
-                let mut queue_effects = IntakeGateQueueEffects { ctx, data };
-                let commit = commit_soft_intervention_transaction(
-                    &mut queue_effects,
-                    SoftInterventionCommitRequest {
-                        source: IntakeQueueCommitSource::DrainMode,
-                        intervention: busy_queue::spec(&live),
-                        options: IntakeQueueCommitOptions::default(),
-                    },
+                Some(IntakeQueueCommitSource::DrainMode)
+            } else {
+                None
+            };
+            if let Some(source) = source {
+                let original = super::input_payload::owned_original(
+                    &submission.request,
+                    new_message.author.bot,
+                    submission.preloaded_uploads,
+                    false,
+                );
+                return commit_soft_intervention_transaction(
+                    &ctx.http, data, channel_id, original, source,
                 )
                 .await;
-
-                if !commit.accepted() {
-                    super::enqueue_loss::notify_if_lost(
-                        &ctx.http,
-                        &data.shared,
-                        (channel_id, new_message.id),
-                        &commit.mailbox_outcome,
-                        "drain_mode",
-                    )
-                    .await;
-                    return Ok(());
-                }
-                tracing::info!(
-                    channel_id = channel_id.get(),
-                    message_id = new_message.id.get(),
-                    shutting_down = is_shutting_down,
-                    global_stop = data.shared.restart.input_grants.stopped(),
-                    "restart drain retained queued input"
-                );
-
-                if is_shutting_down && commit.checkpoint_advanced() {
-                    bot_runtime::persist_last_message_checkpoints(&data.shared, &data.provider);
-                }
-                return Ok(());
             }
 
             let ts = chrono::Local::now().format("%H:%M:%S");
@@ -740,52 +648,9 @@ pub(in crate::services::discord) async fn handle_event(
                     new_message.id,
                 );
             };
-            let turn_kind = crate::services::cluster::intake_turn::TurnKind::Foreground;
-
-            let preloaded_uploads = if upload_records_appended_to_session {
-                Vec::new()
-            } else {
-                upload_records.clone()
-            };
-            let submission = if let Some(mut admitted) = admitted_attachment_submission {
-                admitted.request.user_text = text.to_string();
-                admitted.request.merge_consecutive = merge_consecutive;
-                admitted.request.reply_context = reply_context;
-                admitted.request.has_reply_boundary = has_reply_boundary;
-                admitted.request.turn_kind = turn_kind;
-                admitted.origin = super::IntakeOrigin::LiveMessage;
-                admitted.attachments.clear();
-                admitted.preloaded_uploads = preloaded_uploads;
-                admitted
-            } else {
-                super::IntakeSubmission {
-                    provider: data.provider.clone(),
-                    request: super::IntakeRequest {
-                        intake_outbox_id: None,
-                        channel_id,
-                        user_msg_id: new_message.id,
-                        source_message_ids: Vec::new(),
-                        request_owner: user_id,
-                        request_owner_name: user_name.to_string(),
-                        user_text: text.to_string(),
-                        reply_to_user_message: false,
-                        defer_watcher_resume: false,
-                        wait_for_completion: false,
-                        merge_consecutive,
-                        reply_context,
-                        has_reply_boundary,
-                        dm_hint: Some(false),
-                        turn_kind,
-                        prompt_origin,
-                        preserve_on_cancel,
-                    },
-                    origin: super::IntakeOrigin::LiveMessage,
-                    has_nonportable_uploads: false,
-                    attachments: Vec::new(),
-                    preloaded_uploads,
-                    owner: None,
-                }
-            };
+            if upload_records_appended_to_session {
+                submission.preloaded_uploads.clear();
+            }
             use tracing::Instrument as _;
             if let Some(permit) = attachment_local_permit {
                 super::finish_admitted_text_intake(&deps, permit, submission)

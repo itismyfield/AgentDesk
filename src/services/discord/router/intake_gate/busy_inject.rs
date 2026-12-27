@@ -132,12 +132,9 @@ pub(super) fn already_taken(
 pub(super) struct LiveText<'a> {
     pub(super) channel_id: ChannelId,
     pub(super) message: &'a serenity::Message,
-    pub(super) verified_human_origin: bool,
     pub(super) text: &'a str,
     pub(super) reply_context: Option<&'a str>,
-    pub(super) has_reply_boundary: bool,
     pub(super) uploads: &'a [crate::services::cluster::attachment_transfer::uploads::Upload],
-    pub(super) merge_consecutive: bool,
 }
 
 fn offerable(live: &LiveText<'_>, shared: &SharedData) -> bool {
