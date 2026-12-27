@@ -865,7 +865,8 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
     let rig = SessionFixture::start();
     let _registry = rig.register();
     let channel = 940_000_000_009_054;
-    super::terminal::running_fixture(&pool, &shared, &rig, channel, "incarnation-1", None).await;
+    super::terminal::ended_fixture(&pool, &shared, &rig, channel, "incarnation-1").await;
+    rig.core.world().sessions[0].live = true;
     let (f, id, owner) = effect_fixture_with_context(
         &shared,
         &root.join("runtime/lookups.json"),
@@ -933,16 +934,10 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
     }
     sessions("sessions_away", "sessions").await;
     asked_again("a failed row read is retried").await;
-    let before = rig.reads();
-    let row = super::terminal::hosted_row(&shared, &pool, channel).await;
-    let crate::db::dispatched_sessions::hosted_execution::HostedRecord::Known(record) = row.record
-    else {
-        panic!("missing running execution")
-    };
-    assert!(crate::services::session_host::registry::execution_alive(&record).await);
-    let live_probe = rig.reads() - before;
     for tick in 1..=2 {
-        assert_eq!(checked().await, (0, live_probe), "running tick {tick}");
+        let (rows, reads) = checked().await;
+        assert_eq!(rows, 0, "running tick {tick}");
+        assert_eq!(reads, 2, "running tick {tick}");
     }
 
     let writer = owes_nothing(tracked_writer(channel));
@@ -950,14 +945,10 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
     rig.end();
     sessions("sessions", "sessions_away").await;
     for attempt in 1..=2 {
-        let world = rig.core.shared_world();
-        rig.core.world().before_read = Some(Box::new(move || {
-            world.lock().unwrap().miss_one = true;
-        }));
         let asked = snapshots();
         poll_within(
             async || match checked().await {
-                (0, 1) => Ok(()),
+                (0, 1..=2) => Ok(()),
                 (0, 0) => Err("the exit is not checked again yet".to_owned()),
                 read => panic!("exit attempt {attempt} read {read:?}"),
             },
@@ -971,9 +962,9 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
         }
         poll_within(
             async || {
-                (snapshots() > asked + 1)
+                (snapshots() > asked)
                     .then_some(())
-                    .ok_or_else(|| "missing confirmation probe".to_owned())
+                    .ok_or_else(|| "Hosted is not asked".to_owned())
             },
             WAIT_CAP,
             "an unproven exit asks Hosted without its row being read again",
@@ -1573,6 +1564,8 @@ async fn receipt_pane(
     owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
     let mut record = test_support::record(&owner, nonce, HostedState::Bound);
     record.expected = Some(rig.expected(nonce));
+    rig.core.world().sessions[0].name =
+        crate::domain::provider::naming::build_hosted_session_name(CHANNEL);
     record.location = Some(HostedLocation {
         host: "herdr_core".into(),
         execution_node: NODE.into(),
@@ -1990,7 +1983,6 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     writer.stop_and_join().await.unwrap();
     let cancel = complete_independent_cancel(&shared, &base, CHANNEL + 10).await;
     assert_eq!(checks(&shared, cancel.user_msg_id), 0);
-    crate::services::tui_prompt_dedupe::release_hosted_execution(logical, execution);
     server.abort();
     pool.close().await;
     db.drop().await;

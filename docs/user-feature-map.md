@@ -229,3 +229,5 @@ needs_live: `true`
 - `output_binding_observed` (#8115 / #8118 / #8120; human): fresh node/session·실제 endpoint/pane·출력 binding witness가 미구현이다. E-14의 기존 thread 재부착은 대체 불가.
 - `state_busy_observed` (#8115 / #8118 / #8120; human): fresh node/session·실제 endpoint/pane·출력 binding witness가 미구현이다. E-14의 기존 thread 재부착은 대체 불가.
 - `surface_thread_observed` (#8115 / #8118 / #8120; human): fresh node/session·실제 endpoint/pane·출력 binding witness가 미구현이다. E-14의 기존 thread 재부착은 대체 불가.
+
+<!-- doc-path-refs: removed src/services/discord/commands/restart/herdr.rs src/services/discord/commands/tui_passthrough/herdr_settings.rs src/services/discord/herdr_terminate.rs src/services/discord/herdr_terminate/root_replaced.rs src/services/discord/turn_presence/activity/unbound/herdr_bound.rs src/services/dispatched_sessions/herdr_kill.rs src/services/herdr_launch.rs src/services/herdr_launch/prepared.rs src/services/session_host/herdr/pane_probe.rs -->

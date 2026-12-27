@@ -1,19 +1,12 @@
 import { z } from "zod";
-import type { RoutineRunArchive, RoutineListItem as RoutineRecord, RoutineRunRecord, RoutineMetrics, RoutineLifecycleResult } from "./generated/dashboardResponses";
-export type { RoutineRecord, RoutineRunRecord, RoutineMetrics, RoutineLifecycleResult };
+import type { RoutineRunArchive, RoutineListItem as RoutineRecord, RoutineRunRecord, RoutineLifecycleResult } from "./generated/dashboardResponses";
+export type { RoutineRecord, RoutineRunRecord, RoutineLifecycleResult };
 export type { RoutineRunArchive } from "./generated/dashboardResponses";
 import { request } from "./httpClient";
 
 export const runNowResponse = z.object({ outcome: z.object({ status: z.string(), action: z.string().optional(), result_json: z.json().optional(), error: z.string().nullish() }) });
 
 export type RoutineStatus = "enabled" | "paused" | "detached";
-export type RoutineRunStatus =
-  | "running"
-  | "succeeded"
-  | "failed"
-  | "skipped"
-  | "paused"
-  | "interrupted";
 
 export async function getRoutines(filters?: {
   agentId?: string;
@@ -69,18 +62,6 @@ export async function pauseRoutine(routineId: string): Promise<RoutineLifecycleR
 
 export async function resumeRoutine(routineId: string): Promise<RoutineLifecycleResult> {
   return request(`/api/routines/${encodeURIComponent(routineId)}/resume`, { ...ROUTINE_MUTATION, body: "{}" }, "RoutineLifecycleResult");
-}
-
-export async function getRoutineMetrics(filters?: {
-  agentId?: string;
-  since?: string;
-}): Promise<RoutineMetrics> {
-  const params = new URLSearchParams();
-  if (filters?.agentId) params.set("agent_id", filters.agentId);
-  if (filters?.since) params.set("since", filters.since);
-  const query = params.toString();
-  const data = await request(`/api/routines/metrics${query ? `?${query}` : ""}`, undefined, "RoutineMetricsResponse");
-  return data.metrics;
 }
 
 const displayResponse = z.object({

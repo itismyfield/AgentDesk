@@ -5,6 +5,7 @@ use crate::services::discord::queue_io::input_owner::pending_recovery::recover;
 use crate::services::discord::router::message_handler::{
     OwnerTurn, install_root_recovery_launch, start_idle_for_test,
 };
+use crate::services::discord::session_termination::probe_after_close;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::execution_closing;
