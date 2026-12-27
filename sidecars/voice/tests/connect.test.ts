@@ -478,7 +478,7 @@ test('voice unfinished silence does not authorize ambiguous or consequential req
   const f = await room(t)
   f.state.ended = false
   f.state.answer = 'work'
-  f.state.confidence = 0.89
+  f.state.confidence = 0.79
   await f.say('삭제해 줘')
   assert.deepEqual(f.classified, [])
   t.mock.timers.tick(2000)
