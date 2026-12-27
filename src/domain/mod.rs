@@ -25,3 +25,4 @@ pub mod tmux_cleanup;
 pub mod token_usage;
 pub use adk_base::domain::tool_text;
 pub mod tool_summary;
+pub mod unit_identity;

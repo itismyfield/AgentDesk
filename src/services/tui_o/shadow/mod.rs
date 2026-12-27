@@ -27,7 +27,7 @@ pub(crate) const CODEX_BODYLESS_ABORT_VERSION: u32 = 16;
 pub(crate) const CODEX_ERROR_FOOTER_VERSION: u32 = 17;
 pub const IDENTITY_VERSION: u32 = CODEX_ERROR_FOOTER_VERSION;
 
-pub use crate::domain::replay_evidence::{ShadowProvider, UnitKey, UnitKind};
+pub use crate::domain::unit_identity::{ShadowProvider, UnitKey, UnitKind};
 
 impl UnitKey {
     pub(super) fn is_turn_summary(&self) -> bool {

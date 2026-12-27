@@ -5,7 +5,7 @@ use sqlx::postgres::{PgArguments, PgRow};
 use sqlx::{AssertSqlSafe, PgExecutor, PgPool, Postgres, Row};
 
 use super::o_piece_attempts::{self, AttemptResult};
-use crate::domain::replay_evidence::{ShadowProvider, UnitKey, UnitKind};
+use crate::domain::unit_identity::{ShadowProvider, UnitKey, UnitKind};
 
 type PgQuery<'q> = sqlx::query::Query<'q, Postgres, PgArguments>;
 
