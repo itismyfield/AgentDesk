@@ -611,20 +611,3 @@ fn card_response(
         }
     }
 }
-
-#[cfg(test)]
-#[tokio::test]
-async fn invalid_card_response_preserves_surface_error() {
-    use adk_discord::services::discord::a2ui::Surface;
-    let result = Surface::publication(&serde_json::json!({"version":"1.0"}))
-        .map(|surface| surface.snapshot())
-        .map_err(crate::services::discord::chat_cards::PostError::Invalid);
-    let response = card_response(result);
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let bytes = axum::body::to_bytes(response.into_body(), 1024)
-        .await
-        .unwrap();
-    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["error"], "invalid_card");
-    assert_eq!(json["detail"], "missing required field");
-}

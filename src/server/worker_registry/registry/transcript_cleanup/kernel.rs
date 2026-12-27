@@ -957,35 +957,6 @@ mod tests {
     }
 
     #[test]
-    fn new_hardlink_after_scan_preserves_the_candidate() {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path().canonicalize().unwrap();
-        let dir = home
-            .join(".gemini/antigravity-cli/brain")
-            .join(Uuid::new_v4().to_string());
-        fs::create_dir_all(&dir).unwrap();
-        let leaf = dir.join("artifact");
-        fs::write(&leaf, b"data").unwrap();
-        let now = SystemTime::now();
-        for path in [&leaf, &dir] {
-            stamp(path, now - Duration::from_secs(31 * 86_400));
-        }
-        let external = home.join("added-link");
-        let report = cleanup(
-            &home,
-            &home,
-            now,
-            || false,
-            || {
-                fs::hard_link(&leaf, &external).unwrap();
-                both(TranscriptProtection::default())
-            },
-        );
-        assert_eq!((report.agy_deleted_dirs, report.agy_freed_bytes), (0, 0));
-        assert_eq!(fs::read(leaf).unwrap(), fs::read(external).unwrap());
-    }
-
-    #[test]
     fn a_shared_directory_cannot_authorize_transcript_removal() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -1012,80 +983,6 @@ mod tests {
         );
         assert_eq!(report.codex_deleted_files, 0);
         assert!(file.exists());
-    }
-
-    #[test]
-    fn expired_subagent_rollout_is_kept_only_while_its_parent_is_protected() {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path().canonicalize().unwrap();
-        let root = home.join(".codex/sessions/2026/09/27");
-        fs::create_dir_all(&root).unwrap();
-        let held = Uuid::from_u128(40);
-        let gone = Uuid::from_u128(41);
-        let now = SystemTime::now();
-        let rollouts = [
-            (Uuid::from_u128(42), gone, serde_json::Value::Null),
-            (Uuid::from_u128(43), held, serde_json::Value::Null),
-            (Uuid::from_u128(44), gone, serde_json::json!(held)),
-        ]
-        .map(|(id, spawn_parent, parent)| {
-            let path = root.join(format!("rollout-2026-09-27T00-00-00-{id}.jsonl"));
-            let header = serde_json::json!({
-                "type": "session_meta",
-                "payload": {
-                    "id": id,
-                    "parent_thread_id": parent,
-                    "source": {"subagent": {"thread_spawn": {"parent_thread_id": spawn_parent}}},
-                },
-            });
-            fs::write(&path, format!("{header}\n")).unwrap();
-            stamp(&path, now - Duration::from_secs(31 * 86_400));
-            path
-        });
-        let report = cleanup(
-            &home,
-            &home,
-            now,
-            || false,
-            || {
-                both(TranscriptProtection {
-                    ids: HashSet::from([held]),
-                    ..Default::default()
-                })
-            },
-        );
-        assert_eq!(report.codex_deleted_files, 1);
-        assert!(!rollouts[0].exists());
-        assert!(rollouts[1].exists() && rollouts[2].exists());
-    }
-
-    #[test]
-    fn an_unknown_guard_snapshot_does_not_retry_for_every_old_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path().canonicalize().unwrap();
-        let root = home.join(".codex/archived_sessions");
-        fs::create_dir_all(&root).unwrap();
-        let now = SystemTime::now();
-        for n in [22, 23] {
-            let id = Uuid::from_u128(n);
-            let path = root.join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl"));
-            fs::write(&path, b"fixture").unwrap();
-            stamp(&path, now - Duration::from_secs(31 * 86_400));
-        }
-        let mut lookups = 0;
-        let report = cleanup(
-            &home,
-            &home,
-            now,
-            || false,
-            || {
-                lookups += 1;
-                (None, None)
-            },
-        );
-        assert_eq!(lookups, 1);
-        assert_eq!(report.codex_deleted_files, 0);
-        assert_eq!(fs::read_dir(root).unwrap().count(), 2);
     }
 
     #[test]
@@ -1153,9 +1050,9 @@ mod relay_retention_tests {
     use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
     use crate::db::dispatched_sessions::hosted_execution::test_support;
     use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::agy_acp::Launch;
     use crate::services::agy_acp::plan::RecordedStdio;
     use crate::services::agy_acp::relay::launch::{RelayLaunch, serve};
-    use crate::services::agy_acp::{Launch, relay::Relay};
     use crate::services::hosted_launch::HostedLaunchEndpoint;
     use crate::services::session_host::ServerWitness;
     use std::sync::Arc;
@@ -1221,44 +1118,6 @@ mod relay_retention_tests {
             crate::services::process::recorded_group_gone,
         )
         .await
-    }
-
-    #[tokio::test]
-    async fn prunes_only_sealed_unreferenced_aged_relays_pg() {
-        let home = tempfile::tempdir_in("/tmp").unwrap();
-        let home = home.path().canonicalize().unwrap();
-        let root = home.join(".adk/release");
-        let _runtime = crate::config::set_agentdesk_root_for_test(&root);
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let expired = ended(&root, 41).await;
-        let bound = ended(&root, 41).await;
-        let referenced_tmp = root.join("agy_acp/41/tmp/shared");
-        fs::write(&referenced_tmp, b"held").unwrap();
-        let mut hosted = test_support::pending(&bound.plan().owner, &bound.plan().nonce());
-        hosted.source_ref.initial_source = bound.cancel_source();
-        test_support::insert_session(&pool, &hosted).await;
-        let active = prepare(&root, 42);
-        let _listener = Relay::create(active.dir(), active.header().clone()).unwrap();
-        let unknown = prepare(&root, 43);
-        let recent = ended(&root, 44).await;
-        let now = SystemTime::now() + Duration::from_secs(31 * 86_400);
-        File::open(recent.dir().join("relay.log"))
-            .unwrap()
-            .set_modified(now)
-            .unwrap();
-        let snapshot = evidence(&root, &pool).await;
-        pool.close().await;
-        db.drop().await;
-        cleanup(&home, &root, now, || false, || (None, None));
-        assert!(expired.dir().exists());
-        cleanup(&home, &root, now, || false, || snapshot);
-        for launch in [&bound, &active, &recent] {
-            assert!(launch.dir().join("relay.log").is_file());
-        }
-        assert!(unknown.dir().parent().unwrap().join("spec.json").is_file());
-        assert_eq!(fs::read(referenced_tmp).unwrap(), b"held");
-        assert!(!expired.dir().parent().unwrap().exists());
     }
 
     #[tokio::test]

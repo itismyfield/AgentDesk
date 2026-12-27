@@ -18,27 +18,6 @@ fn body(path: &Path, id: &str) -> AgentSetupBody {
     }
 }
 
-#[test]
-fn setup_rejects_absolute_and_parent_templates_outside_runtime_root() {
-    let parent = tempfile::tempdir().unwrap();
-    let root = parent.path().join("runtime");
-    std::fs::create_dir(&root).unwrap();
-    let outside = parent.path().join("outside.md");
-    std::fs::write(&outside, "outside").unwrap();
-    let _env = crate::config::test_env::set_agentdesk_root_for_test(&root);
-    for path in [outside, PathBuf::from("../outside.md")] {
-        let errors = SetupContext::from_body(body(&path, "valid-agent_2"))
-            .expect_err("outside template must be rejected before planning");
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.kind == "validation" && e.message.contains("runtime root"))
-        );
-    }
-    assert!(!crate::runtime_layout::config_file_path(&root).exists());
-    assert!(!root.join("workspaces").exists());
-}
-
 #[cfg(unix)]
 #[test]
 fn setup_accepts_managed_symlinks_and_rejects_lexical_escape() {
@@ -351,30 +330,6 @@ async fn a_refused_edit_leaves_the_prompt_file_alone_pg() {
     let unsaved = json!({"name": "Lost"});
     let status = refused(AGENT, unsaved).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    agents.close().await;
-}
-
-#[tokio::test]
-async fn an_agent_without_a_definition_refuses_definition_edits_pg() {
-    let agents = Definitions::open("agent without definition").await;
-    let row = sqlx::query("INSERT INTO agents (id, name) VALUES ('retired', 'Retired')");
-    await_within(row.execute(&agents.pool), WAIT_CAP)
-        .await
-        .unwrap();
-    let stored = agents.rows().await;
-    for edit in [
-        json!({"name": "Renamed", "description": "half"}),
-        json!({"provider": "no-such-provider"}),
-        json!({"discord_channel_cc": CHANNEL}),
-    ] {
-        let error = agents.patch("retired", edit).await.unwrap_err();
-        assert_eq!(error.status(), StatusCode::NOT_FOUND, "{error}");
-        assert_eq!(agents.rows().await, stored);
-    }
-    let note = json!({"description": "kept", "sprite_number": 7});
-    agents.patch("retired", note).await.unwrap();
-    let noted = json!(["retired", "Retired", null, "claude", "kept", 7, "idle"]);
-    assert_eq!(agents.rows().await, [noted]);
     agents.close().await;
 }
 

@@ -83,24 +83,6 @@ fn native_retina_drag_and_resize() {
     assert!(Input::Click { u: -0.01, v: 0. }.command(resized).is_err());
 }
 
-#[test]
-fn slow_reader_keeps_only_latest_of_thirty_frames() {
-    let capture = Capture::new();
-    let mut slow = capture.frames.subscribe();
-    for i in 1..=30 {
-        let _ = capture.frames.send_replace(Ok(Frame {
-            jpeg: vec![i].into(),
-            native: (u32::from(i), 1),
-        }));
-    }
-    let latest = slow.borrow_and_update().clone().unwrap();
-    assert_eq!(latest.jpeg.as_ref(), &[30]);
-    assert_eq!(latest.native, (30, 1));
-    assert!(!slow.has_changed().unwrap());
-    drop(capture);
-    assert!(matches!(*slow.borrow(), Err(HandoffError::Closed)));
-}
-
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn first_window_capture_in_a_windowless_process_does_not_abort() {

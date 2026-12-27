@@ -1,0 +1,113 @@
+agentdesk server::control_plane_auth_tests::* | removed | #11789 훅 접수 인증을 토큰 유무만 바꿔 되풀이한다. 토큰 없는 외부 접속 거절은 남긴다.
+agentdesk server::dashboard_provision::tests::* | removed | #11789 화면 준비가 어느 스레드에서 도는지만 본다.
+agentdesk server::dashboard_reads::tests::* | removed | #11789 공용 읽기를 가짜 원천으로 되풀이한다. PG 로 본 조회 공유와 쓰기 직후 조회는 남긴다.
+agentdesk server::maintenance::registry_membership_tests::a_scheduler_loop_runs_only_the_jobs_of_its_scope | removed | #11789 작업 이름과 주기, 실행 기록의 쓰기 횟수를 고정한다. 노드별 청소 배치, 시간 초과, 감사 되살리기는 남긴다.
+agentdesk server::maintenance::registry_membership_tests::a_shared_run_record_defers_only_leader_jobs | removed | #11789 작업 이름과 주기, 실행 기록의 쓰기 횟수를 고정한다. 노드별 청소 배치, 시간 초과, 감사 되살리기는 남긴다.
+agentdesk server::maintenance::registry_membership_tests::idle_audit_recovery_leaves_kv_meta_untouched_pg | removed | #11789 작업 이름과 주기, 실행 기록의 쓰기 횟수를 고정한다. 노드별 청소 배치, 시간 초과, 감사 되살리기는 남긴다.
+agentdesk server::maintenance::registry_membership_tests::land_pruning_runs_hourly_on_the_leader | removed | #11789 작업 이름과 주기, 실행 기록의 쓰기 횟수를 고정한다. 노드별 청소 배치, 시간 초과, 감사 되살리기는 남긴다.
+agentdesk server::maintenance::registry_membership_tests::maintenance_waits_until_earliest_job_or_slow_clock_check | removed | #11789 작업 이름과 주기, 실행 기록의 쓰기 횟수를 고정한다. 노드별 청소 배치, 시간 초과, 감사 되살리기는 남긴다.
+agentdesk server::maintenance::registry_membership_tests::maintenance_writes_one_statement_per_record_phase_pg | removed | #11789 작업 이름과 주기, 실행 기록의 쓰기 횟수를 고정한다. 노드별 청소 배치, 시간 초과, 감사 되살리기는 남긴다.
+agentdesk server::maintenance::registry_membership_tests::one_nodes_run_record_does_not_defer_another_nodes_run | removed | #11789 작업 이름과 주기, 실행 기록의 쓰기 횟수를 고정한다. 노드별 청소 배치, 시간 초과, 감사 되살리기는 남긴다.
+agentdesk server::maintenance::registry_membership_tests::static_registry_includes_disk_gc_jobs | removed | #11789 작업 이름과 주기, 실행 기록의 쓰기 횟수를 고정한다. 노드별 청소 배치, 시간 초과, 감사 되살리기는 남긴다.
+agentdesk server::maintenance::registry_membership_tests::static_registry_includes_relay_signal_alerter | removed | #11789 작업 이름과 주기, 실행 기록의 쓰기 횟수를 고정한다. 노드별 청소 배치, 시간 초과, 감사 되살리기는 남긴다.
+agentdesk server::maintenance::registry_membership_tests::worker_refreshes_quota_without_persisting_run_records_pg | removed | #11789 작업 이름과 주기, 실행 기록의 쓰기 횟수를 고정한다. 노드별 청소 배치, 시간 초과, 감사 되살리기는 남긴다.
+agentdesk server::maintenance_tick::slo::policy_tick_schedule_tests::* | removed | #11789 주기 계산의 값만 나열한다. 겹친 주기를 PG 로 보는 시험은 남긴다.
+agentdesk server::message_outbox_retry_tests::* | removed | #11789 재시도 간격과 출처 이름, 문구 자르기를 나열한다. 회수된 행을 보내지 않는 시험은 남긴다.
+agentdesk server::outbox_actionable_delivery::routine_incident::tests::* | removed | #11789 응답 분류의 값 나열이다. 같은 분류를 PG 로 보는 시험은 남긴다.
+agentdesk server::outbox_actionable_delivery::routine_incident_pg_tests::* | removed | #11789 응답 확인과 한 번 재시도를 되풀이한다. 보냈을 수 있는 글, 빌림 상실, 거절, 503 은 남긴다.
+agentdesk server::outbox_actionable_delivery::tests::* | removed | #11789 알림 봇 고르기와 재시도 판단의 값 나열이다. 실제 전송으로 보는 상태 안내 시험은 남긴다.
+agentdesk server::outbox_delivery_alert::tests::* | removed | #11789 전송 실패 기록의 필드만 본다. 거절된 사건 시험이 같은 기록을 확인한다.
+agentdesk server::outbox_worker::attachment_pg_tests::* | removed | #11789 이미지 묶음 자르기와 끝난 옛 소비자 차단을 되풀이한다. 유실과 중복, 순서, 첫 거절은 남긴다.
+agentdesk server::outbox_worker::origin_fixture::* | removed | #11789 출처 표시 없는 답의 보류를 되풀이한다. 거절 종류별 보류 시험은 남긴다.
+agentdesk server::outbox_worker::session_notice_pg_tests::* | removed | #11789 안내 대상 이름과 옛 대기 행 모양을 나열한다. 재시작 뒤 중복 방지, 주인 모름 재시도, 깨우기는 남긴다.
+agentdesk server::rate_limit_sync::backoff::tests::* | removed | #11789 대기 시간 사다리의 값 나열이다. 서버가 준 대기 시간 시험은 남긴다.
+agentdesk server::rate_limit_sync::tests::antigravity_reset_is_optional_but_must_be_a_timestamp_when_present | removed | #11789 한도 응답 해석을 값만 바꿔 되풀이한다. 창별 보존, 429, 재시작 뒤 표시는 남긴다.
+agentdesk server::rate_limit_sync::tests::antigravity_success_updates_cached_usage_pg | removed | #11789 한도 응답 해석을 값만 바꿔 되풀이한다. 창별 보존, 429, 재시작 뒤 표시는 남긴다.
+agentdesk server::rate_limit_sync::tests::antigravity_usage_runs_only_when_an_agent_uses_antigravity | removed | #11789 한도 응답 해석을 값만 바꿔 되풀이한다. 창별 보존, 429, 재시작 뒤 표시는 남긴다.
+agentdesk server::rate_limit_sync::tests::classifies_claude_sync_results_for_backoff | removed | #11789 한도 응답 해석을 값만 바꿔 되풀이한다. 창별 보존, 429, 재시작 뒤 표시는 남긴다.
+agentdesk server::rate_limit_sync::tests::codex_footer_uses_shared_quota_on_follower_pg | removed | #11789 한도 응답 해석을 값만 바꿔 되풀이한다. 창별 보존, 429, 재시작 뒤 표시는 남긴다.
+agentdesk server::rate_limit_sync::tests::effective_config_comes_from_the_persisted_runtime_overrides | removed | #11789 한도 응답 해석을 값만 바꿔 되풀이한다. 창별 보존, 429, 재시작 뒤 표시는 남긴다.
+agentdesk server::rate_limit_sync::tests::omits_fable_bucket_when_percent_is_missing_null_or_non_numeric | removed | #11789 한도 응답 해석을 값만 바꿔 되풀이한다. 창별 보존, 429, 재시작 뒤 표시는 남긴다.
+agentdesk server::rate_limit_sync::tests::openai_rate_limits_keep_header_bucket_contract | removed | #11789 한도 응답 해석을 값만 바꿔 되풀이한다. 창별 보존, 429, 재시작 뒤 표시는 남긴다.
+agentdesk server::rate_limit_sync::tests::parses_antigravity_usage_windows | removed | #11789 한도 응답 해석을 값만 바꿔 되풀이한다. 창별 보존, 429, 재시작 뒤 표시는 남긴다.
+agentdesk server::rate_limit_sync::tests::parses_openai_relative_reset_duration | removed | #11789 한도 응답 해석을 값만 바꿔 되풀이한다. 창별 보존, 429, 재시작 뒤 표시는 남긴다.
+agentdesk server::rate_limit_sync::tests::parses_rfc3339_reset_timestamp | removed | #11789 한도 응답 해석을 값만 바꿔 되풀이한다. 창별 보존, 429, 재시작 뒤 표시는 남긴다.
+agentdesk server::rate_limit_sync::tests::selects_numeric_fable_from_multiple_scoped_limits | removed | #11789 한도 응답 해석을 값만 바꿔 되풀이한다. 창별 보존, 429, 재시작 뒤 표시는 남긴다.
+agentdesk server::rate_limit_sync::tests::unreadable_runtime_config_resolves_to_no_threshold | removed | #11789 한도 응답 해석을 값만 바꿔 되풀이한다. 창별 보존, 429, 재시작 뒤 표시는 남긴다.
+agentdesk server::routes::agent_input_tests::desktop_handoff::* | removed | #11789 화면 넘김의 만료, 멈춤, 끌기를 되풀이한다. 한 번만 재개, 재시작 만료, 접근 거절은 남긴다.
+agentdesk server::routes::agent_input_tests::existing_* | removed | #11789 옛 이름이 조회에 닿는지를 저장소 없이 되풀이한다. PG 로 본 옛 행 조회와 수정, 삭제는 남긴다.
+agentdesk server::routes::agent_input_tests::list_* | removed | #11789 목록 조회 실패를 연결 유무만 바꿔 되풀이한다. 조회 실패 500 은 남긴다.
+agentdesk server::routes::agents::host_guard_tests::* | removed | #11789 턴 상태의 필드 나열과 없앤 진단 항목, 같은 호스트 거절이다. 현재 세션 고르기와 중단 거절은 남긴다.
+agentdesk server::routes::agents::live_transcript_tests::* | removed | #11789 턴 끝 알림의 모양을 되풀이한다. 다른 노드에서 소켓까지 가는 시험은 남긴다.
+agentdesk server::routes::agents_crud::config_secret_tests::* | removed | #11789 설정 저장의 비밀값 보존을 되풀이한다. 설정 단계 저장 시험은 남긴다.
+agentdesk server::routes::agents_input_result::tests::agent_transcripts_get_preserves_child_parent_span_from_postgres_pg | removed | #11789 잘못된 출처 거절과 기록의 부모 표시를 되풀이한다. 쪽 나눔과 결과 조회는 남긴다.
+agentdesk server::routes::agents_input_result::tests::an_origin_the_contract_cannot_name_is_refused_before_any_lookup | removed | #11789 잘못된 출처 거절과 기록의 부모 표시를 되풀이한다. 쪽 나눔과 결과 조회는 남긴다.
+agentdesk server::routes::agents_setup::validation_tests::* | removed | #11789 경로와 정의 없는 에이전트의 거절을 되풀이한다. 경로 탈출 거절과 재시작 보존은 남긴다.
+agentdesk server::routes::agents_turn_deliver::agy_input_pg_tests::* | removed | #11789 출처 없는 입력의 거절을 agy 로 되풀이한다. 한 번만 전달하는 시험은 남긴다.
+agentdesk server::routes::agents_turn_deliver::card::tests::* | removed | #11789 같은 넘김 길을 제공자만 바꿔 되풀이한다. 주인에게 한 번, 부모로 안 감, 거절 결과는 남긴다.
+agentdesk server::routes::agents_turn_deliver::legacy_origin_tests::* | removed | #11789 준비 전 시작과 내용 충돌을 되풀이한다. 동시 요청, 재시작, 저장된 답 재전송은 남긴다.
+agentdesk server::routes::agents_turn_deliver::pg_tests::s1a::s1a_* | removed | #11789 작성자 거절과 동시 요청, 재시도 보류를 되풀이한다. 출처 충돌, 저장 실패, 정산 실패는 남긴다.
+agentdesk server::routes::agents_turn_deliver::pg_tests::s1a::s1b::* | removed | #11789 대기 입력의 묶음 이름만 두 건으로 되풀이한다. 재시작 왕복은 남긴다.
+agentdesk server::routes::agents_turn_deliver::tests::* | removed | #11789 응답 필드와 상태 번호만 본다. 호출자 거절은 남긴다.
+agentdesk server::routes::api_transport_tests::pg_less_contracts::* | removed | #11789 저장소 없는 오류 본문과 없앤 경로를 나열한다. 대표 오류 본문은 남긴다.
+agentdesk server::routes::auth::tailnet_peer::tests::* | removed | #11789 메서드와 토큰 조합을 되풀이한다. 접속 주소별 권한과 위조 머리글, 모르는 경로는 남긴다.
+agentdesk server::routes::bind_security_tests::* | removed | #11789 그대로 여는 주소의 값 나열이다. 토큰 없는 외부 주소의 차단은 남긴다.
+agentdesk server::routes::campaigns::tests::patch_tests::* | removed | #11789 횟수가 빈 저장 행 읽기와 열쇠 제약을 되풀이한다. 옛 장부에서 이어 세는 시험은 남긴다.
+agentdesk server::routes::campaigns::tests::postgres_ledger_* | removed | #11789 큰 본문의 크기 한도만 본다.
+agentdesk server::routes::desktop_handoff::tests::* | removed | #11789 느린 화면의 틀 버리기 횟수만 본다.
+agentdesk server::routes::discord::tests::* | removed | #11789 번호 형식과 상태 번호 보존만 본다. 느린 읽기의 격리와 채널 권한은 남긴다.
+agentdesk server::routes::dispatched_sessions::tests::* | removed | #11789 문구와 이름표 해석, 후보 고르기를 되풀이한다. 실제 유휴 정리와 재개 거절은 남긴다.
+agentdesk server::routes::github::tests::* | removed | #11789 저장소 별칭과 예약 필드 거절의 값 나열이다. 이슈 만들기 왕복은 남긴다.
+agentdesk server::routes::health_api::db_deadline_tests::* | removed | #11789 상태 조회 시한을 조회 횟수와 지연 자리만 바꿔 되풀이한다. 늦은 조회, 끊긴 DB, 자원 반납은 남긴다.
+agentdesk server::routes::health_api::invalid_* | removed | #11789 카드 거절 응답의 문구만 본다.
+agentdesk server::routes::health_api::presence_unknown_tests::* | removed | #11789 공개 상태에서 가리는 필드를 되풀이한다. 원인 발행과 회복은 남긴다.
+agentdesk server::routes::health_api::response::boot_incarnation_tests::* | removed | #11789 실행 파일 정보가 없을 때 빈 필드만 본다. 검증된 배포 쌍은 남긴다.
+agentdesk server::routes::health_api::response::test_instance_response_tests::* | removed | #11789 평소 상태 응답의 필드 유무를 나열한다. 검증 안 된 묶음을 버리는 시험은 남긴다.
+agentdesk server::routes::health_api::runtime_profile::tests::health_counts_reconnects_and_held_inputs_only_with_a_local_endpoint | removed | #11789 재연결 횟수 필드의 유무만 본다.
+agentdesk server::routes::health_api::session_repair::tests::* | removed | #11789 측정된 거절을 되풀이한다. 상황별 수리 호출 시험은 남긴다.
+agentdesk server::routes::health_api::tests::* | removed | #11789 인증 조합과 상태 필드 나열을 되풀이한다. 토큰 없는 외부 거절과 이름 가림은 남긴다.
+agentdesk server::routes::health_api::writer_readiness::tests::* | removed | #11789 입력 준비 표시를 상황 이름만 바꿔 되풀이한다. 채널별 결과와 늦은 인계 이유는 남긴다.
+agentdesk server::routes::imessage_input_notice_tests::* | removed | #11789 같은 출처 충돌과 동시 요청, 안내 글을 되풀이한다. 감사 기록 보존과 안내 실패, 위조 출처는 남긴다.
+agentdesk server::routes::memory_api::request_body_tests::* | removed | #11789 끝난 기억 표 이전을 다시 돌린다.
+agentdesk server::routes::onboarding::join_tests::* | removed | #11789 가입 설정 모양을 되풀이한다. 허브 주소 검증과 비밀값 가림은 남긴다.
+agentdesk server::routes::projects::tests::a_code_role_offers_saved_threads_and_their_known_models_pg | removed | #11789 완료 알림과 착지 규칙, 저장 화면 선택지를 되풀이한다. 재시작 뒤 한 번 알림과 착지 측정, 파일 청소는 남긴다.
+agentdesk server::routes::projects::tests::a_failed_only_graph_does_not_announce_completion_when_an_independent_project_finishes_pg | removed | #11789 완료 알림과 착지 규칙, 저장 화면 선택지를 되풀이한다. 재시작 뒤 한 번 알림과 착지 측정, 파일 청소는 남긴다.
+agentdesk server::routes::projects::tests::a_finished_project_tells_the_owner_it_was_just_given_pg | removed | #11789 완료 알림과 착지 규칙, 저장 화면 선택지를 되풀이한다. 재시작 뒤 한 번 알림과 착지 측정, 파일 청소는 남긴다.
+agentdesk server::routes::projects::tests::a_landing_that_never_started_still_obeys_the_pause_and_the_rules_pg | removed | #11789 완료 알림과 착지 규칙, 저장 화면 선택지를 되풀이한다. 재시작 뒤 한 번 알림과 착지 측정, 파일 청소는 남긴다.
+agentdesk server::routes::projects::tests::a_paused_node_leaves_its_tools_unclaimed_and_runs_other_stages_pg | removed | #11789 완료 알림과 착지 규칙, 저장 화면 선택지를 되풀이한다. 재시작 뒤 한 번 알림과 착지 측정, 파일 청소는 남긴다.
+agentdesk server::routes::projects::tests::a_project_that_takes_in_finished_work_tells_its_owner_pg | removed | #11789 완료 알림과 착지 규칙, 저장 화면 선택지를 되풀이한다. 재시작 뒤 한 번 알림과 착지 측정, 파일 청소는 남긴다.
+agentdesk server::routes::projects::tests::a_refused_save_leaves_the_revision_pg | removed | #11789 완료 알림과 착지 규칙, 저장 화면 선택지를 되풀이한다. 재시작 뒤 한 번 알림과 착지 측정, 파일 청소는 남긴다.
+agentdesk server::routes::projects::tests::board::* | removed | #11789 보류와 난이도 변경, 동기화를 상황만 바꿔 되풀이한다. 실패한 쪽, 늦은 응답, 되살아난 세션, 중단 잠금은 남긴다.
+agentdesk server::routes::projects::tests::loops::* | removed | #11789 재개와 다시 열기, 취소를 같은 루프로 되풀이한다. 재시작 뒤 한 번 시작과 닫힌 이슈, 한도 넘김은 남긴다.
+agentdesk server::routes::projects::tests::registered_tools_receive_the_assigned_branch_and_close_policy_pg | removed | #11789 완료 알림과 착지 규칙, 저장 화면 선택지를 되풀이한다. 재시작 뒤 한 번 알림과 착지 측정, 파일 청소는 남긴다.
+agentdesk server::routes::projects::tests::rules::* | removed | #11789 점검 제안의 저장과 답을 상황만 바꿔 되풀이한다. 기준 완화 거절, 재시작, 잠금 풀기는 남긴다.
+agentdesk server::routes::projects::tests::rules_turned_on_mid_run_still_collect_started_runs_pg | removed | #11789 완료 알림과 착지 규칙, 저장 화면 선택지를 되풀이한다. 재시작 뒤 한 번 알림과 착지 측정, 파일 청소는 남긴다.
+agentdesk server::routes::projects::tests::waits::* | removed | #11789 한도 질문과 표본, 명령줄 왕복을 되풀이한다. 한 번만 묻기, 기한 만료, 중단과 도구 유실은 남긴다.
+agentdesk server::routes::prompt_audit::tests::* | removed | #11789 연결 끊긴 응답의 모양을 되풀이한다. 비밀값 가림을 HTTP 로 보는 시험은 남긴다.
+agentdesk server::routes::queue_api::cancel_force_tests::* | removed | #11789 강제 취소 값의 해석만 나열한다.
+agentdesk server::routes::queue_api::cancel_queue_preserve_pg_tests::* | removed | #11789 읽지 못한 대기열의 빈 값을 되풀이한다. 취소 결과 표와 보존, 유실 기록은 남긴다.
+agentdesk server::routes::queue_api::forwarding_tests::* | removed | #11789 없앤 봉투 거절과 번호 형식, 문서 목록을 본다. 주인 아닌 노드의 거절은 남긴다.
+agentdesk server::routes::receipt::tests::* | removed | #11789 집계 잠금 풀기를 되풀이한다. 끊긴 요청, 동시 요청, 오래된 값은 남긴다.
+agentdesk server::routes::release_notes::tests::* | removed | #11789 파일 올리기를 그림으로 되풀이한다. 동영상으로 보는 같은 길은 남긴다.
+agentdesk server::routes::routines::execution_mode_http_tests::a_repeated_stop_still_waits_for_an_open_input_admission_pg | removed | #11789 실행 방식과 거절 번호, 글 하나 예약을 되풀이한다. 대표 등록과 예약, 표시 수정, 한 번 전달은 남긴다.
+agentdesk server::routes::routines::execution_mode_http_tests::placement::* | removed | #11789 주인 노드가 아닐 때의 대기를 되풀이한다. 예약 시각의 주인 대기는 남긴다.
+agentdesk server::routes::routines::execution_mode_http_tests::prompt_conflicting_fields_and_over_limit_leave_no_routine_pg | removed | #11789 실행 방식과 거절 번호, 글 하나 예약을 되풀이한다. 대표 등록과 예약, 표시 수정, 한 번 전달은 남긴다.
+agentdesk server::routes::routines::execution_mode_http_tests::prompt_without_a_schedule_is_delivered_once_pg | removed | #11789 실행 방식과 거절 번호, 글 하나 예약을 되풀이한다. 대표 등록과 예약, 표시 수정, 한 번 전달은 남긴다.
+agentdesk server::routes::routines::execution_mode_http_tests::quickjs_routine_view_hides_retired_engine_options_pg | removed | #11789 실행 방식과 거절 번호, 글 하나 예약을 되풀이한다. 대표 등록과 예약, 표시 수정, 한 번 전달은 남긴다.
+agentdesk server::routes::routines::execution_mode_http_tests::routine_controls_answer_missing_conflict_success_and_missing_pool_pg | removed | #11789 실행 방식과 거절 번호, 글 하나 예약을 되풀이한다. 대표 등록과 예약, 표시 수정, 한 번 전달은 남긴다.
+agentdesk server::routes::routines::execution_mode_http_tests::routine_modes_accept_channel_and_thread_and_reject_headless_pg | removed | #11789 실행 방식과 거절 번호, 글 하나 예약을 되풀이한다. 대표 등록과 예약, 표시 수정, 한 번 전달은 남긴다.
+agentdesk server::routes::routines::execution_mode_http_tests::wake_check_rejects_shell_text_and_manual_or_hook_activation_pg | removed | #11789 실행 방식과 거절 번호, 글 하나 예약을 되풀이한다. 대표 등록과 예약, 표시 수정, 한 번 전달은 남긴다.
+agentdesk server::routes::runtime_profile_tests::* | removed | #11789 한도 표시 한 줄을 되풀이한다. 계정별 수집 시험은 남긴다.
+agentdesk server::routes::session_evidence::tests::* | removed | #11789 주인이 겹칠 때와 읽기만 하는지를 되풀이한다. 끝난 옛 열쇠와 채널 구분은 남긴다.
+agentdesk server::web_surface::host_allowlist::tests::* | removed | #11789 첫 조회 실패 뒤 다시 묻기를 출처만으로 되풀이한다.
+agentdesk server::web_surface::tests::browser_guard_tests::* | removed | #11789 관문 규칙을 내부 함수와 조합표로 되풀이한다. HTTP 로 본 외부 호스트와 교차 출처 거절은 남긴다.
+agentdesk server::web_surface::tests::log_mode_serves_outside_peers_unchanged_and_warns_once_per_peer | removed | #11789 안내 화면의 문구와 접속 경고의 횟수만 본다. 외부 접속 거절과 실행 경로 보호는 남긴다.
+agentdesk server::web_surface::tests::loopback_and_tailscale_peers_are_never_warned | removed | #11789 안내 화면의 문구와 접속 경고의 횟수만 본다. 외부 접속 거절과 실행 경로 보호는 남긴다.
+agentdesk server::web_surface::tests::off_mode_keeps_unfiltered_behavior_without_warnings | removed | #11789 안내 화면의 문구와 접속 경고의 횟수만 본다. 외부 접속 거절과 실행 경로 보호는 남긴다.
+agentdesk server::web_surface::tests::runner_browser_entry_explains_profile_without_token_or_dashboard_assets | removed | #11789 안내 화면의 문구와 접속 경고의 횟수만 본다. 외부 접속 거절과 실행 경로 보호는 남긴다.
+agentdesk server::worker_recovery::tests::* | removed | #11789 다시 띄우지 않는 작업의 내부 표시만 본다. 종료가 정리를 기다리는 시험은 남긴다.
+agentdesk server::worker_registry::leader_takeover_tests::* | removed | #11789 작업 목록의 값과 순서를 그대로 베낀다. 지도자 교체 뒤 다시 시작은 남긴다.
+agentdesk server::worker_registry::registry::transcript_cleanup::kernel::relay_retention_tests::* | removed | #11789 닫힌 중계 기록 청소를 되풀이한다. 기한과 세션이 붙든 기록 보존은 남긴다.
+agentdesk server::worker_registry::registry::transcript_cleanup::kernel::tests::* | removed | #11789 파일 바뀜과 부모 보호를 되풀이한다. 보호 범위와 지우는 순간의 새 쓰기는 남긴다.
+agentdesk server::worker_registry::registry::transcript_cleanup::tests::* | removed | #11789 청소 주기와 경로 해석만 본다. 살아 있는 세션의 기록 보존은 남긴다.
+agentdesk server::ws::ws_auth_gate_tests::* | removed | #11789 토큰 비교의 값 나열이다. 실제 연결의 표와 토큰 확인은 남긴다.
