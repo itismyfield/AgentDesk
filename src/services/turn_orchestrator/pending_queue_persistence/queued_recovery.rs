@@ -35,11 +35,7 @@ pub fn boot_queue_channels(
             queues.1.push(channel);
         }
         #[cfg(windows)]
-        if snapshot.holds_input()
-            && crate::services::session_host::surface_policy::uses_relay(provider, channel.get())
-        {
-            queues.1.push(channel);
-        } else if snapshot.holds_input() {
+        if snapshot.holds_input() {
             queues.0.push(channel);
         }
     }
