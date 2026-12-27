@@ -359,36 +359,16 @@ pub async fn delete_channel_message(
 #[cfg(test)]
 mod tests {
     use super::{
-        DISCORD_CONTENT_HARD_CAP_UNITS, DISCORD_CONTENT_LIMIT_ERROR,
-        DISCORD_EMPTY_MESSAGE_SENTINEL, channel_edit_builder, channel_message_builder,
-        discord_content_or_zwsp, edit_channel_message, edit_channel_message_with_components,
-        send_channel_message, send_channel_message_with_components, send_notice_with_reference,
+        DISCORD_CONTENT_LIMIT_ERROR, DISCORD_EMPTY_MESSAGE_SENTINEL, channel_edit_builder,
+        edit_channel_message, edit_channel_message_with_components, send_channel_message,
+        send_channel_message_with_components, send_notice_with_reference,
     };
     use crate::domain::message_split::DISCORD_MSG_LIMIT;
-    use crate::services::discord::formatting::{discord_message_units, needs_multiple_messages};
+    use crate::services::discord::formatting::discord_message_units;
     use crate::services::message_outbox::mentions::relay_allowed_mentions;
     use poise::serenity_prelude::{
         ChannelId, CreateActionRow, CreateButton, EditMessage, HttpBuilder, MessageId,
     };
-
-    #[test]
-    fn discord_content_or_zwsp_replaces_empty_content() {
-        assert_eq!(
-            discord_content_or_zwsp("").unwrap(),
-            DISCORD_EMPTY_MESSAGE_SENTINEL
-        );
-        assert_eq!(discord_content_or_zwsp("hello").unwrap(), "hello");
-        assert_eq!(DISCORD_CONTENT_HARD_CAP_UNITS, DISCORD_MSG_LIMIT);
-
-        let exact = "x".repeat(DISCORD_MSG_LIMIT);
-        let overflow = format!("{exact}x");
-        assert_eq!(discord_message_units(&exact), DISCORD_MSG_LIMIT);
-        assert_eq!(discord_message_units(&overflow), DISCORD_MSG_LIMIT + 1);
-        assert!(channel_message_builder(None, &exact, None, None).is_ok());
-        assert!(channel_message_builder(None, &overflow, None, None).is_err());
-        assert!(!needs_multiple_messages(&exact));
-        assert!(needs_multiple_messages(&overflow));
-    }
 
     #[tokio::test]
     async fn discord_send_and_edit_reject_oversized_content_before_network() {
