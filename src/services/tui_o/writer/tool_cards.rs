@@ -190,12 +190,12 @@ impl ToolCardRun {
             .collect()
     }
 
-    fn pending_repl(&self, eval: u64) -> Option<String> {
+    fn pending_repl(&self, eval: u64) -> Option<&ToolMeta> {
         self.rows
             .iter()
             .chain(self.edits.rows())
             .find(|row| row.status == '?' && row.meta.repl_eval == Some(eval))
-            .map(|row| row.meta.id.clone())
+            .map(|row| &row.meta)
     }
 
     fn change_repl(&mut self, id: &str, change: ReplChange) -> bool {
@@ -215,17 +215,29 @@ impl ToolCardRun {
             && let Some(eval) = result["evalId"].as_u64()
         {
             self.edits.finish_repls(&mut self.entries, false);
-            if let Some(other) = self.pending_repl(eval)
+            if let Some(other) = self.pending_repl(eval).map(|repl| repl.id.clone())
                 && other != id
             {
                 self.change_repl(&other, ReplChange::Dispatch(None));
             }
             self.change_repl(id, ReplChange::Dispatch(Some(eval)));
         }
-        for (eval, failed) in settled_evals(value) {
-            if let Some(id) = self.pending_repl(eval) {
-                self.change_repl(&id, ReplChange::Settled(failed));
+        let settled = settled_evals(value);
+        let failed_poll = value["message"]["content"]
+            .as_array()
+            .filter(|blocks| blocks.len() == 1 && settled.len() == 1 && result["eventCount"] == 1)
+            .map(|blocks| &blocks[0])
+            .filter(|block| block["type"] == "tool_result" && block["is_error"] == true)
+            .and_then(|block| block["tool_use_id"].as_str());
+        for (eval, failed) in settled {
+            let Some(repl) = self.pending_repl(eval) else {
+                continue;
+            };
+            let (id, name) = (repl.id.clone(), repl.repl_summary.clone());
+            if let Some((poll, name)) = failed_poll.zip(name) {
+                self.change_repl(poll, ReplChange::Awaited(name));
             }
+            self.change_repl(&id, ReplChange::Settled(failed));
         }
     }
 
