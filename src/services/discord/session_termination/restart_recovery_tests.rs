@@ -83,6 +83,17 @@ fn ended(state: HostedState, name: &str) {
     runtime.block_on(async {
         let _root = TestRuntimeRootGuard::new();
         let (db, pool, shared, key, _switches) = seeded(&rig, state).await;
+        rig.core
+            .host()
+            .create(&crate::services::session_host::model::CreateSpec {
+                host_name: "other-channel",
+                cwd: std::path::Path::new("/"),
+                argv: &["/bin/program".into()],
+                env: &[],
+                idempotency_key: "other-execution",
+                labels: &[],
+            })
+            .unwrap();
         rig.end();
         let exclusion = recover(&pool, &shared, &key)
             .await
@@ -102,6 +113,8 @@ fn ended(state: HostedState, name: &str) {
             rig.writes().is_empty(),
             "recovery issues no physical mutation"
         );
+        assert!(rig.core.world().sessions[1].live);
+        assert!(!hosted::held());
         drop(exclusion);
         pool.close().await;
         db.drop().await;
