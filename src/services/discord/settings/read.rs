@@ -87,12 +87,11 @@ pub fn load_bot_settings(token: &str) -> DiscordBotSettings {
     }
 }
 
-pub fn load_discord_bot_launch_configs() -> Vec<DiscordBotLaunchConfig> {
-    let Some(config) = agentdesk_config::load_agentdesk_config() else {
-        return Vec::new();
-    };
-    let agent_bot_names = agentdesk_config::agent_bot_names(&config);
-    let mut configs = agentdesk_config::resolve_discord_bot_configs(&config)
+pub fn load_discord_bot_launch_configs(
+    config: &crate::config::Config,
+) -> Vec<DiscordBotLaunchConfig> {
+    let agent_bot_names = agentdesk_config::agent_bot_names(config);
+    let mut configs = agentdesk_config::resolve_discord_bot_configs(config)
         .into_iter()
         .filter(|bot| agent_bot_names.contains(&bot.name))
         .map(|bot| DiscordBotLaunchConfig {
