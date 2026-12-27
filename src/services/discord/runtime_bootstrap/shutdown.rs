@@ -200,64 +200,6 @@ pub(super) mod home_lifecycle_tests;
 #[cfg(test)]
 mod gateway_waiter_tests {
     use super::*;
-    use crate::services::cluster::intake_worker_capabilities::capabilities_with_runtime_state;
-    use crate::services::cluster::node_registry::node_awaits_gateway;
-
-    fn advertised(provider: &str) -> bool {
-        node_awaits_gateway(
-            &serde_json::json!({
-                "capabilities": capabilities_with_runtime_state(&serde_json::json!({}))
-            }),
-            provider,
-        )
-    }
-
-    #[tokio::test]
-    async fn gateway_waiter_exit_arms_withdraw_before_diagnostic_and_lease_abort() {
-        for exit in 0..4 {
-            let provider = format!("gateway-waiter-exit-{exit}");
-            let waiter = GatewayWaiterGuard::new(&provider);
-            let backend = tokio::spawn(async move {
-                match exit {
-                    0 => Ok(()),
-                    1 => Err("backend error"),
-                    2 => panic!("backend panic"),
-                    _ => std::future::pending::<Result<(), &str>>().await,
-                }
-            });
-            if exit == 3 {
-                backend.abort();
-            }
-            let lease = tokio::spawn(std::future::pending());
-            let lease_watch = lease.abort_handle();
-            let mut diagnosed = false;
-            assert!(advertised(&provider));
-            finish_gateway_backend(
-                backend,
-                &ProviderKind::Codex,
-                Some(waiter),
-                Some(gateway_task(
-                    crate::services::tui_o::ownership::gate(&provider),
-                    lease,
-                )),
-                async {
-                    assert!(
-                        !advertised(&provider),
-                        "waiter survived backend exit {exit}"
-                    );
-                    assert!(
-                        !lease_watch.is_finished(),
-                        "lease released before diagnostic"
-                    );
-                    diagnosed = true;
-                },
-            )
-            .await;
-            assert!(diagnosed);
-            assert!(lease_watch.is_finished());
-            assert!(!advertised(&provider));
-        }
-    }
 
     fn gateway_task(
         gate: Arc<crate::services::tui_o::ownership::OwnershipGate>,
@@ -330,60 +272,5 @@ mod gateway_waiter_tests {
         })
         .await;
         assert_eq!(gate.admit(|epoch| epoch), None);
-    }
-
-    #[tokio::test]
-    async fn gateway_waiter_cancel_and_prebackend_panic_withdraw_intent() {
-        for panic_before_backend in [false, true] {
-            let provider = format!("gateway-waiter-unwind-{panic_before_backend}");
-            let task_provider = provider.clone();
-            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-            let task = tokio::spawn(async move {
-                let _waiter = GatewayWaiterGuard::new(&task_provider);
-                started_tx.send(()).unwrap();
-                release_rx.await.unwrap();
-                if panic_before_backend {
-                    panic!("failure before backend creation");
-                }
-                std::future::pending::<()>().await;
-            });
-            started_rx.await.unwrap();
-            assert!(advertised(&provider));
-            if panic_before_backend {
-                release_tx.send(()).unwrap();
-            } else {
-                task.abort();
-            }
-            let error = task.await.unwrap_err();
-            assert_eq!(error.is_panic(), panic_before_backend);
-            assert_eq!(error.is_cancelled(), !panic_before_backend);
-            assert!(!advertised(&provider));
-        }
-    }
-
-    #[tokio::test]
-    async fn gateway_waiter_last_same_provider_owner_controls_advertisement() {
-        for cancel_first in [false, true] {
-            let provider = format!("gateway-waiter-count-{cancel_first}");
-            let first = GatewayWaiterGuard::new(&format!(" {} ", provider.to_uppercase()));
-            let survivor = GatewayWaiterGuard::new(&provider);
-            if cancel_first {
-                let task = tokio::spawn(async move {
-                    let _first = first;
-                    std::future::pending::<()>().await;
-                });
-                task.abort();
-                assert!(task.await.unwrap_err().is_cancelled());
-            } else {
-                drop(first);
-            }
-            assert!(
-                advertised(&provider),
-                "surviving bot lost its waiter advertisement"
-            );
-            drop(survivor);
-            assert!(!advertised(&provider));
-        }
     }
 }

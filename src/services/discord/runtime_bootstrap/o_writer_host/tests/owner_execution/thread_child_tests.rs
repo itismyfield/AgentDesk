@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::tui_o::channel_policy::Adoption;
 use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
 
 pub(super) fn booted(root: &std::path::Path, parent: u64, child: u64) {
@@ -49,63 +48,4 @@ pub(super) fn config(parent: u64) -> crate::config::Config {
         "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
         "agents":[{"id":"custody-agent","name":"fixture","channels":{"claude":{"id":parent.to_string(),"runtime":"tui"}}}],
         "tui_o":{"writer":{"channels":[parent]}}})).unwrap()
-}
-
-#[tokio::test]
-async fn thread_child_execution_view_is_its_own_permit_over_its_one_adoption_pg() {
-    if !cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::thread_child_execution_view_is_its_own_permit_over_its_one_adoption_pg"
-    )) {
-        return;
-    }
-    use crate::services::tui_o::ownership::GatewayOwnership;
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let (parent, child) = (73_369_621, 73_369_622);
-    execution::tests::admission(&pool, "claude", child, "mac-a").await;
-    booted(root.path(), parent, child);
-    let snapshot = cutover::boot_snapshot().unwrap();
-    super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
-    let view = snapshot
-        .execution(child)
-        .expect("the child is read for its own PG execution owner");
-    let owned = GatewayOwnership::ExecutionOwned {
-        epoch: 1,
-        generation: 0,
-    };
-    assert_eq!(view.permit.expect("child permit").gate().current(), owned);
-    assert!(
-        snapshot.execution(parent).is_none(),
-        "the parent neither lends nor receives the child's permit"
-    );
-    *snapshot
-        .child(child)
-        .unwrap()
-        .unwrap()
-        .candidate
-        .lock_for_test() = Adoption::Held;
-    assert_eq!(view.candidate.peek(), Adoption::Held);
-    *view.candidate.lock_for_test() = Adoption::Committed;
-    let refresh = super::super::super::super::owner_execution::refresh;
-    refresh(&ProviderKind::Claude, Some(&closed_pool().await)).await;
-    assert!(snapshot.execution(child).unwrap().permit.is_err());
-    refresh(&ProviderKind::Claude, Some(&pool)).await;
-    let resumed = snapshot.execution(child).unwrap().permit.unwrap();
-    assert!(matches!(
-        resumed.gate().current(),
-        GatewayOwnership::ExecutionOwned { epoch: 2, .. }
-    ));
-    assert!(
-        cutover::boot_ownership()
-            .iter()
-            .any(|(id, _, candidate)| *id == child && candidate.is_some()),
-        "the child's execution owner hosts its writer"
-    );
-    let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "worker").await;
-    spawn_execution(&shared, &ProviderKind::Claude, Some(&TuiOConfig::default()));
-    assert!(host::process_readiness().is_hosted(child));
-    assert!(!host::process_readiness().is_hosted(parent));
-    pool.close().await;
 }

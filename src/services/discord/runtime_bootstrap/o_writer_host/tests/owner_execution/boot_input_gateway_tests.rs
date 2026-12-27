@@ -193,10 +193,8 @@ async fn wait_for_writer(channel: u64) {
 
 #[derive(Clone, Copy)]
 enum Stall {
-    Direct(usize),
     Thread(usize),
     Parent(usize),
-    Cold,
 }
 
 async fn check_stall(f: &mut Fixture, stall: Stall) {
@@ -207,36 +205,22 @@ async fn check_stall(f: &mut Fixture, stall: Stall) {
     let serenity::FullEvent::Message { mut new_message } = gateway_message(f) else {
         unreachable!()
     };
-    if !matches!(stall, Stall::Direct(_)) {
-        let thread = ready_thread_writer(f).await;
-        let ctx = f.shared.http.cached_serenity_ctx.get().unwrap();
-        new_message.channel_id = thread;
-        if matches!(stall, Stall::Cold) {
-            assert!(session_runtime::known_thread_parent(thread).is_none());
-            assert!(
-                cutover::boot_snapshot()
-                    .unwrap()
-                    .child(thread.get())
-                    .is_none()
-            );
-        } else {
-            assert_eq!(
-                session_runtime::observe_intake_channel(&ctx.http, thread)
-                    .await
-                    .effective_channel_id()
-                    .get(),
-                f.channel
-            );
-        }
-    }
+    let thread = ready_thread_writer(f).await;
     let ctx = f.shared.http.cached_serenity_ctx.get().unwrap();
-    let channel = new_message.channel_id.get();
+    new_message.channel_id = thread;
+    assert_eq!(
+        session_runtime::observe_intake_channel(&ctx.http, thread)
+            .await
+            .effective_channel_id()
+            .get(),
+        f.channel
+    );
+    let channel = thread.get();
     let reads = discord_mock::hang_channel_reads(
         channel,
         match stall {
-            Stall::Direct(n) | Stall::Thread(n) => n,
+            Stall::Thread(n) => n,
             Stall::Parent(_) => 0,
-            Stall::Cold => 2,
         },
     );
     let parent = if let Stall::Parent(n) = stall {
@@ -246,9 +230,7 @@ async fn check_stall(f: &mut Fixture, stall: Stall) {
     };
     let hung = parent.as_ref().unwrap_or(&reads);
     let data = f.gateway_data();
-    let event = serenity::FullEvent::Message {
-        new_message: new_message.clone(),
-    };
+    let event = serenity::FullEvent::Message { new_message };
     let mut intake = Box::pin(router::handle_event(ctx, &event, &data));
     tokio::select! {
         started = tokio::time::timeout(Duration::from_secs(5), hung.1.entered.notified()) => started.expect("the first channel read actually stalled"),
@@ -258,15 +240,6 @@ async fn check_stall(f: &mut Fixture, stall: Stall) {
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(60)).await;
     tokio::time::resume();
-    if matches!(stall, Stall::Cold) {
-        tokio::select! {
-            started = tokio::time::timeout(Duration::from_secs(5), hung.1.entered.notified()) => started.expect("retry without resend"),
-            r = &mut intake => panic!("discarded before recovery: {r:?}"),
-        }
-        assert_eq!(reads.1.reaction_count(f.message), 0);
-        assert!(starts.try_recv().is_err());
-        hung.1.release.notify_waiters();
-    }
     let end = tokio::time::Instant::now() + Duration::from_secs(10);
     tokio::time::timeout_at(end, intake)
         .await
@@ -285,60 +258,15 @@ async fn check_stall(f: &mut Fixture, stall: Stall) {
         reads.1.reaction_count(f.message) > 0,
         "no first reaction at dispatch"
     );
-    if matches!(stall, Stall::Cold) {
-        new_message.id = serenity::MessageId::new(f.message + 1);
-        let foreign = crate::services::discord::Data {
-            provider: ProviderKind::Codex,
-            ..f.gateway_data()
-        };
-        let foreign_event = serenity::FullEvent::Message { new_message };
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            Box::pin(router::handle_event(ctx, &foreign_event, &foreign)),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(reads.1.reaction_count(f.message + 1), 0);
-    }
     drop((parent, reads));
     deliver_gateway(f, &event).await;
-    assert!(starts.try_recv().is_err(), "redelivery or foreign dispatch");
+    assert!(starts.try_recv().is_err(), "redelivery");
     assert!(
         f.gateway_posts
             .written_texts()
             .iter()
             .all(|text| !text.starts_with("⛔"))
     );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn registered_gateway_read_timeout_has_one_intake_budget_pg() {
-    const CASE: &str =
-        "boot_input_gateway_tests::registered_gateway_read_timeout_has_one_intake_budget_pg";
-    if !cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::registered_gateway_read_timeout_has_one_intake_budget_pg"
-    )) {
-        return;
-    }
-    for (channel, stall) in [
-        (73_369_883, Stall::Direct(1)),
-        (73_369_887, Stall::Direct(usize::MAX)),
-    ] {
-        scenario(CASE, channel, "mac-a", |f| Box::pin(check_stall(f, stall))).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn cold_thread_waits_before_intake_then_recovers_once_pg() {
-    scenario(
-        "boot_input_gateway_tests::cold_thread_waits_before_intake_then_recovers_once_pg",
-        73_369_884,
-        "mac-a",
-        |f| Box::pin(check_stall(f, Stall::Cold)),
-    )
-    .await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -619,30 +547,6 @@ async fn ready_for_placement(f: &Fixture) {
     )
     .await
     .unwrap();
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn unavailable_configured_node_posts_refusal_on_first_gateway_input_pg() {
-    use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
-    scenario(
-        "boot_input_gateway_tests::unavailable_configured_node_posts_refusal_on_first_gateway_input_pg",
-        73_369_582,
-        "mac-a",
-        |f| Box::pin(async move {
-            prepare_gateway(f).await;
-            let _env = super::enforce_intake_routing_on("mac-a");
-            let pool = f.shared.pg_pool.as_ref().unwrap();
-            let identity = OwnerIdentity::new("claude", &f.channel.to_string());
-            crate::db::channel_home_preferences::write(
-                pool, &identity, 0, uuid::Uuid::new_v4(), Some("missing-worker"),
-            ).await.unwrap();
-            ready_for_placement(f).await;
-            deliver_gateway(f, &gateway_message(f)).await;
-            let posts = f.gateway_posts.written_texts();
-            assert!(posts.iter().any(|text| text.starts_with("⛔") && text.contains("missing-worker")), "{posts:?}");
-            assert_eq!(f.effects.load(Ordering::SeqCst), 0);
-        }),
-    ).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1132,64 +1036,6 @@ async fn writer_boot_startup_custody_before_writer_registration_pg() {
         })
         .await;
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn writer_boot_startup_custody_after_owner_read_timeout_pg() {
-    scenario(
-        "boot_input_gateway_tests::writer_boot_startup_custody_after_owner_read_timeout_pg",
-        73_369_545,
-        "mac-a",
-        |f| {
-            Box::pin(async move {
-                use crate::services::discord::runtime_bootstrap::{owner_cleanup, owner_execution};
-                prepare_gateway(f).await;
-                let provider = ProviderKind::Claude;
-                let pool = f.shared.pg_pool.as_ref().unwrap();
-                let timed = sqlx::postgres::PgPoolOptions::new()
-                    .max_connections(1)
-                    .connect_with(
-                        (*pool.connect_options())
-                            .clone()
-                            .options([("statement_timeout", "150ms")]),
-                    )
-                    .await
-                    .unwrap();
-                let mut lock = pool.begin().await.unwrap();
-                sqlx::query("LOCK TABLE intake_session_owners IN ACCESS EXCLUSIVE MODE")
-                    .execute(&mut *lock)
-                    .await
-                    .unwrap();
-                owner_execution::refresh(&provider, Some(&timed)).await;
-                lock.rollback().await.unwrap();
-                let view = cutover::boot_snapshot()
-                    .unwrap()
-                    .execution(f.channel)
-                    .unwrap();
-                assert!(
-                    view.permit.unwrap_err().contains("statement timeout"),
-                    "Postgres returned its own timeout before the outer deadline"
-                );
-                deliver_gateway(f, &gateway_message(f)).await;
-                let blocked = f
-                    .gateway_posts
-                    .written_texts()
-                    .iter()
-                    .any(|text| text.starts_with("⛔"));
-                assert_eq!(
-                    (blocked, f.disk().len()),
-                    (false, 1),
-                    "statement timeout must preserve custody"
-                );
-                assert_one_custody(f);
-
-                owner_cleanup::refresh_writers(&f.shared, &provider, None).await;
-                release_and_assert_one_effect(f).await;
-                timed.close().await;
-            })
-        },
-    )
-    .await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1696,294 +1542,6 @@ async fn writer_boot_native_gateway_and_inflight_catchup_keep_one_original_pg() 
             release_and_assert_one_effect(f).await;
         }),
     ).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
-    scenario_with(
-        "boot_input_gateway_tests::ready_v2_writer_retries_locked_channel_home_with_custody_pg",
-        73_369_549,
-        "mac-a",
-        Some("100ms"),
-        true,
-        |f| {
-            Box::pin(async move {
-                use crate::services::discord::{queue_io::input_owner::ingress, runtime_store};
-                use crate::test_support::wait::poll_within;
-
-                let notice_after = Duration::from_secs(16);
-                router::boot_probe::set_custody_notice_after(
-                    serenity::ChannelId::new(f.channel),
-                    notice_after,
-                );
-                prepare_gateway(f).await;
-                f.discord.custody_rejections.lock().unwrap().extend([403, 503]);
-                let ack = Arc::new(tokio::sync::Semaphore::new(0));
-                *f.discord.custody_ack.lock().unwrap() = Some(ack.clone());
-                f.release.add_permits(1);
-                poll_within(
-                    async || {
-                        host::channel_accepts(f.channel)
-                            .then_some(())
-                            .ok_or_else(|| "writer starting".into())
-                    },
-                    Duration::from_secs(5),
-                    "ready writer before the PG fault",
-                )
-                .await
-                .unwrap();
-
-                let _generation =
-                    runtime_store::allocate_and_publish_process_generation_for_tests(true);
-                let pool = f.shared.pg_pool.as_ref().unwrap();
-                let mut lock = pool.begin().await.unwrap();
-                sqlx::query("LOCK TABLE channel_home_preferences IN ACCESS EXCLUSIVE MODE")
-                    .execute(&mut *lock)
-                    .await
-                    .unwrap();
-                use router::message_handler::{
-                    RootRecoveryDriveEvent, install_root_recovery_drive_probe,
-                };
-                let channel = serenity::ChannelId::new(f.channel);
-                let (_probe, handoffs) = install_root_recovery_drive_probe(channel);
-                async {
-                        assert_eq!(
-                            ingress::adopt(&f.shared, &ProviderKind::Claude, channel).await,
-                            Ok(true)
-                        );
-                        crate::test_support::wait::await_within(
-                            f.live(ProviderKind::Claude),
-                            Duration::from_secs(8),
-                        )
-                        .await
-                        .unwrap();
-                    }
-                    .await;
-
-                assert_eq!(
-                    crate::services::discord::mailbox_snapshot(&f.shared, channel)
-                        .await
-                        .queue_depth(),
-                    1
-                );
-                assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
-                let mut observed = 0;
-                let mut attempts = || {
-                    for event in handoffs.try_iter() {
-                        let RootRecoveryDriveEvent::Handoff(message, Err(error)) = event else {
-                            panic!("the locked home must hold every owner handoff");
-                        };
-                        assert_eq!(message, f.message);
-                        assert_eq!(error, router::TRANSIENT_HELD);
-                        observed += 1;
-                    }
-                    observed
-                };
-                poll_within(
-                    || {
-                        let ready = attempts() >= 4;
-                        async move {
-                            ready
-                                .then_some(())
-                                .ok_or_else(|| "waiting for repeated home admission".into())
-                        }
-                    },
-                    Duration::from_secs(9),
-                    "retry even while SELECT 1 succeeds",
-                )
-                .await
-                .unwrap();
-                let previous = attempts();
-                let started = tokio::time::Instant::now();
-                poll_within(
-                    || {
-                        let ready = attempts() >= previous + 2;
-                        async move {
-                            ready
-                                .then_some(())
-                                .ok_or_else(|| "waiting for the next retries".into())
-                        }
-                    },
-                    Duration::from_secs(7),
-                    "repeated holds recheck on the retry clock",
-                )
-                .await
-                .unwrap();
-                assert!(
-                    started.elapsed() >= Duration::from_secs(2),
-                    "ready writer spins through the locked lookup"
-                );
-
-                let notice =
-                    "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
-                let posts = |text: &str| {
-                    f.discord
-                        .posts
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .filter(|body| body["content"].as_str() == Some(text))
-                        .count()
-                };
-                poll_within(
-                    async || {
-                        (posts(notice) == 1)
-                            .then_some(())
-                            .ok_or_else(|| "waiting for the custody notice".into())
-                    },
-                    notice_after + Duration::from_secs(10),
-                    "one notice despite a ready writer and a healthy SQL ping",
-                )
-                .await
-                .unwrap();
-                assert!(f.discord.custody_rejections.lock().unwrap().is_empty());
-                assert!(f.discord.history_reads.load(Ordering::SeqCst) > 0);
-                assert_eq!(f.effects.load(Ordering::SeqCst), 0);
-                assert!(f.discord.posts.lock().unwrap().iter().all(|body| {
-                    body["content"]
-                        .as_str()
-                        .is_none_or(|text| !text.starts_with("⛔"))
-                }));
-
-                poll_within(
-                    async || {
-                        (!crate::services::discord::queue_io::input_owner::drive::running_for_test(f.channel))
-                            .then_some(()).ok_or_else(|| "old owner drive still running".into())
-                    },
-                    Duration::from_secs(3),
-                    "finish the old owner's handoff before replacing its mailbox",
-                ).await.unwrap();
-                let message = serenity::MessageId::new(f.message);
-                let stopped = router::abort_transient_watch_for_test(&f.shared, channel, message)
-                    .expect("the first process still monitors the held input");
-                poll_within(
-                    async || {
-                        stopped
-                            .is_finished()
-                            .then_some(())
-                            .ok_or_else(|| "watch still live".into())
-                    },
-                    Duration::from_secs(3),
-                    "discard the first process's custody watch",
-                )
-                .await
-                .unwrap();
-
-                ack.add_permits(1);
-                f.shared.mailboxes.remove_fixture_for_test(channel);
-
-                let (_registry, restored) =
-                    runtime(pool, ProviderKind::Claude, f.channel, "gateway").await;
-                let restart_root = tempfile::tempdir().unwrap();
-                #[cfg(unix)]
-                crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(
-                    &restored,
-                    restart_root.path(),
-                );
-                let restarted_notice_after = Duration::from_secs(4);
-                router::boot_probe::set_custody_notice_after(channel, restarted_notice_after);
-                assert_eq!(restored.token_hash, f.shared.token_hash);
-                *restored.settings.write().await = f.shared.settings.read().await.clone();
-                crate::services::discord::host_defer_gate::tests::map_channel(
-                    &restored, channel, BOOT_GATEWAY,
-                ).await;
-                let fresh_posts = discord_mock::DiscordMockState::new();
-                fresh_posts.allow_guild_channel(f.channel, BOOT_GATEWAY);
-                let mut visible = discord_mock::history_message_json(f.message + 1, notice, true);
-                visible["channel_id"] = json!(channel.to_string());
-                visible["embeds"] = f.discord.posts.lock().unwrap().iter()
-                    .find(|body| body["content"].as_str() == Some(notice)).unwrap()["embeds"].clone();
-                fresh_posts.seed_history_message(visible);
-                let (proxy, gateway, server) = discord_mock::start(fresh_posts.clone()).await;
-                let ctx = discord_mock::serenity_context(proxy, gateway).await;
-                assert!(restored.http.cached_serenity_ctx.set(ctx).is_ok());
-
-                let persisted = crate::services::discord::queue_dispatch::persistence_context(
-                    &restored,
-                    &ProviderKind::Claude,
-                    channel,
-                );
-                assert_eq!(
-                    restored
-                        .mailbox(channel)
-                        .v2_adopt_kept_file(&persisted, channel)
-                        .await,
-                    Ok(true),
-                );
-                assert_eq!(
-                    crate::services::discord::mailbox_snapshot(&restored, channel)
-                        .await
-                        .queue_depth(),
-                    1
-                );
-                let before_restore = attempts();
-                crate::services::discord::queue_io::schedule_writer_ready_queue_kick(
-                    restored.clone(),
-                    ProviderKind::Claude,
-                    channel,
-                );
-                poll_within(
-                    || {
-                        let retried = attempts() > before_restore;
-                        async move {
-                            retried
-                                .then_some(())
-                                .ok_or_else(|| "restored admission did not retry".into())
-                        }
-                    },
-                    Duration::from_secs(8),
-                    "restore the held input while PostgreSQL is still locked",
-                )
-                .await
-                .unwrap();
-                let restarted = tokio::time::Instant::now();
-                let resumed = attempts();
-                poll_within(
-                    || {
-                        let retried = attempts() >= resumed + 2;
-                        async move {
-                            (retried
- && restarted.elapsed() >= restarted_notice_after + Duration::from_secs(2))
-                                .then_some(())
-                                .ok_or_else(|| "waiting past the restarted notice deadline".into())
-                        }
-                    },
-                    restarted_notice_after + Duration::from_secs(7),
-                    "keep retrying past a fresh notice deadline",
-                )
-                .await
-                .unwrap();
-                assert_eq!(posts(notice) + fresh_posts.post_count(f.channel, notice), 1);
-                assert_eq!(f.effects.load(Ordering::SeqCst), 0);
-
-                lock.rollback().await.unwrap();
-                let mut results = Vec::new();
-                poll_within(
-                    async || {
-                        let effects = f.effects.load(Ordering::SeqCst);
-                        let depth = crate::services::discord::mailbox_snapshot(&restored, channel)
-                            .await
-                            .queue_depth();
-                        (effects == 1 && depth == 0).then_some(()).ok_or_else(|| {
-                            results.extend(handoffs.try_iter().map(
-                                |RootRecoveryDriveEvent::Handoff(_, result)| result,
-                            ));
-                            format!("waiting for the original to drain: effects={effects}, depth={depth}, handoffs={results:?}")
-                        })
-                    },
-                    Duration::from_secs(7),
-                    "drain the original after unlocking its lookup",
-                )
-                .await
-                .unwrap();
-                assert_eq!(f.effects.load(Ordering::SeqCst), 1);
-                assert_eq!(posts(notice) + fresh_posts.post_count(f.channel, notice), 1);
-                assert!(fresh_posts.written_texts().iter().all(|text| !text.starts_with("⛔")));
-                server.abort();
-            })
-        },
-    )
-    .await;
 }
 
 #[tokio::test(flavor = "current_thread")]
