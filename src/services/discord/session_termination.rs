@@ -30,7 +30,7 @@ use adk_runtime::services::session_host::EXTERNAL_OWNED;
 use adk_runtime::services::session_host::TerminationFence;
 use adk_runtime::services::session_host::idle_cleanup::HostedIdleGuard;
 use adk_runtime::services::session_host::registry::{
-    CoreExecution, NotEnded, end_reader, execution_host,
+    CoreExecution, NotEnded, end_reader, execution_ended, execution_host,
 };
 use futures::FutureExt;
 use sqlx::PgPool;
@@ -236,19 +236,17 @@ pub enum ExecutionEnd {
     Unconfirmed,
 }
 
-pub(super) async fn ended_as(record: HostedExecution) -> Result<&'static str, TerminationResult> {
+pub(super) async fn ended_as(record: &HostedExecution) -> Result<&'static str, TerminationResult> {
     use TerminationResult::Indeterminate;
-    match execution_host(&record) {
-        Some(core) => match tokio::task::spawn_blocking(move || core.gone()).await {
-            Ok(true) => Ok("session_ended"),
-            _ => Err(Indeterminate("the session core reports no end".into())),
-        },
-        None => Err(Indeterminate("no local endpoint".into())),
+    match execution_ended(record).await {
+        Ok(Some(true)) => Ok("session_ended"),
+        Ok(None) => Err(Indeterminate("no local endpoint".into())),
+        _ => Err(Indeterminate("the session core reports no end".into())),
     }
 }
 
 pub async fn execution_end(record: HostedExecution) -> ExecutionEnd {
-    match ended_as(record).await {
+    match ended_as(&record).await {
         Ok(_) => ExecutionEnd::Ended,
         Err(TerminationResult::ProviderSurvivedClose) => ExecutionEnd::ProviderAlive,
         Err(_) => ExecutionEnd::Unconfirmed,

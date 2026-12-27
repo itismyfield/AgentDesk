@@ -16,6 +16,8 @@ notes: |
   runner owns both configured e2e channels, sends both prompts through the
   same fan-out primitive window, and asserts that neither channel observes the
   sibling marker on either the relay or raw Discord surface.
+  The native receipt regression test separately holds an exit check open
+  while a second channel answers a mailbox request.
 cross_channel:
   wait_timeout_s: 240
   participants:
