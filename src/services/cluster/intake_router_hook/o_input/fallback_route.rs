@@ -266,18 +266,13 @@ async fn switch(
     {
         payload.execution_requirements = agent["requirements"].clone();
     }
-    let pending = custody::stage(
-        pool,
-        custody::StageRequest {
-            payload: &payload,
-            home_revision: shared.raw_revision,
-            wait_generation: shared.owner.as_ref().map(|o| o.generation),
-            grace_seconds: 0,
+    let (pending, first_plan) = custody::stage_with_plan(pool, &payload, &shared).await?;
+    let (head, planned) = match first_plan {
+        Some(plan) => (pending, plan),
+        None => match plan::replan_held(pool, id, &context).await? {
+            Some(head) => head,
+            None => return Ok(Some(forwarded(target, pending))),
         },
-    )
-    .await?;
-    let Some((head, planned)) = plan::replan_held(pool, id, &context).await? else {
-        return Ok(Some(forwarded(target, pending)));
     };
     cleanup::resume_head(pool, id, head, &planned, super::super::switch_timeout()).await?;
     let target = if head == pending {
