@@ -1,0 +1,4 @@
+{"accessor": "hosted_canary", "owned_paths": ["src/services/hosted_launch.rs", "src/services/hosted_launch/"], "rule": "hosted_canary", "schema_version": 1, "sites": [
+    {"accessor": "hosted_canary", "count": 1, "enclosing_fn": "hosted_bootstrap_vacant", "line": 158, "normalized_hash": "c5ca7faec5deeb0d1e2840594e16eb7d7d45400d763c037c71b7c7afbe7f1e55", "owned_paths": ["src/services/hosted_launch.rs", "src/services/hosted_launch/"], "path": "src/services/tui_prompt_dedupe/runtime_binding.rs", "rule": "hosted_canary"},
+    {"accessor": "hosted_canary", "count": 1, "enclosing_fn": "bootstrap_watched", "line": 764, "normalized_hash": "c5ca7faec5deeb0d1e2840594e16eb7d7d45400d763c037c71b7c7afbe7f1e55", "owned_paths": ["src/services/hosted_launch.rs", "src/services/hosted_launch/"], "path": "src/services/turn_host.rs", "rule": "hosted_canary"}
+]}

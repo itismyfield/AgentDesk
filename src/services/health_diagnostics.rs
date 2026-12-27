@@ -206,20 +206,6 @@ pub struct MailboxSessions {
     pub not_started: bool,
 }
 
-pub async fn enrich_mailbox_sessions(json: &mut serde_json::Value, sessions: &MailboxSessions) {
-    let cause = sessions.not_started.then_some("not_started");
-    enrich_with(json, cause, |channel_id| {
-        std::future::ready(
-            sessions
-                .lookups
-                .get(&channel_id)
-                .cloned()
-                .unwrap_or_else(|| Err("session lookup missing for channel".to_string())),
-        )
-    })
-    .await;
-}
-
 fn map_session_rows<R>(
     channels: &[u64],
     rows: Result<Vec<R>, String>,
@@ -285,11 +271,7 @@ fn decode_session<R>(
     })
 }
 
-async fn enrich_with<F: Future<Output = Result<Option<ChannelSessionState>, String>>>(
-    json: &mut serde_json::Value,
-    cause: Option<&'static str>,
-    mut lookup: impl FnMut(u64) -> F,
-) {
+pub async fn enrich_mailbox_sessions(json: &mut serde_json::Value, sessions: &MailboxSessions) {
     let Some(mailboxes) = json
         .get_mut("mailboxes")
         .and_then(serde_json::Value::as_array_mut)
@@ -303,8 +285,11 @@ async fn enrich_with<F: Future<Output = Result<Option<ChannelSessionState>, Stri
         else {
             continue;
         };
-        let result = lookup(channel_id).await;
-        mailbox["session_lookup_error"] = match &result {
+        let result = match sessions.lookups.get(&channel_id) {
+            Some(lookup) => lookup.as_ref().map_err(String::as_str),
+            None => Err("session lookup missing for channel"),
+        };
+        mailbox["session_lookup_error"] = match result {
             Ok(_) => serde_json::Value::Null,
             Err(error) => {
                 let mut unavailable = serde_json::json!({
@@ -312,8 +297,8 @@ async fn enrich_with<F: Future<Output = Result<Option<ChannelSessionState>, Stri
                     "fix_safety": crate::domain::fix_safety::FixSafety::NotFixable,
                     "message": error,
                 });
-                if let Some(cause) = cause {
-                    unavailable["cause"] = serde_json::json!(cause);
+                if sessions.not_started {
+                    unavailable["cause"] = serde_json::json!("not_started");
                 }
                 unavailable
             }
@@ -477,11 +462,11 @@ mod session_state_tests {
                 assert!(lookup.as_ref().unwrap().is_none());
             }
             let mut wire = json!({"mailboxes": [{"channel_id": 77}]});
-            enrich_with(&mut wire, None, |channel| {
-                assert_eq!(channel, 77);
-                std::future::ready(lookup.clone())
-            })
-            .await;
+            let sessions = MailboxSessions {
+                lookups: HashMap::from([(77, lookup)]),
+                not_started: false,
+            };
+            enrich_mailbox_sessions(&mut wire, &sessions).await;
             let mailbox = &wire["mailboxes"][0];
             if failed {
                 assert_eq!(

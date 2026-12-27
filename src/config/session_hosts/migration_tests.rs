@@ -244,21 +244,28 @@ async fn first_assignment_admits_a_session_already_on_that_core() {
 
 #[tokio::test]
 async fn a_live_channel_does_not_block_other_default_assignments() {
-    let mut candidate = fixture();
-    let hc = &mut candidate.config.herdr_core;
-    hc.default_endpoint = hc.channels.remove("41");
-    candidate
-        .cores
-        .insert(42, candidate.cores[&CHANNEL].clone());
     let mut empty = fixture();
     empty.cores.clear();
     empty.config.herdr_core.channels.clear();
-    for old in [empty, on_core("rex")] {
+    for (old, mut candidate, host) in [
+        (
+            empty.clone(),
+            remap(fixture(), "/fixture/new.sock"),
+            "herdr_core",
+        ),
+        (empty, fixture(), "rex"),
+        (on_core("rex"), fixture(), "rex"),
+    ] {
+        let hc = &mut candidate.config.herdr_core;
+        hc.default_endpoint = hc.channels.remove("41");
+        candidate
+            .cores
+            .insert(42, candidate.cores[&CHANNEL].clone());
         let mut live = located(HostedState::Bound);
         let HostedRecord::Known(record) = &mut live else {
             unreachable!()
         };
-        record.location.as_mut().unwrap().host = "rex".into();
+        record.location.as_mut().unwrap().host = host.into();
         let store = Store::new(Some(old.clone()));
         let rows = Rows::new(vec![row(live)]);
         let selected = select(candidate.clone(), &store, &rows, false)
