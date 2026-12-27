@@ -39,7 +39,7 @@ impl BindingEvent {
             && prior.host.is_some()
             && prior.host == stable_host_identity()
             && [&prior, &fresh].into_iter().all(|ctx| {
-                ctx.codex_herdr_source()
+                ctx.codex_hosted_source()
                     && ctx.channel_id == Some(old.channel_id)
                     && ctx.tmux_session == old.tmux_session
                     && ctx.host == prior.host
@@ -225,7 +225,7 @@ impl<B: BindingEvents> Sources<B> {
                         if *resolves_seq == edge.hop_seq && *source == edge.successor)
             }
         };
-        let policy = (record.basis != EndBasis::HerdrClear).then_some("shadow");
+        let policy = (record.basis != EndBasis::HostedClear).then_some("shadow");
         if !bound
             || !native_source(
                 store,

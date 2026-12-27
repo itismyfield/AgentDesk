@@ -598,7 +598,7 @@ class AutonomousDispatchTests(unittest.TestCase):
         args = Namespace(queue_runtime_root=self.root, transcript_root=self.root, final_refetches=1)
         with patch.object(driver.source_compare, "get_json", return_value=self.identity), \
              patch.object(driver.time, "sleep"), patch.object(driver, "assert_cell_idle", return_value={}):
-            record = driver.run_one_cell(scenario=scenario, cell="claude-herdr", channel_id="123",
+            record = driver.run_one_cell(scenario=scenario, cell="claude-hc", channel_id="123",
                                          client=client, run_id="fixture", dry_run=False, args=args)
         self.assertEqual(record["autonomous_background_turn"]["task_id"], "task-1")
         self.assertTrue(record["assertions"][0]["passed"])
@@ -608,8 +608,8 @@ class AutonomousDispatchTests(unittest.TestCase):
         with patch.object(driver.urllib.request, "urlopen", side_effect=AssertionError("unexpected network")):
             loaded = {cell: driver.load_scenarios(scenarios, cell=cell) for cell in driver.SUPPORTED_CELLS}
         self.assertTrue(all(loaded.values()))
-        self.assertIn("E-53", {scenario["id"] for scenario in loaded["claude-herdr"]})
-        self.assertIn("E-36", {scenario["id"] for scenario in loaded["claude-herdr"]})
+        self.assertIn("E-53", {scenario["id"] for scenario in loaded["claude-hc"]})
+        self.assertIn("E-36", {scenario["id"] for scenario in loaded["claude-hc"]})
 
     def test_health_and_autonomous_schema_still_reject_unknown_options(self):
         for kind, action, params in (("steps", "assert_health", {"timeout_s": 1}),
@@ -650,7 +650,7 @@ class FinalSnapshotDriverTests(unittest.TestCase):
                     "assertions": specs if specs is not None else [{"completion_per_turn": {"exact": 1, "marker": self.MARKER}}]}
         args = Namespace(queue_runtime_root="/offline-denied", final_refetches=1)
         with patch.object(driver.time, "sleep"), patch.object(driver, "assert_cell_idle", side_effect=idle):
-            record = driver.run_one_cell(scenario=scenario, cell="claude-herdr", channel_id="123",
+            record = driver.run_one_cell(scenario=scenario, cell="claude-hc", channel_id="123",
                                         client=client, run_id="fixture", dry_run=False, args=args)
         return record, requests
 

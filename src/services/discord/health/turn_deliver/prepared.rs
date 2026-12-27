@@ -89,7 +89,7 @@ impl HealthRegistry {
         } else {
             false
         };
-        let prepared_herdr = if verified_recorded
+        let prepared_hosted = if verified_recorded
             || super::agy_turn_recorded(&request.provider, channel)
         {
             use std::sync::atomic::Ordering;
@@ -142,7 +142,7 @@ impl HealthRegistry {
             runtime,
             request,
             reply,
-            prepared_herdr,
+            prepared_hosted,
         };
         if let Err(error) = &ports.runtime
             && ports.external_hold().await.is_none()
