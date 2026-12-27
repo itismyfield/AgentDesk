@@ -21,27 +21,32 @@ pub struct CodexInput {
     pub text: String,
 }
 
-impl CodexInput {
-    fn frame_refused(&self, frame: &str) -> Option<Completion> {
-        let (source, author, name) = (&self.source, &self.author, &self.name);
-        if busy_inject::frame(source, author, name, &self.nonce, &self.text) == frame {
-            return None;
-        }
-        owner_input::vetoed("frame_mismatch");
-        Some(Completion::NotSent(NoKey::new(
-            Cause::FrameMismatch,
-            "frame_mismatch",
-        )))
-    }
+pub struct BusyCodex {
+    pub target: Arc<dyn CodexPane>,
+    pub writer: String,
+    pub input: CodexInput,
+}
 
-    fn run(
-        &self,
-        inject: impl FnOnce(
-            &codex_inject::Request<'_>,
-            &dyn codex_inject::Ledger,
-        ) -> codex_inject::Outcome,
-        probe: impl FnMut() -> Screen + Send + 'static,
-    ) -> Completion {
+impl BusyCodex {
+    pub fn leaf(self) -> Leaf {
+        Box::new(move |frame| {
+            let input = self.input;
+            let (source, author, name) = (&input.source, &input.author, &input.name);
+            if busy_inject::frame(source, author, name, &input.nonce, &input.text) != frame {
+                return Ok(Completion::frame_mismatch());
+            }
+            if let Err(refused) = owner_input::bind_writer(&self.writer) {
+                owner_input::vetoed(&refused);
+                return Ok(Completion::NotSent(NoKey::new(Cause::Other, refused)));
+            }
+            Ok(input.run(self.target))
+        })
+    }
+}
+
+impl CodexInput {
+    fn run(self, target: Arc<dyn CodexPane>) -> Completion {
+        use codex_inject::{Outcome, Unconfirmed, Veto};
         let pre_key_hold = owner_input::pre_key_hold_enabled(self.channel);
         let request = codex_inject::Request {
             session: &self.session,
@@ -59,45 +64,40 @@ impl CodexInput {
             target_turn: &self.target_turn,
             message: self.message.map(poise::serenity_prelude::MessageId::new),
         };
-        let inject = || inject(&request, &ledger);
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(inject));
-        if let Ok(codex_inject::Outcome::NotSent(codex_inject::Veto::Modal)) = outcome {
-            super::super::held_watch::arm(self.channel, Box::new(probe));
-        }
-        map(outcome, pre_key_hold, |detail| {
-            unconfirmed(self.channel, &self.session, &self.nonce, detail)
-        })
-    }
-}
-
-pub struct BusyCodexHerdr {
-    pub target: Arc<dyn CodexPane>,
-    pub writer: String,
-    pub input: CodexInput,
-}
-
-impl BusyCodexHerdr {
-    pub fn leaf(self) -> Leaf {
-        Box::new(move |frame| {
-            if let Some(refused) = self.input.frame_refused(&frame) {
-                return Ok(refused);
+        let inject = || {
+            crate::services::codex::hosted_turn::busy::inject(target.as_ref(), &request, &ledger)
+        };
+        let detail = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(inject)) {
+            Ok(Outcome::NotSent(veto)) => {
+                if veto == Veto::Modal {
+                    let probe = move || match target.admit(&self.rollout) {
+                        Ok(()) => Screen::Ready,
+                        Err(Veto::Modal) => Screen::Blocked,
+                        Err(_) => Screen::Unknown,
+                    };
+                    super::super::held_watch::arm(self.channel, Box::new(probe));
+                }
+                return refuse_veto(veto, pre_key_hold);
             }
-            if let Err(refused) = owner_input::bind_writer(&self.writer) {
-                owner_input::vetoed(&refused);
-                return Ok(Completion::NotSent(NoKey::new(Cause::Other, refused)));
-            }
-            let busy = crate::services::codex::herdr_turn::busy::inject;
-            let (target, rollout) = (self.target.clone(), self.input.rollout.clone());
-            let probe = move || match target.admit(&rollout) {
-                Ok(()) => Screen::Ready,
-                Err(codex_inject::Veto::Modal) => Screen::Blocked,
-                Err(_) => Screen::Unknown,
-            };
-            Ok(self.input.run(
-                |request, ledger| busy(self.target.as_ref(), request, ledger),
-                probe,
-            ))
-        })
+            Ok(Outcome::Injected) => return Completion::Submitted,
+            Ok(Outcome::Unconfirmed(Unconfirmed::PasteFailed)) => "paste_failed",
+            Ok(Outcome::Unconfirmed(Unconfirmed::EnterFailed)) => "enter_failed",
+            Err(_) => "executor_failed",
+        };
+        let payload = serde_json::json!({
+            "detail": detail,
+            "nonce": self.nonce,
+            "tmux_session": self.session,
+            "owner": true,
+        });
+        tracing::warn!(channel_id = self.channel, %payload, "owner busy Codex input unconfirmed");
+        crate::services::observability::events::record_simple(
+            "busy_inject_unconfirmed",
+            Some(self.channel),
+            Some("codex"),
+            payload,
+        );
+        Completion::WriteUncertain(detail.into())
     }
 }
 
@@ -123,43 +123,3 @@ fn refuse_veto(veto: codex_inject::Veto, pre_key_hold: bool) -> Completion {
     };
     refused(NoKey::new(cause, format!("{veto:?}")), wait, pre_key_hold)
 }
-
-fn map(
-    outcome: std::thread::Result<codex_inject::Outcome>,
-    pre_key_hold: bool,
-    alert: impl Fn(&'static str) -> String,
-) -> Completion {
-    use codex_inject::{Outcome, Unconfirmed};
-    match outcome {
-        Ok(Outcome::NotSent(veto)) => refuse_veto(veto, pre_key_hold),
-        Ok(Outcome::Injected) => Completion::Submitted,
-        Ok(Outcome::Unconfirmed(Unconfirmed::PasteFailed)) => {
-            Completion::WriteUncertain(alert("paste_failed"))
-        }
-        Ok(Outcome::Unconfirmed(Unconfirmed::EnterFailed)) => {
-            Completion::WriteUncertain(alert("enter_failed"))
-        }
-        Err(_) => Completion::WriteUncertain(alert("executor_failed")),
-    }
-}
-
-fn unconfirmed(channel: u64, session: &str, nonce: &str, detail: &str) -> String {
-    let payload = serde_json::json!({
-        "detail": detail,
-        "nonce": nonce,
-        "tmux_session": session,
-        "owner": true,
-    });
-    tracing::warn!(channel_id = channel, %payload, "owner busy Codex input unconfirmed");
-    crate::services::observability::events::record_simple(
-        "busy_inject_unconfirmed",
-        Some(channel),
-        Some("codex"),
-        payload,
-    );
-    detail.into()
-}
-
-#[cfg(test)]
-#[path = "codex_herdr_tests.rs"]
-mod herdr_tests;

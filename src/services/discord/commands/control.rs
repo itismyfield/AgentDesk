@@ -20,7 +20,7 @@ mod clear_report;
 mod clear_teardown;
 pub(in crate::services::discord) use clear_teardown::execution_cleanup;
 #[cfg(unix)]
-mod herdr_recovery;
+mod retired_clear;
 pub(in crate::services::discord) use clear_report::ClearReport;
 #[cfg(all(test, unix))]
 mod model_catalog_observation_tests;
@@ -312,7 +312,7 @@ async fn clear_channel_session_state_with_audit(
         ..ClearReport::default()
     };
     let _completion = super::super::router::SessionTransitionCompletion::new(shared, channel_id);
-    let clear_epoch = crate::services::herdr_launch::clear_epoch::begin_clear(
+    let clear_epoch = crate::services::hosted_launch::clear_epoch::begin_clear(
         provider.as_str(),
         &shared.token_hash,
         channel_id.get(),
@@ -350,7 +350,7 @@ async fn clear_channel_session_state_with_audit(
     };
     #[cfg(unix)]
     if !clear_epoch.overlapped_startup()
-        && Box::pin(herdr_recovery::clear(
+        && Box::pin(retired_clear::clear(
             shared,
             provider,
             channel_id,
@@ -432,55 +432,45 @@ pub(in crate::services::discord) async fn cmd_stop(ctx: Context<'_>) -> Result<(
         return Ok(());
     }
 
+    run_authorized_stop(ctx).await
+}
+
+pub(super) async fn run_authorized_stop(ctx: Context<'_>) -> Result<(), Error> {
+    use super::stop;
+    use crate::services::session_forwarding::{
+        ForwardCallerContext, revalidate_local_cancel_owner,
+    };
+
     ctx.defer().await?;
-
-    log_command_received!(ctx.channel_id().get(), user_name, "/stop");
-
     let channel_id = ctx.channel_id();
-    let forward_context =
-        crate::services::session_forwarding::ForwardCallerContext::from_live_globals(
-            ctx.data().shared.pg_pool.clone(),
-        );
-    match crate::services::session_forwarding::forward_remote_cancel_if_needed(
-        &forward_context,
-        &axum::http::HeaderMap::new(),
-        &channel_id.get().to_string(),
-        &serde_json::json!({"force": false}),
-    )
-    .await
-    {
+    log_command_received!(channel_id.get(), &ctx.author().name, "/stop");
+
+    let (shared, provider) = (&ctx.data().shared, &ctx.data().provider);
+    let forward = ForwardCallerContext::from_live_globals(shared.pg_pool.clone());
+    match stop::forward_cancel(&forward, channel_id).await {
         Ok(Some(answer)) => {
-            text_reply::say(ctx, super::stop::remote_cancel_reply(&answer)).await?;
+            text_reply::say(ctx, answer).await?;
             log_info_event!(
                 "discord_cancel_acknowledged",
                 channel_id = channel_id.get(),
-                provider = ctx.data().provider.as_str(),
+                provider = provider.as_str(),
                 status = "acknowledged",
             );
             return Ok(());
         }
         Ok(None) => {}
-        Err(error) if error.status() == axum::http::StatusCode::NOT_FOUND => {
+        Err((axum::http::StatusCode::NOT_FOUND, _)) => {
             text_reply::say(ctx, super::NO_ACTIVE_TURN_RESPONSE).await?;
             return Ok(());
         }
-        Err(error) => {
+        Err((_, error)) => {
             tracing::error!(channel_id = channel_id.get(), error = %error, "/stop remote cancel failed closed");
-            text_reply::say(
-                ctx,
-                "중지 요청을 owner에 전달하지 못했어요. 잠시 후 다시 시도해 주세요.",
-            )
-            .await?;
+            text_reply::say(ctx, stop::FORWARD_FAILED).await?;
             return Ok(());
         }
     }
 
-    if let Err(error) = crate::services::session_forwarding::revalidate_local_cancel_owner(
-        &forward_context,
-        &channel_id.get().to_string(),
-        None,
-    )
-    .await
+    if let Err(error) = revalidate_local_cancel_owner(&forward, &channel_id.to_string(), None).await
     {
         tracing::error!(channel_id = channel_id.get(), error = %error, "/stop owner moved before local mutation");
         text_reply::say(
@@ -491,25 +481,10 @@ pub(in crate::services::discord) async fn cmd_stop(ctx: Context<'_>) -> Result<(
         return Ok(());
     }
 
-    let (shared, provider) = (&ctx.data().shared, &ctx.data().provider);
-    let reply = super::stop::run_slash_stop(shared, provider, channel_id).await;
-    text_reply::say(ctx, reply.text()).await?;
+    let reply = stop::run_slash_stop(shared, provider, channel_id).await;
+    let notice = text_reply::say(ctx, reply.text()).await;
     reply.finish(shared, provider, channel_id).await;
-    Ok(())
-}
-
-pub(super) async fn run_stop(ctx: Context<'_>) -> Result<(), Error> {
-    let poise::Context::Application(app) = ctx else {
-        return Err("Stop aliases require a slash interaction.".into());
-    };
-    let action = cmd_stop()
-        .slash_action
-        .ok_or("Stop slash action is unavailable.")?;
-    match action(app).await {
-        Ok(()) => Ok(()),
-        Err(poise::FrameworkError::Command { error, .. }) => Err(error),
-        Err(_) => Err("Stop slash action could not be dispatched.".into()),
-    }
+    notice.map_err(Into::into)
 }
 
 pub(super) fn parse_queued_message_id(raw: &str) -> Option<MessageId> {
@@ -739,7 +714,7 @@ async fn clear_idle(
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedRecord, HostedState,
     };
-    use crate::services::herdr_launch::runtime_marker::{Release, release};
+    use crate::services::hosted_launch::runtime_marker::{Release, release};
     use adk_discord::services::discord::turn_finalizer::active_supply::canonical_host;
     use clear_audit::ClearAudit;
     use serenity::ChannelId;

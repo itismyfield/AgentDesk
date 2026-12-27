@@ -47,7 +47,6 @@ export interface AppShellOverlaysContext {
   showTweaksPanel: boolean;
   themePreference: ThemePreference;
   tr: (ko: string, en: string) => string;
-  wsConnected: boolean;
 }
 
 export default function AppShellOverlays({ ctx }: { ctx: AppShellOverlaysContext }) {

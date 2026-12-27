@@ -74,15 +74,13 @@ pub(crate) fn admit_notice<R>(
         .as_deref()
         .ok_or_else(|| withheld("input notice origin missing"))?;
     let record = &origin.record;
+    let id = (record.source.clone(), record.start, record.end);
     let notices = store.ledger().input_notices();
     let evidence = notices
         .evidence
-        .get(&(record.source.clone(), record.start, record.end))
+        .get(&id)
         .ok_or_else(|| withheld("input notice evidence missing"))?;
-    if notices
-        .settled
-        .contains_key(&(record.source.clone(), record.start, record.end))
-    {
+    if notices.settled.contains_key(&id) {
         return Err(withheld("input notice record already settled"));
     }
     if piece.unit_key.channel_id != store.init().channel
@@ -90,20 +88,19 @@ pub(crate) fn admit_notice<R>(
         || evidence.unit_key.as_ref() != Some(&piece.unit_key)
         || evidence.payload.as_ref() != Some(&piece.payload)
         || evidence.origin.as_deref() != Some(origin)
-        || notices
-            .unresolved
-            .contains_key(&(record.source.clone(), record.start, record.end))
+        || notices.unresolved.contains_key(&id)
     {
         return Err(withheld(
             "input notice provenance is incomplete or unresolved",
         ));
     }
+    let raw = evidence
+        .raw_record()
+        .ok_or_else(|| withheld("input notice record already settled"))?;
     let floored = super::evidence::before_migration_floor(
         notices,
         &evidence.record,
-        evidence
-            .raw_record()
-            .ok_or_else(|| withheld("input notice record already settled"))?,
+        raw,
         evidence.origin.as_deref(),
     );
     let prompt = evidence
@@ -113,7 +110,7 @@ pub(crate) fn admit_notice<R>(
     if floored {
         return exclude(piece, store, record, coord, INPUT_NOTICE_MIGRATION_FLOOR);
     }
-    let written_at = evidence.raw_record().and_then(super::evidence::written_at);
+    let written_at = super::evidence::written_at(raw);
     let command_row_uuid = evidence.command_row_uuid();
     session_host::try_with_tmux_source_authority(&origin.logical_session, |_| {
         let events = p5::records_strict(store.init().channel)
@@ -151,7 +148,7 @@ pub(crate) fn admit_notice<R>(
             Some(endpoint) => {
                 session_host::try_notice_fence(&endpoint, &reader.execution_nonce, || start(store))
                     .map_err(|reason| match reason {
-                        session_host::HerdrGateRefusal::MutationBusy => NoticeRefusal::Busy,
+                        session_host::HostedGateRefusal::MutationBusy => NoticeRefusal::Busy,
                         _ => withheld(format!("input notice execution fence: {reason:?}")),
                     })
             }

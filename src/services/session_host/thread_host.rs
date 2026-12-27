@@ -5,7 +5,7 @@ use std::sync::{Mutex, PoisonError};
 
 use super::surface_policy::{Relation, relation};
 use crate::config::session_hosts::boot::{
-    ChannelEndpoint, core_endpoint, herdr_endpoint, local_cores, local_node,
+    ChannelEndpoint, assignment_held as held, core_endpoint, local_cores, local_node,
 };
 use crate::domain::host_observation::{EffortResume, HostKind};
 use crate::domain::provider::naming::build_hosted_session_name;
@@ -96,15 +96,36 @@ pub(crate) fn selected_home(channel: u64) -> Option<String> {
 }
 
 pub fn parent_policy(channel: u64) -> PolicyHost {
-    let boot = |channel: u64| core_endpoint(channel).or_else(|| herdr_endpoint(channel));
-    let (configured, via_parent) = match boot(channel) {
+    policy_for(channel, || relation(channel))
+}
+
+#[cfg(unix)]
+pub(crate) fn recorded_channel_endpoint(channel: u64, logical: u64) -> Option<ChannelEndpoint> {
+    let policy = policy_for(channel, || {
+        if channel == logical {
+            relation(channel)
+        } else {
+            Relation::Child { parent: logical }
+        }
+    });
+    let PolicyHost::Hosted { endpoint, .. } = policy else {
+        return None;
+    };
+    (local_node().as_ref() == Some(&endpoint.execution_node)).then_some(endpoint)
+}
+
+fn policy_for(channel: u64, relation: impl FnOnce() -> Relation) -> PolicyHost {
+    let (configured, via_parent) = match core_endpoint(channel) {
         Some(endpoint) => (Some(endpoint), None),
-        None => match relation(channel) {
+        None => match relation() {
             Relation::NotChild => (None, None),
             Relation::Unresolved => return PolicyHost::Unknown("thread parent unresolved"),
-            Relation::Child { parent } => (boot(parent), Some(parent)),
+            Relation::Child { parent } => (core_endpoint(parent), Some(parent)),
         },
     };
+    if held(channel) || via_parent.is_some_and(held) {
+        return PolicyHost::Unknown("session host assignment withheld");
+    }
     let selected = selected_home(via_parent.unwrap_or(channel));
     let configured = match (&configured, selected) {
         (Some(base), Some(node)) => match base.on_node(&node) {
@@ -125,9 +146,7 @@ pub fn parent_policy(channel: u64) -> PolicyHost {
             None => return PolicyHost::Unknown("chosen session host is not on this node"),
         },
     };
-    if endpoint.host != HostKind::Herdr {
-        endpoint.herdr_session = build_hosted_session_name(channel);
-    }
+    endpoint.session_name = build_hosted_session_name(channel);
     PolicyHost::Hosted {
         endpoint,
         via_parent,
@@ -146,7 +165,7 @@ pub(crate) fn local_child_executor(channel: u64) -> Option<String> {
     local_node().filter(|node| *node == endpoint.execution_node)
 }
 
-pub fn herdr_parent(channel: u64) -> Result<Option<u64>, &'static str> {
+pub fn hosted_parent(channel: u64) -> Result<Option<u64>, &'static str> {
     match parent_policy(channel) {
         PolicyHost::Hosted { via_parent, .. } => Ok(via_parent),
         PolicyHost::Unconfigured => Ok(None),
@@ -212,13 +231,13 @@ pub fn record_reconnected(channel: u64, provider: &ProviderKind, expected: Reatt
     true
 }
 
-pub fn record_judged(channel: u64, provider: &ProviderKind, herdr: Option<bool>) {
+pub fn record_judged(channel: u64, provider: &ProviderKind, hosted: Option<bool>) {
     if !matches!(relation(channel), Relation::Child { .. }) {
         return;
     }
     let route = reattach_route(channel);
     let mut judged = JUDGED.lock().unwrap_or_else(PoisonError::into_inner);
-    match (herdr, route) {
+    match (hosted, route) {
         (Some(true), Some(route)) => judged.insert((channel, provider.clone()), route),
         _ => judged.remove(&(channel, provider.clone())),
     };

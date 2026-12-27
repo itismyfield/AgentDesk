@@ -506,8 +506,8 @@ fn highest_reason_fix_safety(reasons: &[health::ClassifiedReason]) -> FixSafety 
         .unwrap_or(FixSafety::ReadOnly)
 }
 
-mod herdr_policy;
-use herdr_policy::build_core_checks;
+mod core_checks;
+use core_checks::build_core_checks;
 
 fn core_engine_checks(cfg: &config::Config) -> Vec<Check> {
     use crate::services::session_host::registry::{CoreEngineUsability, EngineInstall};
@@ -532,11 +532,7 @@ fn core_engine_checks(cfg: &config::Config) -> Vec<Check> {
                 CoreEngineUsability::Usable => check.ok("usable"),
                 CoreEngineUsability::Unanswered(error) => check.warn(
                     format!("installed but not responding: {error}"),
-                    match (local, engine) {
-                        (Some(_), _) => "agentdesk doctor",
-                        (_, "hc") => "hc ls",
-                        _ => "rex --autostart=false ls",
-                    },
+                    local.map_or(found.list, |_| "agentdesk doctor".into()),
                 ),
             }
         })
@@ -744,8 +740,8 @@ pub(crate) fn run_doctor_report(options: DoctorOptions) -> Result<DoctorReport, 
         std::io::stderr().is_terminal(),
         |target| eprintln!("Checking {target}..."),
         || {
-            let current_audit = (options.run_context == RunContext::ManualCli)
-                .then(herdr_policy::check_config_file);
+            let current_audit =
+                (options.run_context == RunContext::ManualCli).then(core_checks::check_config_file);
             let cfg = config::runtime_config();
             if options.fix
                 && current_audit

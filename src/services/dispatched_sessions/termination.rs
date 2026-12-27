@@ -31,52 +31,88 @@ pub(super) struct ForceKillTermination {
 type AuditOutcome = Option<&'static str>;
 
 #[cfg(unix)]
-async fn herdr_reply<R: CancelRegistry + 'static>(
+async fn hosted_reply<R: CancelRegistry + 'static>(
     state: &AppState<R>,
     prepared: &Prepared<'_>,
     reason: &str,
 ) -> Option<(Reply, AuditOutcome)> {
-    use super::herdr_kill::{HERDR_TERMINATE, HerdrKill, herdr_force_kill};
-    let request = HerdrKill {
-        hosted: prepared.hosted.as_ref(),
-        requested_key: prepared.requested_key,
-        provider: prepared.provider.as_ref(),
-        channel_id: prepared.runtime_channel_id.as_deref(),
-        pool: prepared.pool,
-    };
-    let outcome = herdr_force_kill(state, request, reason).await?;
-    let audited = match outcome.result {
-        "disabled" | "refused" | "gate_refused" | "not_sent" | "confirmation_required" => None,
-        result => Some(result),
-    };
-    let termination = ForceKillTermination {
-        result: outcome.result,
-        detail: outcome.detail,
-    };
+    use super::hosted_kill::{HOSTED_TERMINATE, hosted_force_kill_effects};
+    use crate::db::dispatched_sessions::hosted_execution::http_force::placed_execution;
+    use crate::services::turn_orchestrator::Expected;
+    use futures::FutureExt;
+
+    let hosted = prepared.hosted.as_ref()?;
+    let record = placed_execution(hosted.hosted.as_ref(), &hosted.identity)?;
+    let provider = ProviderKind::from_str(&record.owner.provider)?;
     let key = prepared.requested_key;
-    let (status, body) = match outcome.error {
-        Some((server_fault, error)) => (
-            if server_fault {
-                StatusCode::INTERNAL_SERVER_ERROR
-            } else {
-                StatusCode::CONFLICT
-            },
-            json!({"error": error, "session_key": key, "termination": termination}),
-        ),
-        None => (
-            StatusCode::OK,
-            json!(ForceKillResponse {
-                ok: true,
-                tmux_killed: false,
-                inflight_cleared: outcome.inflight_cleared,
-                lifecycle_path: HERDR_TERMINATE,
-                queued_remaining: outcome.queued_remaining,
-                queue_preserved: Some(true),
-                termination: Some(termination),
-            }),
-        ),
+    if hosted.session_key != key
+        || prepared
+            .runtime_channel_id
+            .as_deref()
+            .is_some_and(|c| c != record.owner.channel_id)
+        || prepared
+            .provider
+            .as_ref()
+            .is_some_and(|named| named != &provider)
+    {
+        return None;
+    }
+    let registry = state.health_registry.as_ref()?;
+    #[cfg(any(test, feature = "test-support"))]
+    super::hosted_probe_tests::run_before_selection_probe().await;
+    let expected = Expected {
+        owner: record.owner,
+        dispatch: hosted.execution.dispatch.clone(),
+        captured_dispatch: true,
     };
-    Some(((status, Json(body)), audited))
+    let bound = (hosted.session_key.clone(), record.execution_nonce, expected);
+    let ((result, detail), effects) = registry
+        .terminate_for_http(prepared.pool.clone(), bound, reason, {
+            let registry = registry.clone();
+            let pool = prepared.pool.clone();
+            let key = key.to_owned();
+            let reason = reason.to_owned();
+            move |exclusion| {
+                hosted_force_kill_effects(exclusion, registry, pool, key, reason).boxed()
+            }
+        })
+        .await;
+    let audited = match result {
+        "disabled" | "refused" | "gate_refused" | "not_sent" | "confirmation_required" => None,
+        _ => Some(result),
+    };
+    let termination = ForceKillTermination { result, detail };
+    let error = |status, message: String| {
+        let body = json!({"error": message, "session_key": key, "termination": termination});
+        Some(((status, Json(body)), audited))
+    };
+    let Some(effects) = effects else {
+        let status = if result == "indeterminate" {
+            StatusCode::INTERNAL_SERVER_ERROR
+        } else {
+            StatusCode::CONFLICT
+        };
+        return error(
+            status,
+            format!("hosted terminate {result}: {}", termination.detail),
+        );
+    };
+    if let Some(step) = effects.failed {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("hosted terminate retired the execution; {step}"),
+        );
+    }
+    let body = json!(ForceKillResponse {
+        ok: true,
+        tmux_killed: false,
+        inflight_cleared: effects.inflight_cleared,
+        lifecycle_path: HOSTED_TERMINATE,
+        queued_remaining: effects.queued_remaining,
+        queue_preserved: Some(true),
+        termination: Some(termination),
+    });
+    Some(((StatusCode::OK, Json(body)), audited))
 }
 
 pub(super) struct Prepared<'a> {
@@ -164,7 +200,7 @@ async fn execute_local<R: CancelRegistry + 'static>(
     reason: &str,
 ) -> (Reply, AuditOutcome) {
     #[cfg(unix)]
-    if let Some(reply) = herdr_reply(state, &prepared, reason).await {
+    if let Some(reply) = hosted_reply(state, &prepared, reason).await {
         return reply;
     }
     force_kill_process(state, prepared, reason).await
@@ -304,7 +340,7 @@ async fn force_kill_process<R: CancelRegistry>(
         return refused(None);
     }
     #[cfg(all(any(test, feature = "test-support"), unix))]
-    super::herdr_probe_tests::run_before_selection_probe().await;
+    super::hosted_probe_tests::run_before_selection_probe().await;
     let Some(lock) = execution.lock(pool, None).await else {
         return (changed(), None);
     };

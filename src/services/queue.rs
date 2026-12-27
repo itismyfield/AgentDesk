@@ -12,6 +12,9 @@ use crate::services::discord::health::health_port::{QueueCancelPort, TurnStopPor
 use crate::services::provider::ProviderKind;
 #[cfg(unix)]
 use crate::services::session_forwarding::acp_cancel::LiveMailboxCancel;
+use crate::services::turn_cancel_finalizer::{
+    FinalizeTurnCancelRequest, TurnCancelCorrelation, finalize_turn_cancel,
+};
 use crate::services::turn_lifecycle::{
     ForceKillRow, TurnLifecycleTarget, force_kill_turn_without_cancel_event,
     stop_turn_preserving_queue_without_cancel_event,
@@ -113,12 +116,6 @@ pub struct QueueService {
     pg_pool: Option<PgPool>,
 }
 
-#[derive(Debug)]
-struct CancelTurnChannelTarget {
-    agent_id: String,
-    requested_provider: Option<String>,
-}
-
 impl QueueService {
     pub fn new(pg_pool: Option<PgPool>) -> Self {
         Self { pg_pool }
@@ -215,7 +212,7 @@ impl QueueService {
                 );
             }
 
-            let channel_target = self.resolve_cancel_turn_channel_target(channel_id).await?;
+            let channel_target = Self::resolve_cancel_turn_channel_target(pool, channel_id).await?;
 
             let (session_key, provider_name, agent_id, requested_provider, match_rank) =
                 if let Some(session_info) = session_info {
@@ -226,12 +223,12 @@ impl QueueService {
                         session_info.requested_provider,
                         Some(session_info.match_rank),
                     )
-                } else if let Some(channel_target) = channel_target {
+                } else if let Some((agent_id, requested_provider)) = channel_target {
                     (
                         None,
-                        channel_target.requested_provider.clone(),
-                        Some(channel_target.agent_id),
-                        channel_target.requested_provider,
+                        requested_provider.clone(),
+                        Some(agent_id),
+                        requested_provider,
                         None,
                     )
                 } else {
@@ -285,30 +282,34 @@ impl QueueService {
             let target = TurnLifecycleTarget {
                 provider: provider_kind,
                 channel_id: parsed_channel_id,
-                tmux_name: tmux_name.clone(),
+                tmux_name,
             };
             #[cfg(unix)]
             if force {
-                let forced = http_force::herdr_force(health_registry, pool, channel_id, selected);
+                let forced = http_force::hosted_force(health_registry, pool, channel_id, selected);
                 if let Some(answer) = forced.await {
                     return answer;
                 }
             }
-            let herdr =
-                herdr_live_turn_stop(force, health_registry, &target, session_key.as_deref());
-            if let Some(stopped) = herdr.await {
+            if let Some(stopped) =
+                hosted_live_turn_stop(force, health_registry, &target, session_key.as_deref()).await
+            {
                 return Ok(stopped);
             }
             if !force && needs_judged_holder {
-                return Err(conflict("no matching Herdr holder turn")
+                return Err(conflict("no matching Hosted holder turn")
                     .with_context("session_key", session_key.as_deref()));
             }
             let queue_capture =
                 crate::services::turn_cancel_queue_guard::capture_queue_before_cancel(&target)
                     .await;
+            let reason = if force {
+                "queue-api cancel_turn (force)"
+            } else {
+                "queue-api cancel_turn (preserve)"
+            };
             let lifecycle = if force {
-                let row = self.pg_pool.as_ref().zip(session_key.as_deref());
-                let row = row.map(|(pool, session_key)| ForceKillRow {
+                let row = session_key.as_deref().map(|session_key| ForceKillRow {
                     pool,
                     session_key,
                     stored_provider: provider_name.as_deref(),
@@ -317,7 +318,7 @@ impl QueueService {
                     health_registry.map(Arc::as_ref),
                     &target,
                     row,
-                    "queue-api cancel_turn (force)",
+                    reason,
                     "queue_api_cancel_turn",
                 )
                 .await
@@ -325,7 +326,7 @@ impl QueueService {
                 stop_turn_preserving_queue_without_cancel_event(
                     health_registry.map(Arc::as_ref),
                     &target,
-                    "queue-api cancel_turn (preserve)",
+                    reason,
                 )
                 .await
             };
@@ -334,19 +335,14 @@ impl QueueService {
                     .with_context("channel_id", channel_id)
                     .with_context("session_key", session_key.as_deref()));
             }
-            let finalizer = crate::services::turn_cancel_finalizer::finalize_turn_cancel(
-            crate::services::turn_cancel_finalizer::FinalizeTurnCancelRequest::from_lifecycle_result(
-                crate::services::turn_cancel_finalizer::TurnCancelCorrelation {
+            let finalizer = finalize_turn_cancel(FinalizeTurnCancelRequest::from_lifecycle_result(
+                TurnCancelCorrelation {
                     provider: target.provider.clone(),
                     channel_id: target.channel_id,
                     session_key: session_key.clone(),
                     turn_id: None,
                 },
-                if force {
-                    "queue-api cancel_turn (force)"
-                } else {
-                    "queue-api cancel_turn (preserve)"
-                },
+                reason,
                 crate::services::turn_lifecycle::cleanup_policy_observability_surface(if force {
                     crate::domain::tmux_cleanup::TmuxCleanupPolicy::CleanupSession {
                         termination_reason_code: Some("queue_api_cancel_turn"),
@@ -355,24 +351,21 @@ impl QueueService {
                     crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSessionForQueue
                 }),
                 &lifecycle,
-            ),
-        );
+            ));
 
-            if let Some(session_key) = session_key.as_deref() {
-                if let Some(pool) = self.pg_pool.as_ref()
-                    && let Err(error) =
-                        crate::db::dispatched_sessions::termination::disconnect_cancelled_turn_pg(
-                            pool,
-                            session_key,
-                            hosted,
-                        )
-                        .await
-                {
-                    tracing::warn!(
+            if let Some(session_key) = session_key.as_deref()
+                && let Err(error) =
+                    crate::db::dispatched_sessions::termination::disconnect_cancelled_turn_pg(
+                        pool,
                         session_key,
-                        "failed to mark postgres session disconnected during cancel_turn: {error}"
-                    );
-                }
+                        hosted,
+                    )
+                    .await
+            {
+                tracing::warn!(
+                    session_key,
+                    "failed to mark postgres session disconnected during cancel_turn: {error}"
+                );
             }
 
             let exact_channel_match = match_rank.is_none_or(|rank| rank <= 2);
@@ -381,10 +374,10 @@ impl QueueService {
                 .tmux_session_observed
                 .clone()
                 .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| tmux_name.clone());
+                .unwrap_or_else(|| target.tmux_name.clone());
             let queue_purge = if force {
-                let (key, pool) = (session_key.as_deref(), self.pg_pool.as_ref());
-                force_purge_and_settle(health_registry, &target, key, pool).await
+                force_purge_and_settle(health_registry, &target, session_key.as_deref(), Some(pool))
+                    .await
             } else {
                 None
             };
@@ -468,18 +461,10 @@ impl QueueService {
     }
 
     async fn resolve_cancel_turn_channel_target(
-        &self,
+        pool: &PgPool,
         channel_id: &str,
-    ) -> ServiceResult<Option<CancelTurnChannelTarget>> {
-        let Some(pool) = self.pg_pool.as_ref() else {
-            return Err(ServiceError::internal(
-                "postgres pool unavailable for cancel_turn channel target",
-            )
-            .with_code(ErrorCode::Database)
-            .with_operation("cancel_turn.query_channel_target.no_pool")
-            .with_context("channel_id", channel_id));
-        };
-        sqlx::query_as::<_, (String, Option<String>)>(
+    ) -> ServiceResult<Option<(String, Option<String>)>> {
+        sqlx::query_as(
             "SELECT id,
                     CASE
                       WHEN discord_channel_cc = $1 OR discord_channel_id = $1 THEN 'claude'
@@ -496,12 +481,6 @@ impl QueueService {
         .bind(channel_id)
         .fetch_optional(pool)
         .await
-        .map(|row| {
-            row.map(|(agent_id, requested_provider)| CancelTurnChannelTarget {
-                agent_id,
-                requested_provider,
-            })
-        })
         .map_err(|error| {
             ServiceError::internal(format!("load postgres cancel channel target: {error}"))
                 .with_code(ErrorCode::Database)
@@ -511,7 +490,7 @@ impl QueueService {
     }
 }
 
-async fn herdr_live_turn_stop<R: QueueCancelPort>(
+async fn hosted_live_turn_stop<R: QueueCancelPort>(
     force: bool,
     health_registry: Option<&Arc<R>>,
     target: &TurnLifecycleTarget,
@@ -522,7 +501,7 @@ async fn herdr_live_turn_stop<R: QueueCancelPort>(
     }
     let (registry, provider) = (health_registry?, target.provider.as_ref()?);
     let channel = target.channel_id?.get();
-    let mut answer = registry.run_herdr_cancel(provider, channel).await?;
+    let mut answer = registry.run_hosted_cancel(provider, channel).await?;
     let stopping = matches!(
         answer["intent"].as_str(),
         Some("recorded" | "already_recorded")
@@ -531,7 +510,7 @@ async fn herdr_live_turn_stop<R: QueueCancelPort>(
         channel_id = channel,
         provider = provider.as_str(),
         %answer,
-        "[queue-api] cancel took the Herdr holder stop"
+        "[queue-api] cancel took the Hosted holder stop"
     );
     let fields = json!({
         "ok": stopping,

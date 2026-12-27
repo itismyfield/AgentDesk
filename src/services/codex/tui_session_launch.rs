@@ -1,40 +1,27 @@
 pub mod launch_policy;
 mod project_trust;
 #[cfg(unix)]
-pub use launch_policy::{prepare_codex_herdr_launch, validate_herdr_fresh_argv};
+pub use launch_policy::{prepare_codex_hosted_launch, validate_hosted_fresh_argv};
 
 use super::*;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
 #[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CodexHerdrLaunchRefused {
+pub(crate) enum CodexHostedLaunchRefused {
     CliMissing,
     HooksUnavailable,
     DaemonIsolationUnavailable,
 }
 
 #[cfg(unix)]
-pub struct CodexHerdrLaunchable {
+pub struct CodexHostedLaunchable {
     codex_bin: String,
     resolution: crate::services::platform::BinaryResolution,
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-impl CodexHerdrLaunchable {
-    pub fn from_parts_for_test(
-        codex_bin: String,
-        resolution: crate::services::platform::BinaryResolution,
-    ) -> Self {
-        Self {
-            codex_bin,
-            resolution,
-        }
-    }
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-impl CodexHerdrLaunchable {
+impl CodexHostedLaunchable {
     pub fn for_tests(bin: &str) -> Self {
         Self {
             codex_bin: bin.into(),
@@ -52,29 +39,29 @@ impl CodexHerdrLaunchable {
 }
 
 #[cfg(unix)]
-pub(super) fn codex_herdr_launch_admissible()
--> Result<CodexHerdrLaunchable, CodexHerdrLaunchRefused> {
+pub(super) fn codex_hosted_launch_admissible()
+-> Result<CodexHostedLaunchable, CodexHostedLaunchRefused> {
     let resolution = resolve_codex_binary();
     let codex_bin = resolution.resolved_path.clone();
-    let codex_bin = codex_bin.ok_or(CodexHerdrLaunchRefused::CliMissing)?;
+    let codex_bin = codex_bin.ok_or(CodexHostedLaunchRefused::CliMissing)?;
     if !codex_direct_tui_hook_overrides_enabled() || current_hook_endpoint().is_none() {
-        return Err(CodexHerdrLaunchRefused::HooksUnavailable);
+        return Err(CodexHostedLaunchRefused::HooksUnavailable);
     }
     let help = codex_resume_help(&codex_bin, &resolution).unwrap_or_default();
     if !codex_resume_help_mentions_hook_trust_bypass(&help) {
-        return Err(CodexHerdrLaunchRefused::HooksUnavailable);
+        return Err(CodexHostedLaunchRefused::HooksUnavailable);
     }
     if !help.contains("--no-daemon") {
-        return Err(CodexHerdrLaunchRefused::DaemonIsolationUnavailable);
+        return Err(CodexHostedLaunchRefused::DaemonIsolationUnavailable);
     }
-    Ok(CodexHerdrLaunchable {
+    Ok(CodexHostedLaunchable {
         codex_bin,
         resolution,
     })
 }
 
 #[cfg(unix)]
-pub(super) fn codex_herdr_home(
+pub(super) fn codex_hosted_home(
     auth_overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
 ) -> Option<PathBuf> {
     crate::config::test_instance::environment::validate_overlay(
@@ -157,7 +144,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn herdr_launch_requires_cli_bypass_and_daemon_isolation_and_exports_selected_home() {
+    fn hosted_launch_requires_cli_bypass_and_daemon_isolation_and_exports_selected_home() {
         use crate::config::TestEnvVarGuard as Guard;
         use std::os::unix::fs::PermissionsExt;
 
@@ -190,14 +177,14 @@ mod tests {
             std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
         };
         for (help, refusal) in [
-            ("--no-daemon", CodexHerdrLaunchRefused::HooksUnavailable),
+            ("--no-daemon", CodexHostedLaunchRefused::HooksUnavailable),
             (
                 "--dangerously-bypass-hook-trust",
-                CodexHerdrLaunchRefused::DaemonIsolationUnavailable,
+                CodexHostedLaunchRefused::DaemonIsolationUnavailable,
             ),
         ] {
             publish_cli(help);
-            assert!(matches!(codex_herdr_launch_admissible(), Err(actual) if actual == refusal));
+            assert!(matches!(codex_hosted_launch_admissible(), Err(actual) if actual == refusal));
             assert!(!std::path::Path::new(&path).exists());
         }
         publish_cli("--dangerously-bypass-hook-trust --no-daemon");
@@ -207,12 +194,12 @@ mod tests {
                 std::ffi::OsStr::new("0"),
             );
             assert!(matches!(
-                codex_herdr_launch_admissible(),
-                Err(CodexHerdrLaunchRefused::HooksUnavailable)
+                codex_hosted_launch_admissible(),
+                Err(CodexHostedLaunchRefused::HooksUnavailable)
             ));
             assert!(!std::path::Path::new(&path).exists());
         }
-        let launchable = codex_herdr_launch_admissible().unwrap();
+        let launchable = codex_hosted_launch_admissible().unwrap();
         let options = CodexLaunchOptions {
             cwd: Some(dir.display().to_string()),
             ..CodexLaunchOptions::new("prompt must not enter launch argv")
@@ -227,7 +214,7 @@ mod tests {
                     .env
                     .insert("CODEX_HOME".into(), profile_home.display().to_string());
             }
-            let home = codex_herdr_home(&overlay).unwrap();
+            let home = codex_hosted_home(&overlay).unwrap();
             assert_eq!(&home, selected);
             let prepared = PreparedIncarnation::prepare_at(
                 "codex",
@@ -240,7 +227,7 @@ mod tests {
             .unwrap();
             let context_before = std::fs::read(&prepared.path).unwrap();
             let command =
-                prepare_codex_herdr_launch(&prepared, &launchable, &options, &overlay, &home)
+                prepare_codex_hosted_launch(&prepared, &launchable, &options, &overlay, &home)
                     .unwrap();
             assert_eq!(command.cwd, dir);
             let script = std::fs::read_to_string(&path).unwrap();
@@ -266,11 +253,11 @@ mod tests {
     }
 
     #[test]
-    fn test_instance_codex_herdr_refuses_unpinned_and_foreign_home() {
+    fn test_instance_codex_hosted_refuses_unpinned_and_foreign_home() {
         crate::services::provider_auth_profile::instance_env_tests::with_instance(
             concat!(
                 module_path!(),
-                "::test_instance_codex_herdr_refuses_unpinned_and_foreign_home"
+                "::test_instance_codex_hosted_refuses_unpinned_and_foreign_home"
             ),
             || {
                 use crate::services::provider_auth_profile::{
@@ -280,14 +267,14 @@ mod tests {
                 let named =
                     profiles::resolve(ProviderKind::Codex, Some("test-codex"), None, &catalog)
                         .unwrap();
-                assert_eq!(codex_herdr_home(&named), named.home);
+                assert_eq!(codex_hosted_home(&named), named.home);
                 let mut foreign = named;
                 foreign
                     .env
                     .insert("CODEX_HOME".into(), "/synthetic/foreign/home".into());
-                assert!(codex_herdr_home(&foreign).is_none());
+                assert!(codex_hosted_home(&foreign).is_none());
                 assert!(
-                    codex_herdr_home(&ProviderAuthOverlay::default_for(ProviderKind::Codex))
+                    codex_hosted_home(&ProviderAuthOverlay::default_for(ProviderKind::Codex))
                         .is_none()
                 );
             },

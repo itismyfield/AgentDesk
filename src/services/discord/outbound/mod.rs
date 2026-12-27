@@ -30,8 +30,8 @@ pub use crate::domain::outbound::result::DeliveryResult;
 pub use message::DiscordOutboundMessage;
 pub use policy::DiscordOutboundPolicy;
 pub use transport::{
-    HttpOutboundClient, OutboundDedupClaim, OutboundDedupReservation, OutboundDedupWait,
-    OutboundDeduper, outbound_fingerprint,
+    HttpOutboundClient, OutboundDedupClaim, OutboundDedupReservation, OutboundDeduper,
+    outbound_fingerprint,
 };
 pub(super) use transport::{SerenityOutboundClient, outbound_full_fingerprint, parse_message_id};
 

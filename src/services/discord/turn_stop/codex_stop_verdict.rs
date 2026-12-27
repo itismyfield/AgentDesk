@@ -3,10 +3,11 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::services::codex_tui::signal::{CodexPane, awaits_answer};
-use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
+use crate::services::provider::cancel_token_claude_interrupt::HostedTurnStart;
+use crate::services::tui_o::writer::input_facts::native::MembershipReceipt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HerdrNotSent {
+pub enum HostedNotSent {
     Idle,
     Unobserved,
     Pending,
@@ -20,9 +21,9 @@ pub enum HerdrNotSent {
     SettlementUnavailable,
 }
 
-impl HerdrNotSent {
+impl HostedNotSent {
     pub fn reason(self) -> &'static str {
-        use HerdrNotSent::*;
+        use HostedNotSent::*;
         match self {
             Idle => "idle",
             Unobserved => "unobserved",
@@ -46,6 +47,7 @@ pub(super) struct CodexStopTurnIdentity {
     started_at: u64,
     turn_id: String,
     pub(super) started_time: Option<chrono::DateTime<chrono::Utc>>,
+    pub(super) opener: Option<String>,
     activity: Option<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -79,10 +81,18 @@ impl CodexStopTurnIdentity {
                 return Some(active);
             }
             offset += read as u64;
-            if !line.ends_with('\n') {
-                return None;
+            let line = line.strip_suffix('\n')?;
+            let record: serde_json::Value = serde_json::from_str(line).ok()?;
+            let payload = &record["payload"];
+            if let Some(turn) = active.as_mut()
+                && turn.opener.is_none()
+                && MembershipReceipt::codex_user(&record)
+                && payload["internal_chat_message_metadata_passthrough"]["turn_id"]
+                    .as_str()
+                    .is_none_or(|id| id == turn.turn_id)
+            {
+                turn.opener = Some(MembershipReceipt::codex_row(position, line.as_bytes()).0);
             }
-            let record: serde_json::Value = serde_json::from_str(&line).ok()?;
             let at = record["timestamp"].as_str().and_then(|at| at.parse().ok());
             if let Some(turn) = active.as_mut()
                 && crate::services::codex_tui::busy_inject::records_activity(&record, &turn.turn_id)
@@ -93,25 +103,22 @@ impl CodexStopTurnIdentity {
             if record["type"].as_str() != Some("event_msg") {
                 continue;
             }
-            let payload = &record["payload"];
+            let id = payload["turn_id"].as_str();
             match payload["type"].as_str() {
                 Some("task_started") => {
-                    let id = payload["turn_id"].as_str().filter(|id| !id.is_empty())?;
+                    let id = id.filter(|id| !id.is_empty())?;
                     active = Some(Self {
                         path: path.to_owned(),
                         file: identity,
                         started_at: position,
                         turn_id: id.to_owned(),
                         started_time: at,
+                        opener: None,
                         activity: None,
                     });
                 }
                 Some("task_complete" | "turn_aborted") => {
-                    if payload["turn_id"].as_str().is_none()
-                        || active.as_ref().is_some_and(|turn| {
-                            payload["turn_id"].as_str() == Some(turn.turn_id.as_str())
-                        })
-                    {
+                    if id.is_none() || id == active.as_ref().map(|turn| turn.turn_id.as_str()) {
                         active = None;
                     }
                 }
@@ -128,12 +135,12 @@ impl CodexStopTurnIdentity {
             && self.started_time == other.started_time
     }
 
-    pub(super) fn current(&self) -> Result<Self, HerdrNotSent> {
+    pub(super) fn current(&self) -> Result<Self, HostedNotSent> {
         match Self::observe(&self.path) {
             Ok(Some(now)) if self.same_turn(&now) => Ok(now),
-            Ok(None) => Err(HerdrNotSent::Idle),
-            Ok(Some(_)) => Err(HerdrNotSent::Identity),
-            Err(()) => Err(HerdrNotSent::Unobserved),
+            Ok(None) => Err(HostedNotSent::Idle),
+            Ok(Some(_)) => Err(HostedNotSent::Identity),
+            Err(()) => Err(HostedNotSent::Unobserved),
         }
     }
 
@@ -146,54 +153,54 @@ impl CodexStopTurnIdentity {
         )
     }
 
-    pub(super) fn recheck(&self, nonce: &str, pane: &dyn CodexPane) -> Result<(), HerdrNotSent> {
+    pub(super) fn recheck(&self, nonce: &str, pane: &dyn CodexPane) -> Result<(), HostedNotSent> {
         if self.current()?.stopped(nonce) {
-            return Err(HerdrNotSent::Unobserved);
+            return Err(HostedNotSent::Unobserved);
         }
         self.unasked(nonce, pane)
     }
 
-    pub(super) fn unasked(&self, nonce: &str, pane: &dyn CodexPane) -> Result<(), HerdrNotSent> {
+    pub(super) fn unasked(&self, nonce: &str, pane: &dyn CodexPane) -> Result<(), HostedNotSent> {
         match awaits_answer(pane, nonce, &self.path) {
             Ok(false) => Ok(()),
-            Ok(true) | Err(_) => Err(HerdrNotSent::Unobserved),
+            Ok(true) | Err(_) => Err(HostedNotSent::Unobserved),
         }
     }
 
     pub(super) fn is_own(
         &self,
-        start: &HerdrTurnStart,
+        start: &HostedTurnStart,
         seen: Option<&str>,
-    ) -> Result<(), HerdrNotSent> {
+    ) -> Result<(), HostedNotSent> {
         use crate::services::provider::cancel_token_claude_interrupt::OwnTurnRead;
         if self.path != start.source || start.file.is_some_and(|file| file != self.file) {
-            return Err(HerdrNotSent::Identity);
+            return Err(HostedNotSent::Identity);
         }
         let own = start.codex_own_turn().map_err(|read| match read {
-            OwnTurnRead::Foreign => HerdrNotSent::Identity,
-            OwnTurnRead::NotYet => HerdrNotSent::Pending,
-            OwnTurnRead::Unreadable => HerdrNotSent::Unobserved,
+            OwnTurnRead::Foreign => HostedNotSent::Identity,
+            OwnTurnRead::NotYet => HostedNotSent::Pending,
+            OwnTurnRead::Unreadable => HostedNotSent::Unobserved,
         })?;
         let rewritten = seen.is_some_and(|seen| seen != own.turn_id);
         if own.started_at != self.started_at || own.turn_id != self.turn_id || rewritten {
-            return Err(HerdrNotSent::Identity);
+            return Err(HostedNotSent::Identity);
         }
         Ok(())
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HerdrDelivery {
+pub enum HostedDelivery {
     Sent,
-    NotSent(HerdrNotSent),
+    NotSent(HostedNotSent),
     Indeterminate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HerdrStop {
-    Requested(HerdrDelivery),
+pub enum HostedStop {
+    Requested(HostedDelivery),
     AlreadyRequested,
-    Refused(HerdrNotSent),
+    Refused(HostedNotSent),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,14 +211,14 @@ pub struct StopObservation {
     pub settlement: Option<&'static str>,
 }
 
-impl HerdrStop {
+impl HostedStop {
     pub fn observation(self) -> StopObservation {
         let (intent, delivery, reason, settlement) = match self {
-            Self::Requested(HerdrDelivery::Sent) => ("recorded", "sent", None, Some("host_owned")),
-            Self::Requested(HerdrDelivery::Indeterminate) => {
+            Self::Requested(HostedDelivery::Sent) => ("recorded", "sent", None, Some("host_owned")),
+            Self::Requested(HostedDelivery::Indeterminate) => {
                 ("recorded", "indeterminate", None, Some("host_owned"))
             }
-            Self::Requested(HerdrDelivery::NotSent(reason)) => (
+            Self::Requested(HostedDelivery::NotSent(reason)) => (
                 "recorded",
                 "not_sent",
                 Some(reason.reason()),
@@ -229,18 +236,18 @@ impl HerdrStop {
     }
 
     pub fn reply(self) -> &'static str {
-        use HerdrNotSent::*;
+        use HostedNotSent::*;
         let reason = match self {
-            Self::Requested(HerdrDelivery::Sent) => {
+            Self::Requested(HostedDelivery::Sent) => {
                 return "중지 키를 보냈어요. 작업 종료 기록을 기다려요. 턴은 provider가 유지해요.";
             }
-            Self::Requested(HerdrDelivery::Indeterminate) => {
+            Self::Requested(HostedDelivery::Indeterminate) => {
                 return "중지 키 전달을 확인하지 못했어요. 재전송하지 않고 종료 기록을 기다려요. 턴은 provider가 유지해요.";
             }
             Self::AlreadyRequested => {
                 return "이미 중지 요청을 받았어요. 키를 추가로 보내지 않아요.";
             }
-            Self::Requested(HerdrDelivery::NotSent(reason)) | Self::Refused(reason) => reason,
+            Self::Requested(HostedDelivery::NotSent(reason)) | Self::Refused(reason) => reason,
         };
         match reason {
             Pending => {

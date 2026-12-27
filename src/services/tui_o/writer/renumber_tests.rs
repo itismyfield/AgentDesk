@@ -1,27 +1,9 @@
 use std::io::{Seek, SeekFrom};
 
 use super::*;
-use crate::services::tui_o::shadow::capture::{renumber, same_file};
+use crate::services::tui_o::shadow::capture::renumber;
 
 const REBOOT: u64 = 1 << 40;
-const SECOND_REBOOT: u64 = 1 << 41;
-
-fn live(path: &Path, stored: &SourceId) -> SourceId {
-    let now = source_id_for(&stored.session_id, path).unwrap();
-    assert!(
-        now.dev != stored.dev && same_file(&now, stored),
-        "{now:?} vs {stored:?}"
-    );
-    now
-}
-
-fn copies(harness: &Harness, source: &SourceId) -> usize {
-    let cursors = harness.channel().cursors().cloned().collect::<Vec<_>>();
-    cursors
-        .iter()
-        .filter(|c| same_file(&c.source, source))
-        .count()
-}
 
 fn halted_with(harness: &Harness, wanted: &str) -> bool {
     let alarms = harness.alarms.taken();

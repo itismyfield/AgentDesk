@@ -35,7 +35,7 @@ leak-timeout = { period = "2s", result = "fail" }
 [[profile.ci.overrides]]
 filter = '''
 binary_id(=agentdesk) & test(/_pg$/) &
-    test(/^services::discord::(router|commands|dl_turn_presence_test_host|dl_herdr_terminate_test_host|tui_prompt_relay)::/)
+    test(/^services::discord::(router|commands|dl_turn_presence_test_host|dl_session_termination_test_host|tui_prompt_relay)::/)
 | (binary_id(=adk-discord) & test(/_pg$/))
 '''
 test-group = "serial-pg-a"
@@ -46,15 +46,14 @@ priority = 1
 # PG tests (_pg) leave the group only in modules measured safe at --test-threads 4 (#8464: 3 runs,
 # each test its own uuid-named database). Still serial: services::discord::router (fails only in
 # parallel), runtime_bootstrap + dl_turn_finalizer_unix_test_host, commands, tui_prompt_relay,
-# dl_turn_presence/dl_herdr_terminate/dl_recovery_engine_unix test hosts (not measured clean 3 times),
 # discord-named PG tests outside agentdesk, slot_reset_host_pg_tests
 filter = '''
 test(/_pg$/) & not (
     (binary_id(=agentdesk) &
-        not test(/^services::discord::(router|runtime_bootstrap|dl_turn_finalizer_unix_test_host|commands|tui_prompt_relay|dl_turn_presence_test_host|dl_herdr_terminate_test_host|dl_recovery_engine_unix_test_host)::/) &
+        not test(/^services::discord::(router|runtime_bootstrap|dl_turn_finalizer_unix_test_host|commands|tui_prompt_relay|dl_turn_presence_test_host|dl_session_termination_test_host|dl_recovery_engine_unix_test_host)::/) &
         not test(/^ke_assembly_test_host::slot_reset_host_pg_tests::/)) |
     ((binary_id(=adk-engine) | binary_id(=adk-runtime) | binary_id(=adk-store)) &
-        not test(/discord|tui_o|herdr|tmux/))
+        not test(/discord|tui_o|hosted|herdr_core|tmux/))
 )
 '''
 test-group = "serial-pg-b"
@@ -79,8 +78,3 @@ priority = 1
 [[profile.ci.overrides]]
 filter = 'test(=cli::dcserver_pg_bootstrap::tests::startup_initialization_reports_a_database_ahead_of_the_binary_pg)'
 slow-timeout = { period = "120s", terminate-after = 1, grace-period = "0s" }
-
-# The settled first-POST latency is observed, not gated, so its passing output must reach the CI log.
-[[profile.ci.overrides]]
-filter = 'test(=services::discord::krx_tui_o_test_host::host_start::managed::restart_replay::restart_replay_host_settled_20000_posts_once_and_reports_first_post_ms)'
-success-output = "immediate"

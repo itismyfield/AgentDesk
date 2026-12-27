@@ -47,6 +47,12 @@ pub struct Observed {
     pub reason: &'static str,
 }
 
+impl Default for Observed {
+    fn default() -> Self {
+        observed(Activity::Unknown, "not_observed")
+    }
+}
+
 pub const fn observed(activity: Activity, reason: &'static str) -> Observed {
     Observed { activity, reason }
 }
@@ -94,6 +100,16 @@ pub struct Watch {
     released: Option<operator_boundary::Boundary>,
     #[cfg(unix)]
     osc: Option<Arc<HostReading>>,
+}
+
+impl Watch {
+    fn facts(&self) -> Option<&InputFacts> {
+        match &self.outcome {
+            Outcome::Source { facts, .. } => Some(facts),
+            Outcome::Tail(reader) => Some(&reader.facts),
+            _ => None,
+        }
+    }
 }
 
 impl Default for Watch {
@@ -341,11 +357,9 @@ impl Reading {
 pub(in crate::services::discord) type Answer = (Observed, Option<Stamp>);
 
 fn at(guard: &Watch, answer: Observed) -> Answer {
-    let source = match &guard.outcome {
-        Outcome::Source { facts, .. } => Some(facts.binding().source.path.display().to_string()),
-        Outcome::Tail(reader) => Some(reader.facts.binding().source.path.display().to_string()),
-        _ => None,
-    };
+    let source = guard
+        .facts()
+        .map(|facts| facts.binding().source.path.display().to_string());
     let stamp = guard.key.clone().map(|key| Stamp {
         key,
         generation: guard.generation,
@@ -413,11 +427,7 @@ pub(super) fn with_busy_source(
         {
             return None;
         }
-        let source = match &guard.outcome {
-            Outcome::Source { facts, .. } => &facts.binding().source,
-            Outcome::Tail(reader) => &reader.facts.binding().source,
-            _ => return None,
-        };
+        let source = &guard.facts()?.binding().source;
         if binding.session_id.as_deref() != Some(source.session_id.as_str())
             || std::path::Path::new(&binding.output_path) != source.path
             || crate::services::tui_o::shadow::binding_reader::source_id_for(
@@ -486,7 +496,7 @@ async fn read_now(
     #[cfg(unix)]
     let (bound, admitted) = match _quiet {
         Some((quiet, now)) => {
-            let run = quiet.admitted_herdr(shared, provider, channel, now).await;
+            let run = quiet.admitted_hosted(shared, provider, channel, now).await;
             if run.is_none() {
                 choice_window::forget(channel.get(), &shared.token_hash, provider.as_str());
             }
@@ -579,14 +589,14 @@ impl HostReading {
         let key = &stamp.key;
         reattach_route(key.channel).as_ref() == Some(&self.route)
             && !matches!(&stamp.notice.identity, notice_identity::ExecutionIdentity::Nonce(n) if n != &self.nonce)
-            && crate::services::tui_prompt_dedupe::herdr_listing(&key.session)
+            && crate::services::tui_prompt_dedupe::hosted_listing(&key.session)
                 .is_some_and(|(nonce, admitted)| admitted && nonce == self.nonce)
             && !crate::services::session_host::execution_closing(&self.nonce)
     }
 
     fn observe(
         watch: &Mutex<Watch>,
-        run: Option<unbound::herdr_bound::Admitted>,
+        run: Option<unbound::hosted_bound::Admitted>,
         mut answer: Answer,
     ) -> Answer {
         let Some(run) = run else {
@@ -947,12 +957,11 @@ fn rebuild(
         install(&worker, &key, generation, outcome, grown);
     }));
     if !spawned {
-        let retry_at = Instant::now() + UNREADABLE_RETRY_AFTER;
         install(
             watch,
             &failed,
             generation,
-            Outcome::Unreadable { retry_at },
+            effort_restart::unreadable(),
             None,
         );
     }
@@ -972,9 +981,7 @@ fn install(watch: &Mutex<Watch>, key: &Key, generation: u64, outcome: Outcome, g
 type Grown = Option<(u64, Instant)>;
 
 fn locate(ports: &dyn Ports, channel: u64, key: &Key) -> (Outcome, Grown) {
-    let unreadable = || Outcome::Unreadable {
-        retry_at: Instant::now() + UNREADABLE_RETRY_AFTER,
-    };
+    use effort_restart::unreadable;
     let Ok(events) = ports.binding_events(channel, key.provider) else {
         return (unreadable(), None);
     };
@@ -991,33 +998,26 @@ fn locate(ports: &dyn Ports, channel: u64, key: &Key) -> (Outcome, Grown) {
     let Some(source) = source else {
         return (unreadable(), None);
     };
-    match std::fs::metadata(&source.path) {
+    let binding = SourceBinding {
+        channel_id: channel,
+        provider: key.provider,
+        source,
+    };
+    match std::fs::metadata(&binding.source.path) {
         Err(_) => (unreadable(), None),
-        Ok(meta) if tail::limits(channel).tail_start(meta.len()).is_some() => {
+        Ok(meta) if meta.len() > tail::limits(channel).full => {
             if !tail::enabled() {
                 return (Outcome::TooLarge, None);
             }
-            let binding = SourceBinding {
-                channel_id: channel,
-                provider: key.provider,
-                source,
-            };
             match tail::TailReader::open(binding, tail::limits(channel)) {
                 Ok(reader) => read_tail(reader, key, ports),
                 Err(_) => (unreadable(), None),
             }
         }
-        Ok(_) => {
-            let binding = SourceBinding {
-                channel_id: channel,
-                provider: key.provider,
-                source,
-            };
-            match InputFacts::open(binding) {
-                Ok(facts) => read_from(Ok(facts), true, ports, key),
-                Err(_) => (unreadable(), None),
-            }
-        }
+        Ok(_) => match InputFacts::open(binding) {
+            Ok(facts) => read_from(Ok(facts), true, ports, key),
+            Err(_) => (unreadable(), None),
+        },
     }
 }
 
@@ -1186,7 +1186,7 @@ pub async fn admitted_session(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<String> {
-    unbound::herdr_bound::read_admitted(shared, provider, channel)
+    unbound::hosted_bound::read_admitted(shared, provider, channel)
         .await
         .map(|(run, _)| run.record.owner.logical_key)
 }
@@ -1206,5 +1206,5 @@ pub async fn admitted_sessions(
     provider: &ProviderKind,
     channels: &[ChannelId],
 ) -> HashMap<ChannelId, String> {
-    unbound::herdr_bound::read_admitted_names(shared, provider, channels).await
+    unbound::hosted_bound::read_admitted_names(shared, provider, channels).await
 }

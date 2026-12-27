@@ -3,17 +3,17 @@ use std::time::Duration;
 
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::ChannelId;
-use crate::services::discord::herdr_terminate::{
-    OperatorTerminate, TerminationResult, terminate_registered_herdr, test_turn,
+use crate::services::discord::krx_session_host_test_host::hosted_termination_rig as hosted;
+use crate::services::discord::session_termination::{
+    OperatorTerminate, TerminationResult, terminate_registered_session, test_turn,
 };
-use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
 
 const CHANNEL: u64 = 5_340_212;
-const PHASE: &str = "ADK_HERDR_TERMINATE_EXIT_PHASE";
-const DATABASE: &str = "ADK_HERDR_TERMINATE_EXIT_DATABASE";
+const PHASE: &str = "ADK_HOSTED_TERMINATE_EXIT_PHASE";
+const DATABASE: &str = "ADK_HOSTED_TERMINATE_EXIT_DATABASE";
 const WITNESS: &str = "R11_EXIT_AFTER_CLOSE";
 
-fn current_thread(rig: &herdr::P11TerminationRig) -> tokio::runtime::Runtime {
+fn current_thread(rig: &hosted::P11TerminationRig) -> tokio::runtime::Runtime {
     rig.thread_installer()();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -24,7 +24,7 @@ fn current_thread(rig: &herdr::P11TerminationRig) -> tokio::runtime::Runtime {
 
 #[test]
 fn act_terminate_process_exit_after_close_recovers_pg() {
-    if herdr::is_child() {
+    if hosted::is_child() {
         return child(&std::env::var(PHASE).unwrap());
     }
     let path = concat!(
@@ -42,7 +42,7 @@ fn act_terminate_process_exit_after_close_recovers_pg() {
             let pool = db.connect_and_migrate().await;
             let run = |phase: &str| {
                 let home = tempfile::tempdir().unwrap();
-                let output = herdr::child_command(path, CHANNEL, home.path())
+                let output = hosted::child_command(path, CHANNEL, home.path())
                     .env(PHASE, phase)
                     .env(DATABASE, &db.database_url)
                     .env("AGENTDESK_ROOT_DIR", root.path())
@@ -69,9 +69,9 @@ fn act_terminate_process_exit_after_close_recovers_pg() {
                 .find_map(|line| line.split_once("R11_SESSION_KEY ").map(|(_, key)| key))
                 .expect("the child names its row")
                 .to_string();
-            let bound = (herdr::HostedState::Bound, herdr::EXECUTION.to_string());
-            assert_eq!(herdr::row(&pool, &key).await, Some(bound), "no CAS ran");
-            assert!(herdr::held(), "the hold outlives the process");
+            let bound = (hosted::HostedState::Bound, hosted::EXECUTION.to_string());
+            assert_eq!(hosted::row(&pool, &key).await, Some(bound), "no CAS ran");
+            assert!(hosted::held(), "the hold outlives the process");
 
             let (status, stdout, stderr) = run("rerun");
             assert!(
@@ -81,16 +81,16 @@ fn act_terminate_process_exit_after_close_recovers_pg() {
                     )),
                 "{status}\n{stdout}\n{stderr}"
             );
-            let retired = (herdr::HostedState::Retired, herdr::EXECUTION.to_string());
-            assert_eq!(herdr::row(&pool, &key).await, Some(retired));
-            assert!(!herdr::held());
+            let retired = (hosted::HostedState::Retired, hosted::EXECUTION.to_string());
+            assert_eq!(hosted::row(&pool, &key).await, Some(retired));
+            assert!(!hosted::held());
             pool.close().await;
             db.drop().await;
         });
 }
 
 fn child(phase: &str) {
-    let rig = herdr::P11TerminationRig::boot(CHANNEL);
+    let rig = hosted::P11TerminationRig::boot(CHANNEL);
     current_thread(&rig).block_on(async {
         let url = std::env::var(DATABASE).unwrap();
         let pool = crate::db::postgres::connect_test_pool_with_max_connections(&url, "exit", 4)
@@ -101,27 +101,27 @@ fn child(phase: &str) {
         let key = format!(
             "claude/{}/{}:AgentDesk-claude-exit",
             shared.token_hash,
-            herdr::NODE
+            hosted::NODE
         );
         let request = || OperatorTerminate {
             session_key: key.clone(),
-            execution_nonce: herdr::EXECUTION.into(),
+            execution_nonce: hosted::EXECUTION.into(),
         };
         let channel = ChannelId::new(CHANNEL);
         if phase == "close" {
             let switches = rig
-                .bind(&pool, &shared.token_hash, &key, herdr::HostedState::Bound)
+                .bind(&pool, &shared.token_hash, &key, hosted::HostedState::Bound)
                 .await;
             std::mem::forget(switches);
             test_turn::start(&shared, channel, 51, "turn-a").await;
             let mut hold = rig.hold_next_write();
             let (registry, pool, request) = (registry.clone(), pool.clone(), request());
             tokio::spawn(async move {
-                terminate_registered_herdr(registry.as_ref(), pool, request, "operator test".into()).await
+                terminate_registered_session(registry.as_ref(), pool, request, "operator test".into()).await
             });
             tokio::time::timeout(Duration::from_secs(10), &mut hold.reached)
                 .await
-                .expect("the close reached Herdr")
+                .expect("the close reached Hosted")
                 .unwrap();
             println!("R11_SESSION_KEY {key}");
             println!("{WITNESS} closes={}", rig.writes().len());
@@ -134,10 +134,10 @@ fn child(phase: &str) {
         let mut live = crate::config_live_reload::current()
             .map(|config| (*config).clone())
             .unwrap_or_default();
-        live.runtime.herdr_terminate_enabled = Some(true);
+        live.runtime.session_terminate_enabled = Some(true);
         crate::config_live_reload::install(live);
-        let _gone = rig.hide_panes();
-        let result = terminate_registered_herdr(registry.as_ref(), pool.clone(), request(), "rerun".into());
+        rig.end();
+        let result = terminate_registered_session(registry.as_ref(), pool.clone(), request(), "rerun".into());
         assert_eq!(result.await, TerminationResult::Retired);
         assert_eq!(rig.writes(), Vec::new(), "an ended pane is never closed again");
         pool.close().await;
@@ -153,10 +153,10 @@ fn clear_root_replaced_retires_without_close_pg() {
         module_path!(),
         "::clear_root_replaced_retires_without_close_pg"
     );
-    if !herdr::in_child(path, RESTORED_CHANNEL) {
+    if !hosted::in_child(path, RESTORED_CHANNEL) {
         return;
     }
-    let rig = herdr::P11TerminationRig::boot(RESTORED_CHANNEL);
+    let rig = hosted::P11TerminationRig::boot(RESTORED_CHANNEL);
     let install = rig.thread_installer();
     install();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -174,12 +174,12 @@ fn clear_root_replaced_retires_without_close_pg() {
         crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, "p11-clear").await;
         let key = crate::services::discord::adk_session::build_adk_session_key;
         let key = key(&shared, channel, &provider, None).await.unwrap();
-        let bound = herdr::HostedState::Bound;
+        let bound = hosted::HostedState::Bound;
         let _switches = rig.bind(&pool, &shared.token_hash, &key, bound).await;
         let root = crate::config::runtime_root().unwrap().display().to_string();
         sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(jsonb_set(hosted_execution, '{owner,runtime_root}', to_jsonb($2::text)), '{source_ref,runtime_root}', to_jsonb($2::text)) WHERE session_key = $1")
             .bind(&key).bind(root).execute(&pool).await.unwrap();
-        rig.restore_shell();
+        rig.end();
 
         let http = std::sync::Arc::new(poise::serenity_prelude::Http::new(""));
 
@@ -190,9 +190,9 @@ fn clear_root_replaced_retires_without_close_pg() {
         let cleared = crate::services::discord::commands::SESSION_CLEARED_RESPONSE;
         assert_eq!(reply, cleared);
         assert!(rig.writes().is_empty(), "the restored shell is not closed");
-        let retired = (herdr::HostedState::Retired, herdr::EXECUTION.to_string());
-        assert_eq!(herdr::row(&pool, &key).await, Some(retired));
-        assert!(!herdr::held(), "the execution's hold is released");
+        let retired = (hosted::HostedState::Retired, hosted::EXECUTION.to_string());
+        assert_eq!(hosted::row(&pool, &key).await, Some(retired));
+        assert!(!hosted::held(), "the execution's hold is released");
         pool.close().await;
         db.drop().await;
     });

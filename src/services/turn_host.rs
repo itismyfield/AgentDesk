@@ -6,26 +6,26 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedState, load_hosted_execution_pg,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
+#[cfg(unix)]
 use crate::services::agy_acp::plan::RecordedStdio;
 use crate::services::codex::fresh_start::writer_refusal;
 use crate::services::codex_tui::canary::CANARY_TMUX;
-use crate::services::herdr_admission::{self, StopCause};
-use crate::services::herdr_launch::{HerdrLaunchEndpoint, o_bootstrap_base, o_writer_ready};
+use crate::services::hosted_admission::{self, StopCause};
+use crate::services::hosted_launch::{HostedLaunchEndpoint, o_bootstrap_base, o_writer_ready};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::host_decision::HoldReason;
 use crate::services::session_host::registry;
 use crate::services::session_host::thread_host;
-pub use crate::services::session_host::thread_launch::HerdrTurnPlan;
+pub use crate::services::session_host::thread_launch::HostedTurnPlan;
 use crate::services::session_host::thread_launch::{
-    HerdrLaunchKind, ThreadLaunch, ThreadLaunchFacts,
+    HostedLaunchKind, ThreadLaunch, ThreadLaunchFacts,
 };
-pub use crate::services::session_host::turn_switch::*;
 
 #[derive(Debug)]
 pub enum TurnHost {
     NonTerminal,
-    Hosted(Box<HerdrTurnPlan>),
-    Refused(HerdrRefusal),
+    Hosted(Box<HostedTurnPlan>),
+    Refused(HostedRefusal),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +60,7 @@ impl ExecutionMode {
     }
 }
 
-impl HerdrTurnPlan {
+impl HostedTurnPlan {
     pub fn switched_on(&self, provider: &ProviderKind) -> bool {
         registry::takes_turns(self.host, provider)
     }
@@ -72,15 +72,15 @@ impl HerdrTurnPlan {
                 && at.execution_node == endpoint.execution_node
                 && at.endpoint_config_key == endpoint.config_key
                 && at.socket_addr == endpoint.socket_addr
-                && at.named_session == endpoint.herdr_session
+                && at.named_session == endpoint.session_name
         })
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HerdrRefusal {
+pub enum HostedRefusal {
     HostUnconfigured,
-    HostedHerdrUnconfigured { state: Option<HostedState> },
+    HostedUnconfigured { state: Option<HostedState> },
     ProviderUnsupported { provider: String },
     EndpointNotLocal { node: String },
     HostedRowUnreadable { detail: String },
@@ -90,11 +90,11 @@ pub enum HerdrRefusal {
     RecordedPlanHeld { detail: &'static str },
 }
 
-impl HerdrRefusal {
+impl HostedRefusal {
     pub fn reason_code(&self) -> &'static str {
         match self {
             Self::HostUnconfigured => "host_unconfigured",
-            Self::HostedHerdrUnconfigured { .. } => "hosted_herdr_unconfigured",
+            Self::HostedUnconfigured { .. } => "hosted_session_unconfigured",
             Self::ProviderUnsupported { .. } => "provider_unsupported",
             Self::EndpointNotLocal { .. } => "endpoint_not_local",
             Self::HostedRowUnreadable { .. } => "hosted_row_unreadable",
@@ -106,12 +106,12 @@ impl HerdrRefusal {
     }
 }
 
-impl std::fmt::Display for HerdrRefusal {
+impl std::fmt::Display for HostedRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("herdr turn refused: ")?;
+        f.write_str("session turn refused: ")?;
         f.write_str(self.reason_code())?;
         match self {
-            Self::HostedHerdrUnconfigured { state } => write!(f, "(state={state:?})"),
+            Self::HostedUnconfigured { state } => write!(f, "(state={state:?})"),
             Self::ProviderUnsupported { provider } => write!(f, "({provider})"),
             Self::EndpointNotLocal { node } => write!(f, "({node})"),
             Self::HostedRowUnreadable { detail } => write!(f, "({detail})"),
@@ -124,7 +124,7 @@ impl std::fmt::Display for HerdrRefusal {
 
 pub(crate) type RowRead = Result<Option<HostedObservation>, String>;
 
-fn herdr_trace(row: &RowRead) -> Option<Option<HostedState>> {
+fn hosted_trace(row: &RowRead) -> Option<Option<HostedState>> {
     let Ok(Some(observed)) = row else {
         return None;
     };
@@ -149,8 +149,22 @@ pub(crate) async fn read_row(pool: Option<&PgPool>, session_key: Option<&str>) -
     }
 }
 
-async fn read_planned_row(pool: Option<&PgPool>, session_key: Option<&str>) -> RowRead {
-    read_row(pool, Some(session_key.ok_or("no planned session key")?)).await
+async fn read_planned_row(
+    pool: Option<&PgPool>,
+    session_key: Option<&str>,
+    observed: Option<RowRead>,
+) -> Result<Option<HostedObservation>, HostedRefusal> {
+    let read = match observed {
+        Some(read) => read,
+        None if session_key.is_some() => read_row(pool, session_key).await,
+        None => Err("no planned session key".into()),
+    };
+    if hosted_trace(&read) == Some(None) {
+        return Err(HostedRefusal::HostedRowUnreadable {
+            detail: "hosted execution record is unreadable".into(),
+        });
+    }
+    read.map_err(|detail| HostedRefusal::HostedRowUnreadable { detail })
 }
 
 pub async fn for_turn(
@@ -177,15 +191,14 @@ pub async fn for_key(
     mode: ExecutionMode,
 ) -> TurnHost {
     let unsupported = || {
-        TurnHost::Refused(HerdrRefusal::ProviderUnsupported {
+        TurnHost::Refused(HostedRefusal::ProviderUnsupported {
             provider: provider.as_str().into(),
         })
     };
     if !cfg!(unix) && *provider == ProviderKind::Antigravity {
         return unsupported();
     }
-    let execution = (true, mode, None);
-    let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, execution).await;
+    let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, mode, true).await;
     if *provider == ProviderKind::Antigravity {
         if matches!(host, TurnHost::NonTerminal) {
             return unsupported();
@@ -205,24 +218,24 @@ fn recorded_execution(host: &TurnHost, verified_bound: bool) -> Option<bool> {
         TurnHost::Hosted(_) => verified_bound.then_some(true),
         TurnHost::NonTerminal => None,
         TurnHost::Refused(
-            HerdrRefusal::ProviderUnsupported { .. }
-            | HerdrRefusal::EndpointNotLocal { .. }
-            | HerdrRefusal::AdmissionStopped { .. }
-            | HerdrRefusal::OWriterNotReady
-            | HerdrRefusal::ExecutorNotWired,
+            HostedRefusal::ProviderUnsupported { .. }
+            | HostedRefusal::EndpointNotLocal { .. }
+            | HostedRefusal::AdmissionStopped { .. }
+            | HostedRefusal::OWriterNotReady
+            | HostedRefusal::ExecutorNotWired,
         ) => verified_bound.then_some(true),
         TurnHost::Refused(
-            HerdrRefusal::HostUnconfigured
-            | HerdrRefusal::HostedHerdrUnconfigured { .. }
-            | HerdrRefusal::HostedRowUnreadable { .. }
-            | HerdrRefusal::RecordedPlanHeld { .. },
+            HostedRefusal::HostUnconfigured
+            | HostedRefusal::HostedUnconfigured { .. }
+            | HostedRefusal::HostedRowUnreadable { .. }
+            | HostedRefusal::RecordedPlanHeld { .. },
         ) => None,
     }
 }
 
 #[cfg(unix)]
-pub fn recorded_endpoint(channel: u64, logical_channel: u64) -> Option<HerdrLaunchEndpoint> {
-    session_hosts::recorded_channel_endpoint(channel, logical_channel).map(launch_endpoint)
+pub fn recorded_endpoint(channel: u64, logical_channel: u64) -> Option<HostedLaunchEndpoint> {
+    thread_host::recorded_channel_endpoint(channel, logical_channel).map(launch_endpoint)
 }
 
 pub async fn for_planned_turn(
@@ -232,16 +245,17 @@ pub async fn for_planned_turn(
     channel_id: u64,
     session_key: Option<&str>,
 ) -> TurnHost {
-    let Some(recorded) = &plan.recorded else {
-        return for_turn(pool, provider, channel_id, session_key).await;
+    let host = match &plan.recorded {
+        None => return for_turn(pool, provider, channel_id, session_key).await,
+        #[cfg(unix)]
+        Some(recorded) => {
+            let plan = recorded_plan(pool, recorded, provider, channel_id, session_key).await;
+            configured_turn(plan)
+        }
+        #[cfg(not(unix))]
+        Some(_) => TurnHost::Refused(HostedRefusal::RecordedPlanHeld { detail: "endpoint" }),
     };
-    let execution = (true, ExecutionMode::Interactive, Some(recorded));
-    let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, execution).await;
-    thread_host::record_judged(
-        channel_id,
-        provider,
-        recorded_execution(&host, verified_bound),
-    );
+    thread_host::record_judged(channel_id, provider, None);
     host
 }
 
@@ -268,8 +282,7 @@ pub async fn for_observation_in_mode(
     session_key: Option<&str>,
     mode: ExecutionMode,
 ) -> TurnHost {
-    let observation = (false, mode, None);
-    resolve(pool, provider, channel_id, session_key, observation)
+    resolve(pool, provider, channel_id, session_key, mode, false)
         .await
         .0
 }
@@ -286,7 +299,7 @@ pub async fn session_start_is_cold(
         #[cfg(unix)]
         TurnHost::Hosted(plan) => {
             let owner = expected_owner(provider, channel_id, session_key);
-            herdr_session_start_is_cold(&plan, owner.as_ref()).await
+            session_name_start_is_cold(&plan, owner.as_ref()).await
         }
         #[cfg(not(unix))]
         TurnHost::Hosted(_) => false,
@@ -295,7 +308,7 @@ pub async fn session_start_is_cold(
 }
 
 #[cfg(unix)]
-async fn herdr_session_start_is_cold(plan: &HerdrTurnPlan, owner: Option<&HostedOwner>) -> bool {
+async fn session_name_start_is_cold(plan: &HostedTurnPlan, owner: Option<&HostedOwner>) -> bool {
     use crate::services::session_host::{HostRecovery, recover};
 
     let record = match plan.row.as_ref().map(|row| &row.record) {
@@ -325,26 +338,9 @@ async fn resolve(
     provider: &ProviderKind,
     channel_id: u64,
     session_key: Option<&str>,
-    (execution, mode, recorded): (bool, ExecutionMode, Option<&RecordedStdio>),
+    mode: ExecutionMode,
+    execution: bool,
 ) -> (TurnHost, bool) {
-    #[cfg(unix)]
-    if let Some(plan) = recorded {
-        let host = match session_hosts::recorded_channel_endpoint(channel_id, plan.logical_channel)
-        {
-            Some(endpoint) if *provider == ProviderKind::Antigravity => {
-                recorded_turn(pool, plan, provider, channel_id, session_key, endpoint).await
-            }
-            _ => TurnHost::Refused(HerdrRefusal::RecordedPlanHeld { detail: "endpoint" }),
-        };
-        return (host, false);
-    }
-    #[cfg(not(unix))]
-    if recorded.is_some() {
-        return (
-            TurnHost::Refused(HerdrRefusal::RecordedPlanHeld { detail: "endpoint" }),
-            false,
-        );
-    }
     if mode == ExecutionMode::NonTerminal && provider != &ProviderKind::Antigravity {
         let row = if session_key.is_some() {
             read_row(pool, session_key).await
@@ -376,7 +372,7 @@ async fn resolve(
             {
                 if row.is_some() {
                     return (
-                        TurnHost::Refused(HerdrRefusal::RecordedPlanHeld {
+                        TurnHost::Refused(HostedRefusal::RecordedPlanHeld {
                             detail: "thread ACP",
                         }),
                         false,
@@ -384,8 +380,8 @@ async fn resolve(
                 }
                 return (TurnHost::NonTerminal, false);
             }
-            let verified_bound = row.is_some() && kind == HerdrLaunchKind::Bound;
-            let host = configured_turn(
+            let verified_bound = row.is_some() && kind == HostedLaunchKind::Bound;
+            let plan = configured_plan(
                 pool,
                 provider,
                 channel_id,
@@ -394,17 +390,17 @@ async fn resolve(
                 row,
             )
             .await;
-            (host, verified_bound)
+            (configured_turn(plan), verified_bound)
         }
         (ThreadLaunch::Hold(reason), row) => {
-            let refusal = match row.as_ref().and_then(herdr_trace) {
-                Some(state) => HerdrRefusal::HostedHerdrUnconfigured { state },
+            let refusal = match row.as_ref().and_then(hosted_trace) {
+                Some(state) => HostedRefusal::HostedUnconfigured { state },
                 None => {
                     let detail = match reason {
                         HoldReason::Execution(detail) => detail,
                         reason => reason.to_string(),
                     };
-                    HerdrRefusal::HostedRowUnreadable { detail }
+                    HostedRefusal::HostedRowUnreadable { detail }
                 }
             };
             (TurnHost::Refused(refusal), false)
@@ -418,16 +414,16 @@ async fn resolve(
 }
 
 fn unconfigured_turn(provider: &ProviderKind, mode: ExecutionMode, row: RowRead) -> TurnHost {
-    if let Some(state) = herdr_trace(&row) {
-        return TurnHost::Refused(HerdrRefusal::HostedHerdrUnconfigured { state });
+    if let Some(state) = hosted_trace(&row) {
+        return TurnHost::Refused(HostedRefusal::HostedUnconfigured { state });
     }
     if mode == ExecutionMode::NonTerminal || *provider == ProviderKind::Antigravity {
         return match row {
-            Err(detail) => TurnHost::Refused(HerdrRefusal::HostedRowUnreadable { detail }),
+            Err(detail) => TurnHost::Refused(HostedRefusal::HostedRowUnreadable { detail }),
             Ok(_) => TurnHost::NonTerminal,
         };
     }
-    TurnHost::Refused(HerdrRefusal::HostUnconfigured)
+    TurnHost::Refused(HostedRefusal::HostUnconfigured)
 }
 
 pub(crate) fn is_live_thread_endpoint(
@@ -459,16 +455,16 @@ pub async fn refusal_before_turn<F>(
     channel_id: u64,
     session_key: impl FnOnce() -> F,
     mode: ExecutionMode,
-) -> Option<HerdrRefusal>
+) -> Option<HostedRefusal>
 where
     F: std::future::Future<Output = Option<String>>,
 {
     let key = session_key().await;
     match for_key(pool, provider, channel_id, key.as_deref(), mode).await {
-        TurnHost::NonTerminal => Some(HerdrRefusal::HostUnconfigured),
+        TurnHost::NonTerminal => Some(HostedRefusal::HostUnconfigured),
         TurnHost::Refused(refusal) => Some(refusal),
         TurnHost::Hosted(plan) => {
-            (!plan.switched_on(provider)).then_some(HerdrRefusal::ExecutorNotWired)
+            (!plan.switched_on(provider)).then_some(HostedRefusal::ExecutorNotWired)
         }
     }
 }
@@ -478,7 +474,7 @@ pub async fn intake_refusal_before_turn<F>(
     provider: &ProviderKind,
     channel_id: u64,
     session_key: impl FnOnce() -> F,
-) -> Option<HerdrRefusal>
+) -> Option<HostedRefusal>
 where
     F: std::future::Future<Output = Option<String>>,
 {
@@ -492,37 +488,10 @@ where
     .await
 }
 
-pub async fn intake_refusal_before_turn_in_mode<F>(
-    pool: Option<&PgPool>,
-    provider: &ProviderKind,
-    channel_id: u64,
-    session_key: impl FnOnce() -> F,
-    mode: ExecutionMode,
-) -> Option<HerdrRefusal>
-where
-    F: std::future::Future<Output = Option<String>>,
-{
-    refusal_before_turn(pool, provider, channel_id, session_key, mode).await
-}
+pub use refusal_before_turn as intake_refusal_before_turn_in_mode;
 
-async fn configured_turn(
-    pool: Option<&PgPool>,
-    provider: &ProviderKind,
-    channel_id: u64,
-    session_key: Option<&str>,
-    (endpoint, execution): (ChannelEndpoint, bool),
-    observed: Option<RowRead>,
-) -> TurnHost {
-    match configured_plan(
-        pool,
-        provider,
-        channel_id,
-        session_key,
-        (endpoint, execution),
-        observed,
-    )
-    .await
-    {
+fn configured_turn(plan: Result<HostedTurnPlan, HostedRefusal>) -> TurnHost {
+    match plan {
         Ok(plan) => TurnHost::Hosted(Box::new(plan)),
         Err(refusal) => TurnHost::Refused(refusal),
     }
@@ -535,7 +504,7 @@ async fn configured_plan(
     session_key: Option<&str>,
     (endpoint, execution): (ChannelEndpoint, bool),
     observed: Option<RowRead>,
-) -> Result<HerdrTurnPlan, HerdrRefusal> {
+) -> Result<HostedTurnPlan, HostedRefusal> {
     let kind = match provider {
         ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
         ProviderKind::Codex if !execution || registry::takes_turns(endpoint.host, provider) => {
@@ -543,24 +512,16 @@ async fn configured_plan(
         }
         _ => {
             let provider = provider.as_str().to_owned();
-            return Err(HerdrRefusal::ProviderUnsupported { provider });
+            return Err(HostedRefusal::ProviderUnsupported { provider });
         }
     };
     if session_hosts::local_node().as_deref() != Some(endpoint.execution_node.as_str()) {
         let node = endpoint.execution_node;
-        return Err(HerdrRefusal::EndpointNotLocal { node });
+        return Err(HostedRefusal::EndpointNotLocal { node });
     }
-    let read = match observed {
-        Some(read) => read,
-        None => read_planned_row(pool, session_key).await,
-    };
-    if herdr_trace(&read) == Some(None) {
-        let detail = "hosted execution record is unreadable".into();
-        return Err(HerdrRefusal::HostedRowUnreadable { detail });
-    }
-    let row = read.map_err(|detail| HerdrRefusal::HostedRowUnreadable { detail })?;
+    let row = read_planned_row(pool, session_key, observed).await?;
     let bootstrap = if execution {
-        herdr_admission::check().map_err(|cause| HerdrRefusal::AdmissionStopped { cause })?;
+        hosted_admission::check().map_err(|cause| HostedRefusal::AdmissionStopped { cause })?;
         let ready = o_writer_ready(channel_id, kind);
         #[cfg(unix)]
         let ready = ready
@@ -570,16 +531,16 @@ async fn configured_plan(
         if ready {
             false
         } else if kind == RuntimeHandoffKind::CodexTui
-            && bootstrap_eligible(provider, channel_id, session_key, row.as_ref()).is_ok()
+            && bootstrap_eligible(provider, channel_id, session_key, row.as_ref())
         {
             true
         } else {
-            return Err(HerdrRefusal::OWriterNotReady);
+            return Err(HostedRefusal::OWriterNotReady);
         }
     } else {
         false
     };
-    Ok(HerdrTurnPlan {
+    Ok(HostedTurnPlan {
         host: endpoint.host,
         endpoint: launch_endpoint(endpoint),
         row,
@@ -588,59 +549,48 @@ async fn configured_plan(
 }
 
 #[cfg(unix)]
-async fn recorded_turn(
+async fn recorded_plan(
     pool: Option<&PgPool>,
     plan: &RecordedStdio,
     provider: &ProviderKind,
     channel_id: u64,
     session_key: Option<&str>,
-    endpoint: ChannelEndpoint,
-) -> TurnHost {
-    let held = |detail| Err(HerdrRefusal::RecordedPlanHeld { detail });
-    let judged = async {
-        if session_hosts::local_node().as_deref() != Some(endpoint.execution_node.as_str()) {
-            let node = endpoint.execution_node;
-            return Err(HerdrRefusal::EndpointNotLocal { node });
-        }
-        let host = endpoint.host;
-        let endpoint = launch_endpoint(endpoint);
-        if endpoint != plan.endpoint {
-            return held("endpoint");
-        }
-        if plan.owner.channel_id != channel_id.to_string()
-            || plan.owner.provider != provider.as_str()
-        {
-            return held("owner");
-        }
-        let read = read_planned_row(pool, session_key).await;
-        if herdr_trace(&read) == Some(None) {
-            let detail = "hosted execution record is unreadable".into();
-            return Err(HerdrRefusal::HostedRowUnreadable { detail });
-        }
-        let row = read.map_err(|detail| HerdrRefusal::HostedRowUnreadable { detail })?;
-        if let Some(HostedRecord::Known(record)) = row.as_ref().map(|row| &row.record)
-            && record.owner != plan.owner
-        {
-            return held("owner");
-        }
-        herdr_admission::check().map_err(|cause| HerdrRefusal::AdmissionStopped { cause })?;
-        Ok(HerdrTurnPlan {
-            host,
-            endpoint,
-            row,
-            bootstrap: false,
-        })
-    };
-    match judged.await {
-        Ok(plan) => TurnHost::Hosted(Box::new(plan)),
-        Err(refusal) => TurnHost::Refused(refusal),
+) -> Result<HostedTurnPlan, HostedRefusal> {
+    let held = |detail| Err(HostedRefusal::RecordedPlanHeld { detail });
+    let endpoint = thread_host::recorded_channel_endpoint(channel_id, plan.logical_channel)
+        .filter(|_| *provider == ProviderKind::Antigravity)
+        .ok_or(HostedRefusal::RecordedPlanHeld { detail: "endpoint" })?;
+    if session_hosts::local_node().as_deref() != Some(endpoint.execution_node.as_str()) {
+        let node = endpoint.execution_node;
+        return Err(HostedRefusal::EndpointNotLocal { node });
     }
+    let host = endpoint.host;
+    let endpoint = launch_endpoint(endpoint);
+    if endpoint != plan.endpoint {
+        return held("endpoint");
+    }
+    if plan.owner.channel_id != channel_id.to_string() || plan.owner.provider != provider.as_str() {
+        return held("owner");
+    }
+    let row = read_planned_row(pool, session_key, None).await?;
+    if let Some(HostedRecord::Known(record)) = row.as_ref().map(|row| &row.record)
+        && record.owner != plan.owner
+    {
+        return held("owner");
+    }
+    hosted_admission::check().map_err(|cause| HostedRefusal::AdmissionStopped { cause })?;
+    Ok(HostedTurnPlan {
+        host,
+        endpoint,
+        row,
+        bootstrap: false,
+    })
 }
 
 #[cfg(unix)]
 fn first_child_launch(channel: u64, row: Option<&HostedObservation>) -> bool {
-    use crate::services::claude::herdr_turn::unsent_child;
-    use crate::services::herdr_launch::ChildLaunchPermit;
+    use crate::services::claude::hosted_turn::unsent_child;
+    use crate::services::hosted_launch::ChildLaunchPermit;
     let thread_host::PolicyHost::Hosted {
         via_parent: Some(parent),
         ..
@@ -672,7 +622,7 @@ pub fn claude_missing_eligible(
     row: Option<&HostedObservation>,
     endpoint: &ChannelEndpoint,
 ) -> bool {
-    use crate::services::claude::herdr_turn::handoff;
+    use crate::services::claude::hosted_turn::handoff;
     let Some(HostedRecord::Known(record)) = row.map(|observed| &observed.record) else {
         return false;
     };
@@ -696,31 +646,23 @@ fn bootstrap_eligible(
     channel: u64,
     session_key: Option<&str>,
     row: Option<&HostedObservation>,
-) -> Result<(), &'static str> {
-    crate::services::tui_prompt_dedupe::herdr_bootstrap_vacant(channel)?;
+) -> bool {
+    use crate::services::tui_prompt_dedupe::{hosted_bootstrap_vacant, hosted_listing};
+
+    if hosted_bootstrap_vacant(channel).is_err() {
+        return false;
+    }
     let Some(HostedRecord::Known(record)) = row.map(|observed| &observed.record) else {
-        return Err("row_not_known");
+        return false;
     };
-    if record.state != HostedState::Retired {
-        return Err("row_not_retired");
-    }
-    if record.owner.logical_key != CANARY_TMUX
-        || expected_owner(provider, channel, session_key).as_ref() != Some(&record.owner)
-    {
-        return Err("owner_differs");
-    }
-    match crate::services::tui_prompt_dedupe::herdr_listing(CANARY_TMUX) {
-        None => {}
-        Some((listed, false)) if listed == record.execution_nonce => {}
-        Some(_) => return Err("listing_differs"),
-    }
-    if !hold_released(&record.execution_nonce) {
-        return Err("retired_hold");
-    }
-    if !o_bootstrap_base(channel, RuntimeHandoffKind::CodexTui) {
-        return Err("o_not_seeded");
-    }
-    writer_refusal(channel).map_or(Ok(()), Err)
+    record.state == HostedState::Retired
+        && record.owner.logical_key == CANARY_TMUX
+        && expected_owner(provider, channel, session_key).as_ref() == Some(&record.owner)
+        && hosted_listing(CANARY_TMUX)
+            .is_none_or(|(listed, active)| !active && listed == record.execution_nonce)
+        && hold_released(&record.execution_nonce)
+        && o_bootstrap_base(channel, RuntimeHandoffKind::CodexTui)
+        && writer_refusal(channel).is_none()
 }
 
 pub fn expected_owner(
@@ -753,7 +695,7 @@ pub(crate) fn owns_recorded_runtime(owner: &HostedOwner) -> bool {
 
 #[cfg(unix)]
 fn hold_released(nonce: &str) -> bool {
-    crate::services::claude::herdr_turn::input_held(nonce) == Ok(false)
+    crate::services::claude::hosted_turn::input_held(nonce) == Ok(false)
 }
 
 #[cfg(not(unix))]
@@ -763,8 +705,8 @@ fn hold_released(_nonce: &str) -> bool {
 
 pub fn bootstrap_watched(provider: &ProviderKind, channel: u64) -> bool {
     *provider == ProviderKind::Codex
-        && crate::services::herdr_launch::herdr_canary(channel)
-        && herdr_turn_switched_on_for(provider)
+        && crate::services::hosted_launch::hosted_canary(channel)
+        && cfg!(unix)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -784,15 +726,15 @@ pub async fn held_look(
         return HeldLook::Ready;
     }
     if !o_writer_ready(channel, RuntimeHandoffKind::CodexTui)
-        && (crate::services::tui_prompt_dedupe::herdr_bootstrap_vacant(channel).is_err()
+        && (crate::services::tui_prompt_dedupe::hosted_bootstrap_vacant(channel).is_err()
             || writer_refusal(channel).is_some())
     {
         return HeldLook::Wait;
     }
     match for_turn(pool, provider, channel, session_key).await {
-        TurnHost::Refused(HerdrRefusal::OWriterNotReady) => HeldLook::Wait,
+        TurnHost::Refused(HostedRefusal::OWriterNotReady) => HeldLook::Wait,
         TurnHost::Refused(
-            HerdrRefusal::HostedRowUnreadable { .. } | HerdrRefusal::AdmissionStopped { .. },
+            HostedRefusal::HostedRowUnreadable { .. } | HostedRefusal::AdmissionStopped { .. },
         ) => HeldLook::Unread,
         _ => HeldLook::Ready,
     }
@@ -801,7 +743,7 @@ pub async fn held_look(
 pub(crate) fn seed_child(
     context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
     channel: u64,
-    endpoint: &HerdrLaunchEndpoint,
+    endpoint: &HostedLaunchEndpoint,
 ) {
     if context.channel_id == Some(channel)
         && let Some(provider) = ProviderKind::from_str(&context.provider)
@@ -814,12 +756,12 @@ pub(crate) fn seed_child(
     }
 }
 
-pub fn launch_endpoint(endpoint: ChannelEndpoint) -> HerdrLaunchEndpoint {
-    HerdrLaunchEndpoint {
+pub fn launch_endpoint(endpoint: ChannelEndpoint) -> HostedLaunchEndpoint {
+    HostedLaunchEndpoint {
         execution_node: endpoint.execution_node,
         config_key: endpoint.key,
         socket_addr: endpoint.socket_path.display().to_string(),
-        herdr_session: endpoint.herdr_session,
+        session_name: endpoint.session_name,
     }
 }
 
@@ -877,7 +819,7 @@ pub async fn recheck_cold_dispatch(
             }
             _ => false,
         },
-        TurnHost::NonTerminal => herdr_trace(&Ok(row)).is_none(),
+        TurnHost::NonTerminal => hosted_trace(&Ok(row)).is_none(),
         TurnHost::Refused(_) => false,
     }
 }

@@ -135,7 +135,7 @@ fn a_finished_turn_on_another_host_has_no_active_turn_to_stop() {
         ] {
             let channel = ChannelId::new(5_340_620_000 + n * 10);
             let name = format!("AgentDesk-claude-i9737-{n}");
-            mark(&name, Mark::Herdr);
+            mark(&name, Mark::Hosted);
             let token = bound_token(&provider, &name);
             start(&shared, channel, &token).await;
             if finished {

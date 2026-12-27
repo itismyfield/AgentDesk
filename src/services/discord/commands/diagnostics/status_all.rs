@@ -52,13 +52,11 @@ async fn for_member(
     Ok(render(sessions, &nodes, standalone.as_ref()))
 }
 
-type Visible = HashMap<String, Permissions>;
-
 async fn visible_channels(
     bots: impl IntoIterator<Item = Arc<Http>>,
     gid: GuildId,
     user: UserId,
-) -> Result<Visible, Error> {
+) -> Result<HashMap<String, Permissions>, Error> {
     let mut visible = HashMap::new();
     for http in bots {
         let guild = match admitted(http.get_guild(gid)).await {
@@ -105,12 +103,10 @@ fn render(sessions: Sessions<'_>, nodes: &[Value], standalone: Option<&Value>) -
             continue;
         }
         let signal = &presence.unwrap_or(&Value::Null)[id];
-        let (state, at) = match signal[0].as_str() {
-            None | Some("unknown") if is_active_status(status) || status == AWAITING_BG => {
-                ("working", None)
-            }
-            None | Some("unknown") if status == AWAITING_USER => ("blocked", None),
-            state => (state.unwrap_or("unknown"), signal[1].as_i64()),
+        let (state, at) = match signal[0].as_str().unwrap_or("unknown") {
+            "unknown" if is_active_status(status) || status == AWAITING_BG => ("working", None),
+            "unknown" if status == AWAITING_USER => ("blocked", None),
+            state => (state, signal[1].as_i64()),
         };
         idle += i32::from(state == "idle");
         unknown += i32::from(state == "unknown");

@@ -8,10 +8,9 @@ pub mod secretary;
 pub mod steps;
 
 use init::{
-    Artifact, InitChannel, OnboardingAgentKind, connect_agy_channel, default_agent_prompt,
-    default_shared_prompt, load_onboarding_config, merge_org_channels, onboarding_agent,
-    onboarding_agent_index, onboarding_channel, onboarding_config_path, postgres_compose_yaml,
-    write_with_backup,
+    Artifact, InitChannel, OnboardingAgentKind, default_agent_prompt, default_shared_prompt,
+    load_onboarding_config, merge_org_channels, onboarding_agent, onboarding_agent_index,
+    onboarding_channel, onboarding_config_path, postgres_compose_yaml, write_with_backup,
 };
 
 pub use channel::{
@@ -257,10 +256,7 @@ fn onboarding_resume_state(
     draft_available: bool,
     completion_state: Option<&OnboardingCompletionState>,
 ) -> OnboardingResumeState {
-    if completion_state
-        .map(|state| state.partial_apply)
-        .unwrap_or(false)
-    {
+    if completion_state.is_some_and(|state| state.partial_apply) {
         OnboardingResumeState::PartialApply
     } else if draft_available {
         OnboardingResumeState::DraftAvailable
@@ -271,9 +267,6 @@ fn onboarding_resume_state(
 
 fn sanitize_owner_id(owner_id: Option<&str>) -> Option<String> {
     let trimmed = owner_id?.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
     parse_owner_id(Some(trimmed)).ok().flatten()?;
     Some(trimmed.to_string())
 }
@@ -424,7 +417,6 @@ async fn status_pg(pool: &sqlx::PgPool) -> Result<OnboardingConnectionStatus, St
             .collect();
     Ok(connection_status(
         !agents.is_empty(),
-        agents.len() as i64,
         agents,
         saved.remove("onboarding_guild_id"),
         sanitize_owner_id(saved.remove("onboarding_owner_id").as_deref()),
@@ -432,25 +424,24 @@ async fn status_pg(pool: &sqlx::PgPool) -> Result<OnboardingConnectionStatus, St
             provider: saved.remove("onboarding_provider"),
             provider2: saved.remove("onboarding_provider_provider_2"),
         },
-        crate::config::runtime_root().as_deref(),
     ))
 }
 
 fn connection_status(
     completed: bool,
-    agent_count: i64,
     agents: Vec<OnboardingAgent>,
     guild_id: Option<String>,
     owner_id: Option<String>,
     bot_providers: BotProviders,
-    runtime_root: Option<&std::path::Path>,
 ) -> OnboardingConnectionStatus {
-    let completion_state =
-        runtime_root.and_then(|root| load_onboarding_completion_state(root).ok().flatten());
-    let draft_available = runtime_root.is_some_and(|root| onboarding_draft_path(root).is_file());
+    let root = crate::config::runtime_root();
+    let completion_state = root
+        .as_deref()
+        .and_then(|root| load_onboarding_completion_state(root).ok().flatten());
+    let draft_available = root.is_some_and(|root| onboarding_draft_path(&root).is_file());
     OnboardingConnectionStatus {
         completed,
-        agent_count,
+        agent_count: agents.len() as i64,
         agents,
         guild_id,
         owner_id,
@@ -459,14 +450,14 @@ fn connection_status(
         draft_available,
         setup_mode: onboarding_setup_mode(completed),
         resume_state: onboarding_resume_state(draft_available, completion_state.as_ref()),
-        completion_state: onboarding_completion_state_value(completion_state.as_ref()),
+        completion_state: serde_json::to_value(&completion_state).unwrap_or_default(),
         partial_apply: completion_state
             .as_ref()
             .is_some_and(|state| state.partial_apply),
         retry_recommended: completion_state
             .as_ref()
             .is_some_and(|state| state.retry_recommended),
-        rerun_policy: onboarding_rerun_policy_value(OnboardingRerunPolicy::ReuseExisting, false),
+        rerun_policy: json!(DEFAULT_RERUN_POLICY),
     }
 }
 
@@ -483,7 +474,6 @@ pub fn engine_status() -> engine::OnboardingEnginesResponse {
 
 fn status_config() -> Result<OnboardingConnectionStatus, String> {
     let config = saved_config()?;
-    let agent_count = config.agents.len() as i64;
     let agents = config
         .agents
         .iter()
@@ -501,27 +491,17 @@ fn status_config() -> Result<OnboardingConnectionStatus, String> {
             }
         })
         .collect();
-    let completed = config.discord.guild_id.is_some() && agent_count > 0;
-    let providers = BotProviders {
-        provider: config
-            .discord
-            .bots
-            .get("provider")
-            .and_then(|bot| bot.provider.clone()),
-        provider2: config
-            .discord
-            .bots
-            .get("provider_2")
-            .and_then(|bot| bot.provider.clone()),
-    };
+    let bots = &config.discord.bots;
+    let provider = |key: &str| bots.get(key).and_then(|bot| bot.provider.clone());
     Ok(connection_status(
-        completed,
-        agent_count,
+        config.discord.guild_id.is_some() && !config.agents.is_empty(),
         agents,
         config.discord.guild_id,
         config.discord.owner_id.map(|id| id.to_string()),
-        providers,
-        crate::config::runtime_root().as_deref(),
+        BotProviders {
+            provider: provider("provider"),
+            provider2: provider("provider_2"),
+        },
     ))
 }
 
@@ -892,25 +872,6 @@ fn build_onboarding_completion_state(
     }
 }
 
-fn onboarding_completion_state_value(
-    completion_state: Option<&OnboardingCompletionState>,
-) -> serde_json::Value {
-    completion_state
-        .and_then(|state| serde_json::to_value(state).ok())
-        .unwrap_or(serde_json::Value::Null)
-}
-
-fn onboarding_rerun_policy_value(
-    rerun_policy: OnboardingRerunPolicy,
-    explicit: bool,
-) -> serde_json::Value {
-    json!({
-        "applied": rerun_policy.as_str(),
-        "explicit": explicit,
-        "supported": ["reuse_existing", "replace_existing"],
-    })
-}
-
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Serialize)]
 pub struct OnboardingCompleteResponse {
@@ -941,12 +902,21 @@ pub struct OnboardingCompleteResponse {
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 struct OnboardingCompletionPolicy {
     applied: OnboardingRerunPolicy,
     explicit: bool,
     supported: [OnboardingRerunPolicy; 2],
 }
+
+const DEFAULT_RERUN_POLICY: OnboardingCompletionPolicy = OnboardingCompletionPolicy {
+    applied: OnboardingRerunPolicy::ReuseExisting,
+    explicit: false,
+    supported: [
+        OnboardingRerunPolicy::ReuseExisting,
+        OnboardingRerunPolicy::ReplaceExisting,
+    ],
+};
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Serialize)]
@@ -964,58 +934,7 @@ struct OnboardingCompletionArtifacts {
     channel_mappings: Vec<OnboardingCompletionChannelState>,
 }
 
-struct OnboardingCompletionDetails {
-    agents_created: usize,
-    channels_created: usize,
-    checklist: Vec<OnboardingCompletionChecklistItem>,
-    artifacts: OnboardingCompletionArtifacts,
-}
-
 type CompleteReply = (StatusCode, Box<OnboardingCompleteResponse>);
-
-fn completion_response(
-    ctx: &CompleteErrorContext,
-    status: StatusCode,
-    completion_state: Option<&OnboardingCompletionState>,
-    error: Option<String>,
-    conflicts: Vec<String>,
-    details: Option<OnboardingCompletionDetails>,
-) -> CompleteReply {
-    let ok = details.is_some();
-    let (agents_created, channels_created, checklist, artifacts) = match details {
-        Some(details) => (
-            Some(details.agents_created),
-            Some(details.channels_created),
-            Some(details.checklist),
-            Some(details.artifacts),
-        ),
-        None => (None, None, None, None),
-    };
-    (
-        status,
-        Box::new(OnboardingCompleteResponse {
-            ok,
-            provider: ctx.provider.clone(),
-            partial_apply: completion_state.is_some_and(|state| state.partial_apply),
-            retry_recommended: completion_state.is_some_and(|state| state.retry_recommended),
-            completion_state: completion_state.cloned(),
-            rerun_policy: OnboardingCompletionPolicy {
-                applied: ctx.rerun_policy,
-                explicit: ctx.explicit_rerun_policy,
-                supported: [
-                    OnboardingRerunPolicy::ReuseExisting,
-                    OnboardingRerunPolicy::ReplaceExisting,
-                ],
-            },
-            error,
-            conflicts: (!conflicts.is_empty()).then_some(conflicts),
-            agents_created,
-            channels_created,
-            checklist,
-            artifacts,
-        }),
-    )
-}
 
 fn normalized_optional_text(value: Option<&str>) -> Option<String> {
     value
@@ -1220,39 +1139,13 @@ mod credential_token_permission_tests {
     }
 }
 
-fn default_secondary_provider_bot(primary_provider: &str) -> &'static str {
-    match primary_provider {
-        "codex" => "claude",
-        _ => "codex",
-    }
-}
-
-#[cfg(test)]
-mod secondary_command_provider_tests {
-    use super::default_secondary_provider_bot;
-
-    #[test]
-    fn supported_primary_providers_have_stable_secondary_defaults() {
-        let cases = [
-            ("claude", "codex"),
-            ("codex", "claude"),
-            ("antigravity", "codex"),
-            ("unknown-provider", "codex"),
-        ];
-
-        for (primary, expected_secondary) in cases {
-            assert_eq!(
-                default_secondary_provider_bot(primary),
-                expected_secondary,
-                "unexpected default secondary provider for {primary}"
-            );
-        }
-    }
-}
-
 fn secondary_provider(body: &CompleteBody, provider: &str) -> String {
-    normalized_optional_text(body.provider_provider_2.as_deref())
-        .unwrap_or_else(|| default_secondary_provider_bot(provider).to_string())
+    normalized_optional_text(body.provider_provider_2.as_deref()).unwrap_or_else(
+        || match provider {
+            "codex" => "claude".into(),
+            _ => "codex".into(),
+        },
+    )
 }
 
 fn representatives(
@@ -1543,23 +1436,45 @@ pub async fn complete<R>(
 
 struct CompleteErrorContext {
     provider: String,
-    rerun_policy: OnboardingRerunPolicy,
-    explicit_rerun_policy: bool,
+    policy: OnboardingCompletionPolicy,
 }
 
 impl CompleteErrorContext {
     fn bad_request(&self, error: String) -> CompleteReply {
-        self.error(StatusCode::BAD_REQUEST, None, Some(error), Vec::new())
+        self.reply(StatusCode::BAD_REQUEST, None, Some(error), Vec::new())
     }
 
-    fn error(
+    fn internal(&self, error: String) -> CompleteReply {
+        self.reply(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            None,
+            Some(error),
+            Vec::new(),
+        )
+    }
+
+    fn reply(
         &self,
         status: StatusCode,
         completion_state: Option<&OnboardingCompletionState>,
         error: Option<String>,
         conflicts: Vec<String>,
     ) -> CompleteReply {
-        completion_response(self, status, completion_state, error, conflicts, None)
+        let response = OnboardingCompleteResponse {
+            ok: status.is_success(),
+            provider: self.provider.clone(),
+            partial_apply: completion_state.is_some_and(|state| state.partial_apply),
+            retry_recommended: completion_state.is_some_and(|state| state.retry_recommended),
+            completion_state: completion_state.cloned(),
+            rerun_policy: self.policy,
+            error,
+            conflicts: (!conflicts.is_empty()).then_some(conflicts),
+            agents_created: None,
+            channels_created: None,
+            checklist: None,
+            artifacts: None,
+        };
+        (status, Box::new(response))
     }
 }
 
@@ -1571,7 +1486,7 @@ fn fail_and_persist_completion_state(
 ) -> CompleteReply {
     completion_state.last_error = Some(error);
     let _ = save_onboarding_completion_state(root, completion_state);
-    ctx.error(
+    ctx.reply(
         StatusCode::INTERNAL_SERVER_ERROR,
         Some(completion_state),
         completion_state.last_error.clone(),
@@ -1585,18 +1500,17 @@ fn validate_complete_request(
 ) -> Result<(CompleteErrorContext, String), CompleteReply> {
     let mut ctx = CompleteErrorContext {
         provider: provider.into(),
-        rerun_policy: OnboardingRerunPolicy::ReuseExisting,
-        explicit_rerun_policy: false,
+        policy: DEFAULT_RERUN_POLICY,
     };
     if body.guild_id.trim().is_empty() {
         return Err(ctx.bad_request("guild_id is required for onboarding completion".into()));
     }
     parse_owner_id(body.owner_id.as_deref()).map_err(|error| ctx.bad_request(error))?;
-    ctx.explicit_rerun_policy = body
+    ctx.policy.explicit = body
         .rerun_policy
         .as_ref()
         .is_some_and(|p| !p.trim().is_empty());
-    ctx.rerun_policy = OnboardingRerunPolicy::parse(body.rerun_policy.as_deref())
+    ctx.policy.applied = OnboardingRerunPolicy::parse(body.rerun_policy.as_deref())
         .map_err(|error| ctx.bad_request(error))?;
     if crate::domain::provider::retired_provider_id(provider).is_some() {
         return Err(ctx.bad_request(format!(
@@ -1645,20 +1559,14 @@ fn load_existing_completion_for_request(
     root: &Path,
     request_fingerprint: &str,
 ) -> Result<Option<OnboardingCompletionState>, CompleteReply> {
-    let existing_completion_state = load_onboarding_completion_state(root).map_err(|error| {
-        ctx.error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            None,
-            Some(error),
-            Vec::new(),
-        )
-    })?;
+    let existing_completion_state =
+        load_onboarding_completion_state(root).map_err(|error| ctx.internal(error))?;
 
     if let Some(existing_state) = existing_completion_state
         .as_ref()
         .filter(|state| state.partial_apply && state.request_fingerprint != request_fingerprint)
     {
-        return Err(ctx.error(
+        return Err(ctx.reply(
             StatusCode::CONFLICT,
             Some(existing_state),
             Some(
@@ -1741,7 +1649,7 @@ fn write_agentdesk_config(
     let mut prompts = Vec::new();
     for c in representatives(channels) {
         if ProviderKind::from_str(provider) == Some(ProviderKind::Antigravity) {
-            connect_agy_channel(&mut config, &c.channel_id);
+            config.agy_acp.enabled = true;
         }
         let agent = onboarding_agent(&mut config, &c.role_id, provider, c.kind)?;
         let channel = onboarding_channel(root, agent, provider, &c.channel_id, &c.channel_name)?;
@@ -1890,14 +1798,7 @@ async fn save_completion(
     let ctx = plan.ctx;
     let provider = ctx.provider.as_str();
     let request_fingerprint = plan.request_fingerprint;
-    let err = |error: String| {
-        ctx.error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            None,
-            Some(error),
-            Vec::new(),
-        )
-    };
+    let err = |error| ctx.internal(error);
     let root = crate::config::runtime_root().ok_or_else(|| err("missing runtime root".into()))?;
     crate::runtime_layout::ensure_runtime_layout(&root).map_err(|e| err(e.to_string()))?;
     let mut tx = crate::db::agents::begin_definition_edit_pg(pool)
@@ -1908,12 +1809,12 @@ async fn save_completion(
         &root,
         provider,
         &resolved_channels,
-        ctx.rerun_policy,
+        ctx.policy.applied,
     )
     .await
     .map_err(err)?;
     if !conflicts.is_empty() {
-        return Err(ctx.error(
+        return Err(ctx.reply(
             StatusCode::CONFLICT,
             None,
             Some("Check existing bindings or explicitly approve replace_existing".into()),
@@ -1931,7 +1832,7 @@ async fn save_completion(
                 })
         })
     {
-        return Err(ctx.error(
+        return Err(ctx.reply(
             StatusCode::CONFLICT,
             current.as_ref(),
             Some("Channel bindings changed. Recheck before creating channels".into()),
@@ -1944,7 +1845,7 @@ async fn save_completion(
             &request_fingerprint,
             &body.guild_id,
             provider,
-            ctx.rerun_policy,
+            ctx.policy.applied,
             stage,
             partial,
             channels,
@@ -2048,24 +1949,16 @@ async fn save_completion(
         },
     ];
 
-    let details = OnboardingCompletionDetails {
-        agents_created: count,
-        channels_created,
-        checklist,
-        artifacts: OnboardingCompletionArtifacts {
-            settings: settings_report,
-            channel_mappings: completion_state.channels.clone(),
-        },
-    };
-
-    Ok(completion_response(
-        &ctx,
-        StatusCode::OK,
-        Some(&completion_state),
-        None,
-        Vec::new(),
-        Some(details),
-    ))
+    let (status, mut response) =
+        ctx.reply(StatusCode::OK, Some(&completion_state), None, Vec::new());
+    response.agents_created = Some(count);
+    response.channels_created = Some(channels_created);
+    response.checklist = Some(checklist);
+    response.artifacts = Some(OnboardingCompletionArtifacts {
+        settings: settings_report,
+        channel_mappings: completion_state.channels,
+    });
+    Ok((status, response))
 }
 
 #[cfg(test)]
@@ -2247,7 +2140,6 @@ mod role_map_retirement_tests {
         assert_eq!(reopened.cluster.instance_id, saved.cluster.instance_id);
         assert_eq!(policy(&reopened, cli_id), policies[0]);
 
-        saved.runtime.herdr_turn_enabled = Some(false);
         let core = &mut saved.session_hosts.herdr_core;
         let key = core.default_endpoint.take().unwrap();
         core.channels.insert(cli_id.to_string(), key);
@@ -2257,7 +2149,6 @@ mod role_map_retirement_tests {
         let reopened = read(&cli(&cli_dir, true, Some("rex")));
         let core = &reopened.session_hosts.herdr_core;
         assert_eq!(core, &saved.session_hosts.herdr_core);
-        assert_eq!(reopened.runtime.herdr_turn_enabled, Some(false));
         assert_eq!(reopened.cluster.instance_id, saved.cluster.instance_id);
         assert_eq!(policy(&reopened, cli_id), policies[0]);
         let rex_section = &reopened.session_hosts.rex;
@@ -2582,14 +2473,10 @@ mod role_map_retirement_tests {
 
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
-    async fn agy_completion_enables_acp_on_the_default_herdr_endpoint() {
+    async fn agy_completion_uses_the_selected_core_for_acp() {
         use crate::services::session_host::registry::use_core_binary_for_test;
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let mut config = crate::config::Config::default();
-        config.session_hosts = serde_json::from_value(json!({"herdr": {
-            "default_endpoint": "local",
-            "endpoints": {"local": {"mode":"user_default","execution_node":"node-a","socket_path":"/example/herdr.sock","herdr_session":"agentdesk"}}
-        }})).unwrap();
         let path = onboarding_config_path(root.path());
         crate::config::test_env::assert_test_config_write_within_root(root.path(), &path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2603,7 +2490,7 @@ mod role_map_retirement_tests {
         let channels = [channel
             .resolved(id, &channel.channel_name, ChannelResolutionKind::ProvidedId)
             .unwrap()];
-        for name in ["unassigned", "herdr", "hc", "rex"] {
+        for name in ["unassigned", "hc", "rex"] {
             config.cluster.instance_id = (name != "unassigned").then(|| "node-a".into());
             body.engine = matches!(name, "hc" | "rex").then(|| name.into());
             if body.engine.is_some() {
@@ -2613,9 +2500,9 @@ mod role_map_retirement_tests {
             write_agentdesk_config(root.path(), &body, "antigravity", &channels).unwrap();
             let saved = saved_config().unwrap();
             assert!(saved.agy_acp.enabled);
-            let expected = (name == "herdr").then_some("local");
-            let bindings = &saved.session_hosts.herdr.channels;
-            assert_eq!(bindings.get(id).map(String::as_str), expected);
+            let _boot = crate::config::session_hosts::force_config_for_test(&saved);
+            let endpoint = crate::config::session_hosts::core_endpoint(id.parse().unwrap());
+            assert_eq!(endpoint.map(|at| at.host.label()), body.engine.as_deref());
         }
         let skip = serde_json::from_value(json!({"choice":"skip"})).unwrap();
         let reply = steps::first_reply(id, Some(skip), None).await.unwrap();

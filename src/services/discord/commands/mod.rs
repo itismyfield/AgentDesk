@@ -1,3 +1,15 @@
+macro_rules! authorize_command {
+    ($ctx:ident, $command:expr) => {
+        let (user, data) = ($ctx.author(), $ctx.data());
+        if !$crate::services::discord::check_auth(user.id, &user.name, &data.shared, &data.token)
+            .await
+        {
+            return Ok(());
+        }
+        log_command_received!($ctx.channel_id().get(), &user.name, $command);
+    };
+}
+
 macro_rules! log_command_received {
     ($channel_id:expr, $user_name:expr, $command:expr $(, $($fields:tt)+)?) => {
         log_info_event!(
@@ -134,11 +146,11 @@ pub(super) mod effort_capability;
 pub(in crate::services::discord) mod effort_restart;
 
 #[cfg(unix)]
-pub(in crate::services::discord) use restart::herdr::resume as resume_herdr;
+pub(in crate::services::discord) use restart::hosted::resume as resume_hosted;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use restart::{SayProbe, restart_channel_probed_for_tests};
 #[cfg(unix)]
-pub(in crate::services::discord) use restart::{SeedBlocked, herdr_seed_permit};
+pub(in crate::services::discord) use restart::{SeedBlocked, hosted_seed_permit};
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use restart::{
     probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests,

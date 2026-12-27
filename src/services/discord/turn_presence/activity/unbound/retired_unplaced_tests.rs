@@ -3,13 +3,15 @@ use crate::db::dispatched_sessions::hosted_execution::test_support::pending;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, HostedState,
 };
-use crate::services::herdr_launch::{HerdrLaunchError, retire_unsent_for_test as retire_unsent};
+use crate::services::hosted_launch::{HostedLaunchError, retire_unsent_for_test as retire_unsent};
 
-fn read(owner: &HostedOwner, key: &str, found: &HostedLookup) -> Scope {
-    let config = config(CHANNEL, true);
-    let evidence = Ok(evidence(found, key, &owner.logical_key));
-    let marker = HostKindMarker::Absent;
-    scope(&config, owner, key, (found, found), evidence, marker)
+fn read(owner: &HostedOwner, found: &HostedLookup) -> Scope {
+    scope(
+        &config(CHANNEL, true),
+        owner,
+        (found, found),
+        HostKindMarker::Absent,
+    )
 }
 
 fn retired(owner: &HostedOwner) -> HostedExecution {
@@ -31,7 +33,7 @@ async fn unsent_create_retire_reads_idle_no_session_pg() {
         &pool, &key, CHANNEL, raw,
     )
     .await;
-    let unsent = HerdrLaunchError::NotSent("connect refused".into());
+    let unsent = HostedLaunchError::NotSent("connect refused".into());
     assert_eq!(
         retire_unsent(&pool, &owner, "n1", unsent.clone()).await,
         unsent
@@ -41,8 +43,8 @@ async fn unsent_create_retire_reads_idle_no_session_pg() {
         panic!("the unsent create left {found:?}");
     };
     assert_eq!(row.record, HostedRecord::Known(Box::new(retired(&owner))));
-    let result = read(&owner, &key, &found);
-    assert_eq!(result, Scope::HerdrRetired);
+    let result = read(&owner, &found);
+    assert_eq!(result, Scope::HostedRetired);
     let host = || HostScope {
         channel: CHANNEL,
         provider: ProviderKind::Claude,
@@ -52,7 +54,7 @@ async fn unsent_create_retire_reads_idle_no_session_pg() {
     let names = candidates(Some("s0u-host"), &[], vec![]);
     assert_eq!(
         decide_unbound(names.clone(), host(), &BTreeMap::new()),
-        Verdict::Absent(Absence::HerdrRetired)
+        Verdict::Absent(Absence::HostedRetired)
     );
     assert_eq!(
         decide_unbound(
@@ -69,9 +71,9 @@ async fn unsent_create_retire_reads_idle_no_session_pg() {
 }
 
 #[test]
-fn history_without_a_live_herdr_record_reads_absent() {
+fn history_without_a_live_hosted_record_reads_absent() {
     let name = ProviderKind::Claude.build_tmux_session_name("s0u-host");
-    for result in [Scope::HerdrHistorical, Scope::HistoricalInventory] {
+    for result in [Scope::HostedHistorical, Scope::HistoricalInventory] {
         let host = |result| HostScope {
             channel: CHANNEL,
             provider: ProviderKind::Claude,
@@ -81,7 +83,7 @@ fn history_without_a_live_herdr_record_reads_absent() {
         let names = candidates(Some("s0u-host"), &[], vec![]);
         assert_eq!(
             decide_unbound(names.clone(), host(result.clone()), &BTreeMap::new()),
-            Verdict::Absent(Absence::HerdrFirstCreate),
+            Verdict::Absent(Absence::HostedFirstCreate),
             "{result:?}"
         );
         assert_eq!(
@@ -114,7 +116,7 @@ async fn unplaced_pending_or_foreign_owner_still_holds_pg() {
         )
         .await;
         let found = lookup(&pool, &key).await;
-        let result = read(&owner, &key, &found);
+        let result = read(&owner, &found);
         assert!(matches!(result, Scope::Hold(_)), "{label}: {result:?}");
     }
     pool.close().await;

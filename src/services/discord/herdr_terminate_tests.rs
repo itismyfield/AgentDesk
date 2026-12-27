@@ -4,38 +4,6 @@ use serenity::model::id::{MessageId, UserId};
 use std::sync::atomic::Ordering;
 
 #[test]
-fn close_ack_and_refusal_details_do_not_claim_a_gone_execution() {
-    let cases = [
-        (
-            HerdrTerminateResult::Acknowledged,
-            "indeterminate",
-            "close acknowledged, run unfinished",
-        ),
-        (
-            HerdrTerminateResult::NotSent("before write".into()),
-            "not_sent",
-            "before write",
-        ),
-        (
-            HerdrTerminateResult::Indeterminate("lost reply".into()),
-            "indeterminate",
-            "lost reply",
-        ),
-        (
-            HerdrTerminateResult::ConfirmationRequired,
-            "confirmation_required",
-            "herdr asks for a confirmation the service never gives",
-        ),
-    ];
-    for (close, name, detail) in cases {
-        assert_eq!(
-            TerminationResult::Close(close).outcome(),
-            (name, detail.to_string())
-        );
-    }
-}
-
-#[test]
 fn m1_hold_release_window_preserves_input_until_settlement() {
     let _lock = crate::config::shared_test_env_lock();
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -51,14 +19,14 @@ fn m1_hold_release_window_preserves_input_until_settlement() {
                 .lock(channel)
                 .lock_owned()
                 .await;
-            crate::services::claude::herdr_turn::hold("execution-window").unwrap();
+            crate::services::claude::hosted_turn::hold("execution-window").unwrap();
             test_queue::queue_original(&shared, channel).await;
             let opened = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (probe_shared, probe_opened) = (shared.clone(), opened.clone());
             probe_settlement_window(Box::new(move || {
                 Box::pin(async move {
                     assert!(
-                        crate::services::claude::herdr_turn::input_holds()
+                        crate::services::claude::hosted_turn::input_holds()
                             .unwrap()
                             .is_empty(),
                         "the window opens only after the hold is gone"
@@ -119,7 +87,7 @@ fn m1_host_terminated_settles_exact_turn_and_publishes_queue_once() {
             let captured = capture_turn(&shared, &ProviderKind::Claude, channel)
                 .await
                 .unwrap();
-            crate::services::claude::herdr_turn::hold("execution-a").unwrap();
+            crate::services::claude::hosted_turn::hold("execution-a").unwrap();
             let mut events =
                 super::super::turn_completion_events::subscribe_turn_completion_events(&shared);
             test_queue::queue_original(&shared, channel).await;
@@ -155,7 +123,7 @@ fn m1_host_terminated_settles_exact_turn_and_publishes_queue_once() {
                 Ok(())
             );
             assert!(
-                crate::services::claude::herdr_turn::input_holds()
+                crate::services::claude::hosted_turn::input_holds()
                     .unwrap()
                     .is_empty()
             );
@@ -203,8 +171,8 @@ fn m2_natural_a_then_b_late_settlement_preserves_b() {
             let captured = capture_turn(&shared, &ProviderKind::Claude, channel)
                 .await
                 .unwrap();
-            crate::services::claude::herdr_turn::hold("execution-a").unwrap();
-            crate::services::claude::herdr_turn::hold("execution-b").unwrap();
+            crate::services::claude::hosted_turn::hold("execution-a").unwrap();
+            crate::services::claude::hosted_turn::hold("execution-b").unwrap();
             let transition = shared
                 .session_transition_locks
                 .lock(channel)
@@ -242,7 +210,7 @@ fn m2_natural_a_then_b_late_settlement_preserves_b() {
             assert!(Arc::ptr_eq(&active, &token_b));
             assert!(!token_b.cancelled.load(Ordering::Relaxed));
             assert_eq!(token_b.turn_nonce(), Some("turn-b"));
-            let holds = crate::services::claude::herdr_turn::input_holds().unwrap();
+            let holds = crate::services::claude::hosted_turn::input_holds().unwrap();
             assert!(holds.iter().any(|(nonce, _)| nonce == "execution-b"));
             assert!(!holds.iter().any(|(nonce, _)| nonce == "execution-a"));
             assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);

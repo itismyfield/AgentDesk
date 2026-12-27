@@ -2499,8 +2499,10 @@ def external_program_sites(path: Path):
 def external_program_catalog() -> set[str]:
     catalog = (REPO_ROOT / "src/services/onboarding/dependencies.rs").read_text(encoding="utf-8")
     names = set(re.findall(r'\bentry\(\s*"([^"\n]+)"', catalog))
-    for names_in_group in re.findall(r'\b(?:Engines|Other)\(\s*"([^"\n]+)"\s*,?\s*\)', catalog):
+    for names_in_group in re.findall(r'\bOther\(\s*"([^"\n]+)"\s*,?\s*\)', catalog):
         names.update(names_in_group.split())
+    registry = (REPO_ROOT / "src/services/session_host/registry.rs").read_text(encoding="utf-8")
+    names.update(re.findall(r'\bcore_binary\(\s*"([^"\n]+)"', registry))
     return names
 
 
@@ -2568,9 +2570,6 @@ src/services/platform/binary_resolver.rs|Command::new|resolution.resolved_path.a
 src/services/reminders/worker.rs|Command::new|path
 src/services/routines/builtin_check.rs|Command::new|mail_command()?
 src/services/routines/trigger.rs|Command::new|program
-src/services/session_host/herdr/autostart/candidate.rs|Command::new|path
-src/services/session_host/herdr/autostart/spawn.rs|Command::new|binary
-src/services/session_host/herdr/policy/checker.rs|Command::new|self.binary
 src/services/session_host/herdr_core/transport.rs|Command::new|(self.hc)(&self.at)?
 src/services/session_host/registry.rs|Command::new|binary
 src/services/session_host/registry.rs|resolve_binary_with_login_shell|name

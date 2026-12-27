@@ -136,12 +136,13 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Bind { .. }
         | Commands::Unbind { .. }
         | Commands::Bindings
-        | Commands::Herdr(..)
         | Commands::Dashboard => false,
     }
 }
 
-use super::{client::cmd_api, herdr::ADOPT_ROUTE};
+use super::client::cmd_api;
+const ADOPT_ROUTE: &str = "/api/sessions/adopt-external";
+
 pub(crate) fn execute(
     command: Commands,
     json: bool,
@@ -392,11 +393,10 @@ pub(crate) fn execute(
                 || format!("self?pid={}", std::process::id()),
                 |id| id.to_string(),
             );
-            let path = format!("{}/{id}", super::herdr::ADOPT_ROUTE);
+            let path = format!("{}/{id}", ADOPT_ROUTE);
             exit_for_cli(super::client::cmd_api("DELETE", &path, None, None))
         }
         Commands::Bindings => exit_for_cli(cmd_api("GET", ADOPT_ROUTE, None, None)),
-        Commands::Herdr(command) => exit_for_cli(super::herdr::run(command)),
         Commands::Decision(command) => exit_for_cli(super::decision::run(command)),
         Commands::Project(command) => {
             exit_for_cli(super::project::run(&super::client::api_base(), command))

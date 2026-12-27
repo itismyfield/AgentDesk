@@ -39,7 +39,7 @@ fn prepared(nonce: &str, pane: &str, frame: &str, sources: &[&str]) -> PreparedP
         frame: frame.into(),
         sources: sources.iter().map(|s| s.to_string()).collect(),
         attempt: json!({"nonce":nonce,"provider":"claude",
-            "target":{"host":"herdr","owner":pane,"root":"/pump","execution_nonce":nonce},
+            "target":{"host":"herdr_core","owner":pane,"root":"/pump","execution_nonce":nonce},
             "source":{"kind":"pre_source","expected_session_id":null,
                 "expected_transcript":null,"binding_watermark":null}}),
     }
@@ -111,6 +111,7 @@ pub async fn physical_writer_refusals() -> (Failure, Failure) {
     use super::super::refusal::{Cause, NoKey};
     use crate::services::claude_tui::owner_input as scope;
 
+    const PHYSICAL: &str = "/pump#t0";
     let _root = TestRuntimeRootGuard::with_isolated_config();
     let registry = ChannelMailboxRegistry::default();
     let (first, ..) = admitted(&registry, 7_272_486, "first").await;
@@ -128,13 +129,13 @@ pub async fn physical_writer_refusals() -> (Failure, Failure) {
             let owner = slot.as_mut().unwrap();
             let key = owner.active_attempt()?;
             let mut lease = owner.arm_bootstrap(&key, 10_000)?.consume(&key)?;
-            lease.add_physical("herdr:shared-physical-9101".into())?;
+            lease.add_physical(format!("{}:{PHYSICAL}", key.attempt.target.host))?;
             Ok(lease)
         })
         .await
         .unwrap();
     let leaf: Leaf = Box::new(|_| {
-        scope::bind_writer("shared-physical-9101")?;
+        scope::bind_writer(PHYSICAL)?;
         match scope::ready_payload() {
             Err(scope::ReadyRefusal::Lease(_)) => Ok(Completion::Held(NoKey::new(
                 Cause::WriterBusy,

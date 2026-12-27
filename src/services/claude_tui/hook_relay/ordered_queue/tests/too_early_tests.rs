@@ -169,42 +169,6 @@ fn a_head_answered_425_is_resent_on_a_doubling_delay_until_it_is_accepted() {
 }
 
 #[test]
-fn receiver_status_decides_whether_a_failed_send_is_resent() {
-    use crate::services::claude_tui::hook_relay::transport_retry::retries;
-    let transport = RelayFailure::Transport("timed out".into());
-    let table = [
-        (RelayFailure::Status(425), "Stop", true),
-        (RelayFailure::Status(409), "SessionStart", false),
-        (RelayFailure::Status(500), "SessionStart", false),
-        (RelayFailure::Status(503), "SessionStart", true),
-        (RelayFailure::Status(503), "Stop", false),
-        (transport.clone(), "SessionStart", true),
-        (transport, "Stop", false),
-        (
-            RelayFailure::Other("parse hook receiver response".into()),
-            "SessionStart",
-            false,
-        ),
-    ];
-    for (error, event, resent) in table {
-        assert_eq!(
-            retries("claude", event, &error),
-            resent,
-            "{error:?} {event}"
-        );
-    }
-    assert!(!retries(
-        "codex",
-        "SessionStart",
-        &RelayFailure::Status(503)
-    ));
-    assert_eq!(
-        RelayFailure::Status(409).to_string(),
-        "hook receiver returned HTTP 409"
-    );
-}
-
-#[test]
 fn endpoint_error_text_neither_retries_nor_quarantines_the_head() {
     let event = "SessionStart";
     for status in [409, 425, 503] {
@@ -235,4 +199,66 @@ fn endpoint_error_text_neither_retries_nor_quarantines_the_head() {
         );
         drop(root);
     }
+}
+
+#[test]
+fn a_refused_stop_cannot_block_session_start_of_a_resumed_execution() {
+    use crate::services::claude_tui::hook_relay::STOP_RELAY_TIMEOUT;
+    use crate::services::tui_prompt_dedupe::binding_context::{CONTEXT_ENV, PreparedIncarnation};
+
+    let release = Arc::new(AtomicBool::new(false));
+    let released = release.clone();
+    let (sent, received) = mpsc::channel();
+    let mut relay = Relay::new(Arc::new(move |ordinal, _, _| {
+        if ordinal == 1 && !released.load(Ordering::Acquire) {
+            return 425;
+        }
+        if ordinal == 2 {
+            sent.send(()).unwrap();
+        }
+        202
+    }));
+    let endpoint = relay.endpoint.clone();
+    let session = uuid::Uuid::new_v4().to_string();
+    let enqueue = |event: &str, ordinal: u64| {
+        let resume = event == "SessionStart";
+        let launch = PreparedIncarnation::prepare_at(
+            "claude",
+            "scheduled",
+            Some(42),
+            Some(&session),
+            resume,
+            None,
+        )
+        .unwrap();
+        let binding = HookBindingEnvelope::capture_from_env("claude", |name| {
+            (name == CONTEXT_ENV).then(|| launch.path.clone().into_os_string())
+        });
+        let mut payload = json!({"ordinal": ordinal, "session_id": session});
+        if resume {
+            payload["source"] = json!("resume");
+        }
+        enqueue_ordered_hook_relay_request_with_binding(
+            &endpoint,
+            "claude",
+            event,
+            &session,
+            payload,
+            (!resume).then(|| Instant::now() + STOP_RELAY_TIMEOUT),
+            Some(binding),
+        )
+        .unwrap()
+        .0
+    };
+    let old = enqueue("Stop", 1);
+    relay.work(old.clone());
+    relay.sends_of(1, 2);
+    relay.work(enqueue("SessionStart", 2));
+    let start = received.recv_timeout(LIVENESS);
+    release.store(true, Ordering::Release);
+    wait_until(
+        || queue_request_paths(&old).unwrap().is_empty(),
+        "old Stop drains after release",
+    );
+    start.expect("resumed SessionStart must reach the receiver while the previous Stop retries");
 }

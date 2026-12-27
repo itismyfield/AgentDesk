@@ -3,7 +3,7 @@ use crate::services::tui_o::writer::input_facts::{Boundary, BoundaryKind, Channe
 
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
-    full: u64,
+    pub(super) full: u64,
     tail: u64,
     poll: u64,
     worker: u64,
@@ -18,23 +18,10 @@ impl Default for Limits {
         }
     }
 }
-impl Limits {
-    pub(super) fn tail_start(self, len: u64) -> Option<u64> {
-        (len > self.full).then(|| len.saturating_sub(self.tail))
-    }
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
 enum CodexBoundary {
     Unproven,
-    Open {
-        id: String,
-        opener: (u64, u64),
-    },
-    Closed {
-        id: String,
-        opener: (u64, u64),
-        closer: (u64, u64),
-    },
+    Open(String),
+    Closed(String),
 }
 struct TailMeta {
     window_start: u64,
@@ -49,19 +36,11 @@ impl TailMeta {
                 continue;
             };
             self.codex = match (&self.codex, boundary.kind) {
-                (_, BoundaryKind::Start) => CodexBoundary::Open {
-                    id: id.clone(),
-                    opener: boundary.range,
-                },
-                (CodexBoundary::Open { id: open, opener }, BoundaryKind::Close) if open == id => {
-                    CodexBoundary::Closed {
-                        id: id.clone(),
-                        opener: *opener,
-                        closer: boundary.range,
-                    }
-                }
-                (CodexBoundary::Closed { id: closed, .. }, BoundaryKind::Close) if closed == id => {
-                    self.codex.clone()
+                (_, BoundaryKind::Start) => CodexBoundary::Open(id.clone()),
+                (CodexBoundary::Open(turn) | CodexBoundary::Closed(turn), BoundaryKind::Close)
+                    if turn == id =>
+                {
+                    CodexBoundary::Closed(id.clone())
                 }
                 _ => CodexBoundary::Unproven,
             };
@@ -73,9 +52,9 @@ impl TailMeta {
                 TurnState::Open {
                     native_turn_id: Some(carried),
                 },
-                CodexBoundary::Open { id, .. },
+                CodexBoundary::Open(id),
             ) => carried == id,
-            (TurnState::Idle, CodexBoundary::Closed { .. }) => true,
+            (TurnState::Idle, CodexBoundary::Closed(_)) => true,
             _ => false,
         };
         if !matches {
@@ -86,7 +65,7 @@ impl TailMeta {
         caught_up
             && fact.state == TurnState::Idle
             && (provider == ShadowProvider::Claude
-                || matches!(self.codex, CodexBoundary::Closed { .. }))
+                || matches!(self.codex, CodexBoundary::Closed(_)))
     }
 }
 pub struct TailReader {

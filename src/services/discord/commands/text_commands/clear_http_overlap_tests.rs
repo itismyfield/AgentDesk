@@ -11,8 +11,10 @@ use serenity::{ChannelId, MessageId, UserId};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::admin_host_guard::tests::Recorder;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::herdr_terminate::{probe_before_postlude, root_replaced, test_turn};
-use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
+use crate::services::discord::krx_session_host_test_host::hosted_termination_rig as hosted;
+use crate::services::discord::session_termination::{
+    probe_after_close, probe_before_postlude, test_turn,
+};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, SharedData, queue_persistence_context};
 use crate::services::provider::ProviderKind;
@@ -44,7 +46,7 @@ struct Overlap {
     registry: Arc<HealthRegistry>,
     text: Arc<Text>,
     gateway: tokio::task::JoinHandle<()>,
-    _switches: herdr::LiveSwitches,
+    _switches: hosted::LiveSwitches,
 }
 
 struct Text {
@@ -54,7 +56,7 @@ struct Text {
 }
 
 impl Overlap {
-    async fn bind(rig: &herdr::P11TerminationRig, idle: bool) -> Self {
+    async fn bind(rig: &hosted::P11TerminationRig, idle: bool) -> Self {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (shared, registry) =
@@ -64,7 +66,7 @@ impl Overlap {
             .await;
         let key = crate::services::discord::adk_session::build_adk_session_key;
         let key = key(&shared, channel(), &provider, None).await.unwrap();
-        let bound = herdr::HostedState::Bound;
+        let bound = hosted::HostedState::Bound;
         let switches = rig.bind(&pool, &shared.token_hash, &key, bound).await;
         let root = crate::config::runtime_root().unwrap().display().to_string();
         sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(jsonb_set(hosted_execution, '{owner,runtime_root}', to_jsonb($2::text)), '{source_ref,runtime_root}', to_jsonb($2::text)) WHERE session_key = $1")
@@ -72,7 +74,7 @@ impl Overlap {
         sqlx::query("UPDATE sessions SET status = 'turn_active', last_heartbeat = NOW() WHERE session_key = $1")
             .bind(&key).execute(&pool).await.unwrap();
         if idle {
-            rig.restore_shell();
+            rig.end();
         } else {
             test_turn::start(&shared, channel(), 51, "turn-a").await;
         }
@@ -109,7 +111,7 @@ impl Overlap {
         let mut config = crate::config::Config::default();
         config.server.auth_token = Some(AUTH.into());
         let (pool, registry) = (Some(self.pool.clone()), Some(self.registry.clone()));
-        crate::server::routes::cancel_route_test_app(config, pool, registry, herdr::NODE)
+        crate::server::routes::cancel_route_test_app(config, pool, registry, hosted::NODE)
     }
 
     fn cancel(&self) -> impl std::future::Future<Output = (StatusCode, Value)> + use<> {
@@ -204,22 +206,21 @@ fn force_root_replaced_text_clear_first_overlap_pg() {
 }
 
 fn overlap(path: &str, orders: &[&str]) {
-    if !herdr::in_child(path, CHANNEL) {
+    if !hosted::in_child(path, CHANNEL) {
         return;
     }
-    let rig = herdr::P11TerminationRig::boot_with(CHANNEL, false);
-    rig.thread_installer()();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .on_thread_start(rig.thread_installer())
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        let mut rows = 0;
-        for &order in orders {
+    for &order in orders {
+        let rig = hosted::P11TerminationRig::boot(CHANNEL);
+        rig.thread_installer()();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(rig.thread_installer())
+            .build()
+            .unwrap();
+        runtime.block_on(async {
             let _root = crate::config::TestRuntimeRootGuard::new();
             let idle = order == "clear-first";
-            let close = |(method, _): &(String, String)| method.ends_with(".close");
+            let close = |(method, _): &(String, String)| method == hosted::SINGLE_PANE_TERMINATION;
             let closed_before = rig.writes().iter().filter(|w| close(w)).count();
             let node = Overlap::bind(&rig, idle).await;
             Overlap::enqueue(&node.shared, 61, "waiting before both").await;
@@ -228,13 +229,11 @@ fn overlap(path: &str, orders: &[&str]) {
             let (status, reply) = if idle {
                 let (request, answered) = (node.cancel(), Arc::new(Mutex::new(None)));
                 let probe_answer = answered.clone();
-                root_replaced::BEFORE_CAS.with(|slot| {
-                    *slot.borrow_mut() = Some(Box::new(move || {
-                        Box::pin(async move {
-                            *probe_answer.lock().unwrap() = Some(request.await);
-                        })
-                    }))
-                });
+                probe_after_close(Box::new(move || {
+                    Box::pin(async move {
+                        *probe_answer.lock().unwrap() = Some(request.await);
+                    })
+                }));
                 *cleared.lock().unwrap() = Some(node.text.text_clear().await);
                 let answer = answered.lock().unwrap().take();
                 answer.unwrap_or_else(|| panic!("{order}: the cancel ran inside the clear"))
@@ -336,21 +335,19 @@ fn overlap(path: &str, orders: &[&str]) {
                 .unwrap_or_default();
             if order == "clear-first" {
                 assert_eq!(detail, "transition busy", "{order}: {reply}");
-                let row = herdr::row(&node.pool, &herdr_key(&node).await).await;
+                let row = hosted::row(&node.pool, &hosted_key(&node).await).await;
                 assert_eq!(
                     row.map(|row| row.0),
-                    Some(herdr::HostedState::Retired),
+                    Some(hosted::HostedState::Retired),
                     "{order}"
                 );
             }
             node.finish().await;
-            rows += 1;
-        }
-        assert_eq!(rows, orders.len());
-    });
+        });
+    }
 }
 
-async fn herdr_key(node: &Overlap) -> String {
+async fn hosted_key(node: &Overlap) -> String {
     let key = crate::services::discord::adk_session::build_adk_session_key;
     key(&node.shared, channel(), &ProviderKind::Claude, None)
         .await
@@ -366,8 +363,8 @@ mod channel_clear_api {
 
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::commands::SESSION_CLEARED_RESPONSE;
-    use crate::services::discord::herdr_terminate::test_turn;
     use crate::services::discord::host_defer_gate::tests::map_channel;
+    use crate::services::discord::session_termination::test_turn;
     use crate::services::discord::shared_state::test_rest;
     use crate::services::provider_hosting::ForcedHosting;
 

@@ -8,7 +8,7 @@ use super::cli::{MUTATION_WAIT, READ_WAIT, RexCli, Terminal};
 use super::events::Connector;
 use crate::services::session_host::call_failure::{CallFailure, found};
 use crate::services::session_host::event_stream::ReconnectingOscStream;
-use crate::services::session_host::herdr::pane_probe::{HostOs, ProcessOs};
+use crate::services::session_host::hosted::pane_probe::{HostOs, ProcessOs};
 use crate::services::session_host::model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
     HostLiveness, HostMutation, HostRefusal, HostResumeObservation, HostSessionRef,
@@ -60,10 +60,7 @@ fn ours(block: &Value, target: Terminal<'_>) -> bool {
 impl RexHost {
     pub fn new(binary: PathBuf, socket: PathBuf) -> Self {
         Self {
-            cli: RexCli {
-                binary,
-                url: format!("unix://{}", socket.display()),
-            },
+            cli: RexCli { binary, socket },
         }
     }
 
@@ -135,6 +132,10 @@ impl RexHost {
 impl InteractiveSessionHost for RexHost {
     fn kind(&self) -> HostKind {
         HostKind::Rex
+    }
+
+    fn socket(&self) -> Option<&std::path::Path> {
+        Some(&self.cli.socket)
     }
 
     fn capabilities(&self) -> HostCapabilities {

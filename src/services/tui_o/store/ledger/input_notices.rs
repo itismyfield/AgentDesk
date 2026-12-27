@@ -98,10 +98,7 @@ impl NoticeEntry {
         let Self::Materialized { evidence } = self else {
             return false;
         };
-        serde_json::from_slice(&evidence.raw_record)
-            .ok()
-            .and_then(|raw| extract_claude_writer_input_with_entry_id(&raw))
-            .is_some_and(|input| input.scheduled)
+        classified_input(&evidence.raw_record).is_ok_and(|input| input.scheduled)
     }
 }
 
@@ -276,10 +273,6 @@ impl RetainedNoticeEvidence {
         &self.raw_sha256
     }
 
-    fn retained_record(&self) -> Result<&[u8], String> {
-        self.raw_record().ok_or_else(|| RELEASED.into())
-    }
-
     pub(crate) fn has_payload(&self) -> bool {
         self.payload.is_some() || self.payload_sha256.is_some()
     }
@@ -300,7 +293,7 @@ impl RetainedNoticeEvidence {
 
     pub(crate) fn prompt(&self) -> Result<Option<String>, String> {
         self.has_prompt
-            .then(|| classified_input(self.retained_record()?).map(|input| input.prompt))
+            .then(|| classified_input(self.raw_record().ok_or(RELEASED)?).map(|input| input.prompt))
             .transpose()
     }
 
@@ -416,9 +409,7 @@ impl NoticeState {
                 }
                 let terminal_key = settled.then(|| next.unit_key.clone()).flatten();
                 self.evidence.insert(id, next);
-                if terminal_key.is_some() {
-                    return Ok(terminal_key);
-                }
+                return Ok(terminal_key);
             }
             NoticeEntry::LegacyImported { input_key, msg_id } => {
                 let mut digest = None;
@@ -487,13 +478,6 @@ impl NoticeState {
             }
         }
         Ok(None)
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl MigrationSnapshot {
-    pub fn contains_for_test(&self, record: &SourceRange) -> bool {
-        self.contains(record)
     }
 }
 

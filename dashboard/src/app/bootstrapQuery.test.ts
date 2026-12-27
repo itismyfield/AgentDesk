@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../api/client", () => ({
-  getSession: vi.fn(),
   getAgents: vi.fn(),
   getSettings: vi.fn(),
   getDispatchedSessions: vi.fn(),
@@ -21,13 +20,12 @@ describe("fetchDashboardBootstrap", () => {
     vi.restoreAllMocks();
   });
 
-  it("loads shell essentials without a duplicate getSession round-trip or blocking on sessions", async () => {
+  it("loads shell essentials without blocking on sessions", async () => {
     vi.mocked(api.getAgents).mockResolvedValue([]);
     vi.mocked(api.getSettings).mockResolvedValue({ language: "ko", theme: "dark" } as never);
 
     const data = await fetchDashboardBootstrap();
 
-    expect(api.getSession).not.toHaveBeenCalled();
     expect(api.getDispatchedSessions).not.toHaveBeenCalled();
     expect(data.agents).toEqual([]);
     expect(data.settings.language).toBe("ko");

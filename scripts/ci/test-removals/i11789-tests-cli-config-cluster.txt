@@ -1,0 +1,42 @@
+adk-base domain::* | removed | #11789 이름표·별칭·기본값 상수와 같은 해석의 입력 변형을 되풀이한다. 저장된 옛 키와 비밀값 가림은 남긴다.
+adk-runtime config::agent_memory::tests::* | removed | #11789 미리보기 설정의 기본값만 대조한다. 옛 형식 읽기는 남긴다.
+adk-runtime config::cluster_role::tests::* | removed | #11789 역할 별칭만 되풀이한다. 모르는 역할의 선출 차단은 남긴다.
+adk-runtime config::config_path::tests::* | removed | #11789 홈 경로 주입 도우미를 같은 경로 조합으로 반복한다.
+adk-runtime config::peer_filter::tests::* | removed | #11789 저장할 때 기본값을 생략하는 모양만 확인한다.
+adk-runtime config::reload_classes::tests::* | removed | #11789 설정 기본값과 거절값, 없어진 키를 값만 바꿔 되풀이한다. 필드 분류와 옛 클러스터 키 읽기는 남긴다.
+adk-runtime config::remote_agents::tests::* | removed | #11789 채널 중복 입력의 거절만 확인한다. 외부 호출 권한은 남긴다.
+adk-runtime config::runtime_profile::tests::* | removed | #11789 실행 형태 설정의 값 변형만 확인한다.
+adk-runtime config::runtime_validation::tests::* | removed | #11789 실행 방식 별칭의 거절을 값만 바꿔 반복한다. 옛 선택값 읽기는 남긴다.
+adk-runtime config::test_env::* | removed | #11789 시험 도구가 환경 변수를 되돌리는지 다시 시험한다. 실제 설정 보호는 남긴다.
+adk-runtime config::workspaces::tests::* | removed | #11789 작업 공간 설정의 해석과 오류 위치만 확인한다.
+adk-runtime config::writer_channels_tests::* | removed | #11789 끝난 휴면 단계와 같은 채널 선택 입력을 반복한다. 잘못된 소유 거절은 남긴다.
+adk-runtime config_live_reload::* | removed | #11789 시험 도구의 복원과 필드별 재시작 분류, 경고 줄 수를 되풀이한다. 거절된 설정과 비밀값 교체는 남긴다.
+adk-runtime domain::cluster_policy::tests::* | removed | #11789 허용값과 기능 선언 읽기를 값만 바꿔 확인한다.
+adk-runtime domain::human_input::tests::* | removed | #11789 열거형과 필드 이름을 고정한다.
+adk-runtime domain::message_split::tests::* | removed | #11789 작은 한도로 같은 분할을 반복한다. 글 보존과 코드 블록 경계는 남긴다.
+adk-runtime domain::pipeline::tests::* | removed | #11789 단계 규칙의 같은 길을 장면과 질문만 바꿔 되풀이한다. 결함 재현과 승인·예산·예약 경합은 남긴다.
+adk-runtime services::cluster::agent_execution_node::tests::* | removed | #11789 옮긴 형식이 같은 형식인지 확인한다.
+adk-runtime services::cluster::input_fallback_config::tests::* | removed | #11789 기본값과 경고 문구를 확인한다.
+adk-runtime services::cluster::intake_router_hook::* | removed | #11789 조회 횟수와 저장 필드, 형식 위치와 같은 차단 경로를 반복한다. 소유자 경합과 중복 전달은 남긴다.
+adk-runtime services::cluster::intake_routing_config::unit_tests::* | removed | #11789 설정과 환경 변수 조합의 값만 바꿔 확인한다.
+adk-runtime services::cluster::intake_routing_telemetry::tests::* | removed | #11789 관측 필드와 사유 문자열을 고정한다.
+adk-runtime services::cluster::intake_worker::drain_tests::* | removed | #11789 비어 있을 때의 대기 간격을 고정한다. 종료 때 마지막 작업 비우기는 남긴다.
+adk-runtime services::cluster::intake_worker_capabilities::tests::* | removed | #11789 기능 표시의 잘못된 모양을 되풀이한다.
+adk-runtime services::cluster::machine_resources::tests::* | removed | #11789 메모리 수치 계산만 확인한다.
+adk-runtime services::cluster::node_registry::tests::* | removed | #11789 재시도 설정을 스냅숏에서 읽는지 확인한다. 임대 상실과 재등록은 남긴다.
+adk-runtime services::cluster::readiness::tests::* | removed | #11789 준비 시간 상수와 로그인 확인의 변형이다. 느린 공급자 격리는 남긴다.
+adk-runtime services::cluster::session_routing::tests::* | removed | #11789 주소 형식 확인만 반복한다.
+agentdesk cli::build_info::tests::build_info_is_a_subcommand | removed | #11789 하위 명령 이름의 해석만 확인한다. 롤백 가드가 읽는 값은 남긴다.
+agentdesk cli::client::connection_hint_tests::* | removed | #11789 연결 오류의 안내 문구만 대조한다.
+agentdesk cli::dashboard::tests::* | removed | #11789 화면을 열지 고르는 내부 판정에 값만 바꿔 넣는다.
+agentdesk cli::dcserver::startup::tests::* | removed | #11789 부팅 때 남기는 매니페스트 경고의 횟수와 문구를 고정한다.
+agentdesk cli::dcserver_pg_bootstrap::tests::* | removed | #11789 재시도 간격 계산과 진단 문구를 반복한다. 재시도 성공과 앞선 스키마 정지는 남긴다.
+agentdesk cli::dcserver_restart_wait::tests::* | removed | #11789 같은 종료 증거 경로와 끝난 고정 이름 이전을 반복한다. 소유권·취소·경합은 남긴다.
+agentdesk cli::decision::tests::* | removed | #11789 명령 인자 이름과 이미지 읽기를 확인한다. 권한 발급과 경합은 남긴다.
+agentdesk cli::direct::runner_config_tests::* | removed | #11789 클러스터 참여 설정의 기본값만 대조한다.
+agentdesk cli::discord::tests::* | removed | #11789 옛 전송 명령의 인자 모양과 내부 호출 연결, 오류 문구를 고정한다.
+agentdesk cli::discord_thread_create::tests::* | removed | #11789 요청 본문 모양과 같은 조회 실패를 값만 바꿔 반복한다. 중복 생성과 잠금, 멘션 차단은 남긴다.
+agentdesk cli::doctor::* | removed | #11789 진단 요약 문구와 증거 필드, 보고 항목 목록을 고정한다. 수리를 막는 판정은 남긴다.
+agentdesk cli::guide::* | removed | #11789 안내 문서의 문구와 목록을 대조한다.
+agentdesk cli::init::* | removed | #11789 생성 파일의 문구와 상한 계산을 확인한다. 비밀값 보존과 격리된 실행 인자는 남긴다.
+agentdesk krx_config_unix_tests::lifecycle_tests::run_identity::legacy_lease_without_run_keeps_health_block_absent | removed | #11789 옛 임대에 실행 정보가 없을 때의 표시 필드만 확인한다.

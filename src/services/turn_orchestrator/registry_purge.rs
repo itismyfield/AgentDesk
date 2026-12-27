@@ -59,7 +59,7 @@ pub(super) fn gate_closed_arm(
             "RecoveryKickoff"
         }
         M::Injection(injection) => injection.refuse("actor_closed".to_string()),
-        M::CancelActiveTurn { .. } | M::CancelActiveTurnIfCurrentUnlessHerdr { .. } => {
+        M::CancelActiveTurn { .. } | M::CancelActiveTurnIfCurrentUnlessHosted { .. } => {
             "CancelActiveTurn"
         }
         M::CancelActiveBackgroundTurnIfCurrent { .. } => "CancelActiveBackgroundTurnIfCurrent",

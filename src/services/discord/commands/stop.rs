@@ -1,12 +1,32 @@
 use super::super::{SharedData, turn_stop};
 use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::session_forwarding::{ForwardCallerContext, forward_remote_cancel_if_needed};
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
-use turn_stop::CommandStop;
+use turn_stop::{ChannelStop, CommandStop};
+
+pub(super) const FORWARD_FAILED: &str =
+    "중지 요청을 owner에 전달하지 못했어요. 잠시 후 다시 시도해 주세요.";
+pub(super) const TEXT_STOP: &str = "!stop";
+
+pub(super) async fn forward_cancel(
+    forward: &ForwardCallerContext,
+    channel: ChannelId,
+) -> Result<Option<String>, (axum::http::StatusCode, String)> {
+    let answer = forward_remote_cancel_if_needed(
+        forward,
+        &axum::http::HeaderMap::new(),
+        &channel.to_string(),
+        &serde_json::json!({"force": false}),
+    )
+    .await
+    .map_err(|error| (error.status(), error.to_string()))?;
+    Ok(answer.as_ref().map(remote_cancel_reply))
+}
 
 pub(in crate::services::discord) struct StopReply {
     stop: CommandStop,
-    cancelled_herdr: Option<Arc<CancelToken>>,
+    cancelled_hosted: Option<Arc<CancelToken>>,
 }
 
 pub(super) fn command_text(stop: &CommandStop) -> &'static str {
@@ -14,7 +34,7 @@ pub(super) fn command_text(stop: &CommandStop) -> &'static str {
         CommandStop::Observed(sent) => turn_stop::observed_stop_text(*sent),
         CommandStop::Stop(_) => super::STOPPING_RESPONSE,
         #[cfg(unix)]
-        CommandStop::Herdr(stop) => stop.reply(),
+        CommandStop::Hosted(stop) => stop.reply(),
         CommandStop::AlreadyStopping => super::ALREADY_STOPPING_RESPONSE,
         CommandStop::HostRefused => super::HOST_REFUSED_STOP_RESPONSE,
         CommandStop::ActiveTurnRefused => {
@@ -41,7 +61,7 @@ impl StopReply {
                 serde_json::json!({"outcome": "stopping", "effect_started": true})
             }
             #[cfg(unix)]
-            CommandStop::Herdr(stop) => {
+            CommandStop::Hosted(stop) => {
                 let seen = stop.observation();
                 serde_json::json!({"outcome": "herdr", "intent": seen.intent,
                     "delivery": seen.delivery, "reason": seen.reason,
@@ -59,37 +79,18 @@ impl StopReply {
         provider: &ProviderKind,
         channel: ChannelId,
     ) {
-        let Self {
-            stop,
-            cancelled_herdr,
-        } = self;
-        #[cfg(not(unix))]
-        let _ = cancelled_herdr;
-        {
-            match stop {
-                CommandStop::Observed(_) => {}
-                CommandStop::Stop(stop) => {
-                    stop.stop(
-                        crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession,
-                        "/stop",
-                    )
-                    .await;
-                    after_native_publish(shared, provider, channel, "/stop", stop.token()).await;
-                }
-                #[cfg(unix)]
-                CommandStop::Herdr(_) => {
-                    if let Some(token) = cancelled_herdr {
-                        super::super::zombie_foreground_release::release_cancelled_herdr_turn(
-                            shared, provider, channel, &token,
-                        )
-                        .await;
-                    }
-                }
-                CommandStop::AlreadyStopping
-                | CommandStop::HostRefused
-                | CommandStop::ActiveTurnRefused
-                | CommandStop::NoActiveTurn => {}
+        match (self.stop, self.cancelled_hosted) {
+            (CommandStop::Stop(stop), _) => {
+                finish_native_stop(shared, provider, channel, "/stop", stop).await;
             }
+            #[cfg(unix)]
+            (CommandStop::Hosted(_), Some(token)) => {
+                super::super::zombie_foreground_release::release_cancelled_hosted_turn(
+                    shared, provider, channel, &token,
+                )
+                .await;
+            }
+            _ => {}
         }
     }
 }
@@ -99,15 +100,15 @@ pub(in crate::services::discord) async fn run_slash_stop(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> StopReply {
-    let (stop, cancelled_herdr) =
+    let (stop, cancelled_hosted) =
         turn_stop::judged_stop::begin_slash_stop(shared, provider, channel).await;
     StopReply {
         stop,
-        cancelled_herdr,
+        cancelled_hosted,
     }
 }
 
-pub(crate) async fn run_herdr_cancel(
+pub(crate) async fn run_hosted_cancel(
     registry: &crate::services::discord::health::HealthRegistry,
     provider: &ProviderKind,
     channel: u64,
@@ -116,10 +117,10 @@ pub(crate) async fn run_herdr_cancel(
     let shared = registry
         .shared_for_provider_on_channel(provider, channel)
         .await?;
-    let stop = turn_stop::ChannelStop::herdr_user_stop(&shared, provider, channel).await?;
+    let stop = ChannelStop::hosted_user_stop(&shared, provider, channel).await?;
     let reply = StopReply {
         stop,
-        cancelled_herdr: None,
+        cancelled_hosted: None,
     };
     let wire = reply.wire();
     reply.finish(&shared, provider, channel).await;
@@ -127,9 +128,9 @@ pub(crate) async fn run_herdr_cancel(
 }
 
 #[cfg(unix)]
-pub(crate) async fn run_herdr_agent_stop(
+pub(crate) async fn run_hosted_agent_stop(
     registry: &crate::services::discord::health::HealthRegistry,
-    expected: &crate::services::agents::turn::AgentHerdrStop,
+    expected: &crate::services::agents::turn::AgentHostedStop,
 ) -> Option<serde_json::Value> {
     let owner = &expected.execution.owner;
     let provider = ProviderKind::from_str(&owner.provider)?;
@@ -138,12 +139,11 @@ pub(crate) async fn run_herdr_agent_stop(
     let shared = registry
         .shared_for_provider_on_channel(&provider, channel)
         .await?;
-    let stop =
-        turn_stop::ChannelStop::herdr_agent_stop(&shared, &provider, channel, expected).await?;
+    let stop = ChannelStop::hosted_agent_stop(&shared, &provider, channel, expected).await?;
     Some(
         StopReply {
             stop,
-            cancelled_herdr: None,
+            cancelled_hosted: None,
         }
         .wire(),
     )
@@ -190,19 +190,31 @@ fn holder_reply(answer: &serde_json::Value) -> String {
     fixed.to_owned()
 }
 
-async fn after_native_publish(
+pub(super) async fn finish_native_stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
     source: &'static str,
-    expected: &Arc<CancelToken>,
+    stop: ChannelStop,
 ) {
+    use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
+    use crate::services::turn_cancel_finalizer::{FinalizeTurnCancelRequest, finalize_turn_cancel};
+
+    let outcome = stop.stop(TmuxCleanupPolicy::PreserveSession, source).await;
+    if source == TEXT_STOP {
+        finalize_turn_cancel(FinalizeTurnCancelRequest::from_text_stop(
+            provider.clone(),
+            channel,
+            source,
+            outcome.termination_recorded,
+        ));
+    }
     let release = super::super::zombie_foreground_release::release_cancelled_child_turn(
         shared,
         provider,
         channel,
         source,
-        Some(expected),
+        Some(stop.token()),
     )
     .await;
     log_info_event!(
@@ -217,62 +229,23 @@ async fn after_native_publish(
     );
 }
 
-pub(super) async fn complete_text_stop(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    source: &'static str,
-    termination_recorded: bool,
-    expected: &Arc<CancelToken>,
-) {
-    crate::services::turn_cancel_finalizer::finalize_turn_cancel(
-        crate::services::turn_cancel_finalizer::FinalizeTurnCancelRequest::from_text_stop(
-            provider.clone(),
-            channel,
-            source,
-            termination_recorded,
-        ),
-    );
-    after_native_publish(shared, provider, channel, source, expected).await;
-}
-
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
     use super::*;
-    use crate::services::process::reaping::CommandReapExt;
+    use crate::services::discord::turn_finalizer::test_support::register_running_process;
     use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
     use poise::serenity_prelude::{MessageId, UserId};
-    use std::process::{Command, Stdio};
     use std::time::Duration;
 
     #[tokio::test]
     async fn text_stop_releases_its_turn_when_the_cancelled_child_exits() {
         let _root = crate::services::discord::health::test_support::isolated_runtime_root();
-        for (provider, channel, slash, reaped) in [
-            (ProviderKind::Claude, 5_176_003, false, true),
-            (ProviderKind::Codex, 5_176_004, true, true),
-            (ProviderKind::Claude, 5_176_005, false, false),
-        ] {
+        let provider = ProviderKind::Claude;
+        for (channel, reaped) in [(5_176_003, true), (5_176_005, false)] {
             let channel = ChannelId::new(channel);
             let shared = crate::services::discord::make_shared_data_for_tests();
             let token = Arc::new(CancelToken::new());
-            let parent = ChannelId::new(5_176_006);
-            if slash {
-                crate::services::discord::session_runtime::remember_thread_parent_for_tests(
-                    channel, parent,
-                );
-                assert!(
-                    shared
-                        .mailbox(parent)
-                        .try_start_turn(
-                            Arc::new(CancelToken::new()),
-                            UserId::new(7),
-                            MessageId::new(71),
-                        )
-                        .await
-                );
-            }
             let mailbox = shared.mailbox(channel);
             assert!(
                 mailbox
@@ -289,26 +262,16 @@ mod tests {
             admit_v2_fixture(&mailbox, channel, waiting, &persistence)
                 .await
                 .unwrap();
-            let mut child = Command::new("/bin/cat")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .spawn_reaping()
-                .unwrap();
-            token.store_child_pid(child.id());
+            let mut child = register_running_process(&token);
             child.track_cancel_token(Some(&token));
             let finished = shared.mailboxes.turn_finished(channel);
             let mut child = Some(child);
-            let reply = if slash {
-                run_slash_stop(&shared, &provider, channel).await
-            } else {
-                StopReply {
-                    stop: turn_stop::begin_user_stop(&shared, &provider, channel, "!stop").await,
-                    cancelled_herdr: None,
-                }
+            let CommandStop::Stop(stop) =
+                turn_stop::begin_user_stop(&shared, &provider, channel, TEXT_STOP).await
+            else {
+                panic!("text stop must cancel the active turn");
             };
-            assert!(
-                matches!(&reply.stop, CommandStop::Stop(stop) if Arc::ptr_eq(stop.token(), &token))
-            );
+            assert!(Arc::ptr_eq(stop.token(), &token));
             if reaped {
                 let (generation, mut exited) = token.child_exit_watch().unwrap();
                 drop(child.take());
@@ -321,12 +284,7 @@ mod tests {
                 .unwrap();
                 assert!(token.child_exit_matches(generation));
             }
-            if slash {
-                reply.finish(&shared, &provider, channel).await;
-                assert!(shared.mailbox(parent).has_active_turn().await.unwrap());
-            } else {
-                complete_text_stop(&shared, &provider, channel, "!stop", true, &token).await;
-            }
+            finish_native_stop(&shared, &provider, channel, TEXT_STOP, stop).await;
             if let Some(child) = child {
                 assert!(
                     mailbox

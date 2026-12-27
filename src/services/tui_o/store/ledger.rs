@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
+use std::hash::{BuildHasher, RandomState};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::ops::Range;
 use std::path::Path;
@@ -179,9 +180,9 @@ impl PostConfirmation {
 }
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct LedgerLine {
+pub(super) struct LedgerLine<E = LedgerEntry> {
     pub(super) at: DateTime<Utc>,
-    pub(super) entry: LedgerEntry,
+    pub(super) entry: E,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,7 +217,6 @@ pub enum PieceDisposition {
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     pub static PIECE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static LATEST_KEY_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -232,8 +232,7 @@ pub struct LedgerState {
     output_origins:
         BTreeMap<u64, crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     reply_tos: BTreeMap<u64, u64>,
-    latest: HashMap<(UnitKey, u32), u64>,
-    latest_probe: HashMap<u64, u64>,
+    latest: hashbrown::HashMap<(UnitKey, u32), u64, RandomState>,
     excluded: Exclusions,
     settled_replay: HashMap<SourceId, Box<settlement::SettledReplayProof>>,
     gc: HashMap<SourceId, Vec<(u64, u64)>>,
@@ -354,19 +353,11 @@ impl LedgerState {
         unit_key: &UnitKey,
         piece_index: u32,
     ) -> Option<(u64, &PieceRecord)> {
-        let serial = *self
-            .latest_probe
-            .get(&latest_fingerprint(unit_key, piece_index))?;
-        if let Some(piece) = self.pieces.get(&serial)
-            && piece.piece_index == piece_index
-            && piece.unit_key == *unit_key
-        {
-            return Some((serial, piece));
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        LATEST_KEY_CLONES.with(|clones| clones.set(clones.get() + 1));
-        let serial = *self.latest.get(&(unit_key.clone(), piece_index))?;
-        self.pieces.get(&serial).map(|piece| (serial, piece))
+        let hash = self.latest.hasher().hash_one((unit_key, piece_index));
+        let (_, serial) = self.latest.raw_entry().from_hash(hash, |(key, index)| {
+            *index == piece_index && key == unit_key
+        })?;
+        Some((*serial, self.pieces.get(serial)?))
     }
 
     pub fn excluded(&self, unit_key: &UnitKey) -> Option<&str> {
@@ -622,8 +613,7 @@ impl LedgerState {
                         approval.consumed_serial = Some(serial);
                     }
                 }
-                self.index_original(serial, &unit_key, piece_index, local_retry.is_none());
-                self.index_prepared(serial, &unit_key, piece_index);
+                self.index_prepared(serial, &unit_key, piece_index, local_retry.is_none());
                 let piece = PieceRecord {
                     tool_card_members,
                     unit_key,
@@ -743,13 +733,6 @@ impl LedgerState {
     }
 }
 
-fn latest_fingerprint(unit_key: &UnitKey, piece_index: u32) -> u64 {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    (unit_key, piece_index).hash(&mut hasher);
-    hasher.finish()
-}
-
 pub(super) fn create_empty(path: &Path) -> Result<(), StoreError> {
     match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(file) => file.sync_all()?,
@@ -783,12 +766,7 @@ pub(super) fn append_to(
 }
 
 fn line(at: DateTime<Utc>, entry: &LedgerEntry) -> Result<Vec<u8>, StoreError> {
-    #[derive(Serialize)]
-    struct LineRef<'a> {
-        at: DateTime<Utc>,
-        entry: &'a LedgerEntry,
-    }
-    let mut line = serde_json::to_vec(&LineRef { at, entry })?;
+    let mut line = serde_json::to_vec(&LedgerLine { at, entry })?;
     line.push(b'\n');
     Ok(line)
 }
@@ -1146,6 +1124,20 @@ mod tests {
         }
     }
 
+    thread_local! {
+        static UNIT_KEY_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    impl Clone for UnitKey {
+        fn clone(&self) -> Self {
+            UNIT_KEY_CLONES.with(|count| count.set(count.get() + 1));
+            Self {
+                native_key: self.native_key.clone(),
+                ..*self
+            }
+        }
+    }
+
     #[test]
     fn i8385_large_ledger_lookups_copy_no_key_and_match_replay() {
         use LedgerEntry::{Excluded, NotFound, NotSent, Posted, Rejected};
@@ -1205,7 +1197,7 @@ mod tests {
             .for_each(|entry| state.apply(at, entry.clone()));
         assert_eq!(state.violation(), None);
 
-        LATEST_KEY_CLONES.with(|clones| clones.set(0));
+        UNIT_KEY_CLONES.set(0);
         for n in 0..4_100 {
             let key = unit(n);
             let serial = state.latest_piece(&key, 0).map(|(serial, piece)| {
@@ -1217,7 +1209,7 @@ mod tests {
             assert_eq!(state.excluded(&key), excluded.get(&key).map(String::as_str));
         }
         assert_eq!(state.blocked(), Some((4_001, 403)));
-        assert_eq!(LATEST_KEY_CLONES.with(std::cell::Cell::get), 0);
+        assert_eq!(UNIT_KEY_CLONES.get(), 0);
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ledger");

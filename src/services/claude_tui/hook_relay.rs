@@ -25,18 +25,18 @@ mod relay_probe_tests;
 mod response_window;
 mod too_early;
 mod transport_retry;
-pub(crate) use ordered_queue::OrderedHookRelayRecoveryOwner;
 #[cfg(all(test, unix))]
 use ordered_queue::relay_queue_dir;
+pub(crate) use ordered_queue::{
+    OrderedHookRelayRecoveryOwner,
+    start_ordered_hook_relay_recovery_owner as start_relay_recovery_owner,
+};
 use ordered_queue::{
     handoff_non_wait_hook_event, handoff_ordered_hook_event_response_with_timeout,
-    run_ordered_hook_relay_worker_from_env, start_ordered_hook_relay_recovery_owner,
+    run_ordered_hook_relay_worker_from_env,
 };
-use transport_retry::RelayFailure;
 
-pub(crate) fn start_relay_recovery_owner() -> Option<OrderedHookRelayRecoveryOwner> {
-    start_ordered_hook_relay_recovery_owner()
-}
+use transport_retry::RelayFailure;
 
 const RELAY_TIMEOUT: Duration = Duration::from_secs(2);
 const STOP_RELAY_TIMEOUT: Duration = Duration::from_millis(750);
@@ -85,88 +85,19 @@ pub fn run_cli(
     event: &str,
     session_id: &str,
 ) -> Result<(), String> {
-    run_cli_with_name(
-        endpoint,
-        provider,
-        event,
-        session_id,
-        relay_cli_name(provider),
-    )
-}
-
-fn run_cli_with_name(
-    endpoint: &str,
-    provider: &str,
-    event: &str,
-    session_id: &str,
-    relay_name: &str,
-) -> Result<(), String> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let stderr = std::io::stderr();
-    run_cli_with_io_and_transport(
-        endpoint,
-        provider,
-        event,
-        session_id,
-        relay_name,
-        &mut stdin.lock(),
-        &mut stdout.lock(),
-        &mut stderr.lock(),
-        handoff_non_wait_hook_event,
-        handoff_ordered_hook_event_response_with_timeout,
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn run_rendered_codex_hook_for_test(args: &[String], payload: &[u8]) {
-    let value = |flag| args.windows(2).find(|pair| pair[0] == flag).unwrap()[1].as_str();
-    run_cli_with_io_and_transport(
-        value("--endpoint"),
-        value("--provider"),
-        value("--event"),
-        value("--session-id"),
-        "codex-hook-relay",
-        &mut std::io::Cursor::new(payload),
-        &mut std::io::sink(),
-        &mut std::io::sink(),
-        handoff_non_wait_hook_event,
-        handoff_ordered_hook_event_response_with_timeout,
-    )
-    .unwrap();
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_cli_with_io_and_transport<R, W, E, Relay, RelayResponse>(
-    endpoint: &str,
-    provider: &str,
-    event: &str,
-    session_id: &str,
-    relay_name: &str,
-    input: &mut R,
-    output: &mut W,
-    error_output: &mut E,
-    relay: Relay,
-    relay_response: RelayResponse,
-) -> Result<(), String>
-where
-    R: Read,
-    W: Write,
-    E: Write,
-    Relay: Fn(&str, &str, &str, &str, Value) -> Result<(), String>,
-    RelayResponse: Fn(&str, &str, &str, &str, Value, Duration) -> Result<Value, String>,
-{
     run_cli_with_io_transport_and_failure_recorder(
         endpoint,
         provider,
         event,
         session_id,
-        relay_name,
-        input,
-        output,
-        error_output,
-        relay,
-        relay_response,
+        &mut stdin.lock(),
+        &mut stdout.lock(),
+        &mut stderr.lock(),
+        handoff_non_wait_hook_event,
+        handoff_ordered_hook_event_response_with_timeout,
         handoff_hook_relay_failure,
     )
 }
@@ -177,7 +108,6 @@ fn run_cli_with_io_transport_and_failure_recorder<R, W, E, Relay, RelayResponse,
     provider: &str,
     event: &str,
     session_id: &str,
-    relay_name: &str,
     input: &mut R,
     output: &mut W,
     error_output: &mut E,
@@ -204,6 +134,22 @@ where
     };
 
     let effective_session_id = relay_event_session_id(provider, session_id, &payload);
+    let report_failure = |error: &str| {
+        let relay_name = if provider.trim().eq_ignore_ascii_case("codex") {
+            "codex-hook-relay"
+        } else {
+            "claude-hook-relay"
+        };
+        let _ = writeln!(error_output, "agentdesk {relay_name} warning: {error}");
+        if let Err(marker_error) =
+            failure_recorder(endpoint, provider, event, &effective_session_id, error)
+        {
+            let _ = writeln!(
+                error_output,
+                "agentdesk {relay_name} marker warning: {marker_error}"
+            );
+        }
+    };
     if should_wait_for_stop_response(provider, event) {
         let relay_result = relay_response(
             endpoint,
@@ -213,19 +159,13 @@ where
             payload,
             STOP_RELAY_TIMEOUT,
         );
-        let rendered_stdout = stop_stdout_from_relay_result(provider, event, &relay_result);
+        let rendered_stdout = match &relay_result {
+            Ok(response) => stop_stdout_from_receiver_response(provider, event, response),
+            Err(_) => hook_success_stdout(provider).to_string(),
+        };
         let stdout_result = write_hook_stdout(output, &rendered_stdout);
         if let Err(error) = relay_result {
-            report_relay_failure_with_recorder(
-                error_output,
-                endpoint,
-                provider,
-                event,
-                &effective_session_id,
-                relay_name,
-                &error,
-                failure_recorder,
-            );
+            report_failure(&error);
         }
         return stdout_result;
     }
@@ -233,23 +173,11 @@ where
     let rendered_stdout =
         super::memento_writer_hook::observe(provider, event, &effective_session_id, &payload)
             .unwrap_or_else(|| hook_stdout(provider, event, &payload));
-    let stdout_result = write_hook_stdout(output, &rendered_stdout);
-    stdout_result?;
-    if provider.trim().eq_ignore_ascii_case("antigravity") {
-        return Ok(());
-    }
-    let relay_result = relay(endpoint, provider, event, &effective_session_id, payload);
-    if let Err(error) = relay_result {
-        report_relay_failure_with_recorder(
-            error_output,
-            endpoint,
-            provider,
-            event,
-            &effective_session_id,
-            relay_name,
-            &error,
-            failure_recorder,
-        );
+    write_hook_stdout(output, &rendered_stdout)?;
+    if !provider.trim().eq_ignore_ascii_case("antigravity")
+        && let Err(error) = relay(endpoint, provider, event, &effective_session_id, payload)
+    {
+        report_failure(&error);
     }
     Ok(())
 }
@@ -269,40 +197,6 @@ fn write_hook_stdout<W: Write>(stdout: &mut W, rendered: &str) -> Result<(), Str
     stdout
         .flush()
         .map_err(|error| format!("flush hook stdout: {error}"))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn report_relay_failure_with_recorder<W, FailureRecorder>(
-    stderr: &mut W,
-    endpoint: &str,
-    provider: &str,
-    event: &str,
-    session_id: &str,
-    relay_name: &str,
-    error: &str,
-    failure_recorder: FailureRecorder,
-) where
-    W: Write,
-    FailureRecorder: FnOnce(&str, &str, &str, &str, &str) -> Result<(), String>,
-{
-    let _ = writeln!(stderr, "agentdesk {relay_name} warning: {error}");
-    if let Err(marker_error) = failure_recorder(endpoint, provider, event, session_id, error) {
-        let _ = writeln!(
-            stderr,
-            "agentdesk {relay_name} marker warning: {marker_error}"
-        );
-    }
-}
-
-fn stop_stdout_from_relay_result(
-    provider: &str,
-    event: &str,
-    relay_result: &Result<Value, String>,
-) -> String {
-    let Ok(response) = relay_result else {
-        return hook_success_stdout(provider).to_string();
-    };
-    stop_stdout_from_receiver_response(provider, event, response)
 }
 
 pub(super) fn stop_stdout_from_receiver_response(
@@ -325,22 +219,14 @@ pub(super) fn stop_stdout_from_receiver_response(
 
 fn relay_event_session_id(provider: &str, command_session_id: &str, payload: &Value) -> String {
     match provider.trim().to_ascii_lowercase().as_str() {
-        "codex" => payload_session_id(payload),
+        "codex" => crate::services::tui_input::payload_text(
+            payload,
+            &["session_id", "sessionId", "sessionID"],
+        ),
         "antigravity" => crate::services::tui_input::payload_text(payload, &["conversationId"]),
         _ => None,
     }
     .unwrap_or_else(|| command_session_id.to_string())
-}
-
-fn payload_session_id(payload: &Value) -> Option<String> {
-    crate::services::tui_input::payload_text(payload, &["session_id", "sessionId", "sessionID"])
-}
-
-fn relay_cli_name(provider: &str) -> &'static str {
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "codex" => "codex-hook-relay",
-        _ => "claude-hook-relay",
-    }
 }
 
 fn hook_success_stdout(provider: &str) -> &'static str {
@@ -351,49 +237,21 @@ fn hook_success_stdout(provider: &str) -> &'static str {
 }
 
 fn hook_stdout(provider: &str, event: &str, payload: &Value) -> String {
-    let provider_key = provider.trim().to_ascii_lowercase();
-    let event_is_post_tool_use = event.trim().eq_ignore_ascii_case("PostToolUse");
-    if event_is_post_tool_use && memento_search_tool_name(payload).is_some() {
-        let additional_context = memento_feedback_instruction(extract_search_event_id(payload));
-        return hook_specific_stdout(&provider_key, "PostToolUse", additional_context);
+    if !event.trim().eq_ignore_ascii_case("PostToolUse")
+        || memento_feedback::memento_search_tool_name(payload).is_none()
+    {
+        return hook_success_stdout(provider).to_string();
     }
-    hook_success_stdout(provider).to_string()
-}
-
-fn hook_specific_stdout(
-    provider_key: &str,
-    event_name: &str,
-    additional_context: String,
-) -> String {
-    if provider_key == "codex" {
-        return json!({
-            "hookSpecificOutput": {
-                "hookEventName": event_name,
-                "additionalContext": additional_context,
-            }
-        })
-        .to_string();
+    let search_id = memento_feedback::extract_search_event_id(payload);
+    let specific = json!({
+        "hookEventName": "PostToolUse",
+        "additionalContext": memento_feedback::immediate_feedback_instruction(search_id),
+    });
+    if provider.trim().eq_ignore_ascii_case("codex") {
+        json!({ "hookSpecificOutput": specific }).to_string()
+    } else {
+        json!({ "suppressOutput": true, "hookSpecificOutput": specific }).to_string()
     }
-    json!({
-        "suppressOutput": true,
-        "hookSpecificOutput": {
-            "hookEventName": event_name,
-            "additionalContext": additional_context,
-        }
-    })
-    .to_string()
-}
-
-fn memento_search_tool_name(payload: &Value) -> Option<String> {
-    memento_feedback::memento_search_tool_name(payload)
-}
-
-fn extract_search_event_id(payload: &Value) -> Option<String> {
-    memento_feedback::extract_search_event_id(payload)
-}
-
-fn memento_feedback_instruction(search_event_id: Option<String>) -> String {
-    memento_feedback::immediate_feedback_instruction(search_event_id)
 }
 
 #[cfg(test)]
@@ -410,109 +268,62 @@ fn worker_relay_timeout() -> Duration {
     RELAY_TIMEOUT
 }
 
-#[allow(clippy::too_many_arguments)]
-fn relay_hook_event_with_request(
-    endpoint: &str,
-    provider: &str,
-    event: &str,
-    session_id: &str,
-    payload: Value,
-    request_id: &str,
+#[derive(Debug, Serialize, Deserialize)]
+struct OrderedHookRelayRequest {
+    request_id: String,
     published_at: DateTime<Utc>,
     delivery_deadline: DateTime<Utc>,
-    respond_by: Option<DateTime<Utc>>,
-    binding: Option<&HookBindingEnvelope>,
-) -> Result<(), RelayFailure> {
-    post_hook_event_with_request_timeout(
-        endpoint,
-        provider,
-        event,
-        session_id,
-        payload,
-        worker_relay_timeout(),
-        Some((
-            request_id,
-            published_at,
-            delivery_deadline,
-            respond_by,
-            binding,
-        )),
-    )
-    .map(|_| ())
+    endpoint: String,
+    provider: String,
+    event: String,
+    session_id: String,
+    payload: Value,
+    #[serde(default)]
+    binding: Option<HookBindingEnvelope>,
+    marker_dir: PathBuf,
+    response: Option<OrderedHookRelayResponseTarget>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn relay_hook_event_response_with_request_timeout(
-    endpoint: &str,
-    provider: &str,
-    event: &str,
-    session_id: &str,
-    payload: Value,
-    request_id: &str,
-    published_at: DateTime<Utc>,
-    delivery_deadline: DateTime<Utc>,
-    respond_by: Option<DateTime<Utc>>,
-    binding: Option<&HookBindingEnvelope>,
-    timeout: Duration,
-) -> Result<Value, RelayFailure> {
-    let response = post_hook_event_with_request_timeout(
-        endpoint,
-        provider,
-        event,
-        session_id,
-        payload,
-        timeout,
-        Some((
-            request_id,
-            published_at,
-            delivery_deadline,
-            respond_by,
-            binding,
-        )),
-    )?;
-    response
-        .into_json()
-        .map_err(|error| RelayFailure::Other(format!("parse hook receiver response: {error}")))
+#[derive(Debug, Serialize, Deserialize)]
+struct OrderedHookRelayResponseTarget {
+    path: PathBuf,
+    timeout_millis: u64,
 }
 
-type RelayRequestHeaders<'a> = (
-    &'a str,
-    DateTime<Utc>,
-    DateTime<Utc>,
-    Option<DateTime<Utc>>,
-    Option<&'a HookBindingEnvelope>,
-);
-
-#[allow(clippy::too_many_arguments)]
-fn post_hook_event_with_request_timeout(
-    endpoint: &str,
-    provider: &str,
-    event: &str,
-    session_id: &str,
-    payload: Value,
+fn post_hook_event(
+    request: &OrderedHookRelayRequest,
+    respond_by: Option<DateTime<Utc>>,
     timeout: Duration,
-    request: Option<RelayRequestHeaders<'_>>,
 ) -> Result<ureq::Response, RelayFailure> {
-    let url = hook_url(endpoint, provider, event, session_id)?;
+    let url = hook_url(
+        &request.endpoint,
+        &request.provider,
+        &request.event,
+        &request.session_id,
+    )?;
     let agent = ureq::AgentBuilder::new().timeout(timeout).build();
+    let header = request
+        .binding
+        .as_ref()
+        .unwrap_or(&HookBindingEnvelope::legacy_request())
+        .encode()?;
     let mut request_builder = agent
         .post(url.as_str())
-        .set("Content-Type", "application/json");
-    if let Some((request_id, published_at, delivery_deadline, respond_by, binding)) = request {
-        let header = binding
-            .unwrap_or(&HookBindingEnvelope::legacy_request())
-            .encode()?;
-        request_builder = request_builder
-            .set(BINDING_HEADER, &header)
-            .set(RELAY_REQUEST_ID_HEADER, request_id)
-            .set(RELAY_PUBLISHED_AT_HEADER, &published_at.to_rfc3339())
-            .set(RELAY_DEADLINE_HEADER, &delivery_deadline.to_rfc3339());
-        if let Some(respond_by) = respond_by {
-            request_builder =
-                request_builder.set(RELAY_RESPOND_BY_HEADER, &respond_by.to_rfc3339());
-        }
+        .set("Content-Type", "application/json")
+        .set(BINDING_HEADER, &header)
+        .set(RELAY_REQUEST_ID_HEADER, &request.request_id)
+        .set(
+            RELAY_PUBLISHED_AT_HEADER,
+            &request.published_at.to_rfc3339(),
+        )
+        .set(
+            RELAY_DEADLINE_HEADER,
+            &request.delivery_deadline.to_rfc3339(),
+        );
+    if let Some(respond_by) = respond_by {
+        request_builder = request_builder.set(RELAY_RESPOND_BY_HEADER, &respond_by.to_rfc3339());
     }
-    let response = match request_builder.send_json(payload) {
+    let response = match request_builder.send_json(&request.payload) {
         Ok(response) => response,
         Err(ureq::Error::Status(status, _)) => return Err(RelayFailure::Status(status)),
         Err(error) => return Err(RelayFailure::Transport(error.to_string())),
@@ -992,12 +803,11 @@ mod tests {
         let relayed = std::cell::Cell::new(0);
         let decide = |call: &Value| -> Value {
             let mut output = Vec::new();
-            run_cli_with_io_and_transport(
+            run_cli_with_io_transport_and_failure_recorder(
                 "",
                 "antigravity",
                 "PreToolUse",
                 "",
-                "claude-hook-relay",
                 &mut Cursor::new(call.to_string()),
                 &mut output,
                 &mut std::io::sink(),
@@ -1006,6 +816,7 @@ mod tests {
                     Ok(())
                 },
                 |_, _, _, _, _, _| unreachable!("agy has no response relay"),
+                handoff_hook_relay_failure,
             )
             .unwrap();
             serde_json::from_slice(&output).unwrap()
@@ -1323,17 +1134,17 @@ mod tests {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let started = Instant::now();
-        run_cli_with_io_and_transport(
+        run_cli_with_io_transport_and_failure_recorder(
             &endpoint,
             "claude",
             "PostToolUse",
             "hanging-non-wait-session",
-            "test-hook-relay",
             &mut stdin,
             &mut stdout,
             &mut stderr,
             handoff_non_wait_hook_event,
             |_, _, _, _, _, _| panic!("PostToolUse must not use the wait transport"),
+            handoff_hook_relay_failure,
         )
         .expect("parent hands request to ordered relay worker");
         assert!(stderr.is_empty());

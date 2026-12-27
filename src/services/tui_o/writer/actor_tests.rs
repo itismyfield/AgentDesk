@@ -149,7 +149,7 @@ const SAFETY_REFUSAL_NOTICE: &str = "⚠️ Claude 안전 검토로 응답이 �
 #[tokio::test(start_paused = true)]
 async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     use crate::services::agent_protocol::NativeTerminalKind;
-    use crate::services::claude::herdr_turn::HerdrTurnLines;
+    use crate::services::claude::hosted_turn::HostedTurnLines;
     use crate::services::tui_o::shadow::SourceBinding;
     use crate::services::tui_o::writer::input_facts::{InputFacts, TurnState};
     use crate::services::tui_turn_state::{
@@ -168,7 +168,7 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     })
     .unwrap();
     let (tx, _rx) = std::sync::mpsc::channel();
-    let mut reader = HerdrTurnLines::default();
+    let mut reader = HostedTurnLines::default();
     let prompt = |id| {
         json!({"type":"user", "uuid":id, "sessionId":"s1",
         "message":{"role":"user", "content":QUOTE}})
@@ -178,7 +178,7 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
         "uuid":id, "isSidechain":false, "sessionId":"s1", "content":"",
         "refusedUserMessageUuid":target})
     };
-    let replay = |row: &serde_json::Value, reader: &mut HerdrTurnLines| {
+    let replay = |row: &serde_json::Value, reader: &mut HostedTurnLines| {
         let line = row.to_string();
         append(&path, format!("{line}\n").as_bytes());
         assert!(reader.process_for_test(&line, &tx));
@@ -283,7 +283,7 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     halt(stop, task).await;
 
     let (stop, task) = spawn(harness.writer());
-    let mut next = HerdrTurnLines::default();
+    let mut next = HostedTurnLines::default();
     replay(&prompt("next"), &mut next);
     replay(&refusal("own-stop", "current"), &mut next);
     replay(&api, &mut next);
@@ -540,28 +540,6 @@ async fn unplaced_resume_chrome_alarms_without_stopping_but_a_body_still_halts()
             ));
             assert_eq!(harness.port.posts(), ["later authoritative body"]);
             halt(stop, task).await;
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-struct WaitingAlarms {
-    raised: Arc<Mutex<Vec<WriterAlarm>>>,
-    cleared: Arc<AtomicUsize>,
-    active: Arc<AtomicBool>,
-}
-
-impl AlarmSink for WaitingAlarms {
-    fn raise(&self, _channel: u64, alarm: WriterAlarm) {
-        if matches!(alarm, WriterAlarm::WaitingTooLong { .. }) {
-            self.active.store(true, Ordering::SeqCst);
-            self.raised.lock().unwrap().push(alarm);
-        }
-    }
-
-    fn waiting_cleared(&self, _channel: u64) {
-        if self.active.swap(false, Ordering::SeqCst) {
-            self.cleared.fetch_add(1, Ordering::SeqCst);
         }
     }
 }

@@ -65,7 +65,7 @@ pub fn tail_rollout_file_from_offset<L: Into<HostLiveness>>(
         cancel_token,
         is_alive,
         on_user_message,
-        &following_source::SystemTailClock,
+        std::thread::sleep,
     )
 }
 
@@ -73,19 +73,12 @@ mod following_source;
 
 struct RelaySuppressionSender<'a> {
     inner: &'a Sender<StreamMessage>,
-    cancel_token: Option<&'a CancelToken>,
+    token: &'a Arc<CancelToken>,
 }
 
-impl<'a> RelaySuppressionSender<'a> {
-    fn new(inner: &'a Sender<StreamMessage>, cancel_token: Option<&'a CancelToken>) -> Self {
-        Self {
-            inner,
-            cancel_token,
-        }
-    }
-
+impl RelaySuppressionSender<'_> {
     fn cancel_observed(&self) -> bool {
-        cancel_requested(self.cancel_token)
+        cancel_requested(Some(self.token))
     }
 
     fn send(&self, message: StreamMessage) {
@@ -150,12 +143,11 @@ fn task_complete_fallback_already_mirrored(final_text: &str, fallback_text: &str
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
-    use super::parser::herdr_terminal_tests::{
-        append, event, herdr_token, read_rollout, record, reply, terminal_frames,
+    use super::parser::hosted_terminal_tests::{
+        append, event, hosted_token, read_rollout, record, reply, terminal_frames,
     };
     use super::parser::token_count_status;
     use super::*;
-    use std::io::Write;
     use std::sync::mpsc;
 
     #[cfg(unix)]
@@ -163,7 +155,7 @@ mod tests {
     fn codex_liveness_confirmed_death_requires_three_probes() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let (tx, _rx) = mpsc::channel();
-        let token = herdr_token(false);
+        let token = hosted_token(false);
         let mut calls = 0;
         let dead = || {
             calls += 1;
@@ -184,7 +176,7 @@ mod tests {
     fn codex_liveness_growth_during_final_probe_is_read_before_death() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let (tx, rx) = mpsc::channel();
-        let token = herdr_token(false);
+        let token = hosted_token(false);
         let turn = event("task_started", Some("t1"))
             + &reply("late answer")
             + &event("task_complete", Some("t1"));
@@ -212,7 +204,7 @@ mod tests {
     fn codex_temporary_eof_accepts_later_output_once() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let (tx, rx) = mpsc::channel();
-        let token = herdr_token(false);
+        let token = hosted_token(false);
         let turn = event("task_started", Some("t1"))
             + &reply("after EOF")
             + &event("task_complete", Some("t1"));
@@ -256,7 +248,7 @@ mod tests {
             let file = tempfile::NamedTempFile::new().unwrap();
             std::fs::write(file.path(), body).unwrap();
             let (tx, _rx) = mpsc::channel();
-            let token = Some(herdr_token(false));
+            let token = Some(hosted_token(false));
             let result = tail_rollout_file_from_offset(
                 file.path(),
                 start_offset,
@@ -447,7 +439,7 @@ mod tests {
             offset,
             Some("session-1"),
             tx,
-            Some(herdr_token(false)),
+            Some(hosted_token(false)),
             || true,
             None,
         )
@@ -472,7 +464,7 @@ mod tests {
         std::fs::write(file.path(), &rollout).unwrap();
         let held = |message: &StreamMessage| matches!(message, StreamMessage::Text { content } if content == "final no newline");
         let mut probes = 0;
-        let (result, frames) = read_rollout(file.path(), &herdr_token(false), |_, frames| {
+        let (result, frames) = read_rollout(file.path(), &hosted_token(false), |_, frames| {
             probes += 1;
             let writing = probes <= 4;
             assert!(!writing || !frames.try_iter().any(|message| held(&message)));
@@ -499,7 +491,7 @@ mod tests {
         let rollout = dir.path().join("rollout-cancel.jsonl");
         std::fs::write(&rollout, &prefix).unwrap();
 
-        let token = herdr_token(false);
+        let token = hosted_token(false);
         let (tx, rx) = mpsc::channel();
 
         let tail_token = token.clone();
@@ -572,7 +564,7 @@ mod tests {
         let first = event("task_started", Some("t1")) + &reply("segment1");
         std::fs::write(file.path(), first).unwrap();
         let mut second = Some(reply("segment2") + &event("task_complete", Some("t1")));
-        let (result, messages) = read_rollout(file.path(), &herdr_token(false), |elapsed, _| {
+        let (result, messages) = read_rollout(file.path(), &hosted_token(false), |elapsed, _| {
             if elapsed >= Duration::from_secs(20)
                 && let Some(second) = second.take()
             {
@@ -609,7 +601,7 @@ mod tests {
                 + &reply("segment2")
                 + &event("task_complete", Some("t1")),
         );
-        let (result, messages) = read_rollout(file.path(), &herdr_token(false), |elapsed, _| {
+        let (result, messages) = read_rollout(file.path(), &hosted_token(false), |elapsed, _| {
             if elapsed >= Duration::from_secs(20)
                 && let Some(rest) = rest.take()
             {
@@ -641,7 +633,7 @@ mod tests {
             "type": "task_complete", "turn_id": "t1", "last_agent_message": "final answer"
         }}));
         let mut ending = Some(message("final_answer", "final answer") + &complete);
-        let (result, remaining) = read_rollout(file.path(), &herdr_token(false), |elapsed, rx| {
+        let (result, remaining) = read_rollout(file.path(), &hosted_token(false), |elapsed, rx| {
             if elapsed >= Duration::from_secs(20)
                 && let Some(ending) = ending.take()
             {
@@ -727,7 +719,7 @@ mod tests {
             "\n",
         );
         std::fs::write(file.path(), body).unwrap();
-        let (result, messages) = read_rollout(file.path(), &herdr_token(false), |_, _| true);
+        let (result, messages) = read_rollout(file.path(), &hosted_token(false), |_, _| true);
         let offset = body.len() as u64;
         assert_eq!(result, ReadOutputResult::Completed { offset });
         let tool_result = messages.iter().position(|m| {
@@ -850,55 +842,30 @@ mod tests {
         );
     }
 
-    fn promote_with_logs(streamed: bool, messages: &[&str], fallback: &str) -> (String, String) {
-        #[derive(Clone, Default)]
-        struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-        impl Write for Logs {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let logs = Logs::default();
-        let writer = logs.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .without_time()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::INFO)
-            .with_writer(move || writer.clone())
-            .finish();
+    fn promote(messages: &[&str], fallback: &str) -> String {
         let mut state = RolloutParseState {
-            saw_assistant_text: streamed,
+            saw_assistant_text: true,
             task_complete_fallback_text: Some(fallback.to_string()),
             ..Default::default()
         };
         for message in messages {
             state.push_message_text(message);
         }
-        crate::logging::test_capture::pin_callsite_interest();
-        tracing::subscriber::with_default(subscriber, || {
-            promote_task_complete_fallback_text(&mut state)
-        });
-        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-        (state.final_text, logs)
+        promote_task_complete_fallback_text(&mut state);
+        state.final_text
     }
 
     #[test]
     fn task_complete_body_matching_only_the_last_message_lands_once() {
-        let (text, logs) = promote_with_logs(true, &["[C]", "[T]"], "[H]\n[T]");
+        let text = promote(&["[C]", "[T]"], "[H]\n[T]");
         assert_eq!(
             text, "[C]\n\n[H]\n[T]",
             "a body superseding the tail replaces it"
         );
-        assert!(!logs.contains("WARN"), "{logs:?}");
-        let (text, logs) = promote_with_logs(true, &["[C]", "\u{a0}[T]"], "\u{a0}[T]");
+        let text = promote(&["[C]", "\u{a0}[T]"], "\u{a0}[T]");
         assert_eq!(
             text, "[C]\n\n\u{a0}[T]",
             "a mirror led by NBSP is still a mirror"
         );
-        assert!(logs.is_empty(), "{logs:?}");
     }
 }

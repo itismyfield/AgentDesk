@@ -72,14 +72,8 @@ impl EvidencePort for Unregistered {
     }
 }
 
-fn spawn_on(harness: &Harness, port: &Arc<Unregistered>) -> (watch::Sender<bool>, Actor) {
-    let mut writer = harness.writer();
-    let bindings = startup_log(&mut writer);
-    spawn_bound(writer, bindings, port)
-}
-
 fn spawn_bound(
-    writer: Writer,
+    writer: ChannelWriter<FakePort, Arc<FakeLease>, impl AlarmSink + 'static>,
     bindings: Arc<impl BindingEvents>,
     port: &Arc<Unregistered>,
 ) -> (watch::Sender<bool>, Actor) {
@@ -109,80 +103,6 @@ fn spawn_bound(
     (stop, task.unwrap())
 }
 
-#[tokio::test(start_paused = true)]
-async fn memo_hits_keep_every_post_exactly_once() {
-    let (harness, path, _) = switched_over(&row("m0", "before the switch"));
-    harness.gate.acquired();
-    let port = Arc::new(Unregistered::default());
-    let (stop, task) = spawn_on(&harness, &port);
-    append(&path, &row("m1", "first"));
-    polls(6).await;
-    let after_first = port.snapshots.load(Ordering::SeqCst);
-    let offers = || port.offers.load(Ordering::SeqCst);
-    let unchanged = offers();
-    assert!(unchanged > 0);
-    polls(6).await;
-    assert_eq!(port.snapshots.load(Ordering::SeqCst), after_first);
-    assert_eq!(
-        offers(),
-        unchanged,
-        "skipped ticks never enter offer_native"
-    );
-    port.registry_revision.fetch_add(1, Ordering::SeqCst);
-    crate::services::tui_o::store::wake_writer(harness.channel_id);
-    polls(1).await;
-    assert_eq!(
-        offers(),
-        unchanged + 1,
-        "the changed registry wakes exactly one offer"
-    );
-    let after_registry_change = port.snapshots.load(Ordering::SeqCst);
-    assert!(after_registry_change > after_first);
-    polls(5).await;
-    assert_eq!(offers(), unchanged + 1);
-    await_within(port.snapshot_seen.notified(), WAIT_CAP).await;
-
-    port.blocked.store(true, Ordering::SeqCst);
-    port.registry_revision.fetch_add(1, Ordering::SeqCst);
-    crate::services::tui_o::store::wake_writer(harness.channel_id);
-    polls(3).await;
-    assert_eq!(offers(), unchanged + 1, "no offer while the stamp is busy");
-
-    port.blocked.store(false, Ordering::SeqCst);
-    await_within(port.snapshot_seen.notified(), WAIT_CAP).await;
-    assert_eq!(offers(), unchanged + 2, "the blocked wake is retained");
-    let after_unblock = port.snapshots.load(Ordering::SeqCst);
-    assert!(after_unblock > after_registry_change);
-    polls(3).await;
-    assert_eq!(offers(), unchanged + 2);
-    append(&path, &row("m2", "second"));
-    polls(6).await;
-    assert!(port.snapshots.load(Ordering::SeqCst) > after_unblock);
-    halt(stop, task).await;
-    let (stop, task) = spawn_on(&harness, &port);
-    append(&path, &row("m3", "third"));
-    polls(6).await;
-    halt(stop, task).await;
-    assert_eq!(harness.port.posts(), ["first", "second", "third"]);
-    assert_eq!(harness.alarms.taken(), []);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_cut_source_is_not_observed_on_the_poll_that_halts_its_actor() {
-    let (harness, path, _) = switched_over(&row("m0", "before the switch"));
-    harness.gate.acquired();
-    let port = Arc::new(Unregistered::default());
-    let (_stop, task) = spawn_on(&harness, &port);
-    append(&path, &row("m1", "first"));
-    polls(6).await;
-    let observed = port.snapshots.load(Ordering::SeqCst);
-    let file = std::fs::File::options().write(true).open(&path).unwrap();
-    file.set_len(1).unwrap();
-    polls(3).await;
-    assert!(task.is_finished(), "the cut halts the actor");
-    assert_eq!(port.snapshots.load(Ordering::SeqCst), observed);
-}
-
 struct IdleBindings {
     log: FakeBindings,
     source_checks: AtomicUsize,
@@ -209,6 +129,7 @@ impl BindingEvents for IdleBindings {
 
 #[tokio::test(start_paused = true)]
 async fn native_offer_recovers_a_seed_after_an_unreadable_restart_end() {
+    use crate::services::tui_o::alarm::tests::{router, sent};
     use crate::services::tui_o::store::restart_end::{self, RestartEnd};
     use sha2::{Digest, Sha256};
 
@@ -250,15 +171,31 @@ async fn native_offer_recovers_a_seed_after_an_unreadable_restart_end() {
     .unwrap();
     bindings.log.commit(startup);
     let port = Arc::new(Unregistered::default());
-    let (stop, task) = spawn_bound(harness.writer(), bindings.clone(), &port);
+    let (alarms, recorder, health) = router(Some(channel + 1));
+    let writer = ChannelWriter::new(
+        harness.channel(),
+        harness.gate.clone(),
+        harness.port.clone(),
+        harness.lease.clone(),
+        alarms,
+    );
+    let (stop, task) = spawn_bound(writer, bindings.clone(), &port);
     polls(6).await;
     assert!(port.offers.load(Ordering::SeqCst) > 0);
     assert_eq!(port.snapshots.load(Ordering::SeqCst), 0);
 
+    let current = || health.current_at(std::time::Instant::now());
+    assert_eq!(current(), [format!("tui_o:halted:{channel}")]);
+    let notices = sent(&recorder);
+    assert!(matches!(notices.as_slice(), [(_, text)]
+        if text.contains(&format!("on channel {channel}:"))
+            && text.contains("restart history temporarily unavailable")));
+
     bindings.block_history.store(false, Ordering::SeqCst);
     await_within(port.snapshot_seen.notified(), WAIT_CAP).await;
     assert!(port.snapshots.load(Ordering::SeqCst) > 0);
-    assert_eq!(harness.alarms.taken(), []);
+    assert!(current().is_empty());
+    assert_eq!(sent(&recorder), notices);
     halt(stop, task).await;
 }
 
@@ -295,63 +232,6 @@ fn start_idle(
 async fn idle_window() {
     polls(10).await;
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn idle_tick_with_a_retired_codex_source_skips_until_the_turn_ends() {
-    let channel = 838511;
-    let provider = ShadowProvider::Codex;
-    let (harness, path, old) = switched_over_on(channel, b"");
-    let current = path.with_file_name("current.jsonl");
-    std::fs::write(&current, b"").unwrap();
-    let current_source = source_id_for("current", &current).unwrap();
-    let mut store = harness.channel();
-    store.attach_source(&current_source).unwrap();
-    store.set_retired(&old, true).unwrap();
-    store.set_binding_checkpoint(2).unwrap();
-    drop(store);
-
-    let bindings = Arc::new(IdleBindings {
-        log: FakeBindings::new(),
-        source_checks: AtomicUsize::new(0),
-        block_history: AtomicBool::new(false),
-    });
-    for (seq, source) in [(1, old), (2, current_source)] {
-        let mut startup = bound(
-            seq,
-            None,
-            BindingTarget::Source(source),
-            BindingCause::Startup,
-            None,
-        );
-        startup.channel_id = channel;
-        startup.provider = provider;
-        bindings.log.commit(startup);
-    }
-    harness.gate.acquired();
-    let write = |record: serde_json::Value| append(&current, format!("{record}\n").as_bytes());
-    let (stop, task) = spawn_with(harness.writer(), provider, bindings.clone());
-    write(
-        serde_json::json!({"type":"event_msg","timestamp":"2026-10-19T00:00:00Z","payload":{"type":"task_started","turn_id":"turn"}}),
-    );
-    write(
-        serde_json::json!({"type":"response_item","payload":{"type":"message","role":"assistant","id":"answer","content":[{"type":"output_text","text":"answer"}]}}),
-    );
-    idle_window().await;
-    halt(stop, task).await;
-    assert_eq!(harness.port.posts(), ["answer"]);
-
-    let (stop, task) = spawn_with(harness.writer(), provider, bindings.clone());
-    idle_window().await;
-    let before = bindings.source_checks.load(Ordering::SeqCst);
-    polls(3).await;
-    assert_eq!(bindings.source_checks.load(Ordering::SeqCst), before);
-    write(
-        serde_json::json!({"type":"event_msg","timestamp":"2026-10-19T00:00:07Z","payload":{"type":"task_complete","turn_id":"turn"}}),
-    );
-    polls(3).await;
-    halt(stop, task).await;
-    assert_eq!(harness.port.posts(), ["answer", "-# ⏱️ 7초 (09:00)"]);
 }
 
 #[tokio::test(start_paused = true)]

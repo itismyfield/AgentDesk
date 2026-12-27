@@ -1,6 +1,5 @@
 #![cfg(unix)]
 
-use crate::services::session_host;
 use axum::extract::{Query, State};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -217,71 +216,6 @@ async fn agent_status_event_payload_omits_department_pg() {
     }
     pool.close().await;
     database.drop().await;
-}
-
-#[tokio::test]
-async fn listing_marker_refusal_preserves_heartbeat_projection_and_avoids_tmux_pg() {
-    let runtime_root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
-    let database = TestPostgresDb::create().await;
-    let pool = database.connect_and_migrate().await;
-    seed_joined_rows(&pool).await;
-    let host = std::process::Command::new("hostname")
-        .arg("-s")
-        .output()
-        .unwrap();
-    assert!(host.status.success());
-    let host = String::from_utf8(host.stdout).unwrap();
-    let host = host.trim();
-    for (suffix, marker_kind, heartbeat) in [
-        ("herdr-recent", "herdr", RECENT),
-        ("herdr-stale", "herdr", STALE),
-        ("unknown-recent", "unrecognized-host", RECENT),
-        ("unknown-stale", "unrecognized-host", STALE),
-    ] {
-        let name = format!("AgentDesk-claude-listing-{suffix}");
-        let marker = session_host::session_temp_path(&name, "host_kind");
-        std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-        std::fs::write(marker, marker_kind).unwrap();
-        seed_session(
-            &pool,
-            &format!("{host}:{name}"),
-            "turn_active",
-            Some(heartbeat),
-        )
-        .await;
-    }
-    let before = session_rows(&pool).await;
-    for include_all in [false, true] {
-        let actual = list_dispatched_sessions_pg(&pool, include_all)
-            .await
-            .unwrap();
-        assert_eq!(actual.len(), if include_all { 4 } else { 2 });
-        if include_all {
-            assert_eq!(actual[0]["status"], "turn_active");
-            assert_eq!(actual[1]["status"], "idle");
-            assert_eq!(actual[2]["status"], "turn_active");
-            assert_eq!(actual[3]["status"], "idle");
-        }
-    }
-    assert!(
-        tmux.take_calls().is_empty(),
-        "refused markers never fall back to local tmux"
-    );
-    let local_key = format!("{host}:AgentDesk-claude-listing-legacy-absent");
-    seed_session(&pool, &local_key, "turn_active", Some(RECENT)).await;
-    let actual = list_dispatched_sessions_pg(&pool, true).await.unwrap();
-    assert_eq!(actual[4]["session_key"], local_key);
-    assert_eq!(actual[4]["status"], "turn_active");
-    assert!(
-        tmux.take_calls().is_empty(),
-        "the unmarked local key is read by its heartbeat"
-    );
-    assert_eq!(session_rows(&pool).await[..4], before);
-    pool.close().await;
-    database.drop().await;
-    drop(tmux);
-    drop(runtime_root);
 }
 
 fn app_state(pool: &PgPool) -> crate::server::routes::AppState {

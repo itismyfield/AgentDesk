@@ -64,6 +64,10 @@ impl InteractiveSessionHost for HerdrCoreHost {
         HostKind::HerdrCore
     }
 
+    fn socket(&self) -> Option<&Path> {
+        Some(&self.socket.at)
+    }
+
     fn capabilities(&self) -> HostCapabilities {
         HostCapabilities { create: true }
     }

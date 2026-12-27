@@ -313,13 +313,13 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
     let transition;
     let mut _held = None;
     if matches!(provider, ProviderKind::Claude) && endpoint.is_some() {
-        use super::super::tui_passthrough::herdr_settings;
+        use super::super::tui_passthrough::hosted_settings;
         channel_id = settings_store_channel(runtime_channel_id, async { channel_id }).await;
         transition = shared.session_transition_locks.lock(runtime_channel_id);
         let held = transition.lock().await;
-        if !herdr_settings::dormant(shared, runtime_channel_id).await {
+        if !hosted_settings::dormant(shared, runtime_channel_id).await {
             drop(held);
-            let command = herdr_settings::Command::begin(shared, runtime_channel_id).await;
+            let command = hosted_settings::Command::begin(shared, runtime_channel_id).await;
             let applied = command.fast(token, channel_id, Some(enabled), None).await;
             return applied
                 .map(|(_, applied)| applied.changed)
@@ -331,19 +331,12 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
         shared.check_settings_owner(provider, channel_id).await?;
     }
     let mut settings = shared.settings.write().await;
-    if channel_fast_mode_enabled(shared, channel_id) == enabled
-        && settings
-            .channel_fast_modes
-            .get(&channel_id.get().to_string())
-            .copied()
-            == Some(enabled)
-    {
+    let key = channel_id.to_string();
+    if settings.channel_fast_modes.get(&key) == Some(&enabled) {
         return Ok(false);
     }
     let mut candidate = settings.clone();
-    candidate
-        .channel_fast_modes
-        .insert(channel_id.get().to_string(), enabled);
+    candidate.channel_fast_modes.insert(key, enabled);
     candidate
         .channel_fast_mode_reset_pending
         .retain(|entry| !fast_mode_reset_entry_matches_provider(entry, channel_id, provider));
@@ -355,11 +348,6 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
     }
     candidate.try_save_bot_settings(token)?;
     *settings = candidate;
-    if enabled {
-        shared.overrides.fast_mode_channels.insert(channel_id);
-    } else {
-        shared.overrides.fast_mode_channels.remove(&channel_id);
-    }
     clear_fast_mode_reset_pending_for_provider(shared, channel_id, provider);
     if reset {
         shared
@@ -386,29 +374,15 @@ mod truthful_tests {
         let _env = isolate_persistence(root.path());
         std::fs::create_dir_all(root.path().join("config/bot_settings.json")).unwrap();
         let shared = make_shared_data_for_tests();
-        let channel = serenity::ChannelId::new(648611);
         let rt = test_rt();
-        assert!(
-            rt.block_on(update_channel_fast_mode(
-                &shared,
-                "test-token",
-                channel,
-                &ProviderKind::Codex,
-                true,
-                channel
-            ))
-            .is_err()
-        );
-        assert!(!channel_fast_mode_enabled(&shared, channel));
+        let channel = serenity::ChannelId::new(648611);
+        let provider = ProviderKind::Codex;
+        let save =
+            update_channel_fast_mode(&shared, "test-token", channel, &provider, true, channel);
+        assert!(rt.block_on(save).is_err());
+        let current = channel_fast_mode_setting(&shared, channel);
+        assert!(rt.block_on(current).is_none());
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
-        rt.block_on(async {
-            let settings = shared.settings.read().await;
-            assert!(
-                !settings
-                    .channel_fast_modes
-                    .contains_key(&channel.get().to_string())
-            );
-        });
 
         let channel = serenity::ChannelId::new(6486);
         let result = rt.block_on(update_channel_model_override(

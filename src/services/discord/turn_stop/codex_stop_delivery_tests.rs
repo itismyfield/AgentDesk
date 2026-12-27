@@ -1,7 +1,7 @@
 use crate::services::discord::SharedData;
 use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::turn_stop::codex_stop_delivery::{
-    HerdrDelivery, HerdrNotSent, HerdrStop, interrupt_herdr,
+    HostedDelivery, HostedNotSent, HostedStop, interrupt_hosted,
 };
 use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::{
     AFTER_SEND, TestBindingRoot,
@@ -11,7 +11,7 @@ use crate::services::discord::turn_stop::judged_stop::CommandStop;
 use crate::services::discord::turn_stop::stop_host::StopTarget;
 use crate::services::discord::turn_stop::stop_host::tests::Fixture;
 use crate::services::provider::ProviderKind;
-use crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE;
+use crate::services::provider::cancel_token_claude_interrupt::HOSTED_CANCEL_OVERRIDE;
 use crate::services::tui_prompt_dedupe::{self as dedupe};
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, Command, Frame, FrameHash, SettlementEvent, Ticket,
@@ -20,19 +20,19 @@ use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[test]
-fn herdr_delivery_sends_once_for_both_providers() {
+fn hosted_delivery_sends_once_for_both_providers() {
     with_cases(|case, fx, runtime| {
         use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::{
-            after_herdr_intent, before_late_stop,
+            after_hosted_intent, before_late_stop,
         };
         use futures::FutureExt as _;
 
-        assert!(after_herdr_intent().now_or_never().is_some());
+        assert!(after_hosted_intent().now_or_never().is_some());
         assert!(before_late_stop().now_or_never().is_some());
-        let state = case.token.herdr_interrupt_state().unwrap();
+        let state = case.token.hosted_interrupt_state().unwrap();
         if matches!(case.provider, ProviderKind::Claude) {
-            use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
-            let start = HerdrTurnStart {
+            use crate::services::provider::cancel_token_claude_interrupt::HostedTurnStart;
+            let start = HostedTurnStart {
                 execution_nonce: "claude-stop-cleanup".into(),
                 source: std::env::temp_dir().join("claude-stop-cleanup-absent.jsonl"),
                 file: None,
@@ -44,13 +44,13 @@ fn herdr_delivery_sends_once_for_both_providers() {
         }
         assert_eq!(
             runtime.block_on(case.delivery("/stop")),
-            HerdrDelivery::Sent
+            HostedDelivery::Sent
         );
         assert_eq!(
             state.stop_sent.get().is_some(),
             matches!(case.provider, ProviderKind::Claude)
         );
-        let next = runtime.block_on(interrupt_herdr(
+        let next = runtime.block_on(interrupt_hosted(
             case.shared.pg_pool.as_ref().unwrap(),
             &case.token,
             &case.provider,
@@ -60,7 +60,7 @@ fn herdr_delivery_sends_once_for_both_providers() {
             1,
             "consumed claim must prevent another Escape"
         );
-        assert_eq!(next, HerdrDelivery::NotSent(HerdrNotSent::Duplicate));
+        assert_eq!(next, HostedDelivery::NotSent(HostedNotSent::Duplicate));
         assert_eq!(case.escapes(), 1);
         assert!(!StopTarget::for_token(&ProviderKind::Codex, &case.token).reaches_legacy_host());
         assert!(!case.token.cancelled.load(Ordering::SeqCst));
@@ -77,157 +77,36 @@ fn a_session_core_takes_one_stop_and_an_ended_session_none() {
             let pool = case.shared.pg_pool.as_ref().unwrap();
             let _hosts = runtime.block_on(core.take_over_stored(pool, &mut record, &[]));
             let ended = match case.provider {
-                ProviderKind::Codex => HerdrNotSent::Idle,
-                _ => HerdrNotSent::Gate,
+                ProviderKind::Codex => HostedNotSent::Idle,
+                _ => HostedNotSent::Gate,
             };
             core.world().sessions[0].live = false;
             assert_eq!(
                 runtime.block_on(case.delivery("/stop")),
-                HerdrDelivery::NotSent(ended),
+                HostedDelivery::NotSent(ended),
                 "{kind:?}"
             );
             core.world().sessions[0].live = true;
             if case.provider == ProviderKind::Codex {
                 core.world().sessions[0].report("blocked");
                 assert_eq!(
-                    runtime.block_on(interrupt_herdr(pool, &case.token, &case.provider)),
-                    HerdrDelivery::NotSent(HerdrNotSent::Unobserved),
+                    runtime.block_on(interrupt_hosted(pool, &case.token, &case.provider)),
+                    HostedDelivery::NotSent(HostedNotSent::Unobserved),
                     "{kind:?}"
                 );
                 core.world().sessions[0].report("working");
             }
             for expected in [
-                HerdrDelivery::Sent,
-                HerdrDelivery::NotSent(HerdrNotSent::Duplicate),
+                HostedDelivery::Sent,
+                HostedDelivery::NotSent(HostedNotSent::Duplicate),
             ] {
-                let stop = interrupt_herdr(pool, &case.token, &case.provider);
+                let stop = interrupt_hosted(pool, &case.token, &case.provider);
                 assert_eq!(runtime.block_on(stop), expected, "{kind:?}");
             }
             assert_eq!(core.world().sessions[0].keys.len(), 1, "{kind:?}");
-            assert_eq!(case.escapes(), 0, "Herdr took a key of {kind:?}");
+            assert_eq!(case.escapes(), 0, "Hosted took a key of {kind:?}");
         });
     }
-}
-
-fn stop_during_fake_paste(
-    case: &Case,
-    runtime: &tokio::runtime::Runtime,
-    advance: bool,
-) -> HerdrDelivery {
-    use crate::services::claude_tui::host_input::{HostedPane, InputRun, run_herdr};
-    use crate::services::claude_tui::input::TuiInputAction;
-    use crate::services::codex_tui::input::try_with_composer_mutation_lock;
-    use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_IDENTITY;
-    use crate::services::herdr_admission::{Admission, force_for_test};
-    use crate::services::session_host::{herdr_endpoints, herdr_socket_rig_tests::HerdrRequest};
-    use crate::test_support::wait::{WAIT_CAP, recv_within};
-    use std::sync::{Mutex, mpsc};
-    use std::time::Duration;
-
-    let (entered, active) = mpsc::channel();
-    let (release, resume) = mpsc::channel();
-    let resume = Mutex::new(resume);
-    case.rig.on_reply(move |call| {
-        if matches!(&call.request, HerdrRequest::PaneSendText { .. }) {
-            entered.send(()).unwrap();
-            resume
-                .lock()
-                .unwrap()
-                .recv_timeout(Duration::from_secs(10))
-                .unwrap();
-        }
-    });
-    let target = herdr_endpoints().target(&case.record).unwrap();
-    let provider = case.provider.clone();
-    let logical = case.owner.logical_key.clone();
-    let stop_path = case.path.with_extension("no-admission-stop");
-    std::thread::scope(|threads| {
-        let (wrote, writer) = mpsc::channel();
-        threads.spawn(move || {
-            let _admission = force_for_test(Admission::new(true, Some(stop_path)));
-            let written = if provider == ProviderKind::Codex {
-                try_with_composer_mutation_lock(&logical, || {
-                    target.paste(&provider, "붙여 넣는 글")
-                })
-                .unwrap()
-            } else {
-                run_herdr(
-                    &target,
-                    &[TuiInputAction::PasteBuffer("붙여 넣는 글".into())],
-                    None,
-                )
-            };
-            wrote.send(written).unwrap();
-        });
-        active.recv_timeout(Duration::from_secs(5)).unwrap();
-        let (starting, started) = mpsc::channel();
-        let (finished, done) = mpsc::channel();
-        *AFTER_IDENTITY.lock().unwrap() = Some(Box::new(move || starting.send(()).unwrap()));
-        let next = case.next_codex_turn();
-        let (observed, controller) = mpsc::channel();
-        threads.spawn(move || {
-            let reached = started.recv_timeout(Duration::from_secs(5));
-            let early = done.recv_timeout(Duration::from_millis(250));
-            if advance {
-                next();
-            }
-            release.send(()).unwrap();
-            observed.send((reached, early)).unwrap();
-        });
-        let stop = runtime.block_on(case.delivery("/stop"));
-        let _ = finished.send(());
-        let (reached, early) = recv_within(&controller, WAIT_CAP);
-        assert_eq!(recv_within(&writer, WAIT_CAP), InputRun::Applied);
-        assert!(reached.is_ok());
-        assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
-        stop
-    })
-}
-
-#[test]
-fn a_stop_waits_for_a_herdr_paste_and_codex_composer() {
-    with_cases(|case, _, runtime| {
-        assert_eq!(
-            stop_during_fake_paste(case, runtime, false),
-            HerdrDelivery::Sent
-        );
-        let writes = case.rig.sends();
-        assert_eq!(
-            writes
-                .iter()
-                .filter(|write| write["text"]
-                    .as_str()
-                    .is_some_and(|text| text.contains("붙여 넣는 글")))
-                .count(),
-            1
-        );
-        assert_eq!(
-            writes
-                .iter()
-                .filter(|write| write["keys"] == json!(["esc"]))
-                .count(),
-            1
-        );
-    });
-}
-
-#[test]
-fn waiting_behind_codex_paste_never_stops_the_next_turn() {
-    with_cases(|case, _, runtime| {
-        if case.provider == ProviderKind::Codex {
-            assert_eq!(
-                stop_during_fake_paste(case, runtime, true),
-                HerdrDelivery::NotSent(HerdrNotSent::Identity)
-            );
-            assert!(
-                !case
-                    .rig
-                    .sends()
-                    .iter()
-                    .any(|write| write["keys"] == json!(["esc"]))
-            );
-        }
-    });
 }
 
 #[test]
@@ -261,7 +140,7 @@ fn composer_timeout_refuses_without_a_late_write() {
 fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .on_thread_start(|| HERDR_CANCEL_OVERRIDE.set(Some(true)))
+        .on_thread_start(|| HOSTED_CANCEL_OVERRIDE.set(Some(true)))
         .build()
         .unwrap();
     let fx = Fixture::new();
@@ -287,7 +166,7 @@ fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) 
                 "bash",
             );
         }
-        let _registry = case.rig.registry_on_this_thread();
+        let _registry = case.rig.register();
         check(&case, &fx, &runtime);
     }
     runtime.block_on(pool.close());
@@ -296,8 +175,8 @@ fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) 
 
 #[test]
 fn a_codex_stop_after_compact_ends_only_the_new_turn() {
-    use crate::services::codex::herdr_turn::capture_codex_start;
-    use crate::services::provider::{CancelToken, cancel_token_claude_interrupt::HerdrSubmission};
+    use crate::services::codex::hosted_turn::capture_codex_start;
+    use crate::services::provider::{CancelToken, cancel_token_claude_interrupt::HostedSubmission};
     use crate::services::turn_orchestrator::TokenFinish;
     use poise::serenity_prelude::{MessageId, UserId};
 
@@ -330,8 +209,8 @@ fn a_codex_stop_after_compact_ends_only_the_new_turn() {
             assert_eq!(start.prior_turn.as_deref(), Some("compact"));
             let offset = start.offset;
             let token = std::sync::Arc::new(CancelToken::new());
-            let state = token.prepare_herdr_interrupt(case.provider.clone(), &case.owner);
-            state.submission.lock().unwrap().submission = HerdrSubmission::Submitted;
+            let state = token.prepare_hosted_interrupt(case.provider.clone(), &case.owner);
+            state.submission.lock().unwrap().submission = HostedSubmission::Submitted;
             assert!(state.record_turn_start(start));
             assert!(
                 runtime.block_on(crate::services::discord::mailbox_try_start_turn(
@@ -352,36 +231,35 @@ fn a_codex_stop_after_compact_ends_only_the_new_turn() {
                 assert_eq!(case.escapes(), usize::from(ended == "compact"));
                 assert_eq!(
                     delivery,
-                    HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Pending))
+                    HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Pending))
                 );
                 assert_eq!(
                     user_stop(case, runtime, "/stop"),
-                    HerdrStop::AlreadyRequested
+                    HostedStop::AlreadyRequested
                 );
                 assert_eq!(case.escapes(), usize::from(ended == "compact"));
                 return;
             }
             let delivery = user_stop(case, runtime, "/stop");
             if ended == "compact" {
-                assert_eq!(delivery, HerdrStop::Requested(HerdrDelivery::Sent));
+                assert_eq!(delivery, HostedStop::Requested(HostedDelivery::Sent));
                 assert_eq!(case.escapes(), 1);
                 assert_eq!(
-                    runtime.block_on(interrupt_herdr(
+                    runtime.block_on(interrupt_hosted(
                         case.shared.pg_pool.as_ref().unwrap(),
                         &token,
                         &case.provider,
                     )),
-                    HerdrDelivery::NotSent(HerdrNotSent::Duplicate)
+                    HostedDelivery::NotSent(HostedNotSent::Duplicate)
                 );
                 assert_eq!(case.escapes(), 1);
             } else {
                 assert_eq!(
                     delivery,
-                    HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Identity))
+                    HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Identity))
                 );
                 assert_eq!(case.escapes(), 0);
             }
-            assert_eq!(case.screen_reads(), 0);
         });
     }
 }
@@ -393,8 +271,7 @@ fn tail_to_the_end(
     offset: u64,
 ) {
     use crate::services::codex_tui::rollout_tail::tail_rollout_file_from_offset;
-    use crate::services::session_host::herdr_socket_rig_tests::{KEY, NODE, SESSION};
-    let install = case.rig.thread_installer(NODE, KEY, SESSION);
+    let install = case.rig.thread_installer();
     let (path, root) = (case.path.clone(), case.path.parent().unwrap().to_owned());
     let tail = runtime.block_on(async {
         tokio::task::spawn_blocking(move || {
@@ -408,29 +285,29 @@ fn tail_to_the_end(
     tail.unwrap().unwrap();
 }
 
-fn user_stop(case: &Case, runtime: &tokio::runtime::Runtime, reason: &str) -> HerdrStop {
+fn user_stop(case: &Case, runtime: &tokio::runtime::Runtime, reason: &str) -> HostedStop {
     use crate::services::discord::turn_stop::judged_stop::begin_user_stop;
     let stop = begin_user_stop(&case.shared, &case.provider, case.channel, reason);
     match runtime.block_on(stop) {
-        CommandStop::Herdr(stop) => stop,
+        CommandStop::Hosted(stop) => stop,
         CommandStop::HostRefused => panic!("host refused"),
-        _ => panic!("a Herdr turn took another stop path"),
+        _ => panic!("a Hosted turn took another stop path"),
     }
 }
 
 #[test]
-fn herdr_writer_unwinding_after_its_escape_keeps_the_claim_spent() {
+fn hosted_writer_unwinding_after_its_escape_keeps_the_claim_spent() {
     with_cases(|case, _fx, runtime| {
         *AFTER_SEND.lock().unwrap() = Some(Box::new(|| panic!("writer unwinds after its Escape")));
         assert_eq!(
             user_stop(case, runtime, "!stop"),
-            HerdrStop::Requested(HerdrDelivery::Indeterminate)
+            HostedStop::Requested(HostedDelivery::Indeterminate)
         );
         assert_eq!(case.escapes(), 1);
         let pool = case.shared.pg_pool.as_ref().unwrap();
         assert_eq!(
-            runtime.block_on(interrupt_herdr(pool, &case.token, &case.provider)),
-            HerdrDelivery::NotSent(HerdrNotSent::Duplicate),
+            runtime.block_on(interrupt_hosted(pool, &case.token, &case.provider)),
+            HostedDelivery::NotSent(HostedNotSent::Duplicate),
             "an uncertain Escape is never sent again"
         );
         assert_eq!(case.escapes(), 1);
@@ -446,38 +323,11 @@ fn a_codex_stop_never_takes_a_later_native_turn_for_its_own() {
         case.next_codex_turn()();
         assert_eq!(
             user_stop(case, runtime, "!stop"),
-            HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Identity))
+            HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Identity))
         );
         assert_eq!(case.escapes(), 0);
-        let intent = case.token.herdr_interrupt_state().unwrap();
+        let intent = case.token.hosted_interrupt_state().unwrap();
         assert!(intent.user_stop.load(Ordering::SeqCst), "the intent stays");
-    });
-}
-
-#[test]
-fn codex_stop_uses_a_live_turn_without_working_text_or_readable_screen() {
-    with_cases(|case, _fx, runtime| {
-        if case.provider != ProviderKind::Codex {
-            return;
-        }
-        case.screen(false);
-        assert_eq!(
-            user_stop(case, runtime, "!stop"),
-            HerdrStop::Requested(HerdrDelivery::Sent)
-        );
-        assert_eq!(case.escapes(), 1);
-    });
-    with_cases(|case, _fx, runtime| {
-        if case.provider != ProviderKind::Codex {
-            return;
-        }
-        case.show_approval_text();
-        assert_eq!(
-            user_stop(case, runtime, "!stop"),
-            HerdrStop::Requested(HerdrDelivery::Sent)
-        );
-        assert_eq!(case.escapes(), 1);
-        assert_eq!(case.screen_reads(), 0);
     });
 }
 
@@ -502,7 +352,7 @@ fn codex_stop_hook_matches_only_this_execution_and_turn() {
         );
         assert_eq!(
             user_stop(case, runtime, "!stop"),
-            HerdrStop::Requested(HerdrDelivery::Sent)
+            HostedStop::Requested(HostedDelivery::Sent)
         );
         assert_eq!(case.escapes(), 1);
     });
@@ -526,7 +376,7 @@ fn codex_stop_hook_vetoes_working_text_via_canonical_source_and_at_pin() {
         );
         assert_eq!(
             user_stop(case, runtime, "!stop"),
-            HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Unobserved))
+            HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Unobserved))
         );
         assert_eq!(case.escapes(), 0);
     });
@@ -540,7 +390,7 @@ fn codex_stop_hook_vetoes_working_text_via_canonical_source_and_at_pin() {
         }));
         assert_eq!(
             user_stop(case, runtime, "!stop"),
-            HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Unobserved))
+            HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Unobserved))
         );
         assert_eq!(case.escapes(), 0);
     });
@@ -558,7 +408,7 @@ fn codex_stop_hook_is_superseded_only_by_own_activity() {
         case.append_claude_row(json!({"timestamp":at + chrono::Duration::seconds(1),"type":"response_item","payload":{"type":"function_call"}}));
         assert_eq!(
             user_stop(case, runtime, "!stop"),
-            HerdrStop::Requested(HerdrDelivery::Sent)
+            HostedStop::Requested(HostedDelivery::Sent)
         );
         assert_eq!(case.escapes(), 1);
     });
@@ -571,61 +421,22 @@ fn codex_stop_hook_is_superseded_only_by_own_activity() {
         case.append_claude_row(json!({"timestamp":at + chrono::Duration::seconds(1),"type":"event_msg","payload":{"type":"agent_message","turn_id":"turn-foreign"}}));
         assert_eq!(
             user_stop(case, runtime, "!stop"),
-            HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Unobserved))
+            HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Unobserved))
         );
         assert_eq!(case.escapes(), 0);
     });
 }
 
 #[test]
-fn codex_stop_retains_modal_guard() {
-    use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_CODEX_PIN;
-    const ASKS: Option<&str> = Some("[ ! ] Action Required | work");
-    for mode in ["asks", "asks after pin", "unread", "replaced after pin"] {
-        with_cases(|case, _fx, runtime| {
-            if case.provider != ProviderKind::Codex {
-                return;
-            }
-            let refusal = match mode {
-                "asks" => {
-                    case.rig.show_titles(&[ASKS]);
-                    HerdrNotSent::Unobserved
-                }
-                "asks after pin" => {
-                    case.rig.show_titles(&[Some("work"), ASKS]);
-                    HerdrNotSent::Unobserved
-                }
-                "unread" => {
-                    case.rig.answer("pane.get", json!({"type":"unknown"}));
-                    HerdrNotSent::Unobserved
-                }
-                _ => {
-                    *AFTER_CODEX_PIN.lock().unwrap() = Some(case.next_codex_turn());
-                    HerdrNotSent::Identity
-                }
-            };
-            assert_eq!(
-                user_stop(case, runtime, "!stop"),
-                HerdrStop::Requested(HerdrDelivery::NotSent(refusal)),
-                "{mode}"
-            );
-            assert_eq!(case.escapes(), 0, "{mode}");
-            assert_eq!(case.screen_reads(), 0, "{mode}");
-        });
-    }
-}
-
-#[test]
 fn codex_unobserved_stop_retries_when_its_reader_observes_new_records() {
     use crate::services::codex_tui::readiness::stop_hook_for_tests;
-    use crate::services::session_host::herdr_socket_rig_tests::{KEY, NODE, SESSION};
     for mode in 0..3 {
         with_cases(|case, _fx, runtime| {
             if case.provider != ProviderKind::Codex {
                 return;
             }
             let at = chrono::Utc::now();
-            let state = case.token.herdr_interrupt_state().unwrap();
+            let state = case.token.hosted_interrupt_state().unwrap();
             let before = std::fs::metadata(&case.path).unwrap().len();
             let line = json!({"timestamp":at + chrono::Duration::seconds(1),"type":"response_item","payload":{"type":"function_call"}});
             if mode == 2 {
@@ -641,7 +452,7 @@ fn codex_unobserved_stop_retries_when_its_reader_observes_new_records() {
             state.own_start_observed_for_test(before, "turn-a");
             assert_eq!(
                 user_stop(case, runtime, "!stop"),
-                HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Unobserved))
+                HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Unobserved))
             );
             assert_eq!(case.escapes(), 0);
             match mode {
@@ -654,7 +465,7 @@ fn codex_unobserved_stop_retries_when_its_reader_observes_new_records() {
                 }
             }
             let progress = std::fs::metadata(&case.path).unwrap().len();
-            let install = case.rig.thread_installer(NODE, KEY, SESSION);
+            let install = case.rig.thread_installer();
             let root = case.path.parent().unwrap().to_owned();
             let token = case.token.clone();
             runtime.block_on(async move {
@@ -662,7 +473,7 @@ fn codex_unobserved_stop_retries_when_its_reader_observes_new_records() {
                     let _root = TestBindingRoot::enter(Some(&root));
                     install();
                     token
-                        .herdr_interrupt_state()
+                        .hosted_interrupt_state()
                         .unwrap()
                         .own_start_observed_for_test(progress, "turn-a");
                 })
@@ -672,7 +483,7 @@ fn codex_unobserved_stop_retries_when_its_reader_observes_new_records() {
             assert_eq!(case.escapes(), usize::from(mode != 1));
             assert_eq!(
                 user_stop(case, runtime, "!stop"),
-                HerdrStop::AlreadyRequested
+                HostedStop::AlreadyRequested
             );
             assert_eq!(case.escapes(), usize::from(mode != 1));
         });
@@ -684,7 +495,7 @@ fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
     use crate::services::codex_tui::readiness::stop_hook_for_tests;
     use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
     use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_CODEX_PIN;
-    use crate::services::session_host::herdr_socket_rig_tests::NODE;
+    use crate::services::session_host::session_fixture_tests::NODE;
     use crate::services::tui_o::turn_mode::TestConfirmation;
     for mode in 0..6 {
         with_cases(|case, _fx, runtime| {
@@ -692,10 +503,10 @@ fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
                 return;
             }
             match mode {
-                0 => case.show_approval_text(),
+                0 => case.screen(true),
                 1 => stop_hook_for_tests(&case.path, &case.record.execution_nonce, "turn-a", chrono::Utc::now()),
                 2 => std::fs::write(&case.path, format!("{}\n", json!({"timestamp":"2000-01-01T00:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-a"}}))).unwrap(),
-                4 => case.rig.show_titles(&[Some("work"), Some("[ ! ] Action Required | work")]),
+                4 => case.show_approval_text(),
                 5 => *AFTER_CODEX_PIN.lock().unwrap() = Some(case.next_codex_turn()),
                 _ => {
                     let (path, nonce) = (case.path.clone(), case.record.execution_nonce.clone());
@@ -745,18 +556,17 @@ fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
                 "mode {mode}"
             );
             assert_eq!(case.escapes(), usize::from(mode == 0));
-            assert_eq!(case.screen_reads(), 0, "mode {mode}");
         });
     }
 }
 
 #[test]
-fn a_restarted_herdr_turn_takes_one_stop_key_and_keeps_its_session_pg() {
+fn a_restarted_hosted_turn_takes_one_stop_key_and_keeps_its_session_pg() {
     stop_restarted_turns(&["cancel", "agent", "stale", "idle"]);
 }
 
 #[test]
-fn a_restarted_herdr_turn_without_a_judged_holder_refuses_its_cancel_pg() {
+fn a_restarted_hosted_turn_without_a_judged_holder_refuses_its_cancel_pg() {
     stop_restarted_turns(&["held", "unserved", "unreadable", "unrecorded", "previous"]);
 }
 
@@ -774,7 +584,7 @@ async fn record_running_turn(case: &Case, shared: &SharedData, turn_nonce: &str)
                 "sources": [{"message_id": 7, "queued_generation": 1}]},
             "attempt": {"nonce": "running", "provider": case.provider.as_str(),
                 "source": {"kind": "pre_source"},
-                "target": {"host": "herdr", "owner": case.record.owner.logical_key,
+                "target": {"host": "herdr_core", "owner": case.record.owner.logical_key,
                     "root": case.record.location.as_ref().unwrap().socket_addr,
                     "execution_nonce": case.record.execution_nonce}},
         },
@@ -807,9 +617,9 @@ async fn record_running_turn(case: &Case, shared: &SharedData, turn_nonce: &str)
 fn stop_restarted_turns(surfaces: &[&str]) {
     use crate::server::routes::{cancel_route_test_app, cancel_route_test_post};
     use crate::services::discord::health::HealthRegistry;
-    use crate::services::discord::run_herdr_agent_stop;
+    use crate::services::discord::run_hosted_agent_stop;
     use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
-    use crate::services::session_host::herdr_socket_rig_tests::NODE;
+    use crate::services::session_host::session_fixture_tests::NODE;
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     use crate::services::tui_o::turn_mode::TestConfirmation;
     use std::io::Write as _;
@@ -895,19 +705,19 @@ fn stop_restarted_turns(surfaces: &[&str]) {
                 let find = crate::services::agents::turn::find_agent_turn_session_pg;
                 if surface == "unrecorded" {
                     let expected = find(&pool, &agent).await.unwrap().unwrap();
-                    let expected = expected.herdr_stop.unwrap();
-                    let answer = run_herdr_agent_stop(&registry, &expected).await.unwrap();
+                    let expected = expected.hosted_stop.unwrap();
+                    let answer = run_hosted_agent_stop(&registry, &expected).await.unwrap();
                     assert_eq!(answer["outcome"], "host_refused", "{answer}");
                 }
                 if surface == "stale" {
                     let expected = find(&pool, &agent).await.unwrap().unwrap();
-                    let expected = expected.herdr_stop.unwrap();
+                    let expected = expected.hosted_stop.unwrap();
                     let mut other_execution = expected.clone();
                     other_execution.execution.execution_nonce = "other".into();
                     let mut other_turn = expected;
                     other_turn.turn_nonce = Some("other".into());
                     for expected in [other_execution, other_turn] {
-                        let answer = run_herdr_agent_stop(&registry, &expected).await.unwrap();
+                        let answer = run_hosted_agent_stop(&registry, &expected).await.unwrap();
                         assert_eq!(answer["outcome"], "host_refused", "{answer}");
                     }
                 } else {
@@ -964,4 +774,104 @@ fn stop_restarted_turns(surfaces: &[&str]) {
             assert_eq!(case.escapes(), sent, "{surface}");
         });
     }
+}
+
+#[test]
+fn codex_stop_retains_modal_guard() {
+    use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_CODEX_PIN;
+    for mode in ["asks", "asks after pin", "unread", "replaced after pin"] {
+        with_cases(|case, _, runtime| {
+            if case.provider != ProviderKind::Codex {
+                return;
+            }
+            let world = case.rig.core.shared_world();
+            let mut refusal = HostedNotSent::Unobserved;
+            match mode {
+                "asks" => case.show_approval_text(),
+                "replaced after pin" => {
+                    *AFTER_CODEX_PIN.lock().unwrap() = Some(case.next_codex_turn());
+                    refusal = HostedNotSent::Identity;
+                }
+                _ => {
+                    *AFTER_CODEX_PIN.lock().unwrap() = Some(Box::new(move || {
+                        let mut core = world.lock().unwrap();
+                        if mode == "unread" {
+                            core.down = true;
+                        } else {
+                            core.sessions[0].ask("approval", "Approve?");
+                        }
+                    }))
+                }
+            }
+            assert_eq!(
+                user_stop(case, runtime, "!stop"),
+                HostedStop::Requested(HostedDelivery::NotSent(refusal)),
+                "{mode}"
+            );
+            assert_eq!(case.escapes(), 0, "{mode}");
+        });
+    }
+}
+
+#[test]
+fn codex_stop_uses_a_live_turn_without_working_text_or_readable_screen() {
+    for status in [Some("idle"), None] {
+        with_cases(|case, _, runtime| {
+            if case.provider != ProviderKind::Codex {
+                return;
+            }
+            case.rig.core.world().sessions[0].status = status;
+            assert_eq!(
+                user_stop(case, runtime, "!stop"),
+                HostedStop::Requested(HostedDelivery::Sent)
+            );
+            assert_eq!(case.escapes(), 1);
+        });
+    }
+}
+
+#[test]
+fn waiting_behind_codex_paste_never_stops_the_next_turn() {
+    use crate::services::claude_tui::host_input::InputRun;
+    use crate::services::codex_tui::input::try_with_composer_mutation_lock;
+    use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_IDENTITY;
+    use std::{sync::mpsc, time::Duration};
+    with_cases(|case, _, runtime| {
+        if case.provider != ProviderKind::Codex {
+            return;
+        }
+        let target = crate::services::session_host::hosted_run::of(&case.record).unwrap();
+        let logical = case.owner.logical_key.clone();
+        let next = case.next_codex_turn();
+        let (entered, active) = mpsc::channel();
+        let (starting, started) = mpsc::channel();
+        let (finished, done) = mpsc::channel();
+        let (leaving, left) = mpsc::channel();
+        *AFTER_IDENTITY.lock().unwrap() = Some(Box::new(move || starting.send(()).unwrap()));
+        std::thread::scope(|threads| {
+            threads.spawn(move || {
+                try_with_composer_mutation_lock(&logical, || {
+                    assert_eq!(
+                        target.paste(&ProviderKind::Codex, "붙여 넣는 글"),
+                        InputRun::Applied
+                    );
+                    entered.send(()).unwrap();
+                    started.recv_timeout(Duration::from_secs(5)).unwrap();
+                    assert_eq!(
+                        done.recv_timeout(Duration::from_millis(250)),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                    );
+                    next();
+                })
+                .unwrap();
+                leaving.send(()).unwrap();
+            });
+            active.recv_timeout(Duration::from_secs(5)).unwrap();
+            let stop = runtime.block_on(case.delivery("/stop"));
+            let _ = finished.send(());
+            left.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(stop, HostedDelivery::NotSent(HostedNotSent::Identity));
+            assert_eq!(case.rig.keys(), ["enter"]);
+        });
+    });
 }

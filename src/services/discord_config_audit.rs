@@ -126,7 +126,7 @@ pub async fn audit_and_reconcile_config_with_pool(
     let mut audit = prepare_audit(root, loaded.config, loaded.path, loaded.existed, dry_run);
     audit_with_pool(&mut audit, pool).await;
     let audit = finish_audit(audit);
-    persist_report(Some(pool), &audit.report).await;
+    persist_report(pool, &audit.report).await;
     audit
 }
 
@@ -185,27 +185,18 @@ fn finish_audit(audit: AuditRunOutcome) -> AuditRunOutcome {
     AuditRunOutcome { config, report }
 }
 
-async fn persist_report(pool: Option<&sqlx::PgPool>, report: &ConfigAuditReport) {
+async fn persist_report(pool: &sqlx::PgPool, report: &ConfigAuditReport) {
     if report.dry_run {
         return;
     }
     let Ok(rendered) = serde_json::to_string(report) else {
         return;
     };
-    let warning = match pool {
-        Some(pool) => match crate::db::postgres::shared_config::put_kv_meta(
-            pool,
-            CONFIG_AUDIT_KV_KEY,
-            &rendered,
-        )
-        .await
-        {
-            Ok(_) => return,
-            Err(error) => "Config audit report was not persisted: ".to_owned() + &error.to_string(),
-        },
-        None => "PostgreSQL unavailable; config audit report was not persisted".to_owned(),
-    };
-    tracing::warn!("[config-audit] {warning}");
+    if let Err(error) =
+        crate::db::postgres::shared_config::put_kv_meta(pool, CONFIG_AUDIT_KV_KEY, &rendered).await
+    {
+        tracing::warn!("[config-audit] Config audit report was not persisted: {error}");
+    }
 }
 
 impl DbAgentDrift {
@@ -588,9 +579,7 @@ mod config_secret_write_tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let endpoint = |node| {
             serde_json::json!({
-                "mode": "user_default",
-                "execution_node": node, "socket_path": root.join("herdr.sock"),
-                "herdr_home": root, "herdr_session": "agentdesk"
+                "execution_node": node, "socket_path": root.join("core.sock")
             })
         };
         let config = serde_json::json!({
@@ -602,7 +591,7 @@ mod config_secret_write_tests {
                 "gemini": {"id": "43"},
                 "claude_pipe": {"id": "44", "provider": "claude", "tui_hosting": false}
             }}],
-            "session_hosts": {"herdr": {"endpoints": {
+            "session_hosts": {"herdr_core": {"endpoints": {
                 "local": endpoint("mac-mini"), "pinned": endpoint("mac-book")
             }}}
         });
@@ -610,8 +599,8 @@ mod config_secret_write_tests {
         let load = |default, explicit, tmux: &[&str]| {
             let mut config = config.clone();
             let hosts = &mut config["session_hosts"];
-            hosts["herdr"]["default_endpoint"] = serde_json::json!(default);
-            hosts["herdr"]["channels"] = serde_json::json!(explicit);
+            hosts["herdr_core"]["default_endpoint"] = serde_json::json!(default);
+            hosts["herdr_core"]["channels"] = serde_json::json!(explicit);
             hosts["tmux_channels"] = serde_json::json!(tmux);
             std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
             load_runtime_config(root)
@@ -632,13 +621,10 @@ mod config_secret_write_tests {
             ),
             (None, pinned, [None, Some("pinned")], true),
         ] {
-            let loaded = load(default, explicit, &[])
-                .expect("valid Herdr assignments must load before audit");
+            let loaded =
+                load(default, explicit, &[]).expect("valid hc assignments must load before audit");
             let boot = BootSessionHosts::from_config(&loaded.config).unwrap();
-            let endpoint = |id| {
-                boot.herdr_endpoint(id)
-                    .map(|endpoint| endpoint.key.as_str())
-            };
+            let endpoint = |id| boot.core_endpoint(id).map(|endpoint| endpoint.key.as_str());
             assert_eq!([endpoint(41), endpoint(42)], expected);
             assert_eq!([endpoint(43), endpoint(44)], [None; 2]);
             let audited = crate::config::session_hosts::audit_tui_hosts(&loaded.config);
@@ -667,18 +653,5 @@ mod config_secret_write_tests {
             let error = load(default, explicit, tmux).unwrap_err();
             assert!(error.contains(message), "{error}");
         }
-    }
-}
-
-#[cfg(test)]
-mod role_map_retirement_tests {
-    use super::*;
-
-    #[test]
-    fn audit_report_omits_retired_role_map_sources() {
-        let report = serde_json::to_value(ConfigAuditReport::default()).unwrap();
-        assert!(report["sources"].get("role_map_path").is_none());
-        assert!(report["sources"].get("role_map_present").is_none());
-        assert!(report["sources"].get("bot_settings_path").is_some());
     }
 }

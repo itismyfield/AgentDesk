@@ -73,7 +73,7 @@ pub fn turn_step<L>(admission: &Admission<L>) -> TurnStep {
 pub struct TickReport {
     pub ready: Vec<NotFoundEvidence>,
     pub recorded: Vec<(u64, ReceiptOutcome)>,
-    pub(crate) waiting: Vec<(PieceKey, String)>,
+    waiting: bool,
     pub(crate) settled: bool,
     pub(crate) urgent: bool,
     pub(crate) due: Option<Instant>,
@@ -82,7 +82,7 @@ pub struct TickReport {
 
 impl TickReport {
     fn idle(&self) -> bool {
-        self.settled && self.ready.is_empty() && self.waiting.is_empty() && self.recorded.is_empty()
+        self.settled && self.ready.is_empty() && !self.waiting && self.recorded.is_empty()
     }
 }
 
@@ -95,7 +95,7 @@ pub struct Runner {
     pool: PgPool,
     sender_id: u64,
     run: RunScope,
-    probes: BTreeMap<PieceKey, (EvidenceScope, ProbeSession)>,
+    probes: BTreeMap<PieceKey, ProbeSession>,
 }
 
 impl Runner {
@@ -193,12 +193,10 @@ impl Runner {
             }
             let scope = match EvidenceScope::of(row, attempts, &self.run) {
                 Ok(scope) => scope,
-                Err(slot) => {
+                Err(_) => {
                     self.probes.remove(key);
                     report.urgent = true;
-                    report
-                        .waiting
-                        .push((key.clone(), format!("slot {slot} is open")));
+                    report.waiting = true;
                     continue;
                 }
             };
@@ -214,17 +212,14 @@ impl Runner {
                 },
                 None => AttributionSnapshot::Unknown("receipts unreadable".into()),
             };
-            let entry = self.probes.entry(key.clone()).or_insert_with(|| {
-                let session = ProbeSession::new(scope.clone(), proof_ids.to_vec(), settled_at);
-                (scope.clone(), session)
-            });
-            if entry.0 != scope {
-                let session = ProbeSession::new(scope.clone(), proof_ids.to_vec(), settled_at);
-                *entry = (scope, session);
+            let fresh = || ProbeSession::new(scope.clone(), proof_ids.to_vec(), settled_at);
+            let session = self.probes.entry(key.clone()).or_insert_with(fresh);
+            if session.scope != scope {
+                *session = fresh();
             }
-            entry.1.update_proof_ids(proof_ids);
-            let progress = entry.1.advance(reader, &self.run, &snapshot).await;
-            for found in entry.1.attribution().found.values() {
+            session.update_proof_ids(proof_ids);
+            let progress = session.advance(reader, &self.run, &snapshot).await;
+            for found in session.attribution().found.values() {
                 let outcome = o_piece_delivery::record_receipt(&self.pool, &found.receipt).await?;
                 report.recorded.push((found.receipt.message_id, outcome));
             }
@@ -239,7 +234,7 @@ impl Runner {
             }
             match progress {
                 Progress::Absent(evidence) => report.ready.push(*evidence),
-                other => report.waiting.push((key.clone(), format!("{other:?}"))),
+                _ => report.waiting = true,
             }
         }
         Ok(Tick::Ran(report))
@@ -434,7 +429,6 @@ pub struct ChannelTurn<T> {
     channel: u64,
     sidecar: PathBuf,
     log: Option<ProvenanceLog>,
-    activated: bool,
     quiet: Option<QuietMark>,
     strikes: u32,
     scanned_frontier: u64,
@@ -452,7 +446,6 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             channel,
             sidecar,
             log: None,
-            activated: false,
             quiet: None,
             strikes: 0,
             scanned_frontier: 0,
@@ -468,15 +461,9 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             if let Some(dir) = self.sidecar.parent() {
                 std::fs::create_dir_all(dir).ok()?;
             }
-            self.log = ProvenanceLog::open(&self.sidecar).ok();
-            self.activated = false;
-        }
-        if !self.activated {
-            if self.log.as_mut()?.activate(frontier).is_err() {
-                self.log = None;
-                return None;
-            }
-            self.activated = true;
+            let mut log = ProvenanceLog::open(&self.sidecar).ok()?;
+            log.activate(frontier).ok()?;
+            self.log = Some(log);
         }
         self.log.as_mut()
     }
@@ -484,7 +471,6 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
     async fn run<W: TurnWriter>(&mut self, writer: &mut W) {
         let now = Instant::now();
         if let Some(mark) = self.quiet.as_ref()
-            && self.activated
             && self.log.is_some()
             && mark.holds_fast(writer.ledger(), now)
         {
@@ -673,9 +659,6 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
         let resumed = admitter
             .resume_pending(log, |serial| latest.get(&serial).copied())
             .await;
-        let sidecar =
-            |result: &Result<_, AdoptError>| matches!(result, Err(AdoptError::Sidecar(_)));
-        let mut torn = resumed.iter().any(|(_, result)| sidecar(result));
         let accepted = |result: &Result<_, AdoptError>| {
             matches!(
                 result,
@@ -683,7 +666,10 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             )
         };
         if resumed.iter().any(|(_, result)| !accepted(result)) {
-            if torn {
+            if resumed
+                .iter()
+                .any(|(_, result)| matches!(result, Err(AdoptError::Sidecar(_))))
+            {
                 self.log = None;
             }
             return None;
@@ -695,9 +681,8 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             };
             let adopted = admitter.adopt_uncertain(log, &original).await;
             admitted = true;
-            torn |= sidecar(&adopted);
             if !accepted(&adopted) {
-                if torn {
+                if matches!(adopted, Err(AdoptError::Sidecar(_))) {
                     self.log = None;
                 }
                 return None;
@@ -710,11 +695,6 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             admitted,
             unresolved,
         })
-    }
-
-    async fn receipt_overlay(&mut self) -> ReceiptOverlay {
-        let (pool, sender) = (&self.runner.pool, self.runner.sender_id);
-        ReceiptOverlay::load(pool, self.channel, sender).await
     }
 
     async fn original_gate(&mut self, serial: u64, record: PieceRecord) -> OriginalGate {
@@ -786,37 +766,15 @@ where
     }
 
     fn receipts(&mut self) -> Turned<'_, ReceiptOverlay> {
-        Box::pin(self.receipt_overlay())
+        Box::pin(ReceiptOverlay::load(
+            &self.runner.pool,
+            self.channel,
+            self.runner.sender_id,
+        ))
     }
 
     fn wake(&mut self) {
         self.quiet = None;
         self.strikes = 0;
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Runner {
-    pub fn probes_mut(&mut self) -> &mut BTreeMap<PieceKey, (EvidenceScope, ProbeSession)> {
-        &mut self.probes
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
-    pub fn runner_mut(&mut self) -> &mut Runner {
-        &mut self.runner
-    }
-
-    pub fn sidecar_mut(&mut self) -> &mut PathBuf {
-        &mut self.sidecar
-    }
-
-    pub fn log_slot(&mut self) -> &mut Option<ProvenanceLog> {
-        &mut self.log
-    }
-
-    pub fn fail_log_after(&mut self, frontier: u64, cut: Option<usize>) {
-        self.log(frontier).expect("sidecar opens").fail_after = cut;
     }
 }

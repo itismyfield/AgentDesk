@@ -1,7 +1,16 @@
+use std::fs;
 use std::io::ErrorKind;
 
 use super::*;
 use crate::services::tui_o::store::fault::{self, Step};
+
+#[test]
+fn an_end_written_before_the_rename_still_reads() {
+    let raw = r#""herdr_clear""#;
+    let basis: EndBasis = serde_json::from_str(raw).unwrap();
+    assert_eq!(basis, EndBasis::HostedClear);
+    assert_eq!(serde_json::to_string(&basis).unwrap(), raw);
+}
 
 fn context(channel: u64) -> BindingContext {
     BindingContext {
@@ -138,7 +147,7 @@ fn successor(end: &CodexEnd) -> SuccessorSeal {
 fn codex_child_clear_seals_only_a_successor_under_the_same_parent() {
     let root = tempfile::tempdir().unwrap();
     let mut end = record(7, 1);
-    end.basis = EndBasis::HerdrClear;
+    end.basis = EndBasis::HostedClear;
     end.context.source_policy = Some("codex_thread_writer:8".into());
     append(root.path(), &end).unwrap();
     let next = successor(&end);

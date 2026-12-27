@@ -1,28 +1,16 @@
 use super::*;
 
-pub(super) trait TailClock {
-    fn sleep(&self, duration: Duration);
-}
-
-pub(super) struct SystemTailClock;
-
-impl TailClock for SystemTailClock {
-    fn sleep(&self, duration: Duration) {
-        std::thread::sleep(duration);
-    }
-}
-
 pub(super) fn tail_with_clock<L: Into<HostLiveness>>(
     (rollout_path, start_offset, initial_session_id): (&Path, u64, Option<String>),
     sender: &Sender<StreamMessage>,
     cancel_token: Option<Arc<CancelToken>>,
     mut is_alive: impl FnMut() -> L,
     mut on_user_message: Option<UserMessageSink>,
-    clock: &impl TailClock,
+    sleep: impl Fn(Duration),
 ) -> Result<ReadOutputResult, String> {
     let (token, logical) = cancel_token
         .and_then(|token| {
-            let logical = crate::services::provider::herdr_provider_terminal_only(Some(&token))?;
+            let logical = crate::services::provider::hosted_provider_terminal_only(Some(&token))?;
             Some((token, logical))
         })
         .ok_or("Codex rollout tail refused: the turn holds no stop state")?;
@@ -45,8 +33,10 @@ pub(super) fn tail_with_clock<L: Into<HostLiveness>>(
     let mut partial_line = Vec::new();
     let mut buf = [0u8; 8192];
     let turn = (seek_offset, token.turn_nonce(), logical.as_str());
-    let sender = RelaySuppressionSender::new(sender, Some(&token));
-    let accept = parser::RecordAcceptance::new(&token);
+    let sender = RelaySuppressionSender {
+        inner: sender,
+        token: &token,
+    };
 
     let mut death = ConfirmedDeadPane::default();
     loop {
@@ -59,16 +49,14 @@ pub(super) fn tail_with_clock<L: Into<HostLiveness>>(
         let read = state.terminal_error.is_none().then(|| file.read(&mut buf));
         match read {
             None | Some(Ok(0)) => {
-                let mut pane_is_alive =
-                    || !death.observe(is_alive().into(), Some((&file, current_offset)));
-                if let Some(ended) = parser::herdr_eof(
+                let mut pane_is_alive = || !death.observe(is_alive().into(), &file, current_offset);
+                if let Some(ended) = parser::hosted_eof(
                     &sender,
                     (&mut state, &mut partial_line),
                     rollout_path,
                     turn,
-                    &accept,
                     &mut pane_is_alive,
-                    || clock.sleep(Duration::from_millis(100)),
+                    || sleep(Duration::from_millis(100)),
                 ) {
                     return Ok(ended);
                 }
@@ -80,7 +68,7 @@ pub(super) fn tail_with_clock<L: Into<HostLiveness>>(
                 current_offset += n as u64;
                 partial_line.extend_from_slice(&buf[..n]);
                 while let Some(pos) = partial_line.iter().position(|byte| *byte == b'\n') {
-                    if accept.accept_next_record(&state) == parser::NextRecord::StopBefore {
+                    if !state.accept_next_record(&token) {
                         break;
                     }
                     let line: Vec<u8> = partial_line.drain(..=pos).collect();
@@ -94,8 +82,7 @@ pub(super) fn tail_with_clock<L: Into<HostLiveness>>(
                     {
                         observe(&text);
                     }
-                    state.record(line.len());
-                    process_rollout_line_bytes(&line, &sender, &mut state);
+                    process_rollout_line_bytes(&line, Some(&sender), &mut state);
                 }
             }
             Some(Err(error)) => {

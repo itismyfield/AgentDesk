@@ -5,25 +5,11 @@
 
 import type { ComponentPropsWithRef, ElementType, ReactNode } from "react";
 
-/*
- * Card – a single self-contained file, clean style.
- * The white card every screen is built from: a 0.5px hairline and a soft drop, a header with title, quiet line and an
- * action, the content and a footer. It can be a whole click target (a link or button in its title covers the card)
- * and show that it is selected with a gray fill.
- * The styles are injected below, so no extra files are needed.
- */
-
 type CardElement = "div" | "section" | "article" | "li";
 
 export type CardProps = ComponentPropsWithRef<"div"> & {
-  /** The element it renders as – section or article for a landmark-like card, li inside a list of cards */
   as?: CardElement;
-  /**
-   * The whole card is a click target: it lifts on hover, and a link or button in its title (CardHeader's title)
-   * covers the card – other buttons inside stay clickable on their own
-   */
   interactive?: boolean;
-  /** Shown as picked: a gray fill and a firmer edge. Put aria-pressed or aria-current on the title's button or link */
   selected?: boolean;
 };
 
@@ -31,7 +17,6 @@ export function Card({ as = "div", interactive, selected, className, children, .
   const Tag = (["div", "section", "article", "li"].includes(as) ? as : "div") as ElementType;
   return (
     <>
-      {/* React 19 hoists this into <head> once, no matter how many cards render */}
       <style href="ui-card-clean" precedence="default">
         {css}
       </style>
@@ -48,15 +33,10 @@ export function Card({ as = "div", interactive, selected, className, children, .
 }
 
 export type CardHeaderProps = Omit<ComponentPropsWithRef<"div">, "title"> & {
-  /** The title – text, or a link / button that makes the whole card clickable when the Card is interactive */
   title?: ReactNode;
-  /** A quiet line or two under the title */
   description?: ReactNode;
-  /** Something small at the start: an icon, a logo, an agent's mark */
   icon?: ReactNode;
-  /** Something at the end of the title line: an icon button, a menu, a badge */
   action?: ReactNode;
-  /** The title's element – h3 by default; pick the level that fits the page's outline */
   titleAs?: "h2" | "h3" | "h4" | "p";
 };
 
@@ -84,16 +64,12 @@ export function CardContent({ className, ...rest }: CardContentProps) {
 
 export type CardFooterProps = ComponentPropsWithRef<"div">;
 
-/** A row at the bottom: a status or meta on the start, buttons on the end (give the first button margin-inline-start: auto) */
 export function CardFooter({ className, ...rest }: CardFooterProps) {
   return <div className={["aui-card-clean__foot", className].filter(Boolean).join(" ")} {...rest} />;
 }
 
-/* ---------- Styles ---------- */
-
 const css = /* css */ `
 @layer kit {
-/* Colors as variables – override them on .aui-card-clean (see Theming in the docs) */
 .aui-card-clean {
   --ui-crdc-surface: var(--aui-surface, #ffffff);
   --ui-crdc-strong: var(--aui-ink, #000000);
@@ -129,25 +105,19 @@ const css = /* css */ `
 }
 .aui-card-clean *, .aui-card-clean *::before, .aui-card-clean *::after { box-sizing: border-box; }
 
-/* ----- Header: icon · title and quiet line · action ----- */
 .aui-card-clean__head { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
 .aui-card-clean__icon { display: flex; flex: none; align-items: center; justify-content: center; min-width: 20px; min-height: 20px; color: var(--ui-crdc-muted); }
-/* A larger icon tile sits beside both lines; a 16px icon on the title's line */
 .aui-card-clean__icon > svg { display: block; width: 16px; height: 16px; }
 .aui-card-clean__titles { display: grid; flex: 1; gap: 2px; min-width: 0; }
 .aui-card-clean__title { margin: 0; font-size: 13px; line-height: 20px; font-weight: 500; letter-spacing: 0; color: var(--ui-crdc-strong); overflow-wrap: anywhere; }
 .aui-card-clean__desc { margin: 0; font-size: 13px; line-height: 20px; color: var(--ui-crdc-muted); overflow-wrap: anywhere; }
-/* The action sits on the title's line, centred on it – a 28px button reaches 4px above and below */
 .aui-card-clean__action { display: flex; flex: none; align-items: center; gap: 4px; height: 20px; }
 
-/* ----- Content and footer ----- */
 .aui-card-clean__body { min-width: 0; overflow-wrap: anywhere; }
 .aui-card-clean__foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; min-height: 28px; font-size: 12px; line-height: 16px; color: var(--ui-crdc-muted); }
 
-/* ----- Interactive: the whole card is a click target ----- */
 .aui-card-clean[data-interactive] { cursor: pointer; }
 .aui-card-clean[data-interactive]:hover { box-shadow: var(--ui-crdc-shadow-hover); }
-/* The title's link or button reads like the title and stretches over the whole card */
 .aui-card-clean[data-interactive] .aui-card-clean__title :is(a, button) {
   margin: 0;
   padding: 0;
@@ -167,36 +137,30 @@ const css = /* css */ `
   z-index: 0;
   border-radius: var(--ui-crdc-radius);
 }
-/* Other controls in the card stay clickable above the stretched title */
 .aui-card-clean[data-interactive] :is(a, button, input, select, textarea, label, summary, [tabindex]):not(.aui-card-clean__title *) {
   position: relative;
   z-index: 1;
 }
-/* The ring goes around the whole card, not the title text */
 .aui-card-clean[data-interactive] .aui-card-clean__title :is(a, button):focus-visible { outline: none; }
 .aui-card-clean[data-interactive] .aui-card-clean__title :is(a, button):focus-visible::after {
   outline: 2px solid var(--ui-crdc-focus);
   outline-offset: 2px;
 }
 
-/* ----- Selected: a gray fill and a firmer edge, no colored ring ----- */
 .aui-card-clean[data-selected] { background: var(--ui-crdc-selected); box-shadow: var(--ui-crdc-shadow-selected); }
 .aui-card-clean[data-selected][data-interactive]:hover { box-shadow: var(--ui-crdc-shadow-selected); }
 
-/* Touch screens: no hover lift that sticks after a tap */
 @media (hover: none) {
   .aui-card-clean[data-interactive]:hover:not([data-selected]) { box-shadow: var(--ui-crdc-shadow); }
 }
 @media (prefers-reduced-motion: reduce) {
   .aui-card-clean { transition: none; }
 }
-/* Windows high contrast: shadows are dropped – a border keeps the card's edge */
 @media (forced-colors: active) {
   .aui-card-clean { border: 1px solid CanvasText; }
   .aui-card-clean[data-selected] { border: 2px solid Highlight; }
 }
 
-/* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */
 :where(.dark, [data-theme="dark"]) .aui-card-clean {
   --ui-crdc-surface: var(--aui-surface, #1b1b1e);
   --ui-crdc-strong: var(--aui-ink, #ffffff);
@@ -209,7 +173,6 @@ const css = /* css */ `
   --ui-crdc-focus: var(--aui-focus, rgba(77, 141, 255, 0.8));
 }
 
-/* Kit: keep the component inside its slot and grow touch targets. */
 .aui-card-clean { max-width: 100%; min-width: 0; }
 @media (pointer: coarse) {
   .aui-card-clean:where(button, a[href], input, select, textarea, [role="button"], [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="checkbox"], [role="radio"], [role="switch"], [role="slider"], [role="link"], [role="treeitem"]),

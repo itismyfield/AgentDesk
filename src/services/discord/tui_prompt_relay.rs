@@ -11,7 +11,7 @@ use super::SharedData;
 use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::hook_server::subscribe_hook_events;
-use crate::services::tui_prompt_dedupe::{ObservedTuiPrompt, hosted_source};
+use crate::services::tui_prompt_dedupe::{ObservedTuiPrompt, hosted_source as adoption};
 use tracing::Instrument;
 
 use self::injected_prompt_policy::{
@@ -45,7 +45,7 @@ mod idle_transcript_scan;
 pub(in crate::services::discord) mod rehydration;
 
 #[cfg(unix)]
-pub(in crate::services::discord) mod herdr_source;
+pub(in crate::services::discord) mod hosted_source;
 #[cfg(unix)]
 mod launch_script;
 #[cfg(unix)]
@@ -117,7 +117,7 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
     let _unowned_native_turn = synthetic_start_wiring::UnownedNativeTurnGuard(&prompt);
     let relay_prompt_decision = relay_observed_prompt_injected_prompt_decision(&prompt.prompt);
     let candidate = owner_channel_for_prompt(&prompt);
-    let Some(channel_id) = hosted_source::adoption_channel(shared, &prompt, candidate).await else {
+    let Some(channel_id) = adoption::adoption_channel(shared, &prompt, candidate).await else {
         return;
     };
     if prompt.steer_echo {
@@ -244,10 +244,8 @@ fn slash_command_control_turn_is_first_sighting(tmux_session_name: &str, kind: &
     guard.retain(|_, posted_at| {
         now.duration_since(*posted_at) < SLASH_COMMAND_CONTROL_DEDUPE_WINDOW
     });
-    if let Some(posted_at) = guard.get(&key) {
-        if now.duration_since(*posted_at) < SLASH_COMMAND_CONTROL_DEDUPE_WINDOW {
-            return false;
-        }
+    if guard.contains_key(&key) {
+        return false;
     }
     guard.insert(key, now);
     true

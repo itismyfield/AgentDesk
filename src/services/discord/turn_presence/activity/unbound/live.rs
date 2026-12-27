@@ -49,6 +49,13 @@ pub fn local_trace(name: &str) -> LocalTrace {
     };
     let marker = match session_host::read_host_kind_marker(name) {
         HostKindMarker::Unrecognized(raw) if raw.trim() == "tmux" => HostKindMarker::Absent,
+        stored if stored.is_retired() => {
+            return LocalTrace {
+                marker: HostKindMarker::Absent,
+                runtime: runtime
+                    .map(|kind| kind.filter(|r| *r == RuntimeHandoffKind::LegacyTmuxWrapper)),
+            };
+        }
         stored => stored,
     };
     LocalTrace { marker, runtime }
@@ -150,33 +157,14 @@ impl Files {
         })
     }
     pub fn same(&self, other: &Self) -> bool {
-        self.context_changed(other).is_none()
-    }
-
-    fn context_changed(&self, other: &Self) -> Option<&'static str> {
-        let checks = [
-            (
-                Arc::ptr_eq(&self.fallback, &other.fallback) || self.fallback == other.fallback,
-                "fallback",
-            ),
-            (self.bindings == other.bindings, "binding.events"),
-            (self.metadata == other.metadata, "binding.metadata"),
-            (self.candidates == other.candidates, "candidates"),
-            (
-                self.pristine_child == other.pristine_child,
-                "child.prelaunch",
-            ),
-            (self.seq == other.seq, "binding.seq"),
-            (self.traces == other.traces, "local_trace"),
-            (self.recovered == other.recovered, "recovered"),
-        ];
-        checks
-            .into_iter()
-            .find_map(|(same, field)| (!same).then_some(field))
-    }
-
-    fn binding_only(&self) -> bool {
-        self.only_bindings(false)
+        (Arc::ptr_eq(&self.fallback, &other.fallback) || self.fallback == other.fallback)
+            && self.bindings == other.bindings
+            && self.metadata == other.metadata
+            && self.candidates == other.candidates
+            && self.pristine_child == other.pristine_child
+            && self.seq == other.seq
+            && self.traces == other.traces
+            && self.recovered == other.recovered
     }
 
     fn only_bindings(&self, allow_empty: bool) -> bool {
@@ -242,25 +230,11 @@ impl CoreExecutionBasis {
             cleared: session.is_some_and(|s| s.cleared),
         }
     }
-    fn changed(&self, other: &Self) -> Option<&'static str> {
-        if self.present != other.present {
-            Some("core.present")
-        } else if self.channel_name != other.channel_name {
-            Some("core.channel_name")
-        } else if self.session_id != other.session_id {
-            Some("core.session_id")
-        } else if self.cleared != other.cleared {
-            Some("core.cleared")
-        } else {
-            None
-        }
-    }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MemoryCheck {
     Publication,
     Collected,
-    IdlePoll,
 }
 
 #[derive(Clone)]
@@ -276,7 +250,6 @@ pub struct Snapshot {
     policy_host: PolicyHost,
     ended_at: Option<ChannelEndpoint>,
     nameless_session_free: bool,
-    pane_may_run: Option<bool>,
     pub files: Files,
     pub exact: HostedLookup,
     pub canonical: HostedLookup,
@@ -286,33 +259,6 @@ pub struct Snapshot {
     db_digest: Option<publication::UnboundDbDigest>,
     ports: Arc<LivePorts>,
 }
-#[cfg(unix)]
-async fn unrecorded_pane(provider: &ProviderKind, channel: u64) -> bool {
-    use crate::services::tui_prompt_dedupe::binding_context::{
-        BindingContext, context_of_env_path, execution_context,
-    };
-    use session_host::autostart::presence::{HostOs, Presence, classify};
-    let provider = provider.clone();
-    let named = provider.clone();
-    let ours = move |context: BindingContext| {
-        context.provider == named.as_str() && context.channel_id == Some(channel)
-    };
-    let owner = ours.clone();
-    session_host::unrecorded_launch_may_run(
-        move |nonce| execution_context(provider.as_str(), nonce).is_ok_and(&owner),
-        move |context| {
-            context_of_env_path(context).map_or(true, |context| context.is_some_and(&ours))
-        },
-        |socket| matches!(classify(socket, &HostOs), Presence::Absent(_)),
-    )
-    .await
-    .unwrap_or(false)
-}
-#[cfg(not(unix))]
-async fn unrecorded_pane(_: &ProviderKind, _: u64) -> bool {
-    false
-}
-#[cfg(unix)]
 async fn ended_elsewhere(
     canonical: &HostedLookup,
     endpoint: &ChannelEndpoint,
@@ -327,10 +273,6 @@ async fn ended_elsewhere(
     (moved && session_host::registry::retired_ended(record).await)
         .then(|| session_host::adopted::endpoint(record))
         .flatten()
-}
-#[cfg(not(unix))]
-async fn ended_elsewhere(_: &HostedLookup, _: &ChannelEndpoint) -> Option<ChannelEndpoint> {
-    None
 }
 impl Snapshot {
     pub async fn collect(
@@ -367,7 +309,7 @@ impl Snapshot {
         let effective = files.effective_registration(channel, registration);
         let pool = shared.pg_pool.as_ref().ok_or("database unavailable")?;
         let channel_text = channel.to_string();
-        let key = herdr_bound::canonical_key(shared, provider, &channel_text);
+        let key = hosted_bound::canonical_key(shared, provider, &channel_text);
         let canonical = load_hosted_execution_pg(pool, key).await;
         let nameless_session_free = files
             .candidates
@@ -382,14 +324,6 @@ impl Snapshot {
             )
             .await
             .is_ok_and(|saved| !saved);
-        let hosted_trace = |trace: &LocalTrace| trace.marker.names_a_session_host();
-        let rowless = matches!(canonical, HostedLookup::Missing)
-            && files.pristine_child.is_none()
-            && (nameless_session_free || files.traces.values().any(hosted_trace));
-        let pane_may_run = match rowless {
-            true => Some(unrecorded_pane(provider, channel.get()).await),
-            false => None,
-        };
         let recoverable = files.nameless_canonical_recoverable(&config, effective);
         let endpoint = registered_endpoint(&policy_host, effective).ok().flatten();
         let ended_at = match endpoint {
@@ -464,7 +398,6 @@ impl Snapshot {
             policy_host,
             ended_at,
             nameless_session_free,
-            pane_may_run,
             files,
             exact,
             canonical,
@@ -527,14 +460,13 @@ impl Snapshot {
             && self.policy_host == other.policy_host
             && self.ended_at == other.ended_at
             && self.nameless_session_free == other.nameless_session_free
-            && self.pane_may_run == other.pane_may_run
             && (!self.nameless_session_free || self.core_basis == other.core_basis)
             && self.files.same(&other.files)
             && self.exact == other.exact
             && self.canonical == other.canonical
             && self.canonical_target == other.canonical_target
             && match (&self.ownership, &other.ownership) {
-                (Some(old), Some(new)) => old.changed_field(new).is_none(),
+                (Some(old), Some(new)) => old.same(new),
                 (None, None) => true,
                 _ => false,
             }
@@ -564,62 +496,60 @@ impl Snapshot {
     fn policy_current(&self) -> bool {
         self.policy_host == thread_host::parent_policy(self.channel.get())
     }
-    fn memory_current(&self, check: MemoryCheck) -> Result<(), &'static str> {
-        let shared = self.shared.upgrade().ok_or("runtime")?;
+    fn memory_current(&self, check: MemoryCheck) -> bool {
+        let Some(shared) = self.shared.upgrade() else {
+            return false;
+        };
         if let HostedLookup::Found(row) = &self.canonical
             && matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
             && let Some(route) = session_host::thread_host::reattach_route(self.channel.get())
-            && herdr_bound::admitted_at(&shared, &self.provider, self.channel, row, &route.endpoint)
-                .is_some()
+            && hosted_bound::admitted_at(
+                &shared,
+                &self.provider,
+                self.channel,
+                row,
+                &route.endpoint,
+            )
+            .is_some()
         {
-            return Err("herdr_admitted");
+            return false;
         }
         if crate::config::runtime_root() != self.runtime_root {
-            return Err("runtime_root");
+            return false;
         }
-        let core = shared.core.try_lock().map_err(|_| "core_busy")?;
+        let Ok(core) = shared.core.try_lock() else {
+            return false;
+        };
         let session = core.sessions.get(&self.channel);
         if check == MemoryCheck::Publication && !self.nameless_session_free {
             if session.and_then(|s| s.channel_name.as_ref()) != self.basis.as_ref() {
-                return Err("core.channel_name");
+                return false;
             }
-        } else if let Some(field) = self
-            .core_basis
-            .changed(&CoreExecutionBasis::from_session(session))
-        {
-            return Err(field);
+        } else if self.core_basis != CoreExecutionBasis::from_session(session) {
+            return false;
         }
         drop(core);
         if !crate::config_live_reload::current()
             .is_some_and(|config| Arc::ptr_eq(&config, &self.config))
+            || *self.files.seq_watch.borrow() != self.files.seq
         {
-            return Err("config");
+            return false;
         }
-        if *self.files.seq_watch.borrow() != self.files.seq {
-            return Err("binding.seq");
-        }
-        let owners = self.ownership.as_ref().ok_or("owner.membership")?;
+        let Some(owners) = &self.ownership else {
+            return false;
+        };
+        let current = owners.with_current(|| ());
         match check {
-            MemoryCheck::IdlePoll => owners.poll_current(),
-            MemoryCheck::Collected => owners.with_current(|| ()),
-            MemoryCheck::Publication => {
-                return owners
-                    .with_current(|| ())
-                    .map_err(ownership::rejected)
-                    .map_err(|_| "memory");
-            }
-        }?;
-        if let Some(field) = owners.files_changed_field() {
-            return Err(field);
+            MemoryCheck::Collected => current.is_ok() && owners.files_current(),
+            MemoryCheck::Publication => current.map_err(ownership::rejected).is_ok(),
         }
-        Ok(())
     }
     async fn revalidate(&self) -> bool {
         use tracing::Instrument as _;
         let Some(shared) = self.shared.upgrade() else {
             return false;
         };
-        if self.memory_current(MemoryCheck::Publication).is_err() {
+        if !self.memory_current(MemoryCheck::Publication) {
             return false;
         }
         let Ok((before, next)) =
@@ -636,7 +566,7 @@ impl Snapshot {
             && self
                 .publication_files()
                 .is_some_and(|files| self.files.same(&files))
-            && self.memory_current(MemoryCheck::Publication).is_ok()
+            && self.memory_current(MemoryCheck::Publication)
     }
 
     fn publication_files(&self) -> Option<Files> {
@@ -655,8 +585,8 @@ impl Snapshot {
         Some(files)
     }
 
-    fn local_inputs_current(&self, check: MemoryCheck) -> bool {
-        self.memory_current(check).is_ok()
+    fn local_inputs_current(&self) -> bool {
+        self.memory_current(MemoryCheck::Collected)
             && self
                 .publication_files()
                 .is_some_and(|files| self.files.same(&files))
@@ -719,11 +649,11 @@ pub struct Stamp {
 
 pub struct Quiet {
     wake: Option<Subscription>,
-    herdr: Mutex<HashMap<u64, HerdrStamp>>,
+    hosted: Mutex<HashMap<u64, HostedStamp>>,
     entries: Mutex<HashMap<u64, QuietStamp>>,
 }
 
-struct HerdrStamp {
+struct HostedStamp {
     at: Instant,
     generation: u64,
     found: HostedObservation,
@@ -738,16 +668,16 @@ struct QuietStamp {
 }
 
 impl Quiet {
-    pub(in crate::services::discord::turn_presence::activity) async fn admitted_herdr(
+    pub(in crate::services::discord::turn_presence::activity) async fn admitted_hosted(
         &self,
         shared: &SharedData,
         provider: &ProviderKind,
         channel: ChannelId,
         now: Instant,
-    ) -> Option<herdr_bound::Admitted> {
+    ) -> Option<hosted_bound::Admitted> {
         let id = channel.get();
         let pool = shared.pg_pool.as_ref()?;
-        let old = lock(&self.herdr).remove(&id);
+        let old = lock(&self.hosted).remove(&id);
         if let Some(mut stamp) = old
             && let Some(wake) = &self.wake
         {
@@ -759,31 +689,31 @@ impl Quiet {
             };
             if let Some((at, generation)) = sample
                 && let Some(record) =
-                    herdr_bound::admitted_on(shared, provider, channel, &stamp.found, &stamp.route)
+                    hosted_bound::admitted_on(shared, provider, channel, &stamp.found, &stamp.route)
             {
-                let admitted = herdr_bound::Admitted {
+                let admitted = hosted_bound::Admitted {
                     record: Box::new(record.clone()),
                     route: stamp.route.clone(),
                 };
                 (stamp.at, stamp.generation) = (at, generation);
-                lock(&self.herdr).insert(id, stamp);
+                lock(&self.hosted).insert(id, stamp);
                 return Some(admitted);
             }
         }
         let generation = self.generation();
-        let (admitted, found) = herdr_bound::read_admitted(shared, provider, channel).await?;
+        let (admitted, found) = hosted_bound::read_admitted(shared, provider, channel).await?;
         let keys = vec![channel.to_string()];
         if let Ok(index) = publication::query_index(pool, Some(&keys)).await
             && generation == self.generation()
         {
-            let stamp = HerdrStamp {
+            let stamp = HostedStamp {
                 at: now,
                 generation,
                 found,
                 route: admitted.route.clone(),
                 digest: (keys, index),
             };
-            lock(&self.herdr).insert(id, stamp);
+            lock(&self.hosted).insert(id, stamp);
         }
         Some(admitted)
     }
@@ -791,7 +721,7 @@ impl Quiet {
     pub(in crate::services::discord::turn_presence) fn new(pool: Option<&sqlx::PgPool>) -> Self {
         Self {
             wake: pool.map(|pool| pg_wakeup::subscribe(pool, Topic::PresenceUnbound)),
-            herdr: Mutex::default(),
+            hosted: Mutex::default(),
             entries: Mutex::default(),
         }
     }
@@ -811,7 +741,7 @@ impl Quiet {
         let due = lock(&self.entries)
             .values()
             .map(|entry| entry.read_at + FALLBACK)
-            .chain(lock(&self.herdr).values().map(|entry| entry.at + FALLBACK))
+            .chain(lock(&self.hosted).values().map(|entry| entry.at + FALLBACK))
             .min();
         if let (Some(wake), Some(due)) = (&mut wake, due) {
             let deadline = if due > now { due.min(next) } else { next };
@@ -859,15 +789,12 @@ impl Quiet {
         }
         let stamp = entry.stamp.clone();
         let local = tokio::task::spawn_blocking(move || stamp.local_poll_unchanged());
-        let snapshot = entry.stamp.snapshot.as_deref();
-        let Some(snapshot) = snapshot.filter(|snapshot| snapshot.policy_current()) else {
-            return false;
-        };
-        if !local.await.unwrap_or(false) {
-            return false;
-        }
-        if let Some(may_run) = snapshot.pane_may_run
-            && may_run != unrecorded_pane(&snapshot.provider, channel).await
+        if !entry
+            .stamp
+            .snapshot
+            .as_deref()
+            .is_some_and(Snapshot::policy_current)
+            || !local.await.unwrap_or(false)
         {
             return false;
         }

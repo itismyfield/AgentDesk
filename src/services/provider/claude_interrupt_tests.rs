@@ -68,7 +68,7 @@ fn successful_operation_commits_before_returning() {
     assert!(!token.release_claude_interrupt_claim());
 }
 
-fn herdr_owner(
+fn hosted_owner(
     channel: &str,
     logical: &str,
 ) -> crate::db::dispatched_sessions::hosted_execution::HostedOwner {
@@ -83,17 +83,19 @@ fn herdr_owner(
 }
 
 #[test]
-fn a_herdr_stop_state_is_prepared_again_only_by_its_owner() {
+fn a_hosted_stop_state_is_prepared_again_only_by_its_owner() {
     let logical = format!("AgentDesk-codex-prepare-owner-{}", std::process::id());
     let token = CancelToken::new();
-    let state = token.try_prepare_herdr_interrupt(ProviderKind::Codex, &herdr_owner("1", &logical));
+    let state =
+        token.try_prepare_hosted_interrupt(ProviderKind::Codex, &hosted_owner("1", &logical));
     let state = state.expect("a fresh token takes its state");
-    let again = token.try_prepare_herdr_interrupt(ProviderKind::Codex, &herdr_owner("1", &logical));
+    let again =
+        token.try_prepare_hosted_interrupt(ProviderKind::Codex, &hosted_owner("1", &logical));
     assert!(again.is_some_and(|again| Arc::ptr_eq(&again, &state)));
-    let other = herdr_owner("2", "AgentDesk-codex-prepare-owner-other");
+    let other = hosted_owner("2", "AgentDesk-codex-prepare-owner-other");
     assert!(
         token
-            .try_prepare_herdr_interrupt(ProviderKind::Codex, &other)
+            .try_prepare_hosted_interrupt(ProviderKind::Codex, &other)
             .is_none()
     );
     assert_eq!(token.tmux_session_name().as_deref(), Some(logical.as_str()));
@@ -101,8 +103,8 @@ fn a_herdr_stop_state_is_prepared_again_only_by_its_owner() {
 
 #[cfg(unix)]
 #[test]
-fn a_stop_and_a_herdr_prepare_are_ordered_by_the_slot() {
-    let owner = herdr_owner("1", "AgentDesk-codex-stop-order");
+fn a_stop_and_a_hosted_prepare_are_ordered_by_the_slot() {
+    let owner = hosted_owner("1", "AgentDesk-codex-stop-order");
     let reason = || "mailbox_cancel_active_turn".to_string();
     let first = Arc::new(CancelToken::new());
     let decided = StopCancel::decide(Some(first.clone()), reason());
@@ -110,19 +112,19 @@ fn a_stop_and_a_herdr_prepare_are_ordered_by_the_slot() {
     assert!(first.cancelled.load(Ordering::SeqCst));
     assert!(
         first
-            .try_prepare_herdr_interrupt(ProviderKind::Codex, &owner)
+            .try_prepare_hosted_interrupt(ProviderKind::Codex, &owner)
             .is_none()
     );
-    assert!(first.herdr_interrupt_state().is_none());
+    assert!(first.hosted_interrupt_state().is_none());
     assert!(
         first.tmux_session_name().is_none(),
         "a refused prepare binds nothing"
     );
 
     let prepared = Arc::new(CancelToken::new());
-    prepared.prepare_herdr_interrupt(ProviderKind::Codex, &owner);
+    prepared.prepare_hosted_interrupt(ProviderKind::Codex, &owner);
     let decided = StopCancel::decide(Some(prepared.clone()), reason());
-    assert!(matches!(decided, StopCancel::Herdr(_)));
+    assert!(matches!(decided, StopCancel::Hosted(_)));
     assert!(!prepared.cancelled.load(Ordering::SeqCst));
     assert!(prepared.cancel_source().is_none());
 
@@ -136,10 +138,10 @@ fn a_stop_and_a_herdr_prepare_are_ordered_by_the_slot() {
     ));
 
     let unsettled = Arc::new(CancelToken::new());
-    unsettled.prepare_herdr_interrupt(ProviderKind::Codex, &owner);
-    HERDR_SETTLEMENT_OVERRIDE.set(false);
+    unsettled.prepare_hosted_interrupt(ProviderKind::Codex, &owner);
+    HOSTED_SETTLEMENT_OVERRIDE.set(false);
     let decided = StopCancel::decide(Some(unsettled.clone()), reason());
-    HERDR_SETTLEMENT_OVERRIDE.set(true);
+    HOSTED_SETTLEMENT_OVERRIDE.set(true);
     assert!(
         matches!(decided, StopCancel::Published(_)),
         "without settlement it cancels"
@@ -157,11 +159,11 @@ fn p2b_decide_holds_slot_lock_until_publish() {
     impl Drop for HookReset {
         fn drop(&mut self) {
             DECIDE_HOOK.with(|hook| hook.borrow_mut().take());
-            HERDR_SETTLEMENT_OVERRIDE.set(true);
+            HOSTED_SETTLEMENT_OVERRIDE.set(true);
         }
     }
     let _reset = HookReset;
-    let owner = herdr_owner("1", "AgentDesk-codex-stop-lock-window");
+    let owner = hosted_owner("1", "AgentDesk-codex-stop-lock-window");
     let reason = || "mailbox_cancel_active_turn".to_string();
 
     let token = Arc::new(CancelToken::new());
@@ -182,7 +184,7 @@ fn p2b_decide_holds_slot_lock_until_publish() {
                 let done_tx = done_tx.clone();
                 std::thread::spawn(move || {
                     started_tx.send(()).unwrap();
-                    let prepared = racer.try_prepare_herdr_interrupt(ProviderKind::Codex, &owner);
+                    let prepared = racer.try_prepare_hosted_interrupt(ProviderKind::Codex, &owner);
                     done_tx.send(prepared.is_some()).unwrap();
                 });
                 started_rx
@@ -194,7 +196,7 @@ fn p2b_decide_holds_slot_lock_until_publish() {
                     "the racing prepare is not past the slot while the stop holds it: {raced:?}"
                 );
                 assert!(
-                    token.herdr_interrupt.try_lock().is_err(),
+                    token.hosted_interrupt.try_lock().is_err(),
                     "the stop holds the slot between its judgement and its publish"
                 );
                 assert!(!token.cancelled.load(Ordering::SeqCst));
@@ -216,13 +218,13 @@ fn p2b_decide_holds_slot_lock_until_publish() {
         "the prepare sees the published cancel and takes nothing"
     );
     assert!(token.cancelled.load(Ordering::SeqCst));
-    assert!(token.herdr_interrupt_state().is_none());
+    assert!(token.hosted_interrupt_state().is_none());
     assert!(
         token.tmux_session_name().is_none(),
         "a refused prepare binds nothing"
     );
 
-    HERDR_SETTLEMENT_OVERRIDE.set(false);
+    HOSTED_SETTLEMENT_OVERRIDE.set(false);
     let unsettled = Arc::new(CancelToken::new());
     let unsettled_runs = Arc::new(AtomicUsize::new(0));
     {
@@ -232,7 +234,7 @@ fn p2b_decide_holds_slot_lock_until_publish() {
             *hook.borrow_mut() = Some(Box::new(move || {
                 unsettled_runs.fetch_add(1, Ordering::SeqCst);
                 assert!(
-                    unsettled.herdr_interrupt.try_lock().is_ok(),
+                    unsettled.hosted_interrupt.try_lock().is_ok(),
                     "without settlement the stop takes no slot"
                 );
             }));
@@ -255,11 +257,11 @@ fn p2b_decide_publishes_before_releasing_the_slot() {
     impl Drop for HookReset {
         fn drop(&mut self) {
             PUBLISH_HOOK.with(|hook| hook.borrow_mut().take());
-            HERDR_SETTLEMENT_OVERRIDE.set(true);
+            HOSTED_SETTLEMENT_OVERRIDE.set(true);
         }
     }
     let _reset = HookReset;
-    HERDR_SETTLEMENT_OVERRIDE.set(true);
+    HOSTED_SETTLEMENT_OVERRIDE.set(true);
     let token = Arc::new(CancelToken::new());
     let hook_runs = Arc::new(AtomicUsize::new(0));
     {
@@ -273,7 +275,7 @@ fn p2b_decide_publishes_before_releasing_the_slot() {
                     "the cancel is published"
                 );
                 assert!(
-                    token.herdr_interrupt.try_lock().is_err(),
+                    token.hosted_interrupt.try_lock().is_err(),
                     "the stop holds the slot through its publish"
                 );
             }));
@@ -290,7 +292,7 @@ fn p2b_decide_publishes_before_releasing_the_slot() {
     );
     assert!(matches!(decided, StopCancel::Published(_)));
     assert!(
-        token.herdr_interrupt.try_lock().is_ok(),
+        token.hosted_interrupt.try_lock().is_ok(),
         "the slot is released"
     );
 }

@@ -117,17 +117,33 @@ pub(crate) fn api_child(test: &str) -> bool {
     false
 }
 
+pub(crate) async fn serve_api(
+    registry: Arc<crate::services::discord::health::HealthRegistry>,
+    pool: sqlx::PgPool,
+) -> std::net::SocketAddr {
+    let tx = crate::eventbus::new_broadcast();
+    let buffer = crate::eventbus::spawn_batch_flusher(tx.clone());
+    let api = crate::server::routes::api_router_with_pg(
+        crate::config::Config::default(),
+        tx,
+        buffer,
+        Some(registry),
+        Some(pool),
+    );
+    let app = axum::Router::new().nest("/api", api);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let service = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+    addr
+}
 pub(crate) async fn start_writer_session(
     shared: &crate::services::discord::SharedData,
     turn: &crate::services::discord::turn_finalizer::execution_context::ExecutionContext,
 ) -> String {
     use crate::services::discord::{adk_session, health::HealthRegistry, internal_api};
     let pool = shared.pg_pool.as_ref().unwrap();
-    let api = crate::krx_session_host_tests::herdr_terminate_real_tests::serve_api(
-        Arc::new(HealthRegistry::new()),
-        pool.clone(),
-    )
-    .await;
+    let api = serve_api(Arc::new(HealthRegistry::new()), pool.clone()).await;
     internal_api::init(api.port(), Some(pool.clone()));
     let key = turn.session_key.clone().unwrap();
     adk_session::record_turn_start_origin(
@@ -320,12 +336,11 @@ async fn reports_name_a_kept_host_without_probing_tmux_pg() {
         tmux.take_calls();
         let status = build_status_report(&shared, &provider, channel).await;
         let health = build_health_report(&shared, &provider, channel).await;
-        for report in [&status, &health] {
-            assert!(
-                report.contains("- pane: `unsupported-host`"),
-                "{case:?}: {report}"
-            );
-        }
+        assert!(status.contains("- pane: `확인 불가`"), "{case:?}: {status}");
+        assert!(
+            health.contains("- pane: `unsupported-host`"),
+            "{case:?}: {health}"
+        );
         let probes = tmux.take_calls();
         assert!(probes.is_empty(), "{case:?}: {probes:?}");
     }
@@ -447,7 +462,9 @@ fn assert_refusal_notice(calls: &[String], channel: u64) {
         "{calls:?}"
     );
     assert!(
-        !calls.iter().any(|call| call.contains("herdr turn refused")),
+        !calls
+            .iter()
+            .any(|call| call.contains("session turn refused")),
         "{calls:?}"
     );
 }
@@ -502,7 +519,7 @@ async fn refused_start_keeps(
 #[tokio::test]
 async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    use crate::services::herdr_launch::{force_writer_accepts, o_store_for_test};
+    use crate::services::hosted_launch::{force_writer_accepts, o_store_for_test};
     let test = "services::discord::admin_host_guard::tests::intake_refuses_a_configured_turn_before_its_runtime_recreate_pg";
     if !api_child(test) {
         return;
@@ -615,8 +632,8 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
         Some("test-node"),
         &[(thread.get(), "test-node")],
     );
-    let stopped = crate::services::herdr_admission::Admission::new(false, None);
-    let _off = crate::services::herdr_admission::force_for_test(stopped);
+    let stopped = crate::services::hosted_admission::Admission::new(false, None);
+    let _off = crate::services::hosted_admission::force_for_test(stopped);
     tmux.take_calls();
 
     let intake = crate::services::discord::execute_intake_turn_core;
@@ -701,7 +718,8 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         } else {
             "host_unconfigured"
         };
-        let refused = HeadlessTurnStartError::InvalidTarget(format!("herdr turn refused: {code}"));
+        let refused =
+            HeadlessTurnStartError::InvalidTarget(format!("session turn refused: {code}"));
         assert_eq!(started, Err(refused.clone()));
         let reservation = reserve_headless_turn().http_start();
         let http = start(reservation).await;
@@ -837,7 +855,7 @@ async fn a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_p
     assert_eq!(row.2, refs, "the row keeps its attachments");
     let error = row.1.unwrap_or_default();
     assert!(error.contains("요청을 시작하지 못했어요"), "{error}");
-    assert!(!error.contains("herdr turn refused"), "{error}");
+    assert!(!error.contains("session turn refused"), "{error}");
     let core = owner.core.lock().await;
     assert!(
         !core.sessions.contains_key(&ChannelId::new(channel)),

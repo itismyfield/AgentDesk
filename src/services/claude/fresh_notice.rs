@@ -14,13 +14,12 @@ pub(super) enum Lost<'a> {
     Replaced,
 }
 
-struct Notice {
-    target: String,
-    session_key: String,
-    content: String,
-}
-
-fn prepare(channel: Option<u64>, requested: &str, lost: Lost<'_>) -> Option<Notice> {
+pub(super) fn announce_hosted(
+    runtime: &tokio::runtime::Handle,
+    (pool, channel): (&sqlx::PgPool, u64),
+    requested: &str,
+    lost: Lost<'_>,
+) {
     let (reason, missing, why, next) = match lost {
         Lost::Missing(missing) => (
             "transcript_missing",
@@ -55,29 +54,14 @@ fn prepare(channel: Option<u64>, requested: &str, lost: Lost<'_>) -> Option<Noti
         reason,
         "Claude resume unavailable; launching a fresh session instead"
     );
-    let channel = channel?;
-    let short = claim(channel, requested)?;
-    Some(Notice {
-        target: format!("channel:{channel}"),
-        session_key: format!("claude_resume_lost:{requested}"),
-        content: format!(
-            "♻️ 이전 세션 {short}{why} 새 세션으로 {next}. 이전 대화 맥락은 이어지지 않습니다."
-        ),
-    })
-}
-
-pub(super) fn announce_herdr(
-    runtime: &tokio::runtime::Handle,
-    (pool, channel): (&sqlx::PgPool, u64),
-    requested: &str,
-    lost: Lost<'_>,
-) {
-    if let Some(notice) = prepare(Some(channel), requested, lost) {
-        enqueue_before_launch(runtime, pool, notice);
-    }
-}
-
-fn enqueue_before_launch(runtime: &tokio::runtime::Handle, pool: &sqlx::PgPool, notice: Notice) {
+    let Some(short) = claim(channel, requested) else {
+        return;
+    };
+    let target = format!("channel:{channel}");
+    let session_key = format!("claude_resume_lost:{requested}");
+    let content = format!(
+        "♻️ 이전 세션 {short}{why} 새 세션으로 {next}. 이전 대화 맥락은 이어지지 않습니다."
+    );
     let pool = pool.clone();
     let deadline = crate::utils::bridge_deadline::current();
     let (done, settled) = std::sync::mpsc::sync_channel(1);
@@ -85,10 +69,10 @@ fn enqueue_before_launch(runtime: &tokio::runtime::Handle, pool: &sqlx::PgPool, 
         async move {
             let result = crate::services::message_outbox::enqueue_lifecycle_notification_before(
                 Some(&pool),
-                &notice.target,
-                Some(&notice.session_key),
+                &target,
+                Some(&session_key),
                 REASON,
-                &notice.content,
+                &content,
                 deadline,
             )
             .await;

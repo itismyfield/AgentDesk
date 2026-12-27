@@ -50,7 +50,7 @@ impl IdleClear<'_> {
 pub struct RuntimePorts {
     pub catch_up_retry_sweep: CatchUpRetrySweep,
     #[cfg(unix)]
-    pub consent_endpoint: fn(u64) -> Option<crate::services::herdr_launch::HerdrLaunchEndpoint>,
+    pub consent_endpoint: fn(u64) -> Option<crate::services::hosted_launch::HostedLaunchEndpoint>,
 }
 
 pub struct RuntimeHttpCache {
@@ -92,7 +92,6 @@ pub mod test_rest {
 
 pub struct SessionOverrideState {
     pub model_overrides: dashmap::DashMap<ChannelId, String>,
-    pub fast_mode_channels: dashmap::DashSet<ChannelId>,
     pub fast_mode_session_reset_pending: dashmap::DashSet<String>,
     pub model_session_reset_pending: dashmap::DashSet<ChannelId>,
     pub session_reset_pending: dashmap::DashSet<ChannelId>,
@@ -232,13 +231,6 @@ pub fn sync_session_reset_pending(shared: &Arc<SharedData>, channel_id: serenity
     } else {
         shared.overrides.session_reset_pending.remove(&channel_id);
     }
-}
-
-pub fn channel_fast_mode_enabled(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) -> bool {
-    shared.overrides.fast_mode_channels.contains(&channel_id)
 }
 
 pub struct RestartLifecycle {

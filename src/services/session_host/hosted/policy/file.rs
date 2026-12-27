@@ -1,0 +1,223 @@
+use std::fs::{File, Metadata};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
+#[cfg(unix)]
+use std::time::{Duration, UNIX_EPOCH};
+
+use sha2::{Digest, Sha256};
+
+use super::Unverified;
+
+const LIMIT: u64 = 256 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(unix, derive(serde::Serialize))]
+pub(crate) struct FileIdentity {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    uid: u32,
+    gid: u32,
+    mode: u32,
+    modified: SystemTime,
+    changed: SystemTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(unix, derive(serde::Serialize))]
+struct SymlinkIdentity {
+    path: PathBuf,
+    target: PathBuf,
+    identity: FileIdentity,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(unix, derive(serde::Serialize))]
+pub struct FileToken {
+    logical_path: PathBuf,
+    resolved_path: PathBuf,
+    identity: FileIdentity,
+    hash: [u8; 32],
+    symlink_chain: Vec<SymlinkIdentity>,
+    limit: Option<u64>,
+}
+
+impl FileToken {
+    pub fn digest(&self) -> [u8; 32] {
+        self.hash
+    }
+
+    pub(crate) fn dev_ino(&self) -> (u64, u64) {
+        (self.identity.dev, self.identity.ino)
+    }
+
+    pub(crate) fn fast_unchanged(&self) -> Result<(), Unverified> {
+        let (resolved, links) = resolve(&self.logical_path)?;
+        let now = identity(&std::fs::metadata(&resolved).map_err(|_| Unverified::File)?)?;
+        if resolved == self.resolved_path && links == self.symlink_chain && now == self.identity {
+            Ok(())
+        } else {
+            Err(Unverified::Changed)
+        }
+    }
+
+    pub(crate) fn unchanged(&self) -> Result<(), Unverified> {
+        let now = snapshot(&self.logical_path, self.limit, || {})?;
+        if now == *self {
+            Ok(())
+        } else {
+            Err(Unverified::Changed)
+        }
+    }
+}
+
+pub(crate) fn read(path: &Path) -> Result<FileToken, Unverified> {
+    snapshot(path, Some(LIMIT), || {})
+}
+
+pub fn image(path: &Path) -> Result<FileToken, Unverified> {
+    snapshot(path, None, || {})
+}
+
+fn snapshot(
+    path: &Path,
+    limit: Option<u64>,
+    between: impl FnOnce(),
+) -> Result<FileToken, Unverified> {
+    let (resolved_path, symlink_chain) = resolve(path)?;
+    let at_open = std::fs::metadata(&resolved_path).map_err(|_| Unverified::File)?;
+    if !at_open.is_file() {
+        return Err(Unverified::File);
+    }
+    let mut file = File::open(&resolved_path).map_err(|_| Unverified::File)?;
+    let metadata = file.metadata().map_err(|_| Unverified::File)?;
+    let before = identity(&metadata)?;
+    if !metadata.is_file() || limit.is_some_and(|limit| before.size > limit) {
+        return Err(Unverified::File);
+    }
+    let mut hash = Sha256::new();
+    let mut size = 0_u64;
+    let mut chunk = [0_u8; 16 * 1024];
+    let ceiling = before.size.checked_add(1).ok_or(Unverified::File)?;
+    loop {
+        let budget = usize::try_from((ceiling - size).min(chunk.len() as u64))
+            .map_err(|_| Unverified::File)?;
+        let read = file
+            .read(&mut chunk[..budget])
+            .map_err(|_| Unverified::File)?;
+        if read == 0 {
+            break;
+        }
+        size = size.checked_add(read as u64).ok_or(Unverified::File)?;
+        if limit.is_some_and(|limit| size > limit) {
+            return Err(Unverified::File);
+        }
+        if size > before.size {
+            return Err(Unverified::Changed);
+        }
+        hash.update(&chunk[..read]);
+    }
+    between();
+    let after = identity(&file.metadata().map_err(|_| Unverified::File)?)?;
+    let (resolved_after, links_after) = resolve(path)?;
+    let at_path = identity(&std::fs::metadata(path).map_err(|_| Unverified::File)?)?;
+    if before != after
+        || before != at_path
+        || before.size != size
+        || resolved_path != resolved_after
+        || symlink_chain != links_after
+    {
+        return Err(Unverified::Changed);
+    }
+    Ok(FileToken {
+        logical_path: path.to_owned(),
+        resolved_path,
+        identity: before,
+        hash: hash.finalize().into(),
+        symlink_chain,
+        limit,
+    })
+}
+
+fn resolve(path: &Path) -> Result<(PathBuf, Vec<SymlinkIdentity>), Unverified> {
+    if !path.is_absolute() {
+        return Err(Unverified::File);
+    }
+    let mut pending = path.to_owned();
+    let mut resolved = PathBuf::new();
+    let mut links = Vec::new();
+    loop {
+        let mut replacement = None;
+        let mut components = pending.components();
+        while let Some(component) = components.next() {
+            match component {
+                Component::RootDir => resolved.push(component.as_os_str()),
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    resolved.pop();
+                }
+                Component::Normal(name) => {
+                    resolved.push(name);
+                    let metadata =
+                        std::fs::symlink_metadata(&resolved).map_err(|_| Unverified::File)?;
+                    if metadata.is_symlink() {
+                        if links.len() == 40 {
+                            return Err(Unverified::File);
+                        }
+                        let target = std::fs::read_link(&resolved).map_err(|_| Unverified::File)?;
+                        links.push(SymlinkIdentity {
+                            path: resolved.clone(),
+                            target: target.clone(),
+                            identity: identity(&metadata)?,
+                        });
+                        resolved.pop();
+                        let mut next = target;
+                        next.push(components.as_path());
+                        replacement = Some(next);
+                        break;
+                    }
+                }
+                Component::Prefix(_) => return Err(Unverified::Unsupported),
+            }
+        }
+        match replacement {
+            Some(next) => pending = next,
+            None => return Ok((resolved, links)),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn identity(metadata: &Metadata) -> Result<FileIdentity, Unverified> {
+    use std::os::unix::fs::MetadataExt;
+    let time = |seconds, nanos| {
+        let seconds = u64::try_from(seconds).map_err(|_| Unverified::File)?;
+        let nanos = u32::try_from(nanos).map_err(|_| Unverified::File)?;
+        if nanos >= 1_000_000_000 {
+            return Err(Unverified::File);
+        }
+        UNIX_EPOCH
+            .checked_add(Duration::new(seconds, nanos))
+            .ok_or(Unverified::File)
+    };
+    Ok(FileIdentity {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+        size: metadata.len(),
+        uid: metadata.uid(),
+        gid: metadata.gid(),
+        mode: metadata.mode() & 0o7777,
+        modified: time(metadata.mtime(), metadata.mtime_nsec())?,
+        changed: time(metadata.ctime(), metadata.ctime_nsec())?,
+    })
+}
+
+#[cfg(not(unix))]
+fn identity(_: &Metadata) -> Result<FileIdentity, Unverified> {
+    Err(Unverified::Unsupported)
+}
+
+#[cfg(all(test, unix))]
+#[path = "file_tests.rs"]
+mod tests;

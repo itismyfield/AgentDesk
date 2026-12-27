@@ -1,10 +1,10 @@
-use crate::services::discord::commands::control::clear_teardown::record_herdr_clear;
+use crate::services::discord::commands::control::clear_teardown::record_hosted_clear;
 use crate::services::discord::host_defer_gate::host_decision_of;
 use std::sync::Arc;
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::domain::provider::ProviderKind;
-use crate::services::codex_tui::execution_end::herdr as codex_end;
+use crate::services::codex_tui::execution_end::hosted as codex_end;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptPhase, Attribution, ChannelStore, ClearAck, ClearEpisode, ClearEvent, ClearFence,
     ClearHostResult, ClearHostTarget, ClearProgress, ClearTargets, Control, SelectorExpectation,
@@ -140,7 +140,7 @@ async fn settle_episode(
     owner: &ChannelOwner,
     fence: &ClearFence,
     retired: bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     if let Some(episode) = &fence.episode {
         let pending = owner
             .lock()
@@ -148,7 +148,10 @@ async fn settle_episode(
             .settlement()
             .attempt(&episode.attempt)
             .is_some_and(|a| a.phase.unresolved());
-        if pending && (retired || !fence.cancel_after_host()) {
+        if pending && !retired && fence.cancel_after_host() {
+            return Ok(true);
+        }
+        if pending {
             ports.settle_if_answered(owner, &episode.attempt).await;
             cancel_captured(owner, &episode.attempt).await?;
         }
@@ -162,7 +165,7 @@ async fn settle_episode(
             ack(&mut state, ClearAck::Cancelled).await?;
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 fn targets_input(
@@ -215,7 +218,7 @@ pub(super) async fn commit_verified_clear_host(
         (discarded, superseded, deferred, ended)
     };
     if let Some(execution) = ended {
-        record_herdr_clear(channel.get(), &execution);
+        record_hosted_clear(channel.get(), &execution);
         if let Err(error) = codex_end::record_clear(channel.get(), &execution) {
             warn!(channel_id = channel.get(), %error, "codex clear retirement evidence unavailable");
         }
@@ -307,7 +310,7 @@ pub(in super::super) async fn settle(
     idle_only: bool,
 ) -> Result<ClearProgress, String> {
     let provider = &shared.provider;
-    let boot = crate::services::herdr_launch::clear_epoch::begin_clear(
+    let boot = crate::services::hosted_launch::clear_epoch::begin_clear(
         provider.as_str(),
         &shared.token_hash,
         channel.get(),
@@ -332,27 +335,14 @@ pub(in super::super) async fn settle(
     let persistence = shared.queue_persistence_context(provider);
     mailbox.v2_ensure_channel(&persistence, channel).await?;
     let mut state = owner.lock().await;
-    if idle_only
-        && state
-            .settlement()
-            .clear_fence()
-            .is_some_and(|clear| !clear.confirmed())
-    {
+    let clear = state.settlement().clear_fence();
+    if idle_only && clear.is_some_and(|clear| !clear.confirmed()) {
         return Err("clear in progress".into());
     }
-    if existing_only
-        && let Some(clear) = state
-            .settlement()
-            .clear_fence()
-            .filter(|clear| clear.confirmed())
-    {
+    if existing_only && let Some(clear) = clear.filter(|clear| clear.confirmed()) {
         return Ok(clear.clone());
     }
-    if state
-        .settlement()
-        .clear_fence()
-        .is_none_or(|clear| clear.confirmed())
-    {
+    if clear.is_none_or(ClearProgress::confirmed) {
         let current = mailbox
             .try_snapshot()
             .await
@@ -487,7 +477,7 @@ pub(in super::super) async fn settle(
                 != crate::db::dispatched_sessions::hosted_execution::HostedState::Retired
         }) && !crate::services::session_host::operation_policy::terminate_enabled()
         {
-            return Err("native clear requires Herdr termination permission".into());
+            return Err("native clear requires session termination permission".into());
         }
         drop(state);
         #[cfg(test)]
@@ -593,7 +583,7 @@ pub(in super::super) async fn settle(
         .host
         .as_ref()
         .is_some_and(|host| host.execution.state == HostedState::Retired);
-    settle_episode(NativeEffectPorts::new(shared), owner, &fence, retired).await?;
+    let pending = settle_episode(NativeEffectPorts::new(shared), owner, &fence, retired).await?;
     let effects_pending = !owner.lock().await.settlement().clear_removal_ready();
     let transition = if let Some(episode) = &fence.episode
         && effects_pending
@@ -636,19 +626,15 @@ pub(in super::super) async fn settle(
         return Err("native clear selector not confirmed".into());
     }
     let current = progress(&state, fence.request)?;
-    let finished_host = current
-        .host_result()
-        .cloned()
-        .or_else(|| match &fence.host {
-            None => Some(ClearHostResult::VerifiedAbsent),
-            Some(_) if current.selector_result() == Some(SelectorResult::Superseded) => {
-                Some(ClearHostResult::Superseded)
-            }
-            Some(host) if host.execution.state == HostedState::Retired => {
-                Some(ClearHostResult::ExactEnd(Box::new(host.clone())))
-            }
-            _ => None,
-        });
+    let finished_host = match (current.host_result(), &fence.host) {
+        (Some(result), _) => Some(result.clone()),
+        (_, None) => Some(ClearHostResult::VerifiedAbsent),
+        _ if current.selector_result() == Some(SelectorResult::Superseded) => {
+            Some(ClearHostResult::Superseded)
+        }
+        (_, Some(host)) if retired => Some(ClearHostResult::ExactEnd(Box::new(host.clone()))),
+        _ => None,
+    };
     drop(state);
     if let Some(result) = finished_host {
         commit_verified_clear_host(shared, channel, owner, fence.request, result, apply_memory)
@@ -656,17 +642,21 @@ pub(in super::super) async fn settle(
         drop(transition);
     } else if let Some(host) = fence.host {
         drop(transition);
-        use adk_discord::services::discord::herdr_terminate::{
-            OperatorTerminate, TerminationResult, terminate_explicit_herdr,
+        use adk_discord::services::discord::session_termination::{
+            OperatorTerminate, TerminationResult, terminate_explicit_session,
         };
 
         let request = OperatorTerminate {
             session_key: host.locator,
             execution_nonce: host.execution.execution_nonce,
         }
-        .after_retire(|_| async { TerminationResult::Retired })
-        .for_clear();
-        match terminate_explicit_herdr(request, shared.clone(), pool).await {
+        .after_retire(|_| async { TerminationResult::Retired });
+        let request = if existing_only && pending {
+            request.confirm_clear()
+        } else {
+            request.for_clear()
+        };
+        match terminate_explicit_session(request, shared.clone(), pool).await {
             TerminationResult::Retired => {}
             result => return Err(result.outcome().1),
         }

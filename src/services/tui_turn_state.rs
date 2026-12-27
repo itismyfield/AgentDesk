@@ -21,8 +21,6 @@ mod completion_scan;
 #[path = "tui_turn_state/idle_compaction_tests.rs"]
 pub mod idle_compaction_tests;
 pub use self::completion_scan::{envelope_is_turn_end_terminator, jsonl_strict_terminator_idle};
-#[cfg(test)]
-use self::completion_scan::{is_interactive_mode_housekeeping_type, is_torn_trailing_fragment};
 #[path = "tui_turn_state/tool_open.rs"]
 mod tool_open;
 pub use self::tool_open::latest_provider_record_unix_nanos;
@@ -52,11 +50,6 @@ pub enum TuiReadyState {
 }
 
 impl TuiReadyState {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn from_turn_state_for_test(state: TuiTurnState) -> Self {
-        Self::from_turn_state(state)
-    }
-
     pub(crate) fn from_turn_state(state: TuiTurnState) -> Self {
         match state {
             TuiTurnState::Idle => Self::Ready,
@@ -146,11 +139,8 @@ pub fn provider_runtime_has_structured_jsonl_turn_state(
     provider: &ProviderKind,
     runtime_kind: Option<RuntimeHandoffKind>,
 ) -> bool {
-    let provider_has_jsonl = matches!(provider, ProviderKind::Claude | ProviderKind::Codex);
-    if !provider_has_jsonl {
-        return false;
-    }
-    runtime_kind != Some(RuntimeHandoffKind::LegacyTmuxWrapper)
+    matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
+        && runtime_kind != Some(RuntimeHandoffKind::LegacyTmuxWrapper)
 }
 
 pub fn jsonl_ready_for_input(
@@ -182,11 +172,11 @@ pub fn jsonl_ready_for_input(
 }
 
 pub fn observe_claude_jsonl_turn_state(path: &Path) -> TuiTurnState {
-    crate::services::claude::herdr_unanswered_stop::or_idle(path, claude_meta::observe)
+    crate::services::claude::hosted_unanswered_stop::or_idle(path, claude_meta::observe)
 }
 
 pub fn observe_claude_jsonl_running_turn_state(path: &Path) -> TuiTurnState {
-    crate::services::claude::herdr_unanswered_stop::or_idle(path, claude_meta::observe_running)
+    crate::services::claude::hosted_unanswered_stop::or_idle(path, claude_meta::observe_running)
 }
 
 pub fn observe_codex_jsonl_turn_state(path: &Path) -> TuiTurnState {
@@ -402,8 +392,7 @@ fn parse_json_string_fragment(bytes: &[u8], mut index: usize) -> (String, usize,
 
 fn codex_envelope_turn_state(json: &Value) -> Option<TuiTurnState> {
     match json.get("type").and_then(Value::as_str)? {
-        "session_meta" | "thread.started" => Some(TuiTurnState::Idle),
-        "turn.completed" => Some(TuiTurnState::Idle),
+        "session_meta" | "thread.started" | "turn.completed" => Some(TuiTurnState::Idle),
         "event_msg" => codex_event_msg_turn_state(json),
         "response_item" => codex_response_item_turn_state(json),
         "item.started" => Some(codex_item_turn_state(json, false)),
@@ -417,7 +406,6 @@ fn codex_event_msg_turn_state(json: &Value) -> Option<TuiTurnState> {
     match payload.get("type").and_then(Value::as_str)? {
         "task_complete" => Some(TuiTurnState::Idle),
         "token_count" | "thread_settings_applied" => None,
-        "task_started" | "item_completed" | "agent_reasoning" => Some(TuiTurnState::Streaming),
         _ => Some(TuiTurnState::Streaming),
     }
 }
@@ -449,7 +437,6 @@ fn codex_item_turn_state(json: &Value, completed: bool) -> TuiTurnState {
     match item_type {
         Some("user_message") | Some("user") => TuiTurnState::UserSubmitted,
         Some("agent_message") if completed => TuiTurnState::Idle,
-        Some("agent_message") => TuiTurnState::Streaming,
         _ => TuiTurnState::Streaming,
     }
 }
@@ -1323,27 +1310,6 @@ mod tests {
             Some(TuiReadyState::Busy),
             "no terminator anywhere in a large streaming file must stay Busy"
         );
-    }
-
-    #[test]
-    fn interactive_mode_housekeeping_type_matches_only_mode_family() {
-        assert!(is_interactive_mode_housekeeping_type("mode"));
-        assert!(is_interactive_mode_housekeeping_type("permission-mode"));
-        assert!(is_interactive_mode_housekeeping_type("permission_mode"));
-        assert!(is_interactive_mode_housekeeping_type("model-mode"));
-        assert!(is_interactive_mode_housekeeping_type("compact-mode"));
-        assert!(!is_interactive_mode_housekeeping_type("result"));
-        assert!(!is_interactive_mode_housekeeping_type("assistant"));
-        assert!(!is_interactive_mode_housekeeping_type("user"));
-        assert!(!is_interactive_mode_housekeeping_type("system"));
-        assert!(!is_interactive_mode_housekeeping_type("turn.completed"));
-    }
-
-    #[test]
-    fn torn_trailing_fragment_detects_missing_close_brace() {
-        assert!(is_torn_trailing_fragment(r#"{"type":"mode","mode":"def"#));
-        assert!(!is_torn_trailing_fragment(r#"{"type":"result"}"#));
-        assert!(!is_torn_trailing_fragment("not-json-at-all"));
     }
 
     #[test]

@@ -1,4 +1,6 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+use crate::runtime_layout::expand_user_path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProviderAuthSpec {
@@ -105,29 +107,25 @@ fn detect_named_overlay_credentials(
     ProviderCredentialStatus::missing()
 }
 
-pub fn claude_oauth_token_from_home(home: &std::path::Path) -> Option<String> {
-    let path = home.join(".credentials.json");
-    read_json_path(&path)
-        .and_then(|creds| {
-            creds
-                .get("claudeAiOauth")
-                .and_then(|oauth| oauth.get("accessToken"))
-                .and_then(|value| value.as_str())
-                .map(str::to_string)
-        })
+fn claude_token(creds: &serde_json::Value) -> Option<&str> {
+    creds
+        .get("claudeAiOauth")?
+        .get("accessToken")?
+        .as_str()
         .filter(|token| !token.trim().is_empty())
 }
 
-pub fn codex_access_token_from_home(home: &std::path::Path) -> Option<String> {
-    let path = home.join("auth.json");
-    read_json_path(&path)
-        .and_then(|auth| {
-            auth.get("tokens")
-                .and_then(|tokens| tokens.get("access_token"))
-                .and_then(|value| value.as_str())
-                .map(str::to_string)
-        })
+pub fn claude_oauth_token_from_home(home: &Path) -> Option<String> {
+    claude_token(&read_json_path(&home.join(".credentials.json"))?).map(str::to_owned)
+}
+
+pub fn codex_access_token_from_home(home: &Path) -> Option<String> {
+    read_json_path(&home.join("auth.json"))?
+        .get("tokens")?
+        .get("access_token")?
+        .as_str()
         .filter(|token| !token.trim().is_empty())
+        .map(str::to_owned)
 }
 
 fn detect_provider_file_auth(
@@ -135,25 +133,21 @@ fn detect_provider_file_auth(
     keychain: impl FnOnce() -> Option<String>,
 ) -> Option<String> {
     match provider {
-        "claude" => detect_claude_oauth_source(keychain),
-        "codex" => detect_codex_access_token_source(),
+        "claude" => {
+            if keychain().is_some() {
+                return Some("keychain:Claude Code-credentials".into());
+            }
+            let creds = read_json_path(&expand_user_path("~/.claude/.credentials.json")?)?;
+            claude_token(&creds).map(|_| "file:~/.claude/.credentials.json".into())
+        }
+        "codex" => codex_access_token().map(|_| "file:~/.codex/auth.json".into()),
         _ => None,
     }
 }
 
 pub fn claude_oauth_token() -> Option<String> {
-    read_claude_keychain_token().or_else(|| {
-        let path = expanded_auth_path("~/.claude/.credentials.json")?;
-        read_json_path(&path)
-            .and_then(|creds| {
-                creds
-                    .get("claudeAiOauth")
-                    .and_then(|oauth| oauth.get("accessToken"))
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string)
-            })
-            .filter(|token| !token.trim().is_empty())
-    })
+    read_claude_keychain_token()
+        .or_else(|| claude_oauth_token_from_home(&expand_user_path("~/.claude")?))
 }
 
 pub async fn claude_oauth_token_blocking() -> Option<String> {
@@ -164,39 +158,7 @@ pub async fn claude_oauth_token_blocking() -> Option<String> {
 }
 
 pub fn codex_access_token() -> Option<String> {
-    let path = expanded_auth_path("~/.codex/auth.json")?;
-    read_json_path(&path)
-        .and_then(|auth| {
-            auth.get("tokens")
-                .and_then(|tokens| tokens.get("access_token"))
-                .and_then(|value| value.as_str())
-                .map(str::to_string)
-        })
-        .filter(|token| !token.trim().is_empty())
-}
-
-fn detect_claude_oauth_source(keychain: impl FnOnce() -> Option<String>) -> Option<String> {
-    if keychain().is_some() {
-        return Some("keychain:Claude Code-credentials".to_string());
-    }
-    detect_json_token_source(
-        "~/.claude/.credentials.json",
-        &["claudeAiOauth.accessToken"],
-    )
-}
-
-fn detect_codex_access_token_source() -> Option<String> {
-    codex_access_token().map(|_| "file:~/.codex/auth.json".to_string())
-}
-
-fn detect_json_token_source(path: &str, keys: &[&str]) -> Option<String> {
-    let expanded = expanded_auth_path(path)?;
-    let value = read_json_path(&expanded)?;
-    if keys.iter().any(|key| json_token_present(&value, key)) {
-        Some(format!("file:{path}"))
-    } else {
-        None
-    }
+    codex_access_token_from_home(&expand_user_path("~/.codex")?)
 }
 
 fn claude_keychain_command() -> Option<std::process::Command> {
@@ -247,12 +209,7 @@ fn parse_claude_keychain_token(stdout: Vec<u8>) -> Option<String> {
     let raw = String::from_utf8(stdout).ok()?;
     let raw = raw.trim();
     let creds: serde_json::Value = serde_json::from_str(raw).ok()?;
-    creds
-        .get("claudeAiOauth")
-        .and_then(|oauth| oauth.get("accessToken"))
-        .and_then(|value| value.as_str())
-        .map(str::to_string)
-        .filter(|token| !token.trim().is_empty())
+    claude_token(&creds).map(str::to_owned)
 }
 
 pub(crate) fn read_json_path(path: &Path) -> Option<serde_json::Value> {
@@ -260,30 +217,10 @@ pub(crate) fn read_json_path(path: &Path) -> Option<serde_json::Value> {
     serde_json::from_str(&raw).ok()
 }
 
-fn json_token_present(value: &serde_json::Value, dotted_key: &str) -> bool {
-    let mut current = value;
-    for segment in dotted_key.split('.') {
-        current = match current.get(segment) {
-            Some(next) => next,
-            None => return false,
-        };
-    }
-    current
-        .as_str()
-        .is_some_and(|token| !token.trim().is_empty())
-}
-
 fn env_value_present(key: &str) -> bool {
     std::env::var(key)
         .ok()
         .is_some_and(|value| !value.trim().is_empty())
-}
-
-fn expanded_auth_path(raw: &str) -> Option<PathBuf> {
-    if raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\") {
-        return crate::runtime_layout::expand_user_path(raw);
-    }
-    Some(PathBuf::from(raw))
 }
 
 #[cfg(test)]
@@ -352,17 +289,6 @@ mod tests {
             });
             assert_eq!(present, Ok(true), "USER={env:?}");
         }
-    }
-
-    #[test]
-    fn json_token_present_supports_nested_keys() {
-        let value = serde_json::json!({
-            "tokens": { "access_token": "abc" },
-            "empty": ""
-        });
-        assert!(json_token_present(&value, "tokens.access_token"));
-        assert!(!json_token_present(&value, "empty"));
-        assert!(!json_token_present(&value, "tokens.missing"));
     }
 
     #[test]

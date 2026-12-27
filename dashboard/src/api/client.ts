@@ -1,8 +1,3 @@
-export type {
-  AuditLogEntry,
-  TokenAnalyticsResponse,
-} from "../types";
-
 export * from "./httpClient";
 export * from "./sessionOfficeAgents";
 export * from "./settingsRuntime";

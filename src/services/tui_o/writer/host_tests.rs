@@ -147,7 +147,7 @@ mod reclaim;
 
 #[cfg(test)]
 #[path = "herdr_resume_tests.rs"]
-mod herdr_resume;
+mod hosted_resume;
 
 #[cfg(unix)]
 #[path = "clear_launch_tests.rs"]

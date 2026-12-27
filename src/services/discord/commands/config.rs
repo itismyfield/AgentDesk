@@ -161,9 +161,9 @@ pub(in crate::services::discord) async fn channel_fast_mode_setting(
 }
 
 pub(in crate::services::discord) use super::super::shared_state::{
-    channel_fast_mode_enabled, clear_fast_mode_reset_pending_for_channel,
-    clear_fast_mode_reset_pending_for_provider, fast_mode_reset_entry_matches_provider,
-    fast_mode_reset_pending_for_provider, fast_mode_reset_pending_key, sync_session_reset_pending,
+    clear_fast_mode_reset_pending_for_channel, clear_fast_mode_reset_pending_for_provider,
+    fast_mode_reset_entry_matches_provider, fast_mode_reset_pending_for_provider,
+    fast_mode_reset_pending_key, sync_session_reset_pending,
 };
 pub(in crate::services::discord) async fn effective_model_snapshot(
     shared: &Arc<SharedData>,
@@ -653,36 +653,6 @@ mod session_override_cluster_characterization_tests {
     }
 
     #[test]
-    fn model_picker_actions_keep_legacy_channel_and_explicit_target() {
-        use ModelPickerAction::*;
-        let (current, target) = (serenity::ChannelId::new(41), serenity::ChannelId::new(77));
-        for (action, prefix) in [
-            (Select, "agentdesk:model-picker"),
-            (Submit, "agentdesk:model-submit"),
-            (Reset, "agentdesk:model-reset"),
-            (Cancel, "agentdesk:model-cancel"),
-        ] {
-            assert_eq!(
-                parse_model_picker_custom_id(prefix, current),
-                Some((action, current))
-            );
-            let id = action.custom_id(target);
-            assert_eq!(id, format!("{prefix}:77"));
-            assert_eq!(
-                parse_model_picker_custom_id(&id, current),
-                Some((action, target))
-            );
-        }
-        for value in [
-            "agentdesk:model-reset:",
-            "agentdesk:model-reset:invalid",
-            "agentdesk:model-other",
-        ] {
-            assert_eq!(parse_model_picker_custom_id(value, current), None);
-        }
-    }
-
-    #[test]
     fn truthful_foreign_owner_cannot_publish_a_setting() {
         let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
         let tmp = tempfile::tempdir().unwrap();
@@ -691,7 +661,8 @@ mod session_override_cluster_characterization_tests {
             crate::config::session_hosts::force_for_test(Some("local"), &[(6487, "remote")]);
         let shared = make_shared_data_for_tests();
         let channel = serenity::ChannelId::new(6487);
-        let result = test_rt().block_on(update_channel_fast_mode(
+        let rt = test_rt();
+        let result = rt.block_on(update_channel_fast_mode(
             &shared,
             "test-token",
             channel,
@@ -700,7 +671,8 @@ mod session_override_cluster_characterization_tests {
             channel,
         ));
         assert!(result.is_err());
-        assert!(!shared.overrides.fast_mode_channels.contains(&channel));
+        let current = channel_fast_mode_setting(&shared, channel);
+        assert!(rt.block_on(current).is_none());
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
     }
 }

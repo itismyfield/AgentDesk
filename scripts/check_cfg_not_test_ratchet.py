@@ -8,6 +8,7 @@ from itertools import product
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
+from ci.clippy_diff import renamed_counts
 from ci.rust_include_reads import git_bytes, read_blobs
 from rust_lex import CODE, LITERAL, ParseError, literal_content, pairs, tokens
 
@@ -232,7 +233,7 @@ def main():
             return 0
         path = ROOT / BASELINE
         baseline = parse_baseline(path.read_text(encoding="utf-8"))
-        previous = admitted(ROOT, args.base_ref)
+        previous = renamed_counts(ROOT, args.base_ref, admitted(ROOT, args.base_ref))
         if args.prune and baseline <= previous and baseline - counts:
             baseline &= counts
             with TemporaryDirectory(dir=path.parent) as directory:

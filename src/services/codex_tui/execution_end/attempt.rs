@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use super::herdr::PendingPublication;
+use super::hosted::PendingPublication;
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct Scope {
@@ -54,25 +54,21 @@ pub enum Phase {
     Done,
 }
 
-struct PendingEndTicket(String);
-
-type HerdrPending = Arc<Mutex<Option<PendingPublication>>>;
+type HostedPending = Arc<Mutex<Option<PendingPublication>>>;
 
 #[derive(Default)]
 struct Entry {
     epoch: u64,
     active: HashMap<u64, Phase>,
-    claims: HashMap<u64, PendingEndTicket>,
-    ticket: Option<PendingEndTicket>,
-    bound: Option<(u64, String)>,
-    done: Option<u64>,
-    herdr_pending: Option<HerdrPending>,
+    claim: Option<String>,
+    ticket: Option<String>,
+    hosted_pending: Option<HostedPending>,
 }
 
 impl Entry {
     fn evictable(&self) -> bool {
         self.active.is_empty()
-            && self.herdr_pending.as_ref().is_none_or(|pending| {
+            && self.hosted_pending.as_ref().is_none_or(|pending| {
                 Arc::strong_count(pending) == 1
                     && pending.try_lock().is_ok_and(|value| value.is_none())
             })
@@ -80,11 +76,7 @@ impl Entry {
 
     fn valid(&self, id: &AttemptId) -> bool {
         self.epoch == id.token
-            && (self.active.contains_key(&id.token)
-                || self
-                    .bound
-                    .as_ref()
-                    .is_some_and(|(token, _)| *token == id.token))
+            && self.active.contains_key(&id.token)
             && !self
                 .active
                 .iter()
@@ -197,14 +189,8 @@ pub fn begin(channel: Option<u64>, pane: Option<&str>) -> AttemptGuard {
         let token = registry.serial();
         let tracked = if let Some(entry) = registry.entry(&scope) {
             let overlapping = entry.active.values().any(|phase| *phase == Phase::MaySpawn);
-            entry.claims.clear();
             entry.epoch = token;
-            entry.bound = None;
-            entry.done = None;
-            let ticket = entry.ticket.take();
-            if !overlapping && let Some(ticket) = ticket {
-                entry.claims.insert(token, ticket);
-            }
+            entry.claim = entry.ticket.take().filter(|_| !overlapping);
             entry.active.insert(token, Phase::MaySpawn);
             true
         } else {
@@ -248,11 +234,10 @@ pub(super) fn take_ticket_under(
         return None;
     }
     let entry = registry.scopes.get_mut(&id.scope)?;
-    entry
-        .valid(id)
-        .then(|| entry.claims.remove(&id.token))
-        .flatten()
-        .map(|ticket| ticket.0)
+    if !entry.valid(id) {
+        return None;
+    }
+    entry.claim.take()
 }
 
 pub(crate) fn bound_under(
@@ -282,8 +267,7 @@ pub(crate) fn bound_under(
     *phase = Phase::Bound {
         nonce: nonce.to_owned(),
     };
-    entry.bound = Some((id.token, nonce.to_owned()));
-    entry.claims.remove(&id.token);
+    entry.claim = None;
     true
 }
 
@@ -301,9 +285,8 @@ impl Drop for AttemptGuard {
             }
             if let Some(entry) = registry.scopes.get_mut(&id.scope) {
                 entry.active.remove(&id.token);
-                entry.claims.remove(&id.token);
                 if entry.epoch == id.token {
-                    entry.done = Some(id.token);
+                    entry.claim = None;
                 }
             }
         });
@@ -340,8 +323,8 @@ pub fn install_ticket(
     if entry.epoch != epoch || entry.active.values().any(|phase| *phase == Phase::MaySpawn) {
         return false;
     }
-    entry.claims.clear();
-    entry.ticket = Some(PendingEndTicket(end_id.to_owned()));
+    entry.claim = None;
+    entry.ticket = Some(end_id.to_owned());
     true
 }
 
@@ -352,27 +335,27 @@ pub(super) fn revoke_ticket(channel: u64, authority: &TmuxSourceAuthority<'_>) {
     let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(entry) = registry.scopes.get_mut(&scope) {
         entry.ticket = None;
-        entry.claims.clear();
+        entry.claim = None;
     }
 }
 
-pub(super) fn herdr_pending(
+pub(super) fn hosted_pending(
     channel: u64,
     authority: &TmuxSourceAuthority<'_>,
     create: bool,
-) -> Option<HerdrPending> {
+) -> Option<HostedPending> {
     let scope = Scope::new(channel, authority.session())?;
     let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
     if create {
         let entry = registry.entry(&scope)?;
         Some(
             entry
-                .herdr_pending
+                .hosted_pending
                 .get_or_insert_with(Default::default)
                 .clone(),
         )
     } else {
-        registry.scopes.get(&scope)?.herdr_pending.clone()
+        registry.scopes.get(&scope)?.hosted_pending.clone()
     }
 }
 
@@ -385,8 +368,7 @@ pub fn ticket(channel: u64, pane: &str) -> Option<String> {
         .scopes
         .get(&scope)?
         .ticket
-        .as_ref()
-        .map(|ticket| ticket.0.clone())
+        .clone()
 }
 
 #[cfg(any(test, feature = "test-support"))]

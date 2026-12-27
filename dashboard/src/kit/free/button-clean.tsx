@@ -3,24 +3,13 @@
 // Changes: isolated slug styles; responsive label wrapping and 44px touch targets; complete reduced-motion support; AgentDesk demos.
 "use client";
 
-
 import { isValidElement, useEffect, useLayoutEffect, useRef, useState, type ComponentPropsWithRef, type ReactNode } from "react";
 
-/*
- * Button – a single self-contained file, clean style.
- * Clean style: a dark chip, a white button with hairline shadows, a quiet ghost and a minimal red fill.
- * The styles are injected below, so no extra files are needed.
- */
-
 export type ButtonProps = ComponentPropsWithRef<"button"> & {
-  /** primary: a dark chip · secondary: white with a hairline shadow · ghost: text only · destructive: a light red fill, for deleting */
   variant?: "primary" | "secondary" | "ghost" | "destructive";
   size?: "sm" | "md" | "lg";
-  /** Shows a shimmer over the label and blocks clicks */
   loading?: boolean;
-  /** Icon before the label, e.g. an inline SVG */
   icon?: ReactNode;
-  /** Icon after the label */
   iconRight?: ReactNode;
 };
 
@@ -38,12 +27,9 @@ export function Button({
   ref,
   ...rest
 }: ButtonProps) {
-  // The shimmer copies the label, so it only works on plain text
   const text = typeof children === "string" ? children : undefined;
   const iconOnly = !children && Boolean(icon || iconRight);
 
-  // Morph: when label or icon change, the width glides to its new size and the new content blurs in.
-  // Nothing animates on the first render.
   const inner = useRef<HTMLButtonElement | null>(null);
   const lastWidth = useRef(0);
   const [ready, setReady] = useState(false);
@@ -55,7 +41,6 @@ export function Button({
   const content = `${labelKey}|${iconKey}|${iconRightKey}`;
   const lastContent = useRef(content);
 
-  // Runs after every render, so the remembered width is always current
   useLayoutEffect(() => {
     const el = inner.current;
     if (!el) return;
@@ -74,7 +59,6 @@ export function Button({
 
   return (
     <>
-      {/* React 19 hoists this into <head> once, no matter how many buttons render */}
       <style href="aui-button-clean" precedence="default">
         {css}
       </style>
@@ -105,7 +89,6 @@ export function Button({
         }}
         {...rest}
       >
-        {/* New keys remount the parts that changed, which replays their enter animation */}
         {icon && (
           <span className="aui-button-clean__icon" aria-hidden="true" key={`icon-${iconKey}`}>
             {loading ? <Spinner /> : icon}
@@ -126,7 +109,6 @@ export function Button({
   );
 }
 
-/** Shown in place of the left icon while loading */
 const Spinner = () => (
   <svg
     className="aui-button-clean__spinner"
@@ -141,7 +123,6 @@ const Spinner = () => (
   </svg>
 );
 
-/** A stable id per icon component, so swapping e.g. <CopyIcon /> for <CheckIcon /> counts as a change */
 const ids = new WeakMap<object, number>();
 let nextId = 1;
 function contentKey(node: ReactNode) {
@@ -151,11 +132,8 @@ function contentKey(node: ReactNode) {
   return ids.get(type)!;
 }
 
-/* ---------- Styles ---------- */
-
 const css = /* css */ `
 @layer kit {
-/* Colors and motion as variables – override them on .aui-button-clean (see Theming in the docs) */
 .aui-button-clean {
   --aui-button-clean-title: #000;
   --aui-button-clean-ink: var(--aui-fg, rgba(0, 0, 0, 0.88));
@@ -215,7 +193,6 @@ const css = /* css */ `
     opacity 140ms ease;
 }
 
-/* Sizes: 24 · 28 · 32 high */
 .aui-button-clean[data-size="sm"] {
   --aui-button-clean-h: 24px;
   --aui-button-clean-px: 8px;
@@ -233,7 +210,6 @@ const css = /* css */ `
   --aui-button-clean-icon: 16px;
   --aui-button-clean-radius: 6px;
 }
-/* An icon sits closer to the edge than the text, so both look evenly spaced */
 .aui-button-clean[data-icon-left] {
   padding-left: calc(var(--aui-button-clean-px) - 2px);
 }
@@ -245,7 +221,6 @@ const css = /* css */ `
   padding: 0;
 }
 
-/* primary: a dark chip */
 .aui-button-clean[data-variant="primary"] {
   background: var(--aui-button-clean-solid);
   color: var(--aui-button-clean-on-solid);
@@ -254,7 +229,6 @@ const css = /* css */ `
   background: var(--aui-button-clean-solid-hover);
 }
 
-/* secondary: white with the card's hairline shadow */
 .aui-button-clean[data-variant="secondary"] {
   background: var(--aui-button-clean-surface);
   color: var(--aui-button-clean-title);
@@ -267,7 +241,6 @@ const css = /* css */ `
   box-shadow: var(--aui-button-clean-shadow-hover);
 }
 
-/* ghost: a muted label, a soft wash appears on hover */
 .aui-button-clean[data-variant="ghost"] {
   background: transparent;
   color: var(--aui-button-clean-muted);
@@ -283,7 +256,6 @@ const css = /* css */ `
   color: var(--aui-button-clean-ink);
 }
 
-/* destructive: red label on a minimal red fill, no stroke */
 .aui-button-clean[data-variant="destructive"] {
   background: var(--aui-button-clean-danger-bg);
   color: var(--aui-button-clean-danger);
@@ -322,7 +294,6 @@ const css = /* css */ `
   height: 100%;
 }
 
-/* Morph: the button clips while its width glides; changed parts blur in */
 .aui-button-clean {
   overflow: clip;
 }
@@ -333,7 +304,6 @@ const css = /* css */ `
   animation: aui-button-clean-icon-in 520ms cubic-bezier(0.25, 1, 0.5, 1) both;
 }
 
-/* Loading: a light band sweeps across a copy of the dimmed label */
 .aui-button-clean__label {
   position: relative;
 }
@@ -409,9 +379,7 @@ const css = /* css */ `
   }
 }
 
-/* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */
 :where(.dark, [data-theme="dark"]) .aui-button-clean {
-  /* primary inverts: a light chip with dark text */
   --aui-button-clean-solid: rgba(255, 255, 255, 0.9);
   --aui-button-clean-solid-hover: rgba(255, 255, 255, 0.82);
   --aui-button-clean-on-solid: #161618;

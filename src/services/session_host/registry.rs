@@ -5,53 +5,53 @@ use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
 
-use super::herdr::pane_probe::{HostOs, ProcessOs, start_text};
-#[cfg(unix)]
-use super::herdr::transport::socket_witness;
 use super::herdr_gate::{
-    CORE_MUTATION_WAIT, HerdrTarget, Mutation, MutationPermit, PermitResult, admit_recorded,
-    close_recorded,
+    CORE_MUTATION_WAIT, Mutation, MutationPermit, PermitResult, admit_recorded, close_recorded,
 };
-#[cfg(unix)]
-use super::herdr_registry::recorded_view;
-use super::herdr_registry::{HerdrExecution, recorded_target, serves_herdr};
+use super::hosted::pane_probe::{HostOs, ProcessOs, start_text};
 use super::model::{
     HostError, HostKey, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
     HostSessionRef, HostStatusObservation, InterruptOutcome, SubmitAck, TerminateOutcome,
 };
+pub use super::traits::CoreEngineUsability;
 use super::traits::{Captured, InteractiveSessionHost, RecordedExecution};
-use super::turn_switch::herdr_turn_switched_on_for;
 #[cfg(unix)]
 use super::{
-    HerdrEndpointId, HerdrExecutionReader, HerdrPaneEvidence, HerdrPaneReading, ServerWitness,
-    SocketHerdrReader,
+    HostedEndpointId, HostedExecutionReader, HostedPaneEvidence, HostedPaneReading, ServerWitness,
+    herdr_core::HerdrCoreHost, rex::RexHost, traits::ServerProbe,
 };
-use super::{HerdrGateRefusal, PaneProvider, PaneReading, TerminationFence};
-use crate::config::session_hosts::boot::{ChannelEndpoint, local_cores, local_node};
+use super::{HostedGateRefusal, PaneProvider, PaneReading, TerminationFence};
+use crate::config::session_hosts::boot::{ChannelEndpoint, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedExecution, HostedLocation, HostedObservation, HostedRecord,
     ProcessStamp,
 };
+pub use crate::domain::host_observation::hosted_kinds;
 use crate::domain::provider::ProviderKind;
 #[cfg(unix)]
-use crate::services::herdr_launch::retire::{self, Proof, RetireRefusal, Retired, Scope};
+use crate::services::hosted_launch::retire::{self, Proof, RetireRefusal, Retired, Scope};
 use crate::services::tui_input::writer_lease;
 
+#[cfg(unix)]
+const LIST_WAIT: Duration = Duration::from_secs(5);
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 const EXIT_POLL: Duration = Duration::from_millis(50);
 const INTERRUPT_WAIT: Duration = Duration::from_secs(5);
 
 type Opened = Result<Option<Box<dyn InteractiveSessionHost>>, String>;
 
-struct Registered {
+pub(super) struct Registered {
     kind: HostKind,
-    default_socket: Option<fn() -> Option<PathBuf>>,
-    open: fn(&Path) -> Opened,
-    takes_turns: fn(&ProviderKind) -> bool,
-    input_waits_for_still_screen: bool,
+    default_socket: fn() -> Option<PathBuf>,
     #[cfg(unix)]
-    list: Option<fn(&mut Command, Option<&Path>)>,
-    onboarding: Option<(&'static str, EngineInstall)>,
+    open: fn(&Path) -> Opened,
+    choice_windows: bool,
+    pub(super) codex_args: &'static [&'static str],
+    list_args: &'static [&'static str],
+    #[cfg(unix)]
+    target: for<'a> fn(&'a mut Command, &Path) -> &'a mut Command,
+    note: &'static str,
+    install: EngineInstall,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -65,6 +65,8 @@ pub enum EngineInstall {
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(serde::Serialize)]
 pub struct OnboardingEngine {
+    #[serde(skip)]
+    pub list: String,
     pub engine: &'static str,
     pub note: &'static str,
     pub usability: CoreEngineUsability,
@@ -72,11 +74,13 @@ pub struct OnboardingEngine {
 }
 
 macro_rules! install_script {
-    ($url:literal, $args:literal) => {
+    ($url:literal, $args:literal $(, $setup:literal)?) => {
         EngineInstall::Run(concat!(
             "script=$(curl -fsSL ",
             $url,
-            r#") && printf '%s\n' "$script" | sh"#,
+            r#") && printf '%s\n' "#,
+            $($setup,)?
+            r#""$script" | sh"#,
             $args
         ))
     };
@@ -91,141 +95,115 @@ const REX_INSTALL: EngineInstall = if cfg!(target_os = "macos") {
     )
 };
 
-const HOSTS: [Registered; 3] = [
-    Registered {
-        kind: HostKind::Herdr,
-        default_socket: None,
-        open: |_| Ok(None),
-        takes_turns: herdr_turn_switched_on_for,
-        input_waits_for_still_screen: false,
-        #[cfg(unix)]
-        list: None,
-        onboarding: None,
-    },
+const HOSTS: &[Registered] = &[
     Registered {
         kind: HostKind::HerdrCore,
-        default_socket: Some(hc_socket),
-        open: herdr_core,
-        takes_turns: |_| true,
-        input_waits_for_still_screen: true,
+        default_socket: hc_socket,
         #[cfg(unix)]
-        list: Some(list_hc),
-        onboarding: Some((
-            "Herdr의 공개 터미널 엔진이에요. Linux와 macOS에서 명령 한 줄로 설치해요.",
-            install_script!("https://releases.herdr.dev/core/install.sh", ""),
-        )),
+        open: |socket| {
+            let hc = |at: &Path| core_binary("hc", at);
+            Ok(Some(Box::new(HerdrCoreHost::new(socket.into(), hc))))
+        },
+        choice_windows: true,
+        codex_args: &["-c", "tui.animations=false"],
+        list_args: &["ls"],
+        #[cfg(unix)]
+        target: |cmd, path| cmd.env("HC_SOCKET", path),
+        note: "hc는 공개 터미널 엔진이에요. Linux와 macOS에서 명령 한 줄로 설치해요.",
+        install: install_script!(
+            "https://releases.herdr.dev/core/install.sh",
+            "",
+            r#"'mktemp() { if [ "$*" = -d ] && [ -n "${TMPDIR:-}" ]; then set -- -d "$TMPDIR/hc.XXXXXX"; fi; command mktemp "$@"; }' "#
+        ),
     },
     Registered {
         kind: HostKind::Rex,
-        default_socket: Some(rex_socket),
-        open: rex,
-        takes_turns: |_| true,
-        input_waits_for_still_screen: false,
+        default_socket: rex_socket,
         #[cfg(unix)]
-        list: Some(list_rex),
-        onboarding: Some((
-            "Superlogical의 터미널이에요. Linux는 서버만, macOS는 앱으로 설치해요.",
-            REX_INSTALL,
-        )),
+        open: |socket| {
+            let binary = core_binary("rex", socket).ok_or("rex is not installed on this node")?;
+            Ok(Some(Box::new(RexHost::new(binary, socket.into()))))
+        },
+        choice_windows: true,
+        codex_args: &[],
+        list_args: &["--autostart=false", "ls"],
+        #[cfg(unix)]
+        target: |cmd, path| cmd.args(["-S", &format!("unix://{}", path.display())]),
+        note: "Superlogical의 터미널이에요. Linux는 서버만, macOS는 앱으로 설치해요.",
+        install: REX_INSTALL,
     },
 ];
 
-fn registered(kind: HostKind) -> Option<&'static Registered> {
+pub(super) fn registered(kind: HostKind) -> Option<&'static Registered> {
     HOSTS.iter().find(|host| host.kind == kind)
 }
 
-pub fn hosted_kinds() -> impl Iterator<Item = HostKind> {
-    HOSTS.iter().map(|host| host.kind)
-}
-
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[derive(Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(tag = "state", content = "error", rename_all = "snake_case")]
-pub enum CoreEngineUsability {
-    Absent,
-    Usable,
-    Unanswered(String),
-}
-
 #[cfg(unix)]
-fn check_engine(host: &Registered, socket: Option<&Path>) -> Option<CoreEngineUsability> {
-    let list = host.list?;
-    let label = host.kind.label();
-    let root = crate::config::runtime_root().unwrap_or_default();
-    let binary = core_binary(label, &root.join(label));
-    Some(probe_engine(
-        binary,
-        |command| list(command, socket),
-        Duration::from_secs(5),
-    ))
+impl InteractiveSessionHost for ServerProbe<'_> {
+    fn kind(&self) -> HostKind {
+        self.0
+    }
+
+    fn liveness(&self, _: HostSessionRef<'_>) -> HostLiveness {
+        HostLiveness::ProbeError
+    }
+
+    fn socket(&self) -> Option<&Path> {
+        self.1
+    }
+
+    fn list_response(&self, timeout: Duration) -> CoreEngineUsability {
+        use crate::domain::host_observation::endpoint_vars;
+        use CoreEngineUsability::*;
+        let label = self.0.label();
+        let root = crate::config::runtime_root().unwrap_or_default();
+        let binary = core_binary(label, &root.join(label));
+        let Some((host, binary)) = registered(self.0).zip(binary) else {
+            return Absent;
+        };
+        let Some(home) = crate::utils::home_path::env_first_home_dir() else {
+            return Unanswered("HOME unavailable".into());
+        };
+        let mut command = Command::new(binary);
+        command
+            .env_clear()
+            .envs(super::hosted::server_env::server_env(&home));
+        let paths = "XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME";
+        for key in paths.split_ascii_whitespace().chain(endpoint_vars()) {
+            if let Some(value) = std::env::var_os(key)
+                && (Path::new(&value).is_absolute()
+                    || value.to_string_lossy().starts_with("unix:///"))
+            {
+                command.env(key, value);
+            }
+        }
+        command.envs(std::env::var_os("HC_SESSION").map(|value| ("HC_SESSION", value)));
+        if let Some(path) = self.1 {
+            (host.target)(&mut command, path);
+        }
+        command.args(host.list_args);
+        run_bounded(command, timeout, "list command timed out").map_or_else(Unanswered, |_| Usable)
+    }
 }
 
 pub fn onboarding_engines(_cores: &[ChannelEndpoint]) -> Vec<OnboardingEngine> {
     #[cfg(unix)]
     return HOSTS
         .iter()
-        .filter_map(|host| {
-            let (note, install) = host.onboarding?;
+        .map(|host| {
             let core = _cores.iter().find(|core| core.host == host.kind);
-            let usability = check_engine(host, core.map(|core| core.socket_path.as_path()))?;
-            Some(OnboardingEngine {
+            OnboardingEngine {
                 engine: host.kind.label(),
-                note,
-                usability,
-                install,
-            })
+                list: format!("{} {}", host.kind.label(), host.list_args.join(" ")),
+                note: host.note,
+                usability: ServerProbe(host.kind, core.map(|c| c.socket_path.as_path()))
+                    .list_response(LIST_WAIT),
+                install: host.install,
+            }
         })
         .collect();
     #[cfg(not(unix))]
     Vec::new()
-}
-
-#[cfg(unix)]
-fn list_hc(command: &mut Command, socket: Option<&Path>) {
-    command.arg("ls");
-    if let Some(socket) = socket {
-        command.env("HC_SOCKET", socket);
-    }
-}
-
-#[cfg(unix)]
-fn list_rex(command: &mut Command, socket: Option<&Path>) {
-    if let Some(socket) = socket {
-        command.args(["-S", &format!("unix://{}", socket.display())]);
-    }
-    command.args(["--autostart=false", "ls"]);
-}
-
-#[cfg(unix)]
-fn probe_engine(
-    binary: Option<PathBuf>,
-    list: impl FnOnce(&mut Command),
-    timeout: Duration,
-) -> CoreEngineUsability {
-    use CoreEngineUsability::*;
-
-    let Some(binary) = binary else { return Absent };
-    let Some(home) = crate::utils::home_path::env_first_home_dir() else {
-        return Unanswered("HOME unavailable".into());
-    };
-    let mut command = Command::new(binary);
-    command
-        .env_clear()
-        .envs(super::autostart::spawn::server_env(&home));
-    let paths = "XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME HC_SOCKET REX_RUNTIME_DIR REX_SERVER";
-    for key in paths.split_whitespace() {
-        if let Some(value) = std::env::var_os(key)
-            && (Path::new(&value).is_absolute() || value.to_string_lossy().starts_with("unix:///"))
-        {
-            command.env(key, value);
-        }
-    }
-    command.envs(std::env::var_os("HC_SESSION").map(|value| ("HC_SESSION", value)));
-    list(&mut command);
-    match run_bounded(command, timeout, "list command timed out") {
-        Ok(()) => Usable,
-        Err(detail) => Unanswered(detail),
-    }
 }
 
 #[cfg(unix)]
@@ -270,10 +248,9 @@ fn run_bounded(mut command: Command, timeout: Duration, timed_out: &str) -> Resu
 }
 
 pub fn install_engine(label: &str) -> Result<(), String> {
-    let host = HostKind::from_label(label).and_then(registered);
-    match host.and_then(|host| host.onboarding) {
-        Some((_, install)) => install_selected(install),
-        _ => Err("No install command for this selection".into()),
+    match HOSTS.iter().find(|host| host.kind.label() == label) {
+        Some(host) => install_selected(host.install),
+        None => Err("No install command for this selection".into()),
     }
 }
 
@@ -297,39 +274,21 @@ fn run_install(_: &str, _: Duration) -> Result<(), String> {
     Err("engine install is not supported on this platform".into())
 }
 
-pub fn takes_turns(kind: HostKind, provider: &ProviderKind) -> bool {
-    registered(kind).is_some_and(|host| (host.takes_turns)(provider))
+pub fn reports_choice_windows(kind: HostKind) -> bool {
+    registered(kind).is_some_and(|host| host.choice_windows)
 }
 
-pub fn input_waits_for_still_screen(kind: HostKind) -> bool {
-    registered(kind).is_some_and(|host| host.input_waits_for_still_screen)
+pub fn takes_turns(kind: HostKind, _: &ProviderKind) -> bool {
+    registered(kind).is_some()
 }
 
+#[cfg(unix)]
 pub fn core_host(kind: HostKind, socket: &Path) -> Opened {
     registered(kind).map_or(Ok(None), |host| (host.open)(socket))
 }
 
-#[cfg(unix)]
-fn herdr_core(socket: &Path) -> Opened {
-    let hc = |socket: &Path| core_binary("hc", socket);
-    let host = super::herdr_core::HerdrCoreHost::new(socket.to_owned(), hc);
-    Ok(Some(Box::new(host)))
-}
-
-#[cfg(unix)]
-fn rex(socket: &Path) -> Opened {
-    let binary = core_binary("rex", socket).ok_or("rex is not installed on this node")?;
-    let host = super::rex::RexHost::new(binary, socket.to_owned());
-    Ok(Some(Box::new(host)))
-}
-
 #[cfg(not(unix))]
-fn herdr_core(_: &Path) -> Opened {
-    Ok(None)
-}
-
-#[cfg(not(unix))]
-fn rex(_: &Path) -> Opened {
+pub fn core_host(_: HostKind, _: &Path) -> Opened {
     Ok(None)
 }
 
@@ -367,9 +326,9 @@ pub fn onboarding_core(_kind: HostKind, _cores: &[ChannelEndpoint]) -> Option<Pa
             .iter()
             .find(|core| core.host == _kind)
             .map(|core| core.socket_path.clone())
-            .or_else(host.default_socket?)?;
-        if socket.is_absolute() && check_engine(host, Some(&socket))? == CoreEngineUsability::Usable
-        {
+            .or_else(host.default_socket)?;
+        let probe = ServerProbe(_kind, Some(&socket));
+        if socket.is_absolute() && probe.list_response(LIST_WAIT) == CoreEngineUsability::Usable {
             return Some(socket);
         }
     }
@@ -473,16 +432,19 @@ pub struct CoreExecution {
     pub(super) cancel_pin: parking_lot::Mutex<Option<MutationPermit>>,
 }
 
-pub fn recorded(record: &HostedExecution) -> Box<dyn RecordedExecution> {
-    match CoreExecution::of(record) {
-        Some(core) => Box::new(core),
-        None => Box::new(HerdrExecution::of(record)),
-    }
+pub fn recorded(record: &HostedExecution) -> Option<Box<dyn RecordedExecution>> {
+    Some(Box::new(CoreExecution::of(record)?))
 }
 
 #[cfg(unix)]
 pub async fn retired_ended(record: &HostedExecution) -> bool {
-    let execution = recorded(record);
+    if record.on_retired_host() {
+        return true;
+    }
+
+    let Some(execution) = recorded(record) else {
+        return false;
+    };
     let ended = tokio::task::spawn_blocking(move || execution.retired_ended()).await;
     ended.unwrap_or(false)
 }
@@ -648,14 +610,14 @@ impl CoreExecution {
             .unwrap_or_else(|why| Ok(InterruptOutcome::Refused(why)))
     }
 
-    fn closable(&self) -> Result<(), HerdrGateRefusal> {
+    fn closable(&self) -> Result<(), HostedGateRefusal> {
         match self.external {
-            true => Err(HerdrGateRefusal::ExternalOwned),
+            true => Err(HostedGateRefusal::ExternalOwned),
             false => Ok(()),
         }
     }
 
-    pub fn fence(&self) -> Result<TerminationFence, HerdrGateRefusal> {
+    pub fn fence(&self) -> Result<TerminationFence, HostedGateRefusal> {
         self.closable()?;
         close_recorded(&self.at, &self.nonce)
     }
@@ -767,86 +729,56 @@ impl RecordedExecution for CoreExecution {
     }
 }
 
-pub enum Execution {
-    Core(Box<CoreExecution>),
-    Herdr(HerdrTarget),
-}
-
-impl Execution {
-    pub fn fence(&self) -> Result<TerminationFence, HerdrGateRefusal> {
-        match self {
-            Self::Core(core) => core.fence(),
-            Self::Herdr(target) => target.termination_fence(),
-        }
-    }
-
+impl CoreExecution {
     #[cfg(unix)]
     pub fn check_child_close(&self) -> Result<(), String> {
-        match self {
-            Self::Core(core) => shown(core.closable()),
-            Self::Herdr(target) => target.check_child_close(),
-        }
+        shown(self.closable())
     }
 }
 
-pub fn execution_host(record: &HostedExecution) -> Option<Execution> {
-    match CoreExecution::of(record) {
-        Some(core) => Some(Execution::Core(Box::new(core))),
-        None => recorded_target(record).map(Execution::Herdr),
-    }
+pub fn execution_host(record: &HostedExecution) -> Option<Box<CoreExecution>> {
+    CoreExecution::of(record).map(Box::new)
+}
+
+#[cfg(unix)]
+pub fn agy_process_ended(record: &HostedExecution) -> bool {
+    CoreExecution::of(record).is_some_and(|core| core.gone())
 }
 
 pub fn working_dir(record: &HostedExecution) -> Option<PathBuf> {
-    recorded(record).working_dir()
+    recorded(record)?.working_dir()
 }
 
 pub fn kept_dir(record: &HostedExecution) -> Option<Option<PathBuf>> {
-    recorded(record).kept_dir()
+    recorded(record)?.kept_dir()
 }
 
 #[cfg(unix)]
 pub fn keeps_turn_target(record: &HostedExecution) -> bool {
-    recorded(record).keeps_turn_target()
+    recorded(record).is_some_and(|execution| execution.keeps_turn_target())
 }
 
 pub fn capture_execution(
     record: &HostedExecution,
     history_lines: u32,
 ) -> Option<(&'static str, Result<String, HostError>)> {
-    recorded(record).capture(history_lines)
-}
-
-pub fn local_hosts(herdr_on: bool) -> Vec<HostKind> {
-    let herdr = (herdr_on && serves_herdr()).then_some(HostKind::Herdr);
-    let cores = local_cores().into_iter().map(|core| core.host);
-    cores.chain(herdr).collect()
+    recorded(record)?.capture(history_lines)
 }
 
 pub async fn execution_alive(record: &HostedExecution) -> bool {
     let Some(execution) = execution_host(record) else {
         return false;
     };
-    let read = tokio::task::spawn_blocking(move || match execution {
-        Execution::Core(core) => core.liveness() == HostLiveness::Live,
-        Execution::Herdr(target) => target.execution_alive(),
-    });
+    let read = tokio::task::spawn_blocking(move || execution.liveness() == HostLiveness::Live);
     read.await.unwrap_or(false)
 }
 
 #[cfg(unix)]
 pub fn end_reader(record: &HostedExecution) -> Option<Box<dyn Fn() -> Proof + Send>> {
-    if let Some(core) = CoreExecution::of(record) {
-        return Some(Box::new(move || {
-            let reading = core.reading();
-            let ended = matches!(reading, PaneReading::Missing);
-            Proof { reading, ended }
-        }));
-    }
-    let view = recorded_view(record)?;
-    let record = record.clone();
+    let core = CoreExecution::of(record)?;
     Some(Box::new(move || {
-        let reading = view.read_execution();
-        let ended = view.ended(&record, &reading);
+        let reading = core.reading();
+        let ended = matches!(reading, PaneReading::Missing);
         Proof { reading, ended }
     }))
 }
@@ -905,21 +837,19 @@ pub async fn retire(
 
 #[cfg(unix)]
 struct CoreReader {
-    endpoint: HerdrEndpointId,
+    endpoint: HostedEndpointId,
     core: CoreExecution,
-    running: HerdrPaneEvidence,
+    running: HostedPaneEvidence,
 }
 
 #[cfg(unix)]
-pub fn reader_of(record: &HostedExecution) -> Option<Box<dyn HerdrExecutionReader + Send + Sync>> {
-    let Some(core) = CoreExecution::of(record) else {
-        return Some(Box::new(SocketHerdrReader::of(record)?));
-    };
+pub fn reader_of(record: &HostedExecution) -> Option<Box<dyn HostedExecutionReader + Send + Sync>> {
+    let core = CoreExecution::of(record)?;
     let expected = record.expected.as_ref()?;
     Some(Box::new(CoreReader {
-        endpoint: HerdrEndpointId::of(&core.at),
+        endpoint: HostedEndpointId::of(&core.at),
         core,
-        running: HerdrPaneEvidence {
+        running: HostedPaneEvidence {
             binding_nonce: Some(expected.binding_nonce.clone()),
             root: Some(expected.root.clone()),
             provider_process: Some(expected.provider_process.clone()),
@@ -929,24 +859,24 @@ pub fn reader_of(record: &HostedExecution) -> Option<Box<dyn HerdrExecutionReade
 }
 
 #[cfg(unix)]
-impl HerdrExecutionReader for CoreReader {
-    fn endpoint(&self) -> Option<&HerdrEndpointId> {
+impl HostedExecutionReader for CoreReader {
+    fn endpoint(&self) -> Option<&HostedEndpointId> {
         Some(&self.endpoint)
     }
 
-    fn read_pane(&self, handle: &str) -> HerdrPaneReading {
+    fn read_pane(&self, handle: &str) -> HostedPaneReading {
         if handle != self.core.at.pane_id {
-            return HerdrPaneReading::Unreadable("not the recorded session".into());
+            return HostedPaneReading::Unreadable("not the recorded session".into());
         }
         match self.core.reading() {
-            PaneReading::Present { .. } => HerdrPaneReading::Present(self.running.clone()),
-            PaneReading::Missing => HerdrPaneReading::Missing,
-            PaneReading::Unreadable(why) => HerdrPaneReading::Unreadable(why),
+            PaneReading::Present { .. } => HostedPaneReading::Present(self.running.clone()),
+            PaneReading::Missing => HostedPaneReading::Missing,
+            PaneReading::Unreadable(why) => HostedPaneReading::Unreadable(why),
         }
     }
 
-    fn read_pane_with_peer(&self, handle: &str) -> (HerdrPaneReading, Option<ServerWitness>) {
-        let peer = socket_witness(Path::new(&self.endpoint.socket_addr)).ok();
+    fn read_pane_with_peer(&self, handle: &str) -> (HostedPaneReading, Option<ServerWitness>) {
+        let peer = self.core.host().server_witness().ok();
         (self.read_pane(handle), peer)
     }
 }

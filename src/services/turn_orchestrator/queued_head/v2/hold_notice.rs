@@ -63,30 +63,25 @@ struct Target {
 }
 
 impl Owner {
-    fn notice_original(&self) -> Option<&PendingQueueItem> {
-        match &self.snapshot.head_injection {
-            Some(head) => (head.phase == HeadPhase::Reserved).then_some(&head.original),
-            None => self.snapshot.items.first(),
-        }
-    }
-
     fn notice_target(&self) -> Option<Target> {
         let snapshot = &self.snapshot;
-        let original = self.notice_original()?;
-        let contexts: Vec<_> = match &snapshot.head_injection {
-            Some(head) => {
+        let (original, contexts): (_, Vec<_>) = match &snapshot.head_injection {
+            Some(head) if head.phase == HeadPhase::Reserved => {
                 let attempt = head.attempt.as_ref()?;
-                let binds = snapshot.admission_binds.iter().filter(
-                    |b| matches!(&b.at, BindAt::Attempt { attempt: a, .. } if a == attempt),
-                );
-                binds.map(execution).collect()
-            }
-            None => {
-                let digest = snapshot.queued_digest(0)?;
                 let binds = snapshot
-                    .queued_binds(0)
-                    .filter(|b| matches!(&b.at, BindAt::Queued { item } if *item == digest));
-                binds.map(execution).collect()
+                    .admission_binds
+                    .iter()
+                    .filter(|bind| bind.for_attempt(attempt));
+                (
+                    &head.original,
+                    binds.map(AdmissionBind::execution).collect(),
+                )
+            }
+            Some(_) => return None,
+            None => {
+                let original = snapshot.items.first()?;
+                let binds = original.matching_queued_binds();
+                (original, binds.map(AdmissionBind::execution).collect())
             }
         };
         let person = contexts.iter().copied();
@@ -308,10 +303,6 @@ impl HoldNotice {
     pub(super) fn names(&self, member: &RefusedMember) -> bool {
         self.identity == member.identity && self.fingerprint == member.fingerprint
     }
-}
-
-fn execution(bind: &AdmissionBind) -> Option<&serde_json::Value> {
-    bind.context.as_ref().and_then(|c| c.execution.as_ref())
 }
 
 impl SnapshotV2 {
