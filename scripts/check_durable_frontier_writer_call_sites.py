@@ -160,36 +160,6 @@ def is_test_file(name: str) -> bool:
     return _SKIP_PIN.is_basename_test_file(name)
 
 
-def _scan_inputs(
-    root: Path,
-    pinned_test_only_files: Iterable[str],
-) -> tuple[list[Path], frozenset[Path]]:
-    return _SKIP_PIN.validated_scan_files(
-        root,
-        SCAN_ROOT,
-        is_test_file,
-        pinned_paths=pinned_test_only_files,
-    )
-
-
-def _production_paths(
-    all_files: list[Path],
-    whole_file_skips: frozenset[Path],
-) -> list[Path]:
-    return [path for path in all_files if path not in whole_file_skips]
-
-
-def _production_texts(
-    all_files: list[Path],
-    whole_file_skips: frozenset[Path],
-) -> dict[Path, str]:
-    texts: dict[Path, str] = {}
-    for path in _production_paths(all_files, whole_file_skips):
-        raw = path.read_text(encoding="utf-8")
-        texts[path] = _production_text(path) if any(_candidate_symbols(raw)) else ""
-    return texts
-
-
 def _candidate_symbols(text: str) -> Iterable[str]:
     return (symbol for symbol in EXPECTED_CALL_SITES if symbol in text)
 
@@ -201,27 +171,6 @@ def _call_count_outside_definitions(text: str, symbol: str) -> int:
         for match in CALL_RES[symbol].finditer(text)
         if not any(start <= match.start() < end for start, end in definitions)
     )
-
-
-def production_call_sites(
-    root: Path,
-    *,
-    pinned_test_only_files: Iterable[str] = PINNED_TEST_ONLY_MODULE_FILES,
-    _scan: tuple[list[Path], frozenset[Path]] | None = None,
-    _texts: dict[Path, str] | None = None,
-) -> tuple[dict[str, dict[str, int]], int, int]:
-    """Return ``(counts, scanned_files, skipped_test_files)`` over ``src/``."""
-    found: dict[str, dict[str, int]] = {symbol: {} for symbol in EXPECTED_CALL_SITES}
-    all_files, whole_file_skips = _scan or _scan_inputs(root, pinned_test_only_files)
-    paths = _production_paths(all_files, whole_file_skips)
-    for path in paths:
-        rel = path.relative_to(root).as_posix()
-        text = _texts[path] if _texts is not None else _production_text(path)
-        for symbol in _candidate_symbols(text):
-            hits = _call_count_outside_definitions(text, symbol)
-            if hits:
-                found[symbol][rel] = hits
-    return found, len(paths), len(all_files) - len(paths)
 
 
 USE_ITEM_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?use\b.*?;", re.DOTALL)
@@ -261,33 +210,6 @@ def _bare_reference_counts_in_text(
     return bare, aliases
 
 
-def production_bare_references(
-    root: Path,
-    *,
-    pinned_test_only_files: Iterable[str] = PINNED_TEST_ONLY_MODULE_FILES,
-    _scan: tuple[list[Path], frozenset[Path]] | None = None,
-    _texts: dict[Path, str] | None = None,
-) -> tuple[dict[str, dict[str, int]], dict[str, dict[str, int]]]:
-    """Count bare pinned references and prohibited `use` aliases by file."""
-
-    all_files, whole_file_skips = _scan or _scan_inputs(root, pinned_test_only_files)
-    bare: dict[str, dict[str, int]] = {symbol: {} for symbol in EXPECTED_CALL_SITES}
-    aliases: dict[str, dict[str, int]] = {
-        symbol: {} for symbol in EXPECTED_CALL_SITES
-    }
-    for path in _production_paths(all_files, whole_file_skips):
-        text = _texts[path] if _texts is not None else _production_text(path)
-        if not text:
-            continue
-        rel = path.relative_to(root).as_posix()
-        file_bare, file_aliases = _bare_reference_counts_in_text(text, EXPECTED_CALL_SITES)
-        for symbol, count in file_bare.items():
-            bare[symbol][rel] = count
-        for symbol, count in file_aliases.items():
-            aliases[symbol][rel] = count
-    return bare, aliases
-
-
 LIMITS = (
     "lexical scan of stripped source, not Rust parsing; not proof of reachability; "
     "renamed calls through `use .. as x` or re-exports are not resolved, but an alias "
@@ -316,21 +238,29 @@ def check(
     *,
     pinned_test_only_files: Iterable[str] = PINNED_TEST_ONLY_MODULE_FILES,
 ) -> tuple[bool, str]:
+    found: dict[str, dict[str, int]] = {symbol: {} for symbol in EXPECTED_CALL_SITES}
+    bare_references: dict[str, dict[str, int]] = {symbol: {} for symbol in EXPECTED_CALL_SITES}
+    use_aliases: dict[str, dict[str, int]] = {symbol: {} for symbol in EXPECTED_CALL_SITES}
     try:
-        scan = _scan_inputs(root, pinned_test_only_files)
-        texts = _production_texts(*scan)
-        found, scanned, skipped = production_call_sites(
-            root,
-            pinned_test_only_files=pinned_test_only_files,
-            _scan=scan,
-            _texts=texts,
+        all_files, whole_skips = _SKIP_PIN.validated_scan_files(
+            root, SCAN_ROOT, is_test_file, pinned_paths=pinned_test_only_files,
         )
-        bare_references, use_aliases = production_bare_references(
-            root,
-            pinned_test_only_files=pinned_test_only_files,
-            _scan=scan,
-            _texts=texts,
-        )
+        skipped = len(whole_skips)
+        scanned = len(all_files) - skipped
+        for path in all_files:
+            if path in whole_skips or not any(_candidate_symbols(path.read_text(encoding="utf-8"))):
+                continue
+            rel = path.relative_to(root).as_posix()
+            text = _production_text(path)
+            for symbol in _candidate_symbols(text):
+                hits = _call_count_outside_definitions(text, symbol)
+                if hits:
+                    found[symbol][rel] = hits
+            file_bare, file_aliases = _bare_reference_counts_in_text(text, EXPECTED_CALL_SITES)
+            for symbol, count in file_bare.items():
+                bare_references[symbol][rel] = count
+            for symbol, count in file_aliases.items():
+                use_aliases[symbol][rel] = count
     except RuntimeError as exc:
         return False, str(exc)
     problems: list[str] = []

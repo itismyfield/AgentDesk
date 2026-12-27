@@ -7,7 +7,6 @@ use crate::services::tui_o::store::spool::source_key;
 use crate::services::tui_o::writer::rotation::Sources;
 
 const REBOOT: u64 = 1 << 40;
-const SECOND_REBOOT: u64 = 1 << 41;
 
 #[path = "park_alias_tests.rs"]
 mod park_alias;
@@ -55,12 +54,12 @@ fn halted_with(alarms: &[WriterAlarm], wanted: &str) -> bool {
     matches!(alarms.last(), Some(WriterAlarm::Halted { detail }) if detail.contains(wanted))
 }
 
-fn stored_apart(harness: &Harness, w: &SourceId, d: &SourceId, ahead: bool) -> SourceLink {
+fn stored_apart(harness: &Harness, source: &SourceId) {
     let mut store = harness.channel();
     let link = SourceLink {
-        source: d.clone(),
+        source: source.clone(),
         seq: 2,
-        parent: ahead.then(|| w.clone()),
+        parent: None,
         hot_candidate: None,
         committed_at: Utc::now(),
         boundary: Boundary::Pending {
@@ -68,22 +67,10 @@ fn stored_apart(harness: &Harness, w: &SourceId, d: &SourceId, ahead: bool) -> S
         },
     };
     let mut rotation = store.rotation().unwrap();
-    rotation.links.insert(source_key(d), link.clone());
+    rotation.links.insert(source_key(source), link);
     store.write_rotation(&rotation).unwrap();
-    let attached = store.attach_source(d).unwrap();
-    if ahead {
-        append(&w.path, &row("m2", "second"));
-        let mut capture = SourceCapture::reopen(d.clone(), 0, &attached.prefix_hash).unwrap();
-        let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
-            panic!("capture failed");
-        };
-        store.append_spool(&batch, &capture.prefix_hash()).unwrap();
-        assert!(
-            store.cursor(d).unwrap().captured_through > store.cursor(w).unwrap().captured_through
-        );
-    }
+    store.attach_source(source).unwrap();
     store.set_binding_checkpoint(2).unwrap();
-    link
 }
 
 #[tokio::test(start_paused = true)]
@@ -305,7 +292,7 @@ async fn device_change_resume_preserves_delivery_and_legacy_pending_across_resta
         }
         bindings.commit(resume(2, &old, &new));
         if legacy {
-            stored_apart(&harness, &old, &new, false);
+            stored_apart(&harness, &new);
         }
         for restart in 0..3 {
             let (stop, task) =

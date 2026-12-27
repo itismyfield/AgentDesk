@@ -53,11 +53,7 @@ fn judge_head(
         }
         return Err("agy queue owner is not installed".into());
     };
-    let written = match std::fs::read_to_string(&path) {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.to_string()),
-    };
+    let written = super::v2::Owner::read_bytes(&path)?;
     if !owner.confirms_snapshot(&path, &namespace, written.as_deref()) {
         return Err("agy queue still awaits a durable head verdict".into());
     }

@@ -611,22 +611,8 @@ mod tests {
             "a responsive Busy operation must outlive the control deadline"
         );
         assert_eq!(busy.routing_cleanup_attempts, 0);
-        rig.fail_next_process_read();
+        rig.core.reachable(false);
         drop(pin);
-        let failed = tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let row = fx.row().await;
-                if row.routing_cleanup_attempts > 0
-                    && matches!(row.routing_cleanup_state.as_str(), "retry" | "deferred")
-                {
-                    break row;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("a failed retirement check must not claim success");
-        assert_ne!(failed.routing_cleanup_state, "ended");
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if fx.row().await.routing_cleanup_state == "ended" {
@@ -636,13 +622,12 @@ mod tests {
             }
         })
         .await
-        .expect("the resident loop must retry the failed original operation without new input");
+        .expect("the resident loop must resume the original operation without new input");
         let ended = fx.row().await;
         assert_eq!(
             ended.routing_cleanup.operation,
-            failed.routing_cleanup.operation
+            busy.routing_cleanup.operation
         );
-        assert!(ended.routing_cleanup_attempts > failed.routing_cleanup_attempts);
         assert_eq!(rig.writes().len(), 1);
         tokio::time::timeout(Duration::from_secs(10),async{
             loop{

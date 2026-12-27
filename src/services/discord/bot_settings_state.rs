@@ -69,22 +69,12 @@ pub struct UserRecord {
 impl UserRecord {
     pub(in crate::services) fn new(id: UserId, name: &str) -> Self {
         let collapsed = name.split_whitespace().collect::<Vec<_>>().join(" ");
-        let base = if collapsed.is_empty() {
+        let name = if collapsed.is_empty() {
             format!("user {}", id.get())
         } else {
             collapsed
         };
-        let sanitized = base
-            .chars()
-            .map(|ch| match ch {
-                '\r' | '\n' => ' ',
-                _ => ch,
-            })
-            .collect::<String>();
-        Self {
-            id,
-            name: sanitized.split_whitespace().collect::<Vec<_>>().join(" "),
-        }
+        Self { id, name }
     }
 
     pub(in crate::services) fn label(&self) -> String {

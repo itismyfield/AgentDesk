@@ -1,0 +1,2 @@
+agentdesk server::maintenance::registry_membership_tests::tui_o_nightly_replay_logs_daily_summary_and_blocked_line | removed | #9307 야간 점검의 로그 문구와 순서를 고정한다. 작업 범위와 차단된 기록 집계 시험은 남긴다.
+agentdesk server::rate_limit_sync::tests::tracker_snapshot_preserves_account_windows | removed | #9307 시험에서만 호출하는 별도 plist 파서를 지웠다. 실제 Tracker 어댑터와 수집 경로 시험은 남긴다.

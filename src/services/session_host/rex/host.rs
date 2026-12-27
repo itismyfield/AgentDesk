@@ -60,10 +60,7 @@ fn ours(block: &Value, target: Terminal<'_>) -> bool {
 impl RexHost {
     pub fn new(binary: PathBuf, socket: PathBuf) -> Self {
         Self {
-            cli: RexCli {
-                binary,
-                url: format!("unix://{}", socket.display()),
-            },
+            cli: RexCli { binary, socket },
         }
     }
 
@@ -135,6 +132,10 @@ impl RexHost {
 impl InteractiveSessionHost for RexHost {
     fn kind(&self) -> HostKind {
         HostKind::Rex
+    }
+
+    fn socket(&self) -> Option<&std::path::Path> {
+        Some(&self.cli.socket)
     }
 
     fn capabilities(&self) -> HostCapabilities {

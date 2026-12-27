@@ -60,17 +60,19 @@ pub fn classify_local_only_slash_control(prompt: &str) -> Option<LocalOnlySlashC
         });
     }
 
-    if let Some((kind, _args)) = command_envelope_invocation(&normalized)
-        && is_local_only_slash_command_kind(&kind)
+    let command = if normalized.starts_with("<command-message>")
+        || normalized.starts_with("<command-name>")
     {
-        return Some(LocalOnlySlashControl { kind });
+        first_xml_tag_token(&normalized, "command-name")
+            .or_else(|| first_xml_tag_token(&normalized, "command-message"))?
+    } else {
+        normalized.as_str()
+    };
+    if !command.starts_with('/') {
+        return None;
     }
-    if let Some((kind, _args)) = raw_slash_invocation(&normalized)
-        && is_local_only_slash_command_kind(&kind)
-    {
-        return Some(LocalOnlySlashControl { kind });
-    }
-    None
+    let kind = command.split_whitespace().next()?.to_ascii_lowercase();
+    is_local_only_slash_command_kind(&kind).then_some(LocalOnlySlashControl { kind })
 }
 
 pub fn is_local_only_slash_command_kind(kind: &str) -> bool {
@@ -184,24 +186,13 @@ fn starts_with_compacted_local_command_stdout(normalized: &str) -> bool {
     !trimmed.contains('\r') && !trimmed.contains('\n')
 }
 
-fn command_envelope_invocation(normalized: &str) -> Option<(String, String)> {
-    if !(normalized.starts_with("<command-message>") || normalized.starts_with("<command-name>")) {
-        return None;
-    }
-    let command_name = first_xml_tag_token(normalized, "command-name")
-        .or_else(|| first_xml_tag_token(normalized, "command-message"))?;
-    let (kind, name_args) = raw_slash_invocation(&command_name)?;
-    let args = first_xml_tag_token(normalized, "command-args").unwrap_or(name_args);
-    Some((kind, args))
-}
-
-fn first_xml_tag_token(text: &str, tag: &str) -> Option<String> {
+fn first_xml_tag_token<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let after = text.split_once(&open)?.1;
     let (body, _) = after.split_once(&close)?;
     let token = body.trim();
-    (!token.is_empty()).then(|| token.to_string())
+    (!token.is_empty()).then_some(token)
 }
 
 pub fn classify_codex_input(text: &str) -> CodexInputClass {
@@ -249,10 +240,6 @@ pub fn raw_slash_invocation_parts(value: &str) -> Option<(String, String)> {
         return None;
     }
     Some((name.to_string(), args.trim().to_string()))
-}
-
-fn raw_slash_invocation(value: &str) -> Option<(String, String)> {
-    raw_slash_invocation_parts(value).map(|(name, args)| (name.to_ascii_lowercase(), args))
 }
 
 #[cfg(test)]
@@ -391,18 +378,5 @@ mod tests {
                 "{prompt}"
             );
         }
-    }
-
-    #[test]
-    fn splitting_the_primitive_leaves_the_claude_lowercasing_contract_intact() {
-        assert_eq!(
-            raw_slash_invocation("/Model X"),
-            Some(("/model".to_string(), "X".to_string()))
-        );
-        assert_eq!(
-            raw_slash_invocation_parts("/Model X"),
-            Some(("/Model".to_string(), "X".to_string()))
-        );
-        assert_eq!(raw_slash_invocation_parts("/"), None);
     }
 }

@@ -74,14 +74,6 @@ pub struct BootStamp {
     pub(super) digest: String,
 }
 
-impl BootStamp {
-    fn accepts(&self, epoch: u64, revision: u64, digest: &str) -> bool {
-        epoch >= self.epoch
-            && revision >= self.revision
-            && (revision > self.revision || digest == self.digest)
-    }
-}
-
 #[derive(Serialize, Deserialize)]
 struct Envelope<S> {
     format: u32,
@@ -92,6 +84,17 @@ struct Envelope<S> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lineage: Option<uuid::Uuid>,
     state: S,
+}
+
+impl Envelope<State> {
+    fn matches_activation(&self, lineage: uuid::Uuid, previous: Option<&BootStamp>) -> bool {
+        self.lineage == Some(lineage)
+            && previous.map_or(self.state.revision == 0, |stamp| {
+                self.epoch >= stamp.epoch
+                    && self.state.revision >= stamp.revision
+                    && (self.state.revision > stamp.revision || self.digest == stamp.digest)
+            })
+    }
 }
 
 pub(super) struct Slot(PathBuf);
@@ -134,26 +137,7 @@ impl ChannelStore {
             .map(|(store, _)| store)
     }
 
-    #[cfg(unix)]
-    pub(super) fn open_activated(
-        root: &OwnedRuntimeRoot,
-        runtime_root: &Path,
-        namespace: &str,
-        channel: u64,
-        lineage: uuid::Uuid,
-        previous: Option<&BootStamp>,
-    ) -> Result<(Self, String), StoreError> {
-        Self::open_inner(
-            root,
-            runtime_root,
-            namespace,
-            channel,
-            Budget::default(),
-            Some((lineage, previous)),
-        )
-    }
-
-    fn open_inner(
+    pub(super) fn open_inner(
         root: &OwnedRuntimeRoot,
         runtime_root: &Path,
         namespace: &str,
@@ -161,16 +145,13 @@ impl ChannelStore {
         budget: Budget,
         activation: Option<(uuid::Uuid, Option<&BootStamp>)>,
     ) -> Result<(Self, String), StoreError> {
-        let (runtime, slot) = reserve_slot(root, runtime_root, namespace, channel)?;
+        let (runtime, dir) = namespace_dir(root, runtime_root, namespace)?;
+        let slot = reserve_path(dir.join(format!("{channel}.json")))?;
         let current = load_existing(&slot.0, namespace, channel)?;
         let lineage = activation.map(|(lineage, _)| lineage);
         let foreign = match (&current, activation) {
-            (Some((envelope, _)), Some((lineage, Some(previous)))) => {
-                envelope.lineage != Some(lineage)
-                    || !previous.accepts(envelope.epoch, envelope.state.revision, &envelope.digest)
-            }
-            (Some((envelope, _)), Some((lineage, None))) => {
-                envelope.lineage != Some(lineage) || envelope.state.revision != 0
+            (Some((envelope, _)), Some((lineage, previous))) => {
+                !envelope.matches_activation(lineage, previous)
             }
             (None, Some((_, Some(_)))) => true,
             (Some((envelope, _)), None) => envelope.lineage.is_some(),
@@ -407,16 +388,6 @@ impl Drop for ChannelStore {
     }
 }
 
-fn reserve_slot(
-    root: &OwnedRuntimeRoot,
-    runtime_root: &Path,
-    namespace: &str,
-    channel: u64,
-) -> Result<(PathBuf, Arc<Slot>), StoreError> {
-    let (runtime, dir) = namespace_dir(root, runtime_root, namespace)?;
-    Ok((runtime, reserve_path(dir.join(format!("{channel}.json")))?))
-}
-
 pub(super) fn reserve_path(path: PathBuf) -> Result<Arc<Slot>, StoreError> {
     let mut open = OPEN.lock().unwrap_or_else(|error| error.into_inner());
     if !open.insert(path.clone()) {
@@ -500,11 +471,7 @@ pub(super) fn source_route(
             ))
         };
     };
-    if envelope.lineage != Some(lineage)
-        || !stamp.map_or(envelope.state.revision == 0, |stamp| {
-            stamp.accepts(envelope.epoch, envelope.state.revision, &envelope.digest)
-        })
-    {
+    if !envelope.matches_activation(lineage, stamp) {
         return Err(StoreError::Corrupt(
             "native source owner lineage mismatch".into(),
         ));
@@ -544,12 +511,9 @@ pub(super) fn any_projected_attempt(
     };
     let (envelope, _) = load_existing(path, namespace, channel)?
         .ok_or_else(|| StoreError::Corrupt("active native projection snapshot missing".into()))?;
-    if envelope.lineage != Some(lineage)
+    if !envelope.matches_activation(lineage, stamp)
         || envelope.epoch == 0
-        || !stamp.map_or_else(
-            || envelope.state.revision == 0 && envelope.state.attempts.is_empty(),
-            |stamp| stamp.accepts(envelope.epoch, envelope.state.revision, &envelope.digest),
-        )
+        || (stamp.is_none() && !envelope.state.attempts.is_empty())
     {
         return Err(StoreError::Corrupt(
             "native projection owner lineage mismatch".into(),
@@ -731,24 +695,15 @@ fn load_existing(
             "native settlement envelope mismatch".into(),
         ));
     }
-    let Envelope {
-        format,
-        namespace,
-        channel,
-        epoch,
-        digest,
-        lineage,
-        state,
-    } = envelope;
     Ok(Some((
         Envelope {
-            format,
-            namespace,
-            channel,
-            epoch,
-            digest,
-            lineage,
-            state: state.restore()?,
+            format: envelope.format,
+            namespace: envelope.namespace,
+            channel: envelope.channel,
+            epoch: envelope.epoch,
+            digest: envelope.digest,
+            lineage: envelope.lineage,
+            state: envelope.state.restore()?,
         },
         raw.len(),
     )))

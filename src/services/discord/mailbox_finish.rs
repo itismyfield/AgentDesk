@@ -9,6 +9,7 @@ use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ClearChannelResult, FinishTurnResult, TokenFinish,
 };
 
+use super::turn_completion_events::publish_mailbox_release_completion_event;
 use super::{
     SharedData, apply_queue_exit_feedback, queue_io::clear_discarded_early,
     queue_persistence_context, turn_completion_events,
@@ -46,9 +47,8 @@ pub async fn mailbox_finish_judged_turn(
 ) -> TokenFinish {
     let finish = finish_judged(shared, provider, channel_id, expected, lookup).await;
     if let TokenFinish::Finished(result) | TokenFinish::NoActiveTurn(result) = &finish {
-        turn_completion_events::publish_mailbox_release_completion_event(
-            shared, channel_id, None, result,
-        );
+        let token_removed = result.removed_token.is_some();
+        publish_mailbox_release_completion_event(shared, channel_id, None, token_removed);
     }
     finish
 }
@@ -118,12 +118,11 @@ pub async fn mailbox_finish_cancelled_turn_on(
         return result;
     }
     apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
-    if result.removed_token.is_some() {
+    let token_removed = result.removed_token.is_some();
+    if token_removed {
         handle.recovery_done().mark_done();
     }
-    turn_completion_events::publish_mailbox_release_completion_event(
-        shared, channel_id, None, &result,
-    );
+    publish_mailbox_release_completion_event(shared, channel_id, None, token_removed);
     result
 }
 
@@ -142,9 +141,8 @@ pub async fn mailbox_finish_turn(
     }
     apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
     handle.recovery_done().mark_done();
-    turn_completion_events::publish_mailbox_release_completion_event(
-        shared, channel_id, None, &result,
-    );
+    let token_removed = result.removed_token.is_some();
+    publish_mailbox_release_completion_event(shared, channel_id, None, token_removed);
     result
 }
 
@@ -168,8 +166,6 @@ pub async fn mailbox_finish_turn_if_matches(
     apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
     if result.removed_token.is_some() {
         handle.recovery_done().mark_done();
-    }
-    if result.removed_token.is_some() {
         turn_completion_events::publish_turn_completion_event(
             shared,
             turn_completion_events::TurnCompletionEvent::mailbox_released(
@@ -273,21 +269,8 @@ pub async fn mailbox_clear_channel(
         channel_id,
     )
     .await;
-    settle_clear(
-        shared,
-        channel_id,
-        cleared.map(|result| (result, Some(handle))),
-    )
-    .await
-}
-
-async fn settle_clear(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    cleared: Result<(ClearChannelResult, Option<ChannelMailboxHandle>), MailboxRefusal>,
-) -> ClearChannelResult {
-    let (result, handle) = match cleared {
-        Ok(cleared) => cleared,
+    let result = match cleared {
+        Ok(result) => result,
         Err(refusal) => {
             let mut nothing = ClearChannelResult::default();
             nothing.persistence.count_unknown = refusal == MailboxRefusal::Unreachable;
@@ -296,10 +279,7 @@ async fn settle_clear(
     };
     clear_discarded_early(shared, channel_id, &result.discarded_message_ids, true).await;
     apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
-    if result.persistence.failed.contains(&"native_input") {
-        return result;
-    }
-    if let Some(handle) = handle {
+    if !result.persistence.failed.contains(&"native_input") {
         handle.recovery_done().mark_done();
     }
     result

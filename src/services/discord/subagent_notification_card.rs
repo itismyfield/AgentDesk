@@ -24,7 +24,7 @@ struct Envelope {
     task_id: Option<String>,
     #[serde(default, alias = "tool-use-id", alias = "toolUseId")]
     tool_use_id: Option<String>,
-    status: Option<Status>,
+    status: Status,
 }
 
 #[derive(Debug, Deserialize)]
@@ -39,6 +39,18 @@ enum Render {
     Unknown,
 }
 
+impl Status {
+    fn render(self) -> Render {
+        if let Some(report) = self.completed.filter(|report| !report.trim().is_empty()) {
+            Render::Completed(report)
+        } else if let Some(report) = self.failed.filter(|report| !report.trim().is_empty()) {
+            Render::Failed(report)
+        } else {
+            Render::Unknown
+        }
+    }
+}
+
 pub struct SubagentNotificationSemantic {
     pub task_id: Option<String>,
     pub tool_use_id: Option<String>,
@@ -46,25 +58,11 @@ pub struct SubagentNotificationSemantic {
 }
 
 pub fn semantic_event(prompt: &str) -> Option<SubagentNotificationSemantic> {
-    let payload = extract_payload(prompt).ok()?;
-    let envelope: Envelope = serde_json::from_str(&payload).ok()?;
-    let status = envelope.status?;
-    let (status_name, report) = if let Some(report) = status
-        .completed
-        .as_deref()
-        .map(str::trim)
-        .filter(|report| !report.is_empty())
-    {
-        ("completed", report)
-    } else if let Some(report) = status
-        .failed
-        .as_deref()
-        .map(str::trim)
-        .filter(|report| !report.is_empty())
-    {
-        ("failed", report)
-    } else {
-        ("unknown", "")
+    let envelope = parse(prompt)?;
+    let (status_name, report) = match envelope.status.render() {
+        Render::Completed(report) => ("completed", report),
+        Render::Failed(report) => ("failed", report),
+        Render::Unknown => ("unknown", String::new()),
     };
     let task_id = clean_semantic_id(envelope.task_id);
     let tool_use_id = clean_semantic_id(envelope.tool_use_id);
@@ -73,7 +71,7 @@ pub fn semantic_event(prompt: &str) -> Option<SubagentNotificationSemantic> {
             task_id.as_deref().unwrap_or(""),
             tool_use_id.as_deref().unwrap_or(""),
             status_name,
-            &strip_terminal_controls(report),
+            &strip_terminal_controls(report.trim()),
         ]),
         task_id,
         tool_use_id,
@@ -104,54 +102,30 @@ pub(in crate::services::discord) fn is_subagent_notification(prompt: &str) -> bo
 }
 
 pub fn format_subagent_notification_card(tmux_session_name: Option<&str>, prompt: &str) -> String {
-    match parse(prompt) {
-        Ok(Render::Completed(report)) => {
+    match parse(prompt).map(|envelope| envelope.status.render()) {
+        Some(Render::Completed(report)) => {
             format_report(tmux_session_name, "✅", "completed", &report)
         }
-        Ok(Render::Failed(report)) => format_report(tmux_session_name, "❌", "failed", &report),
-        Ok(Render::Unknown) => format!(
+        Some(Render::Failed(report)) => format_report(tmux_session_name, "❌", "failed", &report),
+        Some(Render::Unknown) => format!(
             "📋 Subagent notification{} — no completed/failed status",
             tmux_suffix(tmux_session_name),
         ),
-        Err(_) => format!(
+        None => format!(
             "⚠️ Subagent notification{} — malformed payload omitted",
             tmux_suffix(tmux_session_name),
         ),
     }
 }
 
-fn parse(prompt: &str) -> Result<Render, ()> {
-    let payload = extract_payload(prompt)?;
-    let envelope: Envelope = serde_json::from_str(&payload).map_err(|_| ())?;
-    let status = envelope.status.ok_or(())?;
-    if let Some(report) = status.completed.filter(|report| !report.trim().is_empty()) {
-        return Ok(Render::Completed(report));
-    }
-    if let Some(report) = status.failed.filter(|report| !report.trim().is_empty()) {
-        return Ok(Render::Failed(report));
-    }
-    Ok(Render::Unknown)
-}
-
-fn extract_payload(prompt: &str) -> Result<String, ()> {
-    const OPEN: &str = "<subagent_notification";
-    const CLOSE: &str = "</subagent_notification>";
-
+fn parse(prompt: &str) -> Option<Envelope> {
     let normalized = normalized_start_anchored_injection(prompt);
-    if !normalized.starts_with(OPEN) {
-        return Err(());
+    if !starts_with_xmlish_tag(&normalized, "subagent_notification") {
+        return None;
     }
-    let after_open_name = &normalized[OPEN.len()..];
-    let Some(first) = after_open_name.chars().next() else {
-        return Err(());
-    };
-    if first != '>' && !first.is_whitespace() {
-        return Err(());
-    }
-    let open_end = normalized.find('>').ok_or(())? + 1;
-    let after_open = &normalized[open_end..];
-    let close_start = after_open.find(CLOSE).ok_or(())?;
-    Ok(after_open[..close_start].trim().to_string())
+    let (_, content) = normalized.split_once('>')?;
+    let (payload, _) = content.split_once("</subagent_notification>")?;
+    serde_json::from_str(payload.trim()).ok()
 }
 
 fn normalized_start_anchored_injection(prompt: &str) -> String {
@@ -159,36 +133,21 @@ fn normalized_start_anchored_injection(prompt: &str) -> String {
     let mut current = normalized.trim_start().to_string();
 
     loop {
-        let before = current.clone();
-
         let unwrapped = strip_leading_injection_wrapper(&current);
         if unwrapped != current {
-            current = unwrapped.trim_start().to_string();
+            current = unwrapped.trim_start().to_owned();
             continue;
         }
-
         if let Some(tail) = strip_provider_session_reuse_prologue(&current) {
-            current = tail.trim_start().to_string();
+            current = tail.trim_start().to_owned();
             continue;
         }
-
-        let stripped_chrome = super::strip_leading_tui_response_chrome(&current);
-        if stripped_chrome != current {
-            current = stripped_chrome.trim_start().to_string();
-            continue;
+        let stripped = super::strip_leading_tui_response_chrome(&current);
+        if stripped == current {
+            return strip_leading_user_author_prefix(&current).unwrap_or(current);
         }
-
-        if let Some(tail) = strip_leading_user_author_prefix(&current) {
-            current = tail.trim_start().to_string();
-            continue;
-        }
-
-        if current == before {
-            break;
-        }
+        current = stripped;
     }
-
-    current.trim_start().to_string()
 }
 
 fn strip_leading_injection_wrapper(text: &str) -> &str {
@@ -266,12 +225,8 @@ fn preview(report: &str) -> String {
 
 fn tmux_suffix(tmux_session_name: Option<&str>) -> String {
     tmux_session_name
-        .map(|name| format!(" (tmux : `{}`)", sanitize_inline_code(name)))
+        .map(|name| format!(" (tmux : `{}`)", name.replace('`', "'")))
         .unwrap_or_default()
-}
-
-fn sanitize_inline_code(value: &str) -> String {
-    value.replace('`', "'")
 }
 
 #[cfg(test)]

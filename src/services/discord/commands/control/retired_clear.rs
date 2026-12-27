@@ -211,7 +211,7 @@ async fn discard_waiting(
                 );
             }
             report.absorb(&cleared);
-            tracing::info!(channel_id = channel.get(), discarded_ids = ?cleared.discarded_message_ids, failed = ?report.failed, "herdr_clear_waiting_discard");
+            tracing::info!(channel_id = channel.get(), discarded_ids = ?cleared.discarded_message_ids, failed = ?report.failed, "hosted_clear_waiting_discard");
         }
         Err(_) => {
             report.discarded = None;

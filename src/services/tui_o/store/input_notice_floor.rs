@@ -8,10 +8,7 @@ use super::durable;
 const FILE_NAME: &str = "input_notice.floor";
 const SCHEDULED_FILE_NAME: &str = "scheduled_input_notice.floor";
 
-pub(super) fn before_append(store_root: &Path, enabled: bool) -> io::Result<()> {
-    if !enabled {
-        return Ok(());
-    }
+pub(super) fn before_append(store_root: &Path) -> io::Result<()> {
     raise(store_root, FILE_NAME)
 }
 
@@ -46,7 +43,7 @@ mod refusal_fixture {
             );
             verify(&path);
         };
-        check(FILE_NAME, |root| before_append(root, true));
+        check(FILE_NAME, before_append);
         check(SCHEDULED_FILE_NAME, before_scheduled_append);
     }
 }

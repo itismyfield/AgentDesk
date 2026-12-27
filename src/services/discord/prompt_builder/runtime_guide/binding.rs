@@ -46,18 +46,8 @@ impl Bindings {
         self
     }
 
-    pub(super) fn lookup<'a>(
-        &'a self,
-        name: &str,
-        row: Option<&'a [Option<String>]>,
-    ) -> Option<Option<&'a str>> {
-        if let Some(value) = self.fields.get(name) {
-            return Some(value.as_deref());
-        }
-        let sequence = self.sequence.as_ref()?;
-        let row = row?;
-        let index = sequence.columns.iter().position(|column| *column == name)?;
-        Some(row.get(index).and_then(Option::as_deref))
+    pub(super) fn lookup(&self, name: &str) -> Option<&str> {
+        self.fields.get(name)?.as_deref()
     }
 }
 
@@ -103,12 +93,11 @@ impl Bindings {
         let columns = self
             .sequence
             .as_ref()
-            .filter(|_| row.is_some())
+            .zip(row)
             .into_iter()
-            .flat_map(|sequence| sequence.columns.iter());
+            .flat_map(|(sequence, row)| sequence.columns.iter().zip(row));
         let mut context = Map::new();
-        for &name in self.fields.keys().chain(columns) {
-            let value = self.lookup(name, row).flatten();
+        for (&name, value) in self.fields.iter().chain(columns) {
             context.insert(format!("present:{name}"), Value::Bool(value.is_some()));
             if let Some(value) = value {
                 context.insert(format!("value:{name}"), Value::from(literals.len()));
@@ -157,16 +146,16 @@ impl HelperDef for LiteralValues<'_> {
     }
 }
 
-fn keep_line_prefix(line: &str) -> bool {
-    line.trim_start_matches([' ', '\t']).starts_with("{{")
-}
-
-fn protect_literal_text(source: &str, marker: &str) -> String {
+fn protect(source: &str) -> (String, String) {
+    let mut marker = String::from("\u{e000}");
+    while source.contains(marker.as_str()) {
+        marker.push('\u{e000}');
+    }
     let mut protected = String::with_capacity(source.len());
     let escape = format!("\\{marker}{{{{");
     for line in source.split_inclusive('\n') {
-        if keep_line_prefix(line) {
-            protected.push_str(marker);
+        if line.trim_start_matches([' ', '\t']).starts_with("{{") {
+            protected.push_str(&marker);
         }
         if line.contains("\\{{") {
             protected.push_str(&line.replace("\\{{", &escape));
@@ -174,7 +163,7 @@ fn protect_literal_text(source: &str, marker: &str) -> String {
             protected.push_str(line);
         }
     }
-    protected
+    (marker, protected)
 }
 
 fn source_location(
@@ -284,15 +273,6 @@ fn validate(
         }
     }
     Ok(())
-}
-
-fn protect(source: &str) -> (String, String) {
-    let mut marker = String::from("\u{e000}");
-    while source.contains(marker.as_str()) {
-        marker.push('\u{e000}');
-    }
-    let protected = protect_literal_text(source, &marker);
-    (marker, protected)
 }
 
 pub(super) fn complete_fragment(source: &str) -> bool {

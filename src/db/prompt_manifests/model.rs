@@ -5,9 +5,14 @@ use serde::{Deserialize, Serialize};
 use crate::config::{PromptManifestRetentionConfig, PromptManifestVisibilityKind};
 
 use super::redaction::{
-    apply_byte_cap, estimate_tokens_from_chars_i64, normalized_opt_owned, redacted_preview,
-    sha256_hex, usize_to_i64,
+    apply_byte_cap, normalized_opt_owned, redacted_preview, sha256_hex, usize_to_i64,
 };
+
+pub(super) fn required<'a>(field: &str, value: &'a str) -> Result<&'a str> {
+    let value = value.trim();
+    anyhow::ensure!(!value.is_empty(), "prompt manifest {field} is required");
+    Ok(value)
+}
 
 enum_labels!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +30,22 @@ impl PromptContentVisibility {
             Self::AdkProvided => PromptManifestVisibilityKind::AdkProvided,
             Self::UserDerived => PromptManifestVisibilityKind::UserDerived,
         }
+    }
+
+    pub(super) fn apply_retention(
+        self,
+        retention: Option<&PromptManifestRetentionConfig>,
+        full_content: &mut Option<String>,
+        redacted_preview: &mut Option<String>,
+    ) -> bool {
+        let body = match self {
+            Self::AdkProvided => full_content,
+            Self::UserDerived => redacted_preview,
+        };
+        retention
+            .filter(|cfg| cfg.enabled)
+            .and_then(|cfg| cfg.cap_for(self.kind()))
+            .is_some_and(|cap| apply_byte_cap(body, cap))
     }
 }
 
@@ -63,19 +84,23 @@ pub struct PromptManifest {
 
 impl PromptManifest {
     pub fn recompute_totals(&mut self) {
-        self.total_input_bytes = self
-            .layers
-            .iter()
-            .filter(|layer| layer.enabled)
-            .fold(0_i64, |sum, layer| {
-                sum.saturating_add(layer.original_bytes.max(0))
-            });
-        self.total_input_tokens_est = self
-            .layers
-            .iter()
-            .filter(|layer| layer.enabled)
-            .fold(0_i64, |sum, layer| sum.saturating_add(layer.tokens_est));
-        self.layer_count = usize_to_i64(self.layers.iter().filter(|layer| layer.enabled).count());
+        (
+            self.total_input_bytes,
+            self.total_input_tokens_est,
+            self.layer_count,
+        ) = self.enabled_totals();
+    }
+
+    pub(super) fn enabled_totals(&self) -> (i64, i64, i64) {
+        let mut bytes = 0_i64;
+        let mut tokens = 0_i64;
+        let mut count = 0_i64;
+        for layer in self.layers.iter().filter(|layer| layer.enabled) {
+            bytes = bytes.saturating_add(layer.original_bytes.max(0));
+            tokens = tokens.saturating_add(layer.tokens_est);
+            count = count.saturating_add(1);
+        }
+        (bytes, tokens, count)
     }
 }
 
@@ -130,31 +155,15 @@ impl PromptManifestLayer {
     ) -> Self {
         let content = content.into();
         let chars = usize_to_i64(content.chars().count());
-        let tokens_est = estimate_tokens_from_chars_i64(chars);
         let content_sha256 = sha256_hex(&content);
         let original_bytes = usize_to_i64(content.len());
 
-        let cap = retention
-            .filter(|cfg| cfg.enabled)
-            .and_then(|cfg| cfg.cap_for(content_visibility.kind()));
-
-        let (full_content, redacted_preview, is_truncated) = match content_visibility {
-            PromptContentVisibility::AdkProvided => {
-                let (body, truncated) = apply_byte_cap(content, cap);
-                (Some(body), None, truncated)
-            }
-            PromptContentVisibility::UserDerived => {
-                let preview = redacted_preview(&content);
-                let (preview, truncated) = match preview {
-                    Some(text) => {
-                        let (body, t) = apply_byte_cap(text, cap);
-                        (Some(body), t)
-                    }
-                    None => (None, false),
-                };
-                (None, preview, truncated)
-            }
+        let (mut full_content, mut redacted_preview) = match content_visibility {
+            PromptContentVisibility::AdkProvided => (Some(content), None),
+            PromptContentVisibility::UserDerived => (None, redacted_preview(&content)),
         };
+        let is_truncated =
+            content_visibility.apply_retention(retention, &mut full_content, &mut redacted_preview);
 
         Self {
             id: None,
@@ -164,7 +173,7 @@ impl PromptManifestLayer {
             source: normalized_opt_owned(source.map(Into::into)),
             reason: normalized_opt_owned(reason.map(Into::into)),
             chars,
-            tokens_est,
+            tokens_est: chars / 4,
             content_sha256,
             content_visibility,
             full_content,

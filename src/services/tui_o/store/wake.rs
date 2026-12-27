@@ -1,6 +1,16 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
+
+pub(super) type Versions = Mutex<HashMap<u64, watch::Sender<u64>>>;
+
+pub(super) fn version_sender(versions: &Versions, channel: u64) -> watch::Sender<u64> {
+    let mut versions = versions.lock().unwrap_or_else(|error| error.into_inner());
+    versions
+        .entry(channel)
+        .or_insert_with(|| watch::channel(0).0)
+        .clone()
+}
 
 type Listeners = HashMap<u64, Vec<Weak<Notify>>>;
 static LISTENERS: LazyLock<Mutex<Listeners>> = LazyLock::new(Mutex::default);

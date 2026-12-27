@@ -97,18 +97,8 @@ impl ChannelMailboxHandle {
         &self,
         f: impl FnOnce(&mut Option<Owner>) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
-        self.v2_turn(move |owner, _| f(owner)).await
-    }
-
-    pub(super) async fn v2_turn<T: Send + 'static>(
-        &self,
-        f: impl FnOnce(&mut Option<Owner>, bool) -> Result<T, String> + Send + 'static,
-    ) -> Result<T, String> {
-        self.own_turn(move |state| {
-            let running = state.cancel_token.is_some();
-            f(&mut state.queued_head.v2, running)
-        })
-        .await
+        self.own_turn(move |state| f(&mut state.queued_head.v2))
+            .await
     }
 
     pub(super) async fn own_turn<T: Send + 'static>(

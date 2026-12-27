@@ -25,14 +25,17 @@ const CHANNEL: &str = "1479671299170000000";
 const SESSION_KEY: &str = "claude/discord_0123456789abcdef/test-node:AgentDesk-claude-hosted";
 
 use crate::services::hosted_launch::o_ready_at_for_test as o_ready_at;
+#[cfg(unix)]
 use crate::services::session_host::{
     HostKind, hosted_turn_launch::tests::start_session, registry::session_core_rig_tests::FakeCore,
 };
+#[cfg(unix)]
 fn core() -> FakeCore {
     let host = FakeCore::start(HostKind::HerdrCore);
     host.world().pid = Some(std::process::id());
     host
 }
+#[cfg(unix)]
 fn endpoint(host: &FakeCore) -> HostedLaunchEndpoint {
     HostedLaunchEndpoint {
         execution_node: "test-node".into(),

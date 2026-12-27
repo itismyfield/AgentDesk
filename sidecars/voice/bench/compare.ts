@@ -2,7 +2,7 @@ import { mkdtempDisposableSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { modelConfig, type VoiceTransport, type InteractionRequest } from '../src/model_config.ts'
-import { FileBudget, VoiceBudget } from '../src/budget.ts'
+import { openVoiceDb, VoiceBudget } from '../src/budget.ts'
 import { VoiceScope } from '../src/classify.ts'
 import { answer } from '../src/answer.ts'
 
@@ -17,9 +17,10 @@ const io: VoiceTransport = {
   },
 }
 using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-compare-'))
+using db = openVoiceDb(dir.path)
 for (const config of [modelConfig(), modelConfig({ model: 'gemini-3.5-flash-lite', effort: 'low' })]) {
   for (const split of [false, true]) {
-    const scope = new VoiceScope({ ownerId: 'fixture', generation: 1, ownerVerified: true, externalConsent: true }, new VoiceBudget(new FileBudget(dir.path)))
+    const scope = new VoiceScope({ ownerId: 'fixture', generation: 1, ownerVerified: true, externalConsent: true }, new VoiceBudget(db))
     let clips = 0
     const result = await answer(scope, user, config, io, () => { clips++ }, split)
     console.log(JSON.stringify({ mock: true, model: config.model, effort: config.effort, split, clips, complete: result.text === utterance,

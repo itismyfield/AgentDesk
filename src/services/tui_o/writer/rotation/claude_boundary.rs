@@ -32,18 +32,6 @@ impl<B: BindingEvents> Sources<B> {
             .map_err(halted("explicit boundary refinement"))
     }
 
-    fn replay_refined<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
-        &mut self,
-        writer: &mut ChannelWriter<P, L, A>,
-        deriver: &mut UnitDeriver,
-        owed: &mut impl Owe,
-    ) -> Result<(), WriterAlarm> {
-        for source in std::mem::take(&mut self.refined) {
-            self.replay_boundary(writer, deriver, owed, &source)?;
-        }
-        self.flush(writer)
-    }
-
     pub(super) fn reevaluate_boundaries<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
@@ -324,7 +312,10 @@ impl<B: BindingEvents> Sources<B> {
         }
         #[cfg(all(any(test, feature = "test-support"), unix))]
         boundary_pause("capture");
-        self.replay_refined(writer, deriver, owed)?;
+        for source in std::mem::take(&mut self.refined) {
+            self.replay_boundary(writer, deriver, owed, &source)?;
+        }
+        self.flush(writer)?;
         let mut evaluated = HashSet::new();
         let mut left: Vec<usize> = (0..self.readers.len()).collect();
         while let Some(at) = left.iter().position(|&index| !self.held(index)) {
@@ -364,7 +355,10 @@ impl<B: BindingEvents> Sources<B> {
             || self.readers.iter().any(|reader| {
                 reader.drain_to.is_some()
                     && (reader.reading() || self.reader_config.is_some())
-                    && (self.rotation.successors.get(&source_key(&reader.source)))
+                    && self
+                        .rotation
+                        .successors
+                        .get(&reader.key)
                         .is_some_and(|next| next.source == *source)
             })
     }
