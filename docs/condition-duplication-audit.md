@@ -67,3 +67,5 @@ macro expansion, 복잡한 destructuring·let-chain, 임의의 공통 부분식,
 브리프·리뷰 한 줄: `같은 판정이 세 번째 복사되면 소유 공통 함수로 모은다. 새 저수준 접근자 확산은 rule·owner·generated baseline·전수표를 함께 검토하고 반복 조건식은 exact/정규화 precision과 고정 seed recall을 함께 낸다. 공통 함수 호출 반복은 복사가 아니다.`
 
 <!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs src/services/discord/health/turn_deliver/inject/herdr.rs -->
+
+<!-- doc-path-refs: removed src/services/discord/commands/control/herdr_recovery.rs src/services/herdr_launch.rs -->
