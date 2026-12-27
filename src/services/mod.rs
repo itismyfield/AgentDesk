@@ -28,8 +28,8 @@ pub(crate) use adk_engine::services::imsg_reply;
 pub use adk_engine::services::maintenance;
 pub use adk_runtime::services::disk_monitor;
 pub use adk_runtime::services::git;
-pub(crate) use adk_runtime::services::herdr_admission;
-pub(crate) use adk_runtime::services::herdr_launch;
+pub(crate) use adk_runtime::services::hosted_admission;
+pub(crate) use adk_runtime::services::hosted_launch;
 pub use adk_runtime::services::mcp_config;
 pub use adk_runtime::services::memory;
 pub use adk_runtime::services::message_outbox;
@@ -100,8 +100,6 @@ pub(crate) use adk_runtime::services::tui_turn_state;
 pub(crate) use adk_runtime::services::turn_host;
 pub(crate) use adk_runtime::services::turn_summary_line;
 
-#[cfg(test)]
-pub(crate) mod krx_claude_tests;
 #[cfg(test)]
 mod provider_output_guard_tests;
 

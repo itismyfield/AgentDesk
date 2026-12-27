@@ -25,15 +25,24 @@ pub fn pending(owner: &HostedOwner, nonce: &str) -> HostedExecution {
         initial_source: None,
         baseline_event_seq: None,
     };
-    HostedExecution::pending(owner.clone(), nonce.into(), source_ref)
+    let mut value = HostedExecution::pending(owner.clone(), nonce.into(), source_ref);
+    let at = location("pending");
+    value.launch = Some(HostedLaunch {
+        host: at.host,
+        endpoint_config_key: at.endpoint_config_key,
+        socket_addr: at.socket_addr,
+        model: None,
+        effort: None,
+    });
+    value
 }
 
 pub fn location(pane_id: &str) -> HostedLocation {
     HostedLocation {
-        host: "herdr".into(),
+        host: "herdr_core".into(),
         execution_node: "test-node".into(),
-        endpoint_config_key: "herdr.default".into(),
-        socket_addr: "/adk/herdr.sock".into(),
+        endpoint_config_key: "hosted.default".into(),
+        socket_addr: "/adk/hosted.sock".into(),
         named_session: "agentdesk".into(),
         pane_id: pane_id.into(),
     }
@@ -58,6 +67,7 @@ pub fn expected(nonce: &str, root_pid: u32) -> ExpectedExecution {
 pub fn record(owner: &HostedOwner, nonce: &str, state: HostedState) -> HostedExecution {
     let mut record = pending(owner, nonce);
     if state != HostedState::Pending {
+        record.launch = None;
         record.location = Some(location("pane-1"));
         record.expected = Some(expected(nonce, 100));
     }
@@ -90,7 +100,7 @@ pub async fn insert_session(pool: &PgPool, hosted: &HostedExecution) {
     .unwrap();
 }
 
-pub async fn insert_herdr_target(
+pub async fn insert_hosted_target(
     pool: &PgPool,
     provider: &str,
     token_hash: &str,

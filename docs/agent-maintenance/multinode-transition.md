@@ -308,11 +308,11 @@
 
 ### Multinode provider sessions
 
-A managed interactive session belongs to its recorded Herdr execution node.
+A managed interactive session belongs to its recorded execution node.
 Match provider, endpoint, pane and nonce before reattachment or destructive
 operations. The effective node and context are resolved in
 src/services/discord/router/message_handler/intake_turn.rs; exact reattachment
-is owned by src/services/discord/recovery_engine/herdr_reader.rs.
+is owned by src/services/discord/recovery_engine/session_reader.rs.
 A nonterminal provider runs as a process rather than starting a terminal session.
 
 ### `multinode / mcp_routing`
@@ -364,7 +364,7 @@ A nonterminal provider runs as a process rather than starting a terminal session
 | Supervised workers singleton | `src/server/worker_registry.rs` (`WORKER_SPECS`), `src/server/mod.rs` (`run`) | Cluster-enabled worker nodes skip `leader_only` supervised workers unless they hold the startup leader lease; lease-loss self-fencing for already-running loops remains follow-up work. |
 | Merge/review side effects local | removed (`policies/merge-automation.js` (removed), #5716 slice B) | Historical: duplicate policy runners could race direct pushes, PR auto-merge, review notifications, and worktree cleanup. No automated merge surface remains. |
 | GitHub issue/body mutation local | `src/github/mod.rs` (`comment_issue_with`, `create_issue_with_options`), `src/server/routes/github.rs` (`create_issue`) | Multiple nodes can create, close, comment, or edit issue bodies unless calls are leader-only or idempotent. |
-| Provider executions are node-owned | Herdr reader and the provider execution context | A transport or endpoint lookup failure does not grant reassignment or termination. |
+| Provider executions are node-owned | session reader and the provider execution context | A transport or endpoint lookup failure does not grant reassignment or termination. |
 | MCP routing local | `src/services/mcp_config.rs` (`provider_has_mcp_server`, `sync_codex_mcp_servers`), `src/services/memory/memento.rs` (`initialize_session`) | MCP availability, config mutation, and cached MCP session IDs are node/provider local. |
 | Memory/cache local | `src/services/observability/metrics.rs` (`GLOBAL_COUNTERS`) | Process-local telemetry caches must not be treated as cluster truth. |
 
@@ -387,8 +387,8 @@ A nonterminal provider runs as a process rather than starting a terminal session
   `src/server/worker_registry.rs` (`WORKER_SPECS`) runs them on every node. Their run
   records are keyed by host, `maintenance_job:<job>:<host>:*`, so one node's run never
   defers another's; the shared `maintenance_job:<job>:*` rows stay with leader jobs.
-- Provider TUI launch: `src/services/claude/herdr_turn/` and
-  `src/services/codex/herdr_turn.rs`.
+- Provider TUI launch: `src/services/claude/hosted_turn/` and
+  `src/services/codex/hosted_turn.rs`.
 - Node-local MCP calls and credentials: `src/services/mcp_config.rs`
   (`provider_has_mcp_server`, `sync_codex_mcp_servers`),
   `src/services/memory/memento.rs` (`initialize_session`).
@@ -428,7 +428,7 @@ A nonterminal provider runs as a process rather than starting a terminal session
   `src/services/cluster/node_registry.rs`; provider execution context carries node-local details in
   `src/services/discord/router/message_handler/intake_turn.rs`
   (`TurnStart::launch`); MCP capability checks are local in
-  `src/services/mcp_config.rs` (`provider_has_mcp_server`); Herdr reattachment checks the recorded execution on its owning node.
+  `src/services/mcp_config.rs` (`provider_has_mcp_server`); Session reattachment checks the recorded execution on its owning node.
 - `intake_worker.features` advertises versioned request protocols. A preserving
   request (`preserve_on_cancel=true`) requires `preserve_on_cancel_v1`; a
   non-preserving request may still use a legacy provider-capable worker. The same
