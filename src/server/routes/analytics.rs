@@ -176,7 +176,7 @@ pub async fn rate_limits(
     };
 
     let mut body = response_value(analytics_service::rate_limits_pg(pool, now).await);
-    body["work_line"] = response_value(crate::services::provider_usage::policy::WORK_LINE);
+    body["work_line"] = response_value(crate::services::provider_usage::policy::work_line());
     if let Some(channel) = params.get("channel_id").and_then(|id| id.parse().ok())
         && let Some((provider, profiles)) =
             crate::services::discord::org_schema::channel_launch_profiles(channel)
