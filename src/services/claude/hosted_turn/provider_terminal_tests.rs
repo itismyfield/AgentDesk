@@ -19,7 +19,7 @@ fn session_start_cancellation_is_not_a_launch_timeout() {
     for left in [SESSION_START_WAIT, Duration::ZERO] {
         assert_eq!(
             check_session_start_wait(Some(&token), left, || panic!("cancel is not a timeout")),
-            Err("hosted turn: cancelled while waiting for Claude SessionStart (/clear)".into())
+            Err("hosted launch session_start: hosted turn: cancelled while waiting for Claude SessionStart (/clear)".into())
         );
     }
 }
