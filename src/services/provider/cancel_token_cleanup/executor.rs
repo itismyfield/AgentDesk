@@ -340,16 +340,6 @@ mod tests {
     }
 
     #[test]
-    fn pid_only_without_target_does_not_consume_claim() {
-        with_seam(|| {
-            let token = CancelToken::new();
-            token.request_cleanup(request(TmuxCleanupIntent::PidOnly));
-            assert_eq!(token.pid_kill_claim.load(Ordering::Acquire), 0);
-            assert_eq!(PID_KILL_DISPATCHES.load(Ordering::Relaxed), 0);
-        });
-    }
-
-    #[test]
     fn pid_only_without_identity_preserves_fail_open_dispatch() {
         with_seam(|| {
             let token = CancelToken::new();

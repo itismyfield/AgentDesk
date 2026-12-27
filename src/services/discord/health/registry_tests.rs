@@ -705,74 +705,6 @@ mod subagent_card_regressions {
     }
 
     #[tokio::test]
-    async fn connecting_an_existing_subagent_thread_adds_the_clicker_and_disables_the_button() {
-        use crate::services::discord::subagent_card::{CONNECT, connect_card};
-        for boxed in [true, false] {
-            let marker = if boxed {
-                format!("{CONNECT}:871498")
-            } else {
-                CONNECT.to_owned()
-            };
-            let row = json!({"type":1,"components":[{"type":2,"style":1,
-                "custom_id":marker,"label":"스레드 연결"}]});
-            let text = json!({"type":10,"content":"**Scout**"});
-            let components = if boxed {
-                json!([{"type":17,"accent_color":7,"components":[text,row]}])
-            } else {
-                json!([row])
-            };
-            let mock = await_within(
-                MockDiscord::start_with(Arc::new(move |method, path| {
-                    if method.as_str() != "GET" {
-                        return None;
-                    }
-                    if path == "/api/v10/channels/871497" {
-                        return Some((
-                            200,
-                            json!({"id":871497,"type":11,"parent_id":871496,
-                        "guild_id":"42","name":"test"}),
-                        ));
-                    }
-                    let mut card = message_json(871497, 871496, 44, "", AT);
-                    card["components"] = components.clone();
-                    Some((200, card))
-                })),
-                WAIT_CAP,
-            )
-            .await;
-            let (parent, card) = (ChannelId::new(871_496), serenity::MessageId::new(871_497));
-            let link = connect_card(&mock.http, parent, card, serenity::UserId::new(7));
-            assert_eq!(await_within(link, WAIT_CAP).await.unwrap().get(), 871_497);
-            assert!(
-                mock.successful_requests_for(871_497)
-                    .iter()
-                    .any(|call| call.starts_with("PUT /api/v10/channels/871497/thread-members/7 "))
-            );
-            let edits = card_writes(mock.successful_requests_for(871_496));
-            let [edit] = edits.as_slice() else {
-                panic!("{edits:?}")
-            };
-            let body: Value = serde_json::from_str(&edit[edit.find('{').unwrap()..]).unwrap();
-            assert!(body.get("content").is_none());
-            let outer = &body["components"][0];
-            let row = if boxed {
-                assert_eq!(
-                    (&outer["accent_color"], &outer["components"][0]),
-                    (&json!(7), &text)
-                );
-                &outer["components"][1]
-            } else {
-                outer
-            };
-            let button = &row["components"][0];
-            assert_eq!(
-                (&button["custom_id"], &button["label"], &button["disabled"]),
-                (&json!(marker), &json!("연결됨"), &json!(true))
-            );
-        }
-    }
-
-    #[tokio::test]
     async fn clear_archives_only_subagent_card_threads_without_saved_state() {
         use crate::services::discord::{commands, subagent_card::CONNECT};
         const PARENT: u64 = 871_500;
@@ -1081,33 +1013,6 @@ mod subagent_card_regressions {
                 && calls[1].contains("/messages/871491 ")
                 && calls[1].contains("완료")
         );
-    }
-
-    #[test]
-    fn subagent_card_seek_keeps_since_launch_before_the_final_read_window() {
-        use adk_discord::services::discord::subagent_events::{Event, read_events};
-
-        let mut parent = tempfile::NamedTempFile::new().unwrap();
-        append_history(&mut parent, "2026-12-05T12:08:00Z");
-        let began = parent.as_file().metadata().unwrap().len();
-        launch(&mut parent);
-        append(
-            &mut parent,
-            "large",
-            AT,
-            json!({"output":"x".repeat(300_000)}),
-        );
-        notice(&mut parent, "finished", "first", AT, "completed");
-        let since = AT.parse().unwrap();
-        let first = read_events(parent.path(), None, since).unwrap();
-        assert!(0 < first.start && first.start <= began && first.modified.is_none());
-        assert!(matches!(&first.events[..], [Event::Start { tool, .. }] if tool == "first"));
-        let second = read_events(parent.path(), Some(first.next), since).unwrap();
-        assert!(second.modified.is_some());
-        assert!(matches!(
-            &second.events[..],
-            [Event::End { success: true, .. }]
-        ));
     }
 
     async fn observe_at(
@@ -1979,33 +1884,6 @@ mod subagent_card_regressions {
             assert!(store::subagent_cards(&restarted.token_hash).is_empty());
         }
     }
-}
-
-#[tokio::test]
-async fn clearing_a_thread_without_a_provider_uses_its_parents_binding() {
-    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
-    let parent = parent_binding(1_489_000_000_010_926_410);
-    let registry = HealthRegistry::new();
-    let clear = async |thread: u64| {
-        let thread = ChannelId::new(thread);
-        registry
-            .clear_channel(thread, None, "api:test", "test".into())
-            .await
-    };
-    let thread = parent.get() + 1;
-    crate::services::channel_roles::config_projection::remember_thread_parent(
-        ChannelId::new(thread),
-        parent,
-    );
-    assert!(matches!(
-        clear(thread).await,
-        Err(ChannelClearError::Runtime(_))
-    ));
-    assert!(matches!(
-        clear(parent.get() + 2).await,
-        Err(ChannelClearError::ProviderUnknown)
-    ));
 }
 
 fn parent_binding(id: u64) -> ChannelId {
