@@ -14,13 +14,11 @@ use tokio::sync::{Mutex, Notify, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::{WHY_LIMIT, end, excused, lane, submit, work};
+use super::{WHY_LIMIT, end, excused, submit, work};
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
-use crate::domain::pipeline::{
-    Definition, Executor, Kind, Outcome, Owner, Run, State, TOOL_INTENT,
-};
+use crate::domain::pipeline::{Executor, Kind, Outcome, Owner, Run, State, TOOL_INTENT};
 use crate::services::process::{GroupStop, capture_group_output, configure_child_process_group};
 use crate::utils::format::safe_suffix;
 
@@ -48,10 +46,7 @@ fn dispatched(run: &Run) -> bool {
 }
 
 fn unknown_effect(run: &Run) -> bool {
-    run.agent().is_none()
-        && run.evidence[TOOL_INTENT] == true
-        && run.started_at.is_none()
-        && run.handle.is_none()
+    run.evidence[TOOL_INTENT] == true && run.started_at.is_none() && run.handle.is_none()
 }
 
 fn lost() -> Value {
@@ -85,18 +80,9 @@ fn run_tool(child: Child, stopped: impl Fn() -> bool) -> Answer {
     Ok(results.clone())
 }
 
-pub(super) fn pause_restricted(
-    run: &Run,
-    definition: Option<&Definition>,
-    workspace: Option<&WorkspaceConfig>,
-) -> bool {
-    match &run.executor {
-        Executor::Agent(_) => definition.is_none_or(|by| run.builds(by)),
-        Executor::Tool(call) => {
-            !workspace.is_some_and(|by| by.pause_safe_tools.contains(&call.tool))
-        }
-        Executor::Decision => false,
-    }
+pub(super) fn pause_restricted(run: &Run, workspace: Option<&WorkspaceConfig>) -> bool {
+    let safe = |tool: &str| workspace.is_some_and(|by| by.pause_safe_tools.contains(tool));
+    run.executor.tool().is_some_and(|tool| !safe(tool))
 }
 
 impl Runner {
@@ -121,7 +107,7 @@ impl Runner {
             if stopped
                 || !(ours || here)
                 || halted(&run)
-                || begins && self.rests(config, &workspace, &run).await?
+                || begins && self.rests(config, &workspace, &run)
                 || !called.insert(lock)
             {
                 continue;
@@ -148,21 +134,9 @@ impl Runner {
         Ok((next.bind(&self.node).fetch_one(&self.pool).await?, calls))
     }
 
-    async fn rests(&self, config: &Config, workspace: &str, run: &Run) -> Result<bool> {
-        if !config.projects.paused_build_nodes.contains(&self.node) {
-            return Ok(false);
-        }
-        let definition = if run.agent().is_some() {
-            let (definition, _) = runs::home(&self.pool, run).await?;
-            Definition::parse(&definition).ok()
-        } else {
-            None
-        };
-        Ok(pause_restricted(
-            run,
-            definition.as_ref(),
-            config.workspaces.get(workspace),
-        ))
+    fn rests(&self, config: &Config, workspace: &str, run: &Run) -> bool {
+        config.projects.paused_build_nodes.contains(&self.node)
+            && pause_restricted(run, config.workspaces.get(workspace))
     }
 
     async fn take(&self, config: &Config, run: &Run) -> Vec<Run> {
@@ -203,7 +177,6 @@ impl Runner {
         log.set_len(0)?;
         let whole = opened.iter().any(|(open, run)| {
             open.project.control != Control::Running && unknown_effect(run)
-                || run.agent().is_some()
                 || run.external_action()
                 || (run.state == State::Started || run.started_at.is_some()) && run.resource_held
         });
@@ -237,12 +210,12 @@ impl Runner {
         let said = String::from_utf8_lossy(&said);
         let said = safe_suffix(said.trim(), WHY_LIMIT);
         let mut stored = Ok(());
-        for (open, run) in &opened {
+        for (_, run) in &opened {
             let report = match &answer {
                 Ok(results) => Ok(results.get(run.id.to_string())),
                 Err((outcome, why)) => Err((*outcome, format!("{why} {said}"))),
             };
-            stored = stored.and(self.settle(config, open, run, report).await);
+            stored = stored.and(self.settle(config, run, report).await);
         }
         log.unlock()?;
         stored?;
@@ -366,10 +339,7 @@ impl Runner {
     async fn input(&self, opened: &[(Open, Run)]) -> Result<Value> {
         let mut entries = Vec::new();
         for (open, run) in opened {
-            let mut entry = match run.agent() {
-                Some(_) => work::brief(open, run, &self.api),
-                None => work::entry(open, run, &self.api),
-            };
+            let mut entry = work::entry(open, run, &self.api);
             let siblings: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM project_items WHERE uid <> $1 AND LOWER(repo) = LOWER($2)
                  AND eval IS NULL AND issue_number = $3 AND status NOT IN ('done', 'cancelled')",
@@ -386,30 +356,20 @@ impl Runner {
             entry["resume"] = json!(!run.evidence[TOOL_INTENT].is_null() || dispatched(run));
             entries.push(entry);
         }
-        let (open, run) = &opened[0];
-        let mut input = match &run.executor {
-            Executor::Tool(call) => json!({"tool": call.tool, "with": call.with}),
-            _ => lane::input(&self.pool, open, run).await?,
+        let Executor::Tool(call) = &opened[0].1.executor else {
+            bail!("only a tool is called");
         };
-        input["runs"] = Value::Array(entries);
-        Ok(input)
+        Ok(json!({"tool": call.tool, "with": call.with, "runs": entries}))
     }
 
     async fn settle(
         &self,
         config: &Config,
-        open: &Open,
         run: &Run,
         report: Result<Option<&Value>, (Outcome, String)>,
     ) -> Result<()> {
         let why = match report {
-            Err(_) if run.agent().is_some() => {
-                return lane::settle(&self.pool, config, open, run, None).await;
-            }
             Err((outcome, why)) => return end(&self.pool, config, run, outcome, &why).await,
-            Ok(report) if run.agent().is_some() => {
-                return lane::settle(&self.pool, config, open, run, report).await;
-            }
             Ok(None) => "도구가 이 실행의 결과를 내지 않았습니다.".to_owned(),
             Ok(Some(report)) => match submit(&self.pool, config, run, report).await? {
                 None => return Ok(()),

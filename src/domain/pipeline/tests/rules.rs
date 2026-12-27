@@ -44,19 +44,13 @@ fn code(settled: Result<bool, Refusal>) -> &'static str {
 }
 
 #[test]
-fn a_provider_never_reviews_its_own_commit_even_from_another_host() {
+fn a_provider_never_reviews_its_own_commit() {
     let mut flow = ready_to_review(|_, _, by| match &*by.provider {
         "codex" => Ok(0),
         _ => Err("provider_limit"),
     });
-    let made = flow.at("implement", "")[0].executor.clone();
-    let Executor::Agent(made) = made else {
-        panic!("{made:?}")
-    };
-    assert_eq!(
-        (made.lane.as_deref(), &*made.provider),
-        (Some("lane_wsl"), "codex")
-    );
+    let made = flow.at("implement", "")[0].agent().unwrap();
+    assert_eq!(made.provider, "codex");
     let waiting = flow.plan().waiting;
     assert!(
         waiting
@@ -68,13 +62,7 @@ fn a_provider_never_reviews_its_own_commit_even_from_another_host() {
     flow.load = |_, _, _| Ok(0);
     flow.plan();
     let review = flow.only("review");
-    let Executor::Agent(reviewer) = &flow.run(review).executor else {
-        panic!()
-    };
-    assert_eq!(
-        (reviewer.lane.as_deref(), &*reviewer.provider),
-        (Some("lane_mac"), "claude")
-    );
+    assert_eq!(flow.run(review).agent().unwrap().provider, "claude");
 }
 
 #[test]
@@ -1085,9 +1073,14 @@ fn stopping_a_project_settles_each_kind_of_wait() {
     }
 }
 
-fn implementer(flow: &Flow) -> (String, String) {
-    let by = flow.run(flow.only("implement")).agent().unwrap().clone();
-    (by.lane.unwrap(), by.provider)
+fn implementer(flow: &Flow) -> &str {
+    &flow.run(flow.only("implement")).agent().unwrap().provider
+}
+
+fn withdraw(flow: &mut Flow, stage: &str) {
+    let run = flow.run(flow.only(stage)).clone();
+    flow.case
+        .withdraw(&run, flow.case.now + Duration::minutes(10));
 }
 
 fn implementing(level: Option<&str>, load: Load) -> Flow {
@@ -1099,21 +1092,12 @@ fn implementing(level: Option<&str>, load: Load) -> Flow {
     flow
 }
 
-fn lane(lane: &str, provider: &str) -> (String, String) {
-    (lane.to_owned(), provider.to_owned())
-}
-
-fn full_lane() -> Value {
+fn unstarted() -> Value {
     json!({"status": "pending", "started": false, "check_after_s": 600})
 }
 
 #[test]
 fn a_top_item_waits_for_its_own_candidates() {
-    let flow = implementing(Some("top"), |_, _, by| match by.lane.as_deref() {
-        Some("lane_wsl") => Err("lane_full"),
-        _ => Ok(0),
-    });
-    assert_eq!(implementer(&flow), lane("lane_mac", "claude"));
     let mut flow = implementing(Some("top"), |_, _, by| match &*by.provider {
         "claude" => Err("provider_limit"),
         _ => Ok(0),
@@ -1123,55 +1107,47 @@ fn a_top_item_waits_for_its_own_candidates() {
     assert_eq!(flow.works("implement"), 0);
 
     let mut flow = implementing(Some("top"), |_, _, _| Ok(0));
-    for name in ["lane_wsl", "lane_mac"] {
-        assert_eq!(implementer(&flow), lane(name, "claude"));
-        let full = flow.only("implement");
-        flow.case.runs.last_mut().unwrap().started_at = None;
-        flow.settle(full, full_lane()).unwrap();
-        flow.plan();
-    }
+    assert_eq!(implementer(&flow), "claude");
+    withdraw(&mut flow, "implement");
     let waiting = flow.plan().waiting;
-    assert_eq!((waiting.len(), waiting[0].reason), (1, "lane_full"));
+    assert_eq!((waiting.len(), waiting[0].reason), (1, "provider_limited"));
     flow.case.now += Duration::minutes(10);
     flow.plan();
-    assert_eq!(implementer(&flow), lane("lane_wsl", "claude"));
+    assert_eq!(implementer(&flow), "claude");
 }
 
 #[test]
 fn repairs_stay_with_the_first_candidate_until_it_errs() {
     let mut flow = implementing(None, |_, _, by| Ok(usize::from(by.provider == "codex")));
-    assert_eq!(implementer(&flow), lane("lane_wsl", "claude"));
+    assert_eq!(implementer(&flow), "claude");
     flow.load = |_, _, by| Ok(usize::from(by.provider == "claude"));
     flow.pass("implement");
     flow.miss("precheck", "default", &[]);
-    assert_eq!(implementer(&flow), lane("lane_wsl", "claude"));
+    assert_eq!(implementer(&flow), "claude");
     let repair = flow.only("implement");
     let ended = flow.case.end(repair, Outcome::Errored, "세션이 죽음");
     assert_eq!(ended, Ok(true));
     flow.plan();
-    assert_eq!(implementer(&flow), lane("lane_wsl", "codex"));
+    assert_eq!(implementer(&flow), "codex");
 }
 
 #[test]
 fn a_review_out_of_quota_never_goes_to_the_model_that_wrote_the_commit() {
     let mut flow = ready_to_review(|stage, _, by| match (&*stage.id, &*by.provider) {
         ("review", "antigravity") => Err("provider_paused"),
-        ("implement", "claude") => Err("lane_full"),
+        ("implement", "claude") => Err("agent_runs_full"),
         _ => Ok(0),
     });
     flow.plan();
     let review = flow.only("review");
     assert_eq!(flow.run(review).agent().unwrap().provider, "claude");
     flow.load = |_, _, _| Ok(0);
-    let mut limited = full_lane();
-    limited["limited"] = json!(true);
-    limited["handle"] = json!({"session": "already-started"});
-    flow.settle(review, limited.clone()).unwrap();
+    withdraw(&mut flow, "review");
     assert_eq!(flow.run(review).outcome, Some(Outcome::NotStarted));
     flow.plan();
     let next = flow.only("review");
     assert_eq!(flow.run(next).agent().unwrap().provider, "antigravity");
-    flow.settle(next, limited).unwrap();
+    withdraw(&mut flow, "review");
     let waiting = flow.plan().waiting;
     let waits = |by: &Waiting| (by.stage == "review").then_some(by.reason);
     assert_eq!(waiting.iter().find_map(waits), Some("provider_limited"));
@@ -1181,13 +1157,10 @@ fn a_review_out_of_quota_never_goes_to_the_model_that_wrote_the_commit() {
 #[test]
 fn a_model_that_handed_its_work_over_at_its_limit_never_reviews_the_result() {
     let mut flow = implementing(None, |_, _, by| Ok(usize::from(by.provider == "codex")));
-    assert_eq!(implementer(&flow), lane("lane_wsl", "claude"));
-    let mut limited = full_lane();
-    limited["limited"] = json!(true);
-    limited["handle"] = json!({"session": "already-started"});
-    flow.settle(flow.only("implement"), limited).unwrap();
+    assert_eq!(implementer(&flow), "claude");
+    withdraw(&mut flow, "implement");
     flow.plan();
-    assert_eq!(implementer(&flow), lane("lane_wsl", "codex"));
+    assert_eq!(implementer(&flow), "codex");
     flow.load = |stage, _, by| match (&*stage.id, &*by.provider) {
         ("review", "antigravity") => Err("provider_paused"),
         _ => Ok(0),
@@ -1209,36 +1182,7 @@ fn a_model_that_handed_its_work_over_at_its_limit_never_reviews_the_result() {
 }
 
 #[test]
-fn a_full_lane_gives_the_work_away_and_a_waiting_tool_gives_up_its_resource() {
-    let mut flow = implementing(None, |_, _, by| Ok(usize::from(by.provider == "codex")));
-    let first = flow.only("implement");
-    flow.case.runs.last_mut().unwrap().started_at = None;
-    flow.settle(first, full_lane()).unwrap();
-    assert_eq!(flow.run(first).outcome, Some(Outcome::NotStarted));
-    flow.plan();
-    assert_eq!(implementer(&flow), lane("lane_wsl", "codex"));
-
-    let mut flow = implementing(None, |_, _, by| Ok(usize::from(by.provider == "codex")));
-    let running = flow.only("implement");
-    let run = flow.case.runs.last_mut().unwrap();
-    run.started_at = None;
-    (run.resource_held, run.batch_id) = (true, Some(running));
-    let handle = json!({"session": "already-started"});
-    let mut waiting = full_lane();
-    waiting["handle"] = handle.clone();
-    flow.settle(running, waiting).unwrap();
-    let run = flow.run(running);
-    assert!(run.open() && run.state == State::Started && !run.resource_held);
-    assert_eq!(run.handle, Some(handle));
-    assert!(run.started_at.is_some());
-    flow.plan();
-    assert_eq!(flow.works("implement"), 1);
-    let run = flow.case.runs.last_mut().unwrap();
-    run.state = State::Unknown;
-    assert!(run.check_after.is_some());
-    assert_eq!(flow.case.halt(true), [running]);
-    assert!(flow.run(running).open());
-
+fn a_waiting_tool_gives_up_its_resource() {
     let mut flow = until(Flow::new("code", 0), "deploy");
     let deploy = flow.only("deploy");
     let run = flow.case.runs.last_mut().unwrap();
@@ -1247,7 +1191,7 @@ fn a_full_lane_gives_the_work_away_and_a_waiting_tool_gives_up_its_resource() {
     flow.settle(deploy, json!({"status": "pending", "handle": 7}))
         .unwrap();
     assert!(flow.run(deploy).resource_held);
-    flow.settle(deploy, full_lane()).unwrap();
+    flow.settle(deploy, unstarted()).unwrap();
     let run = flow.run(deploy);
     assert!(run.open() && !run.resource_held && run.batch_id.is_none());
     assert_eq!(run.handle, Some(json!(7)));
@@ -1297,7 +1241,7 @@ fn a_run_that_never_started_does_not_outlive_its_reservation() {
         wait(run);
         flow.case.release(|_| false);
         assert_eq!(flow.run(deploy).ended(Outcome::NotStarted), closed[0]);
-        flow.settle(deploy, full_lane()).unwrap();
+        flow.settle(deploy, unstarted()).unwrap();
         assert_eq!(flow.run(deploy).ended(Outcome::NotStarted), closed[1]);
     }
 }

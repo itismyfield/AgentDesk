@@ -249,11 +249,11 @@ fn verified_by(provider: &str, stage: &Stage, by: &Candidate) -> Result<usize, &
         "verify" => by.provider == provider,
         _ => true,
     };
-    free.then_some(0).ok_or("lane_full")
+    free.then_some(0).ok_or("agent_runs_full")
 }
 
 #[test]
-fn deploy_verification_is_reserved_as_a_lane_with_the_merge_and_rollout_receipts() {
+fn deploy_verification_receives_the_merge_and_rollout_receipts() {
     let desks: [(&str, Load); 3] = [
         ("claude", |stage, _, by| verified_by("claude", stage, by)),
         ("codex", |stage, _, by| verified_by("codex", stage, by)),
@@ -269,7 +269,6 @@ fn deploy_verification_is_reserved_as_a_lane_with_the_merge_and_rollout_receipts
                 let run = flow.run(id);
                 let candidate = run.agent().unwrap();
                 assert_eq!(candidate.provider, provider);
-                assert!(candidate.agent.is_none() && candidate.lane.is_some());
                 let refs = &run.input.refs;
                 assert!(
                     refs.iter()
