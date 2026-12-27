@@ -84,6 +84,8 @@ pub(super) async fn run_bot_start_gateway_runtime(
         .await
         .unwrap_or_else(|_| panic!("Failed to create Discord client"));
 
+    client.cache.set_max_messages(8);
+
     let gateway_lease_task = if let Some(lease) = gateway_lease {
         let Some(task) = run_bot_spawn_gateway_lease_keepalive(
             lease,
