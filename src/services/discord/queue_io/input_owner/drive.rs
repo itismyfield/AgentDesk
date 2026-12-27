@@ -102,16 +102,20 @@ impl Lane {
 
 fn lane(channel: u64) -> Arc<Lane> {
     static LANES: OnceLock<Mutex<HashMap<u64, Weak<Lane>>>> = OnceLock::new();
-    let mut lanes = LANES
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    lane_for(LANES.get_or_init(Default::default), channel)
+}
+
+pub(super) fn lane_for<K: Eq + std::hash::Hash, T: Default>(
+    lanes: &Mutex<HashMap<K, Weak<T>>>,
+    key: K,
+) -> Arc<T> {
+    let mut lanes = lanes.lock().unwrap_or_else(|error| error.into_inner());
     lanes.retain(|_, lane| lane.strong_count() > 0);
-    if let Some(lane) = lanes.get(&channel).and_then(Weak::upgrade) {
+    if let Some(lane) = lanes.get(&key).and_then(Weak::upgrade) {
         return lane;
     }
-    let lane = Arc::new(Lane::default());
-    lanes.insert(channel, Arc::downgrade(&lane));
+    let lane = Arc::new(T::default());
+    lanes.insert(key, Arc::downgrade(&lane));
     lane
 }
 

@@ -43,11 +43,7 @@ impl BusyClaude {
             } = self;
             let pre_key_hold = owner_input::pre_key_hold_enabled(channel);
             if busy_inject::frame(&source, &author, &name, &nonce, &text) != frame {
-                owner_input::vetoed("frame_mismatch");
-                return Ok(Completion::NotSent(NoKey::new(
-                    Cause::FrameMismatch,
-                    "frame_mismatch",
-                )));
+                return Ok(Completion::frame_mismatch());
             }
             let request = busy_inject::Request {
                 session: &session,
