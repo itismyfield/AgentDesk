@@ -1,4 +1,5 @@
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -8,6 +9,14 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from audit_maintainability.checks.module_layers import _sccs, analyze
 from audit_maintainability.checks.structure_ratchet import compare, measure, renamed_modules
+
+
+PADDING = "".join(f"fn padding_{i:03d}() {{ let value_{i:03d} = {i}; }}\n" for i in range(100))
+CYCLE = {"lib.rs": "mod left; mod right; mod third;", "left.rs": "pub fn left() { crate::right::right(); }\n" + PADDING,
+         "right.rs": "pub fn right() { crate::third::third(); }", "third.rs": "pub fn third() { crate::left::left(); }"}
+RENAMED = {"lib.rs": "mod renamed; mod right; mod third;", "renamed.rs": CYCLE["left.rs"],
+           "right.rs": CYCLE["right.rs"], "third.rs": "pub fn third() { crate::renamed::left(); }"}
+EXTRA_EDGE = CYCLE["left.rs"].replace("crate::right::right();", "crate::right::right(); crate::third::third();")
 
 
 def node(name):
@@ -185,143 +194,110 @@ mod outer {
         self.assertEqual([row["code"] for row in result["errors"]], ["unknown-public-glob"])
 
 
-    def rename_case(self, *, rename=False, extra_edge=False, split=False, merge=False, collision=False,
-                    destination_collision=False, alias=False):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            src = root / "src"
-            src.mkdir()
-            (root / "Cargo.toml").write_text('[package]\nname="fixture"\nversion="0.0.0"\n')
-            (src / "lib.rs").write_text("mod left; mod right; mod third;")
-            padding = "".join(f"fn padding_{i:03d}() {{ let value_{i:03d} = {i}; }}\n" for i in range(100))
-            (src / "left.rs").write_text("pub fn left() { crate::right::right(); }\n" + padding)
-            (src / "right.rs").write_text("pub fn right() { crate::third::third(); }")
-            (src / "third.rs").write_text("pub fn third() { crate::left::left(); }")
-            if merge:
-                (src / "extra.rs").write_text(padding.replace("padding", "other"))
-                (src / "lib.rs").write_text("mod left; mod right; mod third; mod extra;")
-            if destination_collision:
-                (src / "collision.rs").write_text("pub fn replacement() {}")
-                (src / "lib.rs").write_text((src / "lib.rs").read_text() + ' #[path="collision.rs"] mod renamed;')
-            if alias:
-                (src / "lib.rs").write_text((src / "lib.rs").read_text() + ' #[path="left.rs"] mod alias;')
-            def git(*args):
-                return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
-            git("init", "-q")
-            git("config", "user.name", "fixture")
-            git("config", "user.email", "fixture@example.test")
-            git("add", ".")
-            git("commit", "-qm", "base")
-            base = git("rev-parse", "HEAD")
-            old = analyze(root, measure_structure=True)["structure"]
-            self.assertEqual(len(old["cyclic_edges"]), 3)
-            left = src / "left.rs"
-            if rename:
-                moved = left.with_name("renamed.rs")
-                left.rename(moved)
-                left = moved
-                (src / "lib.rs").write_text("mod renamed; mod right; mod third;")
-                (src / "third.rs").write_text("pub fn third() { crate::renamed::left(); }")
-                if alias:
-                    (src / "lib.rs").write_text((src / "lib.rs").read_text() + ' #[path="renamed.rs"] mod alias;')
-            if destination_collision:
-                (src / "collision.rs").unlink()
-            if split:
-                lines = left.read_text().splitlines(keepends=True)
-                left.write_text("".join(lines[:61]))
-                (src / "extra.rs").write_text("".join(lines[61:]))
-                (src / "lib.rs").write_text((src / "lib.rs").read_text() + " mod extra;")
-            if merge:
-                extra = src / "extra.rs"
-                left.write_text(left.read_text() + extra.read_text())
-                extra.unlink()
-            if collision:
-                (src / "replacement.rs").write_text("pub fn replacement() {}")
-                (src / "lib.rs").write_text((src / "lib.rs").read_text() + ' #[path="replacement.rs"] mod left;')
-            if extra_edge:
-                left.write_text(left.read_text().replace("crate::right::right();", "crate::right::right(); crate::third::third();"))
-            git("add", "-A")
-            git("commit", "-qm", "candidate")
-            evidence = git("diff", "-M", "--name-status", base, "HEAD", "--", "*.rs")
-            if rename:
-                self.assertRegex(evidence, r"R\d+\tsrc/left\.rs\tsrc/renamed\.rs")
-            if split:
-                self.assertIn("A\tsrc/extra.rs", evidence)
-            if merge:
-                self.assertIn("D\tsrc/extra.rs", evidence)
-            new = analyze(root, measure_structure=True)["structure"]
-            moves = renamed_modules(root, base, "HEAD", old, new)
-            if split or merge or collision or destination_collision or alias:
-                self.assertNotIn(node("left"), moves)
-            return compare(old, new, moves)
-
-    def test_git_rename_preserves_only_existing_cycle(self):
-        self.assertEqual(self.rename_case(rename=True)["errors"], [])
-
-    def test_git_rename_and_extra_edge_still_fails(self):
-        errors = self.rename_case(rename=True, extra_edge=True)["errors"]
-        self.assertEqual([row["code"] for row in errors], ["new-cyclic-dependency"])
-        self.assertIn("1 directed dependencies", errors[0]["message"])
-        self.assertIn("renamed -> src/lib.rs::crate::third", errors[0]["message"])
-
-    def test_git_split_is_not_a_one_to_one_rename(self):
-        errors = self.rename_case(rename=True, split=True)["errors"]
-        self.assertEqual([row["code"] for row in errors], ["new-cyclic-dependency"])
-        self.assertIn("2 directed dependencies", errors[0]["message"])
-
-    def test_git_unchanged_names_and_extra_edge_still_fails(self):
-        errors = self.rename_case(extra_edge=True)["errors"]
-        self.assertEqual([row["code"] for row in errors], ["new-cyclic-dependency"])
-        self.assertIn("1 directed dependencies", errors[0]["message"])
-
-
-    def test_git_merge_is_not_a_one_to_one_rename(self):
-        errors = self.rename_case(rename=True, merge=True)["errors"]
-        self.assertEqual([row["code"] for row in errors], ["new-cyclic-dependency"])
-        self.assertIn("2 directed dependencies", errors[0]["message"])
-
-    def test_git_rename_cannot_reuse_existing_logical_name(self):
-        errors = self.rename_case(rename=True, collision=True)["errors"]
-        self.assertEqual([row["code"] for row in errors], ["new-cyclic-dependency"])
-        self.assertIn("2 directed dependencies", errors[0]["message"])
-
-    def test_directory_prefix_uses_a_physically_unchanged_child(self):
+    def revisions(self, before, after):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-            src = root / "src"
-            src.mkdir()
-            (root / "Cargo.toml").write_text('[package]\nname="fixture"\nversion="0.0.0"\n')
-            (src / "lib.rs").write_text("mod old; mod peer;")
-            (src / "old.rs").write_text('#[path="shared.rs"] pub mod child;')
-            (src / "shared.rs").write_text("pub fn child() { crate::peer::peer(); }")
-            (src / "peer.rs").write_text("pub fn peer() { crate::old::child::child(); }")
             def git(*args):
-                return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+                return subprocess.check_output(["git", "-C", str(root), "-c", "user.name=fixture",
+                                                "-c", "user.email=fixture@example.test", *args], text=True).strip()
             git("init", "-q")
-            git("config", "user.name", "fixture")
-            git("config", "user.email", "fixture@example.test")
-            git("add", ".")
-            git("commit", "-qm", "base")
-            base = git("rev-parse", "HEAD")
-            old = analyze(root, measure_structure=True)["structure"]
-            self.assertEqual(len(old["cyclic_edges"]), 2)
-            (src / "old.rs").rename(src / "renamed.rs")
-            (src / "lib.rs").write_text("mod renamed; mod peer;")
-            (src / "peer.rs").write_text("pub fn peer() { crate::renamed::child::child(); }")
-            git("add", "-A")
-            git("commit", "-qm", "candidate")
-            new = analyze(root, measure_structure=True)["structure"]
-            moves = renamed_modules(root, base, "HEAD", old, new)
-            self.assertEqual(moves[node("old::child")], node("renamed::child"))
-            self.assertEqual(compare(old, new, moves)["errors"], [])
+            (root / "Cargo.toml").write_text('[package]\nname="fixture"\nversion="0.0.0"\n')
+            measured = []
+            for files in (before, after):
+                shutil.rmtree(root / "src", ignore_errors=True)
+                for name, text in files.items():
+                    path = root / "src" / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(text)
+                git("add", "-A")
+                git("commit", "-qm", "fixture")
+                measured.append(analyze(root, measure_structure=True)["structure"])
+            evidence = git("diff", "-M", "--name-status", "HEAD~1", "HEAD", "--", "*.rs")
+            moves = renamed_modules(root, git("rev-parse", "HEAD~1"), "HEAD", *measured)
+            return evidence, moves, compare(*measured, moves)["errors"]
 
+    def assertCycles(self, errors, count, *samples):
+        self.assertEqual([row["code"] for row in errors], ["new-cyclic-dependency"])
+        self.assertIn(f"{count} directed dependencies", errors[0]["message"])
+        for sample in samples:
+            self.assertIn(sample, errors[0]["message"])
+
+    def test_git_rename_preserves_only_existing_cycle(self):
+        self.assertEqual(self.revisions(CYCLE, RENAMED)[2], [])
+
+    def test_git_rename_and_extra_edge_still_fails(self):
+        evidence, _, errors = self.revisions(CYCLE, RENAMED | {"renamed.rs": EXTRA_EDGE})
+        self.assertRegex(evidence, r"R0\d+\tsrc/left\.rs\tsrc/renamed\.rs")
+        self.assertCycles(errors, 1, "renamed -> src/lib.rs::crate::third")
+
+    def test_git_split_is_not_a_one_to_one_rename(self):
+        lines = CYCLE["left.rs"].splitlines(keepends=True)
+        evidence, moves, errors = self.revisions(CYCLE, RENAMED | {
+            "lib.rs": RENAMED["lib.rs"] + " mod extra;",
+            "renamed.rs": "".join(lines[:61]), "extra.rs": "".join(lines[61:])})
+        self.assertIn("A\tsrc/extra.rs", evidence)
+        self.assertEqual(moves, {})
+        self.assertCycles(errors, 2)
+
+    def test_git_unchanged_names_and_extra_edge_still_fails(self):
+        self.assertCycles(self.revisions(CYCLE, CYCLE | {"left.rs": EXTRA_EDGE})[2], 1)
+
+    def test_git_merge_is_not_a_one_to_one_rename(self):
+        extra = PADDING.replace("padding", "other")
+        evidence, moves, errors = self.revisions(
+            CYCLE | {"lib.rs": CYCLE["lib.rs"] + " mod extra;", "extra.rs": extra},
+            RENAMED | {"renamed.rs": RENAMED["renamed.rs"] + extra})
+        self.assertIn("D\tsrc/extra.rs", evidence)
+        self.assertEqual(moves, {})
+        self.assertCycles(errors, 2)
+
+    def test_git_rename_cannot_reuse_existing_logical_name(self):
+        _, moves, errors = self.revisions(CYCLE, RENAMED | {
+            "lib.rs": RENAMED["lib.rs"] + ' #[path="replacement.rs"] mod left;', "replacement.rs": "pub fn new() {}"})
+        self.assertEqual(moves, {})
+        self.assertCycles(errors, 2)
 
     def test_git_rename_cannot_take_over_existing_destination(self):
-        errors = self.rename_case(rename=True, destination_collision=True)["errors"]
-        self.assertEqual([row["code"] for row in errors], ["new-cyclic-dependency"])
-        self.assertIn("2 directed dependencies", errors[0]["message"])
+        _, moves, errors = self.revisions(CYCLE | {
+            "lib.rs": CYCLE["lib.rs"] + ' #[path="collision.rs"] mod renamed;', "collision.rs": "pub fn new() {}"}, RENAMED)
+        self.assertEqual(moves, {})
+        self.assertCycles(errors, 2)
 
     def test_git_rename_does_not_guess_among_shared_file_owners(self):
-        errors = self.rename_case(rename=True, alias=True)["errors"]
-        self.assertEqual([row["code"] for row in errors], ["new-cyclic-dependency"])
-        self.assertIn("2 directed dependencies", errors[0]["message"])
+        _, moves, errors = self.revisions(
+            CYCLE | {"lib.rs": CYCLE["lib.rs"] + ' #[path="left.rs"] mod alias;'},
+            RENAMED | {"lib.rs": RENAMED["lib.rs"] + ' #[path="renamed.rs"] mod alias;'})
+        self.assertEqual(moves, {})
+        self.assertCycles(errors, 2)
+
+    def test_edited_git_rename_survives_an_unrelated_sibling_removal_and_addition(self):
+        evidence, moves, errors = self.revisions(
+            CYCLE | {"lib.rs": CYCLE["lib.rs"] + " mod retired;", "retired.rs": "pub fn retired() {}"},
+            RENAMED | {"lib.rs": RENAMED["lib.rs"] + " mod added;", "added.rs": "pub struct Added { pub value: u64 }",
+                       "renamed.rs": RENAMED["renamed.rs"].replace("fn left()", "fn moved()"),
+                       "third.rs": "pub fn third() { crate::renamed::moved(); }"})
+        self.assertRegex(evidence, r"R0\d+\tsrc/left\.rs\tsrc/renamed\.rs")
+        self.assertIn("D\tsrc/retired.rs", evidence)
+        self.assertEqual(moves, {node("left"): node("renamed")})
+        self.assertEqual(errors, [])
+
+    def directory_case(self, before_child, after_child, before_parent="pub mod child;", after_parent="pub mod child;"):
+        before = {"lib.rs": "mod old; mod peer;", "old.rs": before_parent,
+                  "peer.rs": "pub fn peer() { crate::old::child::child(); }"}
+        after = {"lib.rs": "mod renamed; mod peer;", "renamed.rs": after_parent,
+                 "peer.rs": "pub fn peer() { crate::renamed::child::child(); }"}
+        evidence, moves, errors = self.revisions(before | before_child, after | after_child)
+        self.assertIn("R100\tsrc/old.rs\tsrc/renamed.rs", evidence)
+        self.assertEqual(moves, {node("old"): node("renamed"), node("old::child"): node("renamed::child")})
+        self.assertEqual(errors, [])
+        return evidence
+
+    def test_directory_prefix_uses_a_physically_unchanged_child(self):
+        parent, child = '#[path="shared.rs"] pub mod child;', {"shared.rs": "pub fn child() { crate::peer::peer(); }"}
+        self.directory_case(child, child, parent, parent)
+
+    def test_directory_prefix_maps_a_child_file_rewritten_past_git_similarity(self):
+        child = "pub fn child() { crate::peer::peer(); }\n"
+        evidence = self.directory_case({"old/child.rs": child + PADDING}, {"renamed/child.rs": child})
+        self.assertIn("D\tsrc/old/child.rs", evidence)
+        self.assertIn("A\tsrc/renamed/child.rs", evidence)
