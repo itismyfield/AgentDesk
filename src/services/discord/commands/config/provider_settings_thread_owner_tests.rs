@@ -6,7 +6,6 @@ const TMUX: &str = "AgentDesk-claude-s1b-owner";
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_threads_settings_owner_follows_its_own_execution_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared =

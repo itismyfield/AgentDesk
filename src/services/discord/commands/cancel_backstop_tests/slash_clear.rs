@@ -104,7 +104,6 @@ fn current_thread() -> tokio::runtime::Runtime {
 
 #[test]
 fn unauthorized_slash_clear_keeps_selector_and_fence_unchanged_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = ChannelId::new(discord_mock::CHANNEL_ID);
     let _hosts = crate::config::session_hosts::force_for_test(
         Some("slash-clear-node"),
@@ -150,7 +149,6 @@ fn actual_slash_resume_refuses_hosted_and_keeps_clear_fence_pg() {
         CanonicalSessionIdentity, SessionIdentityKind,
     };
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = ChannelId::new(discord_mock::CHANNEL_ID);
     let _hosts = crate::config::session_hosts::force_for_test(
         Some("slash-clear-node"),

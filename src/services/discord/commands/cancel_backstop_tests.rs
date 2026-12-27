@@ -599,7 +599,7 @@ mod tool_call_tests {
         )) {
             return;
         }
-        let root = crate::config::TestRuntimeRootGuard::new();
+        let root = crate::config::runtime_root().unwrap();
         let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
         for (parent, provider, kind) in [
             (101, ProviderKind::Claude, Some(ClaudeTui)),
@@ -635,7 +635,7 @@ mod tool_call_tests {
                 for (action, level) in [("off", Level::Off), ("detail", Level::Detail)] {
                     let change = call(action).await;
                     assert!(change.contains(action) && change.contains("진행 중인 묶음"));
-                    let stored = Display::Tool.status(root.path(), channel).unwrap().unwrap();
+                    let stored = Display::Tool.status(&root, channel).unwrap().unwrap();
                     assert_eq!((stored.enabled, stored.by), (level, 42));
                     let status = call("status").await;
                     assert!(status.contains(&format!("도구 카드: {action} · 근거: 채널 설정")));
@@ -648,7 +648,7 @@ mod tool_call_tests {
 
     #[tokio::test]
     async fn auth_rejection_has_no_reply_or_files() {
-        let root = crate::config::TestRuntimeRootGuard::new();
+        let root = crate::config::runtime_root().unwrap();
         let _boot = test_override::force_channels(&[(101, ClaudeTui)]);
         let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
         let data = Data {
@@ -665,6 +665,6 @@ mod tool_call_tests {
                 assert!(reply.contains("O 출력 채널이 아니라"));
             }
         }
-        assert!(!root.path().join("o_tool_card_switch").exists());
+        assert!(!root.join("o_tool_card_switch").exists());
     }
 }

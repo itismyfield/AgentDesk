@@ -7,7 +7,6 @@ use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 
 #[tokio::test]
 async fn stop_alias_matches_the_stop_owner_failure_reply() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     shared.settings.write().await.owner_user_id = Some(1);
     let data = Data {

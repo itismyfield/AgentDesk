@@ -455,7 +455,6 @@ mod host_guard_tests {
 
     #[tokio::test]
     async fn restart_keeps_the_turn_and_process_of_a_refused_session_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = postgres().await;
         let shared = shared_on(&pool).await;
         let (provider, http) = (ProviderKind::Claude, Arc::new(serenity::Http::new("")));

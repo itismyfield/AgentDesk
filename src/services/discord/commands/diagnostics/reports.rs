@@ -545,7 +545,6 @@ mod queue_report_tests {
         use crate::services::turn_orchestrator::QueuePersistenceContext;
         use serde_json::json;
 
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
         let provider = ProviderKind::Claude;
         let channel = ChannelId::new(7_273_091);
