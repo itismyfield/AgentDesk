@@ -492,6 +492,27 @@ async fn compare_brief(world: &mut World, samples: usize) -> Vec<String> {
     docs
 }
 
+#[tokio::test]
+async fn self_rule_brief_samples_one_judge_from_long_mixed_history_pg() {
+    let mut other = thread();
+    other["level"] = json!("top");
+    let mut world = World::open().await;
+    setup_with_writers(&world, false, true, &[other]).await;
+    for id in ["bad", "a", "b", "c", "d", "e", "f", "g", "h"] {
+        world.add("code", id, id).await;
+        attempt(&world, id, id, marks(true)).await;
+        vote(&world, id, if id == "bad" { "no" } else { "yes" }).await;
+    }
+    let item = json!({"id":"other","title":"other","priority":"1","level":"top",
+        "acceptance":[{"id":"done","text":"된다"}]});
+    world.site.done("POST", "/projects/code/items", item).await;
+    attempt(&world, "other", "other", marks(true)).await;
+    vote(&world, "other", "yes").await;
+    let docs = compare_brief(&mut world, 8).await;
+    assert_eq!(docs, ["b", "bad", "c", "d", "e", "f", "g", "h"]);
+    world.site.close().await;
+}
+
 async fn compare_with_one_seat(mut world: World) {
     let other = json!({"agent":"lab-agent","provider":"codex"});
     world.channels(json!({"codex":"4343"})).await;
@@ -511,6 +532,15 @@ async fn compare_with_one_seat(mut world: World) {
 #[tokio::test]
 async fn self_rule_brief_waits_for_a_free_seat_with_two_judges_pg() {
     compare_with_one_seat(World::open().await).await;
+}
+
+#[tokio::test]
+async fn self_rule_brief_waits_for_a_seat_while_another_judge_is_paused_pg() {
+    let world = World::with(|source| {
+        source["projects"]["paused_providers"] = json!(["codex"]);
+    })
+    .await;
+    compare_with_one_seat(world).await;
 }
 
 #[tokio::test]
@@ -668,6 +698,23 @@ async fn self_rule_cancelled_turn_refuses_late_submission_and_releases_save_pg()
     world.site.close().await;
 }
 
+#[tokio::test]
+async fn self_rule_unposted_proposal_releases_save_when_the_turn_ends_pg() {
+    let (world, turn) = failed().await;
+    let proposal = json!({"proposals":[{"path":GATE,"value":0,"reason":"낮춤"}]});
+    let (status, body) = send(&world, &turn, proposal).await;
+    assert_eq!(status, 409);
+    let mut spec = rule_options(&body["context"]);
+    spec["recommend"] = Value::Null;
+    assert_eq!(send(&world, &turn, json!({"decision":spec})).await.0, 422);
+    world.leave(&turn).await;
+    tick(&world).await;
+    tick(&world).await;
+    rename(&world).await;
+    silent(&world).await;
+    world.site.close().await;
+}
+
 async fn running(review: bool) -> (World, Turn) {
     let mut world = World::open().await;
     world
@@ -698,6 +745,31 @@ async fn running(review: bool) -> (World, Turn) {
     (world, work)
 }
 
+#[tokio::test]
+async fn self_rule_brief_submitted_while_work_runs_is_saved_after_it_ends_pg() {
+    let (mut world, work) = running(true).await;
+    let turn = world.rules.try_recv().unwrap();
+    let value = "빠진 조건을 확인한다";
+    let before = world.site.get(PIPE).await["pipeline"].take();
+    let edit = json!({"proposals":[{"path":BRIEF,"value":value,"reason":"누락"}]});
+    let (status, response) = send(&world, &turn, edit).await;
+    world.leave(&turn).await;
+    tick(&world).await;
+    assert_eq!(world.site.get(PIPE).await["pipeline"]["revision"], 1);
+    world.write(&work).await;
+    tick(&world).await;
+    assert_eq!(status, 200, "{response}");
+    assert_eq!(world.site.get(PIPE).await["pipeline"], before);
+    let history = world.site.get(&format!("{PIPE}/revisions")).await;
+    let why = history["revisions"][0]["reason"].as_str().unwrap();
+    assert!(
+        why.contains("비교하지 못함") && why.contains("누락"),
+        "{why}"
+    );
+    silent(&world).await;
+    world.site.close().await;
+}
+
 async fn pending_question(world: &World, path: &str, value: Value) -> Uuid {
     use crate::services::discord::decisions;
     let pool = &world.site.pool;
@@ -720,6 +792,19 @@ async fn pending_question(world: &World, path: &str, value: Value) -> Uuid {
         .await
         .unwrap();
     id
+}
+
+#[tokio::test]
+async fn self_rule_keyless_selection_saves_the_chosen_proposal_pg() {
+    let world = setup(true, false).await;
+    let pool = &world.site.pool;
+    let id = pending_question(&world, GATE, json!(0)).await;
+    select_as_owner(pool, id, 1).await;
+    tick(&world).await;
+    let saved = world.site.get(PIPE).await["pipeline"].take();
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(saved["definition"].pointer(GATE), Some(&json!(0)));
+    world.site.close().await;
 }
 
 #[tokio::test]

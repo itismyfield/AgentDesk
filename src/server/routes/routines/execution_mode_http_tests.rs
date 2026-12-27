@@ -2147,6 +2147,54 @@ async fn a_stopped_delegation_without_a_receipt_is_unconfirmed_and_never_wakes_p
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_stop_still_waits_for_an_open_input_admission_pg() {
+    use crate::db::postgres::PooledAdvisoryLock;
+    use crate::services::routines::store::INPUT_LOCK;
+    let f = StopFixture::new().await;
+    let app = conditional_router(f.state.clone());
+    let peer = "127.0.0.1:1";
+    let store = super::helpers::routine_store(&f.state).unwrap();
+    let none = OneInput::new(None);
+    for (body, patch) in [
+        (json!({"script_ref": "daily.js", "one_shot": true}), None),
+        (
+            json!({"prompt": "Review notes"}),
+            Some(json!({"schedule": null})),
+        ),
+    ] {
+        let mut body = body;
+        body["schedule"] = json!("@every 5m");
+        body["agent_id"] = json!("agent-a");
+        body["execution_mode"] = json!("channel");
+        let (status, _, created) =
+            conditional_request(&app, "POST", "/api/routines", peer, &body.to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let id = created["routine"]["id"].as_str().unwrap();
+        let run = store.claim_run_now(id).await.unwrap().unwrap().run_id;
+        let mut admission = format!("routine:{id}:once");
+        if let Some(patch) = patch {
+            admission = format!("routine:{id}:run:{run}");
+            let path = format!("/api/routines/{id}");
+            let (status, _, patched) =
+                conditional_request(&app, "PATCH", &path, peer, &patch.to_string()).await;
+            assert_eq!(status, StatusCode::OK, "{patched}");
+        }
+        let admission = PooledAdvisoryLock::acquire(&f.pool, INPUT_LOCK, &admission)
+            .await
+            .unwrap();
+        let item = format!("routine:{id}");
+        for _ in 0..2 {
+            let result = f.stop(&none, &item).await.unwrap();
+            assert_eq!(result["result"], "unconfirmed", "{result}");
+        }
+        admission.unlock().await.unwrap();
+        let result = f.stop(&none, &item).await.unwrap();
+        assert_eq!(result["result"], "already_ended", "{result}");
+    }
+    f.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_requester_stop_cancels_an_input_kept_only_on_disk_pg() {
     use crate::services::discord::{health::HealthRegistry, make_shared_data_for_tests};
     use crate::services::provider::ProviderKind;

@@ -712,6 +712,25 @@ async fn imessage_deliver_unconfirmed_still_echoes_pg() {
     f.close().await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn imessage_handoff_echoes_one_input_notice_line_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let f = Fixture::new(7_811_310, false).await;
+    let (status, body) = f
+        .call(
+            "handoff",
+            &json!({"from_agent_id":"imessage-sender", "prompt":ENVELOPE,"source":"imessage"}),
+            false,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["channel_id"], f.channel.to_string());
+    assert_eq!(body["status"], "accepted");
+    f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
+        .await;
+    f.close().await;
+}
+
 type BackendResult = Result<
     crate::services::discord::health::HumanInputDelivery,
     crate::services::discord::health::HumanInputError,
@@ -782,6 +801,36 @@ async fn imessage_echo_enqueue_failure_preserves_result_pg() {
     f.close().await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn imessage_owner_origin_conflict_echoes_nothing_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let f = Fixture::new(7_811_326, false).await;
+    let request = input(ENVELOPE, Some("owner-ticket-conflict"));
+    assert_eq!(
+        f.call("turn/deliver", &request, false).await.0,
+        StatusCode::OK
+    );
+    f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
+        .await;
+    let before = f.notices().await;
+    let changed = input(
+        &ENVELOPE.replace("요청 본문", "다른 본문"),
+        Some("owner-ticket-conflict"),
+    );
+    let (status, body) = f.call("turn/deliver", &changed, false).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "origin_conflict", "{body}");
+    assert_eq!(f.backend.load(Ordering::SeqCst), 1);
+    assert_eq!(f.notices().await, before);
+    let replies: i64 = sqlx::query_scalar("SELECT count(*) FROM imsg_reply_actions")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(replies, 0);
+    assert_eq!(f.enqueue.load(Ordering::SeqCst), 1);
+    f.close().await;
+}
+
 tokio::task_local! {
     static LEGACY_PREPARE_PAUSE: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 }
@@ -790,6 +839,44 @@ pub(super) async fn before_legacy_prepare() {
     if let Ok((entered, release)) = LEGACY_PREPARE_PAUSE.try_with(Clone::clone) {
         entered.notify_one();
         release.notified().await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn imessage_deliver_concurrent_origin_has_one_backend_and_enqueue_pg() {
+    for (obligations, channel) in [(true, 7_811_319), (false, 7_811_320)] {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let f = Fixture::new(channel, false).await;
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let request = input(ENVELOPE, Some("concurrent-origin"));
+        let probe = DeliveryProbe {
+            calls: f.backend.clone(),
+            entered: Some(entered.clone()),
+            release: Some(release.clone()),
+        };
+        let winner = DELIVERY_PROBE_FOR_TEST.scope(
+            probe,
+            f.call_with_probe("turn/deliver", &request, obligations, true),
+        );
+        let loser = async {
+            tokio::time::timeout(std::time::Duration::from_secs(10), entered.notified())
+                .await
+                .unwrap();
+            let answer = f.call("turn/deliver", &request, obligations).await;
+            assert_eq!(answer.0, StatusCode::ACCEPTED, "{}", answer.1);
+            assert_eq!(answer.1["error"], "admission_pending");
+            assert_eq!(f.enqueue.load(Ordering::SeqCst), 0);
+            release.notify_one();
+        };
+        let (winner, ()) = tokio::join!(winner, loser);
+        assert_eq!(winner.0, StatusCode::OK, "{}", winner.1);
+        assert_eq!(f.call("turn/deliver", &request, obligations).await, winner);
+        assert_eq!(f.backend.load(Ordering::SeqCst), 1);
+        assert_eq!(f.enqueue.load(Ordering::SeqCst), 1);
+        f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
+            .await;
+        f.close().await;
     }
 }
 

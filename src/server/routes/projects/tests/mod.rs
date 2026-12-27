@@ -483,6 +483,50 @@ async fn a_capped_thread_reservation_leaves_its_slot_to_the_next_project_pg() {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn rules_turned_on_mid_run_still_collect_started_runs_pg() {
+    let world = world::World::open().await;
+    let server = world.serve(world::SOON);
+    let reached = |stage: &'static str, field: &'static str, value: &'static str| {
+        move |runs: &Value| {
+            let mut runs = runs.as_array().unwrap().iter();
+            runs.any(|run| {
+                let seen = run["stage_id"] == stage && run[field] == value;
+                seen && (value != "started" || !run["check_after"].is_null())
+            })
+        }
+    };
+    world
+        .shaped("code", world::headless(), world::commits)
+        .await;
+    world.answers("write-ship", &world::built());
+    world.answers("land-ship", &world::pending(json!("merging")));
+    world.answers("write-live", &world::pending(json!({"session": "live"})));
+    let path = "/projects/code/items";
+    world.site.done("POST", path, measured("ship")).await;
+    let landing = reached("land", "state", "started");
+    world.until("/project-runs", "runs", landing).await;
+    world.add("code", "live", "초안").await;
+    let building = reached("make", "state", "started");
+    world.until("/project-runs", "runs", building).await;
+
+    let mut config = ruled(&world);
+    config.projects.paused_build_nodes.insert("here".to_owned());
+    crate::config_live_reload::install(config);
+    world.lift("land-ship.answer");
+    world.answers("write-live", &world::built());
+    let landed = reached("land", "outcome", "passed");
+    world.until("/project-runs", "runs", landed).await;
+    let made = |runs: &Value| {
+        let runs = runs.as_array().unwrap().iter();
+        let made = runs.filter(|run| run["stage_id"] == "make" && run["outcome"] == "passed");
+        made.count() == 2
+    };
+    world.until("/project-runs", "runs", made).await;
+    world.close(server).await;
+}
+
+#[cfg(unix)]
 fn measured(id: &str) -> Value {
     json!({
         "id": id, "title": "초안", "priority": "1",
@@ -545,6 +589,49 @@ async fn landings_begun_before_the_rules_survive_a_lost_node_and_a_restart_pg() 
         assert_eq!(world.steps("code", id).await, world::PASSED);
     }
     world.close(back).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_landing_that_never_started_still_obeys_the_pause_and_the_rules_pg() {
+    let world = world::World::open().await;
+    let server = world.serve(world::SOON);
+    let deferred = json!({"status": "pending", "started": false, "check_after_s": 3_600});
+    world.answers("land-wait", &deferred);
+    world.project("code", world::headless()).await;
+    let path = "/projects/code/items";
+    world.site.done("POST", path, measured("wait")).await;
+    let landing = "/project-runs?stage=land";
+    let waits = |runs: &Value| !runs[0]["check_after"].is_null();
+    let runs = world.until(landing, "runs", waits).await;
+
+    let mut config = (*world.site.config).clone();
+    config.projects.paused_build_nodes.insert("here".to_owned());
+    let lab = config.workspaces.get_mut("lab").unwrap();
+    lab.pause_safe_tools = ["check", "write"].map(str::to_owned).into();
+    crate::config_live_reload::install(config);
+    let checked = |body: &mut Value| {
+        let stages = body["pipeline"]["stages"].as_array_mut();
+        stages.unwrap().truncate(2);
+    };
+    world.shaped("probe", world::headless(), checked).await;
+    world.add("probe", "probe", "초안").await;
+    let steps = world.steps("probe", "probe").await;
+    assert_eq!(steps, ["make passed", "check passed"]);
+
+    world.lift("land-wait.answer");
+    let due = "UPDATE stage_runs SET check_after = NOW() WHERE id = $1";
+    world.sql(due, &runs[0]).await;
+    world.add("probe", "again", "초안").await;
+    let steps = world.steps("probe", "again").await;
+    assert_eq!(steps, ["make passed", "check passed"]);
+    world.called("land-wait", 1).await;
+
+    crate::config_live_reload::install(ruled(&world));
+    let refused = |runs: &Value| runs[0]["outcome"] == "errored";
+    world.until(landing, "runs", refused).await;
+    world.called("land-wait", 1).await;
+    world.close(server).await;
 }
 
 #[cfg(unix)]

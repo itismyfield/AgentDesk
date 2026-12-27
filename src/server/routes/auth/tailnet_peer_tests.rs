@@ -3,7 +3,7 @@ use crate::server::routes::{AppState, auth::auth_middleware};
 use axum::{
     Router,
     body::Body,
-    extract::{ConnectInfo, Request},
+    extract::{ConnectInfo, OriginalUri, Request},
     http::{Method, StatusCode},
     middleware,
     routing::any,
@@ -156,6 +156,47 @@ async fn socket_peer_and_route_matrix_preserves_control_boundaries() {
 }
 
 #[tokio::test]
+async fn receiver_token_and_bearer_precedence_remains_explicit() {
+    for token in [None, Some(""), Some("fixture-token"), Some(" ")] {
+        let (app, _root) = protected(token);
+        for peer in [Some("100.64.0.7:1"), Some("192.168.1.7:1"), None] {
+            for bearer in [None, Some("fixture-token"), Some("wrong"), Some(" ")] {
+                let mut req = request(NODE_PATHS[0].0, Method::GET, peer);
+                if let Some(bearer) = bearer {
+                    req.headers_mut()
+                        .insert("authorization", format!("Bearer {bearer}").parse().unwrap());
+                }
+                let expected = if token.is_some_and(|t| !t.is_empty()) {
+                    (token == bearer).then_some("ServerAdmin")
+                } else {
+                    (peer == Some("100.64.0.7:1")).then_some("TailnetPeer")
+                };
+                assert_strength(&app, req, expected).await;
+            }
+        }
+        for path in OTHER_INTERNAL.into_iter().chain([PROVIDER_HOOK]) {
+            assert_strength(
+                &app,
+                request(path, Method::POST, Some("127.0.0.1:1")),
+                Some("Loopback"),
+            )
+            .await;
+        }
+        let expected = token.filter(|t| !t.is_empty()).is_none().then_some("None");
+        assert_strength(
+            &app,
+            request(
+                "/api/sessions/example/output",
+                Method::GET,
+                Some("100.64.0.7:1"),
+            ),
+            expected,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn forwarded_headers_never_replace_socket_proof() {
     let (app, _root) = protected(None);
     for peer in [Some("192.168.1.7:1"), None] {
@@ -173,6 +214,53 @@ async fn forwarded_headers_never_replace_socket_proof() {
         }
         assert_strength(&app, req, None).await;
     }
+}
+
+#[tokio::test]
+async fn exact_methods_original_uri_and_absent_original_uri() {
+    let (app, _root) = protected(None);
+    for (path, expected_method) in NODE_PATHS {
+        for method in [Method::GET, Method::POST, Method::HEAD, Method::DELETE] {
+            let expected = (method == expected_method).then_some("TailnetPeer");
+            assert_strength(&app, request(path, method, Some("100.64.0.7:1")), expected).await;
+        }
+        let mut req = request(path, expected_method.clone(), Some("100.64.0.7:1"));
+        req.extensions_mut()
+            .insert(OriginalUri("/elsewhere".parse().unwrap()));
+        assert_strength(&app, req, None).await;
+        assert_strength(
+            &app,
+            request(
+                &format!("{path}?check=1"),
+                expected_method.clone(),
+                Some("100.64.0.7:1"),
+            ),
+            Some("TailnetPeer"),
+        )
+        .await;
+        let no_original =
+            app.clone()
+                .route_layer(middleware::map_request(|mut req: Request| async {
+                    req.extensions_mut().remove::<OriginalUri>();
+                    req
+                }));
+        assert_strength(
+            &no_original,
+            request(path, expected_method, Some("100.64.0.7:1")),
+            None,
+        )
+        .await;
+    }
+    assert_strength(
+        &app,
+        request(
+            "/api/internal/node-probe/suffix",
+            Method::GET,
+            Some("100.64.0.7:1"),
+        ),
+        None,
+    )
+    .await;
 }
 
 #[tokio::test]

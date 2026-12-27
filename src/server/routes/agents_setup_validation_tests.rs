@@ -18,6 +18,27 @@ fn body(path: &Path, id: &str) -> AgentSetupBody {
     }
 }
 
+#[test]
+fn setup_rejects_absolute_and_parent_templates_outside_runtime_root() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("runtime");
+    std::fs::create_dir(&root).unwrap();
+    let outside = parent.path().join("outside.md");
+    std::fs::write(&outside, "outside").unwrap();
+    let _env = crate::config::test_env::set_agentdesk_root_for_test(&root);
+    for path in [outside, PathBuf::from("../outside.md")] {
+        let errors = SetupContext::from_body(body(&path, "valid-agent_2"))
+            .expect_err("outside template must be rejected before planning");
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.kind == "validation" && e.message.contains("runtime root"))
+        );
+    }
+    assert!(!crate::runtime_layout::config_file_path(&root).exists());
+    assert!(!root.join("workspaces").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn setup_accepts_managed_symlinks_and_rejects_lexical_escape() {

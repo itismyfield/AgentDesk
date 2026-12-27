@@ -468,7 +468,18 @@ fn record_name(job: &MaintenanceJob, node: &str) -> String {
 #[cfg(test)]
 mod registry_membership_tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Mutex, PoisonError};
+
+    fn probe(scope: WorkerExecutionScope) -> (MaintenanceJob, Arc<AtomicUsize>) {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counter = runs.clone();
+        let probe = job("probe", DAY, 0, scope, move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async { Ok(()) }
+        });
+        (probe, runs)
+    }
 
     #[derive(Default)]
     struct MemoryStore(Mutex<HashMap<String, String>>);
@@ -490,6 +501,19 @@ mod registry_membership_tests {
         }
     }
 
+    async fn boot(
+        (job, runs): &(MaintenanceJob, Arc<AtomicUsize>),
+        scope: WorkerExecutionScope,
+        node: &str,
+        store: &MemoryStore,
+    ) -> usize {
+        let pool = PgPool::connect_lazy("postgres://fixture@127.0.0.1:1/unused").unwrap();
+        let table = std::slice::from_ref(job);
+        let run = run_scheduler_loop(&pool, table, scope, node, store, Some(1));
+        let _ = tokio::time::timeout(Duration::from_secs(60), run).await;
+        runs.load(Ordering::SeqCst)
+    }
+
     #[tokio::test(start_paused = true)]
     async fn run_job_once_cancels_overdue_job_and_records_failure() {
         let pool = PgPool::connect_lazy("postgres://fixture@127.0.0.1:1/unused").unwrap();
@@ -505,6 +529,44 @@ mod registry_membership_tests {
         assert_eq!(rows[&kv_key(job.name, "last_status")], "error");
         assert!(rows[&kv_key(job.name, "last_error")].contains("timed out"));
         assert_eq!(rows[&kv_key(job.name, "failure_count")], "1");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_scheduler_loop_runs_only_the_jobs_of_its_scope() {
+        for (job_scope, loop_scope, runs) in [
+            (WorkerLocal, WorkerLocal, 1),
+            (WorkerLocal, LeaderOnly, 0),
+            (LeaderOnly, LeaderOnly, 1),
+            (LeaderOnly, WorkerLocal, 0),
+        ] {
+            let job = probe(job_scope);
+            let ran = boot(&job, loop_scope, "node-a", &MemoryStore::default()).await;
+            assert_eq!(ran, runs, "{job_scope:?} job on the {loop_scope:?} loop");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_nodes_run_record_does_not_defer_another_nodes_run() {
+        let job = probe(WorkerLocal);
+        let store = MemoryStore::default();
+        for (node, runs) in [("node-a", 1), ("node-b", 2), ("node-a", 2)] {
+            assert_eq!(boot(&job, WorkerLocal, node, &store).await, runs, "{node}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_shared_run_record_defers_only_leader_jobs() {
+        for (scope, runs) in [(WorkerLocal, 1), (LeaderOnly, 0)] {
+            let store = MemoryStore::default();
+            let last_run = millis(Utc::now());
+            let key = "maintenance_job:probe:last_run_ms";
+            store
+                .upsert(&[(key.to_owned(), last_run)].into())
+                .await
+                .unwrap();
+            let job = probe(scope);
+            assert_eq!(boot(&job, scope, "node-a", &store).await, runs, "{scope:?}");
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

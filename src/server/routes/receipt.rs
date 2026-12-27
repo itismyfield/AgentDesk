@@ -694,6 +694,38 @@ mod tests {
         assert_eq!(second.cache_state, CacheState::Hit);
     }
 
+    #[tokio::test]
+    async fn panicking_token_analytics_collect_releases_the_period() {
+        let suffix = TEST_PERIOD_SUFFIX.fetch_add(1, Ordering::SeqCst);
+        let period = format!("test-panic-releases-{suffix}");
+        let failed = collect_token_analytics_with_lock_using(
+            &period,
+            1,
+            "Test Period",
+            chrono::Utc::now(),
+            false,
+            |_start, _now, _label, _period| panic!("collect panicked"),
+        )
+        .await;
+        assert!(failed.is_none());
+
+        let next = tokio::time::timeout(
+            StdDuration::from_secs(5),
+            collect_token_analytics_with_lock_using(
+                &period,
+                1,
+                "Test Period",
+                chrono::Utc::now(),
+                false,
+                |_start, _now, _label, period| empty_token_analytics_data(&period),
+            ),
+        )
+        .await
+        .expect("the period lock must not stay held after a panic")
+        .expect("next result");
+        assert_eq!(next.cache_state, CacheState::Miss);
+    }
+
     fn unique_receipt_start() -> chrono::DateTime<chrono::Utc> {
         let suffix = TEST_PERIOD_SUFFIX.fetch_add(1, Ordering::SeqCst) as i64;
         chrono::DateTime::from_timestamp(1_000_000 + suffix * 86_400, 0).expect("test start")

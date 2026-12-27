@@ -65,6 +65,69 @@ async fn create_rejects_invalid_ids_before_database_access() {
     }
 }
 
+#[tokio::test]
+async fn existing_agent_ids_reach_lookup_and_new_duplicate_ids_stay_validated() {
+    let root = tempfile::tempdir().unwrap();
+    let state = state(root.path());
+    for id in ["../bad", "a/b", "a\\b", ".", ".."] {
+        let response = agents_crud::get_agent(State(state.clone()), Path(id.to_string()))
+            .await
+            .into_response();
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "get {id}"
+        );
+        let body = serde_json::from_value(serde_json::json!({"prompt_content": "test"})).unwrap();
+        let response =
+            agents_crud::update_agent(State(state.clone()), Path(id.to_string()), Json(body))
+                .await
+                .into_response();
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "update {id}"
+        );
+        let body = serde_json::from_value(
+            serde_json::json!({"new_agent_id": "valid", "channel_id": "123"}),
+        )
+        .unwrap();
+        let response =
+            agents_crud::duplicate_agent(State(state.clone()), Path(id.to_string()), Json(body))
+                .await
+                .into_response();
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "duplicate {id}"
+        );
+        let response = agents_crud::delete_agent(State(state.clone()), Path(id.to_string()))
+            .await
+            .into_response();
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "delete {id}"
+        );
+        let body = serde_json::from_value(serde_json::json!({
+            "new_agent_id": id, "channel_id": "123"
+        }))
+        .unwrap();
+        let response = agents_crud::duplicate_agent(
+            State(state.clone()),
+            Path("valid-source".into()),
+            Json(body),
+        )
+        .await
+        .into_response();
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "duplicate target {id}"
+        );
+    }
+}
+
 #[cfg(unix)]
 struct ManagedPromptFixture {
     parent: tempfile::TempDir,
@@ -850,6 +913,52 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             self.pool.close().await;
             self.db.drop().await;
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn desktop_handoff_screen_gate_early_expiry_preserves_booking_pg() {
+        let root = tempfile::tempdir().unwrap();
+        let future = chrono::Utc::now() + chrono::Duration::hours(2);
+        let fx = ScreenFixture::scheduled(root.path(), 1, future).await;
+        let booked = fx
+            .store
+            .get_routine(&fx.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .next_due_at
+            .unwrap();
+        let run = fx.store.claim_run_now(&fx.id).await.unwrap().unwrap();
+        crate::services::routines::execute_claimed_script_run(
+            &fx.store, &fx.loader, None, run, false, None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let (done, cookie) = fx.link(&fx.reference().await).await;
+        assert_eq!(
+            fx.store
+                .expire_screen_waits(Some(future - chrono::Duration::hours(1)))
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(fx.done(&done, &cookie).await.status(), StatusCode::GONE);
+        let screen = send(
+            &fx.app,
+            "GET",
+            &done.replace("/done", "/screen"),
+            TAILNET,
+            &[("cookie", &cookie)],
+            Value::Null,
+        )
+        .await;
+        let routine = fx.store.get_routine(&fx.id).await.unwrap().unwrap();
+        assert_eq!(
+            (screen.status(), routine.next_due_at),
+            (StatusCode::GONE, Some(booked))
+        );
+        fx.dispose().await;
     }
 
     #[tokio::test(flavor = "current_thread")]

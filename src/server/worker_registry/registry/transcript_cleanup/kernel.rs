@@ -957,6 +957,35 @@ mod tests {
     }
 
     #[test]
+    fn new_hardlink_after_scan_preserves_the_candidate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let dir = home
+            .join(".gemini/antigravity-cli/brain")
+            .join(Uuid::new_v4().to_string());
+        fs::create_dir_all(&dir).unwrap();
+        let leaf = dir.join("artifact");
+        fs::write(&leaf, b"data").unwrap();
+        let now = SystemTime::now();
+        for path in [&leaf, &dir] {
+            stamp(path, now - Duration::from_secs(31 * 86_400));
+        }
+        let external = home.join("added-link");
+        let report = cleanup(
+            &home,
+            &home,
+            now,
+            || false,
+            || {
+                fs::hard_link(&leaf, &external).unwrap();
+                both(TranscriptProtection::default())
+            },
+        );
+        assert_eq!((report.agy_deleted_dirs, report.agy_freed_bytes), (0, 0));
+        assert_eq!(fs::read(leaf).unwrap(), fs::read(external).unwrap());
+    }
+
+    #[test]
     fn a_shared_directory_cannot_authorize_transcript_removal() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -983,6 +1012,51 @@ mod tests {
         );
         assert_eq!(report.codex_deleted_files, 0);
         assert!(file.exists());
+    }
+
+    #[test]
+    fn expired_subagent_rollout_is_kept_only_while_its_parent_is_protected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let root = home.join(".codex/sessions/2026/09/27");
+        fs::create_dir_all(&root).unwrap();
+        let held = Uuid::from_u128(40);
+        let gone = Uuid::from_u128(41);
+        let now = SystemTime::now();
+        let rollouts = [
+            (Uuid::from_u128(42), gone, serde_json::Value::Null),
+            (Uuid::from_u128(43), held, serde_json::Value::Null),
+            (Uuid::from_u128(44), gone, serde_json::json!(held)),
+        ]
+        .map(|(id, spawn_parent, parent)| {
+            let path = root.join(format!("rollout-2026-09-27T00-00-00-{id}.jsonl"));
+            let header = serde_json::json!({
+                "type": "session_meta",
+                "payload": {
+                    "id": id,
+                    "parent_thread_id": parent,
+                    "source": {"subagent": {"thread_spawn": {"parent_thread_id": spawn_parent}}},
+                },
+            });
+            fs::write(&path, format!("{header}\n")).unwrap();
+            stamp(&path, now - Duration::from_secs(31 * 86_400));
+            path
+        });
+        let report = cleanup(
+            &home,
+            &home,
+            now,
+            || false,
+            || {
+                both(TranscriptProtection {
+                    ids: HashSet::from([held]),
+                    ..Default::default()
+                })
+            },
+        );
+        assert_eq!(report.codex_deleted_files, 1);
+        assert!(!rollouts[0].exists());
+        assert!(rollouts[1].exists() && rollouts[2].exists());
     }
 
     #[test]

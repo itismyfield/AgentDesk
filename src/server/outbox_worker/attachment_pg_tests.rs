@@ -303,6 +303,27 @@ async fn claim_batches_are_id_prefixes_ending_before_second_image_pg() {
 }
 
 #[tokio::test]
+async fn stale_processing_reclaim_follows_the_same_prefix_rule_pg() {
+    let (db, pool) = image_pool().await;
+    let ids = enqueue_kinds(&pool, "stale", "iit").await;
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('agentdesk.outbox_image_consumer_v1', 'enabled', true)")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE message_outbox SET status='processing', claim_owner='dead', claimed_at=NOW() - INTERVAL '1 day' WHERE id = ANY($1)")
+        .bind(vec![ids[0], ids[2]])
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(claim_ids(&pool).await, ids[..1]);
+    assert_eq!(claim_ids(&pool).await, ids[1..]);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn image_preflight_400_fails_first_attempt_pg() {
     let (db, pool) = image_pool().await;
     let mut tx = pool.begin().await.unwrap();

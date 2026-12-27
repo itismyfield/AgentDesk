@@ -12,6 +12,7 @@ use crate::services::discord::health::HealthRegistry;
 use crate::services::hang_forensics;
 
 pub(super) mod resource_regression_tests;
+const RTT: Duration = Duration::from_millis(300);
 const BUDGET: Duration = Duration::from_secs(2);
 
 struct Db {
@@ -438,6 +439,44 @@ fn mailbox_rows(body: &Value) -> &Vec<Value> {
 fn mailboxes(test: u64) -> [u64; 3] {
     let base = 6_871_200_000 + test * 10;
     [base + 1, base + 2, base + 3]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn health_handler_parallel_db_preserves_complete_results() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = Db::start(Duration::ZERO, 10).await;
+    db.seed_blocks().await;
+    db.warm(8).await;
+    db.proxy.set_delay(RTT);
+    let channels = mailboxes(1);
+    let registry = registry_with_mailboxes(&channels).await;
+    let addr = serve(app(&db.pool, Some(registry), Default::default())).await;
+    for path in ["/health/detail", "/health"] {
+        db.settle().await;
+        let (_, body, elapsed) = http_get(addr, path).await;
+        assert!(elapsed < BUDGET, "{path} {elapsed:?}: {body}");
+        assert_eq!(
+            (&body["db"], &body["server_up"]),
+            (&Value::Bool(true), &Value::Bool(true))
+        );
+        assert!(
+            !reasons(&body).iter().any(|reason| reason == "db_slow"),
+            "{path}: {body}"
+        );
+        if path == "/health/detail" {
+            assert_eq!(body["config_audit"]["checked"], 3, "{body}");
+            assert_eq!(body["rate_limit_dispatch_gate"]["danger_pct"], 77, "{body}");
+            assert!(body.get("active_session_audit").is_none(), "{body}");
+            assert_eq!(mailbox_rows(&body).len(), channels.len(), "{body}");
+            for row in mailbox_rows(&body) {
+                assert!(row.get("tmux_present").is_none(), "{row}");
+                assert!(row.get("process_present").is_none(), "{row}");
+                assert!(row["session_lookup_error"].is_null(), "{row}");
+                assert_eq!(row["session_record_present"], false, "{row}");
+            }
+        }
+    }
+    db.finish().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
