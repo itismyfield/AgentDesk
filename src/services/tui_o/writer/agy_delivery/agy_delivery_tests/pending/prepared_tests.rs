@@ -5,10 +5,7 @@ use crate::services::agy_acp::relay::{Prefix, Record, launch::serve, steering_te
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
 use crate::services::provider::ProviderKind;
 use crate::services::provider_cli::ProviderExecutionContext;
-use crate::services::session_host::{
-    HostKind,
-    registry::session_core_rig_tests::{FakeCore, boot_config},
-};
+use crate::services::session_host::registry::session_core_rig_tests::boot_config;
 use crate::services::tui_o::store::agy_delivery::survey;
 use std::os::unix::fs::PermissionsExt;
 
@@ -205,7 +202,7 @@ fn after_a_settled_turn(first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
         "AGENTDESK_AGY_PATH",
         &cli,
     );
-    let core = FakeCore::start(HostKind::HerdrCore);
+    let core = agy_core();
     let mut config = boot_config(
         (
             "test-node",

@@ -4982,12 +4982,18 @@ IFS= read -r stop
         await_within(running, WAIT_CAP).await.unwrap().unwrap();
     }
 
+    fn agy_core() -> FakeCore {
+        let core = FakeCore::start(HostKind::HerdrCore);
+        core.world().pid = Some(std::process::id());
+        core
+    }
+
     fn pending_recovery_case(index: u64) {
         let runtime_root = crate::config::TestRuntimeRootGuard::new();
         let root = runtime_root.path().to_owned();
         let logical = "AgentDesk-antigravity-hosted";
         let channel = 1_479_671_299_170_000_000 + index;
-        let core = FakeCore::start(HostKind::HerdrCore);
+        let core = agy_core();
         let at = ("test-node", channel.to_string(), ProviderKind::Antigravity);
         let config = crate::services::session_host::registry::session_core_rig_tests::boot_config(
             (at.0, &at.1, &at.2),
