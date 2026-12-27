@@ -2,6 +2,8 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use regex::Regex;
+
 use super::*;
 use crate::domain::memory::{
     ANCHOR_CONTEXT_END, ANCHOR_CONTEXT_POLICY, ANCHOR_CONTEXT_START, AnchorRecord,
@@ -24,10 +26,6 @@ fn anchor_record(value: &Value, content: &str) -> AnchorRecord {
 pub struct SessionAnchorPrompt {
     pub text: String,
     pub records: Vec<AnchorRecord>,
-}
-
-fn anchor_fetch_timeout(recall_timeout_ms: u64) -> Duration {
-    Duration::from_millis(recall_timeout_ms.max(4_000))
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -62,44 +60,12 @@ impl AnchorFailure {
     }
 }
 
-fn anchor_suffix_len(text: &str) -> Option<usize> {
-    let rest = text.strip_prefix(" (")?;
-    let end = rest.find(')')?;
-    let mut max_parts = 2;
-    for (index, part) in rest[..end].split(", ").enumerate() {
-        let date = index == 0
-            && part.len() == 10
-            && part.bytes().enumerate().all(|(i, byte)| {
-                if matches!(i, 4 | 7) {
-                    byte == b'-'
-                } else {
-                    byte.is_ascii_digit()
-                }
-            });
-        if date {
-            max_parts = 3;
-        } else if part.is_empty()
-            || !part
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
-        {
-            return None;
-        }
-        if index >= max_parts {
-            return None;
-        }
-    }
-    Some(end + 3)
-}
-
-fn anchor_principal_len(text: &str) -> Option<usize> {
-    let rest = text.strip_prefix('[')?;
-    let len = rest
-        .bytes()
-        .take_while(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b':')
-        .count();
-    (len > 0 && rest[len..].starts_with("] ")).then_some(len + 3)
-}
+static ANCHOR_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^ \((?:[0-9]{4}-[0-9]{2}-[0-9]{2}(?:, [a-z_]+){0,2}|[a-z_]+(?:, [a-z_]+)?)\)")
+        .expect("valid anchor suffix")
+});
+static ANCHOR_PRINCIPAL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\[[a-z0-9:]+\] ").expect("valid anchor principal"));
 
 fn anchor_injection_end(injection: &str, contents: &[&str]) -> Result<usize, AnchorFailure> {
     const HEADER: &str = "[ANCHOR MEMORY]\n";
@@ -113,9 +79,9 @@ fn anchor_injection_end(injection: &str, contents: &[&str]) -> Result<usize, Anc
             let mut remaining = &injection[cursor..];
             if token_index == 1
                 && !remaining.starts_with(token)
-                && let Some(len) = anchor_principal_len(remaining)
+                && let Some(principal) = ANCHOR_PRINCIPAL.find(remaining)
             {
-                cursor += len;
+                cursor += principal.end();
                 remaining = &injection[cursor..];
             }
             if !remaining.starts_with(token) {
@@ -129,7 +95,10 @@ fn anchor_injection_end(injection: &str, contents: &[&str]) -> Result<usize, Anc
             cursor += token.len();
         }
         if injection[cursor..].starts_with(" (") {
-            cursor += anchor_suffix_len(&injection[cursor..]).ok_or_else(|| mismatch(cursor))?;
+            cursor += ANCHOR_SUFFIX
+                .find(&injection[cursor..])
+                .ok_or_else(|| mismatch(cursor))?
+                .end();
         }
         if index + 1 < contents.len() {
             if injection.as_bytes().get(cursor) != Some(&b'\n') {
@@ -141,19 +110,9 @@ fn anchor_injection_end(injection: &str, contents: &[&str]) -> Result<usize, Anc
     Ok(cursor)
 }
 
-async fn bounded_anchor_fetch(
-    timeout: Duration,
-    fetch: impl std::future::Future<Output = Result<AnchorSnapshot, AnchorFailure>>,
-) -> Result<AnchorSnapshot, AnchorFailure> {
-    tokio::time::timeout(timeout, fetch)
-        .await
-        .map_err(|_| AnchorFailure::from("timeout"))?
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct AnchorSnapshot {
     text: String,
-    count: usize,
     records: Vec<AnchorRecord>,
     suspected_truncated: usize,
     excluded: u64,
@@ -245,7 +204,6 @@ fn extract_anchor_snapshot(payload: &Value) -> Result<AnchorSnapshot, AnchorFail
     }
     Ok(AnchorSnapshot {
         text: injection[..end].to_owned(),
-        count,
         records: anchors
             .iter()
             .zip(&contents)
@@ -289,11 +247,10 @@ impl MementoBackend {
         &self,
         config: &MementoRuntimeConfig,
         workspace: &str,
-        agent_id: &str,
         session_id: Option<&str>,
     ) -> Result<AnchorSnapshot, AnchorFailure> {
         let mut args = json!({
-            "workspace": workspace, "agentId": agent_id,
+            "workspace": workspace, "agentId": "default",
             "structured": true, "tokenBudget": MEMENTO_CONTEXT_FULL_TOKEN_BUDGET,
         });
         if let Some(session_id) = session_id {
@@ -337,7 +294,7 @@ impl SessionAnchorRequest<'_> {
         if entry.session_id.is_some() && entry.session_id.as_deref() != self.session_id {
             return None;
         }
-        render_snapshot(&entry.snapshot).map(|text| (text, entry.snapshot.count))
+        render_snapshot(&entry.snapshot).map(|text| (text, entry.snapshot.records.len()))
     }
 }
 
@@ -405,13 +362,14 @@ pub async fn load_session_anchor_snapshot(
             .await
             .ok()
             .flatten()
-            .unwrap_or_else(|| {
-                backend.resolve_workspace(role_id, memory_scope_channel_id, None, &config)
-            })
+            .unwrap_or_else(|| resolve_memento_workspace(role_id, memory_scope_channel_id, None))
     };
-    let timeout = anchor_fetch_timeout(settings.recall_timeout_ms);
-    let fetch = backend.fetch_anchor_snapshot(&config, &workspace, "default", session_id);
-    let snapshot = match bounded_anchor_fetch(timeout, fetch).await {
+    let timeout = Duration::from_millis(settings.recall_timeout_ms.max(4_000));
+    let fetch = backend.fetch_anchor_snapshot(&config, &workspace, session_id);
+    let snapshot = match tokio::time::timeout(timeout, fetch)
+        .await
+        .unwrap_or_else(|_| Err("timeout".into()))
+    {
         Ok(snapshot) => snapshot,
         Err(error) => {
             warn_anchor_unavailable(channel_id, provider, timeout, &error);
@@ -421,7 +379,7 @@ pub async fn load_session_anchor_snapshot(
     tracing::info!(
         channel_id,
         provider = provider.as_str(),
-        anchor_count = snapshot.count,
+        anchor_count = snapshot.records.len(),
         anchor_bytes = snapshot.text.len(),
         "loaded session memento anchor snapshot"
     );
@@ -576,7 +534,7 @@ mod tests {
         ]);
         let snapshot = extract_anchor_snapshot(&value).unwrap();
         assert_eq!(snapshot.text, expected);
-        assert_eq!(snapshot.count, 3);
+        assert_eq!(snapshot.records.len(), 3);
         assert_eq!(snapshot.suspected_truncated, 0);
         let prompt = render_snapshot(&snapshot).unwrap();
         assert!(prompt.contains(&expected));
@@ -736,7 +694,8 @@ mod tests {
         assert_eq!(
             extract_anchor_snapshot(&json!({"anchorCount":0}))
                 .unwrap()
-                .count,
+                .records
+                .len(),
             0
         );
     }
@@ -775,12 +734,7 @@ mod tests {
             workspace_override: None,
         };
         let snapshot = backend
-            .fetch_anchor_snapshot(
-                &config,
-                "project-scope",
-                "default",
-                Some("provider-session"),
-            )
+            .fetch_anchor_snapshot(&config, "project-scope", Some("provider-session"))
             .await
             .unwrap();
         assert_eq!(
