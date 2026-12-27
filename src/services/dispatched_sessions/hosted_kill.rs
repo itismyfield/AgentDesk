@@ -81,7 +81,7 @@ impl<R: QueueCancelPort + 'static> Released for HostedKillEffects<R> {
             let Some((registry, target)) = self.release.take() else {
                 return self;
             };
-            let reason = "force_kill_session_herdr";
+            let reason = "force_kill_hosted_session";
             self.queued_remaining =
                 schedule_post_cancel_queue_drain(Some(&registry), &target, reason).await;
             self

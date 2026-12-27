@@ -3,9 +3,9 @@ use super::super::binding::{NativeBindings, OfferLog};
 use std::collections::VecDeque;
 
 use super::{
-    BindingEvent, BindingEvents, BindingRecord, BindingTarget, Boundary, CaptureBatch,
-    CleanupWitness, Derived, Fingerprint, Instant, RetiredWatch, SourceCapture, Sources,
-    SystemTime, UnitDeriver, claude_boundary,
+    BindingEvent, BindingEvents, BindingRecord, Boundary, CaptureBatch, CleanupWitness, Derived,
+    Fingerprint, Instant, RetiredWatch, SourceCapture, Sources, SystemTime, UnitDeriver,
+    claude_boundary,
     fork_lineage::{Class, RowIds},
 };
 use crate::services::tui_o::shadow::{CapturedRecord, SourceId, SourceRange};
@@ -200,19 +200,9 @@ impl<B: BindingEvents> Sources<B> {
             bound == source
                 || (refreshed && crate::services::tui_o::shadow::capture::same_file(bound, source))
         };
-        let matches_source = |event: &super::BindingEvent| match &event.record {
-            BindingRecord::Bound {
-                new: BindingTarget::Source(bound),
-                ..
-            } => attached(bound),
-            BindingRecord::Bound {
-                new: BindingTarget::Pending { .. },
-                ..
-            } => events.iter().any(|resolved| {
-                matches!(&resolved.record, BindingRecord::Resolved { resolves_seq, source: bound }
-                    if *resolves_seq == event.seq && attached(bound))
-            }),
-            _ => false,
+        let matches_source = |event: &BindingEvent| {
+            matches!(event.record, BindingRecord::Bound { .. })
+                && event.bound_targets(events).any(attached)
         };
         let event = match self.rotation.link(source) {
             Some(link) => events.iter().find(|event| event.seq == link.seq),
@@ -252,11 +242,8 @@ impl<B: BindingEvents> Sources<B> {
         let Some(parent) = link.parent.as_ref() else {
             return Ok(false);
         };
-        let parent_link = self.rotation.link(parent).map(|l| &l.boundary);
-        let from = match parent_link {
-            None => 0,
-            Some(Boundary::Owed { from }) => *from,
-            _ => return Ok(false),
+        let Some(from) = claude_boundary::parent_from(&self.rotation, parent) else {
+            return Ok(false);
         };
         let Some(lineage) = self.lineage.get(&source_key(parent)) else {
             return Ok(false);
@@ -328,6 +315,15 @@ impl Reader {
             parked: false,
             age: None,
         }
+    }
+
+    pub(super) fn quiescent(&self) -> bool {
+        self.pending.is_none()
+            && self.drain_to.is_none()
+            && self
+                .capture
+                .as_ref()
+                .is_none_or(|capture| capture.read_through() == capture.captured_through())
     }
 
     pub(super) fn reading(&self) -> bool {

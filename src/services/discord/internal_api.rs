@@ -63,14 +63,6 @@ pub async fn with_scoped_for_tests<F: std::future::Future>(
         .await
 }
 
-fn api_url(ctx: &DirectApiContext, path: &str) -> String {
-    crate::config::local_api_url(ctx.api_port, path)
-}
-
-fn api_origin(ctx: &DirectApiContext) -> String {
-    format!("http://{}:{}", crate::config::loopback(), ctx.api_port)
-}
-
 fn into_result(status: reqwest::StatusCode, body: Value) -> Result<Value, String> {
     if status.is_success() {
         Ok(body)
@@ -91,14 +83,18 @@ async fn read_response(response: reqwest::Response) -> Result<Value, String> {
     into_result(status, body)
 }
 
-fn timing_header() -> reqwest::header::HeaderMap {
-    let mut headers = reqwest::header::HeaderMap::new();
+fn request(ctx: &DirectApiContext, method: Method, path: &str) -> RequestBuilder {
+    let origin = crate::config::local_api_url(ctx.api_port, "");
+    let mut request = client()
+        .request(method, crate::config::local_api_url(ctx.api_port, path))
+        .header(reqwest::header::ORIGIN, origin.as_str())
+        .header(reqwest::header::REFERER, origin);
     if let Some((name, value)) = crate::logging::intake_timing::loopback_header()
         && let Ok(value) = reqwest::header::HeaderValue::from_str(&value)
     {
-        headers.insert(name, value);
+        request = request.header(name, value);
     }
-    headers
+    request
 }
 
 async fn send(
@@ -107,12 +103,7 @@ async fn send(
     fill: impl FnOnce(RequestBuilder) -> RequestBuilder,
 ) -> Result<reqwest::Response, String> {
     let ctx = load_context()?;
-    let request = client()
-        .request(method, api_url(&ctx, path))
-        .header(reqwest::header::ORIGIN, api_origin(&ctx))
-        .header(reqwest::header::REFERER, api_origin(&ctx))
-        .headers(timing_header());
-    let sent = fill(request).send().await;
+    let sent = fill(request(&ctx, method, path)).send().await;
     sent.map_err(|error| format!("direct runtime API {path}: {error}"))
 }
 
@@ -191,13 +182,9 @@ pub async fn hook_session_terminal(
     expected_turn_nonce: &str,
 ) -> Result<Value, String> {
     let ctx = load_context()?;
-    let response = client()
-        .post(api_url(&ctx, "/api/dispatched-sessions/webhook"))
+    let response = request(&ctx, Method::POST, "/api/dispatched-sessions/webhook")
         .query(&[("expected_turn_nonce", expected_turn_nonce)])
         .json(&body)
-        .header(reqwest::header::ORIGIN, api_origin(&ctx))
-        .header(reqwest::header::REFERER, api_origin(&ctx))
-        .headers(timing_header())
         .send()
         .await
         .map_err(|error| format!("terminal session hook: {error}"))?;
@@ -249,19 +236,15 @@ pub async fn get_provider_session_id(
     .await
 }
 
-fn direct_pg_pool() -> Result<sqlx::PgPool, String> {
-    load_context()?
-        .pg_pool
-        .ok_or_else(|| "direct runtime pg context is unavailable".to_string())
-}
-
 pub async fn get_kv_value_async(
     pool: Option<&sqlx::PgPool>,
     key: &str,
 ) -> Result<Option<String>, String> {
     let pool = match pool {
         Some(pool) => pool.clone(),
-        None => direct_pg_pool()?,
+        None => load_context()?
+            .pg_pool
+            .ok_or_else(|| "direct runtime pg context is unavailable".to_string())?,
     };
     sqlx::query_scalar::<_, String>(
         "SELECT value

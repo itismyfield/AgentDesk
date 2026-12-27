@@ -327,9 +327,7 @@ pub enum PromptObservation {
 }
 
 pub fn resolve_tmux_session_name(provider: &str, provider_session_id: &str) -> Option<String> {
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    state
+    live_state()
         .tmux_by_provider_session
         .get(&PromptKey::new(provider, provider_session_id))
         .map(|entry| entry.value.clone())
@@ -354,84 +352,33 @@ pub fn withdraw_unowned_native_turn(prompt: &ObservedTuiPrompt) {
     }
 }
 
-pub(super) fn take_or_record_recent_observed_prompt(
-    provider: &str,
-    tmux_session_name: &str,
-    prompt: &str,
-) -> bool {
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    state.take_or_record_recent(provider, tmux_session_name, prompt)
-}
-
-pub(super) fn relayed_entry_id_already_seen(
-    provider: &str,
-    tmux_session_name: &str,
-    entry_id: &str,
-) -> bool {
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    state
+pub(super) fn relayed_entry_id_already_seen(key: &PromptKey, entry_id: &str) -> bool {
+    live_state()
         .relayed_entry_ids_by_tmux
-        .get(&PromptKey::new(provider, tmux_session_name))
+        .get(key)
         .is_some_and(|queue| queue.iter().any(|seen| seen.value == entry_id))
 }
 
-pub(super) fn record_relayed_entry_id(provider: &str, tmux_session_name: &str, entry_id: &str) {
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    state.record_relayed_entry(provider, tmux_session_name, entry_id);
-}
-
 impl TuiPromptDedupeState {
-    pub(super) fn native_turn_open(&self, provider: &str, tmux: &str, native_turn: &str) -> bool {
-        self.native_turn_by_tmux
-            .get(&PromptKey::new(provider, tmux))
-            .is_some_and(|open| open.value.turn == native_turn)
-    }
-
-    pub(super) fn open_native_turn_slot(
-        &mut self,
-        provider: &str,
-        tmux: &str,
-        native_turn: &str,
-        observed_by: u64,
-    ) {
-        let slot = NativeTurnSlot {
-            turn: native_turn.to_string(),
-            observed_by,
-        };
-        let recorded_at = Instant::now();
-        let key = PromptKey::new(provider, tmux);
-        let value = TimedValue {
-            value: slot,
-            recorded_at,
-        };
-        self.native_turn_by_tmux.insert(key, value);
-    }
-
-    pub(super) fn take_or_record_recent(
-        &mut self,
-        provider: &str,
-        tmux: &str,
-        prompt: &str,
-    ) -> bool {
-        let key = PromptKey::new(provider, tmux);
-        let queue = self.recent_observed_by_tmux.entry(key).or_default();
+    pub(super) fn take_or_record_recent(&mut self, key: &PromptKey, prompt: &str) -> bool {
+        let queue = self.recent_observed_by_tmux.entry(key.clone()).or_default();
         if queue
             .iter()
             .any(|observed| prompts_match(&observed.value, prompt))
         {
             return true;
         }
-        self.record_recent_observed_prompt(provider, tmux, prompt);
+        queue.push_back(TimedValue {
+            value: prompt.to_owned(),
+            recorded_at: Instant::now(),
+        });
         false
     }
 
-    pub(super) fn record_relayed_entry(&mut self, provider: &str, tmux: &str, entry_id: &str) {
+    pub(super) fn record_relayed_entry(&mut self, key: &PromptKey, entry_id: &str) {
         let queue = self
             .relayed_entry_ids_by_tmux
-            .entry(PromptKey::new(provider, tmux))
+            .entry(key.clone())
             .or_default();
         if queue.iter().any(|seen| seen.value == entry_id) {
             return;
@@ -446,61 +393,51 @@ impl TuiPromptDedupeState {
     }
 }
 
-pub(super) struct Observation<'a> {
-    pub(super) provider: &'a str,
-    pub(super) tmux: &'a str,
-    pub(super) candidates: &'a [String],
-    pub(super) entry_id: Option<&'a str>,
-    pub(super) native_turn: Option<&'a str>,
-    pub(super) local_only: bool,
-}
-
 pub(super) enum Decision {
-    Joined { echo: bool, turn: String },
+    Joined { echo: bool },
     SuppressedRecent,
     Own { observation: u64 },
 }
 
 pub(super) fn decide_observation(
-    state: &mut TuiPromptDedupeState,
-    observation: &Observation<'_>,
+    key: &PromptKey,
+    prompt: &str,
+    entry_id: Option<&str>,
+    native_turn: Option<&str>,
+    local_only: bool,
 ) -> Decision {
-    let Observation {
-        provider,
-        tmux,
-        candidates,
-        entry_id,
-        native_turn,
-        local_only,
-    } = *observation;
-    if !local_only {
-        if let Some(turn) = native_turn.filter(|turn| state.native_turn_open(provider, tmux, turn))
-        {
-            let repeated = state.take_or_record_recent(provider, tmux, &candidates[0]);
-            if let Some(entry_id) = entry_id {
-                state.record_relayed_entry(provider, tmux, entry_id);
-            }
-            let echo = !repeated;
-            let turn = turn.to_string();
-            return Decision::Joined { echo, turn };
-        }
-        for prompt in candidates {
-            if state.take_or_record_recent(provider, tmux, prompt) {
-                return Decision::SuppressedRecent;
-            }
-        }
-        if let Some(entry_id) = entry_id {
-            state.record_relayed_entry(provider, tmux, entry_id);
-        }
-    }
+    let mut state = live_state();
     if local_only {
         return Decision::Own {
             observation: SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
         };
     }
+    let joined = state
+        .native_turn_by_tmux
+        .get(key)
+        .is_some_and(|open| Some(open.value.turn.as_str()) == native_turn);
+    let repeated = state.take_or_record_recent(key, prompt);
+    if repeated && !joined {
+        return Decision::SuppressedRecent;
+    }
+    if let Some(entry_id) = entry_id {
+        state.record_relayed_entry(key, entry_id);
+    }
+    if joined {
+        return Decision::Joined { echo: !repeated };
+    }
     let observation = next_ssh_direct_observation_generation();
     if let Some(turn) = native_turn {
-        state.open_native_turn_slot(provider, tmux, turn, observation);
+        state.native_turn_by_tmux.insert(
+            key.clone(),
+            TimedValue {
+                value: NativeTurnSlot {
+                    turn: turn.to_owned(),
+                    observed_by: observation,
+                },
+                recorded_at: Instant::now(),
+            },
+        );
     }
     Decision::Own { observation }
 }
@@ -517,7 +454,8 @@ fn record_local_only_entry_id(prompt: &ObservedTuiPrompt) {
     else {
         return;
     };
-    record_relayed_entry_id(&prompt.provider, &prompt.tmux_session_name, entry_id);
+    let key = PromptKey::new(&prompt.provider, &prompt.tmux_session_name);
+    live_state().record_relayed_entry(&key, entry_id);
 }
 
 pub fn record_local_only_entry_id_after_note_delivery(prompt: &ObservedTuiPrompt) {
@@ -529,25 +467,21 @@ pub fn seal_deduped_local_only_entry_id(prompt: &ObservedTuiPrompt) {
 }
 
 pub fn prompts_match(expected: &str, observed: &str) -> bool {
-    let expected_trimmed = normalize_line_endings(expected).trim().to_string();
-    let observed_trimmed = normalize_line_endings(observed).trim().to_string();
-    if expected_trimmed == observed_trimmed {
+    let expected = normalize_line_endings(expected);
+    let observed = normalize_line_endings(observed);
+    let expected = expected.trim();
+    let observed = observed.trim();
+    if expected == observed {
         return true;
     }
-    if let (Some(expected_command), Some(observed_command)) = (
-        slash_command_prompt_key(&expected_trimmed),
-        slash_command_prompt_key(&observed_trimmed),
-    ) {
-        if expected_command == observed_command {
-            return true;
-        }
-    }
-    let expected_fuzzy = fuzzy_prompt_key(&expected_trimmed);
-    let observed_fuzzy = fuzzy_prompt_key(&observed_trimmed);
-    if expected_fuzzy == observed_fuzzy {
+    if let (Some(left), Some(right)) = (
+        slash_command_prompt_key(expected),
+        slash_command_prompt_key(observed),
+    ) && left == right
+    {
         return true;
     }
-    false
+    fuzzy_prompt_key(expected) == fuzzy_prompt_key(observed)
 }
 
 fn normalize_line_endings(value: &str) -> String {
@@ -555,57 +489,29 @@ fn normalize_line_endings(value: &str) -> String {
 }
 
 fn fuzzy_prompt_key(value: &str) -> String {
-    value
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase()
+    crate::utils::format::normalize_whitespace(value).to_ascii_lowercase()
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct SlashCommandPromptKey {
-    name: String,
-    args: String,
-}
-
-fn slash_command_prompt_key(value: &str) -> Option<SlashCommandPromptKey> {
-    slash_command_xml_prompt_key(value).or_else(|| slash_command_invocation_prompt_key(value))
-}
-
-fn slash_command_xml_prompt_key(value: &str) -> Option<SlashCommandPromptKey> {
-    let trimmed = value.trim();
-    if !(trimmed.starts_with("<command-message>") || trimmed.starts_with("<command-name>")) {
-        return None;
-    }
-    let command_name = extract_xml_tag(trimmed, "command-name")?;
-    let (name, name_args) = parse_slash_command_invocation(command_name)?;
-    let args = extract_xml_tag(trimmed, "command-args")
-        .and_then(non_empty)
-        .unwrap_or(name_args);
-    Some(SlashCommandPromptKey {
-        name,
-        args: fuzzy_prompt_key(&args),
-    })
-}
-
-fn slash_command_invocation_prompt_key(value: &str) -> Option<SlashCommandPromptKey> {
-    let (name, args) = parse_slash_command_invocation(value)?;
-    Some(SlashCommandPromptKey {
-        name,
-        args: fuzzy_prompt_key(&args),
-    })
-}
-
-fn parse_slash_command_invocation(value: &str) -> Option<(String, String)> {
-    let trimmed = value.trim();
-    let (name, args) = match trimmed.split_once(char::is_whitespace) {
-        Some((name, args)) => (name, args),
-        None => (trimmed, ""),
-    };
+fn slash_command_prompt_key(value: &str) -> Option<(String, String)> {
+    let (command, args) =
+        if value.starts_with("<command-message>") || value.starts_with("<command-name>") {
+            (
+                extract_xml_tag(value, "command-name")?,
+                extract_xml_tag(value, "command-args").filter(|args| !args.is_empty()),
+            )
+        } else {
+            (value, None)
+        };
+    let (name, inline) = command
+        .split_once(char::is_whitespace)
+        .unwrap_or((command, ""));
     if !name.starts_with('/') || name.len() <= 1 {
         return None;
     }
-    Some((name.to_ascii_lowercase(), args.trim().to_string()))
+    Some((
+        name.to_ascii_lowercase(),
+        fuzzy_prompt_key(args.unwrap_or(inline)),
+    ))
 }
 
 fn extract_xml_tag<'a>(value: &'a str, tag: &str) -> Option<&'a str> {

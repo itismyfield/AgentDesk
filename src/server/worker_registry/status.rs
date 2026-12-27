@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
+pub(super) use super::super::worker_recovery::wait_until_shutdown;
 use super::{
     ClusterRuntime, ServerWorkerId, WorkerExecutionScope, WorkerLocalTerminalReason, WorkerSpec,
 };
@@ -145,12 +146,6 @@ impl LeaderOnlyWorkerEpoch {
 impl Drop for LeaderOnlyWorkerEpoch {
     fn drop(&mut self) {
         record_leader_only_worker_stopped(self.spec, "leader worker epoch ended");
-    }
-}
-
-pub(super) async fn wait_until_shutdown(shutdown: Arc<AtomicBool>) {
-    while !shutdown.load(Ordering::Acquire) {
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
 }
 

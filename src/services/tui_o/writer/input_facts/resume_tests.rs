@@ -33,52 +33,10 @@ pub(super) fn lines(path: &std::path::Path, lines: &[String]) {
     }
 }
 
-pub(super) fn header(root: &std::path::Path) -> String {
-    json!({"type":"session_meta","payload":{"id":"parent","cwd":root,"source":"cli","originator":"codex-tui"}}).to_string()
-}
-
-pub(super) fn event(kind: &str, id: &str) -> String {
-    json!({"type":"event_msg","payload":{"type":kind,"turn_id":id}}).to_string()
-}
-
-pub(super) fn blocked() -> String {
-    json!({"type":"response_item","payload":{"type":"unknown_item","id":"x"}}).to_string()
-}
-
-fn assistant(id: &str) -> String {
-    json!({"type":"response_item","payload":{"type":"message","role":"assistant","id":id,"content":[{"type":"output_text","text":"done"}]}}).to_string()
-}
-
-fn broken(kind: &str, id: &str) -> String {
-    let full = event(kind, id);
-    full[..full.len() - 3].to_string()
-}
-
 fn open_turn(id: &str) -> TurnState {
     TurnState::Open {
         native_turn_id: Some(id.into()),
     }
-}
-
-fn replay(binding: &SourceBinding, budget: u64) -> Result<(TurnState, bool), String> {
-    let len = std::fs::metadata(&binding.source.path).unwrap().len();
-    let mut facts = InputFacts::open(binding.clone())?;
-    loop {
-        match facts.poll(budget) {
-            Ok(fact) if fact.through == len => return Ok((fact.state, facts.awaiting_boundary())),
-            Ok(_) => {}
-            Err(error) => {
-                let resume = facts.resume_point().cloned().ok_or(error)?;
-                facts = InputFacts::resume(binding.clone(), &resume)?;
-            }
-        }
-    }
-}
-
-fn replay_all(binding: &SourceBinding) -> Result<(TurnState, bool), String> {
-    let whole = replay(binding, u64::MAX);
-    assert_eq!(replay(binding, 1), whole);
-    whole
 }
 
 #[test]

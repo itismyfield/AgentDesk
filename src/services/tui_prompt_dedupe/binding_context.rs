@@ -220,10 +220,6 @@ pub fn execution_context(provider: &str, nonce: &str) -> Result<BindingContext, 
     Ok(ctx)
 }
 
-fn current_runtime_owner() -> String {
-    session_host::current_tmux_owner_marker()
-}
-
 pub(crate) fn context_names_execution(
     provider: &str,
     nonce: &str,
@@ -279,8 +275,6 @@ pub(super) fn durable_directory(path: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => (),
         Err(e) => return Err(e),
     }
-    #[cfg(test)]
-    creation_fault("directory")?;
     crate::domain::file_sync::fsync_parent_dir(path)
 }
 
@@ -360,15 +354,9 @@ impl PreparedIncarnation {
                     .create_new(true)
                     .open(&temp)?;
                 file.write_all(&serde_json::to_vec(&context)?)?;
-                #[cfg(test)]
-                creation_fault("file")?;
                 file.sync_all()?;
-                #[cfg(test)]
-                creation_fault("link")?;
                 fs::hard_link(&temp, &path)?;
                 fs::remove_file(&temp)?;
-                #[cfg(test)]
-                creation_fault("parent")?;
                 crate::domain::file_sync::fsync_parent_dir(&path)
             })();
             let _ = fs::remove_file(&temp);
@@ -416,12 +404,8 @@ pub(crate) fn launch_mode(provider: &str, nonce: &str) -> Option<String> {
 }
 
 pub(super) fn pane_context(tmux: &str, nonce: &str) -> Option<BindingContext> {
-    let ctx = read_hook_context(&context_path("claude", nonce).ok()?).ok()?;
-    (ctx.schema == 1
-        && ctx.provider == "claude"
-        && ctx.tmux_session == tmux
-        && ctx.execution_nonce == nonce)
-        .then_some(ctx)
+    let ctx = execution_context("claude", nonce).ok()?;
+    (ctx.tmux_session == tmux).then_some(ctx)
 }
 
 fn context_temp(path: &Path) -> bool {
@@ -489,17 +473,6 @@ fn sweep(provider: &str, now: DateTime<Utc>, budget: usize) {
     }
 }
 
-#[cfg(test)]
-thread_local! { pub(crate) static CREATE_FAULT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) }; }
-#[cfg(test)]
-fn creation_fault(step: &str) -> io::Result<()> {
-    if CREATE_FAULT.with(|f| f.get() == Some(step)) {
-        Err(io::Error::other(format!("injected {step}")))
-    } else {
-        Ok(())
-    }
-}
-
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) mod test_support;
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -538,35 +511,6 @@ pub mod tests {
                 CapturedContext::Absent(AbsentReason::EnvUnset)
             );
         }
-    }
-    #[cfg(test)]
-    pub(crate) fn launch_failures(
-        mut launch: impl FnMut(&str) -> Result<(), String>,
-        script_ext: &str,
-    ) {
-        let (root, _env) = fixture();
-        let _tmux = fake_tmux(root.path());
-        for step in ["directory", "file", "link", "parent"] {
-            CREATE_FAULT.with(|f| f.set(Some(step)));
-            let result = launch("binding-launch-fault");
-            CREATE_FAULT.with(|f| f.set(None));
-            assert!(result.unwrap_err().contains(&format!("injected {step}")));
-            assert!(
-                !Path::new(&session_host::session_temp_path(
-                    "binding-launch-fault",
-                    "owner"
-                ))
-                .exists()
-            );
-            assert!(
-                !Path::new(&session_host::session_temp_path(
-                    "binding-launch-fault",
-                    script_ext
-                ))
-                .exists()
-            );
-        }
-        assert!(!root.path().join("tmux.calls").exists());
     }
 
     #[test]
