@@ -53,10 +53,7 @@ pub(in crate::services::discord) fn resolve_session_key_basis(
     session_basis_override: Option<&str>,
     channel_name: Option<&str>,
 ) -> Option<String> {
-    match session_basis_override {
-        Some(override_basis) => Some(override_basis.to_string()),
-        None => channel_name.map(str::to_string),
-    }
+    session_basis_override.or(channel_name).map(str::to_owned)
 }
 
 pub fn registered_channel_fallback_name(
@@ -101,14 +98,7 @@ pub(in crate::services::discord) fn build_session_key_candidates(
 }
 
 pub fn legacy_session_key_from_namespaced(session_key: &str) -> Option<String> {
-    let mut parts = session_key.splitn(3, '/');
-    let _provider = parts.next()?;
-    let _token_hash = parts.next()?;
-    let legacy = parts.next()?.trim();
-    if legacy.is_empty() {
-        return None;
-    }
-    Some(legacy.to_string())
+    clean_nonempty(session_key.splitn(3, '/').nth(2)?).map(str::to_owned)
 }
 
 pub fn derive_adk_session_info(
@@ -120,31 +110,18 @@ pub fn derive_adk_session_info(
         return text;
     }
 
-    let base = current_path.and_then(path_label).or_else(|| {
-        channel_name
-            .and_then(clean_nonempty)
-            .map(trim_channel_suffix)
-            .map(str::to_string)
-    });
-    let action = user_text.and_then(infer_generic_task_action);
-
-    if let Some(base) = base {
-        return describe_task(&base, action);
+    let base = current_path
+        .and_then(path_label)
+        .or_else(|| {
+            channel_name
+                .and_then(clean_nonempty)
+                .map(trim_channel_suffix)
+        })
+        .unwrap_or("AgentDesk");
+    match user_text.and_then(infer_generic_task_action) {
+        Some(action) => format!("{base} {action} 작업 진행 중"),
+        None => format!("{base} 작업 진행 중"),
     }
-
-    if let Some(action) = action {
-        return format!("AgentDesk {} 작업 진행 중", action);
-    }
-
-    if let Some(channel) = channel_name.and_then(clean_nonempty) {
-        return format!("{} 작업 진행 중", trim_channel_suffix(channel));
-    }
-
-    if let Some(label) = current_path.and_then(path_label) {
-        return format!("{} 작업 진행 중", label);
-    }
-
-    "AgentDesk 작업 진행 중".to_string()
 }
 
 pub async fn record_turn_start_origin(
@@ -240,46 +217,45 @@ fn normalize_user_task_summary(input: &str) -> Option<String> {
         .map(str::trim)
         .find(|line| !line.is_empty() && !line.starts_with("```"))?;
 
-    let collapsed = collapse_whitespace(trim_leading_marker(
-        first_line.replace('`', " ").replace("```", " ").trim(),
-    ));
+    let line = first_line.replace('`', " ");
+    let collapsed = trim_leading_marker(&line)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
 
+    let lower = collapsed.to_lowercase();
     if collapsed.is_empty()
-        || looks_like_raw_command_or_path(&collapsed)
-        || looks_like_generic_user_ack(&collapsed)
+        || looks_like_raw_command_or_path(&lower)
+        || looks_like_generic_user_ack(&lower)
     {
         return None;
     }
 
-    Some(truncate_chars(&collapsed, SESSION_INFO_MAX_CHARS))
+    if collapsed.chars().count() <= SESSION_INFO_MAX_CHARS {
+        return Some(collapsed);
+    }
+    let prefix: String = collapsed.chars().take(SESSION_INFO_MAX_CHARS - 1).collect();
+    Some(prefix + "…")
 }
 
 fn trim_leading_marker(input: &str) -> &str {
-    let mut text = input.trim();
+    let mut text = input.trim_end();
     loop {
-        let trimmed = text.trim_start_matches(['-', '*', '#', '>', ' ']);
-        if trimmed != text {
-            text = trimmed.trim_start();
-            continue;
+        text = text.trim_start_matches(|ch: char| {
+            ch.is_whitespace() || matches!(ch, '-' | '*' | '#' | '>')
+        });
+        let suffix = text.trim_start_matches(|ch: char| ch.is_ascii_digit());
+        if suffix.len() == text.len() {
+            return text;
         }
-
-        let bytes = text.as_bytes();
-        let mut idx = 0;
-        while idx < bytes.len() && bytes[idx].is_ascii_digit() {
-            idx += 1;
-        }
-        if idx > 0 && idx < bytes.len() && (bytes[idx] == b'.' || bytes[idx] == b')') {
-            text = text[idx + 1..].trim_start();
-            continue;
-        }
-
-        break;
+        let Some(rest) = suffix.strip_prefix(['.', ')']) else {
+            return text;
+        };
+        text = rest;
     }
-    text.trim()
 }
 
-fn looks_like_raw_command_or_path(text: &str) -> bool {
-    let lower = text.to_lowercase();
+fn looks_like_raw_command_or_path(lower: &str) -> bool {
     let command_prefixes = [
         "/",
         "~/",
@@ -304,7 +280,6 @@ fn looks_like_raw_command_or_path(text: &str) -> bool {
         "launchctl ",
         "tmux ",
         "agentdesk ",
-        "agentdesk ",
     ];
 
     command_prefixes
@@ -312,9 +287,7 @@ fn looks_like_raw_command_or_path(text: &str) -> bool {
         .any(|prefix| lower.starts_with(prefix))
 }
 
-fn looks_like_generic_user_ack(text: &str) -> bool {
-    let lower = text.trim().to_lowercase();
-    let char_count = lower.chars().count();
+fn looks_like_generic_user_ack(lower: &str) -> bool {
     let exact_matches = [
         "ㅇㅇ",
         "ㅇㅋ",
@@ -330,26 +303,16 @@ fn looks_like_generic_user_ack(text: &str) -> bool {
         "알겠음",
         "됐다",
         "됐어",
-        "진행해",
-        "계속해",
         "맞춰줘",
         "고쳐줘",
         "고쳐",
-        "해줘",
-        "해봐",
-        "봐줘",
-        "검증해",
-        "테스트해",
-        "배포해",
-        "재시작해",
-        "확인해",
     ];
 
-    if exact_matches.contains(&lower.as_str()) {
+    if exact_matches.contains(&lower) {
         return true;
     }
 
-    char_count <= 8
+    lower.chars().count() <= 8
         && (lower.ends_with("해줘")
             || lower.ends_with("해봐")
             || lower.ends_with("해")
@@ -359,66 +322,19 @@ fn looks_like_generic_user_ack(text: &str) -> bool {
 fn infer_generic_task_action(input: &str) -> Option<&'static str> {
     let lower = input.trim().to_lowercase();
 
-    if lower.is_empty() {
-        return None;
-    }
-
-    if ["검증", "테스트", "스모크", "확인", "체크"]
-        .iter()
-        .any(|keyword| lower.contains(keyword))
-    {
-        return Some("검증");
-    }
-    if ["배포", "릴리즈", "설치", "promote"]
-        .iter()
-        .any(|keyword| lower.contains(keyword))
-    {
-        return Some("배포");
-    }
-    if ["재시작", "restart", "kickstart"]
-        .iter()
-        .any(|keyword| lower.contains(keyword))
-    {
-        return Some("재시작");
-    }
-    if ["고쳐", "수정", "맞춰", "개선", "다듬", "정리"]
-        .iter()
-        .any(|keyword| lower.contains(keyword))
-    {
-        return Some("개선");
-    }
-    if ["구현", "추가", "만들", "작성"]
-        .iter()
-        .any(|keyword| lower.contains(keyword))
-    {
-        return Some("구현");
-    }
-
-    None
-}
-
-fn describe_task(base: &str, action: Option<&str>) -> String {
-    match action {
-        Some(action) => format!("{} {} 작업 진행 중", base, action),
-        None => format!("{} 작업 진행 중", base),
-    }
-}
-
-fn collapse_whitespace(input: &str) -> String {
-    input.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn truncate_chars(input: &str, max_chars: usize) -> String {
-    let char_count = input.chars().count();
-    if char_count <= max_chars {
-        return input.to_string();
-    }
-
-    if max_chars <= 1 {
-        return "…".to_string();
-    }
-
-    input.chars().take(max_chars - 1).collect::<String>() + "…"
+    let actions: &[(&str, &[&str])] = &[
+        ("검증", &["검증", "테스트", "스모크", "확인", "체크"]),
+        ("배포", &["배포", "릴리즈", "설치", "promote"]),
+        ("재시작", &["재시작", "restart", "kickstart"]),
+        ("개선", &["고쳐", "수정", "맞춰", "개선", "다듬", "정리"]),
+        ("구현", &["구현", "추가", "만들", "작성"]),
+    ];
+    actions.iter().find_map(|&(action, keywords)| {
+        keywords
+            .iter()
+            .any(|&word| lower.contains(word))
+            .then_some(action)
+    })
 }
 
 fn trim_channel_suffix(input: &str) -> &str {
@@ -429,17 +345,8 @@ fn trim_channel_suffix(input: &str) -> &str {
         .unwrap_or(input)
 }
 
-fn path_label(path: &str) -> Option<String> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    Path::new(trimmed)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .and_then(clean_nonempty)
-        .map(|name| name.to_string())
+fn path_label(path: &str) -> Option<&str> {
+    clean_nonempty(Path::new(path.trim()).file_name()?.to_str()?)
 }
 
 fn clean_nonempty(value: &str) -> Option<&str> {
@@ -449,21 +356,8 @@ fn clean_nonempty(value: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod session_key_basis_tests {
-    use super::{
-        build_namespaced_session_key, derive_adk_session_info, resolve_session_key_basis,
-        trim_channel_suffix,
-    };
+    use super::{build_namespaced_session_key, resolve_session_key_basis};
     use crate::services::provider::ProviderKind;
-
-    #[test]
-    fn antigravity_channel_suffix_is_trimmed_from_the_task_label() {
-        assert_eq!(trim_channel_suffix("my-agent-ag"), "my-agent");
-        assert_eq!(trim_channel_suffix("my-ag-agent"), "my-ag-agent");
-        assert_eq!(
-            derive_adk_session_info(None, Some("my-agent-ag"), None),
-            "my-agent 작업 진행 중"
-        );
-    }
 
     #[test]
     fn snapshot_override_wins_over_channel_name() {

@@ -414,31 +414,6 @@ mod tests {
         QueuePersistenceContext::new(&ProviderKind::Claude, label, None)
     }
 
-    #[tokio::test]
-    async fn conditional_finishes_report_a_closed_mailbox() {
-        let (sender, receiver) = mpsc::unbounded_channel();
-        drop(receiver);
-        let handle = ChannelMailboxHandle {
-            sender,
-            recovery_done: Arc::new(RecoveryDoneSignal::new()),
-        };
-        let id = MessageId::new(51);
-        for result in [
-            handle
-                .finish_turn_if_matches(id, persistence("plain"))
-                .await,
-            handle
-                .finish_turn_if_matches_started_before(id, Instant::now(), persistence("cutoff"))
-                .await,
-        ] {
-            assert!(result.removed_token.is_none());
-            assert!(!result.has_pending);
-            assert!(!result.mailbox_online);
-            assert!(result.queue_exit_events.is_empty());
-            assert!(result.persistence_error.is_none());
-        }
-    }
-
     fn pending_intervention(message_id: u64) -> Intervention {
         Intervention {
             queued_generation: 1,

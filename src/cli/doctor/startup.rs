@@ -648,5 +648,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "startup/checker_tests.rs"]
+#[path = "startup/herdr_checker_tests.rs"]
 mod checker_tests;

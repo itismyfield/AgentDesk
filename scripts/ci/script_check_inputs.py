@@ -54,6 +54,7 @@ RUST_SCAN_INPUTS = (
     "scripts/check_durable_frontier_writer_call_sites.py",
     "scripts/check_intake_outbox_done_writer_call_sites.py",
     "scripts/ci/rust_test_sources.py",
+    "scripts/ci/clippy_diff.py",
 )
 
 INPUT_GROUPS = {"@script-tests": SCRIPT_TEST_INPUTS, "@user-feature-map": USER_FEATURE_MAP_INPUTS}

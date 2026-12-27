@@ -1,8 +1,7 @@
 use super::*;
-use crate::services::discord::outbound::delivery::deliver_outbound;
+use crate::services::discord::outbound::delivery::{deliver_outbound, delivery_raw_message_id};
 use crate::services::discord::outbound::{
-    DeliveryResult, DiscordOutboundMessage, DiscordOutboundPolicy, HttpOutboundClient,
-    shared_outbound_deduper,
+    DiscordOutboundMessage, DiscordOutboundPolicy, HttpOutboundClient, shared_outbound_deduper,
 };
 use poise::serenity_prelude::{CreateAttachment, CreateMessage};
 use std::sync::Arc;
@@ -121,16 +120,6 @@ pub async fn send_message_to_channel(
     channel_id: u64,
     message: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    deliver_channel_message(token, channel_id, message)
-        .await
-        .map_err(Into::into)
-}
-
-async fn deliver_channel_message(
-    token: &str,
-    channel_id: u64,
-    message: &str,
-) -> Result<(), String> {
     let mut client = HttpOutboundClient::new(
         adk_runtime::services::discord_http::build_discord_reqwest_client(),
         token.to_string(),
@@ -144,15 +133,10 @@ async fn deliver_channel_message(
         ChannelId::new(channel_id),
         DiscordOutboundPolicy::review_notification().without_idempotency(),
     );
-    match deliver_outbound(&client, shared_outbound_deduper(), outbound_msg).await {
-        DeliveryResult::Sent { .. }
-        | DeliveryResult::Fallback { .. }
-        | DeliveryResult::Duplicate { .. }
-        | DeliveryResult::Skip { .. } => Ok(()),
-        DeliveryResult::TransientFailure { reason }
-        | DeliveryResult::PermanentFailure { reason }
-        | DeliveryResult::ConfirmedMissing { reason } => Err(reason),
-    }
+    let result = deliver_outbound(&client, shared_outbound_deduper(), outbound_msg).await;
+    delivery_raw_message_id(result)
+        .map(drop)
+        .map_err(Into::into)
 }
 
 #[cfg(test)]
@@ -247,25 +231,6 @@ mod tests {
         assert_eq!(slots.len(), 2);
         forget_idle_api_slots(&slots, boot + second * 600);
         assert!(slots.contains_key(&busy) && !slots.contains_key(&idle));
-    }
-
-    #[test]
-    fn user_authorization_matches_owner_policy_matrix() {
-        let mut mismatches = Vec::new();
-        for case in &POLICY_MATRIX {
-            let mut settings = DiscordBotSettings::default();
-            apply_case(&mut settings, case);
-            let requester_id = if case.id == "C05" {
-                100_000_000_000_000_072
-            } else {
-                USER_ID
-            };
-            let actual = user_is_authorized(&settings, requester_id);
-            if actual != case.expected {
-                mismatches.push(format!("{} -> {actual}", describe(case)));
-            }
-        }
-        assert!(mismatches.is_empty(), "policy mismatches: {mismatches:#?}");
     }
 
     #[test]

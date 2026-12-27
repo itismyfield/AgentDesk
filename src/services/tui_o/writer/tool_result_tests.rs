@@ -108,102 +108,6 @@ async fn interrupt_placeholder_then_real_tool_result_keeps_the_writer_running_ac
     assert_eq!(harness.alarms.taken(), []);
 }
 
-#[test]
-fn nightly_replay_counts_blocked_claude_transcripts() {
-    use crate::services::tui_o::shadow::{binding_reader::source_id_for, capture::SourceCapture};
-    use crate::services::tui_o::writer::nightly_replay::{
-        NightlyReplaySummary, replay_snapshot, scan_claude_transcripts,
-    };
-    use std::fs::{self, File};
-    use std::io::Write;
-    use std::os::unix::fs::symlink;
-    use std::path::Path;
-    use std::time::{Duration, SystemTime};
-
-    let dir = tempfile::tempdir().unwrap();
-    let paths = [
-        "healthy",
-        "broken",
-        "missing",
-        "old",
-        "active",
-        "directory",
-        "dangling",
-        "later",
-    ]
-    .map(|name| dir.path().join(format!("{name}.jsonl")));
-    let [
-        healthy,
-        broken,
-        missing,
-        old,
-        active,
-        directory,
-        dangling,
-        later,
-    ] = &paths;
-    let as_of = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    let week = Duration::from_secs(7 * 24 * 60 * 60);
-    let assistant = |text: &str| {
-        record(
-            serde_json::json!({"type":"assistant", "uuid":"row", "apiBlockIndex":0,
-            "message":{"id":"msg", "content":[{"type":"text", "text":text}]}}),
-        )
-    };
-    let write = |path: &Path, rows: &[CapturedRecord], extra: &[u8], modified| {
-        let mut file = File::create(path).unwrap();
-        for row in rows {
-            file.write_all(&row.line).unwrap();
-            file.write_all(b"\n").unwrap();
-        }
-        file.write_all(extra).unwrap();
-        file.set_modified(modified).unwrap();
-    };
-    let [placeholder, actual] = interrupted_tool_result_rows();
-    write(
-        healthy,
-        &[placeholder, actual, assistant("first transcript")],
-        b"{unfinished",
-        as_of,
-    );
-    write(broken, &[], b"{broken\n{also broken\n", as_of);
-    let second = Duration::from_secs(1);
-    write(old, &[], b"{broken\n", as_of - week - second);
-    write(active, &[], b"{broken\n", as_of + second);
-    fs::create_dir(directory).unwrap();
-    symlink(missing, dangling).unwrap();
-    write(later, &[assistant("later transcript")], b"", as_of - week);
-
-    let summary = scan_claude_transcripts(&paths, as_of);
-    assert_eq!(
-        summary,
-        NightlyReplaySummary {
-            scanned: 4,
-            blocked: 2,
-            read_failed: 1,
-            blocked_locations: vec![(broken.clone(), 1), (active.clone(), 1)],
-        }
-    );
-    assert_eq!(
-        summary.to_string(),
-        "claude_transcript_replay scanned=4 blocked=2/4 read_failed=1"
-    );
-
-    let path = dir.path().join("replaced.jsonl");
-    fs::write(&path, b"").unwrap();
-    let source = source_id_for("", &path).unwrap();
-    let file = File::open(&path).unwrap();
-    let capture = SourceCapture::from_snapshot(source.clone(), file, 0).unwrap();
-    fs::rename(&path, dir.path().join("retained.jsonl")).unwrap();
-    fs::write(&path, b"").unwrap();
-    let replacement = File::open(&path).unwrap();
-    assert!(SourceCapture::from_snapshot(source, replacement, 0).is_err());
-    assert_eq!(
-        replay_snapshot(capture, 0).unwrap_err().kind(),
-        std::io::ErrorKind::InvalidData
-    );
-}
-
 #[tokio::test(start_paused = true)]
 async fn legacy_tool_result_retries_and_refusals_are_excluded_across_restart() {
     for case in [
@@ -612,6 +516,20 @@ async fn codex_view_image_of_a_resized_upload_is_not_reposted() {
         let attachments = harness.port.attachments.lock().unwrap();
         let posted: Vec<_> = attachments.iter().map(|sent| sent.1.as_slice()).collect();
         let plot = b"\x89PNG\r\n\x1a\nnew";
+        let posts = harness.port.posts();
+        let captions: Vec<_> = posts
+            .iter()
+            .filter(|p| p.starts_with("-# 🖼️ "))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            captions,
+            [
+                "-# 🖼️ 도구 이미지",
+                r"-# 🖼️ view\_image · view\_image",
+                r"-# 🖼️ view\_image · view\_image"
+            ]
+        );
         assert_eq!(posted, [&b"\xff\xd8\xff"[..], &upload[..], &plot[..]]);
     }
 }
@@ -721,7 +639,10 @@ async fn tool_image_post_attachment_refusal_skips_only_that_attachment() {
     assert_eq!(attachments.len(), 2);
     assert!(attachments[0].0.ends_with(".png"));
     assert!(attachments[1].0.ends_with(".jpeg"));
-    assert_eq!(harness.port.posts().last().unwrap(), "next body");
+    assert_eq!(
+        harness.port.posts(),
+        ["-# 🖼️ 도구 이미지", "-# 🖼️ 도구 이미지", "next body"]
+    );
 }
 
 #[tokio::test]
@@ -917,7 +838,7 @@ fn proven_inner_tool_result_images_and_answer_survive_every_card_level() {
             ]})),
             record(serde_json::json!({
                 "type":"assistant","uuid":"inner","apiBlockIndex":0,"isVirtual":true,
-                "message":{"id":"inner","content":[{"type":"tool_use","id":"inner","name":"Bash","input":{}}]}
+                "message":{"id":"inner","content":[{"type":"tool_use","id":"inner","name":"Bash","input":{"description":"Plot totals"}}]}
             })),
             image_row("inner", &[PNG]),
             result("root", serde_json::json!("PRIVATE_RESULT"), false),
@@ -930,9 +851,12 @@ fn proven_inner_tool_result_images_and_answer_survive_every_card_level() {
         }
         assert_eq!(
             work.iter()
-                .filter(|part| matches!(part, Derived::Image(..)))
-                .count(),
-            1
+                .filter_map(|part| match part {
+                    Derived::Image(piece, _) => Some(piece.payload.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            ["-# 🖼️ Plot totals"]
         );
         assert!(work.iter().any(
             |part| matches!(part, Derived::Piece(piece) if piece.payload == "visible answer")

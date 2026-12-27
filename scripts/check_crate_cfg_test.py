@@ -16,11 +16,13 @@ import sys
 from tempfile import TemporaryDirectory
 
 if __package__:
+    from .ci.clippy_diff import renamed_counts
     from .ci.rust_test_sources import walk, workspace_lib_roots
     from .generate_inventory_docs import scan_balanced
     from .rust_cfg import cfg_requires_test, cfg_test_evidence
     from .rust_lex import CODE, COMMENT, LITERAL, ParseError, StripState, blank_segments, cfg_item_end, lex_segments
 else:
+    from ci.clippy_diff import renamed_counts
     from ci.rust_test_sources import walk, workspace_lib_roots
     from generate_inventory_docs import scan_balanced
     from rust_cfg import cfg_requires_test, cfg_test_evidence
@@ -493,7 +495,7 @@ def production_gate(root: Path, args, sources: set[Path] | None = None) -> int:
     initial = sha256(text.encode()).hexdigest() == INITIAL_PRODUCTION_SHA256
     if git(root, "ls-tree", "--name-only", base, "--", PRODUCTION_BASELINE):
         previous = git(root, "show", f"{base}:{PRODUCTION_BASELINE}")
-        approved = production_rows(previous)
+        approved = renamed_counts(root, base, production_rows(previous))
         if initial and sha256(previous.encode()).hexdigest() == PREVIOUS_PRODUCTION_SHA256:
             approved = baseline
     elif initial:

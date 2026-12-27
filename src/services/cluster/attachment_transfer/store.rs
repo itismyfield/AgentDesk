@@ -28,6 +28,12 @@ struct Entry {
     len: usize,
 }
 
+impl AttachmentBundleV1 {
+    pub(super) fn byte_len(&self) -> usize {
+        self.entries.iter().map(|entry| entry.bytes.len()).sum()
+    }
+}
+
 pub(crate) fn check_limits(bundle: &AttachmentBundleV1) -> Result<(), String> {
     if bundle.entries.is_empty()
         || bundle.entries.len() > MAX_FILES
@@ -36,12 +42,7 @@ pub(crate) fn check_limits(bundle: &AttachmentBundleV1) -> Result<(), String> {
                 || entry.filename.is_empty()
                 || entry.filename.len() > 1024
         })
-        || bundle
-            .entries
-            .iter()
-            .map(|entry| entry.bytes.len())
-            .sum::<usize>()
-            > MAX_BUNDLE_BYTES
+        || bundle.byte_len() > MAX_BUNDLE_BYTES
     {
         return Err("attachment limit: 10 files, 8 MiB/file, 24 MiB/message".into());
     }
@@ -72,15 +73,7 @@ pub async fn put_checked(
         .flat_map(|entry| entry.bytes.iter().copied())
         .collect();
     let mut tx = pool.begin().await?;
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtext('agentdesk.attachment-bundles.v1')::BIGINT)",
-    )
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query("DELETE FROM intake_attachment_bundles WHERE expires_at <= NOW() AND NOT intake_routing_bundle_pinned(id)")
-        .execute(&mut *tx)
-        .await
-        ?;
+    cleanup_on_tx(&mut tx).await?;
     let existing: Option<(uuid::Uuid, serde_json::Value, Vec<u8>)> = sqlx::query_as(
         "SELECT id, manifest, payload FROM intake_attachment_bundles WHERE provider=$1 AND channel_id=$2 AND user_msg_id=$3")
         .bind(&bundle.identity.provider).bind(&bundle.identity.channel_id).bind(&bundle.identity.user_msg_id)
@@ -198,13 +191,7 @@ pub(super) async fn check_refs(
             ));
         }
         total += if verify_body {
-            load(pool, reference)
-                .await?
-                .as_bundle()
-                .entries
-                .iter()
-                .map(|entry| entry.bytes.len())
-                .sum::<usize>()
+            load(pool, reference).await?.as_bundle().byte_len()
         } else {
             let (manifest,len):(serde_json::Value,i32)=sqlx::query_as("SELECT manifest,octet_length(payload) FROM intake_attachment_bundles WHERE id=$1 AND provider=$2 AND channel_id=$3 AND user_msg_id=$4 AND (expires_at > NOW() OR intake_routing_bundle_pinned(id))")
             .bind(reference.bundle_id).bind(&reference.identity.provider).bind(&reference.identity.channel_id).bind(&reference.identity.user_msg_id).fetch_optional(pool).await?
@@ -234,13 +221,18 @@ pub(super) async fn check_refs(
 
 pub async fn cleanup(pool: &PgPool) -> Result<u64, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    let deleted = cleanup_on_tx(&mut tx).await?;
+    tx.commit().await?;
+    Ok(deleted)
+}
+
+async fn cleanup_on_tx(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<u64, sqlx::Error> {
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtext('agentdesk.attachment-bundles.v1')::BIGINT)",
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     let deleted = sqlx::query("DELETE FROM intake_attachment_bundles WHERE expires_at <= NOW() AND NOT intake_routing_bundle_pinned(id)")
-        .execute(&mut *tx).await?.rows_affected();
-    tx.commit().await?;
+        .execute(&mut **tx).await?.rows_affected();
     Ok(deleted)
 }

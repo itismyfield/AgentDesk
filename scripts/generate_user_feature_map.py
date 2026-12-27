@@ -43,7 +43,7 @@ QUALIFIERS = {"turn_origin": {"managed", "native"},
               "output_path": {"legacy", "tui_o", "unspecified"}, "input_source": SOURCES,
               "execution_node": {"default", "preferred"}, "ownership": {"unowned", "bound"}}
 CELLS = {"claude-hc": ("hc", "claude"), "codex-hc": ("hc", "codex")}
-BASE_CELLS = {**CELLS, "claude-tui": ("tmux", "claude"), "codex-tui": ("tmux", "codex")}
+BASE_CELLS = CELLS | {f"{p}-{c}": (h, p) for c, h in (("tui", "tmux"), ("herdr", "herdr")) for p in AXES["provider"]}
 CLASSES = {"live", "fixture", "unsupported-known-gap", "retired"}
 
 

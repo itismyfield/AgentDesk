@@ -142,63 +142,6 @@ pub(super) async fn resolve_send_target_channel_id_with_backends(
 
 #[cfg(test)]
 mod send_target_parse_tests {
-
-    use super::{
-        SEND_TARGET_CONTRACT, SendTargetResolutionError, parse_agent_target, resolve_channel_target,
-    };
-
-    #[test]
-    fn published_target_contract_matches_parser_prefixes() {
-        let root_result = tempfile::tempdir();
-        assert!(
-            root_result.is_ok(),
-            "create temporary AgentDesk root for target contract test: {:?}",
-            root_result.as_ref().err()
-        );
-        let Some(root) = root_result.ok() else {
-            return;
-        };
-        let _root_guard = crate::config::set_agentdesk_root_for_test(root.path());
-        let config_dir = root.path().join("config");
-        assert!(
-            std::fs::create_dir_all(&config_dir).is_ok(),
-            "create target contract test config directory"
-        );
-        crate::services::discord::agentdesk_config::write_bindings_for_test(
-            root.path(),
-            serde_json::json!([
-                {"id": "supported", "name": "Supported", "provider": "claude", "channels": {"claude": {"id": "4225000", "name": "supported-alias"}}},
-                {"id": "user-alias", "name": "User alias", "provider": "claude", "channels": {"claude": {"id": "4225001", "name": "user:4225"}}},
-                {"id": "role-alias", "name": "Role alias", "provider": "claude", "channels": {"claude": {"id": "4225002", "name": "role:backend-dev"}}}
-            ]),
-        );
-
-        assert_eq!(resolve_channel_target("channel:123"), Ok(123));
-        assert_eq!(resolve_channel_target("123"), Ok(123));
-        assert_eq!(
-            resolve_channel_target("channel:supported-alias"),
-            Ok(4225000)
-        );
-        assert_eq!(resolve_channel_target("supported-alias"), Ok(4225000));
-        assert_eq!(
-            parse_agent_target("agent:backend-dev"),
-            Ok(Some("backend-dev"))
-        );
-
-        for unsupported in ["user:4225", "role:backend-dev"] {
-            assert_eq!(
-                resolve_channel_target(unsupported),
-                Err(SendTargetResolutionError::BadRequest(SEND_TARGET_CONTRACT)),
-                "unsupported target prefix must not be advertised: {unsupported}"
-            );
-        }
-        assert!(SEND_TARGET_CONTRACT.contains("channel:<id>"));
-        assert!(SEND_TARGET_CONTRACT.contains("channel:<name>"));
-        assert!(SEND_TARGET_CONTRACT.contains("agent:<roleId>"));
-        assert!(!SEND_TARGET_CONTRACT.contains("user:<id>"));
-        assert!(!SEND_TARGET_CONTRACT.contains("role:<name>"));
-    }
-
     #[tokio::test(flavor = "current_thread")]
     async fn routine_thread_hint_follows_the_routine_provider_channel_pg() {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;

@@ -52,7 +52,7 @@ pub fn record_campaign_node_limit_near(campaign_id: &str, node_count: usize) {
         None,
         None,
         Some("warn"),
-        CounterDelta::default(),
+        None,
         serde_json::json!({
             "campaign_id": campaign_id,
             "node_count": node_count,
@@ -72,22 +72,6 @@ pub(super) const DEFAULT_COUNTER_SNAPSHOT_RETENTION_DAYS: i64 = 7;
 
 pub(super) const RELAY_SIGNAL_REPEAT_WARN_SECS: u64 = 60 * 60;
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct RelaySignal {
-    pub(super) key: &'static str,
-    pub(super) event_type: &'static str,
-    pub(super) statuses: &'static [&'static str],
-    pub(super) default_threshold: u32,
-    pub(super) label: &'static str,
-}
-
-pub(super) const RELAY_SIGNAL_DEFINITIONS: &[RelaySignal] = &[RelaySignal {
-    key: "task_card_post_ambiguous",
-    event_type: "invariant_violation",
-    statuses: &["task_card_post_delivery_ambiguous"],
-    default_threshold: 1,
-    label: "태스크 카드 전송 결과 불명(중복 위험 격리)",
-}];
 pub(super) const AGENT_QUALITY_EVENT_TYPES: &[&str] = &[
     "turn_start",
     "turn_complete",
@@ -117,64 +101,26 @@ pub(super) struct CounterKey {
 #[derive(Debug, Default)]
 pub(super) struct CounterBucket {
     guard_fires: AtomicU64,
-    watcher_replacements: AtomicU64,
-    recovery_fires: AtomicU64,
     turn_successes: AtomicU64,
     turn_failures: AtomicU64,
 }
 
 impl CounterBucket {
     pub(super) fn apply(&self, delta: CounterDelta) {
-        if delta.guard_fires > 0 {
-            self.guard_fires
-                .fetch_add(delta.guard_fires, Ordering::Relaxed);
-        }
-        if delta.watcher_replacements > 0 {
-            self.watcher_replacements
-                .fetch_add(delta.watcher_replacements, Ordering::Relaxed);
-        }
-        if delta.recovery_fires > 0 {
-            self.recovery_fires
-                .fetch_add(delta.recovery_fires, Ordering::Relaxed);
-        }
-        if delta.turn_successes > 0 {
-            self.turn_successes
-                .fetch_add(delta.turn_successes, Ordering::Relaxed);
-        }
-        if delta.turn_failures > 0 {
-            self.turn_failures
-                .fetch_add(delta.turn_failures, Ordering::Relaxed);
-        }
-    }
-
-    pub(super) fn snapshot(&self) -> CounterValues {
-        CounterValues {
-            guard_fires: self.guard_fires.load(Ordering::Relaxed),
-            watcher_replacements: self.watcher_replacements.load(Ordering::Relaxed),
-            recovery_fires: self.recovery_fires.load(Ordering::Relaxed),
-            turn_successes: self.turn_successes.load(Ordering::Relaxed),
-            turn_failures: self.turn_failures.load(Ordering::Relaxed),
-        }
+        let counter = match delta {
+            CounterDelta::GuardFire => &self.guard_fires,
+            CounterDelta::TurnSuccess => &self.turn_successes,
+            CounterDelta::TurnFailure => &self.turn_failures,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct CounterDelta {
-    pub(super) guard_fires: u64,
-    pub(super) watcher_replacements: u64,
-    pub(super) recovery_fires: u64,
-    pub(super) turn_successes: u64,
-    pub(super) turn_failures: u64,
-}
-
-impl CounterDelta {
-    pub(super) fn is_zero(self) -> bool {
-        self.guard_fires == 0
-            && self.watcher_replacements == 0
-            && self.recovery_fires == 0
-            && self.turn_successes == 0
-            && self.turn_failures == 0
-    }
+#[derive(Debug, Clone, Copy)]
+pub(super) enum CounterDelta {
+    GuardFire,
+    TurnSuccess,
+    TurnFailure,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -206,33 +152,21 @@ pub(super) enum WorkerMessage {
     QualityEvent(QueuedQualityEvent),
 }
 
-#[derive(Clone, Default)]
-pub(super) struct StorageHandles {
-    pub(super) pg_pool: Option<PgPool>,
-}
-
 #[derive(Default)]
 pub(super) struct ObservabilityRuntime {
     pub(super) counters: DashMap<CounterKey, Arc<CounterBucket>>,
-    pub(super) storage: Mutex<StorageHandles>,
+    pub(super) pg_pool: Mutex<Option<PgPool>>,
     pub(super) sender: Mutex<Option<mpsc::UnboundedSender<WorkerMessage>>>,
     pub(super) sweep_running: AtomicBool,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct CounterValues {
-    pub(super) guard_fires: u64,
-    pub(super) watcher_replacements: u64,
-    pub(super) recovery_fires: u64,
-    pub(super) turn_successes: u64,
-    pub(super) turn_failures: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SnapshotRow {
     pub(super) provider: String,
     pub(super) channel_id: String,
-    pub(super) values: CounterValues,
+    pub(super) guard_fires: u64,
+    pub(super) turn_successes: u64,
+    pub(super) turn_failures: u64,
 }
 
 pub struct InvariantViolation<'a> {
@@ -268,8 +202,8 @@ pub(super) fn runtime() -> Arc<ObservabilityRuntime> {
 
 pub fn init_observability(pg_pool: Option<PgPool>) {
     let runtime = runtime();
-    if let Ok(mut storage) = runtime.storage.lock() {
-        storage.pg_pool = pg_pool;
+    if let Ok(mut storage) = runtime.pg_pool.lock() {
+        *storage = pg_pool;
     }
     worker::ensure_worker(&runtime);
     events::ensure_flusher();
@@ -283,8 +217,8 @@ pub fn reset_for_tests() {
     if let Ok(mut sender) = runtime.sender.lock() {
         *sender = None;
     }
-    if let Ok(mut storage) = runtime.storage.lock() {
-        *storage = StorageHandles::default();
+    if let Ok(mut storage) = runtime.pg_pool.lock() {
+        *storage = None;
     }
 }
 

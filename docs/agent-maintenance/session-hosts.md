@@ -8,6 +8,8 @@ Use `agentdesk doctor` to check availability on the execution node. Configure hc
 
 Only one engine can have a `default_endpoint`. Explicit channel assignments take priority. A new thread inherits its parent’s choice. Use `/terminal` on an idle channel to change engines. Restart the server after changing the host assignments.
 
+Change the hc socket or endpoint name and introduce its default endpoint in separate restarts; verify that live sessions on the old endpoint have ended before proceeding.
+
 ## Check a stalled session
 
 1. Verify that the recorded node owns the channel and can reach its configured socket. A lost connection leaves the process state unknown.

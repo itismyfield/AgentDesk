@@ -109,11 +109,7 @@ pub(crate) fn restore(raw: &str, namespace: &str) -> Result<SnapshotV2, String> 
     {
         return Err("queue namespace mismatch".into());
     }
-    for input in snapshot
-        .head_injection
-        .iter()
-        .chain(snapshot.retained_inputs.iter().map(|entry| &entry.input))
-    {
+    for input in snapshot.live_attempts() {
         if identity(&input.original) != input.identity {
             return Err("original source identity mismatch".into());
         }

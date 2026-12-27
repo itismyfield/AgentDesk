@@ -57,7 +57,7 @@ pub(super) async fn deliver(
         claimed_input = true;
         result = json!({"agent_id":agent_id, "provider":provider, "delivery":"turn_start"});
         let channel = if thread {
-            let thread = target.open_thread(parent, &claimed.name).await?;
+            let thread = target.open_thread(parent, &claimed.display_name).await?;
             result["input_thread_id"] = json!(thread.to_string());
             thread
         } else {
@@ -74,7 +74,7 @@ pub(super) async fn deliver(
             bot_http,
             &target,
             channel,
-            &claimed.name,
+            &claimed.display_name,
             &prompt,
             post_prompt,
             detection,

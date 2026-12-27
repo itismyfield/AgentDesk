@@ -7,7 +7,6 @@ A missing or failed observation is unevaluable, never a pass.
 
 from __future__ import annotations
 
-import json
 import subprocess
 import threading
 import time

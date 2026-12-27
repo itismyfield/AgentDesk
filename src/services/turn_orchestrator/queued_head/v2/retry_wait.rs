@@ -99,9 +99,7 @@ impl Owner {
         cause: RetryCause,
         now: u64,
     ) -> Result<Option<u64>, String> {
-        let granted = grant == self.grant_number
-            && self.front_claim.is_none()
-            && (self.front_grant.as_ref()).is_some_and(|g| is_front(g, front))
+        let granted = self.grant_number_of(front) == Some(grant)
             && self
                 .front()
                 .is_some_and(|current| is_front(&current, front));
@@ -118,7 +116,7 @@ impl Owner {
         cause: RetryCause,
         now: u64,
     ) -> Result<Option<u64>, String> {
-        if number != self.claim_number || !self.claimed(front.1.message_id, front) {
+        if !self.owns_claim(front, number) {
             return Ok(None);
         }
         self.enter_retry_wait(front, cause, now)
@@ -253,7 +251,7 @@ impl Owner {
     #[cfg(unix)]
     pub fn never_started_close_cause(&self, (front, number): (&Front, u64)) -> Option<&RetryCause> {
         let cause = &self.snapshot.retry_wait()?.cause;
-        let current = number == self.claim_number && self.claimed(front.1.message_id, front);
+        let current = self.owns_claim(front, number);
         (current && self.never_started_close_qualified(front, cause.nonce()?)).then_some(cause)
     }
 
@@ -284,17 +282,13 @@ impl Owner {
 
 impl SnapshotV2 {
     pub(super) fn front_ticket(&self) -> Option<String> {
-        let item = self.queued_digest(0)?;
-        self.queued_binds(0).find_map(|b| match &b.at {
-            BindAt::Queued { item: at } if *at == item => Some(
-                b.receipt
-                    .strip_prefix("tk:")?
-                    .rsplit_once(':')?
-                    .0
-                    .to_string(),
-            ),
-            _ => None,
-        })
+        self.items
+            .first()?
+            .matching_queued_binds()
+            .find_map(|bind| {
+                let (ticket, _) = bind.receipt.strip_prefix("tk:")?.rsplit_once(':')?;
+                Some(ticket.to_owned())
+            })
     }
 
     pub(super) fn consume_retry_due(&mut self, now: u64) {

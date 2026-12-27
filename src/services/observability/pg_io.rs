@@ -144,11 +144,11 @@ pub(super) async fn insert_snapshots_pg(pool: &PgPool, snapshots: &[SnapshotRow]
         )
         .bind(&snapshot.provider)
         .bind(&snapshot.channel_id)
-        .bind(saturating_i64(snapshot.values.guard_fires))
-        .bind(saturating_i64(snapshot.values.watcher_replacements))
-        .bind(saturating_i64(snapshot.values.recovery_fires))
-        .bind(saturating_i64(snapshot.values.turn_successes))
-        .bind(saturating_i64(snapshot.values.turn_failures))
+        .bind(saturating_i64(snapshot.guard_fires))
+        .bind(0_i64)
+        .bind(0_i64)
+        .bind(saturating_i64(snapshot.turn_successes))
+        .bind(saturating_i64(snapshot.turn_failures))
         .execute(&mut *tx)
         .await
         .map_err(|error| anyhow!("insert postgres observability snapshot: {error}"))?;
