@@ -11,6 +11,7 @@ pub enum Cause {
     Conflict,
     Missing,
     Database,
+    ReadUnavailable,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -83,4 +84,10 @@ pub(super) fn taken() -> ProjectError {
 pub fn missing(what: &str, id: impl std::fmt::Display) -> ProjectError {
     ProjectError::new(Cause::Missing, format!("{what} {id} 없음"))
         .with_context("reason", format!("{what}_not_found"))
+}
+
+pub(super) fn read_unavailable(error: sqlx::Error) -> ProjectError {
+    tracing::warn!(%error, "dashboard request could not use postgres");
+    ProjectError::new(Cause::ReadUnavailable, "database unavailable")
+        .with_context("reason", "database_unavailable")
 }

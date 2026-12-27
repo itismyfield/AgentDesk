@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use super::{GH, GitHubAdapter};
 use crate::db::campaigns::stale::OPEN_ISSUES_REFRESHED_AT_KEY;
-use crate::db::projects::{self, Control, Project, ProjectStatus, Workspaces};
+use crate::db::projects::{self, Control, Project, Workspaces};
+use crate::domain::pipeline::ProjectStatus;
 
 mod campaign_nodes;
 mod pull_requests;
