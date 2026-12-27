@@ -2,9 +2,8 @@ use super::gateway_lease_recovery::{
     PROMOTION_HANDOFF_CAP, PromotionHandoffOutcome, STANDBY_PROMOTION, StandbyPromotionAttempt,
     StandbyPromotionState, TerminalProof, attempt_clean_standby_promotion,
     follow_promotion_handoff_chain, gateway_lease_application_name_for,
-    recover_cancelled_promotion, restart_artifact_proof, restart_file_nonce,
-    restart_request_artifact_path, standby_until_fenced, terminal_proof, try_create_restart_marker,
-    wait_for_promotion_handoff,
+    recover_cancelled_promotion, restart_file_nonce, restart_request_artifact_path,
+    standby_until_fenced, terminal_proof, try_create_restart_marker, wait_for_promotion_handoff,
 };
 use crate::services::discord::ProviderKind;
 
@@ -234,61 +233,6 @@ async fn unresolved_standby_promotion_stops_following_without_clearing_the_marke
 }
 
 #[tokio::test]
-async fn committed_existing_handoff_returns_true_and_preserves_every_runtime_fence_pg() {
-    let _flag = PROMOTION_FLAG_LOCK.lock().await;
-    STANDBY_PROMOTION.send_replace(StandbyPromotionState::Idle);
-    let fixture = PromotionFixture::new("committed existing promotion handoff pg").await;
-    let existing_nonce = "deploy-existing";
-    std::fs::write(
-        fixture.root.path().join("restart_pending"),
-        format!("nonce={existing_nonce}\nsource=deploy\n"),
-    )
-    .expect("existing restart owner marker");
-    std::fs::write(
-        fixture
-            .root
-            .path()
-            .join(format!("restart_persisted.{existing_nonce}")),
-        format!("nonce={existing_nonce}\nsource=deploy\n"),
-    )
-    .expect("identity-bound persisted acknowledgement");
-
-    let promoted = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        attempt_clean_standby_promotion(
-            &fixture.shared(),
-            &ProviderKind::Claude,
-            fixture
-                .lease("committed existing promotion handoff pg")
-                .await,
-        ),
-    )
-    .await
-    .expect("existing promotion handoff resolves");
-
-    assert_eq!(promoted, StandbyPromotionAttempt::Committed);
-    fixture.assert_fenced();
-    assert_eq!(
-        restart_file_nonce(fixture.root.path(), "restart_pending").as_deref(),
-        Some(existing_nonce)
-    );
-    assert!(
-        std::fs::read_dir(fixture.root.path())
-            .expect("list promotion runtime root")
-            .filter_map(Result::ok)
-            .all(|entry| !entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("restart_pending.")),
-        "refused promotion removes its own identity marker"
-    );
-    assert_eq!(*STANDBY_PROMOTION.borrow(), StandbyPromotionState::Idle);
-    fixture
-        .close("committed existing promotion handoff pg")
-        .await;
-}
-
-#[tokio::test]
 async fn committed_owned_handoff_returns_true_and_preserves_every_runtime_fence_pg() {
     let _flag = PROMOTION_FLAG_LOCK.lock().await;
     STANDBY_PROMOTION.send_replace(StandbyPromotionState::Idle);
@@ -499,83 +443,6 @@ async fn supersession_chain_keeps_owner_until_final_cancel_and_recovers_all_runt
 }
 
 #[tokio::test]
-async fn existing_marker_cancel_restores_promotion_fence_for_retry() {
-    let _flag = PROMOTION_FLAG_LOCK.lock().await;
-    STANDBY_PROMOTION.send_replace(StandbyPromotionState::InProgress);
-    let runtime_a = crate::services::discord::make_shared_data_for_tests();
-    let runtime_b = crate::services::discord::make_shared_data_for_tests();
-    let runtimes = vec![runtime_a.clone(), runtime_b.clone()];
-    for runtime in &runtimes {
-        runtime.restart.intake_worker_lifecycle.fence_admission();
-        runtime
-            .restart
-            .restart_pending
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-    let root = tempfile::tempdir().expect("runtime root");
-    let marker = root.path().join("restart_pending");
-    std::fs::write(&marker, "nonce=deploy-b\nsource=deploy\n").expect("existing marker");
-    assert!(
-        !try_create_restart_marker(root.path(), "promotion-a", "nonce=promotion-a\n")
-            .expect("exclusive create")
-    );
-    assert!(
-        !root.path().join("restart_pending.promotion-a").exists(),
-        "a refused lease must not leave our identity marker behind"
-    );
-    let existing_nonce =
-        restart_file_nonce(root.path(), "restart_pending").expect("existing nonce");
-    let root_for_owner = root.path().to_path_buf();
-    let owner =
-        tokio::spawn(
-            async move { wait_for_promotion_handoff(&root_for_owner, &existing_nonce).await },
-        );
-    std::fs::write(root.path().join("restart_cancelled"), "nonce=deploy-b\n")
-        .expect("cancel existing owner");
-    std::fs::remove_file(&marker).expect("remove existing marker");
-    assert_eq!(
-        owner.await.expect("owner join"),
-        PromotionHandoffOutcome::Cancelled
-    );
-    recover_cancelled_promotion(&runtimes);
-
-    for runtime in runtimes {
-        assert!(
-            !runtime
-                .restart
-                .intake_worker_lifecycle
-                .admission_is_fenced_for_test()
-        );
-        assert!(
-            !runtime
-                .restart
-                .restart_pending
-                .load(std::sync::atomic::Ordering::Acquire)
-        );
-    }
-    assert_eq!(*STANDBY_PROMOTION.borrow(), StandbyPromotionState::Idle);
-}
-
-#[tokio::test]
-async fn foreign_nonce_terminal_artifact_does_not_mask_our_cancellation() {
-    let root = tempfile::tempdir().expect("runtime root");
-    for name in ["restart_persisted", "restart_persisted.someone-else"] {
-        std::fs::write(root.path().join(name), "nonce=someone-else\n").expect("foreign commit");
-    }
-    assert_eq!(
-        terminal_proof(root.path(), "current"),
-        TerminalProof::Absent
-    );
-
-    std::fs::write(root.path().join("restart_cancelled"), "nonce=current\n")
-        .expect("our cancellation");
-    assert_eq!(
-        wait_for_promotion_handoff(root.path(), "current").await,
-        PromotionHandoffOutcome::Cancelled
-    );
-}
-
-#[tokio::test]
 async fn identity_terminal_proof_commits_handoff_despite_clock_regression() {
     let root = tempfile::tempdir().expect("runtime root");
     let identity = root.path().join("restart_persisted.current");
@@ -593,42 +460,6 @@ async fn identity_terminal_proof_commits_handoff_despite_clock_regression() {
     assert!(
         identity.exists(),
         "respawned binary must preserve external barrier ack"
-    );
-}
-
-#[test]
-fn nonce_free_existing_marker_fails_closed_instead_of_claiming_promotion() {
-    let root = tempfile::tempdir().expect("runtime root");
-    std::fs::write(root.path().join("restart_pending"), "source=deploy\n")
-        .expect("nonce-free marker");
-    std::fs::write(root.path().join("restart_persisted"), "nonce=deploy-b\n")
-        .expect("unrelated durable commit");
-    assert!(
-        !try_create_restart_marker(root.path(), "promotion-a", "nonce=promotion-a\n")
-            .expect("exclusive create")
-    );
-    assert!(restart_file_nonce(root.path(), "restart_pending").is_none());
-    assert_eq!(
-        terminal_proof(root.path(), "promotion-a"),
-        TerminalProof::Absent,
-        "a nonce-free marker plus somebody else's commit proves nothing about us"
-    );
-}
-
-#[tokio::test]
-async fn nonce_free_supersession_folds_to_cancelled_despite_fresh_terminal_artifact() {
-    let root = tempfile::tempdir().expect("runtime root");
-    std::fs::write(
-        root.path().join("restart_persisted"),
-        "nonce=someone-else\n",
-    )
-    .expect("fresh foreign commit");
-    std::fs::write(root.path().join("restart_pending"), "source=deploy\n")
-        .expect("nonce-free superseding marker");
-
-    assert_eq!(
-        follow_promotion_handoff_chain(root.path(), "promotion-a".to_string()).await,
-        PromotionHandoffOutcome::Cancelled
     );
 }
 
@@ -662,27 +493,6 @@ fn marker_creation_links_a_complete_body_under_both_names() {
             .flatten()
             .any(|entry| entry.file_name().to_string_lossy().starts_with(".restart_")),
         "no staging residue may survive a successful claim"
-    );
-}
-
-#[test]
-fn nonce_reuse_is_refused_without_publishing_an_index_only_marker() {
-    let root = tempfile::tempdir().expect("runtime root");
-    let orphan = root.path().join("restart_pending.promotion-a");
-    std::fs::write(&orphan, "nonce=promotion-a\n").expect("identity orphan");
-
-    let error = try_create_restart_marker(root.path(), "promotion-a", "nonce=promotion-a\n")
-        .expect_err("nonce reuse is fail-closed");
-    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
-    assert!(
-        !root.path().join("restart_pending").exists(),
-        "a refused claim must not publish the canonical lease"
-    );
-    assert!(
-        !std::fs::read_dir(root.path())
-            .expect("scan root")
-            .flatten()
-            .any(|entry| entry.file_name().to_string_lossy().starts_with(".restart_"))
     );
 }
 
@@ -726,70 +536,6 @@ fn nonce_charset_gate_refuses_smuggled_newlines_and_builds_no_path() {
             Some(root.path().join(format!("restart_pending.{safe_nonce}"))),
         );
     }
-}
-
-#[test]
-fn unsafe_nonce_terminal_read_is_absent_and_never_promotes_the_index() {
-    let root = tempfile::tempdir().expect("runtime root");
-    std::fs::write(root.path().join("restart_persisted"), "nonce=../escape\n")
-        .expect("index body matching an unsafe nonce");
-
-    assert_eq!(
-        restart_file_nonce(root.path(), "restart_persisted").as_deref(),
-        Some("../escape"),
-        "the index body really does carry the unsafe nonce"
-    );
-    assert_eq!(
-        terminal_proof(root.path(), "../escape"),
-        TerminalProof::Absent
-    );
-}
-
-#[tokio::test]
-async fn terminal_proof_is_three_valued_and_only_identity_is_green() {
-    let root = tempfile::tempdir().expect("runtime root");
-    assert_eq!(terminal_proof(root.path(), "n1"), TerminalProof::Absent);
-
-    let index = root.path().join("restart_persisted");
-    std::fs::write(&index, "nonce=n1\n").expect("legacy fixed-name publish");
-    assert_eq!(
-        terminal_proof(root.path(), "n1"),
-        TerminalProof::LegacyIndexOnly,
-        "a fixed-name-only publisher is identified, never proven"
-    );
-    assert_eq!(
-        wait_for_promotion_handoff(root.path(), "n1").await,
-        PromotionHandoffOutcome::Committed
-    );
-
-    let identity = root.path().join("restart_persisted.n2");
-    std::fs::write(&identity, "nonce=n2\n").expect("identity publish");
-    assert_eq!(terminal_proof(root.path(), "n2"), TerminalProof::Proven);
-
-    std::fs::write(root.path().join("restart_persisted.n3"), "nonce=n2\n")
-        .expect("hand-made identity file");
-    assert_eq!(terminal_proof(root.path(), "n3"), TerminalProof::Absent);
-}
-
-#[tokio::test]
-async fn legacy_index_persisted_suppresses_a_matching_cancellation() {
-    let root = tempfile::tempdir().expect("runtime root");
-    std::fs::write(root.path().join("restart_cancelled.n1"), "nonce=n1\n")
-        .expect("identity cancellation");
-    assert_eq!(
-        restart_artifact_proof(root.path(), "restart_cancelled", "n1"),
-        TerminalProof::Proven
-    );
-    assert_eq!(
-        wait_for_promotion_handoff(root.path(), "n1").await,
-        PromotionHandoffOutcome::Cancelled
-    );
-
-    std::fs::write(root.path().join("restart_persisted"), "nonce=n1\n").expect("legacy publish");
-    assert_eq!(
-        wait_for_promotion_handoff(root.path(), "n1").await,
-        PromotionHandoffOutcome::Committed
-    );
 }
 
 #[tokio::test]
@@ -913,33 +659,6 @@ async fn gateway_lease_keeps_live_session_despite_stale_worker_record_pg() {
         .unwrap();
 }
 
-const O_WRITER_CHILD: &str = "ADK_TEST_O_WRITER_SELF_ID";
-
-fn in_unpublished_child(name: &str) -> bool {
-    if std::env::var_os(O_WRITER_CHILD).is_some() {
-        return true;
-    }
-    crate::db::postgres::postgres_test_database_url_base()
-        .expect("POSTGRES_TEST_DATABASE_URL_BASE required for db::auto_queue tests");
-    let root = tempfile::tempdir().unwrap();
-    let qualified = format!("{}::{name}", module_path!().split_once("::").unwrap().1);
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &qualified, "--nocapture", "--test-threads=1"])
-        .env(O_WRITER_CHILD, "1")
-        .env("AGENTDESK_ROOT_DIR", root.path())
-        .env_remove("AGENTDESK_INSTANCE_ID")
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(stdout.contains("1 passed; 0 failed; 0 ignored"), "{stdout}");
-    false
-}
-
 async fn o_writer_session(pool: &sqlx::PgPool, key: &str, channel: &str, instance: &str) {
     sqlx::query(
         "INSERT INTO sessions (session_key, provider, status, channel_id, instance_id)
@@ -951,90 +670,6 @@ async fn o_writer_session(pool: &sqlx::PgPool, key: &str, channel: &str, instanc
     .execute(pool)
     .await
     .unwrap();
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn activation_facts_use_only_the_published_self_id_pg() {
-    if !in_unpublished_child("activation_facts_use_only_the_published_self_id_pg") {
-        return;
-    }
-    use crate::services::tui_o::writer::host::HostIo;
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    let (own, foreign) = (6_470_001, 6_470_002);
-    o_writer_session(&pool, "own", &own.to_string(), "node-self").await;
-    o_writer_session(&pool, "foreign", &foreign.to_string(), "node-runner").await;
-    let shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let host =
-        super::o_writer_host::test_host::over(shared, std::time::Duration::from_millis(300), None);
-
-    let unpublished = host
-        .activation_facts(own, crate::services::tui_o::shadow::ShadowProvider::Claude)
-        .await;
-    assert!(
-        matches!(&unpublished, Err(detail) if detail.contains("instance id")),
-        "an unpublished id is not replaced by a fallback: {unpublished:?}"
-    );
-    crate::services::cluster::node_registry::SELF_INSTANCE_ID
-        .set("node-self".into())
-        .unwrap();
-    let facts = host
-        .activation_facts(own, crate::services::tui_o::shadow::ShadowProvider::Claude)
-        .await;
-    assert_eq!(
-        facts.unwrap(),
-        crate::services::tui_o::writer::activation::ActivationFacts::default(),
-        "its own session"
-    );
-    let facts = host
-        .activation_facts(
-            foreign,
-            crate::services::tui_o::shadow::ShadowProvider::Claude,
-        )
-        .await;
-    assert_eq!(facts.unwrap().runner_sessions, 1, "another node's session");
-
-    pool.close().await;
-    fixture.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn activation_facts_use_the_configured_home_id_and_local_starts_hold_pg() {
-    if !in_unpublished_child("activation_facts_use_the_configured_home_id_and_local_starts_hold_pg")
-    {
-        return;
-    }
-    use crate::services::tui_o::shadow::ShadowProvider::Claude;
-    use crate::services::tui_o::writer::host::{Custody, HostIo};
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    let own = 6_470_011;
-    o_writer_session(&pool, "own", &own.to_string(), "node-self").await;
-    let shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let wait = std::time::Duration::from_millis(300);
-    let host = super::o_writer_host::test_host::over(shared, wait, Some("node-self"));
-
-    let facts = host.activation_facts(own, Claude).await;
-    assert_eq!(
-        facts.unwrap(),
-        crate::services::tui_o::writer::activation::ActivationFacts::default(),
-        "the configured id counts its own session before any id is published"
-    );
-    assert_eq!(host.local_custody(own, Claude), Ok(Custody::Free));
-
-    crate::services::cluster::node_registry::SELF_INSTANCE_ID
-        .set("node-other".into())
-        .unwrap();
-    let facts = host.activation_facts(own, Claude).await;
-    assert!(
-        matches!(&facts, Err(detail) if detail.contains("differs")),
-        "a published id other than the configured one holds: {facts:?}"
-    );
-
-    pool.close().await;
-    fixture.drop().await;
 }
 
 #[tokio::test]

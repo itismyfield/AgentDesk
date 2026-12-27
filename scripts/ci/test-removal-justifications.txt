@@ -44,31 +44,10 @@ adk-discord services::discord::turn_view_reconciler::tests::regression_4049_same
 adk-discord services::discord::turn_view_reconciler::tests::regression_4049_stale_clear_after_newer_rollback_keeps_queued_marker | removed | #9307 운영 호출이 없는 대기 복귀 함수를 지웠다. 늦은 해제가 새 시도의 대기 표시를 지우지 않는 회귀는 남긴다.
 adk-discord services::discord::turn_view_reconciler::tests::regression_4248_start_rollback_to_queued_removes_hourglass_and_cancel_cleans | removed | #9307 운영 호출이 없는 대기 복귀 함수를 지웠다. 늦은 해제가 새 시도의 대기 표시를 지우지 않는 회귀는 남긴다.
 adk-engine ke_services_unix_test_host::queued_head_owner_tests::conservation_tests::* | removed | #11789 속성 기반 시험이 만드는 다시 열기와 재제출 순서를 한 벌 더 확인한다.
-adk-engine services::krx_db_b_tests::status_check_migration::* | removed | #11789 폐기한 자동 대기열의 이전 단계만 다시 검사한다.
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recursion_tests::terminal_managed_worktree_is_swept_via_recursion | removed | [platform=windows] Windows lacks process cwd inventory. terminal_managed_worktree_is_preserved_without_cwd_inventory covers checkout retention there. Linux and macOS retain the removal test.
-adk-engine services::routines::action::tests::* | removed | #11789 내부 action 검증기에 필드와 별칭만 바꿔 넣는다. 금지된 실행은 실제 실행 경계에서 확인한다.
-adk-engine services::routines::discord_log::tests::* | removed | #11789 로그 미리보기와 시간·경고 문구, 바인딩 조회 횟수를 고정한다.
-adk-engine services::routines::execution_mode::tests::* | removed | #11789 모드와 실행기 입력 거절을 HTTP·DB 시험과 중복해 확인한다.
-adk-engine services::routines::loader::tests::* | removed | #11789 같은 로드 경로의 입력 변형, 예외·추천 문구, 내부 해시와 끝난 별칭 이전을 반복한다.
-adk-engine services::routines::runtime* | removed | #11789 내부 목록 순서와 상한, 설명 문구와 설정 검증 순서를 고정한다.
-adk-engine services::routines::store::tests::* | removed | #11789 상수와 조립한 문자열, 내부 크기 계산을 다시 비교한다.
 adk-engine services::turn_lifecycle::policy_observability_tests::* | removed | #11789 정리 정책의 관측 이름 문자열만 대조한다.
 adk-engine services::turn_orchestrator::* | removed | #11789 로그·오류 문구와 내부 필드, 없어진 공급자를 보고 영수증 상한과 비우기 거절을 경로만 바꿔 되풀이한다. 재시작·옛 자료·철회 시험은 남긴다.
 adk-runtime config::snapshot_reader_tests::snapshot_facades_keep_published_value_and_preserve_boot_fallback | removed | [platform=windows] keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
-adk-runtime db::agents::tests::* | removed | #11789 폐기한 공급자의 오류 문구와 같은 채널 선택 경로의 값만 바꿔 확인한다.
-adk-runtime db::campaigns::tests::* | removed | #11789 검증 순서와 오류 문구, 선택 필드 정규화만 고정한다.
-adk-runtime db::discarded_tx_result_scan_tests::* | removed | #11789 잠금 호출을 소스에서 세며 동시 소유권 시험과 겹친다.
-adk-runtime db::dispatch_test_db::tests::* | removed | #11789 시험 DB 도우미를 자식 시험으로 재실행해 확인한다.
-adk-runtime db::fixture_target::tests::* | removed | #11789 대상 식별 행렬과 같은 호스트·포트 변형을 반복한다.
-adk-runtime db::imsg_reply::tests::* | removed | #11789 완료한 이전의 재실행과 체크섬을 다시 비교한다. 옛 행 판독은 남긴다.
-adk-runtime db::intake_outbox* | removed | #11789 문장 인자·인덱스·상태 문자열과 같은 경로의 값 변형을 고정한다. 소유권과 중복 방지는 실제 DB에서 본다.
-adk-runtime db::postgres::test_db_reclaim::tests::* | removed | #11789 시험 DB 정리 도구의 정렬 상한과 감사 로그 한 줄의 모양을 확인한다.
-adk-runtime db::postgres::tests::* | removed | #11789 시험 연결 도우미와 시간·설정 상수, 끝난 제약 이전의 입력 변형을 반복한다.
-adk-runtime db::projects::tests::reservations::* | removed | #11789 예약 결과의 등급 값만 별도로 왕복한다.
-adk-runtime db::prompt_manifests::tests::* | removed | #11789 저장 시 크기 제한 시험과 겹치는 내부 바이트 계산을 확인한다.
-adk-runtime db::session_agent_resolution::tests::* | removed | #11789 세션 키 파싱 예시를 반복한다. 실제 스레드 바인딩 판정은 남긴다.
-adk-runtime db::session_transcripts::* | removed | #11789 시간 변환·정렬과 내부 경계값·인덱스만 본다. 재시작과 경합 뒤 읽기는 남긴다.
-adk-runtime db::turns::tests::* | removed | #11789 DB에서 빠진 토큰 계산 도우미의 입력값을 바꿔 비교한다.
 adk-runtime services::agy_acp::relay::normalization_tests::* | removed | #11789 카드 문구와 묶음별 줄 수, 노력 수준별 푸터 표기를 고정한다. 카드 갱신과 본문 복구는 남긴다.
 adk-runtime services::claude_tui::hook_bundle::statusline::tests::* | removed | #11789 상태줄 갱신 시각과 필드별 실행 횟수를 고정한다. 동시 실행과 비밀값 차단은 남긴다.
 adk-runtime services::claude_tui::hook_bundle::tests::* | removed | #11789 Codex 훅 설정의 문자열과 매처 개수를 센다. 실제 CLI의 설정 수락 시험은 남긴다.
@@ -109,32 +88,14 @@ adk-runtime services::tui_o::writer::tool_cards::known_tests::posted_tool_card_r
 adk-runtime services::tui_prompt_dedupe::* | removed | #11789 읽기·복사 횟수와 시험용 잠금 관측 도구를 고정하고 같은 관측 함수의 값만 바꾼다. 재전송과 중복 장애 시험은 남긴다.
 adk-runtime services::tui_turn_state::tests::* | removed | #7819: latest_jsonl_records_decide_the_observed_turn_state와 codex_tail_events_decide_the_turn_state_and_drain 표에서 각 턴 상태와 drain 여부를 확인한다.
 adk-runtime utils::wip_detect::tests::* | removed | #9307 Git 상태별 시험 3개에서 반복한 파일 분류를 기존 혼합 상태 시험에서 각 목록의 파일명까지 확인한다.
-agentdesk ke_routines_tests::reliability_pg::* | removed | #11789 이미 다루는 실행 기록 조회를 최신값만 바꿔 반복한다.
 agentdesk krx_services_tests::cluster_fallback_route::input_fallback_cleanup_heads_never_promote_plan_less_custody_pg | removed | #9307 계획 없는 보관 행을 직접 만들던 시험을 계획 저장 실패 시 롤백과 같은 글의 단일 재배정을 검증하는 시험으로 교체했다.
 agentdesk krx_tui_o_unix_tests::store_thread_children::* | removed | #11789 스레드 저장 전환 때 쓰던 빌드 표지와 초기화 성공 여부만 대조한다.
 agentdesk launch::ke_turn_tests::turn_lifecycle_queue_truth::dropped_* | removed | #11789 대기열 번호 비교 도우미의 값만 바꾼다. 유실 판정과 끊긴 actor 시험은 남긴다.
-agentdesk server::routes::agent_input_tests::* | removed | #11789 폐기된 부서 필드의 쓰기만 반복한다.
 agentdesk server::routes::agents_input_result::tests::owner_records_alone_answer_for_every_bound_channel_pg | removed | [platform=windows] #7651: 입력 주인과 agy 전달 기록이 unix 전용이라 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 agentdesk server::routes::agents_input_result::tests::thread_worker_live_origin_lookup_and_stop_pg | removed | [platform=windows] #7651: 입력 주인과 agy 전달 기록이 unix 전용이라 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
-agentdesk server::routes::agents_setup::validation_tests::* | removed | #11789 설정 계획과 롤백 보고 순서, 폐기된 부서 필드의 표시를 고정한다.
 agentdesk server::routes::agents_turn_deliver::pg_tests::different_origin_ids_accept_equal_text_inside_the_dedup_window_pg | removed | [platform=windows] #7651: 입력 주인과 agy 전달 기록이 unix 전용이라 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 agentdesk server::routes::agents_turn_deliver::pg_tests::origin_retry_* | removed | [platform=windows] #7651: 입력 주인과 agy 전달 기록이 unix 전용이라 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
-agentdesk server::routes::campaigns::tests::* | removed | #11789 캠페인 안내 문구·표시 필드와 폐기된 대기열 플래그를 반복 확인한다.
-agentdesk server::routes::discord::tests::* | removed | #11789 내부 응답 변환과 값 변형만 본다. 권한과 지연·속도 제한 장애 시험은 남긴다.
-agentdesk server::routes::docs::* | removed | #11789 안내문 표현과 분류 목록, 제거한 부서 경로를 대조한다.
-agentdesk server::routes::github::tests::* | removed | #11789 예약 필드 안내와 요청 오류 본문을 값만 바꿔 반복한다.
-agentdesk server::routes::health_api::* | removed | #11789 내부 분류·공개 상태 사유 문자열과 표시 필드 조합을 고정한다.
-agentdesk server::routes::memory_api::request_body_tests::* | removed | #11789 이름 추출과 이미 끝난 테이블 전환을 반복한다. 기존 행 복구는 남긴다.
-agentdesk server::routes::onboarding::join_tests::* | removed | #11789 가입 안내에 표시할 주소 조합을 별도로 확인한다.
-agentdesk server::routes::projects::tests::* | removed | #11789 쿼리 수와 표시 필드, 오류 설명과 같은 단계 진행 사례를 반복한다.
-agentdesk server::routes::prompt_audit::tests::* | removed | #11789 감사 응답 문서의 필드 목록만 대조한다.
-agentdesk server::routes::provider_auth_profiles::tests::* | removed | #11789 내부 패치 해석과 오류 응답 변형을 반복한다. 비밀값 노출은 별도로 확인한다.
-agentdesk server::routes::provider_cli_api::tests::* | removed | #11789 이미 만든 카탈로그를 경로가 그대로 반환하는지만 비교한다.
-agentdesk server::routes::receipt::tests::* | removed | #11789 캐시 헤더와 미리 읽기 호출 횟수를 고정한다. 동시 요청과 중단 복구는 남긴다.
-agentdesk server::routes::release_notes::tests::* | removed | #11789 공통 풀 도우미와 저장 전 오류 본문 변형을 반복한다.
-agentdesk server::routes::routines::* | removed | #11789 본문 생략·기본값과 폐기된 옵션을 확인하고 같은 배치 도우미를 인자만 바꿔 호출한다.
-agentdesk server::routes::session_evidence::tests::* | removed | #11789 종료된 자식 행의 목록 표시를 별도로 확인한다.
-agentdesk server::routes::stats::* | removed | #11789 통계 조회의 SQL 호출 횟수를 고정한다.
+agentdesk services::discord::catch_up::* | removed | #11789 봇 표지와 나이 판정의 내부 순서를 값만 바꿔 되풀이한다. 두 번 훑기 복구와 작성자 권한은 남긴다.
 agentdesk services::discord::commands::config::session_override_cluster_characterization_tests::* | removed | #11789 모델 선택기의 옛 채널 표기와 버튼별 식별자 문자열을 반복한다.
 agentdesk services::discord::commands::diagnostics::status_all::tests::* | removed | #11789 상태 표시 순서와 문구를 고정한다. 채널 가시성과 원격 세션 누락 회귀는 남긴다.
 agentdesk services::discord::commands::help::tests::* | removed | #11789 도움말과 등록 목록을 대조하고 폐기한 명령과 선택지 문구를 고정한다.
@@ -144,7 +105,26 @@ agentdesk services::discord::commands::tool_call::tests::* | removed | #11789 �
 agentdesk services::discord::decisions::tests::forum::dashboard_tests::* | removed | #11789 뒤늦게 누른 버튼의 답글 문구를 대조한다. 동시 선택의 단일 저장은 남긴다.
 agentdesk services::discord::dl_turn_finalizer_tests::idle_queue_backlog_tests::* | removed | [platform=windows] #9307: 턴 완료 뒤 기다리던 입력을 깨우는 주인 경로는 unix에만 있고, Windows에서 이 시험이 돌리던 V1 대기열은 지워졌다. unix 시험은 그대로 둔다.
 agentdesk services::discord::dl_turn_presence_unix_test_host::activity_tests::* | removed | #11789 관측 사유 표와 모의 바인딩 순서, 읽기 횟수와 내부 탐침 실행 여부를 고정한다.
+agentdesk services::discord::health::* | removed | #11789 사유 문자열과 응답 필드 모양, SQL 횟수를 고정하고 같은 정지 길을 되풀이한다. 정지 주인 판정과 카드 재시작 복구는 남긴다.
 agentdesk services::discord::router::intake_dispatch::queued::decision_tests::held_input_wakes_when_its_blocked_route_changes_pg | removed | [platform=windows] #9307: TEST_WHY held_input_wakes_when_its_blocked_route_changes_pg keep: 막힌 입력을 주인이 다시 시작하는 경로는 unix에만 있고, V1 대기열은 지워졌다. unix 시험은 그대로 둔다.
+agentdesk services::discord::runtime_bootstrap::framework_setup::* | removed | #11789 명령 이름 하나가 목록에 있는지만 본다.
+agentdesk services::discord::runtime_bootstrap::gateway_handback_breaker::* | removed | #11789 건강 상태의 사유 문구를 고정한다.
+agentdesk services::discord::runtime_bootstrap::gateway_lease::* | removed | #11789 관측 수치와 이름 형식, 같은 보유자 비교를 되풀이한다. 임대 상실과 양도는 남긴다.
+agentdesk services::discord::runtime_bootstrap::gateway_lease_recovery_tests::activation_facts* | removed | #11789 작성기 활성 조건의 내부 필드를 값만 바꿔 확인한다.
 agentdesk services::discord::runtime_bootstrap::gateway_lease_recovery_tests::codex_custody::takeover::claude_takeover_commits_while_a_discord_turn_holds_the_mailbox_and_its_row_pg | removed | [platform=windows] Posting receipt verification uses the Unix-only delivery_evidence module. Unix coverage retained (Refs #8464).
+agentdesk services::discord::runtime_bootstrap::gateway_lease_recovery_tests::committed_existing* | removed | #11789 남긴 committed_owned 시험과 같은 인수 확정 길이다.
+agentdesk services::discord::runtime_bootstrap::gateway_lease_recovery_tests::existing_marker* | removed | #11789 남긴 취소 복구 시험 둘과 같은 길이다.
+agentdesk services::discord::runtime_bootstrap::gateway_lease_recovery_tests::foreign_nonce* | removed | #11789 종료 증거 판정을 nonce 값만 바꿔 되풀이하고 끝난 옛 표지를 본다. 인수 확정과 취소 복구는 남긴다.
+agentdesk services::discord::runtime_bootstrap::gateway_lease_recovery_tests::legacy_index* | removed | #11789 종료 증거 판정을 nonce 값만 바꿔 되풀이하고 끝난 옛 표지를 본다. 인수 확정과 취소 복구는 남긴다.
+agentdesk services::discord::runtime_bootstrap::gateway_lease_recovery_tests::nonce_* | removed | #11789 종료 증거 판정을 nonce 값만 바꿔 되풀이하고 끝난 옛 표지를 본다. 인수 확정과 취소 복구는 남긴다.
+agentdesk services::discord::runtime_bootstrap::gateway_lease_recovery_tests::terminal_proof* | removed | #11789 종료 증거 판정을 nonce 값만 바꿔 되풀이하고 끝난 옛 표지를 본다. 인수 확정과 취소 복구는 남긴다.
+agentdesk services::discord::runtime_bootstrap::gateway_lease_recovery_tests::unsafe_nonce* | removed | #11789 종료 증거 판정을 nonce 값만 바꿔 되풀이하고 끝난 옛 표지를 본다. 인수 확정과 취소 복구는 남긴다.
+agentdesk services::discord::runtime_bootstrap::gateway_runtime::* | removed | #11789 시험 DB 도우미와 실패 안내 문구를 확인한다.
+agentdesk services::discord::runtime_bootstrap::intake_delivery_sweep::* | removed | #11789 주기 상수와 로그, 같은 정산 길의 상태값 변형을 되풀이한다. 동시 정산과 생존 경계는 남긴다.
+agentdesk services::discord::runtime_bootstrap::o_writer_host::* | removed | #11789 설치하지 않는 배선만 확인한다.
+agentdesk services::discord::runtime_bootstrap::owner_execution::* | removed | #11789 읽기와 반환의 내부 순서, 빈 표를 읽는 횟수를 고정한다.
+agentdesk services::discord::runtime_bootstrap::shutdown::* | removed | #11789 시험용 신호 주입 도구를 자식 시험으로 다시 확인한다.
+agentdesk services::discord::runtime_bootstrap::snapshot_reader_tests::* | removed | #11789 선택 도우미를 채널 값만 바꿔 확인한다.
+agentdesk services::discord::runtime_bootstrap::spawns::* | removed | #11789 재시작 표지 파일을 쓰고 지우는 내부 단계를 되풀이한다. 확정 뒤 취소와 되돌리기는 남긴다.
 agentdesk services::discord::tui_prompt_relay::* | removed | #11789 명령 분류와 출력 코드블록의 문구만 대조한다. 안내 중복과 멘션 차단 시험은 남긴다.
 agentdesk services::discord::tui_prompt_relay::relay_e2e::pending_admission_e2e::late_rollback_preserves_newly_admitted_successor_pending | removed | #9307 지운 복귀 함수 대신 운영 해제 경로를 부르는 late_attempt_clear_preserves_newly_admitted_successor_pending로 바꿨다.
