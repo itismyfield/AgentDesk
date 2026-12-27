@@ -341,6 +341,45 @@ fn public_health_preserves_native_boot_refused_without_detail() {
 }
 
 #[test]
+fn health_routes_keep_original_warning_count_after_backlog_recovery() {
+    let root = tempfile::tempdir().unwrap();
+    let _env = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
+    let dir = root.path().join("runtime");
+    std::fs::create_dir_all(dir.join("doctor/startup")).unwrap();
+    std::fs::write(dir.join("dcserver.pid"), "12345").unwrap();
+    let path = crate::cli::doctor::startup::latest_startup_artifact_path().unwrap();
+    let report = json!({
+        "summary": {"failed": 0, "warned": 2},
+        "checks": [
+            {"status": "warn", "evidence": {"degraded_reasons": [
+                {"raw": "provider:codex:deferred_hooks_backlog:1"}
+            ]}},
+            {"status": "warn", "id": "disk"}
+        ]
+    });
+    std::fs::write(path, report.to_string()).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
+    for uri in ["/health", "/health/detail"] {
+        let body = runtime.block_on(health_body(uri, Some(registry.clone())));
+        assert_eq!(body["latest_startup_doctor"]["warned_count"], 2);
+        assert_eq!(body["startup_status"], "doctor_warned");
+        assert_eq!(
+            body["startup_degraded_reasons"],
+            json!(["startup_doctor_warned:1"])
+        );
+        let standalone = runtime.block_on(health_body(uri, None));
+        assert_eq!(
+            standalone["startup_degraded_reasons"],
+            json!(["startup_doctor_warned:2"])
+        );
+    }
+}
+
+#[test]
 fn summary_and_detail_routes_agree_on_status_and_degraded_reasons() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

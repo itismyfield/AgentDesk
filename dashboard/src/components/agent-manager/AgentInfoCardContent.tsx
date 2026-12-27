@@ -41,7 +41,7 @@ import type { DetailFold } from "./AgentInfoCardSections";
 import { agentSkillCalls, inferBindingSource, isTurnSession, stopAgentTurn, turnMonitorSteps } from "./AgentInfoCardModel";
 import { isDiscordSnowflake } from "./discord-routing";
 import { agentSecondaryLine } from "./AgentRow";
-import { useAgentDetailData, useAgentDetailShared, useDiscordChannels, useReadWhenOpen, type AgentDetailShared } from "./useAgentDetailData";
+import { useAgentSkills, type useAgentSessions, useDiscordChannels, useReadWhenOpen, type AgentDetailShared } from "./useAgentDetailData";
 
 type FoldKey = "run" | "connections" | "turns" | "telemetry" | "skills" | "activity" | "source";
 const ALWAYS_FOLDED = new Set<FoldKey>(["turns", "telemetry", "activity"]);
@@ -49,7 +49,7 @@ const ALWAYS_FOLDED = new Set<FoldKey>(["turns", "telemetry", "activity"]);
 const readTimeline = (agentId: string) => api.getAgentTimeline(agentId, 30);
 const readAudit = (agentId: string) => api.getAuditLogs(20, { agentId });
 
-interface AgentInfoCardContentProps {
+interface AgentInfoCardContentProps extends ReturnType<typeof useAgentSessions> {
   agent: Agent;
   state?: HomeAgentState;
   isKo: boolean;
@@ -58,7 +58,7 @@ interface AgentInfoCardContentProps {
   onAgentUpdated?: () => void;
   actions?: ReactNode;
   titleId?: string;
-  shared?: AgentDetailShared;
+  shared: AgentDetailShared;
   turns?: Map<string, HomeTurn>;
   reasons?: AttentionReason[];
 }
@@ -72,14 +72,14 @@ export function AgentInfoCardContent({
   onAgentUpdated,
   actions,
   titleId,
-  shared: pageShared,
+  shared,
+  sessions,
+  retrySessions,
   turns,
   reasons: pageReasons,
 }: AgentInfoCardContentProps) {
   const isMobile = useIsMobile();
-  const ownShared = useAgentDetailShared(!pageShared);
-  const shared = pageShared ?? ownShared;
-  const { sessions, skills, retrySessions, retrySkills } = useAgentDetailData(agent.id, shared.bindings);
+  const { skills, retrySkills } = useAgentSkills(agent.id);
   const root = useRef<HTMLDivElement>(null);
   const [opened, setOpened] = useState<Set<FoldKey>>(() => new Set());
   const fold = (key: FoldKey): DetailFold => {
