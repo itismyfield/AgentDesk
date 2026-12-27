@@ -15,8 +15,6 @@
   "src/services/discord/turn_finalizer/cleanup.rs": 1,
   "src/services/dispatched_sessions.rs": 1,
   "src/services/provider.rs": 1,
-  "src/services/session_host/hosted/pane_probe.rs": 1,
-  "src/services/session_host/hosted/provenance.rs": 1,
   "src/services/skills_manifest_audit.rs": 1,
   "src/services/tui_prompt_dedupe/binding_context.rs": 1,
   "src/services/turn_cancel_finalizer.rs": 1,

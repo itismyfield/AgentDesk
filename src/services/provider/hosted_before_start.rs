@@ -18,11 +18,15 @@ pub enum InputPhase {
 
 pub struct HostedInputState {
     pub submission: HostedSubmission,
-    #[cfg(any(test, feature = "test-support"))]
-    pub phase: InputPhase,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) phase: InputPhase,
     pub execution: Option<String>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl HostedInputState {
+    pub fn phase(&self) -> InputPhase {
+        self.phase
+    }
 }
 
 impl Default for HostedInputState {

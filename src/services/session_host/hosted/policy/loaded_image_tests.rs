@@ -41,7 +41,7 @@ fn hosted_loaded_image_macos_same_microsecond_change_is_ambiguous() {
     let start = start_at(10, 200_000);
     let bound = 200_000_000;
     let at = |nanos: i64| judge(&mapped((10, bound + nanos)), &start);
-    assert_eq!(at(0), Ok(fixture((7, 11))));
+    assert_eq!(at(0), Ok(LoadedImage { dev: 7, ino: 11 }));
     assert_eq!(at(1), Err(Unverified::ImageTimeAmbiguous));
     assert_eq!(at(999), Err(Unverified::ImageTimeAmbiguous));
     assert_eq!(at(1_000), Err(Unverified::ImageChangedSinceStart));
