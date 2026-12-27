@@ -1,0 +1,6 @@
+adk-engine services::operator_connectors::tests::connector_* | removed | #9307 #11789 같은 커넥터 조회는 디렉터리 구성 시험에서 확인하고 내부 상태 이름만 나열하는 단언은 지운다.
+adk-runtime services::process::simple_cancel_watcher_tests::watcher_is_noop_without_token | removed | #9307 #11789 취소 감시기를 만들어 즉시 해제할 뿐 결과를 확인하지 않는다.
+adk-runtime services::provider::codex_context_window_tests::cache_present_with_empty_slug_returns_max_of_cache | removed | #9307 #11789 빈 모델의 최대 창 선택은 빈 슬러그가 있는 캐시 회귀 시험과 겹친다.
+adk-runtime services::provider_auth::tests::json_token_present_supports_nested_keys | removed | #9307 #11789 인증 파일과 키체인이 같은 판독기를 써서 제거한 점 경로 탐색기 전용 시험이다.
+adk-runtime services::provider_hosting::tests::requested_provider_has_available_claude_driver | removed | #9307 #11789 기본 설정에서 공급자 구분 없이 하나라도 가능하다는 단언은 실제 드라이버 선택 시험과 겹친다.
+adk-runtime services::settings::retired_key_tests::retired_human_alert_channel_key_is_deleted_and_unread | removed | #9307 #11789 폐기된 키의 내부 목록만 대조한다. 옛 YAML 판독과 저장 항목 삭제 시험은 남긴다.

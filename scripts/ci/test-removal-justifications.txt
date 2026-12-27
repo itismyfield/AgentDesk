@@ -45,7 +45,6 @@ adk-discord services::discord::turn_presence::activity::unbound::tests::* | remo
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::git_pointer_fallback_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recursion_tests::terminal_managed_worktree_is_swept_via_recursion | removed | [platform=windows] Windows lacks process cwd inventory. terminal_managed_worktree_is_preserved_without_cwd_inventory covers checkout retention there. Linux and macOS retain the removal test.
 adk-engine services::onboarding::role_map_retirement_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
-adk-engine services::operator_connectors::tests::connector_* | removed | #9307 #11789 같은 커넥터 조회는 디렉터리 구성 시험에서 확인하고 내부 상태 이름만 나열하는 단언은 지운다.
 adk-engine services::turn_orchestrator::actor_hydrate_regression_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime config::runtime_settings::herdr_terminate_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 adk-runtime config::session_hosts::migration::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
@@ -94,12 +93,8 @@ adk-runtime services::herdr_launch::clear_epoch::tests::* | removed | i7583-herd
 adk-runtime services::herdr_launch::retired_durability_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::herdr_launch::runtime_marker::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::herdr_launch::unplaced::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
-adk-runtime services::process::simple_cancel_watcher_tests::watcher_is_noop_without_token | removed | #9307 #11789 취소 감시기를 만들어 즉시 해제할 뿐 결과를 확인하지 않는다.
 adk-runtime services::provider::cancel_token_claude_interrupt::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
-adk-runtime services::provider::codex_context_window_tests::cache_present_with_empty_slug_returns_max_of_cache | removed | #9307 #11789 빈 모델의 최대 창 선택은 빈 슬러그가 있는 캐시 회귀 시험과 겹친다.
-adk-runtime services::provider_auth::tests::json_token_present_supports_nested_keys | removed | #9307 #11789 인증 파일과 키체인이 같은 판독기를 써서 제거한 점 경로 탐색기 전용 시험이다.
 adk-runtime services::provider_auth_profile::instance_env_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
-adk-runtime services::provider_hosting::tests::requested_provider_has_available_claude_driver | removed | #9307 #11789 기본 설정에서 공급자 구분 없이 하나라도 가능하다는 단언은 실제 드라이버 선택 시험과 겹친다.
 adk-runtime services::session_backend::stream_tail_guard_tests::done_only_window_forwards_done_but_counts_zero_harvest | removed | [platform=windows] #7651: 이 읽기 함수의 남은 호출자가 unix 전용 Herdr 턴뿐이라 함수와 시험을 함께 unix로 묶었다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::session_backend::stream_tail_guard_tests::incident_shape_transcript_harvests_text_and_done | removed | [platform=windows] #7651: 이 읽기 함수의 남은 호출자가 unix 전용 Herdr 턴뿐이라 함수와 시험을 함께 unix로 묶었다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::session_backend::stream_tail_guard_tests::ordinary_read_failure_preserves_followup_watcher_fallback | removed | [platform=windows] #7651: 이 읽기 함수의 남은 호출자가 unix 전용 Herdr 턴뿐이라 함수와 시험을 함께 unix로 묶었다. Linux와 macOS에서는 그대로 실행한다.
@@ -131,7 +126,6 @@ adk-runtime services::session_host::herdr_registry::census_tests::* | removed | 
 adk-runtime services::session_host::herdr_socket_rig_tests::t14_client::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 adk-runtime services::session_host::host_decision::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::session_host::idle_workspaces::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
-adk-runtime services::settings::retired_key_tests::retired_human_alert_channel_key_is_deleted_and_unread | removed | #9307 #11789 폐기된 키의 내부 목록만 대조한다. 옛 YAML 판독과 저장 항목 삭제 시험은 남긴다.
 adk-runtime services::tui_input::writer_lease::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::tui_o::alarm::tests::a_pause_ends_on_gateway_return_while_blocked_and_history_stay | removed | [platform=windows] #9307: 실제 전송 함수를 거치게 바꾸면서 unix 전용 시험 도구(writer::test_support)를 쓴다. unix 시험은 그대로 둔다.
 adk-runtime services::tui_o::writer::agy_delivery::agy_delivery_tests::pending::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
