@@ -572,10 +572,8 @@ impl Worker {
 
     async fn resume(&self, row: &mut Row, window: &ChoiceWindow) -> Result<(), Error> {
         let (card, at) = (&row.card, window.record.reported_at);
-        let same = card.nonce == window.nonce
-            && card.channel == self.channel
-            && at.is_some()
-            && card.prompt.reported_at == at;
+        let here = card.nonce == window.nonce && card.channel == self.channel;
+        let same = here && at.is_some() && card.prompt.reported_at == at;
         let Some(kept) = card.prompt.kept.clone().filter(|_| same) else {
             return Ok(());
         };

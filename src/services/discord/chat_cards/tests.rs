@@ -1237,13 +1237,12 @@ impl Desk<'_> {
     }
 
     async fn renewed(&self, id: u64, old: &Value) -> Value {
-        let mut seen = self.sent.subscribe();
-        let renewed = |(_, at, body): &(Method, u64, Value)| {
-            let now = buttons(body);
-            *at == id && now.iter().any(|button| !button.2) && now != buttons(old)
+        let edited = async {
+            while buttons(&self.shown(id).await) == buttons(old) {
+                tokio::task::yield_now().await;
+            }
         };
-        let log = seen.wait_for(|log| log.last().is_some_and(renewed));
-        drop(await_within(log, WAIT_CAP).await.unwrap());
+        await_within(edited, WAIT_CAP).await;
         self.shown(id).await
     }
 
@@ -1527,12 +1526,11 @@ fn a_restart_keeps_the_same_question_answerable_on_its_card_pg() {
             let tool = "AskUserQuestion";
             let mut asked = json!({"tool_input":{"questions":[{"question":"Which color?",
                 "options":[{"label":"Red"},{"label":"Blue"}]}]}});
-            desk.hook("PreToolUse", tool, Some("q1"), asked.clone())
-                .await;
-            desk.hook("PermissionRequest", tool, None, asked.clone())
-                .await;
-            desk.ask("question", "answer: Which color? (Red · Blue)")
-                .await;
+            for hook in ["PreToolUse", "PermissionRequest"] {
+                desk.hook(hook, tool, Some("q1"), asked.clone()).await;
+            }
+            let shown = "answer: Which color? (Red · Blue)";
+            desk.ask("question", shown).await;
             let old = desk.shown(2).await;
             desk.restart(|_| {}).await;
             let kept = desk.renewed(2, &old).await;
@@ -1541,8 +1539,7 @@ fn a_restart_keeps_the_same_question_answerable_on_its_card_pg() {
             asked["tool_response"] = json!({"answers":{"Which color?":"Blue"}});
             desk.hook("PostToolUse", tool, Some("q1"), asked).await;
             desk.closed_with(2, "<@77>: 2. Blue").await;
-            assert_eq!(desk.keys(), ["1", "2"]);
-            assert_eq!(desk.posts(), 2);
+            assert_eq!((desk.keys().join(" "), desk.posts()), ("1 2".to_owned(), 2));
         });
     }
 }

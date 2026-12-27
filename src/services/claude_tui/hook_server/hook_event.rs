@@ -117,11 +117,7 @@ impl Tool {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct KeptChoice {
-    prompt: Value,
-    id: String,
-    tool: Tool,
-}
+pub struct KeptChoice(Value, String, Tool);
 
 #[derive(Default)]
 struct Execution {
@@ -269,15 +265,10 @@ pub fn keep_choice_request(nonce: &str, id: &str) -> Option<KeptChoice> {
     let executions = executions();
     let Execution { prompt, calls, .. } = executions.get(nonce)?;
     let (_, tool) = calls.iter().find(|(known, _)| known == id)?;
-    Some(KeptChoice {
-        prompt: prompt.clone(),
-        id: id.to_owned(),
-        tool: tool.clone(),
-    })
+    Some(KeptChoice(prompt.clone(), id.to_owned(), tool.clone()))
 }
 
-pub fn restore_choice_request(nonce: &str, kept: KeptChoice) {
-    let KeptChoice { prompt, id, tool } = kept;
+pub fn restore_choice_request(nonce: &str, KeptChoice(prompt, id, tool): KeptChoice) {
     let mut executions = executions();
     let execution = executions.entry(nonce.to_owned()).or_default();
     if execution.prompt.is_null() {
