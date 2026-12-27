@@ -7,7 +7,6 @@ directory enumeration are checked against literals in the same source file.
 
 from __future__ import annotations
 
-import hashlib
 import posixpath
 from dataclasses import dataclass
 
@@ -18,29 +17,6 @@ READ_NAMES = frozenset({
     "read", "read_to_string", "read_to_end", "read_dir", "open", "exists", "try_exists",
     "is_file", "is_dir", "metadata", "symlink_metadata", "canonicalize", "copy", "File",
 })
-SCENARIO_READER = "src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs"
-
-
-@dataclass(frozen=True)
-class ParseOnlyReader:
-    sha256: str
-    directory: str
-    read_line: int
-    parse_line: int
-    reason: str
-
-
-# Whole-source pins make an added raw-text assertion revoke the exception.
-PARSE_ONLY_READERS = {
-    SCENARIO_READER: ParseOnlyReader(
-        "504c7ad442a0b78b2f1d6b4c12427dc6628b63946908c358d416153269bbca96",
-        "tests/e2e/tui_relay/scenarios",
-        65,
-        68,
-        "Lines 48-53 enumerate .yaml only; 65-68 read then immediately parse with serde_yaml; "
-        "later assertions consume parsed values, never raw YAML text.",
-    ),
-}
 
 
 def runtime_tokens(text: str) -> list[tuple[str, str, int]]:
@@ -201,12 +177,10 @@ def _scan(path: str, text: str, candidates: list[_ChangedPath], path_changes: se
     return hits
 
 
-def runtime_readers(root: str, rev: str, changed: set[str], yaml_inplace: set[str],
+def runtime_readers(root: str, rev: str, changed: set[str],
                     path_changes: set[str] | None = None, sites: set[Site] | None = None) -> list[str]:
     """Blocking readers; git/lexer failures propagate so callers must fail closed.
 
-    ``yaml_inplace`` must contain only M YAML paths already proven token-identical
-    by the caller. The pinned reader filters out all non-YAML directory entries.
     ``path_changes`` holds A/D/R/C old and new paths: any Rust literal reference
     blocks those changes even when the filesystem helper cannot be identified.
     """
@@ -225,27 +199,11 @@ def runtime_readers(root: str, rev: str, changed: set[str], yaml_inplace: set[st
         listed = git_bytes(root, "grep", "-l", "-z", "--full-name", "-w", "-E", "|".join(sorted(READ_NAMES)), rev, "--", "*.rs", ok=(0, 1))
         paths = {item.decode().removeprefix(f"{rev}:") for item in listed.split(b"\0") if item}
     paths.update(site.target for site in splices if site.target and not site.target.endswith(".rs"))
-    pinned = [path for path, pin in PARSE_ONLY_READERS.items()
-              if any(name.startswith(pin.directory + "/") for name in changed)]
-    if pinned:
-        present = git_bytes(root, "ls-tree", "-z", "--name-only", rev, "--", *pinned)
-        paths.update(item.decode() for item in present.split(b"\0") if item)
     prepared = _prepare_paths(changed)
     blockers = []
     ordered = sorted(paths)
     for start in range(0, len(ordered), BLOB_BATCH_SIZE):
         batch = ordered[start:start + BLOB_BATCH_SIZE]
         for path, text in read_blobs(root, rev, batch).items():
-            candidates = prepared
-            candidate_changes = path_changes
-            if pin := PARSE_ONLY_READERS.get(path):
-                scoped = {name for name in changed if name.startswith(pin.directory + "/")}
-                if scoped:
-                    if hashlib.sha256(text.encode()).hexdigest() != pin.sha256:
-                        blockers.append(f"{path}:{pin.read_line} parse-only reader source pin mismatch")
-                        continue
-                    excluded = {name for name in scoped if not name.endswith(".yaml") or name in yaml_inplace}
-                    candidates = [item for item in prepared if item.name not in excluded]
-                    candidate_changes = path_changes - excluded
-            blockers.extend(_scan(path, text, candidates, candidate_changes))
+            blockers.extend(_scan(path, text, prepared, path_changes))
     return blockers

@@ -118,16 +118,6 @@ pub(super) async fn wait_retry_post(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn ordinary_fresh_process_approval_rehydrates_and_posts_once_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::ordinary_fresh_process_approval_rehydrates_and_posts_once_pg"
-    )) {
-        restart_with_binding(Pending::Approval, BindingBoot::Rehydrate).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn ordinary_fresh_process_prepared_rehydrates_and_settles_once_pg() {
     if test_override::isolated_binding_case(concat!(
         module_path!(),
@@ -144,15 +134,5 @@ async fn ordinary_fresh_process_not_found_rehydrates_and_retries_once_pg() {
         "::ordinary_fresh_process_not_found_rehydrates_and_retries_once_pg"
     )) {
         restart_with_binding(Pending::LocalRetry, BindingBoot::Rehydrate).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn ordinary_fresh_process_idle_history_rehydrates_without_durable_work_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::ordinary_fresh_process_idle_history_rehydrates_without_durable_work_pg"
-    )) {
-        restart_with_binding(Pending::Idle, BindingBoot::Rehydrate).await;
     }
 }

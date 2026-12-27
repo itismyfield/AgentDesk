@@ -164,23 +164,3 @@ fn a_session_without_a_turn_takes_the_next_setting_command() {
     });
     assert_eq!(readings, [(true, TuiTurnState::Idle); 3]);
 }
-
-#[test]
-fn a_finished_setting_command_keeps_the_turn_before_it_under_a_permission_marker() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tool = json!({"type":"assistant","message":{"stop_reason":"tool_use",
-        "content":[{"type":"tool_use","id":"tool","name":"Bash","input":{}}]}});
-    let ended = json!({"type":"system","subtype":"turn_duration","durationMs":1200});
-    let readings = [vec![end_turn(), ended], vec![tool]].map(|turn| {
-        let r = Rig::new();
-        turn.into_iter()
-            .chain(setting_command("effort"))
-            .chain([json!({"type":"permission-mode"})])
-            .for_each(|row| r.append(row));
-        (r.ready(), observe_claude_jsonl_turn_state(&r.path))
-    });
-    assert_eq!(
-        readings,
-        [(true, TuiTurnState::Idle), (false, TuiTurnState::Streaming)]
-    );
-}

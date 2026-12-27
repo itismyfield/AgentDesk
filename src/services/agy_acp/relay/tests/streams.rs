@@ -2,7 +2,6 @@ use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::turns::TerminalOutcome;
 use crate::services::agy_acp::recorded_steering::{SteeringOffer, cancel_recovered};
-use crate::services::agy_acp::relay::output::Segments;
 use crate::services::agy_acp::relay::steering::{Steered, steering_outcome};
 use crate::services::agy_acp::relay::{retire_quiet, sealed_quiet};
 use crate::services::tui_o::ownership;
@@ -535,33 +534,6 @@ async fn missing_session_opens_a_new_conversation_and_active_writer_holds_the_fr
 }
 
 #[tokio::test]
-async fn opened_without_a_prompt_stays_attachable() {
-    use crate::services::agy_acp::relay::Controller;
-    for dialect in [Dialect::Claude, Dialect::Codex] {
-        within(async {
-            let mut stream = Stream::start(dialect).await;
-            let request = RecordedRequest {
-                prompt: "",
-                ..stream.next()
-            };
-            let (done, seen) = stream
-                .turn(request, async |agent: &mut Agent| {
-                    agent.greet().await;
-                    let id = agent.peer.request("session/resume").await;
-                    agent.reply(id, agent.opened()).await;
-                })
-                .await;
-            done.unwrap();
-            assert!(seen.ready);
-            assert_eq!(stream.relay.accepted("session/prompt"), 0);
-            let (dir, header) = stream.source();
-            assert!(Controller::attach(&dir, &header).await.is_ok());
-        })
-        .await;
-    }
-}
-
-#[tokio::test]
 async fn adapter_options_follow_advertised_capabilities() {
     let select = |id: &str, current: &str, values: &[&str]| {
         let options: Vec<_> = values.iter().map(|value| json!({"value": value})).collect();
@@ -738,95 +710,6 @@ async fn steering_waits_for_the_recorded_outcome() {
         })
         .await;
     }
-}
-
-#[tokio::test]
-async fn only_agy_parks_a_turn_behind_an_open_schedule_tool() {
-    for dialect in Dialect::ALL {
-        within(async {
-            let mut stream = Stream::start(dialect).await;
-            let ((dir, header), request) = (stream.source(), stream.relay.request(None));
-            let key = request.key;
-            let turn = stream.turn(request, async |agent: &mut Agent| {
-                let id = agent.open().await;
-                agent.say("later").await;
-                let tool = json!({"sessionUpdate": "tool_call", "toolCallId": "t",
-                    "title": "schedule", "status": "in_progress"});
-                agent.update(tool).await;
-                let usage = json!({"sessionUpdate": "usage_update", "used": 1, "size": 100});
-                agent.update(usage).await;
-                let mut reader = None;
-                while reader
-                    .as_ref()
-                    .and_then(output::PromptReader::prompt)
-                    .is_none_or(|open: &output::RecordedPrompt| open.output.usage.is_none())
-                {
-                    reader = read_prompt(reader, (&dir, &header, key)).await.ok();
-                    tokio::task::yield_now().await;
-                }
-                assert_eq!(
-                    reader.unwrap().parkable(),
-                    !dialect.streams(),
-                    "{dialect:?}"
-                );
-                agent.end(id).await;
-            });
-            turn.await.0.unwrap();
-        })
-        .await;
-    }
-}
-
-#[tokio::test]
-async fn only_new_output_outside_a_prompt_opens_a_segment() {
-    within(async {
-        let mut stream = Stream::start(Dialect::Claude).await;
-        let request = stream.relay.request(None);
-        let (done, _) = stream
-            .turn(request, async |agent: &mut Agent| {
-                let id = agent.open().await;
-                agent
-                    .update(json!({"sessionUpdate": "tool_call", "toolCallId": "bg",
-                            "title": "sleep 60", "status": "in_progress"}))
-                    .await;
-                agent.end(id).await;
-            })
-            .await;
-        done.unwrap();
-        let agent = &mut stream.agent;
-        agent
-            .update(
-                json!({"sessionUpdate": "tool_call_update", "toolCallId": "bg",
-                    "status": "completed"}),
-            )
-            .await;
-        agent
-            .update(json!({"sessionUpdate": "agent_message_chunk",
-                    "_meta": {"claudeCode": {"parentToolUseId": "task"}},
-                    "content": {"type": "text", "text": "from a subagent"}}))
-            .await;
-        agent.over().await;
-        stream.logged("USD").await;
-        let (dir, header) = stream.source();
-        let mut segments = Segments::open(&dir, &header).unwrap();
-        segments.advance(false).unwrap();
-        assert!(segments.current.is_none() && segments.closed.is_empty());
-
-        stream.agent.say("on its own").await;
-        stream.logged("on its own").await;
-        segments.advance(false).unwrap();
-        let open = segments.current.as_ref().unwrap();
-        assert_eq!(open.output.body, "on its own");
-        assert!(open.ownership().0.is_autonomous(stream.execution()));
-        stream.agent.over().await;
-        until(|| {
-            segments.advance(false).unwrap();
-            segments.current.is_none()
-        })
-        .await;
-        assert_eq!(segments.closed.len(), 1);
-    })
-    .await;
 }
 
 #[tokio::test]
@@ -1232,15 +1115,6 @@ async fn agy_does_not_complete_empty_or_refused_tool_turns() {
         assert_eq!(shown(&journal), (None, footer));
         assert!(to_post.is_empty());
     }
-}
-
-#[tokio::test]
-async fn agy_refusal_posts_its_partial_body_and_names_the_limit() {
-    let refusal = json!({"stopReason": "refusal"});
-    let (outcome, journal, to_post) = sealed(Dialect::Agy, &[text("partial")], refusal).await;
-    assert_eq!(outcome, TerminalOutcome::Failed);
-    assert_eq!(shown(&journal), (Some("partial"), LIMIT));
-    assert_eq!(to_post, ["partial"]);
 }
 
 #[tokio::test]

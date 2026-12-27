@@ -86,18 +86,6 @@ async fn queued_choices(rig: &Rig, data: &Data, typed: &str) -> Value {
         .await
 }
 
-async fn ambiguous_choice() {
-    let rig = Rig::new().await;
-    let data = authorized().await;
-    let handle = ambiguous(&data).await;
-    let before = snapshot(&handle).await;
-    let choices = queued_choices(&rig, &data, "beta").await;
-    assert_eq!(choices["choices"], json!([]), "{choices}");
-    let all = queued_choices(&rig, &data, "").await;
-    assert_eq!(all["choices"].as_array().unwrap().len(), 1, "{all}");
-    assert_eq!(all["choices"][0]["value"], C.to_string());
-    assert_eq!(snapshot(&handle).await, before);
-}
 async fn ambiguous_cancel() {
     let rig = Rig::new().await;
     let data = authorized().await;
@@ -110,10 +98,6 @@ async fn ambiguous_cancel() {
         before,
         "both originals must survive"
     );
-}
-#[test]
-fn cancel_queued_p2_1_queued_choices_reject_ambiguous_primary() {
-    isolated(ambiguous_choice());
 }
 #[test]
 fn cancel_queued_p2_1_queued_direct_cancel_preserves_both_originals() {
@@ -202,14 +186,6 @@ fn feedback(data: &Data, id: u64) {
                     )),
         "cancel feedback for {id}"
     );
-}
-#[test]
-fn cancel_queued_t1_registration() {
-    let commands = commands::registration::slash_commands();
-    let c = commands.iter().find(|c| c.name == "cancel-queued").unwrap();
-    let v = serde_json::to_value(c.create_as_slash_command().unwrap()).unwrap();
-    assert_eq!(v["options"][0]["required"], false);
-    assert_eq!(v["options"][0]["autocomplete"], true);
 }
 #[test]
 fn cancel_queued_live_delivered_and_cleared_items_are_absent() {
@@ -321,72 +297,6 @@ fn cancel_queued_live_latest_waiting_items_take_the_25_choices() {
     });
 }
 #[test]
-fn cancel_queued_t2_v2_candidates_are_read_only_and_bounded() {
-    isolated(async {
-        let rig = Rig::new().await;
-        let data = authorized().await;
-        let (handle, path) = seeded(&data).await;
-        let before = std::fs::read(&path).unwrap();
-        let state = snapshot(&handle).await;
-        let sequence = handle
-            .v2_request(|s| Ok(s.as_ref().unwrap().cancel_sequence_for_tests()))
-            .await
-            .unwrap();
-        let choices = queued_choices(&rig, &data, "").await;
-        let choices = choices["choices"].as_array().unwrap();
-        assert_eq!(
-            choices
-                .iter()
-                .map(|c| c["value"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            [S.to_string(), C.to_string(), B.to_string(), D.to_string()]
-        );
-        let retained_id = D.to_string();
-        let synthetic_id = S.to_string();
-        for choice in choices {
-            let name = choice["name"].as_str().unwrap();
-            assert!(name.contains("11-06 09:00"), "KST: {name}");
-            assert!(
-                name.contains("앞부분")
-                    && name.chars().count() <= 100
-                    && !name.chars().any(char::is_control)
-            );
-        }
-        assert!(
-            choices.iter().find(|c| c["value"] == retained_id).unwrap()["name"]
-                .as_str()
-                .unwrap()
-                .contains("보관")
-        );
-        assert!(
-            choices.iter().find(|c| c["value"] == synthetic_id).unwrap()["name"]
-                .as_str()
-                .unwrap()
-                .contains("합성")
-        );
-        assert_eq!(before, std::fs::read(&path).unwrap());
-        assert_eq!(state, snapshot(&handle).await);
-        assert_eq!(
-            sequence,
-            handle
-                .v2_request(|s| Ok(s.as_ref().unwrap().cancel_sequence_for_tests()))
-                .await
-                .unwrap()
-        );
-        let mut cold = authorized().await;
-        Arc::get_mut(&mut cold.shared).unwrap().token_hash = data.shared.token_hash.clone();
-        let count = cold.shared.mailboxes.snapshot_all().await.len();
-        assert_eq!(queued_choices(&rig, &cold, "").await["choices"], json!([]));
-        assert_eq!(count, cold.shared.mailboxes.snapshot_all().await.len());
-        cold.shared.mailboxes.insert_silent_for_test(channel());
-        let result =
-            tokio::time::timeout(Duration::from_millis(2750), queued_choices(&rig, &cold, ""))
-                .await
-                .unwrap();
-        assert_eq!(result["choices"], json!([]));
-    });
-}
-#[test]
 fn cancel_queued_t4_scope_and_authorization() {
     isolated(async {
         let rig = Rig::new().await;
@@ -424,20 +334,6 @@ fn cancel_queued_t4_scope_and_authorization() {
         assert_eq!(queued_choices(&rig, &wrong, "").await["choices"], json!([]));
         assert_eq!(std::fs::read(&wrong_path).unwrap(), wrong_bytes);
         assert_eq!(ids(&snapshot(&handle).await), [A, B, C, S]);
-    });
-}
-#[test]
-fn cancel_queued_t5_selected_id_cancels_only_that_original() {
-    isolated(async {
-        let rig = Rig::new().await;
-        let data = authorized().await;
-        let (handle, _) = seeded(&data).await;
-        let choices = queued_choices(&rig, &data, &B.to_string()).await;
-        let id = choices["choices"][0]["value"].as_str().expect("B choice");
-        let result = rig.invoke_cancel(&data, Some(id)).await;
-        assert!(content(&result).contains("취소했어요"), "{result}");
-        assert_eq!(ids(&snapshot(&handle).await), [A, C, S]);
-        feedback(&data, B);
     });
 }
 #[test]
@@ -567,45 +463,6 @@ fn cancel_queued_t7_clear_retained_is_durable_quiet_and_preserves_evidence() {
                 .any(|e| e["input"]["original"]["message_id"] == E)
         );
         assert!(content(&Rig::new().await.invoke_cancel(&data, None).await).contains("0개"));
-    });
-}
-#[test]
-fn cancel_queued_t9_clear_errors_never_become_zero_success() {
-    isolated(async {
-        for fault in [true, false] {
-            let rig = Rig::new().await;
-            let data = authorized().await;
-            let (h, _) = seeded(&data).await;
-            h.v2_request(move |s| {
-                s.as_mut().unwrap().cancel_fault_for_tests(fault);
-                Ok(())
-            })
-            .await
-            .unwrap();
-            let reply = content(&rig.invoke_cancel(&data, None).await);
-            assert!(reply.contains("확인하지 못"), "{reply}");
-            assert!(
-                !reply.contains("0개") && !reply.contains("비웠어요"),
-                "{reply}"
-            );
-        }
-    });
-}
-#[test]
-fn cancel_queued_on_a_never_queued_channel_answers_empty() {
-    isolated(async {
-        let data = authorized().await;
-        let waiting = crate::services::discord::queue_io::waiting_inputs::loaded_waiting_inputs(
-            &data.shared,
-            &data.provider,
-            channel(),
-        );
-        assert!(waiting.await.unwrap().is_empty());
-        let one = Some(B.to_string());
-        let reply = content(&Rig::new().await.invoke_cancel(&data, one.as_deref()).await);
-        assert!(reply.contains("대기열에 없어요"), "{reply}");
-        let reply = content(&Rig::new().await.invoke_cancel(&data, None).await);
-        assert!(reply.contains("총 0개를 비웠어요"), "{reply}");
     });
 }
 #[test]

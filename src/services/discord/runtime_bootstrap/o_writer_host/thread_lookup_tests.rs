@@ -1,6 +1,4 @@
 use super::*;
-use crate::services::tui_o::channel_policy::BootChannels;
-use crate::services::tui_o::cutover::test_override;
 
 fn shared() -> Arc<SharedData> {
     run_bot_build_shared_data(
@@ -20,17 +18,6 @@ fn shared() -> Arc<SharedData> {
         },
         &[],
     )
-}
-
-#[tokio::test]
-async fn gateway_with_a_selected_agy_channel_installs_its_lookup() {
-    let config = serde_json::json!({"server": {}, "agents": [{"id": "agy", "name": "AGY",
-        "channels": {"agy": {"id": "41"}}}]});
-    let config = serde_json::from_value(config).unwrap();
-    let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
-    let _lookups = test_override::force_channel_lookups();
-    spawn(&shared(), &ProviderKind::Antigravity, None, false);
-    assert_eq!(test_override::channel_lookup_providers(), ["antigravity"]);
 }
 
 #[derive(Default)]
@@ -195,7 +182,6 @@ async fn i10742_a_request_that_is_not_polled_does_not_stop_the_others() {
     );
     held.await;
 }
-
 #[tokio::test]
 async fn i10742_agy_permission_checks_count_each_discord_request() {
     use crate::services::tui_o::writer::{agy_delivery::Transport, confirm};

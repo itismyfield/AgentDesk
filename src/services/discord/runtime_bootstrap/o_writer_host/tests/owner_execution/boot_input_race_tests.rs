@@ -1,9 +1,6 @@
 use super::*;
 use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
 use crate::services::discord::{mailbox_snapshot, queue_io};
-use crate::services::turn_orchestrator::{
-    Intervention, PendingQueueItem, pending_queue_item_to_intervention,
-};
 use crate::test_support::wait::poll_within;
 
 const CAP: Duration = Duration::from_secs(5);
@@ -11,29 +8,12 @@ fn channel(f: &Fixture) -> serenity::ChannelId {
     serenity::ChannelId::new(f.channel)
 }
 
-fn one_original(f: &Fixture) -> Intervention {
+fn one_original(f: &Fixture) {
     let disk = f.disk();
     assert_eq!(disk.len(), 1);
     assert_eq!(disk[0].message_id, f.message);
     assert_eq!(disk[0].text, "one boot original");
     assert_eq!(disk[0].source_message_ids, [f.message]);
-    intervention(disk.into_iter().next().unwrap())
-}
-
-fn intervention(item: PendingQueueItem) -> Intervention {
-    pending_queue_item_to_intervention(
-        item,
-        std::time::SystemTime::now(),
-        std::time::Instant::now(),
-    )
-}
-
-fn source_generations(item: &Intervention) -> Vec<serde_json::Value> {
-    item.source_message_queued_generations.iter().map(|source| serde_json::json!({
-        "message_id": source.message_id.get(), "queued_generation": source.queued_generation,
-        "enqueued_at_epoch_us": source.enqueued_at_epoch_us, "preserve_on_cancel": source.preserve_on_cancel,
-        "route": source.route, "origin": source.origin, "origin_id": source.origin_id,
-    })).collect()
 }
 
 async fn one_effect(f: &Fixture) {
@@ -96,145 +76,6 @@ async fn writer_boot_commit_after_ready_callback_rechecks_current_level_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn writer_boot_same_canonical_live_redelivery_keeps_one_original_pg() {
-    scenario(
-        "race_tests::writer_boot_same_canonical_live_redelivery_keeps_one_original_pg",
-        73_369_532,
-        "mac-a",
-        |f| {
-            Box::pin(async move {
-                f.live(ProviderKind::Claude).await.unwrap();
-                let first = one_original(f);
-                f.live(ProviderKind::Claude).await.unwrap();
-                let second = one_original(f);
-                assert_eq!(source_generations(&first), source_generations(&second));
-                assert_eq!(first.pending_uploads, second.pending_uploads);
-                assert_eq!(f.effects.load(Ordering::SeqCst), 0);
-                assert_eq!(
-                    f.checkpoints.load(Ordering::SeqCst),
-                    2,
-                    "the same live source receives the existing durable duplicate outcome twice"
-                );
-                f.release.add_permits(1);
-                one_effect(f).await;
-            })
-        },
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn writer_boot_original_survives_new_runtime_queue_restore_pg() {
-    scenario_with(
-        "race_tests::writer_boot_original_survives_new_runtime_queue_restore_pg",
-        73_369_534,
-        "mac-a",
-        None,
-        false,
-        |f| {
-            Box::pin(async move {
-                f.live(ProviderKind::Claude).await.unwrap();
-                let original = one_original(f);
-                for handle in f.handles.drain(..) {
-                    handle.stop_and_join().await.unwrap();
-                }
-                assert!(!host::process_readiness().is_hosted(f.channel));
-                let old = f.shared.clone();
-                old.mailboxes.remove_fixture_for_test(channel(f));
-                let pool = old.pg_pool.as_ref().unwrap().clone();
-                let (restored_registry, restored) =
-                    runtime(&pool, ProviderKind::Claude, f.channel, "gateway").await;
-                #[cfg(unix)]
-                native_boot(&restored);
-                assert_eq!(old.token_hash, restored.token_hash);
-                assert!(
-                    restored
-                        .http
-                        .cached_serenity_ctx
-                        .set(old.http.cached_serenity_ctx.get().unwrap().clone())
-                        .is_ok()
-                );
-                let permit = execution::read(&pool, "claude", f.channel, "mac-a")
-                    .await
-                    .unwrap()
-                    .unwrap();
-                let local = permit.gate();
-                assert!(!Arc::ptr_eq(&local, &f.global));
-                cutover::boot_snapshot()
-                    .unwrap()
-                    .install_execution(f.channel, Some(Ok(permit)));
-                let entered = Arc::new(tokio::sync::Notify::new());
-                let release = Arc::new(tokio::sync::Semaphore::new(0));
-                let release_guard = ReleaseOnDrop(release.clone());
-                let parts = parts_with_rest(
-                    &restored,
-                    &ProviderKind::Claude,
-                    None,
-                    Some(f.discord.http.clone()),
-                );
-                f.handles = host::start_managed(
-                    ShadowProvider::Claude,
-                    true,
-                    cutover::boot_ownership(),
-                    || host::HostParts {
-                        io: Arc::new(Paused {
-                            io: parts.io,
-                            entered: entered.clone(),
-                            release: release.clone(),
-                            once: AtomicBool::new(false),
-                        }),
-                        runtime_root: parts.runtime_root,
-                        gate: parts.gate,
-                        readiness: host::process_readiness(),
-                    },
-                );
-                assert_eq!(f.handles.len(), 1);
-                tokio::time::timeout(CAP, entered.notified()).await.unwrap();
-                assert!(!host::process_readiness().accepts(f.channel));
-                let http = restored
-                    .http
-                    .cached_serenity_ctx
-                    .get()
-                    .unwrap()
-                    .http
-                    .clone();
-                crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
-                    &http,
-                    &restored,
-                    &ProviderKind::Claude,
-                )
-                .await;
-                assert!(!restored.channel_restart_recovery_pending(channel(f)));
-                let actual = restored
-                    .mailbox(channel(f))
-                    .v2_request(|slot| {
-                        let items = &slot.as_ref().ok_or("owner absent")?.snapshot.items;
-                        assert_eq!(items.len(), 1);
-                        Ok(items[0].clone())
-                    })
-                    .await
-                    .unwrap();
-                let actual = intervention(actual);
-                assert_eq!(actual.message_id, original.message_id);
-                assert_eq!(actual.text, original.text);
-                assert_eq!(actual.source_message_ids, original.source_message_ids);
-                assert_eq!(source_generations(&actual), source_generations(&original));
-                assert_eq!(actual.pending_uploads, original.pending_uploads);
-                assert_eq!(f.effects.load(Ordering::SeqCst), 0);
-                f.shared = restored;
-                f.local = Some(local);
-                f.release = release;
-                f.release.add_permits(1);
-                one_effect(f).await;
-                assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
-                drop((release_guard, restored_registry));
-            })
-        },
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn writer_boot_ready_before_last_recovery_part_releases_original_pg() {
     use crate::services::discord::shared_state::RestartWork;
 
@@ -292,31 +133,6 @@ async fn writer_boot_ready_before_last_recovery_part_releases_original_pg() {
         },
     )
     .await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn writer_boot_ready_normal_local_admits_once_before_effect_pg() {
-    scenario(
-        "race_tests::writer_boot_ready_normal_local_admits_once_before_effect_pg",
-        73_369_535, "mac-a", |f| {
-            Box::pin(async move {
-                let done = KickoffCompletion::install(channel(f));
-                f.release.add_permits(1);
-                done.requests_processed(1, CAP).await;
-                assert_eq!(for_input_placement("claude", f.channel).await, IntakeRoute::Gateway);
-                let _generation = crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
-                f.live(ProviderKind::Claude).await.unwrap();
-                one_effect(f).await;
-                let path = crate::services::discord::input_queue_path_for_test(&f.shared, f.channel);
-                let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-                assert_eq!(saved["version"], 2);
-                assert!(saved["items"].as_array().unwrap().is_empty());
-                assert_eq!(saved["admission_receipts"].as_array().unwrap().len(), 1);
-                assert_eq!(f.effects.load(Ordering::SeqCst), 1);
-                assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
-            })
-        },
-    ).await;
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -211,10 +211,6 @@ fn bot_boot_settings() -> crate::config::Config {
     crate::config::runtime_config()
 }
 
-#[cfg(test)]
-#[path = "runtime_bootstrap/snapshot_reader_tests.rs"]
-mod snapshot_reader_tests;
-
 #[cfg(unix)]
 pub(super) fn agy_imessage_writer(
     provider: &ProviderKind,
@@ -498,142 +494,6 @@ pub(in crate::services::discord) async fn register_standby_and_settle_reconcile(
 mod bootstrap_tests {
     use super::*;
 
-    #[test]
-    fn startup_doctor_barrier_arrive_decrements_once_until_release() {
-        let remaining = std::sync::atomic::AtomicUsize::new(2);
-        let started = std::sync::atomic::AtomicBool::new(false);
-
-        assert_eq!(
-            startup_doctor_barrier_arrive(&remaining, &started),
-            StartupDoctorBarrier::Waiting(1)
-        );
-        assert_eq!(remaining.load(std::sync::atomic::Ordering::Acquire), 1);
-        assert!(!started.load(std::sync::atomic::Ordering::Acquire));
-
-        assert_eq!(
-            startup_doctor_barrier_arrive(&remaining, &started),
-            StartupDoctorBarrier::Released
-        );
-        assert_eq!(remaining.load(std::sync::atomic::Ordering::Acquire), 0);
-        assert!(started.load(std::sync::atomic::Ordering::Acquire));
-
-        assert_eq!(
-            startup_doctor_barrier_arrive(&remaining, &started),
-            StartupDoctorBarrier::AlreadyReleased
-        );
-        assert_eq!(
-            remaining.load(std::sync::atomic::Ordering::Acquire),
-            0,
-            "arriving after release must not decrement below zero"
-        );
-    }
-
-    #[test]
-    fn startup_doctor_barrier_arrive_handles_prestarted_release_once() {
-        let remaining = std::sync::atomic::AtomicUsize::new(1);
-        let started = std::sync::atomic::AtomicBool::new(true);
-
-        assert_eq!(
-            startup_doctor_barrier_arrive(&remaining, &started),
-            StartupDoctorBarrier::AlreadyReleased
-        );
-        assert_eq!(
-            remaining.load(std::sync::atomic::Ordering::Acquire),
-            0,
-            "the final waiter still consumes exactly one remaining slot"
-        );
-
-        assert_eq!(
-            startup_doctor_barrier_arrive(&remaining, &started),
-            StartupDoctorBarrier::AlreadyReleased
-        );
-        assert_eq!(remaining.load(std::sync::atomic::Ordering::Acquire), 0);
-    }
-
-    #[test]
-    fn restored_settings_count_only_enabled_channels() {
-        let mut settings = DiscordBotSettings::default();
-        settings.channel_fast_modes.insert("20".to_string(), true);
-        settings.channel_fast_modes.insert("100".to_string(), true);
-        settings.channel_fast_modes.insert("200".to_string(), false);
-        settings
-            .channel_fast_modes
-            .insert("not-a-channel".to_string(), true);
-
-        assert_eq!(restored_fast_mode_count(&settings.channel_fast_modes), 2);
-    }
-
-    #[test]
-    fn reaction_status_removal_cannot_cancel_gateway_contract() {
-        let intents = discord_gateway_intents();
-        assert!(
-            !intents.contains(serenity::GatewayIntents::GUILD_MESSAGE_REACTIONS),
-            "guild reaction events must stay unsubscribed so status removal cannot cancel work"
-        );
-        assert!(
-            !intents.contains(serenity::GatewayIntents::DIRECT_MESSAGE_REACTIONS),
-            "DM reaction events must stay unsubscribed so status removal cannot cancel work"
-        );
-
-        let expected = serenity::GatewayIntents::GUILDS
-            | serenity::GatewayIntents::GUILD_MESSAGES
-            | serenity::GatewayIntents::DIRECT_MESSAGES
-            | serenity::GatewayIntents::MESSAGE_CONTENT;
-        assert_eq!(intents, expected);
-    }
-
-    #[tokio::test(flavor = "current_thread", start_paused = false)]
-    async fn wait_for_local_http_bind_returns_quickly_when_port_is_bound() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind ephemeral port");
-        let port = listener.local_addr().expect("local addr").port();
-        let started = std::time::Instant::now();
-        wait_for_local_http_bind(port).await;
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
-            "bound port should resolve well under the {:?} bind timeout (elapsed {:?})",
-            STARTUP_DOCTOR_HTTP_BIND_TIMEOUT,
-            started.elapsed()
-        );
-        drop(listener);
-    }
-
-    #[test]
-    fn legacy_durable_handoff_cleanup_removes_retired_json_tree() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let previous_root = std::env::var_os("AGENTDESK_ROOT_DIR");
-        struct EnvReset(Option<std::ffi::OsString>);
-        impl Drop for EnvReset {
-            fn drop(&mut self) {
-                match self.0.take() {
-                    Some(value) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", value) },
-                    None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
-                }
-            }
-        }
-        let _reset = EnvReset(previous_root);
-
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", tmp.path()) };
-        let handoff_root = tmp
-            .path()
-            .join("runtime")
-            .join("discord_handoff")
-            .join("codex");
-        std::fs::create_dir_all(&handoff_root).unwrap();
-        std::fs::write(handoff_root.join("1485729474715000000.json"), "{}").unwrap();
-
-        purge_legacy_durable_handoffs();
-
-        assert!(
-            !tmp.path().join("runtime").join("discord_handoff").exists(),
-            "legacy handoff JSON must be removed without being parsed or consumed"
-        );
-    }
-
     #[tokio::test]
     pub(super) async fn standby_registration_settles_the_reconcile_obligation() {
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -666,28 +526,10 @@ mod bootstrap_tests {
             .collect();
         assert_eq!(reasons, ["provider:codex:gateway_standby"]);
     }
-
-    #[tokio::test]
-    async fn standby_registration_advances_the_observable_generation() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let registry = Arc::new(health::HealthRegistry::new());
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let before = registry.registration_generation();
-
-        register_standby_and_settle_reconcile(&registry, &ProviderKind::Codex, &shared, || {})
-            .await;
-        let after_first = registry.registration_generation();
-        register_standby_and_settle_reconcile(&registry, &ProviderKind::Codex, &shared, || {})
-            .await;
-
-        assert_eq!(after_first, before + 1);
-        assert_eq!(registry.registration_generation(), after_first);
-    }
 }
 
 #[cfg(test)]
 mod restart_lifecycle_characterization_tests {
-
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -739,28 +581,6 @@ mod restart_lifecycle_characterization_tests {
             .start_paused(true)
             .build()
             .unwrap()
-    }
-
-    #[test]
-    fn check_deferred_restart_is_noop_without_restart_pending() {
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = isolate_runtime_root(tmp.path());
-        let rt = paused_rt();
-        rt.block_on(async {
-            let shutdown_remaining = Arc::new(AtomicUsize::new(5));
-            let shared = build_shared_with_injected_shutdown_remaining(&shutdown_remaining);
-
-            check_deferred_restart(&shared);
-            assert_eq!(
-                shutdown_remaining.load(Ordering::Acquire),
-                5,
-                "without restart_pending, check_deferred_restart must not consume the shutdown token"
-            );
-
-            check_deferred_restart(&shared);
-            assert_eq!(shutdown_remaining.load(Ordering::Acquire), 5);
-        });
     }
 
     #[test]

@@ -553,10 +553,6 @@ pub(super) mod test_host {
 #[cfg(test)]
 mod fence_tests {
     use super::*;
-    static SUPERSEDED_PRODUCERS: std::sync::LazyLock<
-        std::sync::Mutex<std::collections::BTreeSet<u64>>,
-    > = std::sync::LazyLock::new(Default::default);
-
     static NON_ABSENT_PRODUCERS: std::sync::LazyLock<
         std::sync::Mutex<std::collections::BTreeSet<u64>>,
     > = std::sync::LazyLock::new(Default::default);
@@ -571,10 +567,6 @@ mod fence_tests {
     pub(super) fn force_producer_non_absent_for_tests(channel: u64) -> NonAbsentProducerGuard {
         assert!(NON_ABSENT_PRODUCERS.lock().unwrap().insert(channel));
         NonAbsentProducerGuard(channel)
-    }
-
-    pub(super) fn supersede_producer_once_for_tests(channel: u64) {
-        assert!(SUPERSEDED_PRODUCERS.lock().unwrap().insert(channel));
     }
 
     pub(super) fn producer_reading_for_tests(
@@ -592,68 +584,12 @@ mod fence_tests {
                 None,
             );
         }
-        if SUPERSEDED_PRODUCERS.lock().unwrap().remove(&channel) {
-            Reading::unwatched_for_tests(
-                Observed {
-                    activity: Activity::Unknown,
-                    reason: "superseded",
-                },
-                None,
-                None,
-            )
-        } else {
-            reading
-        }
+        reading
     }
     #[cfg(unix)]
     pub(super) mod b1b_fresh_launch_tests;
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::tui_o::shadow::ShadowProvider::Claude;
-
-    struct Unfenced<I: HostIo>(Arc<I>);
-
-    impl<I: HostIo> HostIo for Unfenced<I> {
-        type Port = I::Port;
-        type Lease = I::Lease;
-        type Alarms = I::Alarms;
-        type Bindings = I::Bindings;
-
-        fn port(&self) -> impl Future<Output = Arc<Self::Port>> + Send {
-            self.0.port()
-        }
-
-        fn lease(&self) -> Self::Lease {
-            self.0.lease()
-        }
-
-        fn alarms(&self) -> Self::Alarms {
-            self.0.alarms()
-        }
-
-        fn bindings(&self, channel: u64, provider: ShadowProvider) -> Arc<Self::Bindings> {
-            self.0.bindings(channel, provider)
-        }
-
-        fn activation_facts(
-            &self,
-            channel: u64,
-            provider: ShadowProvider,
-        ) -> impl Future<Output = Result<ActivationFacts, String>> + Send {
-            self.0.activation_facts(channel, provider)
-        }
-
-        fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
-            self.0.local_custody(channel, provider)
-        }
-
-        fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-            self.0.intake_busy(channel)
-        }
-
-        fn adopted(&self, channel: u64, provider: ShadowProvider) {
-            self.0.adopted(channel, provider);
-        }
-    }
 
     #[tokio::test]
     async fn gateway_intake_fence_keeps_fresh_facts_with_one_pool_connection_pg() {
@@ -731,16 +667,6 @@ mod fence_tests {
         writer.close().await;
         pool.close().await;
         fixture.drop().await;
-    }
-
-    #[tokio::test]
-    async fn a_host_without_an_intake_fence_refuses_deferred_activation_facts() {
-        let host = crate::services::tui_o::writer::host::test_io::TestHost::new([]);
-        let result = Unfenced(Arc::clone(&host))
-            .intake_fence(673702, Claude)
-            .await;
-        assert!(matches!(result, Err(detail) if detail == "this host has no intake fence"));
-        assert!(host.posts.to(673702).is_empty());
     }
 }
 

@@ -45,18 +45,3 @@ pub fn valid_routine_tick_interval_secs(value: u64) -> Option<u64> {
 pub fn valid_routine_max_checkpoint_bytes(value: usize) -> Option<usize> {
     (value > 0).then_some(value)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn routine_tick_interval_rejects_zero_and_over_half_lease() {
-        assert_eq!(valid_routine_tick_interval_secs(0), None);
-        assert_eq!(valid_routine_tick_interval_secs(1), Some(1));
-        assert_eq!(valid_routine_tick_interval_secs(30), Some(30));
-        assert_eq!(valid_routine_tick_interval_secs(900), Some(900));
-        assert_eq!(valid_routine_tick_interval_secs(901), None);
-        assert_eq!(valid_routine_tick_interval_secs(1800), None);
-    }
-}

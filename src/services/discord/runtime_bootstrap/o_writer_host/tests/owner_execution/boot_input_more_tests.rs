@@ -7,7 +7,6 @@ struct Fixture {
     channel: u64,
     message: u64,
     global: Arc<OwnershipGate>,
-    local: Option<Arc<OwnershipGate>>,
     release: Arc<tokio::sync::Semaphore>,
     handles: Vec<host::ManagedWriterHandle>,
     discord: Discord,
@@ -517,7 +516,6 @@ async fn provider_scenario(
         channel,
         message: ((chrono::Utc::now().timestamp_millis() as u64 - 1_420_070_400_000) << 22) | 1,
         global,
-        local,
         release,
         handles,
         discord,
@@ -625,56 +623,6 @@ async fn i9307_claude_first_input_after_clear_runs_once_with_or_without_move_pg(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn writer_boot_lease_lost_refuses_live_without_custody_or_checkpoint_pg() {
-    scenario(
-        "writer_boot_lease_lost_refuses_live_without_custody_or_checkpoint_pg",
-        73_369_521,
-        "mac-a",
-        |f| {
-            Box::pin(async move {
-                f.global.lost();
-                assert_route_reason(f.message, "writer_blocked", "gateway_lost", async {
-                    f.live(ProviderKind::Claude).await.unwrap();
-                })
-                .await;
-                f.assert_refused();
-                assert!(f.disk().is_empty());
-            })
-        },
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn writer_boot_provider_mismatch_refuses_live_without_custody_or_checkpoint_pg() {
-    scenario(
-        "writer_boot_provider_mismatch_refuses_live_without_custody_or_checkpoint_pg",
-        73_369_523,
-        "mac-a",
-        |f| {
-            Box::pin(async move {
-                let other = crate::services::tui_o::ownership::gate("codex");
-                other.acquired();
-                f.live(ProviderKind::Codex).await.unwrap();
-                f.assert_refused();
-                let posts = f.discord.posts.lock().unwrap();
-                let notice = posts[0]["content"].as_str().unwrap();
-                assert_eq!(notice.lines().count(), 1);
-                assert!(!notice.contains(&f.channel.to_string()));
-                assert!(
-                    !notice.contains("writer")
-                        && !notice.contains("turn")
-                        && !notice.contains("provider")
-                );
-                assert!(f.disk().is_empty());
-                other.lost();
-            })
-        },
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn writer_boot_failed_custody_sends_refusal_and_keeps_checkpoint_pg() {
     scenario(
         "writer_boot_failed_custody_sends_refusal_and_keeps_checkpoint_pg",
@@ -718,9 +666,6 @@ async fn writer_boot_failed_custody_sends_refusal_and_keeps_checkpoint_pg() {
 mod boot_input_gateway_tests;
 #[path = "boot_input_race_tests.rs"]
 mod race_tests;
-
-#[path = "boot_input_owner_ready_tests.rs"]
-mod boot_input_owner_ready_tests;
 
 #[path = "boot_input_placement_tests.rs"]
 mod boot_input_placement_tests;

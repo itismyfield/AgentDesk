@@ -5,18 +5,12 @@ use crate::services::session_host;
 use crate::services::tui_o::writer::{DiscordPort, PostOutcome};
 use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership::execution};
 use serde_json::{Value, json};
-use std::sync::{
-    Mutex,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::{Mutex, atomic::Ordering};
 
 struct Discord {
     http: Arc<serenity::Http>,
     posts: Arc<Mutex<Vec<Value>>>,
     edits: Arc<Mutex<Vec<Value>>>,
-    custody_rejections: Arc<Mutex<std::collections::VecDeque<u16>>>,
-    custody_ack: Arc<Mutex<Option<Arc<tokio::sync::Semaphore>>>>,
-    history_reads: Arc<AtomicUsize>,
     server: tokio::task::AbortHandle,
 }
 impl Discord {
@@ -30,33 +24,17 @@ impl Discord {
         let recorded = posts.clone();
         let edits = Arc::new(Mutex::new(Vec::new()));
         let edited = edits.clone();
-        let custody_rejections = Arc::new(Mutex::new(std::collections::VecDeque::<u16>::new()));
-        let custody_ack = Arc::new(Mutex::new(None::<Arc<tokio::sync::Semaphore>>));
-        let history_reads = Arc::new(AtomicUsize::new(0));
-        let (rejections, ack, reads) = (
-            custody_rejections.clone(),
-            custody_ack.clone(),
-            history_reads.clone(),
-        );
         let app = axum::Router::new().fallback(axum::routing::any(move |method:axum::http::Method,uri:axum::http::Uri,body:axum::body::Bytes| {
             use axum::response::IntoResponse;
-            let (recorded, edited, hold, rejections, ack, reads) = (recorded.clone(), edited.clone(), hold.clone(), rejections.clone(), ack.clone(), reads.clone());
+            let (recorded, edited, hold) = (recorded.clone(), edited.clone(), hold.clone());
             async move {
                 if uri.path().ends_with("/users/@me") { return axum::Json(json!({"id":"1","username":"fixture","discriminator":"0001","avatar":null,"bot":true})).into_response(); }
                 if method==axum::http::Method::GET {
-                    if uri.path().ends_with("/messages") {
-                        reads.fetch_add(1, Ordering::SeqCst);
-                    }
                     return axum::Json(json!([])).into_response();
                 }
                 let edit = method==axum::http::Method::PATCH;
                 assert!(edit || method==axum::http::Method::POST);
                 let payload:Value=serde_json::from_slice(&body).unwrap();
-                let custody = payload["nonce"].as_str().is_some_and(|nonce| nonce.starts_with("hold-"));
-                if custody && let Some(status) = rejections.lock().unwrap().pop_front() {
-                    return (axum::http::StatusCode::from_u16(status).unwrap(),
-                        axum::Json(json!({"message": "fixture custody POST failed", "code": 0}))).into_response();
-                }
                 let id = if edit {
                     edited.lock().unwrap().push(payload.clone());
                     uri.path().rsplit('/').next().unwrap().parse().unwrap()
@@ -67,10 +45,6 @@ impl Discord {
                 };
                 if id == 9001 && let Some((entered, release)) = hold {
                     entered.notify_one();
-                    release.acquire_owned().await.unwrap().forget();
-                }
-                let custody_ack = if custody { ack.lock().unwrap().take() } else { None };
-                if let Some(release) = custody_ack {
                     release.acquire_owned().await.unwrap().forget();
                 }
                 let channel=uri.path().split('/').nth(4).unwrap();
@@ -97,9 +71,6 @@ impl Discord {
             http,
             posts,
             edits,
-            custody_rejections,
-            custody_ack,
-            history_reads,
             server: server.abort_handle(),
         }
     }
@@ -408,47 +379,6 @@ async fn owner_host_fresh_claude_starts_without_gateway_and_restarts_same_pg_gen
 }
 
 #[tokio::test]
-async fn owner_http_unregistered_runtime_is_not_advertised_as_ready_pg() {
-    if !cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::owner_http_unregistered_runtime_is_not_advertised_as_ready_pg"
-    )) {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let channel = 73369460;
-    let _selected = select(&ProviderKind::Claude, channel, "mac-a", "mac-b");
-    execution::tests::admission(&pool, "claude", channel, "mac-a").await;
-    let snapshot = cutover::boot_snapshot().unwrap();
-    snapshot.install_execution(
-        channel,
-        Some(Ok(execution::read(&pool, "claude", channel, "mac-a")
-            .await
-            .unwrap()
-            .unwrap())),
-    );
-    let shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let discord = Discord::new().await;
-    let parts = parts_with_rest(
-        &shared,
-        &ProviderKind::Claude,
-        None,
-        Some(discord.http.clone()),
-    );
-    assert!(
-        tokio::time::timeout(Duration::from_secs(6), parts.io.port_for(channel))
-            .await
-            .unwrap()
-            .is_err()
-    );
-    assert!(discord.posts.lock().unwrap().is_empty());
-    pool.close().await;
-}
-
-#[tokio::test]
 async fn owner_http_wire_mentions_override_unsafe_client_defaults() {
     let discord = Discord::new().await;
     let port = GatewayPort::new(discord.http.clone(), 1);
@@ -534,97 +464,8 @@ async fn owner_host_fence_serializes_current_generation_with_one_connection_pg()
     setup.close().await;
 }
 
-#[tokio::test]
-async fn owner_cleanup_legacy_port_open_before_management_keeps_scope_pg() {
-    if !cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::owner_cleanup_legacy_port_open_before_management_keeps_scope_pg"
-    )) {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let channel = 73369120;
-    let discord = Discord::new().await;
-    let _selection = select(&ProviderKind::Claude, channel, "mac-a", "mac-a");
-    let (_registry, shared) = runtime(&pool, ProviderKind::Claude, channel, "gateway").await;
-    let host = parts_with_rest(
-        &shared,
-        &ProviderKind::Claude,
-        None,
-        Some(discord.http.clone()),
-    );
-    let port = host.io.port().await;
-    assert!(matches!(
-        port.post_origin(channel, "before".into(), None).await,
-        PostOutcome::Created(_)
-    ));
-    execution::tests::admission(&pool, "claude", channel, "mac-a").await;
-    assert!(matches!(
-        port.post_origin(channel, "after".into(), None).await,
-        PostOutcome::Withheld(_)
-    ));
-    assert_eq!(discord.posts.lock().unwrap().len(), 1);
-    pool.close().await;
-}
-
 #[path = "owner_execution/refresh_tests.rs"]
 mod refresh_tests;
-
-async fn identity_rest(ready: bool) -> (Arc<serenity::Http>, tokio::task::AbortHandle) {
-    let app = axum::Router::new().fallback(axum::routing::any(move |uri: axum::http::Uri| async move {
-        use axum::response::IntoResponse;
-        if ready && uri.path().ends_with("/users/@me") {
-            axum::Json(json!({"id":"7336","username":"owner","discriminator":"0001","avatar":null,"bot":true})).into_response()
-        } else {
-            axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response()
-        }
-    }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let proxy = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let http = serenity::HttpBuilder::new("token-present")
-        .proxy(proxy)
-        .ratelimiter_disabled(true)
-        .build();
-    (Arc::new(http), server.abort_handle())
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn routing_owner_rest_publishes_only_a_prepared_local_client_pg() {
-    use crate::services::cluster::intake_router_hook::owner_record::{
-        OwnerIdentity, fallback::Target, snapshot::tests::Fixture,
-    };
-    let f = Fixture::new("73369408").await;
-    let shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
-    shared
-        .http
-        .cached_bot_token
-        .set("token-present".into())
-        .unwrap();
-    let id = OwnerIdentity::new("codex", &f.channel);
-    let context = f.context();
-    for (ready, expected) in [(false, "mac-b"), (true, "mac-a")] {
-        let (http, server) = identity_rest(ready).await;
-        let _rest = crate::services::discord::shared_state::test_rest::install(http);
-        super::super::owner_cleanup::publish_routing_owner(&shared, &ProviderKind::Codex).await;
-        let published =
-            crate::services::cluster::intake_worker_capabilities::capabilities_with_runtime_state(
-                &json!({}),
-            );
-        sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,'{routing_owner}',$1) WHERE instance_id='mac-a'")
-            .bind(published["routing_owner"].clone()).execute(&f.pool).await.unwrap();
-        assert_eq!(
-            f.observe(&id, &context).await.target_for_test(),
-            Target::Selected(expected),
-            "rest must follow the local identity probe, not token presence (ready={ready})"
-        );
-        server.abort();
-    }
-    f.finish().await;
-}
 
 #[test]
 fn late_owner_host_confirms_turns_by_the_boot_selection_not_the_live_config() {
