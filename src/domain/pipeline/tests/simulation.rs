@@ -550,7 +550,7 @@ fn video_judges_after_the_merge_can_blame_one_scene() {
     every_order(
         "youtube_video",
         |flow, id| nth(flow, id, "compose_check", 1).then(|| flow.bad(id, "voice", &["s03"])),
-        "voice[s03] 2, voice[s01] 1, clip[s03] 2, clip[s01] 1, compose 2",
+        "voice[s03] 2, voice[s01] 1, clip[s03] 1, clip[s01] 1, compose 2",
     );
     every_order(
         "youtube_video",
@@ -662,7 +662,7 @@ fn a_person_sends_only_the_second_scene_back_from_the_final_approval() {
 }
 
 #[test]
-fn a_voice_longer_than_its_scene_rewrites_that_scene_before_any_clip_of_it() {
+fn a_voice_longer_than_its_scene_redoes_only_that_scene() {
     every_order(
         "youtube_video",
         |flow, id| {
@@ -671,7 +671,7 @@ fn a_voice_longer_than_its_scene_rewrites_that_scene_before_any_clip_of_it() {
                 flow.bad(id, "overrun", &[])
             })
         },
-        "storyboard 2, look_sheet 1, voice[s02] 2, voice[s01] 1, clip[s02] 1, clip[s01] 1, compose 1",
+        "storyboard 2, look_sheet 1, voice[s02] 2, voice[s01] 1, clip[s02] 1-2, clip[s01] 1, compose 1",
     );
 }
 

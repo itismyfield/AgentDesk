@@ -11,7 +11,11 @@ fn ready_to_review(load: Load) -> Flow {
     flow
 }
 
-fn until(mut flow: Flow, place: &str) -> Flow {
+fn until(flow: Flow, place: &str) -> Flow {
+    until_holding(flow, place, "")
+}
+
+fn until_holding(mut flow: Flow, place: &str, held: &str) -> Flow {
     for _ in 0..500 {
         flow.plan();
         let (stage, key) = split(place);
@@ -25,7 +29,7 @@ fn until(mut flow: Flow, place: &str) -> Flow {
         let open = flow.open();
         let id = open
             .into_iter()
-            .find(|id| !flow.run(*id).at(stage, key))
+            .find(|id| !flow.run(*id).at(stage, key) && flow.run(*id).stage_id != held)
             .unwrap();
         if flow.run(id).executor == Executor::Decision {
             let options = flow.run(id).input.ask.clone().unwrap().options;
@@ -190,6 +194,21 @@ fn the_same_result_after_an_appeal_is_rejected_without_rejudging() {
     flow.miss("compose_check", "clip", &["s01"]);
     flow.choose("compose", "retry");
     resubmit(&mut flow, "compose", "compose_check", "이 단계만 다시");
+}
+
+#[test]
+fn a_clip_starts_beside_its_voice_and_survives_its_failure() {
+    let mut flow = until_holding(Flow::new("youtube_video", 0), "clip[s01]", "voice");
+    let clip = flow.only("clip[s01]");
+    flow.pass("voice[s01]");
+    flow.miss("voice_check[s01]", "default", &[]);
+    assert!(flow.run(clip).open());
+    let mut flow = until_holding(flow, "clip_review[s03]", "voice");
+    flow.pass("clip_review[s03]");
+    assert_eq!(flow.works("compose"), 0);
+    assert_eq!(flow.drive(|_, _| None), ItemStatus::Done);
+    let works = ["clip[s01]", "voice[s01]", "voice[s02]", "compose"].map(|by| flow.works(by));
+    assert_eq!(works, [1, 2, 1, 1], "{:#?}", flow.trace());
 }
 
 #[test]
