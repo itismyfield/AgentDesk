@@ -520,16 +520,21 @@ impl<B: BindingEvents> Sources<B> {
         let key = source_key(&new);
         let cursor = writer.store().cursor(&new).cloned();
         if cursor.is_none() && !self.rotation.links.contains_key(&key) {
+            use crate::services::session_host::terminal_choice::handed_over_at;
             let store = writer.store();
-            let parent = parent_hint.filter(|parent| {
-                !matches!(cause, BindingCause::Clear | BindingCause::Startup)
-                    && **parent != new
-                    && store.cursor(parent).is_some()
-            });
             let log = self.bindings.binding_events_since(self.channel, 0);
             let attached = |source: &SourceId| store.cursor(source).is_some();
             let unread = past_bind::unread_before(log.as_deref().ok(), event.seq, &new, attached);
-            let boundary = past_bind::first_boundary(cause, parent.is_some(), unread);
+            let handed_over = (!unread)
+                .then(|| handed_over_at(self.channel, &new.session_id, &new.path, 0))
+                .flatten();
+            let parent = parent_hint.filter(|parent| {
+                handed_over.is_none()
+                    && !matches!(cause, BindingCause::Clear | BindingCause::Startup)
+                    && **parent != new
+                    && store.cursor(parent).is_some()
+            });
+            let boundary = past_bind::first_boundary(cause, parent.is_some(), unread, handed_over);
             #[cfg(unix)]
             let boundary = if cause == BindingCause::Unknown
                 && parent.is_none()
@@ -550,6 +555,7 @@ impl<B: BindingEvents> Sources<B> {
                 committed_at: event.committed_at,
                 hot_candidate: (self.provider == ShadowProvider::Claude
                     && cause == BindingCause::Unknown
+                    && handed_over.is_none()
                     && !unread
                     && parent.is_none()
                     && event.channel_id == self.channel
