@@ -11,7 +11,6 @@ enum_labels!(
         Env => "env",
         File => "file",
         ProbeError => "probe_error",
-        ApprovalSnapshot => "approval_snapshot_unavailable",
     }
     pub fn as_str(self) -> &'static str
 );
@@ -66,11 +65,6 @@ pub(crate) fn stop_file_path() -> Option<PathBuf> {
 static PROCESS: OnceLock<Admission> = OnceLock::new();
 
 pub fn check() -> Result<(), StopCause> {
-    if crate::config::session_hosts::with_boot_migration(|metadata| {
-        metadata.is_some_and(|metadata| metadata.admission_stopped())
-    }) {
-        return Err(StopCause::ApprovalSnapshot);
-    }
     #[cfg(any(test, feature = "test-support"))]
     if let Some(forced) = FORCED.with(|forced| forced.borrow().clone()) {
         return forced.check();
