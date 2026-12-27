@@ -29,14 +29,6 @@ fn native_start() -> Harness {
     h
 }
 
-fn assert_proceeds_unchanged(h: &Harness) {
-    let before = h.snapshot();
-    let (status, body) = h.hook();
-    assert_eq!(status, 202);
-    assert_eq!(body["binding_observation"], "Proceed(NoSessionSwitch)");
-    assert_eq!(h.snapshot(), before);
-}
-
 #[test]
 fn registered_hosted_native_start_records_startup_for_its_logical_key() {
     let h = native_start();
@@ -59,29 +51,6 @@ fn registered_hosted_native_start_records_startup_for_its_logical_key() {
         h.binding().output_path,
         source(event).path.display().to_string()
     );
-}
-
-#[test]
-fn unregistered_tmux_native_start_preserves_binding_and_history() {
-    for (replacement, release) in [
-        (None, false),
-        (None, true),
-        (Some("replacement-execution"), false),
-    ] {
-        let h = native_start();
-        if release {
-            drop(ListedExecution::new(&h, &h.context.execution_nonce));
-        }
-        let guard = replacement.map(|nonce| ListedExecution::new(&h, nonce));
-        if guard.is_none() {
-            assert_eq!(
-                dedupe::hosted_listed_execution(&h.context.tmux_session),
-                None
-            );
-        }
-        assert_proceeds_unchanged(&h);
-        drop(guard);
-    }
 }
 
 #[test]

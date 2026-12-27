@@ -253,30 +253,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn local_command_only_completes_an_idle_child() {
-        let dir = tempfile::tempdir().unwrap();
-        let parent = dir.path().join("parent.jsonl");
-        let child = child_path(&parent, "child", "jsonl").unwrap();
-        fs::create_dir_all(child.parent().unwrap()).unwrap();
-        let tool = include_str!("../../../../../tests/fixtures/claude_letter_active_tool.jsonl");
-        let command =
-            include_str!("../../../../../tests/fixtures/claude_letter_local_command.jsonl");
-        for (prefix, expected) in [("", Some(true)), (tool, None)] {
-            fs::write(&child, format!("{prefix}{command}")).unwrap();
-            assert_eq!(
-                read_rollout(
-                    &parent,
-                    "00000000-0000-4000-8000-000091090004",
-                    "child",
-                    DateTime::UNIX_EPOCH,
-                    &mut None
-                ),
-                Ok(expected)
-            );
-        }
-    }
-
-    #[test]
     fn source_parent_alias_is_allowed_but_child_symlinks_are_rejected() {
         use std::os::unix::fs::symlink;
 

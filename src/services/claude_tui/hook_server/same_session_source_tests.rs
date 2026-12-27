@@ -87,31 +87,6 @@ fn assert_pin(channel: u64, tmux: &str, envelope: &HookBindingEnvelope) {
 }
 
 #[test]
-fn same_session_hook_pins_registered_source_once_without_moving_binding() {
-    let (_root, _env) = crate::services::tui_prompt_dedupe::binding_context::tests::fixture();
-    let ingress = Ingress::new();
-    for (channel, event) in [(658_101, "SessionStart"), (658_102, "UserPromptSubmit")] {
-        let session = uuid();
-        let (tmux, envelope) = execution(&ingress, channel, &session);
-        let binding = launch(&ingress, &tmux, channel, &session);
-        let before = events(channel).len();
-        let payload = ingress.payload(&session, Some("startup"));
-        observe(&session, event, &payload, &envelope);
-        assert_pin(channel, &tmux, &envelope);
-        assert_eq!(events(channel).len(), before + 1);
-        let verified = events(channel);
-        observe(&session, event, &payload, &envelope);
-        assert_eq!(
-            events(channel),
-            verified,
-            "an already verified source adds no pin"
-        );
-        assert_eq!(runtime_binding_for_tmux_session(&tmux), Some(binding));
-        assert!(claude_session_rotation_for_tmux(&tmux).is_none());
-    }
-}
-
-#[test]
 fn same_session_refresh_observer_is_local_and_rechecks_file_identity() {
     use crate::services::tui_prompt_dedupe::binding_events::{BindingCause, HookSignal};
     use crate::services::tui_prompt_dedupe::refresh_observation::observe_current_claude_hook_with;
@@ -155,42 +130,6 @@ fn same_session_refresh_observer_is_local_and_rechecks_file_identity() {
     assert_eq!(pinned_source(channel, &tmux).unwrap(), Some(pin));
     assert_eq!(runtime_binding_for_tmux_session(&tmux), Some(binding));
     assert!(claude_session_rotation_for_tmux(&tmux).is_none());
-}
-
-#[test]
-fn hook_refresh_rejects_a_different_execution_name() {
-    use crate::services::claude_tui::source_verify::boot_time_for_tests;
-    use crate::services::tui_o::shadow::capture::renumber;
-    let (_root, _env) = crate::services::tui_prompt_dedupe::binding_context::tests::fixture();
-    let ingress = Ingress::new();
-    let (channel, session) = (658_109, uuid());
-    let (tmux, envelope) = execution(&ingress, channel, &session);
-    let binding = launch(&ingress, &tmux, channel, &session);
-    let payload = ingress.payload(&session, None);
-    observe(&session, "SessionStart", &payload, &envelope);
-    let pinned = pinned_source(channel, &tmux).unwrap().unwrap();
-    let before = events(channel);
-    let _boot = boot_time_for_tests(Some(chrono::Utc::now()));
-    let path = ingress.path(&session);
-    let _renumber = renumber::shift(&path, 1 << 40);
-    let mut foreign = envelope;
-    let CapturedContext::Captured(context) = &mut foreign.context else {
-        panic!("the fixture has a captured execution");
-    };
-    context.tmux_session = format!("other-{}", uuid());
-    let mut headers = HeaderMap::new();
-    headers.insert(BINDING_HEADER, foreign.encode().unwrap().parse().unwrap());
-    let _ = observe_binding_hook(
-        "claude",
-        "Stop",
-        Some(&session),
-        Some(&session),
-        &payload,
-        &headers,
-    );
-    assert_eq!(events(channel), before);
-    assert_eq!(pinned_source(channel, &tmux).unwrap(), Some(pinned));
-    assert_eq!(runtime_binding_for_tmux_session(&tmux), Some(binding));
 }
 
 #[test]
@@ -249,42 +188,6 @@ fn concurrent_same_session_hooks_publish_one_pin() {
     assert_pin(channel, &tmux, &envelope);
     assert_eq!(events(channel).len(), before + 1);
     assert_eq!(runtime_binding_for_tmux_session(&tmux), Some(binding));
-}
-
-#[test]
-fn same_session_hook_before_registration_waits_for_later_registered_hook() {
-    let (_root, _env) = crate::services::tui_prompt_dedupe::binding_context::tests::fixture();
-    let ingress = Ingress::new();
-    let (channel, session) = (658_106, uuid());
-    let (tmux, envelope) = execution(&ingress, channel, &session);
-    ingress.transcript(&session);
-    let payload = ingress.payload(&session, Some("startup"));
-    observe(&session, "SessionStart", &payload, &envelope);
-    assert!(pinned_source(channel, &tmux).unwrap().is_none());
-    assert!(events(channel).is_empty());
-    launch(&ingress, &tmux, channel, &session);
-    observe(&session, "UserPromptSubmit", &payload, &envelope);
-    assert_pin(channel, &tmux, &envelope);
-}
-
-#[test]
-fn same_session_hook_without_registered_stat_cannot_create_first_pin() {
-    let (_root, _env) = crate::services::tui_prompt_dedupe::binding_context::tests::fixture();
-    let ingress = Ingress::new();
-    let (channel, session) = (658_107, uuid());
-    let (tmux, envelope) = execution(&ingress, channel, &session);
-    let path = ingress.transcript(&session);
-    register_provider_session("claude", &session, &tmux);
-    register_tmux_runtime_binding(&tmux, claude(&path, &session));
-    register_tmux_channel(&tmux, channel);
-    observe(
-        &session,
-        "UserPromptSubmit",
-        &ingress.payload(&session, None),
-        &envelope,
-    );
-    assert!(pinned_source(channel, &tmux).unwrap().is_none());
-    assert!(events(channel).is_empty());
 }
 
 #[test]

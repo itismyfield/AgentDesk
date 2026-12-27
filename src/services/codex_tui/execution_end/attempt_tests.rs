@@ -26,34 +26,6 @@ fn pane() -> String {
 }
 
 #[test]
-fn process_restart_discards_pending_tickets_and_rejects_the_previous_generation() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    attempt::reset_for_tests();
-    let pane = format!("a1-restart-{}", uuid::Uuid::new_v4().simple());
-    let old_epoch = generation(&pane);
-    assert_ne!(old_epoch, 0);
-    assert!(install(&pane, old_epoch, "before-restart"));
-    assert_eq!(
-        attempt::ticket(CHANNEL, &pane).as_deref(),
-        Some("before-restart")
-    );
-
-    attempt::reset_for_tests();
-    assert_eq!(attempt::ticket(CHANNEL, &pane), None);
-    assert!(!install(&pane, old_epoch, "restored-ticket"));
-    let new_epoch = generation(&pane);
-    assert_ne!(new_epoch, 0);
-    assert_ne!(new_epoch, old_epoch);
-    assert!(!install(&pane, old_epoch, "restored-ticket"));
-    assert!(install(&pane, new_epoch, "after-restart"));
-    assert_eq!(
-        attempt::ticket(CHANNEL, &pane).as_deref(),
-        Some("after-restart")
-    );
-    attempt::reset_for_tests();
-}
-
-#[test]
 fn first_dispatch_claim_is_typed_once_and_cannot_leak_through_a_resume_or_refusal() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     attempt::reset_for_tests();

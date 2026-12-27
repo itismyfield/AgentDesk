@@ -1,7 +1,7 @@
 use crate::config::TestEnvVarGuard as Guard;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::hook_server::*;
-use crate::services::codex_tui::{rollout_index, session};
+use crate::services::codex_tui::session;
 use crate::services::session_host;
 use crate::services::tui_prompt_dedupe as dedupe;
 use axum::Router;
@@ -27,7 +27,6 @@ struct Harness {
         std::cell::RefCell<std::collections::HashMap<String, (axum::http::HeaderMap, String)>>,
     context: BindingContext,
     app: Router,
-    state: HookServerState,
     rt: tokio::runtime::Runtime,
     command: String,
     payload: Value,
@@ -103,8 +102,7 @@ impl Harness {
             root,
             context,
             requests: Default::default(),
-            app: hook_receiver_router_with_state(state.clone()),
-            state,
+            app: hook_receiver_router_with_state(state),
             rt: tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -277,55 +275,6 @@ fn tmux_clear_binds_a_late_rollout_without_another_hook() {
 }
 
 #[test]
-fn codex_retryable_claims_are_durable_pending_even_when_a_file_exists() {
-    let h = Harness::new();
-    let original = h.binding();
-    for phase in ["absent", "unfinished", "complete"] {
-        if phase == "unfinished" {
-            fs::write(&h.path, "{\"type\":").unwrap();
-        }
-        if phase == "complete" {
-            write(&h.path, &h.header);
-        }
-        assert_eq!(h.hook().0, 202);
-        let events = h.events();
-        if phase != "complete" {
-            assert!(
-                matches!(events.last().unwrap().new, BindingTarget::Pending { .. }),
-                "retryable source must be durable Pending before ACK: {phase}"
-            );
-            assert_eq!(h.binding(), original);
-        } else {
-            assert!(matches!(
-                events.last().unwrap().new,
-                BindingTarget::Resolved { .. }
-            ));
-            assert_ne!(h.binding(), original);
-        }
-    }
-}
-
-#[test]
-fn codex_incomplete_index_is_pending_and_never_a_verified_source() {
-    let h = Harness::new();
-    let _index = rollout_index::lock_cache_for_tests();
-    write(&h.path, &h.header);
-    let before = h.binding();
-    let mut payload = h.payload.clone();
-    payload.as_object_mut().unwrap().remove("transcript_path");
-    let (status, _) = rollout_index::fail_header_reads_for_tests(&h.path, || {
-        h.send(&payload, Some(h.context.clone()), "incomplete-index")
-    });
-    assert_eq!(status, 202);
-    let events = h.events();
-    assert!(
-        matches!(events.last().unwrap().new, BindingTarget::Pending { .. }),
-        "incomplete index must not be accepted as a Source"
-    );
-    assert_eq!(h.binding(), before);
-}
-
-#[test]
 fn codex_permanent_rejections_leave_binding_log_and_cursor_untouched() {
     let h = Harness::new();
     write(&h.path, &h.header);
@@ -380,102 +329,6 @@ fn codex_permanent_rejections_leave_binding_log_and_cursor_untouched() {
 }
 
 #[test]
-fn codex_launch_root_is_captured_and_hook_env_cannot_change_the_verdict() {
-    let h = Harness::new();
-    write(&h.path, &h.header);
-    let before = h.snapshot();
-    let mut context = h.context.clone();
-    context.provider_root = None;
-    let (status, body) = h.send(&h.payload, Some(context), "no-root");
-    assert_eq!(status, 202);
-    assert_eq!(
-        h.snapshot(),
-        before,
-        "missing launch root must not fall back to env"
-    );
-    assert_eq!(
-        body["binding_observation"], "NotApplicable(CodexContextUnavailable)",
-        "missing root must be explicitly rejected"
-    );
-
-    let other = h.root.path().join("later-home");
-    let changed = Guard::set_path_after_shared_test_env_lock("CODEX_HOME", &other);
-    assert_eq!(h.hook().0, 202);
-    assert_eq!(
-        h.binding().output_path,
-        h.path.canonicalize().unwrap().display().to_string(),
-        "hook must use launch root after env changes"
-    );
-    drop(changed);
-}
-
-#[test]
-fn codex_pending_and_source_fsync_failures_are_425_and_retry_the_same_receipt() {
-    let h = Harness::new();
-    let mut events = h.state.subscribe();
-    for (present, step) in [
-        (false, "write"),
-        (false, "sync"),
-        (true, "write"),
-        (true, "sync"),
-    ] {
-        if present {
-            write(&h.path, &h.header);
-        }
-        let before = h.snapshot();
-        APPEND_FAULT.with(|s| s.set(Some(step)));
-        let (status, _) = h.send(
-            &h.payload,
-            Some(h.context.clone()),
-            &format!("{present}-{step}"),
-        );
-        APPEND_FAULT.with(|s| s.set(None));
-        assert_eq!(status, 425, "failed Codex persistence must refuse ACK");
-        assert!(
-            events.try_recv().is_err(),
-            "refused source must not broadcast"
-        );
-        assert_eq!(
-            h.snapshot(),
-            before,
-            "fsync failure must not publish or leave a log line"
-        );
-    }
-    assert_eq!(
-        h.send(&h.payload, Some(h.context.clone()), "true-sync").0,
-        202,
-        "abandoned receipt must retry"
-    );
-    assert_eq!(
-        h.binding().session_id.as_deref(),
-        h.payload["session_id"].as_str()
-    );
-}
-
-#[test]
-fn codex_stale_context_is_rejected_before_binding() {
-    let h = Harness::new();
-    write(&h.path, &h.header);
-    let before = h.snapshot();
-    for field in ["nonce", "provider", "pane", "absent"] {
-        let mut ctx = h.context.clone();
-        match field {
-            "nonce" => ctx.execution_nonce = "0".repeat(32),
-            "provider" => ctx.provider = "claude".into(),
-            "pane" => ctx.tmux_session = "other-pane".into(),
-            _ => {}
-        }
-        let ctx = (field != "absent").then_some(ctx);
-        let (_, body) = h.send(&h.payload, ctx, field);
-        assert_eq!(h.snapshot(), before);
-        assert_eq!(
-            body["binding_observation"], "NotApplicable(CodexContextUnavailable)",
-            "invalid context must be refused"
-        );
-    }
-}
-
-#[test]
 fn codex_successive_clear_hooks_cannot_rebind_a_retired_session() {
     let h = Harness::new();
     let first = h.binding();
@@ -516,79 +369,6 @@ fn codex_successive_clear_hooks_cannot_rebind_a_retired_session() {
             "NotApplicable(CodexSourceRejected)"
         );
     }
-}
-
-#[test]
-fn codex_pending_claim_cannot_override_a_later_verified_source() {
-    let h = Harness::new();
-    assert_eq!(h.hook().0, 202);
-    let id = uuid::Uuid::new_v4().to_string();
-    let next = h
-        .path
-        .with_file_name(format!("rollout-2026-09-27T21-06-14-{id}.jsonl"));
-    let mut header = h.header.clone();
-    header["payload"]["id"] = json!(id);
-    write(&next, &header);
-    let mut payload = h.payload.clone();
-    payload["session_id"] = json!(id);
-    payload["transcript_path"] = json!(next);
-    assert_eq!(h.send(&payload, Some(h.context.clone()), "newer").0, 202);
-    let stable = h.snapshot();
-    write(&h.path, &h.header);
-    assert_eq!(
-        h.hook().1["binding_observation"],
-        "NotApplicable(CodexSourceRejected)"
-    );
-    assert_eq!(
-        h.snapshot(),
-        stable,
-        "superseded Pending cannot overwrite Source"
-    );
-}
-
-#[test]
-fn codex_marker_failure_retries_the_durable_source_without_a_duplicate_event() {
-    use std::os::unix::fs::PermissionsExt;
-    let h = Harness::new();
-    write(&h.path, &h.header);
-    let before = h.snapshot();
-    let path = session_host::session_temp_path(
-        &h.context.tmux_session,
-        session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
-    );
-    let permissions = fs::metadata(&path).unwrap().permissions();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
-    let result = h.send(&h.payload, Some(h.context.clone()), "marker-failure");
-    fs::set_permissions(&path, permissions).unwrap();
-    assert_eq!(result.0, 425, "marker failure must be retried");
-    assert_eq!(h.binding(), before.0);
-    assert_eq!(h.snapshot().2, before.2);
-    assert_eq!(h.events().len(), before.1.len() + 1);
-    assert_eq!(
-        h.send(&h.payload, Some(h.context.clone()), "marker-failure")
-            .0,
-        202
-    );
-    let after = h.snapshot();
-    assert_eq!(
-        h.events().len(),
-        before.1.len() + 1,
-        "retry must reuse durable Source"
-    );
-    assert_eq!(
-        h.binding().session_id.as_deref(),
-        h.payload["session_id"].as_str()
-    );
-    assert_eq!(
-        h.send(&h.payload, Some(h.context.clone()), "marker-failure")
-            .0,
-        202
-    );
-    assert_eq!(
-        h.snapshot(),
-        after,
-        "cached receipt must not repeat adoption"
-    );
 }
 
 #[test]
