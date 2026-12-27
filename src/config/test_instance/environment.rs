@@ -625,7 +625,7 @@ impl LoginRelay {
         let Some(snapshot) = snapshot else {
             return command;
         };
-        if config.endpoint != snapshot.api || config.provider != provider {
+        if endpoint != snapshot.api || configured_provider != provider {
             return "/usr/bin/false".into();
         }
         let mut prefix = prefix.to_owned();
