@@ -281,7 +281,7 @@ mod gateway_admission {
             &shared,
             TOKEN,
             &ProviderKind::Claude,
-            &ReconcileBarrier::new(0, Arc::new(health::HealthRegistry::new()), 0),
+            &ReconcileBarrier::inactive(Arc::new(health::HealthRegistry::new())),
             &mut observability_breaker(),
         )
         .await;
@@ -726,7 +726,7 @@ mod preferred_holder {
             shared,
             TOKEN,
             &ProviderKind::Claude,
-            &ReconcileBarrier::new(0, Arc::new(health::HealthRegistry::new()), 0),
+            &ReconcileBarrier::inactive(Arc::new(health::HealthRegistry::new())),
             &mut GatewayHandbackBreaker::for_owner("claude", TOKEN),
         )
         .await
