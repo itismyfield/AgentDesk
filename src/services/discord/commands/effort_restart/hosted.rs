@@ -200,15 +200,7 @@ async fn restart(
         },
         None => None,
     };
-    let operation = match record_hosted(
-        shared,
-        channel,
-        &target.record,
-        native,
-        episode,
-    )
-    .await
-    {
+    let operation = match record_hosted(shared, channel, &target.record, native, episode).await {
         Ok(operation) => operation,
         Err(reason) => {
             return kept(format!(
