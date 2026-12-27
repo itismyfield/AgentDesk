@@ -3,6 +3,12 @@ use std::num::NonZeroU64;
 use super::{Config, RuntimeMode};
 
 pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
+    if let Some(pct) = config.runtime.work_line_pct {
+        anyhow::ensure!(
+            (1..=100).contains(&pct),
+            "runtime.work_line_pct must be 1..=100"
+        );
+    }
     let providers = config.providers.values().filter_map(|p| p.runtime.clone());
     let channels = config
         .agents

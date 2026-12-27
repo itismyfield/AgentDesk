@@ -793,6 +793,32 @@ fn line(at: DateTime<Utc>, entry: &LedgerEntry) -> Result<Vec<u8>, StoreError> {
     Ok(line)
 }
 
+impl super::OStore {
+    pub fn command_name(&self, channel: u64, call: &str) -> Option<String> {
+        use tool_cards::CardEntry;
+        let ledger = File::open(self.channel_dir(channel).join(super::LEDGER_FILE)).ok()?;
+        let mut calls = BTreeMap::new();
+        let lines = BufReader::new(ledger).lines().map_while(Result::ok);
+        for line in lines.filter(|line| line.contains("\"tool_card\"")) {
+            let entry = serde_json::from_str::<LedgerLine>(&line).map(|line| line.entry);
+            let Ok(LedgerEntry::ToolCard { entry }) = entry else {
+                continue;
+            };
+            let stored: Vec<_> = match *entry {
+                CardEntry::Closed { rows } => rows.into_iter().map(|row| row.meta).collect(),
+                CardEntry::Repl { inner, .. } => inner.into_iter().map(|meta| *meta).collect(),
+                CardEntry::Edited { .. } => continue,
+            };
+            calls.extend(stored.into_iter().map(|meta| (meta.id.clone(), meta)));
+        }
+        let call = calls.get(call)?;
+        let own = call.summary.as_ref().filter(|_| call.described);
+        let parent = call.repl_parent.as_ref().and_then(|id| calls.get(id));
+        let named = own.or(parent.unwrap_or(call).repl_summary.as_ref());
+        named.cloned()
+    }
+}
+
 pub(super) fn read_only(file: &mut File, initial_anchor: u64) -> Result<LedgerState, StoreError> {
     let mut state = LedgerState::starting_at(initial_anchor);
     let mut reader = BufReader::new(file);
