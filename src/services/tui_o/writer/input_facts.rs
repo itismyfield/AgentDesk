@@ -24,9 +24,6 @@ fn dequeue_text(value: &Value) -> Option<String> {
     native::receipt_body(value).map(|(_, _, body)| body)
 }
 
-fn new_queue_tracker() -> queued::QueuedInputs {
-    queued::QueuedInputs::default()
-}
 pub use native::{QueueRecord, classify as classify_queued_record};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,7 +182,7 @@ impl InputFacts {
             last_closed_at: None,
             local: false,
             compact_pending: false,
-            queued: new_queue_tracker(),
+            queued: queued::QueuedInputs::default(),
             open_after: None,
             assistant_only_from: None,
             restart_ends: Vec::new(),
@@ -681,19 +678,15 @@ impl InputFacts {
                     continue;
                 }
                 if matches!(self.capture, Capture::Observation(_)) {
-                    let kind = match &fact {
-                        RecordFact::TurnStart(_) => Some(BoundaryKind::Start),
-                        RecordFact::Idle(_) => Some(BoundaryKind::Close),
+                    let boundary = match &fact {
+                        RecordFact::TurnStart(id) => Some((BoundaryKind::Start, id)),
+                        RecordFact::Idle(id) => Some((BoundaryKind::Close, id)),
                         _ => None,
                     };
-                    if let Some(kind) = kind {
-                        let id = match &fact {
-                            RecordFact::TurnStart(id) | RecordFact::Idle(id) => id.clone(),
-                            _ => None,
-                        };
+                    if let Some((kind, id)) = boundary {
                         self.boundaries.push(Boundary {
                             kind,
-                            native_turn_id: id,
+                            native_turn_id: id.clone(),
                             range,
                         });
                     }

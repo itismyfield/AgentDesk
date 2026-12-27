@@ -146,7 +146,6 @@ pub fn codex(
             Ok(false)
         };
     let launcher = || place.starter(None, None);
-    let still = registry::input_waits_for_still_screen(kind);
     codex_turn::execute_on::<CoreExecution>(
         turn,
         child,
@@ -154,7 +153,7 @@ pub fn codex(
         sender,
         (&launcher, &pending),
         || place.settle(),
-        still,
+        registry::registered(kind).map_or(&[], |host| host.codex_args),
     )
 }
 
@@ -363,9 +362,7 @@ impl<'a> Place<'a> {
         });
         let create = || {
             if let Some(relay) = &self.relay {
-                let witness =
-                    super::hosted::transport::socket_witness(Path::new(&self.endpoint.socket_addr))
-                        .map_err(|e| format!("{e:?}"))?;
+                let witness = host.server_witness().map_err(|e| format!("{e:?}"))?;
                 relay.admit(CreateView {
                     endpoint: self.endpoint,
                     label: &self.owner.logical_key,
@@ -650,26 +647,24 @@ impl CodexSeat for CoreExecution {
         plan: &[TuiInputAction],
         first: bool,
         cancel: Option<&CancelToken>,
-    ) -> PlanRun {
+    ) -> Result<PlanRun, SubmissionError> {
         let text = plan_text(plan);
         let prompt = past_completion(&text);
         let run = if first {
             let recorded = || prompt_logged(channel, logical, nonce);
-            first_prompt(self, cancel, &recorded, &prompt).unwrap_or_else(|why| {
-                tracing::warn!(logical, why, "the first input was not delivered");
-                InputRun::Refused(InputRefusal::Unknown)
-            })
+            first_prompt(self, cancel, &recorded, &prompt)
+                .map_err(|why| undelivered(logical, why))?
         } else {
             typed(self.submit(&prompt))
         };
         if matches!(run, InputRun::Refused(_) | InputRun::Cancelled { .. }) {
-            return PlanRun::untouched(run);
+            return Ok(PlanRun::untouched(run));
         }
-        PlanRun {
+        Ok(PlanRun {
             run,
             composer_mutated: true,
             enter_attempted: true,
-        }
+        })
     }
 }
 

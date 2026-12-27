@@ -42,7 +42,7 @@ fn require(proven: bool, why: IdleCleanupRefusal) -> Result<(), IdleCleanupRefus
 }
 
 use crate::services::session_host::{
-    hosted::transport::socket_witness, idle_cleanup::HostedIdleGuard,
+    HostKind, InteractiveSessionHost, idle_cleanup::HostedIdleGuard, traits::ServerProbe,
 };
 use crate::services::tui_prompt_dedupe::{TuiRuntimeBinding, binding_events::SourceId};
 use std::collections::HashMap;
@@ -215,7 +215,10 @@ impl HostedIdleGuard {
         };
         let latest = || tui_turn_state::latest_provider_record_unix_nanos(&provider, path);
         let last = latest().ok_or(Record)?;
-        let server = || socket_witness(Path::new(&record.location.as_ref()?.socket_addr)).ok();
+        let at = record.location.as_ref().ok_or(Witness)?;
+        let kind = HostKind::from_persisted(&at.host).ok_or(Witness)?;
+        let host = ServerProbe(kind, Some(Path::new(&at.socket_addr)));
+        let server = || host.server_witness().ok();
         let witness = server().ok_or(Witness)?;
         require(context.tmux_session == *session, Session)?;
         require(context.owner_runtime_root == owner.runtime_root, Root)?;
