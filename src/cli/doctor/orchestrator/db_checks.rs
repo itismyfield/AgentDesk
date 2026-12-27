@@ -7,13 +7,13 @@ use serde_json::{Value, json};
 
 pub(super) fn check_postgres_connection(cfg: &config::Config) -> Check {
     let tmpl = CheckTemplate::new("postgres_connection", CheckGroup::Core, "PostgreSQL");
-    let summary = crate::db::postgres::database_summary(cfg);
+    let summary = crate::services::settings::startup::database_summary(cfg);
     let required = postgres_program(false);
     let disabled = tmpl
         .warn("disabled", required.manual)
         .with_expected_actual("postgres bootstrap configured", "disabled")
         .with_next_steps(vec![install_hint(required.install).into()]);
-    if !crate::db::postgres::database_enabled(cfg) {
+    if !crate::services::settings::startup::database_enabled(cfg) {
         return disabled;
     }
 
@@ -35,7 +35,7 @@ pub(super) fn check_postgres_connection(cfg: &config::Config) -> Check {
         }
     };
 
-    match runtime.block_on(crate::db::postgres::connect(cfg)) {
+    match runtime.block_on(crate::services::settings::startup::connect(cfg)) {
         Ok(Some(pool)) => {
             let migration_status = runtime.block_on(crate::db::postgres::migration_status(&pool));
             let checksum_mismatches = runtime

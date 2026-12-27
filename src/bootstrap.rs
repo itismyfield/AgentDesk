@@ -38,7 +38,15 @@ pub(crate) fn initialize() -> Result<BootstrapState> {
         loaded.config
     };
 
-    crate::db::prompt_manifests::install_retention_config(config.prompt_manifest_retention.clone());
+    let retention = &config.prompt_manifest_retention;
+    let cap = |visibility| {
+        retention
+            .enabled
+            .then(|| retention.cap_for(visibility))
+            .flatten()
+    };
+    use crate::config::PromptManifestVisibilityKind::{AdkProvided, UserDerived};
+    crate::db::prompt_manifests::install_retention_config(cap(AdkProvided), cap(UserDerived));
     crate::services::provider_hosting::install_provider_hosting_config(&config);
 
     Ok(BootstrapState { config })

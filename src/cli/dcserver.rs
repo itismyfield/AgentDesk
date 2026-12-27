@@ -698,7 +698,7 @@ pub fn handle_dcserver(
                     let root = runtime_root.clone();
                     async move {
                         let Some(startup_pool) =
-                            crate::db::postgres::connect_for_bootstrap(&cfg).await?
+                            crate::services::settings::startup::connect_for_bootstrap(&cfg).await?
                         else {
                             return Ok(None);
                         };
@@ -710,7 +710,11 @@ pub fn handle_dcserver(
                         .await?;
                         drop(startup_pool);
                         let runtime_pool =
-                            crate::db::postgres::connect_runtime_after_bootstrap(&cfg).await?;
+                            crate::db::postgres::connect_runtime_after_bootstrap(
+                                crate::services::settings::startup::connect_options(&cfg)
+                                    .map_err(crate::db::postgres::PgConnectFailure::other)?,
+                                cfg.database.pool_max, cfg.database.foreground_reserve,
+                            ).await?;
                         Ok(runtime_pool.map(|pool| (pool, cfg)))
                     }
                 },

@@ -60,7 +60,7 @@ pub async fn begin_post<'a>(
         actor: &actor,
         detail,
     };
-    let intent = discord_audit::record_intent(pool, event).await?;
+    let intent = discord_audit::record_intent(crate::config::runtime_root, pool, event).await?;
     Ok(CommandPostIntent {
         pool,
         event_key,
@@ -109,7 +109,7 @@ impl CommandPostIntent<'_> {
             actor: &self.actor,
             detail,
         };
-        match discord_audit::stage(self.pool, event).await {
+        match discord_audit::stage(crate::config::runtime_root, self.pool, event).await {
             Ok(discord_audit::StageOutcome::Staged) => {}
             Ok(discord_audit::StageOutcome::Spooled) => {
                 tracing::warn!(
