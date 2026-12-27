@@ -389,6 +389,28 @@ p.write_text(json.dumps(data)+'\\n')
         self.git("merge", "--no-ff", "--no-edit", "landing")
         self.check_candidate(target, prepared)
 
+    def test_parallel_removal_files_merge_and_expire_as_whole_files(self) -> None:
+        directory = "scripts/ci/test-removals"
+        self.write(f"{directory}/previous.txt", "crate li* | removed | previous batch\n")
+        mixed = "crate gone | removed | previous batch\ncrate live | removed | [platform=windows] excluded\n"
+        self.write(f"{directory}/mixed.txt", mixed)
+        live = "#[cfg(unix)] #[test] fn live() {}\n"
+        left, right = "#[test] fn left() {}\n", "#[test] fn right() {}\n"
+        self.removal_project(left + live + right, "")
+        self.git("branch", "member")
+        for branch, removed, remaining in (("member", "left", live + right), ("main", "right", left + live)):
+            self.git("switch", branch)
+            self.write("src/lib.rs", remaining)
+            self.write(f"{directory}/{branch}.txt", f"crate {removed} | removed | {branch}\n")
+            self.git("add", directory, "src/lib.rs")
+            self.git("commit", "-m", branch)
+        self.git("merge", "--no-commit", "member")
+        self.run_regen()
+        self.git("commit", "-m", "land")
+        self.assertEqual(self.git("ls-tree", "--name-only", "HEAD:" + directory).stdout.splitlines(),
+                         ["main.txt", "member.txt", "mixed.txt"])
+        self.assertEqual(self.git("show", f"HEAD:{directory}/mixed.txt").stdout, mixed)
+
     def test_landing_prunes_previous_removals_without_list_edits(self) -> None:
         self.removal_project("#[test] fn live() {}\n", "crate gone | removed | previous batch\n"
                              "crate li* | removed | [platform=windows] previous batch\n")
