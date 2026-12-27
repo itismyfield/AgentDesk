@@ -1,5 +1,4 @@
 use super::*;
-use crate::config::TestRuntimeRootGuard;
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::ChannelId;
 use serde_json::json;
@@ -56,7 +55,6 @@ fn claim(owner: &mut Owner) -> (Front, u64) {
 
 #[test]
 fn stale_successor_callback_does_not_revive_withdrawn_seed() {
-    let _root = TestRuntimeRootGuard::new();
     let mut owner = owner(81287);
     waiting(&mut owner, 1);
     assert_eq!(admit(&mut owner, SEED, "restart-a"), Ok(Admitted::Queued));
@@ -117,7 +115,6 @@ fn arrive(owner: &mut Owner, item: &PendingQueueItem) -> Result<Admitted, AdmitE
 
 #[test]
 fn late_admitted_human_message_runs_in_sent_order() {
-    let _root = TestRuntimeRootGuard::new();
     let mut owner = owner(11_138);
     for id in [30, 20, 40, 10] {
         assert_eq!(arrive(&mut owner, &verified(id)), Ok(Admitted::Queued));
@@ -130,7 +127,6 @@ fn late_admitted_human_message_runs_in_sent_order() {
 
 #[test]
 fn late_human_message_never_overtakes_a_started_unit_or_a_bot() {
-    let _root = TestRuntimeRootGuard::new();
     let mut owner = owner(11_139);
     for id in [30, 40] {
         assert_eq!(arrive(&mut owner, &verified(id)), Ok(Admitted::Queued));

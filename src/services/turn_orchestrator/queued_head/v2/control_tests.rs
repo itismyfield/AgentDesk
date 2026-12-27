@@ -2,7 +2,6 @@
 
 use super::source_admission::{AdmitError, Admitted};
 use super::*;
-use crate::config::TestRuntimeRootGuard;
 use crate::services::provider::CancelToken;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
@@ -113,7 +112,6 @@ async fn single_writer(handle: &ChannelMailboxHandle, path: &Path, step: &str) -
 
 #[test]
 fn a_full_v2_queue_refuses_enqueue_without_dropping_the_attempted_head() {
-    let _root = TestRuntimeRootGuard::new();
     run(async {
         let registry = ChannelMailboxRegistry::default();
         let rest: Vec<u64> = (201..230).collect();
@@ -130,7 +128,6 @@ fn a_full_v2_queue_refuses_enqueue_without_dropping_the_attempted_head() {
 #[test]
 fn enqueue_keeps_one_custody_across_pending_retries() {
     use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
-    let _root = TestRuntimeRootGuard::new();
     run(async {
         let registry = ChannelMailboxRegistry::default();
         let channel = ChannelId::new(7_272_691);
@@ -177,7 +174,6 @@ fn enqueue_keeps_one_custody_across_pending_retries() {
 
 #[test]
 fn idle_cleanup_excludes_only_the_terminating_native_group() {
-    let _root = TestRuntimeRootGuard::new();
     run(async {
         let registry = ChannelMailboxRegistry::default();
         let (handle, _) = seeded(&registry, 10_184_004, &[]).await;
@@ -210,7 +206,6 @@ fn idle_cleanup_excludes_only_the_terminating_native_group() {
 
 #[test]
 fn native_clear_removes_only_the_fenced_archived_cohort() {
-    let _root = TestRuntimeRootGuard::new();
     run(async {
         let registry = ChannelMailboxRegistry::default();
         let channel = ChannelId::new(7_272_486);
@@ -342,7 +337,6 @@ async fn queued(channel: ChannelId, items: Vec<PendingQueueItem>) -> ChannelMail
 #[test]
 fn a_clear_removes_the_reservation_it_captured_or_met_and_refuses_its_replay_for_a_day() {
     use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
-    let _root = TestRuntimeRootGuard::new();
     let automatic = SYNTHETIC_KEY_BASE + 9_054;
     run(async {
         for (n, case) in ["captured", "released", "late", "restarted"]
@@ -387,7 +381,6 @@ fn a_clear_removes_the_reservation_it_captured_or_met_and_refuses_its_replay_for
 
 #[test]
 fn a_front_reserved_but_never_sent_waits_and_is_cancelled_alone() {
-    let _root = TestRuntimeRootGuard::new();
     run(async {
         let handle = queued(ChannelId::new(7_272_820), vec![item(300), item(301)]).await;
         let released = handle.v2_request(|slot| {
@@ -405,7 +398,6 @@ fn a_front_reserved_but_never_sent_waits_and_is_cancelled_alone() {
 
 #[test]
 fn a_reservation_whose_save_was_unconfirmed_returns_to_the_queue() {
-    let _root = TestRuntimeRootGuard::new();
     run(async {
         let handle = queued(ChannelId::new(7_272_821), vec![item(300)]).await;
         let released = handle.v2_request(|slot| {
@@ -431,7 +423,6 @@ fn a_cleared_input_owes_nothing_and_frees_its_number_a_day_later() {
     use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
     use crate::services::turn_orchestrator::{Waiting, waiting_origin};
     use std::sync::Arc;
-    let _root = TestRuntimeRootGuard::new();
     let automatic = SYNTHETIC_KEY_BASE + 9_055;
     let cases = ["answered", "opaque", "unsent"];
     run(async {
@@ -492,7 +483,6 @@ fn a_cleared_input_owes_nothing_and_frees_its_number_a_day_later() {
 
 #[test]
 fn a_clear_refuses_the_replay_of_a_number_its_dispatch_marker_held() {
-    let _root = TestRuntimeRootGuard::new();
     run(async {
         let channel = ChannelId::new(7_272_840);
         let handle = queued(channel, vec![item(9_056)]).await;
@@ -511,7 +501,6 @@ fn a_clear_refuses_the_replay_of_a_number_its_dispatch_marker_held() {
 
 #[test]
 fn a_reserved_source_cannot_be_admitted_twice_across_end_and_cancel() {
-    let _root = TestRuntimeRootGuard::new();
     run(async {
         let registry = ChannelMailboxRegistry::default();
         let channel = ChannelId::new(7_272_841);
@@ -590,7 +579,6 @@ fn a_reserved_source_cannot_be_admitted_twice_across_end_and_cancel() {
 
 #[test]
 fn restart_drain_all_leaves_unowned_v2_items_uncounted_and_unchanged() {
-    let _root = TestRuntimeRootGuard::new();
     run(async {
         let registry = ChannelMailboxRegistry::default();
         let channel = ChannelId::new(7_884_002);
@@ -619,7 +607,6 @@ fn restart_drain_all_leaves_unowned_v2_items_uncounted_and_unchanged() {
 
 #[test]
 fn a_hydrate_over_a_torn_queue_file_keeps_the_file_and_its_dispatch_marker() {
-    let _root = TestRuntimeRootGuard::new();
     run(async {
         let channel = ChannelId::new(62_590_100);
         let handle = ChannelMailboxRegistry::default().handle(channel);
@@ -647,7 +634,6 @@ fn a_hydrate_over_a_torn_queue_file_keeps_the_file_and_its_dispatch_marker() {
 
 #[test]
 fn a_boot_item_cleared_before_the_merge_stays_cleared() {
-    let _root = TestRuntimeRootGuard::new();
     run(async {
         let channel = ChannelId::new(6_258_001);
         let registry = ChannelMailboxRegistry::default();

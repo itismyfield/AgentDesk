@@ -204,25 +204,23 @@ impl InputFacts {
         })
     }
 
+    fn carrying(mut self, resume: &Resume) -> Self {
+        self.awaiting_boundary = true;
+        self.carried = resume.carried.clone();
+        self.open_after = resume.open_after;
+        self.question_pending = resume.question_pending;
+        self
+    }
+
     pub fn resume(binding: SourceBinding, resume: &Resume) -> Result<Self, String> {
-        let mut facts = Self::open_at(binding, resume.after)?;
-        facts.awaiting_boundary = true;
-        facts.carried = resume.carried.clone();
-        facts.open_after = resume.open_after;
-        facts.question_pending = resume.question_pending;
-        Ok(facts)
+        Ok(Self::open_at(binding, resume.after)?.carrying(resume))
     }
 
     pub fn open_observation_at(binding: SourceBinding, offset: u64) -> Result<Self, String> {
         Self::open_capture(binding, offset, true)
     }
     pub fn resume_observation(binding: SourceBinding, resume: &Resume) -> Result<Self, String> {
-        let mut facts = Self::open_observation_at(binding, resume.after)?;
-        facts.awaiting_boundary = true;
-        facts.carried = resume.carried.clone();
-        facts.open_after = resume.open_after;
-        facts.question_pending = resume.question_pending;
-        Ok(facts)
+        Ok(Self::open_observation_at(binding, resume.after)?.carrying(resume))
     }
     pub fn resume_observation_checked(&self) -> Result<Self, String> {
         let Capture::Observation(old) = &self.capture else {

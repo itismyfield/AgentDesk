@@ -46,7 +46,7 @@ fn parse_error_message(body: &str) -> Option<String> {
         })
 }
 
-fn status_error_message(code: u16, body: &str) -> String {
+pub(super) fn status_error_message(code: u16, body: &str) -> String {
     parse_error_message(body)
         .map(|msg| format!("Request failed ({code}): {msg}"))
         .unwrap_or_else(|| format!("Request failed ({code})"))

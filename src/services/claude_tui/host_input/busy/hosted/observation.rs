@@ -25,29 +25,6 @@ impl Context {
         .unwrap_or_else(|| Reading::held(HeldReason::SourceAuthorityBusy))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn read_host(&self, output_ready: bool) -> Reading {
-        if !output_ready {
-            return Reading::held(HeldReason::OutputNotReady);
-        }
-        if !self.target.alive() {
-            return Reading::held(HeldReason::ExecutionDead);
-        }
-        try_with_tmux_source_authority(&self.logical, |authority| {
-            self.transcript(|| {
-                let (_, history) = binding_events::published_claude_history(
-                    self.channel,
-                    &self.logical,
-                    &self.nonce,
-                )?;
-                let current = history.current.as_ref()?;
-                let pin = current.pin.clone()?;
-                self.resolve_source(authority, Some((pin, current.pinned_at)), history)
-            })
-        })
-        .unwrap_or_else(|| Reading::held(HeldReason::SourceAuthorityBusy))
-    }
-
     fn transcript(&self, current: impl Fn() -> Option<Source>) -> Reading {
         use crate::services::tui_turn_state::claude_idle_without_marker;
 
