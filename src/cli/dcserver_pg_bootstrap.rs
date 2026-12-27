@@ -68,33 +68,28 @@ where
     SFut: Future<Output = ()>,
     H: FnMut() -> bool,
 {
-    let mut last_error = String::new();
-    for attempt in 0..=MAX_RETRIES {
-        match connect().await {
+    const DISABLED_HINT: &str =
+        "Set database.enabled to true in agentdesk.yaml even when using DATABASE_URL.";
+    let mut attempts = 0;
+    let (last_error, schema_ahead) = loop {
+        attempts += 1;
+        let error = match connect().await {
             Ok(Some(value)) => return Ok(value),
-            Ok(None) => {
-                last_error = "PostgreSQL is required for Discord HTTP runtime".to_string();
-            }
-            Err(error) => {
-                log_pool_acquire_timeout(source, Some(attempt + 1), &error);
-                last_error = error.to_string();
-                if error.kind() == PgConnectFailureKind::SchemaAhead && hold_on_schema_ahead() {
-                    return Err(PgBootstrapFailure {
-                        last_error,
-                        attempts: attempt + 1,
-                        schema_ahead: true,
-                    });
-                }
-            }
+            Ok(None) => break (DISABLED_HINT.into(), false),
+            Err(error) => error,
+        };
+        log_pool_acquire_timeout(source, Some(attempts), &error);
+        let schema_ahead =
+            error.kind() == PgConnectFailureKind::SchemaAhead && hold_on_schema_ahead();
+        if schema_ahead || attempts > MAX_RETRIES {
+            break (error.to_string(), schema_ahead);
         }
-        if attempt < MAX_RETRIES {
-            sleep(backoff_delay(attempt + 1)).await;
-        }
-    }
+        sleep(backoff_delay(attempts)).await;
+    };
     Err(PgBootstrapFailure {
         last_error,
-        attempts: MAX_RETRIES + 1,
-        schema_ahead: false,
+        attempts,
+        schema_ahead,
     })
 }
 
@@ -269,10 +264,25 @@ mod tests {
     }
 
     #[test]
+    fn database_url_alone_reports_the_enable_key_without_waiting() {
+        let _url = crate::config::TestEnvVarGuard::set_path(
+            "DATABASE_URL",
+            Path::new("postgres://localhost/unused"),
+        );
+        let options =
+            crate::services::settings::startup::connect_options(&crate::config::Config::default())
+                .unwrap();
+        let (result, elapsed) = run_backoff(vec![Ok(options); MAX_RETRIES as usize + 1]);
+        let failure = result.unwrap_err();
+        assert_eq!(elapsed, Duration::ZERO);
+        assert!(failure.exhaustion_line().contains("database.enabled"));
+    }
+
+    #[test]
     fn connect_retries_then_succeeds_recording_backoff() {
         let (result, elapsed) = run_backoff(vec![
             Err(PgConnectFailure::other("pool timed out")),
-            Ok(None),
+            Err(PgConnectFailure::other("connection refused")),
             Ok(Some(7u32)),
         ]);
         assert_eq!(result, Ok(7));
