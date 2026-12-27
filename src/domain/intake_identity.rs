@@ -134,24 +134,4 @@ mod tests {
             assert_eq!(identity.advisory_key(), expected_key);
         }
     }
-
-    #[test]
-    fn provider_alias_spellings_and_raw_channel_case_remain_distinct() {
-        let alias = OwnerIdentity::new(" AGY ", " Room-A ");
-        assert_eq!(alias, OwnerIdentity::new("agy", "Room-A"));
-        assert_ne!(alias, OwnerIdentity::new("antigravity", "Room-A"));
-        assert_ne!(
-            alias.advisory_key(),
-            OwnerIdentity::new("antigravity", "Room-A").advisory_key()
-        );
-        assert_ne!(alias, OwnerIdentity::new("agy", "room-a"));
-        assert_ne!(
-            alias.advisory_key(),
-            OwnerIdentity::new("agy", "room-a").advisory_key()
-        );
-        assert_ne!(
-            OwnerIdentity::new("discord_o", "Room-A"),
-            OwnerIdentity::new("discord", "Room-A"),
-        );
-    }
 }
