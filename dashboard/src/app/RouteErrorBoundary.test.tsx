@@ -235,19 +235,12 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
     await act(async () => {
       root.render(
         <Step1BotConnection
-          actionRow=""
           commandBotInfo={null}
           commandReady={false}
           commandToken=""
-          borderInput=""
-          borderLight=""
-          btnPrimary=""
-          btnSecondary=""
-          btnSmall=""
           providerBots={[{ provider: "claude", token: "", botInfo: null }]}
           providerBotsReady={false}
           goToStep={() => {}}
-          inputStyle=""
           makeInviteUrl={() => ""}
           notifyBotInfo={null}
           notifyToken=""
@@ -256,7 +249,6 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
           setProviderBots={() => {}}
           setNotifyToken={() => {}}
           step1Checklist={[]}
-          stepBox=""
           stepHeadingRef={createRef<HTMLHeadingElement>()}
           tr={(ko) => ko}
           validateStep1={async () => {}}

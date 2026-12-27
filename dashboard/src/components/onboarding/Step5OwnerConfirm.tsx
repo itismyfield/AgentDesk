@@ -5,6 +5,12 @@ import { Cap, cn } from "../common/KitPrimitives";
 import { DetailItem, DetailList, SettingsNotice } from "../settings/SettingsPrimitives";
 import { providerLabel } from "./providerConfig";
 import {
+  actionRow,
+  borderInput,
+  btnPrimary,
+  btnSecondary,
+  inputStyle,
+  stepBox,
   ChecklistPanel,
   StepIntro,
   WizardSection,
@@ -26,13 +32,9 @@ interface ApplySummaryItem {
 }
 
 interface Step5OwnerConfirmProps {
-  actionRow: string;
   commandBotInfo: BotInfo | null;
   commandToken: string;
   applySummary: ApplySummaryItem[];
-  borderInput: string;
-  btnPrimary: string;
-  btnSecondary: string;
   channelAssignments: ChannelAssignment[];
   providerBots: ProviderBotEntry[];
   completing: boolean;
@@ -43,26 +45,20 @@ interface Step5OwnerConfirmProps {
   guilds: Guild[];
   handleComplete: () => Promise<void>;
   hasExistingSetup: boolean;
-  inputStyle: string;
   notifyToken: string;
   ownerId: string;
   selectedGuild: string;
   setConfirmRerunOverwrite: Dispatch<SetStateAction<boolean>>;
   setOwnerId: Dispatch<SetStateAction<string>>;
   step5Checklist: ChecklistItem[];
-  stepBox: string;
   stepHeadingRef: RefObject<HTMLHeadingElement | null>;
   tr: Tr;
 }
 
 export function Step5OwnerConfirm({
-  actionRow,
   commandBotInfo,
   commandToken,
   applySummary,
-  borderInput,
-  btnPrimary,
-  btnSecondary,
   channelAssignments,
   providerBots,
   completing,
@@ -73,14 +69,12 @@ export function Step5OwnerConfirm({
   guilds,
   handleComplete,
   hasExistingSetup,
-  inputStyle,
   notifyToken,
   ownerId,
   selectedGuild,
   setConfirmRerunOverwrite,
   setOwnerId,
   step5Checklist,
-  stepBox,
   stepHeadingRef,
   tr,
 }: Step5OwnerConfirmProps) {
