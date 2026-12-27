@@ -64,7 +64,7 @@ mod work_dispatch {
 
     async fn refusal_case(fixture: &CompletionFixture, case: &str) {
         use super::super::{
-            native_redesign_red::r3_boot,
+            native_redesign_red::{r3_boot, stop_shared},
             terminal::{effect_fixture, exact_member},
         };
         use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
@@ -276,7 +276,7 @@ mod work_dispatch {
             let after = if case == "same-generation-successor" {
                 shared
             } else {
-                drop(shared);
+                stop_shared(shared).await;
                 r3_boot(&runtime, &fixture.singleton, &fixture.pool, generation + 1)
             };
             let reopened = after
@@ -318,6 +318,7 @@ mod work_dispatch {
                 case == "reboot",
                 "{case}: clear only the refused turn's hourglass"
             );
+            stop_shared(after).await;
             return;
         }
         let port = NativeEffectPorts::new(&shared);
@@ -375,6 +376,8 @@ mod work_dispatch {
             .await
             .unwrap();
         assert_eq!(posted, 0);
+        drop(store);
+        stop_shared(shared).await;
     }
 
     const T2_CHANNEL: u64 = 1_430_000_000_008_691_000;
