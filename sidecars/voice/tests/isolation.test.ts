@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { fork } from 'node:child_process'
+import { fork, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtempDisposableSync, readFileSync, readdirSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -45,6 +45,12 @@ test('voice_limits_end_the_call', async t => {
 
 test('voice_owner_departure and voice_audio_never_persisted', async () => {
   using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+  const worker = spawnSync('python3', ['-B', '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_endpoint.py', '-k', 'voice_audio_never_persisted'], {
+    cwd: new URL('../', import.meta.url),
+    env: { PATH: process.env.PATH, HOME: dir.path, TMPDIR: dir.path }, timeout: 20_000,
+  })
+  assert.equal(worker.status, 0)
+  assert.deepEqual(readdirSync(dir.path), [])
   const f = lab(dir.path)
   const voice = await startAssistant(settings, f.gateway, f.http, f.models)
   f.join()

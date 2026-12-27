@@ -15,7 +15,7 @@ Refs #9448. Rust 서버와 별개로 실행하는 Node 프로세스다. 기본�
 | 대상 | 보내는 내용 |
 |---|---|
 | Discord | 방의 통화 음성, 명령봇의 요청 글, 결정 포럼의 승인 질문, notify 봇의 링크와 종료 안내 |
-| 로컬 Silero VAD, Smart Turn, Transcribe 2.0 | 음성 감지와 말끝 판정용 PCM과 메모리에서 만든 WAV. 참여자 전사 중 비주인 발화는 로컬에만 남는다. |
+| 로컬 Silero VAD, Smart Turn, Transcribe 2.0 | 음성 감지·말끝 판정·전사에 메모리의 PCM만 사용한다. 참여자 전사 중 비주인 발화는 로컬에만 남는다. |
 | AgentDesk | 등록 주인과 대상 조회, 주인의 분류용 전사, 작업 요청과 확인 글, 상태·결과 조회, 중단 요청 |
 | Gemini | 서버의 Decision 2에 분류용 전사, 답변 모델에 주인의 전사와 실제 송신을 마친 문맥, TTS에 안내·답변·작업 결과를 읽을 글 |
 
@@ -23,8 +23,8 @@ Refs #9448. Rust 서버와 별개로 실행하는 Node 프로세스다. 기본�
 
 - `VOICE_HOST`에 허용할 **한 기기**의 호스트 이름을 고정한다. 실행할 때마다 현재 이름으로 채우지 않는다. 기기를 바꾸려면 기존 통화를 끝내고 이전 프로세스가 종료됐는지 확인한다. 같은 사용자의 비공개 상태 디렉터리와 장부를 새 기기에 온전히 옮긴 뒤 설정을 변경한다. 자동 전환이나 기기 간 동기화는 없다.
 - `VOICE_GUILD_ID`, `VOICE_CHANNEL_ID`는 서버와 음성방, `VOICE_TEXT_CHANNEL_ID`는 실제 글방 또는 스레드, `VOICE_AGENT_ID`는 연결된 에이전트, `VOICE_OWNER_ID`는 등록된 주인이다. 주인이 먼저 입장해야 한다. 명령봇에 음성방 보기·연결·발언, 글방과 스레드에 보기·게시, notify 봇에 글방 게시, 결정 봇에 포럼 게시 권한이 필요하다. 주인의 글방 접근·게시 권한도 미리 확인한다.
-- `VOICE_API_ORIGIN`은 승인받은 AgentDesk 시험 서버의 HTTPS 원점 또는 `http://127.0.0.1:<port>`다. 경로와 끝 슬래시를 붙이지 않는다. 명령봇 `DISCORD_BOT_TOKEN`, 서버 `VOICE_API_TOKEN`, Gemini `GEMINI_API_KEY`는 `agent-op read`로 꺼내 환경 변수로만 넘긴다. 키를 셸 인자나 파일에 쓰지 않는다. 서버의 기존 Decision 인증은 서버가 관리한다. Python에는 PATH와 전사 URL·음성 감지와 말끝 모델 경로·오프라인 플래그만 전달한다.
-- 아래 듣기 설정의 `VOICE_SILERO`, `VOICE_SMART_TURN`, `VOICE_TRANSCRIBE_URL`을 준비한다. `VOICE_MODELS`에는 선택적으로 `{"provider":"gemini","model":"gemini-helium","effort":"medium","tts":"gemini-3.8-flash-lite-tts","voice":"Kore"}` 형식의 JSON을 쓴다. 단가표에 없는 모델은 연결 전에 거절한다.
+- `VOICE_API_ORIGIN`은 승인받은 AgentDesk 시험 서버의 HTTPS 원점 또는 `http://127.0.0.1:<port>`다. 경로와 끝 슬래시를 붙이지 않는다. 명령봇 `DISCORD_BOT_TOKEN`, 서버 `VOICE_API_TOKEN`, Gemini `GEMINI_API_KEY`는 `agent-op read`로 꺼내 환경 변수로만 넘긴다. 키를 셸 인자나 파일에 쓰지 않는다. 서버의 기존 Decision 인증은 서버가 관리한다. Python에는 PATH와 전사 모델 이름 또는 경로·음성 감지와 말끝 모델 경로·오프라인 플래그만 전달한다.
+- 아래 듣기 설정의 `VOICE_SILERO`, `VOICE_SMART_TURN`, `VOICE_TRANSCRIBE_MODEL`을 준비한다. `VOICE_MODELS`에는 선택적으로 `{"provider":"gemini","model":"gemini-helium","effort":"medium","tts":"gemini-3.8-flash-lite-tts","voice":"Kore"}` 형식의 JSON을 쓴다. 단가표에 없는 모델은 연결 전에 거절한다.
 - **유료 실험 시작 전** 다섯 조각의 외부 사용액과 장부 합계를 대조하고 주인의 승인을 확인한다. `VOICE_MODE=experiment`, `VOICE_EXPERIMENT_APPROVED=1`, `VOICE_PREVIOUS_MICROS` 세 설정이 필요하다. 마지막 값은 이 SQLite 밖에서 이미 쓴 실험비다. 장부 밖 지출이 0임을 확인한 경우에만 0으로 정하고 재기동 때도 같은 기준을 쓴다. 1달러는 1,000,000마이크로달러다. 실험 합계 10달러에 닿으면 중단하고 보고한다. 일반 사용을 열면 `VOICE_MODE=normal`을 쓴다.
 - `VOICE_CALL_MINUTES` 기본 60분, `VOICE_MONTHLY_MICROS` 기본 20,000,000으로 두 모드에 모두 적용한다. 시작부터 연결 준비와 재연결을 포함해 시간을 센다. UTC 월 경계에서도 통화를 끝낸다.
 
@@ -69,7 +69,7 @@ VOICE_ENABLED=1 npm --silent run roundtrip
 
 ### 통화 연결 계약
 
-`listen(ownerId, hooks)`가 반환한 함수를 `startVoice`의 이벤트 수신자로 쓴다. `joined`에서 Python 작업자 세 개를 시작한다. Silero는 32ms, Smart Turn과 전사는 1초짜리 무음으로 예열한다. 모델 파일·전사 서버가 없거나 예열에 실패하면 작업 입력을 내지 않는다. `left`, 재연결, 치명적 오류 때 프로세스와 미확정 발화를 정리한다. 다른 세대 이벤트는 무시한다.
+`listen(ownerId, hooks)`가 반환한 함수를 `startVoice`의 이벤트 수신자로 쓴다. `joined`에서 Python 작업자 세 개를 시작한다. Silero는 32ms, Smart Turn과 전사는 1초짜리 무음으로 예열한다. 로컬 모델이 없거나 예열에 실패하면 작업 입력을 내지 않는다. `left`, 재연결, 치명적 오류 때 프로세스와 미확정 발화를 정리한다. 다른 세대 이벤트는 무시한다.
 
 - Silero VAD v6.0은 화자별로 16kHz PCM 512개(32ms)와 직전 64개를 읽는다. 발화 확률이 0.5 이상이면 말로 본다. `speechEnd`에서 남은 조각은 판정할 때만 0으로 채우고 해당 화자의 모델 상태를 비운다. `playing()`에서 재생 문장을 먼저 얻고 `speech(userId)`로 로컬 재생 중단을 알린다. 멈춘 곳부터 다시 읽을 때는 `playing()`이 재개 지점부터 남은 문장을 반환해야 한다. 마지막 음성 패킷부터 1.0초 동안 말이 없으면 말끝 판정과 전사를 함께 시작한다. 패킷이 끊겨도 동작하며 `speechEnd`만으로 확정하지 않는다. 30초 분량을 넘긴 발화는 잘라 실행하지 않고 버린다.
 - [Smart Turn 추론 규약](https://github.com/pipecat-ai/smart-turn/blob/main/inference.py)에 맞춰 마지막 8초를 왼쪽부터 0으로 채워 CPU에서 읽는다. 종료 확률이 0.5를 넘으면 확정한다. 미완성으로 판정되면 2초간 이어 말하기를 기다린다. 계속 조용하면 전사를 기록하고 주인에게만 되묻는다. 말이 이어지면 기존 PCM에 붙이고 이전 전사와 분류 결과를 무효화한다.
@@ -91,7 +91,7 @@ wc -c "$VOICE_SILERO"
 
 `sidecars/voice`에서 실행한다. 모델과 음성은 WSL에 받지 않는다. Python 환경에는 `models/requirements.txt`의 패키지가 미리 있어야 한다. 부족한 의존성은 설치하지 말고 보고한다. 허용된 [Smart Turn](https://huggingface.co/pipecat-ai/smart-turn-v3)의 `smart-turn-v3.2-cpu.onnx` 절대 경로를 `VOICE_SMART_TURN`에, [FLEURS](https://huggingface.co/datasets/google/fleurs)의 `data/ko_kr` 경로를 `FLEURS_KO`에 지정한다. 그 아래 `test.tsv`와 `audio/test.tar.gz`만 읽는다.
 
-기존 Transcribe 2.0의 **격리된 시험용** 주소를 `VOICE_TRANSCRIBE_URL`에 설정한다. 현재 클라이언트가 가정한 계약은 `http://127.0.0.1:<port>/<path>`로 `audio/wav` 본문을 POST하고 HTTP 200과 JSON의 `text`, 선택적 숫자 `confidence`(0~1)를 받는 것이다. 실제 서버의 요청 형식과 대조한 뒤 측정한다. 프록시와 리디렉션을 사용하지 않는다. WAV는 메모리에서만 만든다. 서버와 전사 라이브러리도 성공·실패·중단 시 임시 WAV를 만드는지 시험 환경에서 파일 생성 기록으로 확인하고, 원본이 디스크에 쓰이면 통화 시험을 중단한다.
+이미 준비된 [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)의 이름 `CohereLabs/cohere-transcribe-2.0` 또는 로컬 폴더를 `VOICE_TRANSCRIBE_MODEL`에 설정한다. Python 3.14, transformers 5.28.0.dev0, torch 2.15, numpy 2.5 환경을 기준으로 한다. 전사 작업자는 모델을 한 번 적재하고 PCM16LE를 메모리에서 float32로 변환해 순서대로 처리한다. MPS에서는 float16, 그 밖에는 CPU float32다. 신뢰도는 `null`이다. 실행 중 다운로드·원격 코드·HTTP 전송은 없으며 모델 부재나 미지원 형식은 예열 실패로 끝난다. 원본 Qwen3-ASR-0.6B는 별도 모델 구조와 추론 계약이라 이 작업자에서 지원하지 않는다. 성공·오류·중단 시 임시 음성 파일이 없는지 시험 환경의 파일 생성 기록으로 확인하고, 원음이 쓰이면 통화 시험을 중단한다.
 
 ```sh
 python3 -m unittest discover -s tests -p test_endpoint.py
@@ -99,10 +99,10 @@ HF_HUB_OFFLINE=1 python3 -m bench.listen "$FLEURS_KO" --limit 100 --task 검색 
 HF_HUB_OFFLINE=1 python3 -m bench.listen "$FLEURS_KO" --queue
 ```
 
-- 첫 명령은 로컬 모의 서버만 사용한다. 기본 측정은 예열을 제외하고 16kHz 모노 PCM16LE를 입력한다. 압축 파일 순서대로 정답이 있는 첫 100건을 고정한다. 감지한 창이 두 개 미만이면 `undetected`로 세고 다른 음성으로 대체하지 않는다. 전사와 말끝 통계는 감지한 표본에서 계산한다. 출력에는 원문을 포함하지 않는다. `cer`는 공백·문장 부호를 제외한 문자 편집 거리 합을 정답 문자 수로 나눈 값이다. `number_errors/numbers`는 숫자열이 달라진 문장 비율, `task_errors/tasks`는 지정한 작업명별 출현 횟수가 달라진 문장 비율이다. 분모가 0이면 미측정으로 표시한다. 실제 작업명이 있는 표본으로 `--task`를 반복 지정한다.
-- `early`는 문장 절반에서 멈춘 모의 쉼의 조기 종료율, `pause_ends/pauses`는 실제 1.0초 이상 내부 쉼의 종료 판정률, `missed`는 문장 끝 누락률이다. `asr_ms`와 `end_ms`는 각각 전사 왕복과 침묵 1.0초 및 미완성일 때 추가 2초를 포함한 판정 지연의 p50·p95다. 두 지연은 실제 통화에서 겹친다.
-- `--queue`는 5초 이내 표본의 단독 왕복과 같은 소리를 5분으로 반복한 녹음 제출 직후의 왕복을 잰다. `extra_ms`는 두 값의 차이이며 서버 내부 대기 시간의 추정치다. 반복 측정에서 통화 지연에 영향을 줄 때만 별도 우선순위 변경을 검토한다.
-- [Qwen3-ASR-0.6B](https://github.com/QwenLM/Qwen3-ASR#streaming-inference) 비교는 같은 입력을 쓰는 실험용 스크립트를 저장소 밖에서만 실행한다. 공식 스트리밍 백엔드가 이미 준비된 경우에 한해 `VOICE_QWEN`에 승인된 로컬 모델 디렉터리를, `QWEN_EXPERIMENT`에 실험 스크립트 경로를 지정하고 `PYTHONPATH=. HF_HUB_OFFLINE=1 python3 "$QWEN_EXPERIMENT" "$FLEURS_KO" --limit 100 --task 검색 --task 분석`을 실행한다. 후보는 동시에 적재하지 않는다. 결과는 최종 CER와 처리 시간, 첫 부분 전사 계산 시간으로 구분한다.
+- 첫 명령은 가짜 로컬 모델만 사용한다. 기본 측정은 예열을 제외하고 16kHz 모노 PCM16LE를 입력한다. 압축 파일 순서대로 정답이 있는 첫 100건을 고정한다. 감지한 창이 두 개 미만이면 `undetected`로 세고 다른 음성으로 대체하지 않는다. 전사와 말끝 통계는 감지한 표본에서 계산한다. 출력에는 원문을 포함하지 않는다. `cer`는 공백·문장 부호를 제외한 문자 편집 거리 합을 정답 문자 수로 나눈 값이다. `number_errors/numbers`는 숫자열이 달라진 문장 비율, `task_errors/tasks`는 지정한 작업명별 출현 횟수가 달라진 문장 비율이다. 분모가 0이면 미측정으로 표시한다. 실제 작업명이 있는 표본으로 `--task`를 반복 지정한다.
+- `early`는 문장 절반에서 멈춘 모의 쉼의 조기 종료율, `pause_ends/pauses`는 실제 1.0초 이상 내부 쉼의 종료 판정률, `missed`는 문장 끝 누락률이다. `asr_ms`와 `end_ms`는 각각 메모리 전사 시간과 침묵 1.0초 및 미완성일 때 추가 2초를 포함한 판정 지연의 p50·p95다. 두 지연은 실제 통화에서 겹친다.
+- `--queue`는 5초 이내 표본의 단독 전사와 같은 소리를 5분으로 반복한 긴 전사를 단일 작업자 큐에 먼저 제출한 뒤의 전사를 잰다. `extra_ms`는 두 값의 차이이며 작업자 대기 시간의 추정치다. 실제 통화의 30초 입력 상한은 바꾸지 않는다. 반복 측정에서 통화 지연에 영향을 줄 때만 별도 우선순위 변경을 검토한다.
+- [Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) 비교는 별도 작업에서 같은 입력으로 잰다. 원본 모델은 공식 qwen-asr 형식이며 Transformers의 별도 HF 변환판과 혼동하지 않는다. 호환 경로와 이미 준비된 의존성을 확인하기 전에는 실행하지 않는다. 후보는 동시에 적재하지 않으며 최종 CER, 처리 시간, 첫 부분 전사 계산 시간을 구분한다.
 
 ### 말끝 판정 기준
 
