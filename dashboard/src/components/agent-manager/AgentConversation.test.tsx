@@ -9,7 +9,7 @@ import type { Agent, DispatchedSession } from "../../types";
 const mocks = vi.hoisted(() => ({
   page: vi.fn(),
   live: vi.fn(),
-  sessions: { current: undefined as { live: unknown[] } | undefined },
+  sessions: { current: undefined as { live: DispatchedSession[] } | undefined },
 }));
 vi.mock("../../api/agentActivity", async (original) => ({
   ...(await original<object>()),
@@ -18,8 +18,6 @@ vi.mock("../../api/agentActivity", async (original) => ({
 }));
 vi.mock("./useAgentDetailData", async (original) => ({
   ...(await original<object>()),
-  useAgentDetailShared: () => ({ bindings: null }),
-  useAgentSessions: () => ({ sessions: mocks.sessions.current, retrySessions: () => {} }),
   useDiscordChannels: () => ({ "1585000000000000001": { id: "1585000000000000001", name: "아침 브리핑" } }),
 }));
 
@@ -49,7 +47,7 @@ let container: HTMLDivElement;
 let intersect: Array<() => void>;
 
 const render = () => act(async () => {
-  root.render(<QueryClientProvider client={client}><AgentConversation agent={agent} locale="ko" isKo tr={ko} /></QueryClientProvider>);
+  root.render(<QueryClientProvider client={client}><AgentConversation agent={agent} sessions={mocks.sessions.current?.live ?? null} locale="ko" isKo tr={ko} /></QueryClientProvider>);
 });
 const settle = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const requests = () => container.querySelectorAll("[data-turn]").length;

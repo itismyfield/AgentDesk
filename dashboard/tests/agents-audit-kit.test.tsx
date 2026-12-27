@@ -8,7 +8,7 @@ import * as api from "../src/api";
 import { ApiRequestError, request } from "../src/api/httpClient";
 import { getAgentAnchors, getPromptAudit } from "../src/api/promptAudit";
 import AgentFormModal from "../src/components/agent-manager/AgentFormModal";
-import { AgentInfoCardContent } from "../src/components/agent-manager/AgentInfoCardContent";
+import { AgentDetailBody } from "../src/components/agent-manager/AgentInfoCard";
 import { turnMonitorSteps } from "../src/components/agent-manager/AgentInfoCardModel";
 import AgentPromptEditor, { hasMaskedPromptValue, parsePromptHeadings } from "../src/components/agent-manager/AgentPromptEditor";
 import { AgentsUnlinkedSessions } from "../src/components/agent-manager/AgentsUnlinkedSessions";
@@ -295,7 +295,7 @@ describe("Slice 2 — Unlinked sessions, live turn control, prompt editor & audi
     act(() => {
       root.render(
         <MemoryRouter>
-          <AgentInfoCardContent
+          <AgentDetailBody
             agent={ADA}
             state="working"
             isKo

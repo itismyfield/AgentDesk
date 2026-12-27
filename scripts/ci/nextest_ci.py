@@ -770,7 +770,8 @@ def cmd_base_diff(args):
     head = (plan["identity"]["sha"], plan["identity"]["run_id"])
     if head != (args.head_sha, args.head_run_id):
         raise PlanError(f"head plan is {head[0]} run {head[1]}, expected {args.head_sha} run {args.head_run_id}")
-    justified = load_justifications(args.justifications)
+    inherited = set()
+    justified = load_justifications(args.justifications, args.base_justifications, inherited)
     path = Path(args.baseline)
     if not path.is_file():
         print(f"ERROR no baseline plan; regenerate it at {args.comparison_base_sha}", file=sys.stderr)
@@ -834,7 +835,7 @@ def cmd_base_diff(args):
         justified, losses, removed, present_sources, base_ids, head_ids)
     diff["unjustified"] = sorted(f"{t} | {kind}" for t, kind in missing)
     diff["stale_justifications"] = sorted(map(row_text, stale))
-    diff["landed_justifications"] = sorted(map(row_text, landed))
+    diff["landed_justifications"] = sorted(map(row_text, landed | inherited))
     diff["platform_justifications"] = sorted(map(row_text, carried))
     Path(args.json_out).write_text(json.dumps(diff, indent=1, sort_keys=True) + "\n")
     print(f"removed {len(diff['removed'])} · runnable->ignored {len(diff['runnable_to_ignored'])} · "
@@ -908,6 +909,7 @@ def main(argv=None):
     b.add_argument("--ancestor-root", type=Path, help="checkout of the ancestor baseline")
     b.add_argument("--head-sha", required=True, help="SHA the head plan must have been planned for")
     b.add_argument("--head-run-id", required=True, help="run whose rust_build must have written the head plan")
+    b.add_argument("--base-justifications", type=Path)
     b.add_argument("--justifications", required=True, help="scripts/ci/test-removal-justifications.txt")
     b.add_argument("--source-removed", required=True, help="rust_test_sources.py removed JSON")
     b.add_argument("--json-out", required=True)
