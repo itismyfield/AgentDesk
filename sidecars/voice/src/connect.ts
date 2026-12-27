@@ -8,7 +8,7 @@ import { modelConfig, type ModelConfig, type VoiceTransport } from './model_conf
 import { voicePlayer } from './player.ts'
 import { results, snowflake, type Api, type Target } from './results.ts'
 import { voiceTransport } from './transport.ts'
-import { synthesize } from './tts.ts'
+import { synthesize, type SpokenClip, type Synthesis } from './tts.ts'
 
 interface Binding extends Target {
   callId: string; generation: number; guildId: string; ownerId: string; ownerVerified: boolean; externalConsent: boolean
@@ -30,6 +30,7 @@ type Decision = {
 }
 const options = ['승인', '거절'].map(label => ({ label, recommendation_percent: 50 }))
 const notice = '이 방에서 하는 말은 이 기기에 글로 기록하고 30일 동안 보관합니다. 주인의 요청만 외부 서비스로 보낼 수 있어요.'
+const dailyLimit = '오늘 음성 한도에 닿아서 답은 글로 남겼어요.'
 const unknown = '음성 요청을 보냈는지 확인하지 못했어요. 글방을 확인해 주세요. 다시 보내지 않을게요.'
 
 export function connectVoice(input: Binding, ports: Ports) {
@@ -46,6 +47,9 @@ export function connectVoice(input: Binding, ports: Ports) {
     log.run(`voice-${callId}-${generation}-reply-${++clip}`, 'assistant', text, null)
   })
   const config = modelConfig(ports.config)
+  const clipSettings = JSON.stringify([config.tts, config.voice])
+  const readClip = db.prepare('SELECT pcm FROM voice_clips WHERE text=? AND settings=?')
+  const saveClip = db.prepare('INSERT OR REPLACE INTO voice_clips(text,settings,pcm) VALUES(?,?,?)')
   const speaker = { userId: ownerId, generation, text: '안내', confidence: 1 }
   function valid() {
     return joined && !left && scope.accepts(speaker) && ports.authorized(binding) === true
@@ -77,18 +81,32 @@ export function connectVoice(input: Binding, ports: Ports) {
       typeof value === 'number' && key.endsWith('_id') ? context?.source : value)
   }
   const io: VoiceTransport = { interaction: ports.interaction, decision: voiceTransport(request).decision }
-  function say(text: string) {
+  function savedClip(text: string): SpokenClip | undefined {
+    const pcm = readClip.get(text, clipSettings)?.pcm as Uint8Array | undefined
+    return pcm && { text, pcm16: Buffer.from(pcm), stream: 'end' }
+  }
+  async function speak(text: string, fixed: boolean, canRetry: () => boolean, play?: (clip: SpokenClip) => void): Promise<Synthesis> {
+    const saved = fixed ? savedClip(text) : undefined
+    if (saved) { play?.(saved); return { clip: saved } }
+    const result = await synthesize(scope, speaker, config, text, io, undefined, play, canRetry)
+    if (fixed && 'clip' in result && valid()) saveClip.run(text, clipSettings, result.clip.pcm16)
+    return result
+  }
+  async function unheard(error: string, text: string | undefined, play: (clip: SpokenClip) => void) {
+    failed()
+    if (text) await send('notify', text).catch(() => {})
+    const clip = error === 'daily-limit' && valid() ? savedClip(dailyLimit) : undefined
+    if (clip) play(clip)
+  }
+  function say(text: string, fixed = true) {
     speech = speech.then(async () => {
       if (!valid()) return
       const play = player.stream(generation, ownerId)
       try {
-        const result = await synthesize(scope, speaker, config, text, io, undefined, clip => { if (valid()) play(clip) }, () => valid() && play.current())
+        const result = await speak(text, fixed, () => valid() && play.current(), clip => { if (valid()) play(clip) })
         if ('clip' in result && valid()) {
           if (text === notice) noticeAudio = result.clip.pcm16
-        } else if ('error' in result && valid() && play.current()) {
-          failed()
-          if (result.unspoken) await send('notify', text).catch(() => {})
-        }
+        } else if ('error' in result && valid() && play.current()) await unheard(result.error, result.unspoken ? text : undefined, play)
       } finally { if (valid()) play.close() }
     }).catch(failed)
   }
@@ -149,10 +167,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       try {
         const result = await answer(scope, u, config, io, clip => { if (valid()) play(clip) },
           ports.split, request.signal, player.history(), valid)
-        if (valid() && !request.signal.aborted && result.audio !== 'ready') {
-          failed()
-          if (result.unspoken) await send('notify', result.unspoken).catch(() => {})
-        }
+        if (valid() && !request.signal.aborted && result.audio !== 'ready') await unheard(result.audio, result.unspoken, play)
       } finally { if (valid()) play.close() }
       return
     }
@@ -188,7 +203,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     player.classified('stop', generation, ownerId)
   }
   function clarify() {
-    if (!valid() || clarifying >= 2) return
+    if (!valid()) return
     say(clarifying++ ? '이번에도 확실하지 않아서 아무것도 하지 않았어요.' : '잘 못 들었어요. 한 번만 다시 말씀해 주세요.')
   }
   const reference = (turn: Turn) => `voice-${callId}-${generation}-${turn.utterance}`
@@ -251,6 +266,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       if (await receiveAudio(event) === false) throw new Error('voice models unavailable')
       if (!valid()) return leave()
       say(notice)
+      speech = speech.then(async () => { if (valid()) await speak(dailyLimit, true, valid) }).catch(failed)
       timer = setInterval(poll, 3000).unref()
       const debts = db.prepare("SELECT ref FROM recent_voice_requests WHERE state='sending' AND owner=? AND channel=?")
       for (const { ref } of debts.all(ownerId, channelId))

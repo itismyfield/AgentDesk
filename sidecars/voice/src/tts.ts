@@ -1,12 +1,14 @@
-import { measuredUsage, modelConfig, ttsFrameBytes, ttsSampleRate, type InteractionRequest, type ModelConfig, type Usage, type VoiceTransport } from './model_config.ts'
+import { measuredUsage, modelConfig, ttsFrameBytes, ttsModels, ttsSampleRate, type InteractionRequest, type ModelConfig, type Usage, type VoiceTransport } from './model_config.ts'
 import type { Utterance, VoiceScope } from './classify.ts'
 
 export interface SpokenClip { text: string; pcm16: Buffer; usage?: Usage; stream?: 'chunk' | 'end' }
-export type Synthesis = { clip: SpokenClip } | { error: 'rate-limit' | 'external' | 'cancelled'; unspoken?: boolean }
+export type Synthesis = { clip: SpokenClip } | { error: 'daily-limit' | 'rate-limit' | 'external' | 'cancelled'; unspoken?: boolean }
 
 export async function synthesize(scope: VoiceScope, u: Utterance, settings: ModelConfig, text: string, io: VoiceTransport, requestSignal?: AbortSignal, play?: (clip: SpokenClip) => void, canRetry = () => true, retry = true): Promise<Synthesis> {
-  const config = modelConfig(settings)
+  const preferred = modelConfig(settings)
   if (!text.trim() || Buffer.byteLength(text) > 8192 || !scope.accepts(u) || requestSignal?.aborted) return { error: 'cancelled' }
+  const tts = [preferred.tts, ...ttsModels].find(model => scope.budget.available(model))
+  if (!tts) return { error: 'daily-limit', unspoken: true }
   let bytes = 0
   const frames: Buffer[] = []
   let pending: Buffer = Buffer.alloc(0), playbackFailed = false
@@ -16,20 +18,21 @@ export async function synthesize(scope: VoiceScope, u: Utterance, settings: Mode
   }
   try {
     const request: InteractionRequest = {
-      model: config.tts, input: text, store: false, stream: true,
-      generation_config: { speech_config: [{ voice: config.voice }] },
+      model: tts, input: text, store: false, stream: true,
+      generation_config: { speech_config: [{ voice: preferred.voice }] },
       response_format: { type: 'audio', mime_type: 'audio/l16', sample_rate: ttsSampleRate },
     }
-    const { signal, settle } = scope.begin(u, config.tts, request, requestSignal)
+    const { signal, settle } = scope.begin(u, tts, request, requestSignal)
     for await (const evt of io.interaction('/v1beta/interactions', request, signal)) {
       if (evt.type === 'error') {
         const rejected = evt.status === 429 && evt.rejected === true && !bytes
         settle(undefined, evt.status, rejected)
         if (signal.aborted || !scope.accepts(u)) return { error: 'cancelled' }
-        if (rejected && retry) {
-          await new Promise<void>(resolve => setTimeout(resolve, 1000))
+        if (rejected && (evt.dailyMs || retry)) {
+          if (evt.dailyMs) scope.budget.pause(tts, evt.dailyMs)
+          else await new Promise<void>(resolve => setTimeout(resolve, 1000))
           if (!canRetry() || !scope.accepts(u) || requestSignal?.aborted) return { error: 'cancelled' }
-          return synthesize(scope, u, config, text, io, requestSignal, play, canRetry, false)
+          return synthesize(scope, u, settings, text, io, requestSignal, play, canRetry, retry && !!evt.dailyMs)
         }
         return { error: evt.status === 429 ? 'rate-limit' : 'external', unspoken: !bytes }
       }

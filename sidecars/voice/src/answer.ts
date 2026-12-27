@@ -2,7 +2,7 @@ import { answerOutputLimit, measuredUsage, modelConfig, type InteractionRequest,
 import type { VoiceScope, Utterance } from './classify.ts'
 import { synthesize, type SpokenClip, type Synthesis } from './tts.ts'
 
-export type AnswerResult = { text: string; completed: boolean; usage?: Usage; audio: 'ready' | 'rate-limit' | 'external' | 'cancelled'; firstTextMs?: number; firstClipMs?: number; unspoken?: string }
+export type AnswerResult = { text: string; completed: boolean; usage?: Usage; audio: 'ready' | 'daily-limit' | 'rate-limit' | 'external' | 'cancelled'; firstTextMs?: number; firstClipMs?: number; unspoken?: string }
 const segmenter = new Intl.Segmenter('ko', { granularity: 'sentence' })
 
 function firstSentence(text: string): string | undefined {

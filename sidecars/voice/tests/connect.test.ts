@@ -7,7 +7,8 @@ import { setImmediate } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 import { openVoiceDb, prune, VoiceBudget } from '../src/budget.ts'
 import { connectVoice } from '../src/connect.ts'
-import { ttsFrameBytes } from '../src/model_config.ts'
+import { modelConfig, ttsFrameBytes } from '../src/model_config.ts'
+import { voiceTransport } from '../src/transport.ts'
 
 const snow = (n: number) => String((BigInt(Date.now() - 1420070400000 + 1000) << 22n) + BigInt(n))
 const owner = snow(1), channel = snow(2), parent = snow(3), message = snow(4)
@@ -19,11 +20,11 @@ async function room(t: TestContext) {
   const dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
   t.after(() => dir.remove())
   const posts: { bot: string; content: string; channel_id: string }[] = [], spoken: string[] = []
-  const cancels: unknown[] = [], closed: string[] = [], classified: string[] = [], played: string[] = []
+  const cancels: unknown[] = [], closed: string[] = [], classified: string[] = [], played: string[] = [], ttsCalls: string[][] = []
   const state = {
     allowed: true, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
     decision: {} as Record<string, unknown>, failedSend: false, pending: false, approvals: 0,
-    chatTtsFailure: false, rejectTtsFor: '', rejectTtsCount: 0, decisionFailure: false, changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
+    dailyLimited: [] as string[], voice: 'Kore', chatTtsFailure: false, rejectTtsFor: '', rejectTtsCount: 0, decisionFailure: false, changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
   let key = ''
   async function api(path: string, init: RequestInit) {
@@ -76,13 +77,17 @@ async function room(t: TestContext) {
   async function start() {
     const session = connectVoice({ callId: randomUUID(), ownerId: owner, generation: 1, channelId: channel,
       parentId: parent, guildId: snow(6), agentId: 'agent', ownerVerified: true, externalConsent: true }, {
-      api, budget: new VoiceBudget(db), authorized: () => state.allowed,
+      api, config: modelConfig({ voice: state.voice }), budget: new VoiceBudget(db), authorized: () => state.allowed,
       failed() { state.failures++ },
       call: { leave() {}, stopPlayback() {}, play(frame) { played.push(frame.pcm16.toString('utf16le')); return true } },
-      async *interaction(_path, body) {
+      async *interaction(path, body, signal) {
         if (body.response_format.type === 'text') yield { type: 'text', text: '테스트 대답.' }
         else {
           spoken.push(body.input)
+          ttsCalls.push([body.input, body.model])
+          if (state.dailyLimited.includes(body.model)) return yield* voiceTransport(async () => new Response(
+            JSON.stringify({ error: { message: `Rate limit exceeded for model ${body.model} (limit: 100 requests per day on Tier 1).`, code: 'too_many_requests' } }),
+            { status: 429, headers: { 'retry-after': '600' } })).interaction(path, body, signal)
           if (body.input === state.rejectTtsFor && state.rejectTtsCount > 0) {
             state.rejectTtsCount--
             yield { type: 'error', status: 429, rejected: true }
@@ -110,7 +115,7 @@ async function room(t: TestContext) {
   }
   let session = await start()
   return {
-    db, state, posts, cancels, closed, classified, spoken, played, commands: () => posts.filter(x => x.bot === 'command'),
+    db, state, posts, cancels, closed, classified, spoken, played, ttsCalls, commands: () => posts.filter(x => x.bot === 'command'),
     async say(text: string, userId = owner) {
       state.text = text
       await session.receive({ type: 'frame', userId, generation: 1, pcm16: Buffer.alloc(640, 12) })
@@ -381,40 +386,32 @@ test('voice conversational synthesis failure is counted once without replay or i
   assert.deepEqual(f.posts, [])
 })
 
-test('voice_uncertain_intent_is_asked_aloud_once_and_never_posted', async t => {
+test('voice_uncertain_intent_is_always_answered_aloud_and_never_posted', async t => {
   const f = await room(t)
   const asked = /다시 말씀/, declined = /하지 않았/
   const hear = async (text: string, reply: RegExp) => {
-    const before = f.spoken.length
+    const before = f.played.length
     await f.say(text)
-    assert.equal(f.spoken.length, before + 1)
-    assert.match(f.spoken.at(-1)!, reply)
+    assert.equal(f.played.length, before + 1)
+    assert.match(f.played.at(-1)!, reply)
   }
   f.state.active = message
+  f.state.answer = 'work'
+  f.state.confidence = 0.6
+  await hear('그거 합쳐 줘', asked)
+  for (const text of ['그거 말이야', '이건 뭐야', '잘 모르겠어']) await hear(text, declined)
   f.state.answer = 'status'
-  f.state.confidence = 0.7
-  await hear('배포 상태 알려줘', asked)
-  await hear('배포 상태 말이야', declined)
-  const silence = async (text: string) => {
-    const before = f.spoken.length
-    await f.say(text)
-    assert.equal(f.spoken.length, before)
-  }
-  for (const text of ['다른 상태 알려줘', '이건 뭐야', '잘 모르겠어']) await silence(text)
-  f.state.confidence = 1
   await hear('배포 상태 알려줘', /실행 중/)
-  f.state.confidence = 0.7
   f.state.answer = 'work'
   await hear('그거 합쳐 줘', asked)
   await hear('그거 합쳐 달라고', declined)
   for (const answer of ['work', 'research', 'stop']) {
     f.state.answer = answer
-    await silence('그거 합쳐 줘')
+    await hear('그거 합쳐 줘', declined)
   }
   f.state.confidence = 1
   f.state.decisionFailure = true
-  await silence('보고서 찾아줘')
-  await silence('보고서 찾아 달라고')
+  await hear('보고서 찾아줘', declined)
   assert.equal(f.state.approvals, 0)
   assert.deepEqual(f.posts, [])
   assert.deepEqual(f.cancels, [])
@@ -461,6 +458,41 @@ test('voice confirms two rejected synthesis attempts and notifies only the activ
   }
 })
 
+test('voice_daily_limit_switches_model_until_reset_and_never_ends_silent', async t => {
+  const f = await room(t), lite = 'gemini-3.8-flash-lite-tts', flash = 'gemini-3.8-flash-tts', reply = '테스트 대답.'
+  f.state.answer = 'chat'
+  async function models(text: string) {
+    f.ttsCalls.length = f.played.length = 0
+    await f.say(text)
+    return f.ttsCalls.filter(([input]) => input === reply).map(([, model]) => model)
+  }
+  f.state.dailyLimited = [lite]
+  for (const expected of [[lite, flash], [flash]]) {
+    assert.deepEqual(await models('안녕'), expected)
+    assert.deepEqual(f.played, [reply])
+  }
+  t.mock.timers.tick(600_000)
+  assert.deepEqual(await models('안녕'), [lite, flash])
+  assert.deepEqual(f.posts, [])
+  f.state.dailyLimited = [lite, flash]
+  await models('안녕')
+  assert.deepEqual(f.played, ['오늘 음성 한도에 닿아서 답은 글로 남겼어요.'])
+  assert.deepEqual(f.posts, [{ bot: 'notify', channel_id: channel, content: reply }])
+})
+
+test('voice_fixed_phrases_are_synthesized_once_per_voice', async t => {
+  const f = await room(t), phrase = '찾아볼게요.'
+  const count = (list: string[]) => list.filter(x => x === phrase).length
+  await f.say('보고서 찾아줘')
+  await f.restart()
+  await f.say('다른 보고서 찾아줘')
+  assert.deepEqual([count(f.spoken), count(f.played)], [1, 2])
+  f.state.voice = 'Puck'
+  await f.restart()
+  await f.say('또 다른 보고서 찾아줘')
+  assert.deepEqual([count(f.spoken), count(f.played)], [2, 3])
+})
+
 test('voice rejected synthesis cannot retry or notify after departure', async t => {
   const f = await room(t)
   f.state.answer = 'chat'
@@ -479,17 +511,22 @@ test('voice unfinished silence does not authorize ambiguous or consequential req
   f.state.ended = false
   f.state.answer = 'work'
   f.state.confidence = 0.79
+  const before = f.spoken.length
+  await f.say('삭제해')
   await f.say('삭제해 줘')
-  assert.deepEqual(f.classified, [])
+  assert.equal(f.spoken.length, before)
   t.mock.timers.tick(2000)
   await setImmediate()
-  assert.deepEqual(f.classified, ['삭제해 줘'])
+  assert.equal(f.spoken.length, before + 1)
   assert.equal(f.state.approvals, 0)
   assert.deepEqual(f.commands(), [])
   f.state.confidence = 1
-  await f.say('삭제해 줘')
+  await f.say('다 삭제해')
+  await f.say('다 삭제해 줄래')
+  assert.equal(f.state.approvals, 0)
   t.mock.timers.tick(2000)
   await setImmediate()
   assert.equal(f.state.approvals, 1)
+  assert.match(String(f.state.decision.context), /다 삭제해 줄래$/)
   assert.deepEqual(f.commands(), [])
 })
