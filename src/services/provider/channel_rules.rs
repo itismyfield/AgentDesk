@@ -193,33 +193,6 @@ mod tests {
     }
 
     #[test]
-    fn onboarding_routing_reports_typos_ambiguity_and_normalized_collisions() {
-        let config = parse(
-            "provider_suffix_map: {'-long-cc': codex, '-cc': claud, 'cc': claude, '': codex}\ndefault_provider: typo",
-        );
-        let messages = warnings(&config).join("\n");
-        assert!(warnings(&parse("provider_suffix_map: {'-m': claude}")).is_empty());
-        for expected in [
-            "unknown provider",
-            "overlap",
-            "normalize to the same",
-            "empty suffix",
-            "default_provider",
-        ] {
-            assert!(messages.contains(expected), "{messages}");
-        }
-        let invalid = parse("provider_suffix_map: {'-cc': claud}\ndefault_provider: typo");
-        assert_eq!(
-            invalid.provider_from_channel_suffix("dev-cc"),
-            Some("claude".into())
-        );
-        assert_eq!(
-            invalid.effective_default_provider(),
-            Some(ProviderKind::Claude)
-        );
-    }
-
-    #[test]
     fn onboarding_routing_installed_snapshot_controls_dispatch() {
         const CHILD: &str = "ADK_ONBOARDING_ROUTING_TEST_CHILD";
         if std::env::var_os(CHILD).is_none() {

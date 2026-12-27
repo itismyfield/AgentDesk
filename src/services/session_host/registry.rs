@@ -65,11 +65,13 @@ pub struct OnboardingEngine {
 }
 
 macro_rules! install_script {
-    ($url:literal, $args:literal) => {
+    ($url:literal, $args:literal $(, $setup:literal)?) => {
         EngineInstall::Run(concat!(
             "script=$(curl -fsSL ",
             $url,
-            r#") && printf '%s\n' "$script" | sh"#,
+            r#") && printf '%s\n' "#,
+            $($setup,)?
+            r#""$script" | sh"#,
             $args
         ))
     };
@@ -94,7 +96,11 @@ const HOSTS: [Registered; 2] = [
         list: Some(list_hc),
         onboarding: Some((
             "hc는 공개 터미널 엔진이에요. Linux와 macOS에서 명령 한 줄로 설치해요.",
-            install_script!("https://releases.herdr.dev/core/install.sh", ""),
+            install_script!(
+                "https://releases.herdr.dev/core/install.sh",
+                "",
+                r#"'mktemp() { if [ "$*" = -d ] && [ -n "${TMPDIR:-}" ]; then set -- -d "$TMPDIR/hc.XXXXXX"; fi; command mktemp "$@"; }' "#
+            ),
         )),
     },
     Registered {
