@@ -125,8 +125,8 @@ seconds with content comparison, independently of native filesystem notification
 | `runtime.dispatch_rate_limit_gate_danger_pct` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> dispatchRateLimitGateDangerPct |
 | `runtime.herdr_turn_enabled` | live | `src/config.rs` ignore_retired (retired, ignored with one warning) |
 | `runtime.herdr_codex_turn_enabled` | live | `src/config.rs` ignore_retired (retired, ignored with one warning) |
-| `runtime.herdr_cancel_enabled` | live | `src/config/runtime_settings.rs` read (false unless session_cancel_enabled is set) |
-| `runtime.herdr_terminate_enabled` | live | `src/config/runtime_settings.rs` read (false unless session_terminate_enabled is set) |
+| `runtime.herdr_cancel_enabled` | live | `src/config/runtime_settings.rs` read (old false still refuses while session_cancel_enabled is unset; old true is ignored) |
+| `runtime.herdr_terminate_enabled` | live | `src/config/runtime_settings.rs` read (old false still refuses while session_terminate_enabled is unset; old true is ignored) |
 | `runtime.session_cancel_enabled` | live | `src/services/provider/cancel_token_claude_interrupt.rs` session_cancel_enabled (current()) |
 | `runtime.session_terminate_enabled` | live | `src/services/session_host/operation_policy.rs` terminate_enabled (current()) |
 | `runtime.reset_overrides_on_restart` | restart | `src/services/settings.rs` config_default_seed_actions / seeded_runtime_config_map (consumed only by startup_reseed) |
