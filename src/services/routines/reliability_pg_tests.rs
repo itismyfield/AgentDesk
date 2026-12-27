@@ -965,12 +965,11 @@ async fn builtin_watch_registration_accepts_check_input() {
             json!({"from_contains":"example","subject_contains":"release"}),
         ),
     ] {
-        let body =
-            serde_json::from_value::<crate::server::routes::routines::AttachRoutineBody>(json!({
-                "agent_id":"boot-agent", "script_ref":script, "execution_mode":"channel",
-                "schedule":"@every 5m", "wake_on_check":true, "one_shot":true, "check_input":input
-            }))
-            .unwrap();
+        let body = serde_json::from_value::<crate::services::routines::AttachRoutineBody>(json!({
+            "agent_id":"boot-agent", "script_ref":script, "execution_mode":"channel",
+            "schedule":"@every 5m", "wake_on_check":true, "one_shot":true, "check_input":input
+        }))
+        .unwrap();
         assert_eq!(body.check_input.as_ref(), Some(&input));
         assert!(
             prepare(script, body.check_input, true, false)
