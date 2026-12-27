@@ -172,7 +172,7 @@ fn deleted_hosted_prelaunch_source_needs_the_exact_observed_nonce_and_local_cont
         host: None,
         expected_native_session_id: Some("before-clear".into()),
         launch_mode: "fresh".into(),
-        provider_root: Some(root.path().to_owned()),
+        provider_root: Some(root),
         first_prompt_digest: None,
         source_policy: None,
         resume_start: None,
