@@ -241,7 +241,7 @@ async fn retained_host_refusal_clears_only_its_queued_generation() {
         }
     }
 
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::new();
     for (offset, newer) in [false, true].into_iter().enumerate() {
         let channel = ChannelId::new(100_000_009_785_101 + offset as u64 * 10);
         let original_id = channel.get() + 1;
@@ -257,7 +257,9 @@ async fn retained_host_refusal_clears_only_its_queued_generation() {
             .turn_view_reconciler
             .record_test_reactions(http.clone());
         let mailbox = shared.mailbox(channel);
-        let path = root.path().join(format!("retained-marker-{offset}.json"));
+        let path = crate::services::discord::runtime_store::discord_pending_queue_root()
+            .unwrap()
+            .join(format!("claude/retained-marker/{channel}.json"));
         mailbox
             .v2_adopt(path, format!("retained-marker-{offset}"))
             .await
