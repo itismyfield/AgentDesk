@@ -4,6 +4,7 @@ use crate::services::tui_prompt_control::{
     is_start_anchored_task_notification_prompt, normalize_local_control_prompt,
     strip_leading_injection_wrapper,
 };
+use crate::services::tui_prompt_dedupe::strip_provider_session_reuse_prologue;
 use crate::utils::format::normalize_line_separators;
 
 const LOCAL_COMMAND_STDOUT_OPEN: &str = "<local-command-stdout>";
@@ -141,30 +142,7 @@ pub(in crate::services::discord) fn is_system_continuation_prompt(prompt: &str) 
     SYSTEM_CONTINUATION_OPENINGS
         .iter()
         .any(|opening| normalized.starts_with(opening))
-        || is_provider_session_reuse_marker(normalized)
-}
-
-fn is_provider_session_reuse_marker(normalized: &str) -> bool {
-    const RESUMED_THREAD_PROLOGUE: &str = "The prior authoritative Discord, role, and tool \
-         instructions already present in this Codex thread still apply. Treat only this turn's \
-         user request, reply context, uploaded files, and memory recall below as new actionable \
-         input.";
-    const FRESH_FORK_PROLOGUE: &str = "The prior authoritative Discord, role, and tool \
-         instructions already issued to this role in the current dcserver lifetime still apply. \
-         Treat only this turn's user request, reply context, uploaded files, and memory recall \
-         below as new actionable input.";
-
-    let Some(rest) = normalized.strip_prefix("[Provider Session Reuse]") else {
-        return false;
-    };
-    let rest = rest.trim_start();
-    provider_reuse_prologue_has_prompt_tail(rest, RESUMED_THREAD_PROLOGUE)
-        || provider_reuse_prologue_has_prompt_tail(rest, FRESH_FORK_PROLOGUE)
-}
-
-fn provider_reuse_prologue_has_prompt_tail(rest: &str, prologue: &str) -> bool {
-    rest.strip_prefix(prologue)
-        .is_some_and(|tail| tail.starts_with("\n\n"))
+        || strip_provider_session_reuse_prologue(normalized).is_some()
 }
 
 pub fn format_ssh_direct_prompt_notification(

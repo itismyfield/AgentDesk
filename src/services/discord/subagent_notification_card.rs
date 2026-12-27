@@ -1,6 +1,8 @@
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::services::tui_prompt_dedupe::strip_provider_session_reuse_prologue;
+
 use super::super::tui_task_card::{
     self, strip_terminal_controls, truncate_chars_ascii as truncate_chars,
 };
@@ -8,15 +10,6 @@ use super::starts_with_xmlish_tag;
 
 const PREVIEW_CHARS: usize = 900;
 const PREVIEW_LINES: usize = 8;
-
-const RESUMED_THREAD_PROLOGUE: &str = "The prior authoritative Discord, role, and tool \
-     instructions already present in this Codex thread still apply. Treat only this turn's \
-     user request, reply context, uploaded files, and memory recall below as new actionable \
-     input.";
-const FRESH_FORK_PROLOGUE: &str = "The prior authoritative Discord, role, and tool \
-     instructions already issued to this role in the current dcserver lifetime still apply. \
-     Treat only this turn's user request, reply context, uploaded files, and memory recall \
-     below as new actionable input.";
 
 #[derive(Debug, Deserialize)]
 struct Envelope {
@@ -166,19 +159,6 @@ fn strip_leading_injection_wrapper(text: &str) -> &str {
         return after_wrapper_line;
     }
     after_wrapper_line
-}
-
-fn strip_provider_session_reuse_prologue(normalized: &str) -> Option<&str> {
-    let rest = normalized
-        .strip_prefix("[Provider Session Reuse]")?
-        .trim_start();
-    provider_reuse_tail(rest, RESUMED_THREAD_PROLOGUE)
-        .or_else(|| provider_reuse_tail(rest, FRESH_FORK_PROLOGUE))
-}
-
-fn provider_reuse_tail<'a>(rest: &'a str, prologue: &str) -> Option<&'a str> {
-    rest.strip_prefix(prologue)
-        .and_then(|tail| tail.strip_prefix("\n\n"))
 }
 
 fn strip_leading_user_author_prefix(text: &str) -> Option<String> {
