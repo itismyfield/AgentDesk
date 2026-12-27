@@ -38,6 +38,10 @@ adk-discord services::discord::turn_presence::supervisor::tests::injected_tests:
 adk-discord services::discord::turn_presence::supervisor::tests::notice_tests::* | removed | #11789 진행 중단 안내의 시각 형식과 문장 전체를 고정한다.
 adk-discord services::discord::turn_presence::typing_indicator::tests::* | removed | #11789 가상 시계에 맞춘 입력 표시 호출 횟수와 종료 시점을 고정한다.
 adk-discord services::discord::turn_view_reconciler::tests::* | removed | #11789 반응 순서와 내부 크기·잠금 수, 같은 재배정 경로와 이전 전용 판독기 복제를 걷어 낸다.
+adk-discord services::discord::turn_view_reconciler::tests::regression_4049_late_start_rollback_after_terminal_is_noop | removed | #9307 운영 호출이 없는 대기 복귀 함수를 지웠다. 늦은 해제가 새 시도의 대기 표시를 지우지 않는 회귀는 남긴다.
+adk-discord services::discord::turn_view_reconciler::tests::regression_4049_same_generation_redispatch_stale_start_rollback_noop | removed | #9307 운영 호출이 없는 대기 복귀 함수를 지웠다. 늦은 해제가 새 시도의 대기 표시를 지우지 않는 회귀는 남긴다.
+adk-discord services::discord::turn_view_reconciler::tests::regression_4049_stale_clear_after_newer_rollback_keeps_queued_marker | removed | #9307 운영 호출이 없는 대기 복귀 함수를 지웠다. 늦은 해제가 새 시도의 대기 표시를 지우지 않는 회귀는 남긴다.
+adk-discord services::discord::turn_view_reconciler::tests::regression_4248_start_rollback_to_queued_removes_hourglass_and_cancel_cleans | removed | #9307 운영 호출이 없는 대기 복귀 함수를 지웠다. 늦은 해제가 새 시도의 대기 표시를 지우지 않는 회귀는 남긴다.
 adk-engine ke_services_unix_test_host::queued_head_owner_tests::conservation_tests::* | removed | #11789 속성 기반 시험이 만드는 다시 열기와 재제출 순서를 한 벌 더 확인한다.
 adk-engine services::krx_db_b_tests::status_check_migration::* | removed | #11789 폐기한 자동 대기열의 이전 단계만 다시 검사한다.
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recursion_tests::terminal_managed_worktree_is_swept_via_recursion | removed | [platform=windows] Windows lacks process cwd inventory. terminal_managed_worktree_is_preserved_without_cwd_inventory covers checkout retention there. Linux and macOS retain the removal test.
@@ -142,3 +146,4 @@ agentdesk services::discord::dl_turn_presence_unix_test_host::activity_tests::* 
 agentdesk services::discord::router::intake_dispatch::queued::decision_tests::held_input_wakes_when_its_blocked_route_changes_pg | removed | [platform=windows] #9307: TEST_WHY held_input_wakes_when_its_blocked_route_changes_pg keep: 막힌 입력을 주인이 다시 시작하는 경로는 unix에만 있고, V1 대기열은 지워졌다. unix 시험은 그대로 둔다.
 agentdesk services::discord::runtime_bootstrap::gateway_lease_recovery_tests::codex_custody::takeover::claude_takeover_commits_while_a_discord_turn_holds_the_mailbox_and_its_row_pg | removed | [platform=windows] Posting receipt verification uses the Unix-only delivery_evidence module. Unix coverage retained (Refs #8464).
 agentdesk services::discord::tui_prompt_relay::* | removed | #11789 명령 분류와 출력 코드블록의 문구만 대조한다. 안내 중복과 멘션 차단 시험은 남긴다.
+agentdesk services::discord::tui_prompt_relay::relay_e2e::pending_admission_e2e::late_rollback_preserves_newly_admitted_successor_pending | removed | #9307 지운 복귀 함수 대신 운영 해제 경로를 부르는 late_attempt_clear_preserves_newly_admitted_successor_pending로 바꿨다.
