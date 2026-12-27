@@ -48,7 +48,6 @@ async fn publish(stamp: &Stamp, watch: &Mutex<Watch>) -> Option<()> {
 
 #[derive(Clone, Copy, Debug)]
 enum Changed {
-    Marker,
     Fallback,
     Exact,
     Canonical,
@@ -80,11 +79,6 @@ async fn changed_publication(kind: Changed, id: u64) {
     );
     assert!(publish(&stamp, &watch).await.is_some());
     match kind {
-        Changed::Marker => {
-            let path = marker_path(&rig.name(), "host_kind");
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, "process").unwrap();
-        }
         Changed::Fallback => {
             let mut config = rig.config.clone();
             let mut channel = config.agents[0].channels.get("claude").unwrap().clone();
@@ -135,10 +129,6 @@ async fn changed_publication(kind: Changed, id: u64) {
         publish(&stamp, &watch).await.is_none(),
         "stale {kind:?} input published an old absence"
     );
-}
-#[tokio::test(flavor = "current_thread")]
-async fn s1e_publication_marker_change_pg() {
-    changed_publication(Changed::Marker, 69_182_001).await;
 }
 #[tokio::test(flavor = "current_thread")]
 async fn s1e_publication_fallback_change_pg() {

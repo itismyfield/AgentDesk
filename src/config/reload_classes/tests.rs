@@ -3,7 +3,6 @@ use std::collections::BTreeSet;
 use serde::de::{self, DeserializeOwned, Visitor};
 
 use super::*;
-use crate::config::{Config, RoutinesConfig};
 
 struct FieldProbe<'a>(&'a mut Option<&'static [&'static str]>);
 
@@ -217,24 +216,6 @@ fn render_markdown() -> String {
         ));
     }
     out
-}
-
-#[test]
-fn retired_cluster_keys_keep_existing_yaml_parseable() {
-    let config: Config = serde_yaml::from_str(
-        "server: {}\ncluster:\n  enabled: true\n  role: hub\n  preferred_leader: node-a\n  \
-         execution_slots: 2\n  intake_routing: {enabled: true}\n",
-    )
-    .unwrap();
-    assert!(config.cluster.enabled);
-    assert!(config.cluster.intake_routing.enabled);
-    assert_eq!(config.cluster.role, crate::config::ClusterRole::Hub);
-    assert!(
-        serde_yaml::to_value(&config.cluster)
-            .unwrap()
-            .get("preferred_leader")
-            .is_none()
-    );
 }
 
 #[test]

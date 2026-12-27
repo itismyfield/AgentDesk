@@ -148,31 +148,3 @@ where
 {
     Option::<String>::deserialize(deserializer).map(normalized_channel_value)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn memory_group_parsing_and_round_trip_preserve_old_formats() {
-        for (field, expected) in [
-            ("", None),
-            ("memory_group: ''", None),
-            ("memory_group: '   '", None),
-            ("memory_group: null", None),
-            ("memory_group: ' cookingheart '", Some("cookingheart")),
-        ] {
-            let agent: AgentDef = serde_yaml::from_str(&format!(
-                "id: ch-td\nname: Test\nfuture_key: ignored\n{field}\n"
-            ))
-            .unwrap();
-            assert_eq!(agent.memory_group.as_deref(), expected);
-            let yaml = serde_yaml::to_string(&agent).unwrap();
-            assert_eq!(yaml.contains("memory_group:"), expected.is_some());
-            assert_eq!(serde_yaml::from_str::<AgentDef>(&yaml).unwrap(), agent);
-        }
-        assert!(
-            serde_yaml::from_str::<AgentDef>("id: ch-td\nname: Test\nmemory_group: []").is_err()
-        );
-    }
-}

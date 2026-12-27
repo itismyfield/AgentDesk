@@ -16,6 +16,3 @@ pub use retention::{
     PromptManifestRetentionReport, apply_retention_policy, install_retention_config,
 };
 pub use storage_stats::{PromptManifestStorageStats, manifest_storage_stats};
-
-#[cfg(test)]
-use redaction::sha256_hex;

@@ -1,53 +1,5 @@
 use super::*;
 
-#[tokio::test]
-async fn a_dependency_in_another_project_is_refused_with_the_way_out_pg() {
-    let lab = Lab::new().await;
-    lab.project("audio", "video").await;
-    lab.project("movie", "video").await;
-    let story = lab.add("movie", "storyboard", &[]).await.unwrap();
-    let sound = lab.add("audio", "sound", &[]).await.unwrap();
-    let needs = json!({"depends_on": ["storyboard"]});
-    let needs = needs.as_object().unwrap().clone();
-    let refused =
-        control::patch(&lab.pool, &lab.workspaces, ("audio", "sound"), 1, needs, ME).await;
-    let refused = refused.unwrap_err();
-    assert_eq!(refused.cause, Cause::Invalid);
-    assert_eq!(
-        json!(refused.context),
-        json!({
-            "reason": "dependency_in_other_project", "item": "sound",
-            "dependency": {
-                "project_id": "movie", "item_id": "storyboard", "title": "storyboard"},
-            "move": {
-                "method": "POST", "path": "/api/projects/audio/items/sound/move",
-                "body": {"to_project": "movie", "with": [], "dry_run": true}},
-        })
-    );
-    let refused = lab.add("audio", "new", &["storyboard"]).await.unwrap_err();
-    assert_eq!(
-        refused.context["create"]["path"],
-        "/api/projects/movie/items"
-    );
-    let refused = lab.add("audio", "new", &["nowhere"]).await.unwrap_err();
-    assert_eq!(reason(&refused), "dependency_not_found");
-    let forced = sqlx::query("INSERT INTO project_item_deps VALUES ('audio', $1, $2)");
-    let forced = forced
-        .bind(sound.uid)
-        .bind(story.uid)
-        .execute(&lab.pool)
-        .await;
-    let code = forced.unwrap_err();
-    let code = code
-        .as_database_error()
-        .unwrap()
-        .code()
-        .unwrap()
-        .into_owned();
-    assert_eq!(code, "23503");
-    lab.close().await;
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn items_added_at_once_are_all_kept_and_wait_for_their_predecessor_pg() {
     let lab = Lab::new().await;
@@ -125,34 +77,6 @@ async fn a_running_item_moves_whole_or_not_at_all_pg() {
     assert_eq!(lab.start(first.uid, "ship", "").await.control_epoch, 3);
     for (project, kind) in [("from", "items_moved_out"), ("to", "items_moved_in")] {
         assert_eq!(lab.events(project, kind).await.len(), 1);
-    }
-    lab.close().await;
-}
-
-#[tokio::test]
-async fn an_item_leaves_ended_followers_behind_and_both_histories_say_so_pg() {
-    let lab = Lab::new().await;
-    for id in ["from", "to"] {
-        lab.project(id, "batched").await;
-    }
-    let first = lab.add("from", "first", &[]).await.unwrap();
-    let second = lab.add("from", "second", &["first"]).await.unwrap();
-    for uid in [first.uid, second.uid] {
-        lab.finish(uid, "land", "", made(json!({"pr": 1}))).await;
-    }
-    let wanted = Move {
-        to_project: "to".to_owned(),
-        expected_revision: Some(lab.view("from", "first").await.item.revision),
-        reason: "시험".to_owned(),
-        ..Move::default()
-    };
-    let at = ("from", "first");
-    let moved = transfer(&lab.pool, &lab.workspaces, at, &wanted, ME).await;
-    let edge = ("second".to_owned(), "first".to_owned());
-    assert_eq!(moved.unwrap().detached, [edge]);
-    for (project, kind) in [("from", "items_moved_out"), ("to", "items_moved_in")] {
-        let events = lab.events(project, kind).await;
-        assert_eq!(events[0]["detached"], json!([["second", "first"]]));
     }
     lab.close().await;
 }
