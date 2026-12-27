@@ -146,8 +146,8 @@ pub(crate) fn execute_on<T: CodexSeat>(
     child: Option<ChildLaunchPlan>,
     ports: &dyn CodexHostedPorts,
     sender: Sender<StreamMessage>,
-    launcher: Launcher<'_>,
-    pending: LookPending<'_>,
+    (launcher, pending): (Launcher<'_>, LookPending<'_>),
+    settle: impl FnOnce(),
     still_screen: bool,
 ) -> Result<(), String> {
     check_child(
@@ -158,21 +158,16 @@ pub(crate) fn execute_on<T: CodexSeat>(
         "child predecessor changed",
     )?;
     let runtime = runtime()?;
-    let _launching = clear_epoch::Launching::enter(&turn.owner)?;
-    #[cfg(unix)]
-    let attempt = crate::services::codex_tui::execution_end::attempt::begin(
-        Some(turn.channel_id),
-        Some(&turn.owner.logical_key),
-    );
-    crate::services::provider::hosted_before_start::prepare_interrupt(
+    crate::services::provider::hosted_before_start::observed_execution(
         ProviderKind::Codex,
         &turn.owner,
         turn.cancel.as_deref(),
         PROMPT_READY_CANCELLED_ERROR,
-    )?;
-    crate::services::provider::hosted_before_start::observed_execution(
-        turn.cancel.as_deref(),
         || {
+            let attempt = crate::services::codex_tui::execution_end::attempt::begin(
+                Some(turn.channel_id),
+                Some(&turn.owner.logical_key),
+            );
             let mut settings = TurnSettings::new(&turn);
             settings.options.still_screen = still_screen;
             let (nonce, lineage) = match turn.row {
@@ -213,10 +208,10 @@ pub(crate) fn execute_on<T: CodexSeat>(
                     (nonce, Lineage::Created)
                 }
             };
-            #[cfg(unix)]
             attempt.finish_spawn();
             first_prompt::<T>(&turn, &runtime, ports, &nonce, lineage, sender)
         },
+        settle,
     )
 }
 pub fn launch_options(turn: &CodexHostedTurn<'_>) -> CodexLaunchOptions {
