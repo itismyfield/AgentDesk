@@ -2057,13 +2057,19 @@ mod recorded_relay {
     };
     use crate::services::session_host::hosted::transport::socket_witness;
 
+    fn endpoint(rig: &Rig) -> HostedLaunchEndpoint {
+        let channel = rig.channel;
+        let target =
+            crate::services::session_host::thread_host::recorded_channel_endpoint(channel, channel)
+                .unwrap();
+        crate::services::turn_host::launch_endpoint(target)
+    }
+
     fn relay(rig: &Rig, change: impl FnOnce(&mut RecordedStdio)) -> Arc<RelayLaunch> {
         let core = rig.core(HostKind::HerdrCore);
         let mut plan = RecordedStdio {
             logical_channel: rig.channel,
-            endpoint: crate::services::turn_host::launch_endpoint(
-                crate::config::session_hosts::core_endpoint(rig.channel).unwrap(),
-            ),
+            endpoint: endpoint(rig),
             owner: rig.owner.clone(),
             identity: SessionIdentityKind::DiscordChannel,
             execution_nonce: uuid::Uuid::new_v4(),
@@ -2087,9 +2093,7 @@ mod recorded_relay {
     async fn a_relay_plan_for_another_owner_kind_or_endpoint_is_refused_before_any_io() {
         let kind = HostKind::HerdrCore;
         let rig = Rig::start(kind, ProviderKind::Antigravity, 7_583_812).await;
-        let endpoint = crate::services::turn_host::launch_endpoint(
-            crate::config::session_hosts::core_endpoint(rig.channel).unwrap(),
-        );
+        let endpoint = endpoint(&rig);
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://127.0.0.1:1/unused")
             .unwrap();
@@ -2125,12 +2129,13 @@ mod recorded_relay {
                 &Some(planned),
             )
             .await;
-            assert!(matches!(
-                reserved,
-                Err(HostedLaunchError::Unsupported(
+            assert_eq!(
+                reserved.err(),
+                Some(HostedLaunchError::Unsupported(
                     crate::services::hosted_launch::RELAY_PLAN_DIFFERS
-                ))
-            ));
+                )),
+                "case {case}"
+            );
             assert!(rig.core(kind).world().calls.is_empty());
         }
     }
