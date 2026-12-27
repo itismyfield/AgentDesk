@@ -82,7 +82,7 @@ class DailyRun(fixture.Fixture):
         (self.root / "driver.py").write_text(f"import json\nprint(json.dumps({ {**seen, 'schema_version': 2, 'status': 'PASS', 'native_turns': 1, 'tokens': 1, 'budget_checked': 1, 'usage': used}!r}))\n")
         amount, names = {"turns": 3, "tokens": 300, "time_s": 100}, ("claude", "codex")
         self.save(core_interval_s=200_000, reservation={"P": dict.fromkeys(names, amount)},
-                  capabilities=["E-51/herdr", *(f"{kind}:{name}" for kind in ("usage", "turn_budget") for name in names)],
+                  capabilities=["E-51/hc", *(f"{kind}:{name}" for kind in ("usage", "turn_budget") for name in names)],
                   budget={name: {f"daily_{key}": value for key, value in amount.items()} for name in names})
 
     def test_the_release_tick_runs_e66_once_a_day_on_the_channel_the_server_names(self):

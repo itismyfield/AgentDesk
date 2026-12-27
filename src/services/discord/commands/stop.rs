@@ -6,7 +6,7 @@ use turn_stop::CommandStop;
 
 pub(in crate::services::discord) struct StopReply {
     stop: CommandStop,
-    cancelled_herdr: Option<Arc<CancelToken>>,
+    cancelled_hosted: Option<Arc<CancelToken>>,
 }
 
 pub(super) fn command_text(stop: &CommandStop) -> &'static str {
@@ -14,7 +14,7 @@ pub(super) fn command_text(stop: &CommandStop) -> &'static str {
         CommandStop::Observed(sent) => turn_stop::observed_stop_text(*sent),
         CommandStop::Stop(_) => super::STOPPING_RESPONSE,
         #[cfg(unix)]
-        CommandStop::Herdr(stop) => stop.reply(),
+        CommandStop::Hosted(stop) => stop.reply(),
         CommandStop::AlreadyStopping => super::ALREADY_STOPPING_RESPONSE,
         CommandStop::HostRefused => super::HOST_REFUSED_STOP_RESPONSE,
         CommandStop::ActiveTurnRefused => {
@@ -41,7 +41,7 @@ impl StopReply {
                 serde_json::json!({"outcome": "stopping", "effect_started": true})
             }
             #[cfg(unix)]
-            CommandStop::Herdr(stop) => {
+            CommandStop::Hosted(stop) => {
                 let seen = stop.observation();
                 serde_json::json!({"outcome": "herdr", "intent": seen.intent,
                     "delivery": seen.delivery, "reason": seen.reason,
@@ -61,10 +61,10 @@ impl StopReply {
     ) {
         let Self {
             stop,
-            cancelled_herdr,
+            cancelled_hosted,
         } = self;
         #[cfg(not(unix))]
-        let _ = cancelled_herdr;
+        let _ = cancelled_hosted;
         {
             match stop {
                 CommandStop::Observed(_) => {}
@@ -77,9 +77,9 @@ impl StopReply {
                     after_native_publish(shared, provider, channel, "/stop", stop.token()).await;
                 }
                 #[cfg(unix)]
-                CommandStop::Herdr(_) => {
-                    if let Some(token) = cancelled_herdr {
-                        super::super::zombie_foreground_release::release_cancelled_herdr_turn(
+                CommandStop::Hosted(_) => {
+                    if let Some(token) = cancelled_hosted {
+                        super::super::zombie_foreground_release::release_cancelled_hosted_turn(
                             shared, provider, channel, &token,
                         )
                         .await;
@@ -99,15 +99,15 @@ pub(in crate::services::discord) async fn run_slash_stop(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> StopReply {
-    let (stop, cancelled_herdr) =
+    let (stop, cancelled_hosted) =
         turn_stop::judged_stop::begin_slash_stop(shared, provider, channel).await;
     StopReply {
         stop,
-        cancelled_herdr,
+        cancelled_hosted,
     }
 }
 
-pub(crate) async fn run_herdr_cancel(
+pub(crate) async fn run_hosted_cancel(
     registry: &crate::services::discord::health::HealthRegistry,
     provider: &ProviderKind,
     channel: u64,
@@ -116,10 +116,10 @@ pub(crate) async fn run_herdr_cancel(
     let shared = registry
         .shared_for_provider_on_channel(provider, channel)
         .await?;
-    let stop = turn_stop::ChannelStop::herdr_user_stop(&shared, provider, channel).await?;
+    let stop = turn_stop::ChannelStop::hosted_user_stop(&shared, provider, channel).await?;
     let reply = StopReply {
         stop,
-        cancelled_herdr: None,
+        cancelled_hosted: None,
     };
     let wire = reply.wire();
     reply.finish(&shared, provider, channel).await;
@@ -127,9 +127,9 @@ pub(crate) async fn run_herdr_cancel(
 }
 
 #[cfg(unix)]
-pub(crate) async fn run_herdr_agent_stop(
+pub(crate) async fn run_hosted_agent_stop(
     registry: &crate::services::discord::health::HealthRegistry,
-    expected: &crate::services::agents::turn::AgentHerdrStop,
+    expected: &crate::services::agents::turn::AgentHostedStop,
 ) -> Option<serde_json::Value> {
     let owner = &expected.execution.owner;
     let provider = ProviderKind::from_str(&owner.provider)?;
@@ -139,11 +139,11 @@ pub(crate) async fn run_herdr_agent_stop(
         .shared_for_provider_on_channel(&provider, channel)
         .await?;
     let stop =
-        turn_stop::ChannelStop::herdr_agent_stop(&shared, &provider, channel, expected).await?;
+        turn_stop::ChannelStop::hosted_agent_stop(&shared, &provider, channel, expected).await?;
     Some(
         StopReply {
             stop,
-            cancelled_herdr: None,
+            cancelled_hosted: None,
         }
         .wire(),
     )
@@ -303,7 +303,7 @@ mod tests {
             } else {
                 StopReply {
                     stop: turn_stop::begin_user_stop(&shared, &provider, channel, "!stop").await,
-                    cancelled_herdr: None,
+                    cancelled_hosted: None,
                 }
             };
             assert!(

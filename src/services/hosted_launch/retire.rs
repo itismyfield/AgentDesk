@@ -1,0 +1,83 @@
+use sqlx::PgPool;
+
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedCasOutcome, HostedExecution, HostedObservation, HostedOwner, HostedState, retire_pg,
+};
+use crate::services::claude::hosted_turn::{HoldRelease, release_hold};
+use crate::services::session_host::{PaneProvider, PaneReading};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Ended,
+    Missing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RetireRefusal {
+    NoLocalEndpoint,
+    NoRow(&'static str),
+    ProviderRunning,
+    Unproven(&'static str),
+    Changed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Retired {
+    pub nonce: String,
+    pub now: bool,
+    pub hold: HoldRelease,
+}
+
+pub struct Proof {
+    pub reading: PaneReading,
+    pub ended: bool,
+}
+
+pub fn note_missing(record: &HostedExecution) {
+    let mut missing = MISSING.lock().unwrap_or_else(|e| e.into_inner());
+    missing.retain(|(owner, _)| owner != &record.owner);
+    missing.push((record.owner.clone(), record.execution_nonce.clone()));
+}
+
+pub async fn on_reading(
+    pool: &PgPool,
+    row: &HostedObservation,
+    record: &HostedExecution,
+    reading: &PaneReading,
+    ended: bool,
+) -> Result<Retired, RetireRefusal> {
+    if !ended {
+        return Err(match reading {
+            PaneReading::Present {
+                provider: PaneProvider::Execution(_),
+                ..
+            } => RetireRefusal::ProviderRunning,
+            _ => RetireRefusal::Unproven("pane unreadable or snapshot incomplete"),
+        });
+    }
+    let nonce = &record.execution_nonce;
+    match retire_pg(pool, row, &record.owner, nonce).await {
+        Ok(HostedCasOutcome::Written) => Ok(Retired {
+            nonce: nonce.clone(),
+            now: true,
+            hold: release_hold(nonce),
+        }),
+        Ok(HostedCasOutcome::Stale) => Err(RetireRefusal::Changed("row changed since read".into())),
+        Err(error) => Err(RetireRefusal::Changed(format!("{error:?}"))),
+    }
+}
+
+type MissingRetirements = Vec<(HostedOwner, String)>;
+static MISSING: std::sync::LazyLock<std::sync::Mutex<MissingRetirements>> =
+    std::sync::LazyLock::new(Default::default);
+
+pub fn recovered_missing(record: &HostedExecution) -> bool {
+    let mut missing = MISSING.lock().unwrap_or_else(|e| e.into_inner());
+    if record.state != HostedState::Retired {
+        missing.retain(|(owner, _)| owner != &record.owner);
+        return false;
+    }
+    missing
+        .iter()
+        .any(|(owner, nonce)| owner == &record.owner && nonce == &record.execution_nonce)
+}

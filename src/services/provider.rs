@@ -6,7 +6,7 @@ pub mod cancel_token_claude_interrupt;
 pub mod cancel_token_cleanup;
 mod cancel_watchdog;
 pub(crate) mod channel_rules;
-pub mod herdr_before_start;
+pub mod hosted_before_start;
 pub mod native_stop;
 mod output_reader;
 mod registry;
@@ -15,7 +15,7 @@ mod runtime;
 pub mod session_probe;
 pub mod session_prompt;
 pub mod session_source;
-pub use output_reader::herdr_provider_terminal_only;
+pub use output_reader::hosted_provider_terminal_only;
 pub use output_reader::poll_output_file_until_result;
 #[cfg(any(test, feature = "test-support"))]
 pub mod read_fault;
@@ -95,8 +95,8 @@ pub struct CancelToken {
     claude_interrupt_claim: AtomicU8,
     claude_interrupt_generation: u64,
     turn_nonce: Option<String>,
-    herdr_interrupt:
-        Mutex<Option<std::sync::Arc<cancel_token_claude_interrupt::HerdrInterruptState>>>,
+    hosted_interrupt:
+        Mutex<Option<std::sync::Arc<cancel_token_claude_interrupt::HostedInterruptState>>>,
     pub native_stop: native_stop::State,
     #[cfg(any(test, feature = "test-support"))]
     pub pid_kill_claim: AtomicU8,
@@ -141,7 +141,7 @@ impl CancelToken {
             claude_interrupt_generation: NEXT_CLAUDE_INTERRUPT_GENERATION
                 .fetch_add(1, Ordering::Relaxed),
             turn_nonce,
-            herdr_interrupt: Mutex::new(None),
+            hosted_interrupt: Mutex::new(None),
             native_stop: Default::default(),
             pid_kill_claim: AtomicU8::new(0),
             termination_requested: AtomicBool::new(false),
@@ -228,7 +228,7 @@ impl CancelToken {
     }
 
     fn unhosted_child(&self) -> bool {
-        self.herdr_interrupt_state().is_none() && self.tmux_session_name().is_none()
+        self.hosted_interrupt_state().is_none() && self.tmux_session_name().is_none()
     }
 
     #[cfg(any(test, feature = "test-support"))]

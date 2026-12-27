@@ -234,8 +234,8 @@ async fn listing_marker_refusal_preserves_heartbeat_projection_and_avoids_tmux_p
     let host = String::from_utf8(host.stdout).unwrap();
     let host = host.trim();
     for (suffix, marker_kind, heartbeat) in [
-        ("herdr-recent", "herdr", RECENT),
-        ("herdr-stale", "herdr", STALE),
+        ("hosted-recent", "herdr_core", RECENT),
+        ("hosted-stale", "herdr_core", STALE),
         ("unknown-recent", "unrecognized-host", RECENT),
         ("unknown-stale", "unrecognized-host", STALE),
     ] {

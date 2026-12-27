@@ -12,17 +12,17 @@ use crate::services::discord::commands::stop;
 use crate::services::discord::health::health_port::{
     FinishCancelledMailboxResult, QueueCancelPort, ResumePorts, ResumeRuntimePort,
 };
+use crate::services::discord::router::SessionTransitionCompletion;
 #[cfg(unix)]
-use crate::services::discord::herdr_terminate::{
+use crate::services::discord::session_termination::{
     IdleRuntime, OperatorTerminate, RetiredExclusion, TerminationResult, UnownedIdleRuntime,
     http_force::{Expected, Released, terminate_for_http},
-    terminate_idle_herdr,
+    terminate_idle_session,
 };
-use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::discord::shared_state::health_ports::{
     ChannelRuntimeLookup, RuntimeHealth, UnboundRuntimeSnapshot,
 };
-use crate::services::session_host::herdr_host::{HostedIdleGuard, HostedIdlePort};
+use crate::services::session_host::idle_cleanup::{HostedIdleGuard, HostedIdlePort};
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
 pub(super) async fn provider_runtimes_named(
@@ -153,7 +153,7 @@ impl HostedIdlePort for HealthRegistry {
                 {
                     return Err("idle_retry_deferred");
                 }
-                match terminate_idle_herdr(pool, key, guard, |provider, channel| {
+                match terminate_idle_session(pool, key, guard, |provider, channel| {
                     UnownedIdle::resolve(self, provider, channel)
                 })
                 .await
@@ -221,12 +221,12 @@ impl QueueCancelPort for HealthRegistry {
         })
     }
 
-    fn run_herdr_cancel<'a>(
+    fn run_hosted_cancel<'a>(
         &'a self,
         provider: &'a ProviderKind,
         channel: u64,
     ) -> BoxFuture<'a, Option<serde_json::Value>> {
-        Box::pin(stop::run_herdr_cancel(self, provider, channel))
+        Box::pin(stop::run_hosted_cancel(self, provider, channel))
     }
 }
 
@@ -281,7 +281,7 @@ impl ResumeRuntimePort for HealthRegistry {
         request: super::health_port::HostedResumeRequest,
         transition: tokio::sync::OwnedMutexGuard<()>,
     ) -> super::health_port::HostedResumeFuture<'_> {
-        Box::pin(crate::services::discord::commands::resume_herdr(
+        Box::pin(crate::services::discord::commands::resume_hosted(
             shared.clone(),
             request,
             transition,

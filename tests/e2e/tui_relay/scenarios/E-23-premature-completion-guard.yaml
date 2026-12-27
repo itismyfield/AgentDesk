@@ -3,7 +3,7 @@ title: 도구 대기 뒤 본문 완결성과 턴 끝 요약 순서 가드
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-cells: [claude-herdr]
+cells: [claude-hc]
 isolation: required
 acceptance_criteria:
   - Delay the final body behind a real tool call.

@@ -1,0 +1,10 @@
+services::session_host::hosted::policy::peer::loaded_image::tests::hosted_loaded_image_macos_child_role
+services::session_host::hosted::policy::peer::loaded_image::tests::hosted_loaded_image_macos_dead_pid_and_missing_generation_fail_closed
+services::session_host::hosted::policy::peer::loaded_image::tests::hosted_loaded_image_macos_decoy_mapping_never_selected
+services::session_host::hosted::policy::peer::loaded_image::tests::hosted_loaded_image_macos_exec_between_image_and_closing_generation_is_changed
+services::session_host::hosted::policy::peer::loaded_image::tests::hosted_loaded_image_macos_hfs_second_resolution_is_never_verified
+services::session_host::hosted::policy::peer::loaded_image::tests::hosted_loaded_image_macos_install_then_immediate_start_is_verified
+services::session_host::hosted::policy::peer::loaded_image::tests::hosted_loaded_image_macos_rename_replacement_is_refused
+services::session_host::hosted::policy::peer::loaded_image::tests::hosted_loaded_image_macos_retargeted_launch_path_is_refused
+services::session_host::hosted::policy::peer::loaded_image::tests::hosted_loaded_image_macos_same_inode_overwrite_after_start_is_refused
+services::session_host::hosted::policy::peer::loaded_image::tests::hosted_loaded_image_macos_same_microsecond_change_is_ambiguous

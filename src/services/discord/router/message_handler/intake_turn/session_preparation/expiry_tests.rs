@@ -30,16 +30,16 @@ fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
         HostedObservation, HostedState, test_support,
     };
     use crate::services::turn_host::{
-        HerdrRefusal, HerdrTurnPlan, TurnHost, permits_cold_dispatch,
+        HostedRefusal, HostedTurnPlan, TurnHost, permits_cold_dispatch,
     };
     let plan = |row| {
-        TurnHost::Hosted(Box::new(HerdrTurnPlan {
-            host: crate::services::session_host::HostKind::Herdr,
-            endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
+        TurnHost::Hosted(Box::new(HostedTurnPlan {
+            host: crate::services::session_host::HostKind::HerdrCore,
+            endpoint: crate::services::hosted_launch::HostedLaunchEndpoint {
                 execution_node: "fixture-node".into(),
                 config_key: "fixture".into(),
-                socket_addr: "/tmp/fixture-herdr.sock".into(),
-                herdr_session: "fixture".into(),
+                socket_addr: "/tmp/fixture-hosted.sock".into(),
+                session_name: "fixture".into(),
             },
             row,
             bootstrap: false,
@@ -63,13 +63,13 @@ fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
     )))));
     assert!(!permits_cold_dispatch(&plan(Some(unknown))));
     assert!(!permits_cold_dispatch(&TurnHost::Refused(
-        HerdrRefusal::HostUnconfigured
+        HostedRefusal::HostUnconfigured
     )));
 }
 
 #[cfg(unix)]
 #[test]
-fn expired_live_herdr_cannot_close_or_retire_without_terminate_opt_in() {
+fn expired_live_hosted_cannot_close_or_retire_without_terminate_opt_in() {
     use crate::services::termination_audit::host_terminate::CloseAuthority;
     assert!(!CloseAuthority::expiry_switch_permits_for_test(Some(false)));
     assert!(CloseAuthority::expiry_switch_permits_for_test(None));
@@ -342,8 +342,8 @@ fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
     };
     use crate::services::discord::turn_presence::activity::tests::BindingRoot;
     use crate::services::provider::ProviderKind;
-    use crate::services::session_host::herdr_socket_rig_tests::{
-        HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION,
+    use crate::services::session_host::session_fixture_tests::{
+        KEY, NODE, PANE, SESSION, SessionFixture,
     };
     use crate::services::tui_o::shadow::binding_reader::source_id_for;
     use crate::services::tui_prompt_dedupe::{
@@ -357,10 +357,10 @@ fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
     let homes = crate::config::pin_runtime_host_for_test();
     let runtime = crate::config::runtime_root().unwrap();
     let _bindings = BindingRoot::enter(&runtime);
-    let rig = HerdrRig::start();
-    let _registry = rig.registry_on_this_thread();
+    let rig = SessionFixture::start();
+    let _registry = rig.register();
     let worker_root = runtime.clone();
-    let install = rig.thread_installer(NODE, KEY, SESSION);
+    let install = rig.thread_installer();
     let executor = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .on_thread_start(move || {
@@ -424,7 +424,7 @@ fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
             .set_modified(now - Duration::from_secs(8 * 86_400))
             .unwrap();
         let source = source_id_for(&native, &path).unwrap();
-        let prepared = PreparedIncarnation::create(BindingContext {
+        PreparedIncarnation::create(BindingContext {
             schema: 1,
             provider: provider.as_str().into(),
             created_at: at,
@@ -482,6 +482,7 @@ fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
             owner.runtime_root = runtime.display().to_string();
             let mut row = record(&owner, nonce, HostedState::Bound);
             let mut place = location(PANE);
+            place.host = rig.core.kind().as_str().into();
             place.execution_node = NODE.into();
             place.endpoint_config_key = KEY.into();
             place.socket_addr = rig.socket().display().to_string();
@@ -492,9 +493,6 @@ fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
             row.expected = Some(expected);
             row
         };
-        rig.show_panes(&[PANE]);
-        rig.provider_seen(&prepared.path, true);
-        rig.foreground(&[PROVIDER, 30]);
         let idle = |evidence: &StoredExpiry, nonce: &str| {
             let evidence = evidence.clone();
             let (row, provider) = (bound(nonce), provider.clone());
@@ -676,7 +674,7 @@ async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow
         [
             (Ok(false), Some(current)),
             (Ok(true), None),
-            (Err("expired_session_row_changed"), Some(rebound)),
+            (Err("expired_herdr_row_changed"), Some(rebound)),
             (Ok(true), None),
         ]
     );

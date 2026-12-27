@@ -401,7 +401,7 @@ static PROCESS: LazyLock<Arc<Readiness>> = LazyLock::new(|| {
 
 pub(in crate::services::tui_o) fn install_fresh_start_checks() {
     #[cfg(unix)]
-    crate::services::claude::herdr_turn::handoff::install_missing_writer_checks(
+    crate::services::claude::hosted_turn::handoff::install_missing_writer_checks(
         has_claude_missing_claim,
         admits_claude_missing,
     );
@@ -459,7 +459,7 @@ fn admits_claude_missing(
     pane: &str,
     retired_nonce: &str,
     installing: Option<&str>,
-) -> Option<crate::services::claude::herdr_turn::handoff::MissingWriterAdmission> {
+) -> Option<crate::services::claude::hosted_turn::handoff::MissingWriterAdmission> {
     let claim = claude_missing_claim(channel)?;
     let admission = claim.admits(channel, pane, retired_nonce, installing)?;
     claude_missing_claim(channel)

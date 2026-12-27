@@ -158,7 +158,7 @@ pub fn in_attempt<T>(
     run: impl FnOnce() -> T,
 ) -> T {
     let target =
-        json!({"host": "herdr", "owner": session, "root": "/tmp", "execution_nonce": "run"});
+        json!({"host": "herdr_core", "owner": session, "root": "/tmp", "execution_nonce": "run"});
     let file = file_id(&stat::path(transcript).unwrap());
     let key = Key::from(json!({
         "identity": {"primary": 1, "sources": [{"message_id": 1}]},
