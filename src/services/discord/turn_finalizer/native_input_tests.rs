@@ -120,7 +120,7 @@ async fn b2b_active(f: &Fixture, shared: &Arc<SharedData>) -> (TurnKey, Arc<Canc
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_8148_b2b2_registered_scope_defers_host_termination() {
     use native_redesign_red::{bound_fixture, r3_keyed, r3_shared};
-    let root = crate::services::discord::turn_finalizer::test_support::process_root();
+    let root = process_root();
     let dir = root.join("runtime");
     std::fs::create_dir_all(&dir).unwrap();
     let singleton = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
@@ -445,7 +445,7 @@ fn supply_rows(f: &Fixture, withdraw: bool, strict: bool) -> u64 {
 #[tokio::test]
 async fn native_8148_supply_stop_labels_do_not_close_the_prepared_input_pg() {
     use native_redesign_red::{bound_fixture, r3_boot, r3_channel, r3_keyed, r3_poll};
-    let root = crate::services::discord::turn_finalizer::test_support::process_root();
+    let root = process_root();
     let dir = root.join("runtime");
     std::fs::create_dir_all(&dir).unwrap();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -499,7 +499,7 @@ async fn native_8148_supply_stop_labels_do_not_close_the_prepared_input_pg() {
 #[tokio::test]
 async fn native_8148_receipt_actual_o_capture_settles_without_fixture_receipt_pg() {
     use native_redesign_red::{bound_fixture, deliver_fixture, r3_boot, r3_channel, r3_keyed};
-    let root = crate::services::discord::turn_finalizer::test_support::process_root();
+    let root = process_root();
     let dir = root.join("runtime");
     std::fs::create_dir_all(&dir).unwrap();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -548,6 +548,11 @@ async fn native_8148_receipt_actual_o_capture_settles_without_fixture_receipt_pg
     }
     pool.close().await;
     db.drop().await;
+}
+
+fn process_root() -> std::path::PathBuf {
+    let root = crate::config::runtime_root().unwrap();
+    root.canonicalize().unwrap()
 }
 
 #[path = "native_completion_tests.rs"]
@@ -888,7 +893,7 @@ mod native_redesign_red {
     async fn pending_native_turn_settles_after_same_file_session_start_and_stop_pg() {
         use sha2::Digest;
 
-        let root = crate::services::discord::turn_finalizer::test_support::process_root();
+        let root = process_root();
         let dir = root.join("runtime");
         std::fs::create_dir_all(&dir).unwrap();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -1057,7 +1062,7 @@ mod native_redesign_red {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn r2_finalizer_db_wait_of_one_channel_holds_no_other_native_settlement_pg() {
-        let root = crate::services::discord::turn_finalizer::test_support::process_root();
+        let root = process_root();
         let dir = root.join("runtime");
         std::fs::create_dir_all(&dir).unwrap();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -1729,7 +1734,7 @@ mod native_redesign_red {
     #[tokio::test]
     async fn contested_old_receipt_does_not_block_new_primary_done_pg() {
         use crate::services::turn_orchestrator::native_settlement::{AttemptPhase, Disposition};
-        let root = crate::services::discord::turn_finalizer::test_support::process_root();
+        let root = process_root();
         let dir = root.join("runtime");
         std::fs::create_dir_all(&dir).unwrap();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;

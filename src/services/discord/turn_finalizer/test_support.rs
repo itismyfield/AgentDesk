@@ -1,8 +1,3 @@
-pub fn process_root() -> std::path::PathBuf {
-    let root = crate::config::runtime_root().unwrap();
-    root.canonicalize().unwrap()
-}
-
 pub async fn with_isolated_runtime_root<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut,
