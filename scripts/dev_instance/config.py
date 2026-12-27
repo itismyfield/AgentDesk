@@ -322,8 +322,8 @@ def declared_hosts(root: Path, instance_id: str) -> dict:
         "tmux": {"socket": str(root / "runtime/tmux/socket"),
                  "tmpdir": str(root / "runtime/tmux"), "prefix": "AdkTest-" + instance_id},
         "hc": {"socket": str(root / "runtime/hc/socket"),
-                  "home": str(root / "hc-home"), "session": "adk-test-" + instance_id,
-                  "endpoint_key": "test-" + instance_id},
+               "home": str(root / "hc-home"), "session": "adk-test-" + instance_id,
+               "endpoint_key": "test-" + instance_id},
     }
 
 
