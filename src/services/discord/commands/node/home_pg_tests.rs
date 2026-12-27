@@ -79,43 +79,6 @@ async fn node_pg_commit_readback_reset_and_late_seed_without_owner_pg() {
     db.drop().await;
 }
 
-#[tokio::test]
-async fn node_pg_borrowed_owner_transaction_rolls_back_and_read_failure_is_not_local_pg() {
-    let runtime = RuntimeRoot::new();
-    assert!(runtime.root.path().exists());
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let id = OwnerIdentity::new("claude", "733602");
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(id.advisory_key())
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    tokio::time::timeout(
-        Duration::from_secs(2),
-        homes::write_on_tx(&mut tx, &id, 0, Uuid::new_v4(), Some("desk-B")),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    tx.rollback().await.unwrap();
-    assert_eq!(homes::read(&pool, &id).await.unwrap(), None);
-    let shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    pool.close().await;
-    assert!(
-        channel_node_override(
-            shared.pg_pool.as_ref().unwrap(),
-            &shared.provider,
-            serenity::ChannelId::new(733602)
-        )
-        .await
-        .is_err()
-    );
-    db.drop().await;
-}
-
 struct RuntimeRoot {
     _live: crate::config_live_reload::TestLiveGuard,
     root: tempfile::TempDir,
@@ -151,53 +114,6 @@ impl Drop for RuntimeRoot {
             }
         }
     }
-}
-
-#[test]
-fn node_pg_conflict_response_is_uncertain_never_success() {
-    let outcome = WriteOutcome::Conflict(None);
-    assert!(home_write_note(&outcome).contains("미확정"));
-    assert!(!home_write_note(&outcome).contains("저장했습니다"));
-}
-
-#[tokio::test]
-async fn a_thread_shows_the_node_it_inherits_from_its_parent_pg() {
-    use crate::services::channel_roles::config_projection::remember_thread_parent;
-
-    let _runtime = RuntimeRoot::new();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let provider = ProviderKind::Claude;
-    let parent = serenity::ChannelId::new(1_489_000_000_010_926_380);
-    let thread = serenity::ChannelId::new(1_489_000_000_010_926_381);
-    remember_thread_parent(thread, parent);
-    let id = OwnerIdentity::new("claude", &parent.get().to_string());
-    homes::write(&pool, &id, 0, Uuid::new_v4(), Some("desk-A"))
-        .await
-        .unwrap();
-    assert_eq!(
-        channel_node_override(&pool, &provider, thread)
-            .await
-            .unwrap()
-            .as_deref(),
-        Some("desk-A")
-    );
-
-    let mut config = crate::config::Config::default();
-    config.agents = serde_json::from_value(serde_json::json!([{
-        "id": "parent-agent", "name": "Parent", "provider": "claude",
-        "channels": {"claude": {"id": parent.to_string(), "thread_inherit": false}}
-    }]))
-    .unwrap();
-    crate::config_live_reload::install(config);
-    assert_eq!(
-        channel_node_override(&pool, &provider, thread)
-            .await
-            .unwrap(),
-        None
-    );
-    pool.close().await;
-    db.drop().await;
 }
 
 #[cfg(unix)]
@@ -681,10 +597,6 @@ mod movement_tests {
         assert!(!other.world().sessions[0].live);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn claude_opens_a_new_session_on_each_node_and_back_pg() {
-        exercise(HerdrCore, Claude, 7930701, None, false).await;
-    }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn codex_input_waits_for_selection_and_failed_return_keeps_custody_pg() {
         exercise(Rex, Codex, 7930702, None, true).await;

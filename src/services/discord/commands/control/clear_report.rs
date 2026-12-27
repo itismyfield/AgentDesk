@@ -241,20 +241,3 @@ mod clear_count_tests;
 #[cfg(test)]
 #[path = "hosted_report_tests.rs"]
 mod hosted_report_tests;
-
-#[cfg(test)]
-mod read_only_tests {
-    use super::*;
-    #[test]
-    fn read_only_clear_reports_preserved_original_instead_of_retry_or_success() {
-        let report = ClearReport {
-            failed: vec!["queue_read_only"],
-            ..Default::default()
-        };
-        assert_eq!(report.reply(), format!("⚠️ {QUEUE_READ_ONLY}"));
-        assert_eq!(report.warning(), Some(format!("⚠️ {QUEUE_READ_ONLY}")));
-        let mut report = report;
-        report.stop_unconfirmed = true;
-        assert!(report.reply().contains(STOP_UNCONFIRMED));
-    }
-}

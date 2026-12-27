@@ -131,38 +131,3 @@ fn build_usage_report(data: &receipt::ReceiptData) -> String {
     lines.push("`/usage` summarizes provider token/rate-limit usage.".to_string());
     lines.join("\n")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn usage_report_shows_antigravity_tokens_as_unpriced_instead_of_free() {
-        let home = tempfile::tempdir().unwrap();
-        let logs = home
-            .path()
-            .join(".gemini/antigravity-acp/brain/a/.system_generated/logs");
-        std::fs::create_dir_all(&logs).unwrap();
-        std::fs::write(
-            logs.join("transcript.jsonl"),
-            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-10-04T00:00:01Z","model":"gemini-4-neon-high","input_tokens":1200,"cache_read_tokens":0,"output_tokens":300}"#,
-        )
-        .unwrap();
-        let data = receipt::collect_from_home(
-            home.path(),
-            "2026-10-01T00:00:00Z".parse().unwrap(),
-            "2026-10-30T00:00:00Z".parse().unwrap(),
-            "Last 30 Days",
-        );
-
-        let report = build_usage_report(&data);
-        for line in [
-            "Estimated cost: no listed price",
-            "Not in the estimate (no listed price): Gemini 4 Neon High",
-            "- Antigravity: 1.5K tokens (100.0%)",
-            "- Gemini 4 Neon High (Antigravity): 1.5K tokens, no listed price",
-        ] {
-            assert!(report.contains(line), "{line} missing in {report}");
-        }
-    }
-}

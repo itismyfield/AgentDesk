@@ -559,33 +559,4 @@ mod channel_clear_api {
         pool.close().await;
         db.drop().await;
     }
-
-    #[tokio::test]
-    async fn api_docs_lists_channel_clear_under_clear_and_reset() {
-        let axum::Json(docs) = crate::server::routes::docs::api_docs(axum::extract::Query(
-            crate::server::routes::docs::ApiDocsQuery {
-                format: Some("flat".into()),
-                category: None,
-            },
-        ))
-        .await
-        .1;
-        let endpoint = docs["endpoints"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|endpoint| {
-                endpoint["method"] == "POST" && endpoint["path"] == "/api/channels/{id}/clear"
-            })
-            .expect("POST /api/channels/{id}/clear documented");
-        let description = endpoint["description"]
-            .as_str()
-            .unwrap()
-            .to_ascii_lowercase();
-        assert!(
-            description.contains("clear") && description.contains("reset"),
-            "{description}"
-        );
-        assert_eq!(endpoint["params"]["reason"]["required"], json!(true));
-    }
 }

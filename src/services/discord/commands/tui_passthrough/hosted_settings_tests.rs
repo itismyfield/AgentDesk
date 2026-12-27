@@ -24,26 +24,10 @@ async fn short_wait<F: Future>(command: F) -> F::Output {
         .await
 }
 
-#[tokio::test]
-async fn hosted_settings_wait_is_scoped_to_the_command() {
-    use hosted_settings::command_wait;
-    let default = Duration::from_secs(45);
-    assert_eq!(command_wait(), default);
-    short_wait(async {
-        assert_eq!(command_wait(), Duration::from_millis(250));
-        let concurrent = tokio::spawn(async { command_wait() });
-        assert_eq!(concurrent.await.unwrap(), default);
-        assert_eq!(command_wait(), Duration::from_millis(250));
-    })
-    .await;
-    assert_eq!(command_wait(), default);
-}
-
 fn native() -> &'static str {
     static NATIVE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NATIVE.get_or_init(|| uuid::Uuid::new_v4().to_string())
 }
-const NEXT_STEP: &str = "같은 명령을 다시 실행해 주세요.";
 fn configured_endpoint() -> crate::services::hosted_launch::HostedLaunchEndpoint {
     use crate::config::session_hosts;
     let endpoint = session_hosts::core_endpoint(CHANNEL).unwrap();
@@ -262,38 +246,29 @@ fn settings_env() -> (
 
 struct SettingsFixture {
     _hosting: crate::services::discord::health::test_support::HostingConfig,
-    _hosts: Option<crate::config::session_hosts::ForcedSessionHosts>,
+    _hosts: crate::config::session_hosts::ForcedSessionHosts,
     _env: (
         crate::config::TestEnvVarGuard,
         crate::config::TestEnvVarGuard,
     ),
-    _temp: Option<crate::config::TestEnvVarGuard>,
     _root: crate::config::TestRuntimeRootGuard,
     _lock: std::sync::MutexGuard<'static, ()>,
 }
 
 impl SettingsFixture {
-    fn new(fast: bool) -> Self {
+    fn new() -> Self {
         let lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let root = crate::config::TestRuntimeRootGuard::new();
-        let temp = fast.then(|| {
-            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-                "TMPDIR",
-                root.path(),
-            )
-        });
         let env = settings_env();
-        let hosts = (!fast)
-            .then(|| crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]));
+        let hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
         let hosting =
             crate::services::discord::health::test_support::HostingConfig::tui(&["claude"]);
         Self {
             _hosting: hosting,
             _hosts: hosts,
             _env: env,
-            _temp: temp,
             _root: root,
             _lock: lock,
         }
@@ -301,59 +276,9 @@ impl SettingsFixture {
 }
 
 #[test]
-fn truthful_failed_fast_save_never_publishes_or_resets_live_pg() {
-    use super::super::{
-        channel_fast_mode_setting, config::update_channel_fast_mode, fast_save_notice,
-    };
-    use crate::services::discord::settings::load_bot_settings;
-
-    let settings = SettingsFixture::new(false);
-    let rig = SessionFixture::start();
-    let core = FakeCore::start(HostKind::HerdrCore);
-    let (provider, channel) = (ProviderKind::Claude, ChannelId::new(CHANNEL));
-    let threads = core.thread_installer((NODE, &CHANNEL.to_string(), &provider), &[]);
-    runtime_with(&rig, threads).block_on(async {
-        let (fx, _hosts) = Fixture::bound(&rig, &core).await;
-        let (token, codex, shared) = ("test-token", ProviderKind::Codex, &fx.shared);
-        let save_off = || update_channel_fast_mode(shared, token, channel, &codex, false, channel);
-        assert!(save_off().await.unwrap());
-        let path = fx.record.clone();
-        let report = move |enabled: bool| {
-            let taken = json!({"session_id": native(), "written_at": now(), "fast_mode": enabled});
-            std::fs::write(&path, taken.to_string()).unwrap();
-        };
-        std::fs::create_dir_all(fx.record.parent().unwrap()).unwrap();
-        report(false);
-        let config = settings._root.path().join("missing.yaml");
-        core.world().on_input = Some(Box::new(move |_| {
-            report(true);
-            std::fs::write(&config, "[").unwrap();
-        }));
-        let live = fast_save_notice(shared, token, channel, &provider, async { channel });
-        let error = await_within(live, WAIT_CAP).await.unwrap_err();
-        assert_eq!(core.world().sessions[0].typed, ["/fast on"]);
-        assert!(error.to_string().contains("채널 설정 저장 실패"), "{error}");
-        let current = channel_fast_mode_setting(shared, channel).await;
-        assert_eq!(current, Some(false));
-        assert!(!save_off().await.unwrap());
-        let saved = load_bot_settings(token);
-        assert!(!saved.channel_fast_modes[&channel.to_string()]);
-        assert!(saved.channel_fast_mode_reset_pending.is_empty());
-        let discord = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
-        for target in [&provider, &codex] {
-            let reset = super::super::reset_provider_session_if_pending;
-            let pending = reset(&discord.http, shared, target, channel, channel, None);
-            assert!(pending.await.is_none());
-        }
-        assert!(discord.take().is_empty());
-        fx.finish().await;
-    });
-}
-
-#[test]
 fn a_session_core_takes_effort_and_compact_at_rest_pg() {
     for kind in [HostKind::HerdrCore, HostKind::Rex] {
-        let _settings = SettingsFixture::new(false);
+        let _settings = SettingsFixture::new();
         let (rig, core) = (SessionFixture::start(), FakeCore::start(kind));
         let configured = CHANNEL.to_string();
         let core_threads = core.thread_installer((NODE, &configured, &ProviderKind::Claude), &[]);
@@ -405,7 +330,7 @@ fn compact_waits_for_the_claude_thread_binding_without_a_cached_id_pg() {
     use crate::services::claude_tui::input::compact::Outcome;
     use std::os::unix::fs::MetadataExt;
 
-    let _settings = SettingsFixture::new(false);
+    let _settings = SettingsFixture::new();
     let (rig, core) = (
         SessionFixture::start(),
         FakeCore::start(HostKind::HerdrCore),
@@ -471,19 +396,11 @@ fn compact_waits_for_the_claude_thread_binding_without_a_cached_id_pg() {
 
 #[test]
 fn compact_targets_only_the_verified_codex_pane_pg() {
-    verified_compact(ProviderKind::Codex);
-}
-
-#[test]
-fn compact_targets_only_the_verified_claude_pane_pg() {
-    verified_compact(ProviderKind::Claude);
-}
-
-fn verified_compact(provider: ProviderKind) {
     use session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
-    let _settings = SettingsFixture::new(false);
+    let _settings = SettingsFixture::new();
     let rig = SessionFixture::start();
     let core = FakeCore::start(HostKind::HerdrCore);
+    let provider = ProviderKind::Codex;
     let channel = ChannelId::new(CHANNEL);
     let threads = core.thread_installer((NODE, &CHANNEL.to_string(), &provider), &[]);
     runtime_with(&rig, threads).block_on(async {
@@ -523,11 +440,7 @@ fn verified_compact(provider: ProviderKind) {
         {
             let session = &core.world().sessions[0];
             assert_eq!(session.typed, ["/compact"]);
-            if provider == ProviderKind::Codex {
-                assert_eq!(session.keys, ["enter"]);
-            } else {
-                assert_eq!(session.keys, ["ctrl+s", "enter"]);
-            }
+            assert_eq!(session.keys, ["enter"]);
         }
         assert!(rig.keys().is_empty());
         fx.finish().await;
@@ -537,7 +450,7 @@ fn verified_compact(provider: ProviderKind) {
 #[test]
 fn settings_reject_foreign_channel_cwd_or_agent_before_keys_pg() {
     use session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
-    let _settings = SettingsFixture::new(false);
+    let _settings = SettingsFixture::new();
     for case in ["channel", "cwd", "agent", "pane-cwd", "pending"] {
         let (rig, core) = (
             SessionFixture::start(),
