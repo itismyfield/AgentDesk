@@ -153,8 +153,23 @@ fn korean_thread_and_agy_title_reach_the_host() {
                 assert_eq!(session.name, KOREAN);
                 assert_eq!(session.labels, "Antigravity");
             }
-            HostKind::HerdrCore => assert_eq!(session.labels["adk_name"], KOREAN),
+            HostKind::HerdrCore => {
+                assert_eq!(session.labels["where"], KOREAN);
+                assert!(session.labels.get("adk_name").is_none());
+            }
             HostKind::Retired => unreachable!(),
+        }
+        drop(world);
+        if core.kind() == HostKind::HerdrCore {
+            with_spec("control-title", |spec| {
+                core.host().create(&CreateSpec {
+                    host_name: "개발\n방",
+                    labels: &[("where", "ignored".into())],
+                    ..*spec
+                })
+            })
+            .unwrap();
+            assert!(core.world().sessions[1].labels.get("where").is_none());
         }
     });
 }
