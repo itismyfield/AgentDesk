@@ -3,7 +3,7 @@ use std::sync::Arc;
 use adk_discord::services::discord::a2ui::DiscordMessage;
 use anyhow::{Context, Result, anyhow, bail};
 use futures::future::BoxFuture;
-use poise::serenity_prelude::{ChannelId, Http};
+use poise::serenity_prelude::{AutoArchiveDuration, ChannelId, ChannelType, CreateThread, EditThread, Error, Http, StatusCode};
 use serde_json::json;
 use sqlx::PgPool;
 
@@ -23,9 +23,93 @@ use crate::services::routines::discord_port::{
 };
 use crate::services::routines::store::INPUT_LOCK;
 
+pub(crate) fn routine_http_target(http: Arc<Http>) -> RoutineInputTarget {
+    let open = http.clone();
+    let read = http.clone();
+    let reopen = http.clone();
+    let category = http.clone();
+    let notice = http.clone();
+    RoutineInputTarget::new(
+        http,
+        move |parent, name, private, strict| {
+            let http = open.clone();
+            Box::pin(async move {
+                let parent = ChannelId::new(parent);
+                let kind = if private { ChannelType::PrivateThread } else { ChannelType::PublicThread };
+                let builder = CreateThread::new(name.chars().take(100).collect::<String>())
+                    .kind(kind)
+                    .auto_archive_duration(AutoArchiveDuration::OneDay);
+                let thread = adk_runtime::services::discord_http::admitted(parent.create_thread(&*http, builder))
+                    .await
+                    .map_err(|error| if strict { error.into() } else { anyhow!("discord create thread in {}: {error}", parent.get()) })?;
+                let verified = thread.parent_id == Some(parent) && thread.kind == kind && thread.id != parent;
+                if !verified && strict {
+                    bail!("input thread does not match its parent and requested type");
+                }
+                if verified {
+                    crate::services::channel_roles::config_projection::remember_thread_parent(thread.id, parent);
+                }
+                Ok(thread.id.get())
+            })
+        },
+        move |thread| {
+            let http = read.clone();
+            Box::pin(async move {
+                read_thread_parent(&http, ChannelId::new(thread)).await
+                    .map(|parent| parent.map(ChannelId::get))
+                    .map_err(|error| {
+                        let transient = !matches!(&error, poise::serenity_prelude::Error::Http(http)
+                            if http.status_code().is_some_and(|status| status.is_client_error()));
+                        (transient, error.to_string())
+                    })
+            })
+        },
+        move |thread| {
+            let http = reopen.clone();
+            Box::pin(async move {
+                let awake = EditThread::new().archived(false).locked(false);
+                match adk_runtime::services::discord_http::admitted(ChannelId::new(thread).edit_thread(&*http, awake)).await {
+                    Ok(_) => Ok(true),
+                    Err(Error::Http(gone)) if gone.status_code() == Some(StatusCode::NOT_FOUND) => Ok(false),
+                    Err(error) => Err(error.into()),
+                }
+            })
+        },
+        move |channel| {
+            let http = category.clone();
+            Box::pin(async move {
+                match adk_discord::services::discord::session_runtime::timed_channel_read(&http, ChannelId::new(channel), "decision_target").await {
+                    Ok(read) => Ok(read.guild().is_some_and(|by| by.parent_id.is_some())),
+                    Err(Error::Http(gone)) if gone.status_code() == Some(StatusCode::NOT_FOUND) => Ok(false),
+                    Err(error) => Err(error.into()),
+                }
+            })
+        },
+        move |channel, content| {
+            let http = notice.clone();
+            Box::pin(async move { post_routine_notice(&http, channel, content).await })
+        },
+    )
+}
+
+pub(crate) async fn read_thread_parent(
+    http: &poise::serenity_prelude::Http,
+    thread: poise::serenity_prelude::ChannelId,
+) -> Result<Option<poise::serenity_prelude::ChannelId>, poise::serenity_prelude::Error> {
+    use adk_runtime::services::session_host::surface_policy::VerifiedSurface;
+    use poise::serenity_prelude::{Channel, ChannelId};
+    match adk_runtime::services::discord_http::admitted(thread.to_channel(http)).await? {
+        Channel::Guild(channel) if channel.id == thread => {
+            crate::services::channel_roles::config_projection::remember_channel_identity(&channel);
+            Ok(VerifiedSurface::checked_parent(&channel).map(ChannelId::new))
+        }
+        _ => Ok(None),
+    }
+}
+
 impl RoutineBotHttpPort for HealthRegistry {
     fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
-        Box::pin(resolve_bot_http(self, bot))
+        Box::pin(async move { resolve_bot_http(self, bot).await.map(routine_http_target) })
     }
 
     fn input_target<'a>(
@@ -70,7 +154,7 @@ impl RoutineBotHttpPort for HealthRegistry {
             }
             validate_bot_channel_routing(&settings, &kind, parent, name.as_deref(), false)
                 .map_err(|error| anyhow!("routine bot cannot route this channel: {error:?}"))?;
-            Ok(RoutineInputTarget { owner_http })
+            Ok(routine_http_target(owner_http))
         })
     }
 
@@ -80,28 +164,7 @@ impl RoutineBotHttpPort for HealthRegistry {
         channel: u64,
         content: RoutineNotice,
     ) -> BoxFuture<'a, Result<u64>> {
-        Box::pin(async move {
-            if channel == 0 {
-                bail!("invalid routine notice channel");
-            }
-            let http = &target.owner_http;
-            let channel = ChannelId::new(channel);
-            let message = match content {
-                RoutineNotice::Text(text) => {
-                    dispatch_untrusted_channel_text(http, channel, text).await
-                }
-                RoutineNotice::Detection(text) => {
-                    let card = DiscordMessage::container(
-                        vec![json!({"type":10,"content":text})],
-                        json!({"parse":[]}),
-                    );
-                    dispatch_channel_card(http, channel, &card).await
-                }
-            }
-            .map_err(crate::services::discord::http::classify_discord_post_error)
-            .map_err(|error| anyhow!("{error}"))?;
-            Ok(message.id.get())
-        })
+        Box::pin(target.post_notice(channel, content))
     }
 
     fn start_agent_turn<'a>(
@@ -111,6 +174,28 @@ impl RoutineBotHttpPort for HealthRegistry {
     ) -> BoxFuture<'a, Result<RoutineTurnStartOutcome>> {
         Box::pin(start_routine_turn(self, target, request))
     }
+}
+
+async fn post_routine_notice(http: &Http, channel: u64, content: RoutineNotice) -> Result<u64> {
+if channel == 0 {
+    bail!("invalid routine notice channel");
+}
+let channel = ChannelId::new(channel);
+let message = match content {
+    RoutineNotice::Text(text) => {
+        dispatch_untrusted_channel_text(http, channel, text).await
+    }
+    RoutineNotice::Detection(text) => {
+        let card = DiscordMessage::container(
+            vec![json!({"type":10,"content":text})],
+            json!({"parse":[]}),
+        );
+        dispatch_channel_card(http, channel, &card).await
+    }
+}
+.map_err(crate::services::discord::http::classify_discord_post_error)
+.map_err(|error| anyhow!("{error}"))?;
+Ok(message.id.get())
 }
 
 fn ready_owner(owner: &SharedData) -> Result<(Arc<Http>, &PgPool)> {
@@ -151,7 +236,7 @@ async fn start_routine_turn(
         let thread = ThreadTurnRuntime::startable(registry, parent, &provider, channel)
             .await
             .map_err(anyhow::Error::msg)?;
-        if !Arc::ptr_eq(&ready_owner(&thread.shared)?.0, &target.owner_http) {
+        if !target.owns(ready_owner(&thread.shared)?.0) {
             bail!("routine thread ownership could not be verified");
         }
         Some(thread)
@@ -169,7 +254,7 @@ async fn start_routine_turn(
     )
     .await?;
     let (http, pool) = ready_owner(start.shared())?;
-    if !Arc::ptr_eq(&http, &target.owner_http) {
+    if !target.owns(http) {
         bail!("routine channel owner changed before start");
     }
     let lock = PooledAdvisoryLock::acquire(pool, INPUT_LOCK, &request.origin_id).await?;

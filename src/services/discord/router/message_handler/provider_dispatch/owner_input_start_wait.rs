@@ -56,7 +56,8 @@ async fn routine_provider_mismatch(
     http: &poise::serenity_prelude::Http,
     context: &Value,
 ) -> Option<String> {
-    use crate::services::routines::provider_choice::{AgentProviderChannels, read_thread_parent};
+    use crate::services::discord::health::read_thread_parent;
+    use crate::services::routines::provider_choice::AgentProviderChannels;
     if context["origin"] != "routine"
         || context["source"] != "routine"
         || context["discord_thread_id"].as_str()?.parse::<u64>().ok()? != channel.get()

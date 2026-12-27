@@ -307,7 +307,7 @@ impl RoutineBotHttpPort for BotHttp {
     fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
         let found = self.0.iter().find(|(name, _)| *name == bot);
         let found = found.map(|(_, http)| http.clone());
-        Box::pin(async move { found.ok_or(("404 Not Found", format!("no bot {bot}"))) })
+        Box::pin(async move { found.map(crate::services::discord::health::routine_http_target).ok_or(("404 Not Found", format!("no bot {bot}"))) })
     }
 }
 

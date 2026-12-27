@@ -1,6 +1,4 @@
-use adk_runtime::services::discord_http::admitted;
 use anyhow::{Result, anyhow};
-use poise::serenity_prelude::ChannelId;
 use serde::Serialize;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -403,7 +401,7 @@ struct RoutineLogTarget {
 }
 
 impl RoutineLogTarget {
-    fn new(channel_id: ChannelId, bot: String) -> Self {
+    fn new(channel_id: u64, bot: String) -> Self {
         Self {
             target: format!("channel:{channel_id}"),
             bot,
@@ -432,14 +430,13 @@ async fn run_attention_target(
         .map_err(|error| error.to_string())
 }
 
-fn parse_channel_id(value: &str) -> Option<ChannelId> {
+fn parse_channel_id(value: &str) -> Option<u64> {
     let id = value.trim().parse::<u64>().ok()?;
-    (id != 0).then(|| ChannelId::new(id))
+    (id != 0).then_some(id)
 }
 
-fn log_channel_id(agent_id: &str, channel: &str) -> Result<ChannelId, String> {
+fn log_channel_id(agent_id: &str, channel: &str) -> Result<u64, String> {
     crate::config::channel_snowflake(channel)
-        .map(ChannelId::new)
         .ok_or_else(|| {
             format!("agent {agent_id} primary channel is invalid for routine log: {channel}")
         })
@@ -449,31 +446,12 @@ async fn create_routine_thread(
     bot_http: &dyn RoutineBotHttpPort,
     provider_name: &str,
     agent_id: &str,
-    parent_channel_id: ChannelId,
+    parent_channel_id: u64,
     title: &str,
-) -> Result<(ChannelId, String)> {
+) -> Result<(u64, String)> {
     let resolved = resolve_routine_thread_http(bot_http, provider_name, agent_id).await?;
-    let new = poise::serenity_prelude::builder::CreateThread::new(title)
-        .kind(poise::serenity_prelude::ChannelType::PublicThread)
-        .auto_archive_duration(poise::serenity_prelude::AutoArchiveDuration::OneDay);
-    let thread = admitted(parent_channel_id.create_thread(&*resolved.http, new))
-        .await
-        .map_err(|error| {
-            anyhow!(
-                "discord create thread in {}: {error}",
-                parent_channel_id.get()
-            )
-        })?;
-    if thread.parent_id == Some(parent_channel_id)
-        && thread.kind == poise::serenity_prelude::ChannelType::PublicThread
-        && thread.id != parent_channel_id
-    {
-        crate::services::channel_roles::config_projection::remember_thread_parent(
-            thread.id,
-            parent_channel_id,
-        );
-    }
-    Ok((thread.id, resolved.bot))
+    let thread = resolved.target.open_log_thread(parent_channel_id, title).await?;
+    Ok((thread, resolved.bot))
 }
 
 fn routine_thread_title(routine_name: &str, agent_id: &str) -> String {

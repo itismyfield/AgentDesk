@@ -178,21 +178,6 @@ pub(super) async fn routine_thread_route(
     Ok((choice, route, channels))
 }
 
-pub async fn read_thread_parent(
-    http: &poise::serenity_prelude::Http,
-    thread: poise::serenity_prelude::ChannelId,
-) -> Result<Option<poise::serenity_prelude::ChannelId>, poise::serenity_prelude::Error> {
-    use adk_runtime::services::session_host::surface_policy::VerifiedSurface;
-    use poise::serenity_prelude::{Channel, ChannelId};
-    match adk_runtime::services::discord_http::admitted(thread.to_channel(http)).await? {
-        Channel::Guild(channel) if channel.id == thread => {
-            crate::services::channel_roles::config_projection::remember_channel_identity(&channel);
-            Ok(VerifiedSurface::checked_parent(&channel).map(ChannelId::new))
-        }
-        _ => Ok(None),
-    }
-}
-
 pub fn parse_provider(raw: &str) -> Result<ProviderKind, String> {
     ProviderKind::from_str(raw)
         .filter(ProviderKind::is_supported)

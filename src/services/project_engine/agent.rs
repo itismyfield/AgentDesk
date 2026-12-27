@@ -1,6 +1,5 @@
 use anyhow::{Context, Error as AnyError, Result};
 use chrono::{DateTime, Duration, Utc};
-use poise::serenity_prelude::{ChannelId, EditThread, Error, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -89,17 +88,8 @@ async fn opened(
     known: Option<u64>,
     name: &str,
 ) -> Result<u64> {
-    if let Some(known) = known {
-        let awake = EditThread::new().archived(false).locked(false);
-        match adk_runtime::services::discord_http::admitted(
-            ChannelId::new(known).edit_thread(&target.owner_http, awake),
-        )
-        .await
-        {
-            Ok(_) => return Ok(known),
-            Err(Error::Http(gone)) if gone.status_code() == Some(StatusCode::NOT_FOUND) => {}
-            Err(error) => return Err(error.into()),
-        }
+    if let Some(known) = known && target.reopen_thread(known).await? {
+        return Ok(known);
     }
     target.open_thread(parent, name).await
 }
