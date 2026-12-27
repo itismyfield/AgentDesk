@@ -6,6 +6,11 @@ coverage_class: live
 cells: [claude-hc, codex-hc]
 isolation: required
 destructive: true
+notes: |
+  기본 단계에서는 호스트 설정을 유지한다. 별도 격리 시험에서는 첫 응답 뒤 스레드 부모의 hc 소켓만 바꾸거나,
+  일반 채널의 rex 구역을 지우고 hc에 배정한다. 재시작 후 입력하면 보관 사유와 복구 안내가 한 번 보이고
+  어느 호스트에도 글이 전달되지 않아야 한다. 이전 호스트에서 세션을 끝내고 소켓에 연결할 수 있게 둔다.
+  다시 시작한 뒤 사용자가 재전송한 글이 새 세션에 한 번만 도착하는지 확인한다.
 steps:
   - send_prompt: "응답에 정확히 한 줄로 [E2E:E8:PRE] 만 출력해줘."
   - wait_for_discord_text: "[E2E:E8:PRE]"

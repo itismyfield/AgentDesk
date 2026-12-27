@@ -4,7 +4,7 @@ features:
 - feature_id: message-delivery
   title: 메시지 전달
   visible_contract: 입력별 provider 본문 marker가 순서대로 정확히 한 번 도착한다. E-50/E-51의 공통 전달 명세이며 인간 인증·병합·보존·clear ack·구체 output
-    path는 증명하지 않는다.
+    path는 증명하지 않는다. 호스트 변경으로 보관된 입력은 이전 세션의 종료를 확인한 뒤 사용자가 다시 보내면 새 호스트에 한 번 전달된다.
   verification: '독립 instance receipt 지정 E2E: message-delivery; 선언 검사: python3 scripts/generate_user_feature_map.py
     --validate --base-ref origin/main'
   owner: src/services/discord
@@ -12,6 +12,7 @@ features:
   needs_live: true
   test_names:
   - scripts/e2e/tui_relay/test_assertions.py::ProviderAuthorScenarios.test_every_turn_wait_and_e36_request_is_provider_scoped
+  - src/services/discord/router/message_handler/provider_dispatch_hosted_reconnect_tests.rs::resend_after_host_change_removed_engine_pg
   applicable:
   - host: hc
     provider: claude
@@ -217,7 +218,7 @@ features:
 - feature_id: threads
   title: 새 스레드·host·출력
   visible_contract: preferred node ready·v1 slots 없음에서 새 thread 첫 입력이 시작된다. 실제 host·source binding·tui_o 출력·후속/취소를
-    확인하고 source not bound를 실패로 본다.
+    확인하고 source not bound를 실패로 본다. 부모의 소켓이나 endpoint 이름이 바뀌면 기존 실행의 종료를 확인한 뒤 새 주소에서 스레드를 시작한다.
   verification: '독립 instance receipt 지정 E2E: threads; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
     --base-ref origin/main'
   owner: src/services/cluster/intake_router_hook/placement.rs
@@ -226,6 +227,7 @@ features:
   test_names:
   - tests/e2e/smoke_test.rs::fake_discord_default_node_new_thread_pg
   - tests/e2e/smoke_test.rs::fake_discord_hc_parent_new_thread_claude_pg
+  - src/services/discord/router/message_handler/provider_dispatch_hosted_reconnect_tests.rs::resend_after_host_change_thread_socket_pg
   applicable:
   - host: hc
     provider: claude

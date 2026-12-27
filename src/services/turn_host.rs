@@ -636,10 +636,7 @@ pub fn claude_missing_eligible(
         return false;
     };
     let admits: fn(u64, &str, &str) -> bool = match &record.location {
-        Some(at)
-            if at.is_at(endpoint.location_fields(), &endpoint.session_name)
-                || record.ended_on_another_host(endpoint.host.as_str()) =>
-        {
+        Some(at) if at.matches_node_and_name(&endpoint.execution_node, &endpoint.session_name) => {
             handoff::missing_writer_admits
         }
         None if record.expected.is_none() => handoff::missing_writer_admits_unplaced,
@@ -821,9 +818,12 @@ pub async fn recheck_cold_dispatch(
                 match &current.record {
                     HostedRecord::Known(record) => {
                         expected_owner(provider, channel, key).as_ref() == Some(&record.owner)
-                            && (record.location.is_none()
-                                || plan.places(record)
-                                || record.ended_on_another_host(plan.host.as_str()))
+                            && record.location.as_ref().is_none_or(|at| {
+                                at.matches_node_and_name(
+                                    &plan.endpoint.execution_node,
+                                    &plan.endpoint.session_name,
+                                )
+                            })
                     }
                     HostedRecord::Legacy => true,
                     _ => false,
