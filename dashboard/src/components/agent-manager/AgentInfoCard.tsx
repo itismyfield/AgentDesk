@@ -12,7 +12,7 @@ import type { AttentionReason } from "./agentsAttention";
 import { AgentOverlay } from "./AgentOverlay";
 import { AgentInfoCardContent } from "./AgentInfoCardContent";
 import { SectionLoading } from "./AgentInfoCardSections";
-import type { AgentDetailShared } from "./useAgentDetailData";
+import { useAgentDetailShared, useAgentSessions, type AgentDetailShared } from "./useAgentDetailData";
 
 const AgentConversation = lazy(() => import("./AgentConversation"));
 
@@ -33,20 +33,25 @@ interface AgentInfoCardProps {
   turns?: Map<string, HomeTurn>;
 }
 
-export default function AgentInfoCard({
-  agent,
-  state,
-  isKo,
-  locale,
-  tr,
-  onClose,
-  onAgentUpdated,
-  backLabel,
-  actions,
-  shared,
-  reasons,
-  turns,
-}: AgentInfoCardProps) {
+export function AgentDetailBody({ view = "info", shared: pageShared, ...props }: Omit<AgentInfoCardProps, "onClose" | "backLabel"> & {
+  view?: DetailView;
+  titleId?: string;
+}) {
+  const { agent, locale, isKo, tr } = props;
+  const own = useAgentDetailShared(!pageShared);
+  const shared = pageShared ?? own;
+  const { sessions, retrySessions } = useAgentSessions(agent.id, shared.bindings);
+  return view === "chat" ? (
+    <Suspense fallback={<div className="px-4 py-5 sm:px-5"><SectionLoading label={tr("대화를 불러오는 중이에요.", "Loading the conversation…")} /></div>}>
+      <AgentConversation agent={agent} sessions={sessions?.live ?? null} locale={locale} isKo={isKo} tr={tr} />
+    </Suspense>
+  ) : (
+    <AgentInfoCardContent {...props} shared={shared} sessions={sessions} retrySessions={retrySessions} />
+  );
+}
+
+export default function AgentInfoCard({ onClose, backLabel, ...props }: AgentInfoCardProps) {
+  const { agent, locale, tr } = props;
   const isMobile = useIsMobile();
   const titleId = useId();
   const primaryName = localeName(locale, agent);
@@ -89,26 +94,7 @@ export default function AgentInfoCard({
         )
       }
     >
-      {view === "chat" ? (
-        <Suspense fallback={<div className="px-4 py-5 sm:px-5"><SectionLoading label={tr("대화를 불러오는 중이에요.", "Loading the conversation…")} /></div>}>
-          <AgentConversation key={agent.id} agent={agent} shared={shared} locale={locale} isKo={isKo} tr={tr} />
-        </Suspense>
-      ) : (
-        <AgentInfoCardContent
-          key={agent.id}
-          agent={agent}
-          state={state}
-          isKo={isKo}
-          locale={locale}
-          tr={tr}
-          onAgentUpdated={onAgentUpdated}
-          actions={actions}
-          titleId={titleId}
-          shared={shared}
-          reasons={reasons}
-          turns={turns}
-        />
-      )}
+      <AgentDetailBody key={agent.id} {...props} view={view} titleId={titleId} />
     </AgentOverlay>
   );
 }
