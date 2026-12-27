@@ -301,11 +301,17 @@ mod tests {
         let token = "test-token";
         let codex = format!("CoDeX:{parent}");
         let agy = format!("{}:{parent}", Antigravity.as_str());
+        let invalid = "bad-reset-entry".to_string();
         DiscordBotSettings {
             channel_fast_modes: [(parent.to_string(), true), (own.to_string(), false)].into(),
             channel_model_overrides: [(own.to_string(), "sonnet".into())].into(),
-            channel_fast_mode_reset_pending: [parent.to_string(), codex.clone(), agy.clone()]
-                .into(),
+            channel_fast_mode_reset_pending: [
+                parent.to_string(),
+                codex.clone(),
+                agy.clone(),
+                invalid.clone(),
+            ]
+            .into(),
             ..Default::default()
         }
         .try_save_bot_settings(token)
@@ -345,10 +351,13 @@ mod tests {
             assert!(matches!(first, Some(ManagedReset::Applied(_))), "{first:?}");
             assert_eq!(input(channel, &provider).await, None);
             if provider == Claude {
-                assert_eq!(pending(), [codex.clone(), agy.clone()].into());
+                assert_eq!(
+                    pending(),
+                    [codex.clone(), agy.clone(), invalid.clone()].into()
+                );
             }
         }
-        assert!(pending().is_empty());
+        assert_eq!(pending(), [invalid].into());
         pool.close().await;
         db.drop().await;
     }
