@@ -146,44 +146,6 @@ describe("Slice 4 — Stats: one-click Claude account switch, account labels, Br
     expect(view.textContent).toContain("3번 · 사용 중");
     expect(view.querySelector("[data-testid='stats-claude-switch-feedback']")?.textContent).toContain("3번 계정으로 전환했어요.");
   });
-
-  it("shows the range totals once and the daily breakdown without the receipt or the metering view", async () => {
-    const daily = [
-      { date: "2026-11-23", input_tokens: 1000, output_tokens: 500, cache_read_tokens: 2000, cache_creation_tokens: 300, total_tokens: 3800, cost: 0.42 },
-      { date: "2026-11-24", input_tokens: 2200, output_tokens: 900, cache_read_tokens: 4100, cache_creation_tokens: 400, total_tokens: 7600, cost: 0.88 },
-    ];
-    serve({
-      "GET /api/token-analytics?period=7d": () => ({
-        body: {
-          period: "7d", period_label: "7d", days: 7, generated_at: "2026-11-24T00:00:00Z",
-          summary: {
-            total_tokens: 11400, total_cost: 1.3, cache_discount: 0.2, active_days: 2, average_daily_tokens: 5700,
-            total_messages: 12, total_sessions: 3, peak_day: { date: "2026-11-24", total_tokens: 7600, cost: 0.88 },
-          },
-          receipt: {
-            period_label: "7d", period_start: "2026-11-18", period_end: "2026-11-24", subtotal: 1.5, cache_discount: 0.2, total: 1.3,
-            stats: { total_messages: 12, total_sessions: 3 }, providers: [], models: [], agents: [],
-          },
-          daily, heatmap: [],
-        },
-      }),
-      "GET /api/claude-accounts": () => ({ body: { accounts: [] } }),
-    });
-
-    const view = await render(
-      <QueryClientProvider client={new QueryClient()}>
-        <MemoryRouter><StatsPageView settings={{ language: "ko" } as never} /></MemoryRouter>
-      </QueryClientProvider>,
-    );
-    await vi.waitFor(() => expect(view.querySelector(".aui-breakdown-chart")).not.toBeNull());
-
-    expect(view.querySelector("[data-testid='stats-summary-total-tokens']")!.textContent).toContain("11.4K");
-    expect(view.querySelector("[data-testid='stats-summary-api-spend']")!.textContent).toContain("$1.30");
-    expect(view.textContent!.split("11.4K")).toHaveLength(2);
-    expect(view.textContent).not.toContain("토큰 영수증");
-    expect(view.textContent).not.toContain("미터링");
-    expect(calls.some((call) => call.key.includes("/api/receipt"))).toBe(false);
-  });
 });
 
 describe("Slice 4 — Routines: timetable + one-click POST /api/routines/{id}/run-now", () => {

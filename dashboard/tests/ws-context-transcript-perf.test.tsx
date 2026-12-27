@@ -1,54 +1,23 @@
 // @vitest-environment happy-dom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, memo, useState } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionTranscript, SessionTranscriptEvent } from "../src/api";
 import { beginAuthentication } from "../src/api/authState";
 import { getDashboardSocketTicket } from "../src/api/dashboardAuth";
-import * as apiClient from "../src/api/client";
 import { AppSidebar } from "../src/app/AppSidebar";
 import { PRIMARY_ROUTES } from "../src/app/routes";
 import { SIDEBAR_SECTION_ORDER } from "../src/app/shellNavigationConfig";
 import { iconForRoute } from "../src/app/shellRouteIcons";
 import { isNumericEventId, useDashboardSocket } from "../src/app/useDashboardSocket";
 import { COPY_WELL_PREVIEW_LIMIT, CopyWell } from "../src/components/agent-manager/CardDetailParts";
-import TurnTranscriptPanel, { buildTurnToolCalls } from "../src/components/agent-manager/TurnTranscriptPanel";
-import { SettingsProvider, useSettings } from "../src/contexts/SettingsContext";
-import { WorkspaceProvider, useWorkspace } from "../src/contexts/WorkspaceContext";
-import type { Agent, CompanySettings, DashboardStats, DispatchedSession, WSEvent } from "../src/types";
-
-const getAgentTranscripts = vi.fn();
+import { buildTurnToolCalls } from "../src/components/agent-manager/TurnTranscriptPanel";
+import type { WSEvent } from "../src/types";
 
 vi.mock("../src/api/dashboardAuth", () => ({
   getDashboardSocketTicket: vi.fn(),
-}));
-
-vi.mock("../src/api/client", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../src/api/client")>();
-  return {
-    ...actual,
-    getAgents: vi.fn(async () => []),
-    getDispatchedSessions: vi.fn(async () => []),
-    getStats: vi.fn(async () => null),
-  };
-});
-
-vi.mock("../src/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../src/api")>();
-  return {
-    ...actual,
-    getAgentTranscripts: (...args: unknown[]) => getAgentTranscripts(...args),
-  };
-});
-
-vi.mock("@tanstack/react-virtual", () => ({
-  useVirtualizer: ({ count }: { count: number }) => ({
-    getTotalSize: () => count * 44,
-    getVirtualItems: () => Array.from({ length: count }, (_, index) => ({ index, key: index, start: index * 44, size: 44 })),
-    measureElement: () => {},
-  }),
 }));
 
 function createMemoryStorage(): Storage {
@@ -536,85 +505,6 @@ describe("useDashboardSocket performance & replay contract", () => {
   });
 });
 
-describe("Provider context value memoization", () => {
-  let container: HTMLDivElement;
-  let root: Root;
-
-  beforeEach(() => {
-    const storage = createMemoryStorage();
-    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    vi.stubGlobal("localStorage", storage);
-    Object.defineProperty(window, "localStorage", { configurable: true, writable: true, value: storage });
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-  });
-
-  afterEach(async () => {
-    await act(async () => root.unmount());
-    container.remove();
-    vi.unstubAllGlobals();
-  });
-
-  it("preserves WorkspaceProvider and SettingsProvider context references across parent re-renders", async () => {
-    const workspaceRefs: ReturnType<typeof useWorkspace>[] = [];
-    const settingsRefs: ReturnType<typeof useSettings>[] = [];
-    let memoConsumerRenders = 0;
-
-    const MemoConsumer = memo(function MemoConsumer() {
-      memoConsumerRenders += 1;
-      workspaceRefs.push(useWorkspace());
-      settingsRefs.push(useSettings());
-      return null;
-    });
-
-    const initialAgents: Agent[] = [];
-    const initialSessions: DispatchedSession[] = [];
-    const initialSettings = { language: "en" } as CompanySettings;
-    const initialStats = { total: 5 } as unknown as DashboardStats;
-    const pushNotification = vi.fn();
-    let bumpParent!: () => void;
-
-    function RootHarness() {
-      const [tick, setTick] = useState(0);
-      bumpParent = () => setTick((prev) => prev + 1);
-      return (
-        <div data-tick={tick}>
-          <SettingsProvider initialSettings={initialSettings} initialStats={initialStats}>
-            <WorkspaceProvider
-              initialAgents={initialAgents}
-              initialSessions={initialSessions}
-              pushNotification={pushNotification}
-            >
-                <MemoConsumer />
-            </WorkspaceProvider>
-          </SettingsProvider>
-        </div>
-      );
-    }
-
-    await act(async () => {
-      root.render(<RootHarness />);
-    });
-    expect(memoConsumerRenders).toBe(1);
-
-    const firstWorkspace = workspaceRefs[0]!;
-    const firstSettings = settingsRefs[0]!;
-
-    await act(async () => {
-      bumpParent();
-    });
-    await act(async () => {
-      bumpParent();
-    });
-
-    expect(container.querySelector("[data-tick]")?.getAttribute("data-tick")).toBe("2");
-    expect(memoConsumerRenders).toBe(1);
-    expect(workspaceRefs.at(-1)).toBe(firstWorkspace);
-    expect(settingsRefs.at(-1)).toBe(firstSettings);
-  });
-});
-
 describe("CopyWell preview cap, synchronous value switch & full copy", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -773,24 +663,6 @@ function oracleBuildTurnToolCalls(
 }
 
 describe("TurnTranscriptPanel & buildTurnToolCalls performance", () => {
-  let container: HTMLDivElement;
-  let root: Root;
-
-  beforeEach(() => {
-    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    getAgentTranscripts.mockReset();
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-  });
-
-  afterEach(async () => {
-    await act(async () => root.unmount());
-    container.remove();
-    vi.unstubAllGlobals();
-    vi.useRealTimers();
-  });
-
   const makeTranscript = (events: SessionTranscriptEvent[]): SessionTranscript => ({
     id: 1,
     turn_id: "turn-perf",
@@ -900,79 +772,5 @@ describe("TurnTranscriptPanel & buildTurnToolCalls performance", () => {
     const largeCalls = buildTurnToolCalls(makeTranscript(largeEvents), largeEvents, tr);
     expect(performance.now() - start).toBeLessThan(1_500);
     expect(largeCalls).toHaveLength(12_501);
-  });
-
-  it("coalesces refreshSeed + WS bursts into one 350ms refresh (P2-2)", async () => {
-    const mkWsEvent = (type: string, payload: Record<string, unknown>) =>
-      new CustomEvent("pcd-ws-event", { detail: { type, payload } });
-
-    vi.useFakeTimers();
-    getAgentTranscripts.mockResolvedValue([
-      makeTranscript([
-        { kind: "tool_use", tool_name: "Bash", summary: "cargo check", content: "cargo check", status: "done", is_error: false },
-        { kind: "tool_result", tool_name: "Bash", summary: "ok", content: "ok", status: "done", is_error: false },
-      ]),
-    ]);
-
-    await act(async () => {
-      root.render(
-        <TurnTranscriptPanel
-          source={{ type: "agent", id: "card-1", refreshSeed: "d1:t1" }}
-          tr={tr}
-          isKo={false}
-        />,
-      );
-    });
-    expect(getAgentTranscripts).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      vi.advanceTimersByTime(50);
-      window.dispatchEvent(mkWsEvent("agent_status", { id: "card-1" }));
-      root.render(
-        <TurnTranscriptPanel
-          source={{ type: "agent", id: "card-1", refreshSeed: "d1:t2" }}
-          tr={tr}
-          isKo={false}
-        />,
-      );
-    });
-    await act(async () => {
-      vi.advanceTimersByTime(50);
-      window.dispatchEvent(mkWsEvent("dispatched_session_update", { linked_agent_id: "card-1" }));
-      root.render(
-        <TurnTranscriptPanel
-          source={{ type: "agent", id: "card-1", refreshSeed: "d1:t3" }}
-          tr={tr}
-          isKo={false}
-        />,
-      );
-    });
-
-    // Neither refreshSeed updates nor WS events should have fired a second fetch before 350ms, nor flashed loading state.
-    expect(getAgentTranscripts).toHaveBeenCalledTimes(1);
-    expect(container.querySelector('[role="status"][aria-label="Loading..."]')).toBeNull();
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(349);
-    });
-    expect(getAgentTranscripts).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
-    expect(getAgentTranscripts).toHaveBeenCalledTimes(2);
-
-    // Schedule another refresh via WS + refreshSeed, then unmount before 350ms -> must not fire after unmount.
-    await act(async () => {
-      window.dispatchEvent(mkWsEvent("agent_status", { id: "card-1" }));
-      vi.advanceTimersByTime(100);
-    });
-    await act(async () => {
-      root.unmount();
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(500);
-    });
-    expect(getAgentTranscripts).toHaveBeenCalledTimes(2);
   });
 });

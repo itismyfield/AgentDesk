@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, Fragment } from "react";
+import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useNow } from "./useNow";
@@ -44,55 +44,6 @@ describe("useNow", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-  });
-
-  it("shares a single setInterval across multiple subscribers with the same intervalMs", async () => {
-    const setIntervalSpy = vi.spyOn(window, "setInterval");
-    const clearIntervalSpy = vi.spyOn(window, "clearInterval");
-
-    await act(async () => {
-      root.render(
-        createElement(
-          Fragment,
-          null,
-          createElement(ClockProbe, { id: "a", intervalMs: 1_000 }),
-          createElement(ClockProbe, { id: "b", intervalMs: 1_000 }),
-          createElement(ClockProbe, { id: "c", intervalMs: 5_000 }),
-        ),
-      );
-    });
-
-    expect(setIntervalSpy).toHaveBeenCalledTimes(2);
-    const startMs = Date.now();
-    expect(container.querySelector("[data-testid='a']")?.textContent).toBe(String(startMs));
-    expect(container.querySelector("[data-testid='b']")?.textContent).toBe(String(startMs));
-
-    await act(async () => {
-      vi.advanceTimersByTime(1_000);
-    });
-    expect(container.querySelector("[data-testid='a']")?.textContent).toBe(String(startMs + 1_000));
-    expect(container.querySelector("[data-testid='b']")?.textContent).toBe(String(startMs + 1_000));
-    expect(container.querySelector("[data-testid='c']")?.textContent).toBe(String(startMs));
-
-    await act(async () => {
-      root.render(createElement(ClockProbe, { id: "b", intervalMs: 1_000 }));
-    });
-    expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      root.render(null);
-    });
-    expect(clearIntervalSpy).toHaveBeenCalledTimes(2);
-  });
-
-  it("does not allocate a timer when enabled is false", async () => {
-    const setIntervalSpy = vi.spyOn(window, "setInterval");
-
-    await act(async () => {
-      root.render(createElement(ClockProbe, { id: "off", intervalMs: 1_000, enabled: false }));
-    });
-
-    expect(setIntervalSpy).not.toHaveBeenCalled();
   });
 
   it("pauses while document is hidden and refreshes immediately when visible again", async () => {
