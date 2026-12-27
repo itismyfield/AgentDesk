@@ -369,6 +369,7 @@ Usage: `agentdesk discord thread-archive [OPTIONS] <THREAD>`
 |---|---|---|---|
 | `<THREAD>` | `String` |  | Thread channel id |
 | `--expect-parent <EXPECT_PARENT>` (required) | `String` |  | Expected parent channel id |
+| `--remove-owner` | flag |  | Remove the configured owner before archiving |
 
 ## `agentdesk claude-hook-relay`
 

@@ -106,10 +106,9 @@ pub(super) use config::cmd_allowall;
 pub(in crate::services::discord) use config::provider_settings::ProviderSettingsExt;
 pub(in crate::services::discord) use config::{
     ModelPickerAction, build_model_picker_components_from_snapshot,
-    build_model_picker_embed_from_snapshot, channel_effort_level, channel_fast_mode_setting,
-    clear_model_picker_pending, current_working_dir, effective_model_snapshot,
-    model_grade_replaces_configured_effort, model_picker_pending_to_override,
-    parse_model_picker_custom_id, turn_launch_settings, update_channel_model_override,
+    build_model_picker_embed_from_snapshot, clear_model_picker_pending, current_working_dir,
+    effective_model_snapshot, model_grade_replaces_configured_effort,
+    model_picker_pending_to_override, parse_model_picker_custom_id, update_channel_model_override,
 };
 #[cfg(test)]
 pub(in crate::services::discord) use config::{channel_model_and_effort, update_channel_effort};
@@ -118,7 +117,7 @@ pub(in crate::services::discord) use control::clear_audit::ClearCommand;
 pub(in crate::services::discord) use control::clear_channel_session_state;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use control::reset_channel_provider_state;
-pub(in crate::services::discord) use control::{ResetStart, reset_provider_session_if_pending};
+pub(in crate::services::discord) use control::reset_provider_session_if_pending;
 pub(super) use control::{cmd_cancel_queued, cmd_clear, cmd_stop};
 #[cfg(test)]
 pub(in crate::services::discord) use diagnostics::{build_health_report, build_status_report};
@@ -144,16 +143,16 @@ pub(super) use tui_passthrough::{cmd_compact, cmd_effort};
 pub(super) use tuimode::cmd_tuimode;
 pub(super) use usage_footer::cmd_usage_footer;
 
-pub(super) mod effort_capability;
+pub(super) use super::model_catalog::effort_capability;
 #[cfg(unix)]
 pub(in crate::services::discord) mod effort_restart;
 
 #[cfg(unix)]
 pub(in crate::services::discord) use restart::hosted::resume as resume_hosted;
+#[cfg(unix)]
+pub(in crate::services::discord) use restart::hosted_seed_permit;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use restart::{SayProbe, restart_channel_probed_for_tests};
-#[cfg(unix)]
-pub(in crate::services::discord) use restart::{SeedBlocked, hosted_seed_permit};
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use restart::{
     probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests,

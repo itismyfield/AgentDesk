@@ -39,7 +39,8 @@ class MatrixConfig(unittest.TestCase):
                                                   "finished_at": "2026-12-05T00:00:00Z",
                                                   "run_spec": {"discord_thread_id": "303"}}]}))
             args.extend(["--routine-receipt", str(routine), str(runs)])
-            archives = [["agentdesk", "discord", "thread-archive", thread, "--expect-parent", "100", "--json"]
+            archives = [["agentdesk", "discord", "thread-archive", thread, "--expect-parent", "100",
+                         "--remove-owner", "--json"]
                         for thread in ("301", "302", "303")]
             emit = ["bash", "/fixture/ev.sh", "CELL_RELEASE codex-hc leg-7"]
 
