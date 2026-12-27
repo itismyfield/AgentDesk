@@ -21,7 +21,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 |---|---|---|
 | `ADK_BUSY_INJECT_DISCORD_CHANNELS` | `src/services/discord/router/intake_gate/busy_inject.rs` | `ADK_BUSY_INJECT_DISCORD_CHANNELS` opens busy-turn injection of admitted Discord text, read once per process: `*` or channel ids split by commas or spaces, thr… |
 | `ADK_FORCE_LOCAL_MEMORY` | `src/server/routes/memory_api.rs` | `ADK_FORCE_LOCAL_MEMORY=1` → always Local (testing / escape hatch). |
-| `ADK_HERDR_ADMISSION` | `src/services/herdr_admission.rs` | Herdr admission kill switch: `ADK_HERDR_ADMISSION`, read once, and a stop file that, once seen, keeps admission stopped until restart. |
+| `ADK_HERDR_ADMISSION` | `src/services/hosted_admission.rs` | Hosted admission kill switch: `ADK_HERDR_ADMISSION`, read once, and a stop file that, once seen, keeps admission stopped until restart. |
 | `ADK_IMSG_OBLIGATIONS` | `src/services/imsg_reply/mod.rs` |  |
 | `ADK_INTAKE_ROUTING_MODE` | `src/services/cluster/intake_routing_config.rs` |  |
 | `ADK_MACHINE_RESOURCE_RETENTION_DAYS` | `src/services/cluster/machine_resources/store.rs` |  |
@@ -39,6 +39,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `AGENTDESK_CLUSTER_API_BASE_URL` | `src/services/cluster/session_routing.rs` |  |
 | `AGENTDESK_CODEX_DIRECT_TUI_HOOKS` | `src/services/codex.rs` | Direct TUI hooks are on unless `AGENTDESK_CODEX_DIRECT_TUI_HOOKS` is "0", "false", "off" or "no". |
 | `AGENTDESK_CODEX_REASONING_EFFORT` | `src/services/codex/effort.rs` |  |
+| `AGENTDESK_COMMAND_BOT` | `src/services/discord/runtime_bootstrap.rs` |  |
 | `AGENTDESK_CONFIG` | `src/config/config_path/selection.rs`, `src/config/test_instance.rs` | `$AGENTDESK_CONFIG` selects an explicit config path before the normal root search. |
 | `AGENTDESK_CSWAP_PATH` | `src/services/cswap.rs` |  |
 | `AGENTDESK_DCSERVER_LABEL` | `src/cli/dcserver.rs` |  |
@@ -56,7 +57,6 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `AGENTDESK_MALLOC_RELIEF` | `src/services/process_boot.rs` |  |
 | `AGENTDESK_OBSIDIAN_AGENTS_SRC` | `src/services/operator_connectors.rs` | Optional explicit prompt source. Missing configuration leaves the deployed prompt mirror unchanged. |
 | `AGENTDESK_OBSIDIAN_SKILL_ROOT` | `src/services/operator_connectors.rs`, `src/services/skills_manifest_audit.rs` | Optional explicit skill source for connector and manifest checks. |
-| `AGENTDESK_PRUNE_GLOBAL_SLASH_COMMANDS` | `src/services/discord/runtime_bootstrap/framework_setup.rs` |  |
 | `AGENTDESK_RELEASE_TMUX_SESSION` | `src/cli/dcserver.rs` |  |
 | `AGENTDESK_REPORT_CHANNEL_ID` | `src/services/provider/restart_report_env.rs`, `src/services/discord/restart_report.rs` |  |
 | `AGENTDESK_REPORT_PROVIDER` | `src/services/provider/restart_report_env.rs`, `src/services/discord/restart_report.rs` |  |
@@ -92,7 +92,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `GEMINI_API_KEY_FALLBACK` | `src/services/decision_gate/runtime/key_initial_env.rs` | # Safety Call only before the binary starts threads or children. |
 | `HC_SESSION` | `src/services/session_host/registry.rs` |  |
 | `HC_SOCKET` | `src/services/session_host/registry.rs` |  |
-| `HOME` | `src/cli/doctor/orchestrator/fd_headroom.rs`, `src/cli/herdr.rs`, `src/config/session_hosts.rs`, `src/services/observability/events.rs`, `src/services/project_engine/tool.rs`, `src/services/routines/trigger.rs`, `src/services/session_host/herdr/autostart/spawn.rs`, `src/services/session_host/herdr_core/transport.rs`, `src/utils/home_path.rs` | Absolute socket path; defaults to $HOME/.config/herdr/herdr.sock |
+| `HOME` | `src/cli/doctor/orchestrator/fd_headroom.rs`, `src/services/observability/events.rs`, `src/services/project_engine/tool.rs`, `src/services/routines/trigger.rs`, `src/services/session_host/herdr_core/transport.rs`, `src/utils/home_path.rs` | Home directory of the current user. |
 | `HOSTNAME` | `src/server/outbox_worker.rs`, `src/services/session_host/source_fence.rs` |  |
 | `LOCALAPPDATA` | `src/services/platform/binary_resolver.rs` |  |
 | `LOGNAME` | `src/utils/home_path.rs` |  |
@@ -100,7 +100,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `MISE_DATA_DIR` | `src/services/platform/binary_resolver.rs` |  |
 | `N_PREFIX` | `src/services/platform/binary_resolver.rs` |  |
 | `OPENAI_API_KEY` | `src/server/rate_limit_sync.rs` | --- Codex: ~/.codex/auth.json (CLI subscription), else OPENAI_API_KEY --- |
-| `PATH` | `src/cli/doctor/orchestrator/runtime_checks.rs`, `src/cli/init.rs`, `src/services/platform/binary_resolver.rs`, `src/services/platform/binary_resolver/runtime_path.rs`, `src/services/session_host/herdr/autostart.rs` | Build a `Command` for `program` that runs with the merged runtime PATH. |
+| `PATH` | `src/cli/doctor/orchestrator/runtime_checks.rs`, `src/cli/init.rs`, `src/services/platform/binary_resolver.rs`, `src/services/platform/binary_resolver/runtime_path.rs` | Build a `Command` for `program` that runs with the merged runtime PATH. |
 | `PNPM_HOME` | `src/services/platform/binary_resolver.rs` |  |
 | `REX_RUNTIME_DIR` | `src/services/session_host/registry.rs` |  |
 | `REX_SERVER` | `src/services/session_host/registry.rs` |  |
@@ -108,7 +108,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `RUST_LOG` | `src/logging.rs` | The directive every shipped dcserver process adds on top of `RUST_LOG`. |
 | `SESSIONNAME` | `src/cli/dashboard.rs` |  |
 | `SHELL` | `src/services/platform/binary_resolver.rs` |  |
-| `SSH_AUTH_SOCK` | `src/services/session_host/herdr/autostart/spawn.rs` | The environment the server and its panes inherit: identity, a fixed PATH and locale only. |
+| `SSH_AUTH_SOCK` | `src/services/session_host/hosted/server_env.rs` | The environment the server and its panes inherit: identity, a fixed PATH and locale only. |
 | `USER` | `src/utils/home_path.rs` |  |
 | `USERPROFILE` | `src/services/platform/binary_resolver.rs`, `src/utils/home_path.rs` |  |
 | `VOLTA_HOME` | `src/services/platform/binary_resolver.rs` |  |

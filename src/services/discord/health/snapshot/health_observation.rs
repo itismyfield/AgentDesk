@@ -7,8 +7,7 @@ use serde::Serialize;
 use tokio::time::Instant;
 
 use super::super::mailbox::{MailboxHealthSnapshot, PersistedQueues, queue_holds_input};
-use super::super::redaction;
-use super::super::relay_snapshot::{RelayHealthBuildInput, build_relay_health_snapshot};
+use super::super::relay_snapshot::build_relay_health_snapshot;
 use super::super::session_enrichment::SessionEnrichment;
 use super::super::transcript_binding_stall as binding_stall;
 use super::super::{HealthRegistry, ProviderEntry};
@@ -146,15 +145,7 @@ pub(super) async fn channel_entries<'s>(
     let channels: Vec<ChannelId> = observed.iter().map(|(channel, _)| **channel).collect();
     let sessions =
         SessionEnrichment::load_all(&entry.shared, provider_kind.as_ref(), &channels).await;
-    let loaded: Vec<_> = observed
-        .into_iter()
-        .zip(sessions)
-        .map(|((channel, snapshot), session)| (*channel, snapshot, session))
-        .collect();
-    for (channel, snapshot, session) in loaded {
-        let mailbox_has_cancel_token = snapshot.cancel_token.is_some();
-        let mailbox_active_user_msg_id =
-            redaction::visible_serenity_message_id(snapshot.active_user_message_id);
+    for ((&channel, snapshot), session) in observed.into_iter().zip(sessions) {
         let relay_health = channel_relay_health(
             &entry.name,
             channel,
@@ -171,15 +162,15 @@ pub(super) async fn channel_entries<'s>(
         mailbox_entries.push(MailboxHealthSnapshot {
             provider: entry.name.clone(),
             channel_id: channel.get(),
-            has_cancel_token: mailbox_has_cancel_token,
-            queue_depth: snapshot.queue_depth(),
+            has_cancel_token: relay_health.mailbox_has_cancel_token,
+            queue_depth: relay_health.queue_depth,
             #[cfg(unix)]
             front_wait: hold_once::front_wait(snapshot, channel.get()),
             queue_holds_input: queue_holds_input(held.as_ref(), channel),
             recovery_started: snapshot.recovery_started_at.is_some(),
             active_request_owner: snapshot.active_request_owner.map(|id| id.get()),
-            active_user_message_id: mailbox_active_user_msg_id,
-            agent_turn_status: if mailbox_has_cancel_token {
+            active_user_message_id: relay_health.mailbox_active_user_msg_id,
+            agent_turn_status: if relay_health.mailbox_has_cancel_token {
                 "active"
             } else {
                 "idle"
@@ -199,34 +190,14 @@ pub(super) fn channel_relay_health(
     session: &SessionEnrichment,
     host: (Option<String>, Option<bool>),
 ) -> crate::services::discord::relay_health::RelayHealthSnapshot {
-    build_relay_health_snapshot(RelayHealthBuildInput {
-        provider: provider_name.to_string(),
-        channel_id: channel.get(),
-        mailbox_has_cancel_token: snapshot.cancel_token.is_some(),
-        mailbox_active_user_msg_id: redaction::visible_serenity_message_id(
-            snapshot.active_user_message_id,
-        ),
-        mailbox_turn_started_at_ms: snapshot
-            .turn_started_at
-            .map(|started_at| started_at.timestamp_millis()),
-        queue_depth: snapshot.queue_depth(),
-        queue_parked: false,
-        watcher_attached: session.attached,
-        watcher_attached_stale: session.watcher_attached_stale,
-        watcher_owner_channel_id: session.watcher_owner_channel_id,
-        tmux_session: host.0,
-        tmux_alive: host.1,
-        watcher_owns_live_relay: session.watcher_owner_channel_id == Some(channel.get())
-            && !session.watcher_attached_stale,
-        last_relay_ts_ms: session.last_relay_ts_ms,
-        last_relay_offset: session.last_relay_offset,
-        last_capture_offset: session.last_capture_offset,
-        unread_bytes: session.unread_bytes,
-        desynced: session.desynced,
-        active_turn: relay_active_turn(snapshot),
-        last_outbound_activity_ms: (session.last_relay_ts_ms > 0)
-            .then_some(session.last_relay_ts_ms),
-    })
+    build_relay_health_snapshot(
+        provider_name,
+        channel.get(),
+        snapshot,
+        session,
+        host,
+        relay_active_turn(snapshot),
+    )
 }
 
 #[cfg(all(test, unix))]

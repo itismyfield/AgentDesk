@@ -36,6 +36,26 @@ fn a_session_whose_program_reports_work_or_a_question_does_not_rest() {
 }
 
 #[test]
+fn codex_compact_never_types_into_an_approval_that_opens_before_submit() {
+    use crate::services::claude_tui::input::compact::Outcome;
+
+    each(|core, running| {
+        core.world().sessions[0].report("idle");
+        let states = std::cell::RefCell::new([false, true].into_iter());
+        let current = || {
+            if states.borrow_mut().next()? {
+                core.world().sessions[0].ask("permission", "Approve?");
+            }
+            Some(true)
+        };
+        let result = running.compact(false, "codex-compact-approval", &current);
+        assert!(matches!(result, Outcome::Refused(_)));
+        let session = &core.world().sessions[0];
+        assert!(session.typed.is_empty() && session.keys.is_empty());
+    });
+}
+
+#[test]
 fn a_close_ends_nothing_but_the_recorded_process() {
     each(|core, running| {
         let live = || core.world().sessions[0].live;
@@ -297,4 +317,48 @@ case "$2" in "$TMPDIR"/*) exec /usr/bin/mktemp "$@" ;; *) exit 1 ;; esac
         .status()
         .unwrap();
     assert!(status.success() && tmp.read_dir().unwrap().next().is_some());
+}
+
+#[test]
+fn notices_exclude_input_and_close_and_never_follow_an_ambiguous_execution() {
+    use crate::services::session_host::{adopted, restore_execution_fence, try_notice_fence};
+
+    each_record(|_, record| {
+        let endpoint = adopted::endpoint(record).unwrap();
+        let nonce = &record.execution_nonce;
+        let blocked = || {
+            assert!(try_notice_fence(&endpoint, nonce, || panic!("notice started")).is_err());
+        };
+        blocked();
+        assert!(restore_execution_fence(record));
+        let running = CoreExecution::of(record).unwrap();
+        let input = running.permit(Mutation::Input).unwrap();
+        blocked();
+        assert!(CoreExecution::of(record).unwrap().fence().is_err());
+        drop(input);
+        try_notice_fence(&endpoint, nonce, blocked).unwrap();
+        drop(running.fence().unwrap());
+        drop(running);
+        assert!(restore_execution_fence(record));
+        blocked();
+
+        let mut next = record.clone();
+        next.execution_nonce.push_str("-next");
+        next.expected.as_mut().unwrap().binding_nonce = next.execution_nonce.clone();
+        for state in [HostedState::Pending, HostedState::Retired] {
+            next.state = state;
+            assert!(!restore_execution_fence(&next));
+        }
+        next.state = HostedState::Bound;
+        assert!(restore_execution_fence(&next));
+        try_notice_fence(&endpoint, &next.execution_nonce, || ()).unwrap();
+        next.location.as_mut().unwrap().pane_id.push_str("-other");
+        assert!(restore_execution_fence(&next));
+        assert!(
+            try_notice_fence(&endpoint, &next.execution_nonce, || panic!(
+                "ambiguous notice"
+            ))
+            .is_err()
+        );
+    });
 }

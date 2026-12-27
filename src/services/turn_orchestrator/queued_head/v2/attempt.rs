@@ -168,9 +168,7 @@ impl Owner {
         }
         let mut next = self.snapshot.clone();
         let input = next
-            .head_injection
-            .iter_mut()
-            .chain(next.retained_inputs.iter_mut().map(|r| &mut r.input))
+            .live_attempts_mut()
             .find(|h| key.matches(h))
             .ok_or("stale target attempt")?;
         if epoch.host != key.attempt.target.host
@@ -195,9 +193,7 @@ impl Owner {
     ) -> Result<(), String> {
         let mut next = self.snapshot.clone();
         let input = next
-            .head_injection
-            .iter_mut()
-            .chain(next.retained_inputs.iter_mut().map(|r| &mut r.input))
+            .live_attempts_mut()
             .find(|h| key.matches(h))
             .ok_or("stale preparation hold")?;
         input.preparation_hold = Some(hold);

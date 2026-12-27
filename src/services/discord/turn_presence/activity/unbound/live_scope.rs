@@ -44,7 +44,7 @@ impl Files {
     }
 
     pub(super) fn historical_binding_name(&self) -> Option<&str> {
-        if !self.binding_only() {
+        if !self.only_bindings(false) {
             return None;
         }
         let candidates = self.candidates.as_ref().ok()?;
@@ -118,14 +118,19 @@ impl Snapshot {
             .effective_registration(self.channel, self.registration);
         let candidates = self.files.candidates.as_ref().ok();
         let name = candidates.and_then(|c| c.current.as_deref());
-        let routine = self.ownership.as_ref();
-        if routine.is_some_and(|owners| owners.routine_thread_running()) {
-            return HostScope {
-                channel: self.channel.get(),
-                provider: self.provider.clone(),
-                name: name.unwrap_or_default().into(),
-                result: Scope::Hold("routine_running"),
-            };
+        let scope = |name: &str, result| HostScope {
+            channel: self.channel.get(),
+            provider: self.provider.clone(),
+            name: name.into(),
+            result,
+        };
+        let hold = |reason| scope(name.unwrap_or_default(), Scope::Hold(reason));
+        if self
+            .ownership
+            .as_ref()
+            .is_some_and(|owners| owners.routine_thread_running())
+        {
+            return hold("routine_running");
         }
         let ended_legacy = match (&self.exact, &self.canonical_target, name) {
             (HostedLookup::Found(row), Some(Ok(target)), Some(name)) => {
@@ -154,19 +159,11 @@ impl Snapshot {
             _ => None,
         };
         if let (Some((name, absent)), Some(candidates)) = (historical, candidates) {
-            return HostScope {
-                channel: self.channel.get(),
-                provider: self.provider.clone(),
-                name: name.into(),
-                result: self.historical_scope(candidates, absent, registration),
-            };
+            return scope(
+                name,
+                self.historical_scope(candidates, absent, registration),
+            );
         }
-        let hold = |reason| HostScope {
-            channel: self.channel.get(),
-            provider: self.provider.clone(),
-            name: name.unwrap_or_default().into(),
-            result: Scope::Hold(reason),
-        };
         let Some(name) = name else {
             let session_free = self.nameless_session_free
                 && registered_tui(&self.config, registration, &self.provider)
@@ -176,11 +173,11 @@ impl Snapshot {
                     .ownership
                     .as_ref()
                     .is_some_and(|owners| owners.recovery_reads_valid(std::iter::empty()));
-            let mut unnamed = hold("current_unresolved");
-            if session_free {
-                unnamed.result = Scope::HostedFirstCreate;
-            }
-            return unnamed;
+            return if session_free {
+                scope("", Scope::HostedFirstCreate)
+            } else {
+                hold("current_unresolved")
+            };
         };
         for (candidate, trace) in &self.files.traces {
             if candidate == name {
@@ -199,8 +196,6 @@ impl Snapshot {
         let Ok(runtime) = trace.runtime else {
             return hold("probe_failed");
         };
-        let key =
-            adk_session::build_namespaced_session_key(&shared.token_hash, &self.provider, name);
         let owner = HostedOwner {
             provider: self.provider.as_str().into(),
             discord_token_hash: shared.token_hash.clone(),
@@ -213,7 +208,7 @@ impl Snapshot {
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
         };
-        host_scope(HostReads {
+        let result = host_scope_result(HostReads {
             channel: self.channel.get(),
             registration,
             policy_host: &self.policy_host,
@@ -223,18 +218,12 @@ impl Snapshot {
             name,
             config: &self.config,
             expected_owner: &owner,
-            exact_key: &key,
             exact: &self.exact,
             canonical: &self.canonical,
             ended_legacy,
-            evidence: Ok(raw_evidence(
-                Some(key.clone()),
-                Some(name.into()),
-                &self.exact,
-                trace.marker.clone(),
-                runtime,
-            )),
-            marker: trace.marker.clone(),
-        })
+            runtime,
+            marker: &trace.marker,
+        });
+        scope(name, result)
     }
 }

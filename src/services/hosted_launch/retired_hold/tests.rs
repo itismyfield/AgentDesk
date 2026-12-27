@@ -3,9 +3,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
-#[cfg(test)]
-use crate::services::hosted_launch::retired_hold::{RetiredHoldOutcome, release};
-
 #[derive(Default)]
 struct SyncState {
     fail: bool,
@@ -64,6 +61,7 @@ pub fn hold_path(nonce: &str) -> PathBuf {
 
 #[test]
 fn retired_hold_absent_still_requires_directory_fsync() {
+    use super::retired_hold::{RetiredHoldOutcome, release};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let path = hold_path("absent-n1");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -81,6 +79,7 @@ fn retired_hold_absent_still_requires_directory_fsync() {
 
 #[test]
 fn retired_hold_unlinked_but_unsynced_is_retryable() {
+    use super::retired_hold::{RetiredHoldOutcome, release};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let path = hold_path("unlinked-n1");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -107,6 +106,7 @@ fn retired_hold_unlinked_but_unsynced_is_retryable() {
 
 #[test]
 fn retired_hold_missing_directory_is_confirmed_absent_and_bad_nonce_is_kept() {
+    use super::retired_hold::{RetiredHoldOutcome, release};
     let _root = crate::config::TestRuntimeRootGuard::new();
     assert_eq!(release("initial-n1"), RetiredHoldOutcome::Durable);
     assert!(matches!(release("../n2"), RetiredHoldOutcome::Failed(_)));
@@ -115,6 +115,7 @@ fn retired_hold_missing_directory_is_confirmed_absent_and_bad_nonce_is_kept() {
 #[cfg(unix)]
 #[test]
 fn retired_hold_metadata_error_is_preserved_without_cleanup() {
+    use super::retired_hold::{RetiredHoldOutcome, release};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let path = hold_path("unreadable-n1");
     let dir = path.parent().unwrap();
@@ -133,6 +134,7 @@ fn retired_hold_metadata_error_is_preserved_without_cleanup() {
 #[cfg(unix)]
 #[test]
 fn retired_hold_dangling_directory_is_not_confirmed_absent() {
+    use super::retired_hold::{RetiredHoldOutcome, release};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let path = hold_path("dangling-n1");
     let dir = path.parent().unwrap();
@@ -150,6 +152,7 @@ fn retired_hold_dangling_directory_is_not_confirmed_absent() {
 #[cfg(unix)]
 #[test]
 fn retired_hold_permission_error_keeps_the_hold() {
+    use super::retired_hold::{RetiredHoldOutcome, release};
     use std::os::unix::fs::PermissionsExt;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let path = hold_path("permission-n1");

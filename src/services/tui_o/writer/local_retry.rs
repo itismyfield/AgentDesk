@@ -10,8 +10,6 @@ use crate::services::tui_o::shadow::UnitKind;
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::{LedgerState, LocalRetryMark};
 
-mod notice_selection;
-
 pub const LOCAL_RETRY_DELAY: Duration = Duration::from_secs(30);
 
 pub struct Pending {
@@ -22,9 +20,13 @@ pub struct Pending {
 }
 
 pub fn pending(ledger: &LedgerState) -> Option<Pending> {
+    pending_roots(ledger).next()
+}
+
+fn pending_roots(ledger: &LedgerState) -> impl Iterator<Item = Pending> + '_ {
     ledger
         .budget_roots(0)
-        .find_map(|serial| pending_at(ledger, serial))
+        .filter_map(|serial| pending_at(ledger, serial))
 }
 
 fn pending_at(ledger: &LedgerState, serial: u64) -> Option<Pending> {
@@ -46,58 +48,20 @@ fn pending_at(ledger: &LedgerState, serial: u64) -> Option<Pending> {
 
 #[derive(Default)]
 pub(super) struct RetryCycle {
-    selection: Option<(u64, Selection)>,
+    revision: Option<u64>,
+    body: Option<Pending>,
 }
 
-struct Selection {
-    first: Option<Pending>,
-    body: Option<Option<Pending>>,
-}
-
-impl Selection {
-    fn new(ledger: &LedgerState) -> Self {
-        Self {
-            first: pending(ledger),
-            body: None,
+impl RetryCycle {
+    fn body(&mut self, store: &ChannelStore) -> Option<&Pending> {
+        let revision = store.ledger_revision();
+        if self.revision != Some(revision) {
+            self.body = pending_roots(store.ledger())
+                .find(|root| root.piece.unit_key.kind != UnitKind::InputNotice);
+            self.revision = Some(revision);
         }
+        self.body.as_ref()
     }
-
-    fn body(&mut self, ledger: &LedgerState) -> Option<&Pending> {
-        if let Some(first) = &self.first
-            && !notice_selection::is_notice(&first.piece)
-        {
-            return Some(first);
-        }
-        self.body
-            .get_or_insert_with(|| {
-                notice_selection::after_first(ledger, self.first.as_ref())
-                    .find(|root| !notice_selection::is_notice(&root.piece))
-            })
-            .as_ref()
-    }
-}
-
-fn with_selection<T>(
-    store: &ChannelStore,
-    cycle: Option<&mut RetryCycle>,
-    read: impl FnOnce(&mut Selection, &LedgerState) -> T,
-) -> T {
-    let ledger = store.ledger();
-    let Some(cycle) = cycle else {
-        return read(&mut Selection::new(ledger), ledger);
-    };
-    let revision = store.ledger_revision();
-    if cycle
-        .selection
-        .as_ref()
-        .is_some_and(|(cached, _)| *cached != revision)
-    {
-        cycle.selection = None;
-    }
-    let (_, selection) = cycle
-        .selection
-        .get_or_insert_with(|| (revision, Selection::new(ledger)));
-    read(selection, ledger)
 }
 
 pub(super) fn may_prepare(
@@ -111,12 +75,14 @@ pub(super) fn may_prepare(
         (Some(LocalRetryMark::Attempt { .. }), None) | (_, Some(_)) => false,
         (_, None) => true,
     };
-    if notice_selection::is_notice(piece) {
-        return check(notice_selection::for_notice(store.ledger(), piece).as_ref());
+    if piece.unit_key.kind == UnitKind::InputNotice {
+        let ledger = store.ledger();
+        let pending = ledger
+            .latest_piece(&piece.unit_key, piece.index)
+            .and_then(|(serial, _)| pending_at(ledger, serial));
+        return check(pending.as_ref());
     }
-    with_selection(store, cycle, |selection, ledger| {
-        check(selection.body(ledger))
-    })
+    check(cycle.unwrap_or(&mut RetryCycle::default()).body(store))
 }
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
@@ -127,9 +93,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
 
     pub(crate) fn has_local_retry(&mut self) -> bool {
         let (store, cycle) = self.retry_state();
-        with_selection(store, cycle, |selection, ledger| {
-            selection.body(ledger).is_some()
-        })
+        cycle
+            .unwrap_or(&mut RetryCycle::default())
+            .body(store)
+            .is_some()
     }
 
     pub(super) fn has_local_tool_card_retry(&mut self) -> bool {
@@ -165,20 +132,16 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         if settle && let Err(step) = self.settle_open().await {
             return step;
         }
-        let (store, cycle) = self.retry_state();
-        let candidates: Vec<_> = with_selection(store, cycle, |selection, ledger| {
-            let first = selection.first.as_ref();
-            first
-                .iter()
-                .map(|root| root.root_serial)
-                .chain(notice_selection::after_first(ledger, first).map(|root| root.root_serial))
-                .collect()
-        });
+        let ledger = self.store().ledger();
+        let candidates: Vec<_> = ledger
+            .budget_roots(0)
+            .filter(|&serial| ledger.retry_root(serial, LOCAL_RETRY_DELAY).is_some())
+            .collect();
         for serial in candidates {
             let Some(root) = pending_at(self.store().ledger(), serial) else {
                 continue;
             };
-            let notice = notice_selection::is_notice(&root.piece);
+            let notice = root.piece.unit_key.kind == UnitKind::InputNotice;
             if let Some(step) = self.exclude_tool_result(&root.piece.unit_key) {
                 return step;
             }

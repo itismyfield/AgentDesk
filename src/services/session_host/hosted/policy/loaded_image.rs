@@ -308,14 +308,6 @@ fn c_bytes(bytes: impl IntoIterator<Item = u8>) -> Vec<u8> {
     bytes.into_iter().take_while(|byte| *byte != 0).collect()
 }
 
-#[cfg(test)]
-pub(super) fn fixture(identity: (u64, u64)) -> LoadedImage {
-    LoadedImage {
-        dev: identity.0,
-        ino: identity.1,
-    }
-}
-
 #[cfg(all(test, target_os = "macos"))]
 #[path = "loaded_image_tests.rs"]
 mod tests;

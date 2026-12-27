@@ -282,11 +282,6 @@ impl Watch {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn discard_for_test(drive: &Drive) {
-    discard(drive, Verdict::End);
-}
-
 pub(super) fn rewatch(
     drive: Arc<Drive>,
     (message, queued_generation): (u64, u64),
@@ -423,17 +418,7 @@ async fn run_look(
             }
         }
     };
-    !drive_owned
-        || drive
-            .mailbox
-            .v2_request(|slot| {
-                Ok(slot
-                    .as_ref()
-                    .and_then(|owner| owner.drive_state(false))
-                    .is_some())
-            })
-            .await
-            .unwrap_or(false)
+    !drive_owned || drive.state(false).await.is_some()
 }
 
 async fn front_leads(drive: &Drive, generation: u64, message: u64) -> Result<bool, String> {

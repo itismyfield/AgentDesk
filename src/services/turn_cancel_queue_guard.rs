@@ -3,6 +3,7 @@ use sqlx::PgPool;
 
 use crate::db::relay_dead_letter::{RelayDeadLetterRecord, record_detached_reporting};
 use crate::services::turn_lifecycle::TurnLifecycleTarget;
+use crate::services::turn_orchestrator::queued_head::v2_types::SnapshotV2;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxRegistry, Intervention, QueueIdentity,
 };
@@ -115,6 +116,25 @@ pub async fn capture_queue_before_cancel(target: &TurnLifecycleTarget) -> Cancel
     capture_queue_before_cancel_on(&handle).await
 }
 
+fn queue_identities(snapshot: &SnapshotV2, owed_only: bool) -> Vec<QueueIdentity> {
+    let head = snapshot
+        .head_injection
+        .iter()
+        .flat_map(|head| head.members());
+    let retained = snapshot
+        .retained_inputs
+        .iter()
+        .filter(|entry| !owed_only || entry.owed_to_owner())
+        .flat_map(|entry| entry.input.members());
+    snapshot
+        .items
+        .iter()
+        .chain(head)
+        .chain(retained)
+        .map(crate::services::turn_orchestrator::queued_head::v2::sources::identity)
+        .collect()
+}
+
 pub async fn capture_queue_before_cancel_on(handle: &ChannelMailboxHandle) -> CancelQueueCapture {
     handle.v2_request(|slot| {
         let Some(owner) = slot.as_ref() else {
@@ -124,11 +144,7 @@ pub async fn capture_queue_before_cancel_on(handle: &ChannelMailboxHandle) -> Ca
             return Ok(CancelQueueCapture::default());
         }
         let snapshot = &owner.snapshot;
-        let items = snapshot.items.iter()
-            .chain(snapshot.head_injection.iter().flat_map(|head| head.members()))
-            .chain(snapshot.retained_inputs.iter().filter(|entry| entry.owed_to_owner()).flat_map(|entry| entry.input.members()))
-            .map(crate::services::turn_orchestrator::queued_head::v2::sources::identity)
-            .collect();
+        let items = queue_identities(snapshot, true);
         let obligations = snapshot.head_injection.is_some()
             || snapshot.retained_inputs.iter().any(|entry| entry.owed_to_owner())
             || snapshot.effort_restart.is_some() || !snapshot.owed_drop_receipts.is_empty()
@@ -152,11 +168,11 @@ pub async fn record_queue_loss_after_cancel(
     capture: &CancelQueueCapture,
     witness: CancelRemovalWitness,
 ) -> CancelQueueLoss {
-    if let CancelRemovalWitness::Purge(counts) = witness {
-        return counts.and_then(|counts| counts.loss).unwrap_or_default();
-    }
-    let CancelRemovalWitness::Preserve { disk_lost } = witness else {
-        unreachable!()
+    let disk_lost = match witness {
+        CancelRemovalWitness::Purge(counts) => {
+            return counts.and_then(|counts| counts.loss).unwrap_or_default();
+        }
+        CancelRemovalWitness::Preserve { disk_lost } => disk_lost,
     };
     let mut outcome = CancelQueueLoss::default();
     if !capture.observed || disk_lost != Some(false) {
@@ -185,26 +201,7 @@ pub async fn record_queue_loss_after_cancel(
             if owner.pending.is_some() {
                 return Ok((false, None));
             }
-            let kept: Vec<_> = owner
-                .snapshot
-                .items
-                .iter()
-                .chain(
-                    owner
-                        .snapshot
-                        .head_injection
-                        .iter()
-                        .flat_map(|head| head.members()),
-                )
-                .chain(
-                    owner
-                        .snapshot
-                        .retained_inputs
-                        .iter()
-                        .flat_map(|entry| entry.input.members()),
-                )
-                .map(crate::services::turn_orchestrator::queued_head::v2::sources::identity)
-                .collect();
+            let kept = queue_identities(&owner.snapshot, false);
             let preserved = capture.namespace == owner.snapshot.namespace
                 && capture.items.iter().all(|item| kept.contains(item))
                 && capture.obligation_snapshot.as_ref().is_none_or(|expected| {

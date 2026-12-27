@@ -452,4 +452,5 @@ mod host_guard_tests {
 }
 
 #[cfg(test)]
+#[path = "tui_passthrough/herdr_settings_tests.rs"]
 mod hosted_settings_tests;

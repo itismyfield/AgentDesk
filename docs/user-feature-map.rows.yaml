@@ -187,7 +187,7 @@ features:
   needs_live: true
   test_names:
   - src/services/discord/commands/control/clear_end_tests.rs::a_held_hosted_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg
-  - src/services/discord/commands/control/retired_clear_tests.rs::live_clear_forgets_the_retired_selector_pg
+  - src/services/discord/commands/control/herdr_recovery_tests.rs::live_clear_forgets_the_retired_selector_pg
   applicable:
   - host: hc
     provider: claude
@@ -652,7 +652,7 @@ host_parity:
     herdr: host admission과 O readiness를 거쳐 Herdr에서 provider 세션 시작·재사용 후 응답
     verdict: 같음
     owner: '#8120의 실제 양쪽 실행 수용은 계속 필요'
-    evidence: '`src/services/discord/router/message_handler/intake_turn.rs:161`, `src/services/turn_host.rs:212`, `src/services/herdr_launch.rs:410`.
+    evidence: '`src/services/discord/router/message_handler/intake_turn.rs:161`, `src/services/turn_host.rs:212`, `src/services/hosted_launch.rs`.
       Cancel·clear는 아래 행. Claude/Codex의 E-50/E-51은 양쪽 4개 전달 명세'
     coverage_tuples:
     - host: hc
@@ -733,7 +733,7 @@ host_parity:
     herdr: '#8114 공통 operation의 Herdr source 사용. source 미확인 또는 pane 교체는 보류'
     verdict: 같음
     owner: 'exact source를 확인한 턴의 계약. managed 증거를 native GREEN으로 환산하지 않으며 #8120 native witness 필요'
-    evidence: '`src/services/discord/turn_presence/activity/unbound.rs:305`, `src/services/discord/turn_presence/activity/unbound/herdr_bound.rs:18,58`,
+    evidence: '`src/services/discord/turn_presence/activity/unbound.rs:305`, `src/services/discord/turn_presence/activity/unbound/hosted_bound.rs`,
       `src/services/discord/router/intake_gate/busy_inject.rs`'
   - feature_id: reaction-display
     scope: 입력 반응
@@ -791,7 +791,7 @@ host_parity:
     verdict: 같음
     owner: '명시 권한·대상이 검증된 경우에 종료한다는 계약. lifecycle trait 수렴은 #7583'
     evidence: '`src/server/routes/domains/runtime.rs:79–84,103`, `src/services/dispatched_sessions/termination.rs`,
-      `src/services/dispatched_sessions/herdr_kill.rs:17`, `src/services/discord/herdr_terminate.rs:411,447,691`'
+      `src/services/dispatched_sessions/hosted_kill.rs`, `src/services/discord/session_termination.rs`'
   - feature_id: cancel-stop
     scope: '`/cancel-queued`'
     tmux: 큐에서 exact 입력 ID의 취소 결과
@@ -824,7 +824,7 @@ host_parity:
     herdr: exact 종료 후 같은 native 세션 seed를 owner가 이어서 실행, 실패/불확인 표시
     verdict: 같음
     owner: 'main `ef2256904f`→`35693e24cb`에서 연결된 기존 사용자 경로. 자식 실제 locator는 #8118 대조 뒤 필요할 때만 R2a'
-    evidence: '`src/services/discord/commands/restart.rs:213,268,289,308,336,360,385`, `src/services/discord/commands/restart/herdr.rs:30,253,371,431,546`'
+    evidence: '`src/services/discord/commands/restart.rs:213,268,289,308,336,360,385`, `src/services/discord/commands/restart/hosted.rs`'
   - feature_id: reset-clear
     scope: restart 인사말과 대기 메시지 순서
     tmux: 기존 대기 메시지 뒤 인사말
@@ -834,7 +834,7 @@ host_parity:
     approval: approved
     approval_evidence: 11-13 20:15 KST
     owner: '#8128에서 정리한 인사말 순서'
-    evidence: '[기존 설계 §3.8 U5](herdr-parity-restart.design.md#38-tmux와의-차이-전수와-남은-결정), `src/services/discord/commands/restart/herdr.rs:253,431`.
+    evidence: '[기존 설계 §3.8 U5](herdr-parity-restart.design.md#38-tmux와의-차이-전수와-남은-결정), `src/services/discord/commands/restart/hosted.rs`.
       clear가 seed를 취소하는 경계도 보존'
   - feature_id: reset-clear
     scope: provider reset·퇴역한 tmux dispatch recreate
@@ -866,7 +866,7 @@ host_parity:
     verdict: 다름
     owner: '#8118, #7583 및 #8120 E-8/E-9/E-19/E-63의 실제 세대·입력·출력 증거'
     evidence: '`src/services/discord/runtime_bootstrap/owner_execution.rs:70,147`, `src/services/discord/runtime_bootstrap/queued_recovery.rs`의 `restore_queued_work`,
-      `src/services/discord/herdr_terminate/root_replaced.rs:69,267,342`'
+      `src/services/discord/session_termination/retired_recovery.rs`'
   - feature_id: reset-clear
     scope: Herdr 서버 재시작 뒤 빈 셸 잔류
     tmux: 관리 workspace 껍데기가 복원되는 동작 없음
@@ -874,8 +874,8 @@ host_parity:
       단일 서버 판정에서 확인될 때만 닫는다
     verdict: 다름
     owner: '#8128 W1/W2. 사용자 결정 A는 증명된 빈 창에만 적용. 원자 서버 검증 능력이 W2 선행 조건'
-    evidence: '`src/services/herdr_launch/prepared.rs:11`, `src/services/discord/herdr_terminate/root_replaced.rs:69,342`,
-      `src/services/session_host/herdr/pane_probe.rs:205–244`, `src/services/herdr_launch.rs:468–475`. Retired 행이 successor에
+    evidence: '`src/services/hosted_launch/prepared.rs`, `src/services/discord/session_termination/retired_recovery.rs`,
+      `src/services/session_host/hosted/pane_probe.rs`, `src/services/hosted_launch.rs`. Retired 행이 successor에
       덮여 증거가 사라지면 자격 종료'
   - feature_id: reset-clear
     scope: 5분 주기 정책의 idle 정리(기본 6시간)
@@ -984,7 +984,7 @@ host_parity:
     herdr: 정확한 Herdr 재입력·취소 및 실행 grant 검증
     verdict: 같음
     owner: '검증된 channel의 세션 연속 계약, #8077 구현. 양쪽 실제 세대 및 Cancel 입증 #8120'
-    evidence: '`src/services/herdr_launch.rs:64,410`, `src/services/discord/commands/stop.rs:98`.
+    evidence: '`src/services/hosted_launch.rs`, `src/services/discord/commands/stop.rs:98`.
       E-19는 같은 Herdr pane·nonce 재연결만 관측; E-30은 퇴역했고 호스트 간 인계·취소 근거가 아님'
   - feature_id: herdr-handoff
     scope: 터미널 UI 배치
@@ -994,7 +994,7 @@ host_parity:
     reason: 서로 다른 앱의 native UI 배치
     approval: unrecorded
     owner: '#7583의 workspace UX 제품 결정'
-    evidence: '`src/services/herdr_launch.rs:379`, `src/services/herdr_launch/prepared.rs:11`, [상속 설계 §5](session-host-parity.design.md#5-사용자-결정-필요남길-차이)'
+    evidence: '`src/services/hosted_launch.rs`, `src/services/hosted_launch/prepared.rs`, [상속 설계 §5](session-host-parity.design.md#5-사용자-결정-필요남길-차이)'
   - feature_id: effort-model
     scope: Claude `/model`
     tmux: 저장 후 필요 시 동일 대화로 TUI 재기동
@@ -1010,7 +1010,7 @@ host_parity:
     verdict: 다름
     owner: '#8109. 실제 reset이 필요한 fast 설정의 소비는 #8128 R2b'
     evidence: '`src/services/discord/commands/tui_passthrough.rs:82,326`, `src/services/discord/commands/fast_mode.rs:54,97`,
-      `src/services/discord/commands/tui_passthrough/herdr_settings.rs:51,331,356`'
+      `src/services/discord/commands/tui_passthrough/hosted_settings.rs`'
   - feature_id: effort-model
     scope: Codex 메시지 본문 `/model`
     tmux: Codex local 컴포저 안내

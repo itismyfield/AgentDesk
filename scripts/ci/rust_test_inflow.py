@@ -41,7 +41,7 @@ def _existing_tests(base, candidates, has_test_module):
 def audit_test_files(base, has_test_module):
     if base is None:
         return []
-    added = _git("diff", "--name-only", "--no-ext-diff", "--no-renames", "--diff-filter=A", "-z", base, "--", "*.rs")
+    added = _git("diff", "--name-only", "--no-ext-diff", "--find-renames", "--diff-filter=A", "-z", base, "--", "*.rs")
     untracked = _git("ls-files", "--others", "--exclude-standard", "-z", "--", "*.rs")
     files = sorted({PurePosixPath(path) for path in (added + untracked).split("\0")
                     if path.endswith("_tests.rs") and is_rust_source(path)})

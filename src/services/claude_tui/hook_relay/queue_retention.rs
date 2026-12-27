@@ -34,7 +34,7 @@ impl IdleQueueRetentionGuard {
         if !self.lock_files_existed {
             return;
         }
-        let Some(last_activity) = latest_queue_activity(&self.queue_dir).ok().flatten() else {
+        let Some(last_activity) = latest_queue_activity(&self.queue_dir) else {
             return;
         };
         if !last_activity.elapsed().is_ok_and(|age| age >= retention) {
@@ -74,54 +74,28 @@ pub(super) fn prune_artifact_dir(dir: &Path, cap: usize, retention: Duration) {
     }
 }
 
-fn latest_queue_activity(queue_dir: &Path) -> Result<Option<SystemTime>, String> {
+fn latest_queue_activity(queue_dir: &Path) -> Option<SystemTime> {
     let mut latest = std::fs::symlink_metadata(queue_dir)
         .and_then(|metadata| metadata.modified())
         .ok();
-    let entries = std::fs::read_dir(queue_dir).map_err(|error| {
-        format!(
-            "read hook relay queue activity {}: {error}",
-            queue_dir.display()
-        )
-    })?;
-    for entry in entries {
-        let entry = entry.map_err(|error| {
-            format!(
-                "read hook relay queue activity {}: {error}",
-                queue_dir.display()
-            )
-        })?;
-        let path = entry.path();
-        let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
-            format!("read hook relay queue metadata {}: {error}", path.display())
-        })?;
+    for entry in std::fs::read_dir(queue_dir).ok()? {
+        let path = entry.ok()?.path();
+        let metadata = std::fs::symlink_metadata(&path).ok()?;
         if metadata.file_type().is_symlink() {
-            return Ok(None);
+            return None;
         }
         latest = latest.max(metadata.modified().ok());
         if metadata.is_dir() {
-            let children = std::fs::read_dir(&path).map_err(|error| {
-                format!("read hook relay queue activity {}: {error}", path.display())
-            })?;
-            for child in children {
-                let child = child.map_err(|error| {
-                    format!("read hook relay queue activity {}: {error}", path.display())
-                })?;
-                let child_path = child.path();
-                let child_metadata = std::fs::symlink_metadata(&child_path).map_err(|error| {
-                    format!(
-                        "read hook relay queue metadata {}: {error}",
-                        child_path.display()
-                    )
-                })?;
+            for child in std::fs::read_dir(&path).ok()? {
+                let child_metadata = std::fs::symlink_metadata(child.ok()?.path()).ok()?;
                 if child_metadata.file_type().is_symlink() || child_metadata.is_dir() {
-                    return Ok(None);
+                    return None;
                 }
                 latest = latest.max(child_metadata.modified().ok());
             }
         }
     }
-    Ok(latest)
+    latest
 }
 
 fn queue_contains_only_idle_state(queue_dir: &Path) -> bool {

@@ -189,9 +189,7 @@ impl ChannelMailboxSnapshot {
             ..Self::default()
         }
     }
-}
 
-impl ChannelMailboxSnapshot {
     pub fn queue_depth(&self) -> usize {
         self.v2_queue.map_or(0, |q| q.0)
     }
@@ -326,16 +324,6 @@ impl ChannelMailboxHandle {
         reason: String,
     ) -> CancelActiveTurnResult {
         self.cancel_turn(CancelTarget::Current(expected_token), reason)
-            .await
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn cancel_active_turn_if_user_message_with_reason(
-        &self,
-        expected_user_message_id: MessageId,
-        reason: String,
-    ) -> CancelActiveTurnResult {
-        self.cancel_turn(CancelTarget::Message(expected_user_message_id), reason)
             .await
     }
 
@@ -575,8 +563,6 @@ enum CancelTarget {
     Active,
     Current(Arc<CancelToken>),
     HostedStop(Arc<CancelToken>),
-    #[cfg(any(test, feature = "test-support"))]
-    Message(MessageId),
 }
 
 enum ChannelMailboxMsg {
@@ -740,9 +726,7 @@ impl ChannelMailboxState {
         ids.extend(self.active_absorbed_source_ids.iter().copied());
         self.claim_log.record(ids);
     }
-}
 
-impl ChannelMailboxState {
     fn cancel_active(&self, target: CancelTarget, reason: String) -> CancelActiveTurnResult {
         let token = match target {
             CancelTarget::Active => self.cancel_token.clone(),
@@ -753,11 +737,6 @@ impl ChannelMailboxState {
                     &reason,
                 );
             }
-            #[cfg(any(test, feature = "test-support"))]
-            CancelTarget::Message(message) => self
-                .cancel_token
-                .clone()
-                .filter(|_| self.active_user_message_id == Some(message)),
         };
         let already_stopping = token
             .as_ref()
@@ -950,6 +929,15 @@ fn input_mailbox_step(
     let Some(msg) = queued_head::route_v2(&mut state, msg) else {
         return state;
     };
+    let queue_owner_error = |persistence: &QueuePersistenceContext| match read_channel_queue(
+        &persistence.provider,
+        &persistence.token_hash,
+        channel_id,
+    ) {
+        Ok(Some(snapshot)) if snapshot.holds_input() => Some("queue owner unavailable".into()),
+        Ok(_) => None,
+        Err(error) => Some(error),
+    };
     match msg {
         ChannelMailboxMsg::Snapshot { reply } => {
             let _ = reply.send(state.snapshot());
@@ -1096,16 +1084,9 @@ fn input_mailbox_step(
             let _ = reply.send(());
         }
         ChannelMailboxMsg::HasPendingSoftQueue { persistence, reply } => {
-            let result =
-                read_channel_queue(&persistence.provider, &persistence.token_hash, channel_id);
-            let (has_pending, persistence_error) = match result {
-                Ok(None) => (false, None),
-                Ok(Some(snapshot)) if !snapshot.holds_input() => (false, None),
-                Ok(Some(_)) => (true, Some("queue owner unavailable".into())),
-                Err(error) => (true, Some(error)),
-            };
+            let persistence_error = queue_owner_error(&persistence);
             let _ = reply.send(HasPendingSoftQueueResult {
-                has_pending,
+                has_pending: persistence_error.is_some(),
                 persistence_error,
                 queue_exit_events: Vec::new(),
             });
@@ -1113,18 +1094,8 @@ fn input_mailbox_step(
         ChannelMailboxMsg::CancelQueuedPrimaryMessage {
             persistence, reply, ..
         } => {
-            let persistence_error = match read_channel_queue(
-                &persistence.provider,
-                &persistence.token_hash,
-                channel_id,
-            ) {
-                Ok(None) => None,
-                Ok(Some(snapshot)) if !snapshot.holds_input() => None,
-                Ok(Some(_)) => Some("queue owner unavailable".into()),
-                Err(error) => Some(error),
-            };
             let _ = reply.send(CancelQueuedMessageResult {
-                persistence_error,
+                persistence_error: queue_owner_error(&persistence),
                 ..Default::default()
             });
         }
@@ -1590,93 +1561,6 @@ mod actor_hydrate_regression_tests {
             .await;
         assert!(legacy.token.is_some() && !legacy.already_stopping);
         assert!(plain.cancelled.load(Ordering::Acquire));
-    }
-
-    #[tokio::test]
-    async fn cancel_if_user_message_matches_cancels_with_reason() {
-        let channel_id = ChannelId::new(2374004);
-        let registry = ChannelMailboxRegistry::default();
-        let handle = registry.handle(channel_id);
-
-        let live_token = Arc::new(CancelToken::new());
-        let handoff_msg = MessageId::new(987_654);
-        handle
-            .try_start_turn(live_token.clone(), UserId::new(1), handoff_msg)
-            .await;
-
-        let result = handle
-            .cancel_active_turn_if_user_message_with_reason(
-                handoff_msg,
-                "voice_foreground_cancel_during_handoff".to_string(),
-            )
-            .await;
-
-        assert!(
-            result.token.is_some(),
-            "matching user_message_id must cancel the active turn"
-        );
-        assert!(live_token.cancelled.load(Ordering::Relaxed));
-        assert_eq!(
-            live_token.cancel_source().as_deref(),
-            Some("voice_foreground_cancel_during_handoff"),
-        );
-    }
-
-    #[tokio::test]
-    async fn cancel_if_user_message_rejects_unrelated_active_turn() {
-        let channel_id = ChannelId::new(2374005);
-        let registry = ChannelMailboxRegistry::default();
-        let handle = registry.handle(channel_id);
-
-        let live_token = Arc::new(CancelToken::new());
-        let unrelated_msg = MessageId::new(111_111);
-        let handoff_msg = MessageId::new(999_999);
-        handle
-            .try_start_turn(live_token.clone(), UserId::new(1), unrelated_msg)
-            .await;
-
-        let result = handle
-            .cancel_active_turn_if_user_message_with_reason(
-                handoff_msg,
-                "voice_foreground_cancel_during_handoff".to_string(),
-            )
-            .await;
-
-        assert!(
-            result.token.is_none(),
-            "identity-guarded cancel must NOT match an unrelated active turn"
-        );
-        assert!(
-            !live_token.cancelled.load(Ordering::Relaxed),
-            "unrelated active turn must NOT be cancelled by a tombstone retry"
-        );
-        assert!(
-            live_token.cancel_source().is_none(),
-            "unrelated active turn must NOT carry the handoff reason"
-        );
-    }
-
-    #[tokio::test]
-    async fn cancel_if_user_message_returns_none_when_no_active_turn() {
-        let channel_id = ChannelId::new(2374006);
-        let registry = ChannelMailboxRegistry::default();
-        let handle = registry.handle(channel_id);
-
-        let result = handle
-            .cancel_active_turn_if_user_message_with_reason(
-                MessageId::new(42),
-                "voice_foreground_cancel_during_handoff".to_string(),
-            )
-            .await;
-
-        assert!(
-            result.token.is_none(),
-            "no-active-turn case must return None — no work to cancel"
-        );
-        assert!(
-            !result.already_stopping,
-            "no-active-turn case must not report already_stopping"
-        );
     }
 }
 

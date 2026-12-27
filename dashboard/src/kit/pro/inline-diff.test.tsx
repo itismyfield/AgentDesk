@@ -69,7 +69,6 @@ describe("InlineDiff mobile dialog sheet accessibility", () => {
     const proposal = container.querySelector<HTMLElement>('.aui-inline-diff-proposal[data-change-index="0"]');
     expect(proposal).not.toBeNull();
 
-    // Open mobile sheet by focusing and clicking the proposal
     await act(async () => {
       proposal!.focus();
       proposal!.click();
@@ -89,10 +88,8 @@ describe("InlineDiff mobile dialog sheet accessibility", () => {
     const firstBtn = sheetButtons[0];
     const lastBtn = sheetButtons[sheetButtons.length - 1];
 
-    // Focus should have moved inside the dialog on open
     expect(dialog!.contains(document.activeElement)).toBe(true);
 
-    // Tab from last button wraps to first button
     lastBtn.focus();
     expect(document.activeElement).toBe(lastBtn);
     const tabForward = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
@@ -102,7 +99,6 @@ describe("InlineDiff mobile dialog sheet accessibility", () => {
     expect(tabForward.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(firstBtn);
 
-    // Shift+Tab from first button wraps to last button
     const tabBackward = new KeyboardEvent("keydown", {
       key: "Tab",
       shiftKey: true,
@@ -115,7 +111,6 @@ describe("InlineDiff mobile dialog sheet accessibility", () => {
     expect(tabBackward.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(lastBtn);
 
-    // Escape closes the sheet and restores focus to the triggering proposal without reopening
     await act(async () => {
       dialog!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });

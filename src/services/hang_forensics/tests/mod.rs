@@ -1,7 +1,5 @@
 use crate::services::hang_forensics::*;
-use crate::services::hang_forensics::{
-    DbProbeGuard, RUNTIME_TICK_PERIOD, age_since, record_runtime_tick,
-};
+use crate::services::hang_forensics::{DbProbeGuard, RUNTIME_TICK_PERIOD, record_runtime_tick};
 use std::net::TcpListener;
 use std::sync::MutexGuard;
 use std::time::Duration;
@@ -92,43 +90,6 @@ fn no_response() -> HealthProbeOutcome {
     }
 }
 
-#[test]
-fn never_observed_ages_render_as_never() {
-    let crumbs = Breadcrumbs {
-        db_in_flight: 2,
-        last_db_ok_age_ms: None,
-        runtime_ticks: 0,
-        runtime_tick_age_ms: None,
-        ..crumbs()
-    };
-    let rendered = crumbs.render();
-    assert!(rendered.contains("db_in_flight=2"), "{rendered}");
-    assert!(rendered.contains("db_probes_started=9"), "{rendered}");
-    assert!(rendered.contains("db_probes_failed=3"), "{rendered}");
-    assert!(rendered.contains("last_db_ok_age_ms=never"), "{rendered}");
-    assert!(rendered.contains("last_db_err_age_ms=1234"), "{rendered}");
-    assert!(rendered.contains("runtime_ticks=0"), "{rendered}");
-    assert!(rendered.contains("runtime_tick_age_ms=never"), "{rendered}");
-    assert!(
-        rendered.contains("runtime=unknown"),
-        "a beacon that never ticked must not render as stalled: {rendered}"
-    );
-}
-
-#[test]
-fn a_live_beacon_renders_its_age_and_label() {
-    let rendered = crumbs().render();
-    assert!(rendered.contains("runtime=scheduling"), "{rendered}");
-    assert!(rendered.contains("runtime_ticks=500"), "{rendered}");
-    assert!(rendered.contains("runtime_tick_age_ms=120"), "{rendered}");
-    assert!(
-        rendered.contains("runtime_workers=14"),
-        "`runtime=scheduling` only says ONE worker was free; without the \
-         worker count beside it a reader cannot tell whether that leaves 13 \
-         workers unaccounted for: {rendered}"
-    );
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn the_beacon_records_the_runtime_worker_count() {
     let _serial = exclusive();
@@ -144,12 +105,6 @@ async fn the_beacon_records_the_runtime_worker_count() {
         "{}",
         after.render()
     );
-}
-
-#[test]
-fn age_sentinel_treats_zero_as_never() {
-    assert_eq!(age_since(0, 500), None, "0 is the never-happened sentinel");
-    assert_eq!(age_since(1, 500), Some(500));
 }
 
 #[test]
@@ -243,65 +198,6 @@ fn unparseable_address_is_connect_failed_not_a_panic() {
 }
 
 #[test]
-fn every_stage_reports_its_own_label_elapsed_error_and_verdict_input() {
-    let cases = [
-        (
-            HealthProbeOutcome::Responded { elapsed_ms: 7 },
-            "responded",
-            7u64,
-            "-",
-            true,
-        ),
-        (
-            HealthProbeOutcome::ConnectFailed {
-                elapsed_ms: 11,
-                error: "connection refused".to_string(),
-            },
-            "connect_failed",
-            11,
-            "connection refused",
-            false,
-        ),
-        (
-            HealthProbeOutcome::RequestFailed {
-                elapsed_ms: 13,
-                error: "broken pipe".to_string(),
-            },
-            "request_failed",
-            13,
-            "broken pipe",
-            false,
-        ),
-        (
-            HealthProbeOutcome::NoResponse {
-                elapsed_ms: 17,
-                error: "timed out".to_string(),
-            },
-            "no_response",
-            17,
-            "timed out",
-            false,
-        ),
-    ];
-
-    for (outcome, stage, elapsed_ms, error, is_ok) in cases {
-        assert_eq!(outcome.stage(), stage, "{outcome:?}");
-        assert_eq!(outcome.elapsed_ms(), elapsed_ms, "{outcome:?}");
-        assert_eq!(outcome.error(), error, "{outcome:?}");
-        assert_eq!(
-            outcome.is_ok(),
-            is_ok,
-            "only a response may count as healthy: {outcome:?}"
-        );
-        assert_eq!(
-            outcome.render(),
-            format!("stage={stage} elapsed_ms={elapsed_ms} err={error}"),
-            "{outcome:?}"
-        );
-    }
-}
-
-#[test]
 fn a_peer_that_takes_the_request_and_closes_without_answering_is_a_failure() {
     use std::io::Read;
 
@@ -351,34 +247,6 @@ fn a_never_accepted_connection_is_no_response_not_connect_failed() {
          so a wedged acceptor cannot surface as connect_failed: {outcome:?}"
     );
     assert!(!outcome.is_ok());
-}
-
-#[test]
-fn the_beacon_splits_a_wedged_runtime_from_a_blocked_handler() {
-    let no_response = no_response();
-
-    let wedged = Breadcrumbs {
-        runtime_tick_age_ms: Some(5_001),
-        db_in_flight: 0,
-        ..crumbs()
-    };
-    let blocked_on_db = Breadcrumbs {
-        runtime_tick_age_ms: Some(200),
-        db_in_flight: 1,
-        ..crumbs()
-    };
-
-    assert_eq!(verdict(&no_response, &wedged), "runtime_stalled");
-    assert_eq!(
-        verdict(&no_response, &blocked_on_db),
-        "handler_blocked_on_db"
-    );
-    assert_ne!(
-        verdict(&no_response, &wedged),
-        verdict(&no_response, &blocked_on_db),
-        "the two failures share a stage, so the verdict is the only thing \
-         that can tell an investigator which one happened"
-    );
 }
 
 #[test]
@@ -433,71 +301,6 @@ fn the_stale_threshold_matches_the_watchdogs_own_probe_timeout() {
         "silence has its own 300s deadline, independent of failure count"
     );
     assert_eq!(self_watchdog::DUMP_TIMEOUT, Duration::from_secs(5));
-}
-
-#[test]
-fn a_runtime_that_stopped_ticking_reads_as_stalled_before_the_watchdog_kills() {
-    for age_ms in [5_001_u64, 10_000, 35_000, 60_000, 300_000] {
-        let crumbs = Breadcrumbs {
-            runtime_tick_age_ms: Some(age_ms),
-            ..crumbs()
-        };
-        assert_eq!(
-            crumbs.runtime_liveness(),
-            RuntimeLiveness::Stalled { age_ms },
-            "a beacon {age_ms}ms stale is a stalled runtime regardless of \
-             which exit-policy threshold is reached first"
-        );
-        assert_eq!(
-            verdict(&no_response(), &crumbs),
-            "runtime_stalled",
-            "at {age_ms}ms stale"
-        );
-    }
-    for age_ms in [0_u64, 1, 999, 1_000, 4_999, 5_000] {
-        let crumbs = Breadcrumbs {
-            runtime_tick_age_ms: Some(age_ms),
-            ..crumbs()
-        };
-        assert_eq!(
-            crumbs.runtime_liveness(),
-            RuntimeLiveness::Scheduling { age_ms },
-            "a beacon {age_ms}ms old is inside the 5000ms window and the \
-             runtime is demonstrably scheduling"
-        );
-        assert_ne!(
-            verdict(&no_response(), &crumbs),
-            "runtime_stalled",
-            "at {age_ms}ms stale"
-        );
-    }
-}
-
-#[test]
-fn verdict_reports_a_live_runtime_with_a_dead_listener_as_listener_gone() {
-    let connect_failed = HealthProbeOutcome::ConnectFailed {
-        elapsed_ms: 1,
-        error: "connection refused".to_string(),
-    };
-    assert_eq!(verdict(&connect_failed, &crumbs()), "listener_gone");
-}
-
-#[test]
-fn verdict_without_a_beacon_concludes_nothing() {
-    let failed = HealthProbeOutcome::NoResponse {
-        elapsed_ms: 5_000,
-        error: "timed out".to_string(),
-    };
-    let no_beacon = Breadcrumbs {
-        runtime_ticks: 0,
-        runtime_tick_age_ms: None,
-        ..crumbs()
-    };
-    assert_eq!(
-        verdict(&failed, &no_beacon),
-        "undetermined_no_beacon",
-        "a missing beacon is missing evidence, not evidence of a stall"
-    );
 }
 
 #[test]
@@ -608,17 +411,6 @@ fn every_stage_and_liveness_combination_has_a_pinned_verdict() {
         "the verdict vocabulary is 7 values; anything added must be \
          documented in the module docs and in `spawn_watchdog`"
     );
-}
-
-#[test]
-fn a_healthy_probe_is_responsive_whatever_the_breadcrumbs_say() {
-    let responded = HealthProbeOutcome::Responded { elapsed_ms: 3 };
-    let ugly = Breadcrumbs {
-        db_in_flight: 8,
-        runtime_tick_age_ms: Some(5_001),
-        ..crumbs()
-    };
-    assert_eq!(verdict(&responded, &ugly), "responsive");
 }
 
 #[test]

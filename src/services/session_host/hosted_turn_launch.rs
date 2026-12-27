@@ -110,9 +110,7 @@ pub fn claude(
         let attached = attach(turn, runtime, ports, &nonce, (&session, resumed))?;
         Ok((attached, Lineage::PendingAttached { nonce }))
     };
-    let ran = dispatch::execute_on::<CoreExecution>(turn, child, ports, sender, source);
-    place.settle();
-    ran
+    dispatch::execute_on::<CoreExecution>(turn, child, ports, sender, || place.settle(), source)
 }
 
 pub fn codex(
@@ -149,11 +147,15 @@ pub fn codex(
         };
     let launcher = || place.starter(None, None);
     let still = registry::input_waits_for_still_screen(kind);
-    let ran = codex_turn::execute_on::<CoreExecution>(
-        turn, child, ports, sender, &launcher, &pending, still,
-    );
-    place.settle();
-    ran
+    codex_turn::execute_on::<CoreExecution>(
+        turn,
+        child,
+        ports,
+        sender,
+        (&launcher, &pending),
+        || place.settle(),
+        still,
+    )
 }
 
 #[derive(Clone)]

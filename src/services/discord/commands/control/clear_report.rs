@@ -239,7 +239,7 @@ impl ClearReport {
 mod clear_count_tests;
 
 #[cfg(test)]
-#[path = "hosted_report_tests.rs"]
+#[path = "herdr_report_tests.rs"]
 mod hosted_report_tests;
 
 #[cfg(test)]

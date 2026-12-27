@@ -788,7 +788,7 @@ class DriverTests(unittest.TestCase):
                         if case == "writer_not_ready":
                             with output.open("a") as stream:
                                 print("WARN adk_discord::router::message_handler::intake_turn::host_refusal: "
-                                      f"herdr turn refused: o_writer_not_ready channel_id={parent}", file=stream)
+                                      f"session turn refused: o_writer_not_ready channel_id={parent}", file=stream)
                         return {"id": message, "channel_id": parent, "author": {"id": self.ids["notify_bot_token"]}}
                     if provider == "codex" and path == f"/channels/{parent}/messages/{message}":
                         return {"id": message, "channel_id": parent, "content": sent[0],
@@ -970,7 +970,7 @@ class DriverTests(unittest.TestCase):
         admitted = SimpleNamespace(manifest=manifest, run=self.record)
         other, target = manifest["profile"]["channels"]
         log = self.root / "logs/dcserver.stdout.log"
-        prefix = "WARN adk_discord::router::message_handler::intake_turn::host_refusal: herdr turn refused: "
+        prefix = "WARN adk_discord::router::message_handler::intake_turn::host_refusal: session turn refused: "
         client = mock.Mock()
         client.select_parent.return_value = target
         client.messages.return_value = []

@@ -314,7 +314,6 @@ impl<'a> Command<'a> {
         desired: Option<bool>,
         model: Option<String>,
     ) -> Result<(bool, SettingApplied), String> {
-        let mirror = &self.shared.overrides.fast_mode_channels;
         let mut enabled = false;
         let setting = LiveSetting::Fast(desired);
         let applied = self.apply(token, (setting, model), |taken, settings| {
@@ -322,11 +321,6 @@ impl<'a> Command<'a> {
             settings
                 .channel_fast_modes
                 .insert(store.get().to_string(), enabled);
-            if enabled {
-                mirror.insert(store);
-            } else {
-                mirror.remove(&store);
-            }
         });
         let unconfirmed = |e| format!("적용 미확인: {}", with_next_step(e));
         let applied = applied.await.map_err(unconfirmed)?;
