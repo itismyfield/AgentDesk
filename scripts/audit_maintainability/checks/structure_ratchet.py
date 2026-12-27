@@ -1,6 +1,7 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import PurePosixPath
 from statistics import median
+import subprocess
 
 from ci.rust_test_sources import Inventory
 from generate_inventory_docs import GIANT_FILE_THRESHOLD, split_prod_test_lines
@@ -101,6 +102,7 @@ def measure_state(graph, state, repo):
         },
         "tables": {table: sorted(areas) for table, areas in sorted(tables.items()) if len(areas) > 1},
         "largest_cycle_modules": max(map(len, cycles), default=0),
+        "module_files": {node: sorted(paths) for node, paths in modules.items()},
         "discord_two_hop": {"modules": median(counts or [0]), "lines": median(lines or [0])},
     }
 
@@ -148,9 +150,66 @@ def giant_files(files):
     return {path: size for path, size in sorted(files.items()) if size >= GIANT_FILE_THRESHOLD}
 
 
-def compare(base, head):
+def renamed_modules(repo, base_sha, head_sha, base, head):
+    fields = subprocess.check_output(["git", "-C", str(repo), "diff", "-M", "--diff-filter=RADM",
+                                     "--name-status", "-z", base_sha, head_sha, "--", "*.rs"]).decode().split("\0")
+    if fields.pop(): raise ValueError("incomplete Rust rename diff")
+    entries, moves, added, removed, modified = iter(fields), {}, set(), set(), set()
+    for status in entries:
+        path = next(entries, None)
+        if status.startswith("R") and path:
+            target = next(entries, None)
+            if not target or path in moves: raise ValueError("invalid Rust rename diff")
+            moves[path] = target, status == "R100"
+        elif status in ("A", "D", "M") and path:
+            {"A": added, "D": removed, "M": modified}[status].add(path)
+        else:
+            raise ValueError("invalid Rust rename diff")
+    if not moves or len(moves) != len({target for target, _ in moves.values()}):
+        return {}
+    old, new = base["module_files"], head["module_files"]
+    owners = lambda modules, path: {node for node, files in modules.items() if path in files}
+    lost = {node for node, files in old.items() if removed.intersection(files)}
+    gained = {node for node, files in new.items() if added.intersection(files)}
+    within = lambda node, prefix: node == prefix or node.startswith(prefix + "::")
+    near = lambda node, names: any(within(name, node.rsplit("::", 1)[0]) for name in names)
+    ambiguous = lambda a, b: near(a, lost) or near(b, gained)
+    def match(left, right, a, b):
+        return len(left) == len(right) and {b + n[len(a):] for n in left if within(n, a)} == right
+    verified, prefixes = {}, set()
+    for path, (target, exact) in moves.items():
+        left, right = owners(old, path), owners(new, target)
+        if not left or not right: continue
+        a, b = min(left, key=len), min(right, key=len)
+        if (not match(left, right, a, b) or a != b and (a in new or b in old) or not exact and ambiguous(a, b)
+                or any(old[n] != [path] for n in left) or any(new[n] != [target] for n in right)):
+            continue
+        verified[path] = target
+        prefixes.add((a, b))
+    candidates = defaultdict(set)
+    for a, b in prefixes:
+        for node, files in old.items():
+            if node in new or len(files) != 1 or not within(node, a):
+                continue
+            target, path = b + node[len(a):], files[0]
+            destination = verified.get(path, path)
+            root = node.partition("::crate")[0]
+            if (target in old or new.get(target) != [destination]
+                    or verified.get(root, root) != target.partition("::crate")[0]
+                    or path in modified and ambiguous(node, target)
+                    or not match(owners(old, path), owners(new, destination), a, b)):
+                continue
+            candidates[node].add(target)
+    inverse = Counter(target for choices in candidates.values() for target in choices)
+    return {node: next(iter(choices)) for node, choices in candidates.items()
+            if len(choices) == 1 and inverse[next(iter(choices))] == 1}
+
+
+def compare(base, head, moves=None):
     errors, warnings = [], []
-    new_cycles = sorted(set(map(tuple, head["cyclic_edges"])) - set(map(tuple, base["cyclic_edges"])))
+    moves = moves or {}
+    old_cycles = {(moves.get(source, source), moves.get(target, target)) for source, target in base["cyclic_edges"]}
+    new_cycles = sorted(set(map(tuple, head["cyclic_edges"])) - old_cycles)
     if new_cycles:
         sample = "; ".join(f"{source} -> {target}" for source, target in new_cycles[:8])
         errors.append({"code": "new-cyclic-dependency", "section": "structure",
