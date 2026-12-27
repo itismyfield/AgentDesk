@@ -27,12 +27,14 @@ pub(super) fn fetch_health_snapshot(options: &DoctorOptions) -> HealthSnapshot {
         };
     }
 
-    match crate::cli::client::get_json_at(&base, "/api/health/detail").or_else(|detail_error| {
-        if detail_error.status == Some(404) {
-            crate::cli::client::get_json_at(&base, "/api/health")
-        } else {
-            Err(detail_error)
-        }
+    let fetched =
+        crate::cli::client::get_json_at(&base, "/api/health/detail").or_else(|e| match e.status {
+            Some(404) => crate::cli::client::get_json_at(&base, "/api/health"),
+            _ => Err(e),
+        });
+    match fetched.or_else(|e| match e.status {
+        Some(503) if reports_unhealthy(&e.reply) => Ok(e.reply),
+        _ => Err(e),
     }) {
         Ok(body) => HealthSnapshot {
             base,
@@ -40,20 +42,15 @@ pub(super) fn fetch_health_snapshot(options: &DoctorOptions) -> HealthSnapshot {
             error: None,
             failure: None,
         },
-        Err(e) => {
-            let reply = e.reply.unwrap_or_default();
-            let answered = e.status == Some(503) && reports_unhealthy(&reply);
-            let error = e.status.map_or(e.message, |code| {
-                let reason = reply["error"].as_str().unwrap_or_default();
+        Err(e) => HealthSnapshot {
+            base,
+            body: None,
+            failure: e.status.map(HealthFailure::Status),
+            error: Some(e.status.map_or(e.message, |code| {
+                let reason = e.reply["error"].as_str().unwrap_or_default();
                 crate::cli::client::status_error_message(code, reason)
-            });
-            HealthSnapshot {
-                base,
-                failure: e.status.filter(|_| !answered).map(HealthFailure::Status),
-                error: (!answered).then_some(error),
-                body: answered.then_some(reply),
-            }
-        }
+            })),
+        },
     }
 }
 
@@ -62,9 +59,7 @@ fn reports_unhealthy(reply: &Value) -> bool {
         && reply["version"].is_string()
         && reply["db"].is_boolean()
         && reply["server_up"].is_boolean()
-        && reply["degraded_reasons"]
-            .as_array()
-            .is_some_and(|reasons| reasons.iter().all(Value::is_string))
+        && health::degraded_reasons(reply).is_ok()
 }
 
 #[cfg(test)]

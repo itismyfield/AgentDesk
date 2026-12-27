@@ -26,9 +26,7 @@ fn ensure_secret_parent(path: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn ensure_secret_dir(dir: &Path) -> io::Result<()> {
-    if let Some(parent) = dir.parent() {
-        fs::create_dir_all(parent)?;
-    }
+    dir.parent().map_or(Ok(()), fs::create_dir_all)?;
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
