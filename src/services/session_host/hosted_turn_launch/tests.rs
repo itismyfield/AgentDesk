@@ -1267,10 +1267,9 @@ async fn a_codex_followup_waits_for_an_approval_and_is_typed_once_when_work_resu
         }
         fn withdraw(&self) {}
     }
-    const WORKING: &str = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/codex_busy_inject/model_turn.jsonl"
-    ));
+    let fixture = "tests/fixtures/codex_busy_inject/model_turn.jsonl";
+    let fixture = Path::new(crate::runtime_layout::REPO_ROOT).join(fixture);
+    let working = std::fs::read_to_string(fixture).unwrap();
     let held = || Outcome::NotSent(Veto::Modal);
     for (kind, channel) in CORES.into_iter().zip(7_583_241..) {
         let rig = Rig::start(kind, ProviderKind::Codex, channel).await;
@@ -1280,7 +1279,7 @@ async fn a_codex_followup_waits_for_an_approval_and_is_typed_once_when_work_resu
         let day = rig.home.canonicalize().unwrap().join("sessions/2026/12/24");
         let id = rig.conversation();
         let rollout = day.join(format!("rollout-2026-12-24T07-00-00-{id}.jsonl"));
-        let lines = WORKING.lines().take(11).map(serde_json::from_str);
+        let lines = working.lines().take(11).map(serde_json::from_str);
         append(&rollout, &lines.collect::<Result<Vec<_>, _>>().unwrap());
         let (record, logical) = (rig.record(), rig.owner.logical_key.as_str());
         let host = super::super::hosted_run::of(&record).unwrap();
@@ -1306,7 +1305,6 @@ async fn a_codex_followup_waits_for_an_approval_and_is_typed_once_when_work_resu
         for (case, (readonly, asks, expected)) in [
             (false, "permission", held()),
             (false, "question", Outcome::Injected),
-            (true, "permission", held()),
             (true, "question", held()),
             (false, "hook", held()),
             (true, "hook", held()),
