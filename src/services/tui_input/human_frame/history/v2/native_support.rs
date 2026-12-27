@@ -539,7 +539,7 @@ impl Fixture {
     }
     pub fn at_execution(path: PathBuf, channel: u64, primary: bool, execution: &str) -> Self {
         let target = json!({
-            "host": "herdr", "owner": "fixture-pane", "root": path.parent().unwrap(),
+            "host": "herdr_core", "owner": "fixture-pane", "root": path.parent().unwrap(),
             "execution_nonce": execution
         });
         Self::at_target(path, channel, primary, target)

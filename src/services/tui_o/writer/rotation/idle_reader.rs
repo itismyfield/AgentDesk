@@ -175,7 +175,7 @@ impl<B: BindingEvents> Sources<B> {
                             }
                         ) =>
                     {
-                        HERDR_UNPROVEN_SILENCE
+                        HOSTED_UNPROVEN_SILENCE
                     }
                     ShadowProvider::Codex => RETIRED_WATCH,
                     ShadowProvider::Claude if reader.dialogue_aged(fp, wall) => RETIRED_WATCH,

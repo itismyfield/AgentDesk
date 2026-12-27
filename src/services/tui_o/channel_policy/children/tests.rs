@@ -142,7 +142,7 @@ fn check_fresh_child_permit() {
         HostedObservation, HostedOwner, HostedState,
         test_support::{owner, record},
     };
-    use crate::services::herdr_launch::{
+    use crate::services::hosted_launch::{
         ChildLaunchPermit, ChildLaunchPlan, force_writer_accepts, o_store_for_test,
     };
     use crate::services::session_host::surface_policy::force_relation_for_test;
@@ -166,7 +166,7 @@ fn check_fresh_child_permit() {
             read,
             None,
             launch_policy,
-            crate::services::herdr_launch::o_writer_ready,
+            crate::services::hosted_launch::o_writer_ready,
         )
     };
     let (store, era) = o_store_for_test(root.path(), &[42]);
@@ -184,7 +184,7 @@ fn check_fresh_child_permit() {
             true,
             &read,
             launch_policy,
-            crate::services::herdr_launch::o_writer_ready
+            crate::services::hosted_launch::o_writer_ready
         ));
         assert!(!ChildLaunchPermit::eligible(
             48,
@@ -192,7 +192,7 @@ fn check_fresh_child_permit() {
             false,
             &read,
             launch_policy,
-            crate::services::herdr_launch::o_writer_ready
+            crate::services::hosted_launch::o_writer_ready
         ));
         assert!(!ChildLaunchPermit::eligible(
             48,
@@ -200,7 +200,7 @@ fn check_fresh_child_permit() {
             true,
             &read,
             launch_policy,
-            crate::services::herdr_launch::o_writer_ready
+            crate::services::hosted_launch::o_writer_ready
         ));
         let plan = issue(&child, 42, &read).unwrap();
         assert_eq!(plan.check(&child, &endpoint), Ok(42));
@@ -212,7 +212,7 @@ fn check_fresh_child_permit() {
             true,
             &Ok(None),
             launch_policy,
-            crate::services::herdr_launch::o_writer_ready
+            crate::services::hosted_launch::o_writer_ready
         ));
     }
     for (state, id) in [
@@ -231,7 +231,7 @@ fn check_fresh_child_permit() {
             true,
             &read,
             launch_policy,
-            crate::services::herdr_launch::o_writer_ready
+            crate::services::hosted_launch::o_writer_ready
         ));
         assert!(issue(&child, 42, &read).is_err());
     }
@@ -242,7 +242,7 @@ fn check_fresh_child_permit() {
         true,
         &failed,
         launch_policy,
-        crate::services::herdr_launch::o_writer_ready
+        crate::services::hosted_launch::o_writer_ready
     ));
     assert!(issue(&child, 42, &failed).is_err());
     assert!(issue(&child, 44, &Ok(None)).is_err());

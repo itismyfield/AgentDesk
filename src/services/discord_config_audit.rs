@@ -588,9 +588,7 @@ mod config_secret_write_tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let endpoint = |node| {
             serde_json::json!({
-                "mode": "user_default",
-                "execution_node": node, "socket_path": root.join("herdr.sock"),
-                "herdr_home": root, "herdr_session": "agentdesk"
+                "execution_node": node, "socket_path": root.join("core.sock")
             })
         };
         let config = serde_json::json!({
@@ -602,7 +600,7 @@ mod config_secret_write_tests {
                 "gemini": {"id": "43"},
                 "claude_pipe": {"id": "44", "provider": "claude", "tui_hosting": false}
             }}],
-            "session_hosts": {"herdr": {"endpoints": {
+            "session_hosts": {"herdr_core": {"endpoints": {
                 "local": endpoint("mac-mini"), "pinned": endpoint("mac-book")
             }}}
         });
@@ -610,8 +608,8 @@ mod config_secret_write_tests {
         let load = |default, explicit, tmux: &[&str]| {
             let mut config = config.clone();
             let hosts = &mut config["session_hosts"];
-            hosts["herdr"]["default_endpoint"] = serde_json::json!(default);
-            hosts["herdr"]["channels"] = serde_json::json!(explicit);
+            hosts["herdr_core"]["default_endpoint"] = serde_json::json!(default);
+            hosts["herdr_core"]["channels"] = serde_json::json!(explicit);
             hosts["tmux_channels"] = serde_json::json!(tmux);
             std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
             load_runtime_config(root)
@@ -632,13 +630,10 @@ mod config_secret_write_tests {
             ),
             (None, pinned, [None, Some("pinned")], true),
         ] {
-            let loaded = load(default, explicit, &[])
-                .expect("valid Herdr assignments must load before audit");
+            let loaded =
+                load(default, explicit, &[]).expect("valid hc assignments must load before audit");
             let boot = BootSessionHosts::from_config(&loaded.config).unwrap();
-            let endpoint = |id| {
-                boot.herdr_endpoint(id)
-                    .map(|endpoint| endpoint.key.as_str())
-            };
+            let endpoint = |id| boot.core_endpoint(id).map(|endpoint| endpoint.key.as_str());
             assert_eq!([endpoint(41), endpoint(42)], expected);
             assert_eq!([endpoint(43), endpoint(44)], [None; 2]);
             let audited = crate::config::session_hosts::audit_tui_hosts(&loaded.config);
