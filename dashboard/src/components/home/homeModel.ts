@@ -13,7 +13,7 @@ import { withInferredLinkedAgents } from "../../contexts/session-overlay";
 import type { Agent, DispatchedSession } from "../../types";
 import { parseChannelNameFromSessionKey } from "../agent-manager/discord-routing";
 import { coerceTimestampMs } from "../agent-manager/kanban-utils";
-import { formatRateLimitWindowLabel, transformRLProviders, type RawRLProvider } from "../dashboard/MiniRateLimitBarModel";
+import { formatRateLimitWindowLabel, transformRLProviders, type RawRLProvider, type RLProvider } from "../dashboard/MiniRateLimitBarModel";
 import { formatClock, parseTime } from "../dashboard/routineModel";
 import { decisionPath, isTestDecision } from "../decisions/decisionModel";
 import type { WaitingItem } from "../projects/projectQueries";
@@ -827,11 +827,22 @@ function accountName(provider: string, profile: string, isKo: boolean): string {
   return `${provider} ${profile === "default" ? "기본 계정" : profile.replace(/^acct(\d+)$/, "$1번")}`;
 }
 
-export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean): UsageRow[] {
+function weeklyReset(provider: RLProvider, now: number): number {
+  if (provider.stale || provider.unsupported || !["Claude", "Codex"].includes(provider.provider)) return Infinity;
+  const week = provider.buckets.find((bucket) => bucket.id === "7d");
+  if (!week?.resetAtMs || week.resetAtMs <= now || week.utilization === null || week.utilization >= 100) return Infinity;
+  if (week.utilization === 0 && week.expectedUtilization === null) return Infinity;
+  return week.resetAtMs;
+}
+
+export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean, resetOrderAt?: number): UsageRow[] {
   const sourceOf = (copy: RawUsageProvider) => raw.find((known) => known !== copy && known.buckets.length > 0 && known.provider === copy.provider && known.profile_id === copy.source_profile_id);
   const inUse = new Set(raw.map((copy) => copy.source_profile_id && sourceOf(copy)));
   const providers = raw.filter((copy) => !copy.source_profile_id || !sourceOf(copy))
     .flatMap((source) => transformRLProviders([source], { nowMs: coerceTimestampMs(source.fetched_at ?? null) ?? undefined }).map((provider) => ({ source, provider })));
+  if (resetOrderAt !== undefined) {
+    providers.sort((a, b) => weeklyReset(a.provider, resetOrderAt) - weeklyReset(b.provider, resetOrderAt));
+  }
   return providers.flatMap(({ source, provider }): UsageRow[] => {
     const fetchedAt = coerceTimestampMs(source.fetched_at ?? null);
     const alone = provider.profileId === "default" && !providers.some(({ provider: other }) => other !== provider && other.provider === provider.provider && other.buckets.length > 0);
