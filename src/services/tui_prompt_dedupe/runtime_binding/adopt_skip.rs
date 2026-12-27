@@ -118,20 +118,6 @@ impl HostedRegistry {
 
 static HOSTED_EXECUTIONS: HostedRegistry = HostedRegistry::new();
 
-#[cfg(any(test, feature = "test-support"))]
-tokio::task_local! {
-    static HOOK_REGISTRY: HostedRegistry;
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn with_empty_hosted_hook_registry<R>(hook: impl FnOnce() -> R) -> R {
-    let registry = HostedRegistry {
-        executions: LazyLock::new(|| panic!("unexpected hold lookup on an empty registry")),
-        ..HostedRegistry::new()
-    };
-    HOOK_REGISTRY.sync_scope(registry, hook)
-}
-
 static LISTING_ORDER: LazyLock<Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>> =
     LazyLock::new(Default::default);
 
@@ -363,9 +349,5 @@ pub fn admitted_hosted_source_at(channel: u64, logical: &str, nonce: &str) -> bo
 }
 
 fn hosted_execution_withheld(logical: &str) -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Ok(held) = HOOK_REGISTRY.try_with(|registry| registry.withheld(logical)) {
-        return held;
-    }
     HOSTED_EXECUTIONS.withheld(logical)
 }

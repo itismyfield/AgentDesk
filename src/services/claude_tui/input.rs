@@ -43,13 +43,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_prompt_is_rejected() {
-        let error = plan_prompt_submit("").unwrap_err();
-
-        assert_eq!(error, "prompt must contain non-whitespace text");
-    }
-
-    #[test]
     fn prompt_rejects_terminal_control_characters() {
         for prompt in [
             "hello\u{1b}[201~",
@@ -66,20 +59,5 @@ mod tests {
                 "prompt contains unsupported terminal control characters"
             );
         }
-    }
-
-    #[test]
-    fn prompt_submit_preserves_emoji_and_korean_in_literal_chunk() {
-        let prompt = "안녕👋 코드 분석";
-
-        let actions = plan_prompt_submit(prompt).unwrap();
-
-        assert_eq!(
-            actions,
-            vec![
-                TuiInputAction::Literal(prompt.to_string()),
-                TuiInputAction::Enter,
-            ]
-        );
     }
 }

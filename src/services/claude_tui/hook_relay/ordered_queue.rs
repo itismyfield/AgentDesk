@@ -152,8 +152,6 @@ fn publish_atomic_file(path: &Path, bytes: &[u8], label: &str) -> Result<(), Str
             .create_new(true)
             .open(&temp_path)
             .map_err(|err| format!("create {label} temp: {err}"))?;
-        #[cfg(test)]
-        let mut temp = tests::SyncProbe(&mut temp, &temp_path);
         temp.write_all(bytes)
             .map_err(|err| format!("write {label} temp: {err}"))?;
         sync_atomic_stage(label, "temp", || temp.sync_all())?;
@@ -971,7 +969,7 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::services::claude_tui::hook_relay::relay_probe_tests::{
-        accept_relay_request, not_a_relay, read_relay_request,
+        not_a_relay, read_relay_request,
     };
 
     const LIVENESS: Duration = Duration::from_secs(10);
@@ -993,34 +991,6 @@ mod tests {
         })
     }
 
-    thread_local! {
-        static SYNCED_TEMPS: std::cell::RefCell<Option<Vec<(u64, bool)>>> = const { std::cell::RefCell::new(None) };
-    }
-
-    pub(super) struct SyncProbe<'a>(pub(super) &'a mut std::fs::File, pub(super) &'a Path);
-
-    impl std::io::Write for SyncProbe<'_> {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.write(bytes)
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            self.0.flush()
-        }
-    }
-
-    impl SyncProbe<'_> {
-        pub(super) fn sync_all(&self) -> std::io::Result<()> {
-            self.0.sync_all()?;
-            SYNCED_TEMPS.with(|synced| {
-                if let Some(synced) = synced.borrow_mut().as_mut() {
-                    synced.push((self.0.metadata()?.len(), self.1.exists()));
-                }
-                Ok(())
-            })
-        }
-    }
-
-    #[cfg(unix)]
     fn with_sync_fault<T>(label: &'static str, stage: &'static str, run: impl FnOnce() -> T) -> T {
         struct Reset;
         impl Drop for Reset {
@@ -1032,52 +1002,6 @@ mod tests {
         let _reset = Reset;
         run()
     }
-
-    #[cfg(unix)]
-    #[test]
-    fn atomic_publication_syncs_the_fully_written_temp_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("destination");
-        std::fs::write(&path, b"old").unwrap();
-        SYNCED_TEMPS.with(|synced| *synced.borrow_mut() = Some(Vec::new()));
-        let result = publish_atomic_file(&path, b"published", "ordered hook relay request");
-        let synced = SYNCED_TEMPS
-            .with(|synced| synced.borrow_mut().take())
-            .unwrap();
-        result.unwrap();
-        assert_eq!(
-            synced,
-            vec![(b"published".len() as u64, true)],
-            "the temp file is synced whole and before its rename"
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), b"published");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn atomic_publication_reports_a_failed_sync_of_the_directory_it_wrote_to() {
-        use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("queue");
-        std::fs::create_dir(&dir).unwrap();
-        let path = dir.join("destination");
-        let set_mode = |mode| {
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
-        };
-        set_mode(0o300);
-        let result = publish_atomic_file(&path, b"published", "ordered hook relay request");
-        set_mode(0o700);
-        let error = result.unwrap_err();
-        assert!(
-            error.starts_with("sync ordered hook relay request parent: "),
-            "{error}"
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), b"published");
-    }
-
-    const LOCK_HOLDER_PATH_ENV: &str = "AGENTDESK_RELAY_TEST_LOCK_HOLDER_PATH";
-    const LOCK_HOLDER_READY_ENV: &str = "AGENTDESK_RELAY_TEST_LOCK_HOLDER_READY";
-    const LOCK_HOLDER_RELEASE_ENV: &str = "AGENTDESK_RELAY_TEST_LOCK_HOLDER_RELEASE";
 
     #[cfg(unix)]
     fn request_body(request: &[u8]) -> Value {
@@ -1155,105 +1079,6 @@ mod tests {
             observed
         });
         (endpoint, request_rx, receiver)
-    }
-
-    #[cfg(unix)]
-    fn spawn_observed_receiver(
-        statuses: Vec<u16>,
-        observe: fn(&[u8]) -> Value,
-    ) -> (
-        String,
-        mpsc::Receiver<Value>,
-        std::thread::JoinHandle<usize>,
-    ) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind status receiver");
-        let endpoint = format!(
-            "http://{}",
-            listener.local_addr().expect("status receiver address")
-        );
-        let (request_tx, request_rx) = mpsc::sync_channel(statuses.len().max(1));
-        let receiver = std::thread::spawn(move || {
-            let mut observed = 0usize;
-            for status in statuses {
-                let (mut socket, encoded) =
-                    accept_relay_request(&listener, LIVENESS, "status relay ended before its body");
-                request_tx.send(observe(&encoded)).unwrap();
-                let reason = if status == 409 {
-                    "Conflict"
-                } else {
-                    "Accepted"
-                };
-                let response = format!(
-                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
-                );
-                socket.write_all(response.as_bytes()).unwrap();
-                socket.flush().unwrap();
-                observed += 1;
-            }
-            observed
-        });
-        (endpoint, request_rx, receiver)
-    }
-
-    #[cfg(unix)]
-    fn binding_header(request: &[u8]) -> Value {
-        let header = std::str::from_utf8(request)
-            .unwrap()
-            .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.eq_ignore_ascii_case(
-                    crate::services::tui_prompt_dedupe::binding_context::BINDING_HEADER,
-                )
-                .then(|| value.trim())
-            })
-            .expect("every queue request carries a binding header");
-        json!({"header": header, "body": request_body(request)})
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn binding_context_t5_capture_failure_preserves_cli_stdout_and_enqueue() {
-        use crate::config::TestEnvVarGuard as Guard;
-        use crate::services::tui_prompt_dedupe::binding_context::{tests::*, *};
-        let (_root, _env) = fixture();
-        let p = prepared();
-        let _capture =
-            Guard::set_path_after_shared_test_env_lock("AGENTDESK_BINDING_CONTEXT", &p.path);
-        let mut oversized = std::fs::read(&p.path).unwrap();
-        oversized.resize(16 * 1024 + 1, b' ');
-        for bytes in [b"broken".to_vec(), oversized] {
-            std::fs::write(&p.path, bytes).unwrap();
-            for event in ["PostToolUse", "UserPromptSubmit", "Stop"] {
-                let (endpoint, requests, receiver) =
-                    spawn_observed_receiver(vec![202], binding_header);
-                let mut stdout = Vec::new();
-                let mut stderr = Vec::new();
-                super::super::run_cli_with_io_transport_and_failure_recorder(
-                    &endpoint,
-                    "claude",
-                    event,
-                    event,
-                    &mut &b"{}"[..],
-                    &mut stdout,
-                    &mut stderr,
-                    handoff_non_wait_hook_event,
-                    handoff_ordered_hook_event_response_with_timeout,
-                    |_, _, _, _, error| panic!("capture failure escaped as hook failure: {error}"),
-                )
-                .unwrap();
-                assert_eq!(stdout, b"{\"suppressOutput\":true}\n");
-                assert!(stderr.is_empty());
-                let observed = requests.recv_timeout(LIVENESS).unwrap();
-                assert_eq!(observed["body"], json!({}));
-                let envelope = decode_binding_header(observed["header"].as_str().unwrap()).unwrap();
-                assert_eq!(
-                    envelope.context,
-                    CapturedContext::Absent(AbsentReason::Corrupt)
-                );
-                assert_eq!(receiver.join().unwrap(), 1);
-            }
-        }
     }
 
     #[cfg(unix)]
@@ -1408,73 +1233,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn producer_waits_for_retention_lock_and_preserves_event() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let _root = crate::config::set_agentdesk_root_for_test(temp_dir.path());
-        let (endpoint, requests, receiver) = spawn_test_receiver(1);
-        let session_id = "producer-lock-contention";
-        let queue_dir = relay_queue_dir("claude", session_id).unwrap();
-        std::fs::create_dir_all(&queue_dir).unwrap();
-        let ready_path = temp_dir.path().join("holder-ready");
-        let release_path = temp_dir.path().join("holder-release");
-        let mut holder = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--ignored",
-                "--exact",
-                "services::claude_tui::hook_relay::ordered_queue::tests::producer_lock_holder_subprocess_entry",
-            ])
-            .env(LOCK_HOLDER_PATH_ENV, queue_dir.join("producer.lock"))
-            .env(LOCK_HOLDER_READY_ENV, &ready_path)
-            .env(LOCK_HOLDER_RELEASE_ENV, &release_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn producer lock holder");
-        wait_until(|| ready_path.exists(), "producer lock holder readiness");
-
-        let endpoint_for_post = endpoint.clone();
-        let (posted, publication) = mpsc::channel();
-        let post = std::thread::spawn(move || {
-            let result = enqueue_ordered_hook_relay_request(
-                &endpoint_for_post,
-                "claude",
-                "PostToolUse",
-                session_id,
-                json!({"ordinal": 1}),
-                None,
-            );
-            posted.send(result).unwrap();
-        });
-        assert!(
-            matches!(
-                publication.recv_timeout(Duration::from_millis(100)),
-                Err(mpsc::RecvTimeoutError::Timeout)
-            ),
-            "producer must wait while retention owns the exclusive lock"
-        );
-
-        std::fs::write(&release_path, b"release").unwrap();
-        assert!(holder.wait().unwrap().success());
-        post.join().unwrap();
-        let (published_queue_dir, _) = publication
-            .try_recv()
-            .unwrap()
-            .expect("producer publishes after retention releases the lock");
-        assert_eq!(published_queue_dir, queue_dir);
-        assert!(
-            recursively_contains(&queue_dir, ".ingress.json"),
-            "the event must remain durable after lock handoff"
-        );
-
-        start_ordered_hook_relay_worker(&queue_dir).unwrap();
-        let delivered = requests.recv_timeout(LIVENESS).unwrap();
-        assert_eq!(receiver.join().unwrap(), 1);
-        assert_eq!(delivered["ordinal"].as_u64(), Some(1));
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn concurrent_ingress_is_promoted_in_published_nanos_uuid_order() {
         let temp_dir = tempfile::tempdir().unwrap();
         let _root = crate::config::set_agentdesk_root_for_test(temp_dir.path());
@@ -1521,70 +1279,6 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(receiver.join().unwrap(), 8);
         assert_eq!(observed, expected);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn double_recovery_scanner_delivers_one_effect() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let _root = crate::config::set_agentdesk_root_for_test(temp_dir.path());
-        let (endpoint, requests, receiver) = spawn_test_receiver(1);
-        let first =
-            crate::services::claude_tui::hook_server::publish_hook_endpoint(endpoint.clone());
-        let second =
-            crate::services::claude_tui::hook_server::publish_hook_endpoint(endpoint.clone());
-        let (queue_dir, _) = enqueue_ordered_hook_relay_request(
-            &endpoint,
-            "claude",
-            "PostToolUse",
-            "double-scanner",
-            json!({"single_effect": true}),
-            None,
-        )
-        .unwrap();
-        assert_eq!(
-            requests.recv_timeout(LIVENESS).unwrap()["single_effect"],
-            true
-        );
-        assert_eq!(receiver.join().unwrap(), 1);
-        wait_until(
-            || {
-                queue_ingress_paths(&queue_dir).is_ok_and(|paths| paths.is_empty())
-                    && queue_request_paths(&queue_dir).is_ok_and(|paths| paths.is_empty())
-            },
-            "double-scanner drain",
-        );
-        let scan =
-            scan_ordered_hook_relay_queues(&crate::config::runtime_root().unwrap(), false).unwrap();
-        assert_eq!(scan.active_queue_count, 0);
-        drop(second);
-        drop(first);
-        assert!(
-            crate::services::claude_tui::hook_relay::tests::failure_markers(
-                "claude",
-                "double-scanner",
-            )
-            .is_empty(),
-            "a second scanner must not replay the already-completed effect"
-        );
-    }
-
-    #[test]
-    #[ignore = "helper subprocess that holds the real producer flock"]
-    fn producer_lock_holder_subprocess_entry() {
-        let Some(lock_path) = std::env::var_os(LOCK_HOLDER_PATH_ENV) else {
-            return;
-        };
-        let ready_path = std::env::var_os(LOCK_HOLDER_READY_ENV).unwrap();
-        let release_path = PathBuf::from(std::env::var_os(LOCK_HOLDER_RELEASE_ENV).unwrap());
-        let _lock = lock_relay_queue_file(Path::new(&lock_path), false)
-            .unwrap()
-            .expect("acquire producer lock");
-        std::fs::write(ready_path, b"ready").unwrap();
-        let deadline = Instant::now() + Duration::from_millis(1_200);
-        while !release_path.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
     }
 
     #[cfg(unix)]

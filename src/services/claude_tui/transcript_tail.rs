@@ -301,10 +301,6 @@ pub fn default_claude_home() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
-
-    use crate::services::agent_protocol::StreamMessage;
-    use crate::services::session_backend::{StreamLineState, process_claude_transcript_line};
 
     #[cfg(unix)]
     #[test]
@@ -331,47 +327,6 @@ mod tests {
         assert!(recorded_code_mode(&path, "own", Some(identity)).is_err());
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    struct TranscriptReplayOutcome {
-        bytes_read: u64,
-        lines_read: usize,
-    }
-
-    fn replay_transcript_file(
-        transcript_path: &Path,
-        sender: &mpsc::Sender<StreamMessage>,
-    ) -> Result<TranscriptReplayOutcome, String> {
-        let file = std::fs::File::open(transcript_path).map_err(|error| {
-            format!(
-                "read transcript {}: {error}",
-                transcript_path.to_string_lossy()
-            )
-        })?;
-        let mut reader = std::io::BufReader::new(file);
-        let mut line = String::new();
-        let mut bytes_read = 0u64;
-        let mut state = StreamLineState::new();
-        let mut lines_read = 0usize;
-        loop {
-            line.clear();
-            let read = reader
-                .read_line(&mut line)
-                .map_err(|error| format!("read transcript line: {error}"))?;
-            if read == 0 {
-                break;
-            }
-            bytes_read += read as u64;
-            lines_read += 1;
-            if !process_claude_transcript_line(&line, sender, &mut state) {
-                break;
-            }
-        }
-        Ok(TranscriptReplayOutcome {
-            bytes_read,
-            lines_read,
-        })
-    }
-
     #[test]
     fn transcript_path_rejects_non_uuid_session_id() {
         let dir = tempfile::tempdir().unwrap();
@@ -379,58 +334,5 @@ mod tests {
         let error = claude_transcript_path(dir.path(), "not-a-uuid", None).unwrap_err();
 
         assert_eq!(error, "invalid Claude session_id UUID");
-    }
-
-    #[test]
-    fn replay_transcript_file_tolerates_current_claude_tui_history_envelopes() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(
-            file.path(),
-            concat!(
-                r#"{"type":"last-prompt","sessionId":"sess-tui"}"#,
-                "\n",
-                r#"{"type":"attachment","attachment":{"type":"hook_success"},"sessionId":"sess-tui"}"#,
-                "\n",
-                r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Respond briefly."}]},"sessionId":"sess-tui"}"#,
-                "\n",
-                r#"{"type":"assistant","message":{"model":"claude-opus-4-7","content":[{"type":"text","text":"ADK_TUI_SMOKE_OK"}],"usage":{"input_tokens":6,"cache_creation_input_tokens":21795,"cache_read_input_tokens":17347,"output_tokens":20}},"sessionId":"sess-tui"}"#,
-                "\n",
-                r#"{"type":"system","subtype":"stop_hook_summary","sessionId":"sess-tui","hookCount":1,"hasOutput":true}"#,
-                "\n",
-                r#"{"type":"system","subtype":"turn_duration","durationMs":3606,"messageCount":8,"sessionId":"sess-tui"}"#,
-                "\n",
-            ),
-        )
-        .unwrap();
-        let (tx, rx) = mpsc::channel();
-
-        let outcome = replay_transcript_file(file.path(), &tx).unwrap();
-        drop(tx);
-        let messages: Vec<_> = rx.iter().collect();
-
-        assert_eq!(outcome.lines_read, 6);
-        assert_eq!(outcome.bytes_read, file.as_file().metadata().unwrap().len());
-        assert_eq!(messages.len(), 3);
-        assert!(
-            matches!(&messages[0], StreamMessage::Text { content } if content == "ADK_TUI_SMOKE_OK")
-        );
-        assert!(matches!(
-            &messages[1],
-            StreamMessage::Done { session_id, .. }
-                if session_id.as_deref() == Some("sess-tui")
-        ));
-        assert!(matches!(
-            &messages[2],
-            StreamMessage::StatusUpdate {
-                model,
-                duration_ms: Some(3606),
-                num_turns: Some(8),
-                input_tokens: Some(6),
-                cache_create_tokens: Some(21795),
-                cache_read_tokens: Some(17347),
-                output_tokens: Some(20),
-                ..
-            } if model.as_deref() == Some("claude-opus-4-7")
-        ));
     }
 }

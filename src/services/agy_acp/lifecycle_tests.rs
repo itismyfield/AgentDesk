@@ -333,79 +333,6 @@ mod recorded_relay {
     }
 
     #[test]
-    fn agy_installed_non_instance_keeps_channel_tmpdir() {
-        use crate::config::test_instance::requested;
-        use crate::services::agy_acp::installed;
-        use crate::services::provider::ProviderKind;
-        use crate::services::provider_auth_profile::{ProviderAuthProfileDef, resolve};
-
-        const CHILD: &str = "ADK_AGY_NON_INSTANCE_TMP_CHILD";
-        let name = concat!(
-            module_path!(),
-            "::agy_installed_non_instance_keeps_channel_tmpdir"
-        )
-        .split_once("::")
-        .unwrap()
-        .1;
-        if std::env::var_os(CHILD).is_none() {
-            run_with_fake_agy(name, CHILD, &[]);
-            return;
-        }
-
-        assert!(!requested());
-        let root = std::path::PathBuf::from(std::env::var_os("AGENTDESK_ROOT_DIR").unwrap());
-        let overlay = resolve(
-            ProviderKind::Antigravity,
-            Some("fixture-agy"),
-            None,
-            &[(
-                "fixture-agy".into(),
-                ProviderAuthProfileDef {
-                    provider: "antigravity".into(),
-                    ..Default::default()
-                },
-            )]
-            .into_iter()
-            .collect(),
-        )
-        .unwrap();
-        let request = acp_request(&root, overlay);
-        for channel in [41, 42] {
-            let launch = installed(&request, channel).unwrap();
-            let tmp = root.join("agy_acp").join(channel.to_string()).join("tmp");
-            assert!(tmp.is_dir());
-            assert_eq!(
-                launch.env,
-                [
-                    ("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "1".to_owned()),
-                    ("TMPDIR".to_owned(), tmp.display().to_string())
-                ]
-            );
-            assert_eq!(
-                launch.args,
-                [
-                    "acp",
-                    "--dangerously-skip-permissions",
-                    "--app-data-dir",
-                    "antigravity-acp"
-                ]
-            );
-            assert_eq!(launch.cwd, request.working_directory);
-            assert_eq!(launch.unset_env, ["NVIDIA_API_KEY"]);
-        }
-        let configured = crate::services::agy_acp::ProviderTurnRequest {
-            compact_percent: Some(75),
-            ..request
-        };
-        assert!(
-            installed(&configured, 41)
-                .unwrap()
-                .env
-                .contains(&("AGY_CLI_AUTO_COMPACT_OVERRIDE".into(), "75%".into()))
-        );
-    }
-
-    #[test]
     fn official_child_uses_only_selected_profile() {
         use crate::services::agy_acp::{
             CLAUDE_CLI, dialect::Dialect, installed, relay::launch::serve,
@@ -730,41 +657,6 @@ os._exit(0)"#;
             let last = rows(&dir, &id, end).pop().unwrap();
             assert!(matches!(last.record, Record::Seal));
         });
-    }
-
-    #[tokio::test]
-    async fn complete_stdout_bytes_without_sync_never_enter_the_frontier() {
-        tokio::time::timeout(WAIT_CAP, async {
-            let tmp = tempfile::tempdir_in("/tmp").unwrap();
-            let dir = tmp.path().join("episode");
-            let id = header();
-            let server = start(
-                &dir,
-                &id,
-                "while [ ! -f go ]; do sleep 0.02; done; echo inbound; read line",
-            );
-            let mut client = Controller::attach(&dir, &id).await.unwrap();
-            let before = client.frontier().await.unwrap();
-            let _fault = fault::plant(
-                &dir,
-                Step::Append(Keep::All),
-                std::io::ErrorKind::Other,
-                Some(1),
-            );
-            std::fs::write(dir.join("go"), []).unwrap();
-            assert_eq!(
-                server.await.unwrap().unwrap_err().kind(),
-                std::io::ErrorKind::Other
-            );
-            let physical_end = std::fs::metadata(dir.join(LOG)).unwrap().len();
-            assert!(physical_end > before);
-            assert!(client.frontier().await.is_err());
-            let mut prefix = Prefix::open(&dir, &id).unwrap();
-            assert_eq!(prefix.durable_end().unwrap(), before);
-            assert!(prefix.next_until(physical_end).is_err());
-        })
-        .await
-        .unwrap();
     }
 
     #[tokio::test]

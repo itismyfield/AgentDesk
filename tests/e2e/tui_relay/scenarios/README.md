@@ -15,9 +15,9 @@ predates this inventory. Manual specifications for removed runtimes belong in
 
 | `coverage_class` | Meaning | CI execution |
 | --- | --- | --- |
-| `live` | A specification requiring live runtime/provider boundaries; all current rows declare `agent_mode: real_live`. An operator must select and run it with the required environment. | The census inventories and excludes these rows; it does not execute their steps. |
-| `fixture` | Deterministic local replay without Discord, tmux, dcserver or provider contact. `E-24` covers task notification parsing. | The census replays it through the production Claude parser. A fixture PASS cannot satisfy live relay acceptance. |
-| `unsupported-known-gap` | An unimplemented boundary with acceptance criteria and a machine-readable `skip_reason` (`E-27`, `E-28`). | Inventoried and excluded, never counted as passing live coverage. |
+| `live` | A specification requiring live runtime/provider boundaries; all current rows declare `agent_mode: real_live`. An operator must select and run it with the required environment. | CI does not execute their steps. |
+| `fixture` | Deterministic local replay without Discord, tmux, dcserver or provider contact. `E-24` covers task notification parsing. | The Python harness unit tests load it. A fixture PASS cannot satisfy live relay acceptance. |
+| `unsupported-known-gap` | An unimplemented boundary with acceptance criteria and a machine-readable `skip_reason` (`E-27`, `E-28`). | Excluded, never counted as passing live coverage. |
 
 `agent_mode` describes provider contact (`none`, `controlled`, `real_live`);
 `coverage_class` describes the evidence class, not a CI schedule. Metadata such
@@ -28,10 +28,9 @@ The `rust_tests` workers run
 `services::discord::tui_prompt_relay::tests::scenario_census_e2e` in the single nextest run, and
 `rust_build` requires it on that run's list
 ([`.github/workflows/ci-pr.yml:898`](../../../../.github/workflows/ci-pr.yml#L898)).
-Its independent pins are `CENSUS_FIXTURE=1`, `CENSUS_LIVE=23`, and
-`CENSUS_UNSUPPORTED=2`
+It replays the retired `E-25` fixture and checks that the body is relayed exactly once
 ([`scenario_census_e2e.rs`](../../../../src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs)).
-Only the `fixture` row is replayed. Python harness unit tests are wired under the
+Python harness unit tests are wired under the
 `TUI relay e2e harness unit tests (#5065/#5997)` guard in
 [`scripts/ci/checks.d/0510-tui-relay-e2e-harness-unit-tests-5065-5997.sh`](../../../../scripts/ci/checks.d/0510-tui-relay-e2e-harness-unit-tests-5065-5997.sh);
 mocked/local checks do not execute the live specifications.

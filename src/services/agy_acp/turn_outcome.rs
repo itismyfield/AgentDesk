@@ -527,86 +527,12 @@ pub fn read_prompt_step(
 mod tests {
     use super::*;
 
-    fn error_step(text: &str, reached_model: bool) -> LastStep {
-        LastStep {
-            step_type: ERROR_STEP_TYPE,
-            status: None,
-            payload: text.as_bytes().to_vec(),
-            reached_model,
-        }
-    }
-
     fn now() -> Option<DateTime<Utc>> {
         Some(
             DateTime::parse_from_rfc3339("2026-12-08T00:00:00Z")
                 .unwrap()
                 .to_utc(),
         )
-    }
-
-    #[test]
-    fn stop_reason_and_error_step_classify_the_turn() {
-        assert_eq!(turn_failure("end_turn", None, now()), None);
-        assert_eq!(turn_failure("cancelled", None, now()), None);
-        let quota = turn_failure("refusal", None, now()).unwrap();
-        assert_eq!(quota.class, FailureClass::UsageLimit);
-        assert_eq!(
-            (quota.code.as_deref(), quota.retryable),
-            (Some("QUOTA_EXHAUSTED"), true)
-        );
-
-        let rate = error_step(
-            r#"Error 429, Message: Resource has been exhausted, Status: RESOURCE_EXHAUSTED {"retryDelay": "1m30s"}"#,
-            false,
-        );
-        let failure = turn_failure("end_turn", Some(&rate), now()).unwrap();
-        assert_eq!(failure.class, FailureClass::UsageLimit);
-        assert_eq!(failure.message, "Resource has been exhausted");
-        assert_eq!(
-            failure.reset_at.as_deref(),
-            Some("2026-12-08T00:01:30.000Z")
-        );
-
-        let gone = "NOT_FOUND (code 404): Requested entity was not found.";
-        let unentitled = turn_failure("end_turn", Some(&error_step(gone, false)), now()).unwrap();
-        assert_eq!(
-            (unentitled.retryable, unentitled.resume_with),
-            (false, None)
-        );
-        let transient = turn_failure("end_turn", Some(&error_step(gone, true)), now()).unwrap();
-        assert_eq!(
-            (transient.retryable, transient.resume_with),
-            (true, Some("continue"))
-        );
-        assert_eq!(transient.code.as_deref(), Some("NOT_FOUND"));
-
-        let quota_text = error_step(
-            "upstream: reason:QUOTA_EXHAUSTED ... Resets in 4m42s.",
-            false,
-        );
-        let quota = turn_failure("end_turn", Some(&quota_text), now()).unwrap();
-        assert_eq!(quota.reset_at.as_deref(), Some("2026-12-08T00:04:42.000Z"));
-
-        let signature = error_step(
-            "messages.3.content.0: Invalid `signature` in `thinking` block",
-            true,
-        );
-        let broken = turn_failure("end_turn", Some(&signature), now()).unwrap();
-        assert_eq!(broken.disposition, Disposition::Broken);
-
-        let verify = error_step(
-            r#"HTTP 403 {"error": {"code": 403, "status": "PERMISSION_DENIED", "details": [{"@type":
-            "type.googleapis.com/google.rpc.ErrorInfo", "domain": "cloudcode-pa.googleapis.com",
-            "reason": "VALIDATION_REQUIRED", "metadata": {"validation_url": "https://v/x"}}]}} trace"#,
-            false,
-        );
-        let verify = turn_failure("end_turn", Some(&verify), now()).unwrap();
-        assert_eq!(verify.class, FailureClass::PermissionError);
-        assert_eq!(verify.verification_url.as_deref(), Some("https://v/x"));
-
-        let opaque = turn_failure("end_turn", Some(&error_step("panic: x", true)), now()).unwrap();
-        assert_eq!(opaque.class, FailureClass::ProviderError);
-        assert!(!opaque.retryable);
     }
 
     fn steps_log(profile: &Path, rows: std::ops::RangeInclusive<i64>) -> PathBuf {

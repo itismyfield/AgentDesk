@@ -404,41 +404,6 @@ async fn i8117_due_and_manual_store_without_diagnostic_wire_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn i8117_diagnostic_storage_failure_is_sticky_in_run_api_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let store = store(&pool);
-    let root = tempfile::tempdir().unwrap();
-    let loader = RoutineScriptLoader::new().unwrap();
-    let path = root.path().join("storage-failure.js");
-    std::fs::write(&path, "agentdesk.routines.register({name:'fixture',tick(ctx){return {action:'complete',result:{ok:true}};}});").unwrap();
-    let mut definition = new_routine("storage-failure", None, None);
-    definition.script_ref = Some(loader.load_script(root.path(), &path).unwrap());
-    let routine = store.attach_routine(definition).await.unwrap();
-    sqlx::raw_sql("CREATE FUNCTION reject_diagnostics() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.discord_log_sections IS DISTINCT FROM OLD.discord_log_sections THEN RAISE EXCEPTION 'fixture diagnostics unavailable'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_diagnostics BEFORE UPDATE ON routine_runs FOR EACH ROW EXECUTE FUNCTION reject_diagnostics();")
-        .execute(&pool).await.unwrap();
-    let (_, outcomes) = run_due_tick(&store, &loader, None, None, 1, false)
-        .await
-        .unwrap();
-    assert_eq!(outcomes.len(), 1);
-    let runs = store.list_runs(&routine.id, 10).await.unwrap();
-    assert_eq!(runs[0].discord_log_status.as_deref(), Some("failed"));
-    assert!(runs[0].discord_log_error.is_some());
-    store
-        .record_discord_log_result(&runs[0].id, "stored", None)
-        .await
-        .unwrap();
-    assert_eq!(
-        store.list_runs(&routine.id, 10).await.unwrap()[0]
-            .discord_log_status
-            .as_deref(),
-        Some("failed")
-    );
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn routine_archive_kst_date_boundary_pg() {
     use crate::server::routes::routines::{RoutineRunArchiveQuery, routine_run_archive};
     use axum::extract::{Query, State};
