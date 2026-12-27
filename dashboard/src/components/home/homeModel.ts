@@ -1,4 +1,4 @@
-import type { AgentTurnState } from "../../api/agentActivity";
+import type { AgentTurnResponse } from "../../api/generated/dashboardResponses";
 import type { Decision } from "../../api/decisions";
 import type { Project } from "../../api/projects";
 import type { RoutineRecord } from "../../api/routines";
@@ -221,7 +221,7 @@ export function agentLine({ state, seenAt, unlinkedSession, stalled }: HomeAgent
   return join(agentStateLabel(state, tr), when);
 }
 
-export type HomeTurn = Pick<AgentTurnState, "status" | "started_at" | "updated_at" | "provider" | "current_tool_line"> & {
+export type HomeTurn = Pick<AgentTurnResponse, "status" | "started_at" | "updated_at" | "provider" | "current_tool_line"> & {
   session_key?: string | null;
   tool_events?: Parameters<typeof stepsFromLiveTurnEvents>[0];
 };
