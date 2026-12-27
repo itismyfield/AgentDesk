@@ -290,7 +290,7 @@ fn health_snapshot_parallel_actors_keep_other_channels() {
     let registry = HealthRegistry::new();
     let mut codex = discord::make_shared_data_for_tests();
     Arc::get_mut(&mut codex).unwrap().provider = ProviderKind::Codex;
-    let stored = discord::runtime_bootstrap::test_fixture::StoredRuntime::at(&root);
+    let stored = discord::router::test_fixture::StoredRuntime::at(&root);
     stored.attach(&codex);
     let claude = main.block_on(async {
         let running = channel(6_871_310_000, 6);
@@ -547,7 +547,7 @@ async fn store_event(shared: &SharedData, channel: ChannelId, event: SettlementE
 async fn a_restarted_runtime_counts_its_stored_turn_until_it_settles() {
     use crate::services::discord::commands::{build_health_report, build_status_report};
     use crate::services::discord::health::channel_has_active_turn;
-    use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
+    use crate::services::discord::router::test_fixture::StoredRuntime;
     use crate::services::turn_orchestrator::native_settlement::Command;
 
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
@@ -604,7 +604,7 @@ async fn a_restarted_runtime_counts_its_stored_turn_until_it_settles() {
 
 #[tokio::test]
 async fn a_global_stop_reaches_a_restarted_native_turn_beside_an_unreadable_channel_pg() {
-    use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
+    use crate::services::discord::router::test_fixture::StoredRuntime;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use axum::{Json, Router, extract::Path, routing::post};
 

@@ -68,7 +68,7 @@ pub(crate) use receipt_settle::settle_v2_drops;
 mod gateway_holder;
 pub(crate) mod restart_report;
 mod router;
-mod runtime_bootstrap;
+pub(crate) mod runtime_bootstrap;
 mod safety_refusal;
 use adk_discord::services::discord::safety_refusal_card;
 use adk_discord::services::discord::skills_scan;
@@ -77,7 +77,6 @@ mod user_pairing;
 pub use adk_runtime::services::discord::runtime_store;
 #[cfg(all(test, unix))]
 pub(crate) use runtime_bootstrap::routine_gateway_for_test;
-pub(crate) use runtime_bootstrap::{GatewayReleaseError, request_gateway_release};
 #[cfg(unix)]
 mod session_choice;
 pub(crate) mod session_identity;
@@ -209,15 +208,12 @@ use poise::serenity_prelude as serenity;
 use prompt_builder::build_system_prompt_with_manifest;
 pub(in crate::services::discord) use prompt_builder::load_channel_recent_context;
 pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;
-use restart_report::flush_restart_reports;
 use serenity::{ChannelId, MessageId, UserId};
 use session_status_hook::post_channel_turn as post_adk_session_status_for_channel;
 use settings::{channel_upload_dir, cleanup_old_uploads, direct_role_binding, load_bot_settings};
 pub(super) use skills_scan::scan_skills;
 
 pub(crate) use prompt_builder::{DispatchProfile, PromptProfiles};
-pub(crate) use runtime_bootstrap::run_bot;
-pub(crate) use runtime_bootstrap::{ReconcileBarrier, RunBotContext};
 
 #[cfg(test)]
 use crate::services::turn_orchestrator::QueuePersistenceContext;
@@ -279,11 +275,11 @@ pub(super) use crate::services::discord::health::state::session::CoreState;
 
 use adk_discord::services::discord::shared_data;
 #[cfg(test)]
-pub(crate) use runtime_bootstrap::test_fixture::make_shared_data_for_tests;
+pub(crate) use router::test_fixture::make_shared_data_for_tests;
 #[cfg(test)]
-pub(super) use runtime_bootstrap::test_fixture::make_shared_data_for_tests_with_barrier;
+pub(super) use router::test_fixture::make_shared_data_for_tests_with_barrier;
 #[cfg(test)]
-pub(crate) use runtime_bootstrap::test_fixture::make_shared_data_for_tests_with_storage;
+pub(crate) use router::test_fixture::make_shared_data_for_tests_with_storage;
 pub(crate) use shared_data::SharedData;
 
 #[cfg(test)]
