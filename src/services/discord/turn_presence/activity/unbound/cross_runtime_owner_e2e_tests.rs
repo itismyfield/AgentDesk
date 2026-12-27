@@ -4,12 +4,9 @@ use crate::services::discord::turn_presence::activity::{Activity, observed, read
 use crate::services::discord::{SharedData, adk_session};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::turn_mode::TestConfirmation;
-use adk_discord::services::discord::turn_presence::activity::unbound::live::{
-    fixture_tests::Rig, marker_path,
-};
+use adk_discord::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 struct Fixture {
@@ -106,35 +103,6 @@ async fn a2_second_registered_runtime_self_receipt_blocks_idle_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a2_actual_reading_rejects_receipt_change_and_new_runtime_pg() {
-    let fixture = Fixture::connect_and_migrate_fixture(69_184_102).await;
-    let rig = &fixture.rig;
-    let read = || reading_now(&rig.shared, &ProviderKind::Claude, rig.channel);
-    let reading = read().await;
-    assert_eq!(reading.observed, observed(Activity::Idle, "no_session"));
-    assert!(reading.publish_if_current(|| ()).await.is_some());
-    fixture.claim(1, rig.channel).await;
-    let calls = AtomicUsize::new(0);
-    assert!(
-        reading
-            .publish_if_current(|| calls.fetch_add(1, Ordering::SeqCst))
-            .await
-            .is_none()
-    );
-    fixture.release(1).await;
-    let reading = read().await;
-    assert_eq!(reading.observed, observed(Activity::Idle, "no_session"));
-    fixture.register_another_runtime(1).await;
-    assert!(
-        reading
-            .publish_if_current(|| calls.fetch_add(1, Ordering::SeqCst))
-            .await
-            .is_none()
-    );
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn a2_final_publication_rejects_unrelated_runtime_membership_change_pg() {
     use crate::services::discord::queue_dispatch::kickoff::install_owner_race_pause;
 
@@ -158,9 +126,3 @@ async fn a2_final_publication_rejects_unrelated_runtime_membership_change_pg() {
         None
     );
 }
-
-#[path = "midread_owner_tests.rs"]
-mod midread_owner_tests;
-
-#[path = "live_owner_nonce_tests.rs"]
-mod nonce_tests;

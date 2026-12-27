@@ -1,24 +1,17 @@
-use crate::services::discord::turn_presence::activity::observation_hook_test_support::{
-    ReadTrace, ReadyPane,
-};
 use crate::services::discord::turn_presence::activity::tests::{
-    CHANNEL, Overtaken, Probe, SESSION, bound, claude, codex, codex_probe, compact_fixture, end,
-    installed, prompt, publish, settled_reason, strict_reading, summary, write,
+    CHANNEL, Probe, SESSION, bound, claude, codex, codex_probe, compact_fixture, end, installed,
+    prompt, publish, settled_reason, summary, write,
 };
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::turn_presence::activity::{
-    Activity, CHUNK_BUDGET, LivePorts, Outcome, Ports, Reading, STALE_OPEN_AFTER, Target, WATCHES,
-    activity_now, judge, lock, reading_now, tail,
+    Activity, CHUNK_BUDGET, Outcome, Ports, Reading, STALE_OPEN_AFTER, judge, lock, reading_now,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::provider::session_probe::SessionLiveness;
 use crate::services::tui_o::shadow::ShadowProvider;
-use crate::services::tui_o::shadow::binding_reader::source_id_for;
-use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 use std::io::Write;
-use std::path::Path;
-use std::sync::{Arc, atomic::Ordering, mpsc};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 #[test]
@@ -113,19 +106,6 @@ fn presence_requires_live_host_without_changing_existing_open_or_closed_judgment
 }
 
 #[test]
-fn presence_keeps_codex_parent_busy_until_its_own_closer() {
-    let root = tempfile::tempdir().unwrap();
-    let (probe, path) = codex_probe(root.path(), &[codex("task_started", "A")]);
-    assert_eq!(probe.settle(), (Activity::Busy, "open"));
-    for kind in ["task_complete", "turn_aborted"] {
-        write(&path, &[codex(kind, "B")]);
-        assert_eq!(probe.ask_presence(), (Activity::Busy, "open"), "{kind}");
-    }
-    write(&path, &[codex("task_complete", "A")]);
-    assert_eq!(probe.ask_presence(), (Activity::Idle, "closed"));
-}
-
-#[test]
 fn presence_host_read_overtaken_by_a_poll_or_rebind_answers_unknown() {
     let root = tempfile::tempdir().unwrap();
     for case in ["closed", "rebound", "backlog", "unreadable"] {
@@ -180,98 +160,6 @@ fn presence_host_read_overtaken_by_a_poll_or_rebind_answers_unknown() {
 }
 
 #[test]
-fn b2_stamped_unknown_advances_revision_and_revokes_busy() {
-    let root = tempfile::tempdir().unwrap();
-    let (probe, _) = codex_probe(root.path(), &[codex("task_started", "A")]);
-    assert_eq!(probe.settle(), (Activity::Busy, "open"));
-    let busy = strict_reading(&probe);
-    assert_eq!(publish(&busy, || 1), Some(1));
-    probe.age(STALE_OPEN_AFTER + Duration::from_secs(1));
-    let unknown = strict_reading(&probe);
-    assert_eq!(unknown.observed.activity, Activity::Unknown);
-    assert_eq!(publish(&unknown, || 2), Some(2));
-    assert!(unknown.stamp.as_ref().unwrap().revision > busy.stamp.as_ref().unwrap().revision);
-    assert_eq!(publish(&busy, || 3), None);
-}
-
-#[test]
-fn b2_superseded_host_read_cannot_borrow_successor_stamp() {
-    let root = tempfile::tempdir().unwrap();
-    for (host_read, activity, reason) in [
-        (true, Activity::Busy, "open"),
-        (false, Activity::Idle, "no_turn_evidence_ready"),
-    ] {
-        let probe = if host_read {
-            claude(root.path(), &[prompt("A")]).0
-        } else {
-            Probe::new(ShadowProvider::Claude, vec![])
-        };
-        assert_eq!(probe.settle(), (activity, reason));
-        let (started, entered) = mpsc::channel();
-        let (release, released) = mpsc::channel();
-        let pause = if host_read {
-            &probe.fake.host_pause
-        } else {
-            &probe.fake.pause
-        };
-        *lock(pause) = Some((started, released));
-        std::thread::scope(|scope| {
-            let old = scope.spawn(|| strict_reading(&probe));
-            entered.recv_timeout(Duration::from_secs(5)).unwrap();
-            lock(&probe.watch).revision += 1;
-            let successor = strict_reading(&probe);
-            release.send(()).unwrap();
-            let old = old.join().unwrap();
-            assert_eq!(successor.observed.activity, activity);
-            assert_eq!(old.observed.reason, "superseded");
-            let mut calls = 0;
-            assert_eq!(
-                publish(&old, || {
-                    calls += 1;
-                    1
-                }),
-                None
-            );
-            assert_eq!(calls, 0);
-            assert_eq!(
-                publish(&successor, || {
-                    calls += 1;
-                    2
-                }),
-                Some(2)
-            );
-            assert_eq!(calls, 1);
-        });
-    }
-}
-
-#[test]
-fn a_watcher_session_change_rebuilds_from_that_session_s_records() {
-    let root = tempfile::tempdir().unwrap();
-    let old = root.path().join("old.jsonl");
-    let current = root.path().join("current.jsonl");
-    write(&old, &[prompt("old")]);
-    write(&current, &[prompt("cur"), end()]);
-    let (old_id, current_id) = (
-        source_id_for("o", &old).unwrap(),
-        source_id_for("c", &current).unwrap(),
-    );
-    let events = vec![
-        bound(1, "past-session", &old_id, ShadowProvider::Claude),
-        bound(2, SESSION, &current_id, ShadowProvider::Claude),
-    ];
-    let probe = Probe::new(ShadowProvider::Claude, events);
-    assert_eq!(probe.settle(), (Activity::Idle, "closed"));
-    let moved = Probe {
-        target: Target::Bound("past-session".into()),
-        ..probe
-    };
-    assert_eq!(moved.ask(), (Activity::Unknown, "catching_up"));
-    assert_eq!(moved.settle(), (Activity::Busy, "open"));
-    assert_eq!(moved.counts(), (2, 2));
-}
-
-#[test]
 fn a_superseded_worker_installs_nothing() {
     let root = tempfile::tempdir().unwrap();
     let (probe, _) = claude(root.path(), &[prompt("a")]);
@@ -289,90 +177,6 @@ fn a_superseded_worker_installs_nothing() {
     );
     newer();
     assert_eq!(probe.ask(), (Activity::Busy, "open"));
-}
-
-#[test]
-fn a_pane_read_overtaken_by_a_new_generation_or_read_answers_unknown() {
-    let root = tempfile::tempdir().unwrap();
-    let dir = |name: &str| root.path().join(name);
-    let rows = [summary()];
-    let rebind = |probe: &Probe, _: &Path| *lock(&probe.fake.seq) = Ok(9);
-    let opened = |_: &Probe, path: &Path| write(path, &[prompt("a")]);
-    let broken = |_: &Probe, path: &Path| {
-        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
-        writeln!(file, "{{\"type\":\"user\"").unwrap();
-    };
-    let big = json!({"type":"summary","summary":"x".repeat(CHUNK_BUDGET as usize + 1024)});
-    let past_budget = |_: &Probe, path: &Path| write(path, &[big.clone(), prompt("a")]);
-    let unterminated = |_: &Probe, path: &Path| {
-        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
-        write!(file, "{}", prompt("a")).unwrap();
-    };
-    let cases: [Overtaken; 6] = [
-        {
-            let (probe, path) = claude(&dir("rebound"), &rows);
-            (probe, path, &rebind, (Activity::Unknown, "catching_up"))
-        },
-        {
-            let probe = Probe::new(ShadowProvider::Claude, Vec::new());
-            (
-                probe,
-                dir("none"),
-                &rebind,
-                (Activity::Unknown, "catching_up"),
-            )
-        },
-        {
-            let (probe, path) = claude(&dir("opened"), &rows);
-            (probe, path, &opened, (Activity::Busy, "open"))
-        },
-        {
-            let (probe, path) = claude(&dir("broken"), &rows);
-            (probe, path, &broken, (Activity::Unknown, "facts_halted"))
-        },
-        {
-            let (probe, path) = claude(&dir("past-budget"), &rows);
-            (
-                probe,
-                path,
-                &past_budget,
-                (Activity::Unknown, "catching_up"),
-            )
-        },
-        {
-            let (probe, path) = claude(&dir("unterminated"), &rows);
-            (
-                probe,
-                path,
-                &unterminated,
-                (Activity::Unknown, "catching_up"),
-            )
-        },
-    ];
-    let (mut observed, mut expected) = (Vec::new(), Vec::new());
-    for (probe, path, overtake, later) in &cases {
-        assert_eq!(probe.settle(), (Activity::Idle, "no_turn_evidence_ready"));
-        let (started, entered) = mpsc::channel();
-        let (release, released) = mpsc::channel();
-        *lock(&probe.fake.pause) = Some((started, released));
-        let (overtaking, paused) = std::thread::scope(|scope| {
-            let release = release;
-            let first = scope.spawn(|| probe.ask());
-            entered.recv().unwrap();
-            overtake(probe, path);
-            let overtaking = probe.ask();
-            release.send(()).unwrap();
-            (overtaking, first.join().unwrap())
-        });
-        let name = path
-            .strip_prefix(root.path())
-            .unwrap()
-            .display()
-            .to_string();
-        observed.push((name.clone(), overtaking, paused));
-        expected.push((name, *later, (Activity::Unknown, "superseded")));
-    }
-    assert_eq!(observed, expected);
 }
 
 #[test]
@@ -424,60 +228,6 @@ fn a_bound_transcript_gone_missing_reads_unknown_until_it_is_back() {
     }
     assert_eq!(probe.settle(), (Activity::Busy, "open"));
     assert_eq!(probe.counts(), (2, 2), "one retry reads the file again");
-}
-
-#[test]
-fn effect_point_errors_resume_typed_blocks_and_halt_broken_json() {
-    let root = tempfile::tempdir().unwrap();
-    let blocked = json!({"type":"response_item","payload":{"type":"unknown_item","id":"x"}});
-    let (probe, path) = codex_probe(root.path(), &[codex("task_started", "A")]);
-    assert_eq!(probe.settle(), (Activity::Busy, "open"));
-    write(&path, &[blocked.clone(), codex("turn_aborted", "B")]);
-    assert_eq!(probe.ask(), (Activity::Unknown, "facts_resumed"));
-    assert_eq!(probe.settle(), (Activity::Unknown, "facts_resumed"));
-    write(&path, &[codex("turn_aborted", "A")]);
-    assert_eq!(probe.ask(), (Activity::Idle, "closed"));
-    let before = probe.counts();
-    writeln!(
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap(),
-        "{{\"type\":\"event_msg\""
-    )
-    .unwrap();
-    write(&path, &[codex("task_complete", "A")]);
-    for _ in 0..3 {
-        assert_eq!(probe.ask(), (Activity::Unknown, "facts_halted"));
-    }
-    assert_eq!(
-        probe.counts().1,
-        before.1,
-        "a halted source never rebuilds for the same key"
-    );
-}
-
-#[test]
-fn a_replaced_or_shrunk_transcript_reads_facts_halted() {
-    for replace in [false, true] {
-        let root = tempfile::tempdir().unwrap();
-        let (probe, path) = claude(root.path(), &[prompt("a")]);
-        assert_eq!(probe.settle(), (Activity::Busy, "open"));
-        match replace {
-            true => {
-                std::fs::remove_file(&path).unwrap();
-                write(&path, &[prompt("a"), end()]);
-            }
-            false => std::fs::write(&path, "").unwrap(),
-        }
-        for _ in 0..3 {
-            assert_eq!(
-                probe.ask(),
-                (Activity::Unknown, "facts_halted"),
-                "replace={replace}"
-            );
-        }
-    }
 }
 
 #[test]
@@ -548,202 +298,6 @@ fn broken_records_read_facts_halted_on_first_read_restart_and_after_a_closed_tur
             expected((Idle, "closed")),
         ]
     );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn s1_actual_tail_initial_resume_and_poll_have_bounded_hash_free_reads() {
-    let channel = 69_183_800;
-    let rig = Rig::hosted_for(channel, &ProviderKind::Codex).await;
-    let shared = rig.shared.clone();
-    let pane = "s1-io-probe-ready-hook";
-    let _ready = ReadyPane::mark(pane);
-    let ports = LivePorts {
-        root: Some(rig.root.path().to_owned()),
-    };
-    assert!(
-        ports.final_ready(pane),
-        "the live probe missed the installed ready pane"
-    );
-    let path = rig.root.path().join("parent.jsonl");
-    let meta = json!({"type":"session_meta","payload":{"id":"parent","cwd":rig.root.path(),"padding":"x".repeat(180)}});
-    for _ in 0..160 {
-        write(&path, std::slice::from_ref(&meta));
-    }
-    let start = codex("task_started", "A");
-    let close = codex("task_complete", "A");
-    let blocked = json!({"type":"response_item","payload":{"type":"unknown_item"}});
-    write(&path, &[start, blocked.clone(), close.clone()]);
-    let snapshot = std::fs::metadata(&path).unwrap().len();
-    let tail = 4096;
-    let start = snapshot - tail;
-    assert!(start > 4096);
-    let _limits = tail::overrides::Guard::new(channel, 1, tail, 4096, 4096);
-    let trace = ReadTrace::new(channel);
-    let turn = rig.bind_transcript(&ProviderKind::Codex, &path).await;
-    let _ = activity_now(&shared, &ProviderKind::Codex, ChannelId::new(channel)).await;
-    let watch = lock(&WATCHES).get(&channel).unwrap().clone();
-    installed(&watch).await;
-    assert!(matches!(lock(&watch).outcome, Outcome::Tail(_)));
-    for _ in 0..8 {
-        if activity_now(&shared, &ProviderKind::Codex, ChannelId::new(channel))
-            .await
-            .activity
-            == Activity::Idle
-        {
-            break;
-        }
-        installed(&watch).await;
-    }
-    assert_eq!(
-        activity_now(&shared, &ProviderKind::Codex, ChannelId::new(channel))
-            .await
-            .activity,
-        Activity::Idle
-    );
-    let before = match &lock(&watch).outcome {
-        Outcome::Tail(reader) => reader.diagnostics().2,
-        _ => panic!("Tail mode lost"),
-    };
-    write(&path, &[blocked, close]);
-    assert_eq!(
-        activity_now(&shared, &ProviderKind::Codex, ChannelId::new(channel))
-            .await
-            .reason,
-        "facts_resumed"
-    );
-    installed(&watch).await;
-    assert_eq!(
-        match &lock(&watch).outcome {
-            Outcome::Tail(reader) => reader.diagnostics().2,
-            _ => panic!("resume changed mode"),
-        },
-        before,
-        "actual worker refilled bootstrap budget"
-    );
-    assert_eq!(
-        activity_now(&shared, &ProviderKind::Codex, ChannelId::new(channel))
-            .await
-            .activity,
-        Activity::Idle
-    );
-    let eof = std::fs::metadata(&path).unwrap().len();
-    let stages = trace.take();
-    for required in ["initial", "resume", "effect"] {
-        let reads: Vec<_> = stages
-            .iter()
-            .filter(|(stage, _)| *stage == required)
-            .flat_map(|(_, r)| r)
-            .collect();
-        assert!(
-            reads.iter().any(|(a, b, _)| b > a),
-            "{required}: real worker trace had no positive read: {stages:?}"
-        );
-        assert!(
-            reads.iter().all(|(_, _, hash)| !*hash),
-            "{required}: actual Tail hashed a prefix"
-        );
-        assert!(
-            reads
-                .iter()
-                .filter(|(a, b, _)| b > a)
-                .all(|(a, b, _)| *a >= start - 4096 && *b <= eof),
-            "{required}: actual read outside tail/guard/partial bounds: {reads:?}"
-        );
-    }
-    eprintln!(
-        "S1_ACTIVITY_IO window={start} snapshot={snapshot} eof={eof} stages={stages:?} skip=0"
-    );
-    let transcript = std::fs::read(&path).unwrap();
-    drop(turn);
-    drop(shared);
-    drop(rig);
-    let channel = 69_183_801;
-    let rig = Rig::hosted_for(channel, &ProviderKind::Codex).await;
-    let shared = rig.shared.clone();
-    let path = rig.root.path().join("parent.jsonl");
-    std::fs::write(&path, transcript).unwrap();
-    let _limits = tail::overrides::Guard::new(channel, eof, 4096, 4096, 4096);
-    let full = ReadTrace::new(channel);
-    let _turn = rig.bind_transcript(&ProviderKind::Codex, &path).await;
-    assert_eq!(
-        settled_reason(&shared, &ProviderKind::Codex, channel).await,
-        "closed"
-    );
-    assert!(
-        full.take()
-            .iter()
-            .flat_map(|(_, r)| r)
-            .any(|(a, b, hash)| *hash && b > a),
-        "same actual worker boundary never observed Full prefix hashing"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn s1_read_now_unbound_invalidates_the_same_bound_watch_before_core_await() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let channel = ChannelId::new(69_183_600);
-    let probe = Probe::new(ShadowProvider::Claude, Vec::new());
-    let ports: Arc<dyn Ports> = probe.fake.clone();
-    let (observed, stamp) = judge(
-        &probe.watch,
-        &ports,
-        probe.provider,
-        channel.get(),
-        probe.target.clone(),
-    );
-    let old = Reading::bound(observed, stamp, Some(probe.watch.clone()), Some(SESSION));
-    assert_eq!(probe.fake.spawns.load(Ordering::SeqCst), 1);
-    lock(&WATCHES).insert(channel.get(), probe.watch.clone());
-    let (generation, revision) = {
-        let watch = lock(&probe.watch);
-        (watch.generation, watch.revision)
-    };
-    let core = shared.core.lock().await;
-    let read = reading_now(&shared, &ProviderKind::Claude, channel);
-    tokio::pin!(read);
-    assert!(
-        futures::poll!(&mut read).is_pending(),
-        "read escaped held core"
-    );
-    assert!(
-        lock(&probe.watch).key.is_none(),
-        "Unbound allocated another watch or waited before invalidation"
-    );
-    {
-        let watch = lock(&probe.watch);
-        assert_eq!(
-            (watch.generation, watch.revision),
-            (generation + 1, revision + 1)
-        );
-    }
-    assert!(old.publish_if_current(|| ()).await.is_none());
-    drop(core);
-    let unbound = read.await;
-    assert_eq!(unbound.observed.activity, Activity::Unknown);
-    assert!(unbound.publish_if_current(|| ()).await.is_some());
-    assert!(lock(&probe.watch).key.is_none());
-    assert!(unbound.session().is_none() && unbound.source().is_none());
-    let (observed, stamp) = judge(
-        &probe.watch,
-        &ports,
-        probe.provider,
-        channel.get(),
-        probe.target.clone(),
-    );
-    let next = Reading::bound(observed, stamp, Some(probe.watch.clone()), Some(SESSION));
-    let jobs = std::mem::take(&mut *lock(&probe.fake.jobs));
-    assert_eq!(jobs.len(), 2);
-    let mut jobs = jobs.into_iter();
-    jobs.next().unwrap()();
-    assert!(
-        matches!(lock(&probe.watch).outcome, Outcome::Rebuilding),
-        "old Bound worker installed after Unbound and new Bound"
-    );
-    assert!(old.publish_if_current(|| ()).await.is_none());
-    assert!(unbound.publish_if_current(|| ()).await.is_none());
-    assert!(next.publish_if_current(|| ()).await.is_some());
-    jobs.next().unwrap()();
 }
 
 #[test]

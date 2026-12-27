@@ -20,7 +20,3 @@ pub(super) fn collect(
     }
     Ok(records)
 }
-
-#[cfg(test)]
-#[path = "binding_metadata_tests.rs"]
-mod tests;

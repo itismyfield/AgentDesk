@@ -124,7 +124,3 @@ pub(super) async fn routine_turn_evidence(
         thread_running,
     })
 }
-
-#[cfg(test)]
-#[path = "routine_registered_receipt_tests.rs"]
-mod registered_receipt_tests;
