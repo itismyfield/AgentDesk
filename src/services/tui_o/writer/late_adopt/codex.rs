@@ -110,6 +110,8 @@ pub(super) async fn activate<I: HostIo>(
                     return true;
                 }
                 Err(Taken::Final(detail)) => {
+                    let reason = super::claude::safe_reason(&detail, "Codex takeover blocked");
+                    candidate.observe_late_adoption_reason(reason);
                     release(candidate, &alarms, channel, &detail);
                     return false;
                 }

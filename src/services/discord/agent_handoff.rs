@@ -12,8 +12,9 @@ use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::services::agents::delegation::DelegationTerms;
 use crate::services::discord::command_audit::CommandActor;
 use crate::services::discord::outbound::send_gate::{
-    ManualOutboundOptions, send_message_with_backends_and_delivery_options,
+    ManualOutboundOptions, ManualSend, send_manual_message,
 };
+use crate::services::message_outbox::source_registry::SendCallerClass;
 use crate::services::provider::ProviderKind;
 
 mod thread_worker;
@@ -510,28 +511,20 @@ pub(crate) async fn send_agent_handoff(
         reply_route,
     );
     let target = format!("channel:{channel_id}");
-    let (status, response_body) = send_message_with_backends_and_delivery_options(
+    let command = UtilityBotRole::Command.alias();
+    let sent = send_manual_message(
         registry,
         Some(pg_pool),
-        &target,
-        &content,
-        from_agent_id,
-        UtilityBotRole::Command.alias(),
-        None,
-        delivery_id,
+        (&target, &content, from_agent_id, command),
+        (None, delivery_id),
         ManualOutboundOptions {
             command_audit_actor: Some(audit_actor),
             ..Default::default()
         },
+        SendCallerClass::LoopbackInternal,
     )
     .await;
-    let status = crate::utils::http_status::parse_health_status_code(status);
-    let response_json: Value = serde_json::from_str(&response_body)
-        .unwrap_or_else(|_| json!({"error": response_body.clone()}));
-
-    if !status.is_success() {
-        return Err(map_send_failure(status, response_json));
-    }
+    let response_json = sent_response(sent)?;
 
     Ok(AgentHandoffResponse {
         to_agent_id: to_agent_id.to_string(),
@@ -575,33 +568,30 @@ fn normalized_channel(value: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-fn map_send_failure(status: StatusCode, mut body: Value) -> AgentHandoffError {
-    let error = body
-        .get("error")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let lowered = error.to_ascii_lowercase();
-
-    let detail = error.strip_prefix("Discord send failed:").map(str::trim);
-    if status == StatusCode::CONFLICT {
-        if let Some(detail) = detail {
-            body["error"] = json!(detail);
+fn sent_response(sent: ManualSend) -> Result<Value, AgentHandoffError> {
+    use crate::utils::http_status::parse_health_status_code;
+    let (status, body) = match sent {
+        ManualSend::BotUnavailable(..) => {
+            return Err(AgentHandoffError::command_bot_not_configured());
         }
-    } else if lowered.contains("command bot not configured") {
-        return AgentHandoffError::command_bot_not_configured();
-    } else if (status.is_server_error() || status == StatusCode::UNPROCESSABLE_ENTITY)
-        && lowered.contains("discord send failed")
-    {
-        return AgentHandoffError::discord_send_failed(
-            detail
-                .filter(|value| !value.is_empty())
-                .unwrap_or(&error)
-                .to_string(),
-        );
+        ManualSend::DiscordFailed(status, detail) => {
+            let (status, detail) = (parse_health_status_code(status), detail.trim());
+            return Err(if status == StatusCode::CONFLICT {
+                AgentHandoffError::upstream(status, json!({"ok": false, "error": detail}))
+            } else {
+                AgentHandoffError::discord_send_failed(detail.to_string())
+            });
+        }
+        ManualSend::BeforePost(status, body) | ManualSend::Answered(status, body) => {
+            (parse_health_status_code(status), body)
+        }
+    };
+    let body = serde_json::from_str(&body).unwrap_or_else(|_| json!({"error": body}));
+    if status.is_success() {
+        Ok(body)
+    } else {
+        Err(AgentHandoffError::upstream(status, body))
     }
-
-    AgentHandoffError::upstream(status, body)
 }
 
 fn extract_discord_status(detail: &str) -> Option<u16> {
@@ -664,15 +654,9 @@ mod tests {
     #[test]
     fn discord_failure_maps_to_bad_gateway_with_status_when_available() {
         let detail = r#"HTTP 403 {"message":"Missing Permissions"}"#;
-        for status in [
-            StatusCode::UNPROCESSABLE_ENTITY,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            StatusCode::SERVICE_UNAVAILABLE,
-        ] {
-            let error = map_send_failure(
-                status,
-                json!({"ok": false, "error": format!("Discord send failed: {detail}")}),
-            );
+        for status in ["422 Unprocessable Entity", "500 Internal Server Error"] {
+            let error =
+                sent_response(ManualSend::DiscordFailed(status, detail.into())).unwrap_err();
             assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
             assert_eq!(
                 error.body(),
@@ -681,34 +665,39 @@ mod tests {
             assert_eq!(error.one_line(), "Discord send failed: HTTP 403");
         }
         let reason = "delivery ID already bound to another plan";
-        let error = map_send_failure(
-            crate::utils::http_status::parse_health_status_code("409 Conflict"),
-            json!({"ok":false,"error":format!("Discord send failed: {reason}")}),
-        );
+        let conflict = ManualSend::DiscordFailed("409 Conflict", reason.into());
+        let error = sent_response(conflict).unwrap_err();
         assert_eq!(error.status(), StatusCode::CONFLICT);
         assert_eq!(error.body(), json!({"ok":false,"error":reason}));
-        for (status, body) in [
+        for (sent, status, body) in [
             (
+                ManualSend::BeforePost(
+                    "403 Forbidden",
+                    r#"{"error":"source not allowed for this caller","ok":false}"#.into(),
+                ),
                 StatusCode::FORBIDDEN,
                 json!({"error":"source not allowed for this caller","ok":false}),
             ),
             (
+                ManualSend::Answered("409 Conflict", "withheld".into()),
                 StatusCode::CONFLICT,
-                json!({"error":"withheld","status":"conflict"}),
+                json!({"error":"withheld"}),
             ),
             (
+                ManualSend::BeforePost(
+                    "422 Unprocessable Entity",
+                    r#"{"error":"channel_kind unset","available_kinds":["cc"]}"#.into(),
+                ),
                 StatusCode::UNPROCESSABLE_ENTITY,
                 json!({"error":"channel_kind unset","available_kinds":["cc"]}),
             ),
         ] {
-            let error = map_send_failure(status, body.clone());
+            let error = sent_response(sent).unwrap_err();
             assert_eq!(error.status(), status);
             assert_eq!(error.body(), body);
         }
-        let error = map_send_failure(
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({"ok":false,"error":"command bot not configured"}),
-        );
+        let missing = ManualSend::BotUnavailable("503 Service Unavailable", "{}".into());
+        let error = sent_response(missing).unwrap_err();
         assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(error.body(), json!({"error":"command bot not configured"}));
     }
