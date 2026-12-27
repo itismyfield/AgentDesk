@@ -312,7 +312,7 @@ export function roundtrip(env: NodeJS.ProcessEnv, report: (result: RoundtripRepo
       clip = undefined
       if (!playing) { errors.send++; finish() }
     } else if (event.type === 'sent') {
-      summary.latencyMs = Math.round(performance.now() - started)
+      summary.latencyMs ??= Math.round(performance.now() - started)
     } else if (event.type === 'playbackStopped') {
       if (event.reason === 'interrupted') errors.reconnect++
       summary.sent = event.reason === 'finished'

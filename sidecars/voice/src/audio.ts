@@ -101,18 +101,18 @@ export function connectAudio(
   function play({ userId, pcm16, generation: source }: VoiceFrame) {
     if (source !== generation || playback || !pcm16.length || pcm16.length % 2) return false
     const packets = encode(pcm16)
-    let first = true
     const timer = setInterval(() => {
+      let voiced: boolean
       try {
         const packet = packets.next()
         if (packet.done) return stop('finished')
+        voiced = packet.value !== silence
         if (!link.send(packet.value)) throw new Error()
       } catch {
         emit({ type: 'error', generation, stage: 'send', fatal: false })
         return stop('failed')
       }
-      if (first) emit({ type: 'sent', generation, userId })
-      first = false
+      if (voiced) emit({ type: 'sent', generation, userId })
     }, 20)
     playback = { userId, timer }
     return true
