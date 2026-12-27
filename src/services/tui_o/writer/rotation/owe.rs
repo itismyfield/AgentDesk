@@ -202,7 +202,7 @@ impl<B: BindingEvents> Sources<B> {
         };
         let matches_source = |event: &BindingEvent| {
             matches!(event.record, BindingRecord::Bound { .. })
-                && super::current::bound_targets(event, events).any(attached)
+                && event.bound_targets(events).any(attached)
         };
         let event = match self.rotation.link(source) {
             Some(link) => events.iter().find(|event| event.seq == link.seq),

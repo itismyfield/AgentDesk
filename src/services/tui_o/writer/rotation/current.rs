@@ -42,25 +42,27 @@ pub(super) enum BoundTarget<'a> {
     Waiting,
 }
 
-pub(super) fn bound_targets<'a>(
-    event: &'a BindingEvent,
-    events: &'a [BindingEvent],
-) -> impl DoubleEndedIterator<Item = &'a SourceId> {
-    let pending = match &event.record {
-        BindingRecord::Bound {
-            new: BindingTarget::Pending { .. },
-            ..
-        } => events,
-        _ => &[],
-    };
-    let resolved = pending.iter().filter_map(move |later| match &later.record {
-        BindingRecord::Resolved {
-            resolves_seq,
-            source,
-        } if *resolves_seq == event.seq => Some(source),
-        _ => None,
-    });
-    bound_source(event).into_iter().chain(resolved)
+impl BindingEvent {
+    pub(super) fn bound_targets<'a>(
+        &'a self,
+        events: &'a [BindingEvent],
+    ) -> impl DoubleEndedIterator<Item = &'a SourceId> {
+        let pending = match &self.record {
+            BindingRecord::Bound {
+                new: BindingTarget::Pending { .. },
+                ..
+            } => events,
+            _ => &[],
+        };
+        let resolved = pending.iter().filter_map(move |later| match &later.record {
+            BindingRecord::Resolved {
+                resolves_seq,
+                source,
+            } if *resolves_seq == self.seq => Some(source),
+            _ => None,
+        });
+        bound_source(self).into_iter().chain(resolved)
+    }
 }
 
 pub(super) fn bound_target<'a>(
@@ -71,7 +73,7 @@ pub(super) fn bound_target<'a>(
     if !matches!(event.record, BindingRecord::Bound { .. }) {
         return BoundTarget::Skipped;
     }
-    if let Some(source) = bound_targets(event, named).next_back() {
+    if let Some(source) = event.bound_targets(named).next_back() {
         return BoundTarget::Source(source);
     }
     let skipped = raw

@@ -1,4 +1,3 @@
-use super::current::bound_targets;
 use super::*;
 use crate::services::codex_tui::execution_end::identity::{self, SourceFailure};
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
@@ -52,7 +51,9 @@ impl<B: BindingEvents> Sources<B> {
                 ..
             }
         );
-        let names_source = bound_targets(event, raw).any(|t| stored(t).as_ref() == Some(source));
+        let names_source = event
+            .bound_targets(raw)
+            .any(|t| stored(t).as_ref() == Some(source));
         if self.provider != ShadowProvider::Codex
             || !unknown
             || !names_source
@@ -90,7 +91,7 @@ impl<B: BindingEvents> Sources<B> {
             }
         };
         for prior in execution.take_while(|e| e.seq < seq) {
-            let mut targets = bound_targets(prior, raw).peekable();
+            let mut targets = prior.bound_targets(raw).peekable();
             if targets.peek().is_none() && !matches!(prior.record, BindingRecord::Rejected { .. }) {
                 return Fresh::Refused;
             }
