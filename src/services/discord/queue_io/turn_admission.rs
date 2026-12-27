@@ -1,7 +1,5 @@
 use super::input_owner::ingress::Arrival;
 use super::*;
-#[cfg(any(test, feature = "test-support"))]
-use crate::services::turn_orchestrator::RecoveryKickoffResult;
 use crate::services::turn_orchestrator::{
     ClaimObservation, TryStartTurnResult, TurnAdmissionOrder,
 };
@@ -137,34 +135,6 @@ async fn mailbox_try_start_turn_ordered(
             claim = %logged,
             error = %error,
             "mailbox try-start failed durable active-source queue purge"
-        );
-    }
-    result
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub async fn mailbox_recovery_kickoff(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    cancel_token: Arc<CancelToken>,
-    request_owner: UserId,
-    user_message_id: Option<MessageId>,
-) -> RecoveryKickoffResult {
-    let result = shared
-        .mailboxes
-        .with_current_mailbox(channel_id, |mailbox| async move {
-            mailbox
-                .recovery_kickoff(cancel_token, request_owner, user_message_id)
-                .await
-        })
-        .await;
-    if result.activated_turn() {
-        crate::services::discord::bot_runtime::increment_global_active(shared, "recovery_kickoff");
-    } else {
-        tracing::warn!(
-            channel_id = channel_id.get(),
-            outcome = ?result,
-            "recovery kickoff did not claim the mailbox slot"
         );
     }
     result
