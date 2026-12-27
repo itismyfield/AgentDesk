@@ -3,8 +3,8 @@ use std::time::{Duration, Instant};
 
 use super::model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
-    HostLiveness, HostMutation, HostOscEvent, HostRefusal, HostResumeObservation,
-    HostSessionRef, HostStatusObservation, InterruptOutcome, SubmitAck, TerminateOutcome,
+    HostLiveness, HostMutation, HostOscEvent, HostRefusal, HostResumeObservation, HostSessionRef,
+    HostStatusObservation, InterruptOutcome, SubmitAck, TerminateOutcome,
 };
 
 pub trait HostOscEventStream: Send {

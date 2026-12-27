@@ -614,7 +614,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 
 ## #7583 다섯 효과의 현재 전수표
 
-조사 기준: main `973f3d46fe5b74f3cc00d8122af3615bc3e3aa7e`에 이번 미사용 계약 삭제를 반영한 소스. 실제 호스트는 hc와 rex 두 개다. `src/domain/host_observation.rs:3–18`의 `Retired`는 옛 저장값 `herdr`의 판독용이고, hc의 저장·설정 이름 `herdr_core`와는 다르다.
+조사 좌표 기준: main `973f3d46fe5b74f3cc00d8122af3615bc3e3aa7e`. 재측정: main `eecafb56a8c4399bf67613d831207491140e911c`를 병합하고 이번 미사용 계약 삭제를 반영한 소스. 실제 호스트는 hc와 rex 두 개다. `src/domain/host_observation.rs:3–18`의 `Retired`는 옛 저장값 `herdr`의 판독용이고, hc의 저장·설정 이름 `herdr_core`와는 다르다.
 
 | 효과 | 공통 계약 진입점(조사 기준 좌표) | 어댑터·등록부 밖 우회 좌표 수 |
 |---|---|---:|

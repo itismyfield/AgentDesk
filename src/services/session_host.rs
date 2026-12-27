@@ -73,10 +73,9 @@ pub use idle_cleanup::IdleWorkspaceSweep;
 pub use model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
     HostLiveness, HostMutation, HostOscEvent, HostPresence, HostRecovery, HostRefusal,
-    HostResumeObservation, HostSessionRef, HostStatusObservation, HostedMismatch,
-    HostedUnknown, InterruptOutcome, LiveSetting, Osc7501Record,
-    Osc7501State, Osc7577ResumeRecord, SettingApplied, SettingError, SettingRequest, SubmitAck,
-    TerminateOutcome,
+    HostResumeObservation, HostSessionRef, HostStatusObservation, HostedMismatch, HostedUnknown,
+    InterruptOutcome, LiveSetting, Osc7501Record, Osc7501State, Osc7577ResumeRecord,
+    SettingApplied, SettingError, SettingRequest, SubmitAck, TerminateOutcome,
 };
 pub use pane_state::{HostKindMarker, SessionPresence, read_host_kind_marker};
 pub use resolve::{HostWitness, SessionTargetEvidence};
