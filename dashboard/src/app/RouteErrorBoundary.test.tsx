@@ -296,7 +296,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
                 initialSessions={[]}
                 pushNotification={() => ""}
               >
-                <SettingsProvider initialSettings={DEFAULT_SETTINGS} initialStats={null}>
+                <SettingsProvider initialSettings={DEFAULT_SETTINGS}>
                   <HydrateServerLightTheme />
                     <AppShell
                       wsConnected={true}
@@ -432,7 +432,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
                   initialSessions={[]}
                   pushNotification={() => ""}
                 >
-                  <SettingsProvider initialSettings={DEFAULT_SETTINGS} initialStats={null}>
+                  <SettingsProvider initialSettings={DEFAULT_SETTINGS}>
                       <AppShell
                         wsConnected={true}
                         notifications={[]}
