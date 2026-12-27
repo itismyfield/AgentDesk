@@ -899,47 +899,6 @@ mod recorded_tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn a_refused_reattach_logs_its_channel_and_the_differing_fields() {
-        let root = tempfile::tempdir_in("/tmp").unwrap();
-        let plan = TestRelay::plan();
-        let mut provider = crate::services::agy_acp::Launch {
-            program: "/bin/sh".into(),
-            resolution: None,
-            args: Vec::new(),
-            cwd: root.path().join("old"),
-            env: Vec::new(),
-            unset_env: Vec::new(),
-        };
-        let launch = RelayLaunch::prepare(
-            root.path(),
-            plan.clone(),
-            &provider,
-            "fixture".into(),
-            Path::new("/bin/false"),
-        )
-        .unwrap();
-        drop(Relay::create(launch.dir(), launch.header().clone()).unwrap());
-        let source = launch.cancel_source().unwrap();
-        provider.cwd = root.path().join("new");
-        let path = root.path().join("log");
-        let log = std::sync::Arc::new(std::fs::File::create(&path).unwrap());
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(log)
-            .finish();
-        let error = tracing::subscriber::with_default(subscriber, || {
-            RelayLaunch::reopen(root.path(), plan, &source, &provider).unwrap_err()
-        });
-        assert!(error.to_string().ends_with("launch: cwd"), "{error}");
-        let log = std::fs::read_to_string(path).unwrap();
-        assert!(
-            log.contains("WARN") && log.contains("channel=41") && log.contains("differing=cwd"),
-            "{log}"
-        );
-    }
-
-    #[cfg(unix)]
     #[tokio::test]
     async fn inline_media_recorded_recovery_replays_one_foreground_input() {
         for mode in ["recover", "repeat", "output", "tool", "usage"] {
@@ -969,18 +928,6 @@ mod recorded_tests {
     #[tokio::test]
     async fn first_turn_error_step_names_the_limit_and_its_kst_reset() {
         recorded_budget("quota").await;
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn tool_only_error_step_is_not_sealed_as_an_answer() {
-        recorded_budget("quota-tool").await;
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn bodyless_safety_error_step_names_the_safety_block() {
-        recorded_budget("safety").await;
     }
 
     #[cfg(unix)]

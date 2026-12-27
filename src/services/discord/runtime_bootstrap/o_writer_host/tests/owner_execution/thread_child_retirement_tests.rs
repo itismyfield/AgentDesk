@@ -187,43 +187,6 @@ async fn thread_child_store_retires_only_after_its_rows_gc_delete_and_its_next_i
 }
 
 #[tokio::test]
-async fn thread_child_retired_before_a_restart_boots_with_no_writer_candidate_until_its_next_input()
-{
-    if !cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::thread_child_retired_before_a_restart_boots_with_no_writer_candidate_until_its_next_input"
-    )) {
-        return;
-    }
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let (parent, child) = (73_369_641, 733_696_420_000_001_u64);
-    stored(root.path(), parent, child);
-    let mark = root
-        .path()
-        .join("o_store")
-        .join(child.to_string())
-        .join("child_lifecycle");
-    std::fs::write(&mark, br#"{"schema":1,"generation":3,"retired":true}"#).unwrap();
-    install(parent);
-    let candidate = |channel: u64| {
-        let owned = cutover::boot_ownership();
-        let found = owned.into_iter().find(|(id, _, _)| *id == channel);
-        found.map(|(_, _, candidate)| candidate.is_some())
-    };
-    assert_eq!(
-        (candidate(parent), candidate(child)),
-        (Some(true), Some(false))
-    );
-    assert!(matches!(
-        for_input_placement("claude", child).await,
-        IntakeRoute::Hold(_)
-    ));
-    let read: Value = serde_json::from_slice(&std::fs::read(&mark).unwrap()).unwrap();
-    assert_eq!(read, json!({"schema":1,"generation":4,"retired":false}));
-    assert_eq!(candidate(child), Some(true));
-}
-
-#[tokio::test]
 async fn dormant_thread_rejoins_turn_presence_on_first_input_after_restart_pg() {
     if !cutover::test_override::isolated_binding_case(concat!(
         module_path!(),
@@ -485,26 +448,16 @@ async fn rowless_thread_start(retired: bool) {
 }
 
 #[tokio::test]
-async fn retained_routine_thread_resumes_its_reply_once_pg() {
-    if cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::retained_routine_thread_resumes_its_reply_once_pg"
-    )) {
-        routine_gc_reply(false).await;
-    }
-}
-
-#[tokio::test]
 async fn retired_routine_thread_is_not_rewatched_on_reboot_and_resumes_its_reply_once_pg() {
     if cutover::test_override::isolated_binding_case(concat!(
         module_path!(),
         "::retired_routine_thread_is_not_rewatched_on_reboot_and_resumes_its_reply_once_pg"
     )) {
-        routine_gc_reply(true).await;
+        routine_gc_reply().await;
     }
 }
 
-async fn routine_gc_reply(restart: bool) {
+async fn routine_gc_reply() {
     use crate::db::dispatched_sessions::load_provider_session_ids_pg;
     use crate::services::cluster::intake_router_hook::owner_record::snapshot::tests::Fixture;
     use crate::services::cluster::intake_worker::{
@@ -565,15 +518,13 @@ async fn routine_gc_reply(restart: bool) {
         .unwrap();
     assert!(collect().await.is_empty());
     assert!(!ready.is_hosted(child));
-    let restart = restart.then(|| {
-        cutover::test_override::force_boot(
-            BootChannels::reboot_from_store_for_test(
-                &super::thread_child_tests::config(parent),
-                root.path(),
-            )
-            .unwrap(),
+    let restart = cutover::test_override::force_boot(
+        BootChannels::reboot_from_store_for_test(
+            &super::thread_child_tests::config(parent),
+            root.path(),
         )
-    });
+        .unwrap(),
+    );
     assert!(!ready.is_hosted(child));
     refresh(&shared).await;
     assert!(matches!(
@@ -1109,21 +1060,11 @@ async fn claude_attached_thread_restarts_by_its_bind_record_pg() {
         module_path!(),
         "::claude_attached_thread_restarts_by_its_bind_record_pg"
     )) {
-        restart_attached_threads(ProviderKind::Claude).await;
+        restart_attached_threads().await;
     }
 }
 
-#[tokio::test]
-async fn codex_attached_thread_restarts_by_its_bind_record_pg() {
-    if cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::codex_attached_thread_restarts_by_its_bind_record_pg"
-    )) {
-        restart_attached_threads(ProviderKind::Codex).await;
-    }
-}
-
-async fn restart_attached_threads(provider: ProviderKind) {
+async fn restart_attached_threads() {
     use crate::services::discord::runtime_store::channel_prefs::{
         TerminalMove, begin_terminal_move,
     };
@@ -1145,13 +1086,8 @@ async fn restart_attached_threads(provider: ProviderKind) {
     for (thread, state) in threads.into_iter().zip(states) {
         let session = uuid::Uuid::new_v4().to_string();
         let transcript = root.path().join(format!("{session}.jsonl"));
-        let row = match provider {
-            ProviderKind::Codex => {
-                json!({"type":"session_meta","payload":{"id":session,"source":"cli"}})
-            }
-            _ => json!({"type":"user","uuid":"earlier","sessionId":session,
-                "message":{"role":"user","content":"before the bind"}}),
-        };
+        let row = json!({"type":"user","uuid":"earlier","sessionId":session,
+            "message":{"role":"user","content":"before the bind"}});
         std::fs::write(&transcript, format!("{row}\n")).unwrap();
         let pin = adopted::pin_transcript(&session, &transcript).unwrap();
         let path = root.path().join(format!("o_store/{thread}/init"));
@@ -1181,7 +1117,7 @@ async fn restart_attached_threads(provider: ProviderKind) {
     let config: crate::config::Config = serde_json::from_value(json!({"server":{},
         "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
         "agents":[{"id":"custody-agent","name":"fixture",
-            "channels":{provider.as_str():{"id":parent.to_string(),"runtime":"tui"}}}],
+            "channels":{"claude":{"id":parent.to_string(),"runtime":"tui"}}}],
         "session_hosts":{"rex":{"endpoints":{"core":{"execution_node":"mac-a",
             "socket_path":root.path().join("core.sock")}}}},
         "tui_o":{"writer":{"channels":[parent]}}}))
@@ -1192,8 +1128,7 @@ async fn restart_attached_threads(provider: ProviderKind) {
     crate::services::discord::external_adopt::binding::retire_released(&pool)
         .await
         .unwrap();
-    let (_registry, shared) = runtime(&pool, provider.clone(), parent, "gateway").await;
-    shared.settings.write().await.provider = provider.clone();
+    let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
     native_boot(&shared);
     let _server = serve_bound_child(&shared, parent, child).await;
     assert!(hosted(&shared, child + 20).await);

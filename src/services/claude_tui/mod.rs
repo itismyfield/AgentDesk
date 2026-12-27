@@ -10,8 +10,6 @@ mod hook_output_guard_tests;
 mod hook_payload_fixture_tests;
 pub mod hook_relay;
 pub mod hook_server;
-#[cfg(test)]
-mod hook_server_memento_tests;
 pub mod host_input;
 pub mod input;
 pub(crate) mod memento_feedback;

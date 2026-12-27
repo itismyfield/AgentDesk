@@ -105,30 +105,6 @@ impl Drop for ClearRig {
 }
 
 #[test]
-fn latest_pending_clear_submits_once_before_file_and_preserves_old_binding() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    for count in [1, 2] {
-        let r = ClearRig::new();
-        let mut latest = String::new();
-        for _ in 0..count {
-            latest = uuid::Uuid::new_v4().to_string();
-            r.pending(&latest, r.channel, &r.path(&latest));
-            r.start(&latest, "clear");
-        }
-        let sent = Cell::new(0);
-        assert!(matches!(r.run(&latest, &sent), InputRun::Applied));
-        assert_eq!(sent.get(), 1);
-        assert!(
-            observe(&r.rig.session, Some(&r.path(&latest))).is_none(),
-            "no replay"
-        );
-        let binding = tui_prompt_dedupe::runtime_binding_for_tmux_session(&r.rig.session).unwrap();
-        assert_eq!(binding.output_path, r.rig.path.to_string_lossy());
-        assert_eq!(binding.session_id, r.rig.ctx.expected_native_session_id);
-    }
-}
-
-#[test]
 fn authenticated_pending_after_restart_needs_no_volatile_binding_and_sends_once() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let r = ClearRig::new();

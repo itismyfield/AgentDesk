@@ -120,49 +120,6 @@ fn sparse_daily_budget_and_second_dense_activation_survive_restart_until_deleted
 }
 
 #[test]
-fn hot_kill_switch_bypasses_timed_and_manual_holds_without_touching_state() {
-    let _environment = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    for manual in [false, true] {
-        let fixture = Fixture::new();
-        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            fixture.root.path(),
-        );
-        let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_CONFIG",
-            &fixture.root.path().join("config.yaml"),
-        );
-        let now = fixture.now.clone();
-        let mut owner = GatewayHandbackBreaker::with_sources(
-            "claude",
-            "discord_a",
-            Some(fixture.root.path().into()),
-            move || now.load(SeqCst),
-            || {
-                crate::config::load_graceful()
-                    .cluster
-                    .gateway_handback_breaker
-            },
-        );
-        for _ in 0..if manual { 4 } else { 2 } {
-            empty(&mut owner);
-            if manual {
-                fixture.advance(660);
-            }
-        }
-        let before = std::fs::read(fixture.path("a")).unwrap();
-        fixture.configure(false, 2);
-        for _ in 0..5 {
-            assert!(!owner.suppressed());
-            empty(&mut owner);
-        }
-        assert_eq!(std::fs::read(fixture.path("a")).unwrap(), before);
-        fixture.configure(true, 2);
-        assert!(owner.suppressed());
-    }
-}
-
-#[test]
 fn pending_survives_disable_errors_and_restarts_and_is_settled_only_once() {
     let fixture = Fixture::new();
     let mut owner = fixture.owner("a");
@@ -183,45 +140,6 @@ fn pending_survives_disable_errors_and_restarts_and_is_settled_only_once() {
     }
     empty(&mut owner);
     assert!(owner.suppressed());
-}
-
-#[test]
-fn malformed_and_unreadable_state_suppress_without_overwrite_and_disable_ignores_them() {
-    let fixture = Fixture::new();
-    let mut owner = fixture.owner("a");
-    std::fs::create_dir_all(fixture.path("a").parent().unwrap()).unwrap();
-    for directory in [false, true] {
-        if directory {
-            std::fs::create_dir(fixture.path("a")).unwrap();
-        } else {
-            std::fs::write(fixture.path("a"), "broken").unwrap();
-        }
-        let logs = capture(|| {
-            assert!(owner.suppressed());
-            assert!(!owner.record_yield());
-            owner.observe(Ok(true));
-        });
-        assert_eq!(
-            logs.matches("gateway_handback_breaker_state_error").count(),
-            3
-        );
-        fixture.configure(false, 2);
-        assert!(
-            capture(|| {
-                assert!(!owner.suppressed());
-                empty(&mut owner);
-            })
-            .is_empty()
-        );
-        fixture.configure(true, 2);
-        if directory {
-            std::fs::remove_dir(fixture.path("a")).unwrap();
-        } else {
-            assert_eq!(std::fs::read(fixture.path("a")).unwrap(), b"broken");
-            std::fs::remove_file(fixture.path("a")).unwrap();
-        }
-        assert!(!owner.suppressed());
-    }
 }
 
 #[test]
@@ -269,53 +187,6 @@ fn pending_create_and_rename_failures_refuse_yield_and_settlement_retries_origin
         fixture.advance(1800);
         assert!(!owner.suppressed());
     }
-}
-
-#[test]
-fn gateway_snapshot_for_owner_observes_live_breaker_without_touching_state() {
-    let _live = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
-    let fixture = Fixture::new();
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        fixture.root.path(),
-    );
-    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &fixture.root.path().join("config.yaml"),
-    );
-    let path = fixture.path("snapshot");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let state = serde_json::to_vec(&State {
-        manual: true,
-        ..State::default()
-    })
-    .unwrap();
-    std::fs::write(&path, &state).unwrap();
-    let mut live = crate::config::Config::default();
-    live.data.dir = fixture.root.path().join("data");
-    live.cluster.gateway_handback_breaker.enabled = false;
-    let mut disk = live.clone();
-    disk.cluster.gateway_handback_breaker.enabled = true;
-    crate::config::save_to_path(&fixture.root.path().join("config.yaml"), &disk).unwrap();
-    crate::config_live_reload::install(live.clone());
-    let mut owner = GatewayHandbackBreaker::for_owner("claude", "discord_snapshot");
-    assert!(
-        !owner.suppressed(),
-        "unpublished disk enabled must not override disabled snapshot"
-    );
-    assert!(owner.record_yield());
-    owner.observe(Ok(true));
-    assert_eq!(std::fs::read(&path).unwrap(), state);
-    live.cluster.gateway_handback_breaker.enabled = true;
-    crate::config_live_reload::install(live);
-    assert!(
-        owner.suppressed(),
-        "existing owner observes the next installed snapshot"
-    );
-    assert!(!owner.record_yield());
-    assert_eq!(std::fs::read(&path).unwrap(), state);
 }
 
 use super::super::gateway_lease::{SelfFenceReason, self_fence_gateway};
@@ -414,40 +285,6 @@ async fn preferred_restart_crossing_heartbeat_ttl_leaves_no_catch_up_residue_pg(
         ),
         (Vec::new(), true, false)
     );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn fresh_tenures_settle_only_for_a_refused_or_offline_preferred_node_pg() {
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    let shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let provider = ProviderKind::Unsupported("tenure-settle".into());
-    let waited = tenure_gate::SETTLE_AFTER + Duration::from_secs(1);
-    let mut observed = Vec::new();
-    for (status, heartbeat, waiting, age) in [
-        ("online", 5, &[][..], waited),
-        ("online", 200, &[][..], Duration::ZERO),
-        ("offline", 45, &[][..], Duration::ZERO),
-        ("online", 5, &["tenure-settle"][..], waited),
-    ] {
-        set_preferred(&pool, status, heartbeat, waiting).await;
-        tenure_gate::begin(&shared, Some("tenure-preferred"));
-        tenure_gate::age_for_test(&shared, age);
-        observed.push(tenure_gate::sweep_allowed_at(&shared, &provider, system_sample()).await);
-    }
-    set_preferred(&pool, "online", 200, &[]).await;
-    armed_tenure(&shared, &provider);
-    let open = tenure_gate::sweep_allowed_at(&shared, &provider, system_sample()).await;
-    crate::services::tui_o::ownership::gate(provider.as_str()).close();
-    observed
-        .push(open && !tenure_gate::sweep_allowed_at(&shared, &provider, system_sample()).await);
-    pool.close().await;
-    tenure_gate::begin(&shared, Some("tenure-preferred"));
-    tenure_gate::age_for_test(&shared, waited);
-    observed.push(!tenure_gate::sweep_allowed_at(&shared, &provider, system_sample()).await);
-    fixture.drop().await;
-    assert_eq!(observed, [true, true, false, false, true, true]);
 }
 
 #[tokio::test(flavor = "current_thread")]

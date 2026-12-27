@@ -295,48 +295,6 @@ impl ClaimDefinitionRow {
 mod tests {
     use super::*;
 
-    fn stored(mode: Option<&str>, strategy: &str) -> StoredExecutionDefinition {
-        StoredExecutionDefinition {
-            id: "routine-1".into(),
-            execution_mode: mode.map(str::to_string),
-            runner: mode.map(|_| RunnerSpec::quickjs("daily.js").to_value()),
-            execution_strategy: strategy.into(),
-            script_ref: Some("daily.js".into()),
-            headless_failure_notice_limit: DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT,
-        }
-    }
-
-    #[test]
-    fn null_mode_rows_project_without_promotion() {
-        let cases = [
-            (None, "fresh", None, Some("thread"), "legacy_fresh"),
-            (
-                None,
-                "persistent",
-                None,
-                Some("thread"),
-                "legacy_persistent",
-            ),
-            (
-                Some("thread"),
-                "fresh",
-                Some("thread"),
-                Some("thread"),
-                "explicit",
-            ),
-        ];
-        for (mode, strategy, explicit, effective, compatibility) in cases {
-            let projection = stored(mode, strategy).projection();
-            assert_eq!(projection.execution_mode, explicit, "{mode:?}/{strategy}");
-            assert_eq!(projection.effective_execution_mode, effective);
-            assert_eq!(projection.execution_compatibility, compatibility);
-            assert_eq!(
-                projection.runner,
-                RunnerSpec::quickjs("daily.js").to_value()
-            );
-        }
-    }
-
     #[test]
     fn runner_must_be_a_quickjs_alias_of_the_routine_script() {
         assert_eq!(

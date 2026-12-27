@@ -27,6 +27,7 @@ mod headless_turn;
 pub(crate) use headless_turn::replay_start_tests::Host as HeadlessHost;
 pub(in crate::services::discord) mod input_payload;
 mod intake_turn;
+mod recorded_admission;
 #[cfg(test)]
 pub(in crate::services::discord) use intake_turn::worker_entry::worker_replay_admission;
 use intake_turn::{PromptContext, Running, Selection, TurnStart, Unprepared};
@@ -77,14 +78,13 @@ pub(in crate::services::discord) use crate::services::discord::turn_presence::ty
 mod writer_turn;
 
 pub(in crate::services::discord) use self::provider_dispatch::OwnerTurn;
+#[cfg(unix)]
+pub(in crate::services::discord) use self::provider_dispatch::owner_admit_start;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use self::provider_dispatch::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe,
 };
-#[cfg(unix)]
-pub(in crate::services::discord) use self::provider_dispatch::{
-    owner_admit_start, owner_recover, owner_wake,
-};
+pub(in crate::services::discord) use self::provider_dispatch::{owner_recover, owner_wake};
 use self::provider_isolation::*;
 
 #[cfg(test)]

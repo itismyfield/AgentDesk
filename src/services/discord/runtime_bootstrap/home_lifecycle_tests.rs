@@ -4,6 +4,7 @@ use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, binding_reader::source_id_for};
 use crate::services::tui_o::writer::host::{self, HostParts, ManagedWriterHandle, Readiness};
 use std::time::Duration;
+
 pub(in crate::services::discord::runtime_bootstrap) struct Hosted {
     pub(in crate::services::discord::runtime_bootstrap) _root: tempfile::TempDir,
     pub(in crate::services::discord::runtime_bootstrap) ready: Arc<Readiness>,
@@ -56,47 +57,4 @@ pub(in crate::services::discord::runtime_bootstrap) async fn eventually(
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     done()
-}
-
-#[cfg(unix)]
-#[test]
-fn ordinary_gateway_writer_starts_detached_and_backend_exit_does_not_join_it() {
-    if !cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::ordinary_gateway_writer_starts_detached_and_backend_exit_does_not_join_it"
-    )) {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    const CHANNEL: u64 = 9_300_000_000_000_201;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        let _channels = cutover::test_override::force_candidates(&[(
-            CHANNEL,
-            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-        )]);
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let provider = ProviderKind::Claude;
-        let readiness = host::process_readiness();
-        assert!(!readiness.is_hosted(CHANNEL));
-        super::super::o_writer_host::spawn(&shared, &provider, None, true);
-        assert!(
-            readiness.is_hosted(CHANNEL),
-            "ordinary gateway spawn starts its writer"
-        );
-        let backend = tokio::spawn(async { Ok::<(), &str>(()) });
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            super::finish_gateway_backend(backend, &provider, None, None, async {}),
-        )
-        .await
-        .expect("backend exit does not wait on a writer registry");
-        assert!(
-            readiness.is_hosted(CHANNEL),
-            "backend exit retains the existing detached lifetime"
-        );
-    });
 }

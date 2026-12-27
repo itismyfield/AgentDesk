@@ -78,17 +78,13 @@ adk-runtime services::codex::tui_session_launch::launch_policy::fresh_tests::* |
 adk-runtime services::codex::tui_session_launch::launch_policy::resume_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::codex::tui_session_launch::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::codex::verified_admission_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
-adk-runtime services::codex_tui::rollout_tail::following_source::tests::completion_keeps_read_offset_ahead_of_accepted_records | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::codex_tui::rollout_tail::parser::herdr_terminal_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
-adk-runtime services::codex_tui::rollout_tail::tests::codex_temporary_eof_accepts_later_output_once | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::codex_tui::rollout_tail::tests::codex_tui_final_offset_stops_at_the_last_complete_record_5264 | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::codex_tui::rollout_tail::tests::commentary_phase_does_not_finalize_before_final_answer | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::codex_tui::rollout_tail::tests::relay_suppression_drops_post_cancel_output | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::codex_tui::rollout_tail::tests::resumed_tail_reads_prior_rollout_append_from_known_offset | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::codex_tui::rollout_tail::tests::task_complete_waits_for_pending_tool_call_output | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::codex_tui::rollout_tail::tests::terminal_drain_holds_final_line_without_newline | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
-adk-runtime services::codex_tui::rollout_tail::tests::tool_search_pause_does_not_emit_premature_done | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
-adk-runtime services::codex_tui::rollout_tail::tests::two_segments_with_long_pause_emits_full_response | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::herdr_admission::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::herdr_launch::clear_epoch::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::herdr_launch::retired_durability_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename

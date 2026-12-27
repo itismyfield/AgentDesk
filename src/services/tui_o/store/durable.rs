@@ -102,7 +102,14 @@ pub(super) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 pub(crate) fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    replace_with(path, bytes, |tmp| create_private(tmp, false))
+    #[cfg(unix)]
+    return replace_with(path, bytes, |tmp| create_private(tmp, false));
+    #[cfg(windows)]
+    {
+        let tmp = tmp_path(path);
+        write_synced(&tmp, bytes, |tmp| create_private(tmp, false))?;
+        crate::services::platform::private_file::windows::rename_write_through(&tmp, path)
+    }
 }
 
 fn replace_with(
