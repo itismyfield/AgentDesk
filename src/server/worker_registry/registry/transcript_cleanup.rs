@@ -558,7 +558,7 @@ mod tests {
             .unwrap();
         }
         for (status, turn_start_nonce) in [("turn_active", Some("last-turn")), ("idle", None)] {
-            crate::db::dispatched_sessions::upsert_hook_session_pg(
+            crate::db::dispatched_session_canonical_identity::upsert_hook_session_with_identity_pg(
                 &pool,
                 crate::db::dispatched_sessions::HookSessionUpsert {
                     session_key: "retention-stale",
@@ -577,6 +577,7 @@ mod tests {
                     turn_start_nonce,
                     dispatched_origin: false,
                 },
+                None,
             )
             .await
             .unwrap();

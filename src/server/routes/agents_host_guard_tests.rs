@@ -157,21 +157,28 @@ async fn thread_session_hook_lists_under_parent_session_agent_pg() {
     ];
     let mut thread_keys = Vec::new();
     for (parent_name, parent_channel, thread_id, seed_agentless_thread) in cases {
-        let parent_key = format!("{host}:{}", claude.build_tmux_session_name(parent_name));
+        let namespace = format!("claude/discord_0123456789abcdef/{host}");
+        let parent_key = format!(
+            "{namespace}:{}",
+            claude.build_tmux_session_name(parent_name)
+        );
         let thread_name = claude.build_tmux_session_name(&format!("{parent_name}-t{thread_id}"));
-        let thread_key = format!("{host}:{thread_name}");
+        let thread_key = format!("{namespace}:{thread_name}");
         let insert =
             "INSERT INTO sessions (session_key, agent_id, provider, status, last_heartbeat)
                       VALUES ($1, $2, 'claude', 'idle', NOW())";
         let parent = sqlx::query(insert).bind(&parent_key).bind(agent);
         parent.execute(&pool).await.unwrap();
         if seed_agentless_thread {
-            let thread = sqlx::query(insert).bind(&thread_key).bind(None::<&str>);
+            let thread = sqlx::query("INSERT INTO sessions (session_key, provider, status, last_heartbeat, channel_id, identity_kind, discord_token_hash)
+                VALUES ($1, 'claude', 'idle', NOW(), $2, 'discord_channel', 'discord_0123456789abcdef')")
+                .bind(&thread_key).bind(thread_id);
             thread.execute(&pool).await.unwrap();
         }
 
         let body = serde_json::json!({"session_key": thread_key, "provider": "claude",
             "status": "turn_active", "channel_id": thread_id,
+            "identity_kind": "discord_channel", "discord_token_hash": "discord_0123456789abcdef",
             "parent_channel_id": parent_channel});
         let answer = super::super::dispatched_sessions::hook_session(
             State(pg_route_state(pool.clone(), None)),
