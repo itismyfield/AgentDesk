@@ -6,14 +6,14 @@ pub mod snapshots;
 #[cfg(test)]
 mod tests {
     use super::{auth_profiles::profile_deferred, policy::*, pressure::*, snapshots::*};
+    use crate::config::test_env_lock::acquire_shared_test_env_lock;
+    use crate::config_live_reload::{TestLiveGuard, test_live_guard};
     use crate::services::provider::ProviderKind;
     use crate::services::settings::SettingSource;
     use serde_json::{Value, json};
-    use std::sync::{Mutex, MutexGuard, PoisonError};
 
-    fn live_gate(enabled: bool, danger: Option<u8>, stale: u64) -> MutexGuard<'static, ()> {
-        static LOCK: Mutex<()> = Mutex::new(());
-        let guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    fn live_gate(enabled: bool, danger: Option<u8>, stale: u64) -> TestLiveGuard {
+        let guard = test_live_guard(acquire_shared_test_env_lock());
         let mut config = crate::config::Config::default();
         config.runtime.dispatch_rate_limit_gate_enabled = Some(enabled);
         config.runtime.dispatch_rate_limit_gate_danger_pct = danger;
@@ -63,6 +63,8 @@ mod tests {
                 "{buckets} danger={danger} now={now}"
             );
         }
+        let _lock = acquire_shared_test_env_lock();
+        let WorkLine { pct, free_sec } = work_line();
         let week = |used: i64, left: Value| json!([{"name": "7d", "limit": 100, "used": used, "reset": left}]);
         for (buckets, stops) in [
             (week(94, json!(90_000)), false),
@@ -75,7 +77,6 @@ mod tests {
                 false,
             ),
         ] {
-            let WorkLine { pct, free_sec } = WORK_LINE;
             let stopped = row("codex", buckets.clone()).at_work_line(pct, free_sec, 600, 1_100);
             assert_eq!(stopped, stops, "{buckets}");
         }
