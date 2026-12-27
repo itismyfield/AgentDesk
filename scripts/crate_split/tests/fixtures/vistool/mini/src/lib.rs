@@ -1,4 +1,4 @@
-//! vistool fixture: `core` and `services::store` are the lower crate, `app` and `services::web` the upper one.
+
 mod app;
 mod core;
 mod services;
