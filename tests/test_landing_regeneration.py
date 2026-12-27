@@ -430,7 +430,8 @@ p.write_text(json.dumps(data)+'\\n')
         self.check_candidate(target, prepared)
 
     def test_landing_prunes_previous_removals_without_list_edits(self) -> None:
-        self.removal_project("#[test] fn live() {}\n", "crate gone | removed | previous batch\n")
+        self.removal_project("#[test] fn live() {}\n", "crate gone | removed | previous batch\n"
+                             "crate li* | removed | [platform=windows] previous batch\n")
         self.git("switch", "-c", "member")
         self.write("docs/architecture/layers.md", "unrelated change\n")
         self.git("commit", "-am", "docs")
@@ -459,7 +460,7 @@ p.write_text(json.dumps(data)+'\\n')
         name = REASONS
         header = FORMATS[name][0]
         added = "crate added | removed | head only\n"
-        landed = "crate gone::* | removed | previous batch\n"
+        landed = "crate gone::back | removed | previous batch\n"
         retained = ("crate mac | removed | macOS only\n"
                     "crate scoped | removed | [platform=windows] keep scope\n"
                     "crate win | removed | Windows only\n")
