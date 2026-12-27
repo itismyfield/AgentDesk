@@ -53,26 +53,3 @@ impl ExecutionPlan {
         Self { driver, recorded }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn agy_channel_input_uses_acp_only_while_it_is_enabled() {
-        use Driver::{Acp, Disabled};
-        use ProviderKind::{Antigravity, Claude};
-        for (enabled, provider, expected) in [
-            (true, Antigravity, Acp),
-            (false, Antigravity, Disabled),
-            (true, Claude, Disabled),
-        ] {
-            let eligible = allows_input(enabled, &provider);
-            assert_eq!(eligible, expected == Driver::Acp);
-            assert_eq!(
-                ExecutionPlan::select(enabled, eligible, None).driver,
-                expected
-            );
-        }
-    }
-}

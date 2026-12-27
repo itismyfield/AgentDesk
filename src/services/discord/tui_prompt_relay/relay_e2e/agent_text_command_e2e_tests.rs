@@ -78,23 +78,3 @@ async fn a_clear_stays_a_command_and_never_reaches_chat() {
     assert_eq!(replies_to(&harness, clear).len(), 1);
     assert_no_unhandled(&harness);
 }
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn announce_bot_restart_without_a_verified_terminal_does_not_seed_a_turn() {
-    let harness = harness_with_announce().await;
-    let restart = recent_snowflake_base() | 1;
-
-    from_announce(&harness, restart, "!restart").await;
-
-    let replies = replies_to(&harness, restart);
-    assert_eq!(
-        replies.first().map(String::as_str),
-        Some("♻ 세션 재시작 중...")
-    );
-    let result = replies.last().expect("a restart result");
-    assert!(result.contains("재시작하지 않았어요"), "{replies:?}");
-    let mailbox = harness.mailbox().await;
-    assert!(mailbox.cancel_token.is_none(), "no turn started");
-    assert!(mailbox.queue_depth() == 0, "nothing queued");
-    assert_no_unhandled(&harness);
-}

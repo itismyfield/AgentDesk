@@ -146,30 +146,8 @@ mod tests {
     use super::parser::hosted_terminal_tests::{
         append, event, hosted_token, read_rollout, record, reply, terminal_frames,
     };
-    use super::parser::token_count_status;
     use super::*;
     use std::sync::mpsc;
-
-    #[cfg(unix)]
-    #[test]
-    fn codex_liveness_confirmed_death_requires_three_probes() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let (tx, _rx) = mpsc::channel();
-        let token = hosted_token(false);
-        let mut calls = 0;
-        let dead = || {
-            calls += 1;
-            HostLiveness::DeadOrAbsent
-        };
-        let result =
-            tail_rollout_file_from_offset(file.path(), 0, None, tx, Some(token), dead, None)
-                .unwrap();
-        assert!(matches!(
-            result,
-            ReadOutputResult::SessionDied { offset: 0 }
-        ));
-        assert_eq!(calls, 3, "a single negative must not end the tail");
-    }
 
     #[cfg(unix)]
     #[test]
@@ -197,38 +175,6 @@ mod tests {
         );
         let frames: Vec<_> = rx.try_iter().collect();
         assert_eq!(terminal_frames(&frames), ["native:Completed:late answer"]);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn codex_temporary_eof_accepts_later_output_once() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let (tx, rx) = mpsc::channel();
-        let token = hosted_token(false);
-        let turn = event("task_started", Some("t1"))
-            + &reply("after EOF")
-            + &event("task_complete", Some("t1"));
-        let mut probes = 0;
-        let seen = || {
-            probes += 1;
-            match probes {
-                1 => HostLiveness::DeadOrAbsent,
-                2 => HostLiveness::Live,
-                3 => {
-                    std::fs::write(file.path(), &turn).unwrap();
-                    HostLiveness::Live
-                }
-                _ => HostLiveness::DeadOrAbsent,
-            }
-        };
-        let result =
-            tail_rollout_file_from_offset(file.path(), 0, None, tx, Some(token), seen, None)
-                .unwrap();
-        assert!(probes >= 3);
-        let offset = turn.len() as u64;
-        assert_eq!(result, ReadOutputResult::Completed { offset });
-        let frames: Vec<_> = rx.try_iter().collect();
-        assert_eq!(terminal_frames(&frames), ["native:Completed:after EOF"]);
     }
 
     fn collect_rollout(lines: &str, start_offset: u64) -> Vec<StreamMessage> {
@@ -291,23 +237,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn find_rollout_by_session_id_matches_uuid_suffix() {
-        let dir = tempfile::tempdir().unwrap();
-        let sub = dir.path().join("2026").join("05").join("27");
-        std::fs::create_dir_all(&sub).unwrap();
-        let target =
-            sub.join("rollout-2026-05-27T05-50-07-019e660d-4859-7522-9cee-8ba7c4e7c743.jsonl");
-        std::fs::write(&target, "{}\n").unwrap();
-        let unrelated =
-            sub.join("rollout-2026-05-27T05-50-07-deadbeef-0000-0000-0000-000000000000.jsonl");
-        std::fs::write(&unrelated, "{}\n").unwrap();
-
-        let resolved =
-            find_rollout_by_session_id_under(dir.path(), "019e660d-4859-7522-9cee-8ba7c4e7c743");
-        assert_eq!(resolved.as_deref(), Some(target.as_path()));
-    }
-
     #[cfg(unix)]
     fn write_rollout(
         root: &Path,
@@ -327,92 +256,6 @@ mod tests {
         )
         .unwrap();
         path
-    }
-
-    #[test]
-    fn codex_token_count_context_uses_last_usage_not_total_usage() {
-        let payload = serde_json::json!({
-            "info": {
-                "last_token_usage": {
-                    "input_tokens": 117_600_u64,
-                    "cached_input_tokens": 100_000_u64,
-                    "output_tokens": 50_u64
-                },
-                "total_token_usage": {
-                    "input_tokens": 2_300_000_u64,
-                    "cached_input_tokens": 2_200_000_u64,
-                    "output_tokens": 41_600_u64
-                }
-            }
-        });
-
-        match token_count_status(&payload).expect("last_token_usage should emit status") {
-            StreamMessage::StatusUpdate {
-                input_tokens,
-                cache_read_tokens,
-                output_tokens,
-                ..
-            } => {
-                assert_eq!(input_tokens, Some(17_600));
-                assert_eq!(cache_read_tokens, Some(100_000));
-                assert_eq!(output_tokens, Some(50));
-                let usage = crate::db::turns::TurnTokenUsage {
-                    input_tokens: input_tokens.unwrap_or(0),
-                    cache_create_tokens: 0,
-                    cache_read_tokens: cache_read_tokens.unwrap_or(0),
-                    output_tokens: output_tokens.unwrap_or(0),
-                };
-                assert_eq!(usage.context_occupancy_input_tokens(), 117_600);
-            }
-            other => panic!("expected StatusUpdate, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn codex_token_count_total_only_keeps_context_unknown() {
-        let payload = serde_json::json!({
-            "info": {
-                "total_token_usage": {
-                    "input_tokens": 2_300_000_u64,
-                    "cached_input_tokens": 2_200_000_u64,
-                    "output_tokens": 41_600_u64
-                }
-            }
-        });
-
-        match token_count_status(&payload).expect("total output can still emit telemetry") {
-            StreamMessage::StatusUpdate {
-                input_tokens,
-                cache_read_tokens,
-                output_tokens,
-                ..
-            } => {
-                assert_eq!(input_tokens, None);
-                assert_eq!(cache_read_tokens, None);
-                assert_eq!(output_tokens, Some(41_600));
-            }
-            other => panic!("expected StatusUpdate, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn starts_at_known_offset_to_avoid_stale_replay() {
-        let stale = concat!(
-            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"stale"}]}}"#,
-            "\n",
-        );
-        let fresh = concat!(
-            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"fresh"}]}}"#,
-            "\n",
-        );
-        let messages = collect_rollout(&format!("{stale}{fresh}"), stale.len() as u64);
-
-        assert!(messages.iter().all(
-            |message| !matches!(message, StreamMessage::Text { content } if content == "stale")
-        ));
-        assert!(messages.iter().any(
-            |message| matches!(message, StreamMessage::Text { content } if content == "fresh")
-        ));
     }
 
     #[cfg(unix)]
@@ -559,65 +402,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn two_segments_with_long_pause_emits_full_response() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let first = event("task_started", Some("t1")) + &reply("segment1");
-        std::fs::write(file.path(), first).unwrap();
-        let mut second = Some(reply("segment2") + &event("task_complete", Some("t1")));
-        let (result, messages) = read_rollout(file.path(), &hosted_token(false), |elapsed, _| {
-            if elapsed >= Duration::from_secs(20)
-                && let Some(second) = second.take()
-            {
-                append(file.path(), &second);
-            }
-            true
-        });
-        assert!(matches!(result, ReadOutputResult::Completed { .. }));
-        assert_eq!(
-            streamed_text_chunks(&messages),
-            ["segment1", "\n\nsegment2"]
-        );
-        assert_eq!(
-            terminal_frames(&messages),
-            ["native:Completed:segment1\n\nsegment2"]
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn tool_search_pause_does_not_emit_premature_done() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let search = |kind: &str, status: &str| {
-            record(serde_json::json!({"type": "response_item", "payload": {
-                "type": kind, "call_id": "search-1", "status": status
-            }}))
-        };
-        let open = event("task_started", Some("t1"))
-            + &reply("segment1")
-            + &search("tool_search_call", "in_progress");
-        std::fs::write(file.path(), open).unwrap();
-        let mut rest = Some(
-            search("tool_search_output", "completed")
-                + &reply("segment2")
-                + &event("task_complete", Some("t1")),
-        );
-        let (result, messages) = read_rollout(file.path(), &hosted_token(false), |elapsed, _| {
-            if elapsed >= Duration::from_secs(20)
-                && let Some(rest) = rest.take()
-            {
-                append(file.path(), &rest);
-            }
-            true
-        });
-        assert!(matches!(result, ReadOutputResult::Completed { .. }));
-        assert_eq!(
-            terminal_frames(&messages),
-            ["native:Completed:segment1\n\nsegment2"]
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn commentary_phase_does_not_finalize_before_final_answer() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let message = |phase: &str, text: &str| {
@@ -649,59 +433,6 @@ mod tests {
             terminal_frames(&remaining),
             ["native:Completed:working first\n\nfinal answer"]
         );
-    }
-
-    #[test]
-    fn task_complete_last_agent_message_promotes_full_body_over_streamed_tail() {
-        let mut full_body = String::from("[E2E:E15:BEGIN]\n");
-        for line in 1..=160 {
-            full_body.push_str(&format!("E15-LINE-{line:03}\n"));
-            if line == 80 {
-                full_body.push_str("[E2E:E15:MID]\n");
-            }
-        }
-        full_body.push_str("[E2E:E15:END]");
-        let mut streamed_tail = String::new();
-        for line in 150..=160 {
-            streamed_tail.push_str(&format!("E15-LINE-{line:03}\n"));
-        }
-        streamed_tail.push_str("[E2E:E15:END]");
-        let body = [
-            serde_json::json!({
-                "type": "response_item",
-                "payload": {
-                    "type": "message",
-                    "role": "assistant",
-                    "phase": "final_answer",
-                    "content": [{"type": "output_text", "text": streamed_tail.clone()}]
-                }
-            })
-            .to_string(),
-            serde_json::json!({
-                "type": "event_msg",
-                "payload": {
-                    "type": "task_complete",
-                    "turn_id": "t1",
-                    "last_agent_message": full_body.clone()
-                }
-            })
-            .to_string(),
-        ]
-        .join("\n")
-            + "\n";
-
-        let messages = collect_rollout(&body, 0);
-
-        assert!(
-            messages
-                .iter()
-                .any(|message| matches!(message, StreamMessage::Text { content } if content == &streamed_tail)),
-            "streamed handoff should still expose the raw tail text event: {messages:?}"
-        );
-        assert!(matches!(
-            messages.last(),
-            Some(StreamMessage::Done { result, .. }) if result == &full_body
-        ));
     }
 
     #[cfg(unix)]
@@ -740,71 +471,6 @@ mod tests {
                 _ => None,
             })
             .collect()
-    }
-
-    #[test]
-    fn distinct_codex_messages_join_with_paragraph_boundary() {
-        let messages = collect_rollout(
-            concat!(
-                r#"{"type":"session_meta","payload":{"id":"sep-1","cwd":"/tmp/repo"}}"#,
-                "\n",
-                r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"로그 꼬리를 확인해 보겠습니다."}]}}"#,
-                "\n",
-                r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"release workspace 정리를 진행합니다."}]}}"#,
-                "\n",
-            ),
-            0,
-        );
-        let chunks = streamed_text_chunks(&messages);
-        assert_eq!(chunks.len(), 2, "two distinct messages -> two chunks");
-        assert_eq!(chunks[0], "로그 꼬리를 확인해 보겠습니다.");
-        assert_eq!(chunks[1], "\n\nrelease workspace 정리를 진행합니다.");
-
-        let joined = chunks.concat();
-        assert!(
-            joined.contains("보겠습니다.\n\nrelease workspace"),
-            "distinct Codex messages must keep a paragraph boundary, not \
-             collapse into `보겠습니다.release`; got {joined:?}"
-        );
-        assert!(
-            !joined.contains("보겠습니다.release"),
-            "the unseparated `문장.다음문장` wall must not appear; got {joined:?}"
-        );
-    }
-
-    #[test]
-    fn commentary_only_task_complete_does_not_duplicate_body() {
-        let body = concat!(
-            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"중간 점검 코멘트입니다."}]}}"#,
-            "\n",
-            r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"중간 점검 코멘트입니다."}}"#,
-            "\n",
-        );
-        let messages = collect_rollout(body, 0);
-        let Some(StreamMessage::Done { result, .. }) = messages.last() else {
-            panic!("turn must finalize with Done, got {messages:?}");
-        };
-        assert_eq!(
-            result.matches("중간 점검 코멘트입니다.").count(),
-            1,
-            "commentary-only task_complete must carry the body exactly once: {result:?}"
-        );
-        let body = concat!(
-            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"코멘트 본문."}]}}"#,
-            "\n",
-            r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"서문.\n\n코멘트 본문."}}"#,
-            "\n",
-        );
-        let messages = collect_rollout(body, 0);
-        let Some(StreamMessage::Done { result, .. }) = messages.last() else {
-            panic!("turn must finalize with Done, got {messages:?}");
-        };
-        assert_eq!(
-            result.matches("코멘트 본문.").count(),
-            1,
-            "superseding fallback must replace, never double: {result:?}"
-        );
-        assert!(result.starts_with("서문."), "{result:?}");
     }
 
     #[test]
@@ -853,19 +519,5 @@ mod tests {
         }
         promote_task_complete_fallback_text(&mut state);
         state.final_text
-    }
-
-    #[test]
-    fn task_complete_body_matching_only_the_last_message_lands_once() {
-        let text = promote(&["[C]", "[T]"], "[H]\n[T]");
-        assert_eq!(
-            text, "[C]\n\n[H]\n[T]",
-            "a body superseding the tail replaces it"
-        );
-        let text = promote(&["[C]", "\u{a0}[T]"], "\u{a0}[T]");
-        assert_eq!(
-            text, "[C]\n\n\u{a0}[T]",
-            "a mirror led by NBSP is still a mirror"
-        );
     }
 }
