@@ -5,19 +5,6 @@ pub enum TuiInputAction {
     Literal(String),
     PasteBuffer(String),
     Enter,
-    Escape,
-    SetDraftAside,
-    EmptyComposer,
-}
-
-impl TuiInputAction {
-    pub fn command(text: &str) -> [Self; 3] {
-        [
-            Self::SetDraftAside,
-            Self::Literal(text.to_owned()),
-            Self::Enter,
-        ]
-    }
 }
 
 pub fn plan_prompt_submit(prompt: &str) -> Result<Vec<TuiInputAction>, String> {

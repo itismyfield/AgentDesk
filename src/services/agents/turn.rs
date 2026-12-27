@@ -24,12 +24,12 @@ pub struct AgentTurnSession {
     pub turn_nonce: Option<String>,
     pub host_unsupported: Option<String>,
     #[cfg(unix)]
-    pub herdr_stop: Option<AgentHerdrStop>,
+    pub hosted_stop: Option<AgentHostedStop>,
 }
 
 #[cfg(unix)]
 #[derive(Debug, Clone)]
-pub struct AgentHerdrStop {
+pub struct AgentHostedStop {
     session_id: i64,
     agent_id: String,
     hosted: Option<serde_json::Value>,
@@ -38,7 +38,7 @@ pub struct AgentHerdrStop {
 }
 
 #[cfg(unix)]
-impl AgentHerdrStop {
+impl AgentHostedStop {
     fn from_row(row: &PgRow, agent_id: &str) -> Result<Option<Self>, sqlx::Error> {
         let hosted: Option<serde_json::Value> = row.try_get("hosted_execution")?;
         let HostedRecord::Known(execution) = HostedRecord::decode(hosted.as_ref()) else {
@@ -87,7 +87,7 @@ struct AgentTurnSessionRow {
     thread_channel_id: Option<String>,
     host_unsupported: Option<String>,
     #[cfg(unix)]
-    herdr_stop: Option<AgentHerdrStop>,
+    hosted_stop: Option<AgentHostedStop>,
 }
 
 impl AgentTurnSessionRow {
@@ -109,7 +109,7 @@ impl AgentTurnSessionRow {
             }
             .then(|| "execution identity unverified".into()),
             #[cfg(unix)]
-            herdr_stop: AgentHerdrStop::from_row(row, agent_id)?,
+            hosted_stop: AgentHostedStop::from_row(row, agent_id)?,
         })
     }
 
@@ -132,7 +132,7 @@ impl AgentTurnSessionRow {
             host_unsupported: self.host_unsupported,
             turn_nonce: self.turn_nonce,
             #[cfg(unix)]
-            herdr_stop: self.herdr_stop,
+            hosted_stop: self.hosted_stop,
         }
     }
 }
@@ -344,7 +344,7 @@ mod tests {
             thread_channel_id: Some("thread-1".to_string()),
             host_unsupported: None,
             #[cfg(unix)]
-            herdr_stop: None,
+            hosted_stop: None,
         }
     }
 

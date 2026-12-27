@@ -1,7 +1,7 @@
 #[cfg(unix)]
-use super::herdr_terminate::{ExpiredBound, HerdrCloseProof, PlacedRecoveryWarrant};
+pub struct ExpiredBound(pub(super) ());
 #[cfg(unix)]
-use crate::services::codex::herdr_turn::ChangedOptions;
+use crate::services::codex::hosted_turn::ChangedOptions;
 
 #[cfg(unix)]
 pub enum RetireFailure {
@@ -16,10 +16,4 @@ pub enum CloseAuthority {
     Replacement(ChangedOptions),
     #[cfg(unix)]
     Expired(ExpiredBound),
-}
-
-#[cfg(unix)]
-pub(crate) enum HerdrTermination<'a> {
-    Checked(HerdrCloseProof<'a>, CloseAuthority),
-    PlacedRecovery(PlacedRecoveryWarrant<'a>),
 }

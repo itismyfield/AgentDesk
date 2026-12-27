@@ -35,7 +35,7 @@ fn default_hosted_admission_required() -> bool {
     true
 }
 
-pub fn herdr_evidence(
+pub fn hosted_evidence(
     channel: u64,
     logical: &str,
     record: Option<&HostedRecord>,
@@ -52,7 +52,7 @@ pub fn herdr_evidence(
     }
     let hosted = session_host::thread_host::current_execution_cached(channel).endpoint();
     Ok(hosted.is_some()
-        || super::herdr_execution_listed(logical)
+        || super::hosted_execution_listed(logical)
         || matches!(marker, HostKindMarker::Known(_))
         || matches!(record, Some(HostedRecord::Known(row)) if row.state != HostedState::Retired))
 }
@@ -120,7 +120,7 @@ fn capture_from_journal(
         return None;
     }
     let events = journal()?;
-    let hosted_admission_required = herdr_evidence(channel, logical, None).ok()?;
+    let hosted_admission_required = hosted_evidence(channel, logical, None).ok()?;
     let mut pinned = None;
     for event in events {
         if event.provider != provider
@@ -234,7 +234,7 @@ pub async fn current_execution_for_adoption<S: AdoptionRuntime>(
     channel: ChannelId,
     logical: &str,
 ) -> bool {
-    match herdr_evidence(channel.get(), logical, None) {
+    match hosted_evidence(channel.get(), logical, None) {
         Ok(false) => return true,
         Err(_) => return false,
         Ok(true) => {}

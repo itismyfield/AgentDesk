@@ -19,8 +19,8 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     promote_readiness_blocked,
     owned_original: super::input_payload::owned_original,
     #[cfg(unix)]
-    attach_restarted_herdr_source: |pool, row, channel, reader| {
-        Box::pin(crate::services::discord::tui_prompt_relay::herdr_source::attach_restarted_herdr_source(
+    attach_restarted_hosted_source: |pool, row, channel, reader| {
+        Box::pin(crate::services::discord::tui_prompt_relay::hosted_source::attach_restarted_hosted_source(
             pool, row, channel, reader,
         ))
     },

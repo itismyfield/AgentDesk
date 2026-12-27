@@ -1,7 +1,7 @@
 enum_labels!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum HostKind {
-        Herdr => "herdr",
+        Retired => "herdr",
         HerdrCore => "herdr_core",
         Rex => "rex",
     }
@@ -10,13 +10,13 @@ enum_labels!(
 
 impl HostKind {
     pub fn from_persisted(value: &str) -> Option<Self> {
-        [Self::Herdr, Self::HerdrCore, Self::Rex]
+        [Self::Retired, Self::HerdrCore, Self::Rex]
             .into_iter()
             .find(|kind| kind.as_str() == value)
     }
 
     pub fn from_label(value: &str) -> Option<Self> {
-        [Self::Herdr, Self::HerdrCore, Self::Rex]
+        [Self::HerdrCore, Self::Rex]
             .into_iter()
             .find(|kind| kind.label() == value)
     }
@@ -77,6 +77,10 @@ pub enum HostKindMarker {
 }
 
 impl HostKindMarker {
+    pub fn is_retired(&self) -> bool {
+        matches!(self, Self::Known(HostKind::Retired))
+    }
+
     pub fn names_a_session_host(&self) -> bool {
         matches!(self, Self::Known(_))
     }
