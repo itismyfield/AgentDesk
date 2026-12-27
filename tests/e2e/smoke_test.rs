@@ -1076,6 +1076,11 @@ mod fake_discord {
                 for answer in ["working9379", "joined9379", "finished9379"] {
                     assert_eq!(test.count(answer), 1, "{answer}");
                 }
+                let holder = test.receipts("starts")[0]["ppid"].as_u64().unwrap();
+                let process = std::path::PathBuf::from(format!("/proc/{holder}"));
+                assert!(process.exists());
+                drop(test);
+                assert!(!process.exists(), "hc holder {holder} survived the scenario");
             },
             WAIT_CAP,
         )
