@@ -482,7 +482,11 @@ pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) 
                 &crate::services::process::tree::Owned::of(child.id()),
             );
             if recorded.is_err() {
-                relay.state.with(|state| Ok(state.retire())).await?;
+                let retire = |state: &mut super::State| {
+                    state.retire();
+                    Ok(())
+                };
+                relay.state.with(retire).await?;
             }
             let ended = relay.run_reaping(child).await;
             recorded.and(ended)

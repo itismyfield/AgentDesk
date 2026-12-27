@@ -6,8 +6,8 @@ use crate::services::discord::{ChannelId, SharedData};
 use crate::services::turn_orchestrator::restart_operation::Operation;
 
 type Key = (String, u64);
-static ACTIVE: LazyLock<Mutex<HashMap<Key, Arc<(std::time::Instant, bool)>>>> =
-    LazyLock::new(Default::default);
+type Held = (std::time::Instant, bool);
+static ACTIVE: LazyLock<Mutex<HashMap<Key, Arc<Held>>>> = LazyLock::new(Default::default);
 use super::drive::WARN_AFTER as SLOW;
 static COMPLETED: LazyLock<Mutex<HashMap<Operation, String>>> = LazyLock::new(Default::default);
 static CHANGED: LazyLock<tokio::sync::Notify> = LazyLock::new(Default::default);

@@ -23,7 +23,7 @@ pub(in crate::services::discord) async fn cmd_tuimode(
     ctx.defer().await?;
     let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };
     #[cfg(unix)]
-    let answered = {
+    {
         let id = ctx.id().to_string();
         let at = (ctx.serenity_context(), ctx.channel_id(), user);
         let wanted = mode.map(|mode| match mode {
@@ -31,13 +31,12 @@ pub(in crate::services::discord) async fn cmd_tuimode(
             TuiMode::Off => native::Mode::Stream,
         });
         native::answer(data, at, &id, wanted, say).await
-    };
+    }
     #[cfg(not(unix))]
-    let answered = {
+    {
         let _ = mode;
         say("이 기기에서는 화면 모드만 쓸 수 있어요.".into()).await
-    };
-    answered
+    }
 }
 
 #[cfg(unix)]
