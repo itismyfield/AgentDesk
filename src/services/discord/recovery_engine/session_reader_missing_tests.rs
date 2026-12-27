@@ -11,7 +11,6 @@ fn check(missing: bool, provider: ProviderKind) {
         .unwrap();
     let rig = SessionFixture::start();
     let _registry = rig.register();
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[]);
     let mut record = record(&rig);
     record.owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
     record.source_ref.runtime_root = record.owner.runtime_root.clone();

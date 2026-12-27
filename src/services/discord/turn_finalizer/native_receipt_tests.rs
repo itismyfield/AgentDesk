@@ -865,8 +865,7 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
     let rig = SessionFixture::start();
     let _registry = rig.register();
     let channel = 940_000_000_009_054;
-    super::terminal::ended_fixture(&pool, &shared, &rig, channel, "incarnation-1").await;
-    rig.core.world().sessions[0].live = true;
+    super::terminal::running_fixture(&pool, &shared, &rig, channel, "incarnation-1", None).await;
     let (f, id, owner) = effect_fixture_with_context(
         &shared,
         &root.join("runtime/lookups.json"),
@@ -934,8 +933,16 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
     }
     sessions("sessions_away", "sessions").await;
     asked_again("a failed row read is retried").await;
+    let before = rig.reads();
+    let row = super::terminal::hosted_row(&shared, &pool, channel).await;
+    let crate::db::dispatched_sessions::hosted_execution::HostedRecord::Known(record) = row.record
+    else {
+        panic!("missing running execution")
+    };
+    assert!(crate::services::session_host::registry::execution_alive(&record).await);
+    let live_probe = rig.reads() - before;
     for tick in 1..=2 {
-        assert_eq!(checked().await, (0, 1), "running tick {tick}");
+        assert_eq!(checked().await, (0, live_probe), "running tick {tick}");
     }
 
     let writer = owes_nothing(tracked_writer(channel));
@@ -943,6 +950,10 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
     rig.end();
     sessions("sessions", "sessions_away").await;
     for attempt in 1..=2 {
+        let world = rig.core.shared_world();
+        rig.core.world().before_read = Some(Box::new(move || {
+            world.lock().unwrap().miss_one = true;
+        }));
         let asked = snapshots();
         poll_within(
             async || match checked().await {
@@ -960,9 +971,9 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
         }
         poll_within(
             async || {
-                (snapshots() > asked)
+                (snapshots() > asked + 1)
                     .then_some(())
-                    .ok_or_else(|| "Hosted is not asked".to_owned())
+                    .ok_or_else(|| "missing confirmation probe".to_owned())
             },
             WAIT_CAP,
             "an unproven exit asks Hosted without its row being read again",
@@ -1401,9 +1412,7 @@ async fn native_result_settles_once_across_restart_without_a_row_pg() {
 
 use crate::services::claude_tui::hook_server::observation_ingress::tests::{Ingress, claude, uuid};
 use crate::services::discord::{self, queue_io::input_owner::admission};
-use crate::services::session_host::session_fixture_tests::{
-    KEY, NODE, PANE, SESSION, SessionFixture,
-};
+use crate::services::session_host::session_fixture_tests::{KEY, NODE, PANE, SessionFixture};
 use crate::services::tui_o::writer::host;
 use crate::services::tui_prompt_dedupe::{binding_context::PreparedIncarnation, binding_events};
 use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
@@ -1569,7 +1578,7 @@ async fn receipt_pane(
         execution_node: NODE.into(),
         endpoint_config_key: KEY.into(),
         socket_addr: rig.socket().display().to_string(),
-        named_session: SESSION.into(),
+        named_session: crate::domain::provider::naming::build_hosted_session_name(CHANNEL),
         pane_id: PANE.into(),
     });
     sqlx::query("INSERT INTO sessions(session_key,provider,status,identity_kind,discord_token_hash,channel_id,hosted_execution) VALUES ($1,'claude','idle','discord_channel',$2,$3,$4)")
@@ -1981,6 +1990,7 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     writer.stop_and_join().await.unwrap();
     let cancel = complete_independent_cancel(&shared, &base, CHANNEL + 10).await;
     assert_eq!(checks(&shared, cancel.user_msg_id), 0);
+    crate::services::tui_prompt_dedupe::release_hosted_execution(logical, execution);
     server.abort();
     pool.close().await;
     db.drop().await;

@@ -575,9 +575,39 @@ mod session_core_tests {
                 local_execution_enabled: |record| record.owner.owner_node == hosted::NODE,
                 minimum_idle_minutes: || 360,
             };
-            std::fs::write(node.marker(), core.kind().as_str()).unwrap();
+            let other = if core.kind() == HostKind::Rex {
+                HostKind::HerdrCore
+            } else {
+                HostKind::Rex
+            };
+            std::fs::write(node.marker(), other.as_str()).unwrap();
             let confirmed = confirm_idle_cleanup_key_pg(&node.pool, &node.key, 360, policy);
-            assert!(confirmed.await.is_err(), "{:?}", core.kind());
+            assert!(
+                matches!(
+                    confirmed.await,
+                    Err(session_host::idle_cleanup::CleanupHostRefusal::RowConflict)
+                ),
+                "{:?}",
+                core.kind()
+            );
+            std::fs::write(node.marker(), core.kind().as_str()).unwrap();
+            let guard = confirm_idle_cleanup_key_pg(&node.pool, &node.key, 360, policy)
+                .await
+                .unwrap();
+            let channel = ChannelId::new(CHANNEL);
+            test_turn::start(&node.shared, channel, 51, "busy").await;
+            let request = OperatorTerminate {
+                session_key: node.key.clone(),
+                execution_nonce: hosted::EXECUTION.into(),
+            }
+            .for_idle_cleanup(guard, node.pool.clone());
+            let result =
+                terminate_explicit_session_for_test(request, node.shared.clone(), &node.pool).await;
+            assert_eq!(
+                result,
+                TerminationResult::Refused("idle channel is occupied or recent".into())
+            );
+            assert!(test_turn::active(&node.shared, channel).await.is_some());
             assert_eq!((node.row().await, live(core)), (node.bound(), true));
         });
     }

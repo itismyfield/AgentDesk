@@ -42,7 +42,7 @@ impl HostedLocation {
         self.on_endpoint(endpoint) && self.named_session == endpoint.session_name
     }
 
-    pub(crate) fn on_endpoint(&self, endpoint: &ChannelEndpoint) -> bool {
+    pub fn on_endpoint(&self, endpoint: &ChannelEndpoint) -> bool {
         self.host == endpoint.host.as_str()
             && self.execution_node == endpoint.execution_node
             && self.endpoint_config_key == endpoint.key
@@ -179,13 +179,12 @@ pub(super) fn filled(values: &[&str]) -> bool {
 
 impl HostedExecution {
     pub fn on_retired_host(&self) -> bool {
-        let at = self.location.as_ref().map(|at| at.host.as_str());
-        let launch = self.launch.as_ref().map(|launch| launch.host.as_str());
         self.external().is_none()
-            && at
-                .into_iter()
-                .chain(launch)
-                .all(|host| host == RETIRED_HOST)
+            && self.persisted_host() == RETIRED_HOST
+            && self
+                .launch
+                .as_ref()
+                .is_none_or(|launch| launch.host == RETIRED_HOST)
     }
 
     pub fn bound_as(&self, current: &Self) -> bool {
@@ -225,7 +224,7 @@ impl HostedExecution {
             .as_ref()
             .map(|at| at.host.as_str())
             .or_else(|| self.launch.as_ref().map(|launch| launch.host.as_str()))
-            .unwrap_or(RETIRED_HOST)
+            .unwrap_or_default()
     }
 
     pub fn ended_on_another_host(&self, host: &str) -> bool {
