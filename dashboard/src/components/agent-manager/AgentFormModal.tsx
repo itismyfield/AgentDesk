@@ -1,7 +1,6 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
-import { useInRouterContext, useNavigate } from "react-router";
 import { X } from "lucide-react";
 import { z } from "zod";
 import { catalogLabel, useProviderCatalog } from "../../api/providers";
@@ -36,7 +35,6 @@ export default function AgentFormModal({
   form: FormData; isEdit: boolean; agentId?: string;
   saving: boolean; pending?: DetailPending; onRetry?: () => void; onSave: (values: FormData) => void | Promise<void>; onClose: () => void;
 }) {
-  const inRouter = useInRouterContext(), navigate = useNavigate();
   const { handleSubmit, reset, setValue, watch, formState: { errors, isDirty } } = useForm<AgentFormValues>({
     resolver: zodResolver(agentFormSchema), defaultValues: form, mode: "onChange",
   });
@@ -59,21 +57,10 @@ export default function AgentFormModal({
     if (isEdit && hasMaskedPromptValue(values.prompt_content) && values.prompt_content !== form.prompt_content && !confirmMaskedSave) return;
     await onSave({ ...form, ...values, cli_provider: values.cli_provider as FormData["cli_provider"] });
   });
-  const openAudit = () => {
+  const handleNavigateAudit = (proceed: () => void) => guard.confirmLeave(() => {
     onClose();
-    if (!agentId) return;
-    const target = `/agents/prompts?agent=${encodeURIComponent(agentId)}`;
-    if (inRouter) navigate(target);
-    else window.location.assign(target);
-  };
-  const handleNavigateAudit = () => {
-    if (isDirty) {
-      guard.confirmLeave(openAudit);
-      return false;
-    }
-    onClose();
-    return true;
-  };
+    proceed();
+  });
   const title = isEdit ? tr("에이전트 수정", "Edit agent") : tr("새 에이전트", "New agent");
 
   return (
