@@ -11,7 +11,7 @@ type Result = {
 export const snowflake = (id: unknown): id is string =>
   typeof id === 'string' && /^[1-9]\d{14,18}$/.test(id) && BigInt(id) < 8_000_000_000_000_000_000n
 
-export function results({ agentId, channelId, parentId }: Target, read: Read, say: (text: string) => void) {
+export function results({ agentId, channelId, parentId }: Target, read: Read, say: (text: string, fixed?: boolean) => void) {
   const base = '/api/agents/' + encodeURIComponent(agentId)
   const prefix = 'discord:' + channelId + ':'
   const waiting = new Set<string>(), ignored = new Set<string>(), spoken = new Set<string>()
@@ -61,7 +61,7 @@ export function results({ agentId, channelId, parentId }: Target, read: Read, sa
     spoken.add(primary)
     const text = (t.summary?.trim() || t.final_answer_text).slice(0, 400)
     const sentences = new Intl.Segmenter('ko', { granularity: 'sentence' }).segment(text)
-    say(Array.from(sentences, s => s.segment).slice(0, 2).join('').trim())
+    say(Array.from(sentences, s => s.segment).slice(0, 2).join('').trim(), false)
   }
 
   async function poll(failed: () => void) {
