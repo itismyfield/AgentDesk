@@ -21,16 +21,7 @@ fn hidden_summaries_group_by_label_and_status() {
                 id: summary.into(),
                 label: "Bash".into(),
                 summary: Some(summary.into()),
-                repl_summary: None,
-                skill: None,
-                detail: None,
-                claude_poll: false,
-                described: false,
-                repl_parent: None,
-                minimal: false,
-                repl_eval: None,
-                repl_error: None,
-                repl_calls: Vec::new(),
+                ..ToolMeta::default()
             },
             status,
         });
@@ -107,15 +98,8 @@ fn long_cards_shed_detail_first_without_moving_card_keys() {
                         detail: (extras && n < 13)
                             .then(|| format!("{summary} · 20줄부터 최대 80줄")),
                         summary: (n < 13).then_some(summary),
-                        repl_summary: None,
                         skill: skill.then(|| "review-pr".into()),
-                        claude_poll: false,
-                        described: false,
-                        repl_parent: None,
-                        minimal: false,
-                        repl_eval: None,
-                        repl_error: None,
-                        repl_calls: Vec::new(),
+                        ..ToolMeta::default()
                     },
                     status: '✓',
                 }
@@ -213,7 +197,7 @@ fn repl_cards_fold_only_successful_calls_proven_to_belong_to_their_one_repl() {
         ),
         (
             "repl:A a in:Bash in:Bash failed:Write",
-            "REPL  run A (Bash 2)  ✓ | Write  ✗",
+            "REPL  run A (Bash 2)  ✓ | Write  run A  ✗",
         ),
         (
             "repl:A a repl:B in:Bash",
@@ -235,7 +219,7 @@ fn repl_cards_fold_only_successful_calls_proven_to_belong_to_their_one_repl() {
     let steps = "repl:A three in:Bash in:Bash failed:Bash";
     assert_eq!(
         run(steps, Level::Detail),
-        "REPL  run A (Bash 2)  ✓ | Bash  ✗"
+        "REPL  run A (Bash 2)  ✓ | Bash  run A  ✗"
     );
     assert_eq!(run(steps, Level::Minimal), "REPL  run A (Bash 3)  ✓");
     assert_eq!(run(steps, Level::Off), "");
@@ -283,17 +267,8 @@ async fn minimal_open_and_restored_card_keep_members_hidden_when_level_changes()
     let meta = |id: &str, parent: Option<&str>| ToolMeta {
         id: id.into(),
         label: if parent.is_some() { "Bash" } else { "REPL" }.into(),
-        summary: None,
-        repl_summary: None,
-        skill: None,
-        detail: None,
-        claude_poll: false,
-        described: false,
         repl_parent: parent.map(str::to_owned),
-        minimal: false,
-        repl_eval: None,
-        repl_error: None,
-        repl_calls: Vec::new(),
+        ..ToolMeta::default()
     };
     let harness = Harness::new();
     harness.gate.acquired();
