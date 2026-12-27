@@ -2213,7 +2213,7 @@ async fn recorded_recovery_keeps_both_footer_times_when_controller_restarts_mid_
                 model: Model {
                     name: Some("Gemini"),
                     effort: Some("high"),
-                    fast: false,
+                    ..Model::default()
                 },
                 context_pct: Some(37),
                 quota: None,

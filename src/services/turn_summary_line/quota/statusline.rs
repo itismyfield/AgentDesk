@@ -24,6 +24,10 @@ impl Record {
         super::claude_effort(self.value.pointer("/effort/level")?.as_str()?)
     }
 
+    pub(super) fn ultracode_requested(&self) -> bool {
+        self.value["ultracode_requested"] == true
+    }
+
     pub(super) fn fast(&self) -> bool {
         self.value["fast_mode"].as_bool() == Some(true)
     }

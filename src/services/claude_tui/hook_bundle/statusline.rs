@@ -37,9 +37,10 @@ try:
         directory = pathlib.Path(sys.argv[1])
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         target = directory / (hashlib.sha256(session.encode()).hexdigest() + '.json')
-        atomic_json(target, {'session_id': session, 'rate_limits': value.get('rate_limits'),
-                             'model': value.get('model'), 'effort': value.get('effort'),
-                             'fast_mode': value.get('fast_mode'), 'written_at': time.time()})
+        record = {key: value.get(key) for key in ('session_id', 'rate_limits', 'model', 'effort', 'fast_mode')}
+        if sys.argv[2:] == ['ultracode']:
+            record['ultracode_requested'] = True
+        atomic_json(target, dict(record, written_at=time.time()))
         if original is not None:
             value.pop('written_at', None)
             value.pop('timestamp', None)

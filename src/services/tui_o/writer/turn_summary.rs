@@ -512,7 +512,7 @@ impl TurnSummaryRun {
         let model = Model {
             name: turn.model.as_deref(),
             effort: turn.effort.as_deref(),
-            fast: false,
+            ..Model::default()
         };
         let model = match &snapshot {
             Some(snapshot) => snapshot.model_between(turn.started.zip(ended), model),

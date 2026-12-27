@@ -443,16 +443,6 @@ pub(crate) fn claude_effort(raw: &str) -> Option<&str> {
 }
 
 impl Snapshot {
-    pub fn model(&self) -> Model<'_> {
-        self.statusline
-            .as_ref()
-            .map_or_else(Model::default, |record| Model {
-                name: record.model_id(),
-                effort: record.effort(),
-                fast: record.fast(),
-            })
-    }
-
     pub(crate) fn model_between<'a>(
         &'a self,
         turn: Option<(DateTime<Utc>, DateTime<Utc>)>,
@@ -464,10 +454,10 @@ impl Snapshot {
                 .name
                 .is_none_or(|name| record.model_id() == Some(name))
         {
-            let sampled = self.model();
-            model.name = model.name.or(sampled.name);
-            model.effort = model.effort.or(sampled.effort);
-            model.fast = sampled.fast;
+            model.name = model.name.or_else(|| record.model_id());
+            model.effort = model.effort.or_else(|| record.effort());
+            model.fast = record.fast();
+            model.ultracode_requested = record.ultracode_requested();
         }
         model
     }

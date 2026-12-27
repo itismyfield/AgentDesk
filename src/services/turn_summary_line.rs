@@ -42,6 +42,7 @@ pub struct Model<'a> {
     pub name: Option<&'a str>,
     pub effort: Option<&'a str>,
     pub fast: bool,
+    pub ultracode_requested: bool,
 }
 
 #[derive(Default)]
@@ -109,7 +110,9 @@ impl Outcome {
 pub fn render(outcome: Outcome, footer: Footer<'_>) -> String {
     let name = footer.model.name.and_then(model_name);
     let effort = footer.model.effort.and_then(effort_name);
-    let modes = [effort, footer.model.fast.then_some("fast")]
+    let ultra =
+        (footer.model.ultracode_requested && effort != Some("ultra")).then_some("ultra 설정");
+    let modes = [effort, ultra, footer.model.fast.then_some("fast")]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -203,7 +206,7 @@ pub fn assert_completed_footer(footer: &str) {
     let shape = format!(
         concat!(
             r"\A-# ⏱️ (?:[0-9]+초|[0-9]+분(?: [0-9]+초)?|[0-9]+시간 [0-9]+분)",
-            r" \((?:{0}|{1})\)(?: · (?:{2}(?: \({3}(?:, fast)?\))?|{3}, fast))?",
+            r" \((?:{0}|{1})\)(?: · (?:{2}(?: \({3}(?:, ultra 설정)?(?:, fast)?\))?|{3}, fast))?",
             r"(?: · 📦 {4})?\z"
         ),
         time, day_time, name, mode, percent
