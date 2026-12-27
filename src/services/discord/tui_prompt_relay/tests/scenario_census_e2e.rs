@@ -11,7 +11,7 @@ const SCENARIO_SUBDIR: &str = "tests/e2e/tui_relay/scenarios";
 const RUNNABLE_CLASS: &str = "fixture";
 
 const CENSUS_FIXTURE: usize = 1;
-const CENSUS_LIVE: usize = 25;
+const CENSUS_LIVE: usize = 24;
 const CENSUS_UNSUPPORTED: usize = 2;
 const CENSUS_TOTAL: usize = CENSUS_FIXTURE + CENSUS_LIVE + CENSUS_UNSUPPORTED;
 

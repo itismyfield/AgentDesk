@@ -6,7 +6,7 @@ use uuid::Uuid;
 #[cfg(unix)]
 use super::HookSessionUpsert;
 #[cfg(unix)]
-use super::hosted_execution::{HostedExecution, HostedOwner};
+use super::hosted_execution::HostedOwner;
 #[cfg(unix)]
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind, resolve_session_row_pg,
@@ -153,40 +153,6 @@ pub async fn set_for_channel_pg(
         return Err("provider resume fence execution changed".into());
     }
     decode(session_row_id, Some(payload))?.ok_or("provider resume fence was absent".into())
-}
-
-#[cfg(unix)]
-pub async fn set_for_execution_pg(
-    pool: &PgPool,
-    session_row_id: i64,
-    record: &HostedExecution,
-    selector: Option<&str>,
-) -> Result<bool, String> {
-    let raw = serde_json::to_value(record).map_err(|error| error.to_string())?;
-    let owner = &record.owner;
-    let updated = sqlx::query(
-        "UPDATE sessions
-         SET provider_resume_fence = CASE WHEN $2 = 'claude' THEN $6 ELSE provider_resume_fence END,
-             claude_session_id = NULL,
-             raw_provider_session_id = NULL, claude_session_id_recorded_at = NULL,
-             raw_provider_transcript_len_watermark = 0,
-             raw_provider_transcript_watermark_session_id = NULL,
-             raw_provider_transcript_growth_proven = FALSE
-         WHERE id = $1 AND provider = $2 AND identity_kind = 'discord_channel'
-           AND discord_token_hash = $3 AND channel_id = $4 AND hosted_execution = $5
-           AND ($7::TEXT IS NULL OR raw_provider_session_id = $7)",
-    )
-    .bind(session_row_id)
-    .bind(&owner.provider)
-    .bind(&owner.discord_token_hash)
-    .bind(&owner.channel_id)
-    .bind(raw)
-    .bind(new_payload())
-    .bind(selector)
-    .execute(pool)
-    .await
-    .map_err(|error| format!("set exact execution provider resume fence: {error}"))?;
-    Ok(updated.rows_affected() == 1)
 }
 
 #[cfg(unix)]

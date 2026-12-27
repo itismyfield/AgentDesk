@@ -411,10 +411,10 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
         ), patch.object(driver.lease, "_read_lease", return_value=None):
             result = driver.durable_probe_safety_gate(
                 base_url="http://agentdesk.test",
-                cell="claude-herdr",
+                cell="claude-hc",
                 channel_id="99",
                 runtime_root=Path(root),
-                lease_run_id="claude-herdr-fixture",
+                lease_run_id="claude-hc-fixture",
             )
         self.assertEqual(result["status"], "unevaluable", result)
         self.assertIn("E2E cell lease is not held by this probe", result["reasons"])
@@ -424,13 +424,13 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
         for channel, provider, blocked in (("100","claude",False),("99","codex",False),
                                            ("99","claude",True),(None,"claude",True)):
             row = {"channel_id":channel,"provider":provider,
-                   "session_key":driver.cell_workspace_substring("claude-herdr"),"status":"active"}
+                   "session_key":driver.cell_workspace_substring("claude-hc"),"status":"active"}
             with self.subTest(channel=channel,provider=provider), tempfile.TemporaryDirectory() as root, \
                     patch.object(driver,"_read_api_json",side_effect=[(200,{"cluster_standby":False}),(200,{"sessions":[row]})]), \
                     patch.object(driver,"_read_health_detail",return_value={"mailboxes":[mailbox]}), \
                     patch.object(driver,"_runtime_queue_violations",return_value=[]), \
                     patch.object(driver.lease,"_read_lease",return_value={"run_id":"fixture"}):
-                result = driver.durable_probe_safety_gate(base_url="http://offline.invalid",cell="claude-herdr",
+                result = driver.durable_probe_safety_gate(base_url="http://offline.invalid",cell="claude-hc",
                     channel_id="99",runtime_root=Path(root),lease_run_id="fixture")
                 self.assertEqual(result["status"],"unevaluable" if blocked else "idle",result)
 
@@ -550,7 +550,7 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
 
     @unittest.skipUnless(hasattr(signal, "setitimer"), "POSIX wall-clock timer required")
     def test_phase_deadline_reports_selected_scenario(self):
-        row = self._expired_smoke_report("claude-herdr", "--phase-deadline-s", 120)
+        row = self._expired_smoke_report("claude-hc", "--phase-deadline-s", 120)
         self.assertIn("E-50 phase exceeded", row["reason"])
         self.assertNotIn("E-35", row["reason"])
         self.assertEqual(row["id"], "E-50")

@@ -4,12 +4,12 @@ use super::{
 };
 use crate::services::session_backend::ReadOutputFailure;
 
-pub fn herdr_provider_terminal_only(token: Option<&CancelToken>) -> Option<String> {
-    use super::cancel_token_claude_interrupt::herdr_stop_settlement_available;
-    if !herdr_stop_settlement_available() {
+pub fn hosted_provider_terminal_only(token: Option<&CancelToken>) -> Option<String> {
+    use super::cancel_token_claude_interrupt::hosted_stop_settlement_available;
+    if !hosted_stop_settlement_available() {
         return None;
     }
-    Some(token?.herdr_interrupt_state()?.owner.logical_key.clone())
+    Some(token?.hosted_interrupt_state()?.owner.logical_key.clone())
 }
 
 #[allow(clippy::too_many_arguments)]

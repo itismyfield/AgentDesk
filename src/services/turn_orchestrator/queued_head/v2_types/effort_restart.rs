@@ -22,8 +22,8 @@ pub struct Cut {
     pub tmux: String,
     #[serde(default)]
     pub bind_nonce: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub herdr: Option<String>,
+    #[serde(rename = "herdr", default, skip_serializing_if = "Option::is_none")]
+    pub hosted: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -80,7 +80,7 @@ pub fn native_for(channel: u64, provider: &str) -> serde_json::Value {
     let marker = session_host::session_temp_path(&owner, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, &nonce).unwrap();
-    json!({"host":"herdr","endpoint":"mac-a","owner":owner,"root":root,"execution_nonce":nonce})
+    json!({"host":"herdr_core","endpoint":"mac-a","owner":owner,"root":root,"execution_nonce":nonce})
 }
 
 #[test]

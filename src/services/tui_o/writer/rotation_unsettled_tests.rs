@@ -17,14 +17,14 @@ fn unsettled(projection: &watch::Receiver<Option<usize>>) -> Option<usize> {
     *projection.borrow()
 }
 
-fn herdr_configured() -> crate::config::session_hosts::ForcedSessionHosts {
+fn hosted_configured() -> crate::config::session_hosts::ForcedSessionHosts {
     crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(CHANNEL, "mac-mini")])
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_cleared_source_stays_unsettled_until_retired_and_its_tail_posts_once() {
     let (harness, a_path, a) = switched_over(&row("m0", "before the clear"));
-    let _hosts = herdr_configured();
+    let _hosts = hosted_configured();
     let bindings = Arc::new(FakeBindings::new());
     let startup = BindingTarget::Source(a.clone());
     bindings.commit(bound(1, None, startup, BindingCause::Startup, None));

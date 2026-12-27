@@ -67,7 +67,7 @@ fn record(source: &SourceId) -> TransitionCleanup {
         job_id: "hrot-e2e-1".into(),
         operator: "operator".into(),
         at: Utc.timestamp_opt(2_000_000, 0).unwrap(),
-        reason: "herdr transition".into(),
+        reason: "hosted transition".into(),
         cutoff: 62,
         hop_seq: 2,
         verified: VerifiedEnd {

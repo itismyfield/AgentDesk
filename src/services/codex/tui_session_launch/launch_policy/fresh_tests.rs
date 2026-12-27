@@ -2,7 +2,7 @@ use super::*;
 use crate::services::session_host;
 
 #[test]
-fn herdr_fresh_argv_rejects_resume_without_rejecting_option_values() {
+fn hosted_fresh_argv_rejects_resume_without_rejecting_option_values() {
     let args = |parts: &[&str]| {
         parts
             .iter()
@@ -20,7 +20,7 @@ fn herdr_fresh_argv_rejects_resume_without_rejecting_option_values() {
         ),
     ] {
         assert!(
-            validate_herdr_fresh_argv(mode, resume, &argv).is_err(),
+            validate_hosted_fresh_argv(mode, resume, &argv).is_err(),
             "fresh_argv_no_resume_contract: {mode:?} {resume:?} {argv:?}"
         );
     }
@@ -39,13 +39,13 @@ fn herdr_fresh_argv_rejects_resume_without_rejecting_option_values() {
         ]),
     ] {
         assert_eq!(
-            validate_herdr_fresh_argv("fresh", None, &argv),
+            validate_hosted_fresh_argv("fresh", None, &argv),
             Ok(()),
             "fresh_argv_values_not_commands_contract"
         );
     }
     assert!(
-        validate_herdr_fresh_argv(
+        validate_hosted_fresh_argv(
             "fresh",
             None,
             &args(&["--unknown", "value", "resume", "saved-session"])
@@ -59,18 +59,18 @@ fn herdr_fresh_argv_rejects_resume_without_rejecting_option_values() {
         ..Default::default()
     };
     assert_eq!(
-        validate_herdr_fresh_argv("fresh", None, &codex_tui_option_args(&options)),
+        validate_hosted_fresh_argv("fresh", None, &codex_tui_option_args(&options)),
         Ok(())
     );
 }
 
 #[test]
-fn codex_herdr_prepare_rejects_resume_before_launch_effects() {
+fn codex_hosted_prepare_rejects_resume_before_launch_effects() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let mut prepared =
         PreparedIncarnation::prepare_at("codex", "fresh-argv", Some(1), None, false, None).unwrap();
-    let launchable = CodexHerdrLaunchable {
+    let launchable = CodexHostedLaunchable {
         codex_bin: "/must-not-execute".into(),
         resolution: crate::services::platform::BinaryResolution {
             resolved_path: Some("/must-not-execute".into()),
@@ -92,7 +92,7 @@ fn codex_herdr_prepare_rejects_resume_before_launch_effects() {
             ..Default::default()
         };
         let result =
-            prepare_codex_herdr_launch(&prepared, &launchable, &options, &overlay, root.path());
+            prepare_codex_hosted_launch(&prepared, &launchable, &options, &overlay, root.path());
         assert!(
             matches!(result, Err(error) if error.contains("fresh mode")),
             "actual_codex_prepare_refuses_resume_contract"
@@ -106,7 +106,7 @@ fn codex_herdr_prepare_rejects_resume_before_launch_effects() {
 }
 
 #[test]
-fn native_herdr_launch_does_not_promote_the_retired_tmux_canary() {
+fn native_hosted_launch_does_not_promote_the_retired_tmux_canary() {
     use crate::config::TestEnvVarGuard as Guard;
     use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
     use crate::services::tui_prompt_dedupe::binding_context::{self, PreparedIncarnation};
@@ -134,9 +134,9 @@ fn native_herdr_launch_does_not_promote_the_retired_tmux_canary() {
     let options = CodexLaunchOptions::new("").with_cwd(root.path().to_str());
     for (logical, channel) in [
         (CANARY_TMUX, CANARY_CHANNEL),
-        ("ordinary-herdr-native", CANARY_CHANNEL + 1),
+        ("ordinary-hosted-native", CANARY_CHANNEL + 1),
     ] {
-        let admitted = codex_herdr_launch_admissible().unwrap();
+        let admitted = codex_hosted_launch_admissible().unwrap();
         let prepared = PreparedIncarnation::prepare_at(
             "codex",
             logical,
@@ -147,7 +147,7 @@ fn native_herdr_launch_does_not_promote_the_retired_tmux_canary() {
         )
         .unwrap();
         let before = std::fs::read(&prepared.path).unwrap();
-        prepare_codex_herdr_launch(&prepared, &admitted, &options, &overlay, root.path()).unwrap();
+        prepare_codex_hosted_launch(&prepared, &admitted, &options, &overlay, root.path()).unwrap();
         assert_eq!(std::fs::read(&prepared.path).unwrap(), before);
         assert_eq!(
             binding_context::execution_context("codex", &prepared.context.execution_nonce).unwrap(),
