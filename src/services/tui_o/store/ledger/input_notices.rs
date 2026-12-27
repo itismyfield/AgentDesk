@@ -491,13 +491,6 @@ impl NoticeState {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-impl MigrationSnapshot {
-    pub fn contains_for_test(&self, record: &SourceRange) -> bool {
-        self.contains(record)
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
 impl NoticeState {
     pub fn apply_for_test(&mut self, entry: NoticeEntry) -> Result<Option<UnitKey>, String> {
         self.apply(entry)
