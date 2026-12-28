@@ -78,7 +78,7 @@ const REQUESTS: &str = "SELECT COUNT(*) FROM decision_requests";
 
 #[tokio::test]
 async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::query(
@@ -89,7 +89,7 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    let app = app(root.path(), pool.clone());
+    let app = app(&root, pool.clone());
     let (mine, other) = ("ab".repeat(32), "cd".repeat(32));
     let post = ("POST", "/api/decisions");
 
@@ -266,7 +266,7 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
 
 #[tokio::test]
 async fn decision_images_invalid_uploads_are_rejected_before_storage_pg() {
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::query(
@@ -277,7 +277,7 @@ async fn decision_images_invalid_uploads_are_rejected_before_storage_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    let app = app(root.path(), pool.clone());
+    let app = app(&root, pool.clone());
     let mine = "ab".repeat(32);
     let mut body = ask_body("화면 선택");
     for images in [
@@ -305,7 +305,7 @@ async fn decision_images_invalid_uploads_are_rejected_before_storage_pg() {
 
 #[tokio::test]
 async fn decision_record_only_ask_may_omit_target_and_reads_back_record_only_pg() {
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::query(
@@ -316,7 +316,7 @@ async fn decision_record_only_ask_may_omit_target_and_reads_back_record_only_pg(
     .execute(&pool)
     .await
     .unwrap();
-    let app = app(root.path(), pool.clone());
+    let app = app(&root, pool.clone());
     let mine = "ab".repeat(32);
     let post = ("POST", "/api/decisions");
     let mut body = ask_body("질문");
@@ -374,7 +374,7 @@ async fn decision_approval_satisfies_only_its_bound_campaign_wait_pg() {
         requests::{PublicationOutcome, begin_publication, load, settle_publication},
     };
 
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::query(
@@ -385,7 +385,7 @@ async fn decision_approval_satisfies_only_its_bound_campaign_wait_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    let app = app(root.path(), pool.clone());
+    let app = app(&root, pool.clone());
     let mine = "ab".repeat(32);
     let post = ("POST", "/api/decisions");
     let sha = "ab".repeat(20);
@@ -514,7 +514,7 @@ async fn decision_approval_satisfies_only_its_bound_campaign_wait_pg() {
     assert_eq!(waiting, undecided, "a decided wait needs nobody");
 
     for owner in [None, Some(0), Some(APPROVER + 2)] {
-        let app = app_owned_by(root.path(), pool.clone(), owner);
+        let app = app_owned_by(&root, pool.clone(), owner);
         assert!(
             nodes_with(&app, "wait_satisfied").await.is_empty(),
             "{owner:?}"
@@ -563,7 +563,7 @@ async fn decision_approval_satisfies_only_its_bound_campaign_wait_pg() {
 
 #[tokio::test]
 async fn campaign_decision_takes_the_blocked_node_deadline_and_expires_pg() {
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::query(
@@ -574,7 +574,7 @@ async fn campaign_decision_takes_the_blocked_node_deadline_and_expires_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    let app = app(root.path(), pool.clone());
+    let app = app(&root, pool.clone());
     let mine = "ab".repeat(32);
     let sha = "ab".repeat(20);
     let node = |id: &str| {
