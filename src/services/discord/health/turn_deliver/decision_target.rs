@@ -25,7 +25,7 @@ pub(super) fn request_of(
     text: &str,
 ) -> HumanInputRequest {
     HumanInputRequest {
-        channel_id: poise::serenity_prelude::ChannelId::new(event.channel_id()),
+        channel_id: crate::domain::ids::ChannelId::new(event.channel_id()),
         provider,
         text: text.to_string(),
         author_id: event.actor_id(),

@@ -1,7 +1,7 @@
 use crate::db::dispatched_sessions::termination::KillExecution;
 use std::sync::Arc;
 
-use serenity::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use super::{HardStopRuntimeResult, HealthRegistry, RuntimeTurnStopResult, shared_for_provider};
 use crate::domain::provider::ProviderKind;
@@ -10,7 +10,6 @@ use crate::services::discord::health::health_port::TurnStopJudgement;
 use crate::services::discord::turn_stop::{ChannelJudgement, ChannelStop, keeps_turn};
 use crate::services::discord::{self as discord, SharedData};
 use crate::services::turn_orchestrator::{FinishTurnResult, TokenFinish, fenced_execution};
-use poise::serenity_prelude as serenity;
 
 #[cfg(test)]
 pub(super) mod judged_finish_tests;

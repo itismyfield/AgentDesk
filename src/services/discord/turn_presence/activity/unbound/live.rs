@@ -2,6 +2,7 @@ use super::super::{Activity, LivePorts, Observed, Watch, lock, observed};
 use super::hold_leaf::{self, HoldLeaf};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hosted_execution_pg};
+use crate::domain::ids::ChannelId;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::pg_wakeup::{self, FALLBACK, Subscription, Topic};
 use crate::services::discord::{SharedData, runtime_store};
@@ -9,7 +10,6 @@ use crate::services::{
     session_host, tmux_common,
     tui_o::writer::binding::{BindingEvents, ChannelBindingLog},
 };
-use poise::serenity_prelude::ChannelId;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::time::Instant;

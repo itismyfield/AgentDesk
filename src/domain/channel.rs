@@ -16,6 +16,8 @@ pub struct ChannelInfo {
     pub name: String,
     pub parent_id: Option<ChannelId>,
     pub kind: ChannelKind,
+    pub private: bool,
+    pub closed: bool,
     pub thread_created: Option<DateTime<Utc>>,
 }
 
@@ -46,6 +48,8 @@ impl ChannelInfo {
             name: "fixture".into(),
             parent_id: Some(ChannelId::new(parent)),
             kind: ChannelKind::Thread,
+            private: false,
+            closed: false,
             thread_created: None,
         }
     }

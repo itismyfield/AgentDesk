@@ -395,6 +395,8 @@ agents:
                     name: name.into(),
                     parent_id: None,
                     kind: ChannelKind::Other,
+                    private: false,
+                    closed: false,
                     thread_created: None,
                 });
             };

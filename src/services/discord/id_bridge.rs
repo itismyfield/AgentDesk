@@ -38,6 +38,11 @@ pub fn channel_info(channel: &GuildChannel) -> ChannelInfo {
             ChannelType::Unknown(_) => ChannelKind::Unknown,
             _ => ChannelKind::Other,
         },
+        private: channel.kind == ChannelType::PrivateThread,
+        closed: channel
+            .thread_metadata
+            .as_ref()
+            .is_some_and(|meta| meta.archived || meta.locked),
         thread_created: channel
             .thread_metadata
             .as_ref()

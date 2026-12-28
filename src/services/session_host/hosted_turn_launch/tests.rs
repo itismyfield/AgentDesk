@@ -862,6 +862,8 @@ fn remember_destination(channel: u64, parent: Option<u64>) -> &'static str {
         name: title.into(),
         parent_id: parent.map(ChannelId::new),
         kind,
+        private: false,
+        closed: false,
         thread_created: None,
     });
     title

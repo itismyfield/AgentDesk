@@ -19,9 +19,9 @@ mod start_outcome_tests;
 
 use std::sync::Arc;
 
+use crate::domain::ids::{ChannelId, UserId};
 use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, UserId};
 
 use super::HealthRegistry;
 use super::runtime_resolve::resolve_direct_channel_shared;

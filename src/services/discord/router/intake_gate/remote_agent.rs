@@ -51,6 +51,7 @@ pub(super) async fn consumes(
         let registry =
             health::registry_for(&data.shared).ok_or("remote mailbox bot registry unavailable")?;
         let Some(reply_bot_identity) = registry
+            .bots
             .reply_bot_identity(binding.reply_bot.as_deref())
             .await?
             .filter(|&id| id != author)
