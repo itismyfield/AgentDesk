@@ -1,7 +1,4 @@
-use super::{
-    CancelToken, ReadOutputResult, ReadyForInputIdleState, ReadyForInputIdleTracker,
-    cancel_requested,
-};
+use super::{CancelToken, ReadOutputResult, cancel_requested};
 use crate::services::session_backend::ReadOutputFailure;
 
 pub fn hosted_provider_terminal_only(token: Option<&CancelToken>) -> Option<String> {
@@ -16,12 +13,9 @@ pub fn hosted_provider_terminal_only(token: Option<&CancelToken>) -> Option<Stri
 pub fn poll_output_file_until_result<
     State,
     IsAlive,
-    IsReady,
     EmitOffset,
     ProcessLine,
     HasFinal,
-    EmitSyntheticDone,
-    EmitDeferredError,
     OpenedFile,
 >(
     output_path: &str,
@@ -29,22 +23,16 @@ pub fn poll_output_file_until_result<
     cancel_token: Option<std::sync::Arc<CancelToken>>,
     state: &mut State,
     is_alive: IsAlive,
-    is_ready_for_input: IsReady,
     emit_output_offset: EmitOffset,
     process_line: ProcessLine,
     has_final: HasFinal,
-    emit_synthetic_done: EmitSyntheticDone,
-    emit_deferred_error: EmitDeferredError,
     opened_file: OpenedFile,
 ) -> Result<ReadOutputResult, ReadOutputFailure>
 where
     IsAlive: FnMut() -> bool,
-    IsReady: FnMut() -> bool,
     EmitOffset: FnMut(u64),
     ProcessLine: FnMut(&str, &mut State) -> bool,
     HasFinal: Fn(&State) -> bool,
-    EmitSyntheticDone: FnMut(&State) -> bool,
-    EmitDeferredError: FnMut(&State),
     OpenedFile: FnOnce(&std::fs::File),
 {
     poll_output_file_with_check(
@@ -54,12 +42,9 @@ where
         state,
         OutputCallbacks {
             is_alive,
-            is_ready_for_input,
             emit_output_offset,
             process_line,
             has_final,
-            emit_synthetic_done,
-            emit_deferred_error,
             opened_file,
         },
         |path, offset| {
@@ -74,43 +59,27 @@ pub(super) fn default_read_check(_: &str, _: u64) -> std::io::Result<()> {
     Ok(())
 }
 
-pub(super) struct OutputCallbacks<Alive, Ready, Offset, Line, Final, Done, Error, Opened> {
+pub(super) struct OutputCallbacks<Alive, Offset, Line, Final, Opened> {
     pub(super) is_alive: Alive,
-    pub(super) is_ready_for_input: Ready,
     pub(super) emit_output_offset: Offset,
     pub(super) process_line: Line,
     pub(super) has_final: Final,
-    pub(super) emit_synthetic_done: Done,
-    pub(super) emit_deferred_error: Error,
     pub(super) opened_file: Opened,
 }
 
-pub(super) fn poll_output_file_with_check<
-    State,
-    Alive,
-    Ready,
-    Offset,
-    Line,
-    Final,
-    Done,
-    Error,
-    Opened,
->(
+pub(super) fn poll_output_file_with_check<State, Alive, Offset, Line, Final, Opened>(
     output_path: &str,
     start_offset: u64,
     cancel_token: Option<std::sync::Arc<CancelToken>>,
     state: &mut State,
-    callbacks: OutputCallbacks<Alive, Ready, Offset, Line, Final, Done, Error, Opened>,
+    callbacks: OutputCallbacks<Alive, Offset, Line, Final, Opened>,
     mut before_read: impl FnMut(&str, u64) -> std::io::Result<()>,
 ) -> Result<ReadOutputResult, ReadOutputFailure>
 where
     Alive: FnMut() -> bool,
-    Ready: FnMut() -> bool,
     Offset: FnMut(u64),
     Line: FnMut(&str, &mut State) -> bool,
     Final: Fn(&State) -> bool,
-    Done: FnMut(&State) -> bool,
-    Error: FnMut(&State),
     Opened: FnOnce(&std::fs::File),
 {
     use std::io::{Read, Seek, SeekFrom};
@@ -118,12 +87,9 @@ where
 
     let OutputCallbacks {
         mut is_alive,
-        mut is_ready_for_input,
         mut emit_output_offset,
         mut process_line,
         has_final,
-        mut emit_synthetic_done,
-        mut emit_deferred_error,
         opened_file,
     } = callbacks;
 
@@ -183,7 +149,6 @@ where
     let mut partial_line = Vec::new();
     let mut buf = [0u8; 8192];
     let mut no_data_count: u32 = 0;
-    let mut ready_for_input_tracker = ReadyForInputIdleTracker::default();
 
     loop {
         if cancel_requested(cancel_token.as_deref()) {
@@ -214,40 +179,14 @@ where
                     ));
                 }
                 no_data_count += 1;
-                if no_data_count % 25 == 0 {
-                    let alive = is_alive();
-                    let file_len = file
+                if no_data_count % 25 == 0 && !is_alive() {
+                    let grew = file
                         .metadata()
-                        .map(|meta| meta.len())
-                        .unwrap_or(current_offset);
-                    if !alive {
-                        if file_len > current_offset {
-                            continue;
-                        }
-                        break;
+                        .is_ok_and(|meta| meta.len() > current_offset);
+                    if grew {
+                        continue;
                     }
-
-                    let has_new_bytes = file_len > current_offset;
-                    let output_ever_grew = current_offset > start_offset;
-                    if !has_new_bytes
-                        && ready_for_input_tracker.observe_idle_state(
-                            output_ever_grew,
-                            is_ready_for_input(),
-                            true,
-                            Instant::now(),
-                        ) == ReadyForInputIdleState::PostWorkIdleTimeout
-                    {
-                        if !emit_synthetic_done(state) {
-                            return Ok(ReadOutputResult::Cancelled {
-                                offset: committed_offset,
-                            });
-                        }
-                        return Ok(ReadOutputResult::Completed {
-                            offset: committed_offset,
-                        });
-                    } else if has_new_bytes {
-                        ready_for_input_tracker.record_output();
-                    }
+                    break;
                 }
 
                 let read_interval = if no_data_count < 5 {
@@ -261,7 +200,6 @@ where
             }
             Ok(n) => {
                 no_data_count = 0;
-                ready_for_input_tracker.record_output();
                 current_offset += n as u64;
                 partial_line.extend_from_slice(&buf[..n]);
                 if let Some(pos) = partial_line.iter().rposition(|byte| *byte == b'\n') {
@@ -294,7 +232,6 @@ where
         }
     }
 
-    emit_deferred_error(state);
     Ok(ReadOutputResult::SessionDied {
         offset: committed_offset,
     })
