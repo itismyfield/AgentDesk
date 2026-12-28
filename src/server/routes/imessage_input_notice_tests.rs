@@ -337,8 +337,9 @@ async fn announce_audit_records_verified_actor_once_pg() {
     use crate::domain::outbound::key::ManualOutboundDeliveryId;
     use crate::services::discord::command_audit::CommandActor;
     use crate::services::discord::outbound::send_gate::{
-        ManualOutboundOptions, send_message_with_backends_and_delivery_options,
+        ManualOutboundOptions, send_manual_message,
     };
+    use crate::services::message_outbox::source_registry::SendCallerClass;
 
     const CHANNEL: u64 = 7_811_346;
     const TOKEN: &str = "announce-audit-fixture-bearer";
@@ -445,25 +446,22 @@ async fn announce_audit_records_verified_actor_once_pg() {
         semantic_event_id: "duplicate",
     };
     let send = |actor| {
-        send_message_with_backends_and_delivery_options(
+        send_manual_message(
             f.registry.as_ref(),
             Some(&f.pool),
-            &target,
-            MESSAGE,
-            "imessage-sender",
-            "announce",
-            None,
-            Some(delivery_id),
+            (&target, MESSAGE, "imessage-sender", "announce"),
+            (None, Some(delivery_id)),
             ManualOutboundOptions {
                 command_audit_actor: Some(actor),
                 ..Default::default()
             },
+            SendCallerClass::LoopbackInternal,
         )
     };
-    let (status, posted) = send(CommandActor::Loopback).await;
+    let (status, posted) = send(CommandActor::Loopback).await.reply();
     assert_eq!(status, "200 OK", "{posted}");
     let posted: Value = serde_json::from_str(&posted).unwrap();
-    let (status, duplicate) = send(CommandActor::ServerAdmin).await;
+    let (status, duplicate) = send(CommandActor::ServerAdmin).await.reply();
     assert_eq!(status, "200 OK", "{duplicate}");
     let duplicate: Value = serde_json::from_str(&duplicate).unwrap();
     assert_eq!(duplicate["delivery"], "duplicate");

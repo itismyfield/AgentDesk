@@ -576,6 +576,16 @@ pub fn boot() -> Option<&'static BootChannels> {
     BOOT.get()
 }
 
+pub fn with_boot_channels<R>(evaluate: impl FnOnce(Option<&BootChannels>) -> R) -> R {
+    fn actual<R>(evaluate: impl FnOnce(Option<&BootChannels>) -> R) -> R {
+        evaluate(boot())
+    }
+    let access = actual;
+    #[cfg(any(test, feature = "test-support"))]
+    let access = |evaluate| super::cutover::test_override::with_channels_override(evaluate, access);
+    access(evaluate)
+}
+
 pub(crate) fn owns_output(
     channels: &BTreeSet<u64>,
     channel: u64,

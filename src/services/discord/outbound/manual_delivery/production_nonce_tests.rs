@@ -8,10 +8,8 @@ use axum::routing::any;
 use axum::{Json, Router};
 use serde_json::Value;
 
-use super::{
-    DiscordOutboundClient, DispatchMessagePostErrorKind, ManualOutboundDeliveryId,
-    send_resolved_manual_message,
-};
+use super::resolved::origin_tests::send_resolved_manual_message;
+use super::{DiscordOutboundClient, DispatchMessagePostErrorKind, ManualOutboundDeliveryId};
 use crate::services::discord::outbound::send_gate::production_manual_outbound_client;
 use crate::services::discord::outbound::send_gate::wire_support::{
     CHANNEL_ID, discord_message_json,
@@ -349,7 +347,8 @@ async fn oversize_routine_incident_attachment_and_chunked_delivery_carry_durable
                 ),
                 WAIT_CAP,
             )
-            .await;
+            .await
+            .reply();
             assert_eq!(status, "200 OK", "{body}");
             let body: Value = serde_json::from_str(&body).unwrap();
             assert_eq!(body["delivery"], delivery);

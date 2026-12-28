@@ -11,7 +11,9 @@ function fixture(t: TestContext) {
   const phrases: string[] = []
   let stops = 0
   const clip = (text: string) => ({ text, pcm16: Buffer.alloc(1280, 7) })
-  const player = voicePlayer({ play(frame) { played.push(frame); return true }, stopPlayback() { stops++ }, leave() {} }, text => { phrases.push(text); return clip(text).pcm16 })
+  const heard: string[] = []
+  const call = { play(frame: VoiceFrame) { played.push(frame); return true }, stopPlayback() { stops++ }, leave() {} }
+  const player = { ...voicePlayer(call, text => { phrases.push(text); return clip(text).pcm16 }, 1500, text => heard.push(text)), history: () => heard.join(' ') }
   player.observe({ type: 'joined', generation: 1 })
   const observe = (type: 'speechStart' | 'speechEnd') => player.observe({ type, generation: 1, userId: 'one' })
   const progress = (acceptedBytes: number) => player.observe({ type: 'playbackProgress', generation: 1, userId: 'one', acceptedBytes })
@@ -73,12 +75,12 @@ test('speech pauses at accepted PCM offset; cough resumes; genuine speech drops 
   const speech = f.observe('speechStart')!
   assert.equal(f.stops(), 1)
   const newer = f.observe('speechStart')!
-  f.player.speechDecision(1, 'one', speech, 'backchannel')
+  f.player.speechDecision(1, speech, 'backchannel')
   assert.equal(f.played.length, 3)
-  f.player.speechDecision(1, 'one', newer, 'cough')
+  f.player.speechDecision(1, newer, 'cough')
   assert.equal(f.played.at(-1)!.pcm16.length, 640)
   const genuine = f.observe('speechStart')!
-  f.player.speechDecision(1, 'one', genuine, 'continued')
+  f.player.speechDecision(1, genuine, 'continued')
   f.answer(id, '늦은 문장')
   assert.equal(f.played.length, 4)
   assert.equal(f.player.history(), '첫 문장')
@@ -124,7 +126,7 @@ test('possible playback echo is only marked while a matching clip is active or p
   assert.equal(f.player.echoCandidate('새 요청을 적어줘'), false)
   const speech = f.observe('speechStart')!
   assert.equal(f.player.echoCandidate('지금 상태를 차근차근 확인해볼게'), true)
-  f.player.speechDecision(1, 'one', speech, 'continued')
+  f.player.speechDecision(1, speech, 'continued')
   assert.equal(f.player.echoCandidate('지금 상태를 차근차근 확인해볼게'), false)
 })
 
@@ -143,7 +145,7 @@ test('streamed text is acknowledged only after all audio and the final marker ar
   next({ text: '중단', pcm16: Buffer.alloc(ttsFrameBytes), stream: 'chunk' })
   f.progress(120)
   const id = f.observe('speechStart')!
-  f.player.speechDecision(1, 'one', id, 'continued')
+  f.player.speechDecision(1, id, 'continued')
   const count = f.played.length
   next({ text: '중단', pcm16: Buffer.alloc(ttsFrameBytes), stream: 'chunk' })
   next({ text: '중단', pcm16: Buffer.alloc(0), stream: 'end' })
@@ -192,10 +194,9 @@ test('a sentence waiting for its next chunk stays current and releases the call 
     f.player.stream(1, 'one')(chunk)
     f.finish()
     const before = f.stops()
-    cut()
+    const id = cut() ?? f.observe('speechStart')!
     assert.ok(f.stops() > before)
-    const id = f.observe('speechStart')!
-    f.player.speechDecision(1, 'one', id, 'continued')
+    f.player.speechDecision(1, id, 'continued')
     assert.equal(f.player.playing(), '')
   }
 })

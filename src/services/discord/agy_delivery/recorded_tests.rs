@@ -1,7 +1,7 @@
 use super::Plan;
 use crate::services::agy_acp::relay::{
     Prefix, Record,
-    launch::recorded_fixture::{Observation, TestRelay},
+    launch::recorded_fixture::{Observation, TestRelay, snapshot},
     output,
 };
 use crate::services::tui_o::ownership::OwnershipGate;
@@ -38,6 +38,27 @@ async fn inline_media_model_refusal_leaves_a_resumable_fresh_session() {
 #[tokio::test]
 async fn first_turn_error_step_names_the_limit_and_its_kst_reset() {
     recorded_budget("quota").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn restarted_delivery_names_this_turns_limit_and_its_kst_reset() {
+    recorded_budget("quota-restart").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn restarted_delivery_omits_the_previous_turns_limit() {
+    recorded_budget("quota-stale").await;
+}
+
+fn limit_notice(relay: &TestRelay) -> String {
+    let prompt = snapshot(relay, relay.key);
+    let reset = prompt.terminal_at.unwrap() + chrono::Duration::seconds(523_000);
+    reset
+        .with_timezone(&chrono_tz::Asia::Seoul)
+        .format("재설정 시각은 %Y-%m-%d %H:%M:%S KST입니다.")
+        .to_string()
 }
 
 async fn recorded_budget(mode: &str) {
@@ -88,7 +109,7 @@ for line in sys.stdin:
         if session.endswith("7") or mode == "repeat":
             print(json.dumps(dict(**response, error=dict(code=-32000, message="request inline media budget exceeded"))))
             continue
-        if mode.startswith("quota"):
+        if mode.startswith("quota") and not (folder / (session + ".db")).exists():
             with sqlite3.connect(folder / (session + ".db")) as db:
                 db.execute("CREATE TABLE steps (idx INTEGER, step_type INTEGER, step_payload BLOB)")
                 db.execute("INSERT INTO steps VALUES (0, 17, ?)",
@@ -128,7 +149,7 @@ for line in sys.stdin:
     let gate = OwnershipGate::default();
     let progressed = matches!(mode, "output" | "tool" | "usage" | "reached");
     let mut request = relay.request(None);
-    let quota = matches!(mode, "quota" | "quota-tool");
+    let quota = mode.starts_with("quota");
     request.resume = (!quota && mode != "safety").then_some("7c9e6679-7425-40de-944b-e07fc1f90ae7");
     if mode == "config" {
         use crate::services::agy_acp::relay::launch::{PromptFailure, prompt_recorded};
@@ -156,6 +177,25 @@ for line in sys.stdin:
         assert_eq!(seen.terminal.as_deref(), Some("answer"));
         return;
     }
+    if matches!(mode, "quota-restart" | "quota-stale") {
+        use crate::services::discord::agy_delivery::recovery_tests::restarted_footer;
+        let mut seen = Observation::default();
+        let limited = restarted_footer(root.path(), &relay.launch, request, &mut seen).await;
+        let notice = limit_notice(&relay);
+        assert!(limited.contains(&notice), "{notice}: {limited}");
+        if mode == "quota-restart" {
+            return;
+        }
+        relay.reattach();
+        relay.key.id = NonZeroU64::new(20).unwrap();
+        relay.key.nonce = Uuid::new_v4();
+        let saved = seen.bound.clone();
+        let mut next = relay.request(None);
+        next.resume = saved.as_deref();
+        let clean = restarted_footer(root.path(), &relay.launch, next, &mut seen).await;
+        assert!(!clean.contains("오류"), "{clean}");
+        return;
+    }
     let dir = relay.launch.dir();
     let header = relay.launch.header();
     crate::services::discord::agy_delivery::recovery_tests::check_recovered_delivery(
@@ -173,14 +213,7 @@ for line in sys.stdin:
         let footer = Plan::restore(&states[0]).unwrap().footer.payload;
         assert!(footer.starts_with("-# ⚠️ 오류"), "{footer}");
         let notice = if quota {
-            let prompt = output::recorded_prompt(dir, header, relay.key)
-                .unwrap()
-                .unwrap();
-            let reset = prompt.terminal_at.unwrap() + chrono::Duration::seconds(523_000);
-            reset
-                .with_timezone(&chrono_tz::Asia::Seoul)
-                .format("재설정 시각은 %Y-%m-%d %H:%M:%S KST입니다.")
-                .to_string()
+            limit_notice(&relay)
         } else {
             "\nAntigravity 안전 검토로 응답이 차단되었어요. 요청 내용을 검토한 뒤 다시 보내 주세요."
                 .to_owned()

@@ -1,20 +1,9 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { DispatchedSession } from "../../types";
 import { SessionInfoCard, inferSessionContextLimit } from "./SessionInfoCard";
-
-vi.mock("./SessionPanelModel", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./SessionPanelModel")>()),
-  fetchSessionOutput: vi.fn().mockResolvedValue({
-    recent_output: "ready",
-    backend: "tmux",
-    available: true,
-    output_format: "plain",
-    captured_at_ms: 1_700_000_000_000,
-  }),
-}));
 
 let container: HTMLDivElement;
 let root: Root;

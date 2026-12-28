@@ -90,10 +90,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 post(dispatched_sessions::resume_previous_session),
             )
             .route(
-                "/sessions/{id}/output",
-                get(dispatched_sessions::session_output),
-            )
-            .route(
                 "/channels/{id}/queued-inputs",
                 get(queued_inputs_api::list_queued_inputs),
             )

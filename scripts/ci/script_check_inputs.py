@@ -66,15 +66,8 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
     "Dependency crate test-only cfg ratchet": (
         "scripts/check_crate_cfg_test.py",
         "scripts/crate_cfg_test_baseline.txt",
-        "scripts/production_cfg_baseline.json",
         "scripts/crate_split/cfg_test_attach.tsv",
         "crates/**",
-        *RUST_SCAN_INPUTS,
-    ),
-    "Production-only Rust cfg ratchet (#9106)": (
-        "scripts/check_cfg_not_test_ratchet.py",
-        "scripts/cfg_not_test_baseline.json",
-        "scripts/ci/rust_include_reads.py",
         *RUST_SCAN_INPUTS,
     ),
     "Config snapshot disk-reader zero guard": (

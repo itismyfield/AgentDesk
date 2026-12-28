@@ -16,6 +16,10 @@ In Claude, run `/bind-agentdesk [channel]`. In Codex, run `$bind-agentdesk [chan
 
 AgentDesk leaves the original window alone, whether it is a regular terminal or hosted. Thread messages wait in order until the provider exits. Using `/exit` is enough. Keep the conversation closed in other windows while AgentDesk runs it. A request to disconnect during a reply survives a server restart. The thread receives a final notice after delivery settles, including the number of undeliverable pieces. The window remains usable. Use a new thread for a later connection.
 
+While the original window is open, answer its permission prompts and questions in that window. Messages sent to the thread still wait in order, but `!stop` in the thread does not reach that window. After you close it and AgentDesk continues the conversation, `!stop` in the thread stops work that is waiting on a prompt.
+
+If you use `/resume` inside a window to open another channel's conversation, both channels follow it. Continue that conversation in the channel it came from instead.
+
 ## TL;DR
 
 ```text
