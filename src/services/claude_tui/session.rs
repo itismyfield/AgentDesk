@@ -270,6 +270,7 @@ impl ClaudeTuiLaunchConfig {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn prepare_claude_tui_launch(
     config: &ClaudeTuiLaunchConfig,
 ) -> Result<ClaudeTuiSessionFiles, String> {

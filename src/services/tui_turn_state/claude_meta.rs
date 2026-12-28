@@ -10,6 +10,7 @@ pub(super) fn observe(path: &Path) -> TuiTurnState {
     observe_tail(path, false)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn observe_running(path: &Path) -> TuiTurnState {
     observe_tail(path, true)
 }

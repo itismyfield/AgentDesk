@@ -8,6 +8,7 @@ pub mod source_io;
 #[cfg(test)]
 mod startup_update_tests;
 pub mod tui_session_launch;
+#[cfg(any(test, feature = "test-support"))]
 use tui_session_launch::launch_policy::codex_tui_option_args;
 #[cfg(unix)]
 pub use tui_session_launch::validate_hosted_fresh_argv;
@@ -117,6 +118,7 @@ impl CodexLaunchOptions {
         self
     }
 
+    #[cfg(test)]
     pub fn with_add_dirs(mut self, values: &[&str]) -> Self {
         self.add_dirs = values
             .iter()
@@ -280,6 +282,7 @@ fn append_codex_sandbox_args(args: &mut Vec<String>, readonly_mode: bool) {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn build_codex_tui_args(options: &CodexLaunchOptions) -> Vec<String> {
     let mut args = codex_tui_option_args(options);
     args.extend(["--".to_string(), options.prompt.to_string()]);

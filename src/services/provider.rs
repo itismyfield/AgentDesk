@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 pub mod cancel_token_claude_interrupt;
 pub mod cancel_token_cleanup;
+#[cfg(any(test, feature = "test-support"))]
 mod cancel_watchdog;
 pub(crate) mod channel_rules;
 pub mod hosted_before_start;
@@ -160,6 +161,7 @@ impl CancelToken {
         *child = Some(captured);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn child_pid_value(&self) -> Option<u32> {
         self.child_pid
             .lock()
@@ -171,6 +173,7 @@ impl CancelToken {
         self.child_pid.lock().ok().and_then(|guard| guard.clone())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn try_reap_child(
         &self,
         child: &mut std::process::Child,
@@ -239,6 +242,7 @@ impl CancelToken {
         });
     }
 
+    #[cfg(test)]
     pub(crate) fn clear_child_pid(&self) {
         *self.child_pid.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }

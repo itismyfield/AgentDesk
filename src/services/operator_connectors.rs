@@ -118,6 +118,7 @@ pub fn optional_connector_statuses() -> Vec<OptionalConnectorStatus> {
     ]
 }
 
+#[cfg(test)]
 pub fn optional_connector_status_by_id(id: &str) -> Option<OptionalConnectorStatus> {
     optional_connector_statuses().into_iter().find(|status| {
         status.id == id

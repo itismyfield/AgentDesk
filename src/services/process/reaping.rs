@@ -191,6 +191,7 @@ impl DerefMut for ReapingChild {
 }
 
 impl ReapingChild {
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn track_reap(
         &mut self,
         wait: Option<impl Fn(&mut Child) -> io::Result<Option<ExitStatus>> + Send + Sync + 'static>,
