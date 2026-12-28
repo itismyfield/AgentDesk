@@ -34,6 +34,7 @@ struct ChildEntry {
     record_stamp: Option<RecordStamp>,
     boot_discovered: bool,
     awaiting_first_wake: bool,
+    ended: Option<RetirementTicket>,
     policy_alarm: Option<(tokio::time::Instant, bool)>,
     surface: Option<VerifiedSurface>,
     life: lifecycle::Lifecycle,

@@ -1,5 +1,3 @@
-use std::sync::PoisonError;
-
 use super::super::BootChannels;
 use super::{ChildEntries, ChildEntry};
 use crate::services::tui_o::store::OStore;
@@ -64,7 +62,7 @@ impl ChildEntries {
                 Lifecycle::default()
             }
         };
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut entries = self.lock();
         if let Some(entry) = entries.get_mut(&channel) {
             entry.awaiting_first_wake = life.phase == Phase::Retired;
             entry.life = life;
@@ -102,6 +100,11 @@ impl BootChannels {
             .unwrap_or(false)
     }
 
+    pub fn child_retired(&self, channel: u64) -> bool {
+        self.with_life(channel, |life| life.phase == Phase::Retired)
+            .unwrap_or(false)
+    }
+
     pub fn retire_released(&self, channel: u64) {
         self.with_life(channel, |life| life.phase = Phase::Retired);
     }
@@ -116,27 +119,34 @@ impl BootChannels {
         self.with_entry(channel, |entry| entry.retirement_ticket(channel))?
     }
 
+    pub fn pending_child_end(&self, channel: u64) -> Option<impl FnOnce() + use<>> {
+        let ticket = self.child_retirement_ticket(channel)?;
+        let children = self.children.clone();
+        Some(move || {
+            if let Some(entry) = children.lock().get_mut(&channel)
+                && entry.retirement_ticket(channel) == Some(ticket)
+            {
+                entry.ended = Some(ticket);
+            }
+        })
+    }
+
     pub(crate) fn unused_child_tickets(&self) -> Vec<RetirementTicket> {
         self.children
-            .entries
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .filter(|(_, entry)| entry.life.epoch == 0)
-            .filter_map(|(&channel, entry)| entry.retirement_ticket(channel))
+            .filter_map(|(&channel, entry)| {
+                let ticket = entry.retirement_ticket(channel)?;
+                (ticket.epoch == 0 || entry.ended == Some(ticket)).then_some(ticket)
+            })
             .collect()
     }
 
     pub(crate) fn begin_child_retirement(&self, ticket: &RetirementTicket) -> bool {
-        let pinned = Lifecycle {
-            phase: Phase::Active,
-            generation: ticket.generation,
-            epoch: ticket.epoch,
-        };
-        self.with_life(ticket.channel, |life| {
-            let exact = *life == pinned;
+        self.with_entry(ticket.channel, |entry| {
+            let exact = entry.retirement_ticket(ticket.channel).as_ref() == Some(ticket);
             if exact {
-                life.phase = Phase::Moving;
+                entry.life.phase = Phase::Moving;
             }
             exact
         })
