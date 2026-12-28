@@ -764,10 +764,20 @@ pub(super) async fn busy(conn: &mut PgConnection, project: &str) -> Result<Vec<U
 
 #[derive(sqlx::FromRow)]
 pub struct ThreadSession {
-    pub cwd: String,
+    pub cwd: Option<String>,
+    pub node_id: String,
     pub model: Option<String>,
     pub effort: Option<String>,
     scoped: bool,
+}
+
+impl ThreadSession {
+    pub fn launch_settings(
+        &self,
+        (model, effort): (Option<String>, Option<String>),
+    ) -> (Option<String>, Option<String>) {
+        (self.model.clone().or(model), self.effort.clone().or(effort))
+    }
 }
 
 pub async fn thread_session(
@@ -776,11 +786,17 @@ pub async fn thread_session(
     (agent, provider): (&str, &str),
 ) -> anyhow::Result<Option<ThreadSession>> {
     let mut rows = sqlx::query_as::<_, ThreadSession>(
-        "SELECT evidence->>'cwd' AS cwd, executor->>'model' AS model, executor->>'effort' AS effort,
+        "SELECT node_id, evidence->>'cwd' AS cwd, executor->>'model' AS model, executor->>'effort' AS effort,
             evidence->>'parent' = $2 AND executor->>'provider' = $3 AND executor->>'agent' = $4 AS scoped
-         FROM stage_runs WHERE state <> 'settled' AND evidence->>'thread_id' = $1 AND evidence ? 'cwd' LIMIT 2",
+         FROM stage_runs WHERE state <> 'settled' AND evidence->>'thread_id' = $1
+           AND (evidence ? 'cwd' OR evidence ? 'parent') LIMIT 2",
     ).bind(thread.to_string()).bind(parent.to_string()).bind(provider).bind(agent).fetch_all(pool).await?;
-    let valid = |r: &ThreadSession| r.scoped && std::path::Path::new(&r.cwd).is_dir();
+    let valid = |r: &ThreadSession| {
+        r.scoped
+            && r.cwd
+                .as_deref()
+                .is_none_or(|cwd| std::path::Path::new(cwd).is_dir())
+    };
     let scoped = rows.len() <= 1 && rows.iter().all(valid);
     anyhow::ensure!(scoped, "invalid stage thread");
     Ok(rows.pop())
@@ -1137,7 +1153,9 @@ pub async fn consume(
         if run.state == State::Reserved {
             run.state = State::Consumed;
             run.evidence[TOKEN] = json!(hex::encode(rand::random::<[u8; 32]>()));
-            run.deadline_at = minutes.map(|minutes| now + Duration::minutes(minutes));
+            if run.node_id.is_none() || run.agent().is_none() {
+                run.deadline_at = minutes.map(|minutes| now + Duration::minutes(minutes));
+            }
         }
         run.node_id = Some(node.to_owned());
         run.check_after = None;
