@@ -27,13 +27,18 @@ impl LedgerState {
                         + origin.execution_nonce.len()
                 });
                 size_of_val(piece.as_ref())
+                    + if std::sync::Arc::strong_count(&piece.details) == 1 {
+                        size_of_val(piece.details.as_ref())
+                    } else {
+                        0
+                    }
                     + piece.unit_key.native_key.len()
                     + piece.nonce.as_ref().map_or(0, String::len)
                     + piece.payload.len()
                     + outcome
                     + notice
             }),
-            latest: map_bytes(self.latest.iter(), |((key, _), _)| key.native_key.len()),
+            latest: self.latest.serials.len() * size_of::<u64>(),
             excluded: self.excluded.estimated_bytes(),
             gc: map_bytes(self.gc.iter(), |(source, spans)| {
                 source_heap_bytes(source) + spans.len() * size_of::<(u64, u64)>()
