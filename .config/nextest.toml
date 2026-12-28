@@ -42,7 +42,7 @@ test-group = "serial-pg-a"
 priority = 1
 
 [[profile.ci.overrides]]
-# Keep PG and unclassified tests serial. Exempt audited pure modules and read-only source checks.
+# Keep PG and unclassified tests serial.
 # PG tests (_pg) leave the group only in modules measured safe at --test-threads 4 (#8464: 3 runs,
 # each test its own uuid-named database). Still serial: services::discord::router (fails only in
 # parallel), runtime_bootstrap + dl_turn_finalizer_unix_test_host, commands, tui_prompt_relay,
@@ -62,15 +62,15 @@ priority = 1
 [[profile.ci.overrides]]
 filter = '''
 not test(/_pg$/) & not (
-    (binary_id(=adk-base) & (
-        test(/^domain::(conversation|dispatch_summary|fix_safety|lifecycle|memory)::/)
-    )) |
+    (binary_id(=adk-base) & test(/^domain::(conversation|dispatch_summary|fix_safety|lifecycle|memory)::/)) |
     (binary_id(=adk-runtime) & (
-        test(/^domain::(bot_role|intake_identity|provider_auth_profile|session_identity|tool_text)::/) |
-        test(/^utils::(dag|github_links)::/) |
-        test(/^services::task_completion_v1::/) |
+        test(/^(domain|eventbus|receipt|utils::(dag|github_links|input_validation|redact|secret_file)|services::(task_completion_v1|tui_input::(human_frame_tests|writer_lease)|tui_prompt_control|tui_turn_state))::/) |
+        test(/^services::(claude::hosted_turn::provider_terminal_tests|codex_tui::(busy_inject|rollout_tail)|tui_o::(alarm|shadow|writer::tests::tool_card_replay))::/) |
         test(=config::config_path::tests::config_file_paths_are_built_only_by_the_resolver)
-    ))
+    )) |
+    (binary_id(=adk-engine) & test(/^services::(agents|dispatched_sessions::hook|turn_cancel_queue_guard|turn_orchestrator::queued_head::v2::(readiness_hold|source_admission))::/)) |
+    (binary_id(=adk-discord) & test(/^services::discord::(a2ui|formatting|turn_admission|krx_tui_o_test_host::ledger_input_notices)::/)) |
+    (binary_id(=agentdesk) & test(/^services::discord::agent_handoff::/))
 )
 '''
 test-group = "serial-other"
