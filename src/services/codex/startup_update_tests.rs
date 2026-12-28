@@ -27,7 +27,7 @@ fn registered(cwd: &std::path::Path) -> crate::config_live_reload::TestLiveGuard
 
 #[test]
 fn managed_project_trust_is_exact_and_tui_only() {
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     for tree in ["workspaces", "worktrees"] {
         let name = if cfg!(unix) {
             "project.with.dot \u{7f} '한글'"
