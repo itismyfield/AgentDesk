@@ -3,7 +3,7 @@ mod screen;
 use screen::{CUT, ENDED, Log, STALLED, Step, UNREAD, is_command, squash};
 pub use screen::{Screen, ScreenHost};
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::{pending, poll_fn};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -36,7 +36,7 @@ use crate::services::agy_acp::{
 };
 use crate::services::provider::{CancelSource, CancelToken, cancel_requested};
 use crate::services::session_host::model::{
-    BlockedKind, HostStatusObservation, Osc7501State, agy_question,
+    BlockedKind, HostStatusObservation, InterruptOutcome, Osc7501State, agy_question,
 };
 use crate::services::tui_o::ownership::{GatewayObservation, OwnershipGate};
 use crate::services::tui_o::store::agy_delivery::TurnKey;
@@ -471,35 +471,24 @@ struct ScreenTurn {
     answered: bool,
     over: bool,
     last: u64,
-    pending: VecDeque<(u64, String, bool)>,
-    skipped: Vec<u64>,
-    consumed: Vec<u64>,
+    inputs: Vec<(u64, String)>,
+    stopping: Option<ScreenStop>,
     tools: VecDeque<String>,
     notices: VecDeque<(usize, usize, String)>,
     shown: Option<String>,
 }
 
 impl ScreenTurn {
-    fn consume(&mut self, content: &str) -> bool {
+    fn consume(&self, content: &str, steered: &mut BTreeSet<u64>) -> bool {
         let Some((body, _)) = content
             .split_once("<USER_REQUEST>")
             .and_then(|(_, rest)| rest.rsplit_once("</USER_REQUEST>"))
         else {
             return false;
         };
-        while let Some((id, wanted, confirmed)) = self.pending.front() {
-            if body.trim() == wanted.trim() {
-                self.consumed.push(*id);
-                self.pending.pop_front();
-                return true;
-            }
-            if *confirmed {
-                break;
-            }
-            self.skipped.push(*id);
-            self.pending.pop_front();
-        }
-        false
+        self.inputs.iter().any(|(id, wanted)| {
+            body.split_whitespace().eq(wanted.split_whitespace()) && steered.insert(*id)
+        })
     }
 
     fn restore_notices(&mut self, answer: &mut output::TurnOutput) {
@@ -523,7 +512,7 @@ impl ScreenTurn {
         self.shown = Some(text);
     }
 
-    fn apply(&mut self, step: Step, answer: &mut output::TurnOutput) {
+    fn apply(&mut self, step: Step, answer: &mut output::TurnOutput, steered: &mut BTreeSet<u64>) {
         if self.over {
             return;
         }
@@ -532,7 +521,7 @@ impl ScreenTurn {
         self.last = step.step_index;
         match step.kind.as_str() {
             "USER_INPUT" if self.started => {
-                if !self.consume(&step.content) {
+                if !self.consume(&step.content, steered) {
                     self.over = true;
                     return;
                 }
@@ -549,17 +538,18 @@ impl ScreenTurn {
                     && squash(&step.content).contains(&self.wanted);
             }
             "PLANNER_RESPONSE" if self.started => {
-                self.tools.clear();
                 self.answered = step.status == "DONE" && step.tool_calls.is_empty();
                 if step.status != "DONE" {
                     return;
                 }
-                if let Some(thought) = step.thinking.filter(|s| !s.trim().is_empty()) {
-                    answer
-                        .activity
-                        .push((answer.body.len(), output::Activity::Thought(thought)));
+                if self.stopping.is_none() {
+                    if let Some(thought) = step.thinking.filter(|s| !s.trim().is_empty()) {
+                        answer
+                            .activity
+                            .push((answer.body.len(), output::Activity::Thought(thought)));
+                    }
+                    say(answer, &step.content, !self.answered);
                 }
-                say(answer, &step.content, !self.answered);
                 for (index, call) in step.tool_calls.iter().enumerate() {
                     let id = format!("{}:{index}", step.step_index);
                     answer.screen_call(id.clone(), call, millis);
@@ -574,8 +564,16 @@ impl ScreenTurn {
                 }
             }
             "GENERIC" => {
-                if let Some(id) = self.tools.pop_front() {
-                    answer.screen_result(&id, step.exit_code, millis);
+                if let Some(id) = self.tools.front()
+                    && (step.exit_code.is_some()
+                        || step.status == "DONE"
+                            && answer
+                                .tools
+                                .get(id)
+                                .is_some_and(|tool| tool.name.as_deref() != Some("run_command")))
+                {
+                    answer.screen_result(id, step.exit_code, millis);
+                    self.tools.pop_front();
                 }
             }
             _ => {}
@@ -702,6 +700,73 @@ async fn drive_screen(
     Ok(())
 }
 
+struct ScreenStop {
+    since: Instant,
+    outcome: InterruptOutcome,
+    working_at: Option<i64>,
+}
+
+impl ScreenStop {
+    fn verified(&self, seen: &HostStatusObservation) -> bool {
+        match (&self.outcome, seen) {
+            (InterruptOutcome::Stopped, _) => true,
+            (InterruptOutcome::SentUnverified, HostStatusObservation::Reported(now)) => {
+                matches!(now.state, Osc7501State::Idle | Osc7501State::Done)
+                    && self
+                        .working_at
+                        .zip(now.reported_at)
+                        .is_some_and(|(before, after)| after > before)
+            }
+            _ => false,
+        }
+    }
+}
+
+impl ScreenTurn {
+    async fn stop(
+        &mut self,
+        screen: &Screen,
+        seen: &HostStatusObservation,
+        force: bool,
+        quiet: bool,
+    ) -> Result<bool, String> {
+        if matches!(seen, HostStatusObservation::Exited) {
+            return Ok(true);
+        }
+        if let Some(stop) = &self.stopping {
+            if stop.outcome == InterruptOutcome::Exited
+                || quiet && stop.verified(seen) && self.tools.is_empty()
+            {
+                return Ok(true);
+            }
+            if self.after.is_some() || stop.since.elapsed() < REST_WAIT {
+                return Ok(false);
+            }
+        }
+        let working_at = match seen {
+            HostStatusObservation::Reported(now) if now.state == Osc7501State::Working => {
+                now.reported_at
+            }
+            _ => None,
+        };
+        let outcome = if self.after.is_none() && (force || self.stopping.is_some()) {
+            if screen.close().await? {
+                InterruptOutcome::Exited
+            } else {
+                InterruptOutcome::StillWorking
+            }
+        } else {
+            screen.run(|host| host.interrupt()).await?
+        };
+        self.stopping = Some(ScreenStop {
+            since: Instant::now(),
+            outcome,
+            working_at,
+        });
+        Ok(false)
+    }
+}
+
 impl Screen {
     pub async fn recover(
         &self,
@@ -721,10 +786,7 @@ impl Screen {
         let turn = ScreenTurn {
             wanted: squash(user),
             after: Some(start),
-            pending: inputs
-                .into_iter()
-                .map(|(id, text)| (id, text, true))
-                .collect(),
+            inputs,
             notices: notices.into(),
             ..ScreenTurn::default()
         };
@@ -749,21 +811,15 @@ impl Screen {
         use output::{RecordedTerminal, StopReason};
         let owner = prompt.ownership();
         let resumed = turn.after.is_some();
-        let (mut rested, mut stopping) = (None::<Instant>, None::<Instant>);
+        let mut rested = None::<Instant>;
         let mut unsure = 0u32;
         let mut beat = Instant::now();
         loop {
-            if let Some(force) = cancel.and_then(cancel_kind)
-                && stopping.is_none_or(|since| since.elapsed() >= REST_WAIT)
-            {
-                self.stop(!resumed && (force || stopping.is_some())).await?;
-                stopping = Some(Instant::now());
-            }
             let mut open = seat.closing().await;
             let seen = self.status().await?;
             let accepted = std::mem::take(&mut seat.screen_inputs().accepted);
             let joined = !accepted.is_empty();
-            turn.pending.extend(accepted);
+            turn.inputs.extend(accepted);
             let read = screen::read(log.clone()).await;
             let readable = read.is_ok();
             let mut changed = false;
@@ -772,14 +828,18 @@ impl Screen {
                 changed = !steps.is_empty();
                 turn.restore_notices(&mut prompt.output);
                 for step in steps {
-                    turn.apply(step, &mut prompt.output);
+                    turn.apply(step, &mut prompt.output, &mut prompt.steered);
                 }
-                prompt.steered.extend(turn.consumed.drain(..));
             }
+            let request = cancel
+                .and_then(cancel_kind)
+                .or(turn.stopping.is_some().then_some(false));
             {
                 let mut inputs = seat.screen_inputs();
-                inputs.ready = readable && !turn.over && (!resumed || turn.started);
-                inputs.tool = (!turn.tools.is_empty() && !log.partial).then(|| log.position());
+                inputs.ready =
+                    readable && request.is_none() && !turn.over && (!resumed || turn.started);
+                inputs.tool = (!turn.answered && !turn.tools.is_empty() && !log.partial)
+                    .then(|| log.position());
             }
             let gone = seen == HostStatusObservation::Exited;
             let (resting, why) = match &seen {
@@ -799,24 +859,29 @@ impl Screen {
             update_display(owner, epoch, |shown| shown.permission_pending = unsure > 0);
             let ended = turn.over || gone;
             let expired = rests_for(REST_WAIT);
-            let terminal = if !readable || log.partial && !gone {
-                None
-            } else if stopping.is_some() && (ended || rests_for(POLL * 2)) {
-                Some(RecordedTerminal::Stop(StopReason::Cancelled))
-            } else if joined || cancel.and_then(cancel_kind).is_some() && stopping.is_none() {
+            let matched = turn.inputs.len() == prompt.steered.len();
+            let latest_seen = turn
+                .inputs
+                .last()
+                .is_some_and(|(id, _)| prompt.steered.contains(id));
+            let complete = readable && (gone || !log.partial);
+            let terminal = if let Some(force) = request.filter(|_| !turn.over) {
+                let quiet = rests_for(POLL * 2);
+                let stopped = turn.stop(self, &seen, force, quiet).await?;
+                (complete && stopped).then_some(RecordedTerminal::Stop(StopReason::Cancelled))
+            } else if !complete || joined {
                 None
             } else if turn.answered
-                && (turn.over && turn.pending.is_empty()
+                && (turn.over && matched
                     || !turn.over
                         && resting
-                        && stopping.is_none()
-                        && (turn.pending.is_empty() || expired || gone))
+                        && (matched || expired || gone || latest_seen && rests_for(POLL * 2)))
             {
                 Some(RecordedTerminal::Stop(StopReason::EndTurn))
             } else if resumed && !turn.started && (gone || expired) {
                 *open = false;
                 return Ok(None);
-            } else if ended || expired && (turn.started || self.stop(true).await?) {
+            } else if ended || expired && (turn.started || self.close().await?) {
                 let why = match (turn.over, gone) {
                     (true, _) => CUT,
                     (_, true) => ENDED,
@@ -829,9 +894,13 @@ impl Screen {
             };
             if let Some(terminal) = terminal {
                 *open = false;
-                turn.skipped
-                    .extend(turn.pending.drain(..).map(|(id, ..)| id));
-                prompt.screen_pending = Some(std::mem::take(&mut turn.skipped));
+                prompt.screen_pending = Some(
+                    turn.inputs
+                        .iter()
+                        .map(|(id, _)| *id)
+                        .filter(|id| !prompt.steered.contains(id))
+                        .collect(),
+                );
                 prompt.terminal = Some((turn.last.saturating_add(1), terminal));
                 prompt.terminal_at = Some(chrono::Utc::now());
             }
@@ -2974,7 +3043,11 @@ for line in sys.stdin:
             ] {
                 let step = serde_json::json!({"type": kind, "status": "DONE",
                     "content": content, "tool_calls": vec![(); tools]});
-                turn.apply(serde_json::from_value(step).unwrap(), &mut heard);
+                turn.apply(
+                    serde_json::from_value(step).unwrap(),
+                    &mut heard,
+                    &mut BTreeSet::new(),
+                );
             }
             let ended = (turn.over, turn.answered, heard.body.as_str());
             assert_eq!(ended, (true, answered, "my answer"));

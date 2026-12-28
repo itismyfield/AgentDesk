@@ -1,0 +1,22 @@
+stateDiagram-v2
+  Following: 일반 또는 복구 턴
+  Stopping: 중단 요청 확인 중
+  Cancelled: 중단 확정
+  Closed: 원래 답과 미처리 글 정산
+  [*] --> Following
+  Following --> Following: 보낸 글의 번호와 원문 보관
+  Following --> Following: 요청 전체가 일치한 번호 하나만 처리
+  Following --> Foreign: 미처리 글과 다른 터미널 입력
+  Foreign --> Closed: 뒤의 답 제외
+  Following --> Closed: 마지막 답과 대기 글 확인
+  Following --> Stopping: 멈춤 요청과 직전 작업 상태 기록
+  Stopping --> Stopping: 전송 불명 또는 도구 종료 대기
+  Stopping --> Stopping: 도구 결과 반영, 늦은 답 제외
+  Stopping --> Foreign: 다른 입력으로 턴 경계 확인
+  Stopping --> Cancelled: 호스트 종료
+  Stopping --> Cancelled: 도구 종료와 두 주기 휴지 후 정지 응답 또는 전송 뒤 새 휴지 보고 확인
+  Stopping --> Closing: 일반 턴 강제 종료 요청 또는 30초 경과
+  Closing --> Stopping: 종료 확인 실패
+  Closing --> Cancelled: 소유한 실행 종료 확인
+  Closed --> [*]
+  Cancelled --> [*]
