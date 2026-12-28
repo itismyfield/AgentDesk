@@ -72,12 +72,23 @@ impl ToolCardRun {
         usize::from(!self.rows.is_empty()) + self.entries.len() + self.edits.dirty()
     }
 
+    fn record_member(&mut self, member: &UnitKey, unpublished: bool) {
+        let key = self
+            .inputs
+            .recorded_cards
+            .take(member)
+            .or(self.inputs.known.take(member))
+            .unwrap_or_else(|| member.clone());
+        self.recorded.insert(key, unpublished);
+    }
+
     pub(super) fn restore(&mut self, ledger: &LedgerState) {
         for (key, card) in ledger.tool_cards() {
             let posted = ledger.tool_card_message(key).is_some();
             let unpublished = !posted && ledger.excluded(key).is_none();
-            self.recorded
-                .extend(card.members.iter().cloned().map(|key| (key, unpublished)));
+            for member in &card.members {
+                self.record_member(member, unpublished);
+            }
             if unpublished {
                 let content = ledger.latest_piece(key, 0).map_or_else(
                     || payload(&card.original, false),
@@ -276,13 +287,14 @@ impl ToolCardRun {
             return out;
         }
         let known = self.inputs.known.contains(&key);
+        let recorded = self.inputs.recorded_cards.contains(&key);
         let mut row = Row {
             key: key.clone(),
             meta,
             status: '?',
         };
         if !known
-            && !self.inputs.recorded_cards.contains(&key)
+            && !recorded
             && (self.fold_virtual_error(&row.meta.id)
                 || self
                     .repl_calls
@@ -316,7 +328,7 @@ impl ToolCardRun {
             None => (self.inputs.switch)(),
         };
         row.meta.minimal = mode == Level::Minimal;
-        let card = !known && (self.inputs.recorded_cards.contains(&key) || mode != Level::Off);
+        let card = !known && (recorded || mode != Level::Off);
         if !card {
             out.extend(self.close());
             self.inputs.known.insert(key.clone());
@@ -380,8 +392,9 @@ impl ToolCardRun {
         };
         let key = card_key(&last.key);
         let rows = std::mem::take(&mut self.rows);
-        self.recorded
-            .extend(rows.iter().map(|row| (row.key.clone(), false)));
+        for row in &rows {
+            self.record_member(&row.key, false);
+        }
         let members = rows.iter().map(|row| row.key.native_key.clone()).collect();
         let piece = piece(key.clone(), payload(&rows, false), members);
         self.edits.track(key, &rows, None);

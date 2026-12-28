@@ -26,7 +26,12 @@ impl LedgerState {
                         + origin.logical_session.len()
                         + origin.execution_nonce.len()
                 });
-                piece.unit_key.native_key.len() + piece.payload.len() + outcome + notice
+                size_of_val(piece.as_ref())
+                    + piece.unit_key.native_key.len()
+                    + piece.nonce.as_ref().map_or(0, String::len)
+                    + piece.payload.len()
+                    + outcome
+                    + notice
             }),
             latest: map_bytes(self.latest.iter(), |((key, _), _)| key.native_key.len()),
             excluded: self.excluded.estimated_bytes(),

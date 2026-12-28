@@ -226,7 +226,7 @@ pub struct LedgerState {
     posted: HashSet<u64>,
     next_serial: u64,
     open_serial: Option<u64>,
-    pieces: BTreeMap<u64, PieceRecord>,
+    pieces: BTreeMap<u64, Box<PieceRecord>>,
     budget_roots: BTreeSet<u64>,
     unsent_originals: BTreeMap<u64, Option<u64>>,
     output_origins:
@@ -335,13 +335,13 @@ impl LedgerState {
 
     pub fn unresolved(&self) -> Option<(u64, &PieceRecord)> {
         let serial = self.open_serial?;
-        self.pieces.get(&serial).map(|piece| (serial, piece))
+        Some((serial, self.pieces.get(&serial)?.as_ref()))
     }
 
     pub fn piece(&self, serial: u64) -> Option<&PieceRecord> {
         #[cfg(any(test, feature = "test-support"))]
         PIECE_READS.with(|reads| reads.set(reads.get() + 1));
-        self.pieces.get(&serial)
+        self.pieces.get(&serial).map(Box::as_ref)
     }
 
     pub(crate) fn budget_roots(&self, from: u64) -> impl Iterator<Item = u64> + '_ {
@@ -357,7 +357,7 @@ impl LedgerState {
         let (_, serial) = self.latest.raw_entry().from_hash(hash, |(key, index)| {
             *index == piece_index && key == unit_key
         })?;
-        Some((*serial, self.pieces.get(serial)?))
+        Some((*serial, self.pieces.get(serial)?.as_ref()))
     }
 
     pub fn excluded(&self, unit_key: &UnitKey) -> Option<&str> {
@@ -631,7 +631,7 @@ impl LedgerState {
                     outcome_at: None,
                     retry_at: None,
                 };
-                self.pieces.insert(serial, piece);
+                self.pieces.insert(serial, Box::new(piece));
             }
             LedgerEntry::Posted {
                 serial,
@@ -722,7 +722,10 @@ impl LedgerState {
             return self.violate(format!("serial {serial} has a result after Posted"));
         }
         if let PieceOutcome::Posted(_) = outcome {
-            piece.release_posted_payload();
+            piece.posted_payload_nonblank = piece.has_nonblank_payload();
+            piece.posted_payload_thinking = piece.has_thinking_label();
+            piece.payload = String::new();
+            piece.nonce = None;
         }
         piece.outcome = Some(outcome);
         piece.outcome_at = Some(at);
