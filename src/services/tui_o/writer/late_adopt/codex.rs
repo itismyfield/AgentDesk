@@ -5,10 +5,10 @@ use crate::services::tui_o::channel_policy::{Adoption, Candidate};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::{InitOrigin, InitSource, OStore};
-use crate::services::tui_o::writer::activation;
+use crate::services::tui_o::writer::activation::{self, ActivationFacts};
 use crate::services::tui_o::writer::adoption;
 use crate::services::tui_o::writer::binding::{BindingEvent, BindingEvents, bound_source};
-use crate::services::tui_o::writer::host::{Custody, FencedFacts, HostIo, release, until_owned};
+use crate::services::tui_o::writer::host::{FencedFacts, HostIo, release, until_owned};
 use crate::services::tui_o::writer::renumbered;
 
 mod eof;
@@ -205,21 +205,14 @@ impl<I: HostIo> Takeover<'_, I> {
             prefix: prefix.clone(),
             protected,
         };
-        let (io, channel) = (self.io, self.channel);
-        let Some(expected) = self.gate.current().epoch() else {
-            return Err(Taken::Retry(
-                "gateway ownership changed before O activation".into(),
-            ));
+        let channel = self.channel;
+        let before = || {
+            #[cfg(any(test, feature = "test-support"))]
+            activation::test_hook::run(channel, activation::test_hook::Step::BeforeFence)
+                .map_err(Taken::Retry)?;
+            Ok(())
         };
-        #[cfg(any(test, feature = "test-support"))]
-        activation::test_hook::run(channel, activation::test_hook::Step::BeforeFence)
-            .map_err(Taken::Retry)?;
-        let FencedFacts {
-            hold,
-            facts,
-            queued_bodies,
-        } = (io.intake_fence(channel, self.provider).await).map_err(Taken::Retry)?;
-        let taken = (|| {
+        let write = |expected, facts: ActivationFacts, queued_bodies| {
             #[cfg(any(test, feature = "test-support"))]
             activation::test_hook::run(channel, activation::test_hook::Step::AfterFence)
                 .map_err(Taken::Retry)?;
@@ -234,22 +227,12 @@ impl<I: HostIo> Takeover<'_, I> {
                     detail
                 })
             };
-            let local = || {
-                let custody = io.local_custody(channel, self.provider)?;
-                if let Some(sources) = checked.protected.as_deref()
-                    && matches!(&custody, Custody::PendingStart(_))
-                {
-                    return Ok(!custody.owns_pending(sources));
-                }
-                Ok(false)
-            };
             let result = self.gate.admit(|epoch| {
                 (epoch == expected).then(|| {
                     activation::activate_takeover(
                         self.store,
                         channel,
                         (facts, queued_bodies),
-                        local,
                         self.candidate,
                         sources,
                         self.origin,
@@ -263,7 +246,31 @@ impl<I: HostIo> Takeover<'_, I> {
                     "gateway ownership changed before O activation".into(),
                 )),
             }
-        })();
+        };
+        self.under_fence(before, write).await
+    }
+
+    async fn under_fence(
+        &self,
+        before: impl FnOnce() -> Result<(), Taken>,
+        write: impl FnOnce(u64, ActivationFacts, i64) -> Result<(), Taken>,
+    ) -> Result<(), Taken> {
+        let channel = self.channel;
+        let expected =
+            self.gate.current().epoch().ok_or_else(|| {
+                Taken::Retry("gateway ownership changed before O activation".into())
+            })?;
+        before()?;
+        let FencedFacts {
+            hold,
+            facts,
+            queued_bodies,
+        } = self
+            .io
+            .intake_fence(channel, self.provider)
+            .await
+            .map_err(Taken::Retry)?;
+        let taken = write(expected, facts, queued_bodies);
         if let Err(error) = hold.release().await {
             tracing::warn!(channel, %error, "[tui_o] intake fence rollback failed");
         }

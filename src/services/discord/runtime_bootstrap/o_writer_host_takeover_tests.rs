@@ -20,7 +20,6 @@ use crate::services::tui_o::writer::activation::test_hook::{self, Step};
 use crate::services::tui_o::writer::binding::{
     BindingCause, BindingEvent, BindingEvents, BindingEvidence, BindingRecord, BindingTarget,
 };
-use crate::services::tui_o::writer::host::Custody;
 use crate::services::tui_o::writer::late_adopt;
 #[cfg(unix)]
 use poise::serenity_prelude as serenity;
@@ -147,9 +146,6 @@ impl<H: HostIo> HostIo for Late<H> {
         provider: ShadowProvider,
     ) -> impl Future<Output = Result<FencedFacts, String>> + Send {
         self.host.intake_fence(channel, provider)
-    }
-    fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
-        self.host.local_custody(channel, provider)
     }
     fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
         self.host.intake_busy(channel)
@@ -309,7 +305,7 @@ async fn gateway_takeover() {
     };
     let claimer = Arc::new(Mutex::new(None));
     let (slot, share) = (Arc::clone(&claimer), test_override::shared_channels());
-    test_hook::set(raced, Step::CustodyRead, move || {
+    test_hook::set(raced, Step::BeforePlan, move || {
         let (at_claim, reached) = std::sync::mpsc::channel();
         let claim = std::thread::spawn(move || {
             let _channels = share();
@@ -332,7 +328,7 @@ async fn gateway_takeover() {
     let (committed, ()) = tokio::join!(activated, raced_log.bind_after(0, &raced_rollout));
     assert!(committed);
     assert_eq!(init_sources(&store, raced), [(raced_rollout, 0)]);
-    let (waited, claim) = claimer.lock().unwrap().take().expect("custody was read");
+    let (waited, claim) = claimer.lock().unwrap().take().expect("init planning began");
     assert!(waited, "the claim waited on the adoption lock");
     assert!(
         matches!(claim.join().unwrap(), Ok(true)),
@@ -517,7 +513,6 @@ async fn busy_takeover() {
     let claimed = claim(&shared, ChannelId::new(channel), token, owner, message);
     assert!(claimed.await, "the new Discord turn claims the mailbox");
     assert!(io.intake_busy(channel).await);
-    assert_eq!(io.local_custody(channel, Claude), Ok(Custody::Free));
 
     let new_path = transcripts.path().join("claude-new.jsonl");
     std::fs::write(&new_path, prompted()).unwrap();
@@ -542,7 +537,6 @@ async fn busy_takeover() {
         io.intake_busy(channel).await,
         "the Discord turn still holds the mailbox"
     );
-    assert_eq!(io.local_custody(channel, Claude), Ok(Custody::Free));
 
     let reply_id = "msg_1";
     let piece = (

@@ -252,16 +252,7 @@ async fn reserved_for(
     parent: Option<u64>,
     before: impl FnOnce(&Harness, &Binds) -> PathBuf,
 ) -> Reserved {
-    reserved_for_with_custody(channel, parent, Custody::Free, before).await
-}
-
-async fn reserved_for_with_custody(
-    channel: u64,
-    parent: Option<u64>,
-    custody: Custody,
-    before: impl FnOnce(&Harness, &Binds) -> PathBuf,
-) -> Reserved {
-    let mut fixture = reservation(fresh_on(channel), parent, custody, before);
+    let mut fixture = reservation(fresh_on(channel), parent, before);
     fixture.start_host();
     polls(3).await;
     assert_eq!(reserved_adoption(channel), Adoption::Deferred);
@@ -271,7 +262,6 @@ async fn reserved_for_with_custody(
 fn reservation(
     harness: Harness,
     parent: Option<u64>,
-    custody: Custody,
     before: impl FnOnce(&Harness, &Binds) -> PathBuf,
 ) -> Reserved {
     let channel = harness.channel_id;
@@ -281,7 +271,6 @@ fn reservation(
     let binds = Binds::new(channel);
     let path = before(&harness, &binds);
     let io = TestIo::over(&harness);
-    *io.custody.lock().unwrap() = Ok(custody);
     io.late_enabled.store(true, Ordering::SeqCst);
     Reserved {
         harness,
@@ -395,7 +384,7 @@ async fn exercise_protected_thread_restart(
         root.join("old-B")
     })
     .await;
-    *f.io.custody.lock().unwrap() = Ok(Custody::PendingStart(None));
+    *f.io.fence_error.lock().unwrap() = Some("fixture fence unavailable".into());
     let nonce = mark_fixture_launch(&f, SESSION, false);
     let path = f.file("new-C", &closed_reply(SESSION, "new-C", "only C"));
     let source = f.binds.source(f.root(), &nonce, &path);
@@ -429,7 +418,7 @@ async fn exercise_protected_thread_restart(
             "O channel {channel} runs only on the gateway with its writer ready"
         ))
     );
-    *f.io.custody.lock().unwrap() = Ok(Custody::PendingStart(Some((next.path.clone(), 0))));
+    *f.io.fence_error.lock().unwrap() = None;
     *f.io.intake_pool.lock().unwrap() = Some(pool.clone());
     f.start_host();
     tokio::time::resume();
@@ -467,7 +456,7 @@ async fn protected_child_adopts_the_verified_session_after_clear_with_a_missing_
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_resume_row(&pool, CH, &Binds::new(CH).tmux).await;
-    let mut f = reservation(fresh_on(CH), Some(PARENT), Custody::Free, |h, _| {
+    let mut f = reservation(fresh_on(CH), Some(PARENT), |h, _| {
         h._runtime.path().join("legacy.jsonl")
     });
     *f.io.intake_pool.lock().unwrap() = Some(pool.clone());
@@ -790,12 +779,9 @@ async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_post
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_resume_row(&pool, PARENT, &Binds::new(PARENT).tmux).await;
-    let mut f = reservation(
-        Harness::before_adoption(CH),
-        Some(PARENT),
-        Custody::Free,
-        |h, _| h._runtime.path().join("first-thread.jsonl"),
-    );
+    let mut f = reservation(Harness::before_adoption(CH), Some(PARENT), |h, _| {
+        h._runtime.path().join("first-thread.jsonl")
+    });
     assert!(!f.path.exists());
     assert!(!f.harness.store.has_channel_dir(CH));
     assert!(
@@ -818,7 +804,17 @@ async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_post
         Err(WriterStarting)
     );
 
-    *f.io.custody.lock().unwrap() = Err("fixture custody unreadable".into());
+    sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, claude_session_id) VALUES ('neighbor:same-provider', 'claude', 'disconnected', 'discord_channel', '0123456789abcdef', $1, $2)")
+        .bind(CH.to_string())
+        .bind(SESSION)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        crate::db::o_channel_activation::saved_provider_session(&pool, "claude", &CH.to_string())
+            .await
+            .unwrap()
+    );
     let attempted = observe_first_admission(CH);
     f.start_host_with(process_readiness());
     attempted.await;
@@ -829,7 +825,16 @@ async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_post
     assert!(f.harness.store.read_init(CH).unwrap().is_none());
     f.stop_host().await;
 
-    *f.io.custody.lock().unwrap() = Ok(Custody::Free);
+    sqlx::query("DELETE FROM sessions WHERE session_key = 'neighbor:same-provider' AND provider = 'claude' AND channel_id = $1")
+        .bind(CH.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        !crate::db::o_channel_activation::saved_provider_session(&pool, "claude", &CH.to_string())
+            .await
+            .unwrap()
+    );
     f.io.busy.store(true, Ordering::SeqCst);
     f.start_host_with(process_readiness());
     tokio::time::timeout(Duration::from_secs(3), async {
@@ -1038,16 +1043,17 @@ async fn a_prelaunch_init_waits_while_legacy_owes_a_bound_sessions_answer() {
             Some(source_id_for(SESSION, &old).unwrap())
         },
         |io, _| {
-            *io.custody.lock().unwrap() = Ok(Custody::PendingStart(None));
+            io.queued_bodies.store(1, Ordering::SeqCst);
         },
     )
     .await;
     polls(3).await;
     assert_eq!(reserved_adoption(CH), Adoption::Deferred);
     assert_eq!(f.harness.store.read_init(CH).unwrap(), None);
+    assert!(f.body_posts().is_empty(), "{:?}", f.io.alarms.halted());
     let old = old.unwrap();
     let eof = std::fs::metadata(&old.path).unwrap().len();
-    *f.io.custody.lock().unwrap() = Ok(Custody::Free);
+    f.io.queued_bodies.store(0, Ordering::SeqCst);
     tokio::time::sleep(std::time::Duration::from_secs(6)).await;
     polls(3).await;
     assert_prelaunch_init(&f, 1, &[(old.clone(), eof)]);

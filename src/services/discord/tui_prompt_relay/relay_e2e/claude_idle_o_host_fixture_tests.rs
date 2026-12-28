@@ -183,9 +183,6 @@ impl HostIo for HttpIo {
     ) -> Result<crate::services::tui_o::writer::activation::ActivationFacts, String> {
         self.base.activation_facts(c, p).await
     }
-    fn local_custody(&self, c: u64, p: ShadowProvider) -> Result<host::Custody, String> {
-        self.base.local_custody(c, p)
-    }
     async fn intake_busy(&self, c: u64) -> bool {
         self.base.intake_busy(c).await
     }
