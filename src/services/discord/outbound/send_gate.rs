@@ -37,8 +37,6 @@ pub struct ManualOutboundOptions {
     pub allow_unbound_internal_channel: bool,
     pub trusted_internal_outbox: bool,
     pub channel_owner_provider: Option<ProviderKind>,
-    pub image_attachment:
-        Option<std::sync::Arc<crate::services::message_outbox::StoredOutboxAttachment>>,
     pub record_transcript: bool,
     pub transcript_source_label: Option<String>,
 }
@@ -272,12 +270,6 @@ async fn authorize_manual_send(
             .to_string(),
         ));
     }
-    if options.image_attachment.is_some() && !options.trusted_internal_outbox {
-        return Err((
-            "400 Bad Request",
-            r#"{"ok":false,"error":"binary attachment requires trusted outbox"}"#.to_string(),
-        ));
-    }
     if content.is_empty() {
         return Err((
             "400 Bad Request",
@@ -471,7 +463,6 @@ pub async fn send_manual_message<'a>(
                 summary,
                 delivery_id,
                 headless_nonce_enabled: false,
-                attachment: None,
             },
         },
         &options,
@@ -637,12 +628,8 @@ agents:
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub use wire_support::deliver_options_on_wire;
-
-#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::outbound) mod wire_support {
     use super::*;
-    use crate::services::discord::outbound::OutboundDeduper;
     use axum::{
         Json, Router,
         body::Body,
@@ -809,44 +796,5 @@ pub(in crate::services::discord::outbound) mod wire_support {
                 .build(),
         );
         (state, super::production_manual_outbound_client(http), task)
-    }
-
-    pub async fn deliver_options_on_wire(
-        options: super::ManualOutboundOptions,
-        content: &str,
-        correlation: &str,
-        semantic: &str,
-    ) -> (&'static str, String, Vec<(Value, Vec<u8>)>) {
-        let (wire, client, task) = client().await;
-        let (status, body) = send_authorized_manual_message(
-            &client,
-            &OutboundDeduper::new(),
-            ResolvedManualMessage {
-                channel_id_raw: 7001,
-                target: "channel:7001",
-                pg_pool: None,
-                record_transcript: false,
-                transcript_source_label: None,
-                notification: ManualNotification {
-                    channel_id: "7001",
-                    content,
-                    bot: "notify",
-                    source: "headless_turn",
-                    summary: None,
-                    delivery_id: Some(ManualOutboundDeliveryId {
-                        correlation_id: correlation,
-                        semantic_event_id: semantic,
-                    }),
-                    headless_nonce_enabled: false,
-                    attachment: None,
-                },
-            },
-            &options,
-        )
-        .await
-        .reply();
-        let payloads = wire.payloads.lock().unwrap().clone();
-        task.abort();
-        (status, body, payloads)
     }
 }

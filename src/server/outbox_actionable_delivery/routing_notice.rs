@@ -105,11 +105,8 @@ pub(super) async fn deliver_owned(
         Err(Error::Conflict) => return Err(refused("mailbox content mismatch")),
         Err(error) => return Err(retryable(error)),
     };
-    if row.target != format!("channel:{}", owner.channel)
-        || row.bot != owner.bot.to_string()
-        || !matches!(&row.attachment, Ok(None))
-    {
-        return Err(refused("mailbox destination or attachment mismatch"));
+    if row.target != format!("channel:{}", owner.channel) || row.bot != owner.bot.to_string() {
+        return Err(refused("mailbox destination mismatch"));
     }
     let target = (owner.channel, owner.guild, owner.bot);
     if owner.publication {
