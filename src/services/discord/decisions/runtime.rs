@@ -27,6 +27,11 @@ pub(crate) trait DecisionRuntime: Send + Sync {
 
     fn command(&self) -> BoxFuture<'_, Result<Arc<discord::Http>, Error>>;
 
+    fn remind(
+        &self,
+        request: crate::services::routines::discord_port::RoutineTurnStartRequest,
+    ) -> BoxFuture<'_, Result<String, Error>>;
+
     fn deliver<'a>(
         &'a self,
         pool: &'a PgPool,
@@ -40,6 +45,15 @@ pub(super) async fn binding(
     pool: &PgPool,
     request: &RequestRow,
 ) -> Result<(discord::ChannelId, ProviderKind), Error> {
+    registered(pool, request)
+        .await?
+        .ok_or_else(|| "decision target binding unavailable".into())
+}
+
+pub(super) async fn registered(
+    pool: &PgPool,
+    request: &RequestRow,
+) -> Result<Option<(discord::ChannelId, ProviderKind)>, Error> {
     let logical: discord::ChannelId = request.logical_channel_id.parse()?;
     let bindings =
         crate::db::agents::load_agent_channel_bindings_pg(pool, &request.agent_id).await?;
@@ -48,8 +62,5 @@ pub(super) async fn binding(
         channel == Some(logical.get())
     };
     let provider = bindings.and_then(|bindings| bindings.provider_for_channel(is_logical));
-    Ok((
-        logical,
-        provider.ok_or("decision target binding unavailable")?,
-    ))
+    Ok(provider.map(|kind| (logical, kind)))
 }

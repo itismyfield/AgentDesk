@@ -6,16 +6,70 @@ use super::requests::RequestRow;
 
 macro_rules! result_due {
     () => {
-        "r.closed_at IS NULL AND r.forum_deleted_at IS NULL AND NOT r.record_only
+        "r.closed_at IS NULL AND r.forum_deleted_at IS NULL
          AND p.state = 'disabled'
          AND EXISTS (
-             SELECT 1 FROM decision_input_events e JOIN decision_delivery_attempts a USING (event_id)
+             SELECT 1 FROM decision_input_events e
              WHERE e.request_id = r.request_id AND e.kind = 'selection'
                AND e.requester_agent_id=r.requester_agent_id AND e.logical_channel_id=r.target_channel_id
                AND cardinality(e.option_ordinals)>0
-               AND a.state = 'delivered' AND e.created_at <= NOW() - INTERVAL '1 day'
+               AND e.created_at <= NOW() - INTERVAL '24 hours'
          )"
     };
+}
+
+#[derive(sqlx::FromRow)]
+pub struct Requester {
+    pub project: Option<String>,
+    pub channel: Option<String>,
+}
+
+pub async fn requester(pool: &PgPool, id: Uuid) -> Result<Requester, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT COALESCE(i.project_id, review.project_id) AS project,
+                CASE WHEN d.stage_run_id IS NOT NULL THEN r.evidence #>> '{limit_review,thread}'
+                     WHEN review.project_id IS NOT NULL THEN review.payload->>'thread'
+                     ELSE d.target_channel_id END AS channel
+         FROM decision_requests d LEFT JOIN stage_runs r ON r.id=d.stage_run_id
+         LEFT JOIN project_items i ON i.uid=r.item_uid
+         LEFT JOIN LATERAL (
+             SELECT e.project_id, e.payload FROM project_events e
+             WHERE d.record_only AND d.stage_run_id IS NULL AND e.kind='rule_answer'
+               AND e.actor=d.requester_agent_id AND e.payload->>'request'=d.request_id::text
+             ORDER BY e.seq DESC LIMIT 1
+         ) review ON true WHERE d.request_id=$1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+}
+
+pub async fn live_session(
+    pool: &PgPool,
+    id: Uuid,
+    channel: u64,
+    provider: &str,
+    bot: &str,
+) -> Result<Option<i64>, sqlx::Error> {
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT s.id FROM sessions s JOIN decision_requests r ON r.requester_agent_id=s.agent_id
+         WHERE r.request_id=$1 AND s.provider=$3 AND s.created_at <= r.created_at
+           AND s.identity_kind='discord_channel' AND s.discord_token_hash=$4
+           AND COALESCE(NULLIF(s.thread_channel_id,''),s.channel_id)=$2
+           AND s.closed_at IS NULL AND s.status NOT IN ('disconnected','aborted')
+           AND (s.hosted_execution IS NULL OR s.hosted_execution->>'state'='bound')
+         LIMIT 2",
+    )
+    .bind(id)
+    .bind(channel.to_string())
+    .bind(provider)
+    .bind(bot)
+    .fetch_all(pool)
+    .await?;
+    Ok(match ids.as_slice() {
+        [id] => Some(*id),
+        _ => None,
+    })
 }
 
 pub async fn lock_result_due(

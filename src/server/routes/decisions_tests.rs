@@ -293,19 +293,23 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     )
     .await
     .unwrap();
-    assert!(matches!(selected, Admission::Recorded(_)));
+    let Admission::Recorded(event) = selected else {
+        panic!("selection not recorded")
+    };
     assert_eq!(
         call(&app, action, Some(&mine), &result).await.0,
         StatusCode::CONFLICT
     );
-    sqlx::query(
-        "UPDATE decision_delivery_attempts SET state='delivered' WHERE event_id IN
-                 (SELECT event_id FROM decision_input_events WHERE request_id=$1)",
-    )
-    .bind(request_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+    use crate::db::decisions::{
+        AttemptState::{Delivered, Resolving},
+        advance, reserve_first_attempt,
+    };
+    assert!(reserve_first_attempt(&pool, event, "ticket").await.unwrap());
+    assert!(
+        advance(&pool, event, (Resolving, Delivered), None, None)
+            .await
+            .unwrap()
+    );
     assert_eq!(
         call(&app, action, Some(&mine), &json!({"body":"첫 줄\n둘째 줄"}))
             .await

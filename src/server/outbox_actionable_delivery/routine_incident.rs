@@ -20,7 +20,7 @@ const PRE_POST_REFUSALS: [&str; 6] = [
     "invalid_attachment",
 ];
 
-fn outcome(status: &str, body: &str) -> Outcome {
+fn outcome(source: &str, status: &str, body: &str) -> Outcome {
     if status == "200 OK" {
         let response = serde_json::from_str::<serde_json::Value>(body).ok();
         let skipped = response
@@ -28,6 +28,15 @@ fn outcome(status: &str, body: &str) -> Outcome {
             .and_then(|value| value.get("delivery"))
             .and_then(serde_json::Value::as_str)
             == Some("skipped");
+        if source == routine_incident::DECISION_FOLLOWUP
+            && !skipped
+            && let Some(turn) = response
+                .as_ref()
+                .and_then(|value| value["turn_id"].as_str())
+            && !turn.trim().is_empty()
+        {
+            return Outcome::Ack(format!("turn:{turn}"));
+        }
         let message_id = response
             .as_ref()
             .and_then(|value| value.get("message_id"))
@@ -72,7 +81,7 @@ pub(in crate::server) async fn deliver<F, Fut, Attempt>(
     let (status, body) = delivery.response();
     let classified = match delivery {
         DeliveryAttempt::BeforePost(..) => Outcome::NotSent,
-        DeliveryAttempt::Attempted(..) => outcome(status, body),
+        DeliveryAttempt::Attempted(..) => outcome(&row.source, status, body),
     };
     let (settled, closed) = match classified {
         Outcome::Ack(message_id) => match routine_incident::ack(pool, lease, &message_id).await {

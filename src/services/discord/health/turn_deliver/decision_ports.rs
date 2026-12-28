@@ -33,6 +33,20 @@ impl DecisionRuntime for HealthRegistry {
         })
     }
 
+    fn remind(
+        &self,
+        request: crate::services::routines::discord_port::RoutineTurnStartRequest,
+    ) -> BoxFuture<'_, Result<String, Error>> {
+        use crate::services::routines::discord_port::RoutineBotHttpPort;
+        Box::pin(async move {
+            let parent = request.parent_channel_id;
+            let target = self
+                .input_target(&request.provider, parent, request.channel_id != parent)
+                .await?;
+            Ok(self.start_agent_turn(&target, request).await?.turn_id)
+        })
+    }
+
     fn deliver<'a>(
         &'a self,
         pool: &'a PgPool,
