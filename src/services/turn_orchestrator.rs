@@ -2463,23 +2463,13 @@ mod finish_cancelled_turn_tests {
     use crate::domain::ids::{ChannelId, MessageId, UserId};
 
     use crate::services::provider::ProviderKind;
-    use crate::services::turn_orchestrator::test_support::TEST_ENV_LOCK;
     use crate::services::turn_orchestrator::{
         CancelToken, ChannelMailboxRegistry, pending_queue_file_path,
     };
 
-    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn finish_cancelled_turn_clears_cancelled_active_without_rehydrating_queue() {
-        let _lock = match TEST_ENV_LOCK.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let tmp = tempfile::tempdir().unwrap();
-        let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            tmp.path(),
-        );
+        let tmp = crate::config::TestRuntimeRootGuard::new();
         checkpoint(&[("AGENTDESK_ROOT_DIR", tmp.path().as_os_str())]);
 
         let provider = ProviderKind::Codex;
