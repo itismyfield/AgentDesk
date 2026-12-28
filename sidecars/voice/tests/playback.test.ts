@@ -54,19 +54,25 @@ test('first filler immediately, two bounded late fillers, no repeated group choi
   }
 })
 
-test('answer waits for the filler to finish; stop emits no filler', t => {
+test('a ready answer cuts its filler and skips fillers queued behind an unheard reply', t => {
   const f = fixture(t)
   const id = f.start()
   f.answer(id, '답변')
   id.close()
-  assert.equal(f.played.length, 1)
-  f.finish()
-  assert.equal(f.played.length, 2)
+  assert.equal(f.player.playing(), '답변')
+  const next = f.start()
+  f.player.speechDecision(1, f.observe('speechStart')!, 'continued')
   f.finish()
   assert.equal(f.player.history(), '답변')
+  assert.equal(f.player.playing(), '')
+  f.answer(next, '다음')
+  next.close()
+  f.finish()
   t.mock.timers.tick(60000)
+  assert.ok(f.player.idle())
   f.player.speechDecision(1, f.observe('speechStart')!, 'stop')
-  assert.equal(f.played.length, 2)
+  assert.ok(f.player.idle())
+  assert.equal(f.player.history(), '답변 다음')
 })
 
 test('speech pauses at accepted PCM offset; cough resumes; genuine speech drops remaining chunks and stale synthesis', t => {
@@ -75,10 +81,10 @@ test('speech pauses at accepted PCM offset; cough resumes; genuine speech drops 
   f.answer(id, '첫 문장')
   f.answer(id, '둘째 문장')
   f.finish()
-  f.finish()
   f.progress(640)
+  const before = f.stops()
   const speech = f.observe('speechStart')!
-  assert.equal(f.stops(), 1)
+  assert.ok(f.stops() > before)
   const newer = f.observe('speechStart')!
   f.player.speechDecision(1, speech, 'backchannel')
   assert.equal(f.played.length, 3)
@@ -95,7 +101,6 @@ test('reconnect and leave discard voice queue and history does not accept stale 
   const f = fixture(t)
   const id = f.start()
   f.answer(id, '첫 문장')
-  f.finish()
   f.finish()
   f.player.observe({ type: 'reconnecting', generation: 1, attempt: 1 })
   f.player.observe({ type: 'joined', generation: 2 })
@@ -148,7 +153,6 @@ test('possible playback echo is only marked while a matching clip is active or p
   const f = fixture(t)
   const id = f.start()
   f.answer(id, '지금 상태를 차근차근 확인해볼게.')
-  f.finish()
   assert.equal(f.player.echoCandidate('지금 상태를 차근차근 확인해볼게'), true)
   assert.equal(f.player.echoCandidate('멈춰'), false)
   assert.equal(f.player.echoCandidate('새 요청을 적어줘'), false)

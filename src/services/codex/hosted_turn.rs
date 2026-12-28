@@ -1,7 +1,7 @@
 #[cfg(unix)]
 pub mod busy;
 mod first_input;
-use crate::services::codex_tui::busy_inject::{NativeEnd, latest_snapshot};
+use crate::services::codex_tui::busy_inject::{NativeEnd, STALE_OPEN_AFTER, latest_snapshot};
 mod replacement;
 pub use replacement::ChangedOptions;
 use replacement::TurnSettings;
@@ -28,6 +28,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::domain::host_observation::EffortResume;
 use crate::services::agent_protocol::{RuntimeHandoff, RuntimeHandoffKind, StreamMessage};
+use crate::services::claude::hosted_turn::first_input::before_payload;
 use crate::services::claude::hosted_turn::{
     Confirmed, HoldRelease, Seat, launched, load, not_held, release_hold,
 };
@@ -175,14 +176,18 @@ pub(crate) fn execute_on<T: CodexSeat>(
                     let target: T = Seat::of(record)?;
                     ports.confirm_bound(&turn.owner, record, &|| target.confirmed())?;
                     let plan = plan_prompt_submit(turn.prompt)?;
-                    let previous = match settings.replacement(record)? {
-                        Some(old) if settings.switched(&turn, ports, &target, &old)? => None,
+                    let changed = settings.replacement(record)?;
+                    let held = changed.is_some() && replacement::turn_open(&turn, record);
+                    let previous = match changed {
+                        Some(old) if held || settings.switched(&turn, ports, &target, &old)? => {
+                            None
+                        }
                         previous => previous,
                     };
                     let Some(previous) = previous else {
                         drop(settings);
                         attempt.finish_spawn();
-                        return followup(&turn, Arc::new(target), record, plan, sender);
+                        return followup(&turn, Arc::new(target), record, (plan, held), sender);
                     };
                     let started = (settings, Some(previous), None);
                     let nonce = fresh_launch::<T>(&turn, &runtime, ports, started, launcher)?;
@@ -677,7 +682,7 @@ fn followup<T: CodexSeat>(
     turn: &CodexHostedTurn<'_>,
     target: Arc<T>,
     record: &HostedExecution,
-    plan: Vec<TuiInputAction>,
+    (plan, held): (Vec<TuiInputAction>, bool),
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
     let logical = turn.owner.logical_key.as_str();
@@ -739,7 +744,7 @@ fn followup<T: CodexSeat>(
                             cancel.as_deref(),
                             start,
                             target.as_ref(),
-                            &plan,
+                            (&plan, held),
                         )
                     })?;
                     written.ok_or_else(|| {
@@ -758,7 +763,7 @@ fn followup<T: CodexSeat>(
                 turn.cancel.as_deref(),
                 start,
                 target.as_ref(),
-                &plan,
+                (&plan, held),
             )
             .map_err(SubmissionError::into_legacy)
         })?,
@@ -788,8 +793,12 @@ fn followup_write(
     cancel: Option<&CancelToken>,
     start: HostedTurnStart,
     target: &impl CodexSeat,
-    plan: &[TuiInputAction],
+    (plan, held): (&[TuiInputAction], bool),
 ) -> Result<Option<u64>, SubmissionError> {
+    if held {
+        let open = "Codex settings changed while its turn is open";
+        return Err(before_payload(at.0, open, None));
+    }
     let (path, before) = (start.source.as_path(), start.offset);
     target.admit(path).map_err(|veto| {
         owned_hold(match veto {

@@ -6,7 +6,7 @@ use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKi
 use crate::services::tui_o::size_estimate::map_bytes;
 
 type Prefix = (u64, ShadowProvider, UnitKind);
-type NativeExclusions = HashMap<String, ExclusionReason>;
+type NativeExclusions = HashMap<Box<str>, ExclusionReason>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Exclusions {
@@ -26,7 +26,7 @@ impl Exclusions {
         self.groups
             .entry((key.channel_id, key.provider, key.kind))
             .or_default()
-            .insert(key.native_key, reason);
+            .insert(key.native_key.into_boxed_str(), reason);
     }
 
     pub(super) fn get(&self, key: UnitKeyRef<'_>) -> Option<&str> {

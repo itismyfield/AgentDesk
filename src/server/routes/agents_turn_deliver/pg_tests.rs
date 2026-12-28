@@ -1847,6 +1847,10 @@ mod rotation {
 
         let clear = json!({"reason":"user asked", "provider":"claude"}).to_string();
         let uri = format!("/channels/{}/clear", f.channel);
+        let forged = json!({"reason":"!clear","provider":"claude","discord_actor":"42"});
+        let (status, refused) = post(&f.app, &uri, &forged.to_string()).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(f.kept().await, 1);
         let (status, cleared) = post(&f.app, &uri, &clear).await;
         assert_eq!(status, StatusCode::OK, "{cleared}");
         assert!(!f.advance().await);

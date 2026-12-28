@@ -5,6 +5,7 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hos
 use crate::domain::ids::ChannelId;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::pg_wakeup::{self, FALLBACK, Subscription, Topic};
+use crate::services::discord::session_canonical_identity::lookup_hosted;
 use crate::services::discord::{SharedData, runtime_store};
 use crate::services::{
     session_host, tmux_common,
@@ -313,8 +314,8 @@ impl Snapshot {
         let effective = files.effective_registration(channel, registration);
         let pool = shared.pg_pool.as_ref().ok_or("database unavailable")?;
         let channel_text = channel.to_string();
-        let key = hosted_bound::canonical_key(shared, provider, &channel_text);
-        let canonical = load_hosted_execution_pg(pool, key).await;
+        let canonical =
+            lookup_hosted(pool, &shared.token_hash, provider.as_str(), &channel_text).await;
         let nameless_session_free = files
             .candidates
             .as_ref()

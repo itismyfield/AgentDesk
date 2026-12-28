@@ -17,8 +17,8 @@ async function* chunks(response: Response, limit: number) {
 }
 
 const limits = ['rate_limit_exceeded', 'quota_exceeded', 'too_many_requests']
-const daily = (error?: { code?: unknown }) => error?.code === 'quota_exceeded'
-
+const daily = (error?: { code?: unknown; message?: unknown }) => error?.code === 'quota_exceeded'
+  || (error?.code === 'too_many_requests' && typeof error.message === 'string' && /\brequests? per day\b/i.test(error.message))
 async function text(response: Response, limit: number) {
   let data = ''
   for await (const chunk of chunks(response, limit)) data += chunk

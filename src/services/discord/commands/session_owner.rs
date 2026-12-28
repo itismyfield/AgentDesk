@@ -8,23 +8,25 @@ use crate::services::cluster::node_registry::{
     list_worker_nodes, resolve_self_instance_id_without_config,
 };
 use crate::services::discord::host_defer_gate::host_decision_of;
+use crate::services::discord::previous_provider_session::canonical_lookup;
 use crate::services::discord::shared_data::SharedData;
 
 const CLEAR_INSTRUCTION: &str = "세션을 초기화하세요";
 const CLEAR_SESSIONS_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-pub(super) async fn check_clear_owner(
+pub(super) async fn remote_clear_owner(
     shared: &SharedData,
+    pool: &PgPool,
     provider: &ProviderKind,
     channel: crate::domain::ids::ChannelId,
-) -> io::Result<()> {
-    let Some(pool) = shared.pg_pool.as_ref() else {
-        return Ok(());
-    };
+) -> io::Result<Option<String>> {
     let local = resolve_self_instance_id_without_config();
-    let active_local =
-        reject_foreign_ledger_owner(pool, provider, channel, &local, CLEAR_INSTRUCTION).await?;
-    let sessions = reject_foreign_session(shared, pool, provider, channel, &local, active_local);
+    let active = ledger_owner(pool, provider, channel, &local, CLEAR_INSTRUCTION).await?;
+    if active.as_ref().is_some_and(|node| node != &local) {
+        return Ok(active);
+    }
+    let active_local = active.is_some();
+    let sessions = remote_session(shared, pool, provider, channel, &local, active_local);
     match tokio::time::timeout(CLEAR_SESSIONS_READ_LIMIT, sessions).await {
         Ok(checked) => checked,
         Err(error) if active_local => Err(unread_owner(error)),
@@ -33,19 +35,19 @@ pub(super) async fn check_clear_owner(
                 channel_id = channel.get(),
                 "clear proceeds past a blocked sessions owner read"
             );
-            Ok(())
+            Ok(None)
         }
     }
 }
 
-async fn reject_foreign_session(
+async fn remote_session(
     shared: &SharedData,
     pool: &PgPool,
     provider: &ProviderKind,
     channel: crate::domain::ids::ChannelId,
     local: &str,
     active_local: bool,
-) -> io::Result<()> {
+) -> io::Result<Option<String>> {
     use crate::services::session_host::host_decision::HostDecision;
     let hosted_local =
         crate::config::session_hosts::local_node().unwrap_or_else(|| local.to_owned());
@@ -66,9 +68,18 @@ async fn reject_foreign_session(
         let online = online_nodes(pool).await?;
         execution_nodes.retain(|node| online.contains(node));
     }
+    execution_nodes.sort_unstable();
+    execution_nodes.dedup();
+    if !active_local && execution_nodes.len() == 1 {
+        return Ok(execution_nodes.pop());
+    }
     reject_foreign_owner(&hosted_local, &execution_nodes, CLEAR_INSTRUCTION)?;
     let owner = session_owner(pool, provider, channel, local).await?;
-    reject_live_foreign_owner(&owner, local, "세션 초기화를", CLEAR_INSTRUCTION)
+    let foreign = live_foreign_owner(owner, "세션 초기화를")?;
+    if active_local {
+        reject_foreign_owner(local, foreign.as_slice(), CLEAR_INSTRUCTION)?;
+    }
+    Ok(foreign)
 }
 
 async fn recorded_execution_nodes(
@@ -77,22 +88,10 @@ async fn recorded_execution_nodes(
     provider: &ProviderKind,
     channel: crate::domain::ids::ChannelId,
 ) -> Option<Vec<String>> {
-    use crate::db::dispatched_session_canonical_identity::{
-        CanonicalSessionIdentity, SessionIdentityKind,
-    };
     use crate::db::dispatched_sessions::hosted_execution::{
-        HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
+        HostedLookup, HostedRecord, HostedState,
     };
-    let channel_id = channel.get().to_string();
-    let key = HostedLookupKey::Canonical {
-        provider: provider.as_str(),
-        identity: CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash,
-            channel_id: &channel_id,
-        },
-    };
-    match load_hosted_execution_pg(pool, key).await {
+    match canonical_lookup(pool, discord_token_hash, provider, channel).await {
         HostedLookup::Missing => Some(Vec::new()),
         HostedLookup::Found(row) => match row.record {
             HostedRecord::Known(execution) if execution.state != HostedState::Retired => Some(
@@ -123,9 +122,9 @@ pub(super) async fn check_settings_row_owner(
         recorded_execution_nodes(pool, &shared.token_hash, provider, channel),
         session_owner(pool, provider, channel, local),
     );
-    let active_local =
-        reject_foreign_ledger_owner(pool, provider, channel, local, INSTRUCTION).await?;
-    if active_local {
+    let active = ledger_owner(pool, provider, channel, local, INSTRUCTION).await?;
+    reject_foreign_owner(local, active.as_slice(), INSTRUCTION)?;
+    if active.as_deref() == Some(local) {
         let nodes = nodes.ok_or_else(|| unread_owner("hosted execution unavailable"))?;
         reject_foreign_owner(local, &nodes, INSTRUCTION)?;
     } else {
@@ -138,7 +137,8 @@ pub(super) async fn check_settings_row_owner(
             instance_ids.join("`, `")
         )));
     }
-    reject_live_foreign_owner(&owner, local, "설정 변경을", INSTRUCTION)
+    let foreign = live_foreign_owner(owner, "설정 변경을")?;
+    reject_foreign_owner(local, foreign.as_slice(), INSTRUCTION)
 }
 
 async fn online_nodes(pool: &PgPool) -> io::Result<Vec<String>> {
@@ -181,16 +181,11 @@ async fn session_owner(
     .map_err(unread_owner)
 }
 
-fn reject_live_foreign_owner(
-    owner: &SessionOwnerResolution,
-    local: &str,
-    action: &str,
-    instruction: &str,
-) -> io::Result<()> {
+fn live_foreign_owner(owner: SessionOwnerResolution, action: &str) -> io::Result<Option<String>> {
     match owner {
         SessionOwnerResolution::LiveForeign { instance_id, .. }
         | SessionOwnerResolution::LiveForeignIncompatible { instance_id, .. } => {
-            reject_foreign_owner(local, std::slice::from_ref(instance_id), instruction)
+            Ok(Some(instance_id))
         }
         SessionOwnerResolution::ConflictingLiveOwners { instance_ids } => {
             Err(io::Error::other(format!(
@@ -200,17 +195,17 @@ fn reject_live_foreign_owner(
         }
         SessionOwnerResolution::NoOwner
         | SessionOwnerResolution::LiveLocal { .. }
-        | SessionOwnerResolution::StaleOwners { .. } => Ok(()),
+        | SessionOwnerResolution::StaleOwners { .. } => Ok(None),
     }
 }
 
-async fn reject_foreign_ledger_owner(
+async fn ledger_owner(
     pool: &PgPool,
     provider: &ProviderKind,
     channel: crate::domain::ids::ChannelId,
     local: &str,
     instruction: &str,
-) -> io::Result<bool> {
+) -> io::Result<Option<String>> {
     let rows: Vec<(String, bool)> = sqlx::query_as(
         "SELECT owner_instance_id, generation = (
              SELECT MAX(generation) FROM intake_session_owners
@@ -223,10 +218,12 @@ async fn reject_foreign_ledger_owner(
     .fetch_all(pool)
     .await
     .map_err(unread_owner)?;
-    let active_local = matches!(rows.as_slice(), [(owner, true)] if owner == local);
+    if let [(owner, true)] = rows.as_slice() {
+        return Ok(Some(owner.clone()));
+    }
     let owners: Vec<_> = rows.into_iter().map(|(owner, _)| owner).collect();
     reject_foreign_owner(local, &owners, instruction)?;
-    Ok(active_local)
+    Ok(None)
 }
 
 fn unread_owner(error: impl std::fmt::Display) -> io::Error {

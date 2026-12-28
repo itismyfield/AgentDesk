@@ -10,7 +10,7 @@ use super::AppState;
 use super::auth::tailnet_peer::from_registered_node;
 use super::respond::{self, Reply, error as refusal};
 use crate::api_caller_observability::RequestPrincipal;
-use crate::domain::ids::ChannelId;
+use crate::domain::ids::{ChannelId, UserId};
 use crate::services::discord::commands::channel_settings::{ChannelSetting, SettingOutcome};
 use crate::services::discord::health::ChannelClearError;
 
@@ -20,6 +20,7 @@ pub struct ChannelClearBody {
     pub reason: String,
     pub provider: Option<String>,
     pub idle_family: Option<Vec<u64>>,
+    pub discord_actor: Option<UserId>,
 }
 
 pub async fn clear_channel(
@@ -44,23 +45,27 @@ pub async fn clear_channel(
     let caller = principal
         .and_then(|Extension(principal)| principal.claimed_agent_id)
         .unwrap_or_else(|| "anonymous".into());
-    let actor = format!("api:{caller}");
-    if let Some(ids) = body.idle_family {
-        use crate::services::{
-            discord::commands::node::movement::verify_family, session_forwarding,
-        };
-        use adk_discord::services::discord::shared_state::IdleClear;
+    let local = state.cluster_instance_id.as_deref();
+    if body.idle_family.is_some() || body.discord_actor.is_some() {
+        use crate::services::session_forwarding;
         let Some(Extension(axum::extract::ConnectInfo(peer))) = peer else {
             return unavailable();
         };
-        let local = state.cluster_instance_id.as_deref();
         if !from_registered_node((&state).into(), peer, &headers).await
             || session_forwarding::enforce_receiver_fence(&headers, local, local).is_err()
-            || ids.first() != Some(&channel_id.get())
         {
+            return refusal(StatusCode::CONFLICT, "unverified forwarded clear");
+        }
+    }
+    let actor = format!("api:{caller}");
+    let provider = body.provider.as_deref();
+    if let Some(ids) = body.idle_family {
+        use crate::services::discord::commands::node::movement::verify_family;
+        use adk_discord::services::discord::shared_state::IdleClear;
+        if ids.first() != Some(&channel_id.get()) || body.discord_actor.is_some() {
             return refusal(StatusCode::CONFLICT, "unverified idle clear");
         }
-        let runtime = registry.channel_runtime(channel_id, body.provider.as_deref());
+        let runtime = registry.channel_runtime(channel_id, provider);
         let Ok((http, shared)) = runtime.await else {
             return unavailable();
         };
@@ -75,8 +80,14 @@ pub async fn clear_channel(
         let result = targets.run(runtime, &actor).await;
         return (StatusCode::OK, Json(json!(result)));
     }
+    let (actor, forwarded) = match (body.discord_actor, reason.as_str()) {
+        (Some(user), "!clear") => (user.to_string(), Some("!clear")),
+        (Some(user), "/clear") => (user.to_string(), Some("/clear")),
+        (Some(_), _) => return refusal(StatusCode::BAD_REQUEST, "invalid clear command"),
+        (None, _) => (actor, None),
+    };
     let outcome = registry
-        .clear_channel(channel_id, body.provider.as_deref(), &actor, reason)
+        .clear_channel(channel_id, provider, &actor, reason, forwarded)
         .await;
     match outcome {
         Ok(outcome) => {

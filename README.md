@@ -19,7 +19,7 @@ curl -fsSL https://raw.githubusercontent.com/itismyfield/AgentDesk/main/scripts/
 
 Percent-encode special characters in the user name, password, and database name. URL options such as `?sslmode=` are not supported. A new install stops before changing anything if the URL is missing or invalid. When `config/agentdesk.yaml` already exists, the installer ignores the URL and leaves the file unchanged.
 
-This macOS-only installer uses the matching archive from the latest stable [GitHub release](https://github.com/itismyfield/AgentDesk/releases) and verifies it against that release's `checksums.txt` before extracting it. If there is no stable release, the installer builds from the repository's `main` branch. Intel Macs build from source at the latest stable release tag because the release matrix has no matching archive. For a source build, install Git, the Rust toolchain (Cargo), Xcode Command Line Tools, and the Node.js version in `.nvmrc` with npm. The installer also requires Python 3 and curl. Archive installs require tar and either `shasum` or `sha256sum`.
+On macOS, the installer uses the matching archive from the latest stable [GitHub release](https://github.com/itismyfield/AgentDesk/releases) and verifies it against that release's `checksums.txt` before extracting it. If there is no stable release, the installer builds from the repository's `main` branch. Intel Macs build from source at the latest stable release tag because the release matrix has no matching archive. For a source build, install Git, the Rust toolchain (Cargo), Xcode Command Line Tools, and the Node.js version in `.nvmrc` with npm. The installer also requires Python 3 and curl. Archive installs require tar and either `shasum` or `sha256sum`.
 
 A release lookup or download error, a missing expected archive or checksum, or an invalid or mismatched checksum stops installation instead of switching to a source build.
 
@@ -42,7 +42,15 @@ The helper writes `config/agentdesk.yaml`, prompt stubs, workspace directories, 
 
 ### Windows and Linux Native Runtime
 
-Windows and Linux run natively today, but they use the manual/runtime-first path instead of the macOS `curl | bash` bootstrap.
+On Linux x86_64, once a stable release is available, the installer downloads and verifies the archive and unpacks it into a new or empty directory. It requires Bash, Python 3.9+, curl, tar, GNU mv and either sha256sum or shasum. It leaves configuration and service startup to onboarding. Use an empty PostgreSQL database dedicated to this installation.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/itismyfield/AgentDesk/main/scripts/install.sh | bash
+```
+
+The default directory is `~/.adk/release`. To choose another location, set `AGENTDESK_INSTALL_DIR` for Bash. After a successful install, run the printed commands and continue at step 2 below. If there is no stable release, follow **Build from Source**. A failed download or checksum verification stops the installer before extraction.
+
+For Windows or a manual Linux install, use the instructions below.
 
 The release workflow targets these archives; check [GitHub Releases](https://github.com/itismyfield/AgentDesk/releases) for availability:
 
@@ -547,7 +555,7 @@ The dashboard is a static React build served by the Full server. Execution-only 
 
 ## Limitations
 
-- **Installer is macOS-focused** — The `curl | bash` installer and launchd integration target macOS. Linux systemd and Windows service support exist through `agentdesk onboarding`, but native runtime setup is still a manual path.
+- **Service setup** — The macOS installer registers launchd. Linux and Windows users can register a service through `agentdesk onboarding` or run `dcserver` in the foreground.
 - **Node-local provider execution** — Agents run on registered AgentDesk nodes. Each node still needs its own authenticated provider CLIs and local MCP/tooling for the capabilities it advertises.
 - **Discord-dependent** — Agent communication requires Discord. There is no built-in alternative messaging backend.
 - **Recovery is tied to the original host** — A session name alone cannot identify a live terminal session. If the host or its process has been replaced, restarting `dcserver` does not bring that pane back.
