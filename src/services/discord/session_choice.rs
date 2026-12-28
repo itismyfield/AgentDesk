@@ -20,6 +20,7 @@ use super::http::{dispatch_channel_card, dispatch_channel_edit};
 use super::{Data, Error, SharedData, pg_wakeup, session_runtime, text_reply};
 use crate::config::session_hosts::local_node;
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
+use crate::db::postgres::shared_config;
 use crate::services::channel_roles::config_projection::channel_has_agent_binding;
 use crate::services::claude_tui::composer_lock::try_with_composer_mutation_lock;
 use crate::services::claude_tui::hook_server::{
@@ -326,19 +327,14 @@ impl Row {
         let mut card = self.card.clone();
         change(&mut card);
         let raw = serde_json::to_string(&card)?;
-        let done = sqlx::query(
-            "WITH won AS (UPDATE kv_meta SET value=$3 WHERE key=$1 AND value=$2 RETURNING 1)
-            SELECT pg_notify('adk_session_choice','')::text FROM won",
-        )
-        .bind(format!("{KEY}{}", self.card.nonce))
-        .bind(&self.raw)
-        .bind(&raw)
-        .fetch_optional(pool)
-        .await?;
-        if done.is_some() {
+        let key = format!("{KEY}{}", self.card.nonce);
+        let notify = Some("adk_session_choice");
+        let done =
+            shared_config::compare_exchange_kv_meta(pool, &key, &self.raw, &raw, notify).await?;
+        if done {
             *self = Self { raw, card };
         }
-        Ok(done.is_some())
+        Ok(done)
     }
 
     async fn settle(&mut self, pool: &PgPool, http: &Http) -> Result<bool, Error> {
@@ -357,12 +353,8 @@ impl Row {
         if self.card.state != State::Closed {
             return Ok(false);
         }
-        let done = sqlx::query("DELETE FROM kv_meta WHERE key=$1 AND value=$2")
-            .bind(format!("{KEY}{}", self.card.nonce))
-            .bind(&self.raw)
-            .execute(pool)
-            .await?;
-        Ok(done.rows_affected() == 1)
+        let key = format!("{KEY}{}", self.card.nonce);
+        Ok(shared_config::delete_kv_meta_value(pool, &key, &self.raw).await?)
     }
 }
 
@@ -593,11 +585,7 @@ impl Worker {
         let nonce = self.nonce.as_ref().or(window.as_ref().map(|w| &w.nonce));
         let Some(nonce) = nonce else { return Ok(None) };
         if let Some(raw) = &self.posting {
-            sqlx::query("INSERT INTO kv_meta(key,value) VALUES($1,$2) ON CONFLICT DO NOTHING")
-                .bind(format!("{KEY}{nonce}"))
-                .bind(raw)
-                .execute(&self.pool)
-                .await?;
+            shared_config::put_kv_meta_if_absent(&self.pool, &format!("{KEY}{nonce}"), raw).await?;
             self.posting = None;
         }
         let mut row = Row::load(&self.pool, nonce).await?;

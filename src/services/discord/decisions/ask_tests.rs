@@ -2711,6 +2711,23 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             ));
         } else {
             let start = pressed(OWNER, 0);
+            if case == "start" {
+                sqlx::query("ALTER TABLE decision_input_events ADD CONSTRAINT reject_selection CHECK (kind <> 'selection') NOT VALID")
+                    .execute(pool).await.unwrap();
+                let error = discussion::select(&start, &rig.shared).await.unwrap_err();
+                assert_eq!(
+                    error
+                        .downcast_ref::<sqlx::Error>()
+                        .and_then(sqlx::Error::as_database_error)
+                        .and_then(|db| db.constraint()),
+                    Some("reject_selection")
+                );
+                assert_eq!(send().await.unwrap(), json!({"state":"waiting"}));
+                sqlx::query("ALTER TABLE decision_input_events DROP CONSTRAINT reject_selection")
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            }
             let (x, y) = tokio::join!(
                 discussion::select(&start, &rig.shared),
                 discussion::select(&start, &rig.shared)
