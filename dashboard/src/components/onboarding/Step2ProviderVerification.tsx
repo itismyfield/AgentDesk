@@ -47,7 +47,7 @@ export function buildCliReadiness(
     };
     if (!entry.logged_in) return {
       ...base, state: "sign-in", tone: "warn", label: tr("로그인 필요", "Login required"),
-      steps: [`${tr("터미널에서 실행:", "Run in terminal:")} ${entry.login}`],
+      steps: [/[가-힣]/.test(entry.login) ? entry.login : `${tr("터미널에서 실행:", "Run in terminal:")} ${entry.login}`],
     };
     return { ...base, state: "ready", tone: "ok", label: tr("준비됨", "Ready") };
   });

@@ -474,7 +474,6 @@ mod tests {
     }
 
     pub(super) async fn retry_across_nodes<S, C>(
-        root: &crate::config::TestRuntimeRootGuard,
         pool: &sqlx::PgPool,
         pending: &crate::db::imsg_reply::Obligation,
         probe: &super::DeliveryProbe,
@@ -497,8 +496,9 @@ mod tests {
         }
 
         let obligation = || crate::db::imsg_reply::read_obligation(pool, &pending.origin_id);
-        let store = root.path().join("runtime/turn_delivery_origin_audit");
-        let node_a = root.path().join("node-a");
+        let root = crate::config::runtime_root().unwrap();
+        let store = root.join("runtime/turn_delivery_origin_audit");
+        let node_a = root.join("node-a");
         let receipt = only_entry(&only_entry(&store));
         let original = fs::read(&receipt).unwrap();
         let switch_to_b = || {
@@ -599,7 +599,6 @@ mod tests {
         use crate::services::discord::host_defer_gate::tests::map_channel;
         use crate::services::provider::ProviderKind;
 
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let agents = [
