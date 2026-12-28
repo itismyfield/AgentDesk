@@ -785,7 +785,10 @@ impl<'a> SessionOutput<'a> {
     }
 
     fn selected_model(&self) -> Option<SelectedModel> {
-        self.options.selected(self.requested_model.as_deref())
+        self.options.selected(
+            self.turn.dialect.effort_config(),
+            self.requested_model.as_deref(),
+        )
     }
 
     fn configure(&mut self, data: &Value) {
