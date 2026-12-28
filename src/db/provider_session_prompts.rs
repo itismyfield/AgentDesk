@@ -32,6 +32,33 @@ pub async fn fetch_latest_session_id(
         .bind(provider).bind(channel).fetch_optional(pool).await
 }
 
+pub async fn replace_discord_guide(
+    pool: &PgPool,
+    row: &SessionPrompt,
+    updated: &str,
+    deadline: DateTime<Utc>,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let result = sqlx::query(
+        "UPDATE provider_session_system_prompts SET system_prompt=$4
+        WHERE ctid=(SELECT ctid FROM provider_session_system_prompts
+        WHERE provider=$1 AND channel_id=$2 AND provider_session_id=$3 AND system_prompt=$5
+        FOR UPDATE SKIP LOCKED)",
+    )
+    .bind(&row.provider)
+    .bind(&row.channel_id)
+    .bind(&row.provider_session_id)
+    .bind(updated)
+    .bind(&row.system_prompt)
+    .execute(&mut *tx)
+    .await?;
+    if result.rows_affected() != 1 || Utc::now() >= deadline {
+        return Ok(false);
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
 pub async fn fetch_latest(
     pool: &PgPool,
     provider: &str,

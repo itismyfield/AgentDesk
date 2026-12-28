@@ -87,6 +87,36 @@ fn assert_pin(channel: u64, tmux: &str, envelope: &HookBindingEnvelope) {
 }
 
 #[test]
+fn compact_context_requires_a_live_managed_hook() {
+    use crate::services::claude_tui::hook_server::SessionGuide;
+    let (_root, _env) = crate::services::tui_prompt_dedupe::binding_context::tests::fixture();
+    let mut ingress = Ingress::new();
+    let guide: SessionGuide = std::sync::Arc::new(|channel, _, _| {
+        Box::pin(async move { Some(format!("guide {channel}")) })
+    });
+    ingress.app = ingress.app.clone().layer(axum::Extension(guide));
+    let session = uuid();
+    let (tmux, envelope) = execution(&ingress, 658_603, &session);
+    launch(&ingress, &tmux, 658_603, &session);
+    let uri = format!("/hooks/claude/SessionStart?session_id={session}");
+    let payload = ingress.payload(&session, Some("compact"));
+    let managed = envelope.encode().unwrap();
+    let send = |id: Option<&str>, binding: Option<&str>| {
+        ingress.send_envelope(&uri, &payload, id, binding).1
+    };
+    assert!(send(Some(&uuid()), None).get("additionalContext").is_none());
+    assert!(
+        send(None, Some(&managed))
+            .get("additionalContext")
+            .is_none()
+    );
+    assert_eq!(
+        send(Some(&uuid()), Some(&managed))["additionalContext"],
+        "guide 658603"
+    );
+}
+
+#[test]
 fn same_session_hook_pins_registered_source_once_without_moving_binding() {
     let (_root, _env) = crate::services::tui_prompt_dedupe::binding_context::tests::fixture();
     let ingress = Ingress::new();
