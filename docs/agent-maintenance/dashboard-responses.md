@@ -10,7 +10,7 @@ WRITE_DASHBOARD_TYPES=1 cargo nextest run -p agentdesk --lib dashboard_response_
 
 `dashboard/src/api/generated/dashboardResponses.ts`의 변경을 확인하고 응답 코드와 함께 커밋한다. 쓰기 환경 변수 없이 같은 시험을 실행하면 파일과 생성 결과를 비교한다.
 
-대시보드의 `request` 세 번째 인자에는 생성된 응답 이름이나 파서를 전달한다. 외부 값의 검증과 화면용 변환은 파서에서 처리한다. 계약이 없는 호출은 `requestUnchecked`로 표시한다. 전환하면 `dashboard/src/api/unparsedRequestBaseline.json`의 파일별 개수와 합계를 줄인다.
+대시보드의 `request` 세 번째 인자에는 생성된 응답 이름이나 파서를 전달한다. 외부 값의 검증과 화면용 변환은 파서에서 처리한다. 계약 없는 호출은 지원하지 않는다. 기존 요청 계약 검사는 생성된 응답 이름 또는 파서의 누락을 감지한다.
 
 ## 파서 입력을 생성 타입에 묶기
 

@@ -50,12 +50,12 @@ pub(super) fn check_service_manager() -> Check {
     } else if enabled {
         tmpl.warn(
             "systemd --user — agentdesk-dcserver enabled but inactive",
-            "check the status with `systemctl --user status agentdesk-dcserver` or try restarting with `agentdesk doctor --fix`.",
+            "check the status with `systemctl --user status agentdesk-dcserver` or try restarting with `agentdesk doctor --fix --allow-restart`.",
         )
         .with_expected_actual("systemd user service active", "systemd user service enabled but inactive")
         .with_next_steps(vec![
             "systemctl --user status agentdesk-dcserver".to_string(),
-            "agentdesk doctor --fix".to_string(),
+            "agentdesk doctor --fix --allow-restart".to_string(),
         ])
     } else {
         tmpl.warn(
@@ -83,12 +83,12 @@ pub(super) fn check_service_manager() -> Check {
     } else if installed {
         tmpl.warn(
             "Windows service — AgentDeskDcserver installed but not running",
-            "check the status with `sc query AgentDeskDcserver` or try restarting with `agentdesk doctor --fix`.",
+            "check the status with `sc query AgentDeskDcserver` or try restarting with `agentdesk doctor --fix --allow-restart`.",
         )
         .with_expected_actual("Windows service running", "Windows service installed but not running")
         .with_next_steps(vec![
             "sc query AgentDeskDcserver".to_string(),
-            "agentdesk doctor --fix".to_string(),
+            "agentdesk doctor --fix --allow-restart".to_string(),
         ])
     } else {
         tmpl.warn(
