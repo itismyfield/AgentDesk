@@ -1,9 +1,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::hash::{BuildHasher, RandomState};
+use std::hash::RandomState;
 use std::sync::Arc;
 
 use super::exclusion_reason::{ExclusionReason, IMAGE_ATTEMPTED, TOOL_CALL_CARD};
-use super::{LedgerState, NativeExclusions, PieceOutcome, PieceRecord};
+use super::{LedgerState, NativeExclusions, PieceOutcome};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKind};
 use crate::services::tui_o::size_estimate::map_bytes;
 
@@ -192,41 +192,6 @@ impl LedgerState {
             .get(&(channel, provider, UnitKind::ToolResult))
             .cloned()
             .unwrap_or_default()
-    }
-
-    pub(super) fn index_prepared(&mut self, serial: u64, piece: PieceRecord) {
-        let queued = piece.local_retry.is_none();
-        let hasher = &self.latest.hasher;
-        let serials = &mut self.latest.serials;
-        if let Some(old) = self.pieces.insert(serial, Box::new(piece))
-            && let Ok(entry) =
-                serials.find_entry(hasher.hash_one(old.identity()), |&id| id == serial)
-        {
-            entry.remove();
-        }
-        let key = self.pieces[&serial].identity();
-        let mut previous = None;
-        serials
-            .entry(
-                hasher.hash_one(key),
-                |id| self.pieces[id].identity() == key,
-                |id| hasher.hash_one(self.pieces[id].identity()),
-            )
-            .and_modify(|&mut id| previous = Some(id))
-            .insert(serial);
-        self.budget_roots.remove(&serial);
-        let previous = previous.and_then(|id| {
-            self.budget_roots.remove(&id);
-            self.pieces.get(&id).map(|piece| (id, &piece.outcome))
-        });
-        let resumes = match previous {
-            None => Some(None),
-            Some((id, Some(PieceOutcome::Rejected(_)))) => Some(self.approval(id).map(|_| id)),
-            Some((id, _)) => self.unsent_originals.remove(&id),
-        };
-        if queued && let Some(resumes) = resumes {
-            self.unsent_originals.insert(serial, resumes);
-        }
     }
 
     pub(super) fn index_resolved(&mut self, serial: u64) {
