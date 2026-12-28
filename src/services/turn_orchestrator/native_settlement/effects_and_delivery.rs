@@ -59,19 +59,13 @@ impl EffectCapture {
         match (&attribution.owning_episode, &self.row) {
             (Some(episode), Some(row)) => {
                 let target = &attribution.key.attempt.target;
-                if target
-                    .execution()
-                    .is_none_or(|execution| !execution.matches_row(row))
-                    || row["provider"].as_str() != Some(attribution.key.attempt.provider.as_str())
+                if target.execution().is_none_or(|execution| {
+                    !execution.matches_row(row, attribution.source.as_ref())
+                }) || row["provider"].as_str() != Some(attribution.key.attempt.provider.as_str())
                     || row["channel_id"].as_u64() != Some(channel)
                     || row["user_msg_id"].as_u64() != Some(episode.user_message_id)
                     || row["born_generation"].as_u64() != Some(episode.generation)
                     || row["turn_nonce"].as_str() != Some(episode.turn_nonce.as_str())
-                    || (target.host == "tmux"
-                        && attribution.source.as_ref().is_some_and(|source| {
-                            row["session_id"] != source.session_id
-                                || row["output_path"].as_str() != source.transcript.to_str()
-                        }))
                     || row["save_generation"].as_u64().is_none()
                     || row["updated_at"].as_str().is_none_or(str::is_empty)
                 {

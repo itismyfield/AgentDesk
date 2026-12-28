@@ -3,7 +3,7 @@ use super::terminal_choice::{Mode, note_live};
 use super::thread_host::{PolicyHost, parent_policy};
 use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedObservation, HostedRecord, HostedState,
+    HostedExecution, HostedLaunch, HostedObservation, HostedRecord, HostedState,
 };
 use crate::domain::host_observation::HostKind;
 use crate::domain::provider::ProviderKind;
@@ -177,12 +177,30 @@ pub(crate) fn live_elsewhere(record: &HostedExecution, endpoint: &ChannelEndpoin
     if let Some(at) = &record.location {
         return !at.on_endpoint(endpoint.location_fields());
     }
-    record.owner.owner_node != endpoint.execution_node
-        || record.launch.as_ref().is_some_and(|launch| {
-            launch.host != endpoint.host.as_str()
-                || launch.endpoint_config_key != endpoint.key
-                || launch.socket_addr != endpoint.socket_path.to_string_lossy()
-        })
+    !launch_matches(record, endpoint)
+}
+
+fn launch_matches(record: &HostedExecution, endpoint: &ChannelEndpoint) -> bool {
+    let (host, node, key, socket) = endpoint.location_fields();
+    let here = |launch: &HostedLaunch| launch.on_endpoint(host, key, &socket.to_string_lossy());
+    record.owner.owner_node == node && record.launch.as_ref().is_none_or(here)
+}
+
+pub fn local_for_recovery(record: &HostedExecution, endpoint: &ChannelEndpoint) -> bool {
+    let retired = record.state == HostedState::Retired;
+    match &record.location {
+        Some(at) => {
+            at.execution_node == record.owner.owner_node
+                && !at.pane_id.is_empty()
+                && (retired || at.is_at(endpoint.location_fields(), &endpoint.session_name))
+        }
+        None => {
+            retired
+                && record.expected.is_none()
+                && (record.on_retired_host()
+                    || record.launch.is_some() && launch_matches(record, endpoint))
+        }
+    }
 }
 
 pub(super) fn host_of(record: &HostedExecution) -> Option<HostKind> {
