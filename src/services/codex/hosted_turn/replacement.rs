@@ -108,7 +108,8 @@ impl Switch {
             .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
             .map(|event| event["payload"].clone())
             .filter(|payload| payload["type"] == "thread_settings_applied")
-            .any(|payload| {
+            .next_back()
+            .is_some_and(|payload| {
                 [
                     ("model", self.model.as_deref()),
                     ("reasoning_effort", self.effort.as_deref()),
@@ -181,6 +182,10 @@ impl TurnSettings<'_> {
         let Some(switch) = self.switch(reason).filter(|_| target.switches()) else {
             return Ok(false);
         };
+        let not_applied = || match switch.fast {
+            Some(_) => Err("빠른 모드 변경을 확인하지 못했어요. 현재 세션을 유지합니다.".into()),
+            None => Ok(false),
+        };
         let Ok((_, source)) = restart_intent::live_source(turn.channel_id, record) else {
             return Ok(false);
         };
@@ -196,7 +201,7 @@ impl TurnSettings<'_> {
             }
             let from = std::fs::metadata(&source.path).map_err(|error| error.to_string())?;
             if !matches!(target.asks_approval(), Ok(false)) || !target.switch(&switch.command()) {
-                return Ok(false);
+                return not_applied();
             }
             let deadline = Instant::now() + SWITCH_WAIT;
             while !(switch.recorded(&source.path, from.len())).map_err(|error| error.to_string())? {
@@ -205,7 +210,7 @@ impl TurnSettings<'_> {
                         logical = self.logical,
                         "Codex did not record the new settings"
                     );
-                    return Ok(false);
+                    return not_applied();
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
