@@ -91,8 +91,8 @@ pub(crate) struct DiscordMockState {
     pub(super) delete_refusals: Arc<AtomicUsize>,
     pub(super) forbid_deletes: Arc<AtomicBool>,
     pub(super) seeded: Arc<Mutex<std::collections::HashMap<u64, String>>>,
-    extra_channels: Arc<Mutex<std::collections::HashSet<u64>>>,
-    threads: Arc<Mutex<std::collections::HashMap<u64, Value>>>,
+    pub(super) extra_channels: Arc<Mutex<std::collections::HashSet<u64>>>,
+    pub(super) threads: Arc<Mutex<std::collections::HashMap<u64, Value>>>,
     pub(crate) accept_started: Arc<Notify>,
     pub(crate) release_accept: Arc<Notify>,
     pub(crate) hold_accept: Arc<AtomicBool>,
@@ -381,7 +381,7 @@ pub(crate) fn guild_discovery_response(path: &str) -> Option<Value> {
         .then(|| json!({"threads": [], "members": [], "has_more": false}))
 }
 
-fn thread_channel_json(id: u64, parent: Option<u64>, kind: u8) -> Value {
+pub(super) fn thread_channel_json(id: u64, parent: Option<u64>, kind: u8) -> Value {
     json!({
         "id": id.to_string(),
         "type": kind,

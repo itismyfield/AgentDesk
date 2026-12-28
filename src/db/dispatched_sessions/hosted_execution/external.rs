@@ -170,9 +170,37 @@ pub async fn register(
     Ok(Ok(()))
 }
 
-pub async fn request_release(pool: &PgPool, thread: &str) -> sqlx::Result<Option<String>> {
+pub async fn request_release(
+    db: impl sqlx::PgExecutor<'_>,
+    thread: &str,
+) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar("UPDATE external_threads SET release_requested=TRUE WHERE thread_id=$1 AND bind_state IS NOT NULL RETURNING bind_state")
-        .bind(thread).fetch_optional(pool).await
+        .bind(thread).fetch_optional(db).await
+}
+
+pub async fn request_release_on_delete(
+    pool: &PgPool,
+    thread: &str,
+    provider: &ProviderKind,
+    token_hash: &str,
+) -> sqlx::Result<()> {
+    let mut tx = pool.begin().await?;
+    lock_thread_claim(&mut tx, thread).await?;
+    let bound = sqlx::query(
+        "SELECT 1 FROM external_threads e JOIN sessions s ON s.channel_id=e.thread_id
+         WHERE e.thread_id=$1 AND s.provider=$2 AND s.discord_token_hash=$3
+           AND e.bind_state IN ('registered','managed') AND NOT e.release_requested
+         FOR UPDATE OF e",
+    )
+    .bind(thread)
+    .bind(provider.as_str())
+    .bind(token_hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if bound.is_some() {
+        request_release(&mut *tx, thread).await?;
+    }
+    tx.commit().await
 }
 
 pub(crate) async fn mark_managed(db: impl sqlx::PgExecutor<'_>, channel: u64) -> sqlx::Result<()> {

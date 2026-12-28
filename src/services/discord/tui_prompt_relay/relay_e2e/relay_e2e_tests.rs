@@ -12,7 +12,10 @@ mod catch_up_pagination_e2e;
 #[path = "consumed_command_guard_e2e_tests.rs"]
 mod consumed_command_guard_e2e;
 pub(in crate::services::discord) mod mock_support {
-    use super::discord_mock::{CHANNEL_ID, DiscordMockState, GUILD_ID, USER_ID};
+    use super::discord_mock::{
+        CHANNEL_ID, DiscordMockState, GUILD_ID, USER_ID, thread_channel_json,
+    };
+    use super::{Data, SharedData, boxed_intake};
     use poise::serenity_prelude as serenity;
     use std::collections::HashMap;
     use std::sync::atomic::Ordering;
@@ -100,6 +103,28 @@ pub(in crate::services::discord) mod mock_support {
     }
 
     impl DiscordMockState {
+        pub(in crate::services::discord) async fn delete_thread(
+            &self,
+            shared: &Arc<SharedData>,
+            thread: u64,
+            parent: u64,
+        ) {
+            self.extra_channels.lock().unwrap().remove(&thread);
+            self.threads.lock().unwrap().remove(&thread);
+            let event = serenity::FullEvent::ThreadDelete {
+                thread: serde_json::from_value(thread_channel_json(thread, Some(parent), 11))
+                    .unwrap(),
+                full_thread_data: None,
+            };
+            let ctx = shared.http.cached_serenity_ctx.get().unwrap();
+            let data = Data {
+                shared: shared.clone(),
+                token: "test-token".into(),
+                provider: shared.provider.clone(),
+            };
+            boxed_intake(ctx, &event, &data).await.unwrap();
+        }
+
         pub(crate) fn written_texts(&self) -> Vec<String> {
             let posts = self.channel_posts.lock().expect("channel posts").clone();
             let minted = self.messages.lock().expect("messages").clone();
