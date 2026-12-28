@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::ids::{OutboundChannelId, OutboundMessageId};
 
@@ -82,5 +83,30 @@ impl OutboundTargetKey {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OutboundOperationKey {
     Send,
-    Edit { message_id: OutboundMessageId },
+    Edit {
+        message_id: OutboundMessageId,
+    },
+    Delete {
+        message_id: OutboundMessageId,
+    },
+    React {
+        message_id: OutboundMessageId,
+        emoji: char,
+        add: bool,
+        observe: bool,
+        parent_retry: bool,
+    },
+}
+
+pub fn outbound_fingerprint(parts: &[&str]) -> String {
+    outbound_full_fingerprint(parts).chars().take(16).collect()
+}
+
+pub fn outbound_full_fingerprint(parts: &[&str]) -> String {
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update(part.as_bytes());
+        hasher.update([0]);
+    }
+    format!("{:x}", hasher.finalize())
 }

@@ -2,11 +2,12 @@ use std::any::Any;
 use std::sync::{Arc, Weak};
 
 use futures::future::BoxFuture;
-use poise::serenity_prelude::{ChannelId, Http};
 
 use crate::domain::bot_role::UtilityBotRole;
+use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
+use crate::services::discord::outbound::bot_http::BotHandles;
 
 pub trait ChannelRuntimeLookup: Send + Sync {
     fn shared_for_provider_on_channel<'a>(
@@ -33,13 +34,9 @@ pub trait RuntimeHealth: Any + ChannelRuntimeLookup {
         provider: &'a ProviderKind,
     ) -> BoxFuture<'a, Vec<Arc<SharedData>>>;
 
-    fn provider_bot_http<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, Option<Arc<Http>>>;
-
-    fn utility_bot_http_clone(&self, role: UtilityBotRole) -> BoxFuture<'_, Option<Arc<Http>>>;
+    fn bots(&self) -> &BotHandles;
 
     fn utility_bot_user_id(&self, role: UtilityBotRole) -> BoxFuture<'_, Option<u64>>;
-
-    fn original_reply_http(&self, user: u64) -> BoxFuture<'_, Option<Arc<Http>>>;
 
     fn unbound_runtime_snapshot(&self) -> BoxFuture<'_, UnboundRuntimeSnapshot>;
 

@@ -1,4 +1,4 @@
-use serenity::model::id::ChannelId;
+use crate::domain::ids::ChannelId;
 use tokio::sync::broadcast;
 
 use super::SharedData;

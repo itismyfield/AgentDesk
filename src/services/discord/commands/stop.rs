@@ -1,12 +1,13 @@
 use super::super::{SharedData, turn_stop};
+use crate::domain::ids::ChannelId;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_forwarding::{ForwardCallerContext, forward_remote_cancel_if_needed};
-use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 use turn_stop::{ChannelStop, CommandStop};
 
 pub(super) const FORWARD_FAILED: &str =
     "중지 요청을 owner에 전달하지 못했어요. 잠시 후 다시 시도해 주세요.";
+pub(super) const NO_ACTIVE_TURN_RESPONSE: &str = "중지할 활성 턴이 없어요.";
 pub(super) const TEXT_STOP: &str = "!stop";
 
 pub(super) async fn forward_cancel(
@@ -40,7 +41,7 @@ pub(super) fn command_text(stop: &CommandStop) -> &'static str {
         CommandStop::ActiveTurnRefused => {
             "이 세션의 호스트를 확인하지 못해 중지하지 않았어요. 턴은 계속 진행돼요."
         }
-        CommandStop::NoActiveTurn => super::NO_ACTIVE_TURN_RESPONSE,
+        CommandStop::NoActiveTurn => NO_ACTIVE_TURN_RESPONSE,
     }
 }
 
@@ -187,7 +188,7 @@ fn holder_reply(answer: &serde_json::Value) -> String {
         ("stopping", _) => super::STOPPING_RESPONSE,
         ("already_stopping", _) => super::ALREADY_STOPPING_RESPONSE,
         ("host_refused", _) => super::HOST_REFUSED_STOP_RESPONSE,
-        ("no_active_turn", _) => super::NO_ACTIVE_TURN_RESPONSE,
+        ("no_active_turn", _) => NO_ACTIVE_TURN_RESPONSE,
         _ => return format!("holder 노드가 중지를 거절했어요 ({}).", field("reason")),
     };
     fixed.to_owned()
@@ -236,9 +237,9 @@ pub(super) async fn finish_native_stop(
 #[cfg(unix)]
 mod tests {
     use super::*;
+    use crate::domain::ids::{MessageId, UserId};
     use crate::services::discord::turn_finalizer::test_support::register_running_process;
     use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
-    use poise::serenity_prelude::{MessageId, UserId};
     use std::time::Duration;
 
     #[tokio::test]

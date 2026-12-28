@@ -12,6 +12,7 @@ use crate::domain::provider::ProviderKind;
 use crate::runtime_layout;
 use crate::services::agent_protocol::DEFAULT_ALLOWED_TOOLS;
 
+mod authorization;
 mod content;
 mod memory;
 mod read;
@@ -28,6 +29,7 @@ use crate::domain::memory::ResolvedMemorySettings;
 pub use crate::services::channel_roles::resolve_agent_memory_settings;
 pub use crate::services::channel_roles::{SettingsChannel, resolve_workspace};
 use crate::utils::discord::discord_token_hash;
+pub use authorization::{author_authorized, check_auth, check_owner, user_is_authorized};
 pub(super) use content::render_secretary_delegation;
 pub use content::{
     channel_upload_dir, cleanup_channel_uploads, cleanup_old_uploads, load_role_prompt,

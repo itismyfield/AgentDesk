@@ -28,7 +28,7 @@ async fn invoke_as(
             &data,
             channel,
             author,
-            super::super::control::cmd_clear(),
+            super::super::text_commands::cmd_clear(),
             "clear",
         )
         .await,

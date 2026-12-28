@@ -21,7 +21,7 @@ pub struct SharedData {
     pub engine: Arc<EngineRuntime>,
     pub prior_selector_cwds: shared_state::selector_cwd::PriorSelectorCwds,
     pub settings: tokio::sync::RwLock<DiscordBotSettings>,
-    pub api_timestamps: dashmap::DashMap<ChannelId, tokio::time::Instant>,
+    pub api_timestamps: Arc<dashmap::DashMap<ChannelId, tokio::time::Instant>>,
     pub tmux_relay_coords: Arc<dashmap::DashMap<ChannelId, Arc<RelayState>>>,
     pub restart: RestartLifecycle,
     pub dispatch: DispatchRoutingState,

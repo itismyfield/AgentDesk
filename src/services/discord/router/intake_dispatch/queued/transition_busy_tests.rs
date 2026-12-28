@@ -594,6 +594,7 @@ async fn missing_workspace_notifies_once_then_starts_the_next_message_pg() {
     }))
     .await;
     f.http = api.http.clone();
+    let _rest = discord::shared_state::test_rest::install(api.http.clone());
     let mut starts = discord::router::boot_probe::observe_turn_starts();
     f.enqueue(item(8_093_301)).await;
     drain_one(&f).await;

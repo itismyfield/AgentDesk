@@ -1,6 +1,7 @@
 #[cfg(any(test, feature = "test-support"))]
 use super::admission::Admission;
 use super::admission::AdmissionTicket;
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::cluster::intake_turn::IntakeExecution;
 use crate::services::discord::{Intervention, MailboxEnqueueOutcome, SharedData};
 use crate::services::provider::ProviderKind;
@@ -9,7 +10,6 @@ use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, EnqueueRefusalReason, PendingQueueItem,
     queued_head::v2_types::InputLocation,
 };
-use poise::serenity_prelude::{ChannelId, MessageId};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -314,15 +314,12 @@ async fn held_once(
     if claimed != Ok(true) {
         return false;
     }
-    let Some(http) = shared.serenity_http_or_token_fallback() else {
-        return false;
-    };
-    crate::services::discord::discord_io::rate_limit_wait(shared, channel).await;
+    use crate::domain::outbound::ids::reply_target;
+    use crate::domain::outbound::intent::direct_intent;
     let message = MessageId::new(original.item.message_id);
-    let send = crate::services::discord::http::send_notice_with_reference;
-    send(&http, channel, &hold.notice(), channel, message)
-        .await
-        .is_ok()
+    let mut notice = direct_intent(channel, &hold.notice(), true);
+    notice.reference = Some(reply_target(channel, message));
+    shared.deliver(notice).await.is_ok()
 }
 
 #[derive(Clone)]

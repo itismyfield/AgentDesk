@@ -226,18 +226,10 @@ async fn restart_keyed_keeps_hourglass_and_notifies_once_without_resend_pg() {
     use crate::services::turn_orchestrator::native_settlement::{
         AttemptPhase, Command, Disposition, EffectCapture, EffectReason, Outcome,
     };
-    use poise::serenity_prelude::{Http, Message, MessageId};
+    use poise::serenity_prelude::MessageId;
 
     async fn assert_no_catch_up_remove(shared: &Arc<SharedData>, target: TurnViewTarget) {
-        let http = Arc::new(Http::new("Bot test-token"));
-        let mut message = Message::default();
-        message.channel_id = target.channel_id;
-        message.id = target.message_id;
-        message.reactions.push(serde_json::from_value(json!({
-            "count": 1, "count_details": {"normal": 1, "burst": 0}, "me": true, "me_burst": false,
-            "emoji": {"id": null, "name": "⏳"}, "burst_colors": []
-        })).unwrap());
-        let cleanup = recovered_reaction_cleanup(shared, &http, &message).unwrap();
+        let cleanup = recovered_reaction_cleanup(shared, target, &["⏳".into()]).unwrap();
         Box::pin(cleanup).await;
         assert!(
             !shared
@@ -261,7 +253,7 @@ async fn restart_keyed_keeps_hourglass_and_notifies_once_without_resend_pg() {
     let shared = r3_boot(&root, &singleton, &pool, 1);
     shared
         .turn_view_reconciler
-        .record_test_reactions(Arc::new(Http::new("")));
+        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
     let mut prior = Vec::new();
     for (channel, receipt_at) in [
         (channel, 4),
@@ -318,7 +310,7 @@ async fn restart_keyed_keeps_hourglass_and_notifies_once_without_resend_pg() {
     let shared = with_root_ports(r3_shared(&root, &singleton, None, 2));
     shared
         .turn_view_reconciler
-        .record_test_reactions(Arc::new(Http::new("")));
+        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
     for (channel, target, receipt_at, fixture, id, _, bytes, end) in &prior {
         let mailbox = shared.mailbox(*channel);
         let (_wake, _) = ResumeOwnerWakeProbe::install(&shared, *channel, &mailbox);
@@ -383,7 +375,7 @@ async fn restart_keyed_keeps_hourglass_and_notifies_once_without_resend_pg() {
         let shared = r3_boot(&root, &singleton, &pool, generation);
         shared
             .turn_view_reconciler
-            .record_test_reactions(Arc::new(Http::new("")));
+            .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
         for (channel, target, receipt_at, fixture, id, key, bytes, end) in &prior {
             let mailbox = shared.mailbox(*channel);
             let (_wake, _) = ResumeOwnerWakeProbe::install(&shared, *channel, &mailbox);
@@ -552,7 +544,7 @@ async fn told_started_turn_recovers_transient_delete_pg() {
             TurnViewDelivery, TurnViewReconciler, note_intake_turn_started_current,
         },
     };
-    use poise::serenity_prelude::{Http, MessageId};
+    use poise::serenity_prelude::MessageId;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
     let dir = root.join("runtime");
@@ -565,9 +557,8 @@ async fn told_started_turn_recovers_transient_delete_pg() {
     );
     let shared = r3_boot(&root, &singleton, &pool, 1);
     let (fixture, id, key, turn) = bound_fixture(&shared, &dir, channel.get()).await;
-    let http = Arc::new(Http::new("test-token"));
     let message = MessageId::new(turn.user_msg_id);
-    assert!(note_intake_turn_started_current(&shared, &http, channel, message, "fixture").await);
+    assert!(note_intake_turn_started_current(&shared, channel, message, "fixture").await);
     r3_keyed(&shared, channel.get(), &id, &key).await;
     std::fs::write(&fixture.ticket.source.as_ref().unwrap().transcript, []).unwrap();
     stop_shared(shared).await;
@@ -1065,11 +1056,9 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     let fixture = receipt_fixture(&owner, &next, &frames).await;
     let (turn, actor) = b2b_active(&fixture, &shared).await;
     r3_keyed(&shared, CHANNEL, &next, &next_key).await;
-    let http = &shared.http.cached_serenity_ctx.get().unwrap().http;
     assert!(
         discord::turn_view_reconciler::note_intake_turn_started_current(
             &shared,
-            http,
             channel,
             turn.user_msg_id.into(),
             "native_input_turn_started",

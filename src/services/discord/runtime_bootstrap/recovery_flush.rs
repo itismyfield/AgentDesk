@@ -8,7 +8,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
 ) {
     let http_for_tmux = ctx.http.clone();
     let shared_for_tmux2 = shared_for_tmux.clone();
-    let http_for_restart_reports = ctx.http.clone();
     let ctx_for_kickoff = ctx.clone();
     let shared_for_restart_reports = shared_for_tmux.clone();
     let provider_for_restore = provider_for_setup.clone();
@@ -72,7 +71,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
 
         loop {
             restart_report::flush_restart_reports(
-                &http_for_restart_reports,
                 &shared_for_restart_reports,
                 &provider_for_restore,
             )

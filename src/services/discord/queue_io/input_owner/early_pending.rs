@@ -1,6 +1,6 @@
 use std::{collections::HashSet, future::Future, sync::Arc};
 
-use poise::serenity_prelude::{ChannelId, MessageId};
+use crate::domain::ids::{ChannelId, MessageId};
 
 use crate::services::discord::turn_view_reconciler::{
     TurnViewIdentity, TurnViewOwner, TurnViewState, TurnViewTarget,
@@ -9,7 +9,7 @@ use crate::services::discord::{Intervention, SharedData};
 use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;
 
 pub(super) fn eligible(input: &Intervention) -> bool {
-    crate::services::discord::reaction_lifecycle::is_real_discord_message_id(input.message_id)
+    crate::domain::human_input::is_real_discord_message_id_value(input.message_id.get())
 }
 
 pub(super) async fn note(

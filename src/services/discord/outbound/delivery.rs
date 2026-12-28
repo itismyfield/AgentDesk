@@ -159,7 +159,7 @@ async fn send_content<C: DiscordOutboundClient>(
     }
 }
 
-fn post_failure_result(error: DispatchMessagePostError) -> DeliveryResult {
+pub(super) fn post_failure_result(error: DispatchMessagePostError) -> DeliveryResult {
     let (reason, unsent) = (error.to_string(), error.unsent());
     if error.is_transient() {
         DeliveryResult::TransientFailure { reason, unsent }
@@ -168,24 +168,7 @@ fn post_failure_result(error: DispatchMessagePostError) -> DeliveryResult {
     }
 }
 
-pub use crate::domain::outbound::result::first_raw_message_id;
-
-pub(in crate::services::discord) fn delivery_raw_message_id(
-    result: DeliveryResult,
-) -> Result<Option<String>, String> {
-    match result {
-        DeliveryResult::Sent { messages, .. }
-        | DeliveryResult::Fallback { messages, .. }
-        | DeliveryResult::Duplicate {
-            existing_messages: messages,
-            ..
-        } => Ok(first_raw_message_id(&messages)),
-        DeliveryResult::Skip { .. } => Ok(None),
-        DeliveryResult::TransientFailure { reason, .. }
-        | DeliveryResult::PermanentFailure { reason, .. }
-        | DeliveryResult::ConfirmedMissing { reason } => Err(reason),
-    }
-}
+pub use crate::domain::outbound::result::{delivery_raw_message_id, first_raw_message_id};
 
 fn truncate_with_marker(content: &str) -> Cow<'_, str> {
     if discord_message_units(content) <= DISCORD_SAFE_LIMIT_CHARS {

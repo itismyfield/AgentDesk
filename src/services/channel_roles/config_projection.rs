@@ -391,9 +391,12 @@ agents:
             let record_name = |id: ChannelId, name: &str| {
                 remember_channel_identity(&ChannelInfo {
                     id,
+                    guild_id: 1,
                     name: name.into(),
                     parent_id: None,
                     kind: ChannelKind::Other,
+                    private: false,
+                    closed: false,
                     thread_created: None,
                 });
             };

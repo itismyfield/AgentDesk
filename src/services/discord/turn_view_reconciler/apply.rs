@@ -1,5 +1,8 @@
-use super::reaction_lifecycle::ReactionRequest;
 use super::*;
+use crate::domain::outbound::ids::OutboundMessageId;
+use crate::domain::outbound::intent::direct_intent;
+use crate::domain::outbound::key::OutboundOperationKey;
+use crate::domain::outbound::result::delivery_raw_message_id;
 
 const RETURNED: &str = "restart_return_queued";
 
@@ -41,7 +44,7 @@ impl TurnViewReconciler {
         message: MessageId,
         state: TurnViewState,
     ) -> TurnViewDelivery {
-        if !reaction_lifecycle::is_real_discord_message_id(message) {
+        if !crate::domain::human_input::is_real_discord_message_id_value(message.get()) {
             return TurnViewDelivery::Delivered;
         }
         let target = TurnViewTarget::intake_user_message(channel, message);
@@ -214,13 +217,10 @@ impl TurnViewReconciler {
         applied_ops: &[(char, bool)],
     ) {
         for (emoji, add) in applied_ops.iter().rev() {
-            let request = ReactionRequest {
-                emoji: *emoji,
-                add: !*add,
-                source,
-                observe: false,
-            };
-            let compensation = self.send_reaction(shared, target, request, identity).await;
+            let reaction = (*emoji, !*add, false);
+            let compensation = self
+                .send_reaction(shared, target, reaction, identity, source)
+                .await;
             if !compensation.delivered() {
                 tracing::warn!(
                     channel_id = target.channel_id.get(),
@@ -269,39 +269,33 @@ impl TurnViewReconciler {
         let observe = target.kind == TurnViewTargetKind::IntakeUserMessage
             && add
             && matches!(emoji, '⏳' | '📬' | '🔄' | '➕' | '❓');
-        let request = ReactionRequest {
-            emoji,
-            add,
-            source,
-            observe,
-        };
-        self.send_reaction(shared, target, request, identity).await
+        self.send_reaction(shared, target, (emoji, add, observe), identity, source)
+            .await
     }
 
     async fn send_reaction(
         &self,
         shared: &SharedData,
         target: TurnViewTarget,
-        request: ReactionRequest,
+        (emoji, add, observe): (char, bool, bool),
         identity: &ResolvedIdentity,
+        source: &'static str,
     ) -> TurnViewDelivery {
-        let ReactionRequest {
-            emoji, add, source, ..
-        } = request;
         debug_assert!(
             TURN_VIEW_REACTIONS.contains(&emoji)
                 || QUEUE_EXIT_FEEDBACK_REACTIONS.contains(&emoji)
                 || INJECTION_REACTIONS.contains(&emoji)
         );
-        let http = &identity.http;
+        let outbound = &identity.outbound;
         #[cfg(any(test, feature = "test-support"))]
-        let http = match self.test_reaction_route.get() {
-            Some(reaction_hook_test_support::Route::Http(client)) => client,
-            None if self.test_http_reactions.load(Ordering::Relaxed) => shared
-                .http
-                .cached_serenity_ctx
-                .get()
-                .map_or(http, |ctx| &ctx.http),
+        let outbound = match self.test_reaction_route.get() {
+            Some(reaction_hook_test_support::Route::Http(client)) => &test_outbound(client),
+            None if self.test_http_reactions.load(Ordering::Relaxed) => {
+                match shared.http.cached_serenity_ctx.get() {
+                    Some(ctx) => &test_outbound(&ctx.http),
+                    None => outbound,
+                }
+            }
             _ => {
                 tokio::task::yield_now().await;
                 let delivery = self
@@ -314,35 +308,19 @@ impl TurnViewReconciler {
                 return delivery;
             }
         };
-        #[cfg(any(test, feature = "test-support"))]
-        assert!(
-            http.ratelimiter.is_none()
-                && http
-                    .proxy
-                    .as_deref()
-                    .and_then(|url| url.strip_prefix("http://"))
-                    .and_then(|host| host.parse::<std::net::SocketAddr>().ok())
-                    .is_some_and(|address| address.ip().is_loopback())
-        );
-        let result = if matches!(source, CONSUMED | recovered::SOURCE) {
-            reaction_lifecycle::try_reaction_raw_once_on_channel_detailed(
-                http,
-                (target.channel_id, target.channel_id, target.message_id),
-                request,
-            )
-            .await
-        } else {
-            reaction_lifecycle::try_reaction_raw_on_channel_detailed(
-                http,
-                target.channel_id,
-                target.message_id,
-                request,
-            )
-            .await
+        let mut intent = direct_intent(target.channel_id, "", false);
+        intent.idempotency.correlation_id = source.into();
+        intent.operation = OutboundOperationKey::React {
+            message_id: OutboundMessageId::new(target.message_id.get()),
+            emoji,
+            add,
+            observe,
+            parent_retry: !matches!(source, CONSUMED | recovered::SOURCE),
         };
-
-        let Err(error) = result else {
-            return TurnViewDelivery::Delivered;
+        let result = outbound.deliver(intent).await;
+        let delivery = TurnViewDelivery::from_reaction(&result);
+        let Err(error) = delivery_raw_message_id(result) else {
+            return delivery;
         };
         tracing::warn!(
             channel_id = target.channel_id.get(),
@@ -356,6 +334,6 @@ impl TurnViewReconciler {
             error = %error,
             "turn view reaction apply failed"
         );
-        TurnViewDelivery::from_reaction_error_status(error.status())
+        delivery
     }
 }

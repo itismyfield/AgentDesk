@@ -33,9 +33,12 @@ pub(crate) async fn post_accept_card(
 ) -> Result<u64, String> {
     let origin = &delegation.origin;
     let channel = serenity::ChannelId::new(origin.requester_channel);
-    let http =
-        super::outbound::bot_http::provider_http(registry, &delegation.requester_provider, channel)
-            .await?;
+    let http = super::outbound::send_gate::provider_http(
+        registry,
+        &delegation.requester_provider,
+        channel,
+    )
+    .await?;
     let (worker, id) = (&origin.worker_agent, origin.card_id_text());
     let content = format!(
         "📤 **보냄** · <#{}> → `{worker}`\n📨 **위임 접수** · <#{worker_channel}>\n-# origin `{id}`",

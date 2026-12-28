@@ -1,5 +1,5 @@
 use super::super::{Context, Data, Error};
-use super::command_policy::TEXT_COMMANDS;
+use super::text_command_match::TEXT_COMMANDS;
 use crate::services::discord::text_reply;
 use crate::services::provider::ProviderKind;
 
