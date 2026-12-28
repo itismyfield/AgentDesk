@@ -449,13 +449,8 @@ pub async fn wait_for_self_instance_id(max_wait: std::time::Duration) -> String 
 }
 
 pub fn resolve_instance_id(config: &ClusterConfig) -> String {
-    if let Some(value) = config
-        .instance_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        return value.to_string();
+    if let Some(value) = config.node_name() {
+        return value;
     }
     if let Ok(value) = std::env::var("AGENTDESK_INSTANCE_ID")
         && !value.trim().is_empty()

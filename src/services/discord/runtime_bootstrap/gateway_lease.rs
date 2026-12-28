@@ -38,33 +38,17 @@ impl GatewayPreference {
     }
 }
 
-fn resolve_gateway_preference(
-    cluster: &crate::config::ClusterConfig,
-    self_instance_id: String,
-) -> Option<GatewayPreference> {
+async fn gateway_preference() -> Option<GatewayPreference> {
+    let config = crate::config::snapshot()?;
+    let cluster = &config.cluster;
     if !cluster.enabled {
         return None;
     }
-    let preferred_instance_id = cluster
-        .gateway_preferred_instance_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?
-        .to_string();
     Some(GatewayPreference {
-        preferred_instance_id,
-        self_instance_id,
+        preferred_instance_id: cluster.preferred_node()?,
+        self_instance_id: resolve_self_instance_id_for_preference(cluster).await,
         yield_grace: Duration::from_secs(cluster.gateway_yield_grace_secs),
     })
-}
-
-async fn gateway_preference() -> Option<GatewayPreference> {
-    let config = crate::config::snapshot().unwrap_or_default();
-    if !config.cluster.enabled || config.cluster.gateway_preferred_instance_id.is_none() {
-        return None;
-    }
-    let self_instance_id = resolve_self_instance_id_for_preference(&config.cluster).await;
-    resolve_gateway_preference(&config.cluster, self_instance_id)
 }
 
 fn should_yield_to_preferred(
