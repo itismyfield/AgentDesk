@@ -3,7 +3,7 @@ use sqlx::postgres::PgQueryResult;
 use sqlx::types::Json;
 
 use super::hosted_execution::record::HostedExecution;
-use crate::db::postgres::shared_config::put_permanent_kv_meta;
+use crate::db::postgres::shared_config::Setting;
 use crate::domain::provider::ProviderKind;
 
 #[derive(sqlx::FromRow)]
@@ -150,18 +150,18 @@ impl ProviderSessionIds {
     }
 }
 
-fn conversation_key(conversation: &str) -> String {
-    format!("agy_conversation:{conversation}")
+fn conversation_folder(conversation: &str) -> Setting<'_> {
+    Setting("agy_conversation", conversation)
 }
 
 pub async fn conversation_folder_pg(
     pool: &PgPool,
     conversation: &str,
-) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar("SELECT split_part(value, ':', 1) FROM kv_meta WHERE key=$1")
-        .bind(conversation_key(conversation))
-        .fetch_optional(pool)
-        .await
+) -> sqlx::Result<Option<String>> {
+    Ok(conversation_folder(conversation)
+        .read(pool)
+        .await?
+        .map(|place| place.split(':').next().unwrap_or_default().to_owned()))
 }
 
 impl HostedExecution {
@@ -259,7 +259,9 @@ impl HostedExecution {
         }
         if let Some(folder) = folder {
             let place = format!("{folder}:{}", owner.channel_id);
-            put_permanent_kv_meta(&mut *tx, &conversation_key(selector), &place).await?;
+            conversation_folder(selector)
+                .put(&mut *tx, &place, true)
+                .await?;
         }
         tx.commit().await?;
         Ok(true)
