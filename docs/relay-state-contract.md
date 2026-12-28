@@ -323,7 +323,7 @@ state.
   `sym:health::relay_state::lease::DeliveryLeaseCell::release`. A lease is a token
   with a deadline.
 - Producers: the writer's port
-  (`sym:outbound::o_writer_io::ChannelLeases::from_shared`) takes the lease of the
+  (`sym:agy_delivery::recovery_ports::ChannelLeases::from_shared`) takes the lease of the
   channel before a request leaves, and gives it back when the result is recorded
   or the writer drops the work.
 - Consumers: the idle session cleanup and health read it. A channel with a held

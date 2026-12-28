@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use crate::services::discord::health::HealthRegistry;
 use crate::services::provider::ProviderKind;
@@ -162,7 +162,7 @@ fn queue_truth_purge_requires_a_complete_no_removal_witness() {
 mod actorless_purge {
     use std::sync::Arc;
 
-    use poise::serenity_prelude::ChannelId;
+    use crate::domain::ids::ChannelId;
 
     use crate::services::discord::health::HealthRegistry;
     use crate::services::provider::ProviderKind;

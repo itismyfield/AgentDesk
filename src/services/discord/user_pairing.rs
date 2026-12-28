@@ -94,8 +94,13 @@ async fn send(
     ]);
     let channel =
         adk_runtime::services::discord_http::admitted(approver.create_dm_channel(http)).await?;
-    let sent =
-        super::http::send_channel_message_with_components(http, channel.id, &text, vec![row]).await;
+    let sent = super::http::send_channel_message_with_components(
+        http,
+        super::id_bridge::channel_id(channel.id),
+        &text,
+        vec![row],
+    )
+    .await;
     Ok(sent?)
 }
 

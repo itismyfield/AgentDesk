@@ -224,12 +224,13 @@ async fn a_start_held_behind_a_waiting_writer_is_kept_unsent_at_the_cap() {
 
 #[tokio::test]
 async fn retained_host_refusal_clears_only_its_queued_generation() {
+    use crate::domain::ids::MessageId;
     use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
     use crate::services::discord::queue_io::input_owner::admission::Admission;
     use crate::services::discord::turn_view_reconciler as view;
     use crate::services::turn_host::HostedRefusal;
     use crate::test_support::wait::{WAIT_CAP, await_within};
-    use poise::serenity_prelude::{HttpBuilder, MessageId};
+    use poise::serenity_prelude::HttpBuilder;
 
     struct WakeGuard(ChannelId);
     impl Drop for WakeGuard {

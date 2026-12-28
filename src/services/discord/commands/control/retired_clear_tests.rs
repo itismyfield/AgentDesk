@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::ids::{MessageId, UserId};
 use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_queue};
 
 #[tokio::test]
@@ -24,7 +25,7 @@ async fn early_hourglass_retired_clear_discard_removes_hourglass() {
             for (case, started, hosted) in [(0, false, true), (1, true, true), (2, true, false)] {
                 let (channel, message) = (
                     ChannelId::new(7_340_504 + case),
-                    poise::serenity_prelude::MessageId::new(100_000_000_839_804 + case),
+                    MessageId::new(100_000_000_839_804 + case),
                 );
                 let mailbox = shared.mailbox(channel);
                 let persistence =
@@ -39,7 +40,7 @@ async fn early_hourglass_retired_clear_discard_removes_hourglass() {
                     channel_id: channel,
                     user_msg_id: message,
                     source_message_ids: vec![],
-                    request_owner: poise::serenity_prelude::UserId::new(7),
+                    request_owner: UserId::new(7),
                     request_owner_name: "author".into(),
                     user_text: "waiting for the owner".into(),
                     reply_to_user_message: false,

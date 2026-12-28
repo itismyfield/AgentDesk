@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 
 pub(crate) use super::inject::test_hook as inject_hook;
 use crate::services::agent_protocol::RuntimeHandoffKind;

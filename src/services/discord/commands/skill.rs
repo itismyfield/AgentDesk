@@ -1,3 +1,5 @@
+use crate::domain::ids::MessageId;
+use crate::services::discord::id_bridge;
 use crate::services::discord::text_reply;
 use poise::serenity_prelude as serenity;
 
@@ -89,7 +91,7 @@ async fn run_skill_slash_command(
     skill: String,
     args: Option<String>,
 ) -> Result<(), Error> {
-    let user_id = ctx.author().id;
+    let user_id = id_bridge::user_id(ctx.author().id);
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
         return Ok(());
@@ -119,8 +121,12 @@ async fn run_skill_slash_command(
         _ => {}
     }
 
-    let workspace =
-        auto_restore_session(&ctx.data().shared, ctx.channel_id(), ctx.serenity_context()).await;
+    let workspace = auto_restore_session(
+        &ctx.data().shared,
+        id_bridge::channel_id(ctx.channel_id()),
+        ctx.serenity_context(),
+    )
+    .await;
 
     let skill_exists = {
         let skills = ctx.data().shared.skills_cache.read().await;
@@ -136,7 +142,7 @@ async fn run_skill_slash_command(
     };
 
     if !skill_exists {
-        let channel_id = ctx.channel_id();
+        let channel_id = id_bridge::channel_id(ctx.channel_id());
         let serenity_ctx = ctx.serenity_context();
         ctx.defer_ephemeral().await?;
         let data = ctx.data();
@@ -156,7 +162,7 @@ async fn run_skill_slash_command(
     let has_session = {
         let data = ctx.data().shared.core.lock().await;
         data.sessions
-            .get(&ctx.channel_id())
+            .get(&id_bridge::channel_id(ctx.channel_id()))
             .and_then(|s| s.current_path.as_ref())
             .is_some()
     };
@@ -167,7 +173,7 @@ async fn run_skill_slash_command(
         return Ok(());
     }
 
-    if channel_runs_turn(&ctx.data().shared, ctx.channel_id()).await {
+    if channel_runs_turn(&ctx.data().shared, id_bridge::channel_id(ctx.channel_id())).await {
         text_reply::say(ctx, "AI request in progress. Use `/stop` to cancel.").await?;
         return Ok(());
     }
@@ -176,7 +182,7 @@ async fn run_skill_slash_command(
     let data = ctx.data();
     let confirm_id = send_command_confirmation_message(
         &data.token,
-        ctx.channel_id(),
+        id_bridge::channel_id(ctx.channel_id()),
         format!("⚡ Skill request: `/{skill}`"),
     )
     .await?;
@@ -186,7 +192,7 @@ async fn run_skill_slash_command(
 
 async fn dispatch_confirmed_skill(
     ctx: Context<'_>,
-    confirm_id: serenity::MessageId,
+    confirm_id: MessageId,
     prompt: String,
 ) -> Result<(), Error> {
     let data = ctx.data();
@@ -195,9 +201,9 @@ async fn dispatch_confirmed_skill(
     let disposition = dispatch_skill_intake(
         &deps,
         data.provider.clone(),
-        ctx.channel_id(),
+        id_bridge::channel_id(ctx.channel_id()),
         confirm_id,
-        ctx.author().id,
+        id_bridge::user_id(ctx.author().id),
         ctx.author().name.clone(),
         prompt,
     )

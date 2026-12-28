@@ -1,3 +1,4 @@
+use crate::domain::ids::ChannelId;
 use crate::services::discord::outbound::o_writer_io::GatewayPort;
 use crate::services::discord::tui_prompt_relay::relay_e2e::{AbortOnDrop, discord_mock};
 use crate::services::session_host;
@@ -12,7 +13,7 @@ use crate::services::tui_o::writer::host::{self, HostIo, test_io::*};
 use crate::services::tui_o::writer::pieces::{Derived, UnitDeriver};
 use crate::services::tui_o::writer::rotation::Sources;
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::*, binding_events};
-use poise::serenity_prelude::{self as serenity, ChannelId};
+use poise::serenity_prelude as serenity;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

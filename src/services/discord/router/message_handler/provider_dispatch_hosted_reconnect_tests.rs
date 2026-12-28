@@ -1,4 +1,5 @@
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
+use crate::domain::ids::ChannelId;
 use crate::services::discord::recovery_engine::session_reader::{
     reconnect_counts, reconnect_restarted_sessions_with_shared,
 };
@@ -175,7 +176,7 @@ async fn actual_slash_clear_and_restarted_runtime_produce_fresh_launch_argv_pg()
     rig.turn().unwrap();
     let old = rig.conversation();
     rig.end(hc);
-    let channel = poise::serenity_prelude::ChannelId::new(rig.channel);
+    let channel = ChannelId::new(rig.channel);
     let shared = shared_for(&rig);
     let name = rig.channel.to_string();
     map_channel(&shared, channel, &name).await;
@@ -208,7 +209,7 @@ async fn clear_after_retirement_cancels_the_unlaunched_settings_resume_pg() {
     rig.answers();
     rig.turn().unwrap();
     let original = rig.conversation();
-    let channel = poise::serenity_prelude::ChannelId::new(rig.channel);
+    let channel = ChannelId::new(rig.channel);
     let shared = shared_for(&rig);
     resume_intent::record_hosted(&shared, channel, &rig.record(), original.clone(), None)
         .await
@@ -255,7 +256,7 @@ fn a_restart_holds_input_until_the_same_core_is_readable_then_prompts_once_pg() 
                 reconnect_restarted_sessions_with_shared(&shared, &rig.provider)
             })
         };
-        let id = poise::serenity_prelude::ChannelId::new(channel);
+        let id = ChannelId::new(channel);
         let core = rig.core(kind);
         core.world().down = true;
         reconnect();
@@ -367,7 +368,7 @@ async fn a_restarted_pending_clear_is_bound_only_for_its_admitted_nonce_pg() {
         .unwrap()
         .restart
         .current_generation = 1;
-    let id = poise::serenity_prelude::ChannelId::new(channel);
+    let id = ChannelId::new(channel);
     let admitted = || admitted_session(&shared, &rig.provider, id);
     tokio::task::block_in_place(|| {
         reconnect_restarted_sessions_with_shared(&shared, &rig.provider)

@@ -748,7 +748,7 @@ async fn dashboard_opinion_is_noticed_once_and_a_choice_closes_the_post_pg() {
     let settled = "SELECT COUNT(*) FROM decision_followups WHERE kind = 'notice'";
     assert_eq!(rig.count(settled).await, 1);
 
-    worker::spawn(&rig.shared, rig.registry.clone());
+    worker::spawn(&rig.shared, rig.registry.clone(), rig.registry.bots.clone());
     let chosen = http(&app, ("POST", &select), &token, pick).await;
     assert_eq!(chosen.status, 201, "{}", chosen.body);
     poll_within(

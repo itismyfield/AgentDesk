@@ -1,8 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-use super::ids::{OutboundChannelId, OutboundMessageId};
 use super::key::OutboundDedupKey;
-use crate::domain::ids::MessageId;
+use crate::domain::ids::{ChannelId, MessageId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -13,16 +12,13 @@ pub enum FallbackUsed {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeliveredMessage {
-    pub(crate) channel_id: OutboundChannelId,
-    pub(crate) message_id: OutboundMessageId,
+    pub(crate) channel_id: ChannelId,
+    pub(crate) message_id: MessageId,
     pub raw_message_id: String,
 }
 
 impl DeliveredMessage {
-    pub fn single_raw(
-        channel_id: impl Into<OutboundChannelId>,
-        raw_message_id: impl Into<String>,
-    ) -> Self {
+    pub fn single_raw(channel_id: impl Into<ChannelId>, raw_message_id: impl Into<String>) -> Self {
         let raw_message_id = raw_message_id.into();
         Self {
             channel_id: channel_id.into(),
@@ -32,11 +28,11 @@ impl DeliveredMessage {
     }
 }
 
-fn parse_message_id_lossy(raw_message_id: &str) -> OutboundMessageId {
+fn parse_message_id_lossy(raw_message_id: &str) -> MessageId {
     raw_message_id
         .parse::<u64>()
-        .map(OutboundMessageId::new)
-        .unwrap_or_else(|_| OutboundMessageId::new(1))
+        .map(MessageId::new)
+        .unwrap_or_else(|_| MessageId::new(1))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,7 +97,6 @@ pub fn delivery_message_id(result: DeliveryResult) -> Result<Option<MessageId>, 
 }
 
 pub fn parse_message_id(raw: &str) -> Result<MessageId, String> {
-    raw.parse::<std::num::NonZeroU64>()
-        .map(|id| MessageId::new(id.get()))
+    raw.parse::<MessageId>()
         .map_err(|error| format!("invalid Discord message id {raw}: {error}"))
 }

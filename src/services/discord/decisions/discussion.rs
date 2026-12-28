@@ -27,7 +27,9 @@ pub(in crate::services::discord) async fn owned(
         return false;
     };
     let settings = shared.settings.read().await;
-    (request.logical_channel_id.parse::<discord::ChannelId>())
+    request
+        .logical_channel_id
+        .parse()
         .is_ok_and(|logical| bot_settings_allow_channel(&settings, logical))
 }
 

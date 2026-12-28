@@ -1,3 +1,4 @@
+use crate::services::discord::id_bridge;
 use crate::services::discord::text_reply;
 use crate::services::provider::ProviderKind;
 #[cfg(unix)]
@@ -42,7 +43,7 @@ pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Resul
             ctx.serenity_context(),
             &data.shared,
             &data.token,
-            ctx.channel_id(),
+            id_bridge::channel_id(ctx.channel_id()),
             ctx.author(),
         )
         .await;
@@ -59,7 +60,7 @@ pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Resul
     let notice = compact::notice(
         &ctx.data().shared,
         &effective_provider,
-        ctx.channel_id(),
+        id_bridge::channel_id(ctx.channel_id()),
         &logical_name,
     )
     .await;
@@ -82,7 +83,7 @@ async fn autocomplete_effort(
     }
     super::autocomplete::complete(ctx, partial, async {
         let (provider, _) = feature_target(ctx).await;
-        let (shared, channel) = (&ctx.data().shared, ctx.channel_id());
+        let (shared, channel) = (&ctx.data().shared, id_bridge::channel_id(ctx.channel_id()));
         let levels = super::config::effort_entry_choices(shared, &provider, channel, partial);
         let levels = levels.await.into_iter();
         levels.map(|level| (level.clone(), level)).collect()
@@ -103,7 +104,14 @@ pub(in crate::services::discord) async fn cmd_effort(
     ctx.defer().await?;
     let (provider, _) = feature_target(ctx).await;
     let (shared, token) = (&ctx.data().shared, &ctx.data().token);
-    let notice = effort_save_notice(shared, token, ctx.channel_id(), &provider, &level).await;
+    let notice = effort_save_notice(
+        shared,
+        token,
+        id_bridge::channel_id(ctx.channel_id()),
+        &provider,
+        &level,
+    )
+    .await;
     text_reply::say(ctx, notice).await?;
     Ok(())
 }
@@ -122,11 +130,11 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn agy_compact_reaches_recorded_turn_admission() {
+        use crate::domain::ids::{ChannelId, UserId};
         use crate::services::discord::{
             make_shared_data_for_tests,
             router::{self, HeadlessTurnReservation},
         };
-        use poise::serenity_prelude::{ChannelId, UserId};
         assert_eq!(provider_preflight_notice(&ProviderKind::Antigravity), None);
         let shared = make_shared_data_for_tests();
         let channel = ChannelId::new(1090701);
@@ -201,7 +209,7 @@ mod host_guard_tests {
 
     #[tokio::test]
     async fn passthrough_is_refused_before_probing_a_kept_session_pg() {
-        use poise::serenity_prelude::ChannelId;
+        use crate::domain::ids::ChannelId;
         let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
         let local =
             crate::services::cluster::node_registry::resolve_self_instance_id_without_config();

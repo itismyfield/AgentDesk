@@ -86,7 +86,11 @@ mod framework_setup {
         let _ = shared.http.cached_serenity_ctx.set(ctx.clone());
         let health_registry_for_setup = &reconcile.health_registry;
         super::super::chat_cards::recover(&shared, health_registry_for_setup);
-        super::super::decisions::worker::spawn(&shared, health_registry_for_setup.clone());
+        super::super::decisions::worker::spawn(
+            &shared,
+            health_registry_for_setup.clone(),
+            health_registry_for_setup.bots.clone(),
+        );
         super::super::user_pairing::spawn(&shared);
         super::spawn_turn_completion_idle_queue_listener(
             shared.clone(),
@@ -162,29 +166,27 @@ pub(crate) async fn routine_gateway_for_test(
         .unwrap()
 }
 
-impl health::HealthRegistry {
-    pub(crate) fn start_command_bot(
-        self: &Arc<Self>,
-        cluster: &crate::services::cluster::node_registry::ClusterRuntime,
-        config: &crate::config::Config,
-    ) -> Option<tokio::task::JoinHandle<()>> {
-        if !command_bot_enabled() {
-            return None;
-        }
-        let Some(guild) = config
-            .onboarding
-            .effective_guild_id(&config.discord)
-            .and_then(|s| s.trim().parse::<serenity::GuildId>().ok())
-        else {
-            tracing::error!("Command gateway requires a configured guild");
-            return None;
-        };
-        let bot = gateway_runtime::CommandBot::new(self.clone(), cluster.clone(), guild);
-        Some(task_supervisor::spawn_observed(
-            "command_gateway",
-            bot.start(),
-        ))
+pub(crate) fn start_command_bot(
+    registry: &Arc<health::HealthRegistry>,
+    cluster: &crate::services::cluster::node_registry::ClusterRuntime,
+    config: &crate::config::Config,
+) -> Option<tokio::task::JoinHandle<()>> {
+    if !command_bot_enabled() {
+        return None;
     }
+    let Some(guild) = config
+        .onboarding
+        .effective_guild_id(&config.discord)
+        .and_then(|s| s.trim().parse::<serenity::GuildId>().ok())
+    else {
+        tracing::error!("Command gateway requires a configured guild");
+        return None;
+    };
+    let bot = gateway_runtime::CommandBot::new(registry.clone(), cluster.clone(), guild);
+    Some(task_supervisor::spawn_observed(
+        "command_gateway",
+        bot.start(),
+    ))
 }
 
 fn command_bot_enabled() -> bool {

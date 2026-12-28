@@ -1,9 +1,10 @@
 use super::*;
+use crate::domain::ids::ChannelId;
+use crate::domain::ids::{MessageId, UserId};
 use crate::services::discord::{queue_io::input_owner, queue_persistence_context};
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, PendingQueueItem, pending_queue_item_to_intervention,
 };
-use poise::serenity_prelude::ChannelId;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -551,11 +552,7 @@ fn cancel_queued_t12_clear_keeps_active_token_and_held_watch_cannot_restart() {
         let v2_token = Arc::new(crate::services::provider::CancelToken::new());
         assert!(
             handle
-                .try_start_turn(
-                    v2_token.clone(),
-                    serenity::UserId::new(7),
-                    serenity::MessageId::new(43)
-                )
+                .try_start_turn(v2_token.clone(), UserId::new(7), MessageId::new(43))
                 .await
         );
         handle

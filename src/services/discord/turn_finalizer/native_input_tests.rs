@@ -1,9 +1,9 @@
+use crate::domain::ids::ChannelId;
 use crate::services::discord::SharedData;
 use crate::services::discord::turn_finalizer::TurnKey;
 use crate::services::discord::turn_finalizer::test_support::native_turn::*;
 use crate::services::provider::{CancelToken, ProviderKind};
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
-use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 
 use crate::services::tui_input::human_frame::history::v2::{
@@ -127,8 +127,8 @@ async fn native_8148_review_v2_release_keeps_terminal_accounting() {
             &shared,
             channel,
             actor.clone(),
-            serenity::model::id::UserId::new(7),
-            serenity::model::id::MessageId::new(channel.get() + 1),
+            crate::domain::ids::UserId::new(7),
+            crate::domain::ids::MessageId::new(channel.get() + 1),
         )
         .await
     );

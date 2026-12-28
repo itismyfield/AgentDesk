@@ -185,8 +185,8 @@ pub fn known_models(provider: &ProviderKind) -> Vec<ModelCatalogEntry> {
 }
 
 pub fn record_current_claude_model_answer(
-    models: &dashmap::DashMap<poise::serenity_prelude::ChannelId, String>,
-    channel: poise::serenity_prelude::ChannelId,
+    models: &dashmap::DashMap<crate::domain::ids::ChannelId, String>,
+    channel: crate::domain::ids::ChannelId,
     selector: &str,
     answer: &serde_json::Value,
 ) {

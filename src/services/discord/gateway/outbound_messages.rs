@@ -282,10 +282,8 @@ pub async fn edit_outbound_message_classified(
     content: &str,
 ) -> Result<(), ClassifiedOutboundEditError> {
     let client = SerenityOutboundClient::new(http, shared.api_timestamps.clone());
-    let msg =
-        gateway_outbound_message(channel_id, content).with_operation(OutboundOperationKey::Edit {
-            message_id: outbound_message_id(message_id),
-        });
+    let msg = gateway_outbound_message(channel_id, content)
+        .with_operation(OutboundOperationKey::Edit { message_id });
     classify_outbound_edit_result(deliver_outbound(&client, shared_outbound_deduper(), msg).await)
 }
 

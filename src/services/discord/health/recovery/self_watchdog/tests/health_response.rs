@@ -1,3 +1,4 @@
+use crate::domain::ids::ChannelId;
 use std::time::{Duration, Instant};
 
 use super::super::policy::{
@@ -19,10 +20,7 @@ fn db_slow_http_response_resets_watchdog_streak() {
         .unwrap();
     let registry = std::sync::Arc::new(HealthRegistry::new());
     let shared = main.block_on(gateway(&registry));
-    parked.block_on(nameless_turn(
-        &shared,
-        poise::serenity_prelude::ChannelId::new(6_871_370_001),
-    ));
+    parked.block_on(nameless_turn(&shared, ChannelId::new(6_871_370_001)));
     main.block_on(async {
         let db = Db::start(Duration::ZERO, 4).await;
         let addr = serve(&db.pool, registry.clone()).await;

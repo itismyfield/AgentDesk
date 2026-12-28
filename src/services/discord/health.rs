@@ -150,7 +150,7 @@ pub struct HealthRegistry {
     providers: Arc<tokio::sync::Mutex<Vec<ProviderEntry>>>,
     registrations: AtomicU64,
     started_at: Instant,
-    pub(crate) bots: BotHandles,
+    pub(crate) bots: Arc<BotHandles>,
 }
 
 fn agy_gateway_restarting(shared: &SharedData) -> bool {
@@ -165,7 +165,7 @@ impl HealthRegistry {
             providers: Arc::default(),
             registrations: AtomicU64::new(0),
             started_at: Instant::now(),
-            bots: BotHandles::default(),
+            bots: Arc::default(),
         }
     }
 

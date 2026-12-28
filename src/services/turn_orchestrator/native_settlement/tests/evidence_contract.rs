@@ -10,12 +10,12 @@ use crate::services::tui_o::{
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use crate::domain::ids::ChannelId;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxRegistry, PendingQueueItem,
     queued_head::v2_types::AttemptRef,
 };
 use fixtures::{NS, Root, native as open_native, owned_root, reserve_sources};
-use poise::serenity_prelude::ChannelId;
 
 pub(super) mod fixtures {
     use super::super::*;
@@ -79,11 +79,11 @@ pub(super) mod fixtures {
         (store.settlement().attempt(&id(key))).map(|attempt| attempt.phase.name())
     }
 
+    use crate::domain::ids::ChannelId;
     use crate::services::turn_orchestrator::{
         ChannelMailboxHandle, ChannelMailboxRegistry, PendingQueueItem,
         queued_head::v2_types::AttemptRef,
     };
-    use poise::serenity_prelude::ChannelId;
 
     pub const NS: &str = "claude/p4b";
 

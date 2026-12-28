@@ -1,11 +1,12 @@
 use super::*;
-use crate::services::discord::shared_state::{PortFuture, RuntimeHttpCache};
+use crate::services::discord::outbound::bot_http::RuntimeHttpCache;
+use crate::services::discord::shared_state::PortFuture;
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::http::{LightMethod, Request, Route};
 
 pub(in crate::services::discord) async fn build_reply_context(
     http: &serenity::Http,
-    channel_id: serenity::ChannelId,
+    channel_id: ChannelId,
     new_message: &serenity::Message,
 ) -> Option<String> {
     new_message.message_reference.as_ref()?;
@@ -14,7 +15,7 @@ pub(in crate::services::discord) async fn build_reply_context(
     let page = serenity::builder::GetMessages::new()
         .before(ref_msg.id)
         .limit(4);
-    let preceding = admitted(channel_id.messages(http, page)).await;
+    let preceding = admitted(id_bridge::sdk_channel(channel_id).messages(http, page)).await;
     history.finish(if preceding.is_ok() {
         "read"
     } else {
@@ -30,11 +31,7 @@ pub(in crate::services::discord) async fn build_reply_context(
 
 pub(in crate::services::discord) fn thread_starter(
     cache: &RuntimeHttpCache,
-    (parent, thread, message): (
-        serenity::ChannelId,
-        serenity::ChannelId,
-        serenity::MessageId,
-    ),
+    (parent, thread, message): (ChannelId, ChannelId, MessageId),
 ) -> PortFuture<'_, Option<String>> {
     Box::pin(async move {
         let http = cache.bot()?;
@@ -46,11 +43,11 @@ pub(in crate::services::discord) fn thread_starter(
 async fn thread_starter_context(
     http: &serenity::Http,
     cache: Option<&Arc<serenity::Cache>>,
-    parent: serenity::ChannelId,
-    thread: serenity::ChannelId,
-    user_message: serenity::MessageId,
+    parent: ChannelId,
+    thread: ChannelId,
+    user_message: MessageId,
 ) -> Option<String> {
-    let starter = serenity::MessageId::new(thread.get());
+    let starter = MessageId::new(thread.get());
     if user_message == starter {
         return None;
     }
@@ -60,13 +57,18 @@ async fn thread_starter_context(
         }
         message_context(message, &[])
     };
-    if let Some(message) = cache.and_then(|cache| cache.message(parent, starter)) {
+    if let Some(message) = cache.and_then(|cache| {
+        cache.message(
+            id_bridge::sdk_channel(parent),
+            id_bridge::sdk_message(starter),
+        )
+    }) {
         return quote(&message);
     }
     let read = Span::start(user_message.get(), "thread_starter_http");
     let route = Route::ChannelMessage {
-        channel_id: parent,
-        message_id: starter,
+        channel_id: id_bridge::sdk_channel(parent),
+        message_id: id_bridge::sdk_message(starter),
     };
     let request = Request::new(route, LightMethod::Get);
     let lookup = admitted(http.fire::<serenity::MessageCreateEvent>(request));
@@ -299,9 +301,9 @@ mod tests {
     #[tokio::test]
     async fn the_message_that_opened_a_thread_is_quoted_and_a_missing_one_is_skipped() {
         use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-        let parent = serenity::ChannelId::new(discord_mock::CHANNEL_ID);
-        let thread = serenity::ChannelId::new(parent.get() + 1_000);
-        let input = serenity::MessageId::new(parent.get() + 2_000);
+        let parent = ChannelId::new(discord_mock::CHANNEL_ID);
+        let thread = ChannelId::new(parent.get() + 1_000);
+        let input = MessageId::new(parent.get() + 2_000);
         let mock = discord_mock::DiscordMockState::new();
         mock.add_thread(thread.get(), parent.get());
         let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
@@ -311,7 +313,7 @@ mod tests {
         assert_eq!(context(thread).await, None);
         let unanswered = mock.unhandled.lock().unwrap().clone();
         assert!(unanswered.is_empty(), "{unanswered:?}");
-        let titled = serenity::ChannelId::new(parent.get() + 1_001);
+        let titled = ChannelId::new(parent.get() + 1_001);
         let mut created =
             discord_mock::history_message_json(titled.get(), "the thread title", false);
         created["type"] = 18.into();

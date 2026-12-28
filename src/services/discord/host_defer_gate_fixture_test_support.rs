@@ -1,6 +1,6 @@
 use crate::services::session_host;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use sqlx::PgPool;
 
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, pending, wire};

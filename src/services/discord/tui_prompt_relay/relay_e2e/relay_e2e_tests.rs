@@ -14,7 +14,6 @@ mod consumed_command_guard_e2e;
 pub(in crate::services::discord) mod mock_support {
     use super::discord_mock::{CHANNEL_ID, DiscordMockState, GUILD_ID, USER_ID};
     use poise::serenity_prelude as serenity;
-    use serenity::{ChannelId, MessageId, UserId};
     use std::collections::HashMap;
     use std::sync::atomic::Ordering;
     use std::sync::{Arc, LazyLock, Mutex};
@@ -196,10 +195,10 @@ pub(in crate::services::discord) mod mock_support {
     }
     pub(crate) fn user_message(id: u64, text: &str) -> serenity::Message {
         let mut message = serenity::Message::default();
-        message.id = MessageId::new(id);
-        message.channel_id = ChannelId::new(CHANNEL_ID);
+        message.id = serenity::MessageId::new(id);
+        message.channel_id = serenity::ChannelId::new(CHANNEL_ID);
         message.guild_id = Some(serenity::GuildId::new(GUILD_ID));
-        message.author.id = UserId::new(USER_ID);
+        message.author.id = serenity::UserId::new(USER_ID);
         message.author.name = "queue-user".to_string();
         message.content = text.to_string();
         message.timestamp = message.id.created_at();
@@ -235,9 +234,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use crate::domain::ids::ChannelId;
 use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
-use serenity::ChannelId;
 use tokio::sync::broadcast::Receiver;
 
 use crate::config::test_env_lock::{SharedTestEnvLockGuard, acquire_shared_test_env_lock};
@@ -541,8 +540,8 @@ impl RelayE2eHarness {
                 &self.shared,
                 self.channel_id,
                 token.clone(),
-                serenity::UserId::new(USER_ID),
-                serenity::MessageId::new(active),
+                crate::domain::ids::UserId::new(USER_ID),
+                crate::domain::ids::MessageId::new(active),
             )
             .await
         );
@@ -719,10 +718,10 @@ impl RelayE2eHarness {
 
 mod headless_turn_provider_tests {
     use super::*;
+    use crate::domain::ids::{MessageId, UserId};
     use crate::services::discord::{
         make_shared_data_for_tests, make_shared_data_for_tests_with_storage,
     };
-    use poise::serenity_prelude::{MessageId, UserId};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn headless_turn_setup_failure_releases_only_its_slot_and_active_count() {

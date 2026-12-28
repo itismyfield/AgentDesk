@@ -124,7 +124,7 @@ async fn cancelling_a_late_arrival_preserves_the_claimed_unit() {
     );
     let removed = mailbox
         .cancel_queued_primary_message(
-            poise::serenity_prelude::MessageId::new(original(channel, 2).message_id),
+            crate::domain::ids::MessageId::new(original(channel, 2).message_id),
             persistence,
         )
         .await;
@@ -162,13 +162,13 @@ fn follower_arrival_during_a_watched_modal_survives_restart_in_fifo_order() {
 }
 
 async fn watched_queue(channel: u64) -> ((std::path::PathBuf, String), u64) {
+    use crate::domain::ids::ChannelId;
     use crate::services::claude_tui::busy_inject::Screen;
     use crate::services::discord::make_shared_data_for_tests;
     use crate::services::discord::queue_io::input_owner::{held_watch, ingress};
     use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
     use crate::services::turn_orchestrator::queued_head::v2::actor::v2_queue;
     use crate::test_support::wait::{WAIT_CAP, await_within};
-    use poise::serenity_prelude::ChannelId;
 
     test_clock::pin(channel, 10_000);
     let id = ChannelId::new(channel);
@@ -284,9 +284,9 @@ async fn watched_queue(channel: u64) -> ((std::path::PathBuf, String), u64) {
 }
 
 async fn deliver_after_restart(channel: u64, queue: (std::path::PathBuf, String), now: u64) {
+    use crate::domain::ids::ChannelId;
     use crate::services::discord::queue_io::input_owner::recovery;
     use crate::test_support::wait::{WAIT_CAP, await_within};
-    use poise::serenity_prelude::ChannelId;
 
     test_clock::pin(channel, now);
     let id = ChannelId::new(channel);

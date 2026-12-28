@@ -1,17 +1,8 @@
 use super::policy::DiscordOutboundPolicy;
 use crate::domain::ids::{ChannelId, MessageId};
-use crate::domain::outbound::ids::{OutboundChannelId, OutboundMessageId};
 use crate::domain::outbound::intent::OutboundIntent;
 pub(crate) use crate::domain::outbound::key::{OutboundDedupKey, OutboundDeliveryId};
 use crate::domain::outbound::key::{OutboundOperationKey, OutboundTargetKey};
-
-pub(crate) fn outbound_channel_id(id: ChannelId) -> OutboundChannelId {
-    OutboundChannelId::new(id.get())
-}
-
-pub(crate) fn outbound_message_id(id: MessageId) -> OutboundMessageId {
-    OutboundMessageId::new(id.get())
-}
 
 impl From<OutboundIntent> for DiscordOutboundMessage {
     fn from(intent: OutboundIntent) -> Self {
@@ -20,17 +11,14 @@ impl From<OutboundIntent> for DiscordOutboundMessage {
             intent.idempotency.correlation_id,
             intent.idempotency.semantic_event_id,
             intent.content,
-            ChannelId::new(channel.get()),
+            channel,
             intent.policy,
         );
         message.operation = intent.operation;
         message.create_nonce = intent.nonce;
-        message.reference = intent.reference.map(|(channel, id)| {
-            OutboundReferenceContext::reply_to(
-                ChannelId::new(channel.get()),
-                MessageId::new(id.get()),
-            )
-        });
+        message.reference = intent
+            .reference
+            .map(|(channel, id)| OutboundReferenceContext::reply_to(channel, id));
         message
     }
 }
@@ -120,7 +108,7 @@ mod tests {
                 target,
                 DiscordOutboundPolicy::review_notification(),
             );
-            intent.reference = Some((OutboundChannelId::new(raw), OutboundMessageId::new(raw)));
+            intent.reference = Some((ChannelId::new(raw), MessageId::new(raw)));
             let message = DiscordOutboundMessage::from(intent);
             let key = serde_json::to_value(message.dedup_key()).unwrap();
             assert_eq!(message.target.get(), raw);

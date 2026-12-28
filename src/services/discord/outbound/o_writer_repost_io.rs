@@ -2,13 +2,14 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::super::id_bridge::{sdk_channel, sdk_message};
 use super::rest::{bucket, execute, is_loopback_override, post_hook, retry_after};
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::services::discord::http::relay_allowed_mentions;
 use adk_runtime::services::discord_http::{REQUEST_LIMIT, rest_admission::admitted};
 use poise::serenity_prelude as serenity;
 use reqwest::StatusCode;
 use serenity::http::{LightMethod, Multipart, Request, Route};
-use serenity::{ChannelId, MessageId, UserId};
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
@@ -40,7 +41,7 @@ pub struct RepostHttp {
 impl RepostHttp {
     pub async fn send_message(&self, channel: u64, multipart: Multipart) -> PostOutcome {
         let route = Route::ChannelMessages {
-            channel_id: ChannelId::new(channel),
+            channel_id: serenity::ChannelId::new(channel),
         };
         let request = Request::new(route, LightMethod::Post);
         let response = match self.request_once(request.multipart(Some(multipart))).await {
@@ -212,7 +213,9 @@ pub async fn create_message(
     guard: &AttemptGuard,
     deadline: Option<Instant>,
 ) -> Result<reqwest::Response, WireOutcome> {
-    let route = Route::ChannelMessages { channel_id };
+    let route = Route::ChannelMessages {
+        channel_id: sdk_channel(channel_id),
+    };
     let request = Request::new(route, LightMethod::Post).body(Some(body));
     let build = || {
         let built = request.clone().build(client, http.token(), base);
@@ -302,8 +305,8 @@ pub fn repost_message(
     let message = match envelope.reply_to {
         Some(id) => message.reference_message(
             serenity::MessageReference::from((
-                ChannelId::new(envelope.channel),
-                MessageId::new(id),
+                serenity::ChannelId::new(envelope.channel),
+                serenity::MessageId::new(id),
             ))
             .fail_if_not_exists(false),
         ),
@@ -444,8 +447,8 @@ impl ProbeRead for RepostHttp {
         let (channel_id, message_id) = ids(channel, Some(id))?;
         let message_id = message_id.ok_or("no message id")?;
         let route = Route::ChannelMessage {
-            channel_id,
-            message_id,
+            channel_id: sdk_channel(channel_id),
+            message_id: sdk_message(message_id),
         };
         let Some(response) = self.get(route, Vec::new()).await? else {
             return Ok(None);
@@ -463,7 +466,9 @@ impl ProbeRead for RepostHttp {
         let (channel_id, before) = ids(channel, before)?;
         let mut params = vec![("limit", limit.to_string())];
         params.extend(before.map(|before| ("before", before.get().to_string())));
-        let route = Route::ChannelMessages { channel_id };
+        let route = Route::ChannelMessages {
+            channel_id: sdk_channel(channel_id),
+        };
         let response = self.get(route, params).await?.ok_or("HTTP 404 Not Found")?;
         let page: Vec<Seen> = response.json().await.map_err(|error| error.to_string())?;
         Ok(page.into_iter().map(Seen::observed).collect())

@@ -3,9 +3,9 @@
 use crate::services::discord::health::test_support::queued_for_process;
 use std::sync::Arc;
 
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use poise::serenity_prelude as serenity;
 use serde_json::Value;
-use serenity::{ChannelId, MessageId, UserId};
 
 use crate::db::session_transcripts::{ChannelClearFence, capture_channel_clear_fence_for_test};
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
@@ -100,9 +100,9 @@ impl Rig {
 
     async fn text_clear(&self, channel: &Channel) -> (Result<bool, Error>, Vec<(u64, String)>) {
         let mut message = serenity::Message::default();
-        message.id = MessageId::new(channel.id.get() + 2);
-        message.channel_id = channel.id;
-        message.author.id = UserId::new(1);
+        message.id = serenity::MessageId::new(channel.id.get() + 2);
+        message.channel_id = crate::services::discord::id_bridge::sdk_channel(channel.id);
+        message.author.id = serenity::UserId::new(1);
         message.author.name = "clear-test".into();
         message.content = "!clear".into();
         self.api.take();

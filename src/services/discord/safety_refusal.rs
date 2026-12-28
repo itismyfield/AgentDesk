@@ -2,7 +2,7 @@ use crate::services::discord::text_reply;
 
 use poise::serenity_prelude as serenity;
 
-use super::{Data, Error, check_owner, safety_refusal_card};
+use super::{Data, Error, check_owner, id_bridge, safety_refusal_card};
 
 pub(super) async fn component(
     ctx: &serenity::Context,
@@ -17,8 +17,15 @@ pub(super) async fn component(
     component
         .create_response(ctx, serenity::CreateInteractionResponse::Defer(defer))
         .await?;
-    let reply = if check_owner(component.user.id, &data.shared).await {
-        apply(component.channel_id, data, choice, clear, clear_session).await
+    let reply = if check_owner(id_bridge::user_id(component.user.id), &data.shared).await {
+        apply(
+            id_bridge::channel_id(component.channel_id),
+            data,
+            choice,
+            clear,
+            clear_session,
+        )
+        .await
     } else {
         "소유자만 선택할 수 있어요.".to_owned()
     };
@@ -39,7 +46,7 @@ fn parse(custom_id: &str) -> Option<(uuid::Uuid, bool)> {
 }
 
 async fn apply(
-    channel: serenity::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     data: &Data,
     choice: uuid::Uuid,
     clear: bool,

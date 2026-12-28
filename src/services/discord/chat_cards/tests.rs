@@ -215,7 +215,7 @@ pub(crate) async fn pressed(pool: &PgPool, provider: &str, channel: u64, parent:
         VALUES($1,'agent',$2,$3,8,$4,now()+interval '1 hour',$5)")
         .bind(&token).bind(channel as i64).bind(provider).bind(sample().snapshot()).bind((parent!=channel).then_some(parent as i64)).execute(pool).await.unwrap();
     let mut button = click(&token, 0, 0);
-    button.channel_id = ChannelId::new(channel);
+    button.channel_id = poise::serenity_prelude::ChannelId::new(channel);
     button.user.id = 200.into();
     assert!(
         accept(pool, &button, provider, |_, _| true)

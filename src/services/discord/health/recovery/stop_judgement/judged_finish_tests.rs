@@ -4,8 +4,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use futures::FutureExt;
-use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 use crate::services::discord::health::HealthRegistry;

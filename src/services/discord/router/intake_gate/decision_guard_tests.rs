@@ -1,3 +1,4 @@
+use crate::services::discord::id_bridge;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -321,7 +322,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let mut ordinary = message.clone();
         ordinary.channel_id = serenity::ChannelId::new(channel.get() + 1);
         let agy = Data { shared: shared.clone(), token: data.token.clone(), provider: ProviderKind::Antigravity };
-        let observation = super::session_runtime::observe_intake_channel(&ctx.http, ordinary.channel_id).await;
+        let observation = super::session_runtime::observe_intake_channel(&ctx.http, id_bridge::channel_id(ordinary.channel_id)).await;
         assert!(!super::remote_agent::consumes(&ctx, &agy, &ordinary, &observation).await.unwrap());
 
         let event = serenity::FullEvent::Message { new_message: message };
@@ -370,7 +371,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         assert!(mailbox::historical_message(Some(&pool), id).await.unwrap());
         assert!(!mailbox::historical_message(Some(&pool), other_id).await.unwrap());
         assert!(mailbox::historical_message(None, id).await.is_err());
-        assert!(mailbox_snapshot(&shared, channel).await.v2_queue.is_none_or(|(count, _)| count == 0));
+        assert!(mailbox_snapshot(&shared, id_bridge::channel_id(channel)).await.v2_queue.is_none_or(|(count, _)| count == 0));
         assert!(posts.lock().unwrap().is_empty());
         assert!(!shared.dispatch.intake_dedup.contains_key(&format!("mid:{id}")));
         assert_eq!(mailbox::local_input_excluded(Some(&pool),channel.get()+1,id).await, Ok(true));

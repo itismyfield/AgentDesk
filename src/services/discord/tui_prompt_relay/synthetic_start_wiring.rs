@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) async fn post_suppressed_injection_note(
-    notify_http: &Arc<serenity::Http>,
+    post: &NoticeSender,
     channel_id: ChannelId,
     prompt: &ObservedTuiPrompt,
     injected_class: InjectedPromptClass,
@@ -15,19 +15,13 @@ pub(super) async fn post_suppressed_injection_note(
     } else {
         format_system_continuation_note(&prompt.tmux_session_name, &prompt.prompt)
     };
-    match super::super::http::dispatch_channel_message(
-        notify_http,
-        channel_id,
-        serenity::CreateMessage::new().content(note),
-    )
-    .await
-    {
-        Ok(message) => {
+    match post(channel_id, note).await {
+        Ok(message_id) => {
             tracing::info!(
                 provider = %prompt.provider,
                 channel_id = channel_id.get(),
                 tmux_session_name = %prompt.tmux_session_name,
-                note_message_id = message.id.get(),
+                note_message_id = message_id.get(),
                 session_resetting_slash_control,
                 slash_command_kind = slash_command_kind.unwrap_or(""),
                 "rendered system/compact continuation injection as neutral session note; no active-turn lifecycle, no external turn owner, no synthetic inflight"
@@ -89,8 +83,7 @@ pub(super) async fn post_passive_prompt_notice(
         )
         .await;
     }
-    let Some(notify_http) = task_notification_prompt::notify_http(shared, prompt, channel).await
-    else {
+    let Some(post) = notice_gateway::notify_sender(shared, prompt, channel).await else {
         return;
     };
     if injected_prompt_suppresses_user_turn_lifecycle(
@@ -98,7 +91,7 @@ pub(super) async fn post_passive_prompt_notice(
         decision.slash_command_kind.as_deref(),
     ) {
         post_suppressed_injection_note(
-            &notify_http,
+            &post,
             channel,
             prompt,
             decision.injected_class,
@@ -121,12 +114,7 @@ pub(super) async fn post_passive_prompt_notice(
         }
         None => super::scheduled_prompt::direct_prompt_notice(prompt).await,
     };
-    let posted = super::super::http::dispatch_channel_message(
-        &notify_http,
-        channel,
-        serenity::CreateMessage::new().content(content),
-    )
-    .await;
+    let posted = post(channel, content).await;
     if let Err(error) = posted {
         tracing::warn!(
             provider = %prompt.provider,
@@ -170,12 +158,12 @@ pub(super) async fn post_steer_echo(
         return;
     }
     let Some(result) =
-        task_notification_prompt::channel_provider_http(shared, &prompt.provider, channel_id).await
+        notice_gateway::channel_provider_sender(shared, &prompt.provider, channel_id).await
     else {
         return;
     };
-    let http = match result {
-        Ok(http) => http,
+    let post = match result {
+        Ok(post) => post,
         Err(error) => {
             tracing::warn!(channel_id = channel_id.get(), %error, "steer echo: channel provider unavailable");
             return;
@@ -186,13 +174,7 @@ pub(super) async fn post_steer_echo(
         &prompt.tmux_session_name,
         &prompt.prompt,
     );
-    if let Err(error) = super::super::http::dispatch_channel_message(
-        &http,
-        channel_id,
-        serenity::CreateMessage::new().content(content),
-    )
-    .await
-    {
+    if let Err(error) = post(channel_id, content).await {
         tracing::warn!(channel_id = channel_id.get(), %error, "failed to send steer echo");
     }
 }

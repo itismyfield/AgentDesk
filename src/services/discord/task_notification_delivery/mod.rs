@@ -5,6 +5,7 @@ mod gateway;
 mod inline_delivery;
 mod store;
 mod terminal_identity;
+mod transport;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod inline_contract_test_support {
@@ -12,7 +13,6 @@ pub mod inline_contract_test_support {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-    use poise::serenity_prelude as serenity;
     use sqlx::Row;
 
     use super::*;
@@ -144,14 +144,8 @@ pub mod inline_contract_test_support {
 
     pub fn clients(provider: &str) -> CardDeliveryClients {
         CardDeliveryClients::new([
-            CardBot::new(
-                "notify",
-                std::sync::Arc::new(serenity::Http::new("offline-notify")),
-            ),
-            CardBot::new(
-                provider_bot_key(provider),
-                std::sync::Arc::new(serenity::Http::new("offline-provider")),
-            ),
+            CardBot::new("notify"),
+            CardBot::new(provider_bot_key(provider)),
         ])
     }
 
@@ -240,9 +234,9 @@ use self::inline_delivery::deliver_claim;
 #[cfg(unix)]
 pub const CARD_RETENTION_DAYS: i64 = store::RETENTION_DAYS;
 pub(in crate::services::discord) use self::terminal_identity::footer_background_marker_session_key;
-pub use gateway::{
-    CardBot, CardDeliveryClients, CardPostReconcile, DiscordTaskCardTransport, TaskCardTransport,
-    TaskCardTransportError,
+pub use gateway::DiscordTaskCardTransport;
+pub use transport::{
+    CardBot, CardDeliveryClients, CardPostReconcile, TaskCardTransport, TaskCardTransportError,
 };
 
 use self::store::{CardClaim, ClaimedCard};
@@ -254,6 +248,16 @@ pub(super) struct TaskCardScope {
     session_key: String,
     event_key: String,
     terminal_delivery_fingerprint: Option<String>,
+}
+
+impl CardDeliveryClients {
+    fn for_event(&self, event: &TaskCardEvent) -> Option<&CardBot> {
+        if event.payload.is_completion_card() {
+            self.bots.first()
+        } else {
+            self.by_key(&provider_bot_key(&event.scope.provider))
+        }
+    }
 }
 
 pub fn provider_bot_key(provider: &str) -> String {

@@ -3,9 +3,10 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
+use crate::domain::ids::ChannelId;
 use chrono::{Duration, Utc};
 use futures::future::BoxFuture;
-use poise::serenity_prelude::{ChannelId, Http};
+use poise::serenity_prelude::Http;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 

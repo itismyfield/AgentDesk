@@ -1,5 +1,6 @@
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support::record};
+use crate::domain::ids::ChannelId;
 use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
 
 const TMUX: &str = "AgentDesk-claude-s1b-owner";
@@ -36,8 +37,7 @@ async fn a_threads_settings_owner_follows_its_own_execution_pg() {
             .unwrap();
         }
     };
-    let check =
-        || shared.check_settings_owner(&ProviderKind::Claude, serenity::ChannelId::new(thread));
+    let check = || shared.check_settings_owner(&ProviderKind::Claude, ChannelId::new(thread));
     seed(None).await;
     assert!(
         check()

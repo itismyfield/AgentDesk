@@ -199,7 +199,7 @@ async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_
     let stored = crate::services::turn_orchestrator::read_channel_queue(
         &ProviderKind::Antigravity,
         fixture.shared.queue_fixture_parts().1,
-        poise::serenity_prelude::ChannelId::new(fixture.destination),
+        crate::domain::ids::ChannelId::new(fixture.destination),
     )
     .unwrap()
     .unwrap()

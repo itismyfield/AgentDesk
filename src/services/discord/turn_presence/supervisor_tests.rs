@@ -1,3 +1,4 @@
+use crate::domain::ids::ChannelId;
 use crate::services::discord::turn_presence::activity::Reading;
 use crate::services::discord::turn_presence::supervisor::tests::{
     BUSY, Fake, IDLE, UNKNOWN, supervise, tick_settled, typing_counts, wait,
@@ -10,7 +11,6 @@ use crate::services::discord::turn_presence::supervisor::{
 use crate::services::discord::turn_presence::supervisor::{Effects, LiveEffects};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::turn_mode::TestConfirmation;
-use poise::serenity_prelude::ChannelId;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::time::Instant;

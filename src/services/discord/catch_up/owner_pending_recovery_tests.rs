@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::ids::UserId;
 use crate::services::cluster::intake_turn::IntakeRequest;
 use crate::services::discord::TurnKind;
 use crate::services::discord::queue_io::input_owner::ingress::{self, Intake};
@@ -16,7 +17,7 @@ fn live_request(
         channel_id,
         user_msg_id: message_id,
         source_message_ids: vec![],
-        request_owner: serenity::UserId::new(HUMAN_ID),
+        request_owner: UserId::new(HUMAN_ID),
         request_owner_name: "human".into(),
         user_text: format!("request {}", message_id.get()),
         reply_to_user_message: false,
@@ -393,7 +394,7 @@ async fn catch_up_does_not_reinject_told_retained_input_at_300_seconds() {
     let path = write_v2_retained_unsent(&fx, channel, held, [], ("retained_retry_required", true));
     let saved = std::fs::read(&path).unwrap();
     let clock = At(
-        *held.created_at() + chrono::Duration::seconds(300),
+        held.created_at() + chrono::Duration::seconds(300),
         Instant::now(),
     );
     let api = StrictApi::new(&fx.shared).with_history(channel, vec![human(channel, held)]);
