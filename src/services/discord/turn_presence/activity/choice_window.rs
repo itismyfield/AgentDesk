@@ -10,16 +10,26 @@ pub static CHOICE_WINDOWS: LazyLock<watch::Sender<HashMap<u64, Option<ChoiceWind
     LazyLock::new(Default::default);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowQuestion {
+    pub request: (u64, String, ChoiceRequest),
+    pub by_text: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChoiceWindow {
     pub opened: uuid::Uuid,
     pub nonce: String,
     pub owner: HostedOwner,
     pub location: Option<HostedLocation>,
     pub record: Option<Osc7501Record>,
-    pub question: Option<(u64, String, ChoiceRequest)>,
+    pub question: Option<WindowQuestion>,
 }
 
 impl ChoiceWindow {
+    pub fn answers_by_text(&self) -> bool {
+        self.question.as_ref().is_some_and(|q| q.by_text)
+    }
+
     pub fn current_question(&self, channel: u64) -> Option<bool> {
         let watch = lock(&WATCHES).get(&channel)?.clone();
         let watch = lock(&watch);
@@ -84,12 +94,15 @@ pub(crate) fn is_trust_window_text(text: &str) -> bool {
     text.starts_with(TRUST_WAIT) && text.ends_with(TRUST)
 }
 
-fn question(facts: &InputFacts, status: &Osc7501Record) -> Option<(u64, String, ChoiceRequest)> {
+fn question(facts: &InputFacts, status: &Osc7501Record) -> Option<WindowQuestion> {
     use Osc7501State::*;
     let (id, asynchronous, ask) = facts.question_pending.as_ref()?;
     match (*asynchronous, status.state, status.kind) {
-        (true, Done | Idle, _) | (false, Blocked, Some(BlockedKind::Question)) => {
-            Some((0, id.clone(), ask.clone()?))
+        (true, Working | Done | Idle, _) | (false, Blocked, Some(BlockedKind::Question)) => {
+            Some(WindowQuestion {
+                request: (0, id.clone(), ask.clone()?),
+                by_text: *asynchronous,
+            })
         }
         _ => None,
     }
