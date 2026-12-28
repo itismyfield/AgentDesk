@@ -545,9 +545,8 @@ async fn resume_agy(
     use crate::services::discord::{agy_delivery, official_range::bound_conversation};
     use crate::services::session_host::{surface_policy, terminal_choice::Mode};
     use adk_engine::services::session_selector_validity::agy_transcript;
-    let current = bound_conversation(target, request.channel.get()).await;
-    let old = match &current {
-        Some(id) => agy_delivery::keeps_own_conversation(&target.pool, id).await,
+    let old = match bound_conversation(target, request.channel.get()).await {
+        Some(id) => agy_delivery::keeps_own_conversation(&target.pool, &id).await,
         None => false,
     };
     let now = surface_policy::current_mode(&shared.provider, request.channel.get(), old);
@@ -605,7 +604,7 @@ async fn resume_agy(
     .await
     .map_err(|error| HostedResumeError::Filesystem(error.to_string()))??;
     if requested.is_none()
-        && current.as_ref() == Some(&native)
+        && request.current_session.as_ref() == Some(&native)
         && request.current_cwd.as_ref() == Some(&cwd)
     {
         return Err(HostedResumeError::NoPreviousSession);
