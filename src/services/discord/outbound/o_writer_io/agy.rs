@@ -551,6 +551,8 @@ pub mod projection {
                     .map(|instant| instant.to_rfc3339());
                 (session_key, logical, started)
             };
+            let confirmed_at = chrono::Utc::now();
+            let started = started.unwrap_or_else(|| confirmed_at.to_rfc3339());
             let logical = logical.to_string();
             let turn = crate::db::turns::discord_turn_id(channel, id);
             let receipt = crate::db::turns::TurnReceipt {
@@ -559,10 +561,10 @@ pub mod projection {
                 agent_id: None,
                 provider,
                 session_key: session_key.as_deref(),
-                started_at: started.as_deref(),
+                started_at: Some(&started),
                 consumed_origin_ids: inputs,
                 outcome,
-                confirmed_at: chrono::Utc::now(),
+                confirmed_at,
             };
             let stopped = outcome == crate::db::turns::TerminalOutcome::Cancelled;
             let friction = extract_api_friction_reports(body.unwrap_or_default());
