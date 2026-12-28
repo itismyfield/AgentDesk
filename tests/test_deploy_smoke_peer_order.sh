@@ -58,6 +58,7 @@ _post_deploy_smoke_check_turn_scenarios() {
 }
 _report_post_deploy_smoke_failure() { emit report; return 1; }
 _write_release_source_manifest() { emit manifest; }
+_finish_windows_leg() { :; }
 launchctl() { emit watchdog; return 1; }
 bash() { test "$1" = "$SCRIPT_DIR/e2e/continuous/after_deploy.sh" && emit companion; }
 
@@ -84,7 +85,7 @@ run_case() (
         _post_deploy_smoke_check_wedges _post_deploy_smoke_check_fail_closed_warn_rate \
         _post_deploy_smoke_check_relay_round_trip _post_deploy_smoke_check_durable_record \
         _post_deploy_smoke_check_turn_scenarios _report_post_deploy_smoke_failure \
-        _write_release_source_manifest launchctl bash
+        _write_release_source_manifest _finish_windows_leg launchctl bash
     command bash -euo pipefail -c '
         tail_source="$1"
         shift
