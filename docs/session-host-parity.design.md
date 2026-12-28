@@ -638,8 +638,8 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | 등록에서 파생되는 부분 | 자리와 근거 |
 |---|---|
 | 저장 이름, 표시 이름, 엔진 열거, 환경 정리 | `domain/host_observation.rs:4–69`에서 `session_host_engines!` 한 행당 한 종류를 만든다. `services/agy_acp/relay/launch.rs:113,190`은 연결 변수를 열거한다 |
-| 구현 모듈과 실행 계약 | `services/session_host.rs:18,44`에 모듈을 명시해야 rustfmt와 `scripts/ci/rust_test_sources.py:418–442`가 구현 폴더까지 따라간다. 모듈 의존 검사도 이 추적 결과를 쓴다. `services/session_host/registry.rs:96–102`는 등록 행에서 각 모듈의 `ENGINE`을 참조해 `HOSTS`를 만든다. 선언이 빠지면 이 참조가 컴파일되지 않는다. 같은 파일 :43–58,104,268에서 등록부로 구현을 연다 |
-| 엔진별 프로토콜과 화면 표시 | `services/session_host/hc/mod.rs:20–47` 및 `rex/mod.rs:27–47`에 실행 파일·연결·설치·목록·붙이기와 창 식별자 해석을 둔다. hc는 ID 하나, rex는 세션과 블록을 표시한다. `services/discord/turn_presence/activity/choice_window.rs:54–61`은 `services/session_host/registry.rs:246–257`를 거쳐 안내하고 각 ID의 문자·길이·비밀 검사는 유지한다 |
+| 구현 모듈과 실행 계약 | `services/session_host.rs:16,42`의 `mod hc;`와 `mod rex;`처럼 모듈을 명시해야 rustfmt와 `scripts/ci/rust_test_sources.py:418–442`가 구현 폴더까지 따라간다. 모듈 의존 검사도 이 추적 결과를 쓴다. `services/session_host/registry.rs:96–102`는 등록 행에서 각 모듈의 `ENGINE`을 참조해 `HOSTS`를 만든다. 선언이 빠지면 이 참조가 컴파일되지 않는다. 같은 파일 :43–58,104,268에서 등록부로 구현을 연다 |
+| 엔진별 프로토콜과 화면 표시 | `services/session_host/hc/mod.rs:20–47` 및 `rex/mod.rs:27–47`에 실행 파일·연결·설치·목록·붙이기와 창 식별자 해석을 둔다. hc는 ID 하나, rex는 세션과 블록을 표시한다. `services/discord/turn_presence/activity/choice_window.rs:64–71`은 `services/session_host/registry.rs:246–257`를 거쳐 안내하고 각 ID의 문자·길이·비밀 검사는 유지한다 |
 | 설정과 기본값, 검증 | `config/session_hosts/boot.rs:9–49,71`에서 저장 이름별 설정과 읽기·쓰기 목록, `config/session_hosts.rs:10–19`에서 설정 키 안내를 만든다. 같은 파일 :211–270의 경로·노드·중복 배정 검증은 공통이다. `scripts/sync_shared_config.rb:160–169`는 노드 소유권을 본다 |
 | 선택·설치·DB | `services/discord/commands/restart.rs:104–128`의 `/terminal`, `services/onboarding/dependencies.rs:180`의 엔진 선택, `db/dispatched_sessions/hosted_execution.rs:290`의 현역 이름은 등록 순서와 이름을 읽는다 |
 
