@@ -5,6 +5,7 @@ use axum::{Json, http::HeaderMap};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
+use crate::domain::ids::ChannelId;
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCode};
 use crate::services::agents::delegation::StopFence;
@@ -20,7 +21,6 @@ use crate::services::turn_lifecycle::{
     stop_turn_preserving_queue_without_cancel_event,
 };
 use crate::services::turn_orchestrator::fenced_execution;
-use poise::serenity_prelude::ChannelId;
 
 pub mod cancel_effects;
 #[cfg(unix)]
@@ -63,7 +63,7 @@ async fn cancel_fenced_acp_mailbox(
     channel: std::num::NonZeroU64,
     turn_nonce: uuid::Uuid,
     allow_current_token: bool,
-    fenced: Option<poise::serenity_prelude::MessageId>,
+    fenced: Option<crate::domain::ids::MessageId>,
 ) -> LiveMailboxCancel {
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 

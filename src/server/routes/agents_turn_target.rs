@@ -42,7 +42,7 @@ pub(super) async fn delegation_requester(
 
 async fn turn_running(channel: u64) -> Result<bool, (u16, &'static str)> {
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
-    let channel = poise::serenity_prelude::ChannelId::new(channel);
+    let channel = crate::domain::ids::ChannelId::new(channel);
     let Some(handle) = ChannelMailboxRegistry::global_handle(channel) else {
         return Ok(false);
     };
@@ -197,7 +197,7 @@ impl AgentTurnTarget {
         .then_some(self.primary_channel);
         HttpStart::prepare(
             registry,
-            poise::serenity_prelude::ChannelId::new(self.channel_id),
+            crate::domain::ids::ChannelId::new(self.channel_id),
             &self.provider,
             self.thread,
             channel_name_hint,

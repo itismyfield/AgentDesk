@@ -327,7 +327,7 @@ async fn force_kill_process<R: CancelRegistry>(
     };
     let target = TurnLifecycleTarget {
         provider: Some(provider.clone()),
-        channel_id: Some(poise::serenity_prelude::ChannelId::new(channel)),
+        channel_id: Some(crate::domain::ids::ChannelId::new(channel)),
         tmux_name: String::new(),
     };
     let row = ForceKillRow {
