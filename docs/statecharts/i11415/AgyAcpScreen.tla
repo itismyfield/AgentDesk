@@ -11,7 +11,7 @@ Words(i) == CASE i \in {1,4} -> <<"fox">>
               [] OTHER -> <<"one","two","three">>
 Candidates(w) == {i \in pending : Words(i) = w}
 First(w) == CHOOSE i \in Candidates(w) : \A j \in Candidates(w) : i <= j
-Init == /\ phase = "active" /\ pending = Ids /\ taken = <<>>
+Init == /\ phase \in (IF Version = "fixed" THEN {"active","idle"} ELSE {"active"}) /\ pending = Ids /\ taken = <<>>
         /\ ack = "none" /\ fresh = FALSE /\ quiet = FALSE /\ exited = FALSE
         /\ recovered \in BOOLEAN /\ tool \in SUBSET Tasks /\ owned \in BOOLEAN
 FirstPending == CHOOSE i \in pending : \A j \in pending : i <= j
@@ -65,7 +65,22 @@ Seal == /\ phase \in {"stopping","boundary","closed"}
                 [] OTHER -> Proof
         /\ phase' = IF ack = "failed" /\ ~exited THEN "refused" ELSE "cancelled"
         /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
-Next == Seal \/ UNCHANGED vars
+Discover == /\ phase = "idle" /\ ~exited /\ owned
+            /\ phase' = "typed"
+            /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
+PostInput == /\ phase = "typed" /\ phase' = "awaiting"
+             /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
+Restart == /\ phase \in {"typed","awaiting"} /\ ~recovered /\ recovered' = TRUE
+           /\ UNCHANGED <<phase,pending,taken,tool,ack,fresh,quiet,exited,owned>>
+FinishTyped == /\ phase = "awaiting" /\ phase' = "settled"
+               /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
+Admit == /\ phase \in {"idle","settled"} /\ phase' = "active"
+         /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
+IdleAgain == /\ phase = "settled" /\ phase' = "idle"
+             /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
+DirectOwned == phase \in {"typed","awaiting","settled"} => owned /\ pending = Ids
+DirectOrder == [][(phase \in {"typed","awaiting"}) => phase' # "active"]_vars
+Next == Seal \/ Discover \/ PostInput \/ Restart \/ FinishTyped \/ Admit \/ IdleAgain \/ UNCHANGED vars
         \/ ((Version # "fixed" \/ ~BackgroundReady)
             /\ (Consume \/ Stop \/ Observe \/ Close \/ (Version = "fixed" /\ (Boundary \/ Retry))))
 KnownRequest == /\ phase # "wrongCut"
@@ -77,7 +92,8 @@ Accounting == /\ pending \cup {taken[i] : i \in DOMAIN taken} = Ids
 ToolEnded == phase = "cancelled" => exited \/ tool = {} \/ (quiet /\ tool = {"job/1"})
 SafeStop == phase = "cancelled" => exited \/ ack # "failed"
 Evidence == [][(phase' = "cancelled" /\ phase # "cancelled") => Proof]_vars
-Spec == Init /\ [][Next]_vars /\ WF_vars(Seal)
+Spec == Init /\ [][Next]_vars /\ WF_vars(Seal) /\ WF_vars(PostInput) /\ WF_vars(FinishTyped)
+TypedFinishes == (phase = "typed") ~> (phase = "settled")
 RecoveredFinishes == /\ (recovered /\ phase \in {"stopping","boundary"} /\ quiet /\ fresh /\ tool = {})
                         ~> (phase \in {"cancelled","refused"})
                      /\ BackgroundReady ~> (phase = "cancelled")

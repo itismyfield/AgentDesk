@@ -1371,6 +1371,111 @@ fn unbinding_an_official_agy_relay_frees_the_conversation_for_another_thread_pg(
 }
 
 #[test]
+fn agy_typed_screen_resumes_an_input_with_a_split_reply_once_pg() {
+    typed_screen(true);
+}
+
+#[test]
+fn agy_typed_screen_excludes_the_discord_exchange_pg() {
+    typed_screen(false);
+}
+
+fn typed_screen(restart: bool) {
+    use crate::services::discord::shared_state::ChannelOwners;
+    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+    use std::io::Write;
+
+    let parent = CHANNEL - 1;
+    let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
+    begin_move(parent, HostKind::HerdrCore, None, Some(Mode::Tui));
+    end_switch(parent, true);
+    settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
+        let _home =
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &rig.root);
+        let request = rig.request("<USER_REQUEST>\nfrom discord\n</USER_REQUEST>");
+        let screen = prepared_screen(rig, &log, &request).await;
+        let id = screen.selector.as_deref().unwrap();
+        let path = rig
+            .root
+            .join(".gemini/antigravity-cli/brain")
+            .join(id)
+            .join(".system_generated/logs/transcript_full.jsonl");
+        answer_screen(
+            rig,
+            &mut rig.world.lock().unwrap(),
+            id,
+            |s| s.report("idle"),
+            "discord answer",
+        );
+        rig.deliver(&request, screen, CHANNEL + 11).await;
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {}, "agents": [{"id":"test","name":"Test","channels":{"antigravity":{"id":CHANNEL.to_string(),"runtime":"tui"}}}],
+            "tui_o":{"writer":{"channels":[CHANNEL],"all_tui":false}}
+        })).unwrap();
+        let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
+        let gate = ownership::gate(rig.dialect.id());
+        let root = rig.root.canonicalize().unwrap();
+        let authority =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+        let namespace = format!("antigravity/{}", rig.owner.discord_token_hash);
+        let active = ActivationRoot::activate(&authority, &root, &namespace).unwrap();
+        let mut shared = make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
+        let inner = Arc::get_mut(&mut shared).unwrap();
+        inner.provider = rig.dialect.provider();
+        inner.set_token_hash_for_test(&rig.owner.discord_token_hash);
+        assert!(
+            shared
+                .restart
+                .native_channel_owners
+                .set(ChannelOwners::new(active).unwrap())
+                .is_ok()
+        );
+        let resume = async || {
+            gate.acquired();
+            let connect = std::future::ready(Some(recovery_tests::share(&rig.wire)));
+            recovery_ports::recover_channels(&shared, None, connect).await;
+        };
+        resume().await;
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        let input = serde_json::json!({"type":"USER_INPUT","step_index":2,"status":"DONE","content":"<USER_REQUEST>\nfrom terminal\n</USER_REQUEST>"});
+        let answer = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":3,"status":"DONE","content":"terminal answer"}).to_string();
+        write!(file, "{input}\n{}", &answer[..20]).unwrap();
+        let expect = async |text: &str| {
+            tokio::time::timeout(Duration::from_secs(5), rig.posted(text))
+                .await
+                .unwrap_or_else(|_| panic!("missing {text}: {:?}", contents(&rig.wire)));
+        };
+        if restart {
+            expect("from terminal").await;
+            gate.lost();
+            resume().await;
+            assert_eq!(posts_of(rig, "terminal answer"), 0);
+        }
+        writeln!(file, "{}", &answer[20..]).unwrap();
+        expect("terminal answer").await;
+        let posts = contents(&rig.wire);
+        assert_eq!(
+            posts
+                .iter()
+                .filter(|p| p.contains("⌨️ tui direct input") && p.contains("from terminal"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            [
+                "from discord",
+                "discord answer",
+                "from terminal",
+                "terminal answer"
+            ]
+            .map(|s| posts_of(rig, s)),
+            [0, 1, 1, 1]
+        );
+        gate.lost();
+    });
+}
+
+#[test]
 fn a_restarted_screen_keeps_published_cards_and_finishes_once_pg() {
     let parent = CHANNEL - 1;
     let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
