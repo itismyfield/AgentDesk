@@ -319,13 +319,12 @@ impl native::settlement::Checkpoint for clear_audit::ClearAudit<'_> {
     }
 }
 
-use crate::services::turn_orchestrator::native_settlement::{IdleFailure, IdleResult};
+use crate::services::turn_orchestrator::native_settlement::{IdleBlock, IdleFailure, IdleResult};
 #[cfg(any(windows, test))]
 use adk_discord::services::discord::outbound::ports::IdleClear;
 
 fn blocked(channel: u64, reason: &'static str) -> IdleFailure {
-    tracing::warn!(channel_id = channel, reason, "idle clear blocked");
-    IdleFailure::Blocked { channel }
+    IdleFailure::Blocked(IdleBlock::new(channel, reason))
 }
 
 #[cfg(unix)]
@@ -353,10 +352,7 @@ async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> 
             .try_lock()
             .map_err(|_| blocked(id, "clear_driver"))?;
         let ready = prepare(shared, channel, owner, false, true);
-        let ready = Box::pin(ready).await.map_err(|reason| match reason {
-            std::borrow::Cow::Borrowed(item) => blocked(id, item),
-            _ => blocked(id, "capture"),
-        })?;
+        let ready = Box::pin(ready).await.map_err(|e| blocked(id, e.0))?;
         held.insert(id, (order, driver, ready));
     }
     for (&id, (_, _, ready)) in &held {
@@ -372,8 +368,8 @@ async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> 
         let (_order, _driver, ready) = held.remove(&id).ok_or(partial)?;
         let mut audit = ClearAudit::new(pool, channel, actor, "/node");
         let clear = settle(ready, Some(&mut audit), native::APPLY);
-        let progress = Box::pin(clear).await.map_err(|_| {
-            tracing::warn!(channel_id = id, reason = "settlement", "idle clear failed");
+        let progress = Box::pin(clear).await.map_err(|error| {
+            tracing::warn!(channel_id = id, reason = error.0, "idle clear failed");
             partial
         })?;
         let report = ClearReport {

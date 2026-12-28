@@ -9,8 +9,20 @@ use crate::services::turn_orchestrator::native_settlement::{IdleFailure, IdleRes
 use adk_discord::services::discord::outbound::ports::{IdleClear, check_idle as mailbox_idle};
 use anyhow::{Context as _, Result, ensure};
 
-pub(crate) fn blocked_channel(error: &anyhow::Error) -> Option<u64> {
-    error.downcast_ref::<Blocked>().map(|at| at.channel)
+pub(super) fn message(reason: &str) -> &'static str {
+    match reason {
+        "answering" | "cancel_token" | "active attempt" | "episode" => ANSWERING,
+        "native clear cannot prove the exact primary" => ANSWERING,
+        "queued" | "v2_queue" | "reservations" => QUEUED,
+        "external" => ATTACHED_SESSION,
+        "transition" | "native clear transition busy" | "host busy" => SWITCHING,
+        "clear in progress" | "clear_driver" | "delivery" => SWITCHING,
+        "unresolved" => UNRESOLVED,
+        "agy_registration" => "agy 채널의 ACP 등록을 확인해 주세요.",
+        "home" => "이 채널의 실행 엔진과 기본 컴퓨터를 확인해 주세요.",
+        "stream" => STREAM_REQUIRED,
+        _ => UNCLEAR,
+    }
 }
 
 const ANSWERING: &str = "지금 답이 끝난 뒤에 다시 골라 주세요.";
@@ -68,10 +80,9 @@ async fn family(
                 .filter(|&p| p != 0 && p != id)
                 .or_else(|| known_thread_parent(id.into()));
             match (parent_id.map(|p| p == parent), routed) {
-                (Some(true), _) | (_, Some(true)) => anyhow::bail!(Blocked {
-                    channel: id,
-                    reason: UNRESOLVED
-                }),
+                (Some(true), _) | (_, Some(true)) => {
+                    anyhow::bail!(IdleBlock::new(id, "unresolved"))
+                }
                 (None, None) => {
                     check_idle(db, runtime, id, None, false).await?;
                 }
@@ -138,17 +149,7 @@ async fn check_idle(
         .bind(moving)
         .fetch_one(db)
         .await?;
-    let blocked = |item: &str| {
-        tracing::warn!(channel_id = channel, reason = item, "node move blocked");
-        let reason = match item {
-            "answering" | "cancel_token" => ANSWERING,
-            "queued" | "v2_queue" => QUEUED,
-            "external" => ATTACHED_SESSION,
-            "transition" => SWITCHING,
-            _ => UNCLEAR,
-        };
-        Blocked { channel, reason }
-    };
+    let blocked = |item| IdleBlock::new(channel, item);
     ensure!(!answering, blocked("answering"));
     ensure!(!external, blocked("external"));
     ensure!(!queued, blocked("queued"));
@@ -260,10 +261,7 @@ pub(super) async fn apply(
             cutover::with_boot_channels(
                 |boot| boot.is_some_and(|b| b.agy_channels().contains(&parent))
             ),
-            Blocked {
-                channel: parent,
-                reason: "agy 채널의 ACP 등록을 확인해 주세요."
-            }
+            IdleBlock::new(parent, "agy_registration")
         );
     }
     let mut tx = pool.begin().await?;
@@ -290,10 +288,7 @@ pub(super) async fn apply(
         use crate::services::session_host::terminal_choice::Mode;
         ensure!(
             cutover::intake_route::configured_home(provider, parent).is_some(),
-            Blocked {
-                channel: parent,
-                reason: "이 채널의 실행 엔진과 기본 컴퓨터를 확인해 주세요."
-            }
+            IdleBlock::new(parent, "home")
         );
         let saved = surfaces(pool).await.map_err(anyhow::Error::msg)?;
         let moves = terminal_moves(pool).await.map_err(anyhow::Error::msg)?;
@@ -301,20 +296,14 @@ pub(super) async fn apply(
         for &channel in &channels {
             ensure!(
                 !moves.iter().any(|(id, _)| *id == channel),
-                Blocked {
-                    channel,
-                    reason: SWITCHING
-                }
+                IdleBlock::new(channel, "transition")
             );
             let mode = saved
                 .get(&channel)
                 .map_or(Ok(None), |r| r.as_ref().map(|surface| surface.mode));
             ensure!(
                 matches!(mode, Ok(value) if value.or(inherited) == Some(Mode::Stream)),
-                Blocked {
-                    channel,
-                    reason: STREAM_REQUIRED
-                }
+                IdleBlock::new(channel, "stream")
             );
             inherited = Some(Mode::Stream);
         }
@@ -322,10 +311,7 @@ pub(super) async fn apply(
     let targets = idle_targets(&mut tx, runtime, &channels, old).await?;
     let proofs = match clear(runtime, old, &targets, pick.owner).await {
         Ok(proofs) => proofs,
-        Err(IdleFailure::Blocked { channel }) => anyhow::bail!(Blocked {
-            channel,
-            reason: UNCLEAR
-        }),
+        Err(IdleFailure::Blocked(at)) => anyhow::bail!(at),
         Err(IdleFailure::Partial(partial)) => {
             *cleared = partial;
             anyhow::bail!("idle clear refused")

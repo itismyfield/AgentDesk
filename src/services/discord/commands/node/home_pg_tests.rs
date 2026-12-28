@@ -603,7 +603,7 @@ mod movement_tests {
         pool.close().await;
         db.drop().await;
         assert_eq!(preserved.as_deref(), Some("parent-history"));
-        assert!(matches!(blocked, Err(IdleFailure::Blocked { channel }) if channel == child));
+        assert!(matches!(blocked, Err(IdleFailure::Blocked(at)) if at.channel == child));
         assert!(retried.is_ok(), "an unsent thread blocked handback");
         assert_eq!(cleared, None);
     }
@@ -717,7 +717,9 @@ mod movement_tests {
             assert_eq!(boundaries().await.unwrap(), before);
             let id = OwnerIdentity::new(&pick.provider, &parent.to_string());
             assert!(homes::read(&rig.pool, &id).await.unwrap().is_none());
-            error.downcast_ref::<Blocked>().map(|at| at.channel)
+            error
+                .downcast_ref::<IdleBlock>()
+                .map(|at| (at.channel, movement::message(&at.reason)))
         };
         if provider == Codex {
             let mut agy = discord::make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
@@ -748,7 +750,8 @@ mod movement_tests {
                 .await;
             blocked
         };
-        assert_eq!(while_answering(channel).await, Some(channel));
+        let answering = "지금 답이 끝난 뒤에 다시 골라 주세요.";
+        assert_eq!(while_answering(channel).await, Some((channel, answering)));
         while_answering(unknown).await;
         rig.answers();
         assert_eq!(rig.turn(), Ok(()));
@@ -758,7 +761,7 @@ mod movement_tests {
             let busy = parent + 20;
             register_thread(parent, busy);
             let before = detached_rows(&rig.pool, [parent, channel]).await;
-            assert_eq!(while_answering(busy).await, Some(busy));
+            assert_eq!(while_answering(busy).await, Some((busy, answering)));
             assert_eq!(detached_rows(&rig.pool, [parent, channel]).await, before);
             assert!(rig.core(kind).world().sessions[0].live);
         }
@@ -774,10 +777,22 @@ mod movement_tests {
                 .await
                 .unwrap();
             let item = queue_item(channel, 77001, 7, 1, "unsent");
-            mailbox
-                .v2_admit_ticket(item, "unsent".to_owned())
-                .await
-                .unwrap();
+            let incoming = mailbox.clone();
+            let arrival = async move {
+                incoming
+                    .v2_admit_ticket(item, "unsent".to_owned())
+                    .await
+                    .unwrap();
+            };
+            let blocked = discord::commands::control::native::AFTER_CLEAR_CAPTURE
+                .scope(
+                    std::cell::Cell::new(Some(Box::pin(arrival))),
+                    refused(&shared, &pick),
+                )
+                .await;
+            let queued =
+                "아직 답하지 않은 글이 있어요. 답이 끝나거나 글을 취소한 뒤에 다시 골라 주세요.";
+            assert_eq!(blocked, Some((channel, queued)));
             mailbox
                 .v2_request(|slot| {
                     let owner = slot.as_mut().ok_or("no owner")?;
@@ -797,11 +812,24 @@ mod movement_tests {
                 })
                 .await
                 .unwrap();
+            assert_eq!(refused(&shared, &pick).await, Some((channel, queued)));
             let notices =
                 drain_synchronously_for_tests(&rig.pool, &mailbox, provider.as_str(), channel)
                     .await;
             assert_eq!(notices, Ok(1));
-            assert_eq!(refused(&shared, &pick).await, Some(channel));
+            let mut cleared = false;
+            let moved = movement::apply(
+                IdleClear(&http, &shared),
+                &pick,
+                Some(B),
+                false,
+                &mut cleared,
+            )
+            .await;
+            assert!(matches!(moved.unwrap(), WriteOutcome::Applied(_)));
+            for id in [parent, channel] {
+                placement(&rig.pool, &pick, id, B).await;
+            }
             return;
         }
         let stale = crate::services::tui_o::store::Initialized {
@@ -822,7 +850,7 @@ mod movement_tests {
         boot_snapshot().unwrap().record_child_fixture(&stale);
         let threads @ [legacy, bound] = [parent + 500, parent + 501];
         attach_legacy(&rig.pool, &pick.provider, parent, legacy).await;
-        assert_eq!(refused(&shared, &pick).await, Some(legacy));
+        assert_eq!(refused(&shared, &pick).await.unwrap().0, legacy);
         retire_legacy(&rig.pool, &pick.provider, legacy).await;
         let mut owner = test_support::owner(&bound.to_string());
         owner.provider = pick.provider.clone();
@@ -833,7 +861,7 @@ mod movement_tests {
             .unwrap()
             .unwrap();
         tx.commit().await.unwrap();
-        assert_eq!(refused(&shared, &pick).await, Some(bound));
+        assert_eq!(refused(&shared, &pick).await.unwrap().0, bound);
         let id = bound.to_string();
         external::request_release(&rig.pool, &id).await.unwrap();
         let id = OwnerIdentity::new(&pick.provider, &id);
@@ -963,8 +991,9 @@ mod movement_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_retained_start_failure_must_not_clear_the_parent_pg() {
+    async fn settled_start_failure_allows_parent_and_thread_to_move_pg() {
         exercise(HerdrCore, Codex, 7930870, Some(7930871), Retained).await;
+        exercise(Rex, Codex, 7930880, Some(7930881), Retained).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1038,7 +1067,7 @@ mod movement_tests {
             .unwrap();
         assert_eq!(
             error
-                .downcast_ref::<Blocked>()
+                .downcast_ref::<IdleBlock>()
                 .map(|blocked| blocked.channel),
             Some(child)
         );
@@ -1050,7 +1079,7 @@ mod movement_tests {
             .unwrap();
         assert_eq!(
             error
-                .downcast_ref::<Blocked>()
+                .downcast_ref::<IdleBlock>()
                 .map(|blocked| blocked.channel),
             Some(deleted)
         );
@@ -1068,9 +1097,9 @@ mod movement_tests {
                 .await
                 .unwrap_err();
             assert!(!cleared);
-            let blocked = error.downcast_ref::<Blocked>().unwrap();
+            let blocked = error.downcast_ref::<IdleBlock>().unwrap();
             assert_eq!(blocked.channel, child);
-            blocked.reason
+            movement::message(&blocked.reason)
         };
         let registered = refused().await;
         settle_move(&pool, child, Some(HerdrCore.as_str()))
@@ -1087,7 +1116,7 @@ mod movement_tests {
             .unwrap();
         assert_eq!(
             error
-                .downcast_ref::<Blocked>()
+                .downcast_ref::<IdleBlock>()
                 .map(|blocked| blocked.channel),
             Some(child)
         );
@@ -1298,7 +1327,15 @@ mod movement_tests {
             .unwrap();
         let (status, reply) = send().await;
         assert_eq!(status.as_u16(), 409);
-        assert_eq!(reply["channel"], child);
+        use crate::services::turn_orchestrator::native_settlement::IdleFailure;
+        let IdleFailure::Blocked(at) = serde_json::from_value(reply).unwrap() else {
+            panic!("missing refusal for a queued thread");
+        };
+        assert_eq!(at.channel, child);
+        assert_eq!(
+            movement::message(&at.reason),
+            "아직 답하지 않은 글이 있어요. 답이 끝나거나 글을 취소한 뒤에 다시 골라 주세요."
+        );
         let cancelled = mailbox
             .cancel_queued_primary_message(message, persistence)
             .await;

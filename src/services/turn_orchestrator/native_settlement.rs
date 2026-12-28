@@ -43,7 +43,23 @@ pub type IdleResult = Result<Vec<Option<ClearHostTarget>>, IdleFailure>;
 #[serde(untagged)]
 pub enum IdleFailure {
     Partial(bool),
-    Blocked { channel: u64 },
+    Blocked(IdleBlock),
+}
+
+#[derive(Debug, Serialize, Deserialize, thiserror::Error)]
+#[error("node move blocked (channel {channel})")]
+pub struct IdleBlock {
+    pub channel: u64,
+    #[serde(default)]
+    pub reason: String,
+}
+
+impl IdleBlock {
+    pub fn new(channel: u64, reason: &'static str) -> Self {
+        tracing::warn!(channel_id = channel, reason, "node move blocked");
+        let reason = reason.to_owned();
+        Self { channel, reason }
+    }
 }
 
 impl From<bool> for IdleFailure {

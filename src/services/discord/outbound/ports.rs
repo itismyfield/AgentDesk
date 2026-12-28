@@ -230,7 +230,6 @@ pub async fn check_idle(
         _ if current.cancel_token.is_some() => "cancel_token",
         _ if current.v2_queue != Some((0, false)) => "v2_queue",
         Some(f) if f.episode.is_some() => "episode",
-        Some(f) if !f.targets.originals.is_empty() => "originals",
         Some(f) if !f.targets.markers.is_empty() => "markers",
         Some(f) if !f.targets.reservations.is_empty() => "reservations",
         _ => return Ok(()),
