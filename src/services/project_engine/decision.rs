@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{ACTOR, Engine, agent, end, work};
+use super::{ACTOR, DecisionConclusion, Engine, agent, end, work};
 use crate::config::Config;
 use crate::db::decisions::discussion::{Ending, end_if_decided};
 use crate::db::projects::runs::{self, Open};
@@ -24,6 +24,25 @@ pub fn asker<'a>(config: &'a Config, project: &'a Project) -> &'a str {
     let own = project.decision_agent.as_deref();
     own.or(workspace.map(|by| &*by.decision_agent))
         .unwrap_or_default()
+}
+
+fn choice_result(case: &Case, run: &Run) -> &'static str {
+    match run.outcome {
+        Some(Outcome::Passed) => "이 단계를 통과 처리했어요.",
+        Some(Outcome::Failed) => "이 단계를 반려했어요.",
+        Some(Outcome::Stopped) => "선택에 따라 작업을 중단했어요.",
+        Some(Outcome::Granted) if run.chose("retry") && run.kind == Kind::Limit => {
+            "이 단계를 다시 시도하도록 했어요."
+        }
+        Some(Outcome::Granted) if run.chose("remake") && run.kind == Kind::Limit => {
+            "앞서 채택한 결과를 다시 만들도록 했어요."
+        }
+        Some(Outcome::Granted) if case.runs.iter().any(|r| r.accepted_by == Some(run.id)) => {
+            "선택한 결과를 채택했어요."
+        }
+        Some(Outcome::Granted) => "선택한 답을 일감에 반영했어요.",
+        _ => "단계 상태가 바뀌어 선택을 적용하지 않았어요.",
+    }
 }
 
 pub(super) fn owner_review(run: &Run) -> bool {
@@ -86,7 +105,7 @@ impl Engine {
         let (submit, guide) = if escalate {
             (
                 "결과는 대화에 쓰지 말고",
-                r#"사용자만 정할 일은 decision-forum처럼 쉬운 말로 쓰세요. 각 선택지에 받은 key를 그대로 한 번씩 적으세요. key가 없으면 원래 label을 key로 쓰세요. 이름에는 내부 번호를 쓰지 마세요. 이 글이 그대로 올라갑니다. 빠지거나 길면 이유를 보고 고쳐서 다시 내세요. 올린 뒤에는 agentdesk decision close <request_id> "결론"으로 닫을 수 있습니다.
+                r#"사용자만 정할 일은 decision-forum처럼 쉬운 말로 쓰세요. 각 선택지에 받은 key를 그대로 한 번씩 적으세요. key가 없으면 원래 label을 key로 쓰세요. 이름에는 내부 번호를 쓰지 마세요. 이 글이 그대로 올라갑니다. 빠지거나 길면 이유를 보고 고쳐서 다시 내세요. 서버가 선택을 처리하고 결과를 남깁니다. 선택 전에 물음을 거둘 때만 agentdesk decision close <request_id> "결론"으로 닫으세요.
 {"decision":{"title":"제목","what":"무슨 일인가","state":"지금 상태","why_now":"왜 지금 묻는가","recommend":"추천과 이유","options":[{"key":"받은 key","label":"선택지 이름","effect":"고르면 달라지는 점"}]}}"#,
             )
         } else {
@@ -249,6 +268,30 @@ impl Engine {
         };
         let mut tx = self.pool.begin().await?;
         let ending = end_if_decided(&mut tx, request).await?;
+        tx.commit().await?;
+        let (outcome, why) = match ending {
+            None => return Ok(()),
+            Some(Ending::Chosen { key, label }) => {
+                return self
+                    .apply_choice(config, run, request, &key.unwrap_or(label))
+                    .await;
+            }
+            Some(Ending::PostFailed) => (Outcome::Errored, "결정 글을 올리지 못했어요."),
+            Some(Ending::Expired) => (Outcome::Stopped, "결정 기한이 지났어요."),
+            Some(Ending::Closed) => (Outcome::Stopped, "고르지 않고 닫았어요."),
+        };
+        end(&self.pool, config, run, outcome, why).await
+    }
+
+    async fn apply_choice(
+        &self,
+        config: &Config,
+        run: &Run,
+        request: Uuid,
+        choice: &str,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let mut open = runs::open(&mut tx, run.item_uid, true, &config.workspaces).await?;
         let note: Option<String> = sqlx::query_scalar(
             "SELECT string_agg(pending_text, E'\\n' ORDER BY admission_sequence)
              FROM decision_input_events WHERE request_id = $1 AND kind = 'opinion'",
@@ -256,19 +299,22 @@ impl Engine {
         .bind(request)
         .fetch_one(&mut *tx)
         .await?;
-        tx.commit().await?;
-        let (outcome, why) = match ending {
-            None => return Ok(()),
-            Some(Ending::Chosen { key, label }) => {
-                let (choice, note) = (key.unwrap_or(label), note.as_deref());
-                runs::choose(&self.pool, &config.workspaces, run.id, &choice, note, ACTOR).await?;
-                return Ok(());
-            }
-            Some(Ending::PostFailed) => (Outcome::Errored, "결정 글을 올리지 못했어요."),
-            Some(Ending::Expired) => (Outcome::Stopped, "결정 기한이 지났어요."),
-            Some(Ending::Closed) => (Outcome::Stopped, "고르지 않고 닫았어요."),
-        };
-        end(&self.pool, config, run, outcome, why).await
+        let choose = |open: &mut Open| Ok(open.case.choose(run.id, choice, note.as_deref())?);
+        let (changed, _) = runs::change_open(&mut tx, &mut open, ACTOR, choose).await?;
+        if changed {
+            let settled = open
+                .case
+                .runs
+                .iter()
+                .find(|r| r.id == run.id)
+                .context("decision run")?;
+            let conclusion = DecisionConclusion::Result(choice_result(&open.case, settled));
+            (self.close_decision)(tx, request, conclusion).await?;
+        } else {
+            tx.commit().await?;
+        }
+        runs::close_down(&self.pool, &open.project.id).await?;
+        Ok(())
     }
 
     pub(super) async fn alert(&self, config: &Config, open: &Open, about: &str, text: &str) {

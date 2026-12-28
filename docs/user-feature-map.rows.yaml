@@ -461,14 +461,17 @@ features:
     - human
 - feature_id: project-decisions
   title: 프로젝트 물음과 처리 결과
-  visible_contract: 사람을 기다리는 물음 글을 project status로 찾고, 고른 글에 처리 결과를 적는다. 처음 점검할 때 이미 하루가 지난 선택은 건너뛴다. 이후 하루 동안 결과가 없으면 요청한 세션이나 부모 채널에 한 번 알린다.
-  verification: 프로젝트 상태와 결과 API 시험을 실행하고 실제 세션에서 결과 안내와 글 닫힘을 확인한다.
+  visible_contract: 사람을 기다리는 물음 글을 project status로 찾는다. 서버가 단계나 규칙 수정안의 선택을 처리하면 그 글에 결과를 한 줄 남기고 닫는다. 하루 동안 결과가 없으면 요청한 세션이나 부모 채널에 한 번 알린다. 첫 점검 때 이미 하루가 지난 선택은 안내에서 제외한다.
+  verification: 프로젝트 시험에서 선택 처리 뒤 원래 글에 결과 한 건을 예약하는지 확인한다. 실제 세션의 안내와 글 닫힘은 별도로 확인한다.
   owner: src/services/discord/decisions
   chart: 해당 없음. 기존 대기와 닫힘 상태의 진입 조건을 검사한다.
   needs_live: true
   test_names:
   - src/server/routes/projects/tests/board.rs::pending_report_cannot_create_a_person_wait_without_a_decision_pg
   - src/server/routes/projects/tests/world/cli.rs::project_status_reads_one_board_with_waiting_links_and_elapsed_time_pg
+  - src/server/routes/projects/tests/waits.rs::an_item_over_its_limit_asks_once_and_the_answer_is_followed_pg
+  - src/server/routes/projects/tests/rules.rs::self_rule_unsaved_proposals_ask_once_per_review_pg
+  - src/server/routes/projects/tests/rules.rs::self_rule_keep_releases_agent_save_pg
   - src/services/discord/decisions/ask_tests.rs::selected_decision_gets_one_overdue_notice_and_one_result_without_ping_pg
   - src/services/discord/decisions/ask_tests.rs::an_overdue_selection_before_the_first_sweep_only_gets_its_result_pg
   - src/services/discord/decisions/ask_tests.rs::a_selection_whose_delivery_ended_still_takes_its_result_pg
@@ -1101,7 +1104,7 @@ host_parity:
     herdr: 결정 요청과 선택 기록을 서버가 확인한다.
     verdict: 같음
     owner: '#7438'
-    evidence: src/db/projects/waiting.rs 및 src/services/discord/decisions/followup.rs의 공통 검사. 호스트별 실제 전달 관측은 남았다.
+    evidence: src/db/projects/waiting.rs에서 대기를 확인하고 src/services/project_engine의 단계와 규칙이 src/services/discord/decisions/followup.rs에서 결과를 예약한다. 호스트별 실제 전달 관측은 남았다.
   - feature_id: null
     scope: Claude `/compact`
     tmux: live 권한 확인 후 기존 Claude command 입력

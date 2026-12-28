@@ -20,21 +20,30 @@ fn event_insert(event: &QueuedEvent) -> Query<'_, Postgres, PgArguments> {
     .bind(&event.payload_json)
 }
 
-pub(super) async fn insert_events_pg(pool: &PgPool, events: &[QueuedEvent]) -> Result<()> {
+async fn insert_batch<T>(
+    pool: &PgPool,
+    rows: &[T],
+    label: &str,
+    insert: fn(&T) -> Query<'_, Postgres, PgArguments>,
+) -> Result<()> {
     let mut tx = pool
         .begin()
         .await
-        .map_err(|error| anyhow!("begin postgres observability event tx: {error}"))?;
-    for event in events {
-        event_insert(event)
+        .map_err(|error| anyhow!("begin postgres {label} tx: {error}"))?;
+    for row in rows {
+        insert(row)
             .execute(&mut *tx)
             .await
-            .map_err(|error| anyhow!("insert postgres observability event: {error}"))?;
+            .map_err(|error| anyhow!("insert postgres {label}: {error}"))?;
     }
     tx.commit()
         .await
-        .map_err(|error| anyhow!("commit postgres observability event tx: {error}"))?;
+        .map_err(|error| anyhow!("commit postgres {label} tx: {error}"))?;
     Ok(())
+}
+
+pub(super) async fn insert_events_pg(pool: &PgPool, events: &[QueuedEvent]) -> Result<()> {
+    insert_batch(pool, events, "observability event", event_insert).await
 }
 
 pub(super) async fn insert_events_pg_row_isolated(
@@ -90,20 +99,7 @@ pub(super) async fn insert_quality_events_pg(
     pool: &PgPool,
     events: &[QueuedQualityEvent],
 ) -> Result<()> {
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|error| anyhow!("begin postgres agent quality event tx: {error}"))?;
-    for event in events {
-        quality_event_insert(event)
-            .execute(&mut *tx)
-            .await
-            .map_err(|error| anyhow!("insert postgres agent quality event: {error}"))?;
-    }
-    tx.commit()
-        .await
-        .map_err(|error| anyhow!("commit postgres agent quality event tx: {error}"))?;
-    Ok(())
+    insert_batch(pool, events, "agent quality event", quality_event_insert).await
 }
 
 pub(super) async fn insert_quality_events_pg_row_isolated(
@@ -125,14 +121,9 @@ pub(super) async fn insert_quality_events_pg_row_isolated(
     failed
 }
 
-pub(super) async fn insert_snapshots_pg(pool: &PgPool, snapshots: &[SnapshotRow]) -> Result<()> {
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|error| anyhow!("begin postgres observability snapshot tx: {error}"))?;
-    for snapshot in snapshots {
-        sqlx::query(
-            "INSERT INTO observability_counter_snapshots (
+fn snapshot_insert(snapshot: &SnapshotRow) -> Query<'_, Postgres, PgArguments> {
+    sqlx::query(
+        "INSERT INTO observability_counter_snapshots (
                 provider,
                 channel_id,
                 guard_fires,
@@ -141,20 +132,16 @@ pub(super) async fn insert_snapshots_pg(pool: &PgPool, snapshots: &[SnapshotRow]
                 turn_successes,
                 turn_failures
              ) VALUES ($1, $2, $3, $4, $5, $6, $7)",
-        )
-        .bind(&snapshot.provider)
-        .bind(&snapshot.channel_id)
-        .bind(saturating_i64(snapshot.guard_fires))
-        .bind(0_i64)
-        .bind(0_i64)
-        .bind(saturating_i64(snapshot.turn_successes))
-        .bind(saturating_i64(snapshot.turn_failures))
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| anyhow!("insert postgres observability snapshot: {error}"))?;
-    }
-    tx.commit()
-        .await
-        .map_err(|error| anyhow!("commit postgres observability snapshot tx: {error}"))?;
-    Ok(())
+    )
+    .bind(&snapshot.provider)
+    .bind(&snapshot.channel_id)
+    .bind(saturating_i64(snapshot.guard_fires))
+    .bind(0_i64)
+    .bind(0_i64)
+    .bind(saturating_i64(snapshot.turn_successes))
+    .bind(saturating_i64(snapshot.turn_failures))
+}
+
+pub(super) async fn insert_snapshots_pg(pool: &PgPool, snapshots: &[SnapshotRow]) -> Result<()> {
+    insert_batch(pool, snapshots, "observability snapshot", snapshot_insert).await
 }

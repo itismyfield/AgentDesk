@@ -16,6 +16,7 @@
 - 포럼 이름은 `decision`으로 고정이다. `forum_name`, `required_tag_ids_by_category`, `reply_scan_interval_secs` 설정은 두지 않았다. 작업자는 15초마다 돌고 글 하나의 누락 보완 스캔은 60초 간격이다.
 - reply와 close의 본문 필드는 `body`다. close는 별도 idempotency key 없이 결론 본문으로 같은 호출을 가린다. 다른 결론은 409 `decision_already_closed`다.
 - 결론은 답글로 올리고 starter에는 "요청자가 종료함"을 표시한다.
+- 프로젝트 서버가 단계나 규칙 수정안에 대한 선택을 처리하면 그 결과를 원래 물음에 한 줄로 남긴다. 단계의 판정이나 규칙의 저장·유지·미적용을 기록하는 트랜잭션에서 요청을 닫고 기존 결과 답글을 예약한다. 다음 작업의 성공을 미리 알리거나 선택지와 의견의 원문을 다시 보내지 않는다. 이미 닫힌 물음의 결론을 덮어쓰거나 삭제된 글에 발송을 예약하지 않는다. 이전에 처리가 끝난 실행은 소급하지 않는다.
 - 아직 시작할 수 없는 대상은 예약하지 않고 기다린다.
 - 루틴은 `pause`의 `decision`으로 같은 요청을 만든다. 이 요청은 `record_only`이고 `expires_at`을 가지며, 기한이 지나면 선택 유무를 다시 확인한 뒤 닫힌다. 계약은 [루틴 조건 문서](routines/conditional-triggers.md#wait-for-a-decision)에 있다.
 - 캠페인 노드는 `decision` 대기의 답을 `stale` 사유(`wait_satisfied`·`wait_rejected`)로만 읽는다. 결속은 요청의 `campaign_wait`로 하고 막힌 노드의 `due_at`이 요청의 `expires_at`이 되며, 그 계약은 [캠페인 원장](campaign-ledger.md)에 있다.
