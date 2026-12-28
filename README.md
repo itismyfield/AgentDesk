@@ -178,17 +178,17 @@ If your skills live outside the default roots, pass one or more `--skills-root <
 
 ## Onboarding
 
-For setup without the dashboard, start with `agentdesk guide onboarding`. Use `agentdesk onboarding` to inspect progress and [provide private JSON](docs/onboarding.md) through stdin or a 0600 file. Re-run it after an interruption. Once the service responds, use `agentdesk discord read <CHANNEL_ID>` to check the first reply.
+For setup without the dashboard, start with `agentdesk guide onboarding`. Use `agentdesk onboarding` to inspect progress and [provide private JSON](docs/onboarding.md) through stdin or a 0600 file. Re-run it after an interruption. Once the service responds, send a unique question in the linked channel. Run `agentdesk discord read <CHANNEL_ID> --after <QUESTION_ID>` and check the provider bot’s answer.
 
 On macOS the installer opens the local dashboard for onboarding after the new server is ready. The default address is `http://127.0.0.1:8791`; it can differ for custom install roots. Keep it bound to loopback by default and follow the [authenticated remote dashboard guide](docs/operations/remote-dashboard-auth.md) for access from another machine. The onboarding wizard walks you through:
 
 ### Step 1: Discord Bot Setup
-Create Discord bots in the [Discord Developer Portal](https://discord.com/developers/applications). AgentDesk uses three distinct bot identities — each with its own Discord application and token:
+In the [Discord Developer Portal](https://discord.com/developers/applications), create a `command` bot and one bot per provider. Give each bot its own application and token.
 
 | Bot key | Role | Required Permissions |
 |---------|------|---------------------|
 | **`command`** | Authoritative trigger source: agent-to-agent messages and handoffs routed through `/api/discord/send` and `agentdesk send-to-agent`. Other agent bots treat its messages as turn triggers. Send requests still accept `announce` as an alias for `command`; its credential file is `credential/command_bot_token`. | Administrator (simplest) or Send Messages + Manage Messages + Manage Channels + Manage Roles |
-| **`notify`** | Informational notifications only — issue announcement cards and system alerts. Its user id is intentionally NOT in `allowed_bot_ids`, so its messages do not trigger agent turns. | Send Messages, Read Message History |
+| **`notify`** (optional) | Sends issue announcements and system alerts. Its user ID is omitted from `allowed_bot_ids`, so its messages do not trigger agent turns. | Send Messages, Read Message History |
 | **Per-provider** (`claude`, `codex`, …) | User-facing bots humans @-mention in agent channels. When a user posts in a channel mapped to one of these bots, AgentDesk runs a turn for that provider. Add one bot per provider you plan to use. | Send Messages, Read Message History, Manage Messages, Create Public Threads, Send Messages in Threads (the wizard's generated invite includes all of these) |
 
 **Important:** On the Bot tab for every application, enable the **MESSAGE CONTENT** Privileged Gateway Intent. Without this, bots cannot read message content and will not function properly.
