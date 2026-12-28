@@ -19,7 +19,7 @@ use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLaunch, HostedLocation,
     HostedLookup, HostedObservation, HostedOwner, HostedRecord, HostedState, ProcessStamp,
-    RETIRED_HOST, record_launch_evidence_pg,
+    record_launch_evidence_pg,
 };
 use crate::domain::host_observation::EffortResume;
 use crate::domain::retry_wait::RetryCause;
@@ -258,11 +258,9 @@ impl<'a> Place<'a> {
     }
 
     fn validate_target(&self, record: &HostedExecution) -> Result<(), String> {
-        let here = |launch: &HostedLaunch| {
-            launch.host == self.kind.as_str()
-                && launch.endpoint_config_key == self.endpoint.config_key
-                && launch.socket_addr == self.endpoint.socket_addr
-        };
+        let (host, ep) = (self.kind.as_str(), self.endpoint);
+        let here =
+            |launch: &HostedLaunch| launch.on_endpoint(host, &ep.config_key, &ep.socket_addr);
         match (&record.location, &record.launch) {
             (Some(at), _) if !self.holds(record) => Err(format!(
                 "the channel's session still runs on {}; /terminal moves it",
@@ -270,7 +268,7 @@ impl<'a> Place<'a> {
             )),
             (None, launch) if !launch.as_ref().is_some_and(here) => Err(format!(
                 "only {} can tell what the last launch left",
-                launch.as_ref().map_or(RETIRED_HOST, |launch| &launch.host)
+                record.persisted_host()
             )),
             _ => Ok(()),
         }

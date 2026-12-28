@@ -82,11 +82,7 @@ impl Snapshot {
             if matches!(trace.marker, HostKindMarker::ReadFailed(_)) {
                 return Scope::Hold("probe_failed");
             }
-            let runtime_matches = match runtime {
-                None | Some(RuntimeHandoffKind::LegacyTmuxWrapper) => true,
-                Some(RuntimeHandoffKind::ClaudeTui) => self.provider == ProviderKind::Claude,
-                Some(RuntimeHandoffKind::CodexTui) => self.provider == ProviderKind::Codex,
-            };
+            let runtime_matches = runtime.is_none_or(|kind| kind.permits(&self.provider));
             let ended_marker = trace.marker == HostKindMarker::Absent
                 || absent == Scope::HistoricalInventory && trace.marker.names_a_session_host();
             if !runtime_matches || !ended_marker {

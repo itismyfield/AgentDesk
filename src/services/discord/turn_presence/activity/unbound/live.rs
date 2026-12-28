@@ -3,6 +3,7 @@ use super::hold_leaf::{self, HoldLeaf};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hosted_execution_pg};
 use crate::domain::ids::ChannelId;
+use crate::domain::runtime_handoff::LocalTrace;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::pg_wakeup::{self, FALLBACK, Subscription, Topic};
 use crate::services::discord::session_canonical_identity::lookup_hosted;
@@ -15,11 +16,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::time::Instant;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LocalTrace {
-    pub marker: HostKindMarker,
-    pub runtime: Result<Option<RuntimeHandoffKind>, String>,
-}
 pub fn marker_path(name: &str, extension: &str) -> std::path::PathBuf {
     let legacy = std::path::PathBuf::from(session_host::legacy_tmp_session_path(name, extension));
     match (session_host::persistent_sessions_dir(), legacy.file_name()) {
@@ -48,18 +44,7 @@ pub fn local_trace(name: &str) -> LocalTrace {
             Err(error) => Err(error.to_string()),
         }
     };
-    let marker = match session_host::read_host_kind_marker(name) {
-        HostKindMarker::Unrecognized(raw) if raw.trim() == "tmux" => HostKindMarker::Absent,
-        stored if stored.is_retired() => {
-            return LocalTrace {
-                marker: HostKindMarker::Absent,
-                runtime: runtime
-                    .map(|kind| kind.filter(|r| *r == RuntimeHandoffKind::LegacyTmuxWrapper)),
-            };
-        }
-        stored => stored,
-    };
-    LocalTrace { marker, runtime }
+    LocalTrace::from_markers(session_host::read_host_kind_marker(name), runtime)
 }
 pub fn registrations() -> Result<Arc<[RegisteredChannelBinding]>, String> {
     let org_path = runtime_store::org_schema_path().ok_or("runtime path unavailable")?;
