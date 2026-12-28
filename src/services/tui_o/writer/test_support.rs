@@ -919,7 +919,7 @@ impl FooterWriter {
         let mut derive = UnitDeriver::new(self.harness.channel_id, ShadowProvider::Claude)
             .with_turn_summary(pieces::SummaryInputs {
                 turn_marks: ledger.summary_turn_marks(),
-                disposed: ledger.disposed_unit_hashes(),
+                disposed: ledger.summary_disposed_unit_hashes(),
                 context_window: None,
             });
         let [prompt, body, terminal] = records(id, 0).map(|record| {
