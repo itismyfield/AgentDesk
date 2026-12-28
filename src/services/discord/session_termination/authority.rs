@@ -1,12 +1,10 @@
-use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityKind,
-};
 use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedExecution, HostedLookup, HostedLookupKey, HostedObservation, HostedRecord,
     HostedState,
 };
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::ChannelId;
+use crate::services::discord::session_canonical_identity::{channel_identity, lookup_hosted};
 use adk_runtime::services::session_host::registry;
 use sqlx::PgPool;
 
@@ -128,15 +126,14 @@ pub async fn current(pool: &PgPool, row: &HostedObservation) -> Result<(), Strin
         return Err("unknown record".into());
     };
     let owner = &record.owner;
-    let canonical = HostedLookupKey::Canonical {
-        provider: &owner.provider,
-        identity: CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: &owner.discord_token_hash,
-            channel_id: &owner.channel_id,
-        },
-    };
-    match hosted_execution::load_hosted_execution_pg(pool, canonical).await {
+    match lookup_hosted(
+        pool,
+        &owner.discord_token_hash,
+        &owner.provider,
+        &owner.channel_id,
+    )
+    .await
+    {
         HostedLookup::Found(current) if &current == row => {}
         HostedLookup::Found(current) if current.session_id() != row.session_id() => {
             return Err("canonical session changed".into());
@@ -150,11 +147,10 @@ pub async fn current(pool: &PgPool, row: &HostedObservation) -> Result<(), Strin
         pool,
         None,
         Some(&owner.provider),
-        Some(CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: &owner.discord_token_hash,
-            channel_id: &owner.channel_id,
-        }),
+        Some(channel_identity(
+            &owner.discord_token_hash,
+            &owner.channel_id,
+        )),
     )
     .await
     .map_err(|e| format!("exact session key: {e:?}"))?

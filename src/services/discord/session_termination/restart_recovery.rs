@@ -1,8 +1,6 @@
 use super::http_force::{Expected, Released};
 use super::*;
-use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityKind,
-};
+use crate::services::discord::session_canonical_identity::lookup_hosted;
 use crate::services::discord::turn_finalizer::active_supply::restart_ended;
 use crate::services::hosted_launch::clear_epoch::Epoch;
 use crate::services::session_host::operation_policy::terminate_enabled;
@@ -170,18 +168,7 @@ pub async fn select(
         return Selected::Refused(REFUSED.into());
     };
     let channel_key = channel.get().to_string();
-    let row = match hosted_execution::load_hosted_execution_pg(
-        &pool,
-        HostedLookupKey::Canonical {
-            provider: provider.as_str(),
-            identity: CanonicalSessionIdentity {
-                kind: SessionIdentityKind::DiscordChannel,
-                discord_token_hash: &shared.token_hash,
-                channel_id: &channel_key,
-            },
-        },
-    )
-    .await
+    let row = match lookup_hosted(&pool, &shared.token_hash, provider.as_str(), &channel_key).await
     {
         HostedLookup::Found(row) => row,
         HostedLookup::Missing => return Selected::Vacant,

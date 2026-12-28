@@ -1,5 +1,6 @@
 use super::worktree::{is_managed_worktree_path, restored_worktree_belongs_to_parent};
 use super::*;
+use crate::services::discord::session_canonical_identity::lookup_hosted;
 use crate::services::discord::session_locator::{before_deadline, candidates_pg};
 use crate::services::discord::shared_state::selector_cwd::SelectorSource;
 use adk_engine::services::session_selector_validity::selected_provider_session;
@@ -293,11 +294,8 @@ pub(super) async fn restore_hosted_cwd(
     configured_path: Option<&str>,
     deadline: Option<Instant>,
 ) -> Result<Option<String>, ()> {
-    use crate::db::dispatched_session_canonical_identity::{
-        CanonicalSessionIdentity, SessionIdentityKind,
-    };
     use crate::db::dispatched_sessions::hosted_execution::{
-        HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
+        HostedLookup, HostedRecord, HostedState,
     };
 
     let Some(pool) = shared.pg_pool.as_ref() else {
@@ -305,15 +303,8 @@ pub(super) async fn restore_hosted_cwd(
     };
     let channel_key = channel;
     let channel = channel.get().to_string();
-    let lookup = HostedLookupKey::Canonical {
-        provider: provider.as_str(),
-        identity: CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: &shared.token_hash,
-            channel_id: &channel,
-        },
-    };
-    let row = match before_deadline(deadline, load_hosted_execution_pg(pool, lookup)).await {
+    let lookup = lookup_hosted(pool, &shared.token_hash, provider.as_str(), &channel);
+    let row = match before_deadline(deadline, lookup).await {
         Some(HostedLookup::Found(row)) => row,
         Some(HostedLookup::Missing) => return Ok(None),
         _ => return Err(()),
