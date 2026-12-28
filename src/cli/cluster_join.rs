@@ -18,5 +18,10 @@ pub(crate) enum ClusterAction {
         pg_port: u16,
         #[arg(long, help = "Shared PostgreSQL database name")]
         pg_database: String,
+        #[arg(
+            long,
+            help = "Reach the shared PostgreSQL through an already open loopback SSH tunnel"
+        )]
+        pg_tunnel: bool,
     },
 }

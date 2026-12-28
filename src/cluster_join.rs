@@ -67,8 +67,31 @@ pub(crate) struct PostgresTarget {
     pub(crate) database: String,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct PostgresTunnel {
+    pub(crate) open_command: String,
+    pub(crate) autostart_command: String,
+}
+
+impl PostgresTunnel {
+    const LOCAL_PORT: u16 = 15433;
+
+    fn to(remote_port: u16) -> Self {
+        let local_port = Self::LOCAL_PORT;
+        Self {
+            open_command: format!(
+                "ssh -N -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L 127.0.0.1:{local_port}:127.0.0.1:{remote_port} <database-ssh-alias>"
+            ),
+            autostart_command: format!(
+                ".\\install-windows-runtime-task.ps1 -DatabaseSshAlias <database-ssh-alias> -DatabaseLocalPort {local_port} -DatabaseRemotePort {remote_port} -Start"
+            ),
+        }
+    }
+}
+
 impl PostgresTarget {
-    pub(crate) fn new(host: &str, port: u16, database: &str) -> Option<Self> {
+    pub(crate) fn new(host: &str, port: u16, database: &str, tunnel: bool) -> Option<Self> {
         let host = host
             .strip_prefix('[')
             .and_then(|host| host.strip_suffix(']'))
@@ -77,9 +100,11 @@ impl PostgresTarget {
         let valid_host = match host.parse::<IpAddr>() {
             Ok(ip) => {
                 let ip = ip.to_canonical();
-                !ip.is_loopback() && !ip.is_unspecified()
+                ip.is_loopback() == tunnel && !ip.is_unspecified()
             }
-            Err(_) => valid_id(&host) && !matches!(host.as_str(), "localhost" | "localhost."),
+            Err(_) => {
+                valid_id(&host) && matches!(host.as_str(), "localhost" | "localhost.") == tunnel
+            }
         };
         if !valid_host || port == 0 || !valid_id(database) {
             return None;
@@ -91,7 +116,7 @@ impl PostgresTarget {
         })
     }
 
-    pub(crate) fn from_options(options: &PgConnectOptions) -> Option<Self> {
+    pub(crate) fn from_options(options: &PgConnectOptions, tunnel: bool) -> Option<Self> {
         if options.get_socket().is_some() || options.get_host().starts_with('/') {
             return None;
         }
@@ -99,6 +124,7 @@ impl PostgresTarget {
             options.get_host(),
             options.get_port(),
             options.get_database()?,
+            tunnel,
         )
     }
 
@@ -106,15 +132,24 @@ impl PostgresTarget {
         options: &PgConnectOptions,
         listen_addresses: &str,
         port: i32,
-    ) -> Option<Self> {
-        Self::from_options(options).or_else(|| {
-            let listen_addresses = listen_addresses.to_ascii_lowercase();
-            let host = listen_addresses.split(',').map(str::trim).find(|host| {
-                host.parse()
-                    .map_or_else(|_| is_tailnet_name(host), is_tailnet_ip)
-            })?;
-            Self::new(host, u16::try_from(port).ok()?, options.get_database()?)
-        })
+    ) -> Option<(Self, Option<PostgresTunnel>)> {
+        if let Some(target) = Self::from_options(options, false) {
+            return Some((target, None));
+        }
+        let port = u16::try_from(port).ok()?;
+        let database = options.get_database()?;
+        let listen_addresses = listen_addresses.to_ascii_lowercase();
+        let mut hosts = listen_addresses.split(',').map(str::trim);
+        if let Some(host) = hosts.clone().find(|host| {
+            host.parse()
+                .map_or_else(|_| is_tailnet_name(host), is_tailnet_ip)
+        }) {
+            return Some((Self::new(host, port, database, false)?, None));
+        }
+        hosts
+            .any(|host| matches!(host, "localhost" | "127.0.0.1" | "0.0.0.0" | "*"))
+            .then(|| Self::new("127.0.0.1", PostgresTunnel::LOCAL_PORT, database, true))?
+            .map(|target| (target, Some(PostgresTunnel::to(port))))
     }
 }
 
@@ -127,21 +162,26 @@ pub(crate) struct RunnerJoin {
 }
 
 #[test]
-fn postgres_target_rejects_loopback_and_unspecified_hosts() {
-    for host in [
-        "localhost",
-        "LOCALHOST.",
-        "127.0.0.1",
-        "127.0.0.2",
-        "::1",
-        "[::1]",
-        "0.0.0.0",
-        "::",
-        "::ffff:127.0.0.1",
-        "::ffff:0.0.0.0",
+fn postgres_target_accepts_loopback_only_for_a_declared_tunnel() {
+    for (host, tunnel) in [
+        ("localhost", true),
+        ("LOCALHOST.", true),
+        ("127.0.0.1", true),
+        ("127.0.0.2", true),
+        ("::1", true),
+        ("[::1]", true),
+        ("::ffff:127.0.0.1", true),
+        ("0.0.0.0", false),
+        ("::", false),
+        ("::ffff:0.0.0.0", false),
     ] {
         assert!(
-            PostgresTarget::new(host, 5432, "agentdesk").is_none(),
+            PostgresTarget::new(host, 5432, "agentdesk", false).is_none(),
+            "{host}"
+        );
+        assert_eq!(
+            PostgresTarget::new(host, 5432, "agentdesk", true).is_some(),
+            tunnel,
             "{host}"
         );
     }

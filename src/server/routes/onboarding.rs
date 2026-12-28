@@ -2,7 +2,7 @@ use axum::{Json, extract::State};
 use serde_json::Value;
 
 use super::{AppState, pg_pool, respond::Reply};
-use crate::cluster_join::{PostgresTarget, tailnet_url, valid_id};
+use crate::cluster_join::{PostgresTarget, PostgresTunnel, tailnet_url, valid_id};
 use crate::error::{AppError, AppResult};
 use crate::services::cluster::{node_registry, session_routing::resolve_worker_api_base_url};
 use crate::services::onboarding as service;
@@ -102,6 +102,7 @@ pub(super) enum JoinInstructions {
         hub_instance_id: String,
         hub_tailnet_origin: String,
         postgres: PostgresTarget,
+        postgres_tunnel: Option<PostgresTunnel>,
         trusted_forward_origin: String,
     },
     ClusterDisabled,
@@ -133,7 +134,11 @@ pub(crate) async fn join_instructions(
     Ok(([(CACHE_CONTROL, "no-store")], Json(instructions)))
 }
 
-fn guide(state: &AppState, nodes: &[Value], postgres: Option<PostgresTarget>) -> JoinInstructions {
+fn guide(
+    state: &AppState,
+    nodes: &[Value],
+    postgres: Option<(PostgresTarget, Option<PostgresTunnel>)>,
+) -> JoinInstructions {
     let config = &state.config.cluster;
     let Some(hub) = node_registry::online_hub(nodes) else {
         return JoinInstructions::HubUnavailable;
@@ -158,7 +163,7 @@ fn guide(state: &AppState, nodes: &[Value], postgres: Option<PostgresTarget>) ->
     else {
         return JoinInstructions::TailnetOriginUnavailable;
     };
-    let Some(postgres) = postgres else {
+    let Some((postgres, postgres_tunnel)) = postgres else {
         return JoinInstructions::PostgresTargetUnavailable;
     };
     let origin = origin.origin().ascii_serialization();
@@ -166,6 +171,7 @@ fn guide(state: &AppState, nodes: &[Value], postgres: Option<PostgresTarget>) ->
         hub_instance_id: id.to_owned(),
         hub_tailnet_origin: origin.clone(),
         postgres,
+        postgres_tunnel,
         trusted_forward_origin: origin,
     }
 }

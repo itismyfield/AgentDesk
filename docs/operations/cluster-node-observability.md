@@ -98,30 +98,55 @@ does not grant admission, change capacity, or enable session controls.
 In **Execution devices**, select **+ Add device**. The guide fetches the online
 hub's ID and validated Tailnet origin. The join command uses the hub's own
 PostgreSQL host and port when they are not loopback, unspecified or a socket.
-Otherwise it uses the first tailnet IP or `.ts.net` name listed in the shared
-database's `listen_addresses`, with that server's port. Without either, including
-for wildcards such as `*`, the guide reports `postgres_target_unavailable`
-instead of guessing. The database device must also accept the authorized runners
-in `pg_hba.conf`. The guide returns no credentials. The registered hub
+Otherwise it uses an explicit tailnet address in `listen_addresses`, with the
+server's port. If the database listens only on loopback, or on an IPv4 wildcard
+that names no address, the guide instead returns a tunnel target on
+`127.0.0.1:15433`. `postgres_tunnel` then holds the SSH command to open first and
+the Windows command that registers the tunnel and runner for automatic startup.
+The SSH alias stays a placeholder for the operator. Without any of these it
+reports `postgres_target_unavailable`. Do not change a loopback-only database
+into a network listener.
+
+`cluster join` accepts a loopback host only with `--pg-tunnel`, and that flag
+accepts nothing else. On either path it reads the registry behind the connection
+and refuses a database where the requested hub is not the single online hub at
+the requested origin. The registered hub
 advertisement must match the hub API origin (`cluster.api_base_url`, or
 `AGENTDESK_CLUSTER_API_BASE_URL` if unset), or the operator's trusted origin when
-the guide is opened on another node.
+viewed from another node.
 
-1. Connect the new device to the same tailnet and install its native AgentDesk
-   release. Set up its own HTTPS address using private Tailscale Serve, not
-   Funnel. Enter the unused runner ID and that address in the guide.
-2. On the new device only, provision `DATABASE_URL` for the shared PG target
-   and `AGENTDESK_TOKEN` for Discord REST from your local credential store, such
-   as `agent-op`. Provision provider credentials there too. Do not paste any
-   credential into the dashboard or command line.
-3. Run the generated `agentdesk cluster join` command on that device. It checks
-   the local PG target, online hub and unused ID, refuses to overwrite existing
-   configuration, and starts a runner. Normal startup and heartbeat register
-   it in `GET /api/cluster/nodes`; the guide makes no registration call.
+1. Connect the new device to the same approved tailnet. To prepare the runner's
+   private HTTPS origin, check `tailscale serve status` first. Only on an approved
+   unused HTTPS port, configure `tailscale serve --bg --https=<approved-port> <local-server-port>`
+   for the AgentDesk HTTP listener. Replace the placeholders with the approved
+   local values. If 443 is already in use, keep its existing route and choose an
+   approved unused HTTPS port. Follow the [official Serve CLI guide](https://tailscale.com/docs/reference/tailscale-cli/serve),
+   including the tailnet HTTPS and access-policy requirements. Never use Funnel
+   or expose the PostgreSQL port. Enter the unused runner ID and the returned
+   HTTPS origin in the guide, without removing its port if nondefault.
+2. On the new device, place the three approved bot credential files in the
+   runtime root: `credential/claude_bot_token`, `credential/codex_bot_token` and
+   `credential/antigravity_bot_token`. Join never copies them. It stops and lists
+   every file that is missing, empty or unreadable. For a tunnel, open the SSH
+   command from the guide and unset `DATABASE_URL`; SSH handles authentication.
+   For a direct database, provision `DATABASE_URL` locally, also for later
+   starts. Do not paste credentials into the dashboard or command line. See the
+   [Windows join steps](../onboarding.md#windows-acp-and-runner-join).
+3. Run the generated command. It checks the local PG target, online hub and
+   unused ID, refuses to overwrite existing configuration, and starts a runner
+   with Claude, Codex and agy. The saved configuration has `role: runner`, the
+   three bot entries, agy enabled, `pool_max: 8` and `foreground_reserve: 2`.
+   Normal startup and heartbeat register it in `GET /api/cluster/nodes`; the
+   guide does not register a device or authorize an agent assignment.
 4. Review the forwarding draft and apply the runner's exact trusted origin on
-   the hub if approved. Joining sets the hub's draft origin on the runner only;
-   the runner's advertisement is not authorization to forward to it. Use
-   **Recheck CLI & credentials** to inspect the new device.
+   the hub if approved. Restart the hub through its normal safe procedure and
+   verify the trusted target and new readiness before assigning a test channel.
+   Joining sets the hub's draft origin on the runner only; the advertisement
+   itself does not authorize forwarding. Use **Recheck CLI & credentials** to
+   inspect the new device. Before starting persistent workers, budget the sum
+   of all nodes' `database.pool_max` values against the shared PostgreSQL limit
+   and the foreground/background needs; agree on a lower local pool size if
+   necessary and keep its foreground reserve below the pool maximum.
 
 The guide and recheck use the standard socket, browser and dashboard auth
 boundary. Tokenless remote use requires strict peer and browser filtering.
