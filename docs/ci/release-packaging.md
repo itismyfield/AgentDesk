@@ -66,7 +66,8 @@ replace the three native CI builds.
 
 `agentdesk-db`는 예시 이름이며 사용자의 SSH 설정에 등록한 별칭으로 바꾼다.
 SSH alias를 지정하면 PostgreSQL 터널도 별도 작업으로 등록한다. 기본값은 Windows의
-`127.0.0.1:15433`에서 SSH 서버의 `127.0.0.1:5432`로 전달하는 연결이다. SSH는 기존
+`127.0.0.1:15433`에서 SSH 서버의 `127.0.0.1:5432`로 전달하는 연결이다. DB가 다른 루프백 주소에서만
+들으면 `-DatabaseRemoteHost`로 바꾼다. SSH는 기존
 사용자 설정과 고정된 host key를 사용하며, 비대화식 인증 실패와 포트 충돌 시 종료한다.
 실행 노드 DB 설정은 이 로컬 포트를 가리켜야 한다. 터널과 실행 노드 시작 순서의 일시적인
 경쟁은 실행 노드의 실패 후 재시도로 복구한다. PostgreSQL LAN listen/HBA 변경은 필요 없다.

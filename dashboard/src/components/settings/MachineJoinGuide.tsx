@@ -60,8 +60,8 @@ export function MachineJoinGuide({ tr }: { tr: SettingsTr }) {
                   <SettingsTextField label={tr("새 컴퓨터 HTTPS 주소", "New device HTTPS origin")} type="url" maxLength={300} value={runnerOrigin} onChange={(event) => setRunnerOrigin(event.target.value)} autoComplete="off" />
                 </div>
                 <p className="m-0 text-[var(--fg-dim)]">{tr("승인받은 봇 열쇠 파일 세 개를 새 컴퓨터의 런타임 폴더에 직접 두세요: ", "Place the three approved bot credential files in the new device's runtime root yourself: ")}<code>credential/claude_bot_token</code>, <code>credential/codex_bot_token</code>, <code>credential/antigravity_bot_token</code>. {ready.postgres_tunnel
-                  ? tr("DB는 SSH 터널로 붙으니 DATABASE_URL을 지워 주세요.", "The database is reached through the SSH tunnel, so unset DATABASE_URL.")
-                  : tr("DB 로그인 정보는 새 컴퓨터의 DATABASE_URL 환경 변수로만 넘겨요.", "Supply the database login only through DATABASE_URL on the new device.")}</p>
+                  ? tr("저장한 설정과 파일로만 시작하니 사용자 환경 변수 AGENTDESK_TOKEN과 DATABASE_URL을 지워 주세요.", "The runner starts only from saved settings and files, so remove AGENTDESK_TOKEN and DATABASE_URL from the user environment.")
+                  : tr("DB 로그인 정보는 새 컴퓨터의 DATABASE_URL 환경 변수로만 넘겨요. AGENTDESK_TOKEN을 주면 파일 없이 그 봇 하나로만 시작하니, 셋을 붙이려면 지워 주세요.", "Supply the database login only through DATABASE_URL on the new device. If AGENTDESK_TOKEN is set, the runner starts that one bot without the files; remove it to start all three.")}</p>
                 {command && node.success && origin.success ? (
                   <>
                     {ready.postgres_tunnel ? (
@@ -70,7 +70,7 @@ export function MachineJoinGuide({ tr }: { tr: SettingsTr }) {
                         <pre className={CODE_CLASS}>{ready.postgres_tunnel.open_command}</pre>
                       </>
                     ) : null}
-                    <p className="m-0">{tr("이 명령은 Claude·Codex·agy를 모두 붙여 러너를 시작해요. 이미 있는 설정 파일은 덮어쓰지 않아요.", "This command starts a runner with Claude, Codex and agy. It will not overwrite an existing configuration.")}</p>
+                    <p className="m-0">{tr("이 명령은 파일을 둔 Claude·Codex·agy 봇으로 러너를 시작해요. 이미 있는 설정 파일은 덮어쓰지 않아요.", "This command starts a runner with the Claude, Codex and agy bots from those files. It will not overwrite an existing configuration.")}</p>
                     <pre className={CODE_CLASS}>{command}</pre>
                     {ready.postgres_tunnel ? (
                       <>

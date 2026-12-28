@@ -103,6 +103,7 @@ server's port. If the database listens only on loopback, or on an IPv4 wildcard
 that names no address, the guide instead returns a tunnel target on
 `127.0.0.1:15433`. `postgres_tunnel` then holds the SSH command to open first and
 the Windows command that registers the tunnel and runner for automatic startup.
+Both forward to the loopback address the database actually listens on.
 The SSH alias stays a placeholder for the operator. Without any of these it
 reports `postgres_target_unavailable`. Do not change a loopback-only database
 into a network listener.
@@ -127,14 +128,16 @@ viewed from another node.
 2. On the new device, place the three approved bot credential files in the
    runtime root: `credential/claude_bot_token`, `credential/codex_bot_token` and
    `credential/antigravity_bot_token`. Join never copies them. It stops and lists
-   every file that is missing, empty or unreadable. For a tunnel, open the SSH
-   command from the guide and unset `DATABASE_URL`; SSH handles authentication.
+   every file that is missing, empty, unreadable or shared between bots. For a
+   tunnel, open the SSH command from the guide; SSH handles authentication. A
+   tunnel join refuses to run while `DATABASE_URL` or `AGENTDESK_TOKEN` is set.
    For a direct database, provision `DATABASE_URL` locally, also for later
-   starts. Do not paste credentials into the dashboard or command line. See the
+   starts. A direct join with `AGENTDESK_TOKEN` starts that one bot instead and
+   does not need the files. Do not paste credentials into the dashboard or command line. See the
    [Windows join steps](../onboarding.md#windows-acp-and-runner-join).
 3. Run the generated command. It checks the local PG target, online hub and
    unused ID, refuses to overwrite existing configuration, and starts a runner
-   with Claude, Codex and agy. The saved configuration has `role: runner`, the
+   with the bots from step 2. The saved configuration has `role: runner`, the
    three bot entries, agy enabled, `pool_max: 8` and `foreground_reserve: 2`.
    Normal startup and heartbeat register it in `GET /api/cluster/nodes`; the
    guide does not register a device or authorize an agent assignment.

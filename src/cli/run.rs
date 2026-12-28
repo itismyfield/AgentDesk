@@ -170,9 +170,10 @@ pub(crate) fn execute(
                 Commands::Cluster { action } => {
                     match super::direct::prepare_runner(
                         action,
+                        local_token(),
                         super::dcserver::instance_agentdesk_config_path(),
                     ) {
-                        Ok(()) => (None, true),
+                        Ok(token) => (token, true),
                         Err(error) => return exit_for_cli(Err(error)),
                     }
                 }

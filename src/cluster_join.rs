@@ -77,17 +77,24 @@ pub(crate) struct PostgresTunnel {
 impl PostgresTunnel {
     const LOCAL_PORT: u16 = 15433;
 
-    fn to(remote_port: u16) -> Self {
+    fn to(remote_host: &str, remote_port: u16) -> Self {
         let local_port = Self::LOCAL_PORT;
         Self {
             open_command: format!(
-                "ssh -N -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L 127.0.0.1:{local_port}:127.0.0.1:{remote_port} <database-ssh-alias>"
+                "ssh -N -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L '127.0.0.1:{local_port}:{remote_host}:{remote_port}' <database-ssh-alias>"
             ),
             autostart_command: format!(
-                ".\\install-windows-runtime-task.ps1 -DatabaseSshAlias <database-ssh-alias> -DatabaseLocalPort {local_port} -DatabaseRemotePort {remote_port} -Start"
+                ".\\scripts\\install-windows-runtime-task.ps1 -DatabaseSshAlias <database-ssh-alias> -DatabaseLocalPort {local_port} -DatabaseRemoteHost '{remote_host}' -DatabaseRemotePort {remote_port} -Start"
             ),
         }
     }
+}
+
+fn is_loopback(host: &str) -> bool {
+    host.parse::<IpAddr>().map_or_else(
+        |_| matches!(host, "localhost" | "localhost."),
+        |ip| ip.to_canonical().is_loopback(),
+    )
 }
 
 impl PostgresTarget {
@@ -97,16 +104,11 @@ impl PostgresTarget {
             .and_then(|host| host.strip_suffix(']'))
             .unwrap_or(host)
             .to_ascii_lowercase();
-        let valid_host = match host.parse::<IpAddr>() {
-            Ok(ip) => {
-                let ip = ip.to_canonical();
-                ip.is_loopback() == tunnel && !ip.is_unspecified()
-            }
-            Err(_) => {
-                valid_id(&host) && matches!(host.as_str(), "localhost" | "localhost.") == tunnel
-            }
-        };
-        if !valid_host || port == 0 || !valid_id(database) {
+        let valid_host = host.parse::<IpAddr>().map_or_else(
+            |_| valid_id(&host),
+            |ip| !ip.to_canonical().is_unspecified(),
+        );
+        if !valid_host || is_loopback(&host) != tunnel || port == 0 || !valid_id(database) {
             return None;
         }
         Some(Self {
@@ -146,10 +148,14 @@ impl PostgresTarget {
         }) {
             return Some((Self::new(host, port, database, false)?, None));
         }
-        hosts
-            .any(|host| matches!(host, "localhost" | "127.0.0.1" | "0.0.0.0" | "*"))
-            .then(|| Self::new("127.0.0.1", PostgresTunnel::LOCAL_PORT, database, true))?
-            .map(|target| (target, Some(PostgresTunnel::to(port))))
+        let remote = hosts.find_map(|host| match host {
+            "*" | "0.0.0.0" => Some("127.0.0.1".to_owned()),
+            _ if !is_loopback(host) => None,
+            _ if host.contains(':') => Some(format!("[{host}]")),
+            _ => Some(host.to_owned()),
+        })?;
+        let target = Self::new("127.0.0.1", PostgresTunnel::LOCAL_PORT, database, true)?;
+        Some((target, Some(PostgresTunnel::to(&remote, port))))
     }
 }
 
@@ -184,5 +190,23 @@ fn postgres_target_accepts_loopback_only_for_a_declared_tunnel() {
             tunnel,
             "{host}"
         );
+    }
+    for (listen, remote) in [
+        ("127.0.0.1", "127.0.0.1"),
+        ("*", "127.0.0.1"),
+        ("127.0.0.2", "127.0.0.2"),
+        ("::1", "[::1]"),
+    ] {
+        let options = PgConnectOptions::new()
+            .host("127.0.0.1")
+            .database("agentdesk");
+        let (_, tunnel) = PostgresTarget::shared(&options, listen, 5432).expect(listen);
+        let tunnel = tunnel.expect(listen);
+        let script = tunnel.autostart_command.split_whitespace().next().unwrap();
+        let script = script.trim_start_matches(".\\").replace('\\', "/");
+        let shipped = include_str!("../scripts/runtime-assets.txt");
+        assert!(shipped.lines().any(|path| path == script), "{script}");
+        assert!(tunnel.open_command.contains(&format!(":{remote}:5432")));
+        assert!(tunnel.autostart_command.contains(&format!("'{remote}'")));
     }
 }

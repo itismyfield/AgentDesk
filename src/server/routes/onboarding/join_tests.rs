@@ -315,12 +315,10 @@ async fn join_instructions_never_export_secrets_and_new_runner_appears_pg() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    let forward = format!(
-        "-L 127.0.0.1:{}:127.0.0.1:{port} ",
-        body["postgres"]["port"]
-    );
+    let local = format!("-L '127.0.0.1:{}:", body["postgres"]["port"]);
     let open = body["postgres_tunnel"]["open_command"].as_str().unwrap();
-    assert!(open.contains(&forward), "{open}");
+    assert!(open.contains(&local), "{open}");
+    assert!(open.contains(&format!(":{port}' ")), "{open}");
     assert!(!body.to_string().contains(TOKEN));
     assert!(!body.to_string().contains(PASSWORD));
 

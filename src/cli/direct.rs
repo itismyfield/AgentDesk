@@ -93,8 +93,9 @@ impl RunnerJoin {
 
 pub(super) fn prepare_runner(
     action: super::cluster_join::ClusterAction,
+    token: Option<String>,
     path: Option<std::path::PathBuf>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let super::cluster_join::ClusterAction::Join {
         hub_id,
         hub_origin,
@@ -116,10 +117,11 @@ pub(super) fn prepare_runner(
         postgres,
     };
     let config = request.prepare()?;
-    if pg_tunnel
-        && crate::services::settings::startup::database_summary(&config) == "env:DATABASE_URL"
-    {
-        return Err("unset DATABASE_URL; a tunnel join uses its saved database settings".into());
+    let token = token.filter(|value| !value.trim().is_empty());
+    let env_database =
+        crate::services::settings::startup::database_summary(&config) == "env:DATABASE_URL";
+    if pg_tunnel && (token.is_some() || env_database) {
+        return Err("unset AGENTDESK_TOKEN and DATABASE_URL; a tunnel join starts only from its saved settings and credential files".into());
     }
     let path = path.ok_or("cannot locate the runner configuration under its runtime root")?;
     match std::fs::symlink_metadata(&path) {
@@ -127,7 +129,9 @@ pub(super) fn prepare_runner(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err("cannot check the runner configuration location".into()),
     }
-    require_bot_credentials()?;
+    if token.is_none() {
+        require_bot_credentials()?;
+    }
     #[cfg(windows)]
     run_async(async {
         use crate::services::onboarding::{dependencies, require_provider};
@@ -154,23 +158,28 @@ pub(super) fn prepare_runner(
     ))?;
     install_runner_config(&path, &config)?;
     println!("Runner configuration prepared. Starting the normal registry heartbeat.");
-    Ok(())
+    Ok(token)
 }
 
 fn require_bot_credentials() -> Result<(), String> {
     let root = crate::config::runtime_root().ok_or("cannot locate the runner's runtime root")?;
-    let missing: Vec<_> = RUNNER_PROVIDERS
-        .into_iter()
-        .filter(|name| crate::credential::read_bot_token(name).is_none())
-        .map(|name| crate::runtime_layout::credential_token_path(&root, name))
-        .map(|path| path.display().to_string())
+    let files = RUNNER_PROVIDERS.map(|name| {
+        let path = crate::runtime_layout::credential_token_path(&root, name);
+        (path, crate::credential::read_bot_token(name))
+    });
+    let rejected: Vec<_> = files
+        .iter()
+        .filter(|(_, token)| {
+            token.is_none() || files.iter().filter(|(_, other)| other == token).count() > 1
+        })
+        .map(|(path, _)| path.display().to_string())
         .collect();
-    if missing.is_empty() {
+    if rejected.is_empty() {
         return Ok(());
     }
     Err(format!(
-        "place the approved bot credential files first; missing, empty or unreadable: {}",
-        missing.join(", ")
+        "place a separate approved credential file for each bot first; missing, empty, unreadable or duplicated: {}",
+        rejected.join(", ")
     ))
 }
 
@@ -420,6 +429,13 @@ mod guild_tests {
             crate::utils::secret_file::write_secret_file(&file, format!("fixture-{provider}"))
                 .unwrap();
         }
+        let agy = crate::runtime_layout::credential_token_path(root.path(), "antigravity");
+        crate::utils::secret_file::write_secret_file(&agy, "fixture-codex").unwrap();
+        let shared = require_bot_credentials().unwrap_err();
+        assert!(shared.contains("codex_bot_token"), "{shared}");
+        assert!(shared.contains("antigravity_bot_token"), "{shared}");
+        assert!(!shared.contains("claude_bot_token"), "{shared}");
+        crate::utils::secret_file::write_secret_file(&agy, "fixture-antigravity").unwrap();
         require_bot_credentials().unwrap();
         let path = root.path().join("config/agentdesk.yaml");
         let mut config = runner_join("hub").prepare().unwrap();
@@ -439,6 +455,33 @@ mod guild_tests {
         assert_eq!(providers, ["antigravity", "claude", "codex"]);
         assert!(saved.agy_acp.enabled);
         assert_eq!((saved.database.port, saved.database.pool_max), (15433, 8));
+    }
+
+    #[test]
+    fn direct_join_with_one_local_token_reaches_the_target_check() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let url = root.set_value("DATABASE_URL", "postgres://db.invalid/other");
+        let join = |pg_host: &str, pg_tunnel| {
+            let request = runner_join("hub");
+            let action = crate::cli::cluster_join::ClusterAction::Join {
+                hub_id: request.hub_id,
+                hub_origin: request.hub_origin,
+                runner_id: request.runner_id,
+                runner_origin: request.runner_origin,
+                pg_host: pg_host.into(),
+                pg_port: 5432,
+                pg_database: "agentdesk".into(),
+                pg_tunnel,
+            };
+            let path = root.path().join("config/agentdesk.yaml");
+            prepare_runner(action, Some("fixture".into()), Some(path)).unwrap_err()
+        };
+        assert_eq!(
+            join("db.invalid", false),
+            "local PostgreSQL connection does not match the hub's shared target"
+        );
+        drop(url);
+        assert!(join("127.0.0.1", true).contains("AGENTDESK_TOKEN"));
     }
 
     #[tokio::test]
