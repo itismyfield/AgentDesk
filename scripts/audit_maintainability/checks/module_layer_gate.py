@@ -146,6 +146,8 @@ def resolve_base(repo, env):
             if before == head or not _ancestor(repo, before, head):
                 raise GateError("push event's previous commit is not a strict ancestor of HEAD")
             return {"mode": "push", "base": before, "head": head}
+        if event == "workflow_dispatch" and payload.get("ref") == "refs/heads/main":
+            return {"mode": "dispatch", "base": _commit(repo, "HEAD^1"), "head": head}
         return {"mode": "self", "base": head, "head": head}
     main = _git(repo, "rev-parse", "--verify", "-q", "refs/remotes/origin/main^{commit}", check=False)
     if not COMMIT.fullmatch(main or ""):

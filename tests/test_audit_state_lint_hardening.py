@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -296,6 +298,33 @@ class AuditRepoCase(unittest.TestCase):
     def assert_passes(self, added: dict[str, str]) -> None:
         rc, output = self.run_audit(added)
         self.assertEqual(rc, 0, output)
+
+
+class ModuleLayerBaseTests(AuditRepoCase):
+    def test_main_dispatch_compares_first_parent(self) -> None:
+        with patch.object(sys, "path", [str(REPO_ROOT / "scripts"), *sys.path]):
+            from audit_maintainability.checks.module_layer_gate import GateError, resolve_base
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.git(root, "init", "-q", "-b", "main")
+            self.git(root, "commit", "-q", "--allow-empty", "-m", "base")
+            base = self.git(root, "rev-parse", "HEAD")
+            self.git(root, "commit", "-q", "--allow-empty", "-m", "head")
+            head = self.git(root, "rev-parse", "HEAD")
+            payload = root / "event.json"
+            env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+                   "GITHUB_EVENT_PATH": str(payload)}
+            payload.write_text(json.dumps({"ref": "refs/heads/main"}), encoding="utf-8")
+            self.assertEqual(resolve_base(root, env), {"mode": "dispatch", "base": base, "head": head})
+            with self.assertRaises(GateError):
+                resolve_base(root, {**env, "MODULE_LAYER_BASE_REF": head})
+            payload.write_text(json.dumps({"ref": "refs/heads/feature"}), encoding="utf-8")
+            self.assertEqual(resolve_base(root, env), {"mode": "self", "base": head, "head": head})
+            payload.write_text(json.dumps({"ref": "refs/heads/main"}), encoding="utf-8")
+            self.git(root, "checkout", "-q", "--detach", base)
+            with self.assertRaisesRegex(GateError, r"unresolvable commit: HEAD\^1"):
+                resolve_base(root, env)
 
 
 class UnwrapPanicAuditTests(AuditRepoCase):
