@@ -53,9 +53,10 @@ impl IdleClear<'_> {
 }
 
 type BotPort<A, T> = for<'a> fn(&'a RuntimeHttpCache, A) -> PortFuture<'a, T>;
+type OutboundPort = fn(&SharedData, Option<&str>) -> Option<Arc<dyn OutboundDelivery>>;
 
 pub struct RuntimePorts {
-    pub outbound: fn(&SharedData, Option<&str>) -> Option<Arc<dyn OutboundDelivery>>,
+    pub outbound: OutboundPort,
     pub channel: BotPort<ChannelId, Result<Option<ChannelInfo>, String>>,
     pub message: BotPort<(ChannelId, MessageId), Result<ChannelMessage, String>>,
     pub marked_message: BotPort<MarkedMessage, Result<Option<MessageId>, (String, bool)>>,
