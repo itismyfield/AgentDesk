@@ -295,6 +295,21 @@ impl Case {
         Ok(self.question((&stage, &key), ask))
     }
 
+    pub fn review_wait(&mut self, question: String, review: Value) -> Result<(), Refusal> {
+        let id = self.ask_next(question)?;
+        let i = self.index(id)?;
+        let run = &mut self.runs[i];
+        if review.is_object()
+            && review["failed"] != true
+            && let Some(ask) = &mut run.input.ask
+        {
+            ask.options
+                .push(option("wait", "기다리기", "필요한 결과나 시각을 기다려요."));
+        }
+        run.evidence = json!({"waiting_condition":true,"hold_review":review});
+        Ok(())
+    }
+
     fn question(&mut self, place: (&str, &str), ask: Ask) -> Uuid {
         let step = Step {
             kind: Kind::Ask,

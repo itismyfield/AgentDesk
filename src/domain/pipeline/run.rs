@@ -282,6 +282,10 @@ impl Run {
         self.kind != Kind::Skip && (ended || called || asked || self.started_at.is_some())
     }
 
+    pub fn answered(&self) -> bool {
+        self.ended(Outcome::Granted) || self.ended(Outcome::Stopped) && self.revoked_at.is_none()
+    }
+
     pub fn voided(&self) -> bool {
         use Outcome::{Cancelled, NotStarted, Superseded};
         matches!(self.outcome, Some(Cancelled | NotStarted | Superseded))

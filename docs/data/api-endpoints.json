@@ -7829,7 +7829,7 @@
         "type": "array"
       },
       "depends_on": {
-        "description": "Item ids of the same project.",
+        "description": "Item ids of the same project. Agents must name each needed result in `required_results`, keyed by item id.",
         "location": "body",
         "required": false,
         "type": "array"
@@ -7885,7 +7885,7 @@
   },
   {
     "category": "queue",
-    "description": "Change item fields under `expected_revision`. During live sessions only items without a pinned pipeline revision can change `depends_on`. Cycles return 422 `dependency_cycle`. A started item keeps its pinned body and criteria until repin. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Change item fields under `expected_revision`. Agents setting `depends_on` must supply `required_results` keyed by predecessor id. During live sessions only items without a pinned pipeline revision can change `depends_on`. Cycles return 422 `dependency_cycle`. A started item keeps its pinned body and criteria until repin. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "PATCH",
     "params": {
       "expected_revision": {
@@ -7934,7 +7934,7 @@
         "type": "integer"
       },
       "waiting": {
-        "description": "`{reason: blocked|failed, text: 1-300 characters, condition}` or null. `condition` is `{kind: after, at, automatic: retry|quota|scheduled}`, `{kind: item_released, uid}`, `{kind: deployment, run_id}`, or `{kind: decision, request_id, option, after?, owner_device?}`. Human waits require a published decision and may add after and owner_device. Legacy retry and quota reset holds retain their time-only form. IDs belong to other items of the same project.",
+        "description": "`{reason: blocked|failed, text: 1-300 characters, condition}` or null. `condition` is `{kind: after, at, automatic: quota|scheduled|user_time, why, earlier?}`, `{kind: item_released, uid, required_result}`, `{kind: deployment, run_id}`, or `{kind: decision, request_id, option, after?, owner_device?}`. Human waits require a published decision and may add after and owner_device. A new timed hold proposes a quota reset, time-only task or user-specified time for owner review. Explain in `why` why an event alone cannot replace the time. Pending proposals block work through restarts. Only after approval can the time or an earlier item release or deployment release the hold. The server sets pending while awaiting a decision. Stored holds keep their original conditions. IDs belong to other items of the same project.",
         "location": "body",
         "required": true,
         "type": "object"
@@ -7949,7 +7949,7 @@
     "method": "POST",
     "params": {
       "depends_on": {
-        "description": "Predecessors to add in the target project.",
+        "description": "Predecessors to add in the target project. Agents must supply `required_results` keyed by predecessor id.",
         "location": "body",
         "required": false,
         "type": "array"
@@ -8330,7 +8330,7 @@
     "method": "POST",
     "params": {
       "report": {
-        "description": "Stage report with `status` and its outputs, measures or criteria.",
+        "description": "Stage report with `status` and its outputs, measures or criteria. For a hold review the designated agent submits `{hold_choice: wait|go, reason}` with the review token to keep or lift the wait.",
         "location": "body",
         "required": true,
         "type": "object"
