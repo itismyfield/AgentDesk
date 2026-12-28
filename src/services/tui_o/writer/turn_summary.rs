@@ -13,6 +13,7 @@ use crate::services::tui_o::shadow::{
     CODEX_BODYLESS_ABORT_VERSION, CODEX_ERROR_FOOTER_VERSION, ShadowProvider, SourceId,
     TURN_SUMMARY_SUFFIX, UnitKey, UnitKeyRef, UnitKind,
 };
+use crate::services::tui_o::store::ledger::exclusion_reason::TURN_SUMMARY_REPLACED;
 use crate::services::tui_prompt_dedupe::{
     binding_context::verified_codex_execution_root, binding_events as p5,
 };
@@ -49,6 +50,7 @@ struct Turn {
     codex_source: Option<SourceId>,
     id: Option<String>,
     session_id: Option<String>,
+    execution_nonce: Option<String>,
     started: Option<DateTime<Utc>>,
     first: Option<UnitKey>,
     eligible: bool,
@@ -151,7 +153,13 @@ impl TurnSummaryRun {
         self.open_for(path).is_some_and(pending) || self.parked.get(path).is_some_and(pending)
     }
 
-    fn open(&mut self, value: &Value, id: Option<String>, codex_source: Option<&SourceId>) {
+    fn open(
+        &mut self,
+        value: &Value,
+        id: Option<String>,
+        codex_source: Option<&SourceId>,
+        execution_nonce: Option<String>,
+    ) {
         let (model, effort) = self
             .pending_codex_model
             .take()
@@ -167,6 +175,7 @@ impl TurnSummaryRun {
                 .as_str()
                 .filter(|_| value["type"] != "assistant")
                 .map(str::to_owned),
+            execution_nonce,
             started: timestamp(value),
             first: None,
             eligible: false,
@@ -190,19 +199,58 @@ impl TurnSummaryRun {
         }
     }
 
-    pub(super) fn prompt(&mut self, value: &Value) {
-        if self.provider == ShadowProvider::Claude
-            && self.open.as_ref().is_none_or(|turn| turn.first.is_none())
+    pub(super) fn prompt(
+        &mut self,
+        value: &Value,
+        execution: impl FnOnce() -> Option<String>,
+    ) -> Vec<Derived> {
+        if self.provider != ShadowProvider::Claude
+            || self
+                .open
+                .as_ref()
+                .is_some_and(|turn| turn.first.is_some() && turn.execution_nonce.is_none())
         {
-            self.open(value, None, None);
+            return Vec::new();
         }
+        let execution_nonce = execution();
+        let mut work = Vec::new();
+        if let Some(turn) = &self.open
+            && let Some(first) = &turn.first
+        {
+            if turn
+                .execution_nonce
+                .as_ref()
+                .zip(execution_nonce.as_ref())
+                .is_none_or(|(before, now)| before == now)
+            {
+                return work;
+            }
+            let mut unit_key = first.clone();
+            unit_key.kind = UnitKind::Tool;
+            unit_key.native_key.push_str(TURN_SUMMARY_SUFFIX);
+            if self
+                .inputs
+                .disposed
+                .contains(&UnitKeyRef::from(&unit_key).unit_hash())
+            {
+                return work;
+            }
+            if turn.eligible {
+                work.push(Derived::Excluded {
+                    unit_key,
+                    reason: TURN_SUMMARY_REPLACED.into(),
+                });
+            }
+        }
+        self.open(value, None, None, execution_nonce);
+        work
     }
 
     pub(super) fn start(&mut self, value: &Value, id: Option<String>, source: Option<&SourceId>) {
         if self.provider == ShadowProvider::Codex
             && self.open.as_ref().is_none_or(|turn| turn.id != id)
         {
-            self.open(value, id, source);
+            self.open(value, id, source, None);
         }
     }
 
@@ -214,7 +262,7 @@ impl TurnSummaryRun {
             if claude_resume_chrome_row(value) {
                 return;
             }
-            self.open(value, None, None);
+            self.open(value, None, None, None);
         }
         let Some(turn) = self.open.as_mut() else {
             return;

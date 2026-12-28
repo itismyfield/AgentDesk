@@ -503,7 +503,7 @@ fn exclusion_key_storage_preserves_replay() {
             hash.finish()
         })
         .collect::<BTreeSet<_>>();
-    assert_eq!(replay.disposed_unit_hashes(), legacy_disposed);
+    assert_eq!(replay.summary_disposed_unit_hashes(), legacy_disposed);
     assert_eq!(replay.anchor(), 101);
     assert_eq!(
         replay.disposition(&posted_key, 0),
