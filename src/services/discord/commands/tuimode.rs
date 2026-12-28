@@ -4,6 +4,8 @@ use crate::domain::provider::ProviderKind;
 #[cfg(unix)]
 use crate::services::discord::health::is_e2e_cell;
 use crate::services::discord::id_bridge;
+#[cfg(unix)]
+use crate::services::discord::queue_io::input_owner::restart_gate::Gate;
 use crate::services::discord::text_reply;
 
 #[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
@@ -39,17 +41,15 @@ pub(in crate::services::discord) async fn cmd_tuimode(
     {
         return Ok(());
     }
-    log_command_received!(ctx.channel_id().get(), &user.name, "/tuimode");
+    let channel = id_bridge::channel_id(ctx.channel_id());
+    #[cfg(unix)]
+    let gate = mode.map(|_| Gate::begin(&data.shared, channel, true));
+    log_command_received!(channel.get(), &user.name, "/tuimode");
     ctx.defer().await?;
     let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };
     #[cfg(unix)]
     {
-        let id = ctx.id().to_string();
-        let at = (
-            ctx.serenity_context(),
-            id_bridge::channel_id(ctx.channel_id()),
-            user,
-        );
+        let at = (ctx.serenity_context(), channel, user);
         let wanted = mode.map(|mode| match mode {
             TuiMode::On | TuiMode::OnNew => native::Mode::Tui,
             TuiMode::Off => native::Mode::Stream,
@@ -62,7 +62,7 @@ pub(in crate::services::discord) async fn cmd_tuimode(
         if old && matches!(mode, Some(TuiMode::On)) {
             return say(STARTS_NEW.into()).await;
         }
-        native::answer(data, at, &id, (wanted, old), say).await
+        native::answer(data, at, &ctx.id().to_string(), wanted.zip(gate), old, say).await
     }
     #[cfg(not(unix))]
     {
@@ -80,7 +80,7 @@ pub(in crate::services::discord) mod native {
     use super::super::super::{Data, Error};
     use super::super::config::provider_settings::ProviderSettingsExt;
     use super::super::restart::{hosted::select, known_conversation, run_switch};
-    use super::ProviderKind;
+    use super::{Gate, ProviderKind};
     use crate::domain::ids::ChannelId;
     use crate::services::discord::agy_delivery::official_ready;
     use crate::services::discord::official_range;
@@ -149,14 +149,15 @@ pub(in crate::services::discord) mod native {
         data: &Data,
         at: (&serenity::Context, ChannelId, &serenity::User),
         id: &str,
-        (wanted, old): (Option<Mode>, bool),
+        wanted: Option<(Mode, Result<Gate, String>)>,
+        old: bool,
         say: Say,
     ) -> Result<(), Error>
     where
         Say: Fn(String) -> SayFut,
         SayFut: std::future::Future<Output = Result<(), Error>>,
     {
-        let Some(wanted) = wanted else {
+        let Some((wanted, gate)) = wanted else {
             return say(status(&data.provider, at.1.get(), old)).await;
         };
         let switch = match admit(data, at, (wanted, old)).await {
@@ -167,6 +168,6 @@ pub(in crate::services::discord) mod native {
             }
         };
         let by = (id, "/tuimode", at.2.name.as_str());
-        run_switch(data, at.1, switch, by, STOPS_ANSWER, say).await
+        run_switch(data, at.1, (switch, gate), by, STOPS_ANSWER, say).await
     }
 }
