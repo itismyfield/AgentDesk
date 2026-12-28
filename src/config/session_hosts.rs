@@ -39,16 +39,16 @@ impl BootSessionHosts {
             tracing::warn!(%error);
         }
         Ok(Self {
-            config: config.session_hosts.clone(),
+            config: placed_hosts(config).into_owned(),
             cores: assigned.cores,
             held: assigned.held,
-            local_node: configured_node(config).map(str::to_owned),
+            local_node: config.cluster.node_name(),
         })
     }
 
     pub fn restart_required(&self, config: &Config) -> bool {
-        self.config != config.session_hosts
-            || self.local_node() != configured_node(config)
+        self.config != *placed_hosts(config)
+            || self.local_node != config.cluster.node_name()
             || validate_effective(config).map_or(true, |assigned| {
                 assigned.held != self.held || assigned.cores != self.cores
             })
@@ -62,6 +62,24 @@ fn configured_node(config: &Config) -> Option<&str> {
         .as_deref()
         .map(str::trim)
         .filter(|id| !id.is_empty())
+}
+
+fn placed_hosts(config: &Config) -> std::borrow::Cow<'_, SessionHostsConfig> {
+    let mut hosts = std::borrow::Cow::Borrowed(&config.session_hosts);
+    if config.cluster.enabled
+        && configured_node(config) == Some(super::ClusterConfig::STANDALONE_NODE)
+        && let Some(node) = config.cluster.node_name()
+    {
+        for (kind, _) in config.session_hosts.cores() {
+            let endpoints = hosts.to_mut().core_mut(kind).into_iter();
+            for core in endpoints.flat_map(|section| section.endpoints.values_mut()) {
+                if core.execution_node.trim() == super::ClusterConfig::STANDALONE_NODE {
+                    core.execution_node.clone_from(&node);
+                }
+            }
+        }
+    }
+    hosts
 }
 
 pub(crate) fn validate(config: &Config) -> Result<()> {
@@ -140,7 +158,7 @@ pub fn onboarding_default(config: &Config) -> Option<&'static str> {
 }
 
 fn validate_effective(config: &Config) -> Result<HostAssignments> {
-    let mut assignments = configured_assignments(&config.session_hosts)?;
+    let mut assignments = configured_assignments(&placed_hosts(config))?;
     if let Some(default) = assignments.default.clone() {
         for channel in assignments.unassigned_tui_channels(config) {
             assignments.cores.insert(channel, default.clone());
