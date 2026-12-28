@@ -63,7 +63,7 @@ impl Rotation {
             return Ok(false);
         }
         let fields = json!({"attempts": 0, "node": self.node, "round": self.round.to_string()});
-        shared_config::put_or_merge_kv_meta(pool, &key, &json!(self).to_string(), fields)
+        shared_config::put_or_merge_kv_meta(pool, &key, Some(&json!(self).to_string()), fields)
             .await
             .map_err(|error| error.to_string())?;
         DEFERRED.notify_one();

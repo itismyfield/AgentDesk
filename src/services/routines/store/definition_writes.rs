@@ -57,14 +57,9 @@ async fn finish_write(
         if let Some(is_test) = is_test {
             fields["is_test"] = json!(is_test);
         }
-        sqlx::query(
-            "INSERT INTO kv_meta (key, value) VALUES ('routine-display:' || $1, $2::jsonb::text)
-             ON CONFLICT (key) DO UPDATE SET value = (kv_meta.value::jsonb || $2::jsonb)::text",
-        )
-        .bind(id)
-        .bind(fields)
-        .execute(&mut *tx)
-        .await?;
+        let key = format!("routine-display:{id}");
+        crate::db::postgres::shared_config::put_or_merge_kv_meta(&mut *tx, &key, None, fields)
+            .await?;
     }
     let row = RoutineStore::get_routine_on(&mut *tx, id)
         .await?

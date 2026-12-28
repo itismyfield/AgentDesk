@@ -5,6 +5,7 @@ use uuid::Uuid;
 pub mod discussion;
 pub mod inbox;
 pub mod requests;
+pub(crate) mod work;
 
 pub const SOURCE: &str = "decision";
 pub const TICKET_TAG: &str = "dcsn";
