@@ -208,6 +208,7 @@ mod movement_tests {
     };
     use crate::domain::host_observation::HostKind::{self, HerdrCore, Rex};
     use crate::services::session_host::{HostKindMarker, read_host_kind_marker, session_temp_path};
+    use crate::services::turn_orchestrator::native_settlement::IdleBlock;
     use crate::services::{
         agent_protocol::RuntimeHandoffKind,
         discord,
@@ -546,6 +547,7 @@ mod movement_tests {
         use crate::services::agy_acp::{
             lifecycle_tests::fake_launch, plan::RecordedStdio, relay::launch::RelayLaunch,
         };
+        use crate::services::turn_orchestrator::native_settlement::IdleFailure;
         use discord::commands::control::clear_idle_direct;
         let runtime_root = RuntimeRoot::new();
         let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[]);
@@ -609,9 +611,17 @@ mod movement_tests {
         pool.close().await;
         db.drop().await;
         assert_eq!(preserved.as_deref(), Some("parent-history"));
-        assert!(matches!(blocked, Err(false)));
+        assert!(matches!(blocked, Err(IdleFailure::Blocked(at)) if at.channel == child));
         assert!(retried.is_ok(), "an unsent thread blocked handback");
         assert_eq!(cleared, None);
+    }
+
+    use Scenario::*;
+
+    enum Scenario {
+        RoundTrip,
+        Rollback,
+        Retained,
     }
 
     async fn exercise(
@@ -619,7 +629,7 @@ mod movement_tests {
         provider: ProviderKind,
         parent: u64,
         child: Option<u64>,
-        rollback: bool,
+        scenario: Scenario,
     ) {
         let channel = child.unwrap_or(parent);
         let mut rig = Rig::open(kind, provider.clone(), channel, child.map(|_| parent)).await;
@@ -651,9 +661,12 @@ mod movement_tests {
             let boot = BootChannels::validate(config).unwrap();
             if let Some(child) = child {
                 let guild = crate::domain::channel::ChannelInfo::thread_for_test(child, parent);
-                let surface =
-                    VerifiedSurface::from_discord_for_test(&guild, RuntimeHandoffKind::ClaudeTui)
-                        .unwrap();
+                let handoff = if provider == Codex {
+                    RuntimeHandoffKind::CodexTui
+                } else {
+                    RuntimeHandoffKind::ClaudeTui
+                };
+                let surface = VerifiedSurface::from_discord_for_test(&guild, handoff).unwrap();
                 assert!(boot.resolve_child_for_test(child, surface));
             }
             (force_config_for_test(config), force_boot(boot))
@@ -699,6 +712,10 @@ mod movement_tests {
             updated_at: Instant::now(),
         };
         let refused = async |shared: &Arc<SharedData>, pick: &NodePickerPending| {
+            let sql = "SELECT channel_id, clear_generation FROM channel_session_clear_boundaries
+                WHERE clear_generation > 0 ORDER BY 1,2";
+            let boundaries = || sqlx::query_as::<_, (String, i64)>(sql).fetch_all(&rig.pool);
+            let before = boundaries().await.unwrap();
             let mut cleared = false;
             let error = movement::apply(
                 IdleClear(&(&http).into(), shared),
@@ -710,9 +727,12 @@ mod movement_tests {
             .await
             .unwrap_err();
             assert!(!cleared);
+            assert_eq!(boundaries().await.unwrap(), before);
             let id = OwnerIdentity::new(&pick.provider, &parent.to_string());
             assert!(homes::read(&rig.pool, &id).await.unwrap().is_none());
-            error.downcast_ref::<Blocked>().map(|at| at.channel)
+            error
+                .downcast_ref::<IdleBlock>()
+                .map(|at| (at.channel, movement::message(&at.reason)))
         };
         if provider == Codex {
             let mut agy = discord::make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
@@ -725,7 +745,7 @@ mod movement_tests {
         }
         let unknown = parent + 300;
         assert!(record_discord_channel_read(unknown, Err("unavailable".into())).is_err());
-        for channel in [channel, unknown] {
+        let while_answering = async |channel: u64| {
             assert!(
                 discord::mailbox_try_start_turn(
                     &shared,
@@ -736,15 +756,95 @@ mod movement_tests {
                 )
                 .await
             );
-            refused(&shared, &pick).await;
+            let blocked = refused(&shared, &pick).await;
             shared
                 .mailbox(channel.into())
                 .finish_turn(shared.queue_persistence_context(&provider))
                 .await;
-        }
+            blocked
+        };
+        let answering = "지금 답이 끝난 뒤에 다시 골라 주세요.";
+        assert_eq!(while_answering(channel).await, Some((channel, answering)));
+        while_answering(unknown).await;
         rig.answers();
         assert_eq!(rig.turn(), Ok(()));
         let first = rig.record();
+        if child.is_some() {
+            let _siblings = boot(&config);
+            let busy = parent + 20;
+            register_thread(parent, busy);
+            let before = detached_rows(&rig.pool, [parent, channel]).await;
+            assert_eq!(while_answering(busy).await, Some((busy, answering)));
+            assert_eq!(detached_rows(&rig.pool, [parent, channel]).await, before);
+            assert!(rig.core(kind).world().sessions[0].live);
+        }
+        if matches!(scenario, Retained) {
+            use crate::services::turn_orchestrator::{
+                queued_head::v2_types::StartFailureKind, test_support::queue_item,
+            };
+            use discord::queue_io::input_owner::notice::drain_synchronously_for_tests;
+            let ctx = shared.queue_persistence_context(&provider);
+            let mailbox = shared.mailbox(channel.into());
+            mailbox
+                .v2_ensure_channel(&ctx, channel.into())
+                .await
+                .unwrap();
+            let item = queue_item(channel, 77001, 7, 1, "unsent");
+            let incoming = mailbox.clone();
+            let arrival = async move {
+                incoming
+                    .v2_admit_ticket(item, "unsent".to_owned())
+                    .await
+                    .unwrap();
+            };
+            let blocked = discord::commands::control::native::AFTER_CLEAR_CAPTURE
+                .scope(
+                    std::cell::Cell::new(Some(Box::pin(arrival))),
+                    refused(&shared, &pick),
+                )
+                .await;
+            let queued =
+                "아직 답하지 않은 글이 있어요. 답이 끝나거나 글을 취소한 뒤에 다시 골라 주세요.";
+            assert_eq!(blocked, Some((channel, queued)));
+            mailbox
+                .v2_request(|slot| {
+                    let owner = slot.as_mut().ok_or("no owner")?;
+                    let front = owner.front().ok_or("no front")?;
+                    owner.grant_front(&front)?;
+                    owner
+                        .claim_turn(front.1.message_id, &front)
+                        .ok_or("no claim")?;
+                    let kind = StartFailureKind::HostedUnconfigured;
+                    owner.start_failed(
+                        &front,
+                        owner.claim_number(),
+                        std::slice::from_ref(&front.1),
+                        kind,
+                        "hosted_session_unconfigured",
+                    )
+                })
+                .await
+                .unwrap();
+            assert_eq!(refused(&shared, &pick).await, Some((channel, queued)));
+            let notices =
+                drain_synchronously_for_tests(&rig.pool, &mailbox, provider.as_str(), channel)
+                    .await;
+            assert_eq!(notices, Ok(1));
+            let mut cleared = false;
+            let moved = movement::apply(
+                IdleClear(&(&http).into(), &shared),
+                &pick,
+                Some(B),
+                false,
+                &mut cleared,
+            )
+            .await;
+            assert!(matches!(moved.unwrap(), WriteOutcome::Applied(_)));
+            for id in [parent, channel] {
+                placement(&rig.pool, &pick, id, B).await;
+            }
+            return;
+        }
         let stale = crate::services::tui_o::store::Initialized {
             channel: parent + 100,
             policy_parent: Some(parent + 200),
@@ -763,7 +863,7 @@ mod movement_tests {
         boot_snapshot().unwrap().record_child_fixture(&stale);
         let threads @ [legacy, bound] = [parent + 500, parent + 501];
         attach_legacy(&rig.pool, &pick.provider, parent, legacy).await;
-        assert_eq!(refused(&shared, &pick).await, Some(legacy));
+        assert_eq!(refused(&shared, &pick).await.unwrap().0, legacy);
         retire_legacy(&rig.pool, &pick.provider, legacy).await;
         let mut owner = test_support::owner(&bound.to_string());
         owner.provider = pick.provider.clone();
@@ -774,7 +874,7 @@ mod movement_tests {
             .unwrap()
             .unwrap();
         tx.commit().await.unwrap();
-        assert_eq!(refused(&shared, &pick).await, Some(bound));
+        assert_eq!(refused(&shared, &pick).await.unwrap().0, bound);
         let id = bound.to_string();
         external::request_release(&rig.pool, &id).await.unwrap();
         let id = OwnerIdentity::new(&pick.provider, &id);
@@ -853,7 +953,7 @@ mod movement_tests {
             drop(admitted);
             pick.revision = 1;
             pick.operation = Uuid::new_v4();
-            if rollback {
+            if matches!(scenario, Rollback) {
                 sqlx::query("ALTER TABLE channel_home_preferences ADD CONSTRAINT reject_return CHECK(home_instance_id <> 'test-node')").execute(&rig.pool).await.unwrap();
             }
             let mut cleared = false;
@@ -866,7 +966,7 @@ mod movement_tests {
             )
             .await;
             assert!(cleared);
-            if rollback {
+            if matches!(scenario, Rollback) {
                 assert!(result.is_err());
                 placement(&rig.pool, &pick, channel, B).await;
                 assert_eq!(rig.record().owner.owner_node, B);
@@ -905,13 +1005,19 @@ mod movement_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn settled_start_failure_allows_parent_and_thread_to_move_pg() {
+        exercise(HerdrCore, Codex, 7930870, Some(7930871), Retained).await;
+        exercise(Rex, Codex, 7930880, Some(7930881), Retained).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn codex_input_waits_for_selection_and_failed_return_keeps_custody_pg() {
-        exercise(Rex, Codex, 7930702, None, true).await;
-        exercise(Rex, Codex, 7930720, None, false).await;
+        exercise(Rex, Codex, 7930702, None, Rollback).await;
+        exercise(Rex, Codex, 7930720, None, RoundTrip).await;
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn busy_child_blocks_parent_then_reopens_at_inherited_home_pg() {
-        exercise(HerdrCore, Claude, 7930703, Some(7930704), false).await;
+        exercise(HerdrCore, Claude, 7930703, Some(7930704), RoundTrip).await;
     }
 
     #[tokio::test]
@@ -975,7 +1081,7 @@ mod movement_tests {
             .unwrap();
         assert_eq!(
             error
-                .downcast_ref::<Blocked>()
+                .downcast_ref::<IdleBlock>()
                 .map(|blocked| blocked.channel),
             Some(child)
         );
@@ -987,7 +1093,7 @@ mod movement_tests {
             .unwrap();
         assert_eq!(
             error
-                .downcast_ref::<Blocked>()
+                .downcast_ref::<IdleBlock>()
                 .map(|blocked| blocked.channel),
             Some(deleted)
         );
@@ -1005,9 +1111,9 @@ mod movement_tests {
                 .await
                 .unwrap_err();
             assert!(!cleared);
-            let blocked = error.downcast_ref::<Blocked>().unwrap();
+            let blocked = error.downcast_ref::<IdleBlock>().unwrap();
             assert_eq!(blocked.channel, child);
-            blocked.reason
+            movement::message(&blocked.reason)
         };
         let registered = refused().await;
         settle_move(&pool, child, Some(HerdrCore.as_str()))
@@ -1026,7 +1132,7 @@ mod movement_tests {
                 .unwrap();
         assert_eq!(
             error
-                .downcast_ref::<Blocked>()
+                .downcast_ref::<IdleBlock>()
                 .map(|blocked| blocked.channel),
             Some(child)
         );
@@ -1235,7 +1341,17 @@ mod movement_tests {
             .v2_admit_ticket(input, "thread-input".into())
             .await
             .unwrap();
-        assert_eq!(send().await.0.as_u16(), 409);
+        let (status, reply) = send().await;
+        assert_eq!(status.as_u16(), 409);
+        use crate::services::turn_orchestrator::native_settlement::IdleFailure;
+        let IdleFailure::Blocked(at) = serde_json::from_value(reply).unwrap() else {
+            panic!("missing refusal for a queued thread");
+        };
+        assert_eq!(at.channel, child);
+        assert_eq!(
+            movement::message(&at.reason),
+            "아직 답하지 않은 글이 있어요. 답이 끝나거나 글을 취소한 뒤에 다시 골라 주세요."
+        );
         let cancelled = mailbox
             .cancel_queued_primary_message(message, persistence)
             .await;

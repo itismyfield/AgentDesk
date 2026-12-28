@@ -74,12 +74,16 @@ fn doctor_config_file_reports_malformed_and_valid_candidates_without_server() {
 
         fixture.write("database: {enabled: false}\nagents:\n  - id: fixture\n    name: Fixture\n    channels:\n      claude: {id: '42', runtime: tui}\n");
         let check = check_config_file();
-        assert_eq!(check.status, CheckStatus::Fail);
-        assert!(
-            check.detail.contains("default_endpoint"),
-            "{}",
-            check.detail
-        );
+        if cfg!(windows) {
+            assert_eq!(check.status, CheckStatus::Pass, "{}", check.detail);
+        } else {
+            assert_eq!(check.status, CheckStatus::Fail);
+            assert!(
+                check.detail.contains("default_endpoint"),
+                "{}",
+                check.detail
+            );
+        }
         fixture.install("database: {enabled: false}", "database: {enabled: false}");
         std::fs::write(&fixture.path, "agents: [\n").unwrap();
         assert!(crate::config::snapshot().is_some());

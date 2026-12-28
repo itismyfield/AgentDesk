@@ -628,7 +628,7 @@ mod config_secret_write_tests {
             assert_eq!([endpoint(41), endpoint(42)], expected);
             assert_eq!([endpoint(43), endpoint(44)], [None; 2]);
             let audited = crate::config::session_hosts::audit_tui_hosts(&loaded.config);
-            if missing {
+            if missing && !cfg!(windows) {
                 let error = audited.unwrap_err();
                 let error = format!("{error:#}");
                 assert!(error.contains("default_endpoint is required for unassigned Claude or Codex TUI channels: {41}"), "{error}");

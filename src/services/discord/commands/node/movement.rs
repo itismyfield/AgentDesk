@@ -1,14 +1,29 @@
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::http_force::detach_retired;
 use crate::services::cluster::intake_router_hook::owner_record::*;
+use crate::services::discord::outbound::ports::{IdleClear, check_idle as mailbox_idle};
 use crate::services::session_forwarding::{
     self as forward, ForwardCallerContext, ForwardResolution,
 };
 use crate::services::tui_o::cutover;
-use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
-type IdleResult = Result<Vec<Option<ClearHostTarget>>, bool>;
-use crate::services::discord::outbound::ports::IdleClear;
+use crate::services::turn_orchestrator::native_settlement::{IdleFailure, IdleResult};
 use anyhow::{Context as _, Result, ensure};
+
+pub fn message(reason: &str) -> &'static str {
+    match reason {
+        "answering" | "cancel_token" | "active attempt" | "episode" => ANSWERING,
+        "native clear cannot prove the exact primary" => ANSWERING,
+        "queued" | "v2_queue" | "reservations" => QUEUED,
+        "external" => ATTACHED_SESSION,
+        "transition" | "native clear transition busy" | "host busy" => SWITCHING,
+        "clear in progress" | "clear_driver" | "delivery" => SWITCHING,
+        "unresolved" => UNRESOLVED,
+        "agy_registration" => "agy 채널의 ACP 등록을 확인해 주세요.",
+        "home" => "이 채널의 실행 엔진과 기본 컴퓨터를 확인해 주세요.",
+        "stream" => STREAM_REQUIRED,
+        _ => UNCLEAR,
+    }
+}
 
 const ANSWERING: &str = "지금 답이 끝난 뒤에 다시 골라 주세요.";
 const QUEUED: &str =
@@ -64,10 +79,9 @@ async fn family(
                 .filter(|&p| p != 0 && p != id)
                 .or_else(|| known_thread_parent(id.into()));
             match (parent_id.map(|p| p == parent), routed) {
-                (Some(true), _) | (_, Some(true)) => anyhow::bail!(Blocked {
-                    channel: id,
-                    reason: UNRESOLVED
-                }),
+                (Some(true), _) | (_, Some(true)) => {
+                    anyhow::bail!(IdleBlock::new(id, "unresolved"))
+                }
                 (None, None) => {
                     check_idle(db, runtime, id, None, false).await?;
                 }
@@ -95,7 +109,7 @@ impl IdleTargets {
     pub async fn run(&self, runtime: IdleClear<'_>, actor: &str) -> IdleResult {
         let ended = runtime.run(&self.clear, actor).await?;
         if ended.len() != self.clear.len() {
-            return Err(true);
+            return Err(true.into());
         }
         let mut proofs: std::collections::HashMap<_, _> = self.clear.iter().zip(ended).collect();
         let ordered = self.rows.iter().map(|row| proofs.remove(&row.0).flatten());
@@ -134,28 +148,21 @@ async fn check_idle(
         .bind(moving)
         .fetch_one(db)
         .await?;
-    let blocked = |reason| Blocked { channel, reason };
-    ensure!(!answering, blocked(ANSWERING));
-    ensure!(!external, blocked(ATTACHED_SESSION));
-    ensure!(!queued, blocked(QUEUED));
-    ensure!(!busy, blocked(UNCLEAR));
+    let blocked = |item| IdleBlock::new(channel, item);
+    ensure!(!answering, blocked("answering"));
+    ensure!(!external, blocked("external"));
+    ensure!(!queued, blocked("queued"));
+    ensure!(!busy, blocked("busy"));
     let channel = crate::domain::ids::ChannelId::new(channel);
     let mailbox = shared.mailbox(channel);
     mailbox
         .v2_ensure_channel(&persistence, channel)
         .await
-        .map_err(|e| anyhow::anyhow!("queue for {channel}: {e}"))?;
-    let current = mailbox
-        .try_snapshot()
-        .await
-        .map_err(|_| anyhow::anyhow!("mailbox unavailable for {channel}"))?;
-    ensure!(current.cancel_token.is_none(), blocked(ANSWERING));
-    ensure!(current.v2_queue == Some((0, false)), blocked(QUEUED));
+        .map_err(|_| blocked("queue_load"))?;
+    mailbox_idle(&mailbox, None).await.map_err(blocked)?;
     let transition = shared.session_transition_locks.lock(channel);
-    ensure!(
-        old.is_none() || transition.try_lock().is_ok(),
-        blocked(SWITCHING)
-    );
+    let switching = old.is_some() && transition.try_lock().is_err();
+    ensure!(!switching, blocked("transition"));
     Ok(attached)
 }
 
@@ -223,10 +230,15 @@ async fn clear(
             let path = format!("/api/channels/{}/clear", channels[0]);
             let request = forward::trusted_request(&state, &target, reqwest::Method::POST, &path)
                 .map_err(|_| false)?;
-            request.json(&serde_json::json!({"reason":"/node","provider":shared.provider.as_str(),"idle_family":channels}))
-                .send().await.map_err(|_|false)?.error_for_status().map_err(|_|false)?.json().await.map_err(|_|false)?
+            let response = request.json(&serde_json::json!({"reason":"/node","provider":shared.provider.as_str(),"idle_family":channels}))
+                .send().await.map_err(|_|false)?;
+            if response.status() == reqwest::StatusCode::CONFLICT {
+                return Err(response.json::<IdleFailure>().await.map_err(|_| false)?);
+            }
+            let response = response.error_for_status().map_err(|_| false)?;
+            response.json().await.map_err(|_| false)?
         }
-        _ => Err(false),
+        _ => Err(false.into()),
     }
 }
 
@@ -248,10 +260,7 @@ pub async fn apply(
             cutover::with_boot_channels(
                 |boot| boot.is_some_and(|b| b.agy_channels().contains(&parent))
             ),
-            Blocked {
-                channel: parent,
-                reason: "agy 채널의 ACP 등록을 확인해 주세요."
-            }
+            IdleBlock::new(parent, "agy_registration")
         );
     }
     let mut tx = pool.begin().await?;
@@ -278,10 +287,7 @@ pub async fn apply(
         use crate::services::session_host::terminal_choice::Mode;
         ensure!(
             cutover::intake_route::configured_home(provider, parent).is_some(),
-            Blocked {
-                channel: parent,
-                reason: "이 채널의 실행 엔진과 기본 컴퓨터를 확인해 주세요."
-            }
+            IdleBlock::new(parent, "home")
         );
         let saved = surfaces(pool).await.map_err(anyhow::Error::msg)?;
         let moves = terminal_moves(pool).await.map_err(anyhow::Error::msg)?;
@@ -289,31 +295,27 @@ pub async fn apply(
         for &channel in &channels {
             ensure!(
                 !moves.iter().any(|(id, _)| *id == channel),
-                Blocked {
-                    channel,
-                    reason: SWITCHING
-                }
+                IdleBlock::new(channel, "transition")
             );
             let mode = saved
                 .get(&channel)
                 .map_or(Ok(None), |r| r.as_ref().map(|surface| surface.mode));
             ensure!(
                 matches!(mode, Ok(value) if value.or(inherited) == Some(Mode::Stream)),
-                Blocked {
-                    channel,
-                    reason: STREAM_REQUIRED
-                }
+                IdleBlock::new(channel, "stream")
             );
             inherited = Some(Mode::Stream);
         }
     }
     let targets = idle_targets(&mut tx, runtime, &channels, old).await?;
-    let proofs = clear(runtime, old, &targets, pick.owner)
-        .await
-        .map_err(|partial| {
+    let proofs = match clear(runtime, old, &targets, pick.owner).await {
+        Ok(proofs) => proofs,
+        Err(IdleFailure::Blocked(at)) => anyhow::bail!(at),
+        Err(IdleFailure::Partial(partial)) => {
             *cleared = partial;
-            anyhow::anyhow!("idle clear refused")
-        })?;
+            anyhow::bail!("idle clear refused")
+        }
+    };
     *cleared = true;
     let rows = targets.rows;
     ensure!(proofs.len() == rows.len() && family(&mut tx, runtime, parent).await? == channels);

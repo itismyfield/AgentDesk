@@ -477,8 +477,12 @@ mod exit_json_tests {
         isolated(|| {
             let fixture = Fixture::new();
             fixture.write("database: {enabled: false}\nagents:\n  - id: fixture\n    name: Fixture\n    channels:\n      claude: {id: '42', runtime: tui}\n");
-            let error = validate_config_file(&fixture.path).unwrap_err();
-            assert!(error.contains("default_endpoint"), "{error}");
+            if cfg!(windows) {
+                assert!(validate_config_file(&fixture.path).is_ok());
+            } else {
+                let error = validate_config_file(&fixture.path).unwrap_err();
+                assert!(error.contains("default_endpoint"), "{error}");
+            }
             fixture.write("database: {enabled: false}");
             assert!(validate_config_file(&fixture.path).is_ok());
         });

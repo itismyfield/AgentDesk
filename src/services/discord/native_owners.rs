@@ -2,7 +2,7 @@ use crate::domain::ids::ChannelId;
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, ChannelStore, ClearHostResult, ClearHostTarget, SourceSeal, StoreError,
+    AttemptId, ChannelStore, ClearHostResult, ClearHostTarget, IdleResult, SourceSeal, StoreError,
     boot::ActivationRoot,
 };
 
@@ -64,7 +64,6 @@ pub fn ended_host(
     }
 }
 
-pub type IdleResult = Result<Vec<Option<ClearHostTarget>>, bool>;
 type ClearIdle<C> = for<'a> fn(&'a Arc<C>, &'a [u64], &'a str) -> PortFuture<'a, IdleResult>;
 pub struct NativeClearPorts<C> {
     pub idle: ClearIdle<C>,

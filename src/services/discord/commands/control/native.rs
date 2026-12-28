@@ -56,24 +56,12 @@ mod memory {
             if !superseded {
                 clear_session_memory(shared, channel).await?;
             }
-            discard_native_cleared(shared, channel, discarded);
+            use crate::domain::provider::ProviderKind::Claude;
+            use crate::services::discord::catch_up::scan_progress::discard_cleared_backlog;
+            discard_cleared_backlog(shared, &Claude, channel, discarded.into_iter());
             Ok(())
         })
     };
-
-    #[cfg(unix)]
-    fn discard_native_cleared(
-        shared: &SharedData,
-        channel: crate::domain::ids::ChannelId,
-        discarded: std::collections::BTreeSet<u64>,
-    ) {
-        crate::services::discord::catch_up::scan_progress::discard_cleared_backlog(
-            shared,
-            &crate::services::provider::ProviderKind::Claude,
-            channel,
-            discarded.into_iter(),
-        );
-    }
 }
 #[cfg(unix)]
 pub fn clear_ports() -> crate::services::discord::shared_state::NativeClearPorts {
