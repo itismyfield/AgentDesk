@@ -150,7 +150,7 @@ pub fn restore_foreign_disposed_marker(root: &std::path::Path, disposed: &str, n
     );
 }
 
-pub(super) fn release_deferred_restart_ownership(shared: &SharedData) {
+pub fn release_deferred_restart_ownership(shared: &SharedData) {
     shared
         .restart
         .shutdown_counted

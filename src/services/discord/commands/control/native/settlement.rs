@@ -52,7 +52,7 @@ impl crate::services::discord::native_owners::ChannelOwners {
 }
 
 impl SharedData {
-    pub(in crate::services::discord) async fn resume_clear(self: &Arc<Self>, channel: ChannelId) {
+    pub async fn resume_clear(self: &Arc<Self>, channel: ChannelId) {
         if self
             .restart
             .native_channel_owners
