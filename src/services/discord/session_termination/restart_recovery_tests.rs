@@ -158,6 +158,8 @@ fn a_restart_retires_a_core_session_unasked_only_once_it_ended_pg() {
             let ended = recover(&pool, &shared, &key).await;
             assert!(matches!(ended, Ok(Some(_))), "{kind:?}");
             assert_eq!(state().await, HostedState::Retired, "{kind:?}");
+            let destroyed = core.world().sessions[0].destroyed;
+            assert_eq!(destroyed, kind == HostKind::Rex, "{kind:?}");
             assert!(rig.writes().is_empty(), "{:?}", rig.writes());
             drop(ended);
             pool.close().await;
