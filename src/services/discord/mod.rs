@@ -315,6 +315,38 @@ mod dl_turn_bridge_test_host {
     mod codex_stop_delivery_tests;
 }
 
+#[cfg(all(test, unix))]
+mod dl_turn_bridge_unix_test_host {
+    mod judged_stop_tests {
+        use crate::domain::ids::ChannelId;
+        use crate::services::discord::turn_stop::stop_host::tests::run;
+        use crate::services::discord::turn_stop::{CommandStop, begin_user_stop};
+        use crate::services::provider::ProviderKind;
+
+        #[test]
+        fn stop_empty_and_unreachable_mailboxes_never_borrow_named_authority() {
+            run(async {
+                let shared = crate::services::discord::make_shared_data_for_tests();
+                let channel = ChannelId::new(6_325_443);
+                let provider = ProviderKind::Claude;
+                let _confirmed =
+                    crate::services::tui_o::turn_mode::TestConfirmation::new(channel.get());
+                let _ = shared.mailbox(channel);
+                assert!(matches!(
+                    begin_user_stop(&shared, &provider, channel, "!stop").await,
+                    CommandStop::NoActiveTurn
+                ));
+                shared.mailboxes.remove_fixture_for_test(channel);
+                shared.mailboxes.insert_unreachable_for_test(channel);
+                assert!(matches!(
+                    begin_user_stop(&shared, &provider, channel, "!stop").await,
+                    CommandStop::HostRefused
+                ));
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "../dispatched_sessions/listing_tests.rs"]
 mod dispatched_sessions_listing;
