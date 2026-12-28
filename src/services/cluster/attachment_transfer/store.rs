@@ -18,6 +18,8 @@ pub enum ReadError {
     Storage(#[from] sqlx::Error),
     #[error("{0}")]
     Rejected(String),
+    #[error("{0}")]
+    Temporary(String),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -92,7 +94,7 @@ pub async fn put_checked(
         .fetch_one(&mut *tx)
         .await?;
         if used + payload.len() as i64 > MAX_STORE_BYTES {
-            return Err(ReadError::Rejected(
+            return Err(ReadError::Temporary(
                 "attachment storage budget exhausted (1 GiB); retry after expiry".into(),
             ));
         }

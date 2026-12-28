@@ -80,9 +80,11 @@ pub enum IntakeBlockedReason {
     NonPortableAttachmentForeignOwner { owner_instance_id: String },
     NonPortableAttachmentRoutedTarget { target_instance_id: String },
     AttachmentUnavailable { detail: String },
+    AttachmentPending { detail: String },
     RoutingDependencyFailed { detail: String },
     RemoteOWriter { owner_instance_id: String },
     ExternalSessionUnbound,
+    WriterStartupFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

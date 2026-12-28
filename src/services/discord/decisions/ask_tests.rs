@@ -230,6 +230,7 @@ mod forum {
         name: Option<&'static str>,
         thread: Option<u64>,
         archived: bool,
+        child_archived: bool,
         locked: bool,
         messages: Vec<(u64, u64, String)>,
         with_image: Vec<u64>,
@@ -237,6 +238,7 @@ mod forum {
         starter: Value,
         initial: Value,
         last_send: Value,
+        last_send_target: Option<u64>,
         wire: Vec<u8>,
         starter_edits: usize,
         history_reads: usize,
@@ -276,7 +278,7 @@ mod forum {
         let mut channel = serde_json::to_value(channel).unwrap();
         if kind == PublicThread {
             channel["thread_metadata"] = json!({
-                "archived": forum.archived && Some(id) == forum.thread,
+                "archived": (id == CHILD && forum.child_archived) || (forum.archived && Some(id) == forum.thread),
                 "locked": forum.locked && Some(id) == forum.thread,
                 "auto_archive_duration": 1440,
                 "archive_timestamp": null,
@@ -335,7 +337,11 @@ mod forum {
         }
     }
 
-    async fn send(State(mock): State<Mock>, Json(body): Json<Value>) -> Json<Value> {
+    async fn send(
+        State(mock): State<Mock>,
+        Path(target): Path<u64>,
+        Json(body): Json<Value>,
+    ) -> Json<Value> {
         let mut forum = mock.lock().unwrap();
         let id = forum
             .messages
@@ -349,6 +355,7 @@ mod forum {
             forum.references.push((id, reference.to_string()));
         }
         forum.last_send = body;
+        forum.last_send_target = Some(target);
         let sent = message_json(id, discord_mock::BOT_ID, &content);
         forum.messages.push((id, discord_mock::BOT_ID, content));
         Json(sent)
@@ -433,6 +440,11 @@ mod forum {
         let mut forum = mock.lock().unwrap();
         if forum.refuse_moderation {
             return refused(StatusCode::FORBIDDEN);
+        }
+        if id == CHILD {
+            assert!(body.get("locked").is_none());
+            forum.child_archived = body["archived"].as_bool().unwrap();
+            return Json(channel_json(id, &forum)).into_response();
         }
         forum.archived = body["archived"].as_bool().unwrap();
         forum.locked = body["locked"].as_bool().unwrap_or(forum.locked);
@@ -634,7 +646,46 @@ mod forum {
             assert_eq!(moved.rows_affected(), 1);
         }
 
+        async fn age_selection(&self, id: Uuid) {
+            sqlx::query("UPDATE decision_input_events SET created_at=NOW()-INTERVAL '25 hours' WHERE request_id=$1 AND kind='selection'")
+                .bind(id).execute(&self.pool).await.unwrap();
+        }
+
+        async fn select_and_settle(&self, id: Uuid, to: AttemptState) {
+            use decisions::AttemptState::{MayHaveSent, Resolving, UnknownClosed};
+            let open = self.read(id).await;
+            let chosen = click(&open, OWNER, &open.button_handles[1], 800);
+            assert_eq!(
+                discussion::select(&chosen, &self.shared).await.unwrap(),
+                discussion::Selection::Recorded
+            );
+            let pending = store::pending(&self.pool, id).await.unwrap();
+            let [(event, _)] = pending.as_slice() else {
+                panic!("missing selection")
+            };
+            assert!(
+                decisions::reserve_first_attempt(&self.pool, *event, "ticket")
+                    .await
+                    .unwrap()
+            );
+            let from = if to == UnknownClosed {
+                assert!(decisions::begin_write(&self.pool, *event).await.unwrap());
+                MayHaveSent
+            } else {
+                Resolving
+            };
+            assert!(
+                decisions::advance(&self.pool, *event, (from, to), None, None)
+                    .await
+                    .unwrap()
+            );
+        }
+
         async fn drain(&self) -> Vec<(String, String)> {
+            self.deliver_with(&*self.registry).await
+        }
+
+        async fn deliver_with(&self, courier: &dyn DecisionRuntime) -> Vec<(String, String)> {
             let rows: Vec<(i64, String)> = sqlx::query_as(
                 "SELECT id, content FROM message_outbox WHERE source = 'decision_followup'
                AND status = 'pending' ORDER BY id",
@@ -644,7 +695,7 @@ mod forum {
             .unwrap();
             let mut sent = Vec::new();
             for (id, body) in rows {
-                sent.push(followup::send(&*self.registry, &self.pool, id, &body).await);
+                sent.push(followup::send(courier, &self.pool, id, &body).await);
                 sqlx::query("UPDATE message_outbox SET status = 'sent' WHERE id = $1")
                     .bind(id)
                     .execute(&self.pool)
@@ -1705,6 +1756,264 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_selection_whose_delivery_ended_still_takes_its_result_pg() {
+        for ended in [AttemptState::Failed, AttemptState::UnknownClosed] {
+            let rig = Rig::new().await;
+            let id = rig.ask().await;
+            rig.sweep().await;
+            rig.select_and_settle(id, ended).await;
+            assert!(
+                followup::result(&rig.pool, (id, CAPABILITY), "처리했습니다.")
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(rig.drain().await[0].0, "200 OK");
+            let closed = rig.read(id).await;
+            assert_eq!(closed.selected_option, Some(2));
+            assert_eq!(closed.conclusion.as_deref(), Some("처리했습니다."));
+            assert!(closed.closed_at.is_some());
+            rig.close().await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_overdue_selection_before_the_first_sweep_only_gets_its_result_pg() {
+        let rig = Rig::new().await;
+        let id = rig.ask().await;
+        worker::publish_now(&rig.pool, rig.registry.clone(), id)
+            .await
+            .unwrap();
+        rig.select_and_settle(id, AttemptState::Delivered).await;
+        rig.age_selection(id).await;
+        rig.sweep().await;
+        rig.sweep().await;
+        assert!(rig.drain().await.is_empty());
+        assert!(
+            followup::result(&rig.pool, (id, CAPABILITY), "이전 작업 완료")
+                .await
+                .unwrap()
+        );
+        assert_eq!(rig.drain().await[0].0, "200 OK");
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn confirmed_empty_selection_waits_for_resume_and_takes_a_result_pg() {
+        let rig = Rig::new().await;
+        let id = rig
+            .ask_with(json!({"multiple":true,"record_only":true,
+            "options":[{"label":"첫째"},{"label":"둘째"}]}))
+            .await;
+        rig.sweep().await;
+        let controls = rig.controls();
+        let none = controls.iter().find(|c| c["label"] == "모두 제외").unwrap();
+        let pressed = click(
+            &rig.read(id).await,
+            OWNER,
+            none["custom_id"].as_str().unwrap(),
+            800,
+        );
+        assert_eq!(
+            discussion::select(&pressed, &rig.shared).await.unwrap(),
+            discussion::Selection::Recorded
+        );
+        rig.age_selection(id).await;
+        rig.shared.restart.input_grants.set_stopped(true);
+        rig.sweep().await;
+        assert!(rig.drain().await.is_empty());
+        rig.shared.restart.input_grants.set_stopped(false);
+        rig.sweep().await;
+        assert_eq!(rig.drain().await[0].0, "200 OK");
+        assert!(
+            followup::result(&rig.pool, (id, CAPABILITY), "모두 제외했습니다.")
+                .await
+                .unwrap()
+        );
+        assert_eq!(rig.drain().await[0].0, "200 OK");
+        assert_eq!(rig.read(id).await.selected_options, Some(vec![]));
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn selected_decision_gets_one_overdue_notice_and_one_result_without_ping_pg() {
+        let rig = Rig::new().await;
+        use crate::db::dispatched_session_canonical_identity::{
+            CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
+        };
+        use crate::db::dispatched_sessions::HookSessionUpsert;
+        let thread = CHILD.to_string();
+        let params = HookSessionUpsert {
+            session_key: "asker-thread",
+            instance_id: None,
+            agent_id: Some("asker"),
+            provider: "claude",
+            status: "idle",
+            session_info: None,
+            model: None,
+            tokens: None,
+            cwd: None,
+            thread_channel_id: Some(&thread),
+            channel_id: Some(&thread),
+            claude_session_id: None,
+            raw_provider_session_id: None,
+            turn_start_nonce: None,
+            dispatched_origin: false,
+        };
+        let identity = CanonicalSessionIdentity {
+            kind: SessionIdentityKind::DiscordChannel,
+            discord_token_hash: &rig.shared.token_hash,
+            channel_id: &thread,
+        };
+        upsert_hook_session_with_identity_pg(&rig.pool, params, Some(identity))
+            .await
+            .unwrap();
+        let courier = Courier {
+            registry: rig.registry.clone(),
+            delivered: Mutex::default(),
+        };
+        let id = rig.ask().await;
+        rig.sweep().await;
+        rig.select_and_settle(id, AttemptState::Delivered).await;
+        rig.sweep().await;
+        assert!(rig.drain().await.is_empty());
+        assert!(!followup::remind_result(&rig.pool, id).await.unwrap());
+
+        rig.age_selection(id).await;
+        let request = rig.read(id).await;
+        let bot = request.provider_bot_id.as_deref().unwrap().parse().unwrap();
+        let app = request
+            .provider_application_id
+            .as_deref()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let due = store::live_requests(&rig.pool, bot, app).await.unwrap();
+        assert!(due.contains(&id));
+        rig.sweep().await;
+        rig.sweep().await;
+        let (outbox, body): (i64, String) = sqlx::query_as(
+            "SELECT id, content FROM message_outbox WHERE source='decision_followup' AND status='pending'"
+        ).fetch_one(&rig.pool).await.unwrap();
+        let refused = followup::send(&*rig.registry, &rig.pool, outbox, &body).await;
+        assert_eq!(refused.0, "409 Conflict", "{refused:?}");
+        rig.mock.lock().unwrap().child_archived = true;
+        let sent = rig.deliver_with(&courier).await;
+        assert!(!rig.mock.lock().unwrap().child_archived);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "200 OK");
+        {
+            let inputs = courier.delivered.lock().unwrap();
+            assert_eq!(inputs.len(), 1);
+            assert!(inputs[0].starts_with(&format!("{CHILD} ")));
+            assert!(inputs[0].contains(&format!("decision result {id}")));
+        }
+        let origin = serde_json::from_str::<Value>(&sent[0].1).unwrap()["turn_id"].clone();
+        let mut context = json!({"source": crate::services::routines::discord_port::RoutineTurnStartRequest::SOURCE,
+            "metadata":{"human_input":{"origin_id":origin}}});
+        let mailbox = rig.shared.mailbox(serenity::ChannelId::new(CHILD));
+        let root = discord::runtime_store::discord_pending_queue_root().unwrap();
+        let file = root.join("claude/decision").join(format!("{CHILD}.json"));
+        mailbox.v2_adopt(file, "decision".into()).await.unwrap();
+        let generation = discord::runtime_store::generation_path().unwrap();
+        std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+        std::fs::write(generation, "5").unwrap();
+        let prompt = courier.delivered.lock().unwrap()[0].clone();
+        let (original, ticket) = discord::queue_io::input_owner::start::original(
+            &mailbox,
+            ("notice", CHILD, &prompt),
+            &mut context,
+        )
+        .await
+        .unwrap();
+        mailbox
+            .v2_admit_ticket_with_context(original, ticket.as_str().to_owned(), context.clone())
+            .await
+            .unwrap();
+        let front = async || {
+            mailbox
+                .v2_request(|slot| Ok(slot.as_ref().and_then(|owner| owner.front())))
+                .await
+                .unwrap()
+        };
+        rig.sweep().await;
+        assert!(rig.drain().await.is_empty());
+        assert!(
+            followup::result(&rig.pool, (id, CAPABILITY), "끝냈어요.")
+                .await
+                .unwrap()
+        );
+        let stale = discord::decision_drain::hand_front(
+            Some(&rig.pool),
+            &mailbox,
+            Some(&context),
+            front().await.unwrap(),
+            |_| async { panic!("결과가 적힌 안내를 전달했습니다") },
+        )
+        .await;
+        assert!(stale.is_err() && front().await.is_none());
+        assert!(
+            !followup::result(&rig.pool, (id, CAPABILITY), "끝냈어요.")
+                .await
+                .unwrap()
+        );
+        assert!(!followup::remind_result(&rig.pool, id).await.unwrap());
+        assert_eq!(rig.drain().await[0].0, "200 OK");
+        rig.sweep().await;
+        let selected = rig.read(id).await;
+        assert_eq!(selected.selected_option, Some(2));
+        assert_eq!(selected.conclusion.as_deref(), Some("끝냈어요."));
+        assert!(selected.closed_at.is_some());
+        {
+            let forum = rig.mock.lock().unwrap();
+            assert_eq!(forum.last_send_target, Some(800));
+            assert!(
+                forum.last_send["content"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("이렇게 처리했어요: 끝냈어요.")
+            );
+            assert_eq!(forum.last_send["allowed_mentions"]["users"], json!([]));
+            assert!(forum.archived && forum.locked);
+        }
+        assert!(rig.drain().await.is_empty());
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_result_recorded_before_the_overdue_notice_suppresses_that_notice_pg() {
+        let rig = Rig::new().await;
+        let id = rig.ask().await;
+        rig.sweep().await;
+        rig.select_and_settle(id, AttemptState::Delivered).await;
+        rig.age_selection(id).await;
+        assert!(followup::remind_result(&rig.pool, id).await.unwrap());
+        assert!(
+            followup::result(&rig.pool, (id, CAPABILITY), "끝났어요.")
+                .await
+                .unwrap()
+        );
+        let sent = rig.drain().await;
+        assert_eq!(
+            sent.iter().filter(|(status, _)| status == "200 OK").count(),
+            1
+        );
+        let posts = rig.mock.lock().unwrap().messages.clone();
+        assert!(
+            !posts
+                .iter()
+                .any(|(_, _, text)| text.contains("처리 결과가 아직 없어요."))
+        );
+        assert_eq!(
+            posts
+                .iter()
+                .filter(|(_, _, text)| text.contains("이렇게 처리했어요: 끝났어요."))
+                .count(),
+            1
+        );
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn decision_opinion_settled_after_the_thread_closed_still_gets_its_notice_pg() {
         use AttemptState::{Delivered, MayHaveSent};
         let rig = Rig::new().await;
@@ -1823,6 +2132,34 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             assert_eq!((forum.archived, forum.locked), (true, true));
         }
         assert!(rig.drain().await.is_empty());
+        rig.age_selection(id).await;
+        rig.sweep().await;
+        rig.sweep().await;
+        let sent = rig.drain().await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "200 OK");
+        {
+            let forum = rig.mock.lock().unwrap();
+            assert_eq!(forum.last_send_target, Some(CHANNEL));
+            assert!(
+                forum.last_send["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&id.to_string())
+            );
+            assert_eq!(forum.last_send["allowed_mentions"]["users"], json!([]));
+        }
+        assert!(
+            followup::result(&rig.pool, (id, CAPABILITY), "기록을 마쳤어요.")
+                .await
+                .unwrap()
+        );
+        assert_eq!(rig.drain().await[0].0, "200 OK");
+        let finished = rig.read(id).await;
+        assert_eq!(finished.selected_option, Some(2));
+        assert_eq!(finished.opinions[0]["text"], "의견 하나");
+        assert_eq!(finished.conclusion.as_deref(), Some("기록을 마쳤어요."));
+        assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
         rig.close().await;
     }
 
@@ -1842,6 +2179,27 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
 
         fn command(&self) -> BoxFuture<'_, Result<Arc<serenity::Http>, discord::Error>> {
             self.registry.command()
+        }
+
+        fn notice_target(
+            &self,
+            http: Arc<serenity::Http>,
+        ) -> crate::services::routines::discord_port::RoutineInputTarget {
+            self.registry.notice_target(http)
+        }
+
+        fn remind(
+            &self,
+            request: crate::services::routines::discord_port::RoutineTurnStartRequest,
+        ) -> BoxFuture<'_, Result<String, super::super::runtime::Post>> {
+            Box::pin(async move {
+                request.admission.check().await?;
+                self.delivered
+                    .lock()
+                    .unwrap()
+                    .push(format!("{} {}", request.channel_id, request.prompt));
+                Ok(request.origin_id)
+            })
         }
 
         fn deliver<'a>(
