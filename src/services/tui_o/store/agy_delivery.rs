@@ -761,6 +761,19 @@ impl<'a> Journal<'a> {
         &self.state
     }
 
+    pub fn retained_post_source(&self, card: Option<usize>) -> bool {
+        matches!(&self.backing, Backing::Recorded { failed: false })
+            && match card {
+                None => self.state.sealed(),
+                Some(index) => self
+                    .state
+                    .live
+                    .as_ref()
+                    .and_then(|live| live.cards.get(index))
+                    .is_some_and(|card| card.pending.is_some()),
+            }
+    }
+
     pub fn lease(&self) -> TurnLease {
         self.state.lease()
     }

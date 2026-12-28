@@ -609,7 +609,11 @@ pub(super) async fn handle_text_message(
             return stopped;
         }
         let replay_io = GatewayPort::replay_io(http);
-        let running = match start.launch(prepared, wait_for_completion, (|scope| GatewayPort::for_recorded_turn(http, scope), replay_io.clone())).await {
+        let verified_alarm_input = verified_human_origin.then_some((channel_id.get(), user_msg_id.get()));
+        let gateway = |scope| async move {
+            GatewayPort::for_recorded_turn(http, scope).await.map(|port| port.with_verified_alarm_input(verified_alarm_input))
+        };
+        let running = match start.launch(prepared, wait_for_completion, (gateway, replay_io.clone())).await {
             Ok(running) => running,
             Err(refused) => {
                 let SetupRefused { turn, error, owner } = refused;
