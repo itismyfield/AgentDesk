@@ -2,6 +2,7 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedOwner, HostedState,
 };
+use crate::services::session_host::registry;
 use tokio::sync::watch;
 
 pub static CHOICE_WINDOWS: LazyLock<watch::Sender<HashMap<u64, Option<ChoiceWindow>>>> =
@@ -50,13 +51,12 @@ pub fn trust_window_text(owner: &HostedOwner, location: Option<&HostedLocation>)
                     &route.endpoint.session_name,
                 ))
             .then_some(())?;
-            if let Some(cmd) = crate::services::session_host::registry::attach_command(at) {
+            if let Some(cmd) = registry::attach_command(at) {
                 return Some(format!("같은 엔진 서버에 연결된 터미널에서 `{cmd}`로 열고"));
             }
             let engine = route.endpoint.host.label();
-            let ids = at
-                .pane_id
-                .splitn(2, '|')
+            let ids = registry::pane_ids(at)?
+                .into_iter()
                 .map(safe)
                 .collect::<Option<Vec<_>>>()?;
             Some(format!(

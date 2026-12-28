@@ -1,6 +1,19 @@
 use super::model::HostKind;
-use super::resolve::HostWitness;
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostWitness {
+    Known {
+        kind: HostKind,
+        target: Option<String>,
+    },
+    Unrecognized(String),
+    ReadFailed(String),
+    LegacyRow,
+    NoRow,
+    RowConflict(String),
+    Retired(Box<HostWitness>),
+}
 
 pub fn session_record_witness(lookup: &HostedLookup) -> HostWitness {
     match lookup {
@@ -8,9 +21,8 @@ pub fn session_record_witness(lookup: &HostedLookup) -> HostWitness {
             HostedRecord::Legacy => HostWitness::LegacyRow,
             HostedRecord::Known(record) => {
                 let at = record.location.as_ref();
-                let kind = match HostKind::from_persisted(record.persisted_host()) {
-                    Some(kind) => kind,
-                    None => return HostWitness::Unrecognized(format!("{at:?}")),
+                let Some(kind) = HostKind::from_persisted(record.persisted_host()) else {
+                    return HostWitness::Unrecognized(format!("{at:?}"));
                 };
                 let target = at.map(|at| at.pane_id.clone());
                 let hosted = HostWitness::Known { kind, target };
