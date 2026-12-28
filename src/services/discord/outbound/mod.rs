@@ -32,11 +32,13 @@ pub use crate::domain::outbound::policy::DISCORD_MESSAGE_HARD_LIMIT_CHARS as DIS
 pub use crate::domain::outbound::result::DeliveryResult;
 pub use message::DiscordOutboundMessage;
 pub use policy::DiscordOutboundPolicy;
-pub use transport::{
-    DiscordOutboundClient, HttpOutboundClient, OutboundDedupClaim, OutboundDedupReservation,
-    OutboundDeduper, outbound_fingerprint,
+pub(super) use transport::{
+    DiscordOutboundClient, SerenityOutboundClient, outbound_full_fingerprint, parse_message_id,
 };
-pub(super) use transport::{SerenityOutboundClient, outbound_full_fingerprint, parse_message_id};
+pub use transport::{
+    HttpOutboundClient, OutboundDedupClaim, OutboundDedupReservation, OutboundDeduper,
+    outbound_fingerprint,
+};
 
 pub fn shared_outbound_deduper() -> &'static OutboundDeduper {
     static DEDUPER: OnceLock<OutboundDeduper> = OnceLock::new();

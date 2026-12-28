@@ -13,7 +13,7 @@ use crate::services::discord::formatting::{
 
 const DISCORD_SAFE_LIMIT_CHARS: usize = 1900;
 
-pub async fn deliver_outbound<C: DiscordOutboundClient>(
+pub(in crate::services::discord) async fn deliver_outbound<C: DiscordOutboundClient>(
     client: &C,
     dedup: &OutboundDeduper,
     message: DiscordOutboundMessage,
@@ -204,9 +204,11 @@ fn truncate_with_marker(content: &str) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::outbound::intent::OutboundIntent;
+    use crate::domain::outbound::key::OutboundTargetKey;
     use crate::domain::outbound::port::DispatchMessagePostErrorKind;
     use crate::services::discord::outbound::message::{
-        DiscordOutboundMessage, OutboundReferenceContext, outbound_message_id,
+        DiscordOutboundMessage, outbound_message_id,
     };
     use crate::services::discord::outbound::policy::DiscordOutboundPolicy;
     use poise::serenity_prelude::ChannelId;
@@ -492,18 +494,20 @@ mod tests {
         let client = MockClient::default();
         let dedup = OutboundDeduper::new();
         let make = || {
-            DiscordOutboundMessage::new(
-                "intake-reaction-control:123:456",
-                "intake-reaction-control:123:456:already_stopping",
-                "Already stopping...",
-                ChannelId::new(123),
-                DiscordOutboundPolicy::preserve_inline_content(),
-            )
-            .with_reference(OutboundReferenceContext::reply_to(
-                ChannelId::new(123),
-                poise::serenity_prelude::MessageId::new(456),
-            ))
-            .with_create_nonce("stable-lifecycle-nonce")
+            DiscordOutboundMessage::from(OutboundIntent {
+                reference: Some((
+                    outbound_channel_id(ChannelId::new(123)),
+                    outbound_message_id(MessageId::new(456)),
+                )),
+                nonce: Some("stable-lifecycle-nonce".into()),
+                ..OutboundIntent::new(
+                    "intake-reaction-control:123:456",
+                    "intake-reaction-control:123:456:already_stopping",
+                    "Already stopping...",
+                    OutboundTargetKey::channel(123),
+                    DiscordOutboundPolicy::preserve_inline_content(),
+                )
+            })
         };
 
         let first = deliver_outbound(&client, &dedup, make()).await;

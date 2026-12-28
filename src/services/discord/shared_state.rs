@@ -94,6 +94,11 @@ impl RuntimeHttpCache {
         }
         None
     }
+
+    pub fn owner_bot(&self) -> Result<Arc<serenity::http::Http>, String> {
+        self.bot()
+            .ok_or_else(|| "channel owner Discord REST credentials unavailable".to_string())
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

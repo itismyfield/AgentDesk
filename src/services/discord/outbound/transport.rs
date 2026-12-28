@@ -20,16 +20,18 @@ use crate::services::discord::http::classify_discord_post_error;
 use crate::services::discord::id_bridge::{channel_from_raw, message_from_raw};
 use crate::services::message_outbox::OutboxAttachment;
 
+fn refused(detail: String) -> DispatchMessagePostError {
+    DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, detail).with_unsent(true)
+}
+
 fn unsupported(what: String) -> DispatchMessagePostError {
-    DispatchMessagePostError::new(
-        DispatchMessagePostErrorKind::Other,
-        format!("outbound client does not support {what}"),
-    )
-    .with_unsent(true)
+    refused(format!("outbound client does not support {what}"))
 }
 
 #[allow(async_fn_in_trait)]
-pub trait DiscordOutboundClient: Send + Sync {
+pub(in crate::services::discord) trait DiscordOutboundClient:
+    Send + Sync
+{
     async fn post_message(
         &self,
         target_channel: &str,
@@ -111,15 +113,10 @@ pub trait DiscordOutboundClient: Send + Sync {
 pub(in crate::services::discord) fn parse_channel_id(
     raw: &str,
 ) -> Result<ChannelId, DispatchMessagePostError> {
-    let key = raw.parse::<u64>().map_err(|error| {
-        DispatchMessagePostError::new(
-            DispatchMessagePostErrorKind::Other,
-            format!("invalid Discord channel id {raw}: {error}"),
-        )
-    })?;
-    channel_from_raw(key).map_err(|error| {
-        DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error.to_string())
-    })
+    let key = raw
+        .parse::<u64>()
+        .map_err(|error| refused(format!("invalid Discord channel id {raw}: {error}")))?;
+    channel_from_raw(key).map_err(|error| refused(error.to_string()))
 }
 
 pub(in crate::services::discord) struct SerenityOutboundClient {
@@ -226,9 +223,7 @@ impl DiscordOutboundClient for SerenityOutboundClient {
         content: &str,
     ) -> Result<String, DispatchMessagePostError> {
         let channel_id = parse_channel_id(target_channel)?;
-        let message_id = parse_message_id(message_id).map_err(|error| {
-            DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error)
-        })?;
+        let message_id = parse_message_id(message_id).map_err(refused)?;
         crate::services::discord::rate_limit_wait(&self.shared, channel_id).await;
         let edit = serenity::EditMessage::new()
             .suppress_embeds(true)
@@ -256,9 +251,7 @@ fn parse_reference(
     raw_message: &str,
 ) -> Result<(ChannelId, MessageId), DispatchMessagePostError> {
     let channel = parse_channel_id(raw_channel)?;
-    let message = message_from_raw(raw_message).map_err(|error| {
-        DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error.to_string())
-    })?;
+    let message = message_from_raw(raw_message).map_err(|error| refused(error.to_string()))?;
     Ok((channel, message))
 }
 

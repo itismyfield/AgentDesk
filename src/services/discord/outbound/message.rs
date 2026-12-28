@@ -92,11 +92,6 @@ impl DiscordOutboundMessage {
         self
     }
 
-    pub(crate) fn with_reference(mut self, reference: OutboundReferenceContext) -> Self {
-        self.reference = Some(reference);
-        self
-    }
-
     pub(crate) fn with_summary(mut self, summary: impl Into<String>) -> Self {
         self.summary = Some(summary.into());
         self
@@ -118,16 +113,15 @@ mod tests {
     fn sdk_target_and_reference_wire_stays_snowflake_strings() {
         for raw in [1, 42, u64::MAX] {
             let target = OutboundTargetKey::channel(raw);
-            let intent = OutboundIntent::new(
+            let mut intent = OutboundIntent::new(
                 "correlation",
                 "event",
                 "body",
                 target,
                 DiscordOutboundPolicy::review_notification(),
             );
-            let message = DiscordOutboundMessage::from(intent).with_reference(
-                OutboundReferenceContext::reply_to(ChannelId::new(raw), MessageId::new(raw)),
-            );
+            intent.reference = Some((OutboundChannelId::new(raw), OutboundMessageId::new(raw)));
+            let message = DiscordOutboundMessage::from(intent);
             let key = serde_json::to_value(message.dedup_key()).unwrap();
             assert_eq!(message.target.get(), raw);
             assert_eq!(

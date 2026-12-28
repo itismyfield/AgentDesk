@@ -239,8 +239,7 @@ pub(crate) async fn resolve_intake_worker_runtime(
 ) -> Result<IntakeWorkerRuntime<SharedData>, String> {
     let registry = super::registry_for(claimant)
         .ok_or_else(|| "runner runtime registry unavailable".to_string())?;
-    let (_, shared) =
-        resolve_direct_channel_runtime(&registry, channel_id, &claimant.provider).await?;
+    let shared = resolve_direct_channel_shared(&registry, channel_id, &claimant.provider).await?;
     let token = shared
         .http
         .cached_bot_token

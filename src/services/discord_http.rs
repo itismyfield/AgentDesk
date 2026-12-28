@@ -191,6 +191,7 @@ impl HttpOutbound {
                 DispatchMessagePostErrorKind::Other,
                 "discord http outbound not installed".to_string(),
             )
+            .with_unsent(true)
         })?;
         (port.edit)(self, channel_id, message_id, content).await
     }
