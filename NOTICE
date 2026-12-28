@@ -10,12 +10,6 @@ This product includes software derived from the following projects:
   relay for Claude Code sessions. Discord support, session management,
   tmux lifecycle, and turn bridge were independently developed.
 
-- claw-empire (https://github.com/GreenSheep01201/claw-empire)
-  Copyright (c) GreenSheep01201
-  Licensed under the Apache License 2.0
-  Agent avatar sprite images used in the dashboard were sourced from
-  claw-empire and adapted for use in AgentDesk.
-
 - VerbalCoding (https://github.com/ca1773130n/VerbalCoding)
   Licensed under the MIT License
   Algorithms and parameter values referenced from VerbalCoding, MIT,
@@ -24,16 +18,18 @@ This product includes software derived from the following projects:
 - affectUI (https://github.com/flohoeller/affectui)
   Copyright (c) 2026 Florian Höller (adfects)
   Licensed under the MIT License
-  (see dashboard/src/kit/free/LICENSE.affectui)
+  (see dashboard/src/kit/free/LICENSE.affectui and THIRD_PARTY_NOTICES)
   Dashboard base controls in dashboard/src/kit/free/ are vendored from
-  agentdesk-ui-kit, adapted from affectUI at commit
-  f83f008bd855433e02caf584853dcd551e0d2ec6. Each file keeps its
-  attribution header and change summary.
+  agentdesk-ui-kit, adapted from affectUI at commits
+  f83f008bd855433e02caf584853dcd551e0d2ec6 (button, segmented control) and
+  e610c3ba35636bd05aaaec67795086de93d4c0e9 (all other files), with dialog and
+  select updated to c280188a1bd2a30bb2d5cdb1c4429eb5fb1cb6e8. Each file keeps
+  its attribution header.
 
 - Gr8r Studio (https://github.com/gr8rstudio/gr8r-studio)
   Copyright (c) 2026 Gr8r Studio
   Licensed under the MIT License
-  (see dashboard/src/styles/LICENSE.gr8r-studio)
+  (see dashboard/src/styles/LICENSE.gr8r-studio and THIRD_PARTY_NOTICES)
   Dashboard color, line, radius, and spacing values and the layout of the
   sidebar, board, calendar, and timeline are adapted from Gr8r Studio at
   commit b432d9e. Its name and logo are not used.
@@ -46,3 +42,4 @@ This product includes software derived from the following projects:
   models in dashboard/src/lib/agentObservability.ts are adapted from
   Agent Observatory (MIT) and paseo-cache-clock (Copyright (c) 2026
   Xiaohang Yu, MIT).
+  (see THIRD_PARTY_NOTICES)

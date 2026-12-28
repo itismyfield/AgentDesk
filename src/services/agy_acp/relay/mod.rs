@@ -733,6 +733,14 @@ async fn record_exit(shared: &Shared, (status, gone): (ExitStatus, bool)) -> io:
     if !gone {
         return Err(invalid("relay process group outlived its kill"));
     }
+    #[cfg(unix)]
+    {
+        use crate::services::process::tree::end_orphaned_tools;
+        let spoken = |s: &mut State| Ok((s.idle.dialect(), s.header.destination));
+        if let (super::dialect::Dialect::Claude, channel) = shared.with(spoken).await? {
+            tokio::task::spawn_blocking(move || end_orphaned_tools(channel)).await??;
+        }
+    }
     shared.append(Record::Seal).await.map(drop)
 }
 

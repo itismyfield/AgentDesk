@@ -53,7 +53,7 @@ function Gates({ s, options, patch }: { s: Stage; options: PipelineOptions; patc
     </div>)}
     {s.judges && measures.length > 0 && <Button variant="secondary" size="sm"
       onClick={() => patch({ pass: [...gates, gate(measures[0].value)] })}>합격 조건 추가</Button>}
-    {s.skip_if != null && <span>서버가 심사 생략을 허용하면 이 단계를 건너뛰어요.</span>}
+    {s.skip_if != null && <span>서버가 리뷰 생략을 허용하면 이 단계를 건너뛰어요.</span>}
   </div>;
 }
 

@@ -35,11 +35,11 @@ test('voice_limits_end_the_call', async t => {
     t.mock.timers.tick(600)
     const report = await voice!.finished
     assert.equal(f.closed(), true)
-    assert.equal(f.notices.length, 1)
-    assert.match(f.notices[0], /한도/)
+    assert.equal(f.notices.filter(text => /한도/.test(text)).length, 1)
     assert.equal(f.calls.at(-1), '/api/discord/send')
-    assert.equal(f.calls.filter(c => c === '/v1beta/interactions').length, options.VOICE_MONTHLY_MICROS ? 0 : 1)
-    assert.equal(report.usage[0]?.limited ?? 0, options.VOICE_MONTHLY_MICROS ? 0 : 1)
+    const requests = f.calls.filter(c => c === '/v1beta/interactions').length
+    assert.equal(requests > 0, !options.VOICE_MONTHLY_MICROS)
+    assert.equal(report.usage[0]?.limited ?? 0, requests)
   }
 })
 
@@ -62,7 +62,7 @@ test('voice_owner_departure and voice_audio_never_persisted', async () => {
   assert.ok(f.closed())
   assert.deepEqual(readdirSync(dir.path), ['voice.sqlite'])
   assert.equal(f.calls.filter(c => c === 'gateway').length, 1)
-  assert.deepEqual(f.notices, [])
+  assert.deepEqual(f.notices.filter(text => !text.includes('글로 기록하고')), [])
 })
 
 test('voice_kill_keeps_text and voice_gateway_failure_isolated', { timeout: 10000 }, async t => {

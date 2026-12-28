@@ -1,3 +1,4 @@
+// Copyright (c) 2026 itismyfield. Clean-room implementation written from public preview specs (itismyfield/agentdesk-ui-kit@11fee972e6); holds no affectUI Pro source.
 import { useId, useState, type CSSProperties } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 
