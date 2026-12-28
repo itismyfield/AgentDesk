@@ -88,7 +88,7 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
                 && VerifiedSurface::checked_parent(&info).is_some_and(|id| parents.contains(&id))
                 && !has_foreign_owner(foreign_channels, id_bridge::channel_id(thread.id))
                 && match kind {
-                    Some(_) => cutover::record_thread_child(&info, false),
+                    Some(_) => cutover::record_thread_child(&info),
                     None => boot.record_agy_thread(&info),
                 }
             {

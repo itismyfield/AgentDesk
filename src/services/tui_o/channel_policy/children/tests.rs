@@ -91,7 +91,8 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
     ));
     let undecided = boot.child(47).unwrap().unwrap().candidate;
     assert_eq!(legacy_owns(47, ClaudeTui), Err(IdentityError::ChildHeld));
-    assert_eq!(undecided.peek(), Adoption::Pending);
+    assert_eq!(undecided.peek(), Adoption::Deferred);
+    assert!(undecided.late_adopt_origin());
     let late = boot.child(48).unwrap().unwrap().candidate;
     assert!(matches!(
         legacy_owns(48, ClaudeTui),
@@ -119,7 +120,7 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
     assert!(!crate::services::tui_o::alarm::health_reasons().contains(&halted));
     foreign.install_execution(child, None);
     assert!(crate::services::tui_o::alarm::health_reasons().contains(&halted));
-    assert!(foreign.resolve_child(45, 42, Some(thread(45, 42)), true));
+    assert!(foreign.resolve_child(45, 42, Some(thread(45, 42))));
     let forced = test_override::force_boot(foreign.clone());
     for id in [child, 45] {
         assert_eq!(foreign.writer_policy_channel(id), 42);
@@ -451,7 +452,7 @@ fn provider_switch_isolates_only_conflicting_writer_store() {
         assert!(claude.agy_target(channel).is_none());
         activate(&claude, channel);
         let child = channel + 100;
-        assert!(claude.resolve_child(child, channel, Some(thread(child, channel)), true));
+        assert!(claude.resolve_child(child, channel, Some(thread(child, channel))));
         activate(&claude, child);
         let pane_files = [dir.join(INIT_FILE), dir.join(LEDGER_FILE)];
         let pane_bytes = read_bytes(&pane_files);
