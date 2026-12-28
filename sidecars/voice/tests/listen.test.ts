@@ -13,16 +13,16 @@ async function room(t: TestContext, overrides: {
   playing?: () => string
 } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
-  const local: string[] = [], external: string[] = [], output: string[] = []
+  const local: string[] = [], external: string[] = [], output: string[] = [], acceptedAt: number[] = [], settledAt: number[] = []
   const receive = listen('owner', {
     playing: overrides.playing ?? (() => ''),
-    speech() {},
+    speech() { return () => { settledAt.push(Date.now()) } },
     record: turn => local.push(turn.userId + '/' + turn.text),
     classify(text) {
       external.push(text)
       return overrides.classify?.(text) ?? Promise.resolve('작업')
     },
-    accept: (turn, intent) => output.push(turn.text + '/' + intent),
+    accept(turn, intent, settle) { acceptedAt.push(Date.now()); output.push(turn.text + '/' + intent); settle() },
     failed: () => output.push('사용 불가'),
   }, () => ({
     detect: overrides.detect ?? (async pcm => pcm.length ? [[Number(pcm.some(Boolean)), pcm]] : []),
@@ -32,7 +32,7 @@ async function room(t: TestContext, overrides: {
   }))
   await receive({ type: 'joined', generation: 1 })
   return {
-    local, external, output, receive,
+    local, external, output, receive, acceptedAt, settledAt,
     async say(userId = 'owner', pcm16 = Buffer.alloc(640, 12)) {
       await receive({ type: 'frame', generation: 1, userId, pcm16 })
       await receive({ type: 'speechEnd', generation: 1, userId })
@@ -52,6 +52,71 @@ test('voice_model_readiness', async t => {
       assert.deepEqual(f.external, [])
     })
   }
+})
+
+test('voice_early_silence_starts_one_speculation_but_commits_only_the_final_speech', async t => {
+  const later = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
+  const discarded = Promise.withResolvers<string>()
+  const frame = { type: 'frame', generation: 1, userId: 'owner', pcm16: Buffer.alloc(640, 12) } as const
+  let fragment = false, playing = '', holdDetection: Promise<void> | undefined
+  const f = await room(t, {
+    playing: () => playing,
+    async detect(pcm) {
+      if (pcm.some(Boolean)) await holdDetection
+      return pcm.length ? [[Number(pcm.some(Boolean)), pcm]] : []
+    },
+    async transcribe(pcm) {
+      if (!pcm.some(Boolean)) return draft('')
+      await later(310)
+      return draft(fragment && pcm.length === 640 ? '일부분' : '전체 요청')
+    },
+    async classify(text) {
+      if (text === '일부분') return discarded.promise
+      await later(350)
+      return '상태'
+    },
+  })
+  const step = async (ms: number) => { t.mock.timers.tick(ms); await setImmediate() }
+  const start = Date.now()
+  await f.receive(frame)
+  await step(300); await step(310); await step(350)
+  const before = [f.local.length, f.output.length, f.settledAt.length, f.external.length]
+  await step(40); await step(310); await step(350)
+  assert.deepEqual({ before, accepted: f.acceptedAt.map(at => at - start) }, { before: [0, 0, 0, 1], accepted: [1000] })
+  assert.deepEqual([f.local, f.output, f.external], [['owner/전체 요청'], ['전체 요청/상태'], ['전체 요청']])
+
+  fragment = true
+  await f.receive(frame)
+  await step(300); await step(310)
+  assert.deepEqual(f.external, ['전체 요청', '일부분'])
+  const next = Date.now()
+  await f.receive(frame)
+  await step(300); await step(310); await step(350); await step(40)
+  assert.deepEqual(f.acceptedAt.slice(1).map(at => at - next), [1000])
+  discarded.reject(new Error('discarded'))
+  await setImmediate()
+  assert.deepEqual([f.local, f.output, f.external, f.settledAt.length],
+    [['owner/전체 요청', 'owner/전체 요청'], ['전체 요청/상태', '전체 요청/상태'], ['전체 요청', '일부분', '전체 요청'], 2])
+
+  fragment = false
+  await f.receive(frame)
+  await step(300); await step(310); await step(350)
+  playing = '전체 요청'
+  await step(40)
+  assert.deepEqual([f.local.length, f.output.length, f.external.length, f.settledAt.length], [2, 2, 4, 3])
+
+  playing = ''
+  await f.receive(frame)
+  await step(300); await step(310); await step(350); await step(30)
+  const delayed = Promise.withResolvers<void>()
+  holdDetection = delayed.promise
+  const late = f.receive(frame)
+  await step(10)
+  assert.deepEqual([f.local.length, f.output.length, f.settledAt.length], [2, 2, 3])
+  delayed.resolve()
+  await late
+  await step(290); await step(310); await step(350); await step(40)
+  assert.deepEqual([f.local.length, f.output.length, f.external.length, f.settledAt.length], [3, 3, 6, 4])
 })
 
 test('voice_speculation_discarded', async t => {
@@ -120,7 +185,8 @@ test('voice_pause_under_one_second_keeps_the_sentence_together', async t => {
   await f.receive({ type: 'frame', generation: 1, userId: 'owner', pcm16: Buffer.alloc(640, 12) })
   t.mock.timers.tick(999)
   await setImmediate()
-  assert.deepEqual(f.external, [])
+  assert.deepEqual(f.external, ['일부분'])
+  assert.deepEqual([f.local, f.output, f.settledAt], [[], [], []])
   await f.say()
   assert.deepEqual(f.output, ['작업 42 확인/작업'])
 })
