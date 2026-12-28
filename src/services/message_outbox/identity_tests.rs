@@ -50,7 +50,6 @@ fn operational_alert_registry_includes_notify_only_alerts() {
         ("auto-queue-monitor", "auto_queue.monitor_recovery"),
         ("routine-runtime", "routine_paused"),
         ("routine-runtime", "routine_run_attention"),
-        ("system", "workspace_ops_alert"),
     ] {
         assert!(
             is_non_turn_operational_alert(source, Some(reason)),

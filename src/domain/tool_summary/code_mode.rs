@@ -23,10 +23,7 @@ pub(super) fn summary(source: &str, cwd: Option<&str>) -> Option<String> {
             .filter(|_| !tokens.is_empty())
             .or_else(|| literal_executable(&tokens));
     };
-    let mut out = match preferred.as_ref().or(detail.as_ref()) {
-        Some(detail) => format!("{label} · {detail}"),
-        None => label.clone(),
-    };
+    let mut out = first_call(label, preferred.as_deref().or(detail.as_deref()));
     for (label, _) in calls.iter().skip(1).take(2) {
         out.push_str(&format!(" · {label}"));
     }
@@ -34,6 +31,23 @@ pub(super) fn summary(source: &str, cwd: Option<&str>) -> Option<String> {
         out.push_str(&format!(" · +{}", calls.len() - 3));
     }
     Some(out)
+}
+
+fn first_call(label: &str, detail: Option<&str>) -> String {
+    detail.map_or_else(|| label.to_owned(), |text| format!("{label} · {text}"))
+}
+
+pub(crate) fn is_script_command(id: &str) -> bool {
+    id.starts_with("exec-")
+}
+
+pub(super) fn command(raw: &str, cwd: Option<&str>) -> String {
+    static SHELL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:[\w./-]*/)?(?:sh|bash|zsh|dash) -l?c ([\w./-]+)$")
+            .expect("single command in a shell")
+    });
+    let command = SHELL.replace(raw, "$1");
+    first_call("Bash", shell_text(&command, cwd).as_deref())
 }
 
 fn calls(tokens: &[Token]) -> impl Iterator<Item = (&str, Value)> {

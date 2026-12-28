@@ -105,17 +105,17 @@ impl DiscordHealthSnapshot {
         recipient: u64,
         reasons: Vec<String>,
     ) -> adk_runtime::services::observability::ops_alerts::Sample {
-        use crate::services::channel_roles::config_projection::{
-            channel_name, find_channel_binding, known_thread_parent,
-        };
+        use crate::services::channel_roles::config_projection::channel_name;
+        use adk_runtime::services::observability::ops_alerts::is_test_channel;
         let mut sample = adk_runtime::services::observability::ops_alerts::Sample {
             reasons,
+            uptime_secs: self.uptime_secs,
             complete: !self.providers.is_empty() && self.mailbox_observation_failures.is_empty(),
             ..Default::default()
         };
         for mailbox in self.mailboxes {
             let id = mailbox.channel_id;
-            if id == 0 || id == recipient {
+            if id == 0 {
                 continue;
             }
             let stalled = mailbox.agent_turn_status == "idle" && mailbox.queue_depth > 0
@@ -127,25 +127,17 @@ impl DiscordHealthSnapshot {
                         | "unpaired_active_token"
                         | "queue_blocked"
                 );
-            if !stalled {
+            if id == recipient {
+                sample.recipient_busy |= stalled
+                    || mailbox.has_cancel_token
+                    || mailbox.recovery_started
+                    || mailbox.queue_holds_input == Some(true);
                 continue;
             }
-            let channel = ChannelId::new(id);
-            let name = channel_name(id);
-            let binding = find_channel_binding(config, channel, name.as_deref()).or_else(|| {
-                let parent = known_thread_parent(channel)?;
-                find_channel_binding(
-                    config,
-                    ChannelId::new(parent),
-                    channel_name(parent).as_deref(),
-                )
-            });
-            if binding.is_some_and(|(agent, _, _)| {
-                agent.id.ends_with("-e2e") || agent.name.ends_with("-e2e")
-            }) {
+            if !stalled || is_test_channel(config, ChannelId::new(id)) == Ok(true) {
                 continue;
             }
-            let label = name.unwrap_or_else(|| format!("<#{id}>"));
+            let label = channel_name(id).unwrap_or_else(|| format!("<#{id}>"));
             sample
                 .blocked
                 .insert((mailbox.provider, id.to_string()), label);
@@ -183,6 +175,27 @@ fn authoritative_tmux_session(
 }
 
 impl HealthRegistry {
+    pub(crate) async fn resolve_ops_channels(
+        &self,
+        channels: std::collections::BTreeSet<ChannelId>,
+    ) {
+        let runtimes = self.provider_runtimes().await;
+        for channel in channels {
+            for shared in &runtimes {
+                if shared.http.cached_serenity_ctx.get().is_some()
+                    && let Ok(Some(info)) =
+                        (shared.runtime_ports.channel)(&shared.http, channel).await
+                    && info.id == channel
+                {
+                    crate::services::channel_roles::config_projection::remember_channel_identity(
+                        &info,
+                    );
+                    break;
+                }
+            }
+        }
+    }
+
     pub async fn snapshot_watcher_state(&self, channel_id: u64) -> Option<WatcherStateSnapshot> {
         self.snapshot_watcher_state_filtered(channel_id, None).await
     }

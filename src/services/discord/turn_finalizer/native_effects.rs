@@ -239,6 +239,21 @@ pub async fn pin_classifier_view(
     Ok(())
 }
 
+pub(super) fn ops_episode(
+    episode: Option<&crate::domain::human_input::native_source::Episode>,
+) -> bool {
+    episode
+        .and_then(|episode| episode.extra.get("execution"))
+        .as_ref()
+        .and_then(|value| value["input_origin_ids"].as_array())
+        .is_some_and(|ids| {
+            ids.len() == 1
+                && ids[0]
+                    .as_str()
+                    .is_some_and(crate::domain::agent_handoff::is_ops_origin)
+        })
+}
+
 fn terminal_outcome(disposition: Disposition) -> TerminalOutcome {
     match disposition {
         Disposition::Executed | Disposition::ClosedEpisode => TerminalOutcome::Completed,
@@ -447,7 +462,9 @@ impl<'a> NativeEffectPorts<'a> {
         match claim.step() {
             Step::QueueEligible | Step::ObserveAck => Ok(Confirm::Done),
             Step::WithdrawalNotice => {
-                self.withdrawal(claim).await?;
+                if original.1.len() != 1 || !ops_episode(claim.episode()) {
+                    self.withdrawal(claim).await?;
+                }
                 Ok(Confirm::Done)
             }
             Step::CloseRefusal => {

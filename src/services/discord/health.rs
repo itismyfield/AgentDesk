@@ -4,7 +4,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
-use std::time::Instant;
+use tokio::time::Instant;
 
 use crate::domain::ids::ChannelId;
 #[cfg(any(test, feature = "test-support"))]
