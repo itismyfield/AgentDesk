@@ -47,7 +47,7 @@ macro_rules! listed {
                      GREATEST(i.stage_entered_at, a.created_at,
                          CASE WHEN i.status IN ('running','needs_decision') AND i.board_stage <> run.stage_id
                               THEN run.since END) AS since,
-                     run.phases AS active, c.stage AS pending_stage,
+                     run.phases AS active, run.choice_url, c.stage AS pending_stage,
                      CASE
                          WHEN i.status IN ('draft','done','cancelled','failed') THEN i.status
                          WHEN a.request_id IS NOT NULL THEN 'approval'
@@ -99,7 +99,7 @@ macro_rules! listed {
                        AND r.revoked_at IS NULL
                      ORDER BY r.settled_at DESC LIMIT 1) f ON true
                  LEFT JOIN LATERAL (
-                     SELECT r.stage_id, r.executor->>'tool' AS tool, y.why, q.prompt, r.evidence->>'error' AS repo_error,
+                     SELECT r.stage_id, r.executor->>'tool' AS tool, y.why, q.prompt, q.choice_url, r.evidence->>'error' AS repo_error,
                          max(COALESCE(r.started_at, r.reserved_at))
                              FILTER (WHERE y.why IS DISTINCT FROM 'seat') OVER () AS since,
                          jsonb_agg(jsonb_build_object(
@@ -121,7 +121,10 @@ macro_rules! listed {
                              ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS phases
                      FROM stage_runs r
                      LEFT JOIN LATERAL (
-                         SELECT card->'prompt'->>'waiting' AS prompt
+                         SELECT card->'prompt'->>'waiting' AS prompt,
+                             CASE WHEN card->>'guild' ~ '^[1-9][0-9]*$' AND card->>'channel' ~ '^[1-9][0-9]*$'
+                                  THEN 'https://discord.com/channels/' || (card->>'guild') || '/' ||
+                                       (card->>'channel') || '/' || (card->>'message') END AS choice_url
                          FROM (", $crate::db::projects::phases::open_choice!(), ") choice) q ON true
                      CROSS JOIN LATERAL (SELECT r.stage_id IN ('review','design_review') AS is_review) stage
                      CROSS JOIN LATERAL (SELECT CASE

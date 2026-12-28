@@ -546,8 +546,16 @@ async fn post(
             return Err(Post::NotSent("decision input stopped".into()));
         }
         let id = request.request_id;
+        let read = |id| (shared.runtime_ports.channel)(&shared.http, discord::ChannelId::new(id));
         let notice = route
-            .notice(pool, &shared, current.guild_id.get(), id, body)
+            .notice(
+                pool,
+                read,
+                &shared.token_hash,
+                current.guild_id.get(),
+                id,
+                body,
+            )
             .await?;
         let mut reservation = pool.begin().await?;
         if !discussion::lock_result_due(&mut reservation, id).await? {

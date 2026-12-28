@@ -138,6 +138,14 @@ pub(crate) fn format_status(reply: &Value) -> Result<String, String> {
             .filter(|c| !c.is_control())
             .collect::<String>()
     };
+    let brief = |value: &Value| {
+        let mut text = clean(value);
+        if let Some((end, _)) = text.char_indices().nth(60) {
+            text.truncate(end);
+            text.push('…');
+        }
+        text
+    };
     let items = reply["items"]
         .as_array()
         .ok_or("project status: invalid response")?;
@@ -153,12 +161,12 @@ pub(crate) fn format_status(reply: &Value) -> Result<String, String> {
         lines.push(format!(
             "{} {} | {} ({}) | {}h {:02}m | {} | {}",
             clean(&item["id"]),
-            clean(&item["title"]),
+            brief(&item["title"]),
             clean(&item["stage"]),
             clean(&item["status"]),
             seconds / 3600,
             seconds / 60 % 60,
-            clean(&item["blocked_reason"]),
+            brief(&item["blocked_reason"]),
             clean(&item["decision_url"])
         ));
     }

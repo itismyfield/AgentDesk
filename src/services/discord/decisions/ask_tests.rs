@@ -640,6 +640,30 @@ mod forum {
             assert_eq!(moved.rows_affected(), 1);
         }
 
+        async fn select_and_deliver(&self, id: Uuid) {
+            use decisions::AttemptState::{Delivered, Resolving};
+            let open = self.read(id).await;
+            let chosen = click(&open, OWNER, &open.button_handles[1], 800);
+            assert_eq!(
+                discussion::select(&chosen, &self.shared).await.unwrap(),
+                discussion::Selection::Recorded
+            );
+            let pending = store::pending(&self.pool, id).await.unwrap();
+            let [(event, _)] = pending.as_slice() else {
+                panic!("missing selection")
+            };
+            assert!(
+                decisions::reserve_first_attempt(&self.pool, *event, "ticket")
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                decisions::advance(&self.pool, *event, (Resolving, Delivered), None, None)
+                    .await
+                    .unwrap()
+            );
+        }
+
         async fn drain(&self) -> Vec<(String, String)> {
             self.deliver_with(&*self.registry).await
         }
@@ -1753,9 +1777,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         };
         let id = rig.ask().await;
         rig.sweep().await;
-        rig.says(OWNER, "2");
-        rig.sweep().await;
-        rig.settle_as(id, "selection", "delivered").await;
+        rig.select_and_deliver(id).await;
         rig.sweep().await;
         assert!(rig.drain().await.is_empty());
         assert!(!followup::remind_result(&rig.pool, id).await.unwrap());
@@ -1829,9 +1851,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let rig = Rig::new().await;
         let id = rig.ask().await;
         rig.sweep().await;
-        rig.says(OWNER, "2");
-        rig.sweep().await;
-        rig.settle_as(id, "selection", "delivered").await;
+        rig.select_and_deliver(id).await;
         sqlx::query("UPDATE decision_input_events SET created_at=NOW()-INTERVAL '25 hours' WHERE request_id=$1")
             .bind(id).execute(&rig.pool).await.unwrap();
         assert!(followup::remind_result(&rig.pool, id).await.unwrap());

@@ -427,7 +427,9 @@ pub async fn status(conn: &mut PgConnection, name: &str) -> ProjectResult<Value>
             'stage_entered_at', i.since,
             'elapsed_seconds', GREATEST(0, floor(EXTRACT(EPOCH FROM (NOW() - i.since)))::BIGINT),
             'blocked_reason', COALESCE(i.waiting->>'text', i.pending->>'text'),
-            'decision_request_id', decision.request_id, 'decision_url', decision.url)
+            'decision_request_id', decision.request_id, 'decision_url', CASE
+                WHEN i.pending->>'reason'='user_reply' AND decision.request_id IS NULL THEN i.choice_url
+                ELSE decision.url END)
          FROM listed i LEFT JOIN LATERAL (
              SELECT d.request_id, CASE WHEN f.guild_id ~ '^[0-9]+$'
                 AND p.forum_thread_id ~ '^[0-9]+$' AND p.forum_message_id ~ '^[0-9]+$'

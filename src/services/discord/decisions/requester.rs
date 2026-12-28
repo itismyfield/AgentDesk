@@ -5,7 +5,7 @@ use sqlx::PgPool;
 use super::runtime;
 use crate::db::decisions::{discussion, requests::RequestRow};
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::{Error, SharedData};
+use crate::services::discord::Error;
 use crate::services::routines::discord_port::{RoutineInputClaim, RoutineTurnStartRequest};
 
 pub(crate) const HEADER: &str = "x-agentdesk-decision-owner";
@@ -61,20 +61,23 @@ pub(super) async fn route(pool: &PgPool, request: &RequestRow) -> Result<Route, 
 }
 
 impl Route {
-    pub async fn notice(
+    pub async fn notice<F>(
         &self,
         pool: &PgPool,
-        shared: &SharedData,
+        read: impl Fn(u64) -> F,
+        bot: &str,
         guild: u64,
         id: uuid::Uuid,
         body: &str,
-    ) -> Result<Option<RoutineTurnStartRequest>, Error> {
+    ) -> Result<Option<RoutineTurnStartRequest>, Error>
+    where
+        F: Future<Output = Result<Option<crate::domain::channel::ChannelInfo>, String>>,
+    {
         use crate::domain::channel::ChannelKind;
         use crate::services::session_host::surface_policy::VerifiedSurface;
         use crate::services::tui_o::cutover::writer_policy_channel;
 
         let parent = self.parent.get();
-        let read = |id| (shared.runtime_ports.channel)(&shared.http, ChannelId::new(id));
         let info = read(parent).await?.ok_or("decision parent unavailable")?;
         if info.id.get() != parent
             || info.kind != ChannelKind::Other
@@ -89,8 +92,7 @@ impl Route {
             return Ok(None);
         };
         let provider = self.provider.as_str();
-        let Some(session) =
-            discussion::live_session(pool, id, channel, provider, &shared.token_hash).await?
+        let Some(session) = discussion::live_session(pool, id, channel, provider, bot).await?
         else {
             return Ok(None);
         };
@@ -110,7 +112,7 @@ impl Route {
                 return Ok(None);
             }
         }
-        let (db, kind, bot) = (pool.clone(), provider.to_owned(), shared.token_hash.clone());
+        let (db, kind, bot) = (pool.clone(), provider.to_owned(), bot.to_owned());
         let admission = RoutineInputClaim::new(move || {
             let (db, kind, bot) = (db.clone(), kind.clone(), bot.clone());
             Box::pin(async move {
