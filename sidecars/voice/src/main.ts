@@ -26,7 +26,9 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
   const api: Api = async (path, init) => {
     const headers = new Headers(init.headers)
     headers.set('authorization', 'Bearer ' + token)
-    return http(origin + path, { ...init, headers, redirect: 'error', signal: init.signal ?? AbortSignal.timeout(10_000) })
+    const response = await http(origin + path, { ...init, headers, redirect: 'error', signal: init.signal ?? AbortSignal.timeout(10_000) })
+    if (response.status === 401 || response.status === 403) deny()
+    return response
   }
   async function get<T>(path: string) {
     const response = await api(path, {})
@@ -36,7 +38,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
   const db = openVoiceDb(gateway.stateDir, true)
   let call: VoiceCall | undefined, session: ReturnType<typeof connectVoice> | undefined
   let timer: NodeJS.Timeout | undefined, hourly: NodeJS.Timeout | undefined, refresh: NodeJS.Timeout | undefined
-  let stopped = false, limitReached = false, failures = 0, closing = Promise.resolve()
+  let stopped = false, limitReached = false, failures = 0, outage: number | undefined, closing = Promise.resolve()
   const done = Promise.withResolvers<void>()
   function failed() { failures++ }
   function detach() {
@@ -63,6 +65,10 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     done.resolve()
   }
   function fatal() { failed(); void stop() }
+  function deny(): never {
+    if (call) fatal()
+    throw new Error('voice authority lost')
+  }
   try {
     const budget = new VoiceBudget(db, {
       onLimit: () => void stop(true),
@@ -76,18 +82,27 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     if (channel.id !== channelId || channel.guild_id !== guildId || (thread ? !snowflake(parentId) : ![0, 5].includes(channel.type)))
       throw new Error('invalid voice target')
     async function verify() {
-      const [accounts, routes] = await Promise.all([
-        get<{ users: { role: string; discord_user_id: string }[] }>('/api/users'),
-        get<{ bindings: { agentId: string; channelId: string }[] }>('/api/discord/bindings'),
+      await Promise.all([
+        get<{ users: { role: string; discord_user_id: string }[] }>('/api/users').then(({ users }) => {
+          if (!users.some(u => u.role === 'owner' && u.discord_user_id === ownerId)) deny()
+        }),
+        get<{ bindings: { agentId: string; channelId: string }[] }>('/api/discord/bindings').then(({ bindings }) => {
+          const matches = bindings.filter(b => b.channelId === (parentId ?? channelId))
+          if (matches.length !== 1 || matches[0].agentId !== agentId) deny()
+        }),
       ])
-      const matches = routes.bindings.filter(b => b.channelId === (parentId ?? channelId))
-      if (matches.length !== 1 || matches[0].agentId !== agentId ||
-        !accounts.users.some(u => u.role === 'owner' && u.discord_user_id === ownerId)) throw new Error('voice authority lost')
+      outage = undefined
+    }
+    async function confirm() {
+      try { await verify() } catch (error) {
+        if (Date.now() - (outage ??= Date.now()) >= 120_000) fatal()
+        throw error
+      }
     }
     await verify()
     const checked: Api = async (path, init) => {
       if (init.method === 'POST' && !path.endsWith('/close') && path !== '/api/decision') {
-        try { await verify() } catch (error) { fatal(); throw error }
+        await confirm()
         init.signal?.throwIfAborted()
       }
       return api(path, init)
@@ -114,7 +129,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     if (!call) throw new Error('voice gateway unavailable')
     timer = setTimeout(() => void stop(true), budget.remaining())
     hourly = setInterval(() => { try { prune(db) } catch { fatal() } }, 3_600_000)
-    refresh = setInterval(() => { void verify().catch(fatal) }, 10_000)
+    refresh = setInterval(() => { void confirm().catch(failed) }, 10_000)
     const finished = done.promise.then(() => {
       try { return { failures, limitReached, totals: budget.totals(), usage: budget.usage() } } finally { db.close() }
     })
