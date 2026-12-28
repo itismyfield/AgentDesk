@@ -1,4 +1,5 @@
-use super::super::{Context, Error, check_auth};
+use super::super::{Context, Data, Error, check_auth};
+use crate::domain::ids::ChannelId;
 #[cfg(unix)]
 use crate::domain::provider::ProviderKind;
 #[cfg(unix)]
@@ -7,8 +8,9 @@ use crate::services::discord::id_bridge;
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::restart_gate::Gate;
 use crate::services::discord::text_reply;
+use poise::serenity_prelude as serenity;
 
-#[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, poise::ChoiceParameter)]
 pub(in crate::services::discord) enum TuiMode {
     #[name = "on"]
     On,
@@ -46,14 +48,32 @@ pub(in crate::services::discord) async fn cmd_tuimode(
         return Ok(());
     }
     let channel = id_bridge::channel_id(ctx.channel_id());
-    #[cfg(unix)]
-    let gate = mode.map(|_| Gate::begin(&data.shared, channel, true));
     log_command_received!(channel.get(), &user.name, "/tuimode");
-    ctx.defer().await?;
     let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };
+    answer(
+        data,
+        (ctx.serenity_context(), channel, user),
+        ctx.id(),
+        mode,
+        ctx.defer(),
+        say,
+    )
+    .await
+}
+
+pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
+    data: &Data,
+    at: (&serenity::Context, ChannelId, &serenity::User),
+    id: u64,
+    mode: Option<TuiMode>,
+    defer: impl Future<Output = Result<(), serenity::Error>>,
+    say: impl Fn(String) -> F,
+) -> Result<(), Error> {
+    #[cfg(unix)]
+    let gate = mode.map(|_| Gate::begin(&data.shared, at.1, true));
+    defer.await?;
     #[cfg(unix)]
     {
-        let at = (ctx.serenity_context(), channel, user);
         let wanted = mode.map(|mode| match mode {
             TuiMode::On | TuiMode::OnNew => native::Mode::Tui,
             TuiMode::Off => native::Mode::Stream,
@@ -66,11 +86,11 @@ pub(in crate::services::discord) async fn cmd_tuimode(
         if old && matches!(mode, Some(TuiMode::On)) {
             return say(STARTS_NEW.into()).await;
         }
-        native::answer(data, at, &ctx.id().to_string(), wanted.zip(gate), old, say).await
+        native::answer(data, at, &id.to_string(), wanted.zip(gate), old, say).await
     }
     #[cfg(not(unix))]
     {
-        let _ = mode;
+        let _ = (data, at, id, mode);
         say(OFFICIAL_ONLY.into()).await
     }
 }

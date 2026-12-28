@@ -271,11 +271,70 @@ allowed_bot_ids: [900003]
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(root.exists())
 
-    def cli(self, *args):
+    def cli(self, *args, **environment):
         return subprocess.run(
             [sys.executable, "-E", "-s", "-m", "scripts.dev_instance", *map(str, args)],
-            cwd=REPOSITORY, env={"PATH": "/usr/bin:/bin", "HOME": str(self.home)},
+            cwd=REPOSITORY, env={"PATH": "/usr/bin:/bin", "HOME": str(self.home), **environment},
             text=True, capture_output=True, check=False)
+
+    def test_prepare_acp_agents_initialize_without_node_on_path_and_roll_back_failures(self):
+        source = self.worktree / "sidecars/acp-agents"
+        source.mkdir(parents=True)
+        for name in ("package.json", "package-lock.json", ".npmrc"):
+            (source / name).write_text("{}\n")
+        (source / "verify.mjs").write_text("from pathlib import Path\nimport sys\n"
+                                           "assert (Path(sys.argv[1]) / 'node_modules').is_dir()\n")
+        self.git("add", "sidecars")
+        self.git("commit", "-qm", "test agents")
+        selected = self.home / "profile.json"
+        selected.write_text(json.dumps(profile()))
+        tools = self.home / "test node's bin"
+        tools.mkdir()
+        root = self.base / self.instance_id
+        args = ("prepare", self.worktree, "--profile", selected, "--instance", self.instance_id, "--acp-agents")
+        env = dict(PATH=str(tools), NPM_CONFIG_PREFIX=SENTINEL, HTTPS_PROXY=SENTINEL, NPM_TOKEN=SENTINEL)
+
+        def tool(name, script):
+            path = tools / name
+            path.write_text(f"#!{sys.executable}\nimport os, sys\nfrom pathlib import Path\n" + script)
+            path.chmod(0o700)
+
+        def rejected(reason):
+            result = self.cli(*args, **env)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn(reason, json.loads(result.stdout)["reason"])
+            self.assertFalse(root.exists())
+
+        rejected("Node.js 22")
+        tool("node", "print('v21.0.0')")
+        rejected("Node.js 22")
+        tool("node", "if sys.argv[1] == '--version': print('v22.0.0')\n"
+                     "else: os.execv(sys.executable, [sys.executable, *sys.argv[1:]])")
+        tool("npm", "sys.exit(1)")
+        rejected("npm ci")
+        agent = ("import json\nfrom pathlib import Path\nrequest = json.loads(input())\n"
+                 "assert request['method'] == 'initialize'\n"
+                 "print(json.dumps({'id': request['id'], 'result': Path(__file__).parents[1].name}))")
+        tool("npm", f"""
+assert {SENTINEL!r} not in os.environ.values()
+for name in ('claude-agent-acp', 'codex-acp'):
+    dist = Path('node_modules/@agentclientprotocol') / name / 'dist'
+    dist.mkdir(parents=True)
+    (dist / 'index.js').write_text({agent!r})
+""")
+        result = self.cli(*args, **env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        validate(self.base, self.instance_id, {})
+        self.assertFalse(any(path.is_symlink() for path in root.rglob("*")))
+        for name in ("claude-agent-acp", "codex-acp"):
+            reply = subprocess.check_output([root / "acp-agents/node_modules/.bin" / name],
+                                            input='{"id":1,"method":"initialize"}\n', text=True, env={"PATH": ""})
+            self.assertEqual(json.loads(reply), {"id": 1, "result": name})
+        self.assertEqual(self.cli("down", "--instance", self.instance_id).returncode, 0)
+        self.assertFalse(root.exists())
+        (source / "verify.mjs").write_text("raise SystemExit(1)\n")
+        self.git("commit", "-qam", "adapter failed to initialize")
+        rejected("verify.mjs")
 
     def codex_prepare_args(self):
         slot = self.home / ".adk/dev/codex-login/slot-1"

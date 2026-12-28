@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import socket
 import stat
@@ -225,7 +226,52 @@ def receipt_for(manifest):
         key: manifest[key] for key in ("claude_login", "codex_login") if key in manifest}
 
 
-def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_port=None, claude_login=None, codex_login=None):
+def _install_acp_agents(root, manifest, ambient):
+    path = ambient.get("PATH", os.defpath)
+    node = shutil.which("node", path=path)
+    if not node:
+        raise InstanceError("ACP agents require Node.js 22 or later")
+    node = Path(node).absolute()
+    directory = root / "acp-agents"
+    directory.mkdir(mode=0o700)
+    env = {"PATH": f"{node.parent}:/usr/bin:/bin", "HOME": str(root / "tmp"),
+           "TMPDIR": str(root / "tmp"), "npm_config_cache": str(root / "tmp/npm-cache")}
+
+    def run(stage, *command):
+        try:
+            return subprocess.run(command, cwd=directory, env=env, check=True, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+        except (OSError, subprocess.CalledProcessError):
+            raise InstanceError(f"ACP agents: {stage} failed") from None
+
+    version = run("Node.js 22 version check", node, "--version")
+    major = re.match(rb"v(\d+)\.", version)
+    if not major or int(major[1]) < 22:
+        raise InstanceError("ACP agents require Node.js 22 or later")
+    npm = shutil.which("npm", path=path)
+    if not npm:
+        raise InstanceError("ACP agents require npm")
+    source = Path("sidecars/acp-agents")
+    for name in ("package.json", "package-lock.json", ".npmrc"):
+        text = _committed_text(manifest["worktree"], manifest["head"], str(source / name))
+        write_private_text(directory, name, text)
+    run("npm ci", Path(npm).absolute(), "ci", "--omit=dev", "--omit=optional", "--ignore-scripts",
+        "--no-bin-links", "--no-audit", "--no-fund")
+    modules = directory / "node_modules"
+    binaries = safe_absolute(modules / ".bin")
+    binaries.mkdir(mode=0o700)
+    for name in ("claude-agent-acp", "codex-acp"):
+        entry = modules / "@agentclientprotocol" / name / "dist/index.js"
+        command = shlex.join([str(node), str(entry)])
+        write_private_text(root, (binaries / name).relative_to(root), f'#!/bin/sh\nexec {command} "$@"\n')
+        (binaries / name).chmod(0o700)
+    verify = safe_absolute(Path(manifest["worktree"]) / source / "verify.mjs")
+    run("verify.mjs", node, verify, directory)
+    validate_tree(root)
+
+
+def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_port=None, claude_login=None, codex_login=None,
+            acp_agents=False):
     reject_database_env(ambient)
     head = worktree_identity(worktree)
     source = _committed_text(worktree, head, "scripts/dev_instance/features.json")
@@ -245,7 +291,13 @@ def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_por
                                  allocate_port(api_port, API_PORTS, profile["channels"]),
                                  allocate_port(pg_port, PG_PORTS, profile["channels"]), claude_login, codex_login)
     safe_absolute(base).mkdir(mode=0o700, parents=True, exist_ok=True)
-    create_layout(root, lambda: _initialize_files(root, manifest, profile, instance_id, claude_login, codex_login))
+
+    def initialize():
+        _initialize_files(root, manifest, profile, instance_id, claude_login, codex_login)
+        if acp_agents:
+            _install_acp_agents(root, manifest, ambient)
+
+    create_layout(root, initialize)
     return manifest
 
 
