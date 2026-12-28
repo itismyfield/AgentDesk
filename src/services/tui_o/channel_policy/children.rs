@@ -219,40 +219,6 @@ impl ChildEntries {
         });
     }
 
-    #[cfg(all(test, unix))]
-    fn resolve_legacy(
-        &self,
-        boot: &BootChannels,
-        mut checked: impl FnMut(u64) -> Result<VerifiedSurface, ()>,
-    ) {
-        let Ok(_refresh) = self.refresh.try_lock() else {
-            return;
-        };
-        let unresolved = |entry: &ChildEntry| entry.parent.is_none() && !entry.conflict;
-        let pending: Vec<(u64, bool)> = self
-            .entries
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, entry)| unresolved(entry))
-            .map(|(&channel, entry)| (channel, entry.boot_discovered))
-            .collect();
-        for (channel, boot_discovered) in pending {
-            let Ok(surface) = checked(channel) else {
-                continue;
-            };
-            let still = self
-                .entries
-                .lock()
-                .unwrap()
-                .get(&channel)
-                .is_some_and(|entry| unresolved(entry) && entry.boot_discovered == boot_discovered);
-            if still {
-                self.resolve(boot, channel, surface.parent(), Some(surface));
-            }
-        }
-    }
-
     fn refresh_records(&self, boot: &BootChannels, root: Option<&Path>) {
         let Ok(_refresh) = self.refresh.try_lock() else {
             return;
