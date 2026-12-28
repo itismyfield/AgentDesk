@@ -21,7 +21,7 @@ struct Case {
 
 impl Case {
     fn new(label: &str) -> Self {
-        let guard = crate::config::TestRuntimeRootGuard::with_env_lock();
+        let guard = crate::config::TestRuntimeRootGuard::new();
         let runtime = tempfile::tempdir().unwrap();
         let path = runtime.path().join("native.jsonl");
         std::fs::write(&path, b"").unwrap();

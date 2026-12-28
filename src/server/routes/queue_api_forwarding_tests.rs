@@ -290,7 +290,7 @@ async fn recorded_cancel_case(provider: crate::services::provider::ProviderKind)
     }
 
     let temp = tempfile::tempdir_in("/tmp").unwrap();
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+    let _root = crate::config::set_agentdesk_root_for_test(temp.path());
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = ChannelId::new(5_176_439);
