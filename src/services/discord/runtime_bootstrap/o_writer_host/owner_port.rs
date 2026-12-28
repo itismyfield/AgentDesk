@@ -72,7 +72,7 @@ pub(super) async fn open(
     let http = tokio::time::timeout(Duration::from_secs(5), Box::pin(prepare))
         .await
         .map_err(|_| "owner REST preparation timed out".to_string())??;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let http = host.rest.clone().unwrap_or(http);
     let bot = identity(permit.identity.provider(), &http).await?;
     let port = GatewayPort::new(http, bot).with_owner_scope(Scope {

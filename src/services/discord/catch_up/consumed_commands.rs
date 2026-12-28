@@ -133,7 +133,7 @@ impl ConsumedCommands {
         if !is_text_command(text) {
             return enqueue.await;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         test_gate::pause(test_gate::Stage::BeforeLock, message_id).await;
         let lock = channel_lock(&self.provider, self.channel_id);
         let _held = lock.lock().await;
@@ -146,13 +146,13 @@ impl ConsumedCommands {
                 ..Default::default()
             };
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         test_gate::pause(test_gate::Stage::AfterRead, message_id).await;
         enqueue.await
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) mod test_gate {
     use std::sync::{Arc, Mutex};
 

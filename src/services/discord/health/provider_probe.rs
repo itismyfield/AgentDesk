@@ -16,13 +16,13 @@ use crate::services::discord::mailbox_probe::RunningTurns;
 use crate::services::tui_o::{channel_policy::BootChannels, cutover};
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
 
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(any(test, feature = "dashboard-ts"), derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 pub(super) struct ProviderHealthSnapshot {
-    #[cfg_attr(test, ts(skip))]
+    #[cfg_attr(any(test, feature = "dashboard-ts"), ts(skip))]
     gateway_lease: crate::services::discord::shared_state::gateway_lease_diagnostics::Projection,
     name: String,
-    #[cfg_attr(test, ts(skip))]
+    #[cfg_attr(any(test, feature = "dashboard-ts"), ts(skip))]
     runtime_role: ProviderRuntimeRole,
     connected: bool,
     pub(super) active_turns: usize,
@@ -33,10 +33,13 @@ pub(super) struct ProviderHealthSnapshot {
     last_turn_at: Option<String>,
     remint_fence_cells: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
+    #[cfg_attr(any(test, feature = "dashboard-ts"), ts(optional))]
     tui_output_gateway_channels: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+    #[cfg_attr(
+        any(test, feature = "dashboard-ts"),
+        ts(as = "Option<Vec<String>>", optional)
+    )]
     role_expected_reasons: Vec<String>,
 }
 

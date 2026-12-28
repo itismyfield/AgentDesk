@@ -289,7 +289,8 @@ async fn verify_channel_reads(
     assert!(!dedup.contains_key(&format!("mid:{id}")));
 
     let before = transport.channel_reads(channel);
-    let restore = route::auto_restore_session_force(shared, channel, &transport.ctx);
+    let gateway = (&transport.ctx).into();
+    let restore = route::auto_restore_session_force(shared, channel, &gateway);
     Box::pin(restore).await;
     assert_eq!(transport.channel_reads(channel) - before, 2);
     verify_dm_components(transport, data, original).await;
@@ -331,19 +332,19 @@ async fn verify_dm_components(transport: &Transport, data: &Data, original: &ser
     );
     route::scope_intake_reads(true, async {
         let read = route::resolve_channel_category;
-        assert!(read(&ctx.http, None, channel).await.0.is_some());
+        assert!(read(&(&ctx.http).into(), None, channel).await.0.is_some());
         let dm = json!({"id":channel.to_string(),"type":1,"recipients":[message.author]});
         transport.channels.lock().unwrap().insert(channel.get(), (StatusCode::OK, dm));
-        assert!(read(&other, None, channel).await.0.is_none());
+        assert!(read(&(&other).into(), None, channel).await.0.is_none());
         assert_eq!(transport.channel_reads(channel), 2);
         let background = ctx.http.clone();
-        let task = tokio::spawn(async move { read(&background, None, channel).await });
+        let task = tokio::spawn(async move { read(&(&background).into(), None, channel).await });
         assert!(task.await.unwrap().0.is_none());
         assert_eq!(
-            route::validate_rest_channel_routing_with_parent(&ctx.http, provider, &settings, channel, None).await.map(|_| ()),
+            route::validate_rest_channel_routing_with_parent(&(&ctx.http).into(), provider, &settings, channel, None).await.map(|_| ()),
             Err(crate::services::discord::settings::BotChannelRoutingGuardFailure::ChannelNotAllowed)
         );
-        assert!(!route::provider_handles_channel(ctx, provider, &settings, channel).await);
+        assert!(!route::provider_handles_channel(&ctx.into(), provider, &settings, channel).await);
     }).await;
 }
 
@@ -358,7 +359,7 @@ async fn verify_channel_policy_fallbacks(
     };
     let parent = id_bridge::channel_id(original.channel_id);
     let settings = data.shared.settings.read().await.clone();
-    let http = &transport.ctx.http;
+    let http = &(&transport.ctx.http).into();
     for (index, kind) in [(20, 10), (21, 11), (22, 12)] {
         let id = ChannelId::new(parent.get() + index);
         transport.channels.lock().unwrap().insert(id.get(), (StatusCode::OK, json!({
@@ -532,7 +533,7 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     shared.turn_view_reconciler.enable_test_http_reactions();
     assert_eq!(
         crate::services::discord::resolve_runtime_channel_binding_status(
-            &transport.ctx.http,
+            &(&transport.ctx.http).into(),
             &ProviderKind::Claude,
             channel
         )
@@ -542,7 +543,7 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     );
     assert!(
         crate::services::discord::provider_handles_channel(
-            &transport.ctx,
+            &(&transport.ctx).into(),
             &ProviderKind::Claude,
             &shared.settings.read().await.clone(),
             channel
@@ -1220,7 +1221,7 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                 transport.send(&data, dispatch.clone()).await;
                 wait_started(&observed, 3).await;
                 assert!(transport.channel_reads(parent) > 0);
-                let policy = route::observe_intake_channel(&transport.ctx.http, thread).await;
+                let policy = route::observe_intake_channel(&(&transport.ctx.http).into(), thread).await;
                 assert_eq!(policy.effective_channel_id(), parent);
 
                 #[cfg(unix)]

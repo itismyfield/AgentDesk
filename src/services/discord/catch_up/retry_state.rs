@@ -457,13 +457,3 @@ pub(super) async fn record_exhausted_hold_expiry<A: super::api::CatchUpDiscordAp
     );
     Some(recorded)
 }
-
-#[cfg(test)]
-pub(in crate::services::discord) fn arm_catch_up_retry_for_tests(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    checkpoint: u64,
-) {
-    let state = super::new_retry_state(checkpoint);
-    shared.catch_up_retry_pending.insert(channel_id, state);
-}

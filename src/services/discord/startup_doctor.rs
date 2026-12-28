@@ -4,37 +4,37 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
 
-pub(crate) const LATEST_STARTUP_DOCTOR_ENDPOINT: &str = "/api/doctor/startup/latest";
+pub const LATEST_STARTUP_DOCTOR_ENDPOINT: &str = "/api/doctor/startup/latest";
 
 enum_labels!(
     #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
     #[serde(rename_all = "snake_case")]
-    pub(crate) enum RunContext {
+    pub enum RunContext {
         ManualCli => "manual_cli",
         StartupOnce => "startup_once",
         RestartFollowup => "restart_followup",
     }
-    pub(crate) fn as_str(self) -> &'static str
+    pub fn as_str(self) -> &'static str
 );
 
 #[async_trait::async_trait]
-pub(crate) trait StartupDoctorEffects: Send + Sync + 'static {
+pub trait StartupDoctorEffects: Send + Sync + 'static {
     async fn record_skip(&self);
     async fn run_now(&self);
     async fn upgrade_skip(&self);
 }
 
-pub(crate) fn startup_artifact_root() -> Option<PathBuf> {
+pub fn startup_artifact_root() -> Option<PathBuf> {
     crate::config::runtime_root().map(|root| root.join("runtime").join("doctor").join("startup"))
 }
 
-pub(crate) fn current_boot_id() -> Result<String, String> {
+pub fn current_boot_id() -> Result<String, String> {
     let root = crate::config::runtime_root()
         .ok_or_else(|| "AGENTDESK runtime root is not resolvable".to_string())?;
     current_boot_id_at(&root)
 }
 
-pub(crate) fn latest_startup_artifact_path() -> Option<PathBuf> {
+pub fn latest_startup_artifact_path() -> Option<PathBuf> {
     let root = startup_artifact_root()?;
     let boot_id = current_boot_id().ok()?;
     Some(root.join(format!("{boot_id}.json")))
@@ -117,7 +117,7 @@ fn path_json(path: Option<&PathBuf>) -> Value {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct StartupCounts {
+pub struct StartupCounts {
     pub failed: u64,
     pub warned: u64,
 }
@@ -180,7 +180,7 @@ fn without_checker_evidence(mut check: Value) -> Value {
     check
 }
 
-pub(crate) fn is_provider_deferred_hooks_backlog_reason(raw: &str) -> bool {
+pub fn is_provider_deferred_hooks_backlog_reason(raw: &str) -> bool {
     let parts: Vec<&str> = raw.split(':').collect();
     matches!(
         parts.as_slice(),
@@ -284,11 +284,11 @@ fn unavailable_startup_response_json(ok: bool, path: Option<&PathBuf>) -> Value 
     })
 }
 
-pub(crate) fn latest_startup_doctor_health_json(detailed: bool) -> Value {
+pub fn latest_startup_doctor_health_json(detailed: bool) -> Value {
     latest_startup_doctor_health(detailed, None).0
 }
 
-pub(crate) fn latest_startup_doctor_health(
+pub fn latest_startup_doctor_health(
     detailed: bool,
     backlog_recovered: Option<bool>,
 ) -> (Value, StartupCounts) {
@@ -327,7 +327,7 @@ pub(crate) fn latest_startup_doctor_health(
     (summary, StartupCounts::default())
 }
 
-pub(crate) fn latest_startup_doctor_response_json() -> Value {
+pub fn latest_startup_doctor_response_json() -> Value {
     match load_latest_startup_doctor_artifact() {
         LatestStartupDoctorArtifact::Available { path, report } => json!({
             "ok": true,

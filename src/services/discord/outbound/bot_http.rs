@@ -214,12 +214,19 @@ fn bot_names_match(registered: &str, requested: &str) -> bool {
     }
 }
 
+#[derive(Default)]
 pub struct RuntimeHttpCache {
     pub cached_serenity_ctx: tokio::sync::OnceCell<serenity::Context>,
     pub cached_bot_token: tokio::sync::OnceCell<String>,
 }
 
 impl RuntimeHttpCache {
+    pub fn channel_cache(&self) -> Option<crate::services::discord::shared_state::ChannelCache> {
+        self.cached_serenity_ctx
+            .get()
+            .map(|ctx| (&ctx.cache).into())
+    }
+
     pub fn bot(&self) -> Option<Arc<serenity::http::Http>> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(http) = crate::services::discord::shared_state::test_rest::current() {

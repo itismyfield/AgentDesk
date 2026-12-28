@@ -1,5 +1,5 @@
+use crate::services::discord::a2ui::{CATALOG, DiscordMessage, Surface};
 use crate::services::discord::id_bridge;
-use adk_discord::services::discord::a2ui::{CATALOG, DiscordMessage, Surface};
 use adk_runtime::services::discord_http::admitted;
 use discord::http::{LightMethod, Request, Route};
 use discord::{ChannelId, GuildId, Http, UserId};
@@ -18,14 +18,14 @@ use crate::services::discord::outbound::o_writer_repost_io::{send_limited, wire_
 use crate::services::discord::{DiscordBotSettings, Error, SharedData, decision_forums};
 use crate::services::tui_o::repost::send::AttemptGuard;
 
-pub(super) const BUTTON: &str = "decision:";
+pub const BUTTON: &str = "decision:";
 const FORUM_NAME: &str = "decision";
 const CLOCK_SKEW_SECS: i64 = 300;
 
 #[derive(Clone, Copy)]
-pub(super) struct Audience {
+pub struct Audience {
     owner: discord::UserId,
-    pub(super) recipient: discord::UserId,
+    pub recipient: discord::UserId,
 }
 
 impl Audience {
@@ -43,7 +43,7 @@ impl Audience {
         })
     }
 
-    pub(super) async fn of(shared: &SharedData, request: &RequestRow) -> Option<Self> {
+    pub async fn of(shared: &SharedData, request: &RequestRow) -> Option<Self> {
         let ctx = shared.http.cached_serenity_ctx.get();
         let bot = ctx.map(|ctx| ctx.cache.current_user().id.to_string());
         let posts = request.provider_bot_id.is_none() || request.provider_bot_id == bot;
@@ -52,12 +52,12 @@ impl Audience {
         Self::named(&settings, recipient).or_else(|| Self::named(&settings, None))
     }
 
-    pub(super) fn admits(&self, user: &discord::User) -> bool {
+    pub fn admits(&self, user: &discord::User) -> bool {
         !user.bot && [self.owner, self.recipient].contains(&user.id)
     }
 }
 
-pub(crate) async fn may_receive(shared: &SharedData, recipient: &str) -> bool {
+pub async fn may_receive(shared: &SharedData, recipient: &str) -> bool {
     Audience::named(&*shared.settings.read().await, Some(recipient)).is_some()
 }
 
@@ -79,7 +79,7 @@ fn category_allows_ping(category: ChannelId, quiet: &[String]) -> bool {
     !quiet.contains(&category.to_string())
 }
 
-pub(super) async fn can_ping(http: &Http, request: &RequestRow) -> bool {
+pub async fn can_ping(http: &Http, request: &RequestRow) -> bool {
     let quiet = config().quiet_categories;
     quiet.is_empty()
         || target(http, request)
@@ -87,16 +87,16 @@ pub(super) async fn can_ping(http: &Http, request: &RequestRow) -> bool {
             .is_ok_and(|(_, id)| category_allows_ping(id, &quiet))
 }
 
-pub(super) fn mention(user: Option<UserId>) -> String {
+pub fn mention(user: Option<UserId>) -> String {
     user.map_or_else(String::new, |id| format!("<@{id}> "))
 }
 
-pub(super) fn command(bots: &BotHandles) -> Result<std::sync::Arc<Http>, Error> {
+pub fn command(bots: &BotHandles) -> Result<std::sync::Arc<Http>, Error> {
     bots.resolve_utility_bot_http(UtilityBotRole::Command)
         .map_err(|(_, error)| error.into())
 }
 
-pub(super) async fn publish(
+pub async fn publish(
     pool: &PgPool,
     bots: &BotHandles,
     ctx: &discord::Context,
@@ -207,7 +207,7 @@ fn receipt(thread: discord::ChannelId) -> PublicationOutcome<'static> {
     }
 }
 
-pub(super) async fn reconcile(
+pub async fn reconcile(
     pool: &PgPool,
     http: &discord::Http,
     request: &RequestRow,
@@ -270,12 +270,12 @@ pub(super) async fn reconcile(
     Ok(())
 }
 
-pub(super) fn parsed<T: std::str::FromStr>(id: &Option<String>) -> Result<T, Error> {
+pub fn parsed<T: std::str::FromStr>(id: &Option<String>) -> Result<T, Error> {
     let id = id.as_deref().and_then(|id| id.parse().ok());
     id.ok_or_else(|| "decision publication id unavailable".into())
 }
 
-pub(super) async fn read_thread(
+pub async fn read_thread(
     http: &discord::Http,
     request: &RequestRow,
 ) -> Result<discord::GuildChannel, Error> {
@@ -289,7 +289,7 @@ pub(super) async fn read_thread(
     Ok(current)
 }
 
-pub(super) async fn open_thread(
+pub async fn open_thread(
     bots: &BotHandles,
     current: discord::GuildChannel,
 ) -> Result<discord::ChannelId, Error> {
@@ -302,7 +302,7 @@ pub(super) async fn open_thread(
     Ok(thread)
 }
 
-pub(super) async fn project(
+pub async fn project(
     pool: &PgPool,
     bots: &BotHandles,
     http: &discord::Http,
@@ -426,7 +426,7 @@ fn status(request: &RequestRow) -> String {
     }
 }
 
-pub(super) fn names(request: &RequestRow, picks: &[i16]) -> String {
+pub fn names(request: &RequestRow, picks: &[i16]) -> String {
     let names: Vec<_> = (1..)
         .zip(&request.options)
         .filter(|(n, _)| picks.contains(n))
@@ -442,7 +442,7 @@ fn marker(id: Uuid) -> String {
     format!("-# Decision {id}")
 }
 
-pub(super) fn recommendation(percent: Option<i16>) -> String {
+pub fn recommendation(percent: Option<i16>) -> String {
     percent.map_or_else(|| "추천 확인 불가".into(), |n| format!("추천 {n}%"))
 }
 
@@ -565,7 +565,7 @@ fn buttons(request: &RequestRow, ids: &[String], disabled: bool) -> Vec<discord:
         .collect()
 }
 
-pub(super) async fn verified_card(
+pub async fn verified_card(
     http: &Http,
     owner: UserId,
     request: &RequestRow,

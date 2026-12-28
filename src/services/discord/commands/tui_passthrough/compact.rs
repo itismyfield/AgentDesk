@@ -12,9 +12,7 @@ use crate::services::turn_orchestrator::{
     HeadlessTurnStartError, HeadlessTurnStartOutcome, HeadlessTurnStartStatus,
 };
 
-pub(super) fn relay_notice(
-    result: Result<HeadlessTurnStartOutcome, HeadlessTurnStartError>,
-) -> String {
+pub fn relay_notice(result: Result<HeadlessTurnStartOutcome, HeadlessTurnStartError>) -> String {
     match result {
         Ok(turn) if turn.status == HeadlessTurnStartStatus::Started => {
             "대화를 줄이는 중이에요.".into()
@@ -27,13 +25,13 @@ pub(super) fn relay_notice(
 const BUSY: &str = "지금은 /compact를 보낼 수 없어요. 현재 작업이 끝난 뒤 다시 시도해 주세요.";
 
 #[derive(PartialEq, Eq)]
-pub(super) struct Approved {
+pub struct Approved {
     provider: ProviderKind,
     native: Option<String>,
     record: HostedExecution,
 }
 
-pub(super) async fn prepare(
+pub async fn prepare(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -61,7 +59,7 @@ pub(super) async fn prepare(
 }
 
 impl Approved {
-    pub(super) async fn send(self, order: hosted_settings::Command) -> Outcome {
+    pub async fn send(self, order: hosted_settings::Command) -> Outcome {
         tokio::task::spawn_blocking(move || {
             let (shared, channel) = (&order.shared, order.channel);
             let runtime = tokio::runtime::Handle::current();
@@ -105,7 +103,7 @@ impl Approved {
     }
 }
 
-pub(super) async fn notice(
+pub async fn notice(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,

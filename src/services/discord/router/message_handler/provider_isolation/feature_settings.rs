@@ -1,6 +1,6 @@
 use super::*;
 
-pub(in crate::services::discord::router::message_handler) fn native_fast_mode_override_for_turn(
+pub fn native_fast_mode_override_for_turn(
     provider: &ProviderKind,
     channel_fast_mode_setting: Option<bool>,
 ) -> Option<bool> {
@@ -11,7 +11,7 @@ pub(in crate::services::discord::router::message_handler) fn native_fast_mode_ov
     }
 }
 
-pub(in crate::services::discord::router::message_handler) async fn feature_key(
+pub async fn feature_key(
     shared: &std::sync::Arc<SharedData>,
     channel_id: ChannelId,
     thread_parent: Option<&(ChannelId, Option<String>)>,

@@ -51,10 +51,9 @@ fn s2a_actual_boot_reports_quarantined_channels_with_no_restorable_queue() {
         .with_writer(move || writer.clone())
         .finish();
     crate::logging::test_capture::pin_callsite_interest();
-    let http = Arc::new(serenity::Http::new("Bot test-token"));
     tracing::subscriber::with_default(subscriber, || {
         runtime.block_on(async {
-            restore_queued_work(&http, &shared, &provider).await;
+            restore_queued_work(&shared, &provider).await;
             assert!(shared.mailboxes.snapshot_all().await.is_empty());
         });
     });
@@ -279,9 +278,8 @@ fn boot_readopts_only_v2_queue_files_that_still_hold_an_input() {
     assert!(cleared_file["head_injection"].is_null(), "{cleared_file}");
     assert_eq!(cleared_file["admission_binds"][0]["at"]["kind"], "queued");
     assert_eq!(cleared_file["admission_sequence"], 1, "{cleared_file}");
-    let http = Arc::new(serenity::Http::new("Bot test-token"));
     runtime.block_on(async {
-        restore_queued_work(&http, &shared, &provider).await;
+        restore_queued_work(&shared, &provider).await;
         let mut minted: Vec<u64> = (shared.mailboxes.snapshot_all().await)
             .into_keys()
             .map(|channel| channel.get())
@@ -376,8 +374,7 @@ async fn antigravity_boot_keeps_native_settlement_and_the_waiting_input() {
     assert!(shared.restart.native_channel_owners.set(owners).is_ok());
     let (scratch, path) = owner_file(&shared, kept.get()).await;
     attempted(&scratch, Some(queued(kept.get(), 1)), None).await;
-    let http = Arc::new(serenity::Http::new("Bot test-token"));
-    restore_queued_work(&http, &shared, &provider).await;
+    restore_queued_work(&shared, &provider).await;
     let cleared = shared
         .mailbox(kept)
         .clear_or_refused(shared.queue_persistence_context(&provider))

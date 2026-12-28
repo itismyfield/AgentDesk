@@ -18,11 +18,7 @@ use crate::services::discord::{Error, SharedData, decision_drain};
 const SWEEP: Duration = Duration::from_secs(15);
 const FIRST_POST: Duration = Duration::from_secs(10);
 
-pub(in crate::services::discord) fn spawn(
-    shared: &Arc<SharedData>,
-    registry: Arc<dyn DecisionRuntime>,
-    bots: Arc<BotHandles>,
-) {
+pub fn spawn(shared: &Arc<SharedData>, registry: Arc<dyn DecisionRuntime>, bots: Arc<BotHandles>) {
     let Some(pool) = shared.pg_pool.clone() else {
         return;
     };
@@ -53,7 +49,7 @@ pub(in crate::services::discord) fn spawn(
     });
 }
 
-pub(in crate::services::discord) async fn sweep(
+pub async fn sweep(
     pool: &PgPool,
     registry: &dyn DecisionRuntime,
     bots: &BotHandles,
@@ -84,7 +80,7 @@ fn identity(shared: &SharedData) -> Option<(u64, u64)> {
     Some((ctx.cache.current_user().id.get(), app.get()))
 }
 
-pub(crate) async fn publish_now(
+pub async fn publish_now(
     pool: &PgPool,
     registry: Arc<dyn DecisionRuntime>,
     bots: Arc<BotHandles>,

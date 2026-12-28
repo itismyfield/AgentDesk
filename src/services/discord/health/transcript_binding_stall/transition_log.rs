@@ -5,7 +5,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum Transition {
+pub enum Transition {
     Started,
     Changed(&'static str),
     Continuing,
@@ -14,7 +14,7 @@ pub(in crate::services::discord) enum Transition {
 }
 
 impl Transition {
-    pub(in crate::services::discord) fn warns(self) -> bool {
+    pub fn warns(self) -> bool {
         matches!(self, Self::Started | Self::Changed(_))
     }
 }
@@ -26,10 +26,10 @@ struct Entry {
 }
 
 #[derive(Default)]
-pub(in crate::services::discord) struct TransitionLog(Mutex<HashMap<String, Entry>>);
+pub struct TransitionLog(Mutex<HashMap<String, Entry>>);
 
 impl TransitionLog {
-    pub(in crate::services::discord) fn record(
+    pub fn record(
         &self,
         key: &str,
         state: Option<(&'static str, Option<String>)>,
@@ -54,11 +54,7 @@ impl TransitionLog {
         }
     }
 
-    pub(in crate::services::discord) fn reasons(
-        &self,
-        fresh: Duration,
-        now: Instant,
-    ) -> Vec<String> {
+    pub fn reasons(&self, fresh: Duration, now: Instant) -> Vec<String> {
         let mut states = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         states.retain(|_, entry| now.saturating_duration_since(entry.seen) <= fresh);
         let mut reasons: Vec<String> = states.values().filter_map(|e| e.reason.clone()).collect();

@@ -164,7 +164,7 @@ async fn r1_shared_history_publish_latch_of_one_channel_holds_no_other_channel()
         )
         .await;
         let report = crate::services::discord::commands::clear_channel_session_state(
-            &Arc::new(poise::serenity_prelude::Http::new("")),
+            (&Arc::new(poise::serenity_prelude::Http::new(""))).into(),
             &shared,
             &ProviderKind::Claude,
             ChannelId::new(channel(3)),
@@ -1488,7 +1488,7 @@ async fn stopping_before_a_receipt_releases_the_thread_for_parent_node_selection
             &channel.to_string(),
         );
         verify_family(
-            IdleClear(&http, &shared),
+            IdleClear(&(&http).into(), &shared),
             &[parent, channel],
             &local.owner_node,
         )

@@ -3,12 +3,12 @@ use crate::services::agent_protocol::StreamMessage;
 #[cfg(unix)]
 use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion;
 
-pub(super) fn owns(provider: &ProviderKind, channel: ChannelId) -> bool {
+pub fn owns(provider: &ProviderKind, channel: ChannelId) -> bool {
     matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
         && crate::services::tui_o::cutover::owns_output(channel.get())
 }
 
-pub(super) fn finish(
+pub fn finish(
     shared: Arc<SharedData>,
     cancel_token: Arc<CancelToken>,
     turn: ExecutionContext,

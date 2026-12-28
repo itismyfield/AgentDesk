@@ -17,8 +17,10 @@ pub(super) async fn absorb_and_end(
 }
 
 async fn queued_ids(fx: &Fixture, channel_id: ChannelId) -> Vec<MessageId> {
-    let snapshot =
-        crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, channel_id).await;
+    let snapshot = crate::services::discord::catch_up::fixtures::queued_items_for_tests(
+        &fx.shared, channel_id,
+    )
+    .await;
     let queue = snapshot.iter();
     queue
         .flat_map(|entry| entry.source_message_ids.iter().copied())
@@ -108,7 +110,7 @@ async fn no_actor_observation_refuses_across_a_purge() {
     let fx = Fixture::new().await;
     let channel_id = ChannelId::new(4_603_564);
     #[cfg(unix)]
-    let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
+    let _ready = crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel_id);
     let (p, x) = (id(3, 120), id(4, 100));
     let seen = observed(&fx, channel_id).await;
     assert!(

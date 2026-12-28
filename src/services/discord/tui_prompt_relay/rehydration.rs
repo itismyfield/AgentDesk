@@ -1,8 +1,6 @@
 use super::*;
-#[cfg(test)]
-use crate::services::discord::recovery_engine::codex_marker;
 use crate::services::session_host::with_tmux_source_authority;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::collections::HashMap;
 
 #[cfg(unix)]
@@ -10,7 +8,7 @@ pub(crate) fn observer_binding_published(
     tmux: String,
     published: crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
 ) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(published) = OBSERVER_PUBLICATION_FOR_TESTS
         .lock()
         .unwrap()
@@ -85,7 +83,7 @@ fn wake_observed_source(
             return;
         }
         if mailbox.has_active_turn().await == Ok(true) {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             if let Some(waiting) = OBSERVER_WAITING_FOR_TESTS
                 .lock()
                 .unwrap()
@@ -117,7 +115,7 @@ fn wake_observed_source(
             )
             .is_busy()
         }) {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             observer_busy_seen_for_tests(channel);
             return;
         }
@@ -126,13 +124,13 @@ fn wake_observed_source(
         if pending.await != Ok(true) {
             return;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let kickoff = OBSERVER_KICKOFF_FOR_TESTS
             .lock()
             .unwrap()
             .get(&channel)
             .cloned();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(kickoff) = kickoff {
             kickoff();
             return;
@@ -146,21 +144,21 @@ fn wake_observed_source(
     }))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 type ObserverKickoff = Arc<dyn Fn() + Send + Sync>;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) static OBSERVER_KICKOFF_FOR_TESTS: std::sync::LazyLock<
     std::sync::Mutex<HashMap<u64, ObserverKickoff>>,
 > = std::sync::LazyLock::new(Default::default);
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) static OBSERVER_WAITING_FOR_TESTS: std::sync::LazyLock<
     std::sync::Mutex<HashMap<u64, ObserverKickoff>>,
 > = std::sync::LazyLock::new(Default::default);
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) static OBSERVER_BUSY_FOR_TESTS: std::sync::LazyLock<
     std::sync::Mutex<HashMap<u64, ObserverKickoff>>,
 > = std::sync::LazyLock::new(Default::default);
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 fn observer_busy_seen_for_tests(channel: u64) {
     let seen = OBSERVER_BUSY_FOR_TESTS
         .lock()
@@ -172,7 +170,7 @@ fn observer_busy_seen_for_tests(channel: u64) {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) static OBSERVER_PUBLICATION_FOR_TESTS: std::sync::LazyLock<
     std::sync::Mutex<HashMap<String, ObserverKickoff>>,
 > = std::sync::LazyLock::new(Default::default);

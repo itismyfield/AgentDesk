@@ -105,10 +105,10 @@ fn force_purge_reaches_queue_hydrated_by_dedup_replay() {
 
 #[test]
 fn queue_truth_purge_requires_a_complete_no_removal_witness() {
-    use crate::services::turn_cancel_queue_guard::{
+    use crate::services::turn_orchestrator::queued_head::root_test_support::run;
+    use adk_engine::services::turn_cancel_queue_guard::{
         CancelRemovalWitness, capture_queue_before_cancel, record_queue_loss_after_cancel,
     };
-    use crate::services::turn_orchestrator::queued_head::root_test_support::run;
 
     run(async {
         let provider = ProviderKind::Claude;
@@ -186,7 +186,7 @@ mod actorless_purge {
             let terminal = format!(
                 r#"{{"version":2,"items":[],"head_injection":null,"retained_inputs":[],"terminal_identities":[{{"identity":{identity},"settled_at_ms":1}}]}}"#
             );
-            let base = crate::services::runtime_store::discord_pending_queue_root().unwrap();
+            let base = adk_runtime::services::runtime_store::discord_pending_queue_root().unwrap();
             let file = |token: &str| {
                 base.join("claude")
                     .join(token)

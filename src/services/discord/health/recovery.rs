@@ -3,21 +3,20 @@ use std::sync::atomic::Ordering;
 
 use crate::domain::ids::ChannelId;
 
-use crate::services::discord::{self as discord, SharedData};
+use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
 
 use super::HealthRegistry;
-pub(crate) mod self_watchdog;
-
+pub mod self_watchdog;
 pub use self_watchdog::spawn_watchdog;
 
 mod stop_judgement;
 mod stop_result;
 use stop_judgement::host_guard_preserved;
-pub(crate) use stop_judgement::{
+pub use stop_judgement::{
     judge_provider_channel_stop, stop_channel_runtime, stop_judged_provider_channel,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use stop_result::TOKEN_SUPERSEDED_PATH;
 pub use stop_result::{FinishCancelledMailboxResult, InflightDisposition, RuntimeTurnStopResult};
 
@@ -29,7 +28,7 @@ use channel_runtime::shared_for_provider;
 pub use channel_runtime::{
     ProviderMailboxState, schedule_pending_queue_drain_after_cancel, snapshot_pending_queue_state,
 };
-pub(crate) use channel_runtime::{channel_has_active_turn, resume_runtime_for_channel};
+pub use channel_runtime::{channel_has_active_turn, resume_runtime_for_channel};
 pub use runtime_lookup::{
     HardStopRuntimeResult, finish_cancelled_provider_channel_mailbox,
     provider_channel_mailbox_state,
@@ -60,13 +59,13 @@ async fn apply_runtime_hard_stop_cleanup(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
-    finish: &discord::FinishTurnResult,
+    finish: &crate::services::discord::FinishTurnResult,
     stop_source: &'static str,
     kick_queue: bool,
 ) -> bool {
     if let Some(token) = finish.removed_token.as_ref() {
         token.cancelled.store(true, Ordering::Relaxed);
-        discord::saturating_decrement_global_active(shared);
+        crate::services::discord::saturating_decrement_global_active(shared);
     }
 
     shared.restart.recovering_channels.remove(&channel_id);
@@ -82,7 +81,7 @@ async fn apply_runtime_hard_stop_cleanup(
     };
 
     if kick_queue && finish.mailbox_online && finish.has_pending {
-        discord::schedule_deferred_idle_queue_kickoff(
+        crate::services::discord::schedule_deferred_idle_queue_kickoff(
             shared.clone(),
             provider.clone(),
             channel_id,
@@ -281,7 +280,7 @@ mod post_cancel_drain_tests {
 
     #[tokio::test]
     async fn queue_truth_drain_distinguishes_unreachable_from_empty() {
-        let shared = discord::make_shared_data_for_tests();
+        let shared = crate::services::discord::make_shared_data_for_tests();
         let registry = HealthRegistry::new();
         registry.register("claude".into(), shared.clone()).await;
         let channel = ChannelId::new(6038732);
@@ -299,7 +298,7 @@ mod post_cancel_drain_tests {
 
     #[tokio::test]
     async fn drain_restores_disk_queue() {
-        let shared = discord::make_shared_data_for_tests();
+        let shared = crate::services::discord::make_shared_data_for_tests();
         let registry = HealthRegistry::new();
         let channel = ChannelId::new(6_038_701);
         let provider = ProviderKind::Claude;
@@ -330,9 +329,9 @@ mod post_cancel_drain_tests {
         assert!(shared.mailbox_peek(channel).is_none());
         #[cfg(unix)]
         let completion =
-            discord::queue_io::cancel_backstop_test_support::KickoffCompletion::install(channel);
+            crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion::install(channel);
         #[cfg(unix)]
-        let previous = discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
+        let previous = crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
             channel,
             Some(Arc::new(|| {})),
         );
@@ -365,7 +364,7 @@ mod post_cancel_drain_tests {
             completion
                 .processed(0, std::time::Duration::from_secs(1))
                 .await;
-            discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
+            crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
                 channel, previous,
             );
         }

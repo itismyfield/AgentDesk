@@ -33,7 +33,7 @@ struct FollowupRow {
 }
 
 #[derive(Debug)]
-pub(crate) enum Refused {
+pub enum Refused {
     NotOwner,
     Conflict(&'static str),
     Invalid(&'static str),
@@ -134,7 +134,7 @@ async fn lock_owned(
     Ok((conclusion, posted))
 }
 
-pub(crate) async fn reply(
+pub async fn reply(
     pool: &PgPool,
     (id, capability_sha256): (Uuid, &str),
     key: Option<&str>,
@@ -156,7 +156,7 @@ pub(crate) async fn reply(
     Ok(created)
 }
 
-pub(crate) async fn close(
+pub async fn close(
     pool: &PgPool,
     (id, capability_sha256): (Uuid, &str),
     conclusion: &str,
@@ -180,7 +180,7 @@ fn result_line(body: &str) -> String {
     format!("이렇게 처리했어요: {body}")
 }
 
-pub(crate) async fn result(
+pub async fn result(
     pool: &PgPool,
     (id, capability_sha256): (Uuid, &str),
     body: &str,
@@ -216,7 +216,7 @@ pub(crate) async fn result(
     result_locked(tx, id, body).await
 }
 
-pub(super) async fn result_locked(
+pub async fn result_locked(
     mut tx: Transaction<'_, Postgres>,
     id: Uuid,
     body: &str,
@@ -226,7 +226,7 @@ pub(super) async fn result_locked(
     finish(tx, id).await
 }
 
-pub(crate) async fn close_locked(
+pub async fn close_locked(
     mut tx: Transaction<'_, Postgres>,
     id: Uuid,
     conclusion: &str,
@@ -283,7 +283,7 @@ async fn finish(mut tx: Transaction<'_, Postgres>, id: Uuid) -> Result<bool, Ref
     Ok(true)
 }
 
-pub(super) async fn notify_settled(pool: &PgPool, id: Uuid) -> Result<(), Error> {
+pub async fn notify_settled(pool: &PgPool, id: Uuid) -> Result<(), Error> {
     let settled: Vec<(String, Option<String>, String)> = sqlx::query_as(
         "SELECT COALESCE(e.source_message_id, e.event_id::TEXT), e.source_message_id, a.state
          FROM decision_input_events e
@@ -314,7 +314,7 @@ pub(super) async fn notify_settled(pool: &PgPool, id: Uuid) -> Result<(), Error>
     Ok(())
 }
 
-pub(super) async fn notify_files_dropped(
+pub async fn notify_files_dropped(
     pool: &PgPool,
     id: Uuid,
     message: discord::MessageId,
@@ -347,7 +347,7 @@ async fn lock_unanswered(
     .await
 }
 
-pub(super) async fn remind_unanswered(pool: &PgPool, id: Uuid) -> Result<bool, Error> {
+pub async fn remind_unanswered(pool: &PgPool, id: Uuid) -> Result<bool, Error> {
     let mut tx = pool.begin().await?;
     let due: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM decision_publications
@@ -370,7 +370,7 @@ pub(super) async fn remind_unanswered(pool: &PgPool, id: Uuid) -> Result<bool, E
     Ok(created)
 }
 
-pub(super) async fn remind_result(pool: &PgPool, id: Uuid) -> Result<bool, Error> {
+pub async fn remind_result(pool: &PgPool, id: Uuid) -> Result<bool, Error> {
     let mut tx = pool.begin().await?;
     if !discussion::lock_result_due(&mut tx, id).await? {
         return Ok(false);
@@ -383,7 +383,7 @@ pub(super) async fn remind_result(pool: &PgPool, id: Uuid) -> Result<bool, Error
     Ok(created)
 }
 
-pub(super) async fn unconfirmed(pool: &PgPool, id: Uuid) -> Result<Vec<(Uuid, i64)>, sqlx::Error> {
+pub async fn unconfirmed(pool: &PgPool, id: Uuid) -> Result<Vec<(Uuid, i64)>, sqlx::Error> {
     sqlx::query_as(
         "SELECT f.followup_id, f.outbox_id FROM decision_followups f
          JOIN message_outbox o ON o.id = f.outbox_id
@@ -397,7 +397,7 @@ pub(super) async fn unconfirmed(pool: &PgPool, id: Uuid) -> Result<Vec<(Uuid, i6
     .await
 }
 
-pub(super) async fn confirm(
+pub async fn confirm(
     pool: &PgPool,
     posted: &[(Uuid, i64)],
     message: &discord::Message,
@@ -414,7 +414,7 @@ fn footer(id: Uuid) -> String {
     format!("-# {id}")
 }
 
-pub(crate) async fn send(
+pub async fn send(
     registry: &dyn DecisionRuntime,
     bots: &BotHandles,
     pool: &PgPool,

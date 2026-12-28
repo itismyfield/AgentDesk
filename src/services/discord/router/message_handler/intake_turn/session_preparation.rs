@@ -1,9 +1,9 @@
 use super::*;
 use crate::services::discord::{adk_session, session_locator};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 
-pub(in crate::services::discord) struct Restore<'a> {
+pub struct Restore<'a> {
     pub selector_generation: Option<u64>,
     pub session_id: &'a mut Option<String>,
     pub memento_context_loaded: &'a mut bool,
@@ -13,7 +13,7 @@ pub(in crate::services::discord) struct Restore<'a> {
     pub tmux: Option<&'a str>,
 }
 
-pub(in crate::services::discord) async fn restore(
+pub async fn restore(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -37,7 +37,7 @@ pub(in crate::services::discord) async fn restore(
     }
 }
 
-pub(in crate::services::discord::router::message_handler) async fn restore_cached(
+pub async fn restore_cached(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -98,8 +98,8 @@ pub(in crate::services::discord::router::message_handler) async fn restore_cache
     }
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) async fn selected_reply(
+#[cfg(any(test, feature = "test-support"))]
+pub async fn selected_reply(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,

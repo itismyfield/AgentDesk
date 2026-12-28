@@ -49,24 +49,24 @@ async fn holds_clear_targets(shared: &SharedData, channel_id: ChannelId) -> bool
     )
 }
 
-pub(crate) enum WaitingInputsError {
+pub enum WaitingInputsError {
     Ambiguous(Vec<String>),
     RuntimeConflict(String),
     Unreadable(String),
 }
 
 #[derive(Debug, Default, serde::Serialize)]
-pub(crate) struct WaitingCancelReport {
-    pub(crate) outcome: &'static str,
-    pub(crate) provider: Option<String>,
-    pub(crate) removed: Vec<WaitingInput>,
-    pub(crate) removed_count: usize,
-    pub(crate) audit_missing: Vec<String>,
-    pub(crate) continuation_cancelled: bool,
-    pub(crate) unconfirmed_reservations: Vec<String>,
-    pub(crate) remaining: Option<usize>,
-    pub(crate) kept: usize,
-    pub(crate) error: Option<String>,
+pub struct WaitingCancelReport {
+    pub outcome: &'static str,
+    pub provider: Option<String>,
+    pub removed: Vec<WaitingInput>,
+    pub removed_count: usize,
+    pub audit_missing: Vec<String>,
+    pub continuation_cancelled: bool,
+    pub unconfirmed_reservations: Vec<String>,
+    pub remaining: Option<usize>,
+    pub kept: usize,
+    pub error: Option<String>,
 }
 
 const OBSERVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -226,7 +226,7 @@ impl HealthRegistry {
         Ok(holders.pop())
     }
 
-    pub(crate) async fn waiting_inputs(
+    pub async fn waiting_inputs(
         &self,
         channel_id: ChannelId,
         provider: Option<&str>,
@@ -242,7 +242,7 @@ impl HealthRegistry {
         Ok((Some(name), inputs))
     }
 
-    pub(crate) async fn cancel_waiting_inputs(
+    pub async fn cancel_waiting_inputs(
         &self,
         channel_id: ChannelId,
         provider: Option<&str>,

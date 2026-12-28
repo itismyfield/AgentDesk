@@ -126,7 +126,7 @@ async fn node<const N: usize>(
     let state = crate::app_state::AppState::<()> {
         pg_pool: Some(pool.clone()),
         config: Arc::new(config.clone()),
-        broadcast_tx: crate::eventbus::new_broadcast(),
+        broadcast_tx: adk_runtime::eventbus::new_broadcast(),
         batch_buffer: Default::default(),
         health_registry: None,
         cluster_instance_id: config.cluster.instance_id.clone(),

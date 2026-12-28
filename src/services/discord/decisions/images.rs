@@ -7,15 +7,15 @@ use serde_json::Value;
 use crate::db::decisions::requests::Image;
 use crate::domain::decision_options::OptionRow;
 
-pub(crate) const RULE: &str = "images: up to 4 static PNG/JPEG files, max 2 MiB each and 16 megapixels, file required (CLI local path, API Base64), optional caption (1–1024 UTF-16 units), place context or option:<key> or omit for end";
+pub const RULE: &str = "images: up to 4 static PNG/JPEG files, max 2 MiB each and 16 megapixels, file required (CLI local path, API Base64), optional caption (1–1024 UTF-16 units), place context or option:<key> or omit for end";
 const LIMIT: usize = 2 << 20;
 const PIXELS: u64 = 16_000_000;
 
-pub(super) fn empty() -> Value {
+pub fn empty() -> Value {
     Value::Array(Vec::new())
 }
 
-pub(crate) fn upload(body: &mut Value, root: &Path) -> Result<(), String> {
+pub fn upload(body: &mut Value, root: &Path) -> Result<(), String> {
     let Some(images) = body.get_mut("images") else {
         return Ok(());
     };
@@ -42,7 +42,7 @@ pub(crate) fn upload(body: &mut Value, root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn image_format(bytes: &[u8]) -> Option<&'static str> {
+pub fn image_format(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\xff\xd8") {
         let mut decoder = jpeg_decoder::Decoder::new(bytes);
         decoder.set_max_decoding_buffer_size(64_000_000);
@@ -71,10 +71,7 @@ struct Upload {
     place: Option<String>,
 }
 
-pub(super) async fn validate(
-    value: &Value,
-    options: &[OptionRow],
-) -> Option<(Vec<Image>, Vec<Vec<u8>>)> {
+pub async fn validate(value: &Value, options: &[OptionRow]) -> Option<(Vec<Image>, Vec<Vec<u8>>)> {
     let items = value.as_array().filter(|v| v.len() <= 4)?;
     let mut images = Vec::new();
     let mut uploads = Vec::new();

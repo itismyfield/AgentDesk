@@ -1280,7 +1280,7 @@ async fn release_during_answer(case: Release) {
     );
     let http = shared.serenity_http_or_token_fallback().unwrap();
     let deps = IntakeDeps {
-        http: &http,
+        io: (&http).into(),
         cache: None,
         ctx_for_chained_dispatch: None,
         shared: &shared,

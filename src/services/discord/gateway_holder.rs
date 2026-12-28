@@ -7,7 +7,7 @@ fn gateway_instance_tag(instance_id: &str) -> String {
     hex::encode(&digest[..8])
 }
 
-pub(super) fn discord_gateway_lock_id(token_hash: &str) -> i64 {
+pub fn discord_gateway_lock_id(token_hash: &str) -> i64 {
     let raw = token_hash.strip_prefix("discord_").unwrap_or(token_hash);
     let hex = raw
         .get(..16)
@@ -18,7 +18,7 @@ pub(super) fn discord_gateway_lock_id(token_hash: &str) -> i64 {
     (DISCORD_GATEWAY_LOCK_PREFIX | suffix) as i64
 }
 
-pub(super) fn gateway_lease_application_name_for(
+pub fn gateway_lease_application_name_for(
     instance_id: &str,
     dcserver_pid: u32,
     provider: &str,
@@ -37,7 +37,7 @@ pub(super) fn gateway_lease_application_name_for(
     format!("{GATEWAY_LEASE_APPLICATION_PREFIX}~{digest}")
 }
 
-pub(super) async fn gateway_holder_rows(
+pub async fn gateway_holder_rows(
     pool: &sqlx::PgPool,
     lock_id: i64,
     expected: Option<&str>,
@@ -65,7 +65,7 @@ pub(super) async fn gateway_holder_rows(
     .await
 }
 
-pub(super) async fn registered_gateway_holder(
+pub async fn registered_gateway_holder(
     pool: &sqlx::PgPool,
     token_hash: &str,
     provider: &str,

@@ -56,9 +56,7 @@ fn live<'a>(message: &'a serenity::Message, uploads: &'a [Upload]) -> LiveText<'
 }
 
 #[derive(Clone, Default)]
-pub(in crate::services::discord::router) struct AcpSink(
-    pub(in crate::services::discord::router) Arc<Mutex<Vec<String>>>,
-);
+pub struct AcpSink(pub Arc<Mutex<Vec<String>>>);
 
 impl Transport for AcpSink {
     fn bot(&self) -> Option<NonZeroU64> {
@@ -97,7 +95,7 @@ impl LiveTransport for AcpSink {
     }
 }
 
-pub(in crate::services::discord::router) fn acp_child(
+pub fn acp_child(
     execution: uuid::Uuid,
     said_around_tools: &[&str],
     received: &std::path::Path,
@@ -159,7 +157,7 @@ pub(in crate::services::discord::router) fn acp_child(
         .unwrap()
 }
 
-pub(in crate::services::discord::router) async fn steer_bot(
+pub async fn steer_bot(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     id: u64,
