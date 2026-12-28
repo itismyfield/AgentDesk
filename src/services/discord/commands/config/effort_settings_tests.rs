@@ -46,13 +46,12 @@ async fn last_session_path_uses_scoped_pool_without_bridge_pg() {
     .execute(&public)
     .await
     .unwrap();
-    sqlx::query("CREATE TEMP TABLE kv_meta (LIKE public.kv_meta INCLUDING ALL)")
-        .execute(&local)
-        .await
-        .unwrap();
     sqlx::query(
-        "INSERT INTO kv_meta (key, value, expires_at)
-         VALUES ($1, ' /local ', NULL), ($2, '   ', NULL), ($3, '/stale', NOW())",
+        "CREATE TEMP TABLE kv_meta AS
+         SELECT key, setting_name, scope_key, paths.value, paths.expires_at
+         FROM public.kv_meta
+         JOIN (VALUES ($1, ' /local ', NULL), ($2, '   ', NULL), ($3, '/stale', NOW()))
+             AS paths(key, value, expires_at) USING (key)",
     )
     .bind(key(path))
     .bind(key(blank))
@@ -68,6 +67,7 @@ async fn last_session_path_uses_scoped_pool_without_bridge_pg() {
             current_working_dir(&shared, channel),
         )
     };
+    let unscoped = with_scoped_for_tests(0, None, current_working_dir(&shared, path)).await;
     let scoped = read(path).await;
     let absent = [read(missing).await, read(blank).await, read(stale).await];
     let explicit = with_scoped_for_tests(0, None, current_working_dir(&fallback, stale)).await;
@@ -90,6 +90,7 @@ async fn last_session_path_uses_scoped_pool_without_bridge_pg() {
     public.close().await;
     db.drop().await;
 
+    assert_eq!(unscoped.as_deref(), Some("/public"));
     assert_eq!(scoped.as_deref(), Some(" /local "));
     assert_eq!(absent, [None, None, None]);
     assert_eq!(explicit.as_deref(), Some("/stale"));

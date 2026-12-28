@@ -1108,9 +1108,9 @@ async fn recorded_sealed_exit(
                         (SELECT value FROM kv_meta WHERE key=$1),
                         (SELECT count(*) FROM api_friction_events WHERE endpoint='/api/fixture')",
         )
-        .bind(crate::services::discord::turn_end_wip_warning::stash_key(
-            &provider,
-            channel.get(),
+        .bind(format!(
+            "turn_end_wip_warning:{}",
+            crate::services::discord::turn_end_wip_warning::stash_scope(&provider, channel.get())
         ))
         .fetch_one(&pool)
         .await

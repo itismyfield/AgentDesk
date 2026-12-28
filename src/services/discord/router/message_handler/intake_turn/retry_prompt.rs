@@ -24,8 +24,8 @@ pub async fn prepare(
 ) -> Prepared {
     if context.may_select() && context.selected.wip.is_none() {
         let deadline = crate::utils::bridge_deadline::current();
-        let key = turn_end_wip_warning::stash_key(provider, channel.get());
-        context.selected.wip = store::peek(shared.pg_pool.as_ref(), &key, deadline).await;
+        let scope = turn_end_wip_warning::stash_scope(provider, channel.get());
+        context.selected.wip = store::peek(shared.pg_pool.as_ref(), &scope, deadline).await;
     }
     let rendered = render(&context);
     Prepared { context, rendered }
