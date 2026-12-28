@@ -1201,7 +1201,7 @@ fn an_ended_agy_screen_opens_in_its_parents_mode_on_the_next_input_pg() {
 
 #[test]
 fn only_a_channel_that_chose_the_screen_leaves_its_old_agy_conversation_pg() {
-    after_a_settled_turn("one", async |rig: &Rig, log: Log| {
+    settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
         let folder = |placement: &Placement| {
             let spec = placement.launch.dir().parent().unwrap().join("spec.json");
             let spec: serde_json::Value =
@@ -1228,6 +1228,71 @@ fn only_a_channel_that_chose_the_screen_leaves_its_old_agy_conversation_pg() {
         let fresh = fresh.unwrap();
         assert!(fresh.numbers() && fresh.selector.is_none());
         assert_eq!(folder(&fresh), "antigravity-cli");
+        assert_eq!(rig.world.lock().unwrap().sessions.len(), 1);
+
+        use crate::db::dispatched_sessions::hosted_execution::external;
+        use crate::domain::host_observation::{EffortResume, OriginalSession, ProcessStamp};
+        let _home =
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &rig.root);
+        let conversation = Uuid::new_v4().to_string();
+        let logs = rig
+            .root
+            .join(".gemini/antigravity-cli/brain")
+            .join(&conversation)
+            .join(".system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let path = logs.join("transcript.jsonl");
+        std::fs::write(&path, "{}\n").unwrap();
+        rig.channel = CHANNEL + 25;
+        rig.owner.channel_id = rig.channel.to_string();
+        rig.owner.logical_key.push_str("-thread");
+        let _child = force_relation_for_test(rig.channel, Relation::Child { parent: CHANNEL });
+        let mut tx = rig.pool.begin().await.unwrap();
+        external::register(
+            &mut tx,
+            &rig.owner,
+            &rig.session_key(),
+            rig.root.to_str().unwrap(),
+            &conversation,
+            async { Ok(()) },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        tx.commit().await.unwrap();
+        let original = OriginalSession {
+            process: ProcessStamp {
+                pid: 1,
+                start: "previous".into(),
+            },
+            path,
+            cwd: rig.root.clone(),
+            home: None,
+            node: rig.owner.owner_node.clone(),
+        };
+        let resume = EffortResume {
+            native_session: conversation.clone(),
+            original: Some(Box::new(original)),
+            required: true,
+            operation: Uuid::new_v4().to_string(),
+            retired_nonce: String::new(),
+        };
+        begin_move(CHANNEL, HostKind::HerdrCore, None, Some(Mode::Stream));
+        begin_move(rig.channel, HostKind::HerdrCore, Some(resume), None);
+        let selected = rig.selector().await;
+        let placement = rig.prepare(&rig.request("thread")).await.unwrap();
+        assert_eq!(selected.as_ref(), Some(&conversation));
+        assert_eq!(placement.selector, selected);
+        assert_eq!(folder(&placement), "antigravity-cli");
+        begin_move(CHANNEL, HostKind::HerdrCore, None, Some(Mode::Tui));
+        let screen = rig.prepare(&rig.request("thread")).await.unwrap();
+        assert!(screen.launch.screen());
+        assert_eq!(screen.selector, selected);
+        std::fs::rename(logs.join("transcript.jsonl"), logs.join("hidden")).unwrap();
+        let missing = rig.prepare(&rig.request("thread")).await;
+        end_switch(CHANNEL, false);
+        end_switch(rig.channel, false);
+        assert!(missing.is_err());
     });
 }
 
@@ -1267,6 +1332,10 @@ fn a_restarted_screen_keeps_published_cards_and_finishes_once_pg() {
             step(0, "USER_INPUT", "repeat") + &step(1, "PLANNER_RESPONSE", "stale reply"),
         )
         .unwrap();
+        use crate::services::discord::external_adopt::binding;
+        binding::remember_window(&rig.pool, CHANNEL, &path)
+            .await
+            .unwrap();
         let log = path.clone();
         rig.world.lock().unwrap().program(
             |screen| screen.report("idle"),
@@ -1314,6 +1383,7 @@ fn a_restarted_screen_keeps_published_cards_and_finishes_once_pg() {
             .report("done");
         rig.recover().await;
         rig.recover().await;
+        assert!(!binding::agy_notice(&rig.pool, CHANNEL).await.unwrap());
         let typed = rig
             .world
             .lock()

@@ -1,10 +1,10 @@
 # #11414 외부 대화를 새 스레드에서 이어 열기
 
-원래 창을 닫으면 AgentDesk의 다른 세션처럼 권한을 묻지 않고 이어서 실행한다. 원하지 않으면 닫기 전에 `/unbind-agentdesk`를 입력한다. Codex에서는 `$unbind-agentdesk`를 쓴다.
+원래 창을 닫으면 AgentDesk의 다른 세션처럼 권한을 묻지 않고 이어서 실행한다. 원하지 않으면 닫기 전에 `/unbind-agentdesk`를 입력한다. Codex에서는 `$unbind-agentdesk`를 쓴다. agy에서는 현재 대화에서 `agentdesk unbind` 실행을 요청한다.
 
 ## 사용 순서
 
-1. 직접 띄운 Claude에서 `/bind-agentdesk [채널]`, Codex에서 `$bind-agentdesk [채널]`을 실행한다. 스킬은 `agentdesk bind [채널]`만 호출한다. 서버가 판단하고 답에 위 안내와 새 스레드 링크를 돌려준다.
+1. 직접 띄운 Claude에서 `/bind-agentdesk [채널]`, Codex에서 `$bind-agentdesk [채널]`을 실행한다. agy에서는 현재 대화에서 `agentdesk bind [채널]` 실행을 요청한다. 스킬은 `agentdesk bind [채널]`만 호출한다. 서버가 판단하고 답에 위 안내와 새 스레드 링크를 돌려준다.
 2. 같은 노드와 공급자의 부모 채널 이름이나 번호를 지정한다. 생략하면 작업 폴더를 포함하는 가장 깊은 작업 공간을 고른다. 동률이거나 후보가 없으면 채널을 지정하도록 안내한다.
 3. 원래 프로세스가 실행 중이면 스레드 글은 기존 대기열에서 순서대로 기다린다. 원래 창에는 입력이나 종료 명령을 보내지 않는다. 창을 그대로 둔 채 `/exit`로 끝내도 된다. 이어 연 뒤에는 같은 대화를 다른 창에서 다시 열지 않는다.
 4. 연결을 풀려면 현재 세션에서 해제 스킬을 쓴다. 운영자는 `agentdesk bindings`로 스레드 번호를 확인하고 `agentdesk unbind <번호>`로 예약할 수 있다. 해제를 마친 창은 계속 사용할 수 있다.
@@ -31,17 +31,20 @@ flowchart LR
 
 ## 등록과 첫 전달
 
-- 로컬 CLI의 부모 프로세스를 따라 공급자를 찾는다. Claude는 현재 대화와 기록 파일을, Codex는 프로세스가 연 원본 기록을 읽는다. AgentDesk가 관리 중인 실행, 이미 연결한 번호, 지원 전인 agy는 까닭을 알리고 거절한다. 다른 앱의 훅을 요구하지 않는다.
+- 로컬 CLI의 부모 프로세스를 따라 공급자를 찾는다. Claude는 현재 대화와 기록 파일을, Codex는 프로세스가 연 원본 기록을 읽는다. agy는 기본 프로필에서 프로세스가 연 `presence/<번호>.lock` 또는 `brain/<번호>` 디렉터리로 한 대화만 확인하고 기록을 찾는다. 공용 서버 등으로 번호를 확인할 수 없거나 번호가 여러 개이면 스레드를 만들지 않는다. AgentDesk가 관리 중인 실행과 이미 연결한 번호는 까닭을 알리고 거절한다. 다른 앱의 훅을 요구하지 않는다.
 - 새 스레드의 입력은 일반 자식 경로를 쓴다. 원래 프로세스가 살아 있으면 V2가 맨 앞 글을 미시도 상태로 보관한다. 호스트 실패 재시도 횟수를 쓰지 않는다.
 - `pane_probe::process_ended`는 프로세스 부재 또는 시작 시각 차이를 종료로 판정한다. 읽지 못하면 기다린다. 시작 직전에도 기록 파일과 사용 여부를 확인한다. Claude는 `claude agents --json`의 같은 번호인 interactive와 background, Codex는 `lsof`에 나타나는 서버 외 프로세스가 파일을 열고 있으면 기다린다.
+- agy는 같은 노드의 호스트가 있는 부모의 공식 방식 또는 화면 방식을 따른다. 잠금 파일이나 대화 디렉터리를 연 프로세스가 있거나 조회에 실패하면 기다린다. 잠금 파일만 남았다면 같은 대화 번호와 폴더를 쓴다. 재개할 수 없으면 새 번호를 만들지 않고 등록을 유지한다.
 - 기존 쓰기 담당의 `activate_takeover`로 원래 기록의 끝에 전달 시작 위치를 고정한다. Claude가 시작하며 기록을 더하기 전에 측정한다. Codex는 명시한 번호로 재개하고 첫 글 뒤에 도착하는 시작 기록을 기존 절차로 확인한다.
 - `/terminal`의 이동 요청을 `runtime_store/channel_prefs.rs`의 `TerminalMove`로 저장·복원한다. `begin_terminal_move`로 요청을 저장하고 공용 `create`로 실행한다. 성공 시 `end_terminal_move`에서 호스트 저장, 등록 상태의 관리 전환, 이동 요청 삭제를 한 트랜잭션으로 처리한다. 실패해 실행이 Retired가 되어도 이동 요청은 남는다. 다음 시도 역시 같은 번호로만 연다. 계정과 원래 권한을 별도로 증명하는 단계는 없다.
 
 ## 해제와 실패 처리
 
-`agentdesk unbind`는 CLI의 PID를 보낸다. 같은 API에서 번호로도 해제를 예약한다. 현재 답을 올리는 중이면 기존 우편함과 저장된 턴이 모두 끝날 때까지 기다린다. 관리 실행이 살아 있으면 창에서 직접 친 턴도 대화 기록에서 닫힌 뒤에 해제한다. 이미 정산하고 은퇴한 쓰기 담당은 기다리지 않는다.
+`agentdesk unbind`는 CLI의 PID를 보낸다. 같은 API에서 번호로도 해제를 예약한다. 현재 답을 올리는 중이면 기존 우편함과 저장된 턴이 모두 끝날 때까지 기다린다. Claude와 Codex의 관리 실행이 살아 있으면 창에서 직접 친 턴도 대화 기록에서 닫힌 뒤에 해제한다. 이미 정산하고 은퇴한 쓰기 담당은 기다리지 않는다.
 
-해제가 예약되면 턴 종료를 검사하기 전에 게시 거절로 멈춘 자식 쓰기 담당을 재개한다. `/clear`와 같은 절차로 거절된 메시지를 원장에서 제외한다. Discord 글에서 시작한 답변도 쓰기 담당이 끝까지 읽고 종료를 기록할 수 있다. 답변 중 다시 거절되면 다음 정산 주기에 재개한다. 답변이 끝나면 남은 출력을 기다리는 동안에도 거절을 처리하고, 미전송량을 새로 확인해 남은 일이 없을 때만 해제한다.
+agy는 해제 예약 뒤 서버가 재시작해도 Discord에서 시작한 답을 끝까지 한 번 게시하고 해제한다. 우편함 확인 뒤 agy 게시 원장을 다시 읽어 전송과 정산이 끝났는지 확인한다. 창에서 직접 시작한 대화는 게시하지 않는다. 등록 시점부터 화면 방식으로 열려 있던 기록 구간만 읽고, 게시 원장에 저장한 Discord 입력 위치를 제외한다. 직접 입력이 있으면 같은 해제 안내에 한 번만 알린다. 연결 전 기록은 세지 않는다.
+
+Claude와 Codex는 해제가 예약되면 턴 종료를 검사하기 전에 게시 거절로 멈춘 자식 쓰기 담당을 재개한다. `/clear`와 같은 절차로 거절된 메시지를 원장에서 제외한다. Discord 글에서 시작한 답변도 쓰기 담당이 끝까지 읽고 종료를 기록할 수 있다. 답변 중 다시 거절되면 다음 정산 주기에 재개한다. 답변이 끝나면 남은 출력을 기다리는 동안에도 거절을 처리하고, 미전송량을 새로 확인해 남은 일이 없을 때만 해제한다.
 
 해제 안내에는 `Unresolved` 조각 수를 적는다. 게시 거절로 메시지를 제외한 경우 그 메시지의 뒤 조각은 게시를 시도하지 않아 누락 수를 확정할 수 없다. 이때는 일부 내용을 게시하지 못했다고 알린다. 입력 소유권 반환, 대기 입력 취소, 연결 해제 안내를 한 트랜잭션에서 처리한다. 프로세스를 끄지 않는다.
 
@@ -59,13 +62,14 @@ flowchart LR
 | 공급자 목록과 열린 파일 | 다른 실행이 쓰면 보류, 읽기 실패도 보류 | reopened_conversation_waits, 실기에서 목록 명령 실패 주입 |
 | 기록 파일과 시작 위치 | 기록 없으면 대기, 과거 글은 전송하지 않음 | first_codex_prompt_once_before_session_start, 실기에서 기록 이동 후 복구 |
 | 호스트가 시작 직후 응답을 잃음 | 필수 재개 번호 유지 | failed_create_keeps_id |
-| 창에서 직접 친 턴 | 기록에서 열려 있으면 해제를 미루고, 닫힌 뒤 마지막 답까지 올린다 | unbind_typed_in_the_window_posts_its_last_answer_before_release_pg |
+| Claude·Codex 창에서 직접 친 턴 | 기록에서 열려 있으면 해제를 미루고, 닫힌 뒤 마지막 답까지 올린다 | unbind_typed_in_the_window_posts_its_last_answer_before_release_pg |
+| agy 창에서 직접 친 턴 | 스레드로 보내지 않고 연결 뒤 직접 대화가 있었을 때만 해제 안내에 한 번 표시 | agy_unbind_waits_for_the_last_discord_answer_across_restart_pg, a_restarted_screen_keeps_published_cards_and_finishes_once_pg |
 | 쓰기 담당 은퇴 | 정리 작업이 은퇴시킨 스레드도 바로 해제 | unbind_finishes_after_gc_retired_the_ended_childs_writer_pg |
 | 다른 종류의 턴 | 등록과 관계없는 일반 채널은 기존 처리, 해당 스레드의 진행 중인 턴은 해제 전에 정산 | unbind_during_answer_survives_restart_and_blocks_old_thread_pg, 실기에서 다른 채널에 동시 입력 |
 | DB와 서버 재시작 | 예약 유지, 해제 후 옛 스레드 거절 | 같은 PG 회귀 시험과 BindBusy, BindReopen |
 | 원래 대화 변경 | 살아 있는 프로세스의 번호가 바뀌면 해제하고 안내 | ClearConversation 전이와 실기에서 등록 뒤 /clear |
 | 묶은 스레드 삭제 | 현재 답을 정산한 뒤 작업 창은 유지하고 부모 채널의 `/node`에서 이 연결로 인한 거절을 푼다 | registered_external_thread_blocks_parent_movement_before_discovery_pg, 배포 후 Claude와 Codex에서 창 확인 |
-| 게시 실패 | Discord에서 시작한 턴의 중간 게시나 창에서 시작한 턴의 마지막 게시가 거절돼도 턴 종료 후 해제한다. 메시지를 통째로 제외하면 누락 수를 단정하지 않는다 | deleted_thread_releases_after_a_discord_turn_is_refused_pg, deleted_thread_releases_after_the_last_answer_is_refused_pg |
+| Claude·Codex 게시 실패 | Discord에서 시작한 턴의 중간 게시나 창에서 시작한 턴의 마지막 게시가 거절돼도 턴 종료 후 해제한다. 메시지를 통째로 제외하면 누락 수를 단정하지 않는다 | deleted_thread_releases_after_a_discord_turn_is_refused_pg, deleted_thread_releases_after_the_last_answer_is_refused_pg |
 
 ## 착지 PR에서 확인할 시나리오
 
@@ -73,5 +77,5 @@ flowchart LR
 |---|---|---|
 | Claude | hc와 rex에서 각각 등록한 뒤 창을 닫고 한 글을 보냄 | 앞 말을 기억한 답 한 번, 해제 뒤 창에서 계속 사용 |
 | Codex | hc와 rex에서 같은 순서로 진행 | 첫 글의 답 한 번, 해제 뒤 창에서 계속 사용 |
-| agy | 붙이기 명령 | #11415 이후 지원한다고 거절 |
+| agy | 공식·화면 방식 부모에 각각 등록하고 창을 닫은 뒤 Discord에서 질문. 답하는 중 해제 예약과 재시작 | 같은 번호로 이어 열고 마지막 답을 한 번 게시한 뒤 해제. 연결 뒤 창에서 직접 나눈 대화가 있으면 해제 안내에만 표시 |
 | 스레드 | 원래 창이 살아 있을 때 글 두 개, 닫은 뒤 답하는 중 해제와 재시작 | 닫힌 뒤 순서대로 전달, 예약 당시의 답 정산 뒤 옛 스레드 입력 차단 |
