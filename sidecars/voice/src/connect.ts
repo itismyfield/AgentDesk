@@ -275,7 +275,6 @@ export function connectVoice(input: Binding, ports: Ports) {
       throw error
     }
   }
-  const allowed = () => valid() && ports.phrasesAuthorized?.() !== false
   function context() {
     const speaking = player.playing(), last = talk.at(-1)
     const asked = /[?？]\s*$/.test(speaking) || (last?.role === 'assistant' && /[?？]\s*$/.test(last.text))
@@ -284,7 +283,7 @@ export function connectVoice(input: Binding, ports: Ports) {
   }
   async function decide(turn: Turn, signal: AbortSignal, observed?: ReturnType<typeof work.snapshot>) {
     const { scene, key } = context()
-    if (!allowed() || signal.aborted) return { key: '' }
+    if (!valid() || signal.aborted) return { key: '' }
     if (murmur.test(turn.text) && !scene.assistant_asked && (scene.speaking || !pending)) return { key }
     if (turn.confidence !== null && turn.confidence < 0.9) return { key, result: 'clarify' as const }
     const foreground = observed ?? work.snapshot().catch(() => () => undefined)
@@ -304,12 +303,12 @@ export function connectVoice(input: Binding, ports: Ports) {
     },
     classify: (_, turn, signal) => decide(turn, signal),
     async accept(turn, guess, settle, signal) {
-      if (!allowed() || signal.aborted) return settle('stop')
+      if (!valid() || signal.aborted) return settle('stop')
       if (guess.key !== context().key) guess = await decide(turn, signal, guess.foreground)
-      if (!allowed() || signal.aborted) return settle('stop')
+      if (!valid() || signal.aborted) return settle('stop')
       if (guess.key !== context().key) { settle(); return failed() }
       const result = guess.result
-      const foreground = guess.foreground?.then(observe => allowed() ? observe() : undefined)
+      const foreground = guess.foreground?.then(observe => valid() ? observe() : undefined)
       void accept(turn, result && result !== 'clarify'
         ? { ...result, foreground: foreground ?? Promise.resolve(undefined) } : result, settle).catch(failed)
     },
