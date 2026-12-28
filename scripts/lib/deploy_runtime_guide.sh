@@ -37,7 +37,9 @@ _runtime_guide_git() {
 }
 
 _refresh_runtime_guide_main() {
-    _runtime_guide_git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main
+    _runtime_guide_git fetch --quiet --no-tags --no-write-fetch-head --refmap= \
+        origin +refs/heads/main:refs/agentdesk-deploy/guide || return 1
+    _runtime_guide_git rev-parse --verify 'refs/agentdesk-deploy/guide^{commit}'
 }
 
 _runtime_guide_blobs() {
@@ -113,10 +115,10 @@ _runtime_guide_only_since_running_binary() {
 }
 
 _update_runtime_guide_on_peer() {
-    local target="$1" blobs hash
+    local target="$1" blobs hash main_sha
     [[ "$target" =~ ^[0-9a-f]{40}$ ]] && [ "$DEPLOY_TEST_MODE" != 1 ] || return 2
-    _refresh_runtime_guide_main || return 2
-    if ! _runtime_guide_git merge-base --is-ancestor "$target" refs/remotes/origin/main ||
+    main_sha="$(_refresh_runtime_guide_main)" || return 2
+    if ! _runtime_guide_git merge-base --is-ancestor "$target" "$main_sha" ||
         ! blobs="$(_runtime_guide_blobs "$target")" ||
         ! _runtime_guide_only_since_running_binary "$target"; then
         echo "Runtime guide target $target is incompatible with the deployed peer binary" >&2
@@ -148,7 +150,7 @@ AGENTDESK_REPO_DIR=\"\$PWD\" AGENTDESK_DEPLOY_NO_DETACH=1 AGENTDESK_DEPLOY_RUNTI
 }
 
 _try_sync_release_guides() {
-    local target blobs peer
+    local target blobs peer main_sha
     [ "$DEPLOY_TEST_MODE" != 1 ] && [ "$DEPLOY_PEER_INVOCATION" != 1 ] &&
         [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] || return 3
     [ "${AGENTDESK_DEPLOY_FORCE_FULL:-0}" != 1 ] &&
@@ -161,16 +163,16 @@ _try_sync_release_guides() {
     _runtime_guide_only_since_running_binary "$target" || return 3
 
     # Refresh main even if the ordinary build path was asked to skip freshness.
-    if ! _refresh_runtime_guide_main ||
-        ! _runtime_guide_git merge-base --is-ancestor "$target" refs/remotes/origin/main; then
+    if ! main_sha="$(_refresh_runtime_guide_main)" ||
+        ! _runtime_guide_git merge-base --is-ancestor "$target" "$main_sha"; then
         echo "✗ Runtime guide target $target could not be verified on origin/main" >&2
         return 1
     fi
-    if [ -z "$DEPLOY_TARGET_SHA" ] && [ "$target" != "$(_runtime_guide_git rev-parse refs/remotes/origin/main)" ]; then
+    if [ -z "$DEPLOY_TARGET_SHA" ] && [ "$target" != "$main_sha" ]; then
         return 3
     fi
     if [ "${AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY:-0}" = 1 ] &&
-        ! _runtime_guide_git diff --quiet "$target" refs/remotes/origin/main -- "${RUNTIME_GUIDE_PATHS[@]}"; then
+        ! _runtime_guide_git diff --quiet "$target" "$main_sha" -- "${RUNTIME_GUIDE_PATHS[@]}"; then
         echo "✗ Runtime guide target $target differs from the current origin/main guide" >&2
         return 1
     fi
