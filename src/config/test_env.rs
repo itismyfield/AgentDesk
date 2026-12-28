@@ -168,6 +168,26 @@ pub fn kept_test_tmpdir(label: &str) -> std::path::PathBuf {
         .keep()
 }
 
+#[cfg(test)]
+pub(crate) fn tempdir_outside_workspace() -> tempfile::TempDir {
+    [
+        Some(std::env::temp_dir()),
+        #[cfg(unix)]
+        Some("/var/tmp".into()),
+        dirs::home_dir(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|base| base.canonicalize().ok())
+    .filter(|base| {
+        !base
+            .ancestors()
+            .any(|dir| dir.ends_with("workspaces") || dir.join(".git").exists())
+    })
+    .find_map(|base| tempfile::tempdir_in(base).ok())
+    .expect("writable test directory outside Git repositories and managed workspaces")
+}
+
 pub struct TestRuntimeRootGuard {
     _config: Option<TestEnvVarGuard>,
     _env: TestEnvVarGuard,
