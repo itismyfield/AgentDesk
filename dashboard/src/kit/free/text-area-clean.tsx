@@ -85,7 +85,7 @@ export function TextArea({
     el.style.overflowY = needed > max + 1 ? "auto" : "hidden";
   };
 
-  useLayoutEffect(fit, [text, expanded, minRows, maxRows, expandedRows]); // eslint-disable-line react-hooks/exhaustive-deps
+  useLayoutEffect(fit, [text, expanded, minRows, maxRows, expandedRows]);
 
   useEffect(() => {
     const el = area.current;
@@ -103,7 +103,7 @@ export function TextArea({
       ro.disconnect();
       mq.removeEventListener("change", fit);
     };
-  }); // eslint-disable-line react-hooks/exhaustive-deps
+  });
 
   useEffect(() => {
     const form = area.current?.form;

@@ -85,7 +85,7 @@ export default function AgentsTab({
     [agent.id, agent.discord_channel_id, agent.discord_channel_alt, agent.discord_channel_cc, agent.discord_channel_cdx].join(":")).sort().join("|"), [entries]);
   const shared = useAgentDetailShared(true, selectedAgentId !== null, routesKey);
   const bound = useMemo(() => (shared.bindings ? new Set(shared.bindings.map((binding) => binding.agentId)) : null), [shared.bindings]);
-  const turns = useAgentTurns(isMobile ? [] : listed.filter((entry) => entry.state === "working").map((entry) => entry.agent.id));
+  const turns = useAgentTurns(listed.filter((entry) => entry.state === "working").map((entry) => entry.agent.id));
 
   const statusCounts = useMemo(() => {
     const base = filterAgents(entries, { statusFilter: "all", search });
@@ -277,7 +277,7 @@ export default function AgentsTab({
           backLabel={tr("목록으로", "Back to list")}
           actions={detailActions(selected)}
           shared={shared}
-          turns={isMobile ? undefined : turns}
+          turns={turns}
           reasons={reasons}
         />
       ) : null}
