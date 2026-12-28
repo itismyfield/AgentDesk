@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 pub(crate) use super::mock_support::*;
-use crate::services::discord::{Data, SharedData, router};
 
 pub(crate) const CHANNEL_ID: u64 = 940_487_400_000_001;
 pub(crate) const USER_ID: u64 = 940_487_400_000_002;
@@ -92,8 +91,8 @@ pub(crate) struct DiscordMockState {
     pub(super) delete_refusals: Arc<AtomicUsize>,
     pub(super) forbid_deletes: Arc<AtomicBool>,
     pub(super) seeded: Arc<Mutex<std::collections::HashMap<u64, String>>>,
-    extra_channels: Arc<Mutex<std::collections::HashSet<u64>>>,
-    threads: Arc<Mutex<std::collections::HashMap<u64, Value>>>,
+    pub(super) extra_channels: Arc<Mutex<std::collections::HashSet<u64>>>,
+    pub(super) threads: Arc<Mutex<std::collections::HashMap<u64, Value>>>,
     pub(crate) accept_started: Arc<Notify>,
     pub(crate) release_accept: Arc<Notify>,
     pub(crate) hold_accept: Arc<AtomicBool>,
@@ -324,24 +323,6 @@ impl DiscordMockState {
         self.add_thread_kind(thread, parent, 11);
     }
 
-    pub(crate) async fn delete_thread(&self, shared: &Arc<SharedData>, thread: u64, parent: u64) {
-        self.extra_channels.lock().unwrap().remove(&thread);
-        self.threads.lock().unwrap().remove(&thread);
-        let event = poise::serenity_prelude::FullEvent::ThreadDelete {
-            thread: serde_json::from_value(thread_channel_json(thread, Some(parent), 11)).unwrap(),
-            full_thread_data: None,
-        };
-        let ctx = shared.http.cached_serenity_ctx.get().unwrap();
-        let data = Data {
-            shared: shared.clone(),
-            token: "test-token".into(),
-            provider: shared.provider.clone(),
-        };
-        Box::pin(router::handle_event(ctx, &event, &data))
-            .await
-            .unwrap();
-    }
-
     pub(crate) fn close_thread(&self, thread: u64, locked: bool) {
         self.threads.lock().unwrap().get_mut(&thread).unwrap()["thread_metadata"] = json!({
             "archived": !locked, "locked": locked, "auto_archive_duration": 60,
@@ -400,7 +381,7 @@ pub(crate) fn guild_discovery_response(path: &str) -> Option<Value> {
         .then(|| json!({"threads": [], "members": [], "has_more": false}))
 }
 
-fn thread_channel_json(id: u64, parent: Option<u64>, kind: u8) -> Value {
+pub(super) fn thread_channel_json(id: u64, parent: Option<u64>, kind: u8) -> Value {
     json!({
         "id": id.to_string(),
         "type": kind,
