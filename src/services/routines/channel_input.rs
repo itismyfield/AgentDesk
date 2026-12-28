@@ -51,6 +51,11 @@ pub(super) async fn deliver(
         let (agent_id, route, parent) = agent_channel(store, claimed).await?;
         let provider = route.provider.as_str();
         let target = bot_http.input_target(provider, parent, thread).await?;
+        let requested = if thread {
+            None
+        } else {
+            requested_thread(store, claimed, &target, parent).await?
+        };
         if !store.claim_agent_input(&claimed.run_id).await? {
             return Ok(None);
         }
@@ -61,7 +66,7 @@ pub(super) async fn deliver(
             result["input_thread_id"] = json!(thread.to_string());
             thread
         } else {
-            parent
+            requested.unwrap_or(parent)
         };
         let origin_id = store
             .input_origin(claimed, provider, parent, channel)
@@ -139,6 +144,28 @@ pub(super) async fn agent_channel<'a>(
     let parent = channel_snowflake(&route.channel)
         .ok_or_else(|| anyhow!("invalid routine input channel"))?;
     Ok((agent_id, route, parent))
+}
+
+async fn requested_thread(
+    store: &RoutineStore,
+    claimed: &ClaimedRoutineRun,
+    target: &RoutineInputTarget,
+    parent: u64,
+) -> Result<Option<u64>> {
+    let state = store.check_state(&claimed.routine_id).await?;
+    let requested = state["input_channel_id"]
+        .as_str()
+        .and_then(channel_snowflake)
+        .filter(|channel| *channel != parent);
+    let Some(thread) = requested else {
+        return Ok(None);
+    };
+    let owner = target.read_parent(thread).await;
+    if matches!(owner, Ok(Some(owner)) if owner == parent) {
+        return Ok(Some(thread));
+    }
+    tracing::warn!(routine_id=%claimed.routine_id, thread, parent, ?owner, "requested routine thread is not usable; using the registered channel");
+    Ok(None)
 }
 
 fn notice_chunks(

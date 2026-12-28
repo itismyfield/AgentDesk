@@ -119,7 +119,7 @@ One-shot inputs use `routine:{id}:once`. After an interrupted delivery, the next
 
 ## List and stop automations
 
-Pass `requester_channel_id` when an agent turn registers a routine. It must be a channel or thread of `agent_id`. The server records the person whose turn is running there. A registration without it has no known requester.
+Pass `requester_channel_id` when an agent turn registers a routine. It must be a channel or thread of `agent_id`. The server records the person whose turn is running there. In `channel` mode, a thread under the registered channel of the routine provider also becomes the delivery target. If that thread is gone at run time, the registered channel receives the input. A registration without it has no known requester.
 
 `GET /api/automations` lists watches, schedules, routines, delegations, running turns and queued inputs of every node. `complete: false` means a node in `sources` did not answer. Add `caller_channel_id` and `requester=me` to see only what the person behind the current turn started.
 

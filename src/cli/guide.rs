@@ -55,11 +55,22 @@ fn operation(topic: &str) -> Option<String> {
     let body = match topic {
         "onboarding" => include_str!("../../docs/onboarding.md"),
         "automation" => {
-            r#"알림이나 반복 작업은 아래 POST /api/routines의 prompt 예에서 시작한다. cron은 루틴 시간대(기본 KST)를 따른다. requester_channel_id에 현재 에이전트 채널이나 그 스레드 ID를 넣는다. 내 자동 작업은 Discord 글로 연 턴에서만 조회·중지할 수 있고, 세션 창에 직접 입력한 턴에서는 요청자를 확인할 수 없다. 한 항목을 멈출 때는 목록에서 해당 항목의 `id`를 접두어까지 복사한다.
+            r#"사람이 나중에 한 번 알려 달라거나 반복 알림·조건 변경 감시를 부탁하면, 도구 이름을 말하지 않아도 세션 종료 뒤 계속되는 AgentDesk 루틴을 등록한다. 이런 요청에는 세션 안 CronCreate 대신 `agentdesk api POST /api/routines`를 쓴다. 현재 턴에서 잠시 기다리는 일과 구별한다.
+
+요청한 작업·시간·조건·종료 시점·전달 대상 범위만 등록하고, 성공 응답의 루틴 ID를 확인해 알려 준다. 등록이 막히면 못 했음을 알리고 제한을 우회하지 않는다. `requester_channel_id`에는 현재 에이전트의 실제 채널이나 스레드 ID를 넣는다. `channel` 방식은 이 ID가 `provider` 등록 채널 아래의 스레드면 그 스레드에, 아니면 등록 채널에 전달한다. `thread` 방식은 등록 채널 아래에 새 스레드를 연다. provider를 생략하면 주 채널을 쓴다.
+
+시간이 정해진 자연어 작업은 `prompt`로 등록한다. `agentdesk routine add`는 설치된 스크립트용이다. 예의 ID·내용·시각은 요청에 맞게 바꾸고, 1회는 `next_due_at`만, 반복은 `schedule`을 쓴다. cron은 루틴 시간대(기본 KST)를 따른다.
+- 1회 `agentdesk api POST /api/routines '{"agent_id":"ID","requester_channel_id":"123","prompt":"날씨를 확인해 알려 줘","next_due_at":"2027-01-15T09:00:00+09:00"}'`
+- 반복 `agentdesk api POST /api/routines '{"agent_id":"ID","requester_channel_id":"123","prompt":"새 글 확인","schedule":"0 9 * * *"}'`
+
+내 자동 작업은 Discord 글로 연 턴에서만 조회·중지할 수 있고, 세션 창에 직접 입력한 턴에서는 요청자를 확인할 수 없다. 한 항목을 멈출 때는 목록에서 해당 항목의 `id`를 접두어까지 복사한다.
 
 봇이나 다른 에이전트가 연 턴에서는 `GET /api/routines?agent_id=<내 에이전트>`로 루틴을 찾아 자기 채널에서 만든 것만 `POST /api/routines/{id}/pause`로 멈춘다.
 
-내장 감시는 `name`에 조건이 맞을 때 할 일을 쓴다. 다음 두 종류는 `one_shot`을 true로 설정한다.
+내장 감시는 `name`에 조건이 맞을 때 할 일을 쓴다. 웹 변경·빌드·메일 및 첫 감지로 끝내는 요청은 `one_shot`을 true로, 종료 시각이 있으면 `expires_at`으로 지정한다.
+- 웹 페이지가 바뀌면 알리기 `agentdesk api POST /api/routines '{"agent_id":"ID","requester_channel_id":"123","name":"페이지가 바뀌면 알려 줘","script_ref":"builtin/watch-web","execution_mode":"channel","schedule":"@every 5m","wake_on_check":true,"one_shot":true,"check_input":{"url":"https://example.org","expect":{"changed":true}}}'`
+- 페이지가 열릴 때만 알리려면 `expect`를 `{"status":200}`으로 바꾼다.
+- 아래 빌드·메일 감시도 같은 루틴 등록 방식이다.
 - 빌드 완료는 `script_ref`에 `builtin/watch-build`, `check_input`에 `{"repo":"owner/repo","run_id":123}`을 넣는다. 인증된 gh가 필요하다.
 - 메일 도착은 `script_ref`에 `builtin/watch-mail`, `check_input`에 `{"from_contains":"example.org","subject_contains":"결과"}`를 넣는다. 메일 검사기가 연결돼 있어야 한다.
 
