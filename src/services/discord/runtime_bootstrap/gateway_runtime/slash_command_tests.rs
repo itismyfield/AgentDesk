@@ -1443,7 +1443,6 @@ async fn register_desks(pool: &sqlx::PgPool) {
         ("desk-B", crate::config::ClusterRole::Runner),
     ] {
         let mut cfg = crate::config::Config::default();
-        cfg.cluster.enabled = true;
         cfg.cluster.instance_id = Some(node.into());
         register_boot_for_tests(pool, &cfg, role).await.unwrap();
     }
@@ -1482,7 +1481,6 @@ fn command_bot_only_selected_node_toggles_without_session_pg() {
         let pool = db.connect_and_migrate().await;
         let channel = COMMAND_CHANNEL;
         let mut cfg = crate::config::Config::default();
-        cfg.cluster.enabled = true;
         cfg.cluster.instance_id = Some("desk-B".into());
         register_intake_worker_provider("claude");
         register_boot_for_tests(&pool, &cfg, crate::config::ClusterRole::Runner)

@@ -48,11 +48,11 @@ pub struct ClusterRuntime {
 }
 
 impl ClusterRuntime {
-    pub(crate) fn single_node() -> Self {
-        let _ = SELF_INSTANCE_ID.set(ClusterConfig::STANDALONE_NODE.to_string());
+    fn single_node(instance_id: String) -> Self {
+        let _ = SELF_INSTANCE_ID.set(instance_id.clone());
         Self {
             enabled: false,
-            instance_id: ClusterConfig::STANDALONE_NODE.to_string(),
+            instance_id,
             configured_role: ClusterRole::Hub,
             effective_role: ClusterRole::Hub,
             leadership: LeaderAuthority::default(),
@@ -126,8 +126,39 @@ fn auto_node_can_attempt_leadership(config: &Config) -> bool {
     })
 }
 
+pub async fn restore_standalone_sessions(
+    pool: &PgPool,
+    cluster: &ClusterConfig,
+) -> Result<(), sqlx::Error> {
+    let previous = ClusterConfig::STANDALONE_NODE;
+    if !cluster.enabled
+        && let Some(node) = cluster.node_name().filter(|name| name != previous)
+        && let Some(root) = crate::config::runtime_root()
+    {
+        sqlx::query(
+            "UPDATE sessions SET instance_id = $1
+             WHERE instance_id = $2 AND NOT replay_session_held(current_replay_receipt_id, active_dispatch_id)
+               AND hosted_execution->'schema' = '1'::jsonb
+               AND hosted_execution->'owner'->>'owner_node' = $1
+               AND hosted_execution->'owner'->>'provider' = provider
+               AND hosted_execution->'owner'->>'channel_id' = channel_id
+               AND hosted_execution->'owner'->>'discord_token_hash' = discord_token_hash
+               AND hosted_execution->'owner'->>'runtime_root' = $3
+               AND hosted_execution->'source_ref'->>'runtime_root' = $3
+               AND (hosted_execution->'location' = 'null'::jsonb
+                    OR hosted_execution->'location'->>'execution_node' = $1)",
+        )
+        .bind(node)
+        .bind(previous)
+        .bind(root.display().to_string())
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
 pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRuntime {
-    let instance_id = if pg_pool.is_some() {
+    let instance_id = if !config.cluster.enabled || pg_pool.is_some() {
         resolve_instance_id(&config.cluster)
     } else {
         ClusterConfig::STANDALONE_NODE.to_owned()
@@ -135,12 +166,12 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
     force_kill::initialize(&instance_id, config.cluster.runtime_profile.is_full());
     if !config.cluster.enabled {
         tracing::info!("[cluster] disabled; running in standalone hub mode");
-        return ClusterRuntime::single_node();
+        return ClusterRuntime::single_node(instance_id);
     }
 
     let Some(pool) = pg_pool else {
         tracing::warn!("[cluster] enabled but PostgreSQL pool is unavailable; disabling cluster");
-        return ClusterRuntime::single_node();
+        return ClusterRuntime::single_node(instance_id);
     };
 
     let _ = SELF_INSTANCE_ID.set(instance_id.clone());

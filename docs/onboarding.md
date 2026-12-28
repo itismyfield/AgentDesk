@@ -145,7 +145,7 @@ Claude와 Codex에 서로 다른 임의의 낱말을 하나씩 저장하게 했�
 
 앞서 실물 기록을 찾지 못한 두 문제는 12월 28일에 코드로만 확인했다.
 
-- **재시작 뒤 노드 이름이 바뀜:** 고쳐져 있다. 온보딩에서 엔진을 정하면 노드 이름을 `cluster.instance_id`에 저장하고(`src/config/session_hosts.rs`의 `configure_onboarding_core`) 재시작 때 그 값을 먼저 쓴다. 호스트 이름과 프로세스 번호로 만드는 이름은 이 값과 `AGENTDESK_INSTANCE_ID`가 모두 없을 때만 쓴다(`src/services/cluster/node_registry.rs`의 `resolve_instance_id`).
+- **재시작 뒤 노드 이름이 바뀜:** 온보딩에서 엔진을 고르면 노드 이름을 `cluster.instance_id`에 저장한다. 단독 서버는 적힌 이름을 계속 쓰며, 이름이 비어 있으면 `single-node`를 쓴다. 클러스터에 합류할 때도 저장한 이름을 유지한다. 단, `single-node`는 합류할 때 컴퓨터 이름으로 바뀐다. 이때 선호 게이트웨이도 자기 자신으로 적었다면 같은 이름으로 해석한다.
 - **웹 설정이 실패하면 Discord 채널만 남음:** 기존 연결과의 충돌은 채널을 만들기 전에 확인한다. 그 뒤에 실패해도 만든 채널을 자동으로 지우지는 않는다. 채널을 만들 때마다 번호를 저장하고, 같은 내용으로 다시 시도하면 그 채널을 다시 쓰기 때문이다(`src/services/onboarding/mod.rs`, `src/services/onboarding/channel.rs`의 `resolve_targets`). 채널 구성을 바꿔 다시 시도하면 새로 만들기 전에 멈추고 까닭을 알려 준다.
 
 알려진 한계: 하루 안에 DB를 비우고 다시 설치하면 앞 글에 답이 한 번 더 올 수 있다. 잃는 것이 없고 드물어 막지 않는다.

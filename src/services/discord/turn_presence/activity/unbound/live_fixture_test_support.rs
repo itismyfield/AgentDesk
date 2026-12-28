@@ -288,7 +288,7 @@ impl Rig {
             Some("test-node"),
             if hosted { &target } else { &[] },
         );
-        let mut config: Config = serde_yaml::from_str(&format!("server: {{}}\ncluster: {{enabled: true, instance_id: test-node, gateway_preferred_instance_id: test-node}}\nagents:\n  - id: fixture\n    name: fixture\n    provider: claude\n    channels:\n      claude: {{id: '{id}', name: s1e-{id}, runtime: tui}}\n")).unwrap();
+        let mut config: Config = serde_yaml::from_str(&format!("server: {{}}\ncluster: {{instance_id: test-node}}\nagents:\n  - id: fixture\n    name: fixture\n    provider: claude\n    channels:\n      claude: {{id: '{id}', name: s1e-{id}, runtime: tui}}\n")).unwrap();
         config.session_hosts =
             crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
         crate::config_live_reload::install(config.clone());

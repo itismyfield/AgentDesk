@@ -463,7 +463,6 @@ async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
                 let _probe = readiness::ScopedExecutionProbe::install(&[("claude", true)]);
                 let pool = f.shared.pg_pool.as_ref().unwrap();
                 let mut config = Config::default();
-                config.cluster.enabled = true;
                 config.cluster.instance_id = Some("mac-a".into());
                 node_registry::register_intake_worker_provider("claude");
                 node_registry::register_boot_for_tests(pool, &config, config.cluster.role)

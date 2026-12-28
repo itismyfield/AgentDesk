@@ -261,7 +261,7 @@ fn refused_configuration_does_not_route_to_the_old_approved_endpoint() {
 }
 
 #[test]
-fn a_standalone_server_has_one_name_whatever_the_config_says() {
+fn a_named_standalone_server_keeps_its_name_when_joining() {
     use crate::services::cluster::node_registry::resolve_instance_id;
     let root = tempfile::tempdir().unwrap();
     let socket = serde_json::to_string(&root.path().join("core.sock")).unwrap();
@@ -278,7 +278,7 @@ fn a_standalone_server_has_one_name_whatever_the_config_says() {
         assert_eq!(resolve_instance_id(&config.cluster), endpoint);
         endpoint
     };
-    assert_eq!(place(&config), "single-node");
+    assert_eq!(place(&config), "mac-mini");
     config.cluster.enabled = true;
     assert_eq!(place(&config), "mac-mini");
 
@@ -292,11 +292,22 @@ fn a_standalone_server_has_one_name_whatever_the_config_says() {
 #[test]
 fn a_standalone_name_becomes_the_computer_name_in_a_cluster() {
     use crate::services::cluster::node_registry::resolve_instance_id;
-    let mut config = Config::default();
+    use crate::services::tui_o::channel_policy::BootChannels;
+    let root = tempfile::tempdir().unwrap();
+    let mut config = load(root.path(), "").unwrap();
     config.cluster.enabled = true;
     config.cluster.instance_id = Some("single-node".into());
+    config.cluster.gateway_preferred_instance_id = Some(" single-node ".into());
     let host = crate::services::platform::hostname_short();
     assert_eq!(resolve_instance_id(&config.cluster), host);
     let boot = BootSessionHosts::from_config(&config).unwrap();
     assert_eq!(boot.local_node(), Some(host.as_str()));
+    let channels = BootChannels::validate(&config).unwrap();
+    assert_eq!(channels.configured_home(41), Some((41, host, false)));
+    config.cluster.instance_id = Some("runner".into());
+    let remote = BootChannels::validate(&config).unwrap();
+    assert_eq!(
+        remote.configured_home(41),
+        Some((41, "single-node".into(), false))
+    );
 }

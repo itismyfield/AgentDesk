@@ -118,10 +118,20 @@ impl ClusterConfig {
 
     pub fn node_name(&self) -> Option<String> {
         match self.instance_id.as_deref().map(str::trim) {
-            _ if !self.enabled => Some(Self::STANDALONE_NODE.into()),
-            Some(Self::STANDALONE_NODE) => Some(crate::services::platform::hostname_short()),
-            Some("") => None,
-            written => written.map(str::to_owned),
+            None | Some("") => (!self.enabled).then(|| Self::STANDALONE_NODE.into()),
+            Some(Self::STANDALONE_NODE) if self.enabled => {
+                Some(crate::services::platform::hostname_short())
+            }
+            Some(name) => Some(name.to_owned()),
+        }
+    }
+
+    pub fn preferred_node(&self) -> Option<String> {
+        let preferred = self.gateway_preferred_instance_id.as_deref()?.trim();
+        match preferred {
+            "" => None,
+            id if Some(id) == self.instance_id.as_deref().map(str::trim) => self.node_name(),
+            id => Some(id.to_owned()),
         }
     }
 }

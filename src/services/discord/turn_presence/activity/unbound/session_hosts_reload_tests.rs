@@ -4,7 +4,7 @@ use crate::config_live_reload::{ReloadOutcome, reload_from_path};
 fn write_config(rig: &Rig, other: u64, mapped: &[u64]) -> std::path::PathBuf {
     let id = rig.channel.get();
     let mut yaml = format!(
-        "server: {{}}\ncluster: {{enabled: true, instance_id: test-node, gateway_preferred_instance_id: test-node}}\nagents:\n  - id: fixture\n    name: fixture\n    provider: claude\n    channels:\n      claude: {{id: '{id}', name: s1e-{id}, runtime: tui}}\n      codex: {{id: '{other}', provider: codex, runtime: tui}}\n"
+        "server: {{}}\ncluster: {{instance_id: test-node}}\nagents:\n  - id: fixture\n    name: fixture\n    provider: claude\n    channels:\n      claude: {{id: '{id}', name: s1e-{id}, runtime: tui}}\n      codex: {{id: '{other}', provider: codex, runtime: tui}}\n"
     );
     if !mapped.is_empty() {
         yaml.push_str("session_hosts:\n  herdr_core:\n    endpoints:\n      user-host:\n        execution_node: test-node\n        socket_path: /adk/hosted-user/agentdesk.sock\n    channels:\n");
