@@ -7,13 +7,10 @@ use super::super::config::provider_settings::{
     ProviderSettingsExt, inherited_launch_role, resume_channel_labels,
 };
 use super::SharedData;
-use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityKind,
-};
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
-    load_hosted_execution_pg,
+    HostedExecution, HostedLookup, HostedRecord, HostedState,
 };
+use crate::services::discord::previous_provider_session::canonical_lookup;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{
     HostPresence, LiveSetting, SettingApplied, SettingError, SettingRequest, hosted_run, registry,
@@ -39,13 +36,7 @@ async fn recorded(
     let Some(pool) = shared.pg_pool.as_ref() else {
         return HostedLookup::Unknown("pane 소유 기록 DB 없음".into());
     };
-    let identity = CanonicalSessionIdentity {
-        kind: SessionIdentityKind::DiscordChannel,
-        discord_token_hash: &shared.token_hash,
-        channel_id: &channel.get().to_string(),
-    };
-    let provider = provider.as_str();
-    load_hosted_execution_pg(pool, HostedLookupKey::Canonical { provider, identity }).await
+    canonical_lookup(pool, &shared.token_hash, provider, channel).await
 }
 
 pub(in crate::services::discord::commands) async fn dormant(

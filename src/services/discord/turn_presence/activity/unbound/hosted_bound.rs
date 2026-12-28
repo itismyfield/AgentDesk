@@ -1,13 +1,9 @@
 use super::*;
-use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityKind,
-};
-use crate::db::dispatched_sessions::hosted_execution::{
-    HostedLookupKey, load_channel_hosted_executions_pg, load_hosted_execution_pg,
-};
+use crate::db::dispatched_sessions::hosted_execution::load_channel_hosted_executions_pg;
 use crate::domain::ids::ChannelId;
 use crate::services::discord::SharedData;
 use crate::services::discord::recovery_engine::session_reader::admission;
+use crate::services::discord::session_canonical_identity::lookup_hosted;
 use crate::services::session_host::thread_host::{
     ReattachRoute, reattach_route, reattach_route_is_current,
 };
@@ -26,8 +22,9 @@ pub(in crate::services::discord::turn_presence::activity) async fn read_view(
     let route = reattach_route(channel.get())?;
     let pool = shared.pg_pool.as_ref()?;
     let channel_text = channel.to_string();
-    let key = canonical_key(shared, provider, &channel_text);
-    let HostedLookup::Found(found) = load_hosted_execution_pg(pool, key).await else {
+    let HostedLookup::Found(found) =
+        lookup_hosted(pool, &shared.token_hash, provider.as_str(), &channel_text).await
+    else {
         return None;
     };
     let view = view_on(shared, provider, channel, &found, &route)?;
@@ -72,21 +69,6 @@ pub(super) fn view_on(
         record: Box::new(record.clone()),
         route: route.clone(),
     })
-}
-
-pub(super) fn canonical_key<'a>(
-    shared: &'a SharedData,
-    provider: &'a ProviderKind,
-    channel_id: &'a str,
-) -> HostedLookupKey<'a> {
-    HostedLookupKey::Canonical {
-        provider: provider.as_str(),
-        identity: CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: &shared.token_hash,
-            channel_id,
-        },
-    }
 }
 
 pub(super) fn view_at<'a>(
