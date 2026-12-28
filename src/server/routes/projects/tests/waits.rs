@@ -1709,7 +1709,7 @@ async fn judge(world: &mut World) {
 
 async fn report_commit(world: &World, turn: &Turn) {
     let mut report = world::built();
-    let tree = &turn.session.as_ref().unwrap().cwd;
+    let tree = turn.session.as_ref().unwrap().cwd.as_ref().unwrap();
     report["outputs"]["commit"] = json!(world::git(tree, "rev-parse HEAD"));
     world.report(turn, report).await;
 }

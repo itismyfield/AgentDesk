@@ -17,6 +17,7 @@ pub mod nightly_replay;
 pub mod owed;
 pub mod physical_end;
 pub mod pieces;
+mod poll_events;
 pub mod progress;
 mod replay;
 pub mod reply_anchor;

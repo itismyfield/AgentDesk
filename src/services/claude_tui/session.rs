@@ -353,6 +353,28 @@ pub fn build_claude_tui_args(
     args
 }
 
+fn launch_args(
+    config: &ClaudeTuiLaunchConfig,
+    hook: &Path,
+    effort: LaunchEffort<'_>,
+) -> Vec<String> {
+    let mut args = build_claude_tui_args(config, hook);
+    effort.append_args(&mut args);
+    args
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn launch_args_for_test(
+    config: &ClaudeTuiLaunchConfig,
+    level: Option<&str>,
+) -> Result<Vec<String>, String> {
+    Ok(launch_args(
+        config,
+        Path::new("fixture"),
+        LaunchEffort::parse(level)?,
+    ))
+}
+
 fn write_launch_script(
     path: &Path,
     config: &ClaudeTuiLaunchConfig,
@@ -366,8 +388,7 @@ fn write_launch_script(
             format!("create TUI launch script dir {}: {error}", parent.display())
         })?;
     }
-    let mut args = build_claude_tui_args(config, hook_settings_path);
-    effort.append_args(&mut args);
+    let mut args = launch_args(config, hook_settings_path, effort);
     let state_plugin = hook_settings_path.with_file_name("claude-session-state-plugin");
     session_state::write_plugin(&state_plugin)?;
     args.extend([

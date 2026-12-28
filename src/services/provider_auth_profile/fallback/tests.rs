@@ -77,25 +77,41 @@ fn exhaustion_switches_before_launch_and_unknown_usage_is_eligible() {
     let candidates = vec!["a".into(), "b".into(), "c".into()];
     assert_eq!(
         router
-            .select("codex", 1, &candidates, 100, |id| id != "a")
+            .launch("codex", 1, &candidates, 100, false, |prior| configured(
+                &candidates,
+                prior,
+                |id| id != "a"
+            ))
             .as_deref(),
         Some("b")
     );
     assert_eq!(
         router
-            .select("codex", 1, &candidates, 101, |_| true)
+            .preferred("codex", 1, &candidates, 101, |prior| configured(
+                &candidates,
+                prior,
+                |_| true
+            ))
             .as_deref(),
         Some("b")
     );
     assert_eq!(
         router
-            .select("claude", 1, &candidates, 101, |_| true)
+            .preferred("claude", 1, &candidates, 101, |prior| configured(
+                &candidates,
+                prior,
+                |_| true
+            ))
             .as_deref(),
         Some("a")
     );
     assert_eq!(
         router
-            .select("codex", 2, &candidates, 101, |_| true)
+            .preferred("codex", 2, &candidates, 101, |prior| configured(
+                &candidates,
+                prior,
+                |_| true
+            ))
             .as_deref(),
         Some("a")
     );
@@ -105,10 +121,16 @@ fn exhaustion_switches_before_launch_and_unknown_usage_is_eligible() {
 fn a_changed_candidate_list_resets_the_selection() {
     let mut router = Router::default();
     let candidates = vec!["a".into(), "b".into()];
-    router.select("opencode", 1, &candidates, 100, |_| true);
+    router.launch("opencode", 1, &candidates, 100, false, |prior| {
+        configured(&candidates, prior, |_| true)
+    });
     assert_eq!(
         router
-            .select("opencode", 1, &["b".into()], 101, |_| true)
+            .preferred("opencode", 1, &["b".into()], 101, |prior| configured(
+                &["b".into()],
+                prior,
+                |_| true
+            ))
             .as_deref(),
         Some("b")
     );
@@ -116,13 +138,24 @@ fn a_changed_candidate_list_resets_the_selection() {
 
 #[test]
 fn no_eligible_account_never_falls_back_to_a_pressured_primary() {
-    let mut router = Router::default();
+    let router = Router::default();
     let candidates = vec!["a".into(), "b".into()];
     assert_eq!(
-        router.select("codex", 71, &candidates, 100, |_| false),
+        router.preferred("codex", 71, &candidates, 100, |prior| configured(
+            &candidates,
+            prior,
+            |_| false
+        )),
         None
     );
-    assert_eq!(router.select("codex", 71, &[], 100, |_| true), None);
+    assert_eq!(
+        router.preferred("codex", 71, &[], 100, |prior| configured(
+            &[],
+            prior,
+            |_| true
+        )),
+        None
+    );
 }
 
 #[test]
@@ -130,23 +163,41 @@ fn session_launch_uses_configured_primary_when_all_accounts_are_pressured() {
     let mut router = Router::default();
     let candidates = vec!["work".into(), "backup".into()];
     assert_eq!(
-        router.select_for_launch("claude", 72, &candidates, 100, |id| id == "backup"),
+        router.launch("claude", 72, &candidates, 100, false, |prior| configured(
+            &candidates,
+            prior,
+            |id| id == "backup"
+        )),
         Some("backup".into())
     );
     assert_eq!(
-        router.select_for_launch("claude", 72, &candidates, 101, |_| false),
+        router.launch("claude", 72, &candidates, 101, false, |prior| configured(
+            &candidates,
+            prior,
+            |_| false
+        )),
         Some("work".into())
     );
     assert_eq!(
-        router.select_for_launch("claude", 72, &candidates, 102, |_| true),
+        router.launch("claude", 72, &candidates, 102, false, |prior| configured(
+            &candidates,
+            prior,
+            |_| true
+        )),
         Some("work".into())
     );
     assert_eq!(
-        router.select_for_launch("claude", 73, &["default".into()], 101, |_| false),
+        router.launch("claude", 73, &["default".into()], 101, false, |prior| {
+            configured(&["default".into()], prior, |_| false)
+        }),
         Some("default".into())
     );
     assert_eq!(
-        router.select_for_launch("claude", 74, &[], 101, |_| true),
+        router.launch("claude", 74, &[], 101, false, |prior| configured(
+            &[],
+            prior,
+            |_| true
+        )),
         None
     );
 }
@@ -157,35 +208,72 @@ fn launch_preview_matches_real_fallback_without_touching_routes() {
     let candidates = vec!["work".into(), "backup".into()];
     let route = ("claude".to_string(), 82);
     assert_eq!(
-        router.preview_for_launch("claude", 82, &candidates, 100, |_| true),
+        router.launch("claude", 82, &candidates, 100, true, |prior| configured(
+            &candidates,
+            prior,
+            |_| true
+        )),
         Some("work".into())
     );
     assert!(router.routes.is_empty());
-    router.select_for_launch("claude", 82, &candidates, 101, |id| id == "backup");
-    let before = router.routes.get(&route).unwrap();
+    router.launch("claude", 82, &candidates, 101, false, |prior| {
+        configured(&candidates, prior, |id| id == "backup")
+    });
+    let before = router
+        .routes
+        .get(&route)
+        .map(|r| (r.selected.clone(), r.touched_at));
     assert_eq!(
-        router.preview_for_launch("claude", 82, &candidates, 102, |_| true),
+        router.launch("claude", 82, &candidates, 102, true, |prior| configured(
+            &candidates,
+            prior,
+            |_| true
+        )),
         Some("backup".into())
     );
     assert_eq!(
-        router.preview_for_launch("claude", 82, &candidates, 102, |_| false),
+        router.launch("claude", 82, &candidates, 102, true, |prior| configured(
+            &candidates,
+            prior,
+            |_| false
+        )),
         Some("work".into())
     );
     assert_eq!(
-        router.preview_for_launch("claude", 82, &["work".into(), "other".into()], 102, |_| {
-            true
-        }),
+        router.launch(
+            "claude",
+            82,
+            &["work".into(), "other".into()],
+            102,
+            true,
+            |prior| configured(&["work".into(), "other".into()], prior, |_| { true })
+        ),
         Some("work".into())
     );
     let expired = 101 + 86400;
     assert_eq!(
-        router.preview_for_launch("claude", 82, &candidates, expired, |_| true),
+        router.launch(
+            "claude",
+            82,
+            &candidates,
+            expired,
+            true,
+            |prior| configured(&candidates, prior, |_| true)
+        ),
         Some("work".into())
     );
-    assert_eq!(before.selected, "backup");
-    assert_eq!(before.touched_at, 101);
+    assert_eq!(before, Some(("backup".into(), 101)));
     assert_eq!(
-        router.select_for_launch("claude", 82, &candidates, expired, |_| true),
+        router
+            .routes
+            .get(&route)
+            .map(|r| (r.selected.clone(), r.touched_at)),
+        before
+    );
+    assert_eq!(
+        router.launch("claude", 82, &candidates, expired, false, |prior| {
+            configured(&candidates, prior, |_| true)
+        }),
         Some("work".into())
     );
 }
