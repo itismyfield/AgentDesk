@@ -38,10 +38,6 @@ pub struct HostedLocation {
 }
 
 impl HostedLocation {
-    pub fn matches_node_and_name(&self, node: &str, session_name: &str) -> bool {
-        self.execution_node == node && self.named_session == session_name
-    }
-
     pub fn is_at(&self, endpoint: (&str, &str, &str, &Path), session_name: &str) -> bool {
         self.on_endpoint(endpoint) && self.named_session == session_name
     }
