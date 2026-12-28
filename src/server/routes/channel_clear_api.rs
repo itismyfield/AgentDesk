@@ -61,6 +61,7 @@ pub async fn clear_channel(
     let provider = body.provider.as_deref();
     if let Some(ids) = body.idle_family {
         use crate::services::discord::commands::node::movement::verify_family;
+        use crate::services::turn_orchestrator::native_settlement::IdleBlock;
         use adk_discord::services::discord::outbound::ports::IdleClear;
         if ids.first() != Some(&channel_id.get()) || body.discord_actor.is_some() {
             return refusal(StatusCode::CONFLICT, "unverified idle clear");
@@ -74,8 +75,16 @@ pub async fn clear_channel(
             return unavailable();
         };
         let runtime = IdleClear(&http, &shared);
-        let Ok(targets) = verify_family(runtime, &ids, local).await else {
-            return refusal(StatusCode::CONFLICT, "unverified idle clear");
+        let targets = match verify_family(runtime, &ids, local).await {
+            Ok(targets) => targets,
+            Err(error) => {
+                let (status, mut body) = refusal(StatusCode::CONFLICT, "unverified idle clear");
+                if let Some(at) = error.downcast_ref::<IdleBlock>() {
+                    body.0["channel"] = json!(at.channel);
+                    body.0["reason"] = json!(at.reason);
+                }
+                return (status, body);
+            }
         };
         let result = targets.run(runtime, &actor).await;
         return (StatusCode::OK, Json(json!(result)));

@@ -28,7 +28,7 @@ Inject secret values from an OS secret manager; do not commit an environment fil
 
 ## HTTP and delivery
 
-Only authenticated `POST /mcp` is an MCP endpoint. `GET /.well-known/oauth-protected-resource/mcp` advertises the resource, issuer and supported scopes. The resource checks introspection, subject, audience, time and scope on every call. `mailbox:read` permits `read_request`. `mailbox:write` permits `reply`, `report_progress` and, when enabled, `publish_message`. `mailbox:events` permits subscription management. Request IDs never choose a channel or destination. A valid grant for another subject cannot see whether an ID exists.
+Only authenticated `POST /mcp` is an MCP endpoint. `GET /.well-known/oauth-protected-resource/mcp` advertises the resource, issuer and supported scopes. The resource checks the token, subject, audience, time and scope on every call. Dot uses the existing introspection endpoint and credentials. `mailbox:read` permits `read_request`. `mailbox:write` permits `reply`, `report_progress` and, when enabled, `publish_message`. `mailbox:events` permits subscription management. Request IDs never choose a channel or destination. A valid grant for another subject cannot see whether an ID exists.
 
 The existing Dot grant is subject based. With work enabled, the registered work client is excluded from Dot access. The IdP must enforce that boundary. Before starting the sidecar, revoke this subject's grants for the resource held by any client other than Dot, including a former GrokBot client, and block that client from obtaining new ones.
 
@@ -40,7 +40,11 @@ Leave `ADK_MAILBOX_WORK_SUBJECT` unset to disable external work. A live Gemini c
 
 Register a separate subject and a dedicated OAuth client with your identity provider. Start with a public client (no client secret) using the [authorization code flow](https://developers.google.com/connected-apps/mcp/oauth) with PKCE S256. For this mailbox, allow only the redirect URI pattern `https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-*`. If the provider cannot enforce that restriction, stop setup. Do not allow other Google redirect URIs.
 
-Allow only `work:submit` and `work:read` for this subject and client. Require introspection to report the verified `client_id`. Keep the existing introspection account separate. If the introspection response omits the issuer, only an active access token of type `at+jwt` can supply it. Subject, client and scopes always come from introspection.
+Allow only `work:submit` and `work:read` for this subject and client. Request both scopes and the exact `ADK_MAILBOX_RESOURCE` URI. Set the access token lifetime to **10 minutes** for this app alone (`accessTokenDurationMinutes` in Pocket ID). Keep Dot's lifetime and introspection credentials unchanged.
+
+Only a token whose `client_id` matches `ADK_MAILBOX_WORK_CLIENT` selects local signature verification. The sidecar obtains the HTTPS `jwks_uri` from the configured issuer’s `/.well-known/openid-configuration` and accepts only RS256 `at+jwt` access tokens. It checks the signed issuer, audience, issue time, optional not-before time, expiry, subject, client ID and scopes. Key lookups are shared for 30 seconds, including failures. A newly rotated key may take that long to become usable.
+
+Revoking the app at the issuer can leave an issued token usable until expiry. To block the next work request, remove the principal from the home allowlist and apply the change. To disable all external work, remove the three work settings and restart the sidecar.
 
 Configure `ADK_MAILBOX_WORK_SUBJECT`, `ADK_MAILBOX_WORK_CLIENT` and `ADK_MAILBOX_WORK_TOKEN`. The last value must match the private work token on the home node. Use at least 32 random printable ASCII characters without whitespace and keep it distinct from the Dot publish token. Register the lower-case hex SHA-256 of UTF-8 `JSON.stringify([issuer, resource, subject, clientId])` in [the application allowlist](../../docs/remote-agent-mailbox.md#external-work). Use the exact same strings on both sides.
 

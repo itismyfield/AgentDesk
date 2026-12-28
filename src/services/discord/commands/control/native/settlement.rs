@@ -3,10 +3,11 @@ use crate::services::discord::host_defer_gate::host_decision_of;
 use std::sync::Arc;
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
+use crate::db::dispatched_sessions::rotation_selector::capture_selector_pg;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::codex_tui::execution_end::hosted as codex_end;
-use crate::services::session_host::surface_policy::uses_relay;
+use crate::services::session_host::{hosted_run, surface_policy::uses_relay};
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptPhase, Attribution, ChannelStore, ClearAck, ClearEpisode, ClearEvent, ClearFence,
     ClearHostResult, ClearHostTarget, ClearProgress, ClearTargets, Control, SelectorExpectation,
@@ -104,24 +105,19 @@ pub(in super::super) async fn route_clear(
     if *provider != shared.provider {
         return Some(Err("native clear provider mismatch".into()));
     }
-    let settlement = settle(
-        shared,
-        channel,
-        &owner,
-        existing_only,
-        audit,
-        apply_memory,
-        false,
-    );
-    Some(Box::pin(settlement).await)
+    let clear = async {
+        let ready = prepare(shared, channel, &owner, existing_only, false).await?;
+        settle(ready, audit, apply_memory).await
+    };
+    Some(Box::pin(clear).await.map_err(|failure| failure.1))
 }
 
-fn progress(store: &ChannelStore, request: uuid::Uuid) -> Result<&ClearProgress, String> {
+fn progress(store: &ChannelStore, request: uuid::Uuid) -> Result<&ClearProgress, &'static str> {
     store
         .settlement()
         .clear_fence()
         .filter(|clear| clear.fence().request == request)
-        .ok_or_else(|| "native clear fence changed".into())
+        .ok_or("native clear fence changed")
 }
 
 async fn ack(store: &mut ChannelStore, ack: ClearAck) -> Result<(), String> {
@@ -281,7 +277,7 @@ pub(super) async fn commit_verified_clear_host(
     Ok(())
 }
 
-fn exact_audit_target(fence: &ClearFence) -> Result<Option<(i64, Option<&str>)>, String> {
+fn exact_audit_target(fence: &ClearFence) -> Result<Option<(i64, Option<&str>)>, &'static str> {
     let row = match &fence.selector {
         SelectorExpectation::Captured(value) => Some(
             value["session_row_id"]
@@ -296,20 +292,57 @@ fn exact_audit_target(fence: &ClearFence) -> Result<Option<(i64, Option<&str>)>,
         .as_ref()
         .is_some_and(|host| Some(host.row) != row)
     {
-        return Err("native clear target differs from the authorized session".into());
+        return Err("native clear target differs from the authorized session");
     }
     Ok(row.map(|row| (row, fence.host.as_ref().map(|host| host.locator.as_str()))))
 }
 
-pub(in super::super) async fn settle(
-    shared: &Arc<SharedData>,
+pub(in super::super) struct ClearFailure(pub(in super::super) &'static str, String);
+
+impl From<&'static str> for ClearFailure {
+    fn from(item: &'static str) -> Self {
+        Self(item, item.into())
+    }
+}
+
+fn failure_at(item: &'static str) -> impl FnOnce(String) -> ClearFailure {
+    move |error| {
+        let item = match error.as_str() {
+            "native clear cannot discard an unconfirmed retained input" => {
+                "unconfirmed_retained_input"
+            }
+            "native clear held original is ambiguous" => "ambiguous_held_original",
+            "native clear held attempt missing" => "held_attempt",
+            "native clear queue unavailable" => "queue_unavailable",
+            "mailbox unreachable" => "mailbox",
+            "native clear reserved attempt unconfirmed" => "reservation",
+            "native clear cannot capture a pending effort-restart original" => "effort_restart",
+            _ if error.starts_with("unsupported dispatch marker ") => "dispatch_marker",
+            _ => item,
+        };
+        ClearFailure(item, error)
+    }
+}
+
+pub(in super::super) struct Prepared<'a> {
+    shared: &'a Arc<SharedData>,
     channel: ChannelId,
-    owner: &ChannelOwner,
+    owner: &'a ChannelOwner,
     existing_only: bool,
-    mut audit: Option<&mut dyn Checkpoint>,
-    apply_memory: ApplyMemory,
+    pool: &'a sqlx::PgPool,
+    _boot: crate::services::hosted_launch::clear_epoch::ClearGuard,
+    transition: tokio::sync::OwnedMutexGuard<()>,
+    state: tokio::sync::MutexGuard<'a, ChannelStore>,
+    pub(in super::super) fence: Option<Box<ClearFence>>,
+}
+
+pub(in super::super) async fn prepare<'a>(
+    shared: &'a Arc<SharedData>,
+    channel: ChannelId,
+    owner: &'a ChannelOwner,
+    existing_only: bool,
     idle_only: bool,
-) -> Result<ClearProgress, String> {
+) -> Result<Prepared<'a>, ClearFailure> {
     let provider = &shared.provider;
     let boot = crate::services::hosted_launch::clear_epoch::begin_clear(
         provider.as_str(),
@@ -334,23 +367,44 @@ pub(in super::super) async fn settle(
         .ok_or("native clear PG unavailable")?;
     let mailbox = shared.mailbox(channel);
     let persistence = shared.queue_persistence_context(provider);
-    mailbox.v2_ensure_channel(&persistence, channel).await?;
-    let mut state = owner.lock().await;
-    let clear = state.settlement().clear_fence();
-    if idle_only && clear.is_some_and(|clear| !clear.confirmed()) {
-        return Err("clear in progress".into());
+    mailbox
+        .v2_ensure_channel(&persistence, channel)
+        .await
+        .map_err(failure_at("queue_load"))?;
+    let mut state = if idle_only {
+        owner.try_lock().map_err(|_| "owner busy")?
+    } else {
+        owner.lock().await
+    };
+    let settlement = state.settlement();
+    let clear = settlement.clear_fence();
+    if idle_only {
+        if clear.is_some_and(|c| !c.confirmed()) {
+            return Err("clear in progress".into());
+        }
+        if settlement
+            .attempts()
+            .any(|(_, a)| a.phase.awaits_native_clear() && a.attribution.is_some())
+        {
+            return Err("active attempt".into());
+        }
     }
-    if existing_only && let Some(clear) = clear.filter(|clear| clear.confirmed()) {
-        return Ok(clear.clone());
-    }
-    if clear.is_none_or(ClearProgress::confirmed) {
+    let fence = if clear.is_none_or(|c| !existing_only && c.confirmed()) {
         let current = mailbox
             .try_snapshot()
             .await
-            .map_err(|error| format!("{error:?}"))?;
+            .map_err(|e| ClearFailure("mailbox", format!("{e:?}")))?;
         let lookup = canonical_host(shared, pool, channel).await;
         let selected = match &lookup {
             HostedLookup::Found(row) => match &row.record {
+                HostedRecord::Known(host)
+                    if idle_only
+                        && host.state != HostedState::Retired
+                        && !(host.state == HostedState::Bound
+                            && hosted_run::of(host).is_some_and(|run| run.rests())) =>
+                {
+                    return Err("host busy".into());
+                }
                 HostedRecord::Known(host) => Some(host),
                 HostedRecord::Legacy => None,
                 HostedRecord::Unknown(_) => return Err("native clear host unknown".into()),
@@ -358,8 +412,7 @@ pub(in super::super) async fn settle(
             HostedLookup::Missing => None,
             _ => return Err("native clear selector read unconfirmed".into()),
         };
-        let candidates: Vec<_> = state
-            .settlement()
+        let candidates: Vec<_> = settlement
             .attempts()
             .filter_map(|(id, a)| {
                 let attr = a.attribution.as_ref()?;
@@ -410,73 +463,69 @@ pub(in super::super) async fn settle(
                     .as_ref()
                     .and_then(|ep| state.native_ticket(&ep.attempt))
                     .and_then(|ticket| ticket.source);
-                let mut selector =
-                    crate::db::dispatched_sessions::rotation_selector::capture_selector_pg(
-                        pool,
-                        row.session_id(),
-                        provider.as_str(),
-                        &shared.token_hash,
-                        &channel.get().to_string(),
-                        record.map(|record| {
-                            (
-                                record.execution_nonce.as_str(),
-                                bound
-                                    .as_ref()
-                                    .filter(|source| {
-                                        source.target["execution_nonce"] == record.execution_nonce
-                                            && source.target["owner"] == record.owner.logical_key
-                                    })
-                                    .map(|source| source.session_id.as_str()),
-                            )
-                        }),
+                let expected = record.map(|record| {
+                    let source = bound.as_ref().filter(|source| {
+                        source.target["execution_nonce"] == record.execution_nonce
+                            && source.target["owner"] == record.owner.logical_key
+                    });
+                    (
+                        record.execution_nonce.as_str(),
+                        source.map(|s| s.session_id.as_str()),
                     )
-                    .await?
-                    .ok_or("native clear selector unconfirmed")?;
+                });
+                let mut selector = capture_selector_pg(
+                    pool,
+                    row.session_id(),
+                    provider.as_str(),
+                    &shared.token_hash,
+                    &channel.get().to_string(),
+                    expected,
+                )
+                .await
+                .map_err(failure_at("selector_read"))?
+                .ok_or("native clear selector unconfirmed")?;
                 let previous = match for_hosted_execution(pool, provider, channel, row).await {
                     Err(error) if record.is_some_and(|host| host.state == HostedState::Pending) => {
                         let HostedLookup::Found(bound) =
                             canonical_host(shared, pool, channel).await
                         else {
-                            return Err(error);
+                            return Err(ClearFailure("previous_session", error));
                         };
                         if row.session_id() != bound.session_id()
                             || row.session_key() != bound.session_key()
                             || !matches!(&bound.record, HostedRecord::Known(current)
                                 if record.is_some_and(|host| host.bound_as(current)))
                         {
-                            return Err(error);
+                            return Err(ClearFailure("previous_session", error));
                         }
-                        for_hosted_execution(pool, provider, channel, &bound).await?
+                        for_hosted_execution(pool, provider, channel, &bound).await
                     }
-                    result => result?,
-                };
+                    result => result,
+                }
+                .map_err(failure_at("previous_session"))?;
                 selector.previous_transcript =
                     previous.and_then(|previous| Some((previous.session_id, previous.path?)));
-                let host = record
-                    .map(|execution| {
-                        Ok::<_, String>(ClearHostTarget {
-                            locator: row
-                                .session_key()
-                                .ok_or("native clear host locator missing")?
-                                .to_owned(),
-                            row: row.session_id(),
-                            execution: (**execution).clone(),
-                        })
-                    })
-                    .transpose()?;
-                (
-                    SelectorExpectation::Captured(
-                        serde_json::to_value(selector).map_err(|e| e.to_string())?,
-                    ),
-                    host,
-                )
+                let host = match record {
+                    Some(execution) => Some(ClearHostTarget {
+                        locator: row
+                            .session_key()
+                            .ok_or("native clear host locator missing")?
+                            .to_owned(),
+                        row: row.session_id(),
+                        execution: (**execution).clone(),
+                    }),
+                    None => None,
+                };
+                let selector = serde_json::to_value(selector)
+                    .map_err(|e| ClearFailure("selector_encode", e.to_string()))?;
+                (SelectorExpectation::Captured(selector), host)
             }
             _ => return Err("native clear selector read unconfirmed".into()),
         };
-        if host.as_ref().is_some_and(|target| {
-            target.execution.state
-                != crate::db::dispatched_sessions::hosted_execution::HostedState::Retired
-        }) && !crate::services::session_host::operation_policy::terminate_enabled()
+        if host
+            .as_ref()
+            .is_some_and(|target| target.execution.state != HostedState::Retired)
+            && !crate::services::session_host::operation_policy::terminate_enabled()
         {
             return Err("native clear requires session termination permission".into());
         }
@@ -487,7 +536,8 @@ pub(in super::super) async fn settle(
         }
         let protected = episode.as_ref().map(|ep| &ep.attempt);
         if recover_ended(shared, channel, owner, Some((&lookup, protected)), None)
-            .await?
+            .await
+            .map_err(failure_at("recovery"))?
             .is_none()
         {
             return Err("native clear recovery pending".into());
@@ -504,14 +554,14 @@ pub(in super::super) async fn settle(
                     .then(|| attr.original_group())
                 })
                 .collect();
-            let persistence = persistence.clone();
             mailbox
                 .v2_request(move |slot| {
                     slot.as_mut()
                         .ok_or("native clear queue unavailable")?
                         .capture_native_clear(&persistence, channel, |group| !live.contains(group))
                 })
-                .await?
+                .await
+                .map_err(failure_at("queue_capture"))?
         };
         let reservations = state
             .settlement()
@@ -550,24 +600,43 @@ pub(in super::super) async fn settle(
         {
             return Err("native clear overlaps an unconfirmed launch".into());
         }
-        if idle_only
-            && (current.v2_queue != Some((0, false))
-                || fence.episode.is_some()
-                || !fence.targets.originals.is_empty()
-                || !fence.targets.markers.is_empty()
-                || !fence.targets.reservations.is_empty()
-                || current.cancel_token.is_some())
-        {
-            return Err("channel no longer idle".into());
-        }
+        exact_audit_target(&fence)?;
+        Some(Box::new(fence))
+    } else {
+        None
+    };
+    Ok(Prepared {
+        shared,
+        channel,
+        owner,
+        existing_only,
+        pool,
+        _boot: boot,
+        transition,
+        state,
+        fence,
+    })
+}
+
+pub(in super::super) async fn settle(
+    prepared: Prepared<'_>,
+    mut audit: Option<&mut dyn Checkpoint>,
+    apply_memory: ApplyMemory,
+) -> Result<ClearProgress, ClearFailure> {
+    let (shared, channel) = (prepared.shared, prepared.channel);
+    let (owner, pool) = (prepared.owner, prepared.pool);
+    let mut state = prepared.state;
+    if let Some(fence) = prepared.fence {
         let target = exact_audit_target(&fence)?;
         if let Some(audit) = audit.take() {
             audit.checkpoint(target).await;
         }
         state
-            .commit_clear(ClearEvent::Fence(Box::new(fence)))
+            .commit_clear(ClearEvent::Fence(fence))
             .await
-            .map_err(|e| format!("{e:?}"))?;
+            .map_err(|e| ClearFailure("fence_commit", format!("{e:?}")))?;
+    } else if let Some(clear) = state.settlement().clear_fence().filter(|c| c.confirmed()) {
+        return Ok(clear.clone());
     }
     let fence = state
         .settlement()
@@ -584,22 +653,25 @@ pub(in super::super) async fn settle(
         .host
         .as_ref()
         .is_some_and(|host| host.execution.state == HostedState::Retired);
-    let pending = settle_episode(NativeEffectPorts::new(shared), owner, &fence, retired).await?;
+    let pending = settle_episode(NativeEffectPorts::new(shared), owner, &fence, retired)
+        .await
+        .map_err(failure_at("episode"))?;
     let effects_pending = !owner.lock().await.settlement().clear_removal_ready();
     let transition = if let Some(episode) = &fence.episode
         && effects_pending
     {
-        drop(transition);
+        drop(prepared.transition);
         NativeEffectPorts::new(shared)
             .drive_execution(owner, &episode.attempt, retired)
-            .await?;
+            .await
+            .map_err(failure_at("effects"))?;
         shared
             .session_transition_locks
             .acquire(channel)
             .await
             .map_err(|_| "native clear transition busy after effects")?
     } else {
-        transition
+        prepared.transition
     };
     let mut state = owner.lock().await;
     let current = progress(&state, fence.request)?;
@@ -611,7 +683,8 @@ pub(in super::super) async fn settle(
             .queue
             .clone()
             .ok_or("native clear exact queue proof missing")?;
-        let persistence = persistence.clone();
+        let mailbox = shared.mailbox(channel);
+        let persistence = shared.queue_persistence_context(&shared.provider);
         let request = fence.request;
         let settled = fence.targets.settled.clone();
         mailbox
@@ -620,10 +693,16 @@ pub(in super::super) async fn settle(
                     .ok_or("native clear queue unavailable")?
                     .remove_native_clear(&persistence, channel, request, &queue, &settled)
             })
-            .await?;
-        ack(&mut state, ClearAck::Removed(fence.targets.clone())).await?;
+            .await
+            .map_err(failure_at("queue_remove"))?;
+        ack(&mut state, ClearAck::Removed(fence.targets.clone()))
+            .await
+            .map_err(failure_at("queue_ack"))?;
     }
-    if !acknowledge_native_selector(pool, &mut state, shared, channel.get()).await? {
+    if !acknowledge_native_selector(pool, &mut state, shared, channel.get())
+        .await
+        .map_err(failure_at("selector_clear"))?
+    {
         return Err("native clear selector not confirmed".into());
     }
     let current = progress(&state, fence.request)?;
@@ -639,7 +718,8 @@ pub(in super::super) async fn settle(
     drop(state);
     if let Some(result) = finished_host {
         commit_verified_clear_host(shared, channel, owner, fence.request, result, apply_memory)
-            .await?;
+            .await
+            .map_err(failure_at("host_commit"))?;
         drop(transition);
     } else if let Some(host) = fence.host {
         drop(transition);
@@ -652,23 +732,24 @@ pub(in super::super) async fn settle(
             execution_nonce: host.execution.execution_nonce,
         }
         .after_retire(|_| async { TerminationResult::Retired });
-        let request = if existing_only && pending {
+        let request = if prepared.existing_only && pending {
             request.confirm_clear()
         } else {
             request.for_clear()
         };
         match terminate_explicit_session(request, shared.clone(), pool).await {
             TerminationResult::Retired => {}
-            result => return Err(result.outcome().1),
+            result => return Err(ClearFailure("host_termination", result.outcome().1)),
         }
     }
     if let Some(episode) = &fence.episode {
         NativeEffectPorts::new(shared)
             .drive_execution(owner, &episode.attempt, retired)
-            .await?;
+            .await
+            .map_err(failure_at("effects"))?;
     }
     let state = owner.lock().await;
-    progress(&state, fence.request).cloned()
+    Ok(progress(&state, fence.request)?.clone())
 }
 
 async fn acknowledge_native_selector(
