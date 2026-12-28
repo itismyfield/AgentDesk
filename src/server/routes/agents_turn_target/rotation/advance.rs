@@ -8,6 +8,7 @@ use tokio::time::Instant;
 
 use super::super::prepare_start;
 use super::{DEFERRED, PREFIX, Rotation, STARTS, patch};
+use crate::db::postgres::shared_config::Setting;
 use crate::db::session_transcripts::SESSION_ROTATION_ATTEMPTS as MAX_ATTEMPTS;
 use crate::domain::human_input::ExternalHold;
 use crate::services::discord::health::HealthRegistry;
@@ -28,7 +29,8 @@ impl Rotation {
         pool: &PgPool,
         unknown_since: &mut HashMap<String, Instant>,
     ) -> Result<Step, String> {
-        let key = self.key();
+        let scope = self.scope();
+        let key = format!("{PREFIX}{scope}");
         let failed = |error: String, attempts: u8| Step::Failed { error, attempts };
         let channel = self.channel_id.to_string();
         let target = (
@@ -73,7 +75,7 @@ impl Rotation {
             }
             self.cleared = true;
         }
-        if !patch(pool, &key, json!({"cleared": true})).await? {
+        if !patch(pool, &scope, json!({"cleared": true})).await? {
             return Ok(Step::Done);
         }
         Ok(match Box::pin(start.start(self.prompt.clone())).await {
@@ -89,21 +91,21 @@ pub(in crate::server) async fn advance_all(
     node: &str,
     unknown_since: &mut HashMap<String, Instant>,
 ) -> Result<bool, String> {
-    let keys: Vec<String> =
-        sqlx::query_scalar("SELECT key FROM kv_meta WHERE starts_with(key, $1) ORDER BY key")
-            .bind(PREFIX)
-            .fetch_all(pool)
-            .await
-            .map_err(|error| error.to_string())?;
+    let scopes: Vec<String> = sqlx::query_scalar(
+        "SELECT scope_key FROM kv_meta WHERE setting_name='session-rotation' ORDER BY scope_key",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|error| error.to_string())?;
     let mut waiting = false;
-    for key in keys {
-        let _start = STARTS.lock_for(&key[PREFIX.len()..]).lock_owned().await;
-        let Some(value) =
-            sqlx::query_scalar::<_, String>("SELECT value FROM kv_meta WHERE key = $1")
-                .bind(&key)
-                .fetch_optional(pool)
-                .await
-                .map_err(|error| error.to_string())?
+    for scope in scopes {
+        let key = format!("{PREFIX}{scope}");
+        let _start = STARTS.lock_for(&scope).lock_owned().await;
+        let setting = Setting("session-rotation", &scope);
+        let Some(value) = setting
+            .read(pool)
+            .await
+            .map_err(|error| error.to_string())?
         else {
             continue;
         };
@@ -122,9 +124,7 @@ pub(in crate::server) async fn advance_all(
                 waiting = true;
                 continue;
             }
-            Ok(Step::Done) => {
-                crate::db::postgres::shared_config::delete_kv_meta(pool, &[&key]).await
-            }
+            Ok(Step::Done) => setting.delete(pool).await,
             Ok(Step::Failed { error, attempts }) => {
                 tracing::warn!(key, error, attempts, "session rotation failed");
                 waiting |= attempts < MAX_ATTEMPTS;
@@ -134,7 +134,7 @@ pub(in crate::server) async fn advance_all(
                     Ok(())
                 };
                 match told {
-                    Ok(()) => patch(pool, &key, json!({"attempts": attempts}))
+                    Ok(()) => patch(pool, &scope, json!({"attempts": attempts}))
                         .await
                         .map(drop),
                     Err(error) => Err(error),

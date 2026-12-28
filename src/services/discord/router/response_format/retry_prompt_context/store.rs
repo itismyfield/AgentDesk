@@ -1,3 +1,4 @@
+use crate::db::postgres::shared_config::Setting;
 use crate::services::discord::internal_api;
 use std::time::Instant;
 
@@ -19,10 +20,13 @@ pub async fn read_before<T, E>(
 
 pub async fn peek(
     pool: Option<&sqlx::PgPool>,
-    key: &str,
+    scope: &str,
     deadline: Option<Instant>,
 ) -> Option<String> {
-    read_before(deadline, internal_api::get_kv_value_async(pool, key))
-        .await
-        .flatten()
+    read_before(
+        deadline,
+        internal_api::get_kv_value_async(pool, Setting("turn_end_wip_warning", scope)),
+    )
+    .await
+    .flatten()
 }

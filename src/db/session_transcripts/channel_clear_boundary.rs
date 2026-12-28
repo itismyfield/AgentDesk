@@ -112,7 +112,7 @@ async fn persist_context_boundary_tx(
     } else if context["kind"] == "cleared" {
         crate::db::postgres::shared_config::delete_waiting_rotations(
             &mut **tx,
-            &format!("{SESSION_ROTATION_PREFIX}{channel_id}:"),
+            &format!("{channel_id}:"),
             i32::from(SESSION_ROTATION_ATTEMPTS),
         )
         .await

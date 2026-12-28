@@ -285,8 +285,7 @@ struct Reasons {
     current: BTreeMap<String, i64>,
 }
 
-async fn get<T: serde::de::DeserializeOwned>(tx: &mut Tx, key: &str) -> Result<Option<T>> {
-    let value = shared_config::value(&mut **tx, key).await?;
+fn decode<T: serde::de::DeserializeOwned>(value: Option<String>) -> Result<Option<T>> {
     value
         .map(|value| serde_json::from_str(&value).map_err(Into::into))
         .transpose()
@@ -345,7 +344,7 @@ async fn retained(
     unknown: &mut BTreeSet<ChannelId>,
 ) -> Result<()> {
     let key = "workspace_ops:retained";
-    let previous = get::<i64>(tx, key).await?;
+    let previous = decode::<i64>(shared_config::value(&mut **tx, key).await?)?;
     let start = previous.filter(|_| boot).unwrap_or(since);
     if previous != Some(start) {
         put(tx, key, &start).await?;
@@ -412,7 +411,8 @@ async fn health(
     alerts: &mut Alerts,
 ) -> Result<()> {
     let key = "workspace_ops:health";
-    let mut health = get::<Health>(tx, key).await?.unwrap_or_default();
+    let mut health =
+        decode::<Health>(shared_config::value(&mut **tx, key).await?)?.unwrap_or_default();
     let previous = health.nodes.entry(node.to_owned()).or_default();
     let baseline = previous.activation == 0 || (!boot && previous.activation != since);
     if baseline {
@@ -531,14 +531,17 @@ impl Input {
         prompt
     }
 
-    pub async fn accepted(&self, pool: &PgPool, key: &str) -> Result<()> {
+    pub async fn accepted(&self, pool: &PgPool, scope: &str) -> Result<()> {
         let mut tx = locked(pool).await?;
-        if let Some(mut queue) = get::<Queue>(&mut tx, key).await?
+        let setting = shared_config::Setting("workspace_ops:input", scope);
+        if let Some(mut queue) = decode::<Queue>(setting.read(&mut *tx).await?)?
             && let Some(active) = &mut queue.active
             && active.origin_id == self.origin_id
         {
             active.accepted = true;
-            put(&mut tx, key, &queue).await?;
+            setting
+                .put(&mut *tx, &serde_json::to_string(&queue)?, false)
+                .await?;
         }
         tx.commit().await?;
         Ok(())
@@ -547,7 +550,7 @@ impl Input {
 
 async fn prepare(
     tx: &mut Tx,
-    key: &str,
+    scope: &str,
     recipient: u64,
     ready: bool,
     node: &str,
@@ -555,7 +558,8 @@ async fn prepare(
     now: DateTime<Utc>,
 ) -> Result<Option<Input>> {
     use crate::domain::agent_handoff::OPS_ORIGIN_PREFIX;
-    let mut queue = get::<Queue>(tx, key).await?.unwrap_or_default();
+    let setting = shared_config::Setting("workspace_ops:input", scope);
+    let mut queue = decode::<Queue>(setting.read(&mut **tx).await?)?.unwrap_or_default();
     let input = &mut queue.waiting;
     let mut changed = !alerts.is_empty();
     if let Some(retry) = &mut queue.active
@@ -587,7 +591,8 @@ async fn prepare(
     }
     for (incident, body) in alerts {
         if input.count == 0 {
-            input.origin_id = format!("{OPS_ORIGIN_PREFIX}{}", digest(&(key, incident)));
+            let label = format!("{}:{}", setting.0, setting.1);
+            input.origin_id = format!("{OPS_ORIGIN_PREFIX}{}", digest(&(label.as_str(), incident)));
         }
         input.retry_at = 0;
         input.count += 1;
@@ -605,7 +610,9 @@ async fn prepare(
         changed = true;
     }
     if changed {
-        put(tx, key, &queue).await?;
+        setting
+            .put(&mut **tx, &serde_json::to_string(&queue)?, false)
+            .await?;
     }
     Ok(queue.active.filter(|active| {
         ready && !active.accepted && active.node == node && active.parent == recipient
@@ -624,7 +631,7 @@ pub async fn check(
     pool: &PgPool,
     instance: &str,
     leader_epoch: impl Fn() -> Option<u64>,
-    (config, key, recipient, ready): (&Arc<Config>, &str, u64, bool),
+    (config, scope, recipient, ready): (&Arc<Config>, &str, u64, bool),
     activation: (i64, bool),
     sample: Option<Sample>,
     now: DateTime<Utc>,
@@ -674,7 +681,7 @@ pub async fn check(
         key.put(&mut *tx, &serde_json::to_string(&history)?, false)
             .await?;
     }
-    let input = prepare(&mut tx, key, recipient, ready, node, alerts, now).await?;
+    let input = prepare(&mut tx, scope, recipient, ready, node, alerts, now).await?;
     ensure!(
         crate::config::snapshot().is_some_and(|live| Arc::ptr_eq(&live, config))
             && ops_alerts_since() == Some(activation),

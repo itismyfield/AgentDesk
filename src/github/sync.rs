@@ -359,9 +359,10 @@ async fn replace_open_issues(
     let labels: Vec<_> = labels.collect();
     let db = |error: sqlx::Error| format!("replace open issue snapshot: {error}");
     let mut tx = pool.begin().await.map_err(db)?;
-    let key = format!("{OPEN_ISSUES_REFRESHED_AT_KEY}{repo_id}");
+    let setting =
+        crate::db::postgres::shared_config::Setting(OPEN_ISSUES_REFRESHED_AT_KEY, &repo_id);
     let refreshed_at = read_at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
-    if !crate::db::postgres::shared_config::advance_kv_meta_time(&mut *tx, &key, &refreshed_at)
+    if !crate::db::postgres::shared_config::advance_kv_meta_time(&mut *tx, setting, &refreshed_at)
         .await
         .map_err(db)?
     {
