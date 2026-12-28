@@ -1093,9 +1093,13 @@ mod screen_turns {
             fast: None,
         };
         let first = tokio::sync::Notify::new();
+        let later = tokio::sync::Notify::new();
         let mut replies = Vec::new();
         let mut seen = Seen(|prompt: &RecordedPrompt| {
             first.notify_one();
+            if prompt.output.body.ends_with("같은 답") {
+                later.notify_one();
+            }
             if prompt.terminal.is_some() {
                 replies.push((
                     prompt.output.body.clone(),
@@ -1139,8 +1143,6 @@ mod screen_turns {
                 (4, "GENERIC", "", 0),
                 (5, "USER_INPUT", "<USER_REQUEST>연두그늘</USER_REQUEST>", 0),
                 (6, "PLANNER_RESPONSE", "연두그늘 답", 0),
-                (7, "USER_INPUT", "<USER_REQUEST>구리여우</USER_REQUEST>", 0),
-                (8, "PLANNER_RESPONSE", "구리여우 답", 0),
                 (
                     9,
                     "USER_INPUT",
@@ -1154,13 +1156,21 @@ mod screen_turns {
                 (14, "PLANNER_RESPONSE", "같은 답", 0),
             ]);
             *terminal.state.lock().unwrap() = "done";
+            later.notified().await;
+            tokio::time::pause();
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            tokio::time::resume();
+            terminal.write(&[
+                (15, "USER_INPUT", "<USER_REQUEST>구리여우</USER_REQUEST>", 0),
+                (16, "PLANNER_RESPONSE", "구리여우 답", 0),
+            ]);
         };
         let (sent, ()) =
             crate::test_support::wait::await_within(async { tokio::join!(send, offer) }, WAIT_CAP)
                 .await;
         sent.unwrap();
         let expected =
-            "first answer\n\n연두그늘 답\n\n구리여우 답\n\n여름비파 답\n\n같은 답\n\n같은 답";
+            "first answer\n\n연두그늘 답\n\n여름비파 답\n\n같은 답\n\n같은 답\n\n구리여우 답";
         assert_eq!(replies, [(expected.to_owned(), Some(vec![]), true)]);
     }
 }

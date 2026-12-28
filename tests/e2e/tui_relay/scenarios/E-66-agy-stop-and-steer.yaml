@@ -14,6 +14,9 @@ notes: |
   Separately, after deployment, repeat in screen mode on hc and rex, including a thread.
   Send two follow-ups 47 ms apart, then one with tabs, repeated spaces and a newline.
   Check one answer per input and no unhandled input notice. Repeat with identical inputs.
+  Check the earlier reply after a gap over one second when the later reply arrives first.
+  Stop while writing text and check the partial reply. Repeat during a permission prompt.
+  After restart, stop a recovered tool turn and check that the next prompt is accepted.
   Stop a running 97-second command. Verify that it has exited before the stopped footer,
   then check one reply in the same conversation without the late command result.
 report_marker_counts:

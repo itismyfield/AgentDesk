@@ -401,17 +401,17 @@ fn screen_question(observer: &impl RecordedObserver, kind: Option<BlockedKind>) 
     agy_question(kind)
 }
 
-async fn screen_awaits_permission(screen: &Screen) -> Result<bool, PromptFailure> {
+async fn screen_ready(screen: &Screen) -> Result<(bool, Option<i64>), PromptFailure> {
     use HostStatusObservation::{Exited, Reported};
     let until = Instant::now() + START_WAIT;
     loop {
         let refused = match screen.status().await? {
-            Reported(now) if now.rests() => return Ok(false),
+            Reported(now) if now.rests() => return Ok((false, now.reported_at)),
             Reported(now)
                 if now.state == Osc7501State::Blocked
                     && now.kind == Some(BlockedKind::Permission) =>
             {
-                return Ok(true);
+                return Ok((true, now.reported_at));
             }
             Exited => return Err(PromptFailure::Refused(ENDED.into())),
             _ if Instant::now() < until => {
@@ -473,6 +473,7 @@ struct ScreenTurn {
     last: u64,
     inputs: Vec<(u64, String)>,
     stopping: Option<ScreenStop>,
+    baseline: Option<i64>,
     tools: VecDeque<String>,
     notices: VecDeque<(usize, usize, String)>,
     shown: Option<String>,
@@ -513,7 +514,9 @@ impl ScreenTurn {
     }
 
     fn apply(&mut self, step: Step, answer: &mut output::TurnOutput, steered: &mut BTreeSet<u64>) {
-        if self.over {
+        if self.over
+            && !(self.stopping.is_some() && step.kind == "GENERIC" && !self.tools.is_empty())
+        {
             return;
         }
         let time = step.timestamp();
@@ -542,7 +545,12 @@ impl ScreenTurn {
                 if step.status != "DONE" {
                     return;
                 }
-                if self.stopping.is_none() {
+                if let Some(stop) = &mut self.stopping {
+                    stop.during_tool |= !step.tool_calls.is_empty();
+                    if !stop.during_tool {
+                        say(answer, &step.content, false);
+                    }
+                } else {
                     if let Some(thought) = step.thinking.filter(|s| !s.trim().is_empty()) {
                         answer
                             .activity
@@ -564,16 +572,15 @@ impl ScreenTurn {
                 }
             }
             "GENERIC" => {
-                if let Some(id) = self.tools.front()
-                    && (step.exit_code.is_some()
-                        || step.status == "DONE"
-                            && answer
-                                .tools
-                                .get(id)
-                                .is_some_and(|tool| tool.name.as_deref() != Some("run_command")))
-                {
-                    answer.screen_result(id, step.exit_code, millis);
-                    self.tools.pop_front();
+                let status = match (step.status.as_str(), step.exit_code) {
+                    ("CANCELLED" | "CANCELED" | "ABORTED", _) => "cancelled",
+                    ("ERROR" | "FAILED" | "REJECTED" | "DENIED", _) => "failed",
+                    (_, Some(0)) | ("DONE", None) => "completed",
+                    (_, Some(_)) => "failed",
+                    _ => return,
+                };
+                if let Some(id) = self.tools.pop_front() {
+                    answer.screen_result(&id, step.exit_code, status, millis);
                 }
             }
             _ => {}
@@ -615,7 +622,7 @@ async fn drive_screen(
     let log = log.ok_or_else(|| {
         PromptFailure::Refused("따로 정한 Gemini 폴더에서는 화면 모드를 쓸 수 없어요.".into())
     })?;
-    let waiting = screen_awaits_permission(screen).await?;
+    let (waiting, baseline) = screen_ready(screen).await?;
     observer.bind(id).await?;
     observer.ready().await?;
     if opening {
@@ -654,6 +661,7 @@ async fn drive_screen(
     };
     let turn = ScreenTurn {
         wanted: squash(&text),
+        baseline,
         ..ScreenTurn::default()
     };
     let cancelled = request.cancel.and_then(cancel_kind).is_some();
@@ -703,23 +711,7 @@ async fn drive_screen(
 struct ScreenStop {
     since: Instant,
     outcome: InterruptOutcome,
-    working_at: Option<i64>,
-}
-
-impl ScreenStop {
-    fn verified(&self, seen: &HostStatusObservation) -> bool {
-        match (&self.outcome, seen) {
-            (InterruptOutcome::Stopped, _) => true,
-            (InterruptOutcome::SentUnverified, HostStatusObservation::Reported(now)) => {
-                matches!(now.state, Osc7501State::Idle | Osc7501State::Done)
-                    && self
-                        .working_at
-                        .zip(now.reported_at)
-                        .is_some_and(|(before, after)| after > before)
-            }
-            _ => false,
-        }
-    }
+    during_tool: bool,
 }
 
 impl ScreenTurn {
@@ -729,26 +721,46 @@ impl ScreenTurn {
         seen: &HostStatusObservation,
         force: bool,
         quiet: bool,
-    ) -> Result<bool, String> {
+    ) -> Result<Option<output::RecordedTerminal>, String> {
+        use output::{RecordedTerminal, StopReason};
+        let cancelled = Some(RecordedTerminal::Stop(StopReason::Cancelled));
         if matches!(seen, HostStatusObservation::Exited) {
-            return Ok(true);
+            return Ok(cancelled);
         }
         if let Some(stop) = &self.stopping {
-            if stop.outcome == InterruptOutcome::Exited
-                || quiet && stop.verified(seen) && self.tools.is_empty()
-            {
-                return Ok(true);
+            if stop.outcome == InterruptOutcome::Exited {
+                return Ok(cancelled);
             }
-            if self.after.is_some() || stop.since.elapsed() < REST_WAIT {
-                return Ok(false);
+            let settled = match seen {
+                HostStatusObservation::Reported(now)
+                    if matches!(now.state, Osc7501State::Idle | Osc7501State::Done) =>
+                {
+                    self.answered
+                        || stop.during_tool
+                        || self
+                            .baseline
+                            .zip(now.reported_at)
+                            .is_some_and(|(before, after)| after > before)
+                }
+                _ => false,
+            };
+            if self.tools.is_empty()
+                && (self.over || quiet && (settled || stop.outcome == InterruptOutcome::Stopped))
+            {
+                return Ok(match stop.outcome {
+                    InterruptOutcome::Refused(_) | InterruptOutcome::Indeterminate(_) => {
+                        Some(RecordedTerminal::Refused)
+                    }
+                    _ => cancelled,
+                });
+            }
+            if self.over || stop.since.elapsed() < REST_WAIT {
+                return Ok(None);
+            }
+            if quiet && self.tools.is_empty() {
+                return Ok(Some(RecordedTerminal::Refused));
             }
         }
-        let working_at = match seen {
-            HostStatusObservation::Reported(now) if now.state == Osc7501State::Working => {
-                now.reported_at
-            }
-            _ => None,
-        };
         let outcome = if self.after.is_none() && (force || self.stopping.is_some()) {
             if screen.close().await? {
                 InterruptOutcome::Exited
@@ -761,9 +773,10 @@ impl ScreenTurn {
         self.stopping = Some(ScreenStop {
             since: Instant::now(),
             outcome,
-            working_at,
+            during_tool: !self.tools.is_empty()
+                || self.stopping.as_ref().is_some_and(|stop| stop.during_tool),
         });
-        Ok(false)
+        Ok(None)
     }
 }
 
@@ -817,6 +830,11 @@ impl Screen {
         loop {
             let mut open = seat.closing().await;
             let seen = self.status().await?;
+            if let HostStatusObservation::Reported(now) = &seen
+                && (!now.rests() || turn.baseline.is_none() && turn.stopping.is_none())
+            {
+                turn.baseline = turn.baseline.max(now.reported_at);
+            }
             let accepted = std::mem::take(&mut seat.screen_inputs().accepted);
             let joined = !accepted.is_empty();
             turn.inputs.extend(accepted);
@@ -860,22 +878,23 @@ impl Screen {
             let ended = turn.over || gone;
             let expired = rests_for(REST_WAIT);
             let matched = turn.inputs.len() == prompt.steered.len();
-            let latest_seen = turn
-                .inputs
-                .last()
-                .is_some_and(|(id, _)| prompt.steered.contains(id));
             let complete = readable && (gone || !log.partial);
-            let terminal = if let Some(force) = request.filter(|_| !turn.over) {
-                let quiet = rests_for(POLL * 2);
-                let stopped = turn.stop(self, &seen, force, quiet).await?;
-                (complete && stopped).then_some(RecordedTerminal::Stop(StopReason::Cancelled))
+            let terminal = if let Some(force) =
+                request.filter(|_| !turn.over || turn.stopping.is_some())
+            {
+                let stopped = turn.stop(self, &seen, force, rests_for(POLL * 2)).await?;
+                if complete && stopped == Some(RecordedTerminal::Refused) {
+                    say(
+                        &mut prompt.output,
+                        "화면 agy의 중단 요청이 전달됐는지 확인하지 못했어요.",
+                        false,
+                    );
+                }
+                stopped.filter(|_| complete)
             } else if !complete || joined {
                 None
             } else if turn.answered
-                && (turn.over && matched
-                    || !turn.over
-                        && resting
-                        && (matched || expired || gone || latest_seen && rests_for(POLL * 2)))
+                && (turn.over && matched || !turn.over && resting && (matched || expired || gone))
             {
                 Some(RecordedTerminal::Stop(StopReason::EndTurn))
             } else if resumed && !turn.started && (gone || expired) {

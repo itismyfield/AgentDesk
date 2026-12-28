@@ -98,6 +98,7 @@ pub struct World {
     pub unreported: Option<usize>,
     pub beside: bool,
     pub refuse_destroy: bool,
+    pub interrupt_outcome: Option<&'static str>,
     pub unseen: usize,
     pub on_create: Option<Program>,
     pub on_input: Option<Program>,
@@ -289,7 +290,7 @@ impl World {
             "terminal.interrupt" => {
                 let index = live?;
                 self.press(index, ["esc".to_owned()].into_iter());
-                Ok(json!({"outcome": "stopped", "key": "esc"}))
+                Ok(json!({"outcome": self.interrupt_outcome.unwrap_or("stopped"), "key": "esc"}))
             }
             "terminal.kill" if self.refuse_destroy => Err("blocked"),
             "terminal.kill" => {

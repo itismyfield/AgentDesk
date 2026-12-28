@@ -1520,6 +1520,19 @@ fn a_screen_waiting_for_trust_delivers_its_first_input_once_pg() {
 
 #[tokio::test(start_paused = true)]
 async fn an_unverified_screen_interrupt_waits_for_the_running_command() {
+    for (kind, state, command, manual) in [
+        (HostKind::HerdrCore, "working", true, false),
+        (HostKind::Rex, "working", true, false),
+        (HostKind::Rex, "working", true, true),
+        (HostKind::Rex, "working", false, false),
+        (HostKind::Rex, "blocked", false, false),
+        (HostKind::Rex, "idle", false, false),
+    ] {
+        recover_stopping_screen(kind, state, command, manual).await;
+    }
+}
+
+async fn recover_stopping_screen(kind: HostKind, state: &'static str, command: bool, manual: bool) {
     use crate::services::agy_acp::relay::{
         Header,
         launch::recorded_fixture::Seen,
@@ -1538,21 +1551,34 @@ async fn an_unverified_screen_interrupt_waits_for_the_running_command() {
     let mut log = std::fs::File::create(logs.join("transcript_full.jsonl")).unwrap();
     let mut write = |step: serde_json::Value| writeln!(log, "{step}").unwrap();
     write(serde_json::json!({"step_index":0,"type":"USER_INPUT","created_at":1,"content":"work"}));
-    write(
-        serde_json::json!({"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE",
-        "content":"before","tool_calls":[{"name":"run_command","args":{"CommandLine":"sleep 97"}}]}),
-    );
+    if manual {
+        write(
+            serde_json::json!({"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE",
+            "tool_calls":[{"name":"run_command"},{"name":"read_file"}]}),
+        );
+        write(serde_json::json!({"step_index":2,"type":"GENERIC","status":"DONE"}));
+        write(serde_json::json!({"step_index":3,"type":"GENERIC","status":"CANCELLED"}));
+    }
+    if command {
+        write(
+            serde_json::json!({"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE",
+            "content":"before","tool_calls":[{"name":"run_command","args":{"CommandLine":"sleep 97"}}]}),
+        );
+    }
     let mut owner = test_support::owner(&CHANNEL.to_string());
     owner.provider = Dialect::Agy.id().into();
     let nonce = Uuid::new_v4();
     let mut record = test_support::record(&owner, &nonce.simple().to_string(), HostedState::Bound);
-    let rex = FakeCore::start(HostKind::Rex);
-    let _config = rex.take_over(&mut record, &[]);
-    rex.world().sessions[0].report("working");
+    let host = FakeCore::start(kind);
+    let _config = host.take_over(&mut record, &[]);
+    host.world().sessions[0].report(state);
+    host.world().interrupt_outcome = Some("still_working");
     let escaped = Arc::new(tokio::sync::Notify::new());
     let key = escaped.clone();
-    rex.world().on_key = Some(Box::new(move |screen, _| {
-        screen.report("idle");
+    host.world().on_key = Some(Box::new(move |screen, _| {
+        if kind == HostKind::Rex {
+            screen.report("idle");
+        }
         key.notify_one();
     }));
     let gate = Arc::new(OwnershipGate::default());
@@ -1568,30 +1594,54 @@ async fn an_unverified_screen_interrupt_waits_for_the_running_command() {
         ((&gate, gate.acquired()), Some(&cancel)),
         &mut seen,
     );
-    let (finished, result) = await_within(
-        async {
-            tokio::pin!(run);
+    let result = await_within(async {
+        tokio::pin!(run);
+        tokio::select! {
+            early = &mut run => panic!("cancelled before interrupt: {}", early.is_ok()),
+            () = escaped.notified() => {}
+        }
+        if manual {
+            write(serde_json::json!({"step_index":5,"type":"USER_INPUT","content":"terminal input"}));
+        }
+        if command {
             tokio::select! {
-                early = &mut run => (false, early),
-                () = async {
-                    escaped.notified().await;
-                    tokio::time::sleep(Duration::from_secs(3)).await;
-                } => {
-                    write(serde_json::json!({"step_index":2,"type":"GENERIC","status":"DONE","exit_code":0}));
-                    write(serde_json::json!({"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","content":"late"}));
-                    (true, run.await)
-                }
+                _ = &mut run => panic!("cancelled while the command was still running"),
+                () = tokio::time::sleep(Duration::from_secs(3)) => {}
             }
-        },
-        WAIT_CAP,
-    ).await;
+            host.world().sessions[0].report("done");
+            write(serde_json::json!({"step_index":6,"type":"GENERIC","status":"DONE","exit_code":0}));
+        }
+        let text = if command { "late" } else { "partial" };
+        write(serde_json::json!({"step_index":7,"type":"PLANNER_RESPONSE","status":"DONE","content":text}));
+        tokio::select! {
+            result = &mut run => result,
+            () = tokio::time::sleep(Duration::from_secs(8)) => panic!("{kind:?} {state} stayed open after completion"),
+        }
+    }, WAIT_CAP).await;
     let result = result.unwrap().unwrap();
     assert!(matches!(
         result.terminal,
         Some((_, RecordedTerminal::Stop(StopReason::Cancelled)))
     ));
-    assert!(finished, "cancelled while the command was still running");
-    assert_eq!(result.output.body, "before");
+    if manual {
+        let tools = result.output.recorded_tool_spans(None);
+        let outcomes: Vec<_> = tools
+            .iter()
+            .map(|tool| (tool.status.as_deref(), tool.exit_code))
+            .collect();
+        assert_eq!(
+            outcomes,
+            [
+                (Some("completed"), None),
+                (Some("cancelled"), None),
+                (Some("completed"), Some(0))
+            ]
+        );
+    }
+    assert_eq!(
+        result.output.body,
+        if command { "before" } else { "partial" }
+    );
 }
 
 #[test]
@@ -1654,6 +1704,9 @@ fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
                         );
                         step(5, "PLANNER_RESPONSE", "answer B");
                         screen.report("done");
+                        if !landed {
+                            screen.end(Some(0));
+                        }
                     }
                 },
             );
