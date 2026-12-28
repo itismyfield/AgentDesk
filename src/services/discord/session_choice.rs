@@ -153,27 +153,26 @@ fn trust_window_text(window: &ChoiceWindow, trust: &str) -> String {
     };
     let node = safe(&window.owner.owner_node).unwrap_or_else(|| "AgentDesk가 도는 컴퓨터".into());
     let session = safe(&window.owner.logical_key).unwrap_or_else(|| "이 채널의 Claude".into());
-    let location = window.location.as_ref().filter(|at| {
-        window
-            .owner
-            .channel_id
-            .parse()
-            .ok()
-            .and_then(crate::services::session_host::thread_host::reattach_route)
-            .is_some_and(|route| {
-                at.execution_node == window.owner.owner_node
-                    && at.is_at(
-                        route.endpoint.location_fields(),
-                        &route.endpoint.session_name,
-                    )
-            })
-    });
-    let open = location
+    let open = window
+        .location
+        .as_ref()
         .and_then(|at| {
+            let route = window
+                .owner
+                .channel_id
+                .parse()
+                .ok()
+                .and_then(crate::services::session_host::thread_host::reattach_route)?;
+            (at.execution_node == window.owner.owner_node
+                && at.is_at(
+                    route.endpoint.location_fields(),
+                    &route.endpoint.session_name,
+                ))
+            .then_some(())?;
             if let Some(cmd) = crate::services::session_host::registry::attach_command(at) {
                 return Some(format!("같은 엔진 서버에 연결된 터미널에서 `{cmd}`로 열고"));
             }
-            let engine = crate::services::session_host::HostKind::from_persisted(&at.host)?.label();
+            let engine = route.endpoint.host.label();
             let ids = at
                 .pane_id
                 .splitn(2, '|')
