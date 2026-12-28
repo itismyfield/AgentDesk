@@ -691,6 +691,7 @@ async fn late_routed_message_runs_before_a_newer_waiting_message_pg() {
                 starts.try_recv().ok(),
                 Some((f.channel.get(), message, true))
             );
+            discord::mailbox_finish_turn(&f.shared, &f.provider, f.channel).await;
         }
         assert!(f.items().await.is_empty());
         assert!(starts.try_recv().is_err());
