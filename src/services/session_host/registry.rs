@@ -47,6 +47,7 @@ pub(super) struct Registered {
     open: fn(&Path) -> Opened,
     pub(super) codex_args: &'static [&'static str],
     list_args: &'static [&'static str],
+    attach: Option<fn(&str) -> Option<String>>,
     #[cfg(unix)]
     target: for<'a> fn(&'a mut Command, &Path) -> &'a mut Command,
     note: &'static str,
@@ -105,6 +106,11 @@ const HOSTS: &[Registered] = &[
         },
         codex_args: &["-c", "tui.animations=false"],
         list_args: &["ls"],
+        attach: Some(|handle| {
+            let valid = regex::Regex::new("^t[0-9][0-9bcdfghjkmnpqrstvwxyz]{0,30}$").ok()?;
+            (valid.is_match(handle) && crate::utils::redact::redact_known_secrets(handle) == handle)
+                .then(|| format!("hc attach {handle}"))
+        }),
         #[cfg(unix)]
         target: |cmd, path| cmd.env("HC_SOCKET", path),
         note: "hc는 공개 터미널 엔진이에요. Linux와 macOS에서 명령 한 줄로 설치해요.",
@@ -124,6 +130,7 @@ const HOSTS: &[Registered] = &[
         },
         codex_args: &[],
         list_args: &["--autostart=false", "ls"],
+        attach: None,
         #[cfg(unix)]
         target: |cmd, path| cmd.args(["-S", &format!("unix://{}", path.display())]),
         note: "Superlogical의 터미널이에요. Linux는 서버만, macOS는 앱으로 설치해요.",
@@ -269,6 +276,14 @@ fn run_install(script: &str, timeout: Duration) -> Result<(), String> {
 #[cfg(not(unix))]
 fn run_install(_: &str, _: Duration) -> Result<(), String> {
     Err("engine install is not supported on this platform".into())
+}
+
+pub fn attach_command(at: &HostedLocation) -> Option<String> {
+    let host = registered(HostKind::from_persisted(&at.host)?)?;
+    let attach = host.attach?;
+    let socket = (host.default_socket)()?;
+    (socket == Path::new(&at.socket_addr)).then_some(())?;
+    attach(&at.pane_id)
 }
 
 pub fn reports_choice_windows(kind: HostKind) -> bool {

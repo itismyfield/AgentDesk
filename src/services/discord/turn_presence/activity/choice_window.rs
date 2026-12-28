@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOwner, HostedState};
+use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedLocation, HostedOwner, HostedState};
 use tokio::sync::watch;
 
 pub static CHOICE_WINDOWS: LazyLock<watch::Sender<HashMap<u64, Option<ChoiceWindow>>>> =
@@ -10,6 +10,7 @@ pub struct ChoiceWindow {
     pub opened: uuid::Uuid,
     pub nonce: String,
     pub owner: HostedOwner,
+    pub location: Option<HostedLocation>,
     pub record: Osc7501Record,
 }
 
@@ -43,6 +44,7 @@ pub(super) fn note(channel: u64, run: &HostReading) {
             opened: uuid::Uuid::new_v4(),
             nonce: run.nonce.clone(),
             owner: run.owner.clone(),
+            location: run.location.clone(),
             record: record.clone(),
         };
         windows.insert(channel, Some(window));
