@@ -10,8 +10,9 @@ use sqlx::PgPool;
 mod nightly_replay;
 
 use super::worker_registry::WorkerExecutionScope::{self, LeaderOnly, WorkerLocal};
+use crate::server::routes::health_api;
 use crate::services::cluster::node_registry::ClusterRuntime;
-use crate::services::discord::health::{HealthRegistry, build_health_snapshot};
+use crate::services::discord::health::HealthRegistry;
 use crate::services::maintenance::jobs;
 use adk_runtime::services::observability::ops_alerts;
 
@@ -79,12 +80,12 @@ pub(crate) async fn check_ops_alerts(
         return Ok(());
     };
     ops_alerts::untracked(async {
+        let started = tokio::time::Instant::now();
         let (config, recipient) = ops_recipient(pool).await?;
         let sample = match registry {
             Some(registry) => Some(
-                build_health_snapshot(registry)
-                    .await
-                    .ops_sample(&config, recipient),
+                health_api::ops_sample(pool, registry, &config, recipient, started.elapsed())
+                    .await?,
             ),
             None => None,
         };

@@ -2090,10 +2090,12 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     use crate::services::channel_roles::config_projection::remember_channel_name;
     use crate::services::cluster::node_registry::ClusterRuntime;
     use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
+    use crate::services::discord::queue_io::retained_notice;
     use crate::services::turn_orchestrator::{
         queued_head::root_test_support::human, test_support::admit_v2_fixture,
     };
     use adk_runtime::services::observability::ops_alerts;
+    use tokio::time;
     use tracing_subscriber::layer::SubscriberExt;
 
     let world = World::open().await;
@@ -2164,6 +2166,11 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     let delivered = rows().await;
     assert_eq!(delivered.len(), 1);
     assert_eq!(delivered[0].0, "channel:4242");
+    assert!(
+        delivered[0]
+            .1
+            .contains("전달하지 못한 사용자 입력이 보관됐습니다.")
+    );
     assert!(!delivered[0].1.contains("private test input"));
 
     let mailbox = shared.mailbox(channel);
@@ -2238,5 +2245,34 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     let capped = rows().await;
     assert_eq!(capped.len(), 30);
     assert!(capped.last().unwrap().1.contains("2건"));
+
+    retained_notice::provider_exit(pool, "codex", 4343, "interrupted")
+        .await
+        .unwrap();
+    for at in [1260, 1320] {
+        let mut held = Vec::new();
+        for _ in 0..pool.options().get_max_connections() {
+            held.push(
+                crate::test_support::wait::await_within(pool.acquire(), WAIT_CAP)
+                    .await
+                    .unwrap(),
+            );
+        }
+        tokio::join!(biased; tick(at, true), async move {
+            time::pause();
+            time::advance(Duration::from_secs(2)).await;
+            time::resume();
+            drop(held);
+        });
+    }
+    let latest = rows().await;
+    let new = &latest[capped.len()..];
+    let count = |text: &str| new.iter().filter(|(_, body)| body.contains(text)).count();
+    let exit = "답하는 도중 AI가 종료돼 답을 끝내지 못했습니다. <#4343>";
+    assert_eq!(
+        (count("db_slow"), count(exit), new.len()),
+        (1, 1, 2),
+        "{new:?}"
+    );
     world.site.close().await;
 }
