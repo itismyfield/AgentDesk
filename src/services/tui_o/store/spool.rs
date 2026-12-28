@@ -175,17 +175,7 @@ impl SourceSpool {
     }
 }
 
-#[cfg_attr(test, tracing::instrument(level = "trace", skip_all))]
-pub fn source_key(source: &SourceId) -> String {
-    let SourceId {
-        session_id,
-        path,
-        dev,
-        ino,
-    } = source;
-    let input = format!("{session_id}\0{}\0{dev}\0{ino}", path.to_string_lossy());
-    hex::encode(&Sha256::digest(input.as_bytes())[..16])
-}
+pub use crate::services::tui_o::shadow::source_key;
 
 fn gap(detail: String) -> StoreError {
     StoreError::halt(HaltReason::SpoolGap, detail)

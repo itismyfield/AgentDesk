@@ -198,14 +198,9 @@ terminal이 된 record만 제거한다. 재시작은 맵이 비어 추가 한 �
 미정착 evidence 및 owed에서 계산하며 log map 크기로 계산하지 않는다. `remains pending`은 실행별 최초
 defer에만 쓴다. 운영의 채널별 record 수는 coordinator가 배포 뒤 ledger 기준으로 대조한다.
 
-## 상태 차트와 liveness 범위
+## 설계 검증과 liveness 범위
 
-[차트](statecharts/tui-o-writer/notice-evidence.chart.mmd),
-[TLA+](statecharts/tui-o-writer/NoticeEvidence.tla),
-[검증 보고](statecharts/tui-o-writer/notice-evidence.report.md).
-새 모델은 WriterWake의 실제 Route 전이를 EXTENDS하여 custody/checkpoint/execute-once 및
-blocked self-wake 규칙을 함께 검사한다. 기존 BootSpec과 InputNoticeSettlement의 source/UUID 순서 모델도
-수정 없이 재검증했다. 개별 record 만료 모델이 pairing 알고리즘을 대신 증명한다고 주장하지 않는다.
+설계 당시 WriterWake의 Route 전이를 확장해 custody, checkpoint, 중복 실행 방지와 blocked self-wake를 함께 검사했다. BootSpec과 InputNoticeSettlement의 source/UUID 순서도 재검증했다. 개별 record 만료 검증은 pairing 알고리즘까지 다루지 않는다.
 
 INVARIANT: 직접 입력 게시 정확히 1, 조용한 유실 0, 면제 proof 없는 종결 0,
 게시해야 할 direct의 만료 0, Prepared 보존, 재생 시 terminal 보존, record당 실행 수명별 pending 로그 최대 1(재시작 후 추가 1 허용).

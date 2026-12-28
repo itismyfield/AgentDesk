@@ -9,7 +9,7 @@
 # #8128 행 1 — 세션 관리와 진단
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/router/intake_gate/stale_turn.rs -->
 
-기준은 origin/main `cd9951d3cac6a4f0b81d02789facabbc6ed2a55d`다. 좌표와 비교는 기준 커밋의 소스에 근거한다. 첫 restart 조각 `ef2256904fd66c16aee9e13f1dd1295275c1a895`가 이 커밋의 조상이다. 실제 호스트 조합 수용은 #8120에서 확인한다. [기능 지도](user-feature-map.md)의 `reset-clear`, `effort-model`, `cancel-stop`, `threads`, `routines` 행과 연결한다.
+기준은 origin/main `cd9951d3cac6a4f0b81d02789facabbc6ed2a55d`다. 좌표와 비교는 기준 커밋의 소스에 근거한다. 첫 restart 조각 `ef2256904fd66c16aee9e13f1dd1295275c1a895`가 이 커밋의 조상이다. 실제 호스트 조합 수용은 #8120에서 확인한다. [기능 지도 원본](user-feature-map.rows.yaml)의 `reset-clear`, `effort-model`, `cancel-stop`, `threads`, `routines` 행과 연결한다.
 
 ## 사용자 진입점과 결과
 
@@ -19,7 +19,7 @@
 | Dispatch reset 플래그 | 요청한 범위의 selector·history 초기화, 필요 시 관리 프로세스 또는 기존 tmux 실행을 끝내 해당 입력에서 새 기동 | 현역 provider reset은 호스트 정책과 실제 실행을 검증한다. | 다름, #8128 R2a. 기존 reset/recreate 의도와 exact host effect를 연결한다. 해당 입력이 다음 실행을 시작한다. |
 | `/model`, model picker, fast 설정과 이미 저장된 Codex goals의 reset pending | 적용에 필요한 reset 또는 Claude 동일 대화 재기동. busy에서 같은 대화 재기동을 유예할 수 있다. | Claude fast·effort의 live 적용이 있다. 모델 재기동은 제외되거나 pending을 다음 기동에 넘기며, Codex goals 등의 공유 reset은 거절될 수 있다. | 다름, #8128 R2b. 실제 설정 적용을 승인된 다음 실행에서 확인해 해당 revision만 정산한다. #8109의 live 설정 경로를 재사용한다. |
 | `/resume`, `POST /api/sessions/{session_key}/resume-previous` | 기존 실행의 종료 가능성을 판단하고 검증된 이전 native 대화·cwd로 selector rebind. 이후 입력에서 그 대화 재개. | 정책 또는 row guard에서 거절 | 다름, #8128 R2b. 후보 선정·active dispatch/turn 거절에 exact idle Herdr 종료와 selector rebind를 연결한다. |
-| 5분 주기 idle 정리 | 6시간 넘게 idle인 메인 채널의 실제 실행을 종료하고 row·provider selector를 보존한다. | 후보를 읽어도 `kill-tmux` 호스트 가드에서 skip한다. | 다름, #8128 R2c, #7583 S07e. 기존 정책과 owner 전달 경계에서 Herdr의 정확한 실행에만 같은 idle cleanup을 적용한다. native 활동·점유가 확인되거나 증거가 불명인 경우 보존한다. |
+| 정기 idle 정리 | 유휴 기준을 넘은 메인 채널의 실제 실행을 종료하고 row·provider selector를 보존한다. | 후보를 읽어도 `kill-tmux` 호스트 가드에서 skip한다. | 다름, #8128 R2c, #7583 S07e. 기존 정책과 owner 전달 경계에서 Herdr의 정확한 실행에만 같은 idle cleanup을 적용한다. native 활동·점유가 확인되거나 증거가 불명인 경우 보존한다. |
 | `/compact` | Claude live pane과 기존 busy·권한 조건을 만족하면 native slash를 전달 | 이름 기반 preflight에서 거절 | 다름, #8128 C. 기존 Herdr 입력·슬래시 프로토콜로 같은 native 명령과 응답을 사용한다. |
 | `GET /api/agents/{id}/turn`, `GET /api/agents/diag/{identifier}` | 같은 행의 화면·상태·최근 출력. turn API의 화면 캡처 실패 시 inflight 또는 none. | heartbeat/inflight 보고는 남으며, 화면 생략과 `host_unsupported` 등이 보임 | 다름, #8128 D. exact read-only pane의 화면을 같은 정규화·가림·제한 후 `herdr` 출처로 표시한다. |
 | `GET /api/sessions/{id}/output` 및 `/tmux-output` 별칭 | 소유 노드에서 제한된 터미널 출력·가용성 제공 | key/host guard에서 conflict | 다름, #8128 D. 기존 owner forwarding·수신자 fence 뒤 actual pane을 읽고 기존 JSON 계약에 실제 backend를 표시한다. 기존 tmux 호환 필드의 의미를 유지한다. |
@@ -54,7 +54,7 @@ git grep -nE 'release_zombie_foreground_turn|release_turn_lease_if_matches|turn-
 | restart와 owner | `src/services/discord/commands/text_commands.rs`의 `run_text_restart` 호출; `src/services/discord/commands/restart.rs:142,175,213,227,232,248,268,289,305,317,336,360,385`; `src/services/discord/commands/restart/herdr.rs:183,253,305,330,371,431,546,563`; `src/services/discord/router/message_handler/provider_dispatch/start_failure.rs:54` | tmux guard 및 seed, Herdr own row·nonce·dispatch·clear epoch 검증, 실제 종료·복구·seed 재개. |
 | Auto queue 진입 세 갈래 | `src/server/routes/domains/ops.rs`; `src/server/routes/auto_queue.rs:100`; `src/services/auto_queue/control_routes.rs:57,64`; `src/services/auto_queue/activate_command.rs:443,469,527`; `src/services/auto_queue/cleanup_tasks.rs:942,964`; `src/services/dispatches/discord_delivery/orchestration.rs:758`; `src/services/dispatches/discord_delivery/transport.rs`의 `reset_stale_slot_thread_if_needed` | 외부 reset, 재사용 전 clear, 완료 run cleanup 및 전달 fallback. 재활성화한 다른 run/thread 보호. |
 | Auto queue runtime | `src/services/auto_queue/runtime.rs:67,149,162,177,193,207,216,226,243,253,265,269,289,346,354,375,378,380,472,485,502,535,555,569` | 후보 행 집합·owner/run exclusion·replay held·active 검증. 기존 tmux는 SQL 뒤 runtime verdict가 후속될 수 있다. |
-| 정기 idle 정리 | `policies/timeouts.js:23,76`; `policies/timeouts/idle-kill.js:43,50,55,60,64,123,127,137,211`; `src/server/routes/domains/runtime.rs:83`; `tmux_cleanup (T3 이전),108,131,163,228,250,254`; `src/db/dispatched_sessions.rs (T3 이전 1186행),1197` | 주기·메인 채널·최소 idle·active dispatch·신뢰 owner·살아 있는 작업 판정을 유지한다. 동일한 native selector를 남기고 확인된 종료만 정책 예산에서 센다. |
+| 정기 idle 정리 | 현행 경로는 [기능 지도 원본](user-feature-map.rows.yaml)의 `reset-clear` 정기 idle 정리 행을 참조한다. | 기존 native selector를 남기고 확인된 종료만 정책 예산에서 센다. |
 | Native 입력 passthrough | `src/services/discord/commands/tui_passthrough.rs:171,190,218,243,373`; `src/services/discord/commands/tui_passthrough/herdr_settings.rs:122,183,245,282,318` | provider·live 존재·busy·권한 확인과 native input. configured 여부와 actual pane 구별. |
 | 에이전트 진단 API | `src/server/routes/domains/agents.rs:21`; `src/server/routes/domains/runtime.rs:132`; `src/server/routes/agents.rs:180,186,195,206,244,408,415,416`; `src/services/agents/turn.rs:90,98,181,243,255,273,297,304,309,437,479` | row 선택·effective activity·tui readiness·화면·redaction·tool events. |
 | Discord 진단 보고 | `src/services/discord/commands/diagnostics/mod.rs:23,40,57,77`; `src/services/discord/commands/skill.rs:148,158,168`; `src/services/discord/commands/diagnostics/reports.rs:37,46,52,54,208,224,313,327,350,391,422,523,752`; `src/services/discord/commands/diagnostics/session_details.rs:3,11,24,35` | 이름 기반 보고는 주로 존재·cwd·transcript 상태다. 화면 캡처 자체는 API 소비자 집합에 있다. |
@@ -91,7 +91,7 @@ git grep -nE 'release_zombie_foreground_turn|release_turn_lease_if_matches|turn-
 | D 진단 | 7~11 / +245~410 | Herdr agent route·session output에서 화면 marker 없음 → exact 대상 화면·cwd·상태와 기존 alias·owner 전달·가림·fallback 보존. exact endpoint 검사를 빼면 다른 endpoint의 같은 pane ID가 드러나 RED. |
 | R2a provider reset·recreate | 7~11 / +380~560 | 기존 거절과 사유별 exact reset/recreate를 구분한다. |
 | R2b 설정 재기동·이전 대화 재개 | 7~10 / +335~490 | Herdr pending 미처리 또는 resume 거절 → Claude 같은 native ID/cwd/account에서 적용, Codex goals는 다음 exact 실행에 반영, resume은 검증된 이전 ID만 rebind. revision이나 actual child pin을 빼면 후발 설정 또는 다른 실행 시험 RED. |
-| R2c auto queue·정기 idle 정리 | 8~12 / +350~520 | 적격 Herdr가 host guard로 보존 → (1) slot/run 그대로면 기존 clear·close 1회, 판정 뒤 새 run 배정이면 새 run의 close·clear 0, (2) 6시간 idle main 채널의 exact 실행만 종료해 selector 재개, live·held·스레드·미확인 작업은 0. 기존 namespace-exact DB 계약을 보존. SQL slot 조건 또는 apply fence·소유 검사를 제거한 각 뮤턴트는 RED. |
+| R2c auto queue·정기 idle 정리 | 8~12 / +350~520 | 적격 Herdr가 host guard로 보존 → (1) slot/run 그대로면 기존 clear·close 1회, 판정 뒤 새 run 배정이면 새 run의 close·clear 0, (2) 유휴 기준을 넘은 main 채널의 exact 실행만 종료해 selector 재개, live·held·스레드·미확인 작업은 0. 기존 namespace-exact DB 계약을 보존. SQL slot 조건 또는 apply fence·소유 검사를 제거한 각 뮤턴트는 RED. |
 | C native `/compact` | 3~5 / +95~165 | 검증된 idle Claude Herdr native submit 0 → exact pane submit 1회와 기존 응답. busy·unknown·다른 provider는 0회. identity/busy guard를 빼면 가짜 sibling 또는 busy pane 시험 RED. |
 
 후속 구현 레인은 터미널 더미·격리 PostgreSQL·recorded transport로 수정 전 RED와 후 GREEN을 재현한다. 보정된 추정과 이번 설계 커밋의 생산 실측은 레인 보고서에 둔다.

@@ -1,20 +1,16 @@
 #!/usr/bin/env python3
-"""Generate declared feature coverage; live execution evidence is separate."""
+"""Validate feature rows and scenario coverage claims."""
 
 from __future__ import annotations
 
 import argparse
 import ast
 from contextlib import contextmanager
-import hashlib
 import json
-import os
 from pathlib import Path
 import re
-import shlex
 import subprocess
 import sys
-from urllib.parse import quote
 
 import yaml
 
@@ -24,12 +20,6 @@ except ModuleNotFoundError:
     from e2e.tui_relay.assertion_registry import ASSERTION_OPTIONS
 
 ROWS = Path("docs/user-feature-map.rows.yaml")
-ROWS_LINK = f"[{ROWS.name}]({ROWS.name})"
-MARKDOWN = Path("docs/user-feature-map.md")
-REPORT_NAME = "user-feature-coverage.json"
-RETIRED_REPORT = Path("docs/generated") / REPORT_NAME
-GENERATOR = Path("scripts/generate_user_feature_map.py")
-REGISTRY = Path("scripts/e2e/tui_relay/assertion_registry.py")
 SCENARIOS = Path("tests/e2e/tui_relay/scenarios")
 FEATURE_IDS = (
     "message-delivery", "busy-input", "reaction-display", "cancel-stop",
@@ -47,7 +37,7 @@ CLASSES = {"live", "fixture", "unsupported-known-gap", "retired"}
 
 
 class MapError(ValueError):
-    """Invalid input or generated output."""
+    """Invalid feature or scenario input."""
 
 
 def require(ok, message):
@@ -115,7 +105,7 @@ def validate_host_parity(parity, index):
             "schema: host_parity.base must be a full commit SHA")
     rows = parity.get("rows")
     require(isinstance(rows, list), "schema: host_parity.rows list required")
-    groups, seen = {}, set()
+    groups, seen = set(), set()
     for row in rows:
         require(isinstance(row, dict) and "feature_id" in row,
                 "schema: host_parity row needs a feature_id (null for additional observations)")
@@ -145,14 +135,13 @@ def validate_host_parity(parity, index):
         for app in tuples:
             validate_tuple(app)
             require(tuple_key(app) in applicable, f"schema: host_parity {key} needs a registered applicable tuple")
-        groups.setdefault(fid, []).append(row)
-    require(index.keys() <= groups.keys(),
-            f"schema: host_parity missing feature IDs: {sorted(index.keys() - groups.keys())}")
+        groups.add(fid)
+    require(index.keys() <= groups,
+            f"schema: host_parity missing feature IDs: {sorted(index.keys() - groups)}")
     require(None in groups, "schema: host_parity missing additional observations")
-    return groups
 
 
-def validate_rows(rows, assertion_options=ASSERTION_OPTIONS, *, allow_legacy_host_parity=False):
+def validate_rows(rows):
     require(isinstance(rows, dict) and type(rows.get("schema")) is int and rows["schema"] == 1,
             "schema: rows.schema must be 1")
     features = rows.get("features")
@@ -190,21 +179,19 @@ def validate_rows(rows, assertion_options=ASSERTION_OPTIONS, *, allow_legacy_hos
             require(key not in tuples, "schema: duplicate applicable tuple/qualifiers")
             tuples.add(key)
             string_list(app.get("required_assertion_ids"), "required assertion IDs")
-            missing = required_assertions(app) - assertion_options.keys()
+            missing = required_assertions(app) - ASSERTION_OPTIONS.keys()
             require(missing <= pending_ids, f"schema: unsupported required assertion needs pending reason: {sorted(missing - pending_ids)}")
         index[fid] = feature
-    comparisons = {}
-    if not allow_legacy_host_parity or "host_parity" in rows:
-        comparisons = validate_host_parity(rows.get("host_parity"), index)
-    return index, comparisons
+    validate_host_parity(rows.get("host_parity"), index)
+    return index
 
 
 def load_yaml(path):
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
-def test_sources(root, index):
-    sources, definitions = set(), {}
+def validate_test_sources(root, index):
+    definitions = {}
     for feature in index.values():
         for coordinate in feature.get("test_names", []):
             relative, separator, name = coordinate.partition("::")
@@ -234,8 +221,6 @@ def test_sources(root, index):
                         r"(?:#\[[^\]]*\]\s*|//[^\n]*\n\s*)*(?:async\s+)?fn\s+(\w+)\s*\(", text))
                 definitions[source] = names
             require(name in definitions[source], f"test: definition not found: {coordinate}")
-            sources.add(source)
-    return sorted(sources)
 
 
 def git(root, *args):
@@ -244,21 +229,20 @@ def git(root, *args):
     return result.stdout
 
 
-def base_rows(root, base_ref, rows_by_sha=None):
+def base_rows(root, base_ref):
     require(nonempty(base_ref), "base: explicit base ref required")
     commit = git(root, "rev-parse", "--verify", f"{base_ref}^{{commit}}").strip()
-    if rows_by_sha is not None and commit in rows_by_sha:
-        return rows_by_sha[commit]
     present = git(root, "ls-tree", "--name-only", commit, "--", str(ROWS)).strip()
-    rows = yaml.safe_load(git(root, "show", f"{commit}:{ROWS}")) if present else None
-    if rows_by_sha is not None:
-        rows_by_sha[commit] = rows
-    return rows
+    if not present:
+        print("bootstrap: valid base commit has no feature rows")
+        return {"features": []}
+    return yaml.safe_load(git(root, "show", f"{commit}:{ROWS}"))
 
 
-def inventory_keys(index):
+def inventory_keys(rows):
     result = set()
-    for fid, feature in index.items():
+    for feature in rows["features"]:
+        fid = feature["feature_id"]
         result.add(f"feature:{fid}")
         for app in feature["applicable"]:
             result.add(applicable_key(fid, app))
@@ -266,7 +250,7 @@ def inventory_keys(index):
     return result
 
 
-def check_ratchet(rows, index, baseline, assertion_options):
+def check_ratchet(rows, baseline):
     reasons = rows.get("removal_reasons", [])
     require(isinstance(reasons, list), "ratchet: removal_reasons list required")
     by_key = {}
@@ -275,20 +259,22 @@ def check_ratchet(rows, index, baseline, assertion_options):
                 "ratchet: exact removal key and reason required")
         require(entry["key"] not in by_key, "ratchet: duplicate removal key")
         by_key[entry["key"]] = entry["reason"]
-    if baseline is None:
-        return by_key
-    previous, _ = validate_rows(baseline, assertion_options, allow_legacy_host_parity=True)
-    removed = inventory_keys(previous) - inventory_keys(index)
-    old = baseline.get("removal_reasons", [])
-    old_keys = {entry["key"] for entry in old}
-    old_reasons = {entry["reason"] for entry in old}
+    current = inventory_keys(rows)
+    try:
+        removed = inventory_keys(baseline) - current
+        if not removed:
+            return
+        old = baseline.get("removal_reasons", [])
+        old_keys = {entry["key"] for entry in old}
+        old_reasons = {entry["reason"] for entry in old}
+    except (KeyError, TypeError) as exc:
+        raise MapError(f"base: cannot compare feature removals: {exc}") from exc
     for key in sorted(removed):
         require(key in by_key and key not in old_keys and by_key[key] not in old_reasons,
                 f"ratchet: new removal_reason required for {key}")
-    return by_key
 
 
-def validate_claim(claim, scenario, index, assertion_options, known_cells):
+def validate_claim(claim, scenario, index):
     validate_tuple(claim)
     fid = claim.get("feature_id")
     require(isinstance(fid, str) and fid in index, "schema: unknown feature ID in claim")
@@ -298,7 +284,7 @@ def validate_claim(claim, scenario, index, assertion_options, known_cells):
     require(key in apps, f"schema: claim outside applicable tuple: {fid}")
     cells = scenario.get("cells", [])
     require(isinstance(cells, list) and all(isinstance(c, str) for c in cells), "cells: list required")
-    pairs = {known_cells[c] for c in cells if c in known_cells}
+    pairs = {CELLS[c] for c in cells if c in CELLS}
     require((claim["host"], claim["provider"]) in pairs, "cells: claim host/provider outside explicit TUI cells")
     operations = string_list(claim.get("assertion_ids"), "claim assertion IDs")
     assertions = scenario.get("assertions", [])
@@ -308,7 +294,7 @@ def validate_claim(claim, scenario, index, assertion_options, known_cells):
         keys = set(entry) - {"requires_feature"}
         require(len(keys) == 1, "assertion: exactly one action per entry required")
         actions.update(keys)
-    require(operations <= actions & assertion_options.keys(),
+    require(operations <= actions & ASSERTION_OPTIONS.keys(),
             "assertion: claim IDs outside YAML actions / exported registry intersection")
     required = required_assertions(apps[key])
     require(required <= operations, f"required witness/assertion missing: {sorted(required - operations)}")
@@ -321,11 +307,9 @@ def validate_claim(claim, scenario, index, assertion_options, known_cells):
     return fid, key
 
 
-def scenario_claims(root, index, assertion_options, known_cells):
-    claims = {}
-    references = {}
+def scenario_claims(root, index):
+    covered = set()
     ids = set()
-    counts = {"active": 0, "live": 0, "fixture": 0, "unsupported-known-gap": 0, "retired": 0}
     paths = sorted((root / SCENARIOS).glob("*.yaml")) + sorted((root / SCENARIOS / "retired").glob("*.yaml"))
     for path in paths:
         with input_context(path.relative_to(root)):
@@ -337,11 +321,6 @@ def scenario_claims(root, index, assertion_options, known_cells):
             category = scenario.get("coverage_class")
             retired = path.parent.name == "retired" or category == "retired"
             require(isinstance(category, str) and category in CLASSES, "schema: invalid scenario coverage_class")
-            if retired:
-                counts["retired"] += 1
-            else:
-                counts["active"] += 1
-                counts[category] += 1
             metadata = scenario.get("feature_coverage")
             if metadata is None:
                 continue
@@ -361,14 +340,12 @@ def scenario_claims(root, index, assertion_options, known_cells):
                 require(nonempty(reference.get("scope")), "reference: explicit partial scope required")
                 require(reference.get("needs_live") is True, "reference: needs_live must be true")
                 referenced.add(fid)
-                references.setdefault(fid, []).append({"scenario_id": sid, "scope": reference["scope"], "needs_live": True})
             seen = set()
             for claim in entries:
-                fid, key = validate_claim(claim, scenario, index, assertion_options, known_cells)
+                fid, key = validate_claim(claim, scenario, index)
                 require((fid, key) not in seen, "schema: duplicate feature claim")
                 seen.add((fid, key))
-                live = category == "live" and not retired
-                if live:
+                if category == "live" and not retired:
                     require(scenario.get("agent_mode") == "real_live", "class: live claims need real_live agent_mode")
                     require(not scenario.get("skip_reason"), "class: skipped/known-gap scenario cannot cover live")
                     steps = scenario.get("steps", [])
@@ -383,182 +360,36 @@ def scenario_claims(root, index, assertion_options, known_cells):
                     require(contact, "class: live claim needs an executable provider input step")
                     require(not any(op.startswith("fixture_") for op in claim["assertion_ids"]),
                             "class: fixture assertion cannot cover live")
-                claims.setdefault((fid, key), []).append((sid, live))
-    return claims, counts, paths, references
+                    covered.add((fid, key))
+    return covered
 
 
-def source_hash(root, paths, tests=()):
-    digest = hashlib.sha256()
-    sources = [(str(ROWS), root / ROWS)] + [(str(p.relative_to(root)), p) for p in paths]
-    implementation = Path(__file__).resolve().parents[1]
-    sources += [(label, (root if (root / path).is_file() else implementation) / path)
-                for label, path in (("generator", GENERATOR), ("assertion_registry", REGISTRY))]
-    sources += [(str(path.relative_to(root)), path) for path in tests]
-    for label, path in sources:
-        data = path.read_bytes()
-        digest.update(label.encode() + b"\0" + str(len(data)).encode() + b"\0" + data)
-    return digest.hexdigest()
-
-
-def generate(root: Path, base_ref: str, *, assertion_options=ASSERTION_OPTIONS,
-             include_removals=False, rows_by_sha=None):
-    root = Path(root).resolve()
-    with input_context(f"{base_ref}:{ROWS}"):
-        baseline = base_rows(root, base_ref, rows_by_sha)
+def validate(root: Path, base_ref: str):
+    root = root.resolve()
     with input_context(ROWS):
-        rows = load_yaml(root / ROWS) if rows_by_sha is None else base_rows(root, "HEAD", rows_by_sha)
-        index, comparisons = validate_rows(rows, assertion_options)
+        rows = load_yaml(root / ROWS)
+        index = validate_rows(rows)
         require(set(FEATURE_IDS) <= index.keys(), "schema: required initial feature inventory incomplete")
-        removals = check_ratchet(rows, index, baseline, assertion_options)
-        tests = test_sources(root, index)
-    claims, counts, paths, references = scenario_claims(root, index, assertion_options, CELLS)
-    report = {"schema_version": 1, "applicable": 0, "covered": 0, "missing": 0,
-              "unsupported": 0, "by_feature": {}, "scenario_counts": counts,
-              "source_hash": source_hash(root, paths, tests)}
-    for fid, feature in sorted(index.items()):
-        entries = []
-        for app in sorted(feature["applicable"], key=tuple_key):
-            key = tuple_key(app)
-            matches = claims.get((fid, key), [])
-            live = sorted(sid for sid, supported in matches if supported)
-            unsupported = bool(required_assertions(app) - assertion_options.keys())
-            entries.append({"key": applicable_key(fid, app), **app,
-                            "required_assertion_ids": sorted(required_assertions(app)),
-                            "scenario_ids": live, "non_live_scenario_ids": sorted(sid for sid, supported in matches if not supported),
-                            "status": "covered" if live else "unsupported" if unsupported else "gap"})
-        covered = sum(bool(entry["scenario_ids"]) for entry in entries)
-        summary = {"applicable": len(entries), "covered": covered, "missing": len(entries) - covered,
-                   "unsupported": sum(entry["status"] == "unsupported" for entry in entries),
-                   "tuples": entries, "pending_assertions": feature.get("pending_assertions", []),
-                   "needs_live": feature.get("needs_live", True), "test_names": sorted(feature.get("test_names", [])),
-                   "scenario_references": sorted(references.get(fid, []), key=lambda ref: ref["scenario_id"])}
-        report["by_feature"][fid] = summary
-        for field in ("applicable", "covered", "missing", "unsupported"):
-            report[field] += summary[field]
-    comparison_base = rows["host_parity"]["base"] if comparisons else None
-    result = render(index, report, comparisons, comparison_base), report
-    return (*result, removals) if include_removals else result
-
-
-def cell(value):
-    return str(value).replace("|", "\\|").replace("\n", "<br>")
-
-
-def render_host_rows(index, report, comparisons):
-    for fid in [*sorted(index), None]:
-        for position, row in enumerate(comparisons.get(fid, ())):
-            scope = f"{fid or '추가 관찰 항목'} / {row['scope']}"
-            details = ("", "", "", "")
-            if fid is not None and position == 0:
-                feature, summary = index[fid], report["by_feature"][fid]
-                scope = f"{fid} / {feature['title']}\n{row['scope']}"
-                coverage = " / ".join(str(summary[field]) for field in ("applicable", "covered", "missing"))
-                details = (feature["visible_contract"], feature["verification"], coverage,
-                           f"{feature['owner']} / {feature['chart']}")
-            verdict = row["verdict"]
-            if verdict == "불가피":
-                approval = "사용자 확인 미기록"
-                if row["approval"] == "approved":
-                    approval = f"사용자 승인 완료 ({row['approval_evidence']})"
-                verdict = f"{verdict}({row['reason']}) · {approval}"
-            evidence = "\n".join([row["evidence"], *(f"`{tuple_key(app)}`" for app in row.get("coverage_tuples", []))])
-            values = (scope, *details, row["tmux"], row["herdr"], f"{verdict} · {row['owner']}", evidence)
-            yield "| " + " | ".join(cell(v) for v in values) + " |"
-
-
-def render(index, report, comparisons, comparison_base):
-    lines = ["# 사용자 기능 지도", "", "생성: `python3 scripts/generate_user_feature_map.py --write --base-ref origin/main`", "",
-             f"수기 정본: {ROWS_LINK}. 이 지도는 live **명세** 연결이며 실행 PASS·최근성 증거가 아니다.",
-             "fixture·known-gap·retired와 미구현 witness는 live coverage로 세지 않는다. `unspecified` output은 실제 출력 경로를 증명하지 않는다.", "",
-             "기존 시험 이름은 소스 정의 참조이며 실행/PASS가 아니다. 부분 시나리오 references와 needs_live는 covered 수를 늘리지 않는다.", "",
-             f"적용 {report['applicable']} · covered {report['covered']} · 빈 칸 {report['missing']} · 미지원 단언 칸 {report['unsupported']}",
-             f"시나리오 분류: {json.dumps(report['scenario_counts'], ensure_ascii=False, sort_keys=True)}", ""]
-    if comparison_base is None:
-        lines += ["| ID / 기능 | 사용자에게 보이는 계약 | 확인 명령 | 적용 / covered / 빈 칸 | 담당 / 차트 |",
-                  "| --- | --- | --- | --- | --- |"]
-        for fid, feature in sorted(index.items()):
-            summary = report["by_feature"][fid]
-            lines.append("| " + " | ".join(cell(v) for v in (
-                f"{fid} / {feature['title']}", feature["visible_contract"], feature["verification"],
-                f"{summary['applicable']} / {summary['covered']} / {summary['missing']}", f"{feature['owner']} / {feature['chart']}")) + " |")
-    else:
-        lines += [
-            f"호스트 동작은 [`{comparison_base[:10]}`](https://github.com/itismyfield/AgentDesk/tree/{comparison_base})에서 확인한 코드 기준이다.", "",
-            "| ID / 기능·범위 | 사용자에게 보이는 계약 | 확인 명령 | 적용 / covered / 빈 칸 | 담당 / 차트 | tmux 동작 | Herdr 동작 | 판정 / 담당 | 근거 |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-        ]
-        lines.extend(render_host_rows(index, report, comparisons))
-    for fid, summary in report["by_feature"].items():
-        lines += ["", f"## {fid}", "", f"needs_live: `{str(summary['needs_live']).lower()}`", ""]
-        for name in summary["test_names"]:
-            lines.append(f"- 기존 시험 정의: `{name}`")
-        for reference in summary["scenario_references"]:
-            lines.append(f"- 부분 시나리오 `{reference['scenario_id']}` (needs_live): {reference['scope']}")
-        lines += ["", "| 적용 조합·qualifier/source | 필수 단언 | live 명세 | 상태 |", "| --- | --- | --- | --- |"]
-        for entry in summary["tuples"]:
-            lines.append("| " + " | ".join(cell(v) for v in (tuple_key(entry), ", ".join(entry["required_assertion_ids"]),
-                          ", ".join(entry["scenario_ids"]) or "—", entry["status"])) + " |")
-        if summary["pending_assertions"]:
-            lines.append("")
-        for pending in summary["pending_assertions"]:
-            lines.append(f"- `{pending['assertion_id']}` ({pending['issue']}; {', '.join(pending['input_sources'])}): {pending['reason']}")
-    return "\n".join(lines) + "\n"
-
-
-def with_rows_link(markdown: str, destination: str) -> str:
-    return markdown.replace(ROWS_LINK, f"[{ROWS.name}]({destination})", 1)
-
-
-def report_bytes(report):
-    return (json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
-
-
-def recovery(base_ref):
-    return f"python3 scripts/generate_user_feature_map.py --write --base-ref {shlex.quote(base_ref)}"
+        validate_test_sources(root, index)
+    with input_context(f"{base_ref}:{ROWS}"):
+        baseline = base_rows(root, base_ref)
+    check_ratchet(rows, baseline)
+    covered = len(scenario_claims(root, index))
+    applicable = sum(len(feature["applicable"]) for feature in index.values())
+    print(f"user feature map: applicable={applicable} covered={covered} missing={applicable - covered}")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--validate", action="store_true", help="validate inputs without reading generated outputs")
-    mode.add_argument("--output-dir", type=Path, help="write Markdown and coverage JSON to a separate directory")
-    mode.add_argument("--write", action="store_true", help="regenerate the tracked Markdown for landing")
-    mode.add_argument("--check", action="store_true", help="compare tracked Markdown to a fresh render")
-    parser.add_argument("--markdown-output", type=Path, help="write landing Markdown to an explicit path")
-    parser.add_argument("--base-ref", required=True)
+    parser.add_argument("--validate", action="store_true", required=True, help="validate rows and scenario claims")
+    parser.add_argument("--base-ref", required=True, help="compare removals against this commit")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     args = parser.parse_args(argv)
-    if args.markdown_output and not args.write:
-        parser.error("--markdown-output requires --write")
     try:
-        markdown, report = generate(args.root, args.base_ref)
-        if base_rows(args.root, args.base_ref) is None:
-            print("bootstrap: valid base commit has no feature rows; full inventory validated")
-        target = args.root / MARKDOWN
-        if args.output_dir:
-            md_out = args.output_dir / MARKDOWN.name
-            json_out = args.output_dir / REPORT_NAME
-            require(md_out.resolve() != target.resolve()
-                    and json_out.resolve() != (args.root / RETIRED_REPORT).resolve(),
-                    "output directory must be separate from the repository's generated documentation")
-            args.output_dir.mkdir(parents=True, exist_ok=True)
-            rows_path = args.root.resolve() / ROWS
-            try:
-                relative = Path(os.path.relpath(rows_path, args.output_dir.resolve())).as_posix()
-                rows_link = quote(relative)
-            except ValueError:
-                rows_link = rows_path.as_uri()
-            md_out.write_bytes(with_rows_link(markdown, rows_link).encode())
-            json_out.write_bytes(report_bytes(report))
-        elif args.write:
-            (args.markdown_output or target).write_bytes(markdown.encode())
-        elif args.check:
-            require(target.is_file() and target.read_bytes() == markdown.encode(),
-                    f"drift: regenerate {MARKDOWN}")
-        print(f"user feature map: applicable={report['applicable']} covered={report['covered']} missing={report['missing']}")
+        validate(args.root, args.base_ref)
         return 0
     except (MapError, OSError, yaml.YAMLError) as exc:
-        print(f"user feature map: {exc}\nReproduce: {recovery(args.base_ref)}", file=sys.stderr)
+        print(f"user feature map: {exc}", file=sys.stderr)
         return 1
 
 

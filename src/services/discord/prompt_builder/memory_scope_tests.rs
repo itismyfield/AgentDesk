@@ -198,7 +198,10 @@ fn channel_templates_preserve_context_and_echo() {
     let root = runtime_with_tool_output_template();
     let config = crate::runtime_layout::config_dir(root.path());
     fs::create_dir_all(&config).unwrap();
-    let channel = ChannelId::new(7_378_904);
+    let channel = ChannelId::new(7_378_921);
+    let parent = ChannelId::new(7_378_922);
+    crate::services::channel_roles::config_projection::remember_thread_parent(channel, parent);
+    let unnamed = format!("channel {channel}");
     let participant = UserRecord::new(UserId::new(18), "{{channel_id}}");
     let one = std::slice::from_ref(&participant);
     let full = PromptProfiles::foreground(DispatchProfile::Full);
@@ -249,7 +252,7 @@ fn channel_templates_preserve_context_and_echo() {
             full,
             "channel #{{channel_id}}",
         ),
-        (ProviderKind::Codex, None, full, "channel 7378904"),
+        (ProviderKind::Codex, None, full, unnamed.as_str()),
         (
             ProviderKind::Antigravity,
             Some("general"),
@@ -262,6 +265,7 @@ fn channel_templates_preserve_context_and_echo() {
         let prompt = &built.system_prompt;
         assert!(prompt.contains(&format!("Discord context: {expected}")));
         assert_eq!(prompt.contains("(category: team)"), name.is_some());
+        assert!(prompt.contains(&parent.to_string()));
         assert!(prompt.contains("- none recorded yet"));
         assert!(!prompt.contains("[DM requester]"));
         assert!(prompt.contains(workspace.to_str().unwrap()));
@@ -308,12 +312,11 @@ fn channel_templates_preserve_context_and_echo() {
         "한글\n{{#if channel.name}}\npresent\n{{/if}}\n{{#each participants}}[{{channel_id}}:{{participant.label}}]{{/each}}",
     )
     .unwrap();
-    let literal = UserRecord::new(UserId::new(21), r#"<a&b> {"k":"{{channel_id}}"}"#);
+    let name = r#"<a&b> {"k":"{{channel_id}}"}"#;
+    let literal = UserRecord::new(UserId::new(21), name);
     let empty = ChannelContext::new(Some(""), None, &ProviderKind::Claude, false);
     let snapshot = build(empty, &[literal], full, true).system_prompt;
-    assert!(
-        snapshot.contains("한글\n\npresent\n\n[7378904:<a&b> {\"k\":\"{{channel_id}}\"} (ID: 21)]")
-    );
+    assert!(snapshot.contains(&format!("한글\n\npresent\n\n[{channel}:{name} (ID: 21)]")));
     let custom = template
         .replace(template.lines().next().unwrap(), "새 서문")
         .replace("Discord context:", "대화:")

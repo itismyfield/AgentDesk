@@ -91,7 +91,7 @@ Refs #11422
 
 기존 600초 접수 기한 및 7일 결과 보존을 우선 적용한다. 시간 초과 후 다른 요청 번호로 반복하지 않는다. 실행 여부 미확인은 실제 권한·실행 증거가 해제되기 전 동일 대상 예약을 풀지 않는다.
 
-`docs/statecharts/remote-agent/RemoteMailbox.tla:41–70`과 cfg·기대 TSV 확장. 같은 ID 수락≤1, 남의 업무 조회 0, 비승인 대상 진입 0, 조회가 새 실행을 유발하지 않음, 재시작 후 증거 기반 진행 불변식. 기한 초과·폐기·응답 소실 반례 포함. 실제 상태 차트 시험은 구현 시 진행.
+동일 ID는 한 번만 수락한다. 타인의 업무 조회와 비승인 대상 진입을 막고, 조회가 실행을 시작하지 않으며 재시작 후 증거에 따라 진행하는지 검증한다. 기한 초과, 폐기, 응답 소실도 다룬다.
 
 ## 4. 공개 범위와 제한
 
@@ -201,6 +201,5 @@ LEAN_SMALLER=기존 턴 시작 API를 직접 공개하는 안은 더 짧지만 �
 | 본체 우편함 | `src/services/remote_agent_mailbox.rs`, `src/services/remote_agent_mailbox/{store,loopback}.rs` |
 | 사이드카 | `sidecars/remote-agent-mailbox/src/{config,server,store,mailbox,transport}.ts`, `sidecars/remote-agent-mailbox/tests/sidecar.test.mjs`, `sidecars/remote-agent-mailbox/README.md` |
 | 계약 문서 | `docs/remote-agent-mailbox.md` |
-| 모델과 검증 | `docs/statecharts/remote-agent/RemoteMailbox.tla`, `RemoteMailbox{,Double,Early,Redirect,Skip}.cfg`, `docs/statecharts/expected/remote-agent/RemoteMailbox.tsv`, 같은 모델의 보고서·차트·뷰 생성물 |
 
 PR #11464에서 확인한 [배치 전달 마이그레이션](https://github.com/itismyfield/AgentDesk/blob/68f2fe060d89c4cbb1243438025df041d99d2360/migrations/postgres/20261226091000_remote_agent_delivery_batches.sql)과 [기대값 파일](https://github.com/itismyfield/AgentDesk/blob/68f2fe060d89c4cbb1243438025df041d99d2360/migrations/postgres/expectations/20261226091000.json)은 이 설계의 B 조각에서 추가할 마이그레이션과 별개다. 그러나 우편함 표와 정산 계약의 선행 변경이므로 착지 뒤 현재 스키마·기대값을 다시 확인한다. `src/server/mod.rs` 및 기존 outbox/Discord 알림 경로도 인접 변경이다. #11464가 착지한 트리를 기준으로 구현 범위와 좌표를 재확인하고, 선행 변경의 승인·소유권·배치 및 정산 동작을 보존한다. 이 문서 보존 작업에서는 제품·시험·상태 차트 코드와 해당 PR을 변경하지 않는다.

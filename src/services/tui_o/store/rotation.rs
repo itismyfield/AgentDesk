@@ -591,36 +591,30 @@ impl ChannelStore {
         Ok(true)
     }
 
-    pub(crate) fn resolve_codex_fresh_boundary(
+    pub(crate) fn close_ended_boundary(
         &mut self,
-        source: &SourceId,
-        seq: u64,
+        expected: &SourceLink,
+        from: u64,
     ) -> Result<(), StoreError> {
+        let source = &expected.source;
         let _ledger = self.lock_unresolved_ledger(source)?;
-        let rotation = self.rotation()?;
-        let link = rotation
-            .link(source)
-            .ok_or_else(|| damage("missing pending link"))?;
-        if link.boundary
-            != (Boundary::Pending {
-                candidates: vec![0],
-            })
-            || link.seq != seq
-            || link.parent.is_some()
-            || link.hot_candidate.is_some()
-            || self.ledger.boundary_resolved(source).is_some()
+        if !matches!(expected.boundary, Boundary::Pending { .. })
+            || self.rotation()?.link(source) != Some(expected)
+            || self
+                .cursor(source)
+                .is_none_or(|c| c.captured_through < from)
         {
-            return Err(damage("stale Codex fresh boundary"));
+            return Err(damage("stale ended boundary"));
         }
         self.append_ledger(LedgerEntry::BoundaryResolved {
             source: source.clone(),
-            from: 0,
-            excluded_range: 0..0,
-            operator: "codex_fresh_launch".into(),
+            from,
+            excluded_range: 0..from,
+            operator: "ended_source".into(),
             at: Utc::now(),
             evidence: None,
         })?;
-        self.apply_resolved_boundaries()?;
+        self.apply_resolved_boundaries_filtered(|s| s == source)?;
         Ok(())
     }
 }

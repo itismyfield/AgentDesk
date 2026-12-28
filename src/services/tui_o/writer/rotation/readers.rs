@@ -79,8 +79,6 @@ impl<B: BindingEvents> Sources<B> {
         }
         self.check_scoped_metadata(writer.store())?;
         self.refined.clear();
-        #[cfg(unix)]
-        self.codex_fresh_tried.clear();
         renumbered::unique(writer.store().cursors()).map_err(halt)?;
         let (mut rotation, checkpoint, atomic) = writer
             .store()
@@ -149,8 +147,6 @@ impl<B: BindingEvents> Sources<B> {
             })
             .collect();
         if checkpoint.is_some() {
-            #[cfg(unix)]
-            self.settle_codex_fresh(writer, deriver, owed, false, None)?;
             self.reevaluate_boundaries(writer, deriver, owed, false, |_| true)?;
         }
         let bindings = logged.as_ref().map(|(raw, _)| raw.as_slice());
@@ -158,16 +154,6 @@ impl<B: BindingEvents> Sources<B> {
             let key = self.owe_key(&cursor.source);
             let source = (&cursor.source, key.as_str());
             self.sync_parent(writer.store(), &key, deriver, Some(&consumed))?;
-            if !cursor.retired
-                && matches!(&self.current, Current::Known(active) if active == &cursor.source)
-                && let Some(SourceLink {
-                    boundary: Boundary::Pending { .. },
-                    ..
-                }) = self.rotation.links.get(&key)
-            {
-                let source = cursor.source.clone();
-                self.raised.push(WriterAlarm::BoundaryPending { source });
-            }
             let missing_now = || renumbered::source_missing(&cursor.source);
             let reopened = (!cursor.retired).then(|| {
                 replay.costs.source_opens += 1;
@@ -353,7 +339,7 @@ impl<B: BindingEvents> Sources<B> {
             self.settle_cleared(writer)?;
             self.wake_resumed_proofs(writer)?;
         }
-        self.reconcile_boundary_pending(writer);
+        self.reconcile_boundary_pending(writer, deriver, owed, true)?;
         self.replayed = owed.finish_replay(writer.store().ledger());
         self.backfill_replayed(
             writer.store(),

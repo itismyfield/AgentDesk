@@ -205,3 +205,136 @@ fn resume_only_raises_a_pending_boundary_for_the_current_source() {
         );
     }
 }
+
+#[tokio::test]
+async fn ended_pending_thread_restarts_three_times_and_retires_after_one_notice() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
+    use crate::services::tui_o::alarm::tests::{router, sent};
+    use crate::services::tui_o::cutover;
+    use crate::services::tui_o::store::thread_children::ChildStore;
+    use crate::services::tui_o::writer::{actor, host};
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+    use tokio::sync::watch;
+
+    let (parent, channel) = (92_431, 924_310_000_001);
+    let h = Harness::before_adoption(channel)
+        .initialize_for_parent(Some((parent, CodexTui)), |_| vec![]);
+    let _root = crate::config::set_agentdesk_root_for_test(h._runtime.path());
+    let _channels = cutover::test_override::force_channels(&[(parent, CodexTui)]);
+    cutover::boot_snapshot()
+        .unwrap()
+        .record_child_fixture(h.channel().init());
+    h.gate.acquired();
+    let provider = ShadowProvider::Codex;
+    let at = Utc::now() - chrono::TimeDelta::hours(5);
+    let line = serde_json::json!({"type":"response_item","timestamp":at,"payload":{
+        "type":"message","role":"assistant","id":"old","content":[{"type":"output_text","text":"old answer"}]}});
+    let (_, source) = transition::transcript(
+        &h._runtime.path().join("init"),
+        "turn.jsonl",
+        "s",
+        format!("{line}\n").as_bytes(),
+    );
+    let bindings = Arc::new(FakeBindings::new());
+    let mut event = bound(
+        1,
+        None,
+        BindingTarget::Source(source.clone()),
+        BindingCause::Unknown,
+        None,
+    );
+    (event.channel_id, event.provider, event.committed_at) = (channel, provider, at);
+    bindings.commit(event);
+    let mut sources = Sources::new(channel, provider, bindings.clone());
+    let mut initial = h.writer();
+    let mut deriver = UnitDeriver::new(channel, provider);
+    let mut owed = VecDeque::new();
+    sources
+        .resume(&mut initial, &mut deriver, &mut owed)
+        .unwrap();
+    sources.follow(&mut initial).unwrap();
+    sources
+        .capture(&mut initial, &mut deriver, &mut owed)
+        .unwrap();
+    assert!(owed.is_empty());
+    drop((initial, sources));
+
+    let mut notices = Vec::new();
+    for _ in 0..3 {
+        let (alarms, recorder, _) = router(None);
+        let writer = ChannelWriter::new(
+            h.channel(),
+            h.gate.clone(),
+            h.port.clone(),
+            h.lease.clone(),
+            alarms,
+        );
+        let (stop, stopped) = watch::channel(false);
+        let (resume, mut ready) = watch::channel(false);
+        let task = actor::spawn_projecting(
+            &WriterConfig {
+                enabled: true,
+                producer_absent: true,
+            },
+            None,
+            writer,
+            provider,
+            bindings.clone(),
+            (
+                stopped,
+                resume,
+                watch::channel(None).0,
+                actor::Owing::default(),
+            ),
+        )
+        .unwrap();
+        await_within(ready.wait_for(|ready| *ready), WAIT_CAP)
+            .await
+            .unwrap();
+        await_within(halt(stop, task), WAIT_CAP).await;
+        notices.extend(sent(&recorder));
+    }
+    let ready = host::process_readiness();
+    let io = host::test_io::TestHost::new([(channel, source)]);
+    let child = cutover::boot_ownership()
+        .into_iter()
+        .filter(|c| c.0 == channel)
+        .collect();
+    let handles = host::start_managed(provider, true, child, || host::HostParts {
+        io: io.clone(),
+        runtime_root: Some(h._runtime.path().into()),
+        gate: h.gate.clone(),
+        readiness: ready.clone(),
+    });
+    assert_eq!(handles.len(), 1);
+    assert!(host::keep_stoppable(handles).is_empty());
+    poll_within(
+        async || {
+            ready
+                .accepts(channel)
+                .then_some(())
+                .ok_or_else(|| "child writer".to_owned())
+        },
+        WAIT_CAP,
+        "child writer",
+    )
+    .await
+    .unwrap();
+    let ticket = host::ChildStores.pin(channel).unwrap();
+    let retired = await_within(
+        host::ChildStores.retire(ticket, Box::pin(async { Ok(false) })),
+        WAIT_CAP,
+    )
+    .await;
+    assert!(retired.is_ok(), "{retired:?}, {notices:?}");
+    assert!(cutover::child_dormant(channel));
+    assert!(h.port.posts().is_empty() && io.posts.to(channel).is_empty());
+    let when = at
+        .with_timezone(&chrono_tz::Asia::Seoul)
+        .format("%H:%M")
+        .to_string();
+    assert!(
+        matches!(&notices[..], [(to, text)] if *to == channel && text.contains(&when) && !text.contains("old answer")),
+        "{notices:?}"
+    );
+}
