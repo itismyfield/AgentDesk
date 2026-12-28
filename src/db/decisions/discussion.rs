@@ -124,17 +124,7 @@ pub async fn result_due<'e>(db: impl sqlx::PgExecutor<'e>, id: Uuid) -> Result<b
 }
 
 pub async fn live_requests(pool: &PgPool, bot: u64, app: u64) -> Result<Vec<Uuid>, sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO kv_meta (key, value)
-         SELECT 'decision_result_notices_since', COALESCE((
-             SELECT MAX(created_at)::text FROM decision_input_events
-             WHERE kind='selection' AND created_at <= NOW() - INTERVAL '24 hours'
-         ), '-infinity')
-         WHERE NOT EXISTS (SELECT 1 FROM kv_meta WHERE key='decision_result_notices_since')
-         ON CONFLICT (key) DO NOTHING",
-    )
-    .execute(pool)
-    .await?;
+    crate::db::postgres::shared_config::seed_decision_notices(pool).await?;
     sqlx::query_scalar(concat!(
         "SELECT r.request_id FROM decision_requests r
          LEFT JOIN decision_publications p USING (request_id)
@@ -371,8 +361,7 @@ pub async fn admit(
     }
     if request.work_digest.is_some()
         && (!matches!(source, Source::Button(_))
-            || !crate::services::remote_agent_mailbox::work::choose(&mut tx, request, picks, text)
-                .await?)
+            || !super::work::choose(&mut tx, request, picks, text).await?)
     {
         return Ok(Admission::Closed);
     }

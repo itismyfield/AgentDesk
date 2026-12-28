@@ -31,6 +31,7 @@ pub async fn consume(
     let pool = pool.ok_or("WIP warning settlement requires PostgreSQL")?;
     shared_config::delete_kv_meta_value(pool, &stash_key(provider, channel), warning)
         .await
+        .map(drop)
         .map_err(|error| error.to_string())
 }
 
