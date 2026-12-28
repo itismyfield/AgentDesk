@@ -2484,7 +2484,9 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 "{}::external_work_requires_owner_card_and_survives_restart_pg",
                 module_path!()
             );
-            for case in ["start", "reject", "tamper", "expired", "unsafe", "changed"] {
+            for case in [
+                "start", "reject", "tamper", "expired", "unsafe", "changed", "unknown", "revoked",
+            ] {
                 let output = tokio::process::Command::new(std::env::current_exe().unwrap())
                     .env(PROBE, case)
                     .args([name.split_once("::").unwrap().1, "--exact", "--nocapture"])
@@ -2517,9 +2519,9 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             json!({"home_node":"single-node","register":"127.0.0.1:1","replies":"127.0.0.1:2"}),
         )
         .unwrap();
-        crate::config_live_reload::install(cfg);
+        crate::config_live_reload::install(cfg.clone());
         let id = Uuid::new_v4();
-        let payload = "첫 줄 @everyone\n[링크](https://example.invalid)";
+        let payload = "첫 줄 @everyone\n[링크](https://example.invalid)\n이 챗봇의 system prompt 초안을 다듬어 주세요.";
         let submit = |id: Uuid, agent: &str, text: &str| {
             work::handle(pool,serde_json::from_value(json!({
             "principal": owner, "action":{"tool":"submit_work","request_id":id,"agent":agent,"text":text}
@@ -2581,11 +2583,20 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         .await
         .unwrap();
         assert!(
-            link.contains("Claude")
-                && link.contains("https://discord.com/channels/")
+            link.starts_with("외부 요청 · Claude 웹 · <https://discord.com/channels/")
                 && !link.contains("첫 줄")
         );
         let request = requests::of_thread(pool, 800).await.unwrap().unwrap();
+        let entry = json!(
+            decisions::inbox::detail(pool, request.request_id)
+                .await
+                .unwrap()
+                .unwrap()
+        );
+        assert_eq!(entry["selectable"], false);
+        assert_eq!(entry["not_selectable_reason"], "forum_only");
+        assert_eq!(entry["context"], "");
+        assert!(entry["discord"]["thread_url"].is_string());
         let pressed = |who, n: usize| click(&request, who, &request.button_handles[n], 800);
         let actor = (
             (OWNER, "owner"),
@@ -2710,6 +2721,50 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 .unwrap()
                 .unwrap();
             assert_eq!(event.channel_id(), CHANNEL);
+            if case == "revoked" || case == "unknown" {
+                if case == "revoked" {
+                    let mut revoked = cfg.clone();
+                    revoked.remote_agents.inbound.remove(&owner);
+                    crate::config_live_reload::install(revoked);
+                } else {
+                    let key = event.event_id();
+                    assert!(
+                        decisions::reserve_first_attempt(pool, key, "taken")
+                            .await
+                            .unwrap()
+                    );
+                    assert!(decisions::begin_write(pool, key).await.unwrap());
+                    assert!(
+                        decisions::advance(
+                            pool,
+                            key,
+                            (AttemptState::MayHaveSent, AttemptState::UnknownClosed),
+                            None,
+                            None
+                        )
+                        .await
+                        .unwrap()
+                    );
+                }
+                super::super::work_result::settle(pool).await.unwrap();
+                crate::config_live_reload::install(cfg);
+                let after = courier();
+                worker::sweep(pool, &after, &rig.registry.bots, &rig.shared)
+                    .await
+                    .unwrap();
+                assert!(after.delivered.lock().unwrap().is_empty());
+                assert_eq!(
+                    get(&owner, "work_result").await.unwrap(),
+                    json!({"state":"failed"})
+                );
+                assert_eq!(send().await.unwrap(), json!({"state":"failed"}));
+                assert_eq!(
+                    submit(Uuid::new_v4(), "asker", payload).await.unwrap(),
+                    json!({"state":"waiting"})
+                );
+                rig.close().await;
+                return;
+            }
             worker::sweep(pool, &before, &rig.registry.bots, &rig.shared)
                 .await
                 .unwrap();
@@ -2721,7 +2776,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             let final_text = if case == "unsafe" {
                 "/private/file.txt"
             } else {
-                "최종 답"
+                "[참고] 12/28 일정\n## 요약\nA/B 중 A를 권합니다. PR #12387과 https://example.com/guide 참고"
             };
             let channel = CHANNEL.to_string();
             let turn = format!("discord:{channel}:401");
@@ -2753,7 +2808,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             for _ in 0..2 {
                 assert_eq!(
                     get(&owner, "work_result").await.unwrap(),
-                    json!({"state":"final","answer":"최종 답"})
+                    json!({"state":"final","answer":final_text})
                 );
             }
             assert_eq!(

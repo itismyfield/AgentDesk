@@ -86,6 +86,9 @@ async function work(cfg: Config, principal: string, tool: string, params: unknow
     const containsSecret = (s: string) => privateValues.some(value => value && s.includes(value))
     if ('text' in action && typeof action.text === 'string' && containsSecret(action.text)) return answer('invalid arguments', true)
     const reply = await replyPost(cfg, JSON.stringify({ principal, action }), 4000, '/work')
+    if (reply.status === 400) return answer('Revise the invalid work input.', true)
+    if (reply.status === 409) return answer('Request ID conflict. Retry the original request or use a new ID.', true)
+    if (reply.status === 429) return answer('Work limit reached. Try again later.', true)
     if (reply.status === 200) {
       const body = JSON.parse(reply.body)
       const result = status.parse(body)
@@ -231,7 +234,7 @@ async function authorize(req: IncomingMessage, cfg: Config, hooks: Hooks): Promi
   const grant = new Set(t.scope.split(' '))
   const w = cfg.work
   if (w && (t.sub === w.subject || t.client_id === w.client)) {
-    if (t.iss !== cfg.issuer || t.sub !== w.subject || t.client_id !== w.client || !workScopes.some(x => grant.has(x))) return 403
+    if (t.sub !== w.subject || t.client_id !== w.client || !workScopes.some(x => grant.has(x))) return 403
     const identity = JSON.stringify([cfg.issuer, cfg.resource, w.subject, w.client])
     const principal = createHash('sha256').update(identity).digest('hex')
     return { grant: new Set(workScopes.filter(x => grant.has(x))), principal, until: t.exp * 1000 }
@@ -253,16 +256,8 @@ export async function launch(cfg: Config, hooks: Hooks = liveHooks(cfg)) {
   const mail = new Mailbox(new Store(cfg), hooks),
     u = new URL(cfg.resource)
   const metadata = '/.well-known/oauth-protected-resource/mcp'
-  let rejected: number[] = []
   async function handle(priv: boolean, req: IncomingMessage, res: ServerResponse) {
     try {
-      if (!priv && cfg.work) {
-        rejected = rejected.filter(at => at > hooks.now() - 60000)
-        if (rejected.length >= 120) return end(res, 429)
-        res.once('finish', () => {
-          if (res.statusCode >= 400 && rejected.length < 120) rejected.push(hooks.now())
-        })
-      }
       const h = req.headers
       if (priv) {
         if (

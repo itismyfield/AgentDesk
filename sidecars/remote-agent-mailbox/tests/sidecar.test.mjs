@@ -55,6 +55,7 @@ async function fixture(t, { work = false, version = '2025-11-25', verificationMs
       const { principal, action } = JSON.parse(Buffer.concat(chunks))
       assert.match(principal, /^[a-f0-9]{64}$/)
       if (action.tool !== 'probe') wire.push(action)
+      if (action.tool !== 'probe' && mode >= 400) return res.writeHead(mode).end('private')
       const result = action.tool === 'work_result' ? { state: 'final', answer: 'done' } : { state: 'waiting' }
       return res.writeHead(200).end(JSON.stringify({ ...result, debug: 'private' }))
     }
@@ -1162,4 +1163,40 @@ test('Claude web may only submit and collect work, even with all Dot scopes', as
   assert.deepEqual(await list(), ['work_status', 'work_result'])
   delete f.claims.client_id
   assert.equal((await f.rpc('tools/list')).status, 403)
+})
+
+test('Claude web accepts the verified access token issuer fallback only for its own grant', async (t) => {
+  const f = await fixture(t, { work: true })
+  Object.assign(f.claims, { sub: 'connector', client_id: 'web', scope: 'work:read' })
+  const bearer = signedAccess(f.cfg.issuer)
+  assert.equal(await introspectedStatus(f, bearer), 200)
+  assert.deepEqual((await (await f.rpc('tools/list', {}, bearer)).json()).result.tools.map(x => x.name), ['work_status', 'work_result'])
+  assert.equal(await introspectedStatus(f, bearer, { iss: f.cfg.resource }), 401)
+  assert.equal(await introspectedStatus(f, bearer, { client_id: 'other' }), 403)
+  assert.equal(await introspectedStatus(f, signedAccess(f.cfg.issuer, 'rt+jwt')), 401)
+})
+
+test('unauthenticated errors cannot exhaust the Dot or Claude web grant', async (t) => {
+  const f = await fixture(t, { work: true })
+  for (let n = 0; n < 120; n++) assert.equal((await f.rpc('tools/list', {}, '')).status, 401)
+  assert.equal((await f.rpc('tools/list')).status, 200)
+  Object.assign(f.claims, { sub: 'connector', client_id: 'web', scope: 'work:read' })
+  assert.equal((await f.rpc('tools/list')).status, 200)
+})
+
+test('work refusals distinguish invalid text, conflicts and limits while hiding private errors', async (t) => {
+  const f = await fixture(t, { work: true })
+  Object.assign(f.claims, { sub: 'connector', client_id: 'web', scope: 'work:submit' })
+  const job = { request_id: randomUUID(), agent: 'asker', text: 'hello' }
+  for (const [code, expected] of [
+    [400, 'Revise the invalid work input.'],
+    [409, 'Request ID conflict. Retry the original request or use a new ID.'],
+    [429, 'Work limit reached. Try again later.'],
+    [404, 'work unavailable'], [503, 'work unavailable'],
+  ]) {
+    f.setReply(code)
+    const reply = await f.call('submit_work', job)
+    assert.equal(reply.isError, true)
+    assert.equal(reply.content[0].text, expected)
+  }
 })

@@ -3,15 +3,19 @@ use crate::services::discord::Error;
 use sqlx::PgPool;
 
 fn public(text: &str) -> bool {
-    let sensitive=regex::Regex::new(
-        r"[/\\#@]|\d{12}|\b[\w-]+\.[a-zA-Z]{1,12}\b|\b[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}\b|[\p{C}&&[^\n\t]]",
-    ).unwrap();
+    static SENSITIVE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)(?:^|[^\w./\\])(?:/[^/\s]|~[\w.-]*[/\\]|\.{1,2}[/\\]|[a-z]:[/\\]|\\\\[^\\\s]+\\|file:/)",
+            r"|(?:^|[^\w.:/\\-])(?://[^/\s]+/|(?:[\w.-]+[/\\])+[\w.-]+\.[a-z])",
+            r"|<[@#][!&]?\d+>|@(?:everyone|here)\b|\d{12}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}",
+            r"|[\p{C}&&[^\n\t]]",
+        )).unwrap()
+    });
     if text.trim().is_empty()
         || text.len() > 32768
         || text.encode_utf16().count() > 8000
         || crate::utils::redact::redact_known_secrets(text) != text
-        || text.trim_start().starts_with(['{', '['])
-        || sensitive.is_match(text)
+        || SENSITIVE.is_match(text)
     {
         return false;
     }
@@ -47,6 +51,15 @@ pub(super) async fn settle(pool: &PgPool) -> Result<(), Error> {
         tx.commit().await?;
         return Ok(());
     };
+    if attempt.as_deref() == Some("not_started") {
+        if let Some(request) = crate::db::decisions::requests::load(pool, decision).await?
+            && super::runtime::registered(pool, &request).await?.is_none()
+            && crate::db::decisions::fail_unstarted_selection(pool, decision).await?
+        {
+            work::finish(pool, decision, None).await?;
+        }
+        return Ok(());
+    }
     let target = OriginChannel {
         channel_id: channel.parse()?,
         provider: provider.clone(),
@@ -65,7 +78,7 @@ pub(super) async fn settle(pool: &PgPool) -> Result<(), Error> {
                 .map(|a| a.text)
         }
         Some(InputResult::Terminal(_) | InputResult::Retained(_)) => None,
-        None if attempt.as_deref() == Some("failed") => None,
+        None if matches!(attempt.as_deref(), Some("failed" | "unknown_closed")) => None,
         _ => return Ok(()),
     };
     work::finish(pool, decision, answer).await?;

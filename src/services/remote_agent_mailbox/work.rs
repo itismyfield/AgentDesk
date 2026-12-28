@@ -200,7 +200,8 @@ pub async fn announce(pool: &PgPool, request: &RequestRow) -> Result<(), Error> 
          WHERE w.work_decision=$1 AND w.work_link IS NULL AND p.state='disabled' FOR UPDATE OF w")
         .bind(id).fetch_optional(&mut *tx).await?;
     if let Some((guild, thread, bot)) = row {
-        let link = format!("Claude 웹 · <https://discord.com/channels/{guild}/{thread}>");
+        let link =
+            format!("외부 요청 · Claude 웹 · <https://discord.com/channels/{guild}/{thread}>");
         let outbox = store::queue(
             &mut tx,
             (&request.logical_channel_id, &bot),

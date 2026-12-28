@@ -184,6 +184,27 @@ pub async fn reserve_first_attempt(
     Ok(moved.rows_affected() == 1)
 }
 
+pub async fn fail_unstarted_selection(
+    pool: &PgPool,
+    request_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let moved = sqlx::query(
+        "WITH stopped AS (
+             UPDATE decision_delivery_attempts a
+             SET state='failed', detail='target_unavailable', updated_at=NOW()
+             FROM decision_input_events e
+             WHERE e.request_id=$1 AND e.kind='selection' AND a.event_id=e.event_id
+               AND a.state='not_started' RETURNING a.event_id
+         )
+         UPDATE decision_input_events e SET pending_text=NULL
+         FROM stopped WHERE e.event_id=stopped.event_id",
+    )
+    .bind(request_id)
+    .execute(pool)
+    .await?;
+    Ok(moved.rows_affected() == 1)
+}
+
 pub async fn advance(
     pool: &PgPool,
     event_id: Uuid,

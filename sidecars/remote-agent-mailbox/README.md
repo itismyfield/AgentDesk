@@ -36,11 +36,13 @@ Subscribe to `mailbox.requested` with empty arguments. The sidecar verifies the 
 
 ## Claude web
 
-Leave `ADK_MAILBOX_WORK_SUBJECT` unset to disable the connector. Register a separate subject and a dedicated OAuth client with authorization code and PKCE S256, redirecting to `https://claude.ai/api/mcp/auth_callback`. Allow only `work:submit` and `work:read` for this subject and client. Require introspection to report the verified client_id. Keep the existing introspection account separate.
+Leave `ADK_MAILBOX_WORK_SUBJECT` unset to disable the connector. Register a separate subject and a dedicated OAuth client with authorization code and PKCE S256, redirecting to `https://claude.ai/api/mcp/auth_callback`. Allow only `work:submit` and `work:read` for this subject and client. Require introspection to report the verified client_id. Keep the existing introspection account separate. If the introspection response omits the issuer, only an active access token of type `at+jwt` can supply it. Subject, client and scopes always come from introspection.
 
 Configure `ADK_MAILBOX_WORK_SUBJECT`, `ADK_MAILBOX_WORK_CLIENT` and `ADK_MAILBOX_WORK_TOKEN`. The last value must match the private work token on the home node. Use at least 32 random printable ASCII characters without whitespace and keep it distinct from the Dot publish token. Register the lower-case hex SHA-256 of UTF-8 `JSON.stringify([issuer, resource, subject, clientId])` in [the application allowlist](../../docs/remote-agent-mailbox.md#external-work). Use the exact same strings on both sides.
 
 Follow [Claude’s connector instructions](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) with the public HTTPS MCP resource and your own OAuth client. A successful private probe is required to list the work tools. This grant has no Dot tools or event subscription. Verify with an innocuous request and review the forum card before starting it.
+
+Apply per-source rate limits at the public proxy. The sidecar does not block authenticated clients based on a shared count of HTTP errors. Invalid work input, a conflicting request ID and a busy or rate-limited mailbox each have a distinct fixed error. Other failures hide private details.
 
 ## Independent publication
 
