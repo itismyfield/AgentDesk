@@ -636,7 +636,7 @@ impl Program {
 
     fn fast_feature(&self, key: &str) -> bool {
         let logical = execution_context("codex", key).unwrap().tmux_session;
-        let script = crate::services::tmux_common::session_temp_path(&logical, "sh");
+        let script = session_temp_path(&logical, "sh");
         let launched = std::fs::read_to_string(script).unwrap();
         let config = std::fs::read_to_string(self.home.join("config.toml")).unwrap_or_default();
         launched.contains("features.fast_mode=true")
