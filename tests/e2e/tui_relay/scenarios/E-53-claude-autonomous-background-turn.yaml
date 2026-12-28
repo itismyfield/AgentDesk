@@ -18,6 +18,13 @@ notes: |
   terminal ARMED, its identified completion notice, and terminal AUTO in a
   separate parent-linked turn. Missing native evidence fails closed.
   Health requires HTTP 200 and idle proof for the resolved target mailbox.
+  In a separate post-deploy check on hc and rex, start two background tasks
+  in a test channel and repeat in a thread. Let the first completion start
+  a turn that uses Poll while the other task keeps running. Check that typing
+  stays on during tool use and stops within 10 seconds of the final answer.
+  Record the answer end, last typing_sent and difference for 10 consecutive
+  runs per host. Check that the next completion starts typing again and that
+  a message joining the turn keeps typing on until the last answer ends.
 report_marker_counts:
   - "[E2E:S4:{run_id}:ARMED]"
   - "[E2E:S4:{run_id}:AUTO]"
