@@ -46,7 +46,7 @@ pub(in crate::services::discord) async fn cmd_tuimode(
         if agy && wanted == Some(native::Mode::Tui) && !is_e2e_cell(at.1.get()) {
             return say(NOT_READY.into()).await;
         }
-        let old = agy && native::keeps_old(data, at.1).await;
+        let old = agy && super::restart::keeps_old(data, at.1).await;
         if old && matches!(mode, Some(TuiMode::On)) {
             return say(STARTS_NEW.into()).await;
         }
@@ -69,7 +69,7 @@ pub(in crate::services::discord) mod native {
     use super::super::config::provider_settings::ProviderSettingsExt;
     use super::super::restart::{hosted::select, known_conversation, run_switch};
     use super::ProviderKind;
-    use crate::services::discord::agy_delivery::{keeps_own_conversation, official_ready};
+    use crate::services::discord::agy_delivery::official_ready;
     use crate::services::discord::official_range;
     use crate::services::session_host::surface_policy::{Relation, current_mode, mode, relation};
     pub(super) use crate::services::session_host::terminal_choice::Mode;
@@ -78,15 +78,6 @@ pub(in crate::services::discord) mod native {
 
     pub(in crate::services::discord::commands) const STOPS_ANSWER: &str =
         "진행 중인 답변은 여기서 멈춰요. 이미 나온 글은 남아요.";
-
-    pub(super) async fn keeps_old(data: &Data, channel: serenity::ChannelId) -> bool {
-        let known = select(&data.shared, &data.provider, channel).await;
-        let known = official_range::conversation(known, channel.get()).await;
-        match (known, data.shared.pg_pool.as_ref()) {
-            (Some(id), Some(pool)) => keeps_own_conversation(pool, &id).await,
-            (id, _) => id.is_some(),
-        }
-    }
 
     fn status(provider: &ProviderKind, channel: u64, old: bool) -> String {
         if let Some(target) = switch_mode(channel) {
