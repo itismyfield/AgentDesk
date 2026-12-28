@@ -835,13 +835,14 @@ os._exit(0)"#;
         const CLAUDE: &str = r#"
 import os, signal, subprocess, sys
 tmp = os.environ.get("CLAUDE_CODE_TMPDIR", "/tmp")
-def start(*argv):
-    return subprocess.Popen(argv, start_new_session=True).pid
-def shell(name):
-    return ["/bin/sh", "-c", f"echo $$ > {name}; sleep 600 && pwd -P >| {tmp}/claude-ab12-cwd"]
-other_claude = "import subprocess, sys; subprocess.run(sys.argv[1:], start_new_session=True)"
-tool = start(*shell("tool"))
-start(sys.executable, "-c", other_claude, *shell("other"))
+def start(*argv, **env):
+    return subprocess.Popen(argv, start_new_session=True, env={**os.environ, **env}).pid
+def tool_command(name):
+    return f"echo $$ > {name}; sleep 600 && pwd -P >| {tmp}/claude-ab12-cwd"
+other_claude = """import os, subprocess
+subprocess.run(["/bin/sh", "-c", os.environ["TOOL"]], start_new_session=True)"""
+tool = start("/bin/sh", "-c", tool_command("tool"))
+start(sys.executable, "-c", other_claude, TOOL=tool_command("other"))
 start("/bin/sh", "-c", "echo $$ > detached; exec sleep 600")
 def stop(*_):
     os.killpg(tool, signal.SIGKILL)
