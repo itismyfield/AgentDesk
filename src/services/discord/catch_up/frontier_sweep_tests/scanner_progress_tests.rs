@@ -626,16 +626,14 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
         ctx_for_chained_dispatch: None,
         token: "fixture",
     };
-    boot_probe::dispatch_boot_payload_for_tests(
-        &deps,
-        live_request(&history[0]),
-        Vec::new(),
-        || {},
-    )
-    .await
-    .unwrap();
     let mut api = StrictApi::new(&fx.shared);
     for input in history {
+        if input.channel_id == unbound {
+            let request = live_request(&input);
+            boot_probe::dispatch_boot_payload_for_tests(&deps, request, Vec::new(), || {})
+                .await
+                .unwrap();
+        }
         api = api.with_history(input.channel_id, vec![input]);
     }
     fx.sweep(&api).await;
