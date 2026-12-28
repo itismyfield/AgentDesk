@@ -67,9 +67,10 @@ pub(super) async fn prepare(
 }
 
 impl Approved {
-    pub(super) async fn send(self, shared: &Arc<SharedData>, channel: ChannelId) -> Outcome {
-        let shared = Arc::clone(shared);
+    pub(super) async fn send(self, order: hosted_settings::Command) -> Outcome {
         tokio::task::spawn_blocking(move || {
+            let order = order;
+            let (shared, channel) = (&order.shared, order.channel);
             let runtime = tokio::runtime::Handle::current();
             let claude = match self.provider.session_feature(|f| f.compact) {
                 Ok(Compact::ClaudeEnvironment) => true,
@@ -88,7 +89,7 @@ impl Approved {
             let sent = run.compact(claude, &logical, &|| {
                 let mut pinned = original.borrow_mut();
                 let now = runtime
-                    .block_on(prepare(&shared, &pinned.provider, channel, &logical))
+                    .block_on(prepare(shared, &pinned.provider, channel, &logical))
                     .ok()?;
                 if pinned.record.state == HostedState::Pending {
                     pinned.record.state = now.record.state;
@@ -116,13 +117,13 @@ pub(super) async fn notice(
     channel: ChannelId,
     logical: &str,
 ) -> String {
-    let _order = hosted_settings::Command::begin(shared, channel).await;
+    let order = hosted_settings::Command::begin(shared, channel).await;
     let name = COMPACT;
     let approved = match prepare(shared, provider, channel, logical).await {
         Ok(approved) => approved,
         Err(reason) => return format!("{name}를 전달하지 않았어요. {reason}"),
     };
-    match approved.send(shared, channel).await {
+    match approved.send(order).await {
         Outcome::Sent => "압축을 시작했어요.".into(),
         Outcome::TimedOut => super::prompt_ready_timeout_notice(provider),
         Outcome::Cancelled => {

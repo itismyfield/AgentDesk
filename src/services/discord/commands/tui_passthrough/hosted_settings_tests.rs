@@ -429,7 +429,8 @@ fn compact_waits_for_the_claude_thread_binding_without_a_cached_id_pg() {
             let _ = checked.send(());
         }));
         {
-            let send = approved.send(&fx.shared, channel);
+            let order = hosted_settings::Command::begin(&fx.shared, channel).await;
+            let send = approved.send(order);
             tokio::pin!(send);
             tokio::select! {
                 outcome = &mut send => panic!("before binding: {outcome:?}"),

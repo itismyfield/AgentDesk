@@ -4,7 +4,7 @@ use futures::FutureExt;
 use poise::serenity_prelude::ChannelId;
 
 use super::super::channel_settings::{SettingOutcome::*, SettingResult};
-use super::super::tui_passthrough::effort_saved;
+use super::super::tui_passthrough::{effort_saved, hosted_settings::Command};
 use super::intent::{self, Step, cancel_pending};
 use crate::services::discord::queue_io::resume_intent::{record_hosted, stored};
 #[derive(Debug, PartialEq, Eq)]
@@ -18,12 +18,12 @@ pub(in crate::services::discord) enum Restart {
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::domain::provider::ProviderKind;
 use crate::services::codex::hosted_turn::restart_intent::live_source;
-use crate::services::discord::SharedData;
 use crate::services::discord::queue_io::input_owner::restart_gate::Gate;
 use crate::services::discord::session_termination::http_force::{
     Released, terminate_for_http_with_transition,
 };
 use crate::services::discord::session_termination::{OperatorTerminate, RetiredExclusion};
+use crate::services::discord::{SharedData, turn_presence::supervisor::compact_pending};
 
 type Target = super::super::restart::hosted::Target;
 
@@ -35,6 +35,7 @@ pub(in crate::services::discord) async fn notice(
     level: &'static str,
     idle_only: bool,
 ) -> SettingResult {
+    let order = Command::begin(shared, channel).await;
     let target = match live(shared, provider, channel).await {
         Ok(target) => target,
         Err(reason) => return (Refused, format!("effort를 바꾸지 않았습니다: {reason}")),
@@ -47,19 +48,26 @@ pub(in crate::services::discord) async fn notice(
             return effort_saved(Ok(false), level, "");
         }
     }
-    let Some(target) = target else {
-        let save = super::super::config::update_channel_effort;
-        return effort_saved(
-            save(shared, token, channel, provider, level).await,
-            level,
-            "실행 중인 TUI가 없어 다음 기동부터 적용합니다.",
-        );
+    let target = match target {
+        Some(target) if !compact_pending(channel.get(), &target.record.execution_nonce) => target,
+        pending => {
+            let applies = if pending.is_some() {
+                "다음 글부터 적용됩니다."
+            } else {
+                "실행 중인 TUI가 없어 다음 기동부터 적용합니다."
+            };
+            let save = super::super::config::update_channel_effort;
+            return effort_saved(
+                save(shared, token, channel, provider, level).await,
+                level,
+                applies,
+            );
+        }
     };
     let save = Save {
-        shared: shared.clone(),
+        order,
         token: token.to_string(),
         provider: provider.clone(),
-        channel,
         level,
     };
     let (restart, stored) = restart(shared, provider, channel, (*target, save), idle_only).await;
@@ -112,10 +120,9 @@ async fn live(
 }
 
 struct Save {
-    shared: Arc<SharedData>,
+    order: Command,
     token: String,
     provider: ProviderKind,
-    channel: ChannelId,
     level: &'static str,
 }
 
@@ -127,15 +134,15 @@ async fn postlude(held: &RetiredExclusion, pool: sqlx::PgPool, save: Save) -> Sa
         tracing::warn!(%error, "effort restart disconnect failed");
     }
     let Save {
-        shared,
+        order,
         token,
         provider,
-        channel,
         level,
     } = save;
+    let (shared, channel) = (&order.shared, order.channel);
     let update = super::super::config::update_channel_effort;
-    let saved = update(&shared, &token, channel, &provider, level).await;
-    super::super::control::consume_reflected(&shared, &provider, channel).await;
+    let saved = update(shared, &token, channel, &provider, level).await;
+    super::super::control::consume_reflected(shared, &provider, channel).await;
     Saved(saved.map(drop).map_err(|error| error.to_string()))
 }
 

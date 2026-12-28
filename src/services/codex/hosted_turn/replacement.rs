@@ -17,7 +17,9 @@ pub(super) struct Replacement<'a> {
 
 fn preserves_session(reason: &LaunchOptionsMismatch) -> bool {
     reason.changed_field_names().is_some_and(|fields| {
-        (fields.contains(&"model") || fields.contains(&"fast_mode_enabled"))
+        (fields.contains(&"model")
+            || fields.contains(&"fast_mode_enabled")
+            || fields.contains(&"reasoning_effort"))
             && fields.iter().all(|name| {
                 matches!(
                     *name,
