@@ -429,7 +429,8 @@ fn compact_waits_for_the_claude_thread_binding_without_a_cached_id_pg() {
             let _ = checked.send(());
         }));
         {
-            let send = approved.send(&fx.shared, channel);
+            let order = hosted_settings::Command::begin(&fx.shared, channel).await;
+            let send = approved.send(order);
             tokio::pin!(send);
             tokio::select! {
                 outcome = &mut send => panic!("before binding: {outcome:?}"),
@@ -529,6 +530,111 @@ fn verified_compact(provider: ProviderKind) {
             }
         }
         assert!(rig.keys().is_empty());
+        fx.finish().await;
+    });
+}
+
+#[test]
+fn codex_effort_saved_during_compaction_keeps_execution_pg() {
+    use crate::services::discord::model_catalog::launch::turn_launch_settings;
+    use crate::services::discord::turn_presence::{
+        activity::tests::{codex, codex_probe, strict_reading, write},
+        supervisor::{PRESENCE, compact_pending, lock, tests::NoticeProbe},
+    };
+    use crate::services::tui_o::turn_mode::TestConfirmation;
+
+    let settings = SettingsFixture::new(false);
+    let _hosting = crate::services::discord::health::test_support::HostingConfig::tui(&["codex"]);
+    let home = settings._root.path().join("codex");
+    std::fs::create_dir_all(&home).unwrap();
+    let _home =
+        crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("CODEX_HOME", &home);
+    std::fs::write(home.join("config.toml"), "model = \"fixture-model\"\n").unwrap();
+    std::fs::write(
+        home.join("models_cache.json"),
+        json!({
+            "models":[{"slug":"fixture-model","supported_reasoning_levels":[{"effort":"high"}]}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let rig = SessionFixture::start();
+    let core = FakeCore::start(HostKind::HerdrCore);
+    let (provider, channel) = (ProviderKind::Codex, ChannelId::new(CHANNEL));
+    let threads = core.thread_installer((NODE, &CHANNEL.to_string(), &provider), &[]);
+    runtime_with(&rig, threads).block_on(async {
+        lock(&PRESENCE).remove(&CHANNEL);
+        let _confirmed = TestConfirmation::new(CHANNEL);
+        let fx = Fixture::for_provider(&rig, HostedState::Bound, provider.clone()).await;
+        let mut record = fx.execution.clone();
+        let pool = fx.shared.pg_pool.as_ref().unwrap();
+        let _hosts = core.take_over_stored(pool, &mut record, &[]).await;
+        {
+            let session = &mut core.world().sessions[0];
+            session.cwd = json!("/work");
+            session.report("idle");
+        }
+        let before = [codex("task_started", "a"), codex("task_complete", "a")];
+        let (probe, path) = codex_probe(fx.source_root.path(), &before);
+        probe.settle();
+        let notice = NoticeProbe::new(CHANNEL);
+        notice
+            .tick(strict_reading(&probe), tokio::time::Instant::now())
+            .await;
+        assert_eq!(
+            compact::notice(&fx.shared, &provider, channel, &fx.logical).await,
+            "압축을 시작했어요."
+        );
+        let append = |mut rows: Vec<serde_json::Value>| {
+            for row in &mut rows {
+                row["timestamp"] = json!(chrono::Utc::now());
+            }
+            write(&path, &rows);
+        };
+        append(vec![codex("task_started", "c")]);
+        probe.settle();
+        notice
+            .tick(strict_reading(&probe), tokio::time::Instant::now())
+            .await;
+        assert!(compact_pending(CHANNEL, &record.execution_nonce));
+        let told = effort_save_notice(&fx.shared, "test-token", channel, &provider, "high").await;
+        assert_eq!(
+            told,
+            "effort 설정을 저장했습니다: `high`. 다음 글부터 적용됩니다."
+        );
+        let stored: serde_json::Value =
+            sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id=$1")
+                .bind(CHANNEL.to_string())
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(stored["execution_nonce"], record.execution_nonce);
+        assert_eq!(core.world().sessions.len(), 1);
+        assert_eq!(core.world().sessions[0].typed, ["/compact"]);
+        assert!(rig.keys().is_empty());
+        assert_eq!(notice.notice_count(), 0);
+        append(vec![
+            json!({"type":"compacted","payload":{"turn_id":"c"}}),
+            codex("task_complete", "c"),
+        ]);
+        probe.settle();
+        for _ in 0..2 {
+            notice
+                .tick(strict_reading(&probe), tokio::time::Instant::now())
+                .await;
+        }
+        assert!(!compact_pending(CHANNEL, &record.execution_nonce));
+        assert_eq!(notice.notice_count(), 1);
+        assert_eq!(
+            turn_launch_settings(&fx.shared, channel, None)
+                .await
+                .model_and_effort(&provider)
+                .await
+                .1
+                .as_deref(),
+            Some("high")
+        );
+        lock(&PRESENCE).remove(&CHANNEL);
         fx.finish().await;
     });
 }
