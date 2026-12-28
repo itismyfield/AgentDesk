@@ -345,6 +345,7 @@ pub mod services {
         pub use session_notice::input_notice::input_notice_content;
         use session_runtime::DiscordSession;
 
+        pub(in crate::services::discord) use outbound::bot_http::RuntimeHttpCache;
         use settings::{
             RoleBinding, load_last_session_path_async,
             validate_bot_channel_routing_with_provider_channel,
@@ -356,7 +357,6 @@ pub mod services {
         pub(crate) use shared_data::SharedData;
         pub(in crate::services) use shared_state::DispatchRoutingState;
         pub(in crate::services) use shared_state::RestartLifecycle;
-        pub(in crate::services::discord) use shared_state::RuntimeHttpCache;
         pub(in crate::services) use shared_state::SessionOverrideState;
         use std::collections::HashMap;
         #[cfg(any(test, feature = "test-support"))]

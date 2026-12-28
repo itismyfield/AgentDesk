@@ -335,7 +335,7 @@ fn discard_native_cleared(
 }
 
 use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
-use adk_discord::services::discord::shared_state::IdleClear;
+use adk_discord::services::discord::outbound::bot_http::IdleClear;
 #[cfg(unix)]
 async fn clear_idle(
     IdleClear(_, shared): IdleClear<'_>,

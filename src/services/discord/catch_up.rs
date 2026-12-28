@@ -458,15 +458,6 @@ pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     turn_typing: start_launched_turn,
     open_thread: ports::open_thread,
     close_thread: ports::close_thread,
-    catch_up_retry_sweep: |http, shared, provider, retry_checkpoints| {
-        Box::pin(async move {
-            let api = SerenityCatchUpDiscordApi { http };
-            run_catch_up_sweep(
-                CatchUpDeps::new(&api, shared, provider).with_retry_checkpoints(retry_checkpoints),
-            )
-            .await;
-        })
-    },
     #[cfg(unix)]
     consent_endpoint: super::recovery_engine::consent_endpoint::endpoint,
 };

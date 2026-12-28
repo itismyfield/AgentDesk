@@ -11,7 +11,8 @@ use crate::domain::channel::{ChannelInfo, ChannelMessage, MarkedMessage};
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::domain::outbound::OutboundDelivery;
 use crate::services::discord::id_bridge::checked_read;
-use crate::services::discord::shared_state::{PortFuture, RuntimeHttpCache};
+use crate::services::discord::outbound::bot_http::RuntimeHttpCache;
+use crate::services::discord::shared_state::PortFuture;
 use crate::services::discord::{SharedData, safety_refusal_card, settings, thread_api};
 
 fn bot(cache: &RuntimeHttpCache) -> Result<Arc<Http>, String> {
@@ -168,4 +169,22 @@ pub fn close_thread(
             .map(drop)
             .map_err(|error| error.to_string())
     })
+}
+
+pub async fn report_managed_reset(
+    reset: &crate::services::discord::shared_state::ManagedReset,
+    http: &poise::serenity_prelude::Http,
+    channel_id: ChannelId,
+    command: &str,
+) -> bool {
+    let crate::services::discord::shared_state::ManagedReset::Refused(reason) = reset else {
+        return false;
+    };
+    let notice = format!("{command}을(를) 적용하지 않았어요: {reason}");
+    if let Err(error) =
+        crate::services::discord::http::send_channel_message(http, channel_id, &notice).await
+    {
+        tracing::warn!(channel_id = channel_id.get(), %error, "refusal notice failed");
+    }
+    true
 }

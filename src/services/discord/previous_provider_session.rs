@@ -659,7 +659,13 @@ pub async fn expire_before_resume(
         }
         session.clear_provider_session();
     }
-    shared.archive_replaced_session(provider, channel, (Some(&turn.id), None), None);
+    crate::services::discord::thread_api::archive_replaced_session(
+        shared,
+        provider,
+        channel,
+        (Some(&turn.id), None),
+        None,
+    );
     *session_id = None;
     *memento_context_loaded = false;
     *reason = EXPIRED;

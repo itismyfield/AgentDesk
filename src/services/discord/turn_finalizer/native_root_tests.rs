@@ -1410,7 +1410,7 @@ pub(in crate::services::discord) async fn bound_thread_exchange(
 #[tokio::test]
 async fn stopping_before_a_receipt_releases_the_thread_for_parent_node_selection_pg() {
     use crate::services::discord::{
-        commands::node::movement::verify_family, shared_state::IdleClear,
+        commands::node::movement::verify_family, outbound::bot_http::IdleClear,
     };
     use crate::services::turn_orchestrator::native_settlement::NativeControlResult::{
         InterruptAccepted, Unconfirmed,

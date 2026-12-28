@@ -243,7 +243,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
 
     let mut cleared = false;
     let result = movement::apply(
-        adk_discord::services::discord::shared_state::IdleClear(
+        adk_discord::services::discord::outbound::bot_http::IdleClear(
             &data.shared.provider_http(ctx),
             &data.shared,
         ),

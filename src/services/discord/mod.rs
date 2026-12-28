@@ -166,6 +166,7 @@ pub(in crate::services::discord) use mailbox_probe::{
     channel_runs_turn, mailbox_has_blocking_active_turn_or_unreachable, observed_channel_turn,
     settled_turn_channels, settled_turn_channels_by, settlement_holds_turn_or_unreadable,
 };
+pub(in crate::services::discord) use outbound::bot_http::RuntimeHttpCache;
 pub(crate) use queue_io::decision_drain;
 pub(crate) use queue_io::input_owner::ingress::takes_start as owner_takes_start;
 #[cfg(all(test, unix))]
@@ -187,7 +188,6 @@ pub(crate) use router::TurnKind;
 pub(crate) use router::execute_intake_turn_core;
 pub(in crate::services) use shared_state::DispatchRoutingState;
 pub(in crate::services) use shared_state::RestartLifecycle;
-pub(in crate::services::discord) use shared_state::RuntimeHttpCache;
 pub(in crate::services) use shared_state::SessionOverrideState;
 use std::collections::HashMap;
 use std::fs;

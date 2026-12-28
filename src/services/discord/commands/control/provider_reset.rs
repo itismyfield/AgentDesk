@@ -96,7 +96,14 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
         return None;
     }
     let reset = reset_channel_provider_state(http, shared, provider, channel_id, true, start).await;
-    if reset.report(http, channel_id, SETTINGS_CHANGE).await {
+    if crate::services::discord::outbound::ports::report_managed_reset(
+        &reset,
+        http,
+        channel_id,
+        SETTINGS_CHANGE,
+    )
+    .await
+    {
         return Some(reset);
     }
     if model {
@@ -255,7 +262,8 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
         let finish = crate::services::discord::adk_session::finish_provider_reset;
         if let Some(key) = key {
             match finish(shared.pg_pool.as_ref(), shared.api_port, &key, false).await {
-                Ok(previous) => shared.archive_replaced_session(
+                Ok(previous) => crate::services::discord::thread_api::archive_replaced_session(
+                    shared,
                     provider,
                     channel_id,
                     (previous.as_deref(), None),

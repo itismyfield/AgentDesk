@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use poise::serenity_prelude::{self as serenity, ChannelId};
+use crate::domain::ids::ChannelId;
+use poise::serenity_prelude as serenity;
 
 #[cfg(unix)]
 use crate::db::dispatched_sessions::hosted_execution::HostedObservation;
@@ -24,26 +25,6 @@ pub use futures::future::BoxFuture as PortFuture;
 pub enum ManagedReset {
     Applied(Option<String>),
     Refused(String),
-}
-
-impl ManagedReset {
-    pub async fn report(
-        &self,
-        http: &poise::serenity_prelude::Http,
-        channel_id: ChannelId,
-        command: &str,
-    ) -> bool {
-        let Self::Refused(reason) = self else {
-            return false;
-        };
-        let notice = format!("{command}을(를) 적용하지 않았어요: {reason}");
-        if let Err(error) =
-            crate::services::discord::http::send_channel_message(http, channel_id, &notice).await
-        {
-            tracing::warn!(channel_id = channel_id.get(), %error, "refusal notice failed");
-        }
-        true
-    }
 }
 
 pub enum SeedBlocked {

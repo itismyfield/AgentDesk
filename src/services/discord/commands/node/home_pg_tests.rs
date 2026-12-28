@@ -224,7 +224,7 @@ mod movement_tests {
         turn_orchestrator::native_settlement::boot::ActivationRoot,
     };
     use ProviderKind::{Claude, Codex};
-    use adk_discord::services::discord::shared_state::IdleClear;
+    use adk_discord::services::discord::outbound::bot_http::IdleClear;
     use serde_json::json;
 
     use crate::db::intake_outbox as outbox;

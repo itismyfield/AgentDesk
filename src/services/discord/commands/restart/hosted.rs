@@ -508,7 +508,8 @@ async fn resume_inner(
                         if !epoch.unchanged() {
                             return Err(HostedResumeError::TransitionBusy);
                         }
-                        mirror.archive_replaced_session(
+                        crate::services::discord::thread_api::archive_replaced_session(
+                            &mirror,
                             &request.provider,
                             request.channel,
                             (
