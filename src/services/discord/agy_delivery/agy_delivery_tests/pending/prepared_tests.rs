@@ -1092,6 +1092,21 @@ fn official_cards_and_long_leading_space_piece_pg() {
     });
 }
 
+async fn prepared_screen(rig: &Rig, log: &Log, request: &ProviderTurnRequest) -> Placement {
+    let known = rig.selector().await;
+    assert!(known.is_some());
+    rig.end(log).await;
+    let key = lookup(&rig.owner, SessionIdentityKind::DiscordChannel);
+    let HostedLookup::Found(row) = load_hosted_execution_pg(&rig.pool, key).await else {
+        panic!("missing execution");
+    };
+    let ended = registry::retire(&rig.pool, &row, retire::Scope::Ended).await;
+    ended.unwrap();
+    let screen = rig.prepare(request).await.unwrap();
+    assert!(screen.launch.screen() && screen.selector == known);
+    screen
+}
+
 #[test]
 fn an_ended_agy_screen_opens_in_its_parents_mode_on_the_next_input_pg() {
     let parent = CHANNEL - 1;
@@ -1102,18 +1117,9 @@ fn an_ended_agy_screen_opens_in_its_parents_mode_on_the_next_input_pg() {
     };
     choose(Mode::Tui);
     settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
-        let known = rig.selector().await;
-        assert!(known.is_some());
-        rig.end(&log).await;
-        let key = lookup(&rig.owner, SessionIdentityKind::DiscordChannel);
-        let HostedLookup::Found(row) = load_hosted_execution_pg(&rig.pool, key).await else {
-            panic!("missing execution");
-        };
-        let ended = registry::retire(&rig.pool, &row, retire::Scope::Ended).await;
-        ended.unwrap();
         let request = rig.request("two");
-        let screen = rig.prepare(&request).await.unwrap();
-        assert!(screen.launch.screen() && screen.selector == known);
+        let screen = prepared_screen(rig, &log, &request).await;
+        let known = screen.selector.clone();
         let opened = launch_bound(&rig.pool, CHANNEL, &screen.launch, &rig.gate, rig.epoch);
         opened.await.unwrap();
         choose(Mode::Stream);
@@ -1157,5 +1163,111 @@ fn only_a_channel_that_chose_the_screen_leaves_its_old_agy_conversation_pg() {
         let fresh = fresh.unwrap();
         assert!(fresh.numbers() && fresh.selector.is_none());
         assert_eq!(folder(&fresh), "antigravity-cli");
+    });
+}
+
+#[test]
+fn a_restarted_screen_keeps_published_cards_and_finishes_once_pg() {
+    let parent = CHANNEL - 1;
+    let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
+    begin_move(parent, HostKind::HerdrCore, None, Some(Mode::Tui));
+    end_switch(parent, true);
+    settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
+        let _home =
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &rig.root);
+        let request = rig.request("repeat");
+        let screen = prepared_screen(rig, &log, &request).await;
+        let logs = rig
+            .root
+            .join(".gemini/antigravity-cli/brain")
+            .join(screen.selector.as_ref().unwrap())
+            .join(".system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let path = logs.join("transcript_full.jsonl");
+        let step = |index, kind: &str, content: &str| {
+            let when = if index < 2 {
+                "2000-01-01T00:00:00Z".into()
+            } else {
+                chrono::Utc::now().to_rfc3339()
+            };
+            let mut row = serde_json::json!({"step_index":index, "created_at":when, "type":kind, "content":content, "status":"DONE"});
+            if index == 3 {
+                row["tool_calls"] =
+                    serde_json::json!([{"name":"read_file","args":{"Path":"example.txt"}}]);
+            }
+            format!("{row}\n")
+        };
+        std::fs::write(
+            &path,
+            step(0, "USER_INPUT", "repeat") + &step(1, "PLANNER_RESPONSE", "stale reply"),
+        )
+        .unwrap();
+        let log = path.clone();
+        rig.world.lock().unwrap().program(
+            |screen| screen.report("idle"),
+            move |screen| {
+                use std::io::Write;
+                screen.report("working");
+                let mut file = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+                write!(
+                    file,
+                    "{}{}",
+                    step(2, "USER_INPUT", "repeat"),
+                    step(3, "PLANNER_RESPONSE", "first card")
+                )
+                .unwrap();
+            },
+        );
+        tokio::select! {
+            result = rig.produce(&request, screen, CHANNEL + 11) => panic!("{result:?}"),
+            () = rig.posted("first card") => {}
+        }
+        rig.gate.lost();
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {}, "agents": [{"id":"test","name":"Test","channels":{"antigravity":{"id":CHANNEL.to_string(),"runtime":"tui"}}}],
+            "tui_o":{"writer":{"channels":[CHANNEL],"all_tui":false}}
+        })).unwrap();
+        let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
+        ownership::gate(rig.dialect.id()).acquired();
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+            write!(
+                file,
+                "{}{}",
+                step(4, "GENERIC", "private result"),
+                step(5, "PLANNER_RESPONSE", "remaining reply")
+            )
+            .unwrap();
+        }
+        rig.world
+            .lock()
+            .unwrap()
+            .sessions
+            .last_mut()
+            .unwrap()
+            .report("done");
+        rig.recover().await;
+        rig.recover().await;
+        let typed = rig
+            .world
+            .lock()
+            .unwrap()
+            .sessions
+            .last()
+            .unwrap()
+            .typed
+            .clone();
+        let counts = [
+            "first card",
+            "remaining reply",
+            "stale reply",
+            "private result",
+        ]
+        .map(|text| posts_of(rig, text));
+        assert_eq!(
+            (typed, counts, unfinished(&rig.root, CHANNEL).unwrap().len()),
+            (vec!["repeat".to_owned()], [1, 1, 0, 0], 0)
+        );
     });
 }

@@ -3,7 +3,7 @@ mod screen;
 use screen::{CUT, ENDED, Log, STALLED, Step, UNREAD, is_command, squash};
 pub use screen::{Screen, ScreenHost};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::{pending, poll_fn};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -323,33 +323,128 @@ async fn screen_ready(screen: &Screen) -> Result<(), PromptFailure> {
 #[derive(Default)]
 struct ScreenTurn {
     wanted: String,
+    after: Option<i64>,
     started: bool,
     answered: bool,
     over: bool,
     last: u64,
+    pending: VecDeque<(u64, String)>,
+    consumed: Vec<u64>,
+    tools: VecDeque<String>,
+    notices: VecDeque<(usize, usize, String)>,
+    shown: Option<String>,
 }
 
 impl ScreenTurn {
+    fn accept(&mut self, inputs: Vec<(u64, String)>) {
+        self.pending
+            .extend(inputs.into_iter().map(|(id, text)| (id, squash(&text))));
+    }
+
+    fn consume(&mut self, content: &str) -> bool {
+        let text = squash(content);
+        let mut rest = text.as_str();
+        let mut matched = std::collections::BTreeSet::new();
+        while let Some((_, wanted)) = self.pending.front() {
+            if wanted.is_empty() || matched.contains(wanted) {
+                break;
+            }
+            let Some((_, remaining)) = rest.split_once(wanted.as_str()) else {
+                break;
+            };
+            rest = remaining;
+            let (id, found) = self.pending.pop_front().unwrap();
+            self.consumed.push(id);
+            matched.insert(found);
+        }
+        !matched.is_empty()
+    }
+
+    fn restore_notices(&mut self, answer: &mut output::TurnOutput) {
+        while let Some((ordinal, offset, text)) = self.notices.front() {
+            let extra = if answer.body.is_empty() { 0 } else { 2 };
+            let end = answer.body.len() + extra + text.len();
+            let split = unspoken(answer);
+            if *ordinal != answer.activity.len() + usize::from(split) || *offset != end {
+                break;
+            }
+            let (_, _, text) = self.notices.pop_front().unwrap();
+            self.notice(answer, text);
+        }
+    }
+
+    fn notice(&mut self, answer: &mut output::TurnOutput, text: String) {
+        if unspoken(answer) {
+            say(answer, "", true);
+        }
+        say(answer, &text, true);
+        self.shown = Some(text);
+    }
+
     fn apply(&mut self, step: Step, answer: &mut output::TurnOutput) {
         if self.over {
             return;
         }
+        let time = step.timestamp();
+        let millis = time.and_then(|seconds| seconds.checked_mul(1000));
         self.last = step.step_index;
         match step.kind.as_str() {
-            "USER_INPUT" if self.started => self.over = true,
-            "USER_INPUT" => self.started = squash(&step.content).contains(&self.wanted),
-            "PLANNER_RESPONSE" if self.started && step.status == "DONE" => {
-                self.answered = step.tool_calls.is_empty();
+            "USER_INPUT" if self.started => {
+                if !self.consume(&step.content) {
+                    self.over = true;
+                    return;
+                }
+                if self.answered && unspoken(answer) {
+                    say(answer, "", true);
+                }
+                self.answered = false;
+            }
+            "USER_INPUT" => {
+                self.started = self
+                    .after
+                    .is_none_or(|start| time.is_some_and(|at| at >= start))
+                    && !self.wanted.is_empty()
+                    && squash(&step.content).contains(&self.wanted);
+            }
+            "PLANNER_RESPONSE" if self.started => {
+                self.tools.clear();
+                self.answered = step.status == "DONE" && step.tool_calls.is_empty();
+                if step.status != "DONE" {
+                    return;
+                }
+                if let Some(thought) = step.thinking.filter(|s| !s.trim().is_empty()) {
+                    answer
+                        .activity
+                        .push((answer.body.len(), output::Activity::Thought(thought)));
+                }
                 say(answer, &step.content, !self.answered);
-                let model = step.model.filter(|id| !id.is_empty());
-                answer.model = model.map_or(answer.model.take(), |id| {
-                    let (name, effort) = (None, None);
-                    Some(output::SelectedModel { id, name, effort })
-                });
+                for (index, call) in step.tool_calls.iter().enumerate() {
+                    let id = format!("{}:{index}", step.step_index);
+                    answer.screen_call(id.clone(), call, millis);
+                    self.tools.push_back(id);
+                }
+                if let Some(id) = step.model.filter(|id| !id.is_empty()) {
+                    answer.model = Some(output::SelectedModel {
+                        id,
+                        name: None,
+                        effort: None,
+                    });
+                }
+            }
+            "GENERIC" => {
+                if let Some(id) = self.tools.pop_front() {
+                    answer.screen_result(&id, step.exit_code, millis);
+                }
             }
             _ => {}
         }
+        self.restore_notices(answer);
     }
+}
+
+fn unspoken(answer: &output::TurnOutput) -> bool {
+    let spoken = answer.activity.last().map_or(0, |(offset, _)| *offset);
+    spoken < answer.body.len()
 }
 
 fn say(turn: &mut output::TurnOutput, text: &str, more: bool) {
@@ -397,7 +492,7 @@ async fn drive_screen(
         let why = "화면 모드에서는 아직 `/`나 `!`로 시작하는 명령을 보낼 수 없어요.";
         return Err(PromptFailure::Refused(why.into()));
     }
-    let (mut log, known) = screen::read(log).await?;
+    let (log, known) = screen::read(log).await?;
     let told = known
         .iter()
         .rev()
@@ -412,7 +507,7 @@ async fn drive_screen(
         true => request.prompt.to_owned(),
         false => crate::services::agy_acp::compose_envelope(system, request.prompt),
     };
-    let mut turn = ScreenTurn {
+    let turn = ScreenTurn {
         wanted: squash(&text),
         ..ScreenTurn::default()
     };
@@ -420,88 +515,204 @@ async fn drive_screen(
         return Err("agy recorded turn cancelled before its prompt".into());
     }
     let owner = (request.key, launch.header().execution_nonce);
-    let mut prompt = output::RecordedPrompt::begun(owner, (conversation, id.to_owned()), (1, 0));
+    let prompt = output::RecordedPrompt::begun(owner, (conversation, id.to_owned()), (1, 0));
     *handed_off = true;
     let epoch = authority.1;
-    if !screen.run(move |host| host.submit(&text, epoch)).await? {
+    if !screen.run(move |host| host.start(&text, epoch)).await? {
         return Err(output::UNSENT.into());
     }
+    let mut header = launch.header().clone();
+    header.owner_node = Some(launch.plan().owner.owner_node.clone());
+    let seat = SteeringSeat::on_screen(
+        screen,
+        &header,
+        request.key,
+        authority,
+        observer.steering_cancel(),
+    );
+    seat.screen_inputs().ready = true;
     observer.on_handed_off();
     if let Some(token) = request.cancel {
         token.record_admitted_prompt(id, request.system, known.is_empty(), None);
     }
     let _ = setup_done.send(());
-    let (mut rested, mut stopping) = (None::<Instant>, None::<Instant>);
-    let mut unsure = 0;
-    let mut beat = Instant::now() + observer.heartbeat_interval();
-    loop {
-        if let Some(force) = request.cancel.and_then(cancel_kind)
-            && stopping.is_none_or(|since| since.elapsed() >= REST_WAIT)
+    screen
+        .follow((turn, log, prompt), &seat, request.cancel, epoch, observer)
+        .await?;
+    Ok(())
+}
+
+impl Screen {
+    pub async fn recover(
+        &self,
+        (header, key): (&Header, TurnKey),
+        (folder, id, user, start): (&Path, &str, &str, i64),
+        inputs: Vec<(u64, String)>,
+        notices: Vec<(usize, usize, String)>,
+        (authority, cancel): (Authority<'_>, Option<&Arc<CancelToken>>),
+        observer: &mut impl RecordedObserver,
+    ) -> Result<Option<output::RecordedPrompt>, String> {
+        let mut updates = authority.0.subscribe();
+        if updates.borrow().epoch() != Some(authority.1)
+            || key.destination.get() != header.destination
         {
-            screen.stop(force || stopping.is_some()).await?;
-            stopping = Some(Instant::now());
+            return Err("agy screen recovery authority changed".into());
         }
-        let seen = screen.status().await?;
-        let (read_on, steps) = screen::read(log).await?;
-        log = read_on;
-        let changed = !steps.is_empty();
-        for step in steps {
-            turn.apply(step, &mut prompt.output);
-        }
-        let gone = seen == HostStatusObservation::Exited;
-        let (resting, why) = match &seen {
-            HostStatusObservation::Reported(now) => match now.state {
-                Osc7501State::Working => (false, None),
-                Osc7501State::Blocked => (false, Some(agy_question(now.kind))),
-                _ => (true, None),
-            },
-            _ => (gone, (!gone).then(|| UNREAD.to_owned())),
+        let log = Log::of(folder, id).ok_or("invalid agy screen conversation")?;
+        let conversation = uuid::Uuid::parse_str(id).map_err(error)?;
+        let mut turn = ScreenTurn {
+            wanted: squash(user),
+            after: Some(start),
+            notices: notices.into(),
+            ..ScreenTurn::default()
         };
-        rested = rested
-            .filter(|_| resting && !changed)
-            .or_else(|| resting.then(Instant::now));
-        let rests_for = |wait| rested.is_some_and(|since| since.elapsed() >= wait);
-        unsure = why.as_ref().map_or(0, |_| unsure + 1);
-        update_display(owner, epoch, |shown| shown.permission_pending = unsure > 0);
-        let ended = turn.over || gone;
-        let terminal = if turn.answered && (turn.over || resting && stopping.is_none()) {
-            Some(output::RecordedTerminal::Stop(output::StopReason::EndTurn))
-        } else if stopping.is_some() && (ended || rests_for(POLL * 2)) {
-            Some(output::RecordedTerminal::Stop(
-                output::StopReason::Cancelled,
-            ))
-        } else if ended || rests_for(REST_WAIT) && (turn.started || screen.stop(true).await?) {
-            let why = match (turn.over, gone) {
-                (true, _) => CUT,
-                (_, true) => ENDED,
-                _ => STALLED,
+        turn.accept(inputs);
+        let owner = (key, header.execution_nonce);
+        let prompt = output::RecordedPrompt::begun(owner, (conversation, id.to_owned()), (1, 0));
+        begin_display((Path::new(""), header, key), authority, false);
+        let stop = cancel
+            .cloned()
+            .unwrap_or_else(|| Arc::new(CancelToken::new()));
+        let seat = SteeringSeat::on_screen(self, header, key, authority, Some(stop.clone()));
+        tokio::select! {
+            biased;
+            _ = updates.changed() => Err("agy screen recovery authority changed".into()),
+            result = self.follow((turn, log, prompt), &seat, Some(&stop), authority.1, observer) => result,
+        }
+    }
+
+    async fn follow(
+        &self,
+        (mut turn, mut log, mut prompt): (ScreenTurn, Log, output::RecordedPrompt),
+        seat: &SteeringSeat,
+        cancel: Option<&CancelToken>,
+        epoch: u64,
+        observer: &mut impl RecordedObserver,
+    ) -> Result<Option<output::RecordedPrompt>, String> {
+        use output::{RecordedTerminal, StopReason};
+        let owner = prompt.ownership();
+        let resumed = turn.after.is_some();
+        let (mut rested, mut stopping) = (None::<Instant>, None::<Instant>);
+        let mut unsure = 0u32;
+        let mut beat = Instant::now() + observer.heartbeat_interval();
+        loop {
+            if let Some(force) = cancel.and_then(cancel_kind)
+                && stopping.is_none_or(|since| since.elapsed() >= REST_WAIT)
+            {
+                self.stop(!resumed && (force || stopping.is_some())).await?;
+                stopping = Some(Instant::now());
+            }
+            let mut open = seat.closing().await;
+            let seen = self.status().await?;
+            let accepted = std::mem::take(&mut seat.screen_inputs().accepted);
+            let joined = !accepted.is_empty();
+            turn.accept(accepted);
+            let read = screen::read(log.clone()).await;
+            let readable = read.is_ok();
+            let mut changed = false;
+            if let Ok((next, steps)) = read {
+                log = next;
+                changed = !steps.is_empty();
+                turn.restore_notices(&mut prompt.output);
+                for step in steps {
+                    turn.apply(step, &mut prompt.output);
+                }
+                prompt.steered.extend(turn.consumed.drain(..));
+            }
+            {
+                let mut inputs = seat.screen_inputs();
+                inputs.ready = readable && !turn.over && (!resumed || turn.started);
+                inputs.tool = (!turn.tools.is_empty() && !log.partial).then(|| log.position());
+            }
+            let gone = seen == HostStatusObservation::Exited;
+            let (resting, why) = match &seen {
+                _ if !readable => (false, Some(UNREAD.to_owned())),
+                HostStatusObservation::Reported(now) => match now.state {
+                    Osc7501State::Working => (false, None),
+                    Osc7501State::Blocked => (false, Some(agy_question(now.kind))),
+                    _ => (true, None),
+                },
+                _ => (gone, (!gone).then(|| UNREAD.to_owned())),
             };
-            say(&mut prompt.output, why, false);
-            Some(output::RecordedTerminal::Refused)
-        } else {
-            None
-        };
-        let notice = why.filter(|_| unsure == UNSURE_POLLS);
-        if let Some(why) = &notice {
-            say(&mut prompt.output, why, true);
+            rested = rested
+                .filter(|_| resting && !changed && !joined)
+                .or_else(|| resting.then(Instant::now));
+            let rests_for = |wait| rested.is_some_and(|since| since.elapsed() >= wait);
+            unsure = why.as_ref().map_or(0, |_| unsure.saturating_add(1));
+            update_display(owner, epoch, |shown| shown.permission_pending = unsure > 0);
+            let ended = turn.over || gone;
+            let expired = rests_for(REST_WAIT);
+            let terminal = if !readable || log.partial && !gone {
+                None
+            } else if stopping.is_some() && (ended || rests_for(POLL * 2)) {
+                Some(RecordedTerminal::Stop(StopReason::Cancelled))
+            } else if joined || cancel.and_then(cancel_kind).is_some() && stopping.is_none() {
+                None
+            } else if turn.answered
+                && (turn.over && turn.pending.is_empty()
+                    || !turn.over
+                        && resting
+                        && stopping.is_none()
+                        && (turn.pending.is_empty() || expired || gone))
+            {
+                Some(RecordedTerminal::Stop(StopReason::EndTurn))
+            } else if resumed && !turn.started && (gone || expired) {
+                *open = false;
+                return Ok(None);
+            } else if ended || expired && (turn.started || self.stop(true).await?) {
+                let why = match (turn.over, gone) {
+                    (true, _) => CUT,
+                    (_, true) => ENDED,
+                    _ => STALLED,
+                };
+                say(&mut prompt.output, why, false);
+                Some(RecordedTerminal::Refused)
+            } else {
+                None
+            };
+            if let Some(terminal) = terminal {
+                *open = false;
+                prompt.screen_pending = Some(turn.pending.iter().map(|(id, _)| *id).collect());
+                prompt.terminal = Some((turn.last.saturating_add(1), terminal));
+                prompt.terminal_at = Some(chrono::Utc::now());
+            }
+            drop(open);
+            if why.is_none() {
+                turn.shown = None;
+            }
+            if let Some(why) = why.filter(|text| {
+                (!resumed || turn.started)
+                    && unsure >= UNSURE_POLLS
+                    && turn.shown.as_ref() != Some(text)
+            }) {
+                turn.notice(&mut prompt.output, why);
+                changed = true;
+            }
+            let ended = prompt.terminal.is_some();
+            if !turn.notices.is_empty() && ended {
+                return Err("agy screen notices differ from the recorded turn".into());
+            }
+            if turn.notices.is_empty() && (ended || changed && (!resumed || turn.started)) {
+                observer.observed(&prompt).await?;
+            }
+            prompt.display(epoch);
+            if ended {
+                return Ok(Some(prompt));
+            }
+            if Instant::now() >= beat {
+                observer.heartbeat().await?;
+                beat = Instant::now() + observer.heartbeat_interval();
+            }
+            let poll = tokio::time::sleep(POLL);
+            tokio::pin!(poll);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut poll => break,
+                    _ = observer.background_ready() => observer.flush_background().await?,
+                }
+            }
         }
-        let ended = terminal.is_some();
-        if let Some(terminal) = terminal {
-            prompt.terminal = Some((turn.last + 1, terminal));
-            prompt.terminal_at = Some(chrono::Utc::now());
-        }
-        if changed || notice.is_some() || ended {
-            observer.observed(&prompt).await?;
-        }
-        prompt.display(epoch);
-        if ended {
-            return Ok(());
-        }
-        if Instant::now() >= beat {
-            observer.heartbeat().await?;
-            beat = Instant::now() + observer.heartbeat_interval();
-        }
-        tokio::time::sleep(POLL).await;
     }
 }
 

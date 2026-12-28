@@ -1,5 +1,7 @@
 use super::autonomous::{Relay, owns, watched};
 use super::producer::BootHost;
+pub use super::recovery::RecoveryScope;
+use super::recovery::{local_screens, screen_record};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, HostedState, SourceRef,
 };
@@ -38,6 +40,7 @@ pub async fn bound_executions(
 ) -> Result<Vec<(u64, uuid::Uuid)>, sqlx::Error> {
     let node = crate::config::session_hosts::local_node();
     let records = local_records(scope, HostedState::Bound, node.as_deref(), None).await?;
+    let screens = local_screens(scope, node.as_deref(), None).await?;
     Ok(records
         .iter()
         .filter_map(|(record, _)| {
@@ -46,6 +49,12 @@ pub async fn bound_executions(
                 uuid::Uuid::parse_str(&record.execution_nonce).ok()?,
             ))
         })
+        .chain(screens.iter().map(|screen| {
+            (
+                screen.turn.lease.key.destination.get(),
+                screen.turn.execution,
+            )
+        }))
         .collect())
 }
 
@@ -122,24 +131,6 @@ fn fence(
     let gate = relay_gate(snapshot, provider.as_str(), channel)?;
     let epoch = gate.current().epoch()?;
     Some((gate, epoch))
-}
-
-pub struct RecoveryScope<'a> {
-    pub root: &'a Path,
-    pub pool: &'a sqlx::PgPool,
-    pub provider: &'a ProviderKind,
-    pub token_hash: &'a str,
-}
-
-impl RecoveryScope<'_> {
-    fn owns(&self, record: &HostedExecution, channel: u64, node: Option<&str>) -> bool {
-        let owner = &record.owner;
-        owner.provider == self.provider.as_str()
-            && owner.channel_id == channel.to_string()
-            && owner.discord_token_hash == self.token_hash
-            && Some(owner.owner_node.as_str()) == node
-            && Path::new(&owner.runtime_root) == self.root
-    }
 }
 
 pub struct RecoveryTurn {
@@ -374,6 +365,51 @@ where
                 tracing::warn!(channel, ?error, "agy delivery custody recovery held");
             }
         }
+    }
+    let screens = checked(
+        local_screens(&scope, node.as_deref(), only).await,
+        only,
+        "agy screen executions could not be read",
+    )
+    .unwrap_or_default();
+    for screen in screens {
+        let channel = screen.turn.lease.key.destination.get();
+        if !selected_destination(&snapshot, channel).await {
+            continue;
+        }
+        let Some((gate, epoch)) = fence(&snapshot, provider, channel) else {
+            continue;
+        };
+        let Some(Some(turn)) = observed(channel).await else {
+            continue;
+        };
+        if turn.execution != screen.turn.execution || turn.lease != screen.turn.lease {
+            continue;
+        }
+        let pending = connect.as_mut();
+        let Some(port) = transport.get_or_init(move || pending).await.as_ref() else {
+            break;
+        };
+        let check = check_owner(pool, &screen.record, &screen.raw, None);
+        if !matches!(
+            super::replay::guarded(&gate, epoch, check, || Ok(())).await,
+            Ok(Ok(true))
+        ) {
+            continue;
+        }
+        let Some(host) = super::producer::hosted_screen(&screen.record, &gate) else {
+            continue;
+        };
+        let resume = super::recovery::recover_screen(
+            &scope,
+            (&screen, &host),
+            (&gate, epoch),
+            turn.cancel.as_ref(),
+            port,
+            lease,
+            projection,
+        );
+        checked(resume.await, Some(channel), "agy screen recovery held");
     }
     if only.is_some() {
         return settled;
@@ -665,6 +701,9 @@ where
                         && scope.owns(&record, channel, node)
                         && record.execution_nonce == turn.execution.simple().to_string() =>
                 {
+                    if screen_record(&record) {
+                        return Ok(None);
+                    }
                     screen = super::producer::screen_at_rest(&record).await;
                     screen
                 }

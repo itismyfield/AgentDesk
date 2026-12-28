@@ -2,6 +2,11 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedExecution, HostedRecord, HostedState,
+};
+use crate::services::provider::ProviderKind;
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::live::{
@@ -14,7 +19,7 @@ use super::translate::{ThoughtPiece, Translations};
 use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::relay::{
     Header,
-    launch::{RecordedObserver, recover_prompt},
+    launch::{RecordedObserver, Screen, recover_prompt},
     output::RecordedPrompt,
 };
 use crate::services::provider::CancelToken;
@@ -162,6 +167,7 @@ pub async fn recover_custody(
                 let relay = (dir, header, key);
                 let (steps, observed) = tokio::sync::mpsc::unbounded_channel();
                 let mut resumed = ResumedTurn {
+                    screen: None,
                     root,
                     channel,
                     changes: activity.changes(),
@@ -196,42 +202,17 @@ pub async fn recover_custody(
                     if same_turn && host == Some(HostRecovery::SameExecution) {
                         prompt.recover_display(dir, header, (gate, epoch));
                     }
-                    let (cards, thoughts) =
-                        resumed_cards(root, channel, &prompt, &mut activity.changes());
-                    activity
-                        .record(cards)
-                        .map_err(failed("activity capture held"))?;
-                    translations.start(thoughts);
-                    let source = live.transcript.as_ref();
-                    let times = source
-                        .and_then(replay::transcript_start)
-                        .zip(Some(prompt.terminal_at.unwrap_or_else(chrono::Utc::now)))
-                        .filter(|(started, ended)| started <= ended);
-                    let quota = if times.is_some()
-                        && let Some(pool) = projection.usage_pool()
-                        && source.is_some_and(|source| source.default_usage_profile)
-                        && crate::services::discord::runtime_store::usage_footer::enabled(
-                            Some(pool),
-                            channel,
+                    plan = Some(
+                        seal_resumed(
+                            root,
+                            &prompt,
+                            live.transcript.as_ref(),
+                            &mut activity,
+                            &mut translations,
+                            projection,
                         )
-                        .await
-                    {
-                        use crate::services::turn_summary_line::quota;
-                        use adk_runtime::services::provider_auth_profile::DEFAULT_PROFILE_ID;
-                        let model = prompt.output.model.as_ref().map(|model| model.id.as_str());
-                        let dialect = prompt.output.dialect;
-                        let profile = (dialect.id(), DEFAULT_PROFILE_ID);
-                        match dialect.streams() {
-                            true => quota::for_profile(profile, channel, chrono::Utc::now()),
-                            false => quota::antigravity::for_recorded_prompt(pool, model).await,
-                        }
-                    } else {
-                        None
-                    };
-                    let steering = projection.steering(&prompt).await;
-                    let steering = steering.map_err(StoreError::Rejected)?;
-                    let sealed = activity.seal(&prompt, times, steering, quota);
-                    plan = Some(sealed.map_err(failed("source seal held"))?);
+                        .await?,
+                    );
                 }
             } else {
                 let vacant = if !unsent
@@ -271,12 +252,271 @@ pub async fn recover_custody(
     Ok(settled)
 }
 
+async fn seal_resumed(
+    root: &Path,
+    prompt: &RecordedPrompt,
+    source: Option<&super::TranscriptSource>,
+    activity: &mut LiveReplay<'_>,
+    translations: &mut Translations,
+    projection: &impl Projection,
+) -> Result<Plan, StoreError> {
+    let channel = prompt.ownership().0.destination.get();
+    let (cards, thoughts) = resumed_cards(root, channel, prompt, &mut activity.changes());
+    activity
+        .record(cards)
+        .map_err(failed("activity capture held"))?;
+    translations.start(thoughts);
+    let times = source
+        .and_then(replay::transcript_start)
+        .zip(Some(prompt.terminal_at.unwrap_or_else(chrono::Utc::now)))
+        .filter(|(started, ended)| started <= ended);
+    let quota = if times.is_some()
+        && let Some(pool) = projection.usage_pool()
+        && source.is_some_and(|source| source.default_usage_profile)
+        && crate::services::discord::runtime_store::usage_footer::enabled(Some(pool), channel).await
+    {
+        use crate::services::turn_summary_line::quota;
+        use adk_runtime::services::provider_auth_profile::DEFAULT_PROFILE_ID;
+        let model = prompt.output.model.as_ref().map(|model| model.id.as_str());
+        let dialect = prompt.output.dialect;
+        let profile = (dialect.id(), DEFAULT_PROFILE_ID);
+        match dialect.streams() {
+            true => quota::for_profile(profile, channel, chrono::Utc::now()),
+            false => quota::antigravity::for_recorded_prompt(pool, model).await,
+        }
+    } else {
+        None
+    };
+    let steering = projection.steering(prompt).await;
+    let steering = steering.map_err(StoreError::Rejected)?;
+    activity
+        .seal(prompt, times, steering, quota)
+        .map_err(failed("source seal held"))
+}
+
+pub struct RecoveryScope<'a> {
+    pub root: &'a Path,
+    pub pool: &'a sqlx::PgPool,
+    pub provider: &'a ProviderKind,
+    pub token_hash: &'a str,
+}
+
+impl RecoveryScope<'_> {
+    pub(super) fn owns(&self, record: &HostedExecution, channel: u64, node: Option<&str>) -> bool {
+        let owner = &record.owner;
+        owner.provider == self.provider.as_str()
+            && owner.channel_id == channel.to_string()
+            && owner.discord_token_hash == self.token_hash
+            && Some(owner.owner_node.as_str()) == node
+            && Path::new(&owner.runtime_root) == self.root
+    }
+}
+
+pub(super) struct ScreenRecovery {
+    pub record: HostedExecution,
+    pub turn: Unfinished,
+    pub selector: Option<String>,
+    pub raw: Value,
+}
+
+pub(super) fn screen_record(record: &HostedExecution) -> bool {
+    record.owner.provider == ProviderKind::Antigravity.as_str()
+        && record.state == HostedState::Bound
+        && !record.is_recorded()
+        && record.external().is_none()
+        && !record.direct
+}
+
+pub(super) async fn local_screens(
+    scope: &RecoveryScope<'_>,
+    node: Option<&str>,
+    only: Option<u64>,
+) -> Result<Vec<ScreenRecovery>, sqlx::Error> {
+    if *scope.provider != ProviderKind::Antigravity {
+        return Ok(Vec::new());
+    }
+    type Row = (String, Value, Option<String>, Option<String>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT channel_id, hosted_execution, raw_provider_session_id, active_turn_nonce::text
+         FROM sessions WHERE provider=$1 AND identity_kind='discord_channel'
+           AND discord_token_hash=$2 AND channel_id IS NOT NULL AND instance_id=$3 AND ($4::text IS NULL OR channel_id=$4)
+           AND hosted_execution->'state'=$5 AND hosted_execution->'source_ref'->>'initial_source' IS NULL",
+    )
+    .bind(scope.provider.as_str()).bind(scope.token_hash).bind(node)
+    .bind(only.map(|id| id.to_string())).bind(sqlx::types::Json(HostedState::Bound))
+    .fetch_all(scope.pool).await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(channel, raw, selector, active)| {
+            let channel = channel.parse().ok()?;
+            let HostedRecord::Known(record) = HostedRecord::decode(Some(&raw)) else {
+                return None;
+            };
+            if !screen_record(&record) || !scope.owns(&record, channel, node) {
+                return None;
+            }
+            let execution = uuid::Uuid::parse_str(&record.execution_nonce).ok()?;
+            let open = unfinished(scope.root, channel)
+                .inspect_err(|error| {
+                    tracing::warn!(channel, ?error, "agy screen custody unavailable")
+                })
+                .ok()?;
+            let mut matching = open
+                .into_iter()
+                .filter(|turn| !turn.sealed && turn.execution == execution);
+            let turn = matching.next()?;
+            if matching.next().is_some()
+                || active.is_some_and(|nonce| nonce != turn.lease.key.nonce.to_string())
+            {
+                return None;
+            }
+            Some(ScreenRecovery {
+                record: *record,
+                turn,
+                selector,
+                raw,
+            })
+        })
+        .collect())
+}
+
+pub(super) async fn recover_screen(
+    scope: &RecoveryScope<'_>,
+    (screen, host): (&ScreenRecovery, &Screen),
+    (gate, epoch): (&OwnershipGate, u64),
+    cancel: Option<&Arc<CancelToken>>,
+    port: &impl LatePort,
+    delivery: &impl DeliveryLease,
+    projection: &impl Projection,
+) -> Result<bool, StoreError> {
+    use crate::services::agy_acp::{session_files::Folder, steering};
+    use adk_engine::services::session_selector_validity::agy_profile;
+
+    let (root, pool) = (scope.root, scope.pool);
+    let (lease, execution) = (screen.turn.lease, screen.turn.execution);
+    let key = lease.key;
+    let channel = key.destination.get();
+    let states = survey(root, channel)?;
+    let live = states
+        .iter()
+        .find(|state| state.lease() == lease && !state.sealed() && !state.is_terminal())
+        .and_then(|state| state.live.as_ref())
+        .filter(|live| live.execution_nonce == execution);
+    let Some(live) = live else { return Ok(false) };
+    let open = LiveReplay::open_recorded(root, gate, epoch, lease, execution, live.origin.as_ref());
+    let Some(mut activity) = try_custody(open, "screen activity held")? else {
+        return Ok(false);
+    };
+    if activity.sealed() {
+        return Ok(false);
+    }
+    let failed_read = |error: sqlx::Error| StoreError::Rejected(error.to_string());
+    let source = live.transcript.as_ref();
+    let start = source
+        .filter(|s| !s.user_text.trim().is_empty())
+        .and_then(|s| {
+            Some((
+                s.user_text.as_str(),
+                replay::transcript_start(s)?.timestamp(),
+            ))
+        });
+    let id = screen
+        .selector
+        .as_deref()
+        .filter(|id| crate::services::agy_acp::dialect::Dialect::Agy.is_session_id(id));
+    let folder = match id {
+        Some(id) => crate::db::dispatched_sessions::conversation_folder_pg(pool, id)
+            .await
+            .map_err(failed_read)?,
+        None => None,
+    };
+    let place = folder
+        .as_deref()
+        .and_then(Folder::named)
+        .filter(|folder| *folder == Folder::Shared)
+        .and_then(|folder| Some(agy_profile()?.join(folder.name())));
+    let record = &screen.record;
+    let translations = Translations::of((key, execution));
+    let mut translations = translations.lock().await;
+    let prompt = if let (Some(folder), Some(id), Some((user, start))) = (place, id, start) {
+        let Some(location) = record.location.as_ref() else {
+            return Ok(false);
+        };
+        let mut header = Header::new(channel, execution, location.endpoint_config_key.clone());
+        header.owner_node = Some(record.owner.owner_node.clone());
+        let inputs = steering::screen_inputs(pool, key, execution)
+            .await
+            .map_err(failed_read)?;
+        let notices = activity.screen_notices();
+        let (steps, observed) = tokio::sync::mpsc::unbounded_channel();
+        let mut resumed = ResumedTurn {
+            screen: Some(ResumedScreen {
+                pool,
+                screen,
+                cards: &live.cards,
+            }),
+            root,
+            channel,
+            changes: activity.changes(),
+            translations: &mut translations,
+            steps,
+        };
+        let (recovered, delivered) = tokio::join!(
+            async move {
+                host.recover(
+                    (&header, key),
+                    (&folder, id, user, start),
+                    inputs,
+                    notices,
+                    ((gate, epoch), cancel),
+                    &mut resumed,
+                )
+                .await
+            },
+            deliver_resumed(&mut activity, observed, port, delivery),
+        );
+        delivered.map_err(failed("resumed screen activity held"))?;
+        recovered.map_err(StoreError::Rejected)?
+    } else {
+        None
+    };
+    let plan = if let Some(prompt) = prompt {
+        seal_resumed(
+            root,
+            &prompt,
+            source,
+            &mut activity,
+            &mut translations,
+            projection,
+        )
+        .await?
+    } else if host.at_rest().await {
+        activity
+            .seal_interrupted(INTERRUPTED)
+            .map_err(failed("interrupted screen held"))?
+    } else {
+        return Ok(false);
+    };
+    drop(translations);
+    if plan.done_body().is_none() {
+        drop(Translations::take((key, execution)));
+    }
+    finish_live_recorded(activity, &plan, port, delivery, projection).await
+}
+
 enum ResumedStep {
     Cards(Vec<VisibleCard>),
     Translated(ThoughtPiece),
 }
 
+struct ResumedScreen<'a> {
+    pool: &'a sqlx::PgPool,
+    screen: &'a ScreenRecovery,
+    cards: &'a [crate::services::tui_o::store::agy_delivery::Card],
+}
+
 struct ResumedTurn<'a> {
+    screen: Option<ResumedScreen<'a>>,
     root: &'a Path,
     channel: u64,
     changes: CardChanges,
@@ -293,6 +533,21 @@ impl ResumedTurn<'_> {
 }
 
 impl RecordedObserver for ResumedTurn<'_> {
+    async fn heartbeat(&mut self) -> Result<(), String> {
+        if let Some(resumed) = &self.screen {
+            let screen = resumed.screen;
+            let nonce = screen.turn.lease.key.nonce.to_string();
+            let beat =
+                screen
+                    .record
+                    .heartbeat_turn_pg(resumed.pool, screen.selector.as_deref(), &nonce);
+            if !beat.await.map_err(|error| error.to_string())? {
+                return Err("agy screen recovery owner changed".into());
+            }
+        }
+        Ok(())
+    }
+
     async fn discard(&mut self, _: &str) -> Result<(), String> {
         Err("agy resumed turn keeps its recorded selector".into())
     }
@@ -313,6 +568,14 @@ impl RecordedObserver for ResumedTurn<'_> {
     }
 
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
+        if let Some(resumed) = &mut self.screen {
+            self.changes
+                .verify_screen(self.root, self.channel, prompt, resumed.cards)?;
+            resumed.cards = &[];
+            if prompt.terminal.is_some() {
+                return Ok(());
+            }
+        }
         let (cards, thoughts) = resumed_cards(self.root, self.channel, prompt, &mut self.changes);
         if cards.is_empty() {
             return Ok(());
