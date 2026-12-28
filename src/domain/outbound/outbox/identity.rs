@@ -35,6 +35,7 @@ pub fn is_non_turn_operational_alert(source: &str, reason_code: Option<&str>) ->
                 Some("routine_run_attention" | "routine_paused")
             ))
         || (source == "lifecycle_notifier" && reason_code == Some("stale_replay_withheld"))
+        || (source == "system" && reason_code == Some("workspace_ops_alert"))
         || matches!(source, "queue_overflow_notice" | "tui_o_alarm")
         || (source == "auto-queue-monitor"
             && reason_code.is_some_and(|reason| reason.starts_with("auto_queue.monitor_")))

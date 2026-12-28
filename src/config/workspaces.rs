@@ -67,6 +67,10 @@ pub(super) fn validate(
     projects: &ProjectsConfig,
     workspaces: &BTreeMap<String, WorkspaceConfig>,
 ) -> anyhow::Result<()> {
+    ensure!(
+        workspaces.values().filter(|space| space.ops_alerts).count() <= 1,
+        "ops_alerts can be enabled in only one workspace"
+    );
     let eval = &projects.judge_eval;
     for (field, share) in [
         ("min_agreement", eval.min_agreement),
