@@ -24,7 +24,7 @@ use crate::services::session_host::host_action_gate::{HostedGateRefusal, close_e
 use crate::services::session_host::hosted::external_probe::ProbeRefusal;
 use crate::services::session_host::surface_policy::VerifiedSurface;
 use crate::services::tui_o::store::thread_children::ChildStore;
-use crate::services::tui_o::writer::host::{ChildStores, drained, process_readiness};
+use crate::services::tui_o::writer::host::{ChildStores, drain_for_release, process_readiness};
 use crate::services::tui_o::{cutover, store};
 use crate::services::tui_prompt_dedupe::{binding_events, withhold_hosted_execution};
 
