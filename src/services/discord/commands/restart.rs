@@ -43,7 +43,7 @@ async fn start_restart_seed_turn(
     });
 
     retry_restart_seed(|| async {
-        super::super::router::start_headless_turn(
+        super::super::router::message_handler::start_headless_turn(
             (&serenity_ctx.into(), &data.shared, &data.token),
             channel_id,
             RESTART_SEED_PROMPT,

@@ -7,9 +7,9 @@ use super::super::super::{Data, Error, SharedData, channel_runs_turn, mailbox_ca
 use super::hosted;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::admin_host_guard::ManagedReset;
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::restart_gate::Gate;
+use crate::services::discord::shared_state::ManagedReset;
 use crate::services::session_host::host_decision::{HostDecision, host_decision};
 #[cfg(unix)]
 use crate::services::session_host::terminal_switch::Switch;
@@ -296,7 +296,9 @@ where
     let of = (shared.pg_pool.as_ref(), &data.provider, channel_id.get());
     use crate::services::session_host::{surface_policy::current_mode, terminal_choice::Mode};
     let agy_screen = data.provider == ProviderKind::Antigravity
-        && (crate::services::discord::health::is_e2e_cell(channel_id.get()) || {
+        && (crate::services::discord::health::e2e_cells::E2eCells::is_configured_cell(
+            channel_id.get(),
+        ) || {
             let old = keeps_old(data, channel_id).await;
             current_mode(&data.provider, channel_id.get(), old) == Ok(Mode::Tui)
         });

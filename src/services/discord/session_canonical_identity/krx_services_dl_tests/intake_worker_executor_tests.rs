@@ -26,7 +26,7 @@ fn boxed_execute<'a>(
     uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
 ) -> crate::services::cluster::intake_worker::IntakeTurnFuture<'a> {
     Box::pin(async move {
-        let http = shared.serenity_http_or_token_fallback().unwrap();
+        let http = shared.http.bot().unwrap();
         execute_intake_turn_core(&http, shared, token, request, uploads).await
     })
 }

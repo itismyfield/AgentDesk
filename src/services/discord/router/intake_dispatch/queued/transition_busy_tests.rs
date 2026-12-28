@@ -4,8 +4,8 @@ use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::services::discord::health::HostedReadyChannel;
 use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::router::intake_dispatch::upload_take::pause_upload_take;
-use crate::services::discord::router::message_handler::OwnerTurn;
-use crate::services::discord::router::{IntakeExecution, message_handler::IntakeDeps};
+use crate::services::discord::router::message_handler::provider_dispatch::OwnerTurn;
+use crate::services::discord::router::{IntakeDeps, IntakeExecution};
 use crate::services::discord::{self as discord, DiscordSession, SharedData};
 use crate::services::tui_o::writer::host::test_io::{DeliveryWriterGuard, ready_delivery_writer};
 use crate::services::turn_orchestrator::{
@@ -148,7 +148,7 @@ impl Fixture {
         });
         let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool));
         Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
-        Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = |_, _| {};
+        Arc::get_mut(&mut shared).unwrap().owner_wake = |_, _| {};
         shared.settings.write().await.provider = ProviderKind::Codex;
         Self {
             shared,
@@ -220,7 +220,7 @@ async fn t1_a_busy_restores_original_uploads_and_new_lease_pg() {
     registry
         .set_utility_bot_user_id_for_tests(crate::domain::bot_role::UtilityBotRole::Command, 1)
         .await;
-    Arc::get_mut(&mut f.shared).unwrap().health_registry = (&registry).into();
+    Arc::get_mut(&mut f.shared).unwrap().health_registry = std::sync::Arc::downgrade(&registry);
     let mut original = item(8_001_002);
     original.author_is_bot = true;
     original
@@ -248,7 +248,7 @@ async fn t1_a_busy_restores_original_uploads_and_new_lease_pg() {
     f.enqueue(original.clone()).await;
     f.enqueue(item(8_001_003)).await;
     let (owner, rejected) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
-    let previous = owner.front().clone();
+    let previous = owner.claim().front().clone();
     assert_eq!(previous.1.message_id, original.message_id.get());
     let held = f
         .shared
@@ -350,9 +350,9 @@ async fn t1_a_busy_restores_original_uploads_and_new_lease_pg() {
     );
     drop(held);
     let (owner, _) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
-    assert_eq!(owner.front().1.message_id, previous.1.message_id);
+    assert_eq!(owner.claim().front().1.message_id, previous.1.message_id);
     assert_eq!(
-        owner.front().1.queued_generation,
+        owner.claim().front().1.queued_generation,
         previous.1.queued_generation
     );
     owner.complete_locally().await;
@@ -369,7 +369,7 @@ async fn race_lost_owner_returns_original_and_marker_before_exactly_one_executio
     let handle = f.shared.mailbox(f.channel);
     let persistence = discord::queue_persistence_context(&f.shared, &f.provider, f.channel);
     let (owner, rejected) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
-    let front = owner.front().clone();
+    let front = owner.claim().front().clone();
     let winner = Arc::new(crate::services::provider::CancelToken::new());
     assert!(
         handle
@@ -402,7 +402,7 @@ async fn race_lost_owner_returns_original_and_marker_before_exactly_one_executio
     ));
     handle.finish_turn(persistence.clone()).await;
     let (next, settled) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
-    assert_eq!(next.front().1.message_id, front.1.message_id);
+    assert_eq!(next.claim().front().1.message_id, front.1.message_id);
     next.complete_locally().await;
     assert_eq!(settled.await.unwrap(), Ok(()));
     assert!(f.items().await.is_empty());
@@ -531,7 +531,7 @@ async fn run_worker(
     row: &crate::db::intake_outbox::IntakeOutboxRow,
 ) -> IntakeExecution {
     use crate::services::cluster::intake_worker::test_executor::request;
-    discord::router::execute_intake_turn_core(
+    discord::router::message_handler::execute_intake_turn_core(
         (&f.http).into(),
         &f.shared,
         "fixture",
@@ -750,7 +750,7 @@ async fn routed_owner_starts_once_despite_catch_up_and_a_second_reader_pg() {
         let other = Arc::get_mut(&mut f.shared).unwrap();
         other.provider = f.provider.clone();
         other.token_hash = reader.into();
-        other.router_ports.owner_wake = |_, _| {};
+        other.owner_wake = |_, _| {};
         f.shared.settings.write().await.provider = f.provider.clone();
         f.enqueue(raw.clone()).await;
         drain_routed(&f).await;

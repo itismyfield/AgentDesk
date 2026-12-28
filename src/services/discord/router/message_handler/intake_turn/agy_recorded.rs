@@ -10,23 +10,20 @@ use std::{
 use super::{
     CancelToken, ChannelId, ExecutionContext, HeadlessTurnStartError, IntakeExecution, MessageId,
     ProviderKind, SharedData,
-    intake_turn::replay_start::{
-        OwnedEnd, OwnedInput, SetupError, TRANSITION_BUSY, settle_owner_setup,
-    },
+    intake_turn::replay_start::{OwnedEnd, SetupError, TRANSITION_BUSY, settle_owner_setup},
 };
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy, steering::owns_message};
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
 pub use crate::services::discord::agy_delivery::projection::AgyProjection;
 use crate::services::discord::agy_delivery::{
-    LatePort,
-    projection::execution_of,
-    recovery_ports::{ChannelLeases, ReplayIo},
+    LatePort, projection::execution_of, recovery_ports::ChannelLeases,
 };
 #[cfg(unix)]
 use crate::services::discord::official_range;
 #[cfg(unix)]
 use crate::services::discord::session_termination::restart_recovery::select;
 use crate::services::discord::session_transition::UnplacedLease;
+use crate::services::discord::shared_state::ReplayIo;
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::session_host::terminal_choice::switch_resume;
 use crate::services::turn_host::{TurnHost, recorded_seat};
@@ -506,11 +503,11 @@ impl<P: LatePort> Handoff<P> {
         opened.await.map_err(recorded_failure)
     }
 
-    pub async fn run<O: OwnedInput>(
+    pub async fn run(
         self,
         shared: Arc<SharedData>,
         mut entry: Start,
-        owner: Option<O>,
+        owner: Option<super::provider_dispatch::OwnerTurn>,
     ) -> StartResult {
         use HeadlessTurnStartError::Internal;
         let owner = std::sync::Mutex::new(owner);

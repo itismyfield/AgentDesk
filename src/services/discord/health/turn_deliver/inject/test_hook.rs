@@ -43,7 +43,7 @@ async fn admit(
     metadata: &Option<serde_json::Value>,
 ) -> StartAttempt {
     use crate::services::discord::queue_io::input_owner::{ingress::Intake, start};
-    use crate::services::discord::router::message_handler::owner_admit_start;
+    use crate::services::discord::router::message_handler::provider_dispatch::owner_admit_start;
     let turn_id = reservation.turn_id(request.channel_id);
     let context = start::HeadlessProvenance {
         owner: (request.author_id, &request.source),

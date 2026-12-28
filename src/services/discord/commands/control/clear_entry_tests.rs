@@ -1847,7 +1847,7 @@ mod safety_refusal_choice {
         let mut rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
         let hosting = ForcedHosting::non_terminal("claude");
         let shared = Arc::get_mut(&mut rig.data.shared).unwrap();
-        shared.router_ports.owner_wake = |_, channel| WOKEN.store(channel.get(), Ordering::SeqCst);
+        shared.owner_wake = |_, channel| WOKEN.store(channel.get(), Ordering::SeqCst);
         rig.shared().settings.write().await.allowed_user_ids.push(2);
 
         let (kept, _) = rig.channel(45, Fault::Clean).await;
@@ -2207,7 +2207,6 @@ async fn hold_execution_on_foreign_node(
 #[tokio::test(flavor = "current_thread")]
 async fn local_active_owner_ignores_configured_remote_but_not_recorded_execution_pg() {
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
-    use crate::services::discord::commands::config::provider_settings::ProviderSettingsExt;
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
     let provider = &rig.data.provider;

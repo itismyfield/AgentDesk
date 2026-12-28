@@ -83,7 +83,8 @@ fn observe(h: &RelayE2eHarness, hold_channel: bool) -> Arc<EffectProbe> {
 async fn start_waiting(h: &RelayE2eHarness, message: u64, text: &str) -> impl Sized {
     use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
     use crate::services::discord::router::{
-        IntakeDeps, message_handler::OwnerTurn, start_owner_front,
+        IntakeDeps, intake_dispatch::start_owner_front,
+        message_handler::provider_dispatch::OwnerTurn,
     };
     let (shared, channel, provider) = (&h.shared, h.channel_id, &h.data.provider);
     set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
@@ -100,7 +101,7 @@ async fn start_waiting(h: &RelayE2eHarness, message: u64, text: &str) -> impl Si
     mailbox.v2_admit_ticket(input, ticket).await.unwrap();
     let (owner, settled) = OwnerTurn::claimed_for_test(shared, channel).await;
     let input = crate::services::turn_orchestrator::pending_queue_item_to_intervention(
-        owner.front().1.clone(),
+        owner.claim().front().1.clone(),
         std::time::SystemTime::now(),
         std::time::Instant::now(),
     );
