@@ -30,7 +30,7 @@ fn calls(counts: &[Arc<AtomicUsize>]) -> Vec<usize> {
 fn nested_channel_and_lookup_overrides_restore_outer_scope() {
     let _outer_boot = test_override::force_channels(&[(41, ClaudeTui)]);
     let _outer_lookups = test_override::force_channel_lookups();
-    install("claude", Ok(Some(discord(42, 41))));
+    install("claude", Ok(Some(ChannelInfo::thread_for_test(42, 41))));
     let outer = channel_lookup("claude").unwrap();
     {
         let _inner_boot = test_override::force_channels(&[(61, CodexTui)]);
@@ -38,7 +38,7 @@ fn nested_channel_and_lookup_overrides_restore_outer_scope() {
         assert_eq!(boot_snapshot().unwrap().kind(61), Some(CodexTui));
         assert_eq!(boot_snapshot().unwrap().kind(41), None);
         assert!(channel_lookup("claude").is_none());
-        install("codex", Ok(Some(discord(62, 61))));
+        install("codex", Ok(Some(ChannelInfo::thread_for_test(62, 61))));
         assert!(channel_lookup("codex").is_some());
     }
     assert_eq!(boot_snapshot().unwrap().kind(41), Some(ClaudeTui));

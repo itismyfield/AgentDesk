@@ -11,7 +11,10 @@ fn bot(cache: &RuntimeHttpCache) -> Result<Arc<Http>, String> {
 }
 
 pub fn typing(cache: &RuntimeHttpCache, channel: ChannelId) -> PortFuture<'_, Result<(), String>> {
-    Box::pin(async move { super::rest::typing(&bot(cache)?, channel).await })
+    Box::pin(async move {
+        let http = bot(cache)?;
+        super::rest::typing(&http, channel).await
+    })
 }
 
 pub fn open_thread(
