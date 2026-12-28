@@ -77,6 +77,36 @@ pub async fn command_target(
     [channel, policy]: [crate::domain::ids::ChannelId; 2],
     [hosted, chosen, home]: [Option<String>; 3],
 ) -> Result<Option<String>, IntakeBlockedReason> {
+    let id = owner_record::OwnerIdentity::new(provider, &channel.to_string());
+    let unavailable = |error| IntakeBlockedReason::postgres("command owner", error);
+    let mut tx = pool.begin().await.map_err(unavailable)?;
+    let owner = owner_record::read_latest_owner_in_tx(&mut tx, &id)
+        .await
+        .map_err(unavailable)?;
+    tx.rollback().await.map_err(unavailable)?;
+    if let Some(owner) = owner.filter(|owner| owner.status == "active") {
+        admission_policy::for_intake(pool, &policy.to_string(), IntakeRoutingMode::Enforce).await?;
+        let target = owner.owner_instance_id;
+        let workers =
+            super::super::node_registry::list_worker_nodes(pool, worker_heartbeat_lease_secs());
+        let resolution = SessionOwnerResolution::from_candidates(
+            vec![target.clone()],
+            gateway.as_deref().unwrap_or_default(),
+            workers,
+            Some((provider, false)),
+        )
+        .await
+        .map_err(|detail| IntakeBlockedReason::OwnerLookupFailed { detail })?;
+        use SessionOwnerResolution::*;
+        if matches!(resolution, LiveLocal { .. } | LiveForeign { .. })
+            && hosted.as_ref().is_none_or(|host| host == &target)
+        {
+            return Ok(Some(target));
+        }
+        return Err(IntakeBlockedReason::OverrideUnavailable {
+            target_instance_id: target,
+        });
+    }
     let enforced = effective_intake_routing_config().mode_is_enforce();
     if hosted.is_none() && home.is_none() && !enforced {
         return Ok(gateway);

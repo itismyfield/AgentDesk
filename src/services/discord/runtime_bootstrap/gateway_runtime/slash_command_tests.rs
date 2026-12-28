@@ -1684,6 +1684,68 @@ fn command_bot_follows_the_node_that_takes_the_channel_text_pg() {
 }
 
 #[test]
+fn command_bot_uses_active_thread_owner_instead_of_parent_home_pg() {
+    isolated(async {
+        use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
+        use crate::services::discord::runtime_store::usage_footer;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        register_desks(&pool).await;
+        let data = command_data(pool.clone());
+        let parent = COMMAND_CHANNEL;
+        let child = parent + 1;
+        crate::db::channel_home_preferences::write(
+            &pool,
+            &OwnerIdentity::new("claude", &parent.to_string()),
+            0,
+            uuid::Uuid::new_v4(),
+            Some("desk-A"),
+        )
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO intake_session_owners(provider,raw_channel_id,owner_instance_id,generation,status)
+          VALUES ('claude',$1,'desk-A',0,'active'),('claude',$2,'desk-A',0,'superseded'),
+                 ('claude',$2,'desk-B',1,'active'),('codex',$2,'desk-A',0,'active')")
+            .bind(parent.to_string())
+            .bind(child.to_string())
+            .execute(&pool).await.unwrap();
+        let lease = hold_message_gateway(&data, "desk-A").await;
+        for (node, allowed, offline, ack) in [
+            ("desk-A", true, false, Value::Null),
+            ("desk-B", false, false, json!(4)),
+            ("desk-B", true, false, json!(5)),
+            ("desk-A", true, true, json!(4)),
+            ("desk-B", true, true, Value::Null),
+        ] {
+            if offline {
+                sqlx::query("UPDATE worker_nodes SET status='offline' WHERE instance_id='desk-B'")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            data.shared.settings.write().await.owner_user_id = Some(if allowed { 42 } else { 7 });
+            let mut rig = command_rig(node, false).await;
+            rig.payload["type"] = json!(11);
+            rig.payload["parent_id"] = json!(parent.to_string());
+            let response = rig.invoke(&data, "usage-footer", None).await;
+            assert_eq!(response["replies"][0]["type"], ack, "{node} {offline}");
+            if offline && node == "desk-A" {
+                assert_eq!(response["replies"][0]["data"]["content"], UNAVAILABLE);
+            }
+            assert_eq!(
+                response["messages"].as_array().unwrap().len(),
+                usize::from(ack == json!(5))
+            );
+            assert!(usage_footer::enabled(Some(&pool), parent).await);
+        }
+        assert!(!usage_footer::enabled(Some(&pool), child).await);
+        lease.unlock().await.unwrap();
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
+#[test]
 fn command_bot_allowall_runs_on_the_node_that_takes_the_text_pg() {
     isolated(async {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
