@@ -22,10 +22,12 @@ pub(super) async fn check_clear_owner(
         return Ok(());
     };
     let local = resolve_self_instance_id_without_config();
-    reject_foreign_ledger_owner(pool, provider, channel, &local, CLEAR_INSTRUCTION).await?;
-    let sessions = reject_foreign_session(shared, pool, provider, channel, &local);
+    let active_local =
+        reject_foreign_ledger_owner(pool, provider, channel, &local, CLEAR_INSTRUCTION).await?;
+    let sessions = reject_foreign_session(shared, pool, provider, channel, &local, active_local);
     match tokio::time::timeout(CLEAR_SESSIONS_READ_LIMIT, sessions).await {
         Ok(checked) => checked,
+        Err(error) if active_local => Err(unread_owner(error)),
         Err(_) => {
             tracing::warn!(
                 channel_id = channel.get(),
@@ -42,37 +44,22 @@ async fn reject_foreign_session(
     provider: &ProviderKind,
     channel: crate::domain::ids::ChannelId,
     local: &str,
+    active_local: bool,
 ) -> io::Result<()> {
-    use crate::db::dispatched_session_canonical_identity::{
-        CanonicalSessionIdentity, SessionIdentityKind,
-    };
-    use crate::db::dispatched_sessions::hosted_execution::{
-        HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
-    };
     use crate::services::session_host::host_decision::HostDecision;
     let hosted_local =
         crate::config::session_hosts::local_node().unwrap_or_else(|| local.to_owned());
     let mut execution_nodes = Vec::new();
-    if let HostDecision::Hosted { execution_node, .. } =
-        host_decision_of(shared, provider, channel.get()).await
+    if (!active_local || hosted_local != local)
+        && let HostDecision::Hosted { execution_node, .. } =
+            host_decision_of(shared, provider, channel.get()).await
     {
         execution_nodes.push(execution_node);
     }
-    let channel_id = channel.get().to_string();
-    let key = HostedLookupKey::Canonical {
-        provider: provider.as_str(),
-        identity: CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: &shared.token_hash,
-            channel_id: &channel_id,
-        },
-    };
-    if let HostedLookup::Found(row) = load_hosted_execution_pg(pool, key).await
-        && let HostedRecord::Known(execution) = row.record
-        && execution.state != HostedState::Retired
-    {
-        execution_nodes.push(execution.owner.owner_node);
-        execution_nodes.extend(execution.location.map(|location| location.execution_node));
+    match recorded_execution_nodes(shared, pool, provider, channel).await {
+        Some(nodes) => execution_nodes.extend(nodes),
+        None if active_local => return Err(unread_owner("hosted execution unavailable")),
+        None => {}
     }
     execution_nodes.retain(|node| *node != hosted_local);
     if !execution_nodes.is_empty() {
@@ -84,25 +71,74 @@ async fn reject_foreign_session(
     reject_live_foreign_owner(&owner, local, "세션 초기화를", CLEAR_INSTRUCTION)
 }
 
+async fn recorded_execution_nodes(
+    shared: &SharedData,
+    pool: &PgPool,
+    provider: &ProviderKind,
+    channel: crate::domain::ids::ChannelId,
+) -> Option<Vec<String>> {
+    use crate::db::dispatched_session_canonical_identity::{
+        CanonicalSessionIdentity, SessionIdentityKind,
+    };
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
+    };
+    let channel_id = channel.get().to_string();
+    let key = HostedLookupKey::Canonical {
+        provider: provider.as_str(),
+        identity: CanonicalSessionIdentity {
+            kind: SessionIdentityKind::DiscordChannel,
+            discord_token_hash: &shared.token_hash,
+            channel_id: &channel_id,
+        },
+    };
+    match load_hosted_execution_pg(pool, key).await {
+        HostedLookup::Missing => Some(Vec::new()),
+        HostedLookup::Found(row) => match row.record {
+            HostedRecord::Known(execution) if execution.state != HostedState::Retired => Some(
+                std::iter::once(execution.owner.owner_node)
+                    .chain(execution.location.map(|location| location.execution_node))
+                    .collect(),
+            ),
+            HostedRecord::Known(_) | HostedRecord::Legacy => Some(Vec::new()),
+            HostedRecord::Unknown(_) => None,
+        },
+        _ => None,
+    }
+}
+
 pub(super) async fn check_settings_row_owner(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: crate::domain::ids::ChannelId,
     local: &str,
+    configured_node: Option<String>,
 ) -> io::Result<()> {
     const INSTRUCTION: &str = "설정을 변경하세요";
+    let configured = reject_foreign_owner(local, configured_node.as_slice(), INSTRUCTION);
     let Some(pool) = shared.pg_pool.as_ref() else {
-        return Ok(());
+        return configured;
     };
-    let owner = session_owner(pool, provider, channel, local).await?;
+    let (nodes, owner) = tokio::join!(
+        recorded_execution_nodes(shared, pool, provider, channel),
+        session_owner(pool, provider, channel, local),
+    );
+    let active_local =
+        reject_foreign_ledger_owner(pool, provider, channel, local, INSTRUCTION).await?;
+    if active_local {
+        let nodes = nodes.ok_or_else(|| unread_owner("hosted execution unavailable"))?;
+        reject_foreign_owner(local, &nodes, INSTRUCTION)?;
+    } else {
+        configured?;
+    }
+    let owner = owner?;
     if let SessionOwnerResolution::StaleOwners { instance_ids } = &owner {
         return Err(io::Error::other(format!(
             "정리되지 않은 소유 기록(노드 `{}`)이 남아 있어 설정 변경을 거절합니다.",
             instance_ids.join("`, `")
         )));
     }
-    reject_live_foreign_owner(&owner, local, "설정 변경을", INSTRUCTION)?;
-    reject_foreign_ledger_owner(pool, provider, channel, local, INSTRUCTION).await
+    reject_live_foreign_owner(&owner, local, "설정 변경을", INSTRUCTION)
 }
 
 async fn online_nodes(pool: &PgPool) -> io::Result<Vec<String>> {
@@ -174,9 +210,12 @@ async fn reject_foreign_ledger_owner(
     channel: crate::domain::ids::ChannelId,
     local: &str,
     instruction: &str,
-) -> io::Result<()> {
-    let owners: Vec<String> = sqlx::query_scalar(
-        "SELECT owner_instance_id FROM intake_session_owners
+) -> io::Result<bool> {
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT owner_instance_id, generation = (
+             SELECT MAX(generation) FROM intake_session_owners
+             WHERE raw_channel_id = $1 AND provider = $2
+         ) FROM intake_session_owners
          WHERE raw_channel_id = $1 AND provider = $2 AND status = 'active'",
     )
     .bind(channel.get().to_string())
@@ -184,7 +223,10 @@ async fn reject_foreign_ledger_owner(
     .fetch_all(pool)
     .await
     .map_err(unread_owner)?;
-    reject_foreign_owner(local, &owners, instruction)
+    let active_local = matches!(rows.as_slice(), [(owner, true)] if owner == local);
+    let owners: Vec<_> = rows.into_iter().map(|(owner, _)| owner).collect();
+    reject_foreign_owner(local, &owners, instruction)?;
+    Ok(active_local)
 }
 
 fn unread_owner(error: impl std::fmt::Display) -> io::Error {
@@ -192,11 +234,7 @@ fn unread_owner(error: impl std::fmt::Display) -> io::Error {
     io::Error::other("세션 소유 노드를 확인하지 못했어요.")
 }
 
-pub(super) fn reject_foreign_owner(
-    local: &str,
-    owners: &[String],
-    instruction: &str,
-) -> io::Result<()> {
+fn reject_foreign_owner(local: &str, owners: &[String], instruction: &str) -> io::Result<()> {
     if let Some(owner) = owners.iter().find(|owner| owner.trim() != local) {
         return Err(io::Error::other(format!(
             "노드 `{owner}` 소유 채널입니다. 소유 노드에서 {instruction}."
