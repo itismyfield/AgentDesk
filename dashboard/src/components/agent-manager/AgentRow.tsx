@@ -3,9 +3,9 @@ import type { KeyboardEvent } from "react";
 import type { Agent } from "../../types";
 import { localeName } from "../../i18n";
 import { getProviderMeta } from "../../app/providerTheme";
-import AgentPersona, { type PersonaState } from "../AgentPersona";
+import AgentPersona from "../AgentPersona";
 import { RowButton, StatusDot, type DotTone } from "../common/KitPrimitives";
-import { agentStateLabel, type HomeAgent, type HomeAgentState } from "../home/homeModel";
+import { agentStateLabel, homePersonaState, type HomeAgent, type HomeAgentState } from "../home/homeModel";
 import type { Translator } from "./types";
 
 export function agentStatusLabel(status: Agent["status"], tr: Translator): string {
@@ -33,8 +33,6 @@ export function agentSecondaryLine(agent: Agent, locale: string): string | null 
   return other && other !== primary ? other : null;
 }
 
-export const PERSONA: Record<HomeAgentState, PersonaState> = { working: "working", background: "waiting", resting: "idle", noSession: "idle", unknown: "offline" };
-
 interface AgentRowProps {
   entry: HomeAgent;
   line: string;
@@ -61,7 +59,7 @@ export default function AgentRow({ entry, line, warn, locale, tr, selected, onSe
       onKeyDown={onKeyDown}
       className="min-h-12 py-2"
     >
-      <span aria-hidden className="flex"><AgentPersona agent={agent} state={PERSONA[entry.state]} size={28} /></span>
+      <span aria-hidden className="flex"><AgentPersona agent={agent} state={homePersonaState(entry)} size={28} /></span>
       <span className="min-w-0 flex-1 @2xl:flex-none @2xl:basis-44">
         <span className="block truncate leading-5 font-medium text-[var(--fg)]" title={name}>{name}</span>
         <span className="block truncate text-xs leading-4 text-[var(--fg-muted)] @2xl:hidden" title={line}>{line}</span>

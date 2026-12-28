@@ -1331,11 +1331,7 @@ impl MigrationDrain {
         }
         Ok(bytes
             + largest_rival * remaining_barriers
-            + state
-                .effects()
-                .filter(|(_, debt)| debt.next().is_some())
-                .count() as u128
-                * 512)
+            + state.pending_effects().count() as u128 * 512)
     }
 }
 
@@ -1357,10 +1353,7 @@ impl Budget {
             .attempts
             .iter()
             .filter(|(_, attempt)| obligation(&state.floor, attempt) == Obligation::Debt);
-        let effects = state
-            .effects()
-            .filter(|(_, debt)| debt.next().is_some())
-            .map(|entry| packed_size(&entry));
+        let effects = state.pending_effects().map(|entry| packed_size(&entry));
         let fixed = state.clear.as_ref().map_or(0, packed_size) + state.controls.size();
         held.clone().count() <= self.debt
             && held.map(size).chain(effects).sum::<usize>() + fixed <= self.debt_bytes
