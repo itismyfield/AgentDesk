@@ -478,7 +478,7 @@ pub(super) async fn stop_released_turn(
     let Some(token) = token else {
         return true;
     };
-    let target = StopTarget::for_token(provider, &token);
+    let target = StopTarget::for_token(&token);
     #[cfg(unix)]
     let hosted = {
         use super::super::super::turn_stop::{hosted_marked, stop_host::StopRefusal};

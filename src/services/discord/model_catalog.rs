@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
@@ -12,36 +11,24 @@ use crate::services::agy_acp::relay::launch::last_model_options;
 
 mod bounded_cache_file;
 mod claude;
-pub(in crate::services::discord) mod effort;
+pub mod effort;
+pub mod effort_capability;
+mod entry;
+pub mod launch;
+pub use entry::ModelCatalogEntry;
+use entry::is_safe_model_selector;
 
-pub(crate) const DISCORD_SELECT_OPTION_VALUE_LIMIT: usize = 100;
+pub const DISCORD_SELECT_OPTION_VALUE_LIMIT: usize = 100;
 
-pub(in crate::services::discord) const DEFAULT_PICKER_VALUE: &str = "__agentdesk_default__";
+pub const DEFAULT_PICKER_VALUE: &str = "__agentdesk_default__";
 
-pub(in crate::services::discord) fn is_default_picker_value(raw: &str) -> bool {
+pub fn is_default_picker_value(raw: &str) -> bool {
     raw == DEFAULT_PICKER_VALUE
 }
 
-pub(in crate::services::discord) const SOURCE_RUNTIME_OVERRIDE: &str = "runtime override";
-pub(in crate::services::discord) const SOURCE_ROLE_MAP: &str = "role-map";
-pub(in crate::services::discord) const SOURCE_PROVIDER_DEFAULT: &str = "provider default";
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ModelCatalogEntry {
-    pub value: Cow<'static, str>,
-    pub label: Cow<'static, str>,
-    pub description: Cow<'static, str>,
-}
-
-impl ModelCatalogEntry {
-    pub(super) fn owned(value: String, label: String, description: String) -> Self {
-        Self {
-            value: Cow::Owned(value),
-            label: Cow::Owned(label),
-            description: Cow::Owned(description),
-        }
-    }
-}
+pub const SOURCE_RUNTIME_OVERRIDE: &str = "runtime override";
+pub const SOURCE_ROLE_MAP: &str = "role-map";
+pub const SOURCE_PROVIDER_DEFAULT: &str = "provider default";
 
 static CODEX_MODEL_CATALOG_DYNAMIC: OnceLock<Mutex<FileBackedCatalogCache>> = OnceLock::new();
 
@@ -166,13 +153,11 @@ fn model_catalog_home_dir() -> Option<PathBuf> {
     dirs::home_dir()
 }
 
-pub(in crate::services::discord) fn provider_supports_model_override(
-    provider: &ProviderKind,
-) -> bool {
+pub fn provider_supports_model_override(provider: &ProviderKind) -> bool {
     provider.is_supported()
 }
 
-pub(in crate::services::discord) fn model_hint(provider: &ProviderKind) -> String {
+pub fn model_hint(provider: &ProviderKind) -> String {
     match provider {
         ProviderKind::Claude => "default + curated Claude models + custom model id".to_string(),
         ProviderKind::Codex => {
@@ -185,7 +170,7 @@ pub(in crate::services::discord) fn model_hint(provider: &ProviderKind) -> Strin
     }
 }
 
-pub(crate) fn known_models(provider: &ProviderKind) -> Vec<ModelCatalogEntry> {
+pub fn known_models(provider: &ProviderKind) -> Vec<ModelCatalogEntry> {
     match provider {
         ProviderKind::Claude => claude::resolved_models(),
         ProviderKind::Codex => build_codex_model_catalog(),
@@ -199,7 +184,7 @@ pub(crate) fn known_models(provider: &ProviderKind) -> Vec<ModelCatalogEntry> {
     }
 }
 
-pub(in crate::services::discord) fn record_current_claude_model_answer(
+pub fn record_current_claude_model_answer(
     models: &dashmap::DashMap<poise::serenity_prelude::ChannelId, String>,
     channel: poise::serenity_prelude::ChannelId,
     selector: &str,
@@ -211,8 +196,8 @@ pub(in crate::services::discord) fn record_current_claude_model_answer(
         claude::record_claude_model_observation(selector, answer);
     }
 }
-#[cfg(test)]
-pub(in crate::services::discord) use claude::with_test_claude_catalog_sources;
+#[cfg(any(test, feature = "test-support"))]
+pub use claude::with_test_claude_catalog_sources;
 
 fn model_aliases(provider: &ProviderKind) -> &'static [(&'static str, &'static str)] {
     match provider {
@@ -236,24 +221,11 @@ fn canonical_known_model(provider: &ProviderKind, raw: &str) -> Option<String> {
         .map(|(_, canonical)| (*canonical).to_string())
 }
 
-fn is_safe_model_selector(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    !trimmed.is_empty()
-        && trimmed.len() <= 64
-        && trimmed.is_ascii()
-        && trimmed
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']'))
-}
-
-pub(crate) fn is_valid_discord_select_option_value(raw: &str) -> bool {
+pub fn is_valid_discord_select_option_value(raw: &str) -> bool {
     !raw.is_empty() && raw.chars().count() <= DISCORD_SELECT_OPTION_VALUE_LIMIT
 }
 
-pub(in crate::services::discord) fn validate_model_input(
-    provider: &ProviderKind,
-    raw: &str,
-) -> Result<String, String> {
+pub fn validate_model_input(provider: &ProviderKind, raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("Model name cannot be empty.".to_string());

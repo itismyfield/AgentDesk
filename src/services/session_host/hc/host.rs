@@ -87,7 +87,11 @@ impl InteractiveSessionHost for HcHost {
             .map(|(name, value)| (*name, value.as_str()))
             .collect();
         labels.insert(OPERATION_LABEL, spec.idempotency_key);
-        labels.insert("adk_name", spec.host_name);
+        if spec.host_name.chars().any(char::is_control) {
+            labels.remove("where");
+        } else {
+            labels.insert("where", spec.host_name);
+        }
         let env: BTreeMap<_, _> = spec.env.iter().map(|(k, v)| (k, v)).collect();
         let params = json!({
             "argv": spec.argv, "cwd": spec.cwd, "env": env, "name": self.available_name(spec.host_name),
@@ -228,15 +232,6 @@ impl InteractiveSessionHost for HcHost {
             let cwd = record["foreground"]["cwd"].as_str();
             cwd.or(record["cwd"].as_str()).map(PathBuf::from)
         }))
-    }
-
-    fn sessions(&self) -> Result<Vec<String>, HostError> {
-        let reply = self.socket.call("terminal.list", json!({}), READ_WAIT)?;
-        let listed = reply["terminals"].as_array().and_then(|all| {
-            let live = all.iter().filter(|record| record["state"] == "live");
-            live.map(|record| Some(created(record)?.handle)).collect()
-        });
-        listed.ok_or_else(|| HostError::Protocol("terminal.list named no terminals".into()))
     }
 
     fn processes(

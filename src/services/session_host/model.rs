@@ -94,7 +94,6 @@ pub enum HostError {
     Transport(String),
     Timeout,
     Unsupported(HostKind, &'static str),
-    Remote { code: String, message: String },
     Protocol(String),
 }
 
@@ -319,12 +318,4 @@ pub enum TerminateOutcome {
     AlreadyGone,
     Refused(HostRefusal),
     Indeterminate(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostedRuntimeLocator {
-    pub execution_node: Option<String>,
-    pub host_kind: HostKind,
-    pub host_session_id: String,
-    pub pane: Option<String>,
 }

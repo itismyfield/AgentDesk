@@ -1,5 +1,8 @@
 use super::*;
 use crate::services::cluster::intake_worker_capabilities::GatewayCandidate;
+use crate::services::discord::restart_terminal_proof::{
+    TerminalProof, artifact_proof, file_nonce, persisted_proof, request_artifact_path,
+};
 use crate::services::discord::shared_state::gateway_lease_diagnostics::{Diagnostics, LeaseResult};
 use adk_failure_policy::{Failure, RetryBudget, resolve};
 use std::sync::LazyLock;
@@ -77,13 +80,8 @@ fn runtime_is_idle(shared: &SharedData) -> bool {
 }
 
 pub(super) fn restart_file_nonce(root: &std::path::Path, name: &str) -> Option<String> {
-    crate::cli::restart_terminal_proof::file_nonce(&root.join(name))
+    file_nonce(&root.join(name))
 }
-
-pub(super) use crate::cli::restart_terminal_proof::{
-    TerminalProof, artifact_proof as restart_artifact_proof, persisted_proof as terminal_proof,
-    request_artifact_path as restart_request_artifact_path,
-};
 
 pub(super) fn try_create_restart_marker(
     root: &std::path::Path,
@@ -91,7 +89,7 @@ pub(super) fn try_create_restart_marker(
     request: &str,
 ) -> std::io::Result<bool> {
     use std::io::Write;
-    let Some(identity) = restart_request_artifact_path(root, "restart_pending", nonce) else {
+    let Some(identity) = request_artifact_path(root, "restart_pending", nonce) else {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "restart-nonce-unsafe: refusing to build a marker pathname",
@@ -146,7 +144,7 @@ pub(super) fn publish_restart_terminal(
     body: &str,
     parent_dir_flushes: bool,
 ) -> std::io::Result<()> {
-    let Some(identity) = restart_request_artifact_path(root, "restart_persisted", nonce) else {
+    let Some(identity) = request_artifact_path(root, "restart_persisted", nonce) else {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "restart-nonce-unsafe: refusing to publish a terminal artifact",
@@ -187,7 +185,7 @@ pub(super) async fn wait_for_promotion_handoff(
     nonce: &str,
 ) -> PromotionHandoffOutcome {
     loop {
-        match terminal_proof(root, nonce) {
+        match persisted_proof(root, nonce) {
             TerminalProof::Proven => return PromotionHandoffOutcome::Committed,
             TerminalProof::LegacyIndexOnly => {
                 tracing::warn!(
@@ -198,7 +196,7 @@ pub(super) async fn wait_for_promotion_handoff(
             }
             TerminalProof::Absent => {}
         }
-        if restart_artifact_proof(root, "restart_cancelled", nonce) != TerminalProof::Absent {
+        if artifact_proof(root, "restart_cancelled", nonce) != TerminalProof::Absent {
             return PromotionHandoffOutcome::Cancelled;
         }
         match std::fs::read_to_string(root.join("restart_pending")) {

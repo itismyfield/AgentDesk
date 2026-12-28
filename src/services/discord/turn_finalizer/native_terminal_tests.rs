@@ -30,7 +30,13 @@ async fn stored_interrupt_barrier_replays(boot: bool) {
     let pool = db.connect_and_migrate().await;
     let mut shared = r3_boot(&root, &authority, &pool, 1);
     let mut run = b2b_context(81480481, 81480482);
-    run.session_key = Some("fixture-host:interrupt".into());
+    run.session_key = Some(
+        crate::services::discord::adk_session::build_namespaced_session_key(
+            &shared.token_hash,
+            &shared.provider,
+            run.tmux_session_name.as_deref().unwrap(),
+        ),
+    );
     let (f, id, mut owner) = effect_fixture_with_context(
         &shared,
         &root.join("runtime/interrupt.json"),
@@ -1138,7 +1144,7 @@ async fn codex_exit_mid_turn(status_written: bool, core: Option<&FakeCore>) {
     use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
     use crate::services::codex::hosted_turn::{CodexHostedTurn, launch_of_for_test};
     use crate::services::discord::{
-        commands::effort_restart::intent::hosted_resume,
+        queue_io::resume_intent::hosted_resume,
         turn_finalizer::{active_supply::canonical_host, native_prepare::fixtures::activate},
     };
     use serde_json::json;

@@ -5,9 +5,6 @@ use crate::domain::provider::ProviderKind;
 use crate::services::discord::health::is_e2e_cell;
 use crate::services::discord::text_reply;
 
-#[cfg(unix)]
-const NOT_READY: &str = "답변 방식을 바꾸는 기능은 아직 준비 중이에요. 지금 방식 그대로 써 주세요.";
-
 #[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
 pub(in crate::services::discord) enum TuiMode {
     #[name = "on"]
@@ -17,6 +14,9 @@ pub(in crate::services::discord) enum TuiMode {
     #[name = "on-new"]
     OnNew,
 }
+
+#[cfg(unix)]
+const NOT_READY: &str = "agy의 화면 모드는 아직 준비 중이에요. 지금 방식 그대로 써 주세요.";
 
 #[cfg(unix)]
 const STARTS_NEW: &str = "이 채널의 agy 대화는 예전 폴더에 있어서 화면 모드에서는 이어지지 않아요. 켜면 새 대화로 시작하고, 새 대화는 개인 agy 목록에도 보여요. 그래도 켜려면 `/tuimode on-new`를 골라 주세요. 지금 대화를 계속하려면 그대로 두면 돼요.";
@@ -43,13 +43,7 @@ pub(in crate::services::discord) async fn cmd_tuimode(
             TuiMode::Off => native::Mode::Stream,
         });
         let agy = data.provider == ProviderKind::Antigravity;
-        let guarded = match mode {
-            Some(TuiMode::Off) => !agy,
-            Some(TuiMode::On) => agy,
-            Some(TuiMode::OnNew) => true,
-            None => false,
-        };
-        if guarded && !is_e2e_cell(ctx.channel_id().get()) {
+        if agy && wanted == Some(native::Mode::Tui) && !is_e2e_cell(at.1.get()) {
             return say(NOT_READY.into()).await;
         }
         if agy && matches!(mode, Some(TuiMode::On)) && native::keeps_old(data, at.1).await {

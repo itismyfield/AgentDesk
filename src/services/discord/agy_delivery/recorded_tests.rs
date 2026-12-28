@@ -8,6 +8,7 @@ use crate::services::tui_o::ownership::OwnershipGate;
 use std::num::NonZeroU64;
 use uuid::Uuid;
 
+#[cfg(unix)]
 #[tokio::test]
 async fn inline_media_recorded_recovery_replays_one_foreground_input() {
     for mode in ["recover", "repeat", "output", "tool", "usage"] {
@@ -15,21 +16,25 @@ async fn inline_media_recorded_recovery_replays_one_foreground_input() {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn inline_media_recorded_trajectory_stop_replays_without_profile() {
     recorded_budget("trajectory").await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn inline_media_recorded_planner_progress_prevents_duplicate_delivery() {
     recorded_budget("reached").await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn inline_media_model_refusal_leaves_a_resumable_fresh_session() {
     recorded_budget("config").await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn first_turn_error_step_names_the_limit_and_its_kst_reset() {
     recorded_budget("quota").await;

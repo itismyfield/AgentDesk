@@ -3,7 +3,7 @@ import type { HealthResponse, OnboardingConnectionStatus } from "../../api/setti
 import { buildConnectionSignalRows, connectionItems, connectionStatusRows, describeDegradedReason } from "./SettingsConnectionsModel";
 
 const onboarding = {
-  completed: true, agent_count: 1, agents: [], draft_available: false, setup_mode: "rerun" as const,
+  completed: true, bot_restart_required: false, agent_count: 1, agents: [], draft_available: false, setup_mode: "rerun" as const,
   resume_state: "none" as const, completion_state: null, partial_apply: false, retry_recommended: false,
   rerun_policy: null, bot_tokens: { provider: null, provider2: null, command: null, notify: null },
   bot_providers: { provider: null, provider2: null },

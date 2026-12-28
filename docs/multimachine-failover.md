@@ -102,7 +102,7 @@ Both singletons are acquired through `try_acquire_pg_singleton_lock` in
   `7_801_002`.
 
 On the active host, look for the periodic job execution markers (e.g.
-`record_periodic_job_execution_pg(... "github_sync" ...)`) and the policy-tick
+`record_github_sync_execution_pg(...)`) and the policy-tick
 hook timing logs.
 
 ### SKIP LOCKED outbox drain — dual-drain is safe

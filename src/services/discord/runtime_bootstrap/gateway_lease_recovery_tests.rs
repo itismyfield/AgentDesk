@@ -2,9 +2,10 @@ use super::gateway_lease_recovery::{
     PROMOTION_HANDOFF_CAP, PromotionHandoffOutcome, STANDBY_PROMOTION, StandbyPromotionAttempt,
     StandbyPromotionState, attempt_clean_standby_promotion, follow_promotion_handoff_chain,
     gateway_lease_application_name_for, recover_cancelled_promotion, restart_file_nonce,
-    restart_request_artifact_path, standby_until_fenced, try_create_restart_marker,
+    standby_until_fenced, try_create_restart_marker,
 };
 use crate::services::discord::ProviderKind;
+use crate::services::discord::restart_terminal_proof::request_artifact_path;
 
 static PROMOTION_FLAG_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -354,7 +355,7 @@ fn nonce_charset_gate_refuses_smuggled_newlines_and_builds_no_path() {
         "n".repeat(129).as_str(),
     ] {
         assert!(
-            restart_request_artifact_path(root.path(), "restart_pending", unsafe_nonce).is_none(),
+            request_artifact_path(root.path(), "restart_pending", unsafe_nonce).is_none(),
             "gate must refuse {unsafe_nonce:?}"
         );
         let error = try_create_restart_marker(root.path(), unsafe_nonce, "nonce=x\n")
@@ -375,7 +376,7 @@ fn nonce_charset_gate_refuses_smuggled_newlines_and_builds_no_path() {
         "n".repeat(128).as_str(),
     ] {
         assert_eq!(
-            restart_request_artifact_path(root.path(), "restart_pending", safe_nonce),
+            request_artifact_path(root.path(), "restart_pending", safe_nonce),
             Some(root.path().join(format!("restart_pending.{safe_nonce}"))),
         );
     }

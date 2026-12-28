@@ -792,17 +792,26 @@ impl<B: BindingEvents> Sources<B> {
         &self,
         writer: &mut ChannelWriter<P, L, A>,
     ) {
+        use crate::services::session_host::terminal_choice::stream_closed;
         let store = writer.store();
-        let count = self
-            .rotation
-            .links
-            .values()
-            .filter(|link| {
-                (matches!(link.boundary, Boundary::Pending { .. })
-                    || self.retired_lineage_pending(store, &source_key(&link.source)))
-                    && self.resume_selected(&link.source)
-            })
-            .count();
+        let pending = self.rotation.links.iter().filter(|(key, link)| {
+            let source = &link.source;
+            if !self.resume_selected(source) {
+                return false;
+            }
+            if !matches!(link.boundary, Boundary::Pending { .. }) {
+                return self.retired_lineage_pending(store, key);
+            }
+            let next = self.rotation.successors.get(*key);
+            !(self.retention_caught_up()
+                && self.current.historical(source)
+                && next.is_some_and(|n| n.proof.is_some())
+                && store.retired_output_settled(source, self.provider, |r| {
+                    let (name, path) = (&source.session_id, &source.path);
+                    stream_closed(self.channel, name, path, (r.start, r.end))
+                }))
+        });
+        let count = pending.count();
         writer.reconcile_boundary_pending(count);
     }
 }

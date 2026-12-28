@@ -1,4 +1,5 @@
 use super::catch_up::tenure_gate::boot_catch_up;
+use super::startup_doctor::StartupDoctorEffects;
 use super::{health, *};
 use crate::services::cluster::node_registry::GatewayWaiterGuard;
 
@@ -120,13 +121,6 @@ mod framework_setup {
             provider: provider_for_setup,
         })
     }
-}
-
-#[async_trait::async_trait]
-trait StartupDoctorEffects: Send + Sync + 'static {
-    async fn record_skip(&self);
-    async fn run_now(&self);
-    async fn upgrade_skip(&self);
 }
 
 pub(crate) struct ReconcileBarrier {

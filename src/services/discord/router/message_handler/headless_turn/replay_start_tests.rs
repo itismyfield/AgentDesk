@@ -79,7 +79,7 @@ impl Host {
             cluster_instance_id: None,
         };
         let router = axum::Router::new();
-        let router = if provider == ProviderKind::Antigravity {
+        let router = if matches!(provider, ProviderKind::Antigravity | ProviderKind::Claude) {
             router.route(
                 "/api/dispatched-sessions/claude-session-id",
                 axum::routing::get(
@@ -125,7 +125,6 @@ impl Host {
             inner.provider = provider.clone();
             inner.settings.get_mut().provider = provider.clone();
             inner.api_port = port;
-            inner.token_hash = crate::utils::discord::discord_token_hash("test-token");
             inner.health_registry = (&registry).into();
         }
         shared
@@ -458,4 +457,145 @@ async fn i10742_turn_start_names_a_cached_channel_or_thread_while_discord_blocks
     }
     assert!(start(1074203).await.is_err());
     server.abort();
+}
+
+#[test]
+fn moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg() {
+    if !child(concat!(
+        module_path!(),
+        "::moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg"
+    )) {
+        return;
+    }
+    intake_replay_rt().block_on(async {
+        use crate::db::dispatched_sessions::load_provider_session_ids_pg;
+        use crate::services::discord::{adk_session, internal_api};
+        let channel = ChannelId::new(9_307_005);
+        let provider = ProviderKind::Claude;
+        let host = Host::with_provider(&[channel], provider.clone()).await;
+        let shared = &host.shared;
+        let hash = &shared.token_hash;
+        let name = Host::channel_name(&provider, channel);
+        let logical = provider.build_tmux_session_name(&name);
+        let old = format!("claude/{hash}/previous:{logical}");
+        let new = build_namespaced_session_key(hash, &provider, &logical);
+        let saved = uuid::Uuid::new_v4().to_string();
+        let hook = |key: &str, status: &str| {
+            serde_json::from_value::<crate::services::dispatched_sessions::HookSessionBody>(
+                serde_json::json!({
+                    "session_key": key, "provider": "claude", "channel_id": channel.to_string(),
+                    "identity_kind": "discord_channel", "discord_token_hash": hash,
+                    "status": status, "claude_session_id": saved
+                }),
+            )
+            .unwrap()
+        };
+        let mut incomplete = hook(&old, "turn_active");
+        incomplete.identity_kind = None;
+        incomplete.discord_token_hash = None;
+        assert!(internal_api::hook_session(incomplete).await.is_err());
+        adk_session::record_turn_start_origin(
+            shared,
+            Some(&old),
+            &provider,
+            channel,
+            Some("previous"),
+        )
+        .await;
+        let selector = async |key: &str| {
+            load_provider_session_ids_pg(&host.pool, key, Some("claude"))
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        let before = selector(&old).await;
+        assert_eq!(before.discord_token_hash.as_ref(), Some(hash));
+        internal_api::hook_session(hook(&old, "disconnected"))
+            .await
+            .unwrap();
+        let http = shared.http.cached_serenity_ctx.get().unwrap().http.clone();
+        let mut session = Selection::settle(
+            (&http, shared, &provider),
+            (channel, None),
+            None,
+            (None, false, host._workspace.path().display().to_string()),
+            "restart",
+            None,
+        )
+        .await;
+        let guard = shared
+            .session_transition_locks
+            .acquire(channel)
+            .await
+            .unwrap();
+        session
+            .resume((shared, &provider, channel), &guard, None)
+            .await
+            .unwrap();
+        drop(guard);
+        assert_eq!(session.key.as_deref(), Some(new.as_str()));
+        assert_eq!(session.session_id.as_deref(), Some(saved.as_str()));
+        adk_session::TurnStatus {
+            token_hash: &shared.token_hash,
+            channel_id: channel,
+            session_key: session.key.as_deref(),
+            name: Some(&name),
+            model: None,
+            provider: &provider,
+            session_info: Some("resume"),
+            tokens: None,
+            cwd: Some(&session.path),
+            status: "working",
+            thread_channel_id: None,
+            agent_id: None,
+            marker: adk_session::TurnMarker::Status,
+        }
+        .post()
+        .await;
+        adk_session::record_turn_start_origin(
+            shared,
+            session.key.as_deref(),
+            &provider,
+            channel,
+            Some("current"),
+        )
+        .await;
+        let resumed = selector(&new).await;
+        assert_eq!(resumed.id, before.id);
+        assert_eq!(
+            resumed.claude_session_id.as_deref(),
+            Some(saved.as_str())
+        );
+        assert!(
+            internal_api::hook_session_terminal(hook(&old, "idle"), "previous")
+                .await
+                .is_err()
+        );
+        let unknown = format!("claude/{hash}/unregistered:{logical}");
+        assert!(internal_api::hook_session_terminal(hook(&unknown, "idle"), "current")
+            .await.is_err());
+        let rows = async || {
+            let sql =
+                "SELECT session_key, status, active_turn_nonce FROM sessions WHERE channel_id = $1";
+            sqlx::query_as::<_, (String, String, String)>(sql)
+                .bind(channel.to_string())
+                .fetch_all(&host.pool)
+                .await
+                .unwrap()
+        };
+        assert_eq!(
+            rows().await,
+            [(new.clone(), "turn_active".into(), "current".into())]
+        );
+        use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion;
+        let mut turn = ExecutionContext::new(provider, channel.get(), 7, 8, "resume".into());
+        turn.session_key = session.key;
+        turn.turn_nonce = Some("current".into());
+        native_completion::post_terminal_idle(shared, &turn, Default::default()).await;
+        assert_eq!(
+            rows().await,
+            [(new.clone(), "idle".into(), "current".into())]
+        );
+        host.close().await;
+    });
 }
