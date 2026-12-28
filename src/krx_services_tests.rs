@@ -155,7 +155,7 @@ fn recorded_relay_enters_from_test_instance_hosted_home() {
     match std::env::var(ROLE).as_deref() {
         Ok("cli") => {
             assert!(
-                crate::run_from_args()
+                crate::run_with_args(|| ["agentdesk".into()].into_iter())
                     .unwrap_err()
                     .to_string()
                     .contains("test instance host declaration rejected")
