@@ -269,6 +269,10 @@ mod deadline_tests;
 #[path = "supervisor_injected_tests.rs"]
 mod injected_tests;
 
+#[cfg(all(test, unix))]
+#[path = "supervisor_compact_tests.rs"]
+mod compact_tests;
+
 pub fn seed_presence_for_tests(channel: u64, busy: bool) {
     let mut presence = Presence::default();
     if busy {

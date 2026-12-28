@@ -4,11 +4,9 @@ use std::process::Command;
 mod process_tests;
 
 #[test]
-fn guard_keeps_approval_debug_and_children_in_tmp_and_restores_fallback_after_drop() {
-    use super::session_hosts::approval_store::{ApprovalStore, FileApprovalStore};
-
+fn guard_keeps_admission_and_children_in_tmp_and_restores_fallback_after_drop() {
     const CELL: &str = "ADK_GUARDED_RUNTIME_ROOT_PROBE";
-    const TEST: &str = "config::runtime_root_tests::guard_keeps_approval_debug_and_children_in_tmp_and_restores_fallback_after_drop";
+    const TEST: &str = "config::runtime_root_tests::guard_keeps_admission_and_children_in_tmp_and_restores_fallback_after_drop";
     match std::env::var(CELL).as_deref() {
         Ok("inherited") => {
             assert_eq!(
@@ -24,35 +22,11 @@ fn guard_keeps_approval_debug_and_children_in_tmp_and_restores_fallback_after_dr
                 let _root = super::TestRuntimeRootGuard::new();
                 let root = super::runtime_root().unwrap();
                 assert_ne!(root, fallback);
-                let config: super::Config = serde_json::from_value(serde_json::json!({
-                    "server": {}, "cluster": {"instance_id": "test-node"},
-                    "agents": [{"id": "fixture", "name": "fixture", "channels": {
-                        "claude": {"id": "41", "runtime": "tui"}
-                    }}], "session_hosts": {"herdr_core": {
-                        "endpoints": {"isolated": {"execution_node": "other-node", "socket_path": root.join("hc.sock")}},
-                        "channels": {"41": "isolated"}
-                    }}
-                })).unwrap();
-                let hosts = super::session_hosts::BootSessionHosts::from_config(&config).unwrap();
-                let store = FileApprovalStore::runtime(
-                    crate::services::discord::runtime_store::atomic_write,
-                );
-                assert_eq!(
-                    store.0.as_ref().unwrap(),
-                    &root.join("runtime/session_hosts_approval")
-                );
-                if crate::services::discord::runtime_store::PARENT_DIR_FSYNC_FLUSHES {
-                    store.save(&hosts).unwrap();
-                    let snapshot: serde_json::Value = serde_json::from_slice(
-                        &std::fs::read(root.join("runtime/session_hosts_approval/current.json"))
-                            .unwrap(),
-                    )
-                    .unwrap();
-                    assert_eq!(
-                        snapshot["projection"]["hosts"]["herdr_core"]["endpoints"]["isolated"]["socket_path"],
-                        root.join("hc.sock").to_str().unwrap()
-                    );
-                }
+                let stop = crate::services::hosted_admission::stop_file_path().unwrap();
+                assert!(stop.starts_with(&root));
+                std::fs::create_dir_all(stop.parent().unwrap()).unwrap();
+                std::fs::write(&stop, []).unwrap();
+                assert!(stop.is_file());
                 let output = Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", TEST, "--nocapture"])
                     .env(CELL, "inherited")

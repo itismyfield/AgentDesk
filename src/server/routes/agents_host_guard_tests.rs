@@ -319,3 +319,37 @@ async fn concurrent_channel_and_thread_turns_both_listed_pg() {
         .collect();
     assert_eq!(listed, [(MAIN, "-"), (THREAD, THREAD_ID)], "{status}");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn diagnosis_finds_an_agy_channel_bound_only_by_provider_channels_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (pg_db, pool) = postgres().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc, provider_channels)
+         VALUES ('two-ai', 'two-ai', 'claude', '9307101', '9307101', $1)",
+    )
+    .bind(serde_json::json!({"claude": "9307101", "antigravity": "9307102"}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO sessions (session_key, agent_id, provider, status, channel_id, last_heartbeat)
+         VALUES ('two-ai-claude', 'two-ai', 'claude', 'idle', '9307101', NOW()),
+                ('two-ai-agy', 'two-ai', 'antigravity', 'idle', '9307102', NOW())",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let state = pg_route_state(pool.clone(), None);
+    let mut found = Vec::new();
+    for channel in ["9307101", "9307102"] {
+        let answer = super::agent_diag(State(state.clone()), Path(channel.into())).await;
+        found.push(answer.map_or_else(
+            |error| error.status().to_string(),
+            |(_, Json(body))| body["session_key"].as_str().unwrap().to_string(),
+        ));
+    }
+    pool.close().await;
+    pg_db.drop().await;
+    assert_eq!(found, ["two-ai-claude", "two-ai-agy"]);
+}
