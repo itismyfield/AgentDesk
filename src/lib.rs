@@ -182,7 +182,20 @@ fn parse_args() -> cli::args::ParseOutcome {
 
 pub fn run_from_args() -> Result<()> {
     adk_runtime::services::discord_http::validate_discord_api_base_override();
-    config::test_instance::initialize().map_err(anyhow::Error::msg)?;
+    config::test_instance::initialize_with_cli(|| {
+        #[cfg(test)]
+        return TEST_PARSE_OUTCOME
+            .with_borrow(|parsed| matches!(parsed, Some(cli::args::ParseOutcome::Command { .. })));
+        #[cfg(not(test))]
+        !matches!(
+            std::env::args()
+                .skip(1)
+                .find(|arg| arg != "--json" && arg != "--")
+                .as_deref(),
+            None | Some("dcserver" | "cluster" | "restart-dcserver" | "dev-instance")
+        )
+    })
+    .map_err(anyhow::Error::msg)?;
     services::process_boot::initialize();
     services::discord::outbound::install_engine_ports();
     if let Some(worker_result) =
