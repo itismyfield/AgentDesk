@@ -1,8 +1,10 @@
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 
+use super::id_bridge::message_id;
+use crate::domain::ids::{ChannelId, MessageId};
 use dashmap::DashMap;
-use poise::serenity_prelude::{ButtonStyle, ChannelId, CreateButton, Http, MessageId};
+use poise::serenity_prelude::{ButtonStyle, CreateButton, Http};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -62,7 +64,7 @@ pub fn refused(
             && state.card == Some(choice)
         {
             match sent {
-                Ok(message) => state.posted = Some((http, message.id)),
+                Ok(message) => state.posted = Some((http, message_id(message.id))),
                 Err(error) => {
                     tracing::warn!(channel, %error, "safety refusal card not posted");
                     state.card = None;
@@ -71,7 +73,7 @@ pub fn refused(
             return;
         }
         if let Ok(message) = sent {
-            retire(&http, channel, message.id).await;
+            retire(&http, channel, message_id(message.id)).await;
         }
     }))
 }

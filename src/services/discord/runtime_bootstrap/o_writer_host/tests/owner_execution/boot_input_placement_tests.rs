@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::ids::ChannelId;
 use crate::services::discord::queue_io::{
     self, cancel_backstop_test_support as wakes, input_owner::drive,
 };
@@ -6,7 +7,7 @@ use crate::services::tui_o::cutover::intake_route;
 
 const CAP: Duration = Duration::from_secs(5);
 
-struct WakeScope(serenity::ChannelId, Option<Arc<dyn Fn() + Send + Sync>>);
+struct WakeScope(ChannelId, Option<Arc<dyn Fn() + Send + Sync>>);
 impl Drop for WakeScope {
     fn drop(&mut self) {
         drop(wakes::set_owner_wake_for_tests(self.0, self.1.take()));
@@ -44,7 +45,7 @@ async fn placement_case(late: bool) {
     };
     scenario(test, channel, "mac-a", move |f| {
         Box::pin(async move {
-            let channel = serenity::ChannelId::new(f.channel);
+            let channel = ChannelId::new(f.channel);
             let done = wakes::KickoffCompletion::install(channel);
             f.release.add_permits(1);
             done.requests_processed(1, CAP).await;

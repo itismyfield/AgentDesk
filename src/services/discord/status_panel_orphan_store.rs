@@ -9,6 +9,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 mod usage_summary;
 pub use usage_summary::render_subagent_usage;
 
+use crate::domain::ids::{ChannelId, MessageId};
 use poise::serenity_prelude as serenity;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -293,7 +294,7 @@ struct Recovery {
     cursor: Cursor,
     last: Option<Projection>,
     cleared: bool,
-    origin: Option<serenity::ChannelId>,
+    origin: Option<ChannelId>,
 }
 
 enum LookupFailure {
@@ -311,7 +312,7 @@ pub struct RecordedCard {
     key: RecoveryKey,
     source: Option<SubagentSource>,
     recovery: SharedRecovery,
-    observed: Option<serenity::ChannelId>,
+    observed: Option<ChannelId>,
 }
 
 impl RecordedCard {
@@ -319,7 +320,7 @@ impl RecordedCard {
         token: &str,
         channel: u64,
         entry: StatusPanelOrphanEntry,
-        observed: Option<serenity::ChannelId>,
+        observed: Option<ChannelId>,
     ) -> Self {
         let key = (token.to_owned(), channel, entry.id);
         let recovery = RECOVERING.entry(key.clone()).or_default().clone();
@@ -335,9 +336,9 @@ impl RecordedCard {
         &self,
         http: &serenity::Http,
         bot: Option<serenity::UserId>,
-    ) -> Result<(Value, serenity::ChannelId), LookupFailure> {
-        let channel = serenity::ChannelId::new(self.key.1);
-        let id = serenity::MessageId::new(self.key.2);
+    ) -> Result<(Value, ChannelId), LookupFailure> {
+        let channel = ChannelId::new(self.key.1);
+        let id = MessageId::new(self.key.2);
         let raw = super::http::channel_message_value(http, channel, id)
             .await
             .map_err(|e| {
@@ -487,8 +488,8 @@ pub fn for_observation(
 
 async fn edit_projection(
     http: &Arc<serenity::Http>,
-    channel: serenity::ChannelId,
-    id: serenity::MessageId,
+    channel: ChannelId,
+    id: MessageId,
     raw: &Value,
     projection: Projection,
 ) -> Option<bool> {
@@ -591,10 +592,7 @@ pub async fn drain(
         if channel_id == 0 || entry.id == 0 {
             continue;
         }
-        if serenity::MessageId::new(entry.id)
-            .created_at()
-            .timestamp_millis()
-            < boot
+        if MessageId::new(entry.id).created_at().timestamp_millis() < boot
             && RecordedCard::open(token_hash, channel_id, entry, None)
                 .update(http, bot)
                 .await

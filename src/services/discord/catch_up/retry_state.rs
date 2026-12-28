@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use super::super::SharedData;
 use super::super::recovery_known_ids::RecoveryKnownIdArm;
@@ -425,7 +425,9 @@ pub(super) async fn record_exhausted_hold_expiry<A: super::api::CatchUpDiscordAp
     let claimed = || {
         shared
             .catch_up_retry_pending
-            .get(&message.channel_id)
+            .get(&crate::services::discord::id_bridge::channel_id(
+                message.channel_id,
+            ))
             .is_some_and(|entry| *entry == prior && entry.deferred_rearms == HOLD_IDLE)
     };
     if !claimed() {

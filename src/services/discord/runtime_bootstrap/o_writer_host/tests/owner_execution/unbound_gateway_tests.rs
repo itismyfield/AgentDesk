@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::provider_hosting::{self, ProviderSessionDriver};
 
 fn config(channel: u64, bound: bool) -> crate::config::Config {
@@ -53,7 +54,7 @@ async fn unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once
                 .with_max_level(tracing::Level::INFO).with_ansi(false).finish();
             let _trace = tracing::subscriber::set_default(subscriber);
             prepare_gateway(f).await;
-            f.shared.core.lock().await.sessions.get_mut(&serenity::ChannelId::new(f.channel))
+            f.shared.core.lock().await.sessions.get_mut(&ChannelId::new(f.channel))
                 .unwrap().restore_provider_session(Some("restored-direct-session".into()));
             f.release.add_permits(1);
             for handle in f.handles.drain(..) {
@@ -69,7 +70,7 @@ async fn unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once
             assert!(snapshot.kind(f.channel).is_none());
             assert_eq!(provider_hosting::resolve_provider_session_selection_with_channel(
                 &ProviderKind::Claude, true, Some(f.channel)).driver, ProviderSessionDriver::LegacyPrompt);
-            let channel = serenity::ChannelId::new(f.channel);
+            let channel = ChannelId::new(f.channel);
             let event = gateway_message(f);
             async {
                 assert_eq!(crate::services::discord::queue_io::input_owner::ingress::adopt(
@@ -78,7 +79,7 @@ async fn unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once
                 let checkpoint = crate::services::discord::runtime_store::last_message_root().unwrap()
                     .join("claude").join(format!("{}.txt", f.channel));
                 crate::services::discord::advance_last_message_checkpoint(
-                    &f.shared, &ProviderKind::Claude, channel, serenity::MessageId::new(f.message - 1));
+                    &f.shared, &ProviderKind::Claude, channel, MessageId::new(f.message - 1));
                 let saved = std::fs::read(&checkpoint).unwrap();
                 for _ in 0..2 {
                     deliver_gateway(f, &event).await;

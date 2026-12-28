@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

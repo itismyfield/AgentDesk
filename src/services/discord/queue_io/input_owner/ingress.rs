@@ -314,11 +314,10 @@ async fn held_once(
     if claimed != Ok(true) {
         return false;
     }
-    use crate::domain::outbound::ids::reply_target;
     use crate::domain::outbound::intent::direct_intent;
     let message = MessageId::new(original.item.message_id);
     let mut notice = direct_intent(channel, &hold.notice(), true);
-    notice.reference = Some(reply_target(channel, message));
+    notice.reference = Some((channel, message));
     shared.deliver(notice).await.is_ok()
 }
 

@@ -210,7 +210,7 @@ pub fn run_from_args() -> Result<()> {
     }
     #[cfg(windows)]
     {
-        use adk_discord::services::discord::shared_state::{WINDOWS_RELAY, WindowsRelay};
+        use adk_discord::services::discord::outbound::ports::{WINDOWS_RELAY, WindowsRelay};
         WINDOWS_RELAY.get_or_init(|| WindowsRelay {
             ready: |provider| Box::pin(cli::direct::relay_ready(provider)),
             idle: |runtime, channels, actor| {

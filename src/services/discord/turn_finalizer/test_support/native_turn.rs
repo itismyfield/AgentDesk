@@ -1,5 +1,6 @@
 use crate::config::TestRuntimeRootGuard;
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::discord::SharedData;
 use crate::services::discord::turn_finalizer::TurnKey;
 use crate::services::discord::turn_finalizer::active_supply::port;
@@ -26,7 +27,6 @@ use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, Disposition as ResultKind,
 };
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
-use poise::serenity_prelude::{ChannelId, MessageId};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::fs;
@@ -76,8 +76,8 @@ pub async fn b2b_active(f: &Fixture, shared: &Arc<SharedData>) -> (TurnKey, Arc<
         .mailbox(key.channel_id)
         .restore_active_turn(
             actor.clone(),
-            serenity::model::id::UserId::new(7),
-            serenity::model::id::MessageId::new(key.user_msg_id),
+            crate::domain::ids::UserId::new(7),
+            crate::domain::ids::MessageId::new(key.user_msg_id),
         )
         .await;
     shared

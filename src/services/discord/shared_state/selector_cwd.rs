@@ -1,5 +1,5 @@
+use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
-use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 
 #[derive(Default)]

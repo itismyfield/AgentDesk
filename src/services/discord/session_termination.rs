@@ -1459,7 +1459,7 @@ pub mod test_queue {
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_turn {
     use super::{Arc, CancelToken, ChannelId, ProviderKind, SharedData};
-    use serenity::model::id::{MessageId, UserId};
+    use crate::domain::ids::{MessageId, UserId};
     use std::sync::atomic::Ordering;
 
     pub async fn start(

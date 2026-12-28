@@ -2410,7 +2410,7 @@ mod role_map_retirement_tests {
             assert_eq!(reloaded.secretary_scope(912, None), None);
             assert_eq!(std::fs::read_to_string(&role_prompt).ok(), after);
             let binding = crate::services::channel_roles::direct_role_binding(
-                poise::serenity_prelude::ChannelId::new(237),
+                crate::domain::ids::ChannelId::new(237),
                 Some("help"),
             );
             assert_eq!(Path::new(&binding.unwrap().prompt_file), role_prompt);

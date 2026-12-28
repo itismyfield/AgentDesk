@@ -1,5 +1,6 @@
 use super::super::formatting::send_long_message_ctx;
 use super::super::{Context, Error};
+use crate::services::discord::id_bridge;
 
 mod reports;
 mod session_details;
@@ -19,8 +20,12 @@ pub(in crate::services::discord) async fn cmd_health(ctx: Context<'_>) -> Result
 
 pub(super) async fn run_health(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;
-    let text =
-        build_health_report(&ctx.data().shared, &ctx.data().provider, ctx.channel_id()).await;
+    let text = build_health_report(
+        &ctx.data().shared,
+        &ctx.data().provider,
+        id_bridge::channel_id(ctx.channel_id()),
+    )
+    .await;
     send_long_message_ctx(ctx, &text).await
 }
 
@@ -46,8 +51,12 @@ pub(in crate::services::discord) async fn cmd_status(
 
 pub(super) async fn run_status(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;
-    let text =
-        build_status_report(&ctx.data().shared, &ctx.data().provider, ctx.channel_id()).await;
+    let text = build_status_report(
+        &ctx.data().shared,
+        &ctx.data().provider,
+        id_bridge::channel_id(ctx.channel_id()),
+    )
+    .await;
     send_long_message_ctx(ctx, &text).await
 }
 
@@ -63,7 +72,7 @@ pub(in crate::services::discord) async fn cmd_queue(
     let text = build_queue_report(
         &ctx.data().shared,
         &ctx.data().provider,
-        ctx.channel_id(),
+        id_bridge::channel_id(ctx.channel_id()),
         show_all,
     )
     .await;

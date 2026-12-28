@@ -1,3 +1,4 @@
+use crate::domain::ids::ChannelId;
 use poise::serenity_prelude as serenity;
 
 use super::{IntakeAdmission, LocalAdmissionPermit};
@@ -38,7 +39,7 @@ pub(in crate::services::discord) async fn prepare_catch_up_uploads(
 
 async fn record_upload_history(
     shared: &std::sync::Arc<crate::services::discord::SharedData>,
-    channel_id: serenity::ChannelId,
+    channel_id: ChannelId,
     upload_records: &[crate::services::cluster::attachment_transfer::uploads::Upload],
 ) {
     if upload_records.is_empty() {
@@ -58,8 +59,8 @@ async fn record_upload_history(
 pub(in crate::services::discord::router) async fn prepare_admitted_live_attachments(
     deps: &super::super::message_handler::IntakeDeps<'_>,
     local_permit: &LocalAdmissionPermit,
-    channel_id: serenity::ChannelId,
-    effective_channel_id: serenity::ChannelId,
+    channel_id: ChannelId,
+    effective_channel_id: ChannelId,
     attachments: &[super::super::message_handler::AttachmentDescriptor],
 ) -> Result<
     crate::services::cluster::attachment_transfer::uploads::PendingUploads,
@@ -95,8 +96,8 @@ pub(in crate::services::discord::router) async fn prepare_admitted_live_attachme
 pub(in crate::services::discord::router) async fn restore_thread_session(
     deps: &super::super::message_handler::IntakeDeps<'_>,
     ctx: &serenity::Context,
-    channel_id: serenity::ChannelId,
-    effective_channel_id: serenity::ChannelId,
+    channel_id: ChannelId,
+    effective_channel_id: ChannelId,
 ) {
     auto_restore_session(deps.shared, channel_id, ctx).await;
     if effective_channel_id != channel_id {

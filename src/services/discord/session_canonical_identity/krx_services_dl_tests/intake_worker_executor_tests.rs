@@ -1,3 +1,4 @@
+use crate::domain::ids::ChannelId;
 use crate::services::cluster::intake_turn::IntakeRequest;
 use crate::services::cluster::intake_worker::test_executor;
 
@@ -10,7 +11,7 @@ pub(crate) const PORT: crate::services::cluster::intake_worker::IntakeTurnPort<
 
 fn boxed_resolve<'a>(
     claimant: &'a crate::services::discord::SharedData,
-    channel_id: poise::serenity_prelude::ChannelId,
+    channel_id: ChannelId,
 ) -> crate::services::cluster::intake_worker::ResolveRuntimeFuture<
     'a,
     crate::services::discord::SharedData,

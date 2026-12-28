@@ -1,12 +1,14 @@
 use super::super::super::{Context, Error, check_auth};
 use super::super::autocomplete;
+use crate::domain::ids::MessageId;
+use crate::services::discord::id_bridge;
 use crate::services::discord::queue_io::waiting_inputs::list_waiting_inputs;
 use crate::services::discord::queue_io::{
     CancelAllReport, CancelledInput, mailbox_cancel_all_waiting,
     mailbox_cancel_queued_primary_message,
 };
 use crate::services::discord::text_reply;
-use poise::serenity_prelude::{CreateAutocompleteResponse, MessageId, UserId};
+use poise::serenity_prelude::{CreateAutocompleteResponse, UserId};
 
 pub(in crate::services::discord::commands) fn parse_queued_message_id(
     raw: &str,
@@ -29,7 +31,7 @@ pub(in crate::services::discord) async fn cmd_cancel_queued(
     message_id: Option<String>,
 ) -> Result<(), Error> {
     if !check_auth(
-        ctx.author().id,
+        id_bridge::user_id(ctx.author().id),
         &ctx.author().name,
         &ctx.data().shared,
         &ctx.data().token,
@@ -40,9 +42,12 @@ pub(in crate::services::discord) async fn cmd_cancel_queued(
     }
     ctx.defer().await?;
     let Some(raw) = message_id else {
-        let report =
-            mailbox_cancel_all_waiting(&ctx.data().shared, &ctx.data().provider, ctx.channel_id())
-                .await;
+        let report = mailbox_cancel_all_waiting(
+            &ctx.data().shared,
+            &ctx.data().provider,
+            id_bridge::channel_id(ctx.channel_id()),
+        )
+        .await;
         return crate::services::discord::formatting::send_long_message_ctx(
             ctx,
             &clear_reply(&report),
@@ -56,7 +61,7 @@ pub(in crate::services::discord) async fn cmd_cancel_queued(
     let result = mailbox_cancel_queued_primary_message(
         &ctx.data().shared,
         &ctx.data().provider,
-        ctx.channel_id(),
+        id_bridge::channel_id(ctx.channel_id()),
         message_id,
     )
     .await;
@@ -97,7 +102,11 @@ pub(super) async fn autocomplete_cancel_queued(
         return CreateAutocompleteResponse::new();
     }
     autocomplete::complete(ctx, partial, async {
-        let Some(mailbox) = ctx.data().shared.mailbox_peek(ctx.channel_id()) else {
+        let Some(mailbox) = ctx
+            .data()
+            .shared
+            .mailbox_peek(id_bridge::channel_id(ctx.channel_id()))
+        else {
             return Vec::new();
         };
         let inputs = match list_waiting_inputs(&mailbox).await {
@@ -139,7 +148,7 @@ fn label(
     let at = at
         .and_then(|at| i64::try_from(at).ok())
         .and_then(chrono::DateTime::from_timestamp_millis)
-        .unwrap_or_else(|| MessageId::new(id).created_at().to_utc());
+        .unwrap_or_else(|| MessageId::new(id).created_at());
     let time = at
         .with_timezone(&chrono_tz::Asia::Seoul)
         .format("%m-%d %H:%M");

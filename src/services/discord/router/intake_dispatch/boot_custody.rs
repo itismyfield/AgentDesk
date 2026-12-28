@@ -23,7 +23,7 @@ mod retry {
     use crate::domain::ids::{ChannelId, MessageId};
     use crate::domain::outbound::intent::direct_intent;
     use crate::domain::outbound::result::delivery_message_id;
-    use crate::domain::outbound::{DeliveryResult, OutboundMessageId, OutboundOperationKey};
+    use crate::domain::outbound::{DeliveryResult, OutboundOperationKey};
     use crate::services::discord::mailbox_ops::mailbox_custody_pending as still_pending;
     use crate::services::discord::runtime_store::{self, AtomicWriteContext, record_lock};
     use crate::services::turn_orchestrator::pending_queue_file_path;
@@ -512,9 +512,7 @@ mod retry {
         };
         if let Some(id) = posted {
             let outbound = shared.outbound().map_err(|error| (error, false))?;
-            let delete = OutboundOperationKey::Delete {
-                message_id: OutboundMessageId::new(id.get()),
-            };
+            let delete = OutboundOperationKey::Delete { message_id: id };
             let intent = direct_intent(channel, "", false).with_operation(delete);
             match tokio::time::timeout(DISCORD_TIMEOUT, outbound.deliver(intent)).await {
                 Err(_) => return Err(("custody notice delete timed out".into(), false)),

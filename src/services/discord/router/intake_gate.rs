@@ -54,7 +54,7 @@ async fn report_queue_save_failure(
 
 async fn append_pending_uploads(
     shared: &std::sync::Arc<SharedData>,
-    channel_id: serenity::ChannelId,
+    channel_id: ChannelId,
     upload_records: &[crate::services::cluster::attachment_transfer::uploads::Upload],
 ) -> bool {
     if upload_records.is_empty() {
@@ -79,8 +79,8 @@ fn session_has_usable_path(session: Option<&DiscordSession>) -> bool {
 
 async fn has_direct_runtime_session(
     data: &Data,
-    channel_id: serenity::ChannelId,
-    effective_channel_id: serenity::ChannelId,
+    channel_id: ChannelId,
+    effective_channel_id: ChannelId,
 ) -> bool {
     let core = data.shared.core.lock().await;
     session_has_usable_path(core.sessions.get(&channel_id))
@@ -91,8 +91,8 @@ async fn has_direct_runtime_session(
 async fn can_route_unbound_direct_session(
     data: &Data,
     ctx: &serenity::Context,
-    channel_id: serenity::ChannelId,
-    effective_channel_id: serenity::ChannelId,
+    channel_id: ChannelId,
+    effective_channel_id: ChannelId,
 ) -> bool {
     if has_direct_runtime_session(data, channel_id, effective_channel_id).await {
         return true;
@@ -130,7 +130,7 @@ pub(in crate::services::discord) async fn handle_event(
     match event {
         serenity::FullEvent::InteractionCreate { interaction } => scope_intake_reads(false, async {
             if let Some(modal)=interaction.as_modal_submit().filter(|m|m.guild_id.is_some()){
-                if !component_events::interaction_allowed(ctx, data, modal.channel_id, modal.channel.as_ref()).await {
+                if !component_events::interaction_allowed(ctx, data, id_bridge::channel_id(modal.channel_id), modal.channel.as_ref()).await {
                     return Ok(());
                 }
                 return super::super::chat_cards::modal_submit(ctx,modal,data).await;
@@ -144,7 +144,7 @@ pub(in crate::services::discord) async fn handle_event(
                 .as_message_component()
                 .filter(|component| component.guild_id.is_some())
             {
-                if !component_events::interaction_allowed(ctx, data, component.channel_id, component.channel.as_ref()).await
+                if !component_events::interaction_allowed(ctx, data, id_bridge::channel_id(component.channel_id), component.channel.as_ref()).await
                     && !super::super::decisions::discussion::owned(component, &data.shared).await
                 {
                     return Ok(());
@@ -163,7 +163,7 @@ pub(in crate::services::discord) async fn handle_event(
                         ctx,
                         &data.provider,
                         &settings_snapshot,
-                        component.channel_id,
+                        id_bridge::channel_id(component.channel_id),
                     )
                     .await
                     {
@@ -191,14 +191,14 @@ pub(in crate::services::discord) async fn handle_event(
             if new_message.guild_id.is_none() {
                 return Ok(());
             }
+            let channel_id = id_bridge::channel_id(new_message.channel_id);
             #[cfg(unix)]
-            if super::super::subagent_card::is_output_thread(new_message.channel_id) {
+            if super::super::subagent_card::is_output_thread(channel_id) {
                 return Ok(());
             }
             let message = new_message.id.get();
             let dedup = Span::start(message, "dedup");
             let thread_read = Span::start(message, "dedup_thread_http");
-            let channel_id = new_message.channel_id;
             let mut changes = data.shared.restart.grant_fence().changes();
             let mut observation = session_runtime::observe_intake_channel(&ctx.http, channel_id).await;
             loop {
@@ -231,7 +231,7 @@ pub(in crate::services::discord) async fn handle_event(
             let bot = ctx.cache.current_user().id;
             #[cfg(unix)]
             if let Some(parent) = forum
-                && super::super::subagent_card::has_output_starter(&ctx.http, bot, parent, new_message.channel_id).await
+                && super::super::subagent_card::has_output_starter(&ctx.http, bot, parent, channel_id).await
             {
                 return Ok(());
             }
@@ -256,7 +256,7 @@ pub(in crate::services::discord) async fn handle_event(
             let now = std::time::Instant::now();
             let entries = &data.shared.dispatch.intake_dedup;
             gate::sweep_message_ids(entries, now);
-            let original = new_message.id;
+            let original = id_bridge::message_id(new_message.id);
             let arrival = gate::admit_message_id(
                 entries,
                 &data.provider,
@@ -278,7 +278,7 @@ pub(in crate::services::discord) async fn handle_event(
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(
                     "  [{ts}] ⏭ MSG-DEDUP: skipping message {} in channel {} ({arrival:?})",
-                    new_message.id,
+                    original,
                     new_message.channel_id
                 );
                 return Ok(());
@@ -295,7 +295,7 @@ pub(in crate::services::discord) async fn handle_event(
                     .clone()
             };
             let bot_ids = roles.with_allowed(&settings_snapshot.allowed_bot_ids);
-            let user_id = new_message.author.id;
+            let user_id = id_bridge::user_id(new_message.author.id);
             let is_allowed_bot_sender = bot_ids.is_known_sender(user_id.get());
             if let Some(reason) = turn_message_rejection(
                 new_message,
@@ -320,7 +320,6 @@ pub(in crate::services::discord) async fn handle_event(
             }
 
             let user_name = &new_message.author.name;
-            let channel_id = new_message.channel_id;
             let policy = Span::start(message, "policy_http");
             let effective_channel_id = observation.effective_channel_id();
             let allowed = observation
@@ -339,7 +338,7 @@ pub(in crate::services::discord) async fn handle_event(
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(
                     "  [{ts}] ⏭ MENTION-GUARD: skipping message {} in channel {} (effective {}) because bot mention is required",
-                    new_message.id,
+                    original,
                     channel_id,
                     effective_channel_id,
                 );
@@ -348,7 +347,7 @@ pub(in crate::services::discord) async fn handle_event(
             let parent = (effective_channel_id != channel_id).then_some(effective_channel_id);
             let source = Span::start(message, "source_proof");
             let taken =
-                busy_inject::already_taken(&data.provider, channel_id, parent, new_message.id);
+                busy_inject::already_taken(&data.provider, channel_id, parent, original);
             source.finish(if taken { "already_taken" } else { "available" });
             if taken {
                 return Ok(());
@@ -391,7 +390,7 @@ pub(in crate::services::discord) async fn handle_event(
                         let ts = chrono::Local::now().format("%H:%M:%S");
                         tracing::info!(
                             "  [{ts}] ⏭ BINDING-GUARD: skipping message {} in unbound channel {} (effective {})",
-                            new_message.id,
+                            original,
                             channel_id,
                             effective_channel_id
                         );
@@ -402,7 +401,7 @@ pub(in crate::services::discord) async fn handle_event(
                     let ts = chrono::Local::now().format("%H:%M:%S");
                     tracing::warn!(
                         "  [{ts}] ⏭ BINDING-GUARD: skipping message {} because channel binding lookup failed for {} (effective {})",
-                        new_message.id,
+                        original,
                         channel_id,
                         effective_channel_id
                     );
@@ -426,7 +425,7 @@ pub(in crate::services::discord) async fn handle_event(
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(
                     "  [{ts}] ⏭ BOT-INTAKE: skipping non-turn bot message {} in channel {}",
-                    new_message.id,
+                    original,
                     channel_id
                 );
                 return Ok(());
@@ -472,7 +471,7 @@ pub(in crate::services::discord) async fn handle_event(
                     request: super::IntakeRequest {
                         intake_outbox_id: None,
                         channel_id,
-                        user_msg_id: new_message.id,
+                        user_msg_id: original,
                         source_message_ids: Vec::new(),
                         request_owner: user_id,
                         request_owner_name: user_name.to_string(),
@@ -540,7 +539,7 @@ pub(in crate::services::discord) async fn handle_event(
                     let ts = chrono::Local::now().format("%H:%M:%S");
                     tracing::info!(
                         "  [{ts}] ⏭ BINDING-GUARD: skipping message {} in unbound channel {} (effective {})",
-                        new_message.id,
+                        original,
                         channel_id,
                         effective_channel_id
                     );
@@ -589,7 +588,7 @@ pub(in crate::services::discord) async fn handle_event(
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(
                     "  [{ts}] ⏭ MONITOR-AUTO-TURN: dropping bot-authored monitor relay {} in channel {}",
-                    new_message.id,
+                    original,
                     channel_id
                 );
                 return Ok(());
@@ -600,7 +599,7 @@ pub(in crate::services::discord) async fn handle_event(
                 super::super::catch_up::consumed_commands::record(
                     &data.provider,
                     channel_id,
-                    new_message.id,
+                    original,
                 )
                 .await;
                 upload_records_appended_to_session =
@@ -627,8 +626,8 @@ pub(in crate::services::discord) async fn handle_event(
             let nick = new_message.member.as_ref().and_then(|member| member.nick.as_deref());
             let live = busy_inject::LiveText {
                 channel_id,
-                message_id: new_message.id,
-                author_id: author.id,
+                message_id: original,
+                author_id: user_id,
                 author_is_bot: author.bot,
                 author_name: crate::services::tui_input::human_frame::display_name(
                     nick,
@@ -707,7 +706,7 @@ pub(in crate::services::discord) async fn handle_event(
                 if !commit.accepted() {
                     super::enqueue_loss::notify_if_lost(
                         &data.shared,
-                        (channel_id, new_message.id),
+                        (channel_id, original),
                         &commit.mailbox_outcome,
                         "drain_mode",
                     )
@@ -742,7 +741,7 @@ pub(in crate::services::discord) async fn handle_event(
                     &data.shared,
                     &data.provider,
                     channel_id,
-                    new_message.id,
+                    original,
                 );
             };
             let preloaded_uploads = if upload_records_appended_to_session {

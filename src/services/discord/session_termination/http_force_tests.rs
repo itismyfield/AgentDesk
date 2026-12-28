@@ -297,8 +297,8 @@ impl Node {
                 .build()
                 .unwrap()
                 .block_on(async move {
+                    use crate::domain::ids::{MessageId, UserId};
                     use crate::services::provider::CancelToken;
-                    use serenity::model::id::{MessageId, UserId};
                     assert!(
                         crate::services::discord::mailbox_try_start_turn(
                             &shared,

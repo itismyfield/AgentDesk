@@ -1,8 +1,8 @@
+use crate::domain::ids::UserId;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, MessageId};
+use crate::domain::ids::{ChannelId, MessageId};
 
 use super::RelayE2eHarness;
 use super::discord_mock::{CHANNEL_ID, USER_ID};
@@ -60,7 +60,7 @@ impl Runtime {
                 &self.h.shared,
                 ChannelId::new(CHANNEL_ID),
                 Arc::new(CancelToken::new()),
-                serenity::UserId::new(USER_ID),
+                UserId::new(USER_ID),
                 MessageId::new(CHANNEL_ID + 10),
                 ActiveTurnKind::Background,
             )

@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
+use crate::domain::ids::ChannelId;
 use adk_discord::services::discord::a2ui::DiscordMessage;
 use anyhow::{Context, Result, anyhow, bail};
 use futures::future::BoxFuture;
 use poise::serenity_prelude::{
-    AutoArchiveDuration, ChannelId, ChannelType, CreateThread, EditThread, Error, Http, StatusCode,
+    AutoArchiveDuration, ChannelType, CreateThread, Error, Http, StatusCode,
 };
 use serde_json::json;
 use sqlx::PgPool;
@@ -12,13 +13,13 @@ use sqlx::PgPool;
 use super::{HealthRegistry, HttpStart, ThreadTurnRuntime};
 use crate::db::postgres::PooledAdvisoryLock;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::SharedData;
 use crate::services::discord::adk_session::registered_channel_fallback_name;
 use crate::services::discord::agentdesk_config::thread_inheritance_enabled;
 use crate::services::discord::http::{dispatch_channel_card, dispatch_untrusted_channel_text};
 use crate::services::discord::router::HeadlessTurnStartError;
 use crate::services::discord::session_runtime::{read_thread_parent, resolve_channel_name};
 use crate::services::discord::settings::validate_bot_channel_routing;
+use crate::services::discord::{SharedData, id_bridge, thread_api};
 use crate::services::routines::discord_port::{
     RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
     RoutineTurnStartOutcome, RoutineTurnStartRequest, RoutineTurnStartStatus,
@@ -26,10 +27,6 @@ use crate::services::routines::discord_port::{
 use crate::services::routines::store::INPUT_LOCK;
 
 pub(crate) fn routine_http_target(http: Arc<Http>) -> RoutineInputTarget {
-    thread_target(http, true)
-}
-
-pub(super) fn thread_target(http: Arc<Http>, unlock: bool) -> RoutineInputTarget {
     let open = http.clone();
     let read = http.clone();
     let reopen = http.clone();
@@ -40,7 +37,7 @@ pub(super) fn thread_target(http: Arc<Http>, unlock: bool) -> RoutineInputTarget
         move |parent, name, private, strict| {
             let http = open.clone();
             Box::pin(async move {
-                let parent = ChannelId::new(parent);
+                let parent = poise::serenity_prelude::ChannelId::new(parent);
                 let kind = if private {
                     ChannelType::PrivateThread
                 } else {
@@ -67,7 +64,8 @@ pub(super) fn thread_target(http: Arc<Http>, unlock: bool) -> RoutineInputTarget
                 }
                 if verified {
                     crate::services::channel_roles::config_projection::remember_thread_parent(
-                        thread.id, parent,
+                        id_bridge::channel_id(thread.id),
+                        id_bridge::channel_id(parent),
                     );
                 }
                 Ok(thread.id.get())
@@ -88,21 +86,9 @@ pub(super) fn thread_target(http: Arc<Http>, unlock: bool) -> RoutineInputTarget
         },
         move |thread| {
             let http = reopen.clone();
-            Box::pin(async move {
-                let awake = EditThread::new().archived(false);
-                let awake = if unlock { awake.locked(false) } else { awake };
-                match adk_runtime::services::discord_http::admitted(
-                    ChannelId::new(thread).edit_thread(&*http, awake),
-                )
-                .await
-                {
-                    Ok(_) => Ok(true),
-                    Err(Error::Http(gone)) if gone.status_code() == Some(StatusCode::NOT_FOUND) => {
-                        Ok(false)
-                    }
-                    Err(error) => Err(error.into()),
-                }
-            })
+            Box::pin(
+                async move { thread_api::reopen_thread(&http, ChannelId::new(thread), true).await },
+            )
         },
         move |channel| {
             let http = category.clone();
