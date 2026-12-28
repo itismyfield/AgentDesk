@@ -5,10 +5,10 @@ use uuid::Uuid;
 
 use super::board::DONE;
 use super::error::Result;
-use super::events::{Place, record};
+use super::events::record;
 use super::items::Item;
 use super::runs::{Open, ask_person, busy, change_open, close_down, open};
-use super::waiting::validate;
+use super::waiting::{validate, write_hold};
 use super::{
     Control, Project, Workspaces, conflict, find, fresh, invalid, items, lock, missing, overlaid,
     write_transition,
@@ -305,14 +305,7 @@ pub async fn answer(
     Ok(change_open(conn, &mut open, actor, choose).await?.0)
 }
 
-type HeldRow = (
-    Uuid,
-    i64,
-    String,
-    Option<String>,
-    Option<String>,
-    Option<Json<Condition>>,
-);
+type HeldRow = (Uuid, i64, String, Option<Json<Hold>>);
 
 pub async fn hold(
     pool: &PgPool,
@@ -338,20 +331,16 @@ pub async fn hold(
     let mut tx = pool.begin().await?;
     lock(&mut tx, project).await?;
     let row: Option<HeldRow> = sqlx::query_as(
-        "SELECT uid, revision, board_stage, hold_reason, hold_text, hold_condition FROM project_items
-         WHERE project_id = $1 AND id = $2 AND eval IS NULL FOR UPDATE",
+        "SELECT uid, revision, board_stage, CASE WHEN hold_reason IS NOT NULL AND hold_text IS NOT NULL
+            THEN jsonb_build_object('reason',hold_reason,'text',hold_text,'condition',hold_condition) END
+         FROM project_items WHERE project_id = $1 AND id = $2 AND eval IS NULL FOR UPDATE",
     )
     .bind(project)
     .bind(item)
     .fetch_optional(&mut *tx)
     .await?;
-    let (uid, revision, stage, reason, text, condition) =
-        row.ok_or_else(|| missing("item", item))?;
-    let held = reason.zip(text).map(|(reason, text)| Hold {
-        reason,
-        text,
-        condition: condition.map(|by| by.0),
-    });
+    let (uid, revision, stage, held) = row.ok_or_else(|| missing("item", item))?;
+    let held = held.map(|hold| hold.0);
     if held == wanted && asked.is_none() {
         return Ok(());
     }
@@ -386,32 +375,25 @@ pub async fn hold(
             "풀릴 조건이 없어 적지 않고 사람에게 물었습니다.",
         ));
     }
-    let change = json!({"from": held, "to": wanted});
-    let condition = wanted
-        .as_ref()
-        .and_then(|hold| hold.condition.as_ref())
-        .map(Json);
-    let (reason, text) = wanted
-        .as_ref()
-        .map(|hold| (&hold.reason, &hold.text))
-        .unzip();
-    sqlx::query(
-        "UPDATE project_items SET hold_reason = $2, hold_text = $3, hold_condition=$4,
-           stage_entered_at = CASE WHEN (hold_reason,hold_condition) IS DISTINCT FROM ($2,$4)
-               THEN NOW() ELSE stage_entered_at END,
-           revision = revision + 1 WHERE uid = $1",
-    )
-    .bind(uid)
-    .bind(reason)
-    .bind(text)
-    .bind(condition)
-    .execute(&mut *tx)
-    .await?;
-    let at = Place {
-        project,
-        item: Some(uid),
-        run: None,
-    };
-    record(&mut tx, at, "item_waiting", actor, change).await?;
+    if let Some(hold) = wanted.as_ref()
+        && let Some(Condition::After { .. }) = hold.condition.as_ref()
+    {
+        let mut open = open(&mut tx, uid, true, workspaces).await?;
+        if held.is_some() || !open.startable() || open.blocked {
+            return Err(conflict(
+                "stage_not_ready",
+                "준비된 일감에서 시각을 제안하세요.",
+            ));
+        }
+        let review = json!({"schedule":hold,"revision":revision});
+        open.case.review_wait(
+            format!("이 시각까지 기다려야 하나요? {}", json!(hold)),
+            review,
+        )?;
+        open.save(&mut tx, actor).await?;
+    } else {
+        let change = json!({"from":held,"to":wanted});
+        write_hold(&mut tx, project, uid, change, actor).await?;
+    }
     Ok(tx.commit().await?)
 }

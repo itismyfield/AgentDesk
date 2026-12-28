@@ -152,7 +152,14 @@ impl Case {
         if !run.open() {
             return Ok(false);
         }
-        let ask = run.input.ask.clone().unwrap_or_default();
+        let mut ask = run.input.ask.clone().unwrap_or_default();
+        if choice == "wait" && run.evidence["hold_review"].is_object() {
+            ask.options.push(option(
+                "wait",
+                "대기 유지",
+                "필요한 결과나 시각을 기다려요.",
+            ));
+        }
         let mut options = ask.options.iter();
         let named = |key: &Option<String>| key.as_deref() == Some(choice);
         let option = options.find(|option| option.label == choice || named(&option.key));
@@ -293,6 +300,14 @@ impl Case {
         let go = option("go", "계속 진행", "막힌 것이 풀렸어요. 이 단계를 시작해요.");
         let ask = Ask::new(question, vec![go, stop()]);
         Ok(self.question((&stage, &key), ask))
+    }
+
+    pub fn review_wait(&mut self, question: String, review: Value) -> Result<(), Refusal> {
+        let id = self.ask_next(question)?;
+        let i = self.index(id)?;
+        let run = &mut self.runs[i];
+        run.evidence = json!({"waiting_condition":true,"hold_review":review});
+        Ok(())
     }
 
     fn question(&mut self, place: (&str, &str), ask: Ask) -> Uuid {

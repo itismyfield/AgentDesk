@@ -393,7 +393,10 @@ impl Case {
     }
 
     fn unanswered(&self, stage: &Stage, key: &str, slot: &Slot) -> Option<&Run> {
-        let asks = |run: &Run| run.kind == Kind::Ask || run.ended(Outcome::NeedsDecision);
+        let asks = |run: &Run| {
+            run.kind == Kind::Ask && run.evidence["hold_review"].is_null()
+                || run.ended(Outcome::NeedsDecision)
+        };
         let mut runs = self.runs.iter().rev().filter(|run| run.at(&stage.id, key));
         let asked = runs.find(|run| run.fits(&slot.digest) && asks(run));
         asked.filter(|run| !run.ended(Outcome::Granted))
