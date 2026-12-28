@@ -28,12 +28,12 @@ export function results({ agentId, channelId, parentId }: Target, read: Read, sa
     ignored.add(id)
   }
 
-  async function control(stop: boolean, id?: string) {
-    if (!id) return say('지금 확인된 작업은 없어.', 'reply')
-    if (!stop) return say(running, 'reply')
+  async function control(stop: boolean, id?: string, speak = say) {
+    if (!id) return speak('지금 확인된 작업은 없어.', 'reply')
+    if (!stop) return speak(running, 'reply')
     const reply = await read<{ ok: boolean }>(`/api/turns/${channelId}/cancel`, { expected_message_id: id })
       .catch(() => ({ ok: false }))
-    say(reply.ok ? '작업을 멈춰 달라고 했어.' : '작업이 멈췄는지 확인 못 했어.', 'reply')
+    speak(reply.ok ? '작업을 멈춰 달라고 했어.' : '작업이 멈췄는지 확인 못 했어.', 'reply')
   }
 
   async function discover() {
