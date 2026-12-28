@@ -161,6 +161,8 @@ pub struct TranscriptSource {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Live {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screen_inputs: Vec<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<TranscriptSource>,
     pub execution_nonce: Uuid,
@@ -594,6 +596,7 @@ impl<'a> Journal<'a> {
             reposted: Vec::new(),
             ended: None,
             live: Some(Live {
+                screen_inputs: Vec::new(),
                 execution_nonce,
                 origin: origin.cloned(),
                 cards: Vec::new(),
@@ -697,6 +700,14 @@ impl<'a> Journal<'a> {
     }
 
     pub fn seal(&mut self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
+        self.seal_with_inputs(plan, &[])
+    }
+
+    pub fn seal_with_inputs(
+        &mut self,
+        plan: PlanStamp<'_>,
+        inputs: &[u64],
+    ) -> Result<(), StoreError> {
         if self.state.sealed() {
             return self.state.validate_plan(plan);
         }
@@ -711,6 +722,9 @@ impl<'a> Journal<'a> {
             return Err(damage("agy seal differs from admitted live source"));
         }
         self.commit(|state| {
+            if let Some(live) = &mut state.live {
+                live.screen_inputs = inputs.to_vec();
+            }
             state.version = plan.version;
             state.last_seq = plan.last_seq;
             state.fingerprint = plan.fingerprint;

@@ -1,11 +1,14 @@
 use super::*;
 use crate::services::channel_roles;
+use crate::services::cluster::intake_router_hook::owner_record::plan;
 use crate::services::discord::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
 use crate::services::discord::shared_state::ChannelOwners;
 use crate::services::session_host::{
     hosted::external_probe,
     thread_host::{self, PolicyHost},
 };
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 
 async fn blocking<T: Send + 'static, E: Send + 'static>(
     read: impl FnOnce() -> Result<T, E> + Send + 'static,
@@ -20,6 +23,122 @@ async fn state(pool: &PgPool, thread: u64) -> sqlx::Result<Option<String>> {
     .bind(thread.to_string())
     .fetch_optional(pool)
     .await
+}
+
+#[derive(serde::Serialize, Deserialize)]
+struct Window {
+    path: PathBuf,
+    edges: Vec<u64>,
+}
+
+fn problem(error: impl std::fmt::Debug) -> String {
+    format!("{error:?}")
+}
+
+impl Window {
+    async fn load(pool: &PgPool, id: u64) -> Result<Option<Self>, String> {
+        let value: Option<String> = sqlx::query_scalar("SELECT value FROM kv_meta WHERE key=$1")
+            .bind(plan::agy_window_key(&id.to_string()))
+            .fetch_optional(pool)
+            .await
+            .map_err(problem)?;
+        value
+            .map(|v| serde_json::from_str(&v))
+            .transpose()
+            .map_err(problem)
+    }
+
+    async fn mark(mut self, db: impl sqlx::PgExecutor<'_>, id: u64) -> Result<(), String> {
+        let end = match self.path.metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+            result => result.map_err(problem)?.len(),
+        };
+        self.edges.push(end);
+        let value = serde_json::to_string(&self).map_err(problem)?;
+        crate::db::postgres::shared_config::put_kv_meta(
+            db,
+            &plan::agy_window_key(&id.to_string()),
+            &value,
+        )
+        .await
+        .map_err(problem)
+    }
+
+    fn direct(&self, sent: &std::collections::HashSet<u64>) -> io::Result<bool> {
+        let mut file = match std::fs::File::open(&self.path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            result => result?,
+        };
+        let end = file.metadata()?.len();
+        for pair in self.edges.chunks(2) {
+            let to = pair.get(1).copied().unwrap_or(end);
+            file.seek(SeekFrom::Start(pair[0]))?;
+            let range = (&mut file).take(to.saturating_sub(pair[0]));
+            let mut reader = BufReader::new(range);
+            let mut line = Vec::new();
+            while reader.read_until(b'\n', &mut line)? > 0 {
+                if !line.ends_with(b"\n") {
+                    break;
+                }
+                if line.len() == 1 {
+                    line.clear();
+                    continue;
+                }
+                let step: Value = serde_json::from_slice(&line)?;
+                line.clear();
+                if step["type"] == "USER_INPUT"
+                    && !step["step_index"]
+                        .as_u64()
+                        .is_some_and(|i| sent.contains(&i))
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
+pub(crate) async fn remember_window(
+    db: impl sqlx::PgExecutor<'_>,
+    id: u64,
+    transcript: &Path,
+) -> Result<(), String> {
+    Window {
+        path: transcript.with_file_name("transcript_full.jsonl"),
+        edges: Vec::new(),
+    }
+    .mark(db, id)
+    .await
+}
+
+pub(crate) async fn switch_window(pool: &PgPool, id: u64, screen: bool) -> Result<(), String> {
+    if let Some(window) = Window::load(pool, id).await?
+        && (window.edges.len() % 2 == 1) != screen
+    {
+        window.mark(pool, id).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn agy_notice(pool: &PgPool, id: u64) -> Result<bool, String> {
+    let root = crate::config::runtime_root().ok_or("runtime root is missing")?;
+    use crate::services::discord::agy_delivery::Plan;
+    let window = Window::load(pool, id).await?;
+    tokio::task::spawn_blocking(move || {
+        let turns = store::agy_delivery::survey(&root, id).map_err(problem)?;
+        if !turns.iter().all(Plan::delivered) {
+            return Err("agy delivery is still pending".into());
+        }
+        let sent = turns
+            .into_iter()
+            .filter_map(|turn| turn.live)
+            .flat_map(|live| live.screen_inputs)
+            .collect();
+        window.map_or(Ok(false), |w| w.direct(&sent).map_err(problem))
+    })
+    .await
+    .map_err(problem)?
 }
 
 pub(super) async fn bind(
@@ -118,6 +237,11 @@ pub(super) async fn bind(
         place.discard().await;
         return Err(refusal.into());
     }
+    if provider == ProviderKind::Antigravity {
+        remember_window(&mut *tx, thread, &original.path)
+            .await
+            .map_err(unavailable)?;
+    }
     let moved = TerminalMove {
         host: host.as_str().into(),
         resume: Some(intent),
@@ -133,11 +257,16 @@ pub(super) async fn bind(
     }
     thread_host::begin_switch(thread, host, moved.resume);
     (place.checked.as_ref())
-        .filter(|thread| cutover::record_thread_child(thread))
+        .filter(|thread| match provider {
+            ProviderKind::Antigravity => {
+                cutover::boot_snapshot().is_some_and(|boot| boot.record_agy_thread(thread))
+            }
+            _ => cutover::record_thread_child(thread),
+        })
         .ok_or_else(|| unavailable("binding registered; parent relation unavailable"))?;
     let guild = place.parent.guild_id;
     Ok(
-        json!({"notice":"원래 창을 닫으면 AgentDesk의 다른 세션처럼 권한을 묻지 않고 이어서 실행합니다. 원하지 않으면 닫기 전에 /unbind-agentdesk 를 입력하세요.",
+        json!({"notice":"원래 창을 닫으면 AgentDesk의 다른 세션처럼 권한을 묻지 않고 이어서 실행합니다. 원하지 않으면 닫기 전에 `agentdesk unbind`를 실행하세요.",
         "ok":true,"thread_id":thread.to_string(),"url":format!("https://discord.com/channels/{guild}/{thread}")}),
     )
 }
@@ -246,11 +375,13 @@ async fn finish(
     notice: &str,
     record: &HostedRecord,
 ) -> Result<(), String> {
-    use crate::services::cluster::intake_router_hook::owner_record::{OwnerIdentity, plan};
+    use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
     let owner = OwnerIdentity::new(provider.as_str(), &id.to_string());
+    let agy = *provider == ProviderKind::Antigravity;
+    let direct = agy && agy_notice(pool, id).await?;
     let mut closing = match record {
         HostedRecord::Known(r) if r.state == HostedState::Bound => {
-            if answering(provider, id, &r.owner.logical_key).await? {
+            if !agy && answering(provider, id, &r.owner.logical_key).await? {
                 return Err("the window is still answering".into());
             }
             close_input(r).await.map_err(|e| e.detail)?
@@ -259,13 +390,16 @@ async fn finish(
         _ => ClosingInput(None),
     };
     let release = async |missing: Option<usize>| {
-        if let HostedRecord::Known(r) = record {
+        if !agy && let HostedRecord::Known(r) = record {
             owners
                 .ok_or("native channel owner inactive")?
                 .seal_execution(id, &r.owner.logical_key, &r.execution_nonce)
                 .await?;
         }
         let text = match missing {
+            Some(0) if direct => format!(
+                "{notice} 창에서 직접 나눈 대화는 여기에 올라오지 않았어요. 창에서 볼 수 있어요."
+            ),
             Some(0) => notice.to_owned(),
             Some(count) => {
                 format!("{notice} 이 스레드에서 게시하지 못한 조각 {count}개.")
@@ -278,7 +412,7 @@ async fn finish(
             .await
             .map(|done| !done)
     };
-    if process_readiness().undelivered(id).is_some() {
+    if !agy && process_readiness().undelivered(id).is_some() {
         let missing = drain_for_release(id, DRAIN_WAIT).await?;
         let pinned = ChildStores.pin(id).ok_or("writer not pinned")?;
         if let Err(error) = ChildStores.retire(pinned, Box::pin(release(missing))).await
@@ -286,7 +420,7 @@ async fn finish(
         {
             return Err(error);
         }
-    } else if !(matches!(record, HostedRecord::Legacy) || cutover::child_dormant(id))
+    } else if !(agy || matches!(record, HostedRecord::Legacy) || cutover::child_dormant(id))
         || release(Some(0)).await?
     {
         return Err("awaiting writer".into());

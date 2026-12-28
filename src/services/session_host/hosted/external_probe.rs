@@ -7,6 +7,7 @@ use super::pane_probe::{
     self, HostOs, ProcessOs, codex_transcript, current_conversation, process_cwd,
 };
 use crate::domain::provider::ProviderKind;
+use crate::services::agy_acp::session_files;
 
 const PROBE_WINDOW: Duration = Duration::from_secs(2);
 
@@ -18,7 +19,7 @@ pub enum ProbeRefusal {
     ManagedPane,
     #[error("the pane runs no provider")]
     ProviderAbsent,
-    #[error("Claude와 Codex 세션에서만 쓸 수 있습니다. agy는 #11415 이후 지원합니다.")]
+    #[error("Claude, Codex, agy 세션에서만 쓸 수 있습니다.")]
     ProviderUnsupported,
     #[error("the pane's transcript is not proven by its process")]
     TranscriptUnproven,
@@ -52,6 +53,17 @@ fn conversation(
             let transcript = transcript.ok_or(ProbeRefusal::TranscriptUnproven)?;
             (session, transcript)
         }
+        ProviderKind::Antigravity => {
+            let id = current_conversation(os, provider.as_str(), pid, &home.path)
+                .ok_or(ProbeRefusal::TranscriptUnproven)?;
+            if session_files::homes(&home.path, &id).len() != 1 {
+                return Err(ProbeRefusal::TranscriptUnproven);
+            }
+            let file = session_files::transcript_path(&home.path, &id)
+                .filter(|path| path.is_file())
+                .ok_or(ProbeRefusal::TranscriptUnproven)?;
+            (id, file)
+        }
         _ => codex_transcript(pid, &home.path).ok_or(ProbeRefusal::TranscriptUnproven)?,
     };
     let named = home.named.then_some(home.path);
@@ -70,6 +82,14 @@ pub fn caller(
         let Ok(provider) = provider_of(&argv, exec.as_deref()) else {
             continue;
         };
+        if provider == ProviderKind::Antigravity
+            && argv
+                .iter()
+                .skip(1)
+                .any(|s| matches!(s.as_str(), "server" | "--server"))
+        {
+            return Err(ProbeRefusal::TranscriptUnproven);
+        }
         let process = super::observe::process_stamp(pid).map_err(absent)?;
         let env = HostOs.environ(pid).map_err(absent)?;
         let (native_session, path, cwd, home) = conversation(&HostOs, pid, &provider, &env)?;
@@ -103,9 +123,15 @@ pub fn launched_for(provider: &ProviderKind, pid: u32) -> Result<Option<u64>, Pr
     use crate::services::tui_prompt_dedupe::binding_context::{
         AbsentReason, CapturedContext, HookBindingEnvelope,
     };
-    let environ = HostOs
+    let mut environ = HostOs
         .environ(pid)
         .map_err(|_| ProbeRefusal::ProviderAbsent)?;
+    if *provider == ProviderKind::Antigravity
+        && let Ok(parent) = HostOs.parent(pid).and_then(|id| HostOs.environ(id))
+        && env_value(&parent, crate::services::agy_acp::relay::launch::RELAY_ENV).is_some()
+    {
+        environ = parent;
+    }
     let value = |key: &str| Some(env_value(&environ, key)?.into());
     match HookBindingEnvelope::capture_from_env(provider.as_str(), value).context {
         CapturedContext::Absent(AbsentReason::EnvUnset) => Ok(None),
@@ -130,9 +156,14 @@ fn provider_of(argv: &[String], exec: Option<&str>) -> Result<ProviderKind, Prob
         .chain(exec)
         .filter_map(named)
         .collect();
-    match (names.contains("claude"), names.contains("codex")) {
-        (true, false) => Ok(ProviderKind::Claude),
-        (false, true) => Ok(ProviderKind::Codex),
+    match (
+        names.contains("claude"),
+        names.contains("codex"),
+        names.contains("agy"),
+    ) {
+        (true, false, false) => Ok(ProviderKind::Claude),
+        (false, true, false) => Ok(ProviderKind::Codex),
+        (false, false, true) => Ok(ProviderKind::Antigravity),
         _ => Err(ProbeRefusal::ProviderUnsupported),
     }
 }
@@ -150,6 +181,10 @@ struct Home {
 
 impl Home {
     fn of(provider: &ProviderKind, environ: &[String]) -> Option<Self> {
+        if *provider == ProviderKind::Antigravity {
+            let path = session_files::profile_dir(|key| env_value(environ, key).map(Into::into))?;
+            return Some(Self { path, named: true });
+        }
         let value = |key: &str| {
             env_value(environ, key)
                 .filter(|value| !value.is_empty())
@@ -209,15 +244,31 @@ pub async fn available(channel: u64, provider: &str) -> bool {
     } else {
         Command::new("/usr/bin/lsof")
     };
-    list.args(["-w", "-nP", "-t", "--"])
-        .arg(at.path)
-        .kill_on_drop(true);
+    list.args(["-w", "-nP", "-t", "--"]).kill_on_drop(true);
+    if provider == "antigravity" {
+        let Some(profile) = at.home else { return false };
+        let lock = session_files::presence(&profile, &id);
+        match lock.try_exists() {
+            Ok(true) => {
+                list.arg(lock);
+            }
+            Ok(false) => {}
+            Err(_) => return false,
+        }
+        let Some(brain) = at.path.ancestors().nth(3) else {
+            return false;
+        };
+        list.arg(brain);
+    } else {
+        list.arg(at.path);
+    }
     let Ok(Ok(read)) = tokio::time::timeout(PROBE_WINDOW, list.output()).await else {
         return false;
     };
     read.stderr.is_empty()
         && (read.status.code() == Some(1) && read.stdout.is_empty()
-            || read.status.success()
+            || provider != "antigravity"
+                && read.status.success()
                 && String::from_utf8_lossy(&read.stdout)
                     .lines()
                     .all(|p| p.parse() == Ok(std::process::id())))
