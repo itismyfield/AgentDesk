@@ -195,7 +195,7 @@ fn render_markdown() -> String {
          <!-- Regenerate: ADK_WRITE_RELOAD_CLASSES_DOC=1 cargo nextest run --lib config::reload_classes:: -->\n\n\
          When an edit to `agentdesk.yaml` takes effect. Config hot reload stores every\n\
          valid edit in the live snapshot, but only `live` fields act on it. A change to a\n\
-         `restart` or `seeded-at-boot` field logs one WARN line naming the field.\n\n\
+         `restart` or `seeded-at-boot` field logs one DEBUG line naming the field.\n\n\
          Daemon snapshot readers retain the last validated boot/reload value when hot reload\n\
          is disabled or its watcher cannot start. The bot or standalone server owns the watcher;\n\
          ending the HTTP task does not stop it. The config directory is polled every two\n\
