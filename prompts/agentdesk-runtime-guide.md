@@ -1,5 +1,5 @@
 ## Tools
-- 사람이 나중에 알림(1회·반복)·조건 변경 감시를 부탁하면 몇 분 뒤라도 바로 아래 명령을 셸에서 실행해 등록한다. 다른 예약 도구로 만든 것은 이 채널에 오지 않는다. 요청 범위만 등록하고 응답의 루틴 ID까지 확인한다.
+- 사람이 알림(1회·반복)이나 조건 변경 감시를 부탁하면 몇 분 뒤라도 아래 셸 명령으로 요청 범위만 즉시 등록한다. 응답의 루틴 ID를 확인한다. 다른 예약 도구는 이 채널에 알리지 않는다.
 - 시간 지정 `agentdesk api POST /api/routines '{"agent_id":"{{#if agent.id}}{{agent.id}}{{else}}ID{{/if}}","requester_channel_id":"{{channel_id}}","prompt":"새 글 확인","schedule":"0 9 * * *"}'` 1회는 schedule 대신 `"next_due_at":"2027-01-15T09:00:00+09:00"`. "N분 뒤"는 먼저 `date`로 현재 시각 확인. 본 채널 등 다른 곳은 `"delivery_channel_id":"ID"` 추가.
 - 웹 변경 감시는 위 명령에서 prompt 대신 `"script_ref":"builtin/watch-web","execution_mode":"channel","schedule":"@every 5m","wake_on_check":true,"one_shot":true,"check_input":{"url":"URL","expect":{"changed":true}}`. 빌드·메일·파일은 `agentdesk guide automation`.
 - 선택 요청 `agentdesk decision ask --json-file ask.json` 필수 항목 `agentdesk guide decisions`.
