@@ -171,6 +171,13 @@ async fn i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg(
             .as_u64()
     };
     let tick = || refresh(&provider, Some(&pool));
+    let log = tempfile::NamedTempFile::new().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    let capture = tracing::subscriber::set_default(subscriber);
     await_within(tick(), WAIT_CAP).await;
     assert!(view(local).unwrap().permit.is_ok(), "local owner admitted");
 
@@ -201,10 +208,15 @@ async fn i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg(
     .await;
     await_within(tick(), WAIT_CAP).await;
     let admitted = view(fresh).map(|view| view.permit);
+    await_within(refresh(&provider, None), WAIT_CAP).await;
+    drop(capture);
 
     drop(channels);
     await_within(pool.close(), WAIT_CAP).await;
     await_within(db.drop(), WAIT_CAP).await;
+    let warnings = std::fs::read_to_string(log.path()).unwrap();
+    assert!(warnings.contains("execution owner PG pool unavailable"));
+    assert!(!warnings.contains("channel execution owner is mac-b"));
     assert_eq!(
         admitted
             .expect("next tick observes the new admission")
