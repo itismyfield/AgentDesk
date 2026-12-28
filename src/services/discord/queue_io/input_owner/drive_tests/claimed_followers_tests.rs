@@ -68,7 +68,6 @@ async fn submit_claim(
 
 #[tokio::test]
 async fn claim_followers_are_fixed_after_same_author_arrival() {
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let channel = 7_272_781;
     let mailbox = merged_owner(&registry, channel).await;
@@ -113,7 +112,6 @@ async fn claim_followers_are_fixed_after_same_author_arrival() {
 
 #[tokio::test]
 async fn cancelling_a_late_arrival_preserves_the_claimed_unit() {
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let channel = 7_272_783;
     let mailbox = merged_owner(&registry, channel).await;

@@ -5,7 +5,6 @@ use poise::serenity_prelude::ChannelId;
 
 #[tokio::test]
 async fn status_shows_complete_session_cwd_and_missing_transcript() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let channel = ChannelId::new(648_501);
     let sid = "session-with-more-than-twenty-four-characters";
@@ -48,7 +47,6 @@ async fn status_uses_the_bound_runtime_session_and_transcript() {
     use crate::services::tui_prompt_dedupe::{
         TuiRuntimeBinding, register_launched_tmux_runtime_binding,
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let channel = ChannelId::new(648_504);
     let name = "status-runtime-binding";
@@ -94,7 +92,6 @@ async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
     use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
     use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     shared.settings.write().await.owner_user_id = Some(1);
@@ -197,7 +194,6 @@ async fn reports_after_a_restart_show_the_stored_session_of_the_thread_pg() {
     use crate::services::discord::adk_session::build_namespaced_session_key;
     use crate::services::discord::host_defer_gate::tests::postgres;
     use crate::services::discord::host_teardown_fixture_test_host::shared_on;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     let (parent, thread) = (1_479_671_303_940_000_001, 1_479_671_303_940_000_002);

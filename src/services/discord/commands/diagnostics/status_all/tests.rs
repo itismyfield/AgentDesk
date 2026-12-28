@@ -172,7 +172,6 @@ async fn report_from(
 #[cfg(unix)]
 #[tokio::test]
 async fn status_all_lists_remote_work_before_the_first_presence_sample_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
     let thread = 10u64.pow(15).to_string();
     let a = node(&pool, "a", json!({"10":["blocked",40], (thread.as_str()):["done",10]}), [
@@ -201,7 +200,6 @@ async fn status_all_lists_remote_work_before_the_first_presence_sample_pg() {
 #[cfg(unix)]
 #[tokio::test]
 async fn status_all_on_an_empty_node_lists_remote_parent_and_thread_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
     let thread = 10u64.pow(15).to_string();
     let caller = node(&pool, "a", json!({}), []).await;

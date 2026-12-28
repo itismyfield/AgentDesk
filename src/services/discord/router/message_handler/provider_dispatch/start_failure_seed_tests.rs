@@ -117,7 +117,6 @@ mod unwind {
 
     #[tokio::test]
     async fn a_start_whose_key_may_have_reached_the_pane_answers_its_owner_at_once() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let cases = [
             (HostedSubmission::Submitted, false, 1),
             (HostedSubmission::Unknown, false, 1),
