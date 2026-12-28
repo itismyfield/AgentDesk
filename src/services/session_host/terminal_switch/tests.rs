@@ -4,6 +4,7 @@ use tokio::task::block_in_place;
 
 use super::super::hosted_turn_launch::tests::Rig;
 use super::super::model::CreateSpec;
+use super::super::surface_policy::{Relation, force_relation_for_test};
 use super::super::terminal_choice::saved_mode;
 use super::super::thread_host::end_switch;
 use super::*;
@@ -332,6 +333,24 @@ async fn a_live_thread_stays_on_its_core_when_its_parent_moves_and_follows_once_
     assert_eq!(rig.turn(), Ok(()));
     assert_eq!(sessions(&rig), [vec![(false, 2)], vec![(true, 1)]]);
     install_choices(HashMap::new());
+}
+
+#[test]
+fn a_live_agy_thread_keeps_its_screen_until_it_ends_when_its_parent_turns_it_off() {
+    let (parent, thread) = (11_415_811, 11_415_812);
+    let _child = force_relation_for_test(thread, Relation::Child { parent });
+    let host = HostKind::HerdrCore;
+    let now = || current_mode(&ProviderKind::Antigravity, thread, false);
+    let choose = |mode| {
+        begin_move(parent, host, None, Some(mode));
+        end_switch(parent, true);
+    };
+    choose(Mode::Tui);
+    note_live(thread, Some((host, Mode::Tui)));
+    choose(Mode::Stream);
+    assert_eq!(now(), Ok(Mode::Tui));
+    note_live(thread, None);
+    assert_eq!(now(), Ok(Mode::Stream));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
