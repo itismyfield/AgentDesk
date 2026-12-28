@@ -56,7 +56,7 @@ async fn reject_foreign_session(
     {
         execution_nodes.push(execution_node);
     }
-    match recorded_execution_nodes(shared, pool, provider, channel).await {
+    match recorded_execution_nodes(pool, &shared.token_hash, provider, channel).await {
         Some(nodes) => execution_nodes.extend(nodes),
         None if active_local => return Err(unread_owner("hosted execution unavailable")),
         None => {}
@@ -72,8 +72,8 @@ async fn reject_foreign_session(
 }
 
 async fn recorded_execution_nodes(
-    shared: &SharedData,
     pool: &PgPool,
+    discord_token_hash: &str,
     provider: &ProviderKind,
     channel: crate::domain::ids::ChannelId,
 ) -> Option<Vec<String>> {
@@ -88,7 +88,7 @@ async fn recorded_execution_nodes(
         provider: provider.as_str(),
         identity: CanonicalSessionIdentity {
             kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: &shared.token_hash,
+            discord_token_hash,
             channel_id: &channel_id,
         },
     };
@@ -120,7 +120,7 @@ pub(super) async fn check_settings_row_owner(
         return configured;
     };
     let (nodes, owner) = tokio::join!(
-        recorded_execution_nodes(shared, pool, provider, channel),
+        recorded_execution_nodes(pool, &shared.token_hash, provider, channel),
         session_owner(pool, provider, channel, local),
     );
     let active_local =
