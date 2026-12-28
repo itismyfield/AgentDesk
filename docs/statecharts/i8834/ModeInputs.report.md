@@ -1,6 +1,6 @@
 # 전환 중 받은 두 글
 
-기준 커밋은 `65ce8698b9d3db4c13f1311c1ee4178dd22724a3`이다. 고친 코드의 Git 트리(`HEAD:src`)는 `6f7b2a95734ceff4ba024b34ed75798947d22d9f`이다. [전환 조건](../../design/i8834-official-protocol-relay.design.md#105-대화-파일과-전환)과 [차트](ModeInputs.chart.mmd)를 함께 본다.
+기준 커밋은 `65ce8698b9d3db4c13f1311c1ee4178dd22724a3`이다. 수리 커밋은 `fc27d9d536fe8475c027a865dc150407211aad22`다. [전환 조건](../../design/i8834-official-protocol-relay.design.md#105-대화-파일과-전환)과 [차트](ModeInputs.chart.mmd)를 함께 본다.
 
 ## 진입점과 전이 전수표
 
