@@ -1,15 +1,15 @@
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::http_force::detach_retired;
 use crate::services::cluster::intake_router_hook::owner_record::*;
+use crate::services::discord::outbound::ports::{IdleClear, check_idle as mailbox_idle};
 use crate::services::session_forwarding::{
     self as forward, ForwardCallerContext, ForwardResolution,
 };
 use crate::services::tui_o::cutover;
 use crate::services::turn_orchestrator::native_settlement::{IdleFailure, IdleResult};
-use adk_discord::services::discord::outbound::ports::{IdleClear, check_idle as mailbox_idle};
 use anyhow::{Context as _, Result, ensure};
 
-pub(super) fn message(reason: &str) -> &'static str {
+pub fn message(reason: &str) -> &'static str {
     match reason {
         "answering" | "cancel_token" | "active attempt" | "episode" => ANSWERING,
         "native clear cannot prove the exact primary" => ANSWERING,
@@ -37,7 +37,6 @@ async fn family(
     runtime: IdleClear<'_>,
     parent: u64,
 ) -> Result<Vec<u64>> {
-    use crate::services::discord::http::is_missing_message_or_channel;
     use crate::services::discord::session_runtime::read_thread_parent;
     use crate::services::session_host::surface_policy::{Relation, known_thread_parent, relation};
     ensure!(relation(parent) == Relation::NotChild);
@@ -67,7 +66,7 @@ async fn family(
         let ours = match ours.or(known.map(|p| p == parent)) {
             Some(ours) => ours,
             None => match read_thread_parent(runtime.0, id.into()).await {
-                Err(error) if is_missing_message_or_channel(&error) => false,
+                Err(error) if error.missing => false,
                 found => found?.context(UNRESOLVED)? == crate::domain::ids::ChannelId::new(parent),
             },
         };
@@ -101,13 +100,13 @@ async fn family(
 const ATTACHED: &str = "SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND channel_id=$2
            AND (hosted_execution IS NOT NULL OR active_dispatch_id IS NOT NULL OR raw_provider_session_id IS NOT NULL OR claude_session_id IS NOT NULL))";
 
-pub(crate) struct IdleTargets {
+pub struct IdleTargets {
     rows: Vec<(u64, OwnerIdentity, Option<i64>)>,
     clear: Vec<u64>,
 }
 
 impl IdleTargets {
-    pub(crate) async fn run(&self, runtime: IdleClear<'_>, actor: &str) -> IdleResult {
+    pub async fn run(&self, runtime: IdleClear<'_>, actor: &str) -> IdleResult {
         let ended = runtime.run(&self.clear, actor).await?;
         if ended.len() != self.clear.len() {
             return Err(true.into());
@@ -194,7 +193,7 @@ async fn idle_targets(
 }
 
 #[tracing::instrument(skip(runtime, local), err(level = "warn"))]
-pub(crate) async fn verify_family(
+pub async fn verify_family(
     runtime: IdleClear<'_>,
     ids: &[u64],
     local: &str,
@@ -243,7 +242,7 @@ async fn clear(
     }
 }
 
-pub(super) async fn apply(
+pub async fn apply(
     runtime: IdleClear<'_>,
     pick: &NodePickerPending,
     next: Option<&str>,

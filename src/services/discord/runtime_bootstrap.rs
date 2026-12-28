@@ -3,50 +3,46 @@ use super::startup_doctor::StartupDoctorEffects;
 use super::{health, *};
 use crate::services::cluster::node_registry::GatewayWaiterGuard;
 
-mod boot_sigterm;
-mod commit_latch;
+pub mod boot_sigterm;
+pub mod commit_latch;
 pub(super) use commit_latch::{committed_nonce, latch_commit};
-mod deferred_restart;
+pub mod deferred_restart;
 mod gateway_handback_breaker;
 #[cfg(test)]
 mod gateway_handback_integration_tests;
-mod gateway_lease;
+pub mod gateway_lease;
 mod gateway_lease_recovery;
 #[cfg(test)]
 mod gateway_lease_recovery_tests;
 mod gateway_runtime;
-mod instance;
+pub mod instance;
 mod intake;
-mod intake_delivery_sweep;
-mod o_writer_host;
-mod orphan_recovery;
-mod owner_cleanup;
-pub(super) mod owner_execution;
+pub mod intake_delivery_sweep;
+pub mod native_input;
+pub mod o_writer_host;
+pub mod orphan_recovery;
+pub mod owner_cleanup;
+pub mod owner_execution;
 mod queued_recovery;
+pub mod queued_recovery_held;
 
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) async fn restore_queued_and_inflight_for_tests(
-    http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-) {
-    queued_recovery::restore_queued_work(http, shared, provider).await
-}
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use queued_recovery::restore_queued_work;
 
 pub(in crate::services::discord) use queued_recovery::{
     complete_active_reconcile, register_candidates,
 };
 
 mod recovery_flush;
-mod restored_state;
-mod session_gc;
+pub mod restored_state;
+pub mod session_gc;
 mod shared_data;
 mod shutdown;
-mod spawns;
+pub mod spawns;
 mod startup_doctor;
 
 use self::framework_setup::run_bot_framework_setup;
-use self::gateway_handback_breaker::GatewayHandbackBreaker;
+pub use self::gateway_handback_breaker::GatewayHandbackBreaker;
 use self::gateway_lease::{
     GatewayLeaseOutcome, run_bot_acquire_gateway_lease, run_bot_spawn_gateway_lease_keepalive,
 };
@@ -128,7 +124,7 @@ mod framework_setup {
     }
 }
 
-pub(crate) struct ReconcileBarrier {
+pub struct ReconcileBarrier {
     remaining: std::sync::atomic::AtomicUsize,
     started: std::sync::atomic::AtomicBool,
     health_registry: Arc<health::HealthRegistry>,
@@ -136,27 +132,25 @@ pub(crate) struct ReconcileBarrier {
     effects: Arc<dyn StartupDoctorEffects>,
 }
 
-struct GatewayLeaseTask {
-    join: tokio::task::JoinHandle<()>,
+pub struct GatewayLeaseTask {
+    pub join: tokio::task::JoinHandle<()>,
     gate: Arc<crate::services::tui_o::ownership::OwnershipGate>,
     run: u64,
 }
 
-pub(crate) struct RunBotContext {
+pub struct RunBotContext {
     #[cfg(unix)]
-    pub(crate) native_clear_ports:
-        fn() -> adk_discord::services::discord::shared_state::NativeClearPorts,
-    pub(crate) replay_restart:
-        Option<crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot>,
-    pub(crate) global_active: Arc<std::sync::atomic::AtomicUsize>,
-    pub(crate) global_finalizing: Arc<std::sync::atomic::AtomicUsize>,
-    pub(crate) shutdown_remaining: Arc<std::sync::atomic::AtomicUsize>,
-    pub(crate) reconcile: Arc<ReconcileBarrier>,
-    pub(crate) pg_pool: Option<sqlx::PgPool>,
+    pub native_clear_ports: fn() -> crate::services::discord::shared_state::NativeClearPorts,
+    pub replay_restart: Option<crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot>,
+    pub global_active: Arc<std::sync::atomic::AtomicUsize>,
+    pub global_finalizing: Arc<std::sync::atomic::AtomicUsize>,
+    pub shutdown_remaining: Arc<std::sync::atomic::AtomicUsize>,
+    pub reconcile: Arc<ReconcileBarrier>,
+    pub pg_pool: Option<sqlx::PgPool>,
 }
 
-#[cfg(all(test, unix))]
-pub(crate) async fn routine_gateway_for_test(
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub async fn routine_gateway_for_test(
     pool: &sqlx::PgPool,
     token_hash: &str,
 ) -> crate::db::postgres::AdvisoryLockLease {
@@ -166,7 +160,7 @@ pub(crate) async fn routine_gateway_for_test(
         .unwrap()
 }
 
-pub(crate) fn start_command_bot(
+pub fn start_command_bot(
     registry: &Arc<health::HealthRegistry>,
     cluster: &crate::services::cluster::node_registry::ClusterRuntime,
     config: &crate::config::Config,
@@ -206,7 +200,7 @@ fn bot_boot_settings() -> crate::config::Config {
 }
 
 #[cfg(unix)]
-pub(super) fn agy_imessage_writer(
+pub fn agy_imessage_writer(
     provider: &ProviderKind,
     destination: u64,
     logical_channel: u64,
@@ -239,7 +233,7 @@ pub(super) fn agy_imessage_writer(
     Some(WriterGate::from_selection(destination, ready()))
 }
 
-pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext) {
+pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext) {
     #[cfg(unix)]
     if provider == ProviderKind::Antigravity {
         crate::services::imsg_reply::agy_input::install_writer_lookup(agy_imessage_writer);

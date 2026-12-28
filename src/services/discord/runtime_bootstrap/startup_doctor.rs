@@ -20,7 +20,7 @@ pub(super) fn startup_doctor_barrier_arrive(
 }
 
 impl ReconcileBarrier {
-    pub(crate) fn new(
+    pub fn new(
         count: usize,
         health_registry: Arc<health::HealthRegistry>,
         api_port: u16,

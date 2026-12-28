@@ -398,7 +398,7 @@ async fn bindingless_retired_codex_thread_dequeues_only_after_its_runtime_marker
 
 #[tokio::test(flavor = "current_thread")]
 async fn unplaced_retired_first_discord_input_starts_on_hc_pg() {
-    use discord::dl_turn_finalizer_unix_test_host::ingress_tests::request;
+    use discord::router::test_fixture::intake_request as request;
     use discord::router::{ROUTER_PORTS, boot_probe};
     let id = 69_186_904;
     let mut fixture = RetiredCodex::seed(id, HerdrCore, None).await;
@@ -539,7 +539,7 @@ async fn repeated_clear_before_first_input_accepts_an_unplaced_retired_execution
     let http = Arc::new(poise::serenity_prelude::Http::new(""));
     for _ in 0..2 {
         let report = discord::commands::clear_channel_session_state(
-            &http,
+            (&http).into(),
             &rig.shared,
             &ProviderKind::Codex,
             rig.channel,

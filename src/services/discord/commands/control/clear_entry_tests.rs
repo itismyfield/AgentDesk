@@ -196,7 +196,7 @@ impl Rig {
                 .await
                 .unwrap();
         }
-        let arm = crate::services::discord::catch_up::retry_state::arm_catch_up_retry_for_tests;
+        let arm = crate::services::discord::catch_up::fixtures::arm_catch_up_retry_for_tests;
         arm(self.shared(), channel, channel.get());
         let (queue, marker) = (self.file(channel, "json"), self.file(channel, "dispatch"));
         match fault {
@@ -787,7 +787,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         .await
         .unwrap();
 
-    let transient_key = super::build_fallback_session_key_for_clear(
+    let transient_key = super::provider_reset::build_fallback_session_key_for_clear(
         &rig.shared().token_hash,
         &PROVIDER,
         &transient_name,

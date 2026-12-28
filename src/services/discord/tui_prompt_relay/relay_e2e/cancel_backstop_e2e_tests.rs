@@ -95,12 +95,7 @@ fn a_restart_kicks_the_persisted_input_and_a_refused_host_keeps_it() {
             .register("claude".to_string(), shared.clone())
             .await;
         h.health_registry = Some(registry);
-        discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
-            &h.ctx.http,
-            &shared,
-            &CLAUDE,
-        )
-        .await;
+        discord::runtime_bootstrap::restore_queued_work(&shared, &CLAUDE).await;
         let mut config = (*crate::config_live_reload::current().unwrap()).clone();
         config
             .providers

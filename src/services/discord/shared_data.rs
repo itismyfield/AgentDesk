@@ -321,10 +321,7 @@ pub fn make_shared_data_for_tests_with_ports(
         catch_up_scan_in_progress: dashmap::DashMap::new(),
         tenure_gate: Default::default(),
         channel_rosters: dashmap::DashMap::new(),
-        http: RuntimeHttpCache {
-            cached_serenity_ctx: tokio::sync::OnceCell::new(),
-            cached_bot_token: tokio::sync::OnceCell::new(),
-        },
+        http: RuntimeHttpCache::default(),
         token_hash: crate::utils::discord::discord_token_hash("test-token"),
         health_registry: WeakRuntimeHealth::default(),
         known_slash_commands: tokio::sync::OnceCell::new(),

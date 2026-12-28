@@ -13,7 +13,7 @@ struct SharedKnowledgeCacheEntry {
 
 static SHARED_KNOWLEDGE: Mutex<Option<SharedKnowledgeCacheEntry>> = Mutex::new(None);
 
-pub(crate) fn load_shared_knowledge() -> Option<String> {
+pub fn load_shared_knowledge() -> Option<String> {
     let inject = crate::config::runtime_config_optional()
         .is_none_or(|config| config.shared_knowledge_injection_enabled());
     if !inject {
@@ -44,8 +44,8 @@ pub(crate) fn load_shared_knowledge() -> Option<String> {
     rendered
 }
 
-#[cfg(test)]
-pub(crate) fn invalidate_shared_knowledge_cache_for_tests() {
+#[cfg(any(test, feature = "test-support"))]
+pub fn invalidate_shared_knowledge_cache_for_tests() {
     let mut guard = SHARED_KNOWLEDGE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());

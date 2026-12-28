@@ -5,7 +5,8 @@ use futures::FutureExt;
 
 use super::super::channel_settings::{SettingOutcome::*, SettingResult, effort_saved};
 use super::super::tui_passthrough::hosted_settings::Command;
-use super::intent::{self, Step, cancel_pending};
+use super::intent::{self, cancel_pending};
+use super::recovery::Step;
 use crate::services::discord::queue_io::resume_intent::{record_hosted, stored};
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::services::discord) enum Restart {

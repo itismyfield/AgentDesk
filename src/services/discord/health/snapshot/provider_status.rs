@@ -16,7 +16,7 @@ impl DiscordHealthSnapshot {
         self
     }
 
-    pub(crate) fn provider_status(&self, expected_standby: bool) -> (HealthStatus, bool) {
+    pub fn provider_status(&self, expected_standby: bool) -> (HealthStatus, bool) {
         self.without_registry
             .filter(|_| expected_standby)
             .unwrap_or((self.status(), self.fully_recovered))

@@ -4,15 +4,15 @@ use crate::domain::provider::ProviderKind;
 use crate::services::discord::previous_provider_session::{self, Selection};
 use std::sync::Arc;
 
-pub(in crate::services::discord) const REASON: &str = "thread_unverified_provider_session";
+pub const REASON: &str = "thread_unverified_provider_session";
 
-pub(in crate::services::discord) struct Selected<'a> {
+pub struct Selected<'a> {
     pub session_id: &'a mut Option<String>,
     pub memento_context_loaded: &'a mut bool,
     pub reason: &'a mut &'static str,
 }
 
-pub(in crate::services::discord) type Target<'a> = (Option<&'a str>, Option<&'a str>);
+pub type Target<'a> = (Option<&'a str>, Option<&'a str>);
 
 #[cfg(unix)]
 async fn replaces(
@@ -37,7 +37,7 @@ async fn replaces(_: &SharedData, _: &ProviderKind, _: u64, _: Target<'_>, _: &s
     false
 }
 
-pub(in crate::services::discord) async fn apply(
+pub async fn apply(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,

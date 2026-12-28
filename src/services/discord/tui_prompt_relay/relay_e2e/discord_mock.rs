@@ -11,18 +11,21 @@ use axum::routing::any;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-pub(crate) use super::mock_support::*;
+pub use super::mock_support::*;
 
-pub(crate) const CHANNEL_ID: u64 = 940_487_400_000_001;
-pub(crate) const USER_ID: u64 = 940_487_400_000_002;
-pub(crate) const GUILD_ID: u64 = 940_487_400_000_009;
+type AdmissionProbe =
+    dyn for<'a> Fn(&'a Method, &'a str) -> futures::future::BoxFuture<'a, ()> + Send + Sync;
+
+pub const CHANNEL_ID: u64 = 940_487_400_000_001;
+pub const USER_ID: u64 = 940_487_400_000_002;
+pub const GUILD_ID: u64 = 940_487_400_000_009;
 const FIRST_RESPONSE_MESSAGE_ID: u64 = 940_487_400_000_021;
 
 #[derive(Clone, Debug)]
-pub(crate) struct MintedMessage {
-    pub(crate) channel: u64,
-    pub(crate) reply_to: Option<u64>,
-    pub(crate) content: String,
+pub struct MintedMessage {
+    pub channel: u64,
+    pub reply_to: Option<u64>,
+    pub content: String,
 }
 
 type MintedMessages = std::collections::BTreeMap<u64, MintedMessage>;
@@ -54,37 +57,37 @@ pub(super) struct SlashExchange {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NoteAnswer {
+pub enum NoteAnswer {
     Create,
     Refuse,
     Stall,
 }
 
 #[derive(Clone)]
-pub(crate) struct DiscordMockState {
+pub struct DiscordMockState {
     nonces: Arc<Mutex<NonceMessages>>,
     pub(super) placeholder_posts: Arc<AtomicUsize>,
-    pub(crate) local_note_posts: Arc<AtomicUsize>,
+    pub local_note_posts: Arc<AtomicUsize>,
     pub(super) note_answer: Arc<Mutex<NoteAnswer>>,
     pub(super) hold_next_note: Arc<AtomicBool>,
     pub(super) note_held: Arc<Notify>,
     pub(super) release_held_note: Arc<Notify>,
-    pub(crate) stall_message_read: Arc<AtomicU64>,
+    pub stall_message_read: Arc<AtomicU64>,
     pub(super) hold_edit: HeldEdit,
-    pub(crate) invalid_post: HeldEdit,
-    pub(crate) unconfirmed_write: HeldEdit,
+    pub invalid_post: HeldEdit,
+    pub unconfirmed_write: HeldEdit,
     pub(super) edit_held: Arc<Notify>,
     pub(super) release_held_edit: Arc<Notify>,
-    pub(crate) unhandled: Arc<Mutex<Vec<String>>>,
-    pub(crate) dispatch: tokio::sync::broadcast::Sender<Value>,
-    pub(crate) ready: Arc<AtomicUsize>,
-    pub(crate) queued: Arc<Mutex<std::collections::HashSet<u64>>>,
-    pub(crate) resumed: Arc<AtomicBool>,
+    pub unhandled: Arc<Mutex<Vec<String>>>,
+    pub dispatch: tokio::sync::broadcast::Sender<Value>,
+    pub ready: Arc<AtomicUsize>,
+    pub queued: Arc<Mutex<std::collections::HashSet<u64>>>,
+    pub resumed: Arc<AtomicBool>,
     sessions: Arc<Mutex<std::collections::HashMap<String, u64>>>,
     pub(super) slash: Arc<Mutex<std::collections::HashMap<&'static str, SlashExchange>>>,
-    pub(crate) gateway_reply: Arc<Mutex<Option<Value>>>,
+    pub gateway_reply: Arc<Mutex<Option<Value>>>,
     gateway: Option<String>,
-    pub(crate) events: Arc<Mutex<Option<std::fs::File>>>,
+    pub events: Arc<Mutex<Option<std::fs::File>>>,
     transport_probes: Arc<AtomicUsize>,
     pub(super) history: Arc<Mutex<Vec<Value>>>,
     pub(super) history_queries: Arc<Mutex<Vec<HistoryQuery>>>,
@@ -93,7 +96,7 @@ pub(crate) struct DiscordMockState {
     pub(super) history_held: Arc<Notify>,
     pub(super) release_held_history: Arc<Notify>,
     pub(super) messages: Arc<Mutex<MintedMessages>>,
-    pub(crate) channel_posts: Arc<Mutex<Vec<(u64, String)>>>,
+    pub channel_posts: Arc<Mutex<Vec<(u64, String)>>>,
     pub(super) hold_response: Arc<Mutex<Option<HeldResponse>>>,
     pub(super) deleted: Arc<Mutex<Vec<u64>>>,
     pub(super) delete_refusals: Arc<AtomicUsize>,
@@ -101,20 +104,20 @@ pub(crate) struct DiscordMockState {
     pub(super) seeded: Arc<Mutex<std::collections::HashMap<u64, String>>>,
     pub(super) extra_channels: Arc<Mutex<std::collections::HashSet<u64>>>,
     pub(super) threads: Arc<Mutex<std::collections::HashMap<u64, Value>>>,
-    pub(crate) accept_started: Arc<Notify>,
-    pub(crate) release_accept: Arc<Notify>,
-    pub(crate) hold_accept: Arc<AtomicBool>,
-    pub(crate) thread_creates: Arc<Mutex<Vec<Value>>>,
-    pub(crate) opened_threads: Arc<AtomicUsize>,
+    pub accept_started: Arc<Notify>,
+    pub release_accept: Arc<Notify>,
+    pub hold_accept: Arc<AtomicBool>,
+    pub thread_creates: Arc<Mutex<Vec<Value>>>,
+    pub opened_threads: Arc<AtomicUsize>,
     pub(super) named: Arc<Mutex<std::collections::HashMap<u64, String>>>,
     pub(super) failing: Arc<Mutex<std::collections::HashSet<u64>>>,
     pub(super) failed_reads: Arc<AtomicUsize>,
     next_response_id: Arc<AtomicU64>,
-    pub(super) admission_probe: Arc<Mutex<Option<Arc<super::pending_admission_e2e::EffectProbe>>>>,
+    pub(super) admission_probe: Arc<Mutex<Option<Arc<AdmissionProbe>>>>,
 }
 
 impl DiscordMockState {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             nonces: Arc::default(),
             placeholder_posts: Arc::new(AtomicUsize::new(0)),
@@ -286,7 +289,7 @@ impl DiscordMockState {
         StatusCode::BAD_REQUEST.into_response()
     }
 
-    pub(crate) fn seed_history_message(&self, message: Value) {
+    pub fn seed_history_message(&self, message: Value) {
         let channel: u64 = message["channel_id"]
             .as_str()
             .and_then(|id| id.parse().ok())
@@ -333,35 +336,35 @@ impl DiscordMockState {
             .is_some()
     }
 
-    pub(crate) fn allow_channel(&self, channel_id: u64) {
+    pub fn allow_channel(&self, channel_id: u64) {
         self.extra_channels
             .lock()
             .expect("allowed channels")
             .insert(channel_id);
     }
 
-    pub(crate) fn allow_guild_channel(&self, channel: u64, name: &str) {
+    pub fn allow_guild_channel(&self, channel: u64, name: &str) {
         self.allow_channel(channel);
         self.name_channel(channel, name);
     }
 
-    pub(crate) fn name_channel(&self, channel: u64, name: &str) {
+    pub fn name_channel(&self, channel: u64, name: &str) {
         let mut named = self.named.lock().expect("named channels");
         named.insert(channel, name.to_string());
     }
 
-    pub(crate) fn add_thread(&self, thread: u64, parent: u64) {
+    pub fn add_thread(&self, thread: u64, parent: u64) {
         self.add_thread_kind(thread, parent, 11);
     }
 
-    pub(crate) fn close_thread(&self, thread: u64, locked: bool) {
+    pub fn close_thread(&self, thread: u64, locked: bool) {
         self.threads.lock().unwrap().get_mut(&thread).unwrap()["thread_metadata"] = json!({
             "archived": !locked, "locked": locked, "auto_archive_duration": 60,
             "archive_timestamp": "2026-10-12T00:00:00Z"
         });
     }
 
-    pub(crate) fn add_thread_kind(&self, thread: u64, parent: impl Into<Option<u64>>, kind: u8) {
+    pub fn add_thread_kind(&self, thread: u64, parent: impl Into<Option<u64>>, kind: u8) {
         self.threads
             .lock()
             .expect("threads")
@@ -381,17 +384,17 @@ impl DiscordMockState {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct HistoryQuery {
-    pub(crate) limit: Option<usize>,
-    pub(crate) before: Option<u64>,
-    pub(crate) after: Option<u64>,
+pub struct HistoryQuery {
+    pub limit: Option<usize>,
+    pub before: Option<u64>,
+    pub after: Option<u64>,
 }
 
-pub(crate) fn guild_channel_json(id: u64, name: &str) -> Value {
+pub fn guild_channel_json(id: u64, name: &str) -> Value {
     json!({"id": id.to_string(), "type": 0, "guild_id": GUILD_ID.to_string(), "name": name})
 }
 
-pub(crate) fn host_port_probe(request: &Request<Body>) -> bool {
+pub fn host_port_probe(request: &Request<Body>) -> bool {
     request.method() == Method::GET
         && request.uri() == "/"
         && !request.headers().contains_key("authorization")
@@ -401,7 +404,7 @@ pub(crate) fn host_port_probe(request: &Request<Body>) -> bool {
             .is_some_and(|value| value == "Go-http-client/1.1")
 }
 
-pub(crate) fn guild_discovery_response(path: &str) -> Option<Value> {
+pub fn guild_discovery_response(path: &str) -> Option<Value> {
     if path == "/api/v10/users/@me/guilds" {
         return Some(
             json!([{"id": GUILD_ID.to_string(), "name": "scenario", "icon": null,
@@ -462,7 +465,7 @@ pub(super) fn discord_message_json(id: u64, content: &str) -> Value {
     })
 }
 
-pub(crate) fn history_message_json(id: u64, content: &str, bot: bool) -> Value {
+pub fn history_message_json(id: u64, content: &str, bot: bool) -> Value {
     let mut message = discord_message_json(id, content);
     if !bot {
         message["author"] = discord_user_json(USER_ID, "queue-user", false);
@@ -622,7 +625,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         .expect("admission probe")
         .clone();
     if let Some(probe) = probe {
-        probe.observe(&method, &path).await;
+        probe(&method, &path).await;
     }
     if method == Method::GET && path == "/api/v10/oauth2/applications/@me" {
         return Json(json!({"id":bot.to_string(),"name":"fixture","description":"","bot_public":false,
@@ -998,7 +1001,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
 }
 
 impl DiscordMockState {
-    pub(crate) fn message_id(&self) -> u64 {
+    pub fn message_id(&self) -> u64 {
         if self.events.lock().unwrap().is_some() {
             self.next_response_id.fetch_max(
                 (chrono::Utc::now().timestamp_millis() as u64 - 1420070400000) << 22,
@@ -1008,7 +1011,7 @@ impl DiscordMockState {
         self.next_response_id.fetch_add(1, Ordering::SeqCst)
     }
 
-    pub(crate) fn record(&self, event: Value) {
+    pub fn record(&self, event: Value) {
         use std::io::Write;
         if let Some(file) = self.events.lock().unwrap().as_mut() {
             writeln!(file, "{}", json!({"at":chrono::Utc::now(),"event":event})).unwrap();
@@ -1102,9 +1105,7 @@ async fn gateway_socket(
     })
 }
 
-pub(crate) async fn start(
-    state: DiscordMockState,
-) -> (String, String, tokio::task::JoinHandle<()>) {
+pub async fn start(state: DiscordMockState) -> (String, String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind mock Discord");

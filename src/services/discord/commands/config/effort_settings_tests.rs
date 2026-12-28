@@ -1,7 +1,9 @@
+use super::channel::current_working_dir;
 use super::session_override_cluster_characterization_tests::test_rt as runtime;
 use super::*;
 use crate::config::{TestEnvVarGuard, TestRuntimeRootGuard};
 use crate::domain::ids::ChannelId;
+use crate::services::discord::model_catalog::launch::{channel_effort_level, turn_launch_settings};
 use crate::services::discord::settings::{SettingsChannel, resolve_role_binding};
 use crate::services::discord::{
     SharedData, make_shared_data_for_tests, settings::direct_role_binding,
@@ -174,7 +176,7 @@ fn capability_false_or_unknown_has_zero_save_stop() {
 #[test]
 fn codex_fast_requires_advertised_priority_and_launch_requests_the_selected_tier() {
     use crate::services::codex::{CodexLaunchOptions, build_codex_tui_args};
-    use crate::services::discord::commands::fast_save_notice;
+    use crate::services::discord::commands::fast_mode::fast_save_notice;
 
     fixture(|shared, channel, home| {
         let _hosted = on_hosted(channel);

@@ -1,7 +1,7 @@
 use crate::services::claude_tui::owner_input::Lineage;
 use serde_json::Value;
 
-pub(super) fn admits(
+pub fn admits(
     wanted: &Lineage,
     lineage: &Lineage,
     attempt: &Value,

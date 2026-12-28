@@ -74,7 +74,7 @@ async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Opti
     }
     let guild = match msg.guild_id {
         Some(guild) => Some(guild),
-        None => match timeout_at(until, (ports.channel)(http, channel)).await {
+        None => match timeout_at(until, shared.channel(channel)).await {
             Ok(Ok(Some(info))) if info.id == channel => Some(info.guild_id),
             Ok(Ok(None)) => None,
             _ => return Some(detail),

@@ -1,17 +1,17 @@
 use super::super::super::prompt_builder::{ChannelContext, build_system_prompt_with_manifest};
-use super::super::super::{DispatchProfile, PromptProfiles, settings};
+use super::super::super::{DispatchProfile, prompt_builder::PromptProfiles, settings};
 use super::*;
 use crate::domain::ids::{ChannelId, UserId};
 use crate::services::discord::Data;
 
-pub(super) struct PromptBinding {
-    pub(super) role: Option<settings::RoleBinding>,
-    pub(super) profile: DispatchProfile,
-    pub(super) workspace: Option<String>,
+pub struct PromptBinding {
+    pub role: Option<settings::RoleBinding>,
+    pub profile: DispatchProfile,
+    pub workspace: Option<String>,
     memory_channel: ChannelId,
 }
 
-pub(super) fn prompt_binding(
+pub fn prompt_binding(
     channel: ChannelId,
     name: Option<&str>,
     parent: Option<&(ChannelId, Option<String>)>,
@@ -27,7 +27,7 @@ pub(super) fn prompt_binding(
     }
 }
 
-pub(super) async fn build(
+pub async fn build(
     data: &Data,
     channel: ChannelId,
     (is_dm, parent): (bool, Option<(ChannelId, Option<String>)>),
@@ -51,7 +51,7 @@ pub(super) async fn build(
         workspace,
         memory_channel,
     } = prompt_binding(channel, name.as_deref(), parent.as_ref());
-    let path = super::super::current_working_dir(shared, channel)
+    let path = super::super::config::channel::current_working_dir(shared, channel)
         .await
         .or(workspace)
         .ok_or("현재 세션의 작업 디렉터리가 없어요.")?;

@@ -265,7 +265,7 @@ impl Snapshot {
                 .zip(self.turn.as_ref())
                 .is_some_and(|(source, turn)| {
                     source.path == path
-                        && turn.at >= source.visit
+                        && turn.at >= source.stop_since
                         && nonce.is_none_or(|nonce| nonce == source.nonce)
                         && file.is_none_or(|file| file == source.file)
                         && channel.is_none_or(|channel| channel == source.channel)

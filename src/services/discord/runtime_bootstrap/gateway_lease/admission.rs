@@ -1,7 +1,12 @@
-use super::{Diagnostics, discord_gateway_lock_id, try_acquire_observing_handback};
+use super::super::gateway_lease_recovery::gateway_lease_application_name;
+use super::expiry::gateway_lease_idle_expiry;
 use crate::domain::provider::ProviderKind;
 use crate::services::cluster::readiness::{gateway_capable_peer, gateway_execution_reasons};
 use crate::services::discord::runtime_bootstrap::GatewayHandbackBreaker;
+use crate::services::discord::{
+    gateway_holder::discord_gateway_lock_id,
+    shared_state::gateway_lease_diagnostics::{Diagnostics, LeaseResult},
+};
 use std::time::Duration;
 
 pub(in crate::services::discord::runtime_bootstrap) async fn try_acquire_standby_gateway(
@@ -86,4 +91,41 @@ pub(super) async fn refresh_gateway_waiter(pool: &sqlx::PgPool) -> Result<(), St
         &node_registry::resolve_self_instance_id_without_config(),
     )
     .await
+}
+
+pub(in crate::services::discord::runtime_bootstrap) async fn try_acquire_observing_handback(
+    pool: &sqlx::PgPool,
+    token_hash: &str,
+    provider: &ProviderKind,
+    handback_breaker: &mut GatewayHandbackBreaker,
+    diagnostics: &Diagnostics,
+) -> Result<Option<crate::db::postgres::AdvisoryLockLease>, String> {
+    let mut tried = false;
+    let acquired = crate::db::postgres::AdvisoryLockLease::try_acquire_named_expiring_observed(
+        pool,
+        discord_gateway_lock_id(token_hash),
+        format!("discord gateway {}", provider.as_str()),
+        gateway_lease_application_name(provider),
+        gateway_lease_idle_expiry(&crate::config::snapshot().unwrap_or_default().cluster),
+        |event| {
+            tried = true;
+            diagnostics.attempt(event);
+        },
+    )
+    .await;
+    if acquired.is_err() && !tried {
+        diagnostics.record(LeaseResult::Err);
+    }
+    handback_breaker.observe(acquired.as_ref().map(Option::is_some).map_err(|_| ()));
+    let failure = match &acquired {
+        Ok(Some(_)) => None,
+        Ok(None) => Some(LeaseResult::Held),
+        Err(_) => Some(LeaseResult::Err),
+    };
+    if let Some(result) = failure {
+        diagnostics
+            .failure(pool, discord_gateway_lock_id(token_hash), result, false)
+            .await;
+    }
+    acquired
 }

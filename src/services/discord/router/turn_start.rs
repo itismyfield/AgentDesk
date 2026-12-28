@@ -9,26 +9,21 @@ use crate::services::turn_orchestrator::TurnAdmissionOrder;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
-pub(crate) use crate::services::turn_orchestrator::{
-    HeadlessTurnStartError, HeadlessTurnStartOutcome,
-};
+pub use crate::services::turn_orchestrator::{HeadlessTurnStartError, HeadlessTurnStartOutcome};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct HeadlessTurnReservation {
-    pub(super) user_msg_id: MessageId,
+pub struct HeadlessTurnReservation {
+    pub user_msg_id: MessageId,
     admission: TurnAdmissionOrder,
     pub(super) http_input: bool,
-    pub(super) agy_compact: bool,
-    pub(super) opening: bool,
+    pub agy_compact: bool,
+    pub opening: bool,
     pub(super) preserve_prompt_whitespace: bool,
 }
 
 impl HeadlessTurnReservation {
     #[cfg(unix)]
-    pub(in crate::services::discord) async fn agy_compact(
-        shared: &SharedData,
-        channel: ChannelId,
-    ) -> Result<Self, ClaimBusy> {
+    pub async fn agy_compact(shared: &SharedData, channel: ChannelId) -> Result<Self, ClaimBusy> {
         if super::super::mailbox_has_blocking_active_turn_or_unreachable(shared, channel).await {
             return Err(ClaimBusy::Mailbox(channel.get()));
         }
@@ -39,7 +34,7 @@ impl HeadlessTurnReservation {
     }
 
     #[cfg(unix)]
-    pub(in crate::services::discord) fn opening() -> Self {
+    pub fn opening() -> Self {
         Self {
             opening: true,
             ..reserve_headless_turn().behind_queue()
@@ -50,21 +45,21 @@ impl HeadlessTurnReservation {
         self.agy_compact || self.opening
     }
 
-    pub(in crate::services::discord) fn http_start(self) -> Self {
+    pub fn http_start(self) -> Self {
         Self {
             http_input: true,
             ..self.behind_queue()
         }
     }
 
-    pub(in crate::services::discord) fn preserving_prompt_whitespace(self) -> Self {
+    pub fn preserving_prompt_whitespace(self) -> Self {
         Self {
             preserve_prompt_whitespace: true,
             ..self
         }
     }
 
-    pub(in crate::services::discord) fn for_input(
+    pub fn for_input(
         self,
         channel: ChannelId,
         source: Option<&str>,
@@ -80,16 +75,16 @@ impl HeadlessTurnReservation {
         }
     }
 
-    pub(in crate::services::discord) fn behind_queue(self) -> Self {
+    pub fn behind_queue(self) -> Self {
         let admission = TurnAdmissionOrder::BehindQueue;
         Self { admission, ..self }
     }
 
-    pub(in crate::services::discord) fn turn_id(&self, channel_id: ChannelId) -> String {
+    pub fn turn_id(&self, channel_id: ChannelId) -> String {
         discord_turn_id(channel_id, self.user_msg_id)
     }
 
-    pub(in crate::services::discord) fn user_msg_id(&self) -> MessageId {
+    pub fn user_msg_id(&self) -> MessageId {
         self.user_msg_id
     }
 }
@@ -130,7 +125,7 @@ pub(in crate::services::discord) fn owner_headless_turn(
     }
 }
 
-pub(in crate::services::discord) fn reserve_headless_turn() -> HeadlessTurnReservation {
+pub fn reserve_headless_turn() -> HeadlessTurnReservation {
     HeadlessTurnReservation {
         admission: TurnAdmissionOrder::Immediate,
         ..owner_headless_turn(next_headless_turn_message_id())
@@ -138,7 +133,7 @@ pub(in crate::services::discord) fn reserve_headless_turn() -> HeadlessTurnReser
 }
 
 #[derive(Debug)]
-pub(in crate::services::discord) enum ClaimBusy {
+pub enum ClaimBusy {
     Transition(u64),
     Mailbox(u64),
 }
@@ -156,7 +151,7 @@ impl From<ClaimBusy> for HeadlessTurnStartError {
     }
 }
 
-pub(in crate::services::discord) async fn claim_reserved_headless_turn(
+pub async fn claim_reserved_headless_turn(
     shared: &SharedData,
     channel_id: ChannelId,
     request_owner: UserId,

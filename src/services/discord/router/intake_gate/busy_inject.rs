@@ -1,22 +1,19 @@
 use std::collections::HashSet;
-use std::sync::atomic::Ordering::Relaxed;
 
-use crate::domain::ids::{ChannelId, MessageId, UserId};
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::provider::ProviderKind;
+use crate::services::discord::Data;
+#[cfg(unix)]
+use crate::services::discord::SharedData;
 use crate::services::discord::runtime_store::dispatched;
 use crate::services::discord::turn_view_reconciler::{TurnViewIdentity, TurnViewTarget};
-use crate::services::discord::{Data, SharedData};
 
 const DISCORD_INJECT_ENV: &str = "ADK_BUSY_INJECT_DISCORD_CHANNELS";
 
 const UNCONFIRMED_NOTICE: &str =
     "❓ 보낸 글이 전달됐는지 확인하지 못했습니다. 중복이면 무시하세요.";
 
-enum BusyOffer {
-    Joined,
-    Held,
-}
-
+pub use live::{BusyOffer, LiveText};
 #[derive(Debug, PartialEq, Eq)]
 enum Gate {
     Off,
@@ -102,15 +99,11 @@ pub(in crate::services::discord::router) async fn handback_originals(
         .unwrap_or_default()
 }
 
-pub(super) fn thread_may_take(
-    provider: &ProviderKind,
-    parent: ChannelId,
-    message: MessageId,
-) -> bool {
+pub fn thread_may_take(provider: &ProviderKind, parent: ChannelId, message: MessageId) -> bool {
     !already_taken(provider, parent, None, message)
 }
 
-pub(super) fn already_taken(
+pub fn already_taken(
     provider: &ProviderKind,
     channel: ChannelId,
     parent: Option<ChannelId>,
@@ -119,59 +112,68 @@ pub(super) fn already_taken(
     queued_head_covers(channel, parent) && dispatched::joined(provider, message)
 }
 
-pub(super) struct LiveText<'a> {
-    pub(super) channel_id: ChannelId,
-    pub(super) message_id: MessageId,
-    pub(super) author_id: UserId,
-    pub(super) author_is_bot: bool,
-    pub(super) author_name: &'a str,
-    pub(super) attachments: usize,
-    pub(super) verified_human_origin: bool,
-    pub(super) text: &'a str,
-    pub(super) reply_context: Option<&'a str>,
-    pub(super) has_reply_boundary: bool,
-    pub(super) uploads: &'a [crate::services::cluster::attachment_transfer::uploads::Upload],
-    pub(super) merge_consecutive: bool,
-}
+mod live {
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
+    use crate::services::discord::SharedData;
+    use std::sync::atomic::Ordering::Relaxed;
+    pub enum BusyOffer {
+        Joined,
+        Held,
+    }
 
-fn offerable(live: &LiveText<'_>, shared: &SharedData) -> bool {
-    let restart = &shared.restart;
-    (!live.text.trim().is_empty() || !live.uploads.is_empty())
-        && !crate::services::discord::commands::is_text_command(live.text)
-        && !shared.channel_restart_recovery_pending(live.channel_id)
-        && !restart.restart_pending.load(Relaxed)
-        && !restart.shutting_down.load(Relaxed)
-}
+    pub struct LiveText<'a> {
+        pub channel_id: ChannelId,
+        pub message_id: MessageId,
+        pub author_id: UserId,
+        pub author_is_bot: bool,
+        pub author_name: &'a str,
+        pub attachments: usize,
+        pub verified_human_origin: bool,
+        pub text: &'a str,
+        pub reply_context: Option<&'a str>,
+        pub has_reply_boundary: bool,
+        pub uploads: &'a [crate::services::cluster::attachment_transfer::uploads::Upload],
+        pub merge_consecutive: bool,
+    }
 
-fn readiness(live: &LiveText<'_>) -> Option<&'static str> {
-    use crate::services::cluster::attachment_transfer::uploads::Upload;
-    let completed: u64 = live
-        .uploads
-        .iter()
-        .map(|upload| match upload {
-            Upload::Local(_) => 1,
-            Upload::Bundle(reference) => u64::from(reference.source_count),
-            Upload::Staged(reference) => u64::from(reference.source_count),
-        })
-        .sum();
-    (completed != live.attachments as u64).then_some("uploads_not_ready")
-}
+    pub(super) fn offerable(live: &LiveText<'_>, shared: &SharedData) -> bool {
+        let restart = &shared.restart;
+        (!live.text.trim().is_empty() || !live.uploads.is_empty())
+            && !crate::services::discord::commands::is_text_command(live.text)
+            && !shared.channel_restart_recovery_pending(live.channel_id)
+            && !restart.restart_pending.load(Relaxed)
+            && !restart.shutting_down.load(Relaxed)
+    }
 
-fn body(live: &LiveText<'_>, uploads: &[String]) -> String {
-    let body = super::super::message_handler::render_input_chunks(
-        uploads,
-        live.reply_context.map(str::to_string),
-        live.text.to_string(),
-    );
-    super::super::input_payload::steering_frame(
-        "discord",
-        live.author_id.get(),
-        live.author_name,
-        &body,
-    )
-}
+    pub(super) fn readiness(live: &LiveText<'_>) -> Option<&'static str> {
+        use crate::services::cluster::attachment_transfer::uploads::Upload;
+        let completed: u64 = live
+            .uploads
+            .iter()
+            .map(|upload| match upload {
+                Upload::Local(_) => 1,
+                Upload::Bundle(reference) => u64::from(reference.source_count),
+                Upload::Staged(reference) => u64::from(reference.source_count),
+            })
+            .sum();
+        (completed != live.attachments as u64).then_some("uploads_not_ready")
+    }
 
-pub(super) async fn offered(data: &Data, live: &LiveText<'_>) -> bool {
+    pub(super) fn body(live: &LiveText<'_>, uploads: &[String]) -> String {
+        let body = super::super::super::message_handler::render_input_chunks(
+            uploads,
+            live.reply_context.map(str::to_string),
+            live.text.to_string(),
+        );
+        super::super::super::input_payload::steering_frame(
+            "discord",
+            live.author_id.get(),
+            live.author_name,
+            &body,
+        )
+    }
+}
+pub async fn offered(data: &Data, live: &LiveText<'_>) -> bool {
     if let Some(offer) = acp_steer::offer(data, live).await {
         settle(data, live, offer).await;
         return true;
@@ -179,7 +181,7 @@ pub(super) async fn offered(data: &Data, live: &LiveText<'_>) -> bool {
     false
 }
 
-async fn settle(data: &Data, live: &LiveText<'_>, offer: BusyOffer) {
+pub async fn settle(data: &Data, live: &LiveText<'_>, offer: BusyOffer) {
     let shared = &data.shared;
     let (channel, message) = (live.channel_id, live.message_id);
     match offer {
@@ -201,7 +203,7 @@ async fn settle(data: &Data, live: &LiveText<'_>, offer: BusyOffer) {
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "busy_inject_test_support.rs"]
-pub(crate) mod test_support;
+pub mod test_support;
 
 #[cfg(test)]
 mod tests {
@@ -251,7 +253,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
-pub(in crate::services::discord::router) mod payload_tests;
+pub mod acp_steer;
 
-pub(in crate::services::discord::router) mod acp_steer;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub mod payload_tests;

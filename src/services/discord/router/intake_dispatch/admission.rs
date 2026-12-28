@@ -33,7 +33,7 @@ pub(super) async fn portable_uploads(
             channel_id: channel_id.to_string(),
             user_msg_id: submission.request.user_msg_id.get().to_string(),
         };
-        prepared_uploads = message_handler::prepare_portable_attachments(
+        prepared_uploads = super::super::message_handler::prepare_portable_attachments(
             Some(pool),
             identity,
             &submission.attachments,

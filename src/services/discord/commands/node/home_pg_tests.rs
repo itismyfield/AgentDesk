@@ -208,6 +208,7 @@ mod movement_tests {
     };
     use crate::domain::host_observation::HostKind::{self, HerdrCore, Rex};
     use crate::services::session_host::{HostKindMarker, read_host_kind_marker, session_temp_path};
+    use crate::services::turn_orchestrator::native_settlement::IdleBlock;
     use crate::services::{
         agent_protocol::RuntimeHandoffKind,
         discord,
@@ -492,12 +493,13 @@ mod movement_tests {
             if here == NODE {
                 drop(core.take_over_stored(&pool, &mut bound(), &[]).await);
                 core.world().refuse_destroy = true;
+                let io = (&http).into();
                 let refused =
-                    movement::apply(IdleClear(&http, &shared), &pick, next, false, &mut cleared);
+                    movement::apply(IdleClear(&io, &shared), &pick, next, false, &mut cleared);
                 assert!(refused.await.is_err());
                 core.world().refuse_destroy = false;
                 let report = discord::commands::control::clear_channel_session_state(
-                    &http,
+                    (&http).into(),
                     &shared,
                     &provider,
                     parent.into(),
@@ -506,8 +508,14 @@ mod movement_tests {
                 assert!(report.await.unwrap().confirmed());
                 drop(core.take_over_stored(&pool, &mut bound(), &[]).await);
             }
-            let result =
-                movement::apply(IdleClear(&http, &shared), &pick, next, false, &mut cleared).await;
+            let result = movement::apply(
+                IdleClear(&(&http).into(), &shared),
+                &pick,
+                next,
+                false,
+                &mut cleared,
+            )
+            .await;
             assert!(
                 matches!(result, Ok(WriteOutcome::Applied(_))),
                 "{result:?}, cleared={cleared}"
@@ -545,7 +553,7 @@ mod movement_tests {
         let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[]);
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let (http, shared, _root) = runtime(&pool, &ProviderKind::Antigravity);
+        let (_http, shared, _root) = runtime(&pool, &ProviderKind::Antigravity);
         let (parent, child) = (723412_u64, 723413_u64);
         let provider = shared.provider.as_str();
         sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,raw_provider_session_id)
@@ -578,7 +586,7 @@ mod movement_tests {
         pending.source_ref.initial_source = launch.cancel_source();
         test_support::insert_session(&pool, &pending).await;
         let family = [parent, child];
-        let handback = || clear_idle_direct(IdleClear(&http, &shared), &family, "owner");
+        let handback = || clear_idle_direct(&shared, &family, "owner");
         let blocked = handback().await;
         let history = async || {
             sqlx::query_scalar::<_, Option<String>>(
@@ -709,10 +717,15 @@ mod movement_tests {
             let boundaries = || sqlx::query_as::<_, (String, i64)>(sql).fetch_all(&rig.pool);
             let before = boundaries().await.unwrap();
             let mut cleared = false;
-            let error =
-                movement::apply(IdleClear(&http, shared), pick, Some(B), false, &mut cleared)
-                    .await
-                    .unwrap_err();
+            let error = movement::apply(
+                IdleClear(&(&http).into(), shared),
+                pick,
+                Some(B),
+                false,
+                &mut cleared,
+            )
+            .await
+            .unwrap_err();
             assert!(!cleared);
             assert_eq!(boundaries().await.unwrap(), before);
             let id = OwnerIdentity::new(&pick.provider, &parent.to_string());
@@ -819,7 +832,7 @@ mod movement_tests {
             assert_eq!(notices, Ok(1));
             let mut cleared = false;
             let moved = movement::apply(
-                IdleClear(&http, &shared),
+                IdleClear(&(&http).into(), &shared),
                 &pick,
                 Some(B),
                 false,
@@ -877,8 +890,9 @@ mod movement_tests {
         {
             let mut cleared = false;
             let outbound = pick.clone();
+            let io = (&http).into();
             let moving = movement::apply(
-                IdleClear(&http, &shared),
+                IdleClear(&io, &shared),
                 &outbound,
                 Some(B),
                 false,
@@ -944,7 +958,7 @@ mod movement_tests {
             }
             let mut cleared = false;
             let result = movement::apply(
-                IdleClear(&http, &shared),
+                IdleClear(&(&http).into(), &shared),
                 &pick,
                 Some(NODE),
                 false,
@@ -1060,7 +1074,7 @@ mod movement_tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let (unused_http, shared, _runtime) = runtime(&pool, &Claude);
         assert_eq!(relation(child), Relation::NotChild);
-        let idle = IdleClear(&http, &shared);
+        let idle = IdleClear(&(&http).into(), &shared);
         let error = movement::verify_family(idle, &[parent], NODE)
             .await
             .err()
@@ -1106,14 +1120,16 @@ mod movement_tests {
             .await
             .unwrap();
         assert_eq!(refused().await, registered);
-        let read = serde_json::from_value(payload).unwrap();
-        let read = adk_discord::services::discord::id_bridge::checked_read(child.into(), Ok(&read));
+        let read: serenity::Channel = serde_json::from_value(payload).unwrap();
+        let read = adk_discord::services::discord::shared_state::channel::ChannelRead::from(&read)
+            .checked(child.into());
         assert!(record_discord_channel_read(child, read).unwrap());
         assert_eq!(relation(child), Relation::Child { parent });
-        let error = movement::verify_family(IdleClear(&unused_http, &shared), &[parent], NODE)
-            .await
-            .err()
-            .unwrap();
+        let error =
+            movement::verify_family(IdleClear(&(&unused_http).into(), &shared), &[parent], NODE)
+                .await
+                .err()
+                .unwrap();
         assert_eq!(
             error
                 .downcast_ref::<IdleBlock>()
@@ -1192,7 +1208,7 @@ mod movement_tests {
         let mut cleared = false;
         register_thread(parent, empty);
         acquire(pool, parent, "mac-a").await;
-        let runtime = IdleClear(&http, &shared);
+        let runtime = IdleClear(&(&http).into(), &shared);
         assert!(
             movement::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
                 .await

@@ -4,7 +4,7 @@ use std::io::Write;
 
 use futures::future::BoxFuture;
 
-use super::super::new_retry_state;
+use super::super::fixtures::new_retry_state;
 use super::*;
 use crate::services::discord::outbound::completed_turn_ledger;
 use crate::services::discord::queue_io::mailbox_enqueue_observed_intervention as observed_enqueue;
@@ -126,8 +126,12 @@ impl CatchUpDiscordApi for StrictApi {
         Box::pin(async move {
             self.bindings.lock().unwrap().push(channel_id);
             if let Some(http) = &self.binding_http {
-                return discord::resolve_runtime_channel_binding_status(http, provider, channel_id)
-                    .await;
+                return discord::resolve_runtime_channel_binding_status(
+                    &http.into(),
+                    provider,
+                    channel_id,
+                )
+                .await;
             }
             if self.unowned {
                 RuntimeChannelBindingStatus::Unowned
@@ -313,7 +317,7 @@ impl Fixture {
 
     async fn sweep(&self, api: &StrictApi) {
         #[cfg(unix)]
-        let _ready = crate::services::discord::catch_up::ready_many_for_recovery_tests(
+        let _ready = crate::services::discord::catch_up::fixtures::ready_many_for_recovery_tests(
             &api.channels
                 .keys()
                 .map(|channel| channel.get())
@@ -324,7 +328,8 @@ impl Fixture {
 
     async fn retry_sweep(&self, api: &StrictApi, channel_id: ChannelId) {
         #[cfg(unix)]
-        let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
+        let _ready =
+            crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel_id);
         let pending = HashSet::from([channel_id]);
         let deps = CatchUpDeps::new(api, &self.shared, &self.provider);
         run_catch_up_sweep(deps.with_pending_retry_channels(&pending)).await;
@@ -342,7 +347,7 @@ async fn queue(
     message_id: MessageId,
 ) {
     let intervention = queued_intervention(message_id, 0);
-    crate::services::discord::catch_up::seed_queue_for_tests(
+    crate::services::discord::catch_up::fixtures::seed_queue_for_tests(
         shared,
         provider,
         channel_id,
@@ -776,7 +781,7 @@ pub(super) mod exhausted_recovery_tests {
         clock: &RecoveryClock,
     ) {
         #[cfg(unix)]
-        let _ready = crate::services::discord::catch_up::ready_many_for_recovery_tests(
+        let _ready = crate::services::discord::catch_up::fixtures::ready_many_for_recovery_tests(
             &api.strict
                 .channels
                 .keys()
@@ -1155,9 +1160,11 @@ pub(super) mod exhausted_recovery_tests {
         assert_eq!(fx.pending(channel_id), Some(hold));
         assert_eq!(fx.surfaces(channel_id), (Some(a.get()), Some(a.get())));
         assert!(
-            crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, channel_id)
-                .await
-                .is_empty()
+            crate::services::discord::catch_up::fixtures::queued_items_for_tests(
+                &fx.shared, channel_id
+            )
+            .await
+            .is_empty()
         );
         pool.close().await;
         db.drop().await;
@@ -1220,9 +1227,11 @@ pub(super) mod exhausted_recovery_tests {
         );
         assert_eq!(fx.surfaces(channel_id), (Some(a.get()), Some(a.get())));
         assert!(
-            crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, channel_id)
-                .await
-                .is_empty()
+            crate::services::discord::catch_up::fixtures::queued_items_for_tests(
+                &fx.shared, channel_id
+            )
+            .await
+            .is_empty()
         );
         assert_hold_excluded(&fx, channel_id);
     }

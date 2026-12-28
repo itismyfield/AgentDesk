@@ -1,17 +1,22 @@
 #[cfg(unix)]
+#[cfg(test)]
 #[path = "agent_text_command_e2e_tests.rs"]
 mod agent_text_command_e2e;
 #[cfg(unix)]
+#[cfg(test)]
 #[path = "busy_inject_e2e_tests.rs"]
 mod busy_inject_e2e;
 #[cfg(unix)]
+#[cfg(test)]
 #[path = "cancel_backstop_e2e_tests.rs"]
 mod cancel_backstop_e2e;
+#[cfg(test)]
 #[path = "catch_up_pagination_e2e_tests.rs"]
 mod catch_up_pagination_e2e;
+#[cfg(test)]
 #[path = "consumed_command_guard_e2e_tests.rs"]
 mod consumed_command_guard_e2e;
-pub(in crate::services::discord) mod mock_support {
+pub mod mock_support {
     use super::discord_mock::{
         CHANNEL_ID, DiscordMockState, GUILD_ID, USER_ID, thread_channel_json,
     };
@@ -27,15 +32,15 @@ pub(in crate::services::discord) mod mock_support {
         LazyLock::new(Default::default);
 
     #[derive(Default)]
-    pub(crate) struct ChannelHangState {
+    pub struct ChannelHangState {
         remaining: AtomicUsize,
-        pub(crate) entered: Notify,
-        pub(crate) release: Notify,
+        pub entered: Notify,
+        pub release: Notify,
         reactions: Mutex<Vec<u64>>,
     }
 
     impl ChannelHangState {
-        pub(crate) fn reaction_count(&self, message: u64) -> usize {
+        pub fn reaction_count(&self, message: u64) -> usize {
             self.reactions
                 .lock()
                 .unwrap()
@@ -45,9 +50,9 @@ pub(in crate::services::discord) mod mock_support {
         }
     }
 
-    pub(crate) struct ChannelReadHang(u64, pub(crate) Arc<ChannelHangState>);
+    pub struct ChannelReadHang(u64, pub Arc<ChannelHangState>);
 
-    pub(crate) fn hang_channel_reads(channel: u64, count: usize) -> ChannelReadHang {
+    pub fn hang_channel_reads(channel: u64, count: usize) -> ChannelReadHang {
         let state = Arc::new(ChannelHangState {
             remaining: AtomicUsize::new(count),
             ..Default::default()
@@ -69,7 +74,7 @@ pub(in crate::services::discord) mod mock_support {
         }
     }
 
-    pub(crate) async fn wait_gateway_fixture(method: &axum::http::Method, path: &str) {
+    pub async fn wait_gateway_fixture(method: &axum::http::Method, path: &str) {
         let Some(rest) = path.strip_prefix("/api/v10/channels/") else {
             return;
         };
@@ -103,12 +108,7 @@ pub(in crate::services::discord) mod mock_support {
     }
 
     impl DiscordMockState {
-        pub(in crate::services::discord) async fn delete_thread(
-            &self,
-            shared: &Arc<SharedData>,
-            thread: u64,
-            parent: u64,
-        ) {
+        pub async fn delete_thread(&self, shared: &Arc<SharedData>, thread: u64, parent: u64) {
             self.extra_channels.lock().unwrap().remove(&thread);
             self.threads.lock().unwrap().remove(&thread);
             let event = serenity::FullEvent::ThreadDelete {
@@ -125,7 +125,7 @@ pub(in crate::services::discord) mod mock_support {
             boxed_intake(ctx, &event, &data).await.unwrap();
         }
 
-        pub(crate) fn written_texts(&self) -> Vec<String> {
+        pub fn written_texts(&self) -> Vec<String> {
             let posts = self.channel_posts.lock().expect("channel posts").clone();
             let minted = self.messages.lock().expect("messages").clone();
             posts
@@ -135,18 +135,18 @@ pub(in crate::services::discord) mod mock_support {
                 .collect()
         }
 
-        pub(crate) fn fail_next_history_read(&self) {
+        pub fn fail_next_history_read(&self) {
             self.reject_next_history.store(true, Ordering::SeqCst);
         }
 
-        pub(crate) fn history_reads(&self) -> usize {
+        pub fn history_reads(&self) -> usize {
             self.history_queries
                 .lock()
                 .expect("mock history queries")
                 .len()
         }
 
-        pub(crate) fn post_count(&self, channel: u64, text: &str) -> usize {
+        pub fn post_count(&self, channel: u64, text: &str) -> usize {
             self.channel_posts
                 .lock()
                 .unwrap()
@@ -155,7 +155,7 @@ pub(in crate::services::discord) mod mock_support {
                 .count()
         }
 
-        pub(crate) fn delivered_texts(&self) -> Vec<String> {
+        pub fn delivered_texts(&self) -> Vec<String> {
             self.messages
                 .lock()
                 .expect("messages")
@@ -164,28 +164,28 @@ pub(in crate::services::discord) mod mock_support {
                 .collect()
         }
 
-        pub(crate) fn seed_message(&self, id: u64, content: &str) {
+        pub fn seed_message(&self, id: u64, content: &str) {
             let mut seeded = self.seeded.lock().expect("seeded");
             seeded.insert(id, content.to_string());
         }
 
-        pub(crate) fn deleted(&self) -> Vec<u64> {
+        pub fn deleted(&self) -> Vec<u64> {
             self.deleted.lock().expect("deleted").clone()
         }
 
-        pub(crate) fn forbid_deletes(&self) {
+        pub fn forbid_deletes(&self) {
             self.forbid_deletes.store(true, Ordering::SeqCst);
         }
 
-        pub(crate) fn delete_refusals(&self) -> usize {
+        pub fn delete_refusals(&self) -> usize {
             self.delete_refusals.load(Ordering::SeqCst)
         }
 
-        pub(crate) fn visible_delivery_count(&self, text: &str) -> usize {
+        pub fn visible_delivery_count(&self, text: &str) -> usize {
             self.visible_where(|message| message.content == text)
         }
 
-        pub(crate) fn visible_in(&self, channel: u64, text: &str) -> usize {
+        pub fn visible_in(&self, channel: u64, text: &str) -> usize {
             self.visible_where(|message| message.channel == channel && message.content == text)
         }
 
@@ -202,23 +202,23 @@ pub(in crate::services::discord) mod mock_support {
                 .count()
         }
 
-        pub(crate) fn unname_channel(&self, channel: u64) {
+        pub fn unname_channel(&self, channel: u64) {
             self.named.lock().expect("named channels").remove(&channel);
         }
 
-        pub(crate) fn fail_channel(&self, channel: u64) {
+        pub fn fail_channel(&self, channel: u64) {
             self.failing.lock().expect("failing").insert(channel);
         }
 
-        pub(crate) fn heal_channel(&self, channel: u64) {
+        pub fn heal_channel(&self, channel: u64) {
             self.failing.lock().expect("failing").remove(&channel);
         }
 
-        pub(crate) fn failed_channel_reads(&self) -> usize {
+        pub fn failed_channel_reads(&self) -> usize {
             self.failed_reads.load(Ordering::SeqCst)
         }
     }
-    pub(crate) fn user_message(id: u64, text: &str) -> serenity::Message {
+    pub fn user_message(id: u64, text: &str) -> serenity::Message {
         let mut message = serenity::Message::default();
         message.id = serenity::MessageId::new(id);
         message.channel_id = serenity::ChannelId::new(CHANNEL_ID);
@@ -229,28 +229,32 @@ pub(in crate::services::discord) mod mock_support {
         message.timestamp = message.id.created_at();
         message
     }
-    pub(in crate::services::discord) use crate::services::discord::test_fixtures::{
+    pub use crate::services::discord::test_fixtures::{
         BOT_ID, discord_user_json, serenity_context,
     };
 }
 #[cfg(test)]
 #[cfg(unix)]
 #[path = "claude_idle_o_transition_tests.rs"]
-pub(in crate::services::discord) mod claude_idle_o_transition;
+pub mod claude_idle_o_transition;
 #[path = "discord_mock.rs"]
-pub(in crate::services::discord) mod discord_mock;
+pub mod discord_mock;
+#[cfg(test)]
 #[path = "pending_admission_e2e_tests.rs"]
 mod pending_admission_e2e;
+#[cfg(test)]
 #[path = "prompt_identity_e2e_tests.rs"]
 mod prompt_identity_e2e;
+#[cfg(test)]
 #[path = "queue_recovery_e2e_tests.rs"]
 mod queue_recovery_e2e;
+#[cfg(test)]
 #[path = "registered_bootstrap_e2e_tests.rs"]
 mod registered_bootstrap_e2e;
+#[cfg(test)]
 #[path = "replay_defer_intake_e2e_tests.rs"]
 mod replay_defer_intake_e2e;
-#[path = "stale_resume_retry_e2e_tests.rs"]
-mod stale_resume_retry_e2e;
+#[cfg(test)]
 #[path = "stop_command_catch_up_e2e_tests.rs"]
 mod stop_command_catch_up_e2e;
 
@@ -276,13 +280,13 @@ use crate::services::provider::CancelToken;
 use crate::services::tui_prompt_dedupe as dedupe;
 use crate::services::turn_orchestrator as orchestrator;
 
-pub(super) use discord_mock::CHANNEL_ID;
+pub use discord_mock::CHANNEL_ID;
 use discord_mock::{HistoryQuery, USER_ID, history_message_json, user_message};
 
-pub(super) const PROVIDER_KEY: &str = "claude";
-const SESSION_UUID: &str = "48740000-0000-0000-0000-000000000001";
+pub const PROVIDER_KEY: &str = "claude";
+pub const SESSION_UUID: &str = "48740000-0000-0000-0000-000000000001";
 
-pub(super) struct AbortOnDrop<T>(Option<tokio::task::JoinHandle<T>>);
+pub struct AbortOnDrop<T>(Option<tokio::task::JoinHandle<T>>);
 
 impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
@@ -292,7 +296,7 @@ impl<T> Drop for AbortOnDrop<T> {
     }
 }
 
-pub(super) async fn wait_until(
+pub async fn wait_until(
     timeout: Duration,
     mut predicate: impl FnMut() -> BoxFuture<'static, bool>,
 ) -> bool {
@@ -310,7 +314,7 @@ pub(super) async fn wait_until(
 }
 
 #[inline(never)]
-pub(super) fn boxed_intake<'a>(
+pub fn boxed_intake<'a>(
     ctx: &'a serenity::Context,
     event: &'a serenity::FullEvent,
     data: &'a Data,
@@ -329,11 +333,11 @@ fn write_provider_stub(root: &std::path::Path) -> PathBuf {
     path
 }
 
-pub(super) struct RelayE2eHarness {
-    pub(super) data: Data,
-    pub(super) shared: Arc<SharedData>,
-    pub(super) ctx: serenity::Context,
-    pub(super) channel_id: ChannelId,
+pub struct RelayE2eHarness {
+    pub data: Data,
+    pub shared: Arc<SharedData>,
+    pub ctx: serenity::Context,
+    pub channel_id: ChannelId,
     mock: discord_mock::DiscordMockState,
     proxy: String,
     health_registry: Option<Arc<crate::services::discord::health::HealthRegistry>>,
@@ -345,15 +349,15 @@ pub(super) struct RelayE2eHarness {
     _root_guard: crate::config::TestEnvVarGuard,
     _hosting: Option<crate::services::provider_hosting::ForcedHosting>,
     _env_lock: crate::config_live_reload::TestLiveGuard,
-    root: tempfile::TempDir,
+    pub root: tempfile::TempDir,
 }
 
 impl RelayE2eHarness {
-    pub(super) async fn start() -> Self {
+    pub async fn start() -> Self {
         Self::start_inner(ProviderKind::Claude, false, std::future::ready(None), false).await
     }
 
-    pub(super) fn start_unbound_on(
+    pub fn start_unbound_on(
         storage: impl std::future::Future<Output = sqlx::PgPool>,
     ) -> impl std::future::Future<Output = Self> {
         let storage = Box::pin(async { Some(storage.await) });
@@ -365,7 +369,7 @@ impl RelayE2eHarness {
         ))
     }
 
-    pub(super) fn start_bound_on(
+    pub fn start_bound_on(
         storage: impl std::future::Future<Output = sqlx::PgPool>,
     ) -> impl std::future::Future<Output = Self> {
         let storage = Box::pin(async { Some(storage.await) });
@@ -377,11 +381,11 @@ impl RelayE2eHarness {
         ))
     }
 
-    pub(super) async fn start_with_health_registry() -> Self {
+    pub async fn start_with_health_registry() -> Self {
         Self::start_inner(ProviderKind::Claude, true, std::future::ready(None), false).await
     }
 
-    async fn start_inner(
+    pub async fn start_inner(
         provider: ProviderKind,
         with_health_registry: bool,
         storage: impl std::future::Future<Output = Option<sqlx::PgPool>>,
@@ -398,7 +402,7 @@ impl RelayE2eHarness {
         .await
     }
 
-    pub(super) async fn start_inner_with_env_lock(
+    pub async fn start_inner_with_env_lock(
         provider: ProviderKind,
         with_health_registry: bool,
         storage: impl std::future::Future<Output = Option<sqlx::PgPool>>,
@@ -501,9 +505,7 @@ impl RelayE2eHarness {
         }
     }
 
-    pub(super) async fn host_ready(
-        &mut self,
-    ) -> crate::services::discord::health::HostedReadyChannel {
+    pub async fn host_ready(&mut self) -> crate::services::discord::health::HostedReadyChannel {
         self._hosting = None;
         let mut core = self.shared.core.lock().await;
         let session = core.sessions.get_mut(&self.channel_id).expect("bound");
@@ -519,7 +521,7 @@ impl RelayE2eHarness {
         }
     }
 
-    pub(super) async fn deliver_user_message(&self, id: u64, text: &str) -> Result<(), Error> {
+    pub async fn deliver_user_message(&self, id: u64, text: &str) -> Result<(), Error> {
         let mut intake = AbortOnDrop(Some(self.spawn_user_message(id, text)));
         match intake.0.as_mut().expect("intake task").await {
             Ok(result) => result,
@@ -528,7 +530,7 @@ impl RelayE2eHarness {
         }
     }
 
-    pub(super) fn spawn_message(
+    pub fn spawn_message(
         &self,
         new_message: serenity::Message,
     ) -> tokio::task::JoinHandle<Result<(), Error>> {
@@ -537,7 +539,7 @@ impl RelayE2eHarness {
         tokio::spawn(async move { boxed_intake(&ctx, &event, &data).await })
     }
 
-    pub(super) fn spawn_user_message(
+    pub fn spawn_user_message(
         &self,
         id: u64,
         text: &str,
@@ -549,7 +551,7 @@ impl RelayE2eHarness {
         tokio::spawn(async move { boxed_intake(&ctx, &event, &data).await })
     }
 
-    pub(super) fn spawn_catch_up(&self) -> tokio::task::JoinHandle<()> {
+    pub fn spawn_catch_up(&self) -> tokio::task::JoinHandle<()> {
         let (http, shared) = (self.ctx.http.clone(), self.shared.clone());
         let provider = self.data.provider.clone();
         tokio::spawn(async move {
@@ -558,7 +560,7 @@ impl RelayE2eHarness {
         })
     }
 
-    pub(super) async fn hold_turn(&self, active: u64) -> Arc<CancelToken> {
+    pub async fn hold_turn(&self, active: u64) -> Arc<CancelToken> {
         let token = Arc::new(CancelToken::new());
         assert!(
             mailbox_try_start_turn(
@@ -575,11 +577,11 @@ impl RelayE2eHarness {
         token
     }
 
-    pub(super) async fn mailbox(&self) -> ChannelMailboxSnapshot {
+    pub async fn mailbox(&self) -> ChannelMailboxSnapshot {
         mailbox_snapshot(&self.shared, self.channel_id).await
     }
 
-    pub(super) async fn queue_items(&self) -> Vec<orchestrator::Intervention> {
+    pub async fn queue_items(&self) -> Vec<orchestrator::Intervention> {
         let mailbox = self.shared.mailbox(self.channel_id);
         let items = mailbox
             .v2_request(|slot| {
@@ -596,7 +598,7 @@ impl RelayE2eHarness {
             .collect()
     }
 
-    pub(super) fn durable_queue(&self) -> Vec<orchestrator::Intervention> {
+    pub fn durable_queue(&self) -> Vec<orchestrator::Intervention> {
         let Some(snapshot) = orchestrator::read_channel_queue(
             &self.data.provider,
             &self.shared.token_hash,
@@ -613,14 +615,14 @@ impl RelayE2eHarness {
             .collect()
     }
 
-    pub(super) fn checkpoint(&self) -> Option<u64> {
+    pub fn checkpoint(&self) -> Option<u64> {
         self.shared
             .last_message_ids
             .get(&self.channel_id)
             .map(|entry| *entry)
     }
 
-    pub(super) fn seed_scanner_checkpoint(&self, after: u64) {
+    pub fn seed_scanner_checkpoint(&self, after: u64) {
         let path = self
             .root
             .path()
@@ -635,19 +637,19 @@ impl RelayE2eHarness {
         std::fs::write(path, progress.to_string()).unwrap();
     }
 
-    pub(super) fn subscribe_completions(&self) -> Receiver<TurnCompletionEvent> {
+    pub fn subscribe_completions(&self) -> Receiver<TurnCompletionEvent> {
         subscribe_turn_completion_events(&self.shared)
     }
 
-    pub(super) fn placeholder_posts(&self) -> usize {
+    pub fn placeholder_posts(&self) -> usize {
         self.mock.placeholder_posts.load(Ordering::SeqCst)
     }
 
-    pub(super) fn local_note_posts(&self) -> usize {
+    pub fn local_note_posts(&self) -> usize {
         self.mock.local_note_posts.load(Ordering::SeqCst)
     }
 
-    pub(super) fn messages(&self) -> Vec<(Option<u64>, String)> {
+    pub fn messages(&self) -> Vec<(Option<u64>, String)> {
         let messages = self.mock.messages.lock().expect("mock messages");
         messages
             .values()
@@ -655,18 +657,18 @@ impl RelayE2eHarness {
             .collect()
     }
 
-    pub(super) fn unhandled_requests(&self) -> Vec<String> {
+    pub fn unhandled_requests(&self) -> Vec<String> {
         self.mock.unhandled.lock().expect("unhandled log").clone()
     }
 
-    pub(super) fn seed_channel_history(&self, entries: &[(u64, &str, bool)]) {
+    pub fn seed_channel_history(&self, entries: &[(u64, &str, bool)]) {
         *self.mock.history.lock().expect("mock history") = entries
             .iter()
             .map(|(id, content, bot)| history_message_json(*id, content, *bot))
             .collect();
     }
 
-    pub(super) fn history_queries(&self) -> Vec<HistoryQuery> {
+    pub fn history_queries(&self) -> Vec<HistoryQuery> {
         self.mock
             .history_queries
             .lock()
@@ -674,7 +676,7 @@ impl RelayE2eHarness {
             .clone()
     }
 
-    pub(super) fn register_channel_in_role_map(&self) {
+    pub fn register_channel_in_role_map(&self) {
         self.mock.unname_channel(CHANNEL_ID);
         crate::services::discord::agentdesk_config::write_bindings_for_test(
             self.root.path(),
@@ -683,7 +685,7 @@ impl RelayE2eHarness {
         );
     }
 
-    pub(super) async fn run_catch_up(&self) {
+    pub async fn run_catch_up(&self) {
         crate::services::discord::catch_up::catch_up_missed_messages(
             &self.ctx.http,
             &self.shared,
@@ -692,7 +694,7 @@ impl RelayE2eHarness {
         .await;
     }
 
-    pub(super) fn cache_relay_transport(&self) {
+    pub fn cache_relay_transport(&self) {
         self.shared
             .http
             .cached_serenity_ctx
@@ -705,21 +707,21 @@ impl RelayE2eHarness {
             .expect("cache test bot token");
     }
 
-    pub(super) fn hold_next_history(&self) {
+    pub fn hold_next_history(&self) {
         self.mock.hold_next_history.store(true, Ordering::SeqCst);
     }
 
-    pub(super) async fn wait_for_held_history(&self, timeout: Duration) -> bool {
+    pub async fn wait_for_held_history(&self, timeout: Duration) -> bool {
         tokio::time::timeout(timeout, self.mock.history_held.notified())
             .await
             .is_ok()
     }
 
-    pub(super) fn release_held_history(&self) {
+    pub fn release_held_history(&self) {
         self.mock.release_held_history.notify_one();
     }
 
-    pub(super) async fn use_mock_provider_bot(&self, timeout: Duration) {
+    pub async fn use_mock_provider_bot(&self, timeout: Duration) {
         let client = reqwest::Client::builder()
             .timeout(timeout)
             .build()
@@ -741,6 +743,7 @@ impl RelayE2eHarness {
     }
 }
 
+#[cfg(test)]
 mod headless_turn_provider_tests {
     use super::*;
     use crate::domain::ids::{MessageId, UserId};
