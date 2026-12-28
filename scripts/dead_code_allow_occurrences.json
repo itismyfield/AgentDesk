@@ -6,7 +6,6 @@
   "src/db/relay_dead_letter.rs": 1,
   "src/error.rs": 1,
   "src/server/routes/agents_crud.rs": 1,
-  "src/services/agent_protocol.rs": 3,
   "src/services/claude/tui_session_launch.rs": 1,
   "src/services/discord/recovery_engine/host_reconcile.rs": 1,
   "src/services/discord/settings.rs": 1,

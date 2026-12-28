@@ -1,2 +1,0 @@
-adk-runtime services::tui_o::writer::tests::actor::rotation::retire_tests::codex_fresh_boundary_tests::the_incident_store_is_owed_from_zero_on_deploy_and_posts_each_answer_once | removed | #9307: 제품이 제공하지 않는 첫 입력 해시로 과거 답을 다시 올리는 규칙을 없앴다. ended_pending_thread_restarts_three_times_and_retires_after_one_notice에서 끝난 실행의 누락 안내와 정리를 확인한다.
-adk-runtime services::tui_o::writer::tests::actor::rotation::i8834_boundary_alarm_survives_a_proven_switch_with_a_missing_reply | removed | #9307: i8834_a_proven_switch_reports_a_missing_reply_once로 바꿔 전환 뒤 누락 안내와 재시작 후 중복 없음을 확인한다.
