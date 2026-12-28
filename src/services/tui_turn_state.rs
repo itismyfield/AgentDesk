@@ -118,6 +118,7 @@ pub fn observe_claude_jsonl_turn_state(path: &Path) -> TuiTurnState {
     crate::services::claude::hosted_unanswered_stop::or_idle(path, claude_meta::observe)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn observe_claude_jsonl_running_turn_state(path: &Path) -> TuiTurnState {
     crate::services::claude::hosted_unanswered_stop::or_idle(path, claude_meta::observe_running)
 }

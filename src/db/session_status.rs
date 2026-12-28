@@ -36,17 +36,6 @@ pub fn is_active_status(status: &str) -> bool {
     )
 }
 
-pub fn is_bg_wait_status(status: &str) -> bool {
-    status.trim().eq_ignore_ascii_case(AWAITING_BG)
-}
-
-pub fn is_user_wait_status(status: &str) -> bool {
-    matches!(
-        status.trim().to_ascii_lowercase().as_str(),
-        AWAITING_USER | IDLE
-    )
-}
-
 pub fn is_terminal_status(status: &str) -> bool {
     matches!(
         status.trim().to_ascii_lowercase().as_str(),
