@@ -14,7 +14,7 @@ use crate::services::tui_o::repost::o_piece_attempts::{
 use crate::services::tui_o::repost::o_piece_delivery::{AdmitOutcome, load};
 use crate::services::tui_o::repost::provenance::{ProvenanceEntry, ProvenanceLog};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
-use crate::services::tui_o::store::ledger::{PieceOutcome, PieceRecord};
+use crate::services::tui_o::store::ledger::{LedgerEntry, LedgerState, PieceOutcome, PieceRecord};
 
 pub(crate) const CHANNEL: u64 = 6325;
 pub(crate) const BOT: u64 = 900;
@@ -29,23 +29,27 @@ fn unit(native_key: &str, kind: UnitKind) -> UnitKey {
 }
 
 fn record(native_key: &str, payload: &str, outcome: Option<PieceOutcome>) -> PieceRecord {
-    PieceRecord {
-        tool_card_members: Vec::new(),
-        notice_origin: None,
-        nonce: None,
-        local_retry: None,
-        outcome_at: None,
-        retry_at: None,
-        unit_key: unit(native_key, UnitKind::Body),
-        piece_index: 0,
-        payload: payload.into(),
-        posted_payload_nonblank: false,
-        posted_payload_thinking: false,
-        anchor_id: 40,
-        epoch: 1,
-        prepared_at: Utc::now(),
-        outcome,
-    }
+    let mut ledger = LedgerState::starting_at_for_test(40);
+    ledger.apply_for_test(
+        Utc::now(),
+        LedgerEntry::Prepared {
+            serial: ledger.next_serial(),
+            unit_key: unit(native_key, UnitKind::Body),
+            piece_index: 0,
+            payload: payload.into(),
+            anchor_id: ledger.anchor(),
+            epoch: 1,
+            tool_card_members: Vec::new(),
+            nonce: None,
+            local_retry: None,
+            notice_origin: None,
+            reply_to: None,
+        },
+    );
+    let (_, prepared) = ledger.unresolved().unwrap();
+    let mut record = prepared.clone();
+    record.outcome = outcome;
+    record
 }
 
 pub(crate) fn sidecar(dir: &tempfile::TempDir) -> ProvenanceLog {
