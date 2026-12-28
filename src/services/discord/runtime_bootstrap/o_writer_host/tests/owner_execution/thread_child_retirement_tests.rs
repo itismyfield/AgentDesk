@@ -864,12 +864,25 @@ async fn unbind_via_api(pool: &sqlx::PgPool, registry: Arc<health::HealthRegistr
 
 #[tokio::test]
 async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
-    if !cutover::test_override::isolated_binding_case(concat!(
+    if cutover::test_override::isolated_binding_case(concat!(
         module_path!(),
         "::unbind_typed_in_the_window_posts_its_last_answer_before_release_pg"
     )) {
-        return;
+        release_during_answer(false).await;
     }
+}
+
+#[tokio::test]
+async fn deleted_thread_releases_after_the_last_answer_is_refused_pg() {
+    if cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::deleted_thread_releases_after_the_last_answer_is_refused_pg"
+    )) {
+        release_during_answer(true).await;
+    }
+}
+
+async fn release_during_answer(deleted: bool) {
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
     use crate::services::claude_tui::hook_server::{
         HookServerState, hook_receiver_router_with_state, relay_receipts,
@@ -920,7 +933,7 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     std::fs::write(&init, serde_json::to_vec(&registered).unwrap()).unwrap();
     install(parent);
     let (registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
-    mock_bound_child(&shared, parent, child).await;
+    let api = mock_bound_child(&shared, parent, child).await;
     native_boot(&shared);
     let execution = bound_child(&pool, &shared, child, &session, HostedState::Bound).await;
     bound_thread_exchange(&shared, child, &execution, &session, &transcript).await;
@@ -960,7 +973,11 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     .unwrap();
     assert!(matches!(bound, events::Committed::Appended));
 
-    unbind_via_api(&pool, registry, child).await;
+    if deleted {
+        drop(registry);
+    } else {
+        unbind_via_api(&pool, registry, child).await;
+    }
     assert_eq!(settled_bind_state(&pool, &shared).await, "managed");
 
     let ctx = shared.http.cached_serenity_ctx.get().unwrap().clone();
@@ -981,6 +998,9 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
     native_boot(&shared);
     start_child_writer(&shared, child).await;
+    if deleted {
+        api.delete_thread(&shared, child, parent).await;
+    }
     assert_eq!(settled_bind_state(&pool, &shared).await, "managed");
 
     append(&[
@@ -990,6 +1010,20 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
         json!({"type":"system","subtype":"turn_duration","uuid":"end","sessionId":session}),
     ]);
     assert_eq!(settled_bind_state(&pool, &shared).await, "released");
+    if deleted {
+        use crate::services::discord::turn_finalizer::test_support::native_turn::exit_notices;
+        let post = format!("POST /api/v10/channels/{child}/messages");
+        let refused = {
+            let requests = api.unhandled.lock().unwrap();
+            requests.iter().filter(|&s| s == &post).count()
+        };
+        assert!(refused > 0);
+        let notices = exit_notices(&pool, child).await.join("\n");
+        let missing = format!("게시하지 못한 조각 {refused}개");
+        assert!(notices.contains(&missing), "{notices}");
+        pool.close().await;
+        return;
+    }
     let store = OStore::existing(&root).unwrap();
     let era = store.read_era().unwrap().unwrap();
     let own = store.open_channel(&era, child).unwrap().unwrap();

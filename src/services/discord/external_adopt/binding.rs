@@ -269,7 +269,7 @@ async fn finish(
             .map(|done| !done)
     };
     if process_readiness().undelivered(id).is_some() {
-        let missing = drained(id, DRAIN_WAIT).await?;
+        let missing = drain_for_release(id, DRAIN_WAIT).await?;
         let pinned = ChildStores.pin(id).ok_or("writer not pinned")?;
         if let Err(error) = ChildStores.retire(pinned, Box::pin(release(missing))).await
             && !matches!(state(pool, id).await, Ok(Some(now)) if now == "released")

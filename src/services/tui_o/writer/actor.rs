@@ -40,7 +40,7 @@ pub type Unsettled = watch::Sender<Option<usize>>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Undelivered {
-    pub unresolved: usize,
+    pub missing: usize,
     pub owed: usize,
     pub notice_owed: usize,
     pub prepared: usize,
@@ -644,7 +644,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     .retired_lineage_pending(store, &source_key(&link.source))
         });
         Some(Undelivered {
-            unresolved: store.ledger().unresolved_count(),
+            missing: store.ledger().missing_count(),
             owed,
             notice_owed,
             prepared,
