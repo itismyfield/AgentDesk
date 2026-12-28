@@ -437,7 +437,6 @@ mod tests {
         ));
 
         use super::serenity::model::channel::MessageType;
-        use crate::services::cluster::intake_turn::IntakePromptOrigin;
 
         let mut message = serenity::Message::default();
         message.id = serenity::MessageId::new(940_000_007_290_501);
