@@ -322,7 +322,7 @@ pub fn sealed_quiet(prefix: Prefix, end: u64) -> io::Result<bool> {
 }
 
 pub(in crate::services::agy_acp) fn ended(
-    relay: &Path,
+    (relay, channel): (&Path, u64),
     mut prefix: Prefix,
     end: u64,
 ) -> io::Result<bool> {
@@ -335,6 +335,8 @@ pub(in crate::services::agy_acp) fn ended(
         return Ok(true);
     }
     #[cfg(windows)]
+    let _ = channel;
+    #[cfg(windows)]
     if super::journal::exited(relay)? {
         return Ok(true);
     }
@@ -344,7 +346,8 @@ pub(in crate::services::agy_acp) fn ended(
         child => {
             let group: crate::services::process::tree::OwnedGroup =
                 serde_json::from_reader(child?)?;
-            return group.end();
+            let ended = group.end()?;
+            return crate::services::process::tree::end_orphaned_tools(channel).map(|()| ended);
         }
     }
     Ok(!accepted)

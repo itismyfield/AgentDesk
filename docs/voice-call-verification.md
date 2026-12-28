@@ -26,6 +26,7 @@ node tests/talk.ts 2500
 | 연결 장애와 프로세스 강제 종료 | 로컬 HTTP 글 처리기가 이미 받은 요청을 끝내고 결과를 반환 | `voice_gateway_failure_isolated`, `voice_kill_keeps_text` |
 | 동시 예약·재시작·월 변경, 429, 시간 만료 | 한도 집행과 종료 안내, 실제 생성과 429 분리 | `voice_budget_shared`, `voice_external_failure`, `voice_limits_end_the_call` |
 | 답 도중의 맞장구·기침·옆 사람 말, 답이 들리기 전의 새 질문, 결정 대기 중 대화 | 앞 답을 멈춘 자리부터 잇고 질문마다 답, 새 일만 거절 | `voice_reply_survives_a_murmur_a_cough_and_side_talk_and_resumes_where_it_paused`, `voice_question_before_the_reply_is_heard_keeps_both_answers_in_order`, `voice_waiting_decision_blocks_new_work_but_not_talk_and_spoken_approval_creates_nothing` |
+| 합성 첫 조각·뒤 조각 거절, 글 게시 실패, 이미 글방에 있는 결과 | 답 하나에 합성 요청 두 번 이하, 글 한 번 이하, 글이 나간 때만 남겼다고 말함 | `voice_rejected_synthesis_leaves_the_whole_answer_in_the_room_once_and_is_never_requested_again`, `voice_rejected_result_that_is_already_in_the_room_is_not_posted_again` |
 | 중간에 끊긴 답, 만료된 전사와 요청 | 송신을 마친 조각만 기록, 30일 경계에서 조회 제외 후 삭제 | `voice_interrupted_reply_is_not_heard`, `voice_transcript_expires` |
 
 ## 맥미니 실기

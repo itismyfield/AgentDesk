@@ -86,8 +86,8 @@ async fn unverified_thread_cold_resume_starts_fresh() {
         ("unconfigured parent", Turn::Unconfigured),
         ("channel that is no reserved thread", Turn::NoThread),
     ];
-    let root = crate::config::TestRuntimeRootGuard::new();
-    p5::set_test_root(Some(root.path()));
+    let root = crate::config::runtime_root().unwrap();
+    p5::set_test_root(Some(&root));
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared =
@@ -109,7 +109,7 @@ async fn unverified_thread_cold_resume_starts_fresh() {
         let hosts =
             || crate::config::session_hosts::force_for_test(Some("node"), &[(PARENT, "node")]);
         let _hosts = hosted.then(hosts);
-        write_history(root.path(), id, history);
+        write_history(&root, id, history);
         assert_eq!(claude_thread::launch_policy(id).is_some(), child, "{name}");
         crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, "t").await;
         let stored = || Some(NATIVE.to_string());

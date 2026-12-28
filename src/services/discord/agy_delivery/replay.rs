@@ -338,10 +338,11 @@ impl<'a> Replay<'a> {
                 .chain(&state.footer)
                 .all(|receipt| receipt.bot == *bot)
         }) else {
-            if matches!(
+            let handed_off = matches!(
                 state.attempt,
                 Some(Attempt::HandedOff | Attempt::HandedOffWithHistory { .. })
-            ) {
+            );
+            if handed_off || port.bot().is_some() {
                 return post_held(
                     port,
                     self.gate,
@@ -351,16 +352,17 @@ impl<'a> Replay<'a> {
                         serial: state.receipts.len() as u64,
                         is_card: false,
                         ambiguous: false,
-                        reason: "attempt_bot_unverified",
+                        reason: if handed_off {
+                            "attempt_bot_unverified"
+                        } else {
+                            "receipt_bot_changed"
+                        },
                     },
                 );
             }
-            let reason = if port.bot().is_none() {
-                "agy delivery bot identity is missing"
-            } else {
-                "agy delivery bot differs from saved receipts"
-            };
-            return Ok(Progress::Held(reason.into()));
+            return Ok(Progress::Held(
+                "agy delivery bot identity is missing".into(),
+            ));
         };
         match state.ended {
             None => {
