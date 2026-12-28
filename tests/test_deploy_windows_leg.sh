@@ -6,7 +6,7 @@ ADK_REL="$(mktemp -d)"
 trap 'rm -rf "$ADK_REL"' EXIT
 mkdir "$ADK_REL"/{runtime,logs,config}
 cd "$ADK_REL"
-DEPLOY_ALL_NODES=1 DEPLOY_PEER_INVOCATION=0 DEPLOY_SSH_CONNECT_TIMEOUT=1
+export DEPLOY_ALL_NODES=1 DEPLOY_PEER_INVOCATION=0 DEPLOY_SSH_CONNECT_TIMEOUT=1
 DEPLOY_BUILT_SOURCE_SHA="$(printf '%040d' 1)"
 advance=0
 _migration_floor_may_advance() { [ "$advance" = 1 ]; }
@@ -21,7 +21,7 @@ ssh() {
     esac
 }
 run() {
-    local mode="$1" WINDOWS_LEG_PID="" WINDOWS_LOG=""
+    local mode="$1" WINDOWS_LEG_PID=""
     : > calls
     _start_windows_leg
     if [ "$mode" = newer ]; then
@@ -38,7 +38,7 @@ quiet absent
 echo 'win # alias' >config/deploy-windows-node.txt
 DEPLOY_PEER_INVOCATION=1 quiet peer
 DEPLOY_ALL_NODES=0 quiet local
-DEPLOY_BUILT_SOURCE_SHA= quiet unsigned
+DEPLOY_BUILT_SOURCE_SHA='' quiet unsigned
 run offline
 grep -q '^⚠ \[windows\].*unreachable' out
 [ "$(wc -l <calls)" -eq 1 ]
