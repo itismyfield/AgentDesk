@@ -15,8 +15,7 @@ fn reserve_for(channel: u64, parent: Option<u64>) -> test_override::ChannelsGuar
         boot.reserve_boot_children(&[(channel, parent)]);
         assert!(boot.resolve_child_for_test(
             channel,
-            VerifiedSurface::from_discord_for_test(&thread, ClaudeTui).unwrap(),
-            false
+            VerifiedSurface::from_discord_for_test(&thread, ClaudeTui).unwrap()
         ));
     }
     assert!(
@@ -411,7 +410,7 @@ async fn exercise_protected_thread_restart(
     let boot = boot_for(parent);
     boot.reserve_boot_children(&[(channel, parent)]);
     let _restored = test_override::force_boot(boot);
-    cutover::record_thread_child(&thread_for(channel, parent), false);
+    cutover::record_thread_child(&thread_for(channel, parent));
     assert_eq!(
         route_for_placement("claude", channel),
         IntakeRoute::Hold(format!(

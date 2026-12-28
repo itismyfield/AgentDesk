@@ -153,8 +153,7 @@ async fn ready_thread_writer(f: &mut Fixture) -> ChannelId {
     };
     let _writer = select(&ProviderKind::Claude, f.channel, "mac-a", "mac-a");
     assert!(cutover::record_thread_child(
-        &adk_discord::services::discord::id_bridge::channel_info(&guild),
-        false
+        &adk_discord::services::discord::id_bridge::channel_info(&guild)
     ));
     let channels = cutover::boot_ownership()
         .into_iter()
