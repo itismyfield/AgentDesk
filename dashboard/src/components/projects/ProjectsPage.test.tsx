@@ -521,6 +521,29 @@ const click = async (el: HTMLElement) => {
   await settle();
 };
 
+it.each([["wide", false], ["phone", true]])("focuses the close button and closes the item with it or Escape on a %s screen", async (_name, phone) => {
+  if (phone) vi.spyOn(window, "matchMedia").mockImplementation((query) => Object.assign(new EventTarget(), { matches: true, media: query }) as MediaQueryList);
+  await show(true, "/projects?id=p1&view=board");
+  await settle();
+  const opener = container.querySelector<HTMLElement>('[data-task-id="a"]')!;
+  for (const leave of [() => click(button("상세 닫기")), () => act(async () => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  })]) {
+    opener.focus();
+    await click(opener);
+    await settle();
+    expect(document.activeElement).toBe(button("상세 닫기"));
+    await leave();
+    await settle(600);
+    expect(document.querySelector('[data-testid="project-item"]')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  }
+  for (const id of ["a", "b"]) await click(container.querySelector<HTMLElement>(`[data-task-id="${id}"]`)!);
+  expect(document.querySelectorAll('[aria-label="상세 닫기"]')).toHaveLength(1);
+  expect(document.activeElement).toBe(button("상세 닫기"));
+  vi.restoreAllMocks();
+});
+
 it("combines overlapping runs under the current stage name in the period summary (#7438)", async () => {
   const end = "2026-12-25T18:00:00Z";
   vi.setSystemTime(new Date("2026-12-26T05:00:00Z"));
