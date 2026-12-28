@@ -375,7 +375,7 @@ leader_at "$SHA_B"
 DEPLOY_TARGET_SHA="$SHA_B"
 peer_at "$SHA_A"
 REPO="$PEER" DEPLOY_TARGET_SHA="$SHA_A" DEPLOY_PEER_INVOCATION=1 AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS=1 \
-    run_gate "peer source identity refuses missing pre-sync proof" 1 "Could not verify peer pre-sync source" \
+    run_gate "peer source identity refuses missing pre-sync proof" 1 "is not an ancestor of origin/main" \
     _check_repo_source_identity
 unset AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK
 run_peer "older target cannot promise an install-only peer" refused "DEPLOY_FAILED_PEER"
@@ -389,6 +389,9 @@ run_peer "peer behind the target fast-forwards to it" ok ""
 peer_at "$SHA_B"
 REPO="$PEER" DEPLOY_PEER_INVOCATION=1 AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS=1 \
     run_gate "peer source identity uses pre-sync instead of stale tracking ref" 0 "Deploy target pinned: $SHA_B" \
+    _check_repo_source_identity
+REPO="$PEER" DEPLOY_PEER_INVOCATION=1 AGENTDESK_DEPLOY_SKIP_FRESHNESS=1 \
+    run_gate "SKIP_FRESHNESS: peer source identity uses pre-sync instead of stale tracking ref" 0 "Deploy target pinned: $SHA_B" \
     _check_repo_source_identity
 peer_side="$(git -C "$PEER" commit-tree "$SHA_B^{tree}" -p "$SHA_B" -m 'unmerged peer fixture')"
 peer_at "$peer_side"
