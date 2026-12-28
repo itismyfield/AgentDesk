@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 pub type Hash = [u8; 32];
 const DIR: &str = "agy-delivery";
-pub const READABLE_VERSIONS: [u32; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+pub const READABLE_VERSIONS: [u32; 11] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TurnKey {
@@ -161,6 +161,8 @@ pub struct TranscriptSource {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Live {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screen_inputs: Vec<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<TranscriptSource>,
     pub execution_nonce: Uuid,
@@ -280,7 +282,7 @@ impl State {
     fn valid_attempt(&self) -> bool {
         match self.attempt {
             Some(Attempt::HandedOffWithHistory { .. }) => {
-                matches!(self.version, 2..=10) && self.receipts.is_empty()
+                matches!(self.version, 2..=11) && self.receipts.is_empty()
             }
             Some(Attempt::HandedOff) => self.version == 1 || !self.receipts.is_empty(),
             _ => true,
@@ -338,7 +340,8 @@ impl State {
         let mut positions = std::collections::HashSet::new();
         let mut messages = std::collections::HashSet::new();
         let mut bot = None;
-        matches!(self.version, 4..=10)
+        matches!(self.version, 4..=11)
+            && (live.screen_inputs.is_empty() || self.version == 11)
             && (self.ended != Some(Stage::Cleared)
                 || (self.version >= 5
                     && self.attempt.is_none()
@@ -388,11 +391,12 @@ impl State {
         let fingerprint = match (self.version, plan.version, &self.recorded) {
             (1 | 2, 3, None) => plan.legacy_fingerprint,
             (3, 3, Some(source))
-            | (4 | 5 | 10, 5, Some(source))
-            | (6 | 10, 6, Some(source))
-            | (7 | 10, 7, Some(source))
-            | (8 | 10, 8, Some(source))
-            | (9 | 10, 9, Some(source))
+            | (4 | 5, 5, Some(source))
+            | (6, 6, Some(source))
+            | (7, 7, Some(source))
+            | (8, 8, Some(source))
+            | (9, 9, Some(source))
+            | (10 | 11, 5..=9, Some(source))
                 if source == plan.recorded =>
             {
                 plan.fingerprint
@@ -594,6 +598,7 @@ impl<'a> Journal<'a> {
             reposted: Vec::new(),
             ended: None,
             live: Some(Live {
+                screen_inputs: Vec::new(),
                 execution_nonce,
                 origin: origin.cloned(),
                 cards: Vec::new(),
@@ -653,7 +658,7 @@ impl<'a> Journal<'a> {
         {
             return Ok(false);
         }
-        if !matches!(state.version, 5..=10) || !state.valid_live() {
+        if !matches!(state.version, 5..=11) || !state.valid_live() {
             return Err(damage("invalid recorded journal for clear"));
         }
         if state.is_terminal() || (only_unsealed && state.sealed()) {
@@ -697,6 +702,14 @@ impl<'a> Journal<'a> {
     }
 
     pub fn seal(&mut self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
+        self.seal_with_inputs(plan, &[])
+    }
+
+    pub fn seal_with_inputs(
+        &mut self,
+        plan: PlanStamp<'_>,
+        inputs: &[u64],
+    ) -> Result<(), StoreError> {
         if self.state.sealed() {
             return self.state.validate_plan(plan);
         }
@@ -711,6 +724,9 @@ impl<'a> Journal<'a> {
             return Err(damage("agy seal differs from admitted live source"));
         }
         self.commit(|state| {
+            if let Some(live) = &mut state.live {
+                live.screen_inputs = inputs.to_vec();
+            }
             state.version = plan.version;
             state.last_seq = plan.last_seq;
             state.fingerprint = plan.fingerprint;
@@ -781,12 +797,16 @@ impl<'a> Journal<'a> {
     pub fn commit(&mut self, f: impl FnOnce(&mut State)) -> Result<(), StoreError> {
         let mut next = self.state.clone();
         f(&mut next);
-        if next.live.as_ref().is_some_and(|live| {
-            live.cards
+        if let Some(live) = &next.live {
+            if !live.screen_inputs.is_empty() {
+                next.version = 11;
+            } else if live
+                .cards
                 .iter()
                 .any(|card| card.tool_end.is_some() || card.image.is_some())
-        }) {
-            next.version = 10;
+            {
+                next.version = 10;
+            }
         }
         if !next.valid_live() {
             return Err(damage("invalid agy live receipt state"));
