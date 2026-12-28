@@ -706,6 +706,9 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
         .filter(|line| line.contains("hosted_provider_exit"))
         .collect();
     assert_eq!(exits.len(), 1, "{log}");
+    if let Some(rex) = core.filter(|core| core.kind() == HostKind::Rex) {
+        assert!(rex.world().sessions[0].destroyed, "a session is left");
+    }
     let status = exits[0].contains("exit_code=37");
     assert_eq!(status, row != RowAtNotice::PaneClosed, "{}", exits[0]);
     if !row_ended_first {
