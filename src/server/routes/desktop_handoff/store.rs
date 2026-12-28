@@ -13,6 +13,7 @@ pub(super) enum ResumeTarget {
 }
 
 pub(super) struct Session {
+    pub card: Option<super::card::Card>,
     pub driver: String,
     pub pid: i32,
     pub window_id: u64,
@@ -22,11 +23,23 @@ pub(super) struct Session {
     pub resume: Option<ResumeTarget>,
 }
 
+impl Session {
+    pub async fn finish(&mut self, bin: &std::path::Path, reason: &'static str) {
+        self.capture.stop(HandoffError::Closed);
+        if let Some(card) = self.card.take() {
+            tokio::spawn(card.close(reason));
+        }
+        super::driver::close(bin, &self.driver).await;
+    }
+}
+
 type Entries = HashMap<String, (Instant, Arc<SessionLock<Session>>)>;
 
 #[derive(Clone)]
 pub(super) struct Sessions {
     pub driver_bin: Arc<PathBuf>,
+    pub creation_root: Option<PathBuf>,
+    pub deploy_lock: Option<PathBuf>,
     pub backend: Arc<dyn CaptureBackend>,
     pub entries: Arc<Mutex<Entries>>,
 }
@@ -72,8 +85,9 @@ impl Sessions {
             tokio::spawn(async move {
                 let mut session = session.lock().await;
                 if session.resume.take().is_some() {
-                    session.capture.stop(HandoffError::Closed);
-                    super::driver::close(&bin, &session.driver).await;
+                    session
+                        .finish(&bin, "시간이 지나 화면 공유가 끝났어요.")
+                        .await;
                 }
             });
             false

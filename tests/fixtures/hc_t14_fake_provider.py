@@ -98,7 +98,12 @@ if PROVIDER == "antigravity":
         bucket = {"id": "gemini-5h", "remaining_fraction": 1}
         print(json.dumps({"command": {"data": {"groups": [{"buckets": [bucket]}]}}}))
         raise SystemExit(0)
-    assert sys.argv[1] == "acp"
+    workspace = ROOT / "work"
+    assert pathlib.Path.cwd() == workspace
+    assert sys.argv[1] == "--settings"
+    assert json.loads(sys.argv[2]) == {"trustedWorkspaces": [str(workspace)]}
+    assert sys.argv[3] == "acp"
+    assert not any(arg.split("=", 1)[0] == "--settings" for arg in sys.argv[4:])
     executable = pathlib.Path(sys.argv[0]).resolve()
     assert executable == ROOT / "bin/agy"
     import sqlite3
