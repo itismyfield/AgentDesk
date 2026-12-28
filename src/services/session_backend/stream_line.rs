@@ -62,8 +62,6 @@ impl StreamLineState {
                 model: self.last_model.clone(),
                 cost_usd,
                 total_cost_usd,
-                duration_ms: json["duration_ms"].as_u64(),
-                num_turns: json["num_turns"].as_u64().map(|n| n as u32),
                 input_tokens: (self.accum_input_tokens > 0).then_some(self.accum_input_tokens),
                 cache_create_tokens: (self.accum_cache_create_tokens > 0)
                     .then_some(self.accum_cache_create_tokens),
@@ -221,15 +219,6 @@ fn parse_stream_message_with_state(json: &Value, state: &StreamLineState) -> Opt
                     model: state.last_model.clone(),
                     cost_usd: None,
                     total_cost_usd: None,
-                    duration_ms: json
-                        .get("durationMs")
-                        .or_else(|| json.get("duration_ms"))
-                        .and_then(|value| value.as_u64()),
-                    num_turns: json
-                        .get("messageCount")
-                        .or_else(|| json.get("num_turns"))
-                        .and_then(|value| value.as_u64())
-                        .map(|value| value as u32),
                     input_tokens: (state.accum_input_tokens > 0)
                         .then_some(state.accum_input_tokens),
                     cache_create_tokens: (state.accum_cache_create_tokens > 0)
@@ -284,7 +273,6 @@ fn parse_stream_message_with_state(json: &Value, state: &StreamLineState) -> Opt
                 return Some(StreamMessage::Error {
                     message,
                     stderr: String::new(),
-                    exit_code: None,
                 });
             }
             Some(StreamMessage::Done {

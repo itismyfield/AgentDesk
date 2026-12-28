@@ -86,7 +86,6 @@ pub(super) fn producer_panic(scope: &str, info: Box<dyn std::any::Any + Send>) -
     StreamMessage::Error {
         message: format!("Internal error (panic): {}", message),
         stderr: String::new(),
-        exit_code: None,
     }
 }
 
@@ -94,7 +93,6 @@ pub(super) fn producer_error(error: String) -> StreamMessage {
     StreamMessage::Error {
         message: error,
         stderr: String::new(),
-        exit_code: None,
     }
 }
 
