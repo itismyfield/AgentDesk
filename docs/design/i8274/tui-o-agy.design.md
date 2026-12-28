@@ -15,7 +15,7 @@
 
 ## 1. 진입점 전수표
 
-좌표는 저장소 루트 기준이다. [8118]은 지정 리뷰 head, 나머지는 저장소 기준 커밋이다. 행동명은 [WriterAdoption 모델](../../statecharts/tui-o-writer/WriterAdoption.tla)의 agy 시나리오를 가리킨다. 동일 행동에 여러 좌표가 있는 경우 앞쪽은 진입, 뒤쪽은 공유 가드나 외부 효과다.
+좌표는 저장소 루트 기준이다. [8118]은 지정 리뷰 head, 나머지는 저장소 기준 커밋이다. 행동명은 설계 당시 WriterAdoption의 agy 시나리오를 가리킨다. 동일 행동에 여러 좌표가 있는 경우 앞쪽은 진입, 뒤쪽은 공유 가드나 외부 효과다.
 
 | # | 코드 좌표 | 통과 조건과 모델 행동 |
 |---:|---|---|
@@ -106,7 +106,7 @@
 | 채택·재시작·정리 | cold start와 warm/late handoff; 같은 채널에 두 차례 agy spawn, 대화 ID 유지/교체, 오래된 PID와 nonce, 같은 원본 재입장, verified child/부모 불명/충돌, 이전 Legacy 의무, partial line·잘린 스풀·파일 교체·fsync 실패; 각 경우 공통 owner gate와 정확한 replay, 보류 표시, delete fence를 검증한다. |
 | 명시적 취소·폐기 | 인수 후 Done 전 cancel, Done 후 첫 POST 전 clear, 두 영수증 뒤 미확정 POST가 있는 상태에서 clear를 각각 재부팅과 다음 입력까지 시험한다. 폐기한 턴의 새 POST 0, 기존 ID와 미확정 증거 보존, 다음 입력의 정상 dispatch 및 늦은 이전 종료의 격리를 확인한다. |
 | 헤드리스 시험과 실제 1회 | opt-out/no spool, selected 채널과 같은 목적지, DM/owner routing, 명시적으로 silent 실행, pendingDelivery와 실패·재시도, PG outbox 또는 기존 direct 전달을 대상 시험으로 확인한다. 쉘 통합/PG 시험은 별도 throwaway와 `AGENTDESK_REQUIRE_PG=1`을 사용해 기본 병렬로 실행한다. 승인된 실제 agy routine 1회는 성공한 실행·전달/체크포인트 영수증과 기존 계약을 기록한다. |
-| 대상 E2E와 상태 차트 | 실제 agy 채널에서 짧은 턴 1회와 2,000자 초과 턴 1회, 다음 입력까지 확인한다. 게시된 조각·footer ID와 해당 O receipt를 비공개 레인 근거에 연결한다. 이 설계 레그의 증거는 [상태 차트](../../statecharts/tui-o-writer/agy-adoption.chart.mmd)와 [TLC 결과](../../statecharts/tui-o-writer/agy-adoption.report.md)다. |
+| 대상 E2E | 실제 agy 채널에서 짧은 턴 1회와 2,000자 초과 턴 1회, 다음 입력까지 확인한다. 게시된 조각·footer ID와 해당 O receipt를 비공개 레인 근거에 연결한다. |
 
 ## 8. 구현 조각과 크기
 

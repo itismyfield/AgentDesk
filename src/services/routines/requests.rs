@@ -508,6 +508,18 @@ impl<'a> Routines<'a> {
                 return Err(invalid("prompt requires agent_id and schedule or next_due_at").into());
             }
             if body.schedule.is_none() {
+                let now = Utc::now();
+                if let Some(due) = body
+                    .next_due_at
+                    .filter(|due| *due < now - Duration::minutes(2))
+                {
+                    return Err(invalid(format!(
+                        "next_due_at {} is already past; the server time is {}",
+                        due.to_rfc3339(),
+                        now.to_rfc3339()
+                    ))
+                    .into());
+                }
                 body.one_shot = Some(true);
             }
             body.script_ref = Some(PROMPT.into());

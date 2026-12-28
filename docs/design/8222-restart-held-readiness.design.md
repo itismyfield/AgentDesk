@@ -160,7 +160,7 @@ owner가 (namespace, QueueIdentity, original members, queued_generation)에 붙�
 
 ## 7. 상태 차트, 가정과 리뷰 집중 항목
 
-기존 색인에서 #8161 `ClaudeReadiness`/restart-idle, #8202 `HerdrBusyReobserve`, #8217 `ReadinessRequiet`를 확인했다. #8222는 실제로 composer 전에 Held가 되므로 **기존 `HerdrBusyReobserve.tla`에 `RHSpec`를 추가**한다. 기존 `Spec`/cfg/expected RED를 바꾸지 않는다. 새 모델 파일을 만들지 않는다. readiness의 source/launch/continuation 조건과 watcher deadline을 같은 refinement에서 연결하고 #8217의 대기 안 모델과 구분한다. [상태 차트 결과](../statecharts/input-single-path/restart-held-readiness.report.md)를 참조한다.
+#8222에서는 composer 전에 Held로 전이한다. 설계 당시 `HerdrBusyReobserve`를 확장해 readiness의 source·launch·continuation 조건과 watcher deadline을 연결했다. #8217은 대기 중 동작을 다뤘다.
 
 - INVARIANT: `RHOneDisposition`(전달0..1 또는 거절0..1, 최종 사유 안내1), `RHNoRequeue`, `RHNoBusyDirect`, `RHRunningContract`, `RHProofNeedsEvidence`, `RHKeyNeedsRecheck`, `RHBoundedHold`(첫 typed hold의 due 고정), `RHStaleNoop`(옛 callback의 새 front 제거 0), `RHOneNoticeRecord`(enqueue-ack crash 뒤 record 1). 경합 상태 도달은 witness invariant의 예상 RED로 확인한다.
 - PROPERTY: `RHReachedKeep`(실제 Held/Keep 도달), `RHNoInfiniteKeep`, `RHEndExactlyOnce`; 유효 복원 cfg는 `RHHealthyDelivers`도 검사한다(driver 단계가 시계보다 먼저 도는 전제). 시계가 독립인 cfg는 `RHHealthyOrDeadline`(전달 또는 due 경합 패배만)으로 검사한다. 단순히 held notice를 최종 해결로 계산하지 않는다.
@@ -173,7 +173,7 @@ owner가 (namespace, QueueIdentity, original members, queued_generation)에 붙�
 | 동시성 경합 | immutable source snapshot + reserve/current + actor original identity CAS + writer first-key gate. probe가 Ready를 낸 직후 source 변경 mutant RED. payload-start와 만료의 gate 연결은 구현 리뷰 필수이며 문서 선언만으로 완료 아님 |
 | 옛 형식 복원 | pin/native/timestamp 없는 기록으로 readiness 추측하지 않음. old snapshot field 누락은 first hold 한 번만 부여하고 after-refusal replay는 안내만. 기존 body 있는 retained 경로와 새 body-free 거절을 구분 |
 | 문서로만 선언한 가드 | nonce/native/inode·Stop suffix·pre-key owner gate의 실제 production caller와 부정 PG 시험을 S1–S3 수용 조건에 각각 연결. 가짜 NotSentProof 생성 금지 |
-| 잘못된 0/PASS | TLC 비어 있는 선택·syntax error·timeout은 실패. expected.tsv checker로 safety와 각 liveness를 따로 검사. PG는 실제 실행 수·outbox record 수·payload 키 수를 확인하고 skip을 PASS로 세지 않음 |
+| 잘못된 0/PASS | TLC 비어 있는 선택·syntax error·timeout은 실패. safety와 각 liveness를 따로 검사. PG는 실제 실행 수·outbox record 수·payload 키 수를 확인하고 skip을 PASS로 세지 않음 |
 | 기존 미보고 키 창 | transcript와 화면이 모두 아직 새 Enter/continuation을 숨기는 순간은 main도 식별하지 못함. `restart-idle-readiness.design.md` §9 및 [당시 composer L170–L193](https://github.com/itismyfield/AgentDesk/blob/8e80f9b06ad039a8817641773c5fa1ce2e2d4119/src/services/claude/herdr_turn/composer.rs#L170-L193)의 기존 check-to-key 창. 새 authority/kill/cleanup으로 덮지 않으며 새 복원의 screen/Stop guard를 반드시 유지 |
 | Stop persistence 누락 | ledger latch가 재시작으로 사라지고 추가 context도 transcript에 아직 없으면 파일만으로 그 부재를 증명할 수 없음. 화면 busy guard가 기존 방어다. fixture의 화면까지 거짓 idle인 경우는 기존 LateBlind 위험이며 이 설계의 안전성 가정 밖. 독립 pro는 이 제한을 명시적으로 평가 |
 

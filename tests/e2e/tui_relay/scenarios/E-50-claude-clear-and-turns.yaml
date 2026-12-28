@@ -18,8 +18,10 @@ feature_coverage:
   references:
     - feature_id: reset-clear
       scope: Claude hc 칸은 fresh_session_after_clear의 새 native 세션·새 세션 첫 프롬프트·직전 대화 복원 단언을 실제 평가한다. !clear 자동 경로이며 실제 Discord slash 상호작용은 별도 Rust action 시험과 배포 뒤 사람의 /clear로 검증한다.
+        이전 답이 정상 전달된 경우 전환 후 누락 안내나 이전 답이 다시 올라오는지도 확인한다.
       needs_live: true
 acceptance_criteria:
+  - Delivered T1 and T2 replies produce neither a missed-reply notice nor a replay after clear
   - T1·T2 are consecutive turns on one live session; each marker arrives exactly once
   - "!clear goes through the normal Discord text-command path and is acknowledged exactly once"
   - The first turn after !clear (AFTER_CLEAR) arrives exactly once (0 = withheld, 2+ = duplicate)

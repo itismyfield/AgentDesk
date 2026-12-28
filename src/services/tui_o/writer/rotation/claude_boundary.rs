@@ -333,20 +333,12 @@ impl<B: BindingEvents> Sources<B> {
                 self.reevaluate_boundaries(writer, deriver, owed, true, |s| *s == source)?;
                 evaluated.insert(source);
             }
-            #[cfg(unix)]
-            {
-                let source = self.readers[index].source.clone();
-                self.settle_codex_fresh(writer, deriver, owed, true, Some(&source))?;
-            }
         }
-        #[cfg(unix)]
-        self.settle_codex_fresh(writer, deriver, owed, true, None)?;
         self.reevaluate_boundaries(writer, deriver, owed, true, |source| {
             !evaluated.contains(source)
         })?;
         self.flush(writer)?;
-        self.reconcile_boundary_pending(writer);
-        Ok(())
+        self.reconcile_boundary_pending(writer, deriver, owed, false)
     }
 
     fn held(&self, index: usize) -> bool {

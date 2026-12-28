@@ -276,6 +276,11 @@ where
             actor.collect_settled(retention_now, native.is_none());
         }
         if restart_ready {
+            if owing.demand.wanted()
+                && let Some(observe) = &owing.producer_absent
+            {
+                actor.sources.observe_pending_producer(observe).await;
+            }
             actor.read_sources();
         }
         let card_staged = restart_ready && actor.stage_tool_cards(true);

@@ -1,6 +1,5 @@
 # 초안: #8322 중단 자리표시 뒤 실제 결과가 와도 tui_o writer가 멈추지 않는다
 
-상태: **E-8322로 승격**. 실행 정본은 [상위 YAML](../8322-interrupted-tool-result.yaml)이다.
 이 문서는 이전 관측과 승격 근거를 보존한다. 수정 배포 전 라이브 실행은 시험 셀 writer를
 SchemaBlocked로 정지시킬 수 있어 금지한다. 승격 자체는 라이브 통과 증거가 아니다.
 
@@ -42,9 +41,3 @@ python3 -m scripts.e2e.tui_relay.source_compare --interrupted-tool-result-witnes
 - dcserver 로그에 대상 채널의 `SchemaBlocked`·"writer actor stopped"가 0건이다.
 - `[E2E:E8322:{run_id}:AFTER]`가 provider 본문으로 정확히 한 번 게시된다.
 - 게시된 단위(도구 카드·본문)의 내용 변경은 여전히 막힌다는 점은 이 라이브 시나리오가 아니라 #8322의 단위 시험이 지킨다.
-
-## 실제 실행 조건
-
-- #8322 수정 배포, 시험 셀 writer 준비 상태 확인.
-- 비canary Claude Herdr 시험 셀과 유효한 lease, `--filter E-8322` 단독 선택 및 파괴 단계 옵트인.
-- continuous manifest에는 수동 실행으로만 기록하고 정기 실행과 배포 스모크에는 포함하지 않는다.
