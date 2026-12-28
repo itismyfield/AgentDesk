@@ -1,16 +1,13 @@
 # Idle-kill owner recovery
 
 Idle-kill skips remote session owners whose trusted origin is not configured or
-whose worker heartbeat has expired. Each affected owner emits one warning while
-the condition persists. The next tick rechecks configuration and heartbeat;
-recovery restores eligibility and resets the warning for a later outage. Owners
-without idle candidates leave the warning cache, so the cache stays bounded by
-the candidate-owner count. Filtering happens before the 50-session batch limit.
+whose worker heartbeat has expired. The next tick rechecks both, so recovery
+restores eligibility. Filtering happens before the 50-session batch limit.
 
 `GET /api/cluster/nodes` exposes `cluster.local_instance_id` and
 `cluster.configured_forward_owner_ids`. The latter reports only the presence of
 an explicit, nonempty configured origin; it is not a forwarding authorization.
-The kill-tmux route still checks capability, exact origin agreement, address and
+The idle-cleanup route still checks capability, exact origin agreement, address and
 transport restrictions, and current ownership. Registry `api_base_url` values
 never become trusted configuration.
 
@@ -49,16 +46,8 @@ to update both this preflight and the forwarding authority.
 
 ## Remaining operational verification
 
-The policy requires the binary's `agentdesk.http.get` API and the new cluster
-metadata. Upgrade/restart the binary before separately installing the policy.
-If policy hot reload runs ahead of the binary restart, idle-kill pauses and
-reports `owner preflight unavailable` immediately and once per hour until it
-recovers; per-owner warnings remain once per outage. Confirm preflight works
-and expected owners are eligible, since an absence of kill errors alone does
-not demonstrate that cleanup is running.
-
 Code fixtures cannot establish the peer's live API origin or demonstrate a
-remote tmux kill. Completing #5714 still requires authorized canonical YAML
+remote session cleanup. Completing #5714 still requires authorized canonical YAML
 installation and deployment, checking `/api/cluster/nodes`, observing 24 hours
 without repeated `trusted_forward_origin_missing` idle-kill errors, and one
 successful forwarded kill after the peer is restarted. Use a disposable idle
