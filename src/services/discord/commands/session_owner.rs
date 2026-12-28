@@ -8,6 +8,7 @@ use crate::services::cluster::node_registry::{
     list_worker_nodes, resolve_self_instance_id_without_config,
 };
 use crate::services::discord::host_defer_gate::host_decision_of;
+use crate::services::discord::previous_provider_session::canonical_lookup;
 use crate::services::discord::shared_data::SharedData;
 
 const CLEAR_INSTRUCTION: &str = "세션을 초기화하세요";
@@ -87,22 +88,10 @@ async fn recorded_execution_nodes(
     provider: &ProviderKind,
     channel: crate::domain::ids::ChannelId,
 ) -> Option<Vec<String>> {
-    use crate::db::dispatched_session_canonical_identity::{
-        CanonicalSessionIdentity, SessionIdentityKind,
-    };
     use crate::db::dispatched_sessions::hosted_execution::{
-        HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
+        HostedLookup, HostedRecord, HostedState,
     };
-    let channel_id = channel.get().to_string();
-    let key = HostedLookupKey::Canonical {
-        provider: provider.as_str(),
-        identity: CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash,
-            channel_id: &channel_id,
-        },
-    };
-    match load_hosted_execution_pg(pool, key).await {
+    match canonical_lookup(pool, discord_token_hash, provider, channel).await {
         HostedLookup::Missing => Some(Vec::new()),
         HostedLookup::Found(row) => match row.record {
             HostedRecord::Known(execution) if execution.state != HostedState::Retired => Some(
