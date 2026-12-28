@@ -442,6 +442,8 @@ mod tests {
             ("routine-display", "r"),
             ("routine_observation", "source:topic"),
             ("channel_pref:terminal", "7"),
+            ("channel_pref:terminal_move", "7"),
+            ("agy_window", "42"),
             ("channel_pref:tuimode", "7"),
             ("discord_usage_footer", "7"),
             ("discord:last_session", "bot:7"),
@@ -526,6 +528,44 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some("first")
+        );
+        for (name, id) in [("agy_window", "42"), ("channel_pref:terminal_move", "7")] {
+            let key = format!("{name}:{id}");
+            let setting = Setting(name, id);
+            put_kv_meta(&pool, &key, "old").await.unwrap();
+            assert_eq!(setting.read(&pool).await.unwrap().as_deref(), Some("old"));
+            setting.put(&pool, "new", false).await.unwrap();
+            let raw: (String, bool) = sqlx::query_as(
+                "SELECT value, expires_at='2026-03-01'::timestamptz FROM kv_meta WHERE key=$1",
+            )
+            .bind(&key)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(raw, ("new".into(), true));
+        }
+        for (scope, raw) in [
+            ("7:origin:a", r#"{"attempts":0}"#),
+            ("7:capped", r#"{"attempts":3}"#),
+            ("77:origin", "not JSON"),
+        ] {
+            Setting("session-rotation", scope)
+                .put(&pool, raw, false)
+                .await
+                .unwrap();
+        }
+        delete_waiting_rotations(&pool, "7:", 3).await.unwrap();
+        assert_eq!(
+            Setting("session-rotation", "7:origin:a").read(&pool).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            Setting("session-rotation", "7:capped").read(&pool).await.unwrap().as_deref(),
+            Some(r#"{"attempts":3}"#)
+        );
+        assert_eq!(
+            Setting("session-rotation", "77:origin").read(&pool).await.unwrap().as_deref(),
+            Some("not JSON")
         );
         pool.close().await;
         db.drop().await;
