@@ -16,14 +16,16 @@ const LIMIT: Duration = Duration::from_secs(10);
 #[path = "run_identity_tests.rs"]
 mod run_identity;
 
+const CONTROL_MATERIAL: [(&str, &[u8]); 4] = [
+    ("claude_bot_token", b"fixture-claude"),
+    ("codex_bot_token", b"fixture-codex"),
+    ("command_bot_token", b"fixture-command"),
+    ("notify_bot_token", b"fixture-notify"),
+];
+
 #[test]
 fn control_request_matches_the_cross_language_vector() {
-    let key = crate::config::test_instance::lifecycle::derive_control_key([
-        ("claude_bot_token", b"fixture-claude".as_slice()),
-        ("codex_bot_token", b"fixture-codex".as_slice()),
-        ("command_bot_token", b"fixture-command".as_slice()),
-        ("notify_bot_token", b"fixture-notify".as_slice()),
-    ]);
+    let key = crate::config::test_instance::lifecycle::derive_control_key(CONTROL_MATERIAL);
     assert_eq!(
         crate::config::test_instance::lifecycle::hex_digest(key),
         "e0bf0a1013ffd6679d34ba18dcce158cf31839136c6c05bfab6fe70dce35a684"
@@ -46,18 +48,11 @@ fn control_request_matches_the_cross_language_vector() {
 #[cfg(unix)]
 #[test]
 fn control_probe_rejects_bad_auth_scope_peer_and_changed_image() {
-    const CHILD: &str = "I3A_B2B_AUTH_CHILD";
     let name = concat!(
         module_path!(),
         "::control_probe_rejects_bad_auth_scope_peer_and_changed_image"
     );
-    let material = [
-        ("claude_bot_token", b"fixture-claude".as_slice()),
-        ("codex_bot_token", b"fixture-codex".as_slice()),
-        ("command_bot_token", b"fixture-command".as_slice()),
-        ("notify_bot_token", b"fixture-notify".as_slice()),
-    ];
-    if std::env::var_os(CHILD).is_some() {
+    if run_identity::child_mode().as_deref() == Some("control") {
         let _environment = initialized_scope();
         let lease: Value =
             serde_json::from_str(&std::env::var("AGENTDESK_TEST_LEASE").unwrap()).unwrap();
@@ -65,7 +60,7 @@ fn control_probe_rejects_bad_auth_scope_peer_and_changed_image() {
         crate::config::test_instance::lifecycle::bound_listener("127.0.0.1:18791".parse().unwrap())
             .unwrap();
         let instance = instance::current().unwrap().unwrap();
-        let key = crate::config::test_instance::lifecycle::derive_control_key(material);
+        let key = crate::config::test_instance::lifecycle::derive_control_key(CONTROL_MATERIAL);
         let sign = |mut value: Value| {
             value["proof"] = crate::config::test_instance::lifecycle::signed_control(
                 &key,
@@ -183,61 +178,7 @@ fn control_probe_rejects_bad_auth_scope_peer_and_changed_image() {
         );
         return;
     }
-    use sha2::{Digest, Sha256};
-    let fixture = LeaseFixture::new(true);
-    let executable = fixture.root.join("fixture-worktree/target/debug/agentdesk");
-    std::fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
-    let binary = File::open(&executable).unwrap();
-    let metadata = binary.metadata().unwrap();
-    let digest = format!("{:x}", Sha256::digest(std::fs::read(&executable).unwrap()));
-    let directory = fixture.root.join("credential");
-    std::fs::create_dir(&directory).unwrap();
-    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let identities: Vec<_> = material.iter().enumerate().map(|(index, (name, bytes))| {
-        let path = directory.join(name); std::fs::write(&path, bytes).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let m = std::fs::metadata(path).unwrap();
-        json!({"name":name,"application_id":(index+100).to_string(),"device":m.dev(),"inode":m.ino(),"size":m.len(),
-            "mtime_ns":crate::config::test_instance::lifecycle::nanoseconds(m.mtime(),m.mtime_nsec()).unwrap(),"ctime_ns":crate::config::test_instance::lifecycle::nanoseconds(m.ctime(),m.ctime_nsec()).unwrap()})
-    }).collect();
-    let run = json!({"schema":1,"head":"a".repeat(40),"worktree":fixture.root.join("fixture-worktree"),
-        "binary":{"fd":binary.as_raw_fd(),"device":metadata.dev(),"inode":metadata.ino(),"sha256":digest},"identities":identities});
-    let environment = fixture::command(&fixture.root);
-    let mut command = Command::new(&executable);
-    command
-        .env_clear()
-        .envs(
-            environment
-                .get_envs()
-                .filter_map(|(key, value)| value.map(|value| (key, value))),
-        )
-        .args(["--exact", selector(name), "--nocapture"])
-        .env(CHILD, "1")
-        .env("AGENTDESK_TEST_RUN", run.to_string())
-        .env("AGENTDESK_TEST_LEASE", fixture.witness.to_string())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let descriptors = [
-        binary.as_raw_fd(),
-        fixture.donor.as_ref().unwrap().as_raw_fd(),
-    ];
-    unsafe {
-        command.pre_exec(move || {
-            for fd in descriptors {
-                let flags = libc::fcntl(fd, libc::F_GETFD);
-                if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            }
-            Ok(())
-        });
-    }
-    let output = crate::services::process::wait_with_output_timeout(
-        command.spawn().unwrap(),
-        Duration::from_secs(90),
-        "authenticated control child",
-    )
-    .unwrap();
+    let output = run_identity::execute_run(name, "control");
     fixture::assert_single_test_passed(&output, selector(name));
 }
 
