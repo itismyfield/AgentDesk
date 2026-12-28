@@ -152,7 +152,7 @@ fn secretary_channel_replaces_peer_directory() {
             assert!(guidance_layers.next().is_none());
             if is_secretary {
                 use crate::services::agent_identity::{identity_from_parts, identity_label};
-                let provider = crate::services::provider::ProviderKind::Claude;
+                let provider = crate::domain::provider::ProviderKind::Claude;
                 let identity = identity_from_parts(
                     "build-specialist",
                     "Build Specialist",
@@ -188,7 +188,7 @@ fn secretary_channel_replaces_peer_directory() {
                     &crate::services::agent_identity::identity_from_parts(
                         "build-specialist",
                         "Build Specialist",
-                        crate::services::provider::ProviderKind::Claude,
+                        crate::domain::provider::ProviderKind::Claude,
                         None,
                         None,
                     ),
@@ -256,7 +256,7 @@ fn secretary_channel_replaces_peer_directory() {
 #[test]
 fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
     use crate::config::snapshot_reader_support::{Fixture, isolated};
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
 
     isolated(|| {
         let fixture = Fixture::new();

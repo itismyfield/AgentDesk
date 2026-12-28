@@ -8,7 +8,7 @@ use crate::services::onboarding::{
     dependencies::{ProgramState, install_hint, program},
     provider_login_status,
 };
-use crate::services::provider::provider_registry;
+use crate::services::provider::registry::provider_registry;
 
 pub(super) fn check_provider_bindings(cfg: &config::Config, snapshot: &HealthSnapshot) -> Check {
     let mut health_counts: BTreeMap<String, usize> = BTreeMap::new();

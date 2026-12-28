@@ -1,8 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::domain::provider::{ProviderExecutionAdapter, ProviderKind};
 use crate::services::platform::with_provider_execution_context;
-use crate::services::provider::{CancelToken, ProviderExecutionAdapter, ProviderKind};
+use crate::services::provider::CancelToken;
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::{claude, codex};
 

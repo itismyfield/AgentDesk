@@ -1,10 +1,11 @@
 use super::*;
+use crate::domain::provider::ProviderKind;
 use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use crate::services::discord::{
     native_owners::ChannelOwner, queue_dispatch::persistence_context, shared_state::ChannelOwners,
     turn_finalizer::execution_context::ExecutionContext,
 };
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::CancelToken;
 use crate::services::tui_input::human_frame::history::v2::native::{Episode, Intent};
 use crate::services::turn_orchestrator::{
     BindingIntent, ChannelMailboxHandle, PendingQueueItem,

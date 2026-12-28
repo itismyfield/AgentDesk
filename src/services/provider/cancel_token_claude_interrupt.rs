@@ -1,5 +1,6 @@
+use super::CancelToken;
 use super::cancel_token_cleanup::authority::{self, KillAuthorization, SessionKillGuard};
-use super::{CancelToken, ProviderKind};
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::{codex_payload_turn_id, same_codex_turn};
 use serde_json::Value;
 use std::fs::File;

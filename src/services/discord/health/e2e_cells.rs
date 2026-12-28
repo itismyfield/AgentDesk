@@ -116,7 +116,7 @@ impl E2eCells {
                 ) =>
             {
                 let (provider, channel) = tail.split_once(':')?;
-                crate::services::provider::provider_registry()
+                crate::services::provider::registry::provider_registry()
                     .iter()
                     .any(|entry| entry.id == provider)
                     .then_some(channel)?

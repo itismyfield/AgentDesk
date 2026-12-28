@@ -6,10 +6,10 @@ use super::{
     HardStopRuntimeResult, stop_providerless_runtime_turn_preserving_watcher_strict_ownership,
     stop_runtime_turn_preserving_watcher,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::health::recovery::hard_stop_completion_event_tests::capture_warns_async;
 use crate::services::discord::test_fixtures::v2_attempted_front;
-use crate::services::provider::ProviderKind;
 
 #[tokio::test(flavor = "current_thread")]
 async fn hard_stop_lookup_counts_the_v2_owner_waiting_input() {

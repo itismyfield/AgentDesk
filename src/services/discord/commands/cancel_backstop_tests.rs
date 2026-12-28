@@ -16,9 +16,10 @@ use axum::routing::post;
 use poise::serenity_prelude as serenity;
 use serde_json::{Value, json};
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, Error};
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::Intervention;
 
 #[derive(Clone)]

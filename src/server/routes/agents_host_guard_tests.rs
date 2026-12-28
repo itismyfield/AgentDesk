@@ -48,7 +48,7 @@ async fn auth_login_routes_refuse_a_target_another_host_claims() {
     let scratch_home = tempfile::tempdir().expect("scratch home");
     let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
     let _home = set("HOME", scratch_home.path());
-    let provider = crate::services::provider::ProviderKind::Claude;
+    let provider = crate::domain::provider::ProviderKind::Claude;
     let profile = "p4c2-hosted-login";
     let session =
         crate::services::provider_auth_profile::login_tmux_session_name(&provider, profile);
@@ -86,7 +86,7 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
     let (shared, registry) = runtime(&pool).await;
     let mut state = pg_route_state(pool.clone(), None);
     state.health_registry = Some(registry.clone());
-    let provider = crate::services::provider::ProviderKind::Claude;
+    let provider = crate::domain::provider::ProviderKind::Claude;
     let remote = "p6asb-remote";
     for (n, other_host) in [true, false].into_iter().enumerate() {
         let (agent, name) = (
@@ -137,7 +137,7 @@ async fn thread_session_hook_lists_under_parent_session_agent_pg() {
     )
     .await;
     let host = crate::services::platform::hostname_short();
-    let claude = crate::services::provider::ProviderKind::Claude;
+    let claude = crate::domain::provider::ProviderKind::Claude;
     let cases = [
         ("adk-cc", None, THREAD_ID, false),
         (

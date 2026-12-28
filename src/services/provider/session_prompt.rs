@@ -4,10 +4,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use chrono::Utc;
 use sqlx::{PgPool, types::Json};
 
-use super::{CancelToken, ProviderKind};
+use super::CancelToken;
 use crate::db::provider_session_prompts::{self, SessionPrompt};
 use crate::db::session_transcripts::PreviousProviderSession;
 use crate::domain::memory::AnchorRecord;
+use crate::domain::provider::ProviderKind;
 
 type Fallback = Box<dyn Fn(Option<PreviousProviderSession>) -> (String, usize) + Send + Sync>;
 type OnFresh = Box<dyn FnOnce(&str, Option<usize>) + Send>;

@@ -4,7 +4,7 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, load_hosted_execution_pg,
 };
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 pub(super) fn channel_identity<'a>(
     hash: &'a str,
@@ -56,14 +56,14 @@ pub(in crate::services::discord) fn identity_for_session_key<'a>(
 }
 
 pub(super) fn thread_channel_id(channel_name: &str) -> Option<u64> {
-    let (_, id) = crate::services::provider::parse_thread_channel_name(channel_name)?;
+    let (_, id) = crate::domain::provider::naming::parse_thread_channel_name(channel_name)?;
     id.parse().ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::identity_for_session_key;
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
 
     #[test]
     fn provider_and_token_are_independent_canonical_dimensions() {

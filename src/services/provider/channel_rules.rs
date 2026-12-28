@@ -2,7 +2,7 @@
 mod tests {
     use crate::config::{Config, OnboardingConfig};
     use crate::domain::provider::ProviderKind;
-    use crate::services::provider::ProviderRuntimeExt;
+    use crate::services::provider::runtime::ProviderRuntimeExt;
 
     fn parse(yaml: &str) -> OnboardingConfig {
         serde_yaml::from_str(yaml).unwrap()
@@ -69,7 +69,7 @@ mod tests {
                 ProviderKind::from_str(default)
             );
             assert_eq!(
-                crate::services::provider::parse_provider_and_channel_from_tmux_name(
+                crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name(
                     "AgentDesk-legacy-channel"
                 ),
                 Some((ProviderKind::Claude, "legacy-channel".into()))

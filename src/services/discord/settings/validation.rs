@@ -1,6 +1,6 @@
 use super::*;
 pub use crate::services::channel_roles::list_registered_channel_bindings;
-use crate::services::provider::ProviderRuntimeExt;
+use crate::services::provider::runtime::ProviderRuntimeExt;
 
 pub fn channel_supports_provider(
     provider: &ProviderKind,

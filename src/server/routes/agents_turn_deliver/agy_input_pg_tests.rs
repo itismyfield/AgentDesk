@@ -5,13 +5,13 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::provider::ProviderKind;
 #[cfg(unix)]
 use crate::services::discord::health::hold_busy_channel;
 use crate::services::discord::health::{
     HealthRegistry, queue_texts, register_inject_runtime_for_provider,
 };
 use crate::services::imsg_reply::agy_input::{self, SELECTED_WRITER, WriterGate, WriterSelection};
-use crate::services::provider::ProviderKind;
 
 use super::tests::{deliver, imsg_reply_obligation_count, post, router};
 use super::{ADMISSION_ENABLED_FOR_TEST, DELIVERY_PROBE_FOR_TEST, DeliveryProbe};

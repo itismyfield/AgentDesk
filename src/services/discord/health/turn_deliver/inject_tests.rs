@@ -3,10 +3,11 @@ use std::sync::Arc;
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 
 pub(crate) use super::inject::test_hook as inject_hook;
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::ActiveTurnKind;
 pub(crate) use inject_hook::start_without_gateway;
 

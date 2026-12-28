@@ -43,7 +43,7 @@ async fn owner_cleanup_process_preserves_execution_files_and_conversation_pg() {
         let mut shared = discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
         if provider == "codex" {
             Arc::get_mut(&mut shared).unwrap().provider =
-                crate::services::provider::ProviderKind::Codex;
+                crate::domain::provider::ProviderKind::Codex;
         }
         let id = ChannelId::new(channel);
         discord::rebind_channel_session(&shared, id, "/tmp", "successor").await;

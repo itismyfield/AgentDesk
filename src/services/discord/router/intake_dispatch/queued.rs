@@ -1,9 +1,9 @@
 use super::{
     IntakeAdmission, IntakeOrigin, IntakeSubmission, admit_text_intake, finish_admitted_local,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
 use crate::services::discord::{Intervention, queue_io::QueueReleaseWatch};
-use crate::services::provider::ProviderKind;
 
 #[cfg(unix)]
 pub(in crate::services::discord) async fn fail_unstartable_front(

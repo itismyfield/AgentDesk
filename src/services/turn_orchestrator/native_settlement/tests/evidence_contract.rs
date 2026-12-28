@@ -1463,7 +1463,7 @@ async fn only_confirmed_originals_retry_after_receipt_and_restart() {
 
 #[tokio::test]
 async fn an_open_clear_keeps_the_reservation_it_captured_until_it_is_confirmed() {
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     let (_dir, root, _) = owned_root();
     let _env = crate::config::set_agentdesk_root_for_test(&root.1);

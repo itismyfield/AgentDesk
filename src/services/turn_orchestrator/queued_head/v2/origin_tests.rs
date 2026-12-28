@@ -260,7 +260,7 @@ async fn refuse_head(
 }
 
 fn ctx() -> crate::services::turn_orchestrator::QueuePersistenceContext {
-    let provider = crate::services::provider::ProviderKind::Claude;
+    let provider = crate::domain::provider::ProviderKind::Claude;
     crate::services::turn_orchestrator::QueuePersistenceContext::new(&provider, "owed", None)
 }
 

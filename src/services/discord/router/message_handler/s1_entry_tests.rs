@@ -1,5 +1,5 @@
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::turn_host::{
     ExecutionMode, HostedRefusal, TurnHost, for_key, refusal_before_turn,
 };

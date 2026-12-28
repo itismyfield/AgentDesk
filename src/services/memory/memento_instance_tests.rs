@@ -59,7 +59,7 @@ fn test_instance_memento_anchor_load_never_connects_after_configuration_drift() 
                 .unwrap();
             let prompt = runtime.block_on(load_session_anchor_prompt(SessionAnchorRequest {
                 settings: &settings,
-                provider: &crate::services::provider::ProviderKind::Claude,
+                provider: &crate::domain::provider::ProviderKind::Claude,
                 current_path: root.to_str().unwrap(),
                 channel_id: 900004,
                 memory_scope_channel_id: 900004,

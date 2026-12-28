@@ -603,8 +603,8 @@ mod select_restored_session_path_tests {
 mod worktree_reuse_channel_isolation_tests {
     use super::{restore_session_cwd_from_db, restore_thread_worktree_path_from_db};
     use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord::adk_session::build_namespaced_session_key;
-    use crate::services::provider::ProviderKind;
 
     async fn seed_session(
         pool: &sqlx::PgPool,

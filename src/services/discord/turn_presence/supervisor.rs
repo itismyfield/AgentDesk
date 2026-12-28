@@ -11,8 +11,8 @@ use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::Instant;
 
 use super::activity::{Activity, Observed, Reading, Supervised, observed, reading_now_supervised};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
-use crate::services::provider::ProviderKind;
 
 pub const TICK: Duration = Duration::from_secs(3);
 pub const TYPING_EVERY: Duration = Duration::from_secs(6);

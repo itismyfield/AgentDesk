@@ -86,7 +86,8 @@ pub(super) fn running_turn_ids(
 #[cfg(all(test, unix))]
 mod merge_tests {
     use super::*;
-    use crate::services::provider::{CancelToken, ProviderKind};
+    use crate::domain::provider::ProviderKind;
+    use crate::services::provider::CancelToken;
     use futures::FutureExt;
     use serde_json::json;
     use std::sync::Arc;

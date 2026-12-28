@@ -136,7 +136,10 @@ impl RolloutParseState {
 
     pub(super) fn accept_next_record(&self, token: &CancelToken) -> bool {
         self.terminal_error.is_none()
-            && (crate::services::provider::hosted_provider_terminal_only(Some(token)).is_none()
+            && (crate::services::provider::output_reader::hosted_provider_terminal_only(Some(
+                token,
+            ))
+            .is_none()
                 || hosted_terminal_kind(self).is_none())
     }
 

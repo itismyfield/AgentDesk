@@ -1,4 +1,5 @@
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::queue_io::input_owner::drive::{
     Drive, Front, FrontClaim, Handoff, Settled as Owed, claim_turn,
 };
@@ -6,7 +7,6 @@ use crate::services::discord::queue_io::input_owner::refusal::{Attempt, Cause, F
 use crate::services::discord::queue_io::input_owner::{
     delay_notice, ingress, origin::InputOrigin, start,
 };
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, PendingQueueItem,

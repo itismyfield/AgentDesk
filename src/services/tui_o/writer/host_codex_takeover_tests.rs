@@ -150,7 +150,7 @@ async fn a_takeover_cut_off_before_its_era_seal_recovers_its_store_on_the_next_s
 fn confirm_fresh(harness: &Harness) {
     let channel = harness.channel_id;
     let confirmed = crate::services::discord::turn_retirement::confirm_at_boot(
-        &crate::services::provider::ProviderKind::Codex,
+        &crate::domain::provider::ProviderKind::Codex,
         Some(&crate::services::tui_o::shadow::tap::TuiOConfig::default()),
     );
     assert!(confirmed.contains(&channel));

@@ -1,4 +1,4 @@
-use crate::services::provider::ProviderRuntimeExt;
+use crate::services::provider::runtime::ProviderRuntimeExt;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
@@ -12,11 +12,11 @@ use serde_json::Value;
 
 use super::AppState;
 use super::respond::trimmed_nonempty;
+use crate::domain::provider::ProviderKind;
 use crate::domain::provider_auth_profile::{
     DEFAULT_PROFILE_ID, ProfileBinding, ProviderAuthProfileDef,
 };
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::services::provider::ProviderKind;
 use crate::services::provider_auth::{ProviderAuthSpec, detect_provider_credentials_with_overlay};
 use crate::services::provider_auth_profile::{
     self, AuthProfileError, EXTRA_ACCOUNT_PROVIDER_IDS, ManagedHomeValidationMode,

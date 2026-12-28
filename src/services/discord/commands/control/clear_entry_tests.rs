@@ -12,13 +12,14 @@ use serde_json::Value;
 use super::super::SESSION_CLEARED_RESPONSE;
 use super::clear_persist_failure_tests::fail_queue_writes;
 use super::clear_persist_failure_tests::{Trap, trap_boundary_writes};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::admin_host_guard::tests::Recorder;
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
 use crate::services::discord::runtime_store::rename_fault;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, SharedData};
+use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
-use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
 use crate::services::turn_orchestrator::{
     ChannelMailboxRegistry, Intervention, QueuePersistenceContext,

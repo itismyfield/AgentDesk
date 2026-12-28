@@ -11,11 +11,11 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::session_termination::{
     NeverStartedTerminate, TerminationResult, terminate_never_started,
 };
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::operation_policy::terminate_enabled;
 use crate::services::session_host::registry::prove;
 use crate::services::turn_orchestrator::RetryWaitCause;

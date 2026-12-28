@@ -1,7 +1,8 @@
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::{CodexTurnError, NativeTerminalKind, StreamMessage};
 use crate::services::codex_tui::rollout_tail::following_source::tail_with_clock;
-use crate::services::provider::{CancelToken, ProviderKind, ReadOutputResult};
+use crate::services::provider::{CancelToken, ReadOutputResult};
 use serde_json::json;
 use std::cell::Cell;
 use std::io::Write;

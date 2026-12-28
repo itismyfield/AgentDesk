@@ -592,12 +592,12 @@ mod tests {
         use adk_discord::services::discord::adk_session::build_namespaced_session_key;
 
         use crate::db::test_postgres_db::TestPostgresDb;
+        use crate::domain::provider::ProviderKind;
         use crate::services::discord::health::{
             HostedReadyChannel, hold_busy_channel, queue_texts, register_inject_runtime,
             start_without_gateway, test_support::gateway_ready_for_tests,
         };
         use crate::services::discord::host_defer_gate::tests::map_channel;
-        use crate::services::provider::ProviderKind;
 
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;

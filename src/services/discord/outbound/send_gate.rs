@@ -13,10 +13,10 @@ use super::send_target::{
     routine_thread_parent_hint,
 };
 use crate::domain::bot_role::UtilityBotRole;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::outbound::shared_outbound_deduper;
 use crate::services::discord::session_runtime::timed_channel_read;
 use crate::services::discord::shared_state::health_ports::{ChannelRuntimeLookup, RuntimeHealth};
-use crate::services::provider::ProviderKind;
 
 use crate::services::message_outbox::source_registry::{SendCallerClass, validate_send_source_for};
 

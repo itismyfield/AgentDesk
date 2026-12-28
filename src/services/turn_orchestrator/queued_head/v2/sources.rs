@@ -53,7 +53,7 @@ impl Owner {
             .as_deref()
             .and_then(|namespace| namespace.split_once('/'))
             .and_then(|(provider, _)| {
-                crate::services::provider::ProviderKind::from_str(provider)
+                crate::domain::provider::ProviderKind::from_str(provider)
                     .filter(|kind| kind.as_str() == provider)
             });
         if let Some(provider) = provider

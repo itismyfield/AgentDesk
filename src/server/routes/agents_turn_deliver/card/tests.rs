@@ -84,12 +84,12 @@ enum HandoffOwner {
 #[cfg(unix)]
 async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: HandoffOwner) {
     use crate::config::ClusterNodeConfig;
+    use crate::domain::provider::ProviderKind;
     use crate::server::routes::{agent_input_tests::desktop_handoff, domains};
     use crate::services::discord::health::{
         hold_busy_channel, queue_texts, register_inject_runtime_for_provider,
         set_human_input_auth_for_tests,
     };
-    use crate::services::provider::ProviderKind;
     use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
     use axum::{
         Extension, Router,

@@ -6,10 +6,10 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCode};
 use crate::services::agents::delegation::StopFence;
-use crate::services::provider::ProviderKind;
 use crate::services::runtime_ports::{QueueCancelPort, TurnStopPort};
 use crate::services::session_forwarding::acp_cancel::LiveMailboxCancel;
 use crate::services::turn_cancel_finalizer::{

@@ -6,10 +6,11 @@ use crate::domain::ids::{ChannelId, MessageId, UserId};
 use poise::serenity_prelude as serenity;
 
 use super::{ClearReport, clear_channel_session_state};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
 use crate::services::discord::{DiscordSession, SharedData, make_shared_data_for_tests};
+use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
-use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
 use crate::services::turn_orchestrator::{Intervention, QueuePersistenceContext};
 
