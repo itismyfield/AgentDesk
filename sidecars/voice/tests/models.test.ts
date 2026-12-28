@@ -79,27 +79,32 @@ test('voice_split_answer_contract', async t => {
 })
 
 test('voice_external_failure', async t => {
-  for (const period of ['daily', 'minute']) {
+  const refused = (code: string) => Response.json({ error: { code, message: 'limited' } }, { status: 429 })
+  const streamed = (code: string) => sse(event('error', { error: { code, message: 'limited' } }))
+  const { tts } = modelConfig(), other = 'gemini-3.8-flash-tts'
+  for (const [reject, code, later] of [[refused, 'rate_limit_exceeded', tts], [refused, 'quota_exceeded', other], [streamed, 'quota_exceeded', other]] as const) {
     const w = world(t), clips: string[] = [], syntheses: string[] = []
-    const result = await answer(w.scope, owner, modelConfig(), voiceTransport(async (_path, body) => {
+    const ask = (scope: VoiceScope) => answer(scope, owner, modelConfig(), voiceTransport(async (_path, body) => {
       const request = body as InteractionRequest
-      if (request.response_format.type === 'audio') {
-        syntheses.push(request.model)
-        return Response.json({ error: { status: 'RESOURCE_EXHAUSTED', period } }, { status: 429 })
-      }
-      return sse(start(1, 'model_output'), delta(1, { type: 'text', text: spoken }), success(usage))
+      if (request.response_format.type === 'text') return sse(start(1, 'model_output'), delta(1, { type: 'text', text: spoken }), success(usage))
+      syntheses.push(request.model)
+      return syntheses.length === 1 ? reject(code) : audio(request)
     }), clip => { if (clip.stream !== 'chunk') clips.push(clip.text) })
+    const result = await ask(w.scope)
     assert.equal(result.audio, 'rate-limit')
     assert.equal(result.text, spoken)
     assert.deepEqual(clips, [])
-    assert.equal(w.charged(), 915)
-    assert.equal(result.requests, 1)
-    assert.deepEqual(syntheses, [modelConfig().tts])
+    if (reject === refused) assert.equal(w.charged(), 915)
+    assert.deepEqual(syntheses, [tts])
     const recorded = w.budget.usage()
     assert.equal(recorded.find(r => r.model === 'gemini-helium')?.thought, 100)
-    const tts = recorded.find(r => r.model === 'gemini-3.8-flash-lite-tts')!
-    assert.equal(tts.limited, 1)
-    assert.equal(tts.generated, 0)
+    assert.equal(recorded.find(r => r.model === tts)!.limited, 1)
+    assert.equal(recorded.find(r => r.model === tts)!.generated, 0)
+    for (const [day, model] of [[0, later], [86_400_000, tts]] as const) {
+      const binding = { ownerId: 'owner', generation: 1, ownerVerified: true, externalConsent: true }
+      assert.equal((await ask(new VoiceScope(binding, new VoiceBudget(w.ledger, {}, () => now + day)))).audio, 'ready')
+      assert.deepEqual(syntheses.splice(1), [model, model])
+    }
   }
 })
 
@@ -311,14 +316,17 @@ test('aborting a streamed reply discards later chunks while retaining unknown us
   assert.ok(Number(tts.charged) >= 16_384 * 6)
 })
 
-test('voice late classifier result never authorizes work', async t => {
+test('voice_late_classification_becomes_conversation', async t => {
   const w = world(t)
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const reply = Promise.withResolvers<Response>()
-  const pending = classify(w.scope, owner, voiceTransport(async () => reply.promise))
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    const deadline = new AbortController()
+    setTimeout(() => deadline.abort(), ms)
+    return deadline.signal
+  })
+  const pending = classify(w.scope, owner, voiceTransport((_path, _body, signal) =>
+    new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))))
   t.mock.timers.tick(3000)
   const result = await pending
   assert.deepEqual(result, { intent: 'chat', route: 'conversation', uncertain: 'unknown' })
-  reply.resolve(Response.json({ answer: 'work', confidence: 1 }))
-  assert.equal(turnRequest(w.scope, owner, result!), undefined)
 })

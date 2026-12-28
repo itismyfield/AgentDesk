@@ -134,7 +134,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
   }
 
   return {
-    observe, say, suspend() { discard(); pending.clear() },
+    observe, say,
     stream(source: number, userId: string, heard?: (text?: string) => void) {
       const id = ++serial, cut = new AbortController(), { signal } = cut
       let closed = false
