@@ -43,7 +43,10 @@ pub fn remote_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
 pub fn configured_home(provider: &str, channel: u64) -> Option<(u64, String, bool)> {
     super::with_boot_channels(|snapshot| {
         let boot = snapshot?;
-        if boot.kind(channel)? != provider_kind(provider)? {
+        if provider == "antigravity" {
+            boot.agy_acp_enabled().then_some(())?;
+            boot.agy_target(channel)?;
+        } else if boot.kind(channel)? != provider_kind(provider)? {
             return None;
         }
         let (policy, home, routed) = boot.configured_home(channel)?;
@@ -130,7 +133,7 @@ fn execution_writer(
     }
     let gate = permit.gate();
     gate.current().epoch()?;
-    let state = match super::relayed(channel) {
+    let state = match provider == "antigravity" || super::relayed(channel) {
         true => WriterState::Ready,
         false => host::process_readiness().writer_state_for(channel, Some(&gate)),
     };
@@ -156,8 +159,19 @@ pub(crate) fn agy_home_instance(provider: &str, channel: &str, leader: &str) -> 
     }
     super::with_boot_channels(|boot| {
         let boot = boot.filter(|b| b.agy_acp_enabled())?;
-        boot.agy_target(channel.parse().ok()?)?;
-        Some(boot.configured_id().unwrap_or(leader).to_owned())
+        let channel = channel.parse().ok()?;
+        boot.agy_target(channel)?;
+        if boot
+            .configured_home(channel)
+            .is_some_and(|(policy, _, routed)| {
+                routed
+                    || crate::services::session_host::thread_host::selected_home(policy).is_some()
+            })
+        {
+            return None;
+        }
+        (*boot.site(channel) == super::Site::Home)
+            .then(|| boot.configured_id().unwrap_or(leader).to_owned())
     })
 }
 
@@ -186,7 +200,7 @@ pub(super) fn remote_in(
     if !agy && snapshot.kind(channel)? != provider_kind(provider)? {
         return None;
     }
-    if !agy && let Some(view) = snapshot.execution(channel) {
+    if let Some(view) = snapshot.execution(channel) {
         return Some(RemoteWriter {
             owner: view.remote_owner?.0,
             detail: view.permit.err()?,
@@ -287,6 +301,20 @@ fn route_parsed_with(
         Some(channel) if super::child_dormant(channel) => IntakeRoute::Hold(format!(
             "O thread {channel} store is retired until its next input is placed"
         )),
+        Some(channel)
+            if provider == "antigravity"
+                && agy_parent(channel).is_some()
+                && (routed_home(provider, channel).is_some()
+                    || super::with_boot_channels(|b| {
+                        b.is_some_and(|b| b.execution(channel).is_some())
+                    })) =>
+        {
+            if relay_admits(provider, channel) {
+                IntakeRoute::Gateway
+            } else {
+                writer_unready(channel)
+            }
+        }
         Some(channel) => match super::managed_kind(channel) {
             Some(kind) => judge(provider, channel, kind),
             None if provider_kind(provider) == Some(RuntimeHandoffKind::ClaudeTui)
