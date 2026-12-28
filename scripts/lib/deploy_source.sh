@@ -273,6 +273,8 @@ _check_repo_source_identity() {
     if _remote_freshness_required; then
         _fetch_deploy_source_sha origin main
         main_ref="$DEPLOY_FETCHED_SHA"
+    elif [ "${DEPLOY_PEER_INVOCATION:-0}" = 1 ]; then
+        main_ref=refs/agentdesk-deploy/peer-sync
     fi
     [ -z "${DEPLOY_TARGET_SHA:-}" ] || _verify_deploy_target_sha "$main_ref"
     [ "${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}" != "1" ] || return 0
