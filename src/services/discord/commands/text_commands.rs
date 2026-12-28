@@ -1,6 +1,5 @@
 mod native_stop;
 use poise::serenity_prelude as serenity;
-use std::sync::Arc;
 
 use super::super::*;
 use super::text_command_match::{TextCommand, TextCommandMatch, match_text_command};
@@ -8,6 +7,51 @@ use super::text_command_match::{TextCommand, TextCommandMatch, match_text_comman
 #[cfg(test)]
 #[path = "text_commands/clear_refusal_reply_tests.rs"]
 mod clear_refusal_reply_tests;
+
+/// /clear — Clear AI conversation history
+#[poise::command(slash_command, rename = "clear")]
+pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<(), Error> {
+    ctx.defer().await?;
+    let user_id = ctx.author().id;
+    let user_name = &ctx.author().name;
+    if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
+        text_reply::say(ctx, "권한이 없어 세션을 초기화하지 않았어요.").await?;
+        return Ok(());
+    }
+
+    {
+        log_command_received!(ctx.channel_id().get(), user_name, "/clear");
+
+        let http = ctx.data().shared.provider_http(ctx.serenity_context());
+        let report = match super::control::clear_audit::ClearCommand::Slash
+            .run(
+                &http,
+                &ctx.data().shared,
+                &ctx.data().provider,
+                ctx.channel_id(),
+                user_id,
+            )
+            .await
+        {
+            Ok(report) => report,
+            Err(error) => {
+                tracing::error!(channel_id = ctx.channel_id().get(), %error, "clear failed");
+                text_reply::say(ctx, super::control::clear_audit::failure_reply(&error)).await?;
+                return Ok(());
+            }
+        };
+
+        text_reply::say(ctx, report.reply()).await?;
+        log_info_event!(
+            "discord_session_cleared",
+            channel_id = ctx.channel_id().get(),
+            provider = ctx.data().provider.as_str(),
+            user_name = %user_name,
+            status = if report.confirmed() { "cleared" } else { "partial" },
+        );
+        Ok(())
+    }
+}
 
 pub(in crate::services::discord) async fn clear_from_component(
     ctx: &serenity::Context,

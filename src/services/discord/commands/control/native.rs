@@ -1,12 +1,10 @@
 use std::sync::Arc;
 
-use poise::serenity_prelude as serenity;
-
 use super::super::super::SharedData;
 
 pub(super) async fn clear_session_memory(
     shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
 ) -> Result<(), String> {
     {
         let mut data = shared.core.lock().await;

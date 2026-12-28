@@ -43,7 +43,7 @@ mod phase2_sweep;
 mod recovery;
 mod restart_notice;
 pub(in crate::services::discord) mod retry_state;
-mod scan_progress;
+pub(super) mod scan_progress;
 use crate::services::maintenance::checkpoint_retention::prune_stale_checkpoint_files;
 mod settled_frontier;
 mod settled_ledger_consult;
@@ -452,6 +452,7 @@ pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     thread_starter: super::router::thread_starter,
     user_name: ports::user_name,
     safety_refused: ports::safety_refused,
+    archive_threads: ports::archive_threads,
     safety_reset: ports::safety_reset,
     typing: ports::typing,
     turn_typing: start_launched_turn,

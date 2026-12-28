@@ -4,56 +4,6 @@ use crate::services::discord::outbound::{
     DiscordOutboundMessage, DiscordOutboundPolicy, HttpOutboundClient, shared_outbound_deduper,
 };
 use poise::serenity_prelude::{CreateAttachment, CreateMessage};
-use std::sync::Arc;
-
-pub async fn check_auth(
-    user_id: UserId,
-    user_name: &str,
-    shared: &Arc<SharedData>,
-    _token: &str,
-) -> bool {
-    let uid = user_id.get();
-    let (authorized, owner_missing) = {
-        let settings =
-            crate::logging::intake_stage::lock_wait("auth_settings_lock", shared.settings.read())
-                .await;
-        (
-            user_is_authorized(&settings, uid),
-            settings.owner_user_id.is_none(),
-        )
-    };
-
-    if !authorized {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        if owner_missing {
-            tracing::info!(
-                "  [{ts}] ✗ Rejected: {user_name} (id:{}) — owner_user_id is not configured",
-                uid
-            );
-        } else {
-            tracing::info!("  [{ts}] ✗ Rejected: {user_name} (id:{})", uid);
-        }
-    }
-
-    authorized
-}
-
-pub(super) fn user_is_authorized(settings: &DiscordBotSettings, user_id: u64) -> bool {
-    settings.owner_user_id.is_some()
-        && (settings.allow_all_users
-            || settings.owner_user_id == Some(user_id)
-            || settings.allowed_user_ids.contains(&user_id))
-}
-
-pub async fn author_authorized(shared: &Arc<SharedData>, user_id: u64) -> bool {
-    let settings = shared.settings.read().await;
-    user_is_authorized(&settings, user_id)
-}
-
-pub async fn check_owner(user_id: UserId, shared: &Arc<SharedData>) -> bool {
-    let settings = shared.settings.read().await;
-    settings.owner_user_id == Some(user_id.get())
-}
 
 pub async fn rate_limit_wait(slots: &ApiSlots, channel_id: ChannelId) {
     static GC_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -142,6 +92,9 @@ pub async fn send_message_to_channel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    use crate::services::discord::settings::{author_authorized, check_auth};
 
     const USER_ID: u64 = 100_000_000_000_000_072;
     const OTHER_OWNER_ID: u64 = 343_742_347_365_974_030;

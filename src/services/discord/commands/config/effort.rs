@@ -9,7 +9,7 @@ use std::io;
 
 pub(super) fn check_saved_model(
     settings: &super::super::super::DiscordBotSettings,
-    channel: serenity::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     provider: &ProviderKind,
     (model, cwd): (Option<&str>, Option<&std::path::Path>),
     resetting: bool,
@@ -40,7 +40,7 @@ pub(super) fn check_saved_model(
 pub(in crate::services::discord) async fn channel_model_and_effort(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    channel: serenity::ChannelId,
+    channel: crate::domain::ids::ChannelId,
 ) -> (Option<String>, Option<String>) {
     channel_launch_settings(shared, channel)
         .await
@@ -51,7 +51,7 @@ pub(in crate::services::discord) async fn channel_model_and_effort(
 async fn check_entry(
     shared: &SharedData,
     provider: &ProviderKind,
-    channel: serenity::ChannelId,
+    channel: crate::domain::ids::ChannelId,
 ) -> io::Result<()> {
     shared.check_settings_owner(provider, channel).await?;
     let hosted = provider.supports_tui_hosting();
@@ -67,7 +67,7 @@ async fn check_entry(
 async fn read_entry_capability<T: Send + 'static>(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    channel: serenity::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     read: impl FnOnce(&super::super::effort_capability::Capability) -> T + Send + 'static,
 ) -> Result<T, String> {
     check_entry(shared, provider, channel)
@@ -88,7 +88,7 @@ async fn read_entry_capability<T: Send + 'static>(
 pub(in crate::services::discord) async fn effort_entry_choices(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    channel: serenity::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     typed: &str,
 ) -> Vec<String> {
     let prefix = typed.trim().to_lowercase();
@@ -102,7 +102,7 @@ pub(in crate::services::discord) async fn effort_entry_choices(
 pub(in crate::services::discord) async fn validate_effort_entry(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    channel: serenity::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     given: &str,
 ) -> Result<&'static str, String> {
     if given.trim() == DEFAULT_EFFORT {
@@ -125,7 +125,7 @@ pub(in crate::services::discord) async fn validate_effort_entry(
 pub(in crate::services::discord) async fn update_channel_effort(
     shared: &Arc<SharedData>,
     token: &str,
-    channel: serenity::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     provider: &ProviderKind,
     level: &str,
 ) -> io::Result<bool> {

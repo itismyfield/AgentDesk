@@ -1,8 +1,93 @@
-use super::super::super::Context;
+use super::super::super::{Context, Error, check_auth};
 use super::super::autocomplete;
 use crate::services::discord::queue_io::waiting_inputs::list_waiting_inputs;
-use crate::services::discord::queue_io::{CancelAllReport, CancelledInput};
+use crate::services::discord::queue_io::{
+    CancelAllReport, CancelledInput, mailbox_cancel_all_waiting,
+    mailbox_cancel_queued_primary_message,
+};
+use crate::services::discord::text_reply;
 use poise::serenity_prelude::{CreateAutocompleteResponse, MessageId, UserId};
+
+pub(in crate::services::discord::commands) fn parse_queued_message_id(
+    raw: &str,
+) -> Option<MessageId> {
+    raw.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|id| *id != 0)
+        .map(MessageId::new)
+}
+
+/// /cancel-queued [message_id] — Pick one waiting input, or omit the ID to clear waiting inputs.
+///
+/// Running turns and inputs already being delivered continue normally.
+#[poise::command(slash_command, rename = "cancel-queued")]
+pub(in crate::services::discord) async fn cmd_cancel_queued(
+    ctx: Context<'_>,
+    #[description = "Waiting input ID; omit to clear all waiting inputs"]
+    #[autocomplete = "autocomplete_cancel_queued"]
+    message_id: Option<String>,
+) -> Result<(), Error> {
+    if !check_auth(
+        ctx.author().id,
+        &ctx.author().name,
+        &ctx.data().shared,
+        &ctx.data().token,
+    )
+    .await
+    {
+        return Ok(());
+    }
+    ctx.defer().await?;
+    let Some(raw) = message_id else {
+        let report =
+            mailbox_cancel_all_waiting(&ctx.data().shared, &ctx.data().provider, ctx.channel_id())
+                .await;
+        return crate::services::discord::formatting::send_long_message_ctx(
+            ctx,
+            &clear_reply(&report),
+        )
+        .await;
+    };
+    let Some(message_id) = parse_queued_message_id(&raw) else {
+        text_reply::say(ctx, "유효한 큐 메시지 ID를 입력해 주세요.").await?;
+        return Ok(());
+    };
+    let result = mailbox_cancel_queued_primary_message(
+        &ctx.data().shared,
+        &ctx.data().provider,
+        ctx.channel_id(),
+        message_id,
+    )
+    .await;
+    if let Some(error) = result.persistence_error {
+        text_reply::say(
+            ctx,
+            format!(
+                "큐 메시지 `{}`의 취소 저장 완료를 확인하지 못했어요. {}",
+                message_id.get(),
+                error
+            ),
+        )
+        .await?;
+    } else if result.removed.is_some() {
+        text_reply::say(
+            ctx,
+            format!("큐 메시지 `{}`를 취소했어요.", message_id.get()),
+        )
+        .await?;
+    } else {
+        text_reply::say(
+            ctx,
+            format!(
+                "큐 메시지 `{}`는 이미 처리됐거나 현재 채널의 대기열에 없어요.",
+                message_id.get()
+            ),
+        )
+        .await?;
+    }
+    Ok(())
+}
 
 pub(super) async fn autocomplete_cancel_queued(
     ctx: Context<'_>,

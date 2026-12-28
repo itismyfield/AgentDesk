@@ -36,6 +36,7 @@ pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePort
     thread_starter: |_, _| unexpected_port("thread_starter"),
     user_name: ports::user_name,
     safety_refused: ports::safety_refused,
+    archive_threads: ports::archive_threads,
     safety_reset: ports::safety_reset,
     typing: ports::typing,
     turn_typing: start_launched_turn,

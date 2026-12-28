@@ -2,7 +2,6 @@ pub(in crate::services::discord) mod execution_cleanup;
 
 use std::sync::Arc;
 
-use poise::serenity_prelude as serenity;
 use tokio::sync::OwnedMutexGuard;
 
 use super::super::super::SharedData;
@@ -23,30 +22,27 @@ mod clear_end_record_tests;
 pub(super) mod resume_fence;
 
 pub(super) async fn finish(
-    http: &Arc<serenity::Http>,
     shared: &SharedData,
     provider: &ProviderKind,
-    channel: serenity::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     mut report: ClearReport,
 ) -> anyhow::Result<ClearReport> {
     #[cfg(not(unix))]
-    let _ = (http, provider);
+    let _ = provider;
     #[cfg(unix)]
     let undone = report.native_completion.is_some() || report.execution.is_some();
     #[cfg(unix)]
     if *provider == ProviderKind::Claude
         && (report.conversation_reset || !(undone || report.end_unconfirmed))
     {
-        super::super::super::thread_api::archive_threads(http.clone(), channel);
+        (shared.runtime_ports.archive_threads)(&shared.http, channel);
     }
     if report.confirmed() {
         let readiness = crate::services::tui_o::writer::host::process_readiness();
         let wait = super::super::super::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT;
         match tokio::time::timeout(wait, readiness.clear_blocked(channel.get())).await {
             Ok(Ok(())) => {
-                if let Some(retire) =
-                    crate::services::discord::safety_refusal_card::reset(channel.get(), None)
-                {
+                if let Some(retire) = (shared.runtime_ports.safety_reset)(channel.get()) {
                     retire.await;
                 }
             }
@@ -64,7 +60,7 @@ pub(super) async fn finish(
 
 pub(super) async fn write_boundary(
     shared: &SharedData,
-    channel_id: serenity::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
     previous: Result<Option<PreviousProviderSession>, String>,
     report: &mut ClearReport,
 ) {
@@ -88,7 +84,7 @@ pub(super) async fn write_boundary(
 pub(super) async fn end_session(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
     (_, session_key): (Option<&str>, Option<&str>),
     mut transition: Option<OwnedMutexGuard<()>>,
     (clear_epoch, stopped_turn): (
@@ -193,7 +189,7 @@ fn record_hosted_end(
 pub(super) async fn settle_relay_before_clear(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    channel: serenity::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     deadline: tokio::time::Instant,
 ) -> Result<(), String> {
     use crate::services::discord::agy_delivery::wait_for_channel_writers;
@@ -303,7 +299,7 @@ pub(super) async fn end_hosted(
         None => {
             let Ok(guard) = shared
                 .session_transition_locks
-                .acquire(serenity::ChannelId::new(channel))
+                .acquire(crate::domain::ids::ChannelId::new(channel))
                 .await
             else {
                 return unconfirmed(report);

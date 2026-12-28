@@ -12,7 +12,7 @@ use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::domain::outbound::OutboundDelivery;
 use crate::services::discord::id_bridge::checked_read;
 use crate::services::discord::shared_state::{PortFuture, RuntimeHttpCache};
-use crate::services::discord::{SharedData, safety_refusal_card, settings};
+use crate::services::discord::{SharedData, safety_refusal_card, settings, thread_api};
 
 fn bot(cache: &RuntimeHttpCache) -> Result<Arc<Http>, String> {
     cache.bot().ok_or_else(|| "no http".to_string())
@@ -121,6 +121,12 @@ pub fn user_name(cache: &RuntimeHttpCache, user: UserId) -> PortFuture<'_, Optio
 
 pub fn safety_refused(cache: &RuntimeHttpCache, channel: u64, key: &str) {
     safety_refusal_card::refused(channel, key, cache.bot());
+}
+
+pub fn archive_threads(cache: &RuntimeHttpCache, source: ChannelId) {
+    if let Some(http) = cache.bot() {
+        thread_api::archive_threads(http, source);
+    }
 }
 
 pub fn safety_reset(channel: u64) -> Option<PortFuture<'static, ()>> {

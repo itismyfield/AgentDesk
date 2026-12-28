@@ -62,6 +62,7 @@ pub struct RuntimePorts {
     pub thread_starter: BotPort<(ChannelId, ChannelId, MessageId), Option<String>>,
     pub user_name: BotPort<UserId, Option<String>>,
     pub safety_refused: fn(&RuntimeHttpCache, u64, &str),
+    pub archive_threads: fn(&RuntimeHttpCache, ChannelId),
     pub safety_reset: fn(u64) -> Option<PortFuture<'static, ()>>,
     pub typing: BotPort<ChannelId, Result<(), String>>,
     pub turn_typing: fn(&Arc<SharedData>, &ProviderKind, &ExecutionContext, &TurnHost),

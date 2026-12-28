@@ -232,7 +232,7 @@ impl Rig {
         match entry {
             Entry::Slash => {
                 let run = super::super::cancel_backstop_tests::invoke_real_slash_action;
-                let command = super::cmd_clear();
+                let command = super::super::text_commands::cmd_clear();
                 let data = &self.data;
                 assert!(run(&self.ctx, data, channel, author, command, "clear").await);
             }

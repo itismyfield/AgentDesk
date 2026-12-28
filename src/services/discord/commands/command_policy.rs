@@ -63,8 +63,6 @@ pub(in crate::services::discord) fn risk_tier_summary_for_help() -> String {
 
 #[cfg(test)]
 mod command_policy_tests {
-    use super::*;
-
     #[test]
     fn only_exact_command_words_are_text_commands() {
         use super::super::text_command_match::{

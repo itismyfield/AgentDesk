@@ -4,6 +4,7 @@ use crate::services::discord::commands::{
     ClearCommand, ProviderSettingsExt,
     channel_settings::{ChannelSetting, SettingResult, Target},
 };
+use crate::services::discord::model_picker_interaction::set_model;
 use crate::services::discord::settings::{SettingsChannel, resolve_role_binding};
 use std::sync::Arc;
 
@@ -110,7 +111,7 @@ impl HealthRegistry {
         };
         let result = match setting {
             ChannelSetting::Effort(value) => target.set_effort(&value).await,
-            ChannelSetting::Model(value) => target.set_model(value).await,
+            ChannelSetting::Model(value) => set_model(target, value).await,
         };
         Ok((provider, result))
     }

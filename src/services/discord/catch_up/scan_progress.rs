@@ -1,11 +1,16 @@
 use std::{fs, path::PathBuf};
 
-use poise::serenity_prelude::ChannelId;
 use serde::{Deserialize, Serialize};
 
-use super::super::{is_synthetic_headless_message_id_raw, runtime_store};
+use super::super::reaction_lifecycle::is_real_discord_message_id_value;
+use super::super::{
+    SharedData, advance_last_message_checkpoint, is_synthetic_headless_message_id_raw,
+    mailbox_clear_channel, runtime_store,
+};
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::provider::ProviderKind;
 use crate::services::platform::checkpoint_lock::CheckpointLock;
+use crate::services::turn_orchestrator::ClearChannelResult;
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -116,4 +121,42 @@ pub(super) fn remove(provider: &ProviderKind, channel: ChannelId) {
     if let Err(error) = result {
         tracing::warn!(channel_id=channel.get(), %error, "stale scanner progress removal failed");
     }
+}
+
+pub(in crate::services::discord) async fn clear_channel_discarding_catch_up_backlog(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+) -> ClearChannelResult {
+    let cleared = mailbox_clear_channel(shared, provider, channel_id).await;
+    if cleared.persistence.failed.is_empty() && !cleared.persistence.count_unknown {
+        discard_cleared_backlog(
+            shared,
+            provider,
+            channel_id,
+            cleared.discarded_message_ids.iter().map(|id| id.get()),
+        );
+    }
+    cleared
+}
+
+pub(in crate::services::discord) fn discard_cleared_backlog(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    discarded: impl Iterator<Item = u64>,
+) {
+    let mut scan = shared.catch_up_scan_in_progress.entry(channel_id);
+    shared.catch_up_retry_pending.remove(&channel_id);
+    if let dashmap::mapref::entry::Entry::Occupied(slot) = &mut scan {
+        slot.get_mut().1 = None;
+    }
+    let real = |id: &u64| {
+        is_real_discord_message_id_value(*id) && !is_synthetic_headless_message_id_raw(*id)
+    };
+    if let Some(newest) = discarded.filter(real).max() {
+        advance_last_message_checkpoint(shared, provider, channel_id, MessageId::new(newest));
+        advance(provider, channel_id, newest, Origin::ExplicitDiscard);
+    }
+    drop(scan);
 }

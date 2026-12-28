@@ -1,6 +1,7 @@
 use super::session_override_cluster_characterization_tests::test_rt as runtime;
 use super::*;
 use crate::config::{TestEnvVarGuard, TestRuntimeRootGuard};
+use crate::services::discord::settings::{SettingsChannel, resolve_role_binding};
 use crate::services::discord::{
     SharedData, make_shared_data_for_tests, settings::direct_role_binding,
 };
