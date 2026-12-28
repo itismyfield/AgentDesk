@@ -14,7 +14,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::domain::host_observation::EffortResume;
 use crate::services::codex::hosted_turn::restart_intent::moved_conversation;
 use crate::services::discord::external_adopt::EXTERNAL_OWNED_NOTICE;
-use crate::services::discord::health::health_port::{
+use crate::services::runtime_ports::{
     HostedResumeError, HostedResumeRequest, HostedResumeResult,
 };
 use crate::services::discord::session_termination::http_force::{self, Released};

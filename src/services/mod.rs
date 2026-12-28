@@ -64,6 +64,7 @@ pub use adk_engine::services::project_engine;
 pub use adk_engine::services::queue;
 pub use adk_engine::services::routines;
 pub(crate) use adk_engine::services::running_binary;
+pub(crate) use adk_engine::services::runtime_ports;
 pub use adk_engine::services::session_activity;
 pub use adk_engine::services::session_resume;
 pub use adk_runtime::services::platform;

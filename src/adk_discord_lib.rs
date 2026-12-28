@@ -98,6 +98,7 @@ pub mod services {
     pub use adk_engine::services::hang_forensics;
     pub(crate) use adk_engine::services::imsg_reply;
     pub(crate) use adk_engine::services::queue;
+    pub(crate) use adk_engine::services::runtime_ports;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::session_activity;
     #[cfg(any(test, feature = "test-support"))]

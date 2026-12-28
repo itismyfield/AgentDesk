@@ -138,6 +138,7 @@ pub mod services {
     pub mod queue;
     pub mod routines;
     pub mod running_binary;
+    pub mod runtime_ports;
     pub mod scheduling;
     pub mod session_activity;
     pub mod session_resume;
@@ -154,7 +155,6 @@ pub mod services {
         pub(crate) use adk_runtime::services::discord::session_transition;
 
         pub mod health {
-            pub mod health_port;
             pub mod relay_state;
             pub mod state;
         }
