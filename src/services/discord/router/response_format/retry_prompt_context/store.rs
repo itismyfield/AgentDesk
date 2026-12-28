@@ -1,28 +1,15 @@
-use crate::services::discord::internal_api;
+use crate::db::postgres::shared_config::Setting;
+use crate::services::discord::{internal_api, session_locator::before_deadline};
 use std::time::Instant;
-
-pub async fn read_before<T, E>(
-    deadline: Option<Instant>,
-    query: impl Future<Output = Result<T, E>>,
-) -> Option<T> {
-    let Some(deadline) = deadline else {
-        return query.await.ok();
-    };
-    if Instant::now() >= deadline {
-        return None;
-    }
-    match tokio::time::timeout_at(deadline.into(), query).await {
-        Ok(result) if Instant::now() < deadline => result.ok(),
-        _ => None,
-    }
-}
 
 pub async fn peek(
     pool: Option<&sqlx::PgPool>,
-    key: &str,
+    scope: &str,
     deadline: Option<Instant>,
 ) -> Option<String> {
-    read_before(deadline, internal_api::get_kv_value_async(pool, key))
-        .await
+    let setting = Setting("turn_end_wip_warning", scope);
+    before_deadline(deadline, internal_api::get_kv_value_async(pool, setting))
+        .await?
+        .ok()
         .flatten()
 }

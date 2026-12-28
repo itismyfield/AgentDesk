@@ -358,7 +358,10 @@ pub async fn start_reserved_headless_turn_admitted(
                     channel_id.get()
                 ))
             });
-            let workspace = project.as_ref().map_or(workspace, |p| Ok(p.cwd.clone()));
+            let workspace = project
+                .as_ref()
+                .and_then(|p| p.cwd.clone())
+                .map_or(workspace, Ok);
             let workspace = match workspace {
                 Ok(workspace) => workspace,
                 Err(error) => {

@@ -76,6 +76,16 @@ impl ProviderPressureSnapshot {
         self.reset(danger_pct, stale_sec, now).is_some()
     }
 
+    pub(super) fn utilization(&self, stale: i64, now: i64) -> Option<u64> {
+        let current = self.current(stale, now)?;
+        current
+            .buckets
+            .iter()
+            .filter(|bucket| current.available && !bucket.elapsed(now))
+            .map(|bucket| bucket.utilization_pct)
+            .max()
+    }
+
     pub(super) fn reset(&self, danger: u64, stale: i64, now: i64) -> Option<i64> {
         let full = |b: &&PressureBucket| b.utilization_pct >= danger && !b.elapsed(now);
         let buckets = self.current(stale, now)?.buckets.iter().filter(full);
