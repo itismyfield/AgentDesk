@@ -192,7 +192,7 @@ fn publish_restarted_source(id: u64, name: &str, path: &std::path::Path) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_verified_parent_recovers_only_the_thread_own_admitted_execution_pg() {
-    use crate::services::discord::recovery_engine::session_reader::first_input_waits;
+    use crate::services::discord::recovery_engine::session_reader::first_input_hold;
     use crate::services::session_host::thread_host;
     let id = 71_340_599;
     let rig = Rig::new_on(
@@ -227,7 +227,11 @@ async fn a_verified_parent_recovers_only_the_thread_own_admitted_execution_pg() 
         thread_host::Execution::Unknown
     );
     assert_eq!(admitted().await.as_deref(), Some(name.as_str()));
-    assert!(!first_input_waits(&rig.shared, &provider, rig.channel).await);
+    assert!(
+        first_input_hold(&rig.shared, &provider, rig.channel, None)
+            .await
+            .is_none()
+    );
     assert_eq!(admitted().await.as_deref(), Some(name.as_str()));
     crate::services::tui_prompt_dedupe::install_hosted_execution(&name, "other-execution");
     admit_hosted_execution(&name, "other-execution");
