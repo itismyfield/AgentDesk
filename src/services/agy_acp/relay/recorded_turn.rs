@@ -528,22 +528,24 @@ async fn drive(
         if recover {
             action.push_str(":media");
         }
-        let intent = recovery_intent.take().unwrap_or_else(|| {
+        let mut intent = recovery_intent.take().unwrap_or_else(|| {
             let mut intent = output::prompt_intent(request.key);
             if let Some(hash) = changed {
                 intent["system_hash"] = hash.to_string().into();
             }
             intent
         });
+        if let Some(baseline) = launch.profile.as_deref().and_then(|profile| {
+            crate::services::agy_acp::turn_outcome::prompt_baseline(profile, &id)
+        }) {
+            intent["baseline"] = serde_json::to_value(baseline).unwrap_or_default();
+        }
         let admitted = driver.controller.intent(intent).await.map_err(error)?;
         let control = driver.controller.prompt_control(
             launch.header(),
             prompt_id,
             output::prompt_action(request.key),
         );
-        let baseline = launch.profile.as_deref().and_then(|profile| {
-            crate::services::agy_acp::turn_outcome::prompt_baseline(profile, &id)
-        });
         let forward = async {
             driver
                 .send(
@@ -597,9 +599,9 @@ async fn drive(
                 };
                 let reader = driver
                     .prompt_reader
-                    .as_mut()
+                    .as_ref()
                     .ok_or("agy foreground receipt changed")?;
-                let retry = reader.classify(baseline.as_ref());
+                let retry = reader.recovery_intent();
                 if reader.write_confirmed() {
                     observer.on_handed_off();
                     if let Some(token) = recovery_capture.take() {
