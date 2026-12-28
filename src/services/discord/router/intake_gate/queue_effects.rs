@@ -62,12 +62,11 @@ pub(super) struct IntakeGateQueueEffects<'a> {
 }
 
 async fn notify_pending_reaction_failure_http(
-    http: &Arc<serenity::http::Http>,
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
     message_id: serenity::MessageId,
 ) {
-    ensure_queue_reaction_or_fallback_http(http, channel_id, shared, message_id, false).await;
+    ensure_queue_reaction_or_fallback_http(channel_id, shared, message_id, false).await;
 }
 
 impl IntakeQueueCommitEffects for IntakeGateQueueEffects<'_> {
@@ -101,7 +100,6 @@ impl IntakeQueueCommitEffects for IntakeGateQueueEffects<'_> {
         Box::pin(async move {
             repair_queued_source_pending_reaction_from_mailbox(
                 &self.data.shared,
-                &self.ctx.http,
                 channel_id,
                 message_id,
                 policy,
@@ -116,13 +114,7 @@ impl IntakeQueueCommitEffects for IntakeGateQueueEffects<'_> {
         message_id: serenity::MessageId,
     ) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            notify_pending_reaction_failure_http(
-                &self.ctx.http,
-                &self.data.shared,
-                channel_id,
-                message_id,
-            )
-            .await;
+            notify_pending_reaction_failure_http(&self.data.shared, channel_id, message_id).await;
         })
     }
 
@@ -142,7 +134,6 @@ impl IntakeQueueCommitEffects for IntakeGateQueueEffects<'_> {
 
 async fn repair_queued_source_pending_reaction_from_mailbox(
     shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
     channel_id: serenity::ChannelId,
     message_id: serenity::MessageId,
     policy: super::super::intake_queue_transaction::IntakeQueuePendingReactionPolicy,
@@ -167,7 +158,6 @@ async fn repair_queued_source_pending_reaction_from_mailbox(
     };
     let delivered = crate::services::discord::queue_marker::note_added_queued_generation(
         shared,
-        http,
         channel_id,
         message_id,
         emoji,
@@ -180,7 +170,6 @@ async fn repair_queued_source_pending_reaction_from_mailbox(
         if !still_queued {
             crate::services::discord::queue_marker::note_removed_queued_generation(
                 shared,
-                http,
                 channel_id,
                 message_id,
                 emoji,
@@ -258,7 +247,6 @@ mod duplicate_repair_interleaving_tests {
             .expect("unshared test state")
             .restart
             .current_generation = RESTARTED_GENERATION;
-        let http = Arc::new(serenity::Http::new("Bot test-token"));
         let provider = ProviderKind::Claude;
         let channel_id = serenity::ChannelId::new(455_400_000_000_211);
         let message_id = serenity::MessageId::new(455_400_000_000_212);
@@ -301,7 +289,6 @@ mod duplicate_repair_interleaving_tests {
         assert_eq!(mailbox.snapshot().await.queue_depth(), 1);
         crate::services::discord::turn_view_reconciler::note_intake_queue_marker_added(
             &shared,
-            &http,
             channel_id,
             message_id,
             QUEUED_GENERATION,
@@ -312,7 +299,6 @@ mod duplicate_repair_interleaving_tests {
 
         let repaired = repair_queued_source_pending_reaction_from_mailbox(
             &shared,
-            &http,
             channel_id,
             message_id,
             super::super::super::intake_queue_transaction::IntakeQueuePendingReactionPolicy::QueueState,
@@ -328,7 +314,6 @@ mod duplicate_repair_interleaving_tests {
 
         crate::services::discord::queue_marker::start_and_drain_kickoff_markers(
             &shared,
-            &http,
             channel_id,
             merged_head_id,
             &source_generations,

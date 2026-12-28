@@ -1,7 +1,8 @@
 use super::super::super::prompt_builder::{ChannelContext, build_system_prompt_with_manifest};
 use super::super::super::{DispatchProfile, PromptProfiles, settings};
 use super::*;
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::{ChannelId, UserId};
+use crate::services::discord::Data;
 
 pub(super) struct PromptBinding {
     pub(super) role: Option<settings::RoleBinding>,
@@ -27,12 +28,14 @@ pub(super) fn prompt_binding(
 }
 
 pub(super) async fn build(
-    ctx: Context<'_>,
+    data: &Data,
+    channel: ChannelId,
+    (is_dm, parent): (bool, Option<(ChannelId, Option<String>)>),
+    author: (UserId, &str),
     provider: &ProviderKind,
     session_id: &str,
 ) -> Result<(String, usize), Error> {
-    let shared = &ctx.data().shared;
-    let channel = ctx.channel_id();
+    let shared = &data.shared;
     let (name, category) = {
         let core = shared.core.lock().await;
         let session = core.sessions.get(&channel);
@@ -40,16 +43,6 @@ pub(super) async fn build(
             session.and_then(|s| s.channel_name.clone()),
             session.and_then(|s| s.category_name.clone()),
         )
-    };
-    let is_dm = ctx.guild_id().is_none();
-    let parent = if is_dm {
-        None
-    } else {
-        super::super::super::resolve_thread_parent(
-            &ctx.data().shared.provider_http(ctx.serenity_context()),
-            channel,
-        )
-        .await
     };
     let is_thread = parent.is_some();
     let PromptBinding {
@@ -72,11 +65,11 @@ pub(super) async fn build(
     let context = ChannelContext::new(name.as_deref(), category.as_deref(), provider, is_dm);
     let built = build_system_prompt_with_manifest(
         context,
-        &shared.channel_roster(channel, ctx.author().id, &ctx.author().name),
+        &shared.channel_roster(channel, author.0, author.1),
         &path,
         channel,
         memory_channel,
-        &ctx.data().token,
+        &data.token,
         role.as_ref(),
         PromptProfiles::inspection(profile)
             .in_thread(shared.pg_pool.as_ref(), is_thread.then_some(channel))

@@ -9,7 +9,7 @@ use poise::serenity_prelude::{
 use serde_json::json;
 use sqlx::PgPool;
 
-use super::{HealthRegistry, HttpStart, ThreadTurnRuntime, resolve_bot_http};
+use super::{HealthRegistry, HttpStart, ThreadTurnRuntime};
 use crate::db::postgres::PooledAdvisoryLock;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
@@ -126,7 +126,12 @@ pub(crate) fn routine_http_target(http: Arc<Http>) -> RoutineInputTarget {
 
 impl RoutineBotHttpPort for HealthRegistry {
     fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
-        Box::pin(async move { resolve_bot_http(self, bot).await.map(routine_http_target) })
+        Box::pin(async move {
+            self.bots
+                .resolve_bot_http(bot)
+                .await
+                .map(routine_http_target)
+        })
     }
 
     fn input_target<'a>(

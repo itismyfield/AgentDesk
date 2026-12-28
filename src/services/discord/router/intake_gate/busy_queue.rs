@@ -4,10 +4,10 @@ use super::busy_inject::LiveText;
 pub(super) fn spec(live: &LiveText<'_>) -> SoftInterventionSpec {
     SoftInterventionSpec {
         channel_id: live.channel_id,
-        author_id: live.message.author.id,
-        author_is_bot: live.message.author.bot,
+        author_id: live.author_id,
+        author_is_bot: live.author_is_bot,
         verified_human_origin: live.verified_human_origin,
-        message_id: live.message.id,
+        message_id: live.message_id,
         text: live.text.to_string(),
         reply_context: live.reply_context.map(str::to_string),
         has_reply_boundary: live.has_reply_boundary,

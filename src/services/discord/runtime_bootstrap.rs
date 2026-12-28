@@ -93,6 +93,7 @@ mod framework_setup {
             provider_for_setup.clone(),
         );
         health_registry_for_setup
+            .bots
             .register_http(provider_for_setup.as_str().to_string(), ctx.http.clone())
             .await;
 

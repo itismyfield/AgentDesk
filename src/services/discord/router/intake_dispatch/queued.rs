@@ -1,5 +1,3 @@
-use poise::serenity_prelude as serenity;
-
 use super::{
     IntakeAdmission, IntakeOrigin, IntakeSubmission, admit_text_intake, finish_admitted_local,
 };
@@ -34,32 +32,30 @@ pub(in crate::services::discord) async fn fail_unstartable_front(
     }
     Some(
         async {
-            let http = shared
-                .serenity_http_or_token_fallback()
-                .ok_or("discord_unavailable")?;
+            shared.outbound().map_err(|_| "discord_unavailable")?;
             let claimed = crate::services::discord::queue_io::input_owner::drive::claim_turn(
                 mailbox, input, front,
             )
             .await?
             .ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
             super::boot_custody::watch_notice_sources(
-                (shared, &http),
+                shared,
                 provider,
-                serenity::ChannelId::new(channel),
-                serenity::MessageId::new(input),
+                crate::domain::ids::ChannelId::new(channel),
+                crate::domain::ids::MessageId::new(input),
                 front
                     .1
                     .source_message_ids
                     .iter()
                     .copied()
-                    .map(serenity::MessageId::new),
+                    .map(crate::domain::ids::MessageId::new),
             );
             if !resend_requested {
                 super::notice::notify_failed_writer_custody(
-                    &http,
+                    shared,
                     provider.as_str(),
-                    serenity::ChannelId::new(channel),
-                    serenity::MessageId::new(input),
+                    crate::domain::ids::ChannelId::new(channel),
+                    crate::domain::ids::MessageId::new(input),
                     released,
                 )
                 .await?;
@@ -78,7 +74,7 @@ pub(in crate::services::discord) async fn fail_unstartable_front(
 
 pub(crate) async fn start_owner_front(
     deps: &super::super::message_handler::IntakeDeps<'_>,
-    (provider, channel_id): (ProviderKind, serenity::ChannelId),
+    (provider, channel_id): (ProviderKind, crate::domain::ids::ChannelId),
     intervention: &Intervention,
     request_owner_name: String,
     owner: super::super::message_handler::OwnerTurn,
@@ -131,8 +127,8 @@ pub(crate) async fn start_owner_front(
 
 async fn turn_completed(
     deps: &super::super::message_handler::IntakeDeps<'_>,
-    channel_id: serenity::ChannelId,
-    message_id: serenity::MessageId,
+    channel_id: crate::domain::ids::ChannelId,
+    message_id: crate::domain::ids::MessageId,
 ) -> bool {
     let Some(pool) = deps.shared.pg_pool.as_ref() else {
         return false;
@@ -177,9 +173,9 @@ async fn resend_requested(
 
 fn queued_submission(
     provider: ProviderKind,
-    channel_id: serenity::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
     intervention: &Intervention,
-    (request_owner, request_owner_name): (serenity::UserId, String),
+    (request_owner, request_owner_name): (crate::domain::ids::UserId, String),
 ) -> IntakeSubmission {
     IntakeSubmission {
         provider,

@@ -55,6 +55,7 @@ mod sidecar;
 mod skill;
 pub(in crate::services::discord) mod stop;
 mod system_prompt;
+mod text_command_match;
 mod text_commands;
 mod tool_call;
 mod tui_passthrough;
@@ -84,20 +85,39 @@ pub(crate) mod channel_settings {
     pub(in crate::services::discord) struct Target<'a> {
         pub shared: &'a std::sync::Arc<super::super::SharedData>,
         pub token: &'a str,
-        pub channel: poise::serenity_prelude::ChannelId,
+        pub channel: crate::domain::ids::ChannelId,
+    }
+
+    pub(super) fn effort_saved(
+        result: std::io::Result<bool>,
+        level: &str,
+        applies: &str,
+    ) -> SettingResult {
+        match result {
+            Ok(true) => (
+                SettingOutcome::Deferred,
+                format!("effort 설정을 저장했습니다: `{level}`. {applies}"),
+            ),
+            Ok(false) => (
+                SettingOutcome::Unchanged,
+                format!("effort 설정이 이미 `{level}`입니다. 바꾼 설정이 없습니다."),
+            ),
+            Err(error) => (
+                SettingOutcome::Failed,
+                format!("effort 설정을 저장하지 못했습니다: {error}"),
+            ),
+        }
     }
 }
 
 pub(super) const STOPPING_RESPONSE: &str = "중지하고 있어요...";
 pub(super) const ALREADY_STOPPING_RESPONSE: &str = "이미 중지 중이에요.";
-pub(super) const NO_ACTIVE_TURN_RESPONSE: &str = "중지할 활성 턴이 없어요.";
 pub(super) const HOST_REFUSED_STOP_RESPONSE: &str =
     "지금 멈출 턴을 찾지 못했어요. 방금 끝났거나 곧 시작할 수 있으니, 계속 돌면 다시 눌러 주세요.";
 pub(super) const SESSION_CLEARED_RESPONSE: &str = "세션을 초기화했어요.";
 
-pub(in crate::services::discord) use command_policy::{
-    match_text_command, risk_tier_summary_for_help,
-};
+pub(in crate::services::discord) use command_policy::risk_tier_summary_for_help;
+pub(in crate::services::discord) use text_command_match::is_text_command;
 
 pub(in crate::services::discord) use super::model_catalog::{
     provider_supports_model_override, validate_model_input,
@@ -118,7 +138,7 @@ pub(in crate::services::discord) use control::clear_channel_session_state;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use control::reset_channel_provider_state;
 pub(in crate::services::discord) use control::reset_provider_session_if_pending;
-pub(super) use control::{cmd_cancel_queued, cmd_clear, cmd_stop};
+pub(super) use control::{cancel_queued::cmd_cancel_queued, cmd_stop};
 #[cfg(test)]
 pub(in crate::services::discord) use diagnostics::{build_health_report, build_status_report};
 pub(super) use diagnostics::{cmd_health, cmd_queue, cmd_status};
@@ -137,6 +157,7 @@ pub(in crate::services::discord) use session::session_choices;
 pub(super) use sidecar::cmd_sidecar;
 pub(super) use skill::cmd_skill;
 pub(super) use system_prompt::cmd_system_prompt;
+pub(super) use text_commands::cmd_clear;
 pub(in crate::services::discord) use text_commands::{clear_from_component, handle_text_command};
 pub(super) use tool_call::{cmd_thinking, cmd_tool_call};
 pub(super) use tui_passthrough::{cmd_compact, cmd_effort};

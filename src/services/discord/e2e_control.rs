@@ -192,7 +192,9 @@ pub(crate) async fn delete_message(
     if !channel_is_allowed(channel_id.get()) {
         return Err("channel is not in AGENTDESK_E2E_CHANNEL_IDS".to_string());
     }
-    let http = super::health::resolve_bot_http(registry, provider.as_str())
+    let http = registry
+        .bots
+        .resolve_bot_http(provider.as_str())
         .await
         .map_err(|(_, body)| body)?;
     super::http::delete_channel_message(&http, channel_id, message_id)

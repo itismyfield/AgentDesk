@@ -19,11 +19,14 @@ mod retry {
     use serde::{Deserialize, Serialize};
     use tokio::task::AbortHandle;
 
+    use crate::domain::channel::MarkedMessage;
+    use crate::domain::ids::{ChannelId, MessageId};
+    use crate::domain::outbound::intent::direct_intent;
+    use crate::domain::outbound::result::delivery_message_id;
+    use crate::domain::outbound::{DeliveryResult, OutboundMessageId, OutboundOperationKey};
     use crate::services::discord::mailbox_ops::mailbox_custody_pending as still_pending;
-    use crate::services::discord::outbound::raw_output::RequestError;
     use crate::services::discord::runtime_store::{self, AtomicWriteContext, record_lock};
     use crate::services::turn_orchestrator::pending_queue_file_path;
-    use poise::serenity_prelude::{self as serenity, ChannelId, Http, MessageId};
     use tokio::time::{Instant, sleep_until};
 
     use super::TransientIntake;
@@ -143,14 +146,13 @@ mod retry {
     }
 
     pub(in crate::services::discord::router) fn start(
-        (shared, http): (&Arc<SharedData>, &Arc<Http>),
+        shared: &Arc<SharedData>,
         provider: ProviderKind,
         (channel, input): (ChannelId, MessageId),
         reason: Option<TransientIntake>,
         parent_read: bool,
     ) {
         let shared = shared.clone();
-        let http = http.clone();
         let key = (
             shared.token_hash.clone(),
             provider.as_str().to_owned(),
@@ -196,7 +198,7 @@ mod retry {
                 tokio::time::sleep(RECHECK).await;
             }
             let source = (channel, input, reason);
-            let recovered = retry(&shared, &provider, source, http, journal, &mode).await;
+            let recovered = retry(&shared, &provider, source, journal, &mode).await;
             drop(watch);
             if recovered {
                 queue_io::schedule_deferred_idle_queue_kickoff_immediate(
@@ -236,7 +238,6 @@ mod retry {
         shared: &Arc<SharedData>,
         provider: &ProviderKind,
         (channel, input, reason): (ChannelId, MessageId, Option<TransientIntake>),
-        http: Arc<Http>,
         journal: Option<PathBuf>,
         parent_mode: &AtomicU8,
     ) -> bool {
@@ -260,7 +261,7 @@ mod retry {
                     let Some(path) = journal.as_deref().filter(|path| path.exists()) else {
                         return false;
                     };
-                    match clear_notice(path, &http, shared, channel, input).await {
+                    match clear_notice(path, shared, channel, input).await {
                         Ok(true) => return false,
                         Ok(false) => {}
                         Err(error) => {
@@ -275,10 +276,13 @@ mod retry {
             if mode == PARENT {
                 use crate::services::discord::session_runtime::validate_queued_channel_routing;
                 let observe = async {
+                    let http = shared.http.bot()?;
                     let settings = shared.settings.read().await.clone();
-                    validate_queued_channel_routing(&http, provider, &settings, channel).await
+                    let routed =
+                        validate_queued_channel_routing(&http, provider, &settings, channel);
+                    routed.await.ok()
                 };
-                if let Ok(Ok(result)) = tokio::time::timeout(RECHECK, observe).await {
+                if let Ok(Some(result)) = tokio::time::timeout(RECHECK, observe).await {
                     let recovered = result.is_ok();
                     if !journal.as_deref().is_some_and(Path::exists) {
                         return recovered;
@@ -350,7 +354,7 @@ mod retry {
                 }
                 if !noticed && deadline.is_some_and(|deadline| now >= deadline) {
                     let source = (channel, input, reason);
-                    match deliver_notice(path, &http, shared, provider, source).await {
+                    match deliver_notice(path, shared, provider, source).await {
                         Ok(posted) => noticed = posted,
                         Err(error) => {
                             tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice remains unsettled")
@@ -380,7 +384,6 @@ mod retry {
 
     async fn deliver_notice(
         path: &Path,
-        http: &Http,
         shared: &SharedData,
         provider: &ProviderKind,
         (channel, input, reason): (ChannelId, MessageId, Option<TransientIntake>),
@@ -396,9 +399,9 @@ mod retry {
             | Delivery::Posted(_)
             | Delivery::Cleared
             | Delivery::DeleteUnavailable => return Ok(true),
-            Delivery::ReservedMarked => match find_marked_notice(http, channel, input)
+            Delivery::ReservedMarked => match find_marked_notice(shared, channel, input)
                 .await
-                .map_err(|error| error.to_string())?
+                .map_err(|(error, _)| error)?
             {
                 Some(id) => Delivery::Posted(id.get()),
                 None => Delivery::Waiting,
@@ -413,25 +416,24 @@ mod retry {
                     Some(TransientIntake::WriterStarting) => STARTING_NOTICE_TEXT,
                     _ => NOTICE_TEXT,
                 };
-                let message = serenity::CreateMessage::new()
-                    .content(text)
-                    .embed(
-                        serenity::CreateEmbed::new()
-                            .footer(serenity::CreateEmbedFooter::new(&marker)),
-                    )
-                    .nonce(serenity::model::channel::Nonce::String(marker))
-                    .enforce_nonce(true);
-                match crate::services::discord::http::dispatch_channel_message(
-                    http, channel, message,
-                )
-                .await
-                {
-                    Ok(message) => Delivery::Posted(message.id.get()),
-                    Err(error) if error.certainly_unsent() => {
+                let mut message = direct_intent(channel, text, false);
+                message.nonce = Some(marker.clone());
+                message.footer = Some(marker);
+                match shared.outbound()?.deliver(message).await {
+                    DeliveryResult::TransientFailure {
+                        reason: error,
+                        unsent: true,
+                    }
+                    | DeliveryResult::PermanentFailure {
+                        reason: error,
+                        unsent: true,
+                    } => {
                         tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice rejected; will retry");
                         Delivery::Waiting
                     }
-                    Err(error) => return Err(error.to_string()),
+                    sent => delivery_message_id(sent)?
+                        .map(|id| Delivery::Posted(id.get()))
+                        .ok_or("custody notice has no message id")?,
                 }
             }
         };
@@ -457,7 +459,6 @@ mod retry {
 
     async fn clear_notice(
         path: &Path,
-        http: &Http,
         shared: &SharedData,
         channel: ChannelId,
         input: MessageId,
@@ -470,7 +471,7 @@ mod retry {
         if notice.delivery.settled() {
             return Ok(true);
         }
-        let delivery = match delete_notice(http, channel, input, notice.delivery).await {
+        let delivery = match delete_notice(shared, channel, input, notice.delivery).await {
             Ok(id) => {
                 if let Some(id) = id {
                     tracing::info!(
@@ -484,11 +485,11 @@ mod retry {
                 }
                 Delivery::Cleared
             }
-            Err(error) if permanently_unavailable(&error) => {
+            Err((error, true)) => {
                 tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice cleanup unavailable");
                 Delivery::DeleteUnavailable
             }
-            Err(error) => return Err(error.to_string()),
+            Err((error, false)) => return Err(error),
         };
         update_notice(path, move |notice| {
             notice.delivery = delivery;
@@ -498,88 +499,48 @@ mod retry {
         Ok(true)
     }
 
-    fn permanently_unavailable(error: &serenity::Error) -> bool {
-        matches!(error, serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
-            if response.status_code.as_u16() == 403
-                || (response.status_code.as_u16() == 404 && response.error.code == 10003))
-    }
-
     async fn delete_notice(
-        http: &Http,
+        shared: &SharedData,
         channel: ChannelId,
         input: MessageId,
         delivery: Delivery,
-    ) -> serenity::Result<Option<MessageId>> {
+    ) -> Result<Option<MessageId>, (String, bool)> {
         let posted = match delivery {
             Delivery::Posted(id) => Some(MessageId::new(id)),
-            Delivery::ReservedMarked => find_marked_notice(http, channel, input).await?,
+            Delivery::ReservedMarked => find_marked_notice(shared, channel, input).await?,
             _ => None,
         };
         if let Some(id) = posted {
-            let result = tokio::time::timeout(
-                DISCORD_TIMEOUT,
-                crate::services::discord::http::delete_channel_message(http, channel, id),
-            )
-            .await
-            .map_err(|_| serenity::Error::Other("custody notice delete timed out"))?;
-            if let Err(error) = result
-                && !crate::services::discord::http::is_unknown_message(&error)
-            {
-                return Err(error);
+            let outbound = shared.outbound().map_err(|error| (error, false))?;
+            let delete = OutboundOperationKey::Delete {
+                message_id: OutboundMessageId::new(id.get()),
+            };
+            let intent = direct_intent(channel, "", false).with_operation(delete);
+            match tokio::time::timeout(DISCORD_TIMEOUT, outbound.deliver(intent)).await {
+                Err(_) => return Err(("custody notice delete timed out".into(), false)),
+                Ok(DeliveryResult::PermanentFailure { reason, .. }) => return Err((reason, true)),
+                Ok(DeliveryResult::TransientFailure { reason, .. }) => return Err((reason, false)),
+                Ok(_) => {}
             }
         }
         Ok(posted)
     }
 
     async fn find_marked_notice(
-        http: &Http,
+        shared: &SharedData,
         channel: ChannelId,
         input: MessageId,
-    ) -> serenity::Result<Option<MessageId>> {
-        tokio::time::timeout(
-            DISCORD_TIMEOUT,
-            find_notice(http, channel, input, &format!("hold-{input}")),
-        )
-        .await
-        .map_err(|_| serenity::Error::Other("custody notice history lookup timed out"))?
-    }
-
-    async fn find_notice(
-        http: &Http,
-        channel: ChannelId,
-        input: MessageId,
-        marker: &str,
-    ) -> serenity::Result<Option<MessageId>> {
-        use adk_runtime::services::discord_http::admitted;
-        let bot_id = admitted(http.get_current_user()).await?.id;
-        let mut cursor = input;
-        loop {
-            let page = serenity::GetMessages::new().after(cursor).limit(100);
-            let messages = admitted(channel.messages(http, page)).await?;
-            if let Some(posted) = messages.iter().find(|message| {
-                message.author.id == bot_id
-                    && matches!(message.content.as_str(), NOTICE_TEXT | STARTING_NOTICE_TEXT)
-                    && message.embeds.iter().any(|embed| {
-                        embed
-                            .footer
-                            .as_ref()
-                            .is_some_and(|footer| footer.text == marker)
-                    })
-            }) {
-                return Ok(Some(posted.id));
-            }
-            if messages.len() < 100 {
-                return Ok(None);
-            }
-            cursor = messages
-                .iter()
-                .map(|message| message.id)
-                .max()
-                .filter(|next| *next > cursor)
-                .ok_or(serenity::Error::Other(
-                    "custody notice history cursor did not advance",
-                ))?;
-        }
+    ) -> Result<Option<MessageId>, (String, bool)> {
+        let wanted = MarkedMessage {
+            channel,
+            after: input,
+            texts: &[NOTICE_TEXT, STARTING_NOTICE_TEXT],
+            footer: format!("hold-{input}"),
+        };
+        let find = (shared.runtime_ports.marked_message)(&shared.http, wanted);
+        tokio::time::timeout(DISCORD_TIMEOUT, find)
+            .await
+            .unwrap_or_else(|_| Err(("custody notice history lookup timed out".into(), false)))
     }
 
     #[cfg(test)]
@@ -610,7 +571,7 @@ mod retry {
             input: MessageId,
             item: PendingQueueItem,
             journal: PathBuf,
-            http: Arc<Http>,
+            _rest: crate::services::discord::shared_state::test_rest::Guard,
             state: discord_mock::DiscordMockState,
             _server: tokio::task::JoinHandle<()>,
             _runtime: TestRuntimeRootGuard,
@@ -659,7 +620,7 @@ mod retry {
                     state.allow_guild_channel(id, "custody");
                 }
                 let (proxy, _, server) = discord_mock::start(state.clone()).await;
-                let http = serenity::HttpBuilder::new("test-token")
+                let http = poise::serenity_prelude::HttpBuilder::new("test-token")
                     .proxy(proxy)
                     .ratelimiter_disabled(true)
                     .build();
@@ -671,7 +632,9 @@ mod retry {
                     input,
                     item,
                     journal,
-                    http: Arc::new(http),
+                    _rest: crate::services::discord::shared_state::test_rest::install(Arc::new(
+                        http,
+                    )),
                     state,
                     _server: server,
                 }
@@ -813,7 +776,6 @@ mod retry {
             async fn post(&self, reason: TransientIntake) -> bool {
                 deliver_notice(
                     &self.journal,
-                    &self.http,
                     &self.shared,
                     &self.shared.provider,
                     (self.channel, self.input, Some(reason)),
@@ -823,15 +785,9 @@ mod retry {
             }
 
             async fn clear(&self) -> bool {
-                clear_notice(
-                    &self.journal,
-                    &self.http,
-                    &self.shared,
-                    self.channel,
-                    self.input,
-                )
-                .await
-                .unwrap()
+                clear_notice(&self.journal, &self.shared, self.channel, self.input)
+                    .await
+                    .unwrap()
             }
 
             fn visible(&self) -> usize {
@@ -876,7 +832,6 @@ mod retry {
                             &self.shared,
                             &self.shared.provider,
                             source,
-                            self.http.clone(),
                             Some(self.journal.clone()),
                             &mode
                         )
@@ -1001,7 +956,7 @@ pub(super) fn watch_transient(
 ) {
     let req = &submission.request;
     watch_source(
-        (deps.shared, deps.http),
+        deps.shared,
         submission.provider.clone(),
         (req.channel_id, req.user_msg_id),
         Some(reason),
@@ -1014,11 +969,11 @@ pub(in crate::services::discord::router) use retry::{RECHECK, start as watch_sou
 pub(super) fn watch_queued_notices(
     deps: &IntakeDeps<'_>,
     provider: &ProviderKind,
-    channel: poise::serenity_prelude::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     intervention: &crate::services::turn_orchestrator::Intervention,
 ) {
     watch_notice_sources(
-        (deps.shared, deps.http),
+        deps.shared,
         provider,
         channel,
         intervention.message_id,
@@ -1027,17 +982,14 @@ pub(super) fn watch_queued_notices(
 }
 
 pub(in crate::services::discord) fn watch_notice_sources(
-    transport: (
-        &std::sync::Arc<crate::services::discord::SharedData>,
-        &std::sync::Arc<poise::serenity_prelude::Http>,
-    ),
+    shared: &std::sync::Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
-    channel: poise::serenity_prelude::ChannelId,
-    head: poise::serenity_prelude::MessageId,
-    sources: impl IntoIterator<Item = poise::serenity_prelude::MessageId>,
+    channel: crate::domain::ids::ChannelId,
+    head: crate::domain::ids::MessageId,
+    sources: impl IntoIterator<Item = crate::domain::ids::MessageId>,
 ) {
     for input in std::iter::once(head).chain(sources) {
-        retry::start(transport, provider.clone(), (channel, input), None, false);
+        retry::start(shared, provider.clone(), (channel, input), None, false);
     }
 }
 
@@ -1051,7 +1003,7 @@ pub(in crate::services::discord) async fn writer_boot_held(
     shared: Option<&std::sync::Arc<crate::services::discord::SharedData>>,
     provider: &ProviderKind,
     channel: u64,
-    input: poise::serenity_prelude::MessageId,
+    input: crate::domain::ids::MessageId,
 ) -> bool {
     match intake_route::classify_input_placement(provider.as_str(), channel).await {
         Err(reason) => {
@@ -1063,13 +1015,12 @@ pub(in crate::services::discord) async fn writer_boot_held(
                 );
             }
             if let Some(shared) = shared
-                && let Some(transport) = queue_io::transport::QueueTransport::from_runtime(shared)
+                && queue_io::transport::QueueTransport::from_runtime(shared).is_some()
             {
-                let deps = transport.intake_deps(shared);
                 retry::start(
-                    (deps.shared, deps.http),
+                    shared,
                     provider.clone(),
-                    (poise::serenity_prelude::ChannelId::new(channel), input),
+                    (crate::domain::ids::ChannelId::new(channel), input),
                     Some(reason),
                     false,
                 );
@@ -1235,13 +1186,7 @@ pub(super) async fn retain_transient(
             source.1.get(),
         );
     }
-    retry::start(
-        (deps.shared, deps.http),
-        provider,
-        source,
-        Some(reason),
-        false,
-    );
+    retry::start(deps.shared, provider, source, Some(reason), false);
     Ok(result)
 }
 
@@ -1313,7 +1258,7 @@ async fn commit_writer_custody(
         };
     }
     let ids = (request.channel_id, request.user_msg_id);
-    let lost = notify_if_lost(deps.http, deps.shared, ids, &outcome, "writer_custody");
+    let lost = notify_if_lost(deps.shared, ids, &outcome, "writer_custody");
     Box::pin(lost).await;
     Err(format!("{why}; channel {channel} refused custody").into())
 }
@@ -1334,7 +1279,7 @@ async fn durable_original(
             .is_ok_and(|queue| {
                 queue.is_some_and(|queue| {
                     queue.items.iter().any(|item| {
-                        let stored = |id: poise::serenity_prelude::MessageId| {
+                        let stored = |id: crate::domain::ids::MessageId| {
                             item.message_id == id.get()
                                 || item.source_message_ids.contains(&id.get())
                         };

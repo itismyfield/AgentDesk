@@ -3,6 +3,7 @@ mod g7_host;
 #[path = "gateway_lease_diagnostics.rs"]
 pub mod gateway_lease_diagnostics;
 pub mod health_ports;
+pub mod outbound;
 #[path = "router_ports.rs"]
 mod router_ports;
 pub mod selector_cwd;
@@ -12,13 +13,17 @@ use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::domain::ids::{ChannelId, MessageId};
+use crate::domain::channel::{ChannelInfo, ChannelMessage, MarkedMessage};
+use crate::domain::ids::{ChannelId, MessageId, UserId};
+use crate::domain::outbound::OutboundDelivery;
 use poise::serenity_prelude as serenity;
 
 use crate::domain::provider::ProviderKind;
 
 use super::grant_fence::{GrantFence, GrantGate, ShutdownChange};
+use super::turn_finalizer::execution_context::ExecutionContext;
 use super::{ModelPickerPendingState, SharedData};
+use crate::services::turn_host::TurnHost;
 
 type CatchUpRetrySweep = for<'a> fn(
     &'a Arc<serenity::Http>,
@@ -69,9 +74,20 @@ impl IdleClear<'_> {
 }
 
 type BotPort<A, T> = for<'a> fn(&'a RuntimeHttpCache, A) -> PortFuture<'a, T>;
+type OutboundPort = fn(&SharedData, Option<&str>) -> Option<Arc<dyn OutboundDelivery>>;
 
 pub struct RuntimePorts {
+    pub outbound: OutboundPort,
+    pub channel: BotPort<ChannelId, Result<Option<ChannelInfo>, String>>,
+    pub message: BotPort<(ChannelId, MessageId), Result<ChannelMessage, String>>,
+    pub marked_message: BotPort<MarkedMessage, Result<Option<MessageId>, (String, bool)>>,
+    pub thread_starter: BotPort<(ChannelId, ChannelId, MessageId), Option<String>>,
+    pub user_name: BotPort<UserId, Option<String>>,
+    pub safety_refused: fn(&RuntimeHttpCache, u64, &str),
+    pub archive_threads: fn(&RuntimeHttpCache, ChannelId),
+    pub safety_reset: fn(u64) -> Option<PortFuture<'static, ()>>,
     pub typing: BotPort<ChannelId, Result<(), String>>,
+    pub turn_typing: fn(&Arc<SharedData>, &ProviderKind, &ExecutionContext, &TurnHost),
     pub open_thread: for<'a> fn(
         &'a RuntimeHttpCache,
         ChannelId,
@@ -377,8 +393,6 @@ pub(in crate::services::discord) mod restart_lifecycle_tests {
 
     use std::sync::atomic::Ordering;
 
-    const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
-
     #[tokio::test]
     async fn shutdown_reader_observes_live_writer_and_clone() {
         let shared = super::super::make_shared_data_for_tests();
@@ -429,24 +443,10 @@ pub(in crate::services::discord) mod restart_lifecycle_tests {
         }
     }
 
-    struct EnvGuard;
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            unsafe {
-                std::env::remove_var(AGENTDESK_ROOT_DIR_ENV);
-            }
-        }
-    }
-
     #[test]
     fn check_deferred_restart_fresh_token_decrements_once_without_exit() {
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
         let tmp = tempfile::tempdir().unwrap();
-        unsafe {
-            std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap());
-        }
-        let _env_guard = EnvGuard;
+        let _root = crate::config::set_agentdesk_root_for_test(tmp.path());
 
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()

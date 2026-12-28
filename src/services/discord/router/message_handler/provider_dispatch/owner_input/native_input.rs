@@ -228,9 +228,8 @@ async fn drain_notices(
     if retry && !owed().await? {
         return Ok(false);
     }
-    let http = || shared.serenity_http_or_token_fallback();
     let provider = shared.provider.as_str();
-    let result = notice::drain(pool, mailbox, provider, channel.get(), Some(&http)).await;
+    let result = notice::drain(pool, mailbox, provider, channel.get(), Some(shared)).await;
     let owed = owner.is_some() && owed().await?;
     if let Err(error) = result {
         if !owed {

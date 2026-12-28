@@ -1,6 +1,6 @@
 use super::{ProviderKind, SharedData};
 use crate::domain::human_input::HumanInputError;
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use std::sync::Arc;
 
 pub(super) async fn host(

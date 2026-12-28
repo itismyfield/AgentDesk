@@ -362,7 +362,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                     .then_some(view.author_id),
             ),
             hold_utility_resolution(expired, bots.notify, None),
-            discord_io::author_authorized(shared, msg.author.id.get()).await,
+            settings::author_authorized(shared, msg.author.id.get()).await,
         );
         let CatchUpClassificationDecision::Determinate(mut outcome) = decision else {
             pass.defer(context, channel_id, mid, &history, Block::Utility);

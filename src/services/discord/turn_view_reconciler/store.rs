@@ -96,20 +96,15 @@ impl TurnViewReconciler {
     fn identity_lookup<'a>(
         &'a self,
         shared: &'a SharedData,
-    ) -> impl Fn(Option<&str>) -> Option<Arc<serenity::Http>> + 'a {
-        let lookup = move |hash: Option<&str>| match hash {
-            Some(hash) => settings::resolve_discord_token_by_hash(hash).map(|token| {
-                Arc::new(crate::services::discord::outbound::rest::build_serenity_http(&token))
-            }),
-            None => shared.serenity_http_or_token_fallback(),
-        };
+    ) -> impl Fn(Option<&str>) -> Option<Arc<dyn OutboundDelivery>> + 'a {
+        let lookup = move |hash: Option<&str>| (shared.runtime_ports.outbound)(shared, hash);
         #[cfg(any(test, feature = "test-support"))]
         let lookup = move |hash: Option<&str>| {
             if hash.is_some() {
                 return None;
             }
             if let Some(route) = self.test_reaction_route.get() {
-                return Some(route.http().clone());
+                return Some(test_outbound(route.http()));
             }
             if self.test_http_reactions.load(Ordering::Relaxed) {
                 if !shared.http.cached_serenity_ctx.initialized()
@@ -119,18 +114,15 @@ impl TurnViewReconciler {
                 }
                 return lookup(None);
             }
-            Some(
-                self.test_recording_http
-                    .get_or_init(|| {
-                        Arc::new(
-                            serenity::HttpBuilder::new("test-recording")
-                                .proxy("http://127.0.0.1:0")
-                                .ratelimiter_disabled(true)
-                                .build(),
-                        )
-                    })
-                    .clone(),
-            )
+            let recording = self.test_recording_http.get_or_init(|| {
+                Arc::new(
+                    serenity::HttpBuilder::new("test-recording")
+                        .proxy("http://127.0.0.1:0")
+                        .ratelimiter_disabled(true)
+                        .build(),
+                )
+            });
+            Some(test_outbound(recording))
         };
         lookup
     }
@@ -322,22 +314,21 @@ impl ResolvedIdentity {
         target_kind: TurnViewTargetKind,
         identity: TurnViewIdentity,
         source: &'static str,
-        current: impl FnOnce() -> Option<Arc<serenity::Http>>,
+        current: impl FnOnce() -> Option<Arc<dyn OutboundDelivery>>,
     ) -> Option<Self> {
         let kind = TurnViewTargetKind::IntakeUserMessage;
-        let http = match identity {
-            TurnViewIdentity::IntakeHttp(http) => Some(http),
+        let outbound = match identity {
             TurnViewIdentity::IntakeShared => current(),
             #[cfg(any(test, feature = "test-support"))]
             TurnViewIdentity::Test(label) => {
                 return Some(Self {
                     label: label.into(),
                     token_hash: None,
-                    http: current()?,
+                    outbound: current()?,
                 });
             }
         };
-        let Some(http) = http else {
+        let Some(outbound) = outbound else {
             tracing::warn!(
                 target_kind = ?target_kind,
                 source,
@@ -349,7 +340,7 @@ impl ResolvedIdentity {
         Some(Self {
             label: kind.identity_label().into(),
             token_hash: Some(token_hash.into()),
-            http,
+            outbound,
         })
     }
 
@@ -357,9 +348,9 @@ impl ResolvedIdentity {
         record: &PersistedTargetState,
         current_hash: &str,
         source: &'static str,
-        mut lookup: impl FnMut(Option<&str>) -> Option<Arc<serenity::Http>>,
+        mut lookup: impl FnMut(Option<&str>) -> Option<Arc<dyn OutboundDelivery>>,
     ) -> Option<Self> {
-        let http = match record.token_hash.as_deref() {
+        let outbound = match record.token_hash.as_deref() {
             Some(token_hash) if token_hash != current_hash => lookup(Some(token_hash)).or_else(|| {
                 tracing::warn!(
                     token_hash,
@@ -373,7 +364,7 @@ impl ResolvedIdentity {
         Some(Self {
             label: record.identity_label.clone(),
             token_hash: record.token_hash.clone(),
-            http,
+            outbound,
         })
     }
 }

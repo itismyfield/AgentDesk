@@ -2,8 +2,7 @@ use std::fs;
 use std::sync::Arc;
 use std::time::Instant;
 
-use poise::serenity_prelude as serenity;
-use serenity::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use super::super::super::adk_session::build_namespaced_session_key;
 use super::super::super::admin_host_guard::diagnostic_pane;
@@ -481,10 +480,10 @@ fn build_queue_report_sync(
 #[cfg(test)]
 mod queue_report_tests {
     use super::*;
-    use crate::services::discord::commands::control::parse_queued_message_id;
+    use crate::domain::ids::{MessageId, UserId};
+    use crate::services::discord::commands::control::cancel_queued::parse_queued_message_id;
     use crate::services::discord::health::test_support::queued_at_generation;
     use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
-    use poise::serenity_prelude::{MessageId, UserId};
 
     fn queued_intervention(message_id: u64) -> Intervention {
         Intervention {

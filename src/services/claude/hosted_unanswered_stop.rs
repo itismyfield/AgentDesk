@@ -455,7 +455,7 @@ mod tests {
         use crate::services::claude::hosted_stop_restored::clear_put_back;
         use serde_json::json;
         let root = tempfile::tempdir().unwrap();
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
+        let _root = crate::config::set_agentdesk_root_for_test(root.path());
         let rig = FakeCore::start(HostKind::HerdrCore);
         let logical = "unanswered-stop-put-back";
         std::fs::write(session_temp_path(logical, "host_kind"), "herdr_core").unwrap();

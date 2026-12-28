@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use tokio::sync::OwnedMutexGuard;
 
 use super::super::super::SharedData;
@@ -203,7 +203,7 @@ async fn discard_waiting(
             )
             .await;
             if cleared.persistence.failed.is_empty() && !cleared.persistence.count_unknown {
-                super::super::super::catch_up::retry_state::discard_cleared_backlog(
+                super::super::super::catch_up::scan_progress::discard_cleared_backlog(
                     shared,
                     provider,
                     channel,

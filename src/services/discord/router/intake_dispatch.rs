@@ -9,7 +9,6 @@ use crate::services::cluster::intake_routing_config::OwnerAuthorityChannelOptIn;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
-use poise::serenity_prelude as serenity;
 
 use crate::services::cluster::intake_router_hook::owner_record::input_start as routed;
 
@@ -32,6 +31,13 @@ mod writer_hold;
 pub(super) use upload_take::after_upload_take;
 pub(crate) mod replay_admission;
 mod skill;
+fn mark_forwarded_recv(admission: &IntakeAdmission, submission: &IntakeSubmission) {
+    if matches!(admission, IntakeAdmission::Forwarded { .. }) {
+        let message = submission.request.user_msg_id.get();
+        crate::logging::intake_stage::mark(message, "recv", None);
+    }
+}
+
 #[cfg(test)]
 mod tests;
 #[cfg(any(test, feature = "test-support"))]
@@ -94,8 +100,8 @@ pub(crate) struct IntakeSubmission {
 pub(crate) struct LocalAdmissionPermit {
     delivery: Option<i64>,
     admission: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
-    channel_id: serenity::ChannelId,
-    request_owner: serenity::UserId,
+    channel_id: crate::domain::ids::ChannelId,
+    request_owner: crate::domain::ids::UserId,
     prepared_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
 }
 
@@ -173,7 +179,7 @@ pub(crate) async fn finish_nonlocal_attachment_admission(
     admission: IntakeAdmission,
     submission: IntakeSubmission,
 ) -> Result<(), super::super::Error> {
-    attachment::mark_forwarded_recv(&admission, &submission);
+    mark_forwarded_recv(&admission, &submission);
     let waits = matches!(
         admission,
         IntakeAdmission::DeferredWriterBoot(..)
@@ -248,9 +254,7 @@ async fn finish_admission(
             let ids = (request.channel_id, request.user_msg_id);
             if let Some(outcome) = enqueue_live_submission(deps, submission, false, None).await {
                 let site = "open_route_deferred";
-                let (http, shared) = (deps.http, deps.shared);
-                let verdict =
-                    super::enqueue_loss::notify_if_lost(http, shared, ids, &outcome, site);
+                let verdict = super::enqueue_loss::notify_if_lost(deps.shared, ids, &outcome, site);
                 if verdict.await == super::enqueue_loss::EnqueueVerdict::Pending {
                     return Err(format!("open-route input {} awaits owner admission", ids.1).into());
                 }
@@ -332,7 +336,6 @@ pub(crate) async fn finish_admitted_local(
         };
         if let Some(outcome) = loss {
             super::enqueue_loss::notify_if_lost(
-                deps.http,
                 deps.shared,
                 (
                     submission.request.channel_id,

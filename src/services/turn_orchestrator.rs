@@ -2150,33 +2150,8 @@ mod enqueue_refusal_reason_tests {
 
 #[cfg(test)]
 mod persistence_tests {
-    use super::test_support::lock_test_env;
     use super::*;
     use std::path::{Path, PathBuf};
-
-    const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
-
-    struct EnvGuard {
-        previous: Option<String>,
-    }
-
-    impl EnvGuard {
-        fn set_root(root: &Path) -> Self {
-            let previous = std::env::var(AGENTDESK_ROOT_DIR_ENV).ok();
-            unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, root.to_str().unwrap()) };
-            Self { previous }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            if let Some(previous) = self.previous.as_ref() {
-                unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, previous) };
-            } else {
-                unsafe { std::env::remove_var(AGENTDESK_ROOT_DIR_ENV) };
-            }
-        }
-    }
 
     fn queue_file_path(
         root: &Path,
@@ -2221,9 +2196,8 @@ mod persistence_tests {
 
     #[test]
     fn pending_queue_roundtrip_preserves_author_is_bot() {
-        let _lock = lock_test_env();
         let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
+        let _root = crate::config::set_agentdesk_root_for_test(tmp.path());
 
         let provider = ProviderKind::Codex;
         let token_hash = "author_bot_roundtrip";
@@ -2263,9 +2237,8 @@ mod persistence_tests {
 
     #[test]
     fn pending_queue_roundtrip_preserves_upload_context() {
-        let _lock = lock_test_env();
         let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
+        let _root = crate::config::set_agentdesk_root_for_test(tmp.path());
 
         let provider = ProviderKind::Codex;
         let token_hash = "upload_context_roundtrip";
@@ -2302,9 +2275,8 @@ mod persistence_tests {
 
     #[test]
     fn pending_queue_roundtrip_preserves_per_source_queued_generations() {
-        let _lock = lock_test_env();
         let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
+        let _root = crate::config::set_agentdesk_root_for_test(tmp.path());
 
         let provider = ProviderKind::Codex;
         let token_hash = "source_generation_roundtrip";
@@ -2373,9 +2345,8 @@ mod persistence_tests {
 
     #[test]
     fn retired_v1_source_generation_array_is_not_migrated_or_overwritten() {
-        let _lock = lock_test_env();
         let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
+        let _root = crate::config::set_agentdesk_root_for_test(tmp.path());
 
         let provider = ProviderKind::Codex;
         let token_hash = "legacy_single_generation_sources";

@@ -1,6 +1,6 @@
 use std::sync::{Arc, atomic::Ordering};
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use super::HealthRegistry;
 use super::runtime_resolve::{live_parent_id, resolve_direct_channel_runtime};
@@ -10,7 +10,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::domain::human_input::HumanInputError;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
-use crate::services::discord::session_runtime::timed_channel_read;
 use crate::services::session_host;
 
 const START_READY_CAP: std::time::Duration = std::time::Duration::from_secs(5);
@@ -44,41 +43,35 @@ impl ThreadTurnRuntime {
         provider: &ProviderKind,
         channel: ChannelId,
     ) -> Result<(Option<u64>, Self), String> {
-        let (http, shared) = resolve_direct_channel_runtime(registry, parent, provider).await?;
+        let (_, shared) = resolve_direct_channel_runtime(registry, parent, provider).await?;
         if shared.provider != *provider {
             return Err("Discord runtime provider differs from the binding".into());
         }
         use crate::services::session_host::surface_policy::VerifiedSurface;
-        use adk_discord::services::discord::id_bridge::{channel_info, checked_read};
-        use poise::serenity_prelude::Channel;
-        let read = timed_channel_read(&http, channel, "turn_http_thread")
-            .await
-            .map_err(|error| error.to_string())?;
+        let read = (shared.runtime_ports.channel)(&shared.http, channel).await?;
+        let private = read.as_ref().is_some_and(|info| info.private);
         let mut archived_or_locked = false;
-        let observed = match &read {
-            Channel::Guild(guild) if guild.id == channel => {
-                let parent_read = VerifiedSurface::checked_parent(&channel_info(guild));
+        let observed = match read {
+            Some(info) if info.id == channel => {
+                let parent_read = VerifiedSurface::checked_parent(&info);
                 if parent_read == Some(parent.get()) {
-                    archived_or_locked = guild
-                        .thread_metadata
-                        .as_ref()
-                        .is_some_and(|info| info.archived || info.locked);
+                    archived_or_locked = info.closed;
                     crate::services::tui_o::cutover::record_discord_channel_read(
                         channel.get(),
-                        checked_read(channel, Ok(&read)),
+                        Ok(Some(info)),
                     )?;
                 }
                 parent_read
             }
-            other if other.id() == channel => None,
-            _ => return Err("Discord returned a different channel".to_owned()),
+            None => None,
+            Some(_) => return Err("Discord returned a different channel".to_owned()),
         };
         Ok((
             observed,
             Self {
                 shared,
                 parent,
-                private: matches!(&read, Channel::Guild(guild) if guild.kind == poise::serenity_prelude::ChannelType::PrivateThread),
+                private,
                 archived_or_locked,
                 start_name: None,
                 channel,
@@ -133,17 +126,13 @@ impl ThreadTurnRuntime {
 
     pub(crate) async fn start_allowed(&mut self) -> Result<bool, ()> {
         use crate::services::discord::settings::validate_bot_channel_routing;
-        use poise::serenity_prelude::Channel;
         if crate::config::remote_agents::blocks_local(self.channel.get(), Some(self.parent.get())) {
             return Ok(false);
         }
-        let http = self.shared.serenity_http_or_token_fallback().ok_or(())?;
-        let Channel::Guild(parent) = timed_channel_read(&http, self.parent, "turn_http_parent")
+        let parent = (self.shared.runtime_ports.channel)(&self.shared.http, self.parent)
             .await
             .map_err(|_| ())?
-        else {
-            return Err(());
-        };
+            .ok_or(())?;
         if parent.id != self.parent {
             return Err(());
         }

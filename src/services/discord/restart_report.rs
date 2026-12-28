@@ -312,11 +312,7 @@ fn settle_awaiting_for_flush(path: &Path, report: &mut RestartCompletionReport, 
     if !matches!(settle_restart_path(path, &report.attempt, terminal.clone()), Ok(SettleOutcome::Settled)) { return false; }
     report.state = terminal; true
 }
-pub(super) async fn flush_restart_reports(
-    http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-) {
+pub(super) async fn flush_restart_reports(shared: &Arc<SharedData>, provider: &ProviderKind) {
     let runtime_root = super::runtime_store::agentdesk_root();
     let mut reports = load_restart_reports(provider);
     let predecessors: HashSet<_> = reports
@@ -391,7 +387,6 @@ pub(super) async fn flush_restart_reports(
         if let Some((channel, message)) = completion {
             super::turn_view_reconciler::note_intake_turn_completed(
                 shared,
-                http,
                 channel,
                 message,
                 report.generation,

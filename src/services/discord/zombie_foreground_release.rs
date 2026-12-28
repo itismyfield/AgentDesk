@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
@@ -364,7 +364,7 @@ mod tests {
         use std::sync::Arc;
         use std::sync::atomic::Ordering;
 
-        use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+        use crate::domain::ids::{ChannelId, MessageId, UserId};
 
         use crate::services::provider::{CancelToken, ProviderKind};
         use crate::services::turn_orchestrator::Intervention;

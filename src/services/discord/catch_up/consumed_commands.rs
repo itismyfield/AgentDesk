@@ -8,8 +8,9 @@ use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, MessageReferenceKind};
 
 use super::super::{MailboxEnqueueOutcome, runtime_store};
-use super::handled_command::{TextCommandEvidence, is_text_command};
+use super::handled_command::TextCommandEvidence;
 use crate::domain::provider::ProviderKind;
+use crate::services::discord::commands::is_text_command;
 use crate::services::turn_orchestrator::EnqueueRefusalReason;
 
 pub(super) const MAX_CONSUMED_PER_CHANNEL: usize = 1024;

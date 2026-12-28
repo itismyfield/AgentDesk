@@ -302,4 +302,5 @@ pub(in crate::services::discord) use adk_discord::services::discord::queue_exit:
 
 use queue_dispatch::kickoff::kickoff_idle_queues;
 
-use discord_io::{check_auth, check_owner, rate_limit_wait};
+use discord_io::rate_limit_wait;
+use settings::{check_auth, check_owner};

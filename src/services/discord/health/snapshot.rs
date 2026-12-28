@@ -1,4 +1,4 @@
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use serde::Serialize;
 use serde_json::{Value, json};
 

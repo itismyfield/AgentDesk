@@ -2,7 +2,7 @@ use super::*;
 use crate::db::turns::{
     TerminalOutcome, TurnReceipt, discord_delivery_origin, discord_turn_id, record_turn_receipt,
 };
-use crate::services::discord::catch_up::retry_state::clear_channel_discarding_catch_up_backlog;
+use crate::services::discord::catch_up::scan_progress::clear_channel_discarding_catch_up_backlog;
 use crate::services::discord::catch_up::scan_progress::{self as progress, Origin};
 use crate::test_support::wait::{WAIT_CAP, await_within};
 

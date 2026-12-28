@@ -350,9 +350,9 @@ pub mod projection {
             let channel = ChannelId::from(lease.key.destination);
             let id = lease.key.id.get();
             if !crate::services::tui_o::cutover::owns_output(channel.get())
-                && discord::reaction_lifecycle::is_real_discord_message_id_value(id)
+                && crate::domain::human_input::is_real_discord_message_id_value(id)
             {
-                discord::turn_view_reconciler::note_intake_turn_cleared_via_shared(
+                discord::turn_view_reconciler::note_intake_turn_cleared(
                     shared,
                     channel,
                     lease.key.id.into(),
@@ -622,7 +622,7 @@ pub mod projection {
                     (self.0.provider != ProviderKind::Antigravity
                         || stopped
                         || outcome == crate::db::turns::TerminalOutcome::Completed)
-                        && discord::reaction_lifecycle::is_real_discord_message_id_value(*id)
+                        && crate::domain::human_input::is_real_discord_message_id_value(*id)
                 })
                 .collect();
             let delivery = crate::services::turn_orchestrator::native_settlement::Delivery {
@@ -1912,7 +1912,7 @@ mod tests {
                 .turn_view_reconciler
                 .record_test_reactions(http.clone());
             let start_view = discord::turn_view_reconciler::note_intake_turn_started_current;
-            assert!(start_view(&shared, &http, channel, msg_a, "agy fixture a").await);
+            assert!(start_view(&shared, channel, msg_a, "agy fixture a").await);
             let lease = TurnLease {
                 revision: NonZeroU64::MIN,
                 key: TurnKey {
@@ -1931,7 +1931,7 @@ mod tests {
                     .await
             );
             discord::bot_runtime::increment_global_active(&shared, "agy fixture b");
-            assert!(start_view(&shared, &http, channel, msg_b, "agy fixture b").await);
+            assert!(start_view(&shared, channel, msg_b, "agy fixture b").await);
             AgyProjection(shared.clone())
                 .apply(lease, Effect::ReleaseLease)
                 .await

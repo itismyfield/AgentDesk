@@ -164,7 +164,7 @@ impl HealthRegistry {
 
         if request.provider != super::ProviderKind::Antigravity
             || request.text.trim().is_empty()
-            || crate::services::discord::catch_up::handled_command::is_text_command(&request.text)
+            || crate::services::discord::commands::is_text_command(&request.text)
             || !shared.restart.reconcile_done.load(Ordering::Acquire)
             || shared.restart.restart_pending.load(Ordering::Acquire)
             || shared.restart.shutting_down.load(Ordering::Acquire)

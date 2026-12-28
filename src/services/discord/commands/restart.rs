@@ -1,20 +1,19 @@
 use crate::services::discord::text_reply;
+use poise::serenity_prelude as serenity;
+#[cfg(all(test, unix))]
 use std::sync::Arc;
 
-use poise::serenity_prelude as serenity;
-
-use crate::domain::provider::ProviderKind;
-use crate::services::discord::admin_host_guard::ManagedReset;
-use crate::services::session_host::host_decision::{HostDecision, host_decision};
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 use crate::services::session_host::terminal_switch::Switch;
 
-use super::super::{
-    Context, Data, Error, SharedData, channel_runs_turn, check_auth, mailbox_cancel_active_turn,
-};
+use super::super::{Context, Data, Error, check_auth};
 
+mod channel;
 #[cfg(unix)]
 pub(super) mod hosted;
+use channel::*;
+#[cfg(unix)]
+pub(super) use channel::{known_conversation, run_switch};
 
 #[cfg(unix)]
 pub(in crate::services::discord) use hosted::seed_permit as hosted_seed_permit;
@@ -23,88 +22,6 @@ pub(in crate::services::discord) use hosted::seed_permit as hosted_seed_permit;
 use crate::services::discord::queue_io::input_owner::restart_seed::PROMPT as RESTART_SEED_PROMPT;
 #[cfg(not(unix))]
 const RESTART_SEED_PROMPT: &str = "안녕하세요. 세션 재시작 완료.";
-const LOSES_TURN: &str = "⚠ 진행 중 턴 1회 손실 가능 — 안전하게 중단합니다.";
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum RestartAction {
-    NoActiveSession,
-    ActiveSessionWithoutSessionId,
-    ActiveSessionResumable { session_id: String },
-}
-
-async fn resolve_restart_action(
-    shared: &SharedData,
-    channel_id: poise::serenity_prelude::ChannelId,
-) -> RestartAction {
-    let snapshot = {
-        let data = shared.core.lock().await;
-        data.sessions
-            .get(&channel_id)
-            .map(|session| session.session_id.clone())
-    };
-    match snapshot {
-        None => RestartAction::NoActiveSession,
-        Some(Some(session_id)) if !session_id.trim().is_empty() => {
-            RestartAction::ActiveSessionResumable { session_id }
-        }
-        Some(_) => RestartAction::ActiveSessionWithoutSessionId,
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum RestartSeedStatus {
-    Started,
-    Busy,
-    Failed(String),
-    RetryFailed(String),
-}
-
-fn restart_resume_note(provider: &ProviderKind, action: &RestartAction) -> String {
-    match action {
-        RestartAction::ActiveSessionResumable { session_id } if provider.supports_resume() => {
-            format!("대화 컨텍스트는 session_id `{session_id}`에서 `--resume`으로 이어집니다.")
-        }
-        RestartAction::ActiveSessionResumable { .. } => {
-            "이 provider는 resume을 지원하지 않아 신규 세션으로 시작합니다.".to_string()
-        }
-        RestartAction::ActiveSessionWithoutSessionId => {
-            "기존 session_id가 없어 신규 세션으로 시작합니다.".to_string()
-        }
-        RestartAction::NoActiveSession => {
-            "활성 세션이 없어 가능한 경우 새 세션으로 시작합니다.".to_string()
-        }
-    }
-}
-
-fn restart_seed_note(status: &RestartSeedStatus) -> String {
-    match status {
-        RestartSeedStatus::Started => "인사말 turn이 시작됐습니다.".to_string(),
-        RestartSeedStatus::Busy => {
-            "1회 재시도 후에도 Busy 상태라 인사말 turn은 시작하지 못했습니다.".to_string()
-        }
-        RestartSeedStatus::Failed(error) => {
-            format!("인사말 turn 시작 실패: {error}")
-        }
-        RestartSeedStatus::RetryFailed(error) => {
-            format!("인사말 turn 1회 재시도 후 실패: {error}")
-        }
-    }
-}
-
-fn build_restart_response(
-    provider: &ProviderKind,
-    action: &RestartAction,
-    seed_status: &RestartSeedStatus,
-) -> String {
-    let header = format!("♻ 세션 재시작 요청 결과 (provider={}).", provider.as_str());
-    let seed = restart_seed_note(seed_status);
-    if *seed_status == RestartSeedStatus::Started {
-        let resume = restart_resume_note(provider, action);
-        format!("{header}\n{resume}\n{seed}")
-    } else {
-        format!("{header}\n{seed}")
-    }
-}
 
 async fn start_restart_seed_turn(
     serenity_ctx: &serenity::Context,
@@ -137,161 +54,6 @@ async fn start_restart_seed_turn(
         .map(|_| ())
     })
     .await
-}
-
-async fn retry_restart_seed<Start, Fut>(mut start: Start) -> RestartSeedStatus
-where
-    Start: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<(), super::super::router::HeadlessTurnStartError>>,
-{
-    use super::super::router::HeadlessTurnStartError::{
-        Conflict, Internal, InvalidTarget, SetupFailed,
-    };
-    const MAX_ATTEMPTS: usize = 2;
-    const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
-
-    for attempt in 0..MAX_ATTEMPTS {
-        match start().await {
-            Ok(_) => return RestartSeedStatus::Started,
-            Err(Conflict(_) | SetupFailed(_)) if attempt + 1 < MAX_ATTEMPTS => {
-                tokio::time::sleep(RETRY_DELAY).await;
-            }
-            Err(Conflict(_) | SetupFailed(_)) => {
-                return RestartSeedStatus::Busy;
-            }
-            Err(Internal(error) | InvalidTarget(error)) => {
-                return if attempt == 0 {
-                    RestartSeedStatus::Failed(error)
-                } else {
-                    RestartSeedStatus::RetryFailed(error)
-                };
-            }
-        }
-    }
-
-    RestartSeedStatus::Busy
-}
-
-async fn restart_managed_session<Warn, WarnFut>(
-    http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
-    command_name: &'static str,
-    warn_in_flight: Warn,
-) -> Result<Result<(), String>, Error>
-where
-    Warn: FnOnce() -> WarnFut,
-    WarnFut: std::future::Future<Output = Result<(), Error>>,
-{
-    let Ok(transition) = shared
-        .session_transition_locks
-        .lock(channel_id)
-        .try_lock_owned()
-    else {
-        return Ok(Err("세션 전환 중이라 초기화하지 않았어요".into()));
-    };
-    let refusal = super::super::admin_host_guard::managed_reset_refusal;
-    if let Some(reason) = refusal(shared, provider, channel_id, true, true, None).await {
-        return Ok(Err(reason));
-    }
-    let cancelled = if channel_runs_turn(shared, channel_id).await {
-        warn_in_flight().await?;
-        let cancel = mailbox_cancel_active_turn(shared, channel_id).await;
-        if let Some(token) = &cancel.token {
-            super::super::turn_stop::stop_active_turn(
-                provider,
-                token,
-                crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession,
-                command_name,
-            )
-            .await;
-        }
-        cancel.token
-    } else {
-        None
-    };
-
-    let reset = super::control::reset_channel_provider_state(
-        http,
-        shared,
-        provider,
-        channel_id,
-        !provider.supports_resume(),
-        Some((&transition, cancelled.as_ref())),
-    )
-    .await;
-    Ok(match reset {
-        ManagedReset::Applied(_) => Ok(()),
-        ManagedReset::Refused(reason) => Err(reason),
-    })
-}
-
-async fn restart_channel<Say, SayFut, Seed, SeedFut>(
-    http: &Arc<serenity::Http>,
-    data: &Data,
-    channel_id: serenity::ChannelId,
-    identity: (&str, &'static str, u64),
-    say: Say,
-    start_seed: Seed,
-) -> Result<(), Error>
-where
-    Say: Fn(String) -> SayFut,
-    SayFut: std::future::Future<Output = Result<(), Error>>,
-    Seed: FnOnce() -> SeedFut,
-    SeedFut: std::future::Future<Output = RestartSeedStatus>,
-{
-    let (user_name, command_name, operation_id) = identity;
-    #[cfg(not(unix))]
-    let _ = operation_id;
-    log_command_received!(channel_id.get(), user_name, command_name);
-    say("♻ 세션 재시작 중...".into()).await?;
-
-    let (shared, provider) = (&data.shared, &data.provider);
-    let warn = || say(LOSES_TURN.into());
-    let pool = shared.pg_pool.as_ref();
-    let token = Some(shared.token_hash.as_str());
-    match host_decision(pool, token, Some(provider), channel_id.get()).await {
-        HostDecision::Hold(reason) => {
-            return say(format!(
-                "♻ 실행 호스트를 확인하지 못해 재시작하지 않았어요({reason})"
-            ))
-            .await;
-        }
-        #[cfg(unix)]
-        HostDecision::Hosted { .. } => {
-            return hosted::run(
-                shared.clone(),
-                provider.clone(),
-                channel_id,
-                (&operation_id.to_string(), command_name, user_name),
-                None,
-                warn,
-                &say,
-            )
-            .await;
-        }
-        #[cfg(not(unix))]
-        HostDecision::Hosted { .. } => {}
-        HostDecision::Unconfigured => {}
-    }
-    let action = resolve_restart_action(shared, channel_id).await;
-    let restarted = restart_managed_session(http, shared, provider, channel_id, command_name, warn);
-    if let Err(reason) = restarted.await? {
-        return say(format!("♻ 세션을 재시작하지 않았어요: {reason}")).await;
-    }
-
-    let seed_status = start_seed().await;
-    say(build_restart_response(provider, &action, &seed_status)).await?;
-    log_info_event!(
-        "discord_restart_triggered",
-        channel_id = channel_id.get(),
-        user_name = %user_name,
-        command = %command_name,
-        provider = provider.as_str(),
-        status = ?seed_status,
-    );
-    Ok(())
 }
 
 /// Restart the current provider session immediately.
@@ -376,76 +138,13 @@ async fn terminal(ctx: Context<'_>, engine: usize) -> Result<(), Error> {
     switched
 }
 
-#[cfg(unix)]
-pub(super) async fn known_conversation(
-    data: &Data,
-    channel_id: serenity::ChannelId,
-) -> Option<String> {
-    match resolve_restart_action(&data.shared, channel_id).await {
-        RestartAction::ActiveSessionResumable { session_id } => Some(session_id),
-        _ => None,
-    }
-}
-
-#[cfg(unix)]
-async fn switch_terminal<Say, SayFut>(
-    data: &Data,
-    channel_id: serenity::ChannelId,
-    engine: &str,
-    (id, requester): (&str, &str),
-    say: Say,
-) -> Result<(), Error>
-where
-    Say: Fn(String) -> SayFut,
-    SayFut: std::future::Future<Output = Result<(), Error>>,
-{
-    let shared = &data.shared;
-    let conversation = known_conversation(data, channel_id).await;
-    let of = (shared.pg_pool.as_ref(), &data.provider, channel_id.get());
-    let switch = match Switch::admit(of, engine, conversation).await {
-        Ok(switch) => switch,
-        Err(why) => return say(format!("터미널 엔진을 바꾸지 않았어요: {why}.")).await,
-    };
-    let by = (id, "/terminal", requester);
-    run_switch(data, channel_id, switch, by, LOSES_TURN, say).await
-}
-
-#[cfg(unix)]
-pub(super) async fn run_switch<Say, SayFut>(
-    data: &Data,
-    channel_id: serenity::ChannelId,
-    switch: Switch,
-    by: (&str, &'static str, &str),
-    loses: &str,
-    say: Say,
-) -> Result<(), Error>
-where
-    Say: Fn(String) -> SayFut,
-    SayFut: std::future::Future<Output = Result<(), Error>>,
-{
-    let outcome = switch.outcome.clone();
-    hosted::run(
-        Arc::clone(&data.shared),
-        data.provider.clone(),
-        channel_id,
-        by,
-        Some(switch),
-        || say(loses.into()),
-        &say,
-    )
-    .await?;
-    match outcome.response().await {
-        Some(response) => say(response).await,
-        None => Ok(()),
-    }
-}
-
 #[cfg(test)]
 #[cfg(unix)]
 mod host_guard_tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord::admin_host_guard::tests::live_core;
     use crate::services::discord::host_defer_gate::tests::{Case, map_channel, postgres};
     use crate::services::discord::host_teardown_fixture_test_host::shared_on;

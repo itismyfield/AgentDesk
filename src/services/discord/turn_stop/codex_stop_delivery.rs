@@ -100,7 +100,7 @@ pub(super) enum RestartedStop {
 pub(super) async fn stop_restarted(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
-    channel: poise::serenity_prelude::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     expected: Option<&AgentHostedStop>,
 ) -> RestartedStop {
     use crate::services::claude_tui::activity::{self, Foreground};
@@ -397,7 +397,7 @@ pub fn admit_hosted_command(
 pub async fn hosted_command_stop(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
-    channel: poise::serenity_prelude::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     token: &Arc<CancelToken>,
     reason: &str,
 ) -> Option<HostedStop> {
@@ -407,7 +407,7 @@ pub async fn hosted_command_stop(
 pub(super) async fn hosted_command_stop_on_row(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
-    channel: poise::serenity_prelude::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     token: &Arc<CancelToken>,
     reason: &str,
     expected: Option<&AgentHostedStop>,
@@ -522,7 +522,7 @@ async fn late_stop(
     pool: &sqlx::PgPool,
     token: &Arc<CancelToken>,
     provider: &ProviderKind,
-    channel: poise::serenity_prelude::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     expected: Option<&AgentHostedStop>,
 ) -> HostedDelivery {
     let Some(state) = token.hosted_interrupt_state() else {
@@ -556,7 +556,7 @@ async fn late_attempt(
     pool: &sqlx::PgPool,
     token: &Arc<CancelToken>,
     provider: &ProviderKind,
-    channel: poise::serenity_prelude::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     expected: Option<&AgentHostedStop>,
 ) -> Option<HostedDelivery> {
     let current = shared.mailbox_peek(channel)?.cancel_token().await.ok()??;
@@ -581,7 +581,7 @@ struct LateRun {
     actor: std::sync::Weak<CancelToken>,
     pool: sqlx::PgPool,
     provider: ProviderKind,
-    channel: poise::serenity_prelude::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     expected: Option<AgentHostedStop>,
     handle: tokio::runtime::Handle,
     #[cfg(any(test, feature = "test-support"))]

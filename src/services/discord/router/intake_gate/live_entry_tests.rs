@@ -427,7 +427,7 @@ async fn live_fixture(
 ) -> (serenity::Message, Arc<crate::services::discord::SharedData>) {
     let channel = serenity::ChannelId::new(branch.channel());
     let message_id = serenity::MessageId::new(branch.channel() + 4);
-    assert!(crate::services::discord::reaction_lifecycle::is_real_discord_message_id(message_id));
+    assert!(crate::domain::human_input::is_real_discord_message_id_value(message_id.get()));
     let mut message = discord_mock::user_message(message_id.get(), "  original live input  ");
     message.channel_id = channel;
     message.guild_id = Some(serenity::GuildId::new(96_326_000_999));

@@ -1,6 +1,5 @@
 use std::io;
 
-use poise::serenity_prelude as serenity;
 use sqlx::PgPool;
 
 use crate::domain::provider::ProviderKind;
@@ -17,7 +16,7 @@ const CLEAR_SESSIONS_READ_LIMIT: std::time::Duration = std::time::Duration::from
 pub(super) async fn check_clear_owner(
     shared: &SharedData,
     provider: &ProviderKind,
-    channel: serenity::ChannelId,
+    channel: crate::domain::ids::ChannelId,
 ) -> io::Result<()> {
     let Some(pool) = shared.pg_pool.as_ref() else {
         return Ok(());
@@ -43,7 +42,7 @@ async fn reject_foreign_session(
     shared: &SharedData,
     pool: &PgPool,
     provider: &ProviderKind,
-    channel: serenity::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     local: &str,
     active_local: bool,
 ) -> io::Result<()> {
@@ -111,7 +110,7 @@ async fn recorded_execution_nodes(
 pub(super) async fn check_settings_row_owner(
     shared: &SharedData,
     provider: &ProviderKind,
-    channel: serenity::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     local: &str,
     configured_node: Option<String>,
 ) -> io::Result<()> {
@@ -167,7 +166,7 @@ fn worker_lease_ttl() -> u64 {
 async fn session_owner(
     pool: &PgPool,
     provider: &ProviderKind,
-    channel: serenity::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     local: &str,
 ) -> io::Result<SessionOwnerResolution> {
     resolve_session_owner(
@@ -208,7 +207,7 @@ fn reject_live_foreign_owner(
 async fn reject_foreign_ledger_owner(
     pool: &PgPool,
     provider: &ProviderKind,
-    channel: serenity::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     local: &str,
     instruction: &str,
 ) -> io::Result<bool> {
