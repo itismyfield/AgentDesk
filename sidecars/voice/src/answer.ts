@@ -2,7 +2,7 @@ import { answerOutputLimit, measuredUsage, modelConfig, type InteractionRequest,
 import type { Said, VoiceScope, Utterance } from './classify.ts'
 import { synthesize, type SpokenClip, type Synthesis } from './tts.ts'
 
-export type AnswerResult = { text: string; completed: boolean; usage?: Usage; audio: 'ready' | 'rate-limit' | 'external' | 'cancelled'; firstTextMs?: number; firstClipMs?: number; requests: number }
+export type AnswerResult = { text: string; completed: boolean; usage?: Usage; audio: 'ready' | 'rate-limit' | 'external' | 'cancelled'; firstTextMs?: number; firstClipMs?: number; requests: number; rejected: number }
 const persona = `넌 이 방의 에이전트데스크 음성 비서야. 친근한 반말로 짧게 말해.
 이번 통화의 대화를 기억하고, 이 방에서 도는 작업의 상태를 알려 주고, 읽기나 조사를 에이전트에게 맡기고, 도는 작업을 멈춰 달라고 할 수 있어. 바꾸는 일은 결정 글에서 승인을 받아야 시작해.
 conversation은 이번 통화에서 나눈 말이고 assistant는 실제로 들려준 데까지만 있어. waiting_decision은 결정 글에서 승인을 기다리는 요청이고 아직 하지 않은 일이야.
@@ -21,12 +21,22 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
   const config = modelConfig(settings)
   const start = performance.now(), generation = new AbortController()
   const cancellation = requestSignal ? AbortSignal.any([generation.signal, requestSignal]) : generation.signal
-  const timing: { firstTextMs?: number; firstClipMs?: number; requests: number } = { requests: 0 }
+  const timing: { firstTextMs?: number; firstClipMs?: number; requests: number; rejected: number } = { requests: 0, rejected: 0 }
+  const synthesis: VoiceTransport = {
+    ...io,
+    async *interaction(path, body, signal) {
+      signal.throwIfAborted()
+      timing.requests++
+      for await (const event of io.interaction(path, body, signal)) {
+        if (event.type === 'error' && event.status === 429 && event.rejected === true) timing.rejected++
+        yield event
+      }
+    },
+  }
   let text = '', prefix = '', completed = false, usage: Usage | undefined
   let first: Promise<Synthesis> | undefined
   async function speak(part: string): Promise<Synthesis> {
-    timing.requests++
-    return synthesize(scope, u, config, part, io, cancellation, clip => {
+    return synthesize(scope, u, config, part, synthesis, cancellation, clip => {
       if (!scope.accepts(u) || cancellation.aborted) return
       timing.firstClipMs ??= performance.now() - start
       play(clip)
