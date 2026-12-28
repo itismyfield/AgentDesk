@@ -493,9 +493,14 @@ fn provider_command_errors_show_their_cause_and_guidance() {
                 parsing_command,
                 "fixture-argument",
                 Some(("emoji", "셋")),
-                "Cannot parse `셋` as argument",
+                "입력값 `셋`을 읽지 못했어요. `/help`",
             ),
-            (panicking_command, "fixture-panic", None, "Internal error"),
+            (
+                panicking_command,
+                "fixture-panic",
+                None,
+                "내부 오류로 명령이 중단됐어요. 잠시 뒤 다시 실행",
+            ),
         ];
         let mut missing = Vec::new();
         for (command, name, argument, expected) in commands {

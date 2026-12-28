@@ -356,7 +356,12 @@ pub(super) async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
             {
                 return;
             }
-            (ctx, format!("명령을 실행하지 못했어요.\n{content}"))
+            (
+                ctx,
+                format!(
+                    "명령을 실행하지 못했어요. 아래 원인을 확인한 뒤 다시 실행해 주세요.\n{content}"
+                ),
+            )
         }
         poise::FrameworkError::ArgumentParse {
             ctx, input, error, ..
@@ -368,6 +373,10 @@ pub(super) async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
                 format!("입력값{arg}을 읽지 못했어요. `/help`에서 명령을 확인해 주세요."),
             )
         }
+        poise::FrameworkError::CommandPanic { ctx, .. } => (
+            ctx,
+            "내부 오류로 명령이 중단됐어요. 잠시 뒤 다시 실행해 주세요.".to_owned(),
+        ),
         other => {
             let Some(ctx) = other.ctx() else {
                 tracing::error!(%other,"Discord framework error");

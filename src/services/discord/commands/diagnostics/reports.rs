@@ -374,10 +374,11 @@ pub(super) fn queue_report(
                 "\n{author} · <t:{time}:R> · [원문](https://discord.com/channels/{guild}/{id}/{message})\n"
             )
         };
-        let preview = truncate_chars(&item.text.replace(['\n', '\r'], " "), 80);
+        let text = crate::services::discord::session_notice::public_input(&item.text);
+        let preview = truncate_chars(&text.replace(['\n', '\r'], " "), 80);
         full.push_str(&link);
-        full.push_str(&item.text);
-        more |= preview != item.text;
+        full.push_str(text);
+        more |= preview != text;
         if i < 5 {
             front.push_str(&link);
             front.push_str(&preview);

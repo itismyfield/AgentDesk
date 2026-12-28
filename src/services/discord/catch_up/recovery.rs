@@ -243,20 +243,21 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                 break;
             }
         }
-        let handoff = match super::super::http::original_handoff(
-            api.discord_http().map(|http| http.as_ref()),
-            msg,
-            bots.command.user_id(),
-        )
-        .await
-        {
-            Ok(original) => original,
+        use super::super::http::{Handoff, original_handoff};
+        let handoff = original_handoff(shared.pg_pool.as_ref(), msg, bots.command.user_id()).await;
+        let msg = match &handoff {
+            Ok(Handoff::Ordinary) => msg,
+            Ok(Handoff::Received(message)) => message.as_ref(),
+            Ok(Handoff::Duplicate) => {
+                pass.stats.record(CatchUpClassification::Duplicate);
+                pass.frontier.settle(mid);
+                continue;
+            }
             Err(_) => {
                 pass.defer(context, channel_id, mid, &history, Block::Deferred);
                 break;
             }
         };
-        let msg = handoff.as_deref().unwrap_or(msg);
         let (rejection, deferred_human_rejection) = classification::catch_up_turn_rejection(
             msg,
             current_bot,

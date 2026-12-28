@@ -7,6 +7,7 @@ use crate::services::discord::queue_io::{
     CancelAllReport, CancelledInput, mailbox_cancel_all_waiting,
     mailbox_cancel_queued_primary_message,
 };
+use crate::services::discord::session_notice::public_input;
 use crate::services::discord::text_reply;
 use poise::serenity_prelude::{CreateAutocompleteResponse, UserId};
 
@@ -132,6 +133,7 @@ fn label(
     text: &str,
     retained: bool,
 ) -> String {
+    let text = public_input(text);
     let author = if author <= 1 {
         "자동 요청".into()
     } else {
@@ -189,8 +191,7 @@ pub(super) fn clear_reply(report: &CancelAllReport) -> String {
 }
 
 fn excerpt(item: &CancelledInput) -> String {
-    let text: String = item
-        .text
+    let text: String = public_input(&item.text)
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .take(100)
