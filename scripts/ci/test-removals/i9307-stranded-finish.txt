@@ -10,3 +10,4 @@ agentdesk server::outbox_worker::attachment_pg_tests::image_outbox_paths_preserv
 agentdesk server::outbox_worker::attachment_pg_tests::image_preflight_400_fails_first_attempt_pg | removed | #9307: outbox 바이너리 worker 경로 제거, 역사 행을 claim하지 않음.
 agentdesk server::outbox_worker::attachment_pg_tests::image_prod_options_and_sent_cleanup_preserve_sentinel_pg | removed | #9307: 이미지 options/clear 경로 제거, text stale lease/영속 dedupe sentinel 및 역사 이미지 원문 보존을 새 PG 시험으로 확인.
 agentdesk server::outbox_worker::attachment_pg_tests::stale_processing_reclaim_follows_the_same_prefix_rule_pg | removed | #9307: 이미지 처리 예산 제거, stale image 미청구와 text stale lease 재청구는 새 PG 시험.
+adk-runtime services::tui_turn_state::completion_scan::tests::structured_jsonl_scan_tracks_the_last_turn | removed | #9307: 제품 호출자가 구분하지 않던 StrictTerminatorScan의 세 상태를 없앴다. 고유한 일곱 상황을 기존 latest_jsonl_records_decide_the_observed_turn_state에 옮기고 기존 실제 classifier의 local pair, refusal, full/truncated 경계도 유지한다.
