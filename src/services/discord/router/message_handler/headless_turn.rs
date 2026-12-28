@@ -522,15 +522,7 @@ pub async fn start_reserved_headless_turn_admitted(
         }
         return Ok(HeadlessTurnStartOutcome::consumed(turn_id));
     }
-    let replay_io = io.replay.clone();
-    let running = match start
-        .launch(
-            prepared,
-            false,
-            (|scope| (io.recorded)(scope), replay_io.clone()),
-        )
-        .await
-    {
+    let running = match start.launch(prepared, false, None).await {
         Ok(running) => running,
         Err(super::intake_turn::SetupRefused {
             turn,
@@ -539,13 +531,13 @@ pub async fn start_reserved_headless_turn_admitted(
             ..
         }) => {
             let settle = super::intake_turn::replay_start::settle_owner_setup;
-            settle(&replay_io, shared, &turn, &cancel_token, owner, error).await;
+            settle(&io.replay, shared, &turn, &cancel_token, owner, error).await;
             return Err(HeadlessTurnStartError::original_start_deferred());
         }
         Err(refused) => {
             unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
             if matches!(refused.error, SetupError::TimerWoken) {
-                (replay_io.wake)(shared, channel_id.get());
+                (io.replay.wake)(shared, channel_id.get());
             }
             if let SetupError::AlreadySettled(_) = refused.error {
                 return Ok(HeadlessTurnStartOutcome::consumed(turn_id));

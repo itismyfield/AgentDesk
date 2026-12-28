@@ -217,6 +217,7 @@ mod turn {
         ChannelRead, ReadFailure, fetch_channel, fresh_channel_read, id_bridge, serenity,
         timed_channel_read,
     };
+    use crate::services::discord::agy_delivery::recovery_ports::RecordedPort;
     use crate::services::discord::outbound::o_writer_io::GatewayPort;
     use crate::services::discord::shared_state::{TurnIo, channel::ReadMode};
     use adk_runtime::services::discord_http::admitted;
@@ -253,12 +254,13 @@ mod turn {
                     })
                 }),
                 replay: GatewayPort::replay_io(http),
-                recorded: Arc::new(move |scope| {
+                recorded: Arc::new(move |scope, verified_alarm_input| {
                     let http = recorded.clone();
                     Box::pin(async move {
-                        GatewayPort::for_recorded_turn(&http, scope).await.map(
-                            crate::services::discord::agy_delivery::recovery_ports::RecordedPort::bind,
-                        )
+                        let port = GatewayPort::for_recorded_turn(&http, scope).await?;
+                        Ok(RecordedPort::bind(
+                            port.with_verified_alarm_input(verified_alarm_input),
+                        ))
                     })
                 }),
                 archive: Arc::new(move |shared, provider, channel, previous| {

@@ -130,12 +130,14 @@ fn request(channel_id: ChannelId, message_id: u64, text: &str) -> IntakeRequest 
 #[tokio::test]
 async fn live_input_reaches_the_refusal_when_no_owner_can_run_it() {
     use crate::services::discord::queue_io::input_owner::ingress::{IntakeSource, intake};
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
 
     let shared = crate::services::discord::make_shared_data_for_tests();
     for (provider, channel, text) in [
         (ProviderKind::Claude, 2, "hello"),
         (ProviderKind::Codex, 3, "/model"),
     ] {
+        let _thread = force_relation_for_test(channel, Relation::Unresolved);
         let req = request(ChannelId::new(channel), channel + 10, text);
         let taken = intake(&shared, &provider, &req, vec![], IntakeSource::Live).await;
         assert!(taken.is_none(), "{provider:?}: {taken:?}");
