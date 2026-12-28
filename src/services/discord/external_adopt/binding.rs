@@ -16,7 +16,10 @@ async fn blocking<T: Send + 'static, E: Send + 'static>(
     tokio::task::spawn_blocking(read).await.map_err(unavailable)
 }
 
-async fn state(pool: &PgPool, thread: u64) -> sqlx::Result<Option<String>> {
+pub(in crate::services::discord) async fn state(
+    pool: &PgPool,
+    thread: u64,
+) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar(
         "SELECT bind_state FROM external_threads WHERE thread_id=$1 AND bind_state IS NOT NULL",
     )

@@ -233,12 +233,18 @@ pub(super) fn is_output_thread(channel: ChannelId) -> bool {
 
 pub(super) async fn has_output_starter(
     http: &Arc<serenity::Http>,
+    pool: Option<&sqlx::PgPool>,
     bot: serenity::UserId,
     parent: ChannelId,
     thread: ChannelId,
 ) -> bool {
     let read = timed_channel_read(http, thread, "output_thread_owner").await;
     if read.ok().and_then(|read| read.guild()?.owner_id) != Some(bot) {
+        return false;
+    }
+    if let Some(pool) = pool
+        && let Ok(Some(_)) = super::external_adopt::binding::state(pool, thread.get()).await
+    {
         return false;
     }
     super::thread_api::starter_source(http, bot, parent, thread)

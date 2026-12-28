@@ -242,7 +242,13 @@ pub async fn handle_event(
             let bot = ctx.cache.current_user().id;
             #[cfg(unix)]
             if let Some(parent) = forum
-                && super::super::subagent_card::has_output_starter(&ctx.http, bot, parent, channel_id).await
+                && super::super::subagent_card::has_output_starter(
+                    &ctx.http,
+                    data.shared.pg_pool.as_ref(),
+                    bot,
+                    parent,
+                    channel_id,
+                ).await
             {
                 return Ok(());
             }

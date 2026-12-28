@@ -25,6 +25,11 @@ notes: |
   Send A and B while the gateway is down. Restart the gateway, then repeat
   with delayed worker discovery. Verify one delivery per message on the
   worker, A before B, without starting a writer on the gateway.
+  With the gateway up, send A, check the waiting notice, close the original
+  window and send B. Expect one reply each in order. Repeat with the worker
+  offline and check the reason before reconnecting. Delete a waiting thread
+  and move the parent again. After restart, retry failed refusal notices
+  except for Discord Unknown Channel (404, 10003).
   A and B require a connected session. For the separate manual check of a
   released thread (#11414), send two messages after disconnecting the session.
   Each must get one notice directing the author to the channel or a new bound
