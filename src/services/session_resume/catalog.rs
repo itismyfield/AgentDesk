@@ -111,7 +111,7 @@ pub fn predicted_launch(
     match others.is_empty() {
         true => Ok(None),
         false => crate::services::org_schema::predicted_launch_home(
-            crate::services::provider::ProviderKind::Claude,
+            crate::domain::provider::ProviderKind::Claude,
             channel_id,
             tmux_name,
         ),
@@ -160,7 +160,7 @@ pub struct ResumeChoice {
 }
 
 pub async fn provider_choices(
-    provider: crate::services::provider::ProviderKind,
+    provider: crate::domain::provider::ProviderKind,
     channel: u64,
     cwd: String,
     current: Option<String>,
@@ -199,7 +199,7 @@ pub async fn provider_choices(
         }
         Ok(SessionFile::Rollouts) => tokio::task::spawn_blocking(move || {
             let homes = crate::services::org_schema::launch_homes(
-                crate::services::provider::ProviderKind::Codex,
+                crate::domain::provider::ProviderKind::Codex,
                 Some(channel),
                 "",
             )

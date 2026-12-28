@@ -24,8 +24,8 @@ use crate::config::session_hosts::{
     ForcedSessionHosts, boot::core_endpoint, force_config_for_test,
 };
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedLocation};
+use crate::domain::provider::ProviderKind;
 use crate::domain::provider::naming::build_hosted_session_name;
-use crate::services::provider::ProviderKind;
 use crate::test_support::wait::{WAIT_CAP, join_within};
 
 const TICK: Duration = Duration::from_millis(5);
@@ -1020,7 +1020,7 @@ pub mod session_fixture_tests {
         }
         pub fn thread_installer(&self) -> impl Fn() + Send + Sync + 'static {
             self.core.thread_installer(
-                (NODE, "1", &crate::services::provider::ProviderKind::Claude),
+                (NODE, "1", &crate::domain::provider::ProviderKind::Claude),
                 &[],
             )
         }

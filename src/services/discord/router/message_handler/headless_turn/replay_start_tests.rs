@@ -3,7 +3,7 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::admin_host_guard::tests::{api_child, intake_replay_rt};
 use crate::services::discord::health;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-use crate::services::provider::ProviderRuntimeExt;
+use crate::services::provider::runtime::ProviderRuntimeExt;
 use std::os::unix::fs::PermissionsExt;
 
 fn child(name: &str) -> bool {

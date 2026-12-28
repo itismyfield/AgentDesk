@@ -1,8 +1,8 @@
 use super::*;
 use super::{SelfFenceReason, create_gateway_self_fence_restart_request};
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
 use crate::services::cluster::readiness::ScopedExecutionProbe;
-use crate::services::provider::ProviderKind;
 use serde_json::json;
 
 fn observability_capture() -> (tracing::subscriber::DefaultGuard, std::fs::File) {

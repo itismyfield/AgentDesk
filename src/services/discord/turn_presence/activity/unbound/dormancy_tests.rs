@@ -1,4 +1,5 @@
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::turn_presence::activity::unbound::dormancy_hook_test_support::{
     Site, Trace,
@@ -8,7 +9,6 @@ use crate::services::discord::turn_presence::{
     activity::{self, external_turn_hold},
     supervisor,
 };
-use crate::services::provider::ProviderKind;
 
 #[tokio::test(flavor = "current_thread")]
 async fn u_active_entrypoints_collect_real_unbound_evidence_pg() {

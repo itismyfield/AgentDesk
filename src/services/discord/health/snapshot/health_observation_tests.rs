@@ -7,12 +7,12 @@ use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
 
 use super::pg_tests::runtime as main_runtime;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::health::{
     HealthRegistry, build_health_snapshot, build_public_health_snapshot,
 };
 use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
 use crate::services::discord::{self, SharedData};
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, Frame, FrameHash, SettlementEvent, Ticket,

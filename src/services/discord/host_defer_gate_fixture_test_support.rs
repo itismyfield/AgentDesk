@@ -4,10 +4,10 @@ use crate::domain::ids::ChannelId;
 use sqlx::PgPool;
 
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, pending, wire};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::host_key_derivation::test_support::seed_row;
 use crate::services::discord::host_teardown_gate::test_support::{Stored, seed};
 use crate::services::discord::{DiscordSession, SharedData};
-use crate::services::provider::ProviderKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Case {

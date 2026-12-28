@@ -170,7 +170,7 @@ pub fn fingerprint(path: &std::path::Path) -> Option<(Vec<u8>, std::time::System
 
 pub async fn v2_attempted_front(
     shared: &SharedData,
-    provider: &crate::services::provider::ProviderKind,
+    provider: &crate::domain::provider::ProviderKind,
     channel: ChannelId,
     waiting: bool,
 ) {

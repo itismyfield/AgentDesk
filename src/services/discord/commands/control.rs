@@ -2,7 +2,7 @@ use crate::services::discord::id_bridge;
 use poise::serenity_prelude as serenity;
 use std::sync::Arc;
 
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::session_host::surface_policy::uses_relay;
 
 #[cfg(all(test, unix))]

@@ -3,7 +3,7 @@ pub mod busy;
 #[cfg(unix)]
 pub use busy::{BusyOperation, BusyOutcome};
 
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputRefusal {

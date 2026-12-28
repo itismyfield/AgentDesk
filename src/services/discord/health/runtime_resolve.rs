@@ -4,9 +4,9 @@ use crate::domain::ids::ChannelId;
 use poise::serenity_prelude as serenity;
 
 use super::HealthRegistry;
+use crate::domain::provider::ProviderKind;
 use crate::services::cluster::intake_worker::IntakeWorkerRuntime;
 use crate::services::discord::SharedData;
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::MailboxUnreachable;
 
 pub(super) async fn live_parent_id(
@@ -353,8 +353,8 @@ mod direct_channel_candidate_tests {
 #[cfg(test)]
 pub(crate) mod owner_runtime_for_tests {
     use super::super::HealthRegistry;
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord::{SharedData, make_shared_data_for_tests};
-    use crate::services::provider::ProviderKind;
     use std::sync::Arc;
 
     pub(crate) async fn registered(provider: &str) -> (Arc<HealthRegistry>, Arc<SharedData>) {

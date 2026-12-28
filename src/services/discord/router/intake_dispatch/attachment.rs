@@ -17,7 +17,7 @@ pub(crate) fn resolve_attachment_admission(admission: IntakeAdmission) -> Attach
 
 pub(in crate::services::discord) async fn prepare_catch_up_uploads(
     shared: &crate::services::discord::SharedData,
-    provider: &crate::services::provider::ProviderKind,
+    provider: &crate::domain::provider::ProviderKind,
     message: &serenity::Message,
 ) -> Result<crate::services::cluster::attachment_transfer::uploads::PendingUploads, String> {
     use super::message_handler::{describe_attachments, prepare_portable_attachments};

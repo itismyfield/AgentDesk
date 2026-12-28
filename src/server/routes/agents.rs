@@ -12,6 +12,7 @@ use super::respond::{POOL_UNAVAILABLE, fail, ok, require_db_pool};
 use super::{AppState, agents_turn_target::start_metadata};
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
+use crate::domain::provider::ProviderKind;
 use crate::error::{AppError, AppResult};
 use crate::services::agents::input_result::metadata_origin_id;
 use crate::services::agents::query::{
@@ -29,7 +30,6 @@ use crate::services::discord::health::turn_busy;
 use crate::services::observability::session_inventory::{
     derive_visual_status, load_child_inventory_by_parent_key_pg,
 };
-use crate::services::provider::ProviderKind;
 use crate::utils::api::bad_request;
 
 #[derive(Debug, Deserialize)]
@@ -317,7 +317,7 @@ pub async fn start_agent_turn(
 
     let provider_override = body.provider.as_deref().map(str::trim);
     if let Some(raw) = provider_override
-        && crate::services::provider::ProviderKind::from_str(raw).is_none()
+        && crate::domain::provider::ProviderKind::from_str(raw).is_none()
     {
         return fail(
             StatusCode::BAD_REQUEST,

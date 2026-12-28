@@ -555,7 +555,7 @@ fn contended_quota_cache_still_renders_without_waiting_for_its_writer() {
 
 #[test]
 fn recorded_profile_and_collected_quota_reach_the_o_summary_boundary() {
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
     use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider};
     use crate::services::tui_o::writer::pieces::{Derived, SummaryInputs, UnitDeriver};
     let channel = 7_271_001;

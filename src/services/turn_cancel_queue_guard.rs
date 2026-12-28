@@ -72,7 +72,7 @@ impl CancelQueueLoss {
 }
 
 pub(crate) fn ownerless_empty(
-    provider: &crate::services::provider::ProviderKind,
+    provider: &crate::domain::provider::ProviderKind,
     channel: ChannelId,
 ) -> bool {
     use crate::services::turn_orchestrator::pending_queue_file_path;
@@ -363,7 +363,7 @@ fn report(target: &TurnLifecycleTarget, outcome: &CancelQueueLoss, reason: &'sta
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
     use crate::services::turn_orchestrator::{PendingQueueItem, QueuePersistenceContext, v2_queue};
 
     fn target(channel: ChannelId) -> TurnLifecycleTarget {

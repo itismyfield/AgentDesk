@@ -6,9 +6,9 @@ use super::discord_mock::USER_ID;
 use super::stop_command_catch_up_e2e::{queued_ids, recent_snowflake_base};
 use super::{RelayE2eHarness, wait_until};
 use crate::config::test_env_lock::acquire_shared_test_env_lock;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::queue_dispatch::kickoff::install_owner_race_pause;
 use crate::services::discord::{self as discord, mailbox_snapshot};
-use crate::services::provider::ProviderKind;
 
 const WAIT: Duration = Duration::from_secs(15);
 const Q: &str = "i6016 preserved queued question [cancel-reclaim-q]";

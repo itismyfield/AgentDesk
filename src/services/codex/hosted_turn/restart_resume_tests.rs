@@ -522,11 +522,12 @@ mod greeting {
             RecentContextBoundary, RecentContextBoundaryKind, record_recent_context_boundary,
         };
         use crate::domain::ids::ChannelId;
+        use crate::domain::provider::ProviderKind;
         use crate::services::discord::prompt_builder::{
             DispatchProfile, PromptProfiles, build_system_prompt_with_manifest,
             load_channel_recent_context,
         };
-        use crate::services::provider::{CancelToken, ProviderKind, session_prompt};
+        use crate::services::provider::{CancelToken, session_prompt};
         use dedupe::binding_context;
         use std::io::Write;
         use std::sync::Arc;

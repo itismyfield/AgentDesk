@@ -3,11 +3,11 @@ use crate::db::dispatched_sessions::hosted_execution::test_support::{
     future_schema, owner, record, wire,
 };
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::host_defer_gate::tests::{Nameless, map_channel, postgres};
 use crate::services::discord::host_key_derivation::test_support::seed_row;
 use crate::services::discord::host_teardown_fixture_test_host::{shared_on, with_second_bot};
 use crate::services::discord::host_teardown_gate::test_support::channel_key;
-use crate::services::provider::ProviderKind;
 
 #[tokio::test]
 async fn the_promote_gate_reads_the_channel_row_under_another_name_pg() {

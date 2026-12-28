@@ -497,13 +497,14 @@ async fn an_open_limit_follows_the_current_owner_and_channel_pg() {
 #[tokio::test]
 async fn project_limit_waits_for_its_own_turn_pg() {
     use crate::domain::ids::{ChannelId, MessageId, UserId};
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord::queue_io::input_owner::{
         admission::{Admission as OwnerAdmission, admit_with_context},
         drive::grant_stalled_for_tests,
         start::original,
     };
     use crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests;
-    use crate::services::provider::{CancelToken, ProviderKind};
+    use crate::services::provider::CancelToken;
     use crate::services::routines::discord_port::RoutineTurnStartRequest;
     use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
 
@@ -2176,7 +2177,7 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     let mailbox = shared.mailbox(channel);
     let persistence = adk_discord::services::discord::queue_dispatch::persistence_context(
         &shared,
-        &crate::services::provider::ProviderKind::Claude,
+        &crate::domain::provider::ProviderKind::Claude,
         channel,
     );
     let enqueue = async |id| {

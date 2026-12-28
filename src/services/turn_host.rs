@@ -5,13 +5,13 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedLookupKey, HostedObservation, HostedOwner, HostedRecord,
     HostedState, load_hosted_execution_pg,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::agy_acp::plan::RecordedStdio;
 use crate::services::codex::fresh_start::writer_refusal;
 use crate::services::codex_tui::canary::CANARY_TMUX;
 use crate::services::hosted_admission::{self, StopCause};
 use crate::services::hosted_launch::{HostedLaunchEndpoint, o_bootstrap_base, o_writer_ready};
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::host_decision::HoldReason;
 use crate::services::session_host::registry;
 use crate::services::session_host::surface_policy::{self, mode};

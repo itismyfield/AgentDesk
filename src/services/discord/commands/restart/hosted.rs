@@ -30,7 +30,7 @@ use crate::services::discord::queue_io::input_owner::restart_seed::{
 use crate::services::discord::queue_io::waiting_inputs::list_waiting_inputs;
 use crate::services::discord::turn_finalizer::active_supply::{interrupts_response, restart_ended};
 use crate::services::hosted_launch::clear_epoch::{self, Epoch};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::session_host::terminal_switch::Switch;
 use crate::services::session_host::thread_host::order;
 use crate::services::turn_orchestrator::restart_operation::Operation;
