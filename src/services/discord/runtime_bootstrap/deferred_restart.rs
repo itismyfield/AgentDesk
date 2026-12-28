@@ -1,8 +1,8 @@
 use super::*;
 
-use super::gateway_lease_recovery::{
-    TerminalProof, publish_restart_terminal, restart_file_nonce, restart_request_artifact_path,
-    terminal_proof,
+use super::gateway_lease_recovery::{publish_restart_terminal, restart_file_nonce};
+use crate::services::discord::restart_terminal_proof::{
+    TerminalProof, persisted_proof, request_artifact_path,
 };
 
 pub(super) struct DeferredRestartPermit;
@@ -38,7 +38,7 @@ impl DeferredRestartCancellationGuard {
 }
 
 pub(super) fn restart_commit_is_proven(root: &std::path::Path, nonce: &str) -> bool {
-    committed_nonce().is_some() || terminal_proof(root, nonce) == TerminalProof::Proven
+    committed_nonce().is_some() || persisted_proof(root, nonce) == TerminalProof::Proven
 }
 
 impl Drop for DeferredRestartCancellationGuard {
@@ -107,12 +107,11 @@ pub(super) fn commit_deferred_restart_sentinel(
     {
         return Ok(false);
     }
-    let identity =
-        restart_request_artifact_path(root, "restart_persisted", nonce).ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, "restart-nonce-unsafe")
-        })?;
+    let identity = request_artifact_path(root, "restart_persisted", nonce).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "restart-nonce-unsafe")
+    })?;
     if identity.try_exists()? {
-        return Ok(terminal_proof(root, nonce) == TerminalProof::Proven);
+        return Ok(persisted_proof(root, nonce) == TerminalProof::Proven);
     }
     let handoff = super::super::restart_report::prepare_handoff(&request, nonce)
         .map_err(std::io::Error::other)?;
@@ -130,7 +129,7 @@ pub(super) fn identity_safe_dispose_restart_marker(root: &std::path::Path, nonce
     if std::fs::rename(root.join("restart_pending"), root.join(&disposed)).is_ok() {
         restore_foreign_disposed_marker(root, &disposed, nonce);
     }
-    if let Some(identity) = restart_request_artifact_path(root, "restart_pending", nonce) {
+    if let Some(identity) = request_artifact_path(root, "restart_pending", nonce) {
         let _ = std::fs::remove_file(identity);
     }
 }

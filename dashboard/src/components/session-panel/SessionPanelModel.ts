@@ -1,5 +1,3 @@
-import { z } from "zod";
-import { request } from "../../api/httpClient";
 import type { Agent, DispatchedSession } from "../../types";
 import type { PersonaState } from "../AgentPersona";
 import { parseChannelNameFromSessionKey } from "../agent-manager/discord-routing";
@@ -11,16 +9,6 @@ export { cleanupStaleIdleSession, reconcileStaleSessionTurn };
 
 export const STALE_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 export const LIVE_SESSION_STATUSES = new Set(["turn_active", "working", "awaiting_bg", "awaiting_user", "idle"]);
-
-const sessionOutputSchema = z.object({
-  recent_output: z.string(), backend: z.string(), available: z.boolean(),
-  unavailable_reason: z.string().nullish(), output_format: z.string(), captured_at_ms: z.number(),
-});
-
-export type SessionOutputSnapshot = z.infer<typeof sessionOutputSchema>;
-
-export const fetchSessionOutput = (id: number | string, lines = 80, signal?: AbortSignal) =>
-  request(`/api/sessions/${encodeURIComponent(id)}/output?lines=${lines}`, { signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0 }, sessionOutputSchema);
 
 export function normalizeTimestamp(value: unknown): number | null {
   if (value == null) return null;

@@ -83,7 +83,6 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
             ("GET", "/health/detail"),
             ("GET", "/dispatched-sessions"),
             ("POST", "/dispatched-sessions/webhook"),
-            ("GET", "/sessions/example/output"),
             ("POST", "/sessions/example/force-kill"),
             ("POST", "/turns/123/cancel"),
             ("GET", "/channels/123/watcher-state"),

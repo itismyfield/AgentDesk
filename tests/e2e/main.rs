@@ -41,6 +41,7 @@ mod scenario {
     use std::fs;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::os::unix::net::UnixStream;
+    use std::os::unix::process::CommandExt;
     use std::{
         path::PathBuf,
         process::{Child, Command, Stdio},
@@ -88,7 +89,7 @@ mod scenario {
         health_url: String,
         attachment_proxy: Option<(Process, String, String)>,
         server: Option<Process>,
-        hc: Option<Process>,
+        hc: Option<Child>,
         transport: tokio::task::JoinHandle<()>,
     }
 
@@ -118,7 +119,15 @@ mod scenario {
                 let _ = fs::write(self.evidence.join("hc-terminals.json"), screen);
             }
             self.server.take();
-            self.hc.take();
+            if let Some(mut owner) = self.hc.take() {
+                let status = owner.wait();
+                if !std::thread::panicking() {
+                    assert!(
+                        status.as_ref().is_ok_and(|s| s.success()),
+                        "hc owner {status:?}"
+                    );
+                }
+            }
             self.transport.abort();
             eprintln!(
                 "{} elapsed {:?}",
@@ -380,8 +389,15 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 hc: None,
                 transport,
             };
-            let mut cmd = test.command(test.root.path().join("bin/hc"), "hc");
-            test.hc = Some(Process(cmd.arg("serve").spawn().unwrap()));
+            let mut cmd = test.command("/usr/bin/python3".into(), "hc");
+            test.hc = Some(
+                cmd.args(["-I", "-c", include_str!("hc_owner.py")])
+                    .arg(test.root.path().join("bin/hc"))
+                    .process_group(0)
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            );
             test.until("hc socket", || {
                 UnixStream::connect(test.root.path().join("run/hc.sock")).is_ok()
             })
@@ -883,7 +899,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             );
             assert_eq!(prior[last]["session_id"], prior[last - 1]["session_id"]);
             let idle = "중지할 활성 턴이 없어요.";
-            let refused = "호스트를 확인하지 못해 중지하지 않았어요.";
+            let refused = "지금 멈출 턴을 찾지 못했어요.";
             t.expect_idle_queue_hold(false).await;
             t.send("!stop");
             t.until("idle stop reply", || t.count(idle) + t.count(refused) > 0)
@@ -922,6 +938,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 ),
                 (1, 0, 1, 0)
             );
+            assert_eq!(t.count("턴은 계속 진행돼요."), 0);
             let fresh = t.send("fresh8118");
             t.visible("fresh-ok8118").await;
             t.completed(&fresh).await;
@@ -986,7 +1003,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
 
         pub(crate) async fn agy_clear_held_journal(restart: bool) {
             use crate::discord_mock::NoteAnswer;
-            use adk_runtime::services::tui_o::writer::agy_delivery::unfinished_all;
+            use adk_discord::services::discord::agy_delivery::unfinished_all;
 
             const CARD: &str = "undelivered-card9802";
             let mut t = Self::start_for(

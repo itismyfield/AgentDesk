@@ -4,6 +4,7 @@ use sqlx::PgPool;
 use super::serialization::{
     AgentSkillView, AgentTimelineDetail, AgentTimelineEvent, DispatchedSessionView,
 };
+use crate::db::agents::CHANNEL_AGENTS_SQL;
 use crate::services::session_activity::SessionActivityResolver;
 use adk_runtime::services::analytics::routing_audit;
 
@@ -69,7 +70,7 @@ pub async fn find_diag_session_pg(
         return Ok(None);
     }
 
-    sqlx::query_as(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT COALESCE(s.session_key, '') AS session_key,
                 s.agent_id,
                 a.name AS agent_name,
@@ -83,16 +84,15 @@ pub async fn find_diag_session_pg(
                 s.cwd
            FROM sessions s
            LEFT JOIN agents a ON a.id = s.agent_id
+           LEFT JOIN {CHANNEL_AGENTS_SQL} ON channel_agents.id = s.agent_id
           WHERE s.agent_id = $1
              OR s.thread_channel_id::TEXT = $1
-             OR a.discord_channel_id = $1
-             OR a.discord_channel_alt = $1
-             OR a.discord_channel_cc = $1
-             OR a.discord_channel_cdx = $1
+             OR channel_agents.id IS NOT NULL
           ORDER BY CASE
                        WHEN s.thread_channel_id::TEXT = $1 THEN 0
                        WHEN s.provider = 'claude' AND a.discord_channel_cc = $1 THEN 1
                        WHEN s.provider = 'codex' AND a.discord_channel_cdx = $1 THEN 1
+                       WHEN s.provider = channel_agents.mapped_provider THEN 1
                        WHEN a.discord_channel_id = $1 OR a.discord_channel_alt = $1 THEN 2
                        WHEN a.discord_channel_cc = $1 OR a.discord_channel_cdx = $1 THEN 3
                        ELSE 4
@@ -106,7 +106,7 @@ pub async fn find_diag_session_pg(
                    s.created_at DESC NULLS LAST,
                    s.id DESC
           LIMIT 1",
-    )
+    )))
     .bind(identifier)
     .fetch_optional(pool)
     .await

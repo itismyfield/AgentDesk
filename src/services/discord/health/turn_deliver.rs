@@ -28,6 +28,7 @@ use super::runtime_resolve::resolve_direct_channel_shared;
 use crate::domain::human_input::{ExternalHold, HumanInputDelivery, HumanInputError};
 use crate::domain::provider::ProviderKind;
 pub use crate::services::discord::queue_io::human_input::HumanInputRequest;
+use crate::services::discord::turn_presence::activity::external_turn_hold;
 use crate::services::discord::{SharedData, mailbox_ops::soft_input, router};
 use crate::services::imsg_reply::agy_input::{self, ADMITTED_DELIVERY};
 use crate::services::imsg_reply::{self, ReplyObligation, episode};
@@ -124,22 +125,6 @@ enum MailboxHolder {
     BackgroundTurn,
 }
 
-pub(in crate::services::discord) async fn external_turn_hold(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) -> Option<ExternalHold> {
-    use crate::services::discord::turn_presence::activity::{Activity, activity_now};
-    if !crate::services::tui_o::turn_mode::transcript_turns(channel_id.get()) {
-        return None;
-    }
-    match activity_now(shared, provider, channel_id).await.activity {
-        Activity::Idle => None,
-        Activity::Busy => Some(ExternalHold::Busy),
-        Activity::Unknown => Some(ExternalHold::Unknown),
-    }
-}
-
 trait DeliveryPorts: Send + Sync {
     fn external_hold(&self) -> BoxFuture<'_, Option<ExternalHold>>;
     fn try_start(&self) -> BoxFuture<'_, StartAttempt>;
@@ -202,7 +187,7 @@ struct LivePorts {
 fn agy_turn_recorded(provider: &ProviderKind, channel: u64) -> bool {
     *provider == ProviderKind::Antigravity
         && (crate::services::agy_acp::recorded_steering::active(channel).is_some()
-            || crate::services::tui_o::writer::agy_delivery::custody_open(channel))
+            || crate::services::discord::agy_delivery::custody_open(channel))
 }
 
 #[cfg(not(unix))]

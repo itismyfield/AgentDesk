@@ -47,7 +47,6 @@ mod idle_queue_backlog_tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn race_loss_requeue_does_not_rekick_until_holding_turn_completes_4078() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = shared_with_wake();
         let provider = ProviderKind::Claude;
         let channel = ChannelId::new(4_078_200);
@@ -122,7 +121,6 @@ mod idle_queue_backlog_tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn race_loss_requeue_idle_recheck_kicks_after_missed_completion_4078() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = shared_with_wake();
         let provider = ProviderKind::Claude;
         let channel = ChannelId::new(4_078_300);

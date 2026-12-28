@@ -125,7 +125,12 @@ fn local_agy_conversation_ids(
     group_gone: GroupGone,
     busy: &mut std::collections::HashSet<u64>,
 ) -> std::io::Result<std::collections::HashSet<Uuid>> {
-    adk_runtime::services::agy_acp::retention::protected_conversation_ids(busy, root, group_gone)
+    adk_runtime::services::agy_acp::retention::protected_conversation_ids(
+        busy,
+        root,
+        group_gone,
+        crate::services::discord::agy_delivery::Plan::delivered,
+    )
 }
 
 fn local_path_protection(
@@ -557,7 +562,7 @@ mod tests {
             .unwrap();
         }
         for (status, turn_start_nonce) in [("turn_active", Some("last-turn")), ("idle", None)] {
-            crate::db::dispatched_sessions::upsert_hook_session_pg(
+            crate::db::dispatched_session_canonical_identity::upsert_hook_session_with_identity_pg(
                 &pool,
                 crate::db::dispatched_sessions::HookSessionUpsert {
                     session_key: "retention-stale",
@@ -576,6 +581,7 @@ mod tests {
                     turn_start_nonce,
                     dispatched_origin: false,
                 },
+                None,
             )
             .await
             .unwrap();

@@ -75,7 +75,7 @@ fn protected(token: Option<&str>) -> (Router, tempfile::TempDir) {
         .iter()
         .map(|(p, _)| *p)
         .chain(OTHER_INTERNAL)
-        .chain(["/api/sessions/example/output"])
+        .chain(["/api/sessions/example/force-kill"])
     {
         api = api.route(path.strip_prefix("/api").unwrap(), any(principal));
     }
@@ -148,7 +148,7 @@ async fn socket_peer_and_route_matrix_preserves_control_boundaries() {
         }
         assert_strength(
             &app,
-            request("/api/sessions/example/output", Method::GET, peer),
+            request("/api/sessions/example/force-kill", Method::GET, peer),
             Some("None"),
         )
         .await;
@@ -186,7 +186,7 @@ async fn receiver_token_and_bearer_precedence_remains_explicit() {
         assert_strength(
             &app,
             request(
-                "/api/sessions/example/output",
+                "/api/sessions/example/force-kill",
                 Method::GET,
                 Some("100.64.0.7:1"),
             ),

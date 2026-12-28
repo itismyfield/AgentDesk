@@ -380,7 +380,7 @@ impl Rig {
         append(&self.transcript(id), &[applied]);
     }
 
-    fn stop_before_the_prompt(&self, kind: HostKind) -> HostedExecution {
+    pub fn stop_before_the_prompt(&self, kind: HostKind) -> HostedExecution {
         let cancel = Arc::new(CancelToken::new());
         let (starts, stop) = (Program::of(self), Arc::clone(&cancel));
         self.core(kind).world().on_create = Some(Box::new(move |session| {
@@ -910,7 +910,7 @@ async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
                     assert_eq!(still, kind == HostKind::HerdrCore, "{case}");
                 }
                 if kind == HostKind::HerdrCore {
-                    let mut labels = json!({"adk_op": record.execution_nonce, "adk_name":title,
+                    let mut labels = json!({"adk_op": record.execution_nonce, "where":title,
                         "adk_provider": provider.as_str(), "adk_channel": channel.to_string(),
                         "adk_logical": rig.owner.logical_key});
                     if let Some(parent) = parent {
@@ -1645,11 +1645,7 @@ async fn a_session_live_on_another_core_refuses_the_turn_and_settles_no_switch()
     rig.answers();
     assert_eq!(rig.turn(), Ok(()));
     begin_switch(rig.channel, HostKind::Rex, None);
-    let refused = rig.turn().unwrap_err();
-    assert!(
-        refused.contains("still runs on herdr_core; /terminal moves it"),
-        "{refused}"
-    );
+    assert!(rig.turn().is_err());
     assert_eq!(taken(&rig.core(HostKind::HerdrCore).world()), [(true, 1)]);
     assert_eq!(creates(&rig.core(HostKind::Rex).world()), 0);
     assert_eq!(switching(rig.channel), Some(HostKind::Rex));

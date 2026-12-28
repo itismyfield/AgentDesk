@@ -4,9 +4,9 @@ use crate::services::session_host::{
 };
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::writer::{
-    actor::native_input::{EvidencePort, NativePort, ReceiptReply, Snapshot, Terminal},
+    actor::native_input::{NativePort, ReceiptReply},
     input_facts::native::{
-        Barrier, Evidence, Projection, Registration, registrations_fingerprint,
+        Projection, Registration, registrations_fingerprint,
         terminal::{RawWitness, Tail},
     },
     input_notices::NoticeOrigin,
@@ -16,115 +16,7 @@ use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
 use std::fs::{self, File};
 use std::future::Future;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
-use std::pin::Pin;
-use std::sync::Mutex;
-
-async fn stored_interrupt_barrier_replays(boot: bool) {
-    use super::native_redesign_red::r3_boot;
-    let mark = "[Request interrupted by user]";
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
-    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let mut shared = r3_boot(&root, &authority, &pool, 1);
-    let mut run = b2b_context(81480481, 81480482);
-    run.session_key = Some("fixture-host:interrupt".into());
-    let (f, id, mut owner) = effect_fixture_with_context(
-        &shared,
-        &root.join("runtime/interrupt.json"),
-        run.channel_id,
-        run.user_msg_id,
-        true,
-        effect_target(&root),
-        Some(run.stored()),
-    )
-    .await;
-    let rows = [
-        serde_json::json!({"type":"user","uuid":"own","sessionId":"native","message":{"content":"한국어 원본 입력"}}),
-        serde_json::json!({"type":"user","uuid":"stop","sessionId":"native","message":{"content":[{"type":"text","text":mark}]}}),
-    ].map(|row| format!("{row}\n"));
-    std::fs::write(&f.ticket.source.as_ref().unwrap().transcript, rows.concat()).unwrap();
-    b2b_active(&f, &shared).await;
-    use crate::services::discord::admin_host_guard::tests as api;
-    run.turn_nonce = Some(f.ticket.owning_episode.as_ref().unwrap().turn_nonce.clone());
-    let key = api::start_writer_session(&shared, &run).await;
-    let (own, end) = (rows[0].len() as u64, rows.concat().len() as u64);
-    exact_member(&owner, &id, &f, own, end).await;
-    let hashes = crate::services::tui_input::human_frame::history::v2::native::frame_hashes(mark);
-    let stamp =
-        registrations_fingerprint(&owner.lock().await.native_evidence_registrations()).unwrap();
-    let observed: Barrier = serde_json::from_value(serde_json::json!({
-        "namespace":id.namespace,"ticket":f.ticket,"membership_range":[0,own],
-        "membership_row":"own","foreign_range":[own,end],"foreign_row":"stop",
-        "foreign_hashes":hashes,"through":end,"registrations_fingerprint":stamp
-    }))
-    .unwrap();
-    let typed = settlement::Barrier::foreign(observed).unwrap();
-    owner
-        .lock()
-        .await
-        .commit_observed_barrier(&id, &f.ticket, typed.clone())
-        .await
-        .unwrap();
-    if boot {
-        drop(owner);
-        drop(shared);
-        shared = r3_boot(&root, &authority, &pool, 2);
-        owner = effect_owner(&shared, f.ticket.channel_id).await;
-    }
-    assert_eq!(
-        owner
-            .lock()
-            .await
-            .settlement()
-            .attempt(&id)
-            .unwrap()
-            .phase
-            .barrier(),
-        Some(&typed)
-    );
-    let mut capture = SupplyCapture::new(&f, &root.join("terminal-store"), true);
-    let (bad, bad_calls) = recording_port(&f, &shared, &capture, None, true);
-    capture.sources.offer_native(&bad).await;
-    assert!(bad_calls.lock().unwrap().offers[0].is_err());
-    assert_eq!(
-        owner
-            .lock()
-            .await
-            .settlement()
-            .attempt(&id)
-            .unwrap()
-            .phase
-            .barrier(),
-        Some(&typed),
-    );
-    let mut retry = SupplyCapture::new(&f, &root.join("terminal-reobserve"), true);
-    let (port, calls) = recording_port(&f, &shared, &retry, None, false);
-    retry.sources.offer_native(&port).await;
-    assert_eq!(calls.lock().unwrap().offers, [Ok(true)]);
-    assert_eq!(
-        serde_json::to_value(&calls.lock().unwrap().proofs[0]).unwrap()["supersedes"]["interrupt_row"],
-        "stop",
-    );
-    assert_retired(&owner, &id, settlement::Disposition::Cancelled).await;
-    api::assert_writer_idle(&pool, &key).await;
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn native_8148_terminal_stored_interrupt_barrier_replays_live_and_after_boot_pg() {
-    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
-        module_path!(),
-        "::native_8148_terminal_stored_interrupt_barrier_replays_live_and_after_boot_pg"
-    )) {
-        return;
-    }
-    stored_interrupt_barrier_replays(false).await;
-    stored_interrupt_barrier_replays(true).await;
-}
+use std::path::Path;
 
 #[tokio::test]
 async fn native_9054_foreign_prompt_cancels_unanswered_input_live_and_after_boot_pg() {
@@ -149,7 +41,6 @@ async fn foreign_prompt_cancels_unanswered_input(
     foreign_content: serde_json::Value,
     before_reply: Option<serde_json::Value>,
 ) {
-    use super::native_redesign_red::{r3_boot, stop_shared};
     use serde_json::json;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
@@ -221,7 +112,6 @@ async fn foreign_prompt_cancels_unanswered_input(
 
 #[tokio::test]
 async fn native_8148_terminal_raw_eof_waits_for_the_execution_end_pg() {
-    use super::native_redesign_red::r3_boot;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
@@ -268,26 +158,11 @@ async fn native_8148_terminal_raw_eof_waits_for_the_execution_end_pg() {
     db.drop().await;
 }
 
-const NONCE: &str = "incarnation-1";
 const CASES: [&str; 5] = ["append", "rewrite", "rename", "digest", "stamp"];
 const OWN_ROW: &str =
     r#"{"type":"user","uuid":"own","sessionId":"native","message":{"content":"한국어 원본 입력"}}"#;
 const RAW_TAIL: &str =
     r#"{"type":"system","subtype":"turn_duration","sessionId":"native","probe":"A"}"#;
-
-pub(super) async fn bound_session_name(
-    shared: &SharedData,
-    channel: u64,
-    target: &serde_json::Value,
-) {
-    use crate::db::dispatched_sessions::hosted_execution::test_support;
-
-    if let Some(pool) = shared.pg_pool.as_ref() {
-        let provider = shared.provider.as_str();
-        test_support::insert_hosted_target(pool, provider, &shared.token_hash, channel, target)
-            .await;
-    }
-}
 
 pub(super) async fn ended_fixture(
     pool: &sqlx::PgPool,
@@ -298,51 +173,6 @@ pub(super) async fn ended_fixture(
 ) {
     let _ = running_fixture(pool, shared, rig, channel, nonce, None).await;
     rig.end();
-}
-
-pub(super) async fn running_fixture(
-    pool: &sqlx::PgPool,
-    shared: &SharedData,
-    rig: &SessionFixture,
-    channel: u64,
-    nonce: &str,
-    core: Option<&FakeCore>,
-) -> (
-    serde_json::Value,
-    Option<crate::config::session_hosts::ForcedSessionHosts>,
-) {
-    use crate::db::dispatched_sessions::hosted_execution::{
-        HostedLocation, HostedState, test_support,
-    };
-    use crate::services::session_host::session_fixture_tests::{KEY, NODE, PANE, SESSION};
-
-    let channel = channel.to_string();
-    let mut owner = test_support::owner(&channel);
-    owner.discord_token_hash.clone_from(&shared.token_hash);
-    owner.logical_key = "fixture-pane".into();
-    owner.owner_node = NODE.into();
-    owner.provider = shared.provider.as_str().into();
-    let mut hosted = test_support::record(&owner, nonce, HostedState::Bound);
-    hosted.location = Some(HostedLocation {
-        host: "herdr_core".into(),
-        execution_node: NODE.into(),
-        endpoint_config_key: KEY.into(),
-        socket_addr: rig.socket().display().to_string(),
-        named_session: SESSION.into(),
-        pane_id: PANE.into(),
-    });
-    let mut expected = rig.expected(nonce);
-    expected.binding_provider.clone_from(&owner.provider);
-    hosted.expected = Some(expected);
-    let hosts = core.map(|core| core.take_over(&mut hosted, &[]));
-    test_support::insert_session(pool, &hosted).await;
-    rig.core.world().sessions[0].live = true;
-    let at = hosted.location.unwrap();
-    let target = serde_json::json!({
-        "host": at.host, "owner": owner.logical_key,
-        "root": at.socket_addr, "execution_nonce": nonce,
-    });
-    (target, hosts)
 }
 
 struct RawCapture {
@@ -592,7 +422,6 @@ async fn check_file_change(
 
 #[tokio::test]
 async fn native_8148_terminal_raw_eof_rejects_changed_file_and_reobserves_pg() {
-    use super::native_redesign_red::r3_boot;
     use crate::db::test_postgres_db::TestPostgresDb;
 
     let runtime = crate::config::TestRuntimeRootGuard::new();
@@ -686,74 +515,7 @@ pub(super) async fn hosted_row(
     }
 }
 
-pub(super) fn serve_writer(
-    channel: u64,
-    shared: &Arc<SharedData>,
-    provider: ShadowProvider,
-    writer: SupplyWriter,
-    bindings: Arc<SupplyBindings>,
-) -> impl AsyncFnOnce() + use<> {
-    use crate::services::tui_o::{
-        turn_mode::TestConfirmation,
-        writer::{
-            WriterConfig,
-            actor::{Owing, native_input::spawn_native},
-            host::{OwedView, process_readiness},
-        },
-    };
-    use tokio::sync::watch;
-    let turns = TestConfirmation::new(channel);
-    let readiness = process_readiness();
-    let claim = readiness.claim_for_test(channel);
-    let owing = Owing::default();
-    readiness.track_owed_for_test(
-        channel,
-        OwedView {
-            published: owing.published.subscribe(),
-            demand: owing.demand.clone(),
-        },
-    );
-    let (stop, stopped) = watch::channel(false);
-    let port = crate::services::discord::turn_finalizer::active_supply::port(
-        channel,
-        shared.clone(),
-        bindings.clone(),
-    );
-    let actor = spawn_native(
-        &WriterConfig {
-            enabled: true,
-            ..Default::default()
-        },
-        None,
-        writer,
-        provider,
-        bindings,
-        (
-            stopped,
-            watch::channel(false).0,
-            watch::channel(None).0,
-            owing,
-        ),
-        Some(port),
-    )
-    .unwrap();
-    async move || {
-        stop.send_replace(true);
-        actor.await.unwrap();
-        drop((claim, turns));
-    }
-}
-
-async fn exit_notices(pool: &sqlx::PgPool, channel: u64) -> Vec<String> {
-    sqlx::query_scalar("SELECT content FROM message_outbox WHERE target=$1 ORDER BY id")
-        .bind(format!("channel:{channel}"))
-        .fetch_all(pool)
-        .await
-        .unwrap()
-}
-
 async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
-    use super::native_redesign_red::{r3_boot, r3_channel, r3_keyed, r3_reserve, stop_shared};
     use serde_json::json;
     use std::os::unix::fs::MetadataExt;
 
@@ -931,7 +693,6 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     let active = shared.mailbox(turn.channel_id).has_active_turn().await;
     assert_eq!(active, Ok(false), "the exited provider's turn is released");
     if row == RowAtNotice::NoRestart {
-        use super::native_redesign_red::{r3_context, r3_reserve_at};
         install_next_execution(&shared, &pool, channel).await;
         let mut source = f.ticket.source.clone().unwrap();
         source.target["execution_nonce"] = "next-execution".into();
@@ -966,34 +727,6 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     }
 }
 
-fn exit_provider(
-    provider: &str,
-    nonce: &str,
-    cwd: &Path,
-    rig: &SessionFixture,
-    core: Option<&FakeCore>,
-) {
-    let context =
-        crate::services::tui_prompt_dedupe::binding_context::context_path(provider, nonce).unwrap();
-    fs::create_dir_all(context.parent().unwrap()).unwrap();
-    let launch = crate::services::hosted_launch::HostedLaunchCommand {
-        cwd: cwd.to_path_buf(),
-        command: "bash -c 'exit 37'".into(),
-    }
-    .with_exit_status(&context);
-    let status = std::process::Command::new("bash")
-        .arg("-c")
-        .arg(launch.command)
-        .current_dir(launch.cwd)
-        .status()
-        .unwrap();
-    assert_eq!(status.code(), Some(37));
-    match core {
-        Some(core) => core.world().sessions[0].end(status.code()),
-        None => rig.end(),
-    }
-}
-
 pub(super) async fn settled_by_its_writer(owner: &EffectOwner, id: &settlement::AttemptId) {
     poll_within(
         async || {
@@ -1010,395 +743,12 @@ pub(super) async fn settled_by_its_writer(owner: &EffectOwner, id: &settlement::
     .unwrap();
 }
 
-async fn released_by_its_writer(shared: &Arc<SharedData>, channel: ChannelId) {
-    poll_within(
-        async || match shared.mailbox(channel).has_active_turn().await {
-            Ok(false) => Ok(()),
-            active => Err(format!("active turn: {active:?}")),
-        },
-        WAIT_CAP,
-        "the exited provider's turn ends without the periodic recovery pass",
-    )
-    .await
-    .unwrap();
-}
-
-struct NextCodexLaunch(Option<crate::domain::host_observation::EffortResume>);
-
-impl crate::services::codex::hosted_turn::CodexHostedPorts for NextCodexLaunch {
-    fn attach(
-        &self,
-        _: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
-        _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-        _: &crate::services::tui_prompt_dedupe::binding_events::SourceId,
-        _: crate::services::claude::hosted_turn::Confirmed<'_>,
-    ) -> Result<bool, String> {
-        Err("no attach".into())
-    }
-
-    fn confirm_bound(
-        &self,
-        _: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
-        _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-        _: crate::services::claude::hosted_turn::Confirmed<'_>,
-    ) -> Result<(), String> {
-        Err("no bound".into())
-    }
-
-    fn owner_port(&self) -> crate::services::hosted_launch::OwnerPort {
-        crate::services::discord::SESSION_OWNER_PORT
-    }
-
-    fn effort_resume(
-        &self,
-    ) -> Result<Option<crate::domain::host_observation::EffortResume>, String> {
-        Ok(self.0.clone())
-    }
-}
-
-pub(super) struct BindingLogRoot(Option<PathBuf>);
-
-impl BindingLogRoot {
-    pub(super) fn enter(root: &Path) -> Self {
-        use crate::services::tui_prompt_dedupe::binding_events;
-        let previous = Self(binding_events::test_root());
-        binding_events::set_test_root(Some(root));
-        previous
-    }
-}
-
-impl Drop for BindingLogRoot {
-    fn drop(&mut self) {
-        crate::services::tui_prompt_dedupe::binding_events::set_test_root(self.0.as_deref());
-    }
-}
-
-fn started_codex(root: &Path, channel: u64) -> (String, String, PathBuf) {
-    use crate::services::tui_prompt_dedupe::{
-        self as dedupe,
-        binding_context::{CapturedContext, HookBindingEnvelope, PreparedIncarnation},
-        binding_events::HookSignal,
-    };
-    let native = uuid::Uuid::new_v4().to_string();
-    let sessions = root.join("codex/sessions");
-    let day = sessions.join("2026/12/25");
-    fs::create_dir_all(&day).unwrap();
-    let rollout = day.join(format!("rollout-{native}.jsonl"));
-    let now = chrono::Utc::now();
-    let meta = serde_json::json!({"type":"session_meta","timestamp":now,"payload":{
-        "id":native,"timestamp":now,"source":"cli","cwd":"/tmp","originator":"codex_cli_rs"}});
-    fs::write(&rollout, format!("{meta}\n")).unwrap();
-    let logical = "fixture-pane";
-    let prepared = PreparedIncarnation::prepare_at(
-        "codex",
-        logical,
-        Some(channel),
-        None,
-        false,
-        Some(sessions),
-    )
-    .unwrap();
-    crate::services::tmux_common::spawn_markers::stamp_spawn_markers(logical, Some(&prepared))
-        .unwrap();
-    let nonce = prepared.context.execution_nonce.clone();
-    dedupe::install_hosted_execution(logical, &nonce);
-    dedupe::register_codex_hosted_placeholder(logical, channel);
-    let hook = HookSignal {
-        event: "session_start".into(),
-        source: Some("startup".into()),
-        transcript_path: Some(rollout.display().to_string()),
-        received_at: now,
-        published_at: None,
-    };
-    let envelope = HookBindingEnvelope {
-        context: CapturedContext::Captured(prepared.context.into()),
-        observed: Default::default(),
-    };
-    assert!(dedupe::observe_codex_hosted_hook(&native, &hook, Some(&envelope)).is_some());
-    dedupe::release_hosted_execution(logical, &nonce);
-    let _ = dedupe::clear_tmux_runtime_binding(logical);
-    (nonce, native, rollout)
-}
-
-#[tokio::test]
-async fn a_codex_exit_mid_turn_resumes_its_thread_for_the_next_message_pg() {
-    codex_exit_mid_turn(true, None).await;
-    for kind in [HostKind::Rex, HostKind::HerdrCore] {
-        codex_exit_mid_turn(true, Some(&FakeCore::start(kind))).await;
-    }
-}
-
-#[tokio::test]
-async fn a_codex_pane_closed_mid_turn_resumes_its_thread_for_the_next_message_pg() {
-    codex_exit_mid_turn(false, None).await;
-}
-
-async fn codex_exit_mid_turn(status_written: bool, core: Option<&FakeCore>) {
-    use super::native_redesign_red::{r3_channel, r3_keyed, r3_reserve_at};
-    use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
-    use crate::services::codex::hosted_turn::{CodexHostedTurn, launch_of_for_test};
-    use crate::services::discord::{
-        commands::effort_restart::intent::hosted_resume,
-        turn_finalizer::{active_supply::canonical_host, native_prepare::fixtures::activate},
-    };
-    use serde_json::json;
-    use std::os::unix::fs::MetadataExt;
-
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
-    let _log = BindingLogRoot::enter(&root);
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let mut shared = b2b_shared(Some(pool.clone()));
-    Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
-    shared.settings.write().await.provider = ProviderKind::Codex;
-    activate(&shared, &root);
-    let rig = SessionFixture::start();
-    let _registry = rig.register();
-    let channel = 94830002;
-    let (nonce, native, rollout) = started_codex(&root, channel);
-    let (target, _hosts) = running_fixture(&pool, &shared, &rig, channel, &nonce, core).await;
-
-    let meta = fs::metadata(&rollout).unwrap();
-    let source = crate::domain::human_input::native_source::Source {
-        target,
-        provider: "codex".into(),
-        session_id: native.clone(),
-        file: [meta.dev(), meta.ino()],
-        transcript: rollout.clone(),
-        offset: meta.len(),
-        binding_watermark: None,
-    };
-    let mut run = b2b_context(channel, channel + 1);
-    run.provider = ProviderKind::Codex;
-    if core.is_some() {
-        run.logical_channel_id = Some(channel + 3);
-        run.thread_id = Some(channel);
-    }
-    let input = (run.user_msg_id, run.user_text.as_str(), Some(run.stored()));
-    let (id, key) = r3_reserve_at(&shared, channel, input, "mid-turn", &source, true, true).await;
-    let owners = shared.restart.native_channel_owners.get().unwrap();
-    owners.bind_source(channel, &id, source, 1).await.unwrap();
-    let owner = r3_channel(&shared, channel).await;
-    let ticket = owner.lock().await.native_ticket(&id).unwrap();
-    let f = Fixture {
-        history: crate::services::tui_input::human_frame::history::v2::Registry::at(
-            root.join("runtime/frames.json"),
-        ),
-        ticket,
-        input: serde_json::Value::Null,
-    };
-    let (turn, _) = b2b_active(&f, &shared).await;
-    r3_keyed(&shared, channel, &id, &key).await;
-    let mut file = fs::OpenOptions::new().append(true).open(&rollout).unwrap();
-    for row in [
-        json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"one"}}),
-        json!({"type":"response_item","payload":{"type":"message","role":"user",
-            "internal_chat_message_metadata_passthrough":{"turn_id":"one"},
-            "content":[{"type":"input_text","text":"한국어 원본 입력"}]}}),
-    ] {
-        writeln!(file, "{row}").unwrap();
-    }
-    let mut capture = SupplyCapture::new(&f, &root, true);
-    capture.poll(&shared).await;
-    let finish_writer = serve_writer(
-        channel,
-        &shared,
-        ShadowProvider::Codex,
-        capture.writer,
-        capture.bindings,
-    );
-
-    if status_written {
-        exit_provider("codex", &nonce, &root, &rig, core);
-    } else {
-        rig.end();
-    }
-    released_by_its_writer(&shared, turn.channel_id).await;
-    finish_writer().await;
-
-    let HostedLookup::Found(row) = canonical_host(&shared, &pool, turn.channel_id).await else {
-        panic!("canonical row");
-    };
-    let crate::db::dispatched_sessions::hosted_execution::HostedRecord::Known(record) = &row.record
-    else {
-        panic!("retired execution");
-    };
-    let notices = exit_notices(&pool, channel).await;
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("공급자 프로세스가 종료되어"));
-    let next = NextCodexLaunch(hosted_resume(&shared, turn.channel_id).await.unwrap());
-    let at = record.location.as_ref().unwrap();
-    let launch = launch_of_for_test(
-        &CodexHostedTurn {
-            session_id: None,
-            pool: &pool,
-            owner: record.owner.clone(),
-            channel_id: channel,
-            endpoint: crate::services::hosted_launch::HostedLaunchEndpoint {
-                execution_node: at.execution_node.clone(),
-                config_key: at.endpoint_config_key.clone(),
-                socket_addr: at.socket_addr.clone(),
-                session_name: at.named_session.clone(),
-            },
-            row: Some(&row.record),
-            prompt: "next message",
-            working_dir: "/tmp",
-            system_prompt: None,
-            allowed_tools: &[],
-            model: None,
-            effort: None,
-            fast_mode: None,
-            compact_token_limit: None,
-            cancel: None,
-            bootstrap: false,
-        },
-        Some(&root.join("codex")),
-        &next,
-        crate::services::discord::SESSION_OWNER_PORT,
-    );
-    let launch = launch.map(|launch| (launch.resume, launch.expected_native_session_id));
-    pool.close().await;
-    db.drop().await;
-    assert_eq!(launch, Ok((true, Some(native))));
-}
-
-type PortReply<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-#[derive(Default)]
-struct PollCalls {
-    terminals: Vec<Terminal>,
-    offers: Vec<Result<bool, String>>,
-    proofs: Vec<Evidence>,
-    receipts: Vec<Result<ReceiptReply, String>>,
-}
-
-struct PollProbe {
-    port: Arc<dyn EvidencePort>,
-    append_after_proof: Mutex<Option<PathBuf>>,
-    change_interrupt: bool,
-    calls: Arc<Mutex<PollCalls>>,
-}
-
-impl EvidencePort for PollProbe {
-    fn snapshot(&self, origin: NoticeOrigin) -> PortReply<'_, Result<Snapshot, String>> {
-        self.port.snapshot(origin)
-    }
-
-    fn snapshot_since<'a>(
-        &'a self,
-        origin: NoticeOrigin,
-        _known: Option<&'a [u64]>,
-    ) -> PortReply<'a, Result<Option<Snapshot>, String>> {
-        self.port.snapshot_since(origin, None)
-    }
-
-    fn offer(
-        &self,
-        mut observed: Observation,
-        mut current: Observation,
-        index: usize,
-        origin: NoticeOrigin,
-    ) -> PortReply<'_, Result<bool, String>> {
-        Box::pin(async move {
-            if self.change_interrupt {
-                let mut bad = serde_json::to_value(&observed.evidence[index]).unwrap();
-                bad["supersedes"]["interrupt_row"] = "other".into();
-                let bad: Evidence = serde_json::from_value(bad).unwrap();
-                observed.evidence[index] = bad.clone();
-                current.evidence[index] = bad;
-            }
-            let proof = observed.evidence[index].clone();
-            let result = self.port.offer(observed, current, index, origin).await;
-            let mut calls = self.calls.lock().unwrap();
-            calls.offers.push(result.clone());
-            calls.proofs.push(proof);
-            result
-        })
-    }
-
-    fn terminal(
-        &self,
-        observed: Observation,
-        ticket: Registration,
-        tail: Tail,
-        origin: NoticeOrigin,
-    ) -> PortReply<'_, Terminal> {
-        Box::pin(async move {
-            let result = self.port.terminal(observed, ticket, tail, origin).await;
-            if result.is_ok()
-                && let Some(path) = self.append_after_proof.lock().unwrap().take()
-            {
-                fs::OpenOptions::new()
-                    .append(true)
-                    .open(path)
-                    .unwrap()
-                    .write_all(b" ")
-                    .unwrap();
-            }
-            self.calls.lock().unwrap().terminals.push(result.clone());
-            result
-        })
-    }
-
-    fn receipt(
-        &self,
-        observed: Observation,
-        current: Observation,
-        origin: NoticeOrigin,
-    ) -> PortReply<'_, Result<ReceiptReply, String>> {
-        Box::pin(async move {
-            let result = self.port.receipt(observed, current, origin).await;
-            self.calls.lock().unwrap().receipts.push(result.clone());
-            result
-        })
-    }
-
-    fn abstain(
-        &self,
-        observed: Observation,
-        current: Observation,
-        proofs: (Vec<Barrier>, Vec<Barrier>),
-        idle: bool,
-        origin: NoticeOrigin,
-    ) -> PortReply<'_, Result<(), String>> {
-        self.port.abstain(observed, current, proofs, idle, origin)
-    }
-
-    fn retry(&self) -> PortReply<'_, ()> {
-        self.port.retry()
-    }
-}
-
-fn recording_port(
-    f: &Fixture,
-    shared: &Arc<SharedData>,
-    capture: &SupplyCapture,
-    append_after_proof: Option<PathBuf>,
-    change_interrupt: bool,
-) -> (NativePort, Arc<Mutex<PollCalls>>) {
-    let port = crate::services::discord::turn_finalizer::active_supply::port(
-        f.ticket.channel_id,
-        shared.clone(),
-        capture.bindings.clone(),
-    );
-    let calls = Arc::new(Mutex::new(PollCalls::default()));
-    let inner = Arc::new(PollProbe {
-        port: port.inner,
-        append_after_proof: Mutex::new(append_after_proof),
-        change_interrupt,
-        calls: calls.clone(),
-    });
-    (NativePort { inner }, calls)
-}
-
 enum PollFault {
     AppendAfterProof,
     EofRead,
 }
 
 async fn check_writer_rejection(fault: PollFault) {
-    use super::native_redesign_red::r3_boot;
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_terminal::read_probe::after_next_read;
 
@@ -1631,155 +981,8 @@ async fn under_terminal_latch_after<W, F: Future<Output = ()>>(
     ))
 }
 
-pub(super) type EffectOwner = Arc<adk_discord::services::discord::native_owners::ChannelOwner>;
-
-pub(super) async fn effect_fixture(
-    shared: &Arc<SharedData>,
-    path: &Path,
-    channel: u64,
-    primary: bool,
-    target: serde_json::Value,
-) -> (Fixture, settlement::AttemptId, EffectOwner) {
-    effect_fixture_at(shared, path, channel, channel + 1, primary, target).await
-}
-
-pub(super) async fn effect_fixture_at(
-    shared: &Arc<SharedData>,
-    path: &Path,
-    channel: u64,
-    message: u64,
-    primary: bool,
-    target: serde_json::Value,
-) -> (Fixture, settlement::AttemptId, EffectOwner) {
-    effect_fixture_with_context(shared, path, channel, message, primary, target, None).await
-}
-
-pub(super) async fn effect_fixture_with_context(
-    shared: &Arc<SharedData>,
-    path: &Path,
-    channel: u64,
-    message: u64,
-    primary: bool,
-    target: serde_json::Value,
-    context: Option<serde_json::Value>,
-) -> (Fixture, settlement::AttemptId, EffectOwner) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path.with_extension("jsonl"), "").unwrap();
-    effect_fixture_on_transcript(shared, path, channel, message, primary, target, context).await
-}
-
-pub(super) async fn effect_fixture_on_transcript(
-    shared: &Arc<SharedData>,
-    path: &Path,
-    channel: u64,
-    message: u64,
-    primary: bool,
-    target: serde_json::Value,
-    context: Option<serde_json::Value>,
-) -> (Fixture, settlement::AttemptId, EffectOwner) {
-    use super::native_redesign_red::{r3_context, r3_keyed, r3_reserve_at};
-    let transcript = path.with_extension("jsonl");
-    let metadata = transcript.metadata().unwrap();
-    let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(&metadata);
-    let source = crate::domain::human_input::native_source::Source {
-        target,
-        provider: shared.provider.as_str().into(),
-        session_id: "native".into(),
-        transcript,
-        file: [dev, ino],
-        offset: metadata.len(),
-        binding_watermark: None,
-    };
-    let (id, key) = r3_reserve_at(
-        shared,
-        channel,
-        (
-            message,
-            "한국어 원본 입력",
-            context.or_else(|| r3_context(channel, message, "한국어 원본 입력", &source)),
-        ),
-        &format!("effect-{channel}"),
-        &source,
-        primary,
-        true,
-    )
-    .await;
-    let owners = shared.restart.native_channel_owners.get().unwrap();
-    owners.bind_source(channel, &id, source, 1).await.unwrap();
-    r3_keyed(shared, channel, &id, &key).await;
-    let owner = owners.channel(channel).await.unwrap();
-    let ticket = owner.lock().await.native_ticket(&id).unwrap();
-    let fixture = Fixture {
-        history: crate::services::tui_input::human_frame::history::v2::Registry::at(
-            path.to_path_buf(),
-        ),
-        ticket,
-        input: serde_json::Value::Null,
-    };
-    (fixture, id, owner)
-}
-
-pub(super) async fn exact_member(
-    owner: &EffectOwner,
-    attempt: &settlement::AttemptId,
-    input: &Fixture,
-    end: u64,
-    through: u64,
-) {
-    use sha2::{Digest, Sha256};
-    let mut store = owner.lock().await;
-    let bound = store
-        .settlement()
-        .attempt(attempt)
-        .unwrap()
-        .phase
-        .source()
-        .unwrap();
-    let receipt = settlement::Receipt {
-        source: bound.source.clone(),
-        generation: bound.generation,
-        kind: settlement::ReceiptKind::User,
-        row: 0,
-        end,
-    };
-    let frame = hex::encode(Sha256::digest("한국어 원본 입력".as_bytes()));
-    assert!(
-        store
-            .record_exact_receipt(attempt, &input.ticket, receipt, "own", &frame, through)
-            .await
-            .unwrap()
-    );
-}
-
-async fn effect_owner(shared: &SharedData, channel: u64) -> EffectOwner {
-    shared
-        .restart
-        .native_channel_owners
-        .get()
-        .unwrap()
-        .channel(channel)
-        .await
-        .unwrap()
-}
-
-async fn assert_retired(
-    owner: &EffectOwner,
-    id: &settlement::AttemptId,
-    disposition: settlement::Disposition,
-) {
-    let store = owner.lock().await;
-    assert!(matches!(store.settlement().attempt(id).unwrap().phase,
-        settlement::AttemptPhase::Retired { disposition: actual, .. } if actual == disposition));
-    assert_eq!(store.settlement().pending_effects().count(), 0);
-}
-
-fn effect_target(root: &Path) -> serde_json::Value {
-    serde_json::json!({"host":"herdr_core","owner":"fixture-pane","root":root,"execution_nonce":NONCE})
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_effects_db_wait_and_late_ack_isolated_pg() {
-    use super::native_redesign_red::{r3_boot, stop_shared};
     use crate::db::dispatched_sessions::{
         hosted_execution::{HostedExecution, HostedOwner, SourceRef},
         rotation_selector::{SelectorClear, capture_selector_pg, clear_selector_pg},
@@ -2022,57 +1225,6 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
     db.drop().await;
 }
 
-pub(super) async fn commit_fixture_effect(
-    pool: &sqlx::PgPool,
-    owner: &EffectOwner,
-    id: &settlement::AttemptId,
-    fixture: &Fixture,
-    body: Option<&str>,
-    disposition: Disposition,
-) {
-    use crate::services::discord::turn_finalizer::native_effects::capture_evidence;
-    let evidence = super::completion::proof_in(fixture, &id.namespace, body, disposition.clone());
-    exact_member(
-        owner,
-        id,
-        fixture,
-        evidence.membership_range.unwrap().1,
-        evidence.range.1,
-    )
-    .await;
-    let revision = if disposition == Disposition::Executed {
-        let channel = fixture.ticket.channel_id;
-        let message = fixture.ticket.key.primary().unwrap();
-        Some(
-            crate::db::session_transcripts::capture_native_transcript_revision(
-                pool,
-                &crate::db::turns::discord_turn_id(channel, message),
-                &channel.to_string(),
-            )
-            .await
-            .unwrap(),
-        )
-    } else {
-        None
-    };
-    let mut state = owner.lock().await;
-    let (command, capture) = capture_evidence(
-        state.settlement().attempt(id).unwrap(),
-        id,
-        &evidence,
-        revision,
-        true,
-    )
-    .unwrap();
-    if body.is_some_and(|body| body.len() > 1024 * 1024) {
-        assert!(serde_json::to_vec(&capture).unwrap().len() < 16 * 1024);
-    }
-    state
-        .publish_effect(id.clone(), command, capture)
-        .await
-        .unwrap();
-}
-
 async fn enqueue_waiting(shared: &SharedData, channel: u64, message: u64) {
     let item: crate::services::turn_orchestrator::PendingQueueItem =
         serde_json::from_value(serde_json::json!({
@@ -2123,7 +1275,6 @@ async fn confirm_step(
 }
 
 async fn replay_released_leases(pool: &sqlx::PgPool) {
-    use super::native_redesign_red::r3_boot;
     use crate::services::discord::{
         queue_persistence_context,
         runtime_store::durable_probe::{Plan, Step, Watch},
@@ -2363,7 +1514,6 @@ fn native_9054_withdrawal_notice_expiry_uses_only_discord_snowflakes() {
 #[tokio::test]
 async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
     use super::native_receipt_tests::{note_accepted, shows_stopped};
-    use super::native_redesign_red::r3_boot;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
@@ -2415,7 +1565,6 @@ async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
 
 #[tokio::test]
 async fn an_ended_input_offers_no_receipt_and_never_holds_the_next_one_pg() {
-    use super::native_redesign_red::{r3_boot, r3_keyed, r3_reserve_at, stop_shared};
     use crate::services::tui_o::writer::binding::{BindingRecord, BindingTarget};
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
@@ -2531,7 +1680,6 @@ async fn an_ended_input_offers_no_receipt_and_never_holds_the_next_one_pg() {
 
 #[tokio::test]
 async fn a_stopped_input_seen_twice_never_holds_the_next_one_pg() {
-    use super::native_redesign_red::{r3_boot, r3_keyed, r3_reserve_at};
     use serde_json::json;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
@@ -2592,8 +1740,6 @@ async fn restarted_hold(
     (nonce, message): (&str, u64),
     source: &crate::domain::human_input::native_source::Source,
 ) -> settlement::AttemptId {
-    use super::native_redesign_red::{r3_keyed, r3_reserve_at};
-
     let mut run = b2b_context(channel, message);
     run.user_text = nonce.into();
     run.tmux_session_name = source.target["owner"].as_str().map(str::to_owned);
@@ -2614,7 +1760,7 @@ async fn restarted_hold(
 }
 
 async fn commit_cancel(shared: &Arc<SharedData>, channel: u64, id: &settlement::AttemptId) {
-    let owner = super::native_redesign_red::r3_channel(shared, channel).await;
+    let owner = r3_channel(shared, channel).await;
     crate::services::discord::turn_finalizer::active_supply::cancel_captured(&owner, id)
         .await
         .unwrap();
@@ -2652,7 +1798,6 @@ fn holds_input(shared: &SharedData, channel: u64) -> bool {
 
 #[tokio::test]
 async fn native_9054_answered_holds_settle_after_restart_past_a_foreign_receipt_pg() {
-    use super::native_redesign_red::{r3_boot, r3_channel};
     use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt};
 
     let runtime = crate::config::TestRuntimeRootGuard::new();

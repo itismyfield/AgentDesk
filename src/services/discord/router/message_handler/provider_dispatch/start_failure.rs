@@ -103,8 +103,9 @@ impl Failure {
         channel: poise::serenity_prelude::ChannelId,
         context: &serde_json::Value,
     ) -> Attempt {
-        use crate::services::discord::commands::{SeedBlocked, hosted_seed_permit};
-        let reason = match hosted_seed_permit(shared, channel, context).await {
+        use crate::services::discord::shared_state::SeedBlocked;
+        let reason = match (shared.router_ports.hosted_seed_permit)(shared, channel, context).await
+        {
             Ok(()) => return Ok(()),
             Err(SeedBlocked::Unsettled(reason)) => {
                 super::owner_input::hold_start(&self.mailbox, channel, &self.front).await;
@@ -332,6 +333,9 @@ impl Failure {
             .load(std::sync::atomic::Ordering::Acquire);
         let before_key = turn.cancel.native_stop.first_key().stopped_before_key();
         let stopped = cancelled || before_key;
+        if stopped {
+            crate::logging::intake_timing::note_cancelled();
+        }
         let proof = error.proof();
         let unsent = !self.recovery.repaired() && !bound && proof.no_key();
         if self.hosted_seed_stopped(&turn.cancel) {

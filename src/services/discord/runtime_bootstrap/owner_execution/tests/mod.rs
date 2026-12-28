@@ -11,7 +11,6 @@ async fn owner_refresh_preserves_admission_when_runtime_pool_is_full_pg() {
     )) {
         return;
     }
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = await_within(TestPostgresDb::create(), WAIT_CAP).await;
     let pool = await_within(db.connect_and_migrate(), WAIT_CAP).await;
     let channel = 73_368_102;
@@ -76,7 +75,6 @@ async fn owner_bootstrap_pg_snapshot_precedes_restore_for_all_runtime_roles() {
     )) {
         return;
     }
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 73368101;
@@ -142,7 +140,6 @@ async fn i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg(
     )) {
         return;
     }
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = await_within(TestPostgresDb::create(), WAIT_CAP).await;
     let pool = await_within(db.connect_and_migrate(), WAIT_CAP).await;
     let (local, remote, fresh) = (73_368_201u64, 73_368_202u64, 73_368_203u64);

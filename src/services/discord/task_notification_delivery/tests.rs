@@ -183,8 +183,8 @@ fn completed_command_shows_its_description_or_only_its_program() {
             "cargo",
         ),
         ("lost", r"C:\fixtures\bin\git status", true, "git"),
-        ("lost", "/fixtures/private/run.sh", true, "배경 명령"),
-        ("lost", secret.as_str(), true, "배경 명령"),
+        ("lost", "/fixtures/private/run.sh", true, "백그라운드 명령"),
+        ("lost", secret.as_str(), true, "백그라운드 명령"),
         ("lost", "Check CI / PR 3392", false, "Check CI / PR 3392"),
     ] {
         let shown = title(tool, command, named);

@@ -16,7 +16,7 @@ use serde::Serialize;
 pub async fn status(
     state: State<AppState>,
 ) -> AppResult<Reply<service::OnboardingConnectionStatus>> {
-    service::status(state.pg_pool_ref()).await
+    service::status(state.pg_pool_ref(), &state.config).await
 }
 
 pub async fn draft_get(

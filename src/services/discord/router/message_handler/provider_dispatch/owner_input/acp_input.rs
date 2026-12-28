@@ -1,11 +1,11 @@
 use super::*;
 use crate::domain::retry_wait::RetryCause;
 use crate::services::agy_acp::recorded_steering::active;
+use crate::services::discord::agy_delivery::unfinished;
 use crate::services::discord::router::message_handler::intake_turn::replay_start::{
     OwnedEnd, OwnedInput,
 };
 use crate::services::imsg_reply::agy_input::{ClaimedInput, bound_row, restore_bound};
-use crate::services::tui_o::writer::agy_delivery::unfinished;
 
 async fn hold(mailbox: &ChannelMailboxHandle, front: Front, claim: Option<u64>) -> Attempt {
     mailbox
@@ -80,7 +80,7 @@ pub(super) async fn settle_recorded(
     root: &std::path::Path,
     front: &Front,
 ) -> Result<Option<OwnedEnd>, Failure> {
-    use crate::services::tui_o::writer::agy_delivery::{SettledInput, settled_input};
+    use crate::services::discord::agy_delivery::{SettledInput, settled_input};
     let channel = channel.get();
     let id = std::num::NonZeroU64::new(front.1.message_id).ok_or("invalid input")?;
     let root = root.to_owned();

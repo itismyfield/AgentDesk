@@ -36,7 +36,6 @@ impl CodexHostedPorts for Owed {
 
 #[tokio::test]
 async fn ordinary_codex_hosted_launch_stays_fresh_with_existing_native_selector() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://unused@127.0.0.1/unused")
         .unwrap();
@@ -322,7 +321,6 @@ mod greeting {
         const OFFICIAL: (&str, bool) = ("task_complete", true);
         const SCREEN: (&str, bool) = ("task_complete", false);
         const SETTINGS: (&str, bool) = ("thread_settings_applied", false);
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let runtime = crate::config::runtime_root().unwrap();
         let cursors = runtime.join(format!("o_store/{HANDED}/cursor"));
         std::fs::create_dir_all(&cursors).unwrap();
@@ -405,7 +403,6 @@ mod greeting {
 
     #[test]
     fn fresh_start_selects_its_hook_source_not_a_newer_direct_rollout() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let runtime = crate::config::runtime_root().unwrap();
         let _bindings = BindingRoot::enter(&runtime);
         let nonce = "223344556677889900aabbccddeeff11";
@@ -482,7 +479,6 @@ mod greeting {
 
     #[tokio::test]
     async fn only_a_restart_greeting_resumes_the_ended_native_session_at_its_o_boundary() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let source = ended_source_with(true, false, None, |source| Some(source.path.clone()));
         let row = retired();
         let ordinary = launch(&row, false);
@@ -842,7 +838,6 @@ mod greeting {
 
     #[tokio::test]
     async fn restart_refuses_a_resolution_to_another_rollout_path() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         ended_source_with(true, false, None, |source| {
             Some(
                 source
@@ -855,7 +850,6 @@ mod greeting {
 
     #[tokio::test]
     async fn a_greeting_without_a_verified_boundary_launches_fresh() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let row = retired();
         let bare = launch(&row, true);
         assert!(

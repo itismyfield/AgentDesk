@@ -18,6 +18,9 @@ use axum::http::{Method, StatusCode, Uri};
 use axum::response::IntoResponse;
 use poise::serenity_prelude::{ChannelId, Http, HttpBuilder};
 
+#[path = "admin_host_guard_http_tests.rs"]
+mod http;
+
 pub(crate) struct Recorder {
     pub(crate) http: Arc<Http>,
     pub(crate) port: u16,
@@ -117,34 +120,13 @@ pub(crate) fn api_child(test: &str) -> bool {
     false
 }
 
-pub(crate) async fn serve_api(
-    registry: Arc<crate::services::discord::health::HealthRegistry>,
-    pool: sqlx::PgPool,
-) -> std::net::SocketAddr {
-    let tx = crate::eventbus::new_broadcast();
-    let buffer = crate::eventbus::spawn_batch_flusher(tx.clone());
-    let api = crate::server::routes::api_router_with_pg(
-        crate::config::Config::default(),
-        tx,
-        buffer,
-        Some(registry),
-        Some(pool),
-    );
-    let app = axum::Router::new().nest("/api", api);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let service = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
-    addr
-}
 pub(crate) async fn start_writer_session(
     shared: &crate::services::discord::SharedData,
     turn: &crate::services::discord::turn_finalizer::execution_context::ExecutionContext,
 ) -> String {
-    use crate::services::discord::{adk_session, health::HealthRegistry, internal_api};
+    use crate::services::discord::adk_session;
     let pool = shared.pg_pool.as_ref().unwrap();
-    let api = serve_api(Arc::new(HealthRegistry::new()), pool.clone()).await;
-    internal_api::init(api.port(), Some(pool.clone()));
+    http::serve_api(pool).await;
     let key = turn.session_key.clone().unwrap();
     adk_session::record_turn_start_origin(
         shared,
@@ -213,7 +195,6 @@ pub(crate) async fn live_core(pool: &sqlx::PgPool, channel: ChannelId) -> LiveCo
 async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg() {
     use crate::db::dispatched_sessions::hosted_execution::test_support::TOKEN;
     use crate::services::discord::host_teardown_gate::test_support::Stored;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
     let mut shared = shared_on(&pool).await;
     Arc::get_mut(&mut shared).unwrap().token_hash = TOKEN.into();
@@ -286,7 +267,6 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
 
 #[tokio::test]
 async fn a_nameless_channel_clears_whatever_its_own_row_says_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
     let (shared, _registry) = with_second_bot(&pool, "p4c2-second-bot").await;
     let (provider, http) = (ProviderKind::Claude, Arc::new(Http::new("")));
@@ -317,7 +297,6 @@ async fn a_nameless_channel_clears_whatever_its_own_row_says_pg() {
 
 #[tokio::test]
 async fn reports_name_a_kept_host_without_probing_tmux_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
@@ -732,7 +711,6 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
 async fn a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_pg() {
     use crate::services::cluster::attachment_transfer::*;
     use crate::services::cluster::intake_worker::{TickOutcome, run_intake_worker_tick};
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let _hosting = crate::services::provider_hosting::ForcedHosting::non_terminal("claude");
     let (db, pool) = postgres().await;
     let agent = "INSERT INTO agents (id, name, provider, discord_channel_id) \
@@ -920,7 +898,6 @@ async fn an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tm
         return;
     }
     use crate::services::discord::host_teardown_gate::test_support::Stored;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     let api = Recorder::start().await;

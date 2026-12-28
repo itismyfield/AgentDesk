@@ -65,7 +65,6 @@ async fn mailbox(shared: &SharedData, channel: ChannelId) -> ChannelMailboxHandl
 
 #[tokio::test]
 async fn pre_submit_requeue_preserves_context_and_returns_enqueue_outcome() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(3_752_001);
     let message = 3_752_101;
@@ -101,7 +100,6 @@ async fn pre_submit_requeue_preserves_context_and_returns_enqueue_outcome() {
 
 #[tokio::test]
 async fn pre_submit_requeue_of_marked_followup_reconstructs_marked_intervention() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(3_752_003);
     let mailbox = mailbox(&shared, channel).await;
@@ -115,7 +113,6 @@ async fn pre_submit_requeue_of_marked_followup_reconstructs_marked_intervention(
 
 #[tokio::test]
 async fn inflight_retry_restores_earlier_message_without_reversing_fifo_4797() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(4_797_001);
     let mailbox = mailbox(&shared, channel).await;

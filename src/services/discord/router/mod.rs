@@ -6,6 +6,8 @@ pub(super) use intake_gate::busy_inject::acp_steer::offer_seat;
 mod intake_queue_transaction;
 pub(in crate::services::discord) mod message_handler;
 mod ports;
+#[cfg(test)]
+pub(super) mod test_fixture;
 #[cfg(unix)]
 pub(super) use message_handler::agy_recorded_input_readiness;
 pub(in crate::services::discord) use message_handler::input_payload;

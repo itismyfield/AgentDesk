@@ -22,7 +22,6 @@ fn nonce(row: &HostedRecord) -> String {
 
 #[tokio::test]
 async fn effort_restart_resumes_the_ended_thread_while_an_older_cursor_drains() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let source = ended_source(true, true);
     let row = retired();
     let launch = launch_owing(&row, false, owed(&source.session_id, &nonce(&row), true))
@@ -41,7 +40,6 @@ async fn effort_restart_resumes_the_ended_thread_while_an_older_cursor_drains() 
 
 #[tokio::test]
 async fn effort_restart_launch_refuses_another_thread_before_any_pane() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     ended_source(true, false);
     let row = retired();
     let other = uuid::Uuid::new_v4().to_string();
@@ -56,7 +54,6 @@ async fn effort_restart_launch_refuses_another_thread_before_any_pane() {
 
 #[tokio::test]
 async fn effort_resume_is_spent_once_another_execution_retired() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let source = ended_source(true, false);
     let row = retired();
     let stale = launch_owing(
@@ -78,7 +75,6 @@ async fn effort_resume_is_spent_once_another_execution_retired() {
 
 #[tokio::test]
 async fn effort_resume_without_its_boundary_never_launches_fresh() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let row = retired();
     let bare = launch_owing(&row, false, owed("any-thread", &nonce(&row), false));
     assert!(bare.is_err(), "no O cursor proves the ended thread");
@@ -86,7 +82,6 @@ async fn effort_resume_without_its_boundary_never_launches_fresh() {
 
 #[tokio::test]
 async fn restart_greeting_can_start_fresh_when_idle_resume_has_no_boundary() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let source = ended_source(false, false);
     let row = retired();
     let launch = launch_owing(&row, true, owed(&source.session_id, &nonce(&row), false))
@@ -97,7 +92,6 @@ async fn restart_greeting_can_start_fresh_when_idle_resume_has_no_boundary() {
 
 #[tokio::test]
 async fn restart_greeting_resumes_under_its_own_operation_despite_idle_resume() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let source = ended_source(true, false);
     let row = retired();
     let launch = launch_owing(&row, true, owed(&source.session_id, &nonce(&row), false)).unwrap();

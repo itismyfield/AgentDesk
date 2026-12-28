@@ -2,7 +2,6 @@ use super::*;
 
 #[tokio::test]
 async fn persisted_queue_versions_distinguish_live_mailbox_from_legacy_mailbox() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     for version in [3, 4] {
         let target = target_with(
@@ -54,7 +53,6 @@ async fn persisted_queue_versions_distinguish_live_mailbox_from_legacy_mailbox()
 
 #[tokio::test]
 async fn reaction_identity_uses_direct_then_persisted_then_current_clients() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_091_060, 100_000_000_091_061);
     let current = Arc::new(serenity::Http::new("test-current"));

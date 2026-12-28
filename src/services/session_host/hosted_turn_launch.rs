@@ -170,7 +170,7 @@ pub fn codex(
 }
 
 #[derive(Clone)]
-pub(crate) struct Place<'a> {
+pub struct Place<'a> {
     relay: RecordedRelay,
     gateway: Option<(&'a OwnershipGate, u64)>,
     pool: &'a PgPool,
@@ -205,7 +205,7 @@ impl<'a> Place<'a> {
         })
     }
 
-    pub(crate) fn recorded(
+    pub fn recorded(
         pool: &'a PgPool,
         at: (u64, &'a HostedOwner),
         endpoint: (HostKind, &'a HostedLaunchEndpoint),
@@ -281,7 +281,7 @@ impl<'a> Place<'a> {
         at.is_some_and(|at| *at == self.location(at.pane_id.clone()))
     }
 
-    pub(crate) fn starter(
+    pub fn starter(
         &self,
         model: Option<&str>,
         effort: Option<&str>,
@@ -448,7 +448,7 @@ impl<'a> Place<'a> {
         }
     }
 
-    pub(crate) fn settle_pending(
+    pub fn settle_pending(
         &self,
         record: &HostedExecution,
         quiet: Result<(), String>,

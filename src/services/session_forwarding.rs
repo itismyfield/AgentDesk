@@ -1659,6 +1659,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn parent_channel_cancel_finds_the_remote_thread_turn_of_each_provider_pg() {
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = pg_db.connect_and_migrate().await;
+        sqlx::query(
+            "INSERT INTO agents (id, name, provider, discord_channel_cc, provider_channels)
+             VALUES ('two-ai', 'two-ai', 'claude', '9307301', $1)",
+        )
+        .bind(serde_json::json!({"claude": "9307301", "antigravity": "9307302"}))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO sessions (session_key, agent_id, provider, status, channel_id,
+                                   thread_channel_id, instance_id, last_heartbeat)
+             VALUES ('thread-claude', 'two-ai', 'claude', 'turn_active', '9307311', '9307311', 'worker-claude', NOW()),
+                    ('thread-agy', 'two-ai', 'antigravity', 'turn_active', '9307312', '9307312', 'worker-agy', NOW())",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut owners = Vec::new();
+        for parent in ["9307301", "9307302"] {
+            owners.push(load_cancel_owner(&pool, parent).await.unwrap());
+        }
+        pg_db.drop().await;
+        assert_eq!(
+            owners,
+            [Some("worker-claude".into()), Some("worker-agy".into())]
+        );
+    }
+
+    #[tokio::test]
     async fn cancel_owner_returns_none_when_no_session_exists_pg() {
         let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;

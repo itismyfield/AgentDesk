@@ -356,8 +356,8 @@ mod tests {
 
     #[test]
     fn previous_transcript_reference_stays_out_of_the_prompt_manifest() {
-        let root = crate::config::TestRuntimeRootGuard::new();
-        let path = root.path().join("clear-private-transcript.jsonl");
+        let root = crate::config::runtime_root().unwrap();
+        let path = root.join("clear-private-transcript.jsonl");
         std::fs::write(&path, "{}").unwrap();
         let path = path.canonicalize().unwrap();
         let previous = PreviousProviderSession {
@@ -408,8 +408,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_late_fresh_launch_cannot_override_a_gate_or_repeat_a_reference() {
-        let root = crate::config::TestRuntimeRootGuard::new();
-        let path = root.path().join("private-fallback.jsonl");
+        let root = crate::config::runtime_root().unwrap();
+        let path = root.join("private-fallback.jsonl");
         std::fs::write(&path, "{}").unwrap();
         let path = path.canonicalize().unwrap();
         let previous = PreviousProviderSession {
@@ -541,10 +541,10 @@ mod tests {
             input.await.unwrap()
         }
 
-        let root = crate::config::TestRuntimeRootGuard::new();
+        let root = crate::config::runtime_root().unwrap();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let path = root.path().join("private-native.jsonl");
+        let path = root.join("private-native.jsonl");
         std::fs::write(&path, "{}")?;
         let path = path.canonicalize()?;
         let insert =

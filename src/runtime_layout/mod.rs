@@ -107,7 +107,6 @@ fn ensure_layout_dirs(root: &Path) -> Result<(), String> {
     let backend = load_memory_backend(root);
     for dir in [
         config_dir(root),
-        credential_dir(root),
         managed_agents_root(root),
         shared_agent_knowledge_path(root)
             .parent()
@@ -127,7 +126,7 @@ pub fn ensure_credential_layout(root: &Path) -> Result<(), String> {
     let canonical = credential_dir(root);
     let legacy = legacy_credential_dir(root);
 
-    fs::create_dir_all(&canonical)
+    crate::utils::secret_file::ensure_secret_dir(&canonical)
         .map_err(|e| format!("Failed to create '{}': {e}", canonical.display()))?;
 
     if !crate::config::allows_host_defaults() || path_exists(&legacy) {
@@ -455,6 +454,28 @@ mod credential_layout_tests {
             &legacy_credential_dir(root),
             &credential_dir(root)
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn credential_dir_is_owner_only_when_fresh_and_when_already_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mode = |path: PathBuf| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let open = |path: PathBuf, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        fs::create_dir_all(config_dir(root)).unwrap();
+        open(config_dir(root), 0o755);
+
+        ensure_credential_layout(root).unwrap();
+        assert_eq!(mode(credential_dir(root)), 0o700);
+
+        open(credential_dir(root), 0o775);
+        ensure_credential_layout(root).unwrap();
+        assert_eq!(mode(credential_dir(root)), 0o700);
+        assert_eq!(mode(config_dir(root)), 0o755);
     }
 }
 

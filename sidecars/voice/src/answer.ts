@@ -1,35 +1,40 @@
 import { answerOutputLimit, measuredUsage, modelConfig, type InteractionRequest, type ModelConfig, type Usage, type VoiceTransport } from './model_config.ts'
-import type { VoiceScope, Utterance } from './classify.ts'
+import type { Said, VoiceScope, Utterance } from './classify.ts'
 import { synthesize, type SpokenClip, type Synthesis } from './tts.ts'
 
-export type AnswerResult = { text: string; completed: boolean; usage?: Usage; audio: 'ready' | 'rate-limit' | 'external' | 'cancelled'; firstTextMs?: number; firstClipMs?: number; unspoken?: string }
+export type AnswerResult = { text: string; completed: boolean; usage?: Usage; audio: 'ready' | 'rate-limit' | 'external' | 'cancelled'; firstTextMs?: number; firstClipMs?: number; requests: number }
+const persona = `넌 이 방의 에이전트데스크 음성 비서야. 친근한 반말로 짧게 말해.
+이번 통화의 대화를 기억하고, 이 방에서 도는 작업의 상태를 알려 주고, 읽기나 조사를 에이전트에게 맡기고, 도는 작업을 멈춰 달라고 할 수 있어. 바꾸는 일은 결정 글에서 승인을 받아야 시작해.
+conversation은 이번 통화에서 나눈 말이고 assistant는 실제로 들려준 데까지만 있어. waiting_decision은 결정 글에서 승인을 기다리는 요청이고 아직 하지 않은 일이야.
+request에만 답해. 여러 줄이면 아직 답하지 못한 말이니 차례로 함께 답하고, 고쳐 말한 게 있으면 고친 쪽을 따라.
+들리느냐고 물으면 방금 한 말을 잘 받아썼다고 답해. 하지 않은 일을 했다고 하지 말고 작업 상태나 결과를 지어내지 마. 모르면 모른다고 해.`
 const segmenter = new Intl.Segmenter('ko', { granularity: 'sentence' })
 
-function firstSentence(text: string): string | undefined {
-  const it = segmenter.segment(text)[Symbol.iterator]()
-  const first = it.next()
-  return !first.done && !it.next().done ? first.value.segment : undefined
+function firstOfMany(text: string): string | undefined {
+  const [first, , third] = segmenter.segment(text)
+  return third && first.segment
 }
 
 export async function answer(scope: VoiceScope, u: Utterance, settings: ModelConfig, io: VoiceTransport,
-  play: (clip: SpokenClip) => void, split = true, requestSignal?: AbortSignal, heard = '', canRetry = () => true): Promise<AnswerResult> {
+  play: (clip: SpokenClip) => void, split = true, requestSignal?: AbortSignal, context: { conversation?: Said[]; waiting_decision?: string } = {}): Promise<AnswerResult> {
   const config = modelConfig(settings)
   const start = performance.now(), generation = new AbortController()
   const cancellation = requestSignal ? AbortSignal.any([generation.signal, requestSignal]) : generation.signal
-  const timing: { firstTextMs?: number; firstClipMs?: number } = {}
+  const timing: { firstTextMs?: number; firstClipMs?: number; requests: number } = { requests: 0 }
   let text = '', prefix = '', completed = false, usage: Usage | undefined
   let first: Promise<Synthesis> | undefined
   async function speak(part: string): Promise<Synthesis> {
+    timing.requests++
     return synthesize(scope, u, config, part, io, cancellation, clip => {
       if (!scope.accepts(u) || cancellation.aborted) return
       timing.firstClipMs ??= performance.now() - start
       play(clip)
-    }, canRetry)
+    })
   }
   try {
     const request: InteractionRequest = {
-      model: config.model, input: JSON.stringify({ heard: heard.slice(-4096), request: u.text }), store: false, stream: true, tools: [],
-      system_instruction: '도구 없이 답변한다. 짧게 말하고 수행하지 않은 작업을 했다고 말하지 않는다. heard는 이전에 재생을 확인한 말이다.',
+      model: config.model, input: JSON.stringify({ ...context, request: u.text }), store: false, stream: true, tools: [],
+      system_instruction: persona,
       generation_config: { thinking_level: config.effort, max_output_tokens: answerOutputLimit },
       response_format: { type: 'text' },
     }
@@ -41,7 +46,7 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
         if (evt.text) timing.firstTextMs ??= performance.now() - start
         text += evt.text
         if (Buffer.byteLength(text) > 8192) break
-        const segment = split && !first ? firstSentence(text) : undefined
+        const segment = split && !first && scope.budget.spareSyntheses() > 1 ? firstOfMany(text) : undefined
         if (segment?.trim()) {
           prefix = segment
           first = speak(prefix)
@@ -56,10 +61,10 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
   } catch {}
   if (!completed) generation.abort()
   const previous = first && await first
-  if (previous && 'error' in previous) return { text, completed, usage, ...timing, audio: previous.error, unspoken: completed ? text : undefined }
+  if (previous && 'error' in previous) return { text, completed, usage, ...timing, audio: previous.error }
   if (!completed || !scope.accepts(u) || requestSignal?.aborted) return { text, completed, usage, ...timing, audio: 'cancelled' }
   const remaining = text.slice(prefix.length)
   if (!remaining.trim()) return { text, completed, usage, ...timing, audio: 'ready' }
   const result = await speak(remaining)
-  return { text, completed, usage, ...timing, audio: 'error' in result ? result.error : 'ready', unspoken: 'error' in result ? remaining : undefined }
+  return { text, completed, usage, ...timing, audio: 'error' in result ? result.error : 'ready' }
 }

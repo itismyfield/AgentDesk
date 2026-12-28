@@ -332,6 +332,7 @@ impl Open {
             only: seat.only,
             seat: seat.seat && !self.blocked,
             files_available,
+            released: self.item.released_at.is_some(),
             load: seat.load,
         });
         let stages = &self.case.definition.stages;
@@ -969,7 +970,7 @@ pub async fn submit(
         let commit = run.review_commit(stage).unwrap_or_default().to_owned();
         let check = move || clean_review(&path, &commit);
         if !tokio::task::spawn_blocking(check).await.unwrap_or(false) {
-            return Err(conflict("target_changed", "심사 대상이 바뀌었습니다."));
+            return Err(conflict("target_changed", "리뷰 대상이 바뀌었습니다."));
         }
     }
     let checked = ci_evidence(&mut tx, &open, run, report).await?;

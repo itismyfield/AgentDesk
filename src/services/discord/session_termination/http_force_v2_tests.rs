@@ -38,7 +38,6 @@ fn a_forced_hosted_cancel_purges_the_owner_queue_pg() {
     let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         node.start(51, "turn-a").await;
@@ -62,7 +61,6 @@ fn a_refused_hosted_purge_reports_the_depth_the_owner_kept_pg() {
     let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         node.start(51, "turn-a").await;

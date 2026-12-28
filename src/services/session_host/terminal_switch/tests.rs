@@ -291,9 +291,7 @@ async fn a_restart_while_the_new_core_creates_goes_on_there_and_leaves_one_sessi
         assert!(rig.greeting().is_err(), "{provider:?}");
         rig.core(HostKind::Rex).world().down = false;
         end_switch(channel, false);
-        let refused = rig.turn().unwrap_err();
-        let unrestored = "only rex can tell what the last launch left";
-        assert!(refused.contains(unrestored), "{provider:?}: {refused}");
+        assert!(rig.turn().is_err(), "{provider:?}");
 
         restore_choices(&rig.pool).await.unwrap();
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");

@@ -110,7 +110,6 @@ async fn a_failed_selector_store_keeps_the_rotation_until_it_lands_pg() {
 }
 
 struct Fixture {
-    _root: crate::config::TestRuntimeRootGuard,
     db: crate::db::test_postgres_db::TestPostgresDb,
     api: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
@@ -123,7 +122,6 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = postgres().await;
         let mut shared = shared_on(&pool).await;
         Arc::get_mut(&mut shared).unwrap().token_hash = "discord_8261826182618261".to_string();
@@ -150,7 +148,6 @@ impl Fixture {
         dedupe::install_hosted_execution(&tmux, NONCE);
         dedupe::admit_hosted_execution(&tmux, NONCE);
         Self {
-            _root: root,
             db,
             api,
             _dir: dir,

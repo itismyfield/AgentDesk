@@ -5,8 +5,8 @@ pub mod launch;
 #[cfg(all(unix, any(test, feature = "test-support")))]
 #[path = "../lifecycle_tests.rs"]
 pub mod lifecycle_tests;
-#[cfg(all(test, unix))]
-pub(crate) mod normalization_tests;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub mod normalization_tests;
 pub mod output;
 mod steering;
 mod transport;
@@ -44,15 +44,16 @@ use crate::services::process::child_group::UnreapedChild;
 use crate::services::process::reaping::ReapingChild;
 
 pub(crate) use cancel::CancelExecution;
-pub(super) use idle::{ended, sealed_quiet};
+pub(super) use idle::ended;
+pub use idle::sealed_quiet;
 pub use journal::{
     Action, Direction, Entry, FORMAT_VERSION, Header, LOG, Prefix, Record, SOCKET, Span,
 };
-pub(crate) use steering::{SteerRequest, Steered, observe_steering_at_barrier, steering_outcome};
+pub(crate) use steering::observe_steering_at_barrier;
+pub use steering::{SteerRequest, Steered, steering_outcome};
 pub use transport::Controller;
-pub(crate) use transport::{
-    cancel_execution, close, fence_steering, retire_idle, retire_quiet, submit_steering,
-};
+pub(crate) use transport::{cancel_execution, close, fence_steering, retire_idle};
+pub use transport::{retire_quiet, submit_steering};
 
 use journal::{Journal, invalid};
 
@@ -731,6 +732,14 @@ async fn record_exit(shared: &Shared, (status, gone): (ExitStatus, bool)) -> io:
         .await?;
     if !gone {
         return Err(invalid("relay process group outlived its kill"));
+    }
+    #[cfg(unix)]
+    {
+        use crate::services::process::tree::end_orphaned_tools;
+        let spoken = |s: &mut State| Ok((s.idle.dialect(), s.header.destination));
+        if let (super::dialect::Dialect::Claude, channel) = shared.with(spoken).await? {
+            tokio::task::spawn_blocking(move || end_orphaned_tools(channel)).await??;
+        }
     }
     shared.append(Record::Seal).await.map(drop)
 }

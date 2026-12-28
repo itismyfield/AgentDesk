@@ -1,0 +1,1 @@
+agentdesk src/services/discord/model_catalog/claude.rs services::discord::model_catalog::claude::tests::model_catalog_observation_rejects_oversized_files_and_untrusted_pairs adk-discord src/services/discord/model_catalog/claude_tests.rs services::discord::model_catalog::claude::tests::model_catalog_observation_rejects_oversized_files_and_untrusted_pairs

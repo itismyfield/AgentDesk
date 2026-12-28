@@ -6,7 +6,6 @@ fn with_bound_turn(session: &str, check: impl FnOnce(&std::path::Path, &str, &mu
     use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context, binding_events};
     use std::io::Write;
 
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
     let _dedupe = dedupe::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let channel_id = 1;
