@@ -131,7 +131,9 @@ where
         let ended = if failed.is_some() {
             "failed"
         } else {
-            "answered"
+            outcome
+                .as_ref()
+                .map_or("answered", |switch| switch.report())
         };
         report(&provider, channel, (command, &requester, &host), ended);
         if let Some(outcome) = outcome {

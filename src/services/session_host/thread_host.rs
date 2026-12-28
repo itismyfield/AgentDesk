@@ -53,6 +53,15 @@ pub fn switching(channel: u64) -> Option<HostKind> {
     Some(choices().switching.get(&channel)?.host)
 }
 
+pub fn switching_to(channel: u64, mode: Mode) -> Option<HostKind> {
+    let choices = choices();
+    let target = choices.switching.get(&channel)?;
+    target
+        .mode
+        .is_none_or(|to| to == mode)
+        .then_some(target.host)
+}
+
 fn chosen_host(channel: u64, parent: Option<u64>) -> Option<HostKind> {
     let choices = choices();
     let Choices {

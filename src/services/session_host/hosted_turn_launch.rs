@@ -9,7 +9,7 @@ use super::event_stream::{FirstInput, FirstSubmitOutcome};
 use super::hosted_run::{HostedRun, taken, typed, unclear};
 use super::registry::{self, CoreExecution, core_host, end_session, live_process};
 use super::terminal_choice::{Mode, note_live, switch_mode};
-use super::thread_host::{hosted_parent, switch_resume, switching};
+use super::thread_host::{hosted_parent, switch_resume, switching_to};
 use super::traits::InteractiveSessionHost;
 use super::{
     CreateError, CreateSpec, HostError, HostKey, HostKind, HostLiveness, HostMutation,
@@ -586,7 +586,7 @@ impl<'a> Place<'a> {
                 Err(why) => tracing::warn!(channel = self.channel, ?why, "ended session kept"),
             }
         }
-        if switching(self.channel) != Some(self.kind) {
+        if switching_to(self.channel, Mode::Tui) != Some(self.kind) {
             return;
         }
         let committed = match state {
