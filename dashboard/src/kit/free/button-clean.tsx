@@ -1,7 +1,7 @@
-// Kit provenance: itismyfield/agentdesk-ui-kit@b6d2ab1
 // Adapted from affectUI (https://github.com/flohoeller/affectui @ f83f008), MIT License, Copyright (c) 2026 Florian Höller (adfects). See LICENSE.affectui.
 // Changes: isolated slug styles; responsive label wrapping and 44px touch targets; complete reduced-motion support; AgentDesk demos.
 "use client";
+
 
 import { isValidElement, useEffect, useLayoutEffect, useRef, useState, type ComponentPropsWithRef, type ReactNode } from "react";
 
@@ -32,6 +32,7 @@ export function Button({
 
   const inner = useRef<HTMLButtonElement | null>(null);
   const lastWidth = useRef(0);
+  const resizing = useRef<Animation[]>([]);
   const [ready, setReady] = useState(false);
   useEffect(() => setReady(true), []);
   const labelKey = text ?? "label";
@@ -44,17 +45,19 @@ export function Button({
   useLayoutEffect(() => {
     const el = inner.current;
     if (!el) return;
-    const width = el.getBoundingClientRect().width;
-    const from = lastWidth.current;
     const changed = lastContent.current !== content;
+    if (changed) resizing.current.forEach((animation) => animation.cancel());
+    const width = parseFloat(getComputedStyle(el).width);
+    const from = lastWidth.current;
     lastWidth.current = width;
     lastContent.current = content;
     if (!changed || !from || Math.abs(from - width) < 0.5) return;
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    el.animate([{ width: `${from}px` }, { width: `${width}px` }], {
-      duration: 480,
-      easing: "cubic-bezier(0.25, 1, 0.5, 1)",
-    });
+    const label = el.querySelector(".aui-button-clean__label");
+    const held = label && { width: getComputedStyle(label).width, flexShrink: 0 };
+    const timing = { duration: 480, easing: "cubic-bezier(0.25, 1, 0.5, 1)" };
+    resizing.current = [el.animate([{ width: `${from}px` }, { width: `${width}px` }], timing)];
+    if (label && held) resizing.current.push(label.animate([held, held], timing));
   });
 
   return (
