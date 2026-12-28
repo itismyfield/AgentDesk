@@ -60,9 +60,16 @@ pub(in crate::services::discord) async fn deliver_outbound<C: DiscordOutboundCli
     let raw = match send_content(client, &message, &channel, &primary).await {
         Ok(raw) => raw,
         Err(error)
-            if matches!(message.operation, OutboundOperationKey::Edit { .. })
-                && error.http_status() == Some(reqwest::StatusCode::NOT_FOUND)
-                && error.discord_error_code() == Some(10_008) =>
+            if error.http_status() == Some(reqwest::StatusCode::NOT_FOUND)
+                && matches!(
+                    (
+                        message.operation,
+                        message.reference,
+                        error.discord_error_code()
+                    ),
+                    (OutboundOperationKey::Edit { .. }, _, Some(10_008))
+                        | (OutboundOperationKey::Send, None, Some(10_003))
+                ) =>
         {
             return DeliveryResult::ConfirmedMissing {
                 reason: error.to_string(),
