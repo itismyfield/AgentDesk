@@ -3,12 +3,12 @@ use crate::services::discord::router::response_format::retry_prompt_context::{re
 use crate::services::discord::turn_end_wip_warning;
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 
-pub(super) struct Prepared {
+pub struct Prepared {
     pub context: RetryPromptContext,
     pub rendered: Option<String>,
 }
 
-pub(super) fn ingress(reply: Option<String>, queued: bool, worker: bool) -> RetryPromptContext {
+pub fn ingress(reply: Option<String>, queued: bool, worker: bool) -> RetryPromptContext {
     if queued || worker {
         RetryPromptContext::restore(reply)
     } else {
@@ -16,7 +16,7 @@ pub(super) fn ingress(reply: Option<String>, queued: bool, worker: bool) -> Retr
     }
 }
 
-pub(super) async fn prepare(
+pub async fn prepare(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,

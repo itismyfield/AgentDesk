@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use adk_discord::services::discord::id_bridge::{channel_info, prompt_origin};
+use crate::services::discord::id_bridge::{channel_info, prompt_origin};
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{GuildId, GuildPagination, Message};
 

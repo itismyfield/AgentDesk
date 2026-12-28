@@ -104,10 +104,7 @@ pub(super) fn run_bot_build_shared_data(
         catch_up_scan_in_progress: dashmap::DashMap::new(),
         tenure_gate: Default::default(),
         channel_rosters: dashmap::DashMap::new(),
-        http: RuntimeHttpCache {
-            cached_serenity_ctx: tokio::sync::OnceCell::new(),
-            cached_bot_token: tokio::sync::OnceCell::new(),
-        },
+        http: RuntimeHttpCache::default(),
         token_hash,
         health_registry: (&health_registry).into(),
         known_slash_commands: tokio::sync::OnceCell::new(),
@@ -222,7 +219,15 @@ mod tests {
         let input = async |channel, provider: &ProviderKind| {
             let parent = (channel != parent).then_some(parent);
             let store = shared.feature_settings_channel_id(channel, parent).await;
-            reset(&discord.http, &shared, provider, channel, store, None).await
+            reset(
+                (&discord.http).into(),
+                &shared,
+                provider,
+                channel,
+                store,
+                None,
+            )
+            .await
         };
         assert_eq!(input(own, &Claude).await, None);
         let transition = shared.session_transition_locks.lock(inherited);

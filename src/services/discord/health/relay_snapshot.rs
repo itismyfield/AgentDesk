@@ -8,7 +8,7 @@ use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 #[cfg(unix)]
 use crate::services::{provider::ProviderKind, session_host::surface_policy::uses_relay};
 
-pub(super) fn build_relay_health_snapshot(
+pub fn build_relay_health_snapshot(
     provider: &str,
     channel_id: u64,
     snapshot: &ChannelMailboxSnapshot,

@@ -1,4 +1,4 @@
-use crate::services::discord::health::test_support::LogSink as Captured;
+use crate::services::discord::test_fixtures::LogSink as Captured;
 
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;

@@ -1,8 +1,6 @@
 use super::id_bridge;
 use crate::domain::ids::{ChannelId, MessageId};
-use adk_discord::services::discord::a2ui::{
-    Control, Phase, RenderedSurface, Surface, SurfaceError,
-};
+use crate::services::discord::a2ui::{Control, Phase, RenderedSurface, Surface, SurfaceError};
 use axum::http::StatusCode as Code;
 use poise::serenity_prelude::{
     ActionRowComponent, ComponentInteraction, ComponentInteractionDataKind as Kind, Context, Http,
@@ -27,8 +25,8 @@ use crate::services::{
     session_forwarding::encode_path_segment,
 };
 
-#[cfg(test)]
-pub(crate) mod tests;
+#[cfg(any(test, all(unix, feature = "test-support")))]
+pub mod tests;
 
 fn binding(id: ChannelId) -> Option<(String, ProviderKind)> {
     let cfg = crate::config::runtime_config_optional()?;
@@ -45,7 +43,8 @@ async fn logical(registry: &impl RuntimeHealth, id: ChannelId) -> Option<Channel
     }
     for (_, shared) in registry.unbound_runtime_snapshot().await.entries {
         if let Some(http) = shared.serenity_http_or_token_fallback()
-            && let Ok(Some(parent)) = session_runtime::checked_thread_parent(&http, id).await
+            && let Ok(Some(parent)) =
+                session_runtime::checked_thread_parent(&(&http).into(), id).await
         {
             return Some(parent);
         }
@@ -54,7 +53,7 @@ async fn logical(registry: &impl RuntimeHealth, id: ChannelId) -> Option<Channel
 }
 
 #[derive(Debug)]
-pub(crate) enum PostError {
+pub enum PostError {
     Invalid(SurfaceError),
     Status(Code),
 }
@@ -112,7 +111,7 @@ async fn post_charts(
         .map_err(|_| Code::BAD_GATEWAY)
 }
 
-pub(crate) async fn post(
+pub async fn post(
     registry: &impl RuntimeHealth,
     pool: &PgPool,
     id: ChannelId,
@@ -377,7 +376,7 @@ async fn resume(pool: &PgPool, http: &Http, token: &str) -> Result<bool, Error> 
     Ok(card.refused.is_none())
 }
 
-pub(crate) async fn claim_pending(pool: &PgPool, local: &str, body: &Value) -> bool {
+pub async fn claim_pending(pool: &PgPool, local: &str, body: &Value) -> bool {
     let claim = sqlx::query("UPDATE discord_chat_cards SET delivery_state='unknown'
           WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND pending_payload=$3 AND delivery_state='pending' AND status='active'
           AND expires_at>clock_timestamp() AND EXISTS (SELECT FROM intake_session_owners o WHERE o.provider=discord_chat_cards.provider
@@ -387,7 +386,7 @@ pub(crate) async fn claim_pending(pool: &PgPool, local: &str, body: &Value) -> b
     updated.is_ok_and(|r| r.rows_affected() == 1)
 }
 
-pub(crate) async fn settle(
+pub async fn settle(
     pool: &PgPool,
     body: &Value,
     status: u16,

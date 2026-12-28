@@ -53,7 +53,7 @@ pub(in crate::services::discord) async fn cmd_fast(ctx: Context<'_>) -> Result<(
         channel_id,
         &effective_provider,
         ctx.data().shared.feature_command_channel_id(
-            &ctx.data().shared.provider_http(ctx.serenity_context()),
+            &(&ctx.data().shared.provider_http(ctx.serenity_context())).into(),
             channel_id,
         ),
     )

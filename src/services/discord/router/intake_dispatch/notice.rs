@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 
-use super::{IntakeSubmission, SourceDisposition, message_handler};
+use super::{IntakeDeps, IntakeSubmission, SourceDisposition};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::intent::direct_intent;
 use crate::domain::provider::ProviderKind;
@@ -44,7 +44,7 @@ pub(super) enum BlockedNotice {
 }
 
 pub(super) async fn notify_blocked_intake(
-    deps: &message_handler::IntakeDeps<'_>,
+    deps: &IntakeDeps<'_>,
     submission: &IntakeSubmission,
     reason: &IntakeBlockedReason,
     notice: BlockedNotice,

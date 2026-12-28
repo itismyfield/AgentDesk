@@ -126,8 +126,12 @@ impl CatchUpDiscordApi for StrictApi {
         Box::pin(async move {
             self.bindings.lock().unwrap().push(channel_id);
             if let Some(http) = &self.binding_http {
-                return discord::resolve_runtime_channel_binding_status(http, provider, channel_id)
-                    .await;
+                return discord::resolve_runtime_channel_binding_status(
+                    &http.into(),
+                    provider,
+                    channel_id,
+                )
+                .await;
             }
             if self.unowned {
                 RuntimeChannelBindingStatus::Unowned

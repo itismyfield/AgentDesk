@@ -1,17 +1,17 @@
 use super::super::response_format::{append_queued_sources, retry_prompt_context};
-pub(in crate::services::discord) use super::attachments::prepare_busy_uploads;
-#[cfg(test)]
-pub(in crate::services::discord) use super::intake_turn::session_preparation::selected_reply;
-pub(in crate::services::discord) use super::intake_turn::session_preparation::{
+pub use super::attachments::busy_inject::prepare_busy_uploads;
+#[cfg(any(test, feature = "test-support"))]
+pub use super::intake_turn::session_preparation::selected_reply;
+pub use super::intake_turn::session_preparation::{
     Restore as SessionRestore, restore as restore_session,
 };
-pub(in crate::services::discord) use super::turn_context::TurnContext;
+pub use super::turn_context::TurnContext;
 use super::*;
-pub(in crate::services::discord) use crate::services::cluster::attachment_transfer::materialize::prepare as prepare_uploads;
+pub use crate::services::cluster::attachment_transfer::materialize::prepare as prepare_uploads;
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 
 impl TurnContext<'_> {
-    pub(super) fn build(self) -> String {
+    pub fn build(self) -> String {
         let mut chunks = Vec::new();
         if let Some(trigger) = self.trigger {
             chunks.push(trigger);
@@ -38,18 +38,13 @@ impl TurnContext<'_> {
     }
 }
 
-pub(in crate::services::discord) fn steering_frame(
-    source: &str,
-    author: u64,
-    name: &str,
-    body: &str,
-) -> String {
+pub fn steering_frame(source: &str, author: u64, name: &str, body: &str) -> String {
     use crate::services::claude_tui::busy_inject::fresh_nonce;
     use crate::services::tui_input::human_frame::plain_inject;
     plain_inject(source, &author.to_string(), name, &fresh_nonce(), body)
 }
 
-pub(in crate::services::discord) fn render_input_chunks(
+pub fn render_input_chunks(
     uploads: &[String],
     context: impl IntoIterator<Item = String>,
     user_input: String,
@@ -65,7 +60,7 @@ pub(in crate::services::discord) fn render_input_chunks(
     chunks.join("\n\n")
 }
 
-pub(in crate::services::discord) fn owned_original(
+pub fn owned_original(
     request: &crate::services::cluster::intake_turn::IntakeRequest,
     author_is_bot: bool,
     uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
@@ -96,7 +91,7 @@ pub(in crate::services::discord) fn owned_original(
     original.with_verified_human_origin(request.prompt_origin.verified_human())
 }
 
-pub(in crate::services::discord) async fn busy_body(
+pub async fn busy_body(
     channel: u64,
     item: &crate::services::turn_orchestrator::PendingQueueItem,
     pool: Option<&sqlx::PgPool>,

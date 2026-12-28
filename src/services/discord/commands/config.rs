@@ -9,8 +9,7 @@ use poise::serenity_prelude as serenity;
 use super::super::model_catalog::is_default_picker_value;
 pub(in crate::services::discord) use super::super::model_catalog::launch::{
     EffectiveModelSnapshot, effective_model_snapshot, model_grade_replaces_configured_effort,
-    model_picker_pending_to_override, replaces_own_effort, resolve_model_for_turn,
-    same_model_override,
+    model_picker_pending_to_override, resolve_model_for_turn,
 };
 #[cfg(test)]
 use super::super::model_catalog::launch::{channel_effort_level, turn_launch_settings};
@@ -38,23 +37,129 @@ pub(super) async fn feature_target(ctx: Context<'_>) -> (ProviderKind, Option<St
     let (data, channel) = (ctx.data(), id_bridge::channel_id(ctx.channel_id()));
     if name.is_none() {
         let http = data.shared.provider_http(ctx.serenity_context());
-        name = super::super::session_runtime::fallback_channel_name(&http, channel).await;
+        name = super::super::session_runtime::fallback_channel_name(&(&http).into(), channel).await;
     }
     channel_target(&data.shared, channel, &data.provider, name).await
 }
 
-mod channel;
-mod effort;
-pub(super) mod provider_settings;
-use channel::session_reset_required_for_model_change;
-pub(in crate::services::discord) use channel::{
-    channel_target, current_working_dir, session_toggle_reset_line,
-};
+pub mod channel;
+pub mod effort;
+pub mod provider_settings;
 #[cfg(test)]
-pub(in crate::services::discord) use effort::channel_model_and_effort;
-pub(in crate::services::discord) use effort::{
-    effort_entry_choices, update_channel_effort, validate_effort_entry,
-};
+#[path = "config"]
+mod provider_settings_host {
+    pub(crate) use super::provider_settings::*;
+    #[cfg(test)]
+    use super::*;
+    #[cfg(test)]
+    mod truthful_tests {
+        use super::super::session_override_cluster_characterization_tests::{
+            isolate_persistence, test_rt,
+        };
+        use super::*;
+        use crate::services::discord::make_shared_data_for_tests;
+
+        #[test]
+        fn truthful_failed_fast_save_never_publishes_or_resets() {
+            let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
+            let root = tempfile::tempdir().unwrap();
+            let _env = isolate_persistence(root.path());
+            std::fs::create_dir_all(root.path().join("config/bot_settings.json")).unwrap();
+            let shared = make_shared_data_for_tests();
+            let rt = test_rt();
+            let [fast, channel] = [648611, 6486].map(crate::domain::ids::ChannelId::new);
+            let provider = ProviderKind::Codex;
+            let save = update_channel_fast_mode(&shared, "test-token", fast, &provider, true, fast);
+            assert!(rt.block_on(save).is_err());
+            let current = shared.channel_fast_mode_setting(fast);
+            assert!(rt.block_on(current).is_none());
+
+            let result = rt.block_on(update_channel_model_override(
+                &shared,
+                "test-token",
+                channel,
+                &ProviderKind::Codex,
+                Some("model-a".into()),
+            ));
+            assert!(result.is_err());
+            assert!(!shared.overrides.model_overrides.contains_key(&channel));
+            #[cfg(unix)]
+            rt.block_on(async {
+                let discord =
+                    crate::services::discord::admin_host_guard::tests::Recorder::start().await;
+                let _rest = crate::services::discord::shared_state::test_rest::install(
+                    discord.http.clone(),
+                );
+                let reset = crate::services::discord::commands::reset_provider_session_if_pending;
+                for id in [fast, channel] {
+                    assert!(
+                        reset((&discord.http).into(), &shared, &provider, id, id, None)
+                            .await
+                            .is_none()
+                    );
+                }
+                assert!(discord.take().is_empty());
+            });
+        }
+
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn truthful_foreign_database_owner_is_named_and_blocks_before_save_pg() {
+            let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+            let _hosts = crate::config::session_hosts::force_for_test(Some("gateway"), &[]);
+            let config_root = tempfile::tempdir().unwrap();
+            let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_CONFIG",
+                &config_root.path().join("missing.yaml"),
+            );
+            let (db, pool) = crate::services::discord::host_defer_gate::tests::postgres().await;
+            super::revision_tests::seed_worker(&pool, "remote-owner", "online").await;
+            sqlx::query("INSERT INTO sessions (session_key, provider, channel_id, instance_id, status, last_heartbeat) VALUES ('settings-owner', 'codex', '648640', 'remote-owner', 'idle', NOW())")
+            .execute(&pool).await.unwrap();
+            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
+            let channel = crate::domain::ids::ChannelId::new(648640);
+            let error = update_channel_model_override(
+                &shared,
+                "test-token",
+                channel,
+                &ProviderKind::Codex,
+                Some("model-a".into()),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                error.to_string().contains("노드 `remote-owner` 소유"),
+                "{error}"
+            );
+            assert!(!shared.overrides.model_overrides.contains_key(&channel));
+            let saved = crate::services::discord::settings::load_bot_settings("test-token");
+            assert!(saved.channel_model_overrides.is_empty());
+            pool.close().await;
+            db.drop().await;
+        }
+    }
+
+    #[cfg(test)]
+    #[path = "provider_settings/revision_tests.rs"]
+    mod revision_tests;
+
+    #[cfg(test)]
+    #[path = "provider_settings_snapshot_tests.rs"]
+    mod snapshot_tests;
+
+    #[cfg(test)]
+    #[path = "provider_settings_thread_owner_tests.rs"]
+    mod thread_owner_tests;
+}
+#[cfg(test)]
+use channel::current_working_dir;
+pub(in crate::services::discord) use channel::{channel_target, session_toggle_reset_line};
+#[cfg(any(test, feature = "test-support"))]
+pub use effort::channel_model_and_effort;
+pub use effort::update_channel_effort;
+pub(in crate::services::discord) use effort::{effort_entry_choices, validate_effort_entry};
 pub(in crate::services::discord) use provider_settings::{
     session_endpoint, update_channel_fast_mode, update_channel_model_override,
 };

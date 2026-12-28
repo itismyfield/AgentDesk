@@ -6,7 +6,7 @@ use super::Gate;
 static OPEN: std::sync::LazyLock<Mutex<HashMap<u64, usize>>> =
     std::sync::LazyLock::new(Default::default);
 
-pub(crate) struct OpenGate(u64);
+pub struct OpenGate(u64);
 
 impl Drop for OpenGate {
     fn drop(&mut self) {
@@ -20,7 +20,7 @@ impl Drop for OpenGate {
     }
 }
 
-pub(crate) fn open_gate(channel: u64) -> OpenGate {
+pub fn open_gate(channel: u64) -> OpenGate {
     let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
     *open.entry(channel).or_default() += 1;
     OpenGate(channel)

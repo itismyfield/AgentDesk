@@ -239,8 +239,9 @@ async fn reply_after_restart() {
         Some(discord.http.clone()),
     );
     parts.readiness = new_readiness.clone();
-    Arc::get_mut(&mut parts.io).unwrap().alarms =
-        Arc::new(AlarmRouter::new(None, None, new_health.clone()));
+    Arc::get_mut(&mut parts.io)
+        .unwrap()
+        .set_alarms_for_test(Arc::new(AlarmRouter::new(None, None, new_health.clone())));
     let mut restarted = host::start_managed(
         ShadowProvider::Claude,
         true,

@@ -1,10 +1,10 @@
 #[cfg(unix)]
 use crate::services::discord::commands::{effort_restart::resume_owed, hosted_seed_permit};
 use crate::services::discord::{
-    commands::reset_provider_session_if_pending, id_bridge, shared_state::RouterPorts,
+    commands::reset_provider_session_if_pending, shared_state::RouterPorts,
 };
 
-pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
+pub const ROUTER_PORTS: RouterPorts = RouterPorts {
     #[cfg(unix)]
     agy_compact: |ctx, shared, token, channel, author| {
         Box::pin(async move {
@@ -13,8 +13,8 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
                 ctx,
                 channel,
                 "/compact",
-                &author.name,
-                id_bridge::user_id(author.id),
+                author.0,
+                author.1,
                 shared,
                 token,
                 None,
@@ -32,8 +32,8 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
             ctx,
             channel,
             "",
-            &author.name,
-            id_bridge::user_id(author.id),
+            author.0,
+            author.1,
             shared,
             token,
             None,
@@ -55,9 +55,16 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
         use crate::services::discord::recovery_engine::hosted_attach::attach_restarted_hosted_source;
         Box::pin(attach_restarted_hosted_source(pool, row, channel, reader))
     },
-    reset_pending: |http, shared, provider, channel, fast, start| {
+    reset_pending: |io, shared, provider, channel, fast, start| {
         let reset = reset_provider_session_if_pending;
-        Box::pin(reset(http, shared, provider, channel, fast, Some(start)))
+        Box::pin(reset(
+            io.clone(),
+            shared,
+            provider,
+            channel,
+            fast,
+            Some(start),
+        ))
     },
     #[cfg(unix)]
     resume_owed: |shared, channel| Box::pin(resume_owed(shared, channel)),

@@ -5,13 +5,10 @@ use crate::services::turn_orchestrator::Intervention;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 #[cfg(unix)]
-pub(crate) use crate::services::discord::router::message_handler::HeadlessHost;
-
-#[cfg(unix)]
-pub(crate) fn admit_child_thread(
+pub fn admit_child_thread(
     parent: ChannelId,
     thread: ChannelId,
     kind: crate::services::agent_protocol::RuntimeHandoffKind,
@@ -50,9 +47,9 @@ pub(crate) fn admit_child_thread(
     (admission, writer, intake, boot)
 }
 
-pub(in crate::services::discord) use crate::services::discord::test_fixtures::fingerprint;
+pub use crate::services::discord::test_fixtures::fingerprint;
 
-pub(in crate::services::discord) fn tree_fingerprint(
+pub fn tree_fingerprint(
     dir: &Path,
 ) -> std::collections::BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
     let mut out = std::collections::BTreeMap::new();
@@ -74,7 +71,7 @@ pub(in crate::services::discord) fn tree_fingerprint(
 }
 
 #[cfg(unix)]
-pub(crate) struct ReadyGatewayForTests {
+pub struct ReadyGatewayForTests {
     server: tokio::task::JoinHandle<()>,
 }
 
@@ -86,7 +83,7 @@ impl Drop for ReadyGatewayForTests {
 }
 
 #[cfg(unix)]
-pub(crate) async fn gateway_ready_for_tests(
+pub async fn gateway_ready_for_tests(
     shared: &super::SharedData,
     channels: &[u64],
 ) -> ReadyGatewayForTests {
@@ -109,30 +106,10 @@ pub(crate) async fn gateway_ready_for_tests(
     ReadyGatewayForTests { server }
 }
 
-#[derive(Clone, Default)]
-pub(super) struct LogSink(pub(super) Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for LogSink {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogSink {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
-
+#[cfg(test)]
 pub(super) struct WakeHook(pub(super) ChannelId);
 
+#[cfg(test)]
 impl Drop for WakeHook {
     fn drop(&mut self) {
         crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
@@ -142,21 +119,18 @@ impl Drop for WakeHook {
 }
 
 #[must_use]
-pub(in crate::services::discord) fn isolated_runtime_root() -> crate::config::TestRuntimeRootGuard {
+pub fn isolated_runtime_root() -> crate::config::TestRuntimeRootGuard {
     crate::config::TestRuntimeRootGuard::new()
 }
 
-pub(in crate::services::discord) fn queued_for_process(message_id: u64) -> Intervention {
+pub fn queued_for_process(message_id: u64) -> Intervention {
     queued_at_generation(
         message_id,
         crate::services::discord::runtime_store::process_generation(),
     )
 }
 
-pub(in crate::services::discord) fn queued_at_generation(
-    message_id: u64,
-    generation: u64,
-) -> Intervention {
+pub fn queued_at_generation(message_id: u64, generation: u64) -> Intervention {
     Intervention {
         queued_generation: generation,
         source_message_queued_generations: Vec::new(),
@@ -170,7 +144,7 @@ pub(in crate::services::discord) fn queued_at_generation(
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(in crate::services::discord) enum FollowUp {
+pub enum FollowUp {
     FinishOwned,
     FinishCancelled,
     Finish,
@@ -181,7 +155,7 @@ pub(in crate::services::discord) enum FollowUp {
 }
 
 impl FollowUp {
-    pub(in crate::services::discord) const ALL: [Self; 7] = [
+    pub const ALL: [Self; 7] = [
         Self::FinishOwned,
         Self::FinishCancelled,
         Self::Finish,
@@ -191,14 +165,14 @@ impl FollowUp {
         Self::ClearChannel,
     ];
 
-    pub(in crate::services::discord) fn needs_live_turn(self) -> bool {
+    pub fn needs_live_turn(self) -> bool {
         matches!(
             self,
             Self::FinishCancelled | Self::FinishIfMatches | Self::FinishEpisode
         )
     }
 
-    pub(in crate::services::discord) fn run<'a>(
+    pub fn run<'a>(
         self,
         shared: &'a SharedData,
         provider: &'a ProviderKind,
@@ -247,7 +221,7 @@ impl FollowUp {
     }
 }
 
-pub(super) async fn seed_runtime_session(shared: &Arc<SharedData>, channel: ChannelId) {
+pub async fn seed_runtime_session(shared: &Arc<SharedData>, channel: ChannelId) {
     shared.core.lock().await.sessions.insert(
         channel,
         crate::services::discord::DiscordSession {
@@ -269,10 +243,10 @@ pub(super) async fn seed_runtime_session(shared: &Arc<SharedData>, channel: Chan
     );
 }
 
-pub(in crate::services::discord) struct HostingConfig;
+pub struct HostingConfig;
 
 impl HostingConfig {
-    pub(in crate::services::discord) fn tui(providers: &[&str]) -> Self {
+    pub fn tui(providers: &[&str]) -> Self {
         let mut config = crate::config::Config::default();
         for provider in providers {
             config.providers.insert(
@@ -321,5 +295,98 @@ impl<T: Copy + 'static> Drop for TestOverrideGuard<T> {
             .cell
             .lock()
             .unwrap_or_else(|poison| poison.into_inner()) = self.previous.take();
+    }
+}
+
+#[cfg(unix)]
+pub mod observation {
+    use crate::domain::ids::ChannelId;
+    use crate::services::discord::SharedData;
+    use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
+    use serde_json::Value;
+    use std::{sync::Arc, time::Duration};
+    use tokio::{runtime::Runtime, sync::oneshot};
+    pub fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    pub fn parked_runtime() -> Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    pub fn parked_turn(parked: &Runtime, shared: &Arc<SharedData>, channel: ChannelId) {
+        parked.block_on(nameless_turn(shared, channel));
+    }
+
+    pub struct Driver {
+        stop: Option<oneshot::Sender<()>>,
+        thread: Option<std::thread::JoinHandle<Runtime>>,
+    }
+
+    impl Driver {
+        pub fn answer_from(parked: Runtime, after: Duration) -> Self {
+            let (stop, stopped) = oneshot::channel::<()>();
+            let thread = std::thread::spawn(move || {
+                std::thread::sleep(after);
+                parked.block_on(async move {
+                    let _ = stopped.await;
+                });
+                parked
+            });
+            Self {
+                stop: Some(stop),
+                thread: Some(thread),
+            }
+        }
+    }
+
+    impl Drop for Driver {
+        fn drop(&mut self) {
+            if let Some(stop) = self.stop.take() {
+                let _ = stop.send(());
+            }
+            if let Some(thread) = self.thread.take() {
+                drop(thread.join());
+            }
+        }
+    }
+
+    pub fn mailbox<'a>(json: &'a Value, provider: &str, channel: ChannelId) -> Option<&'a Value> {
+        json["mailboxes"]
+            .as_array()?
+            .iter()
+            .find(|entry| entry["provider"] == provider && entry["channel_id"] == channel.get())
+    }
+
+    pub fn read_failures(json: &Value) -> Vec<(String, u64, String)> {
+        json["mailbox_observation_failures"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|failure| {
+                assert_eq!(failure["observation_failure"], "unreachable");
+                (
+                    failure["provider"].as_str().unwrap().to_string(),
+                    failure["channel_id"].as_u64().unwrap(),
+                    failure["read"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    pub fn reasons(json: &Value) -> Vec<String> {
+        json["degraded_reasons"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|reason| reason.as_str().map(str::to_string))
+            .collect()
     }
 }

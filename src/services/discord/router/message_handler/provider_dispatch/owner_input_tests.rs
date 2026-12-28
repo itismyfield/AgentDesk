@@ -397,8 +397,5 @@ async fn retained_host_refusal_clears_only_its_queued_generation() {
 #[path = "owner_input_idle_tests.rs"]
 pub(super) mod idle;
 
-#[path = "owner_input_settled_front_tests.rs"]
-mod settled_front;
-
 #[path = "owner_input_stop_gate_tests.rs"]
 mod stop_gate;

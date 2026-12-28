@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
+use super::channel::{ChannelRead, ReadFailure, ReadMode};
+use crate::domain::channel::ChannelInfo;
 use crate::domain::ids::ChannelId;
-use poise::serenity_prelude as serenity;
+use crate::services::cluster::intake_router_hook::owner_record::output::Scope;
+use crate::services::discord::agy_delivery::recovery_ports::RecordedPort;
 
 #[cfg(unix)]
 use crate::db::dispatched_sessions::hosted_execution::HostedObservation;
@@ -33,7 +36,7 @@ pub enum SeedBlocked {
 }
 
 type ResetPending = for<'a> fn(
-    &'a Arc<serenity::Http>,
+    &'a TurnIo,
     &'a Arc<SharedData>,
     &'a ProviderKind,
     ChannelId,
@@ -48,11 +51,11 @@ type OwnerContext<T> =
 #[cfg(unix)]
 type AgyCompact =
     for<'a> fn(
-        &'a serenity::Context,
+        &'a TurnIo,
         &'a Arc<SharedData>,
         &'a str,
         ChannelId,
-        &'a serenity::User,
+        (&'a str, crate::domain::ids::UserId),
     ) -> PortFuture<'a, Result<HeadlessTurnStartOutcome, HeadlessTurnStartError>>;
 
 #[cfg(unix)]
@@ -82,4 +85,79 @@ pub struct RouterPorts {
     pub hosted_seed_permit: OwnerContext<Result<(), SeedBlocked>>,
     #[cfg(unix)]
     pub owner_start_session_key: OwnerContext<Option<String>>,
+}
+
+type ReplaySend = dyn Fn(
+        ChannelId,
+        &'static str,
+    ) -> PortFuture<'static, Result<(), Box<dyn std::error::Error + Send + Sync>>>
+    + Send
+    + Sync;
+type ReplayWake = dyn Fn(&Arc<SharedData>, u64) + Send + Sync;
+
+#[derive(Clone)]
+pub struct ReplayIo {
+    pub send: Arc<ReplaySend>,
+    pub wake: Arc<ReplayWake>,
+}
+
+type Read = dyn Fn(ChannelId, ReadMode) -> PortFuture<'static, Result<ChannelRead, ReadFailure>>
+    + Send
+    + Sync;
+type Connect = dyn Fn(Scope, Option<(u64, u64)>) -> PortFuture<'static, Result<RecordedPort, String>>
+    + Send
+    + Sync;
+type Archive = dyn Fn(&SharedData, &ProviderKind, ChannelId, Option<&str>) + Send + Sync;
+type Notify = dyn Fn(ChannelId, String) -> PortFuture<'static, Result<(), String>> + Send + Sync;
+type UploadStatus =
+    dyn for<'a> Fn(&'a SharedData, ChannelId, String) -> PortFuture<'a, ()> + Send + Sync;
+
+#[derive(Clone)]
+pub struct TurnIo {
+    pub read: Arc<Read>,
+    pub recorded: Arc<Connect>,
+    pub replay: ReplayIo,
+    pub archive: Arc<Archive>,
+    pub notify: Arc<Notify>,
+    pub upload_status: Arc<UploadStatus>,
+    pub delete_recap: Arc<dyn Fn(u64, u64) -> PortFuture<'static, ()> + Send + Sync>,
+}
+
+impl TurnIo {
+    pub async fn checked_thread_parent(
+        &self,
+        channel: ChannelId,
+    ) -> Result<Option<ChannelId>, ReadFailure> {
+        use crate::domain::channel::ChannelKind;
+        use crate::services::channel_roles::config_projection::remember_thread_parent;
+        let ChannelRead::Guild(gc, _) = (self.read)(channel, ReadMode::Thread).await? else {
+            return Ok(None);
+        };
+        let parent = gc.parent_id.filter(|_| gc.kind == ChannelKind::Thread);
+        if let Some(parent) = parent {
+            remember_thread_parent(channel, parent);
+        }
+        Ok(parent)
+    }
+
+    pub async fn channel(&self, id: ChannelId) -> Result<Option<ChannelInfo>, String> {
+        (self.read)(id, ReadMode::Direct)
+            .await
+            .map_err(|e| e.detail)?
+            .checked(id)
+    }
+}
+
+impl SharedData {
+    pub fn turn_io(&self) -> Option<TurnIo> {
+        (self.runtime_ports.channel)(&self.http, false)
+    }
+
+    pub fn gateway_io(&self) -> Option<TurnIo> {
+        (self.runtime_ports.channel)(&self.http, true)
+    }
+
+    pub async fn channel(&self, id: ChannelId) -> Result<Option<ChannelInfo>, String> {
+        self.turn_io().ok_or("no http")?.channel(id).await
+    }
 }

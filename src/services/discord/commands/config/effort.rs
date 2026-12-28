@@ -2,12 +2,12 @@ use super::super::effort_capability::{DEFAULT_EFFORT, for_model};
 use super::provider_settings::{ProviderSettingsExt, session_endpoint};
 use super::*;
 use crate::services::discord::model_catalog::effort::LEVELS as EFFORT_LEVELS;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::services::discord::model_catalog::launch::channel_launch_settings;
-pub(super) use crate::services::discord::model_catalog::launch::{model_for_write, session_facts};
+pub use crate::services::discord::model_catalog::launch::{model_for_write, session_facts};
 use std::io;
 
-pub(super) fn check_saved_model(
+pub fn check_saved_model(
     settings: &super::super::super::DiscordBotSettings,
     channel: crate::domain::ids::ChannelId,
     provider: &ProviderKind,
@@ -36,8 +36,8 @@ pub(super) fn check_saved_model(
     Ok(false)
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) async fn channel_model_and_effort(
+#[cfg(any(test, feature = "test-support"))]
+pub async fn channel_model_and_effort(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: crate::domain::ids::ChannelId,
@@ -85,7 +85,7 @@ async fn read_entry_capability<T: Send + 'static>(
     .map_err(|error| format!("effort 지원 확인이 중단됐습니다: {error}"))
 }
 
-pub(in crate::services::discord) async fn effort_entry_choices(
+pub async fn effort_entry_choices(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: crate::domain::ids::ChannelId,
@@ -99,7 +99,7 @@ pub(in crate::services::discord) async fn effort_entry_choices(
         .unwrap_or_default()
 }
 
-pub(in crate::services::discord) async fn validate_effort_entry(
+pub async fn validate_effort_entry(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: crate::domain::ids::ChannelId,
@@ -122,7 +122,7 @@ pub(in crate::services::discord) async fn validate_effort_entry(
     Ok(level)
 }
 
-pub(in crate::services::discord) async fn update_channel_effort(
+pub async fn update_channel_effort(
     shared: &Arc<SharedData>,
     token: &str,
     channel: crate::domain::ids::ChannelId,

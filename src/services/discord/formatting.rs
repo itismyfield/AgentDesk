@@ -4,7 +4,7 @@ use serenity::CreateAttachment;
 pub mod text_reply;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
-type Context<'a> = poise::Context<'a, super::Data, Error>;
+pub type Context<'a> = poise::Context<'a, super::Data, Error>;
 
 #[path = "formatting/tool_markdown.rs"]
 mod tool_markdown;

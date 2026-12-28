@@ -1,12 +1,11 @@
 use crate::config::TestRuntimeRootGuard;
 use crate::domain::ids::ChannelId;
-use crate::domain::ids::{MessageId, UserId};
-use crate::services::cluster::intake_turn::IntakeRequest;
+use crate::domain::ids::MessageId;
 use crate::services::discord::SharedData;
+use crate::services::discord::make_shared_data_for_tests;
 use crate::services::discord::queue_io::input_owner::admission::{Admission, AdmissionTicket};
 use crate::services::discord::queue_io::input_owner::ingress::*;
 use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
-use crate::services::discord::{TurnKind, make_shared_data_for_tests};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 use serde_json::json;
@@ -17,27 +16,7 @@ fn seed_generation() {
     std::fs::write(path, "7").unwrap();
 }
 
-pub(in crate::services::discord) fn request(channel: u64, message: u64) -> IntakeRequest {
-    IntakeRequest {
-        intake_outbox_id: None,
-        channel_id: ChannelId::new(channel),
-        user_msg_id: MessageId::new(message),
-        source_message_ids: vec![],
-        request_owner: UserId::new(7),
-        request_owner_name: "author".into(),
-        user_text: "raw\r\n_ WIP literal".into(),
-        reply_to_user_message: false,
-        defer_watcher_resume: false,
-        wait_for_completion: false,
-        merge_consecutive: false,
-        reply_context: Some("raw quote".into()),
-        has_reply_boundary: true,
-        dm_hint: None,
-        turn_kind: TurnKind::Foreground,
-        prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
-        preserve_on_cancel: true,
-    }
-}
+pub(in crate::services::discord) use crate::services::discord::router::test_fixture::intake_request as request;
 
 async fn adopt(shared: &SharedData, channel: u64) -> (ChannelMailboxHandle, std::path::PathBuf) {
     let path = crate::services::discord::runtime_store::discord_pending_queue_root()

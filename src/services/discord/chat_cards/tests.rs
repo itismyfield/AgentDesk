@@ -1,10 +1,12 @@
 use super::*;
+#[cfg(test)]
 use crate::db::test_postgres_db::TestPostgresDb;
+#[cfg(test)]
 use crate::services::discord::DiscordBotSettings;
+use crate::services::discord::a2ui::OPENUI;
 #[cfg(unix)]
 use crate::services::session_host::registry::session_core_rig_tests::CoreSession;
 use crate::test_support::wait::{WAIT_CAP, await_within};
-use adk_discord::services::discord::a2ui::OPENUI;
 
 fn sample() -> Surface {
     Surface::publication(&json!({"version":"1.0","createSurface":{
@@ -34,17 +36,25 @@ use tokio::sync::Notify;
 
 #[derive(Default)]
 struct Mock {
+    #[cfg(test)]
     sent: Vec<Value>,
+    #[cfg(test)]
     sent_paths: Vec<String>,
+    #[cfg(test)]
     multipart: Vec<u8>,
+    #[cfg(test)]
     callbacks: Vec<Value>,
+    #[cfg(test)]
     inputs: Vec<Value>,
+    #[cfg(test)]
     edits: Vec<Value>,
+    #[cfg(test)]
     delivery: Option<(Code, Value)>,
     patch: Option<Code>,
     hold: Option<(Arc<Notify>, Arc<Notify>)>,
 }
 
+#[cfg(test)]
 struct Fixture {
     db: TestPostgresDb,
     pool: PgPool,
@@ -61,10 +71,12 @@ fn message() -> Value {
                 "tts":false,"mention_everyone":false,"mentions":[],"mention_roles":[],"attachments":[],
                 "embeds":[],"pinned":false,"type":0})
 }
+#[cfg(test)]
 async fn fixture() -> Fixture {
     fixture_for(sample().snapshot()).await
 }
 
+#[cfg(test)]
 async fn fixture_for(card: Value) -> Fixture {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -209,7 +221,7 @@ fn cards_post_for_mapped_channel_and_verified_thread_only() {
 }
 
 #[cfg(unix)]
-pub(crate) async fn pressed(pool: &PgPool, provider: &str, channel: u64, parent: u64) -> Value {
+pub async fn pressed(pool: &PgPool, provider: &str, channel: u64, parent: u64) -> Value {
     let token = uuid::Uuid::new_v4().simple().to_string();
     sqlx::query("INSERT INTO discord_chat_cards(card_token,agent_id,channel_id,provider,card_message_id,snapshot,expires_at,parent_channel_id)
         VALUES($1,'agent',$2,$3,8,$4,now()+interval '1 hour',$5)")
@@ -240,6 +252,7 @@ fn click(token: &str, revision: i64, index: usize) -> ComponentInteraction {
     }))
     .unwrap()
 }
+#[cfg(test)]
 impl Fixture {
     fn click(&self, revision: i64, index: usize) -> ComponentInteraction {
         click(&self.token, revision, index)
@@ -447,6 +460,7 @@ async fn card_unknown_does_not_mint_new_origin_pg() {
     }
 }
 
+#[cfg(test)]
 fn question() -> Value {
     json!({"version":"1.0","createSurface":{"surfaceId":"ask","catalogId":OPENUI,"dataModel":{"chosen":[]},
         "components":[{"id":"root","component":"Card","children":["pick","send"]},
@@ -741,6 +755,7 @@ fn a2ui_modal_select_is_picked_on_card_and_submitted_with_form() {
 }
 
 #[cfg(unix)]
+#[cfg(test)]
 async fn modal_roundtrip(select: bool) {
     use crate::services::discord::{
         make_shared_data_for_tests_with_storage, router, tui_prompt_relay::relay_e2e::discord_mock,
@@ -880,18 +895,22 @@ async fn modal_roundtrip(select: bool) {
 }
 
 #[cfg(unix)]
-pub(crate) struct Desk<'a> {
-    pub(crate) rig: super::super::turn_presence::activity::unbound::live::fixture_tests::Rig,
-    pub(crate) core: &'a crate::services::session_host::registry::session_core_rig_tests::FakeCore,
-    pub(crate) nonce: String,
+pub struct Desk<'a> {
+    pub rig: super::super::turn_presence::activity::unbound::live::fixture_tests::Rig,
+    pub core: &'a crate::services::session_host::registry::session_core_rig_tests::FakeCore,
+    pub nonce: String,
+    #[cfg(test)]
     http: Arc<Http>,
     sent: Sent,
+    #[cfg(test)]
     discord: Arc<Mutex<Mock>>,
+    #[cfg(test)]
     keyed: Arc<Notify>,
     serving: tokio::task::JoinHandle<()>,
 }
 
 #[cfg(unix)]
+#[cfg(test)]
 fn on_desk(
     kind: crate::services::session_host::HostKind,
     (id, parent): (u64, Option<u64>),
@@ -901,7 +920,7 @@ fn on_desk(
 }
 
 #[cfg(unix)]
-pub(crate) fn with_desk(
+pub fn with_desk(
     kind: crate::services::session_host::HostKind,
     (id, parent): (u64, Option<u64>),
     pending: bool,
@@ -1022,9 +1041,12 @@ fn provider_desk(
             rig,
             core: &core,
             nonce,
+            #[cfg(test)]
             http,
             sent,
+            #[cfg(test)]
             discord,
+            #[cfg(test)]
             keyed,
         };
         check(&mut desk).await;
@@ -1095,6 +1117,7 @@ async fn desk_discord(
 }
 
 #[cfg(unix)]
+#[cfg(test)]
 fn buttons(card: &Value) -> Vec<(String, String, bool)> {
     match card {
         Value::Array(items) => items.iter().flat_map(buttons).collect(),
@@ -1145,6 +1168,7 @@ impl Desk<'_> {
         assert_eq!(response.status(), Code::ACCEPTED);
     }
 
+    #[cfg(test)]
     async fn bash(&self, id: &str, command: &str) {
         let input = json!({"tool_input":{"command":command}});
         self.hook("PreToolUse", "Bash", Some(id), input).await;
@@ -1153,7 +1177,7 @@ impl Desk<'_> {
         self.hook("PermissionRequest", "Bash", None, asked).await;
     }
 
-    pub(crate) async fn tick(&self) {
+    pub async fn tick(&self) {
         let shared = &self.rig.shared;
         let _ = super::super::turn_presence::activity::Reading::supervised_for_tests(
             shared,
@@ -1164,12 +1188,12 @@ impl Desk<'_> {
         .await;
     }
 
-    pub(crate) async fn ask(&self, kind: &'static str, msg: &str) {
+    pub async fn ask(&self, kind: &'static str, msg: &str) {
         self.core.world().sessions[0].ask(kind, msg);
         self.tick().await;
     }
 
-    pub(crate) async fn card(&self, method: Method, id: u64, says: &str) -> Value {
+    pub async fn card(&self, method: Method, id: u64, says: &str) -> Value {
         let mut seen = self.sent.subscribe();
         let found = |(how, at, body): &&(Method, u64, Value)| {
             *how == method && *at == id && body.to_string().contains(says)
@@ -1179,7 +1203,7 @@ impl Desk<'_> {
         log.iter().find(found).unwrap().2.clone()
     }
 
-    pub(crate) async fn answerable(&self, id: u64) {
+    pub async fn answerable(&self, id: u64) {
         let stored = async {
             loop {
                 let row = sqlx::query_scalar::<_, String>(
@@ -1200,6 +1224,7 @@ impl Desk<'_> {
         await_within(stored, WAIT_CAP).await;
     }
 
+    #[cfg(test)]
     async fn shown(&self, id: u64) -> Value {
         self.answerable(id).await;
         self.sent
@@ -1212,6 +1237,7 @@ impl Desk<'_> {
             .clone()
     }
 
+    #[cfg(test)]
     async fn disabled(&self, id: u64) -> Value {
         let mut seen = self.sent.subscribe();
         let closed = |(how, at, body): &&(Method, u64, Value)| {
@@ -1222,17 +1248,20 @@ impl Desk<'_> {
         log.iter().find(closed).unwrap().2.clone()
     }
 
+    #[cfg(test)]
     async fn closed_with(&self, id: u64, result: &str) {
         let card = self.disabled(id).await;
         assert!(card.to_string().contains(result), "{card}");
     }
 
+    #[cfg(test)]
     async fn used_bash(&self, id: &str, command: &str) {
         await_within(self.keyed.notified(), WAIT_CAP).await;
         let used = json!({"tool_input":{"command":command},"tool_response":{"stdout":"ok"}});
         self.hook("PostToolUse", "Bash", Some(id), used).await;
     }
 
+    #[cfg(test)]
     async fn press(&self, id: u64, card: &Value, index: usize) -> bool {
         assert!(!buttons(card)[index].2);
         let mut shown = message();
@@ -1256,15 +1285,16 @@ impl Desk<'_> {
         .unwrap()
     }
 
-    pub(crate) fn keys(&self) -> Vec<String> {
+    pub fn keys(&self) -> Vec<String> {
         self.core.world().sessions[0].keys.clone()
     }
 
-    pub(crate) fn posts(&self) -> usize {
+    pub fn posts(&self) -> usize {
         let sent = self.sent.borrow();
         sent.iter().filter(|(how, ..)| *how == Method::POST).count()
     }
 
+    #[cfg(test)]
     fn order(&self, id: u64, says: &str, then: u64) -> bool {
         let sent = self.sent.borrow();
         let closed = sent.iter().position(|(how, at, body)| {
@@ -1276,6 +1306,7 @@ impl Desk<'_> {
         closed.is_some() && closed < next
     }
 
+    #[cfg(test)]
     async fn renewed(&self, id: u64, old: &Value) -> Value {
         let edited = async {
             while buttons(&self.shown(id).await) == buttons(old) {
@@ -1286,7 +1317,7 @@ impl Desk<'_> {
         self.shown(id).await
     }
 
-    pub(crate) async fn restart(&mut self, meanwhile: impl FnOnce(&mut CoreSession)) {
+    pub async fn restart(&mut self, meanwhile: impl FnOnce(&mut CoreSession)) {
         self.relaunch(meanwhile).await;
         self.tick().await;
     }

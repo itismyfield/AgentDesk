@@ -12,16 +12,16 @@ impl BootHolds {
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) fn hold(provider: &str, kind: &str, reason: &str) {
+pub fn hold(provider: &str, kind: &str, reason: &str) {
     let reason = format!("provider:{provider}:{kind}:{}", reason.replace(' ', "_"));
     HOLDS.lock().insert(provider.to_owned(), reason);
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) fn release(provider: &str) {
+pub fn release(provider: &str) {
     HOLDS.lock().remove(provider);
 }
 
-pub(in crate::services::discord) fn health_reasons() -> Vec<String> {
+pub fn health_reasons() -> Vec<String> {
     HOLDS.lock().values().cloned().collect()
 }

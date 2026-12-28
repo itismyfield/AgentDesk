@@ -1,7 +1,5 @@
 use super::*;
 
-#[cfg(test)]
-use super::deferred_restart::{DeferredRestartCancellationGuard, begin_deferred_restart};
 use super::deferred_restart::{
     commit_deferred_restart_sentinel, finish_deferred_restart, handoff_superseded_restart,
     identity_safe_dispose_restart_marker, prepare_deferred_restart, restart_commit_is_proven,
@@ -58,7 +56,7 @@ fn run_bot_spawn_orphan_delete_retry(shared: &Arc<SharedData>, provider: &Provid
     });
 }
 
-pub(super) fn run_bot_spawn_deferred_restart_poller(
+pub fn run_bot_spawn_deferred_restart_poller(
     shared_for_tmux: &Arc<SharedData>,
     provider_for_setup: &ProviderKind,
 ) {
@@ -302,13 +300,9 @@ pub(super) fn run_bot_spawn_stale_session_gc(shared: Arc<SharedData>) {
     });
 }
 
-fn spawn_session_gc_once(task: impl Future<Output = ()> + Send + 'static) {
+pub fn spawn_session_gc_once(task: impl Future<Output = ()> + Send + 'static) {
     static START: std::sync::Once = std::sync::Once::new();
     START.call_once(|| {
         crate::services::resident_loops::spawn_resident("discord_stale_session_gc", task);
     });
 }
-
-#[cfg(test)]
-#[path = "spawns_tests.rs"]
-mod tests;

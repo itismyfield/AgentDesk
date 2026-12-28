@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::domain::ids::ChannelId;
 
-use super::intent::{Step, cancel_pending};
+use super::intent::cancel_pending;
 use super::{notice, witness};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
@@ -67,6 +67,14 @@ pub(super) async fn owed(shared: &Arc<SharedData>, channel: ChannelId) -> (Optio
         None => Ok((None, false)),
     });
     read.await.unwrap_or((None, false))
+}
+
+pub(super) enum Step {
+    Admitted { told: bool },
+    Admitting { told: bool },
+    Unproven(String),
+    Cancelled,
+    Refused(String),
 }
 
 impl Step {

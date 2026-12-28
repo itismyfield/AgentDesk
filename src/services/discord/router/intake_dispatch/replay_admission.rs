@@ -2,7 +2,7 @@ use crate::db::replay_disposition::receipt::{self, Disposition};
 use crate::db::replay_disposition::write::CanonicalInput;
 use sqlx::PgPool;
 
-pub(crate) fn discord_input(
+pub fn discord_input(
     provider: &str,
     channel: u64,
     user_msg_id: u64,
@@ -33,12 +33,12 @@ pub(crate) fn discord_input(
 }
 
 #[derive(Debug)]
-pub(crate) enum StartStop {
+pub enum StartStop {
     Consumed,
     Deferred(String),
 }
 
-pub(crate) async fn legacy_start(pool: &PgPool, input: &CanonicalInput) -> Result<(), StartStop> {
+pub async fn legacy_start(pool: &PgPool, input: &CanonicalInput) -> Result<(), StartStop> {
     match preflight_source(pool, input).await {
         ReplayPreflight::LegacyUnprotected => Ok(()),
         ReplayPreflight::ConsumeProtected => Err(StartStop::Consumed),
@@ -49,7 +49,7 @@ pub(crate) async fn legacy_start(pool: &PgPool, input: &CanonicalInput) -> Resul
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ReplayDefer {
+pub enum ReplayDefer {
     IdentityUnknown,
     LookupFailed,
     Transient(super::TransientIntake),
@@ -59,13 +59,13 @@ pub(crate) enum ReplayDefer {
 }
 
 #[derive(Debug)]
-pub(crate) enum ReplayPreflight {
+pub enum ReplayPreflight {
     LegacyUnprotected,
     ConsumeProtected,
     Defer(ReplayDefer),
 }
 
-pub(crate) async fn preflight_source(pool: &PgPool, input: &CanonicalInput) -> ReplayPreflight {
+pub async fn preflight_source(pool: &PgPool, input: &CanonicalInput) -> ReplayPreflight {
     let named = [&input.request_key, &input.provider, &input.channel];
     if named
         .into_iter()

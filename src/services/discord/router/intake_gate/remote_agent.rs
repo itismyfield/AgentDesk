@@ -3,7 +3,7 @@ use crate::config::remote_agents;
 use crate::services::discord::settings::direct_role_binding;
 use adk_runtime::services::remote_agent_mailbox::{self, NewRequest};
 
-pub(super) async fn consumes(
+pub async fn consumes(
     ctx: &serenity::Context,
     data: &Data,
     message: &serenity::Message,
@@ -22,7 +22,7 @@ pub(super) async fn consumes(
     let text = message.content.trim();
     if bot.get() != binding.ingress_bot_user_id
         || channel != effective
-        || adk_discord::services::discord::id_bridge::candidate_message_id(message).is_none()
+        || crate::services::discord::id_bridge::candidate_message_id(message).is_none()
         || !message.attachments.is_empty()
         || text.is_empty()
     {

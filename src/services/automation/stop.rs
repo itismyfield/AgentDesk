@@ -13,22 +13,22 @@ const ROUNDS: usize = 3;
 const SETTLE: Duration = Duration::from_secs(1);
 const END_UNRECORDED: &str = "delegation_execution_unconfirmed";
 
-pub(crate) enum Scope {
+pub enum Scope {
     Item(String),
     Requester(String),
 }
 
 #[async_trait::async_trait]
-pub(crate) trait InputStop: Sync {
+pub trait InputStop: Sync {
     async fn stop(&self, node: &str, input: &LiveInput) -> Result<&'static str, String>;
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct Outcome {
-    pub(crate) id: String,
-    pub(crate) result: &'static str,
+pub struct Outcome {
+    pub id: String,
+    pub result: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) reason: Option<String>,
+    pub reason: Option<String>,
 }
 
 #[derive(Default)]
@@ -65,7 +65,7 @@ impl Automations {
         self.list(viewer, &filter).await
     }
 
-    pub(crate) async fn stop(
+    pub async fn stop(
         &self,
         scope: Scope,
         viewer: &Viewer,

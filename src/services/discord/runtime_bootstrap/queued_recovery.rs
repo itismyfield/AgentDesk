@@ -2,16 +2,28 @@ use super::super::session_runtime::resolve_queued_channel_binding_status;
 use super::*;
 use crate::services::discord::shared_state::RestartWork;
 use std::collections::HashSet;
-#[path = "native_input.rs"]
-mod native_input;
+#[path = "."]
+mod native_input {
+    pub(in crate::services::discord) use super::super::native_input::*;
+    #[cfg(all(test, unix))]
+    #[path = "native_input_tests.rs"]
+    mod tests;
+}
 pub(super) use native_input::prepare_native_boot;
 
 #[cfg(test)]
 #[path = "queued_recovery_s2a_tests.rs"]
 mod s2a_tests;
 
-#[path = "queued_recovery_held.rs"]
-mod held;
+#[path = "."]
+mod held {
+    pub(super) use super::super::queued_recovery_held::standby_channel_owned;
+    #[cfg(test)]
+    use super::*;
+    #[cfg(test)]
+    #[path = "queued_recovery_held_tests.rs"]
+    mod tests;
+}
 
 fn owner_channels(_shared: &SharedData, files: Vec<ChannelId>) -> Vec<ChannelId> {
     #[cfg(unix)]
@@ -63,14 +75,14 @@ pub(in crate::services::discord) fn register_candidates(
 }
 
 pub(super) async fn restore_worker_queues(shared: &Arc<SharedData>, provider: &ProviderKind) {
-    let Some(http) = shared.serenity_http_or_token_fallback() else {
+    let Some(_io) = shared.turn_io() else {
         tracing::error!(
             provider = provider.as_str(),
             "runner queue recovery needs Discord REST credentials"
         );
         return;
     };
-    restore_queued_work(&http, shared, provider).await;
+    restore_queued_work(shared, provider).await;
     complete_active_reconcile(shared).await;
     spawn_turn_completion_idle_queue_listener(shared.clone(), provider.clone());
 }
@@ -87,7 +99,7 @@ pub(super) async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &
     if channels.is_empty() {
         return;
     }
-    let Some(http) = shared.serenity_http_or_token_fallback() else {
+    let Some(http) = shared.turn_io() else {
         return;
     };
     let boot = crate::services::tui_o::cutover::boot_snapshot();
@@ -123,11 +135,7 @@ pub(super) async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &
     }
 }
 
-pub(super) async fn restore_queued_work(
-    _http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-) {
+pub async fn restore_queued_work(shared: &Arc<SharedData>, provider: &ProviderKind) {
     register_candidates(shared, provider, Default::default());
     crate::services::turn_orchestrator::report_queue_recovery(provider, &shared.token_hash);
     {

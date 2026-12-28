@@ -7,17 +7,17 @@ use uuid::Uuid;
 
 use crate::db::decisions::requests::RequestRow;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::{Error, SharedData};
+use crate::services::discord::{SharedData, bot_runtime::Error};
 
-pub(super) const LOCK: &str = "decision_publication";
+pub const LOCK: &str = "decision_publication";
 
-pub(super) static WAKE: Notify = Notify::const_new();
+pub static WAKE: Notify = Notify::const_new();
 
-pub(super) fn wake() {
+pub fn wake() {
     WAKE.notify_waiters();
 }
 
-pub(crate) enum Post {
+pub enum Post {
     Deleted,
     NotSent(Error),
     Answered,
@@ -31,7 +31,7 @@ impl<E: Into<Error>> From<E> for Post {
     }
 }
 
-pub(crate) trait DecisionRuntime: Send + Sync {
+pub trait DecisionRuntime: Send + Sync {
     fn bound<'a>(
         &'a self,
         logical: crate::domain::ids::ChannelId,
@@ -52,7 +52,7 @@ pub(crate) trait DecisionRuntime: Send + Sync {
     ) -> BoxFuture<'a, Result<(), Error>>;
 }
 
-pub(super) async fn binding(
+pub async fn binding(
     pool: &PgPool,
     request: &RequestRow,
 ) -> Result<(crate::domain::ids::ChannelId, ProviderKind), Error> {
@@ -61,7 +61,7 @@ pub(super) async fn binding(
         .ok_or_else(|| "decision target binding unavailable".into())
 }
 
-pub(super) async fn registered(
+pub async fn registered(
     pool: &PgPool,
     request: &RequestRow,
 ) -> Result<Option<(crate::domain::ids::ChannelId, ProviderKind)>, Error> {

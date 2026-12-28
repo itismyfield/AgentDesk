@@ -1,7 +1,10 @@
+#[cfg(test)]
 use super::super::{RestartWork, tenure_gate};
 use super::*;
 use crate::services::discord;
+#[cfg(test)]
 use crate::services::discord::id_bridge;
+#[cfg(test)]
 use crate::services::discord::runtime_store::dispatched;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -15,6 +18,7 @@ fn checkpoint(shared: &discord::SharedData, channel_id: ChannelId) -> Option<u64
     shared.last_message_ids.get(&channel_id).map(|id| *id)
 }
 
+#[cfg(test)]
 async fn phase2_after(
     shared: &Arc<discord::SharedData>,
     provider: &ProviderKind,
@@ -290,10 +294,7 @@ async fn both_phases_refresh_custody_without_replaying_an_answered_command() {
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) async fn assert_bot_recovery(
-    message: &serenity::Message,
-    with_followup: bool,
-) {
+pub async fn assert_bot_recovery(message: &serenity::Message, with_followup: bool) {
     let (channel, id) = (
         discord::id_bridge::channel_id(message.channel_id),
         message.id,
@@ -334,6 +335,7 @@ pub(in crate::services::discord) async fn assert_bot_recovery(
     assert_eq!(checkpoint(&shared, channel), Some(newest.get()));
 }
 
+#[cfg(test)]
 pub(in crate::services::discord) async fn history_sweep_for_tests(
     root: &std::path::Path,
     shared: &Arc<discord::SharedData>,
@@ -352,10 +354,12 @@ pub(in crate::services::discord) async fn history_sweep_for_tests(
     (message, queued_sources(shared, channel_id).await)
 }
 
+#[cfg(test)]
 pub(in crate::services::discord) fn live_intervention_for_tests(id: MessageId) -> Intervention {
     queued_intervention(id, 0)
 }
 
+#[cfg(test)]
 async fn preferred_node_pg() -> (crate::db::test_postgres_db::TestPostgresDb, sqlx::PgPool) {
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
