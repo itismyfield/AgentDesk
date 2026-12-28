@@ -42,6 +42,8 @@ test('voice_startup_isolated and voice_external_opt_out', async () => {
 
 test('voice_limits_end_the_call', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
+  const start = Date.now()
+  t.mock.method(performance, 'now', () => Date.now() - start)
   for (const options of [{ VOICE_MONTHLY_MICROS: '1' }, { VOICE_CALL_MINUTES: '0.01' }]) for (const [frames, departure] of [[0, false], [1, false], [300, false], [300, true]] as const) {
     using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
     if (frames) {

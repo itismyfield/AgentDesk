@@ -789,30 +789,48 @@ async fn codex_form_returns_one_answer_even_after_end_turn() {
         let ask = async |agent: &mut Agent, name: &str, meta: Value, required: Vec<&str>| {
             let q = json!({"type":"string","title":"Color?","oneOf":[{"const":"Red"},{"const":"Blue"}],
                 "_meta":{"codex":{"isSecret":false}}});
-            agent.peer.send(json!({"jsonrpc":"2.0","id":name,"method":"elicitation/create",
-                "params":{"sessionId":THREAD,"mode":"form","toolCallId":name,"_meta":{"codex":meta},
+            agent.peer.send(json!({"jsonrpc":"2.0","id":u64::from(name == "color"),"method":"elicitation/create",
+                "params":{"sessionId":THREAD,"mode":"form","toolCallId":(name == "color").then_some(name),"_meta":{"codex":meta},
                 "requestedSchema":{"properties":{(name):q},"required":required}}})).await;
         };
-        let answer = async |agent: &mut Agent, name: &str| {
+        let open = async || {
             until(|| recorded_state(CHANNEL).is_some_and(|t| t.question.is_some())).await;
-            let turn = recorded_state(CHANNEL).unwrap();
-            turn.pick("Blue".into());
-            turn.pick("Red".into());
-            let reply = agent.frame().await;
-            assert_eq!(reply["id"], name);
+            recorded_state(CHANNEL).unwrap()
+        };
+        let reply = async |agent: &mut Agent, name: &str| {
+            let reply = crate::test_support::wait::poll_within(
+                async || Ok(agent.frame().await), WAIT_CAP / 2, name,
+            ).await.expect("missing ACP form response");
+            assert_eq!(reply["id"], u64::from(name == "color"));
             assert_eq!(reply["result"], json!({"action":"accept", "content":{(name):"Blue"}}));
         };
         let (done, _) = stream.turn(request, async |agent: &mut Agent| {
             let id = agent.open().await;
             ask(agent, "color", json!({"autoResolutionMs":null}), vec!["color"]).await;
-            answer(agent, "color").await;
+            assert!(open().await.pick("Blue".into(), || {}));
+            reply(agent, "color").await;
             agent.say("asked").await;
             ask(agent, "question_0", json!({"delivery":"async"}), vec![]).await;
+            open().await;
             agent.end(id).await;
         }).await;
         done.unwrap();
-        stream.watch(&Wire::default());
-        answer(&mut stream.agent, "question_0").await;
+        stream.agent.over().await;
+        stream.logged("idle").await;
+        let wire = Wire::default();
+        let turn = open().await;
+        assert!(turn.pick("Blue".into(), || stream.watch(&wire)));
+        assert!(!turn.pick("Red".into(), || stream.watch(&wire)));
+        reply(&mut stream.agent, "question_0").await;
+        stream.agent.update(json!({"sessionUpdate":"session_info_update",
+            "_meta":{"codex":{"threadStatus":{"type":"active","activeFlags":[]}}}})).await;
+        stream.agent.update(json!({"sessionUpdate":"agent_message_chunk","messageId":"m2",
+            "content":{"type":"text","text":"Blue"}})).await;
+        stream.agent.over().await;
+        until(|| stream.sealed().is_some()).await;
+        let (body, footer, _) = stream.sealed().unwrap();
+        assert_eq!(body, "Blue");
+        assert_eq!(contents(&wire), [body, footer]);
         assert_eq!(stream.replies(), 2);
         stream.restart().await;
     }).await;
