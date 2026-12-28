@@ -238,8 +238,10 @@ fn sites(
     if !cluster.enabled {
         return Ok(Default::default());
     }
-    let preferred = normalized_id(cluster.gateway_preferred_instance_id.as_deref());
-    let local = normalized_id(cluster.instance_id.as_deref());
+    let preferred = cluster.preferred_node();
+    let preferred = preferred.as_deref();
+    let local = cluster.node_name();
+    let local = local.as_deref();
     let judge = |home: &str| {
         if Some(home) == local {
             Site::Home

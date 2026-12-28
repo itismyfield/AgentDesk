@@ -31,16 +31,9 @@ mod application {
         provider: &ProviderKind,
     ) -> String {
         let config = crate::config::snapshot().unwrap_or_default();
-        let instance_id = config
-            .cluster
-            .instance_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                crate::services::cluster::node_registry::resolve_self_instance_id_without_config()
-            });
+        let instance_id = config.cluster.node_name().unwrap_or_else(
+            crate::services::cluster::node_registry::resolve_self_instance_id_without_config,
+        );
         gateway_lease_application_name_for(&instance_id, std::process::id(), provider.as_str())
     }
 }
