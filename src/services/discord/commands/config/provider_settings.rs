@@ -350,6 +350,8 @@ mod truthful_tests {
         rt.block_on(async {
             let discord =
                 crate::services::discord::admin_host_guard::tests::Recorder::start().await;
+            let _rest =
+                crate::services::discord::shared_state::test_rest::install(discord.http.clone());
             let reset = crate::services::discord::commands::reset_provider_session_if_pending;
             for id in [fast, channel] {
                 assert!(

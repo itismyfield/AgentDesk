@@ -49,6 +49,8 @@ impl Fixture {
         }
     }
     async fn live(&self, provider: ProviderKind) -> Result<(), crate::services::discord::Error> {
+        let _rest =
+            crate::services::discord::shared_state::test_rest::install(self.discord.http.clone());
         let checkpoint = self.checkpoints.clone();
         let deps = crate::services::discord::router::IntakeDeps {
             http: &self.discord.http,
