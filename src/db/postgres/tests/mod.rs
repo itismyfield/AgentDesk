@@ -711,10 +711,10 @@ async fn production_literal_sql_prepares_against_migrated_schema_pg() {
     let mut failures = Vec::new();
     for (path, line, sql) in statements {
         if let Err(error) = (&mut *conn)
-            .prepare(AssertSqlSafe(sql).into_sql_str())
+            .prepare(AssertSqlSafe(sql.clone()).into_sql_str())
             .await
         {
-            failures.push(format!("{path}:{line}: {error}"));
+            failures.push(format!("{path}:{line}: {error}\n{sql}"));
         }
     }
     drop(conn);

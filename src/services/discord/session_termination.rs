@@ -293,6 +293,9 @@ pub async fn retire_confirmed(
     record: &HostedExecution,
 ) -> Result<(), TerminationResult> {
     let (owner, nonce) = (&record.owner, &record.execution_nonce);
+    let child_end = adk_runtime::services::tui_o::cutover::with_boot_channels(|boot| {
+        boot?.pending_child_end(owner.channel_id.parse().ok()?)
+    });
     let mut seen = row.clone();
     let mut retries = 0..RETIRE_CAS_RETRIES;
     let outcome = loop {
@@ -307,6 +310,9 @@ pub async fn retire_confirmed(
     };
     match outcome {
         Ok(HostedCasOutcome::Written) => {
+            if let Some(confirm) = child_end {
+                confirm();
+            }
             crate::services::hosted_launch::note_ended(owner);
             crate::services::tui_prompt_dedupe::withhold_hosted_execution(
                 &record.owner.logical_key,

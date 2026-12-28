@@ -13,6 +13,7 @@ use tokio::time::Instant;
 use super::activity::{Activity, Observed, Reading, Supervised, observed, reading_now_supervised};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
+use crate::services::tui_o::{cutover::with_boot_channels, turn_mode::transcript_turns};
 
 pub const TICK: Duration = Duration::from_secs(3);
 pub const TYPING_EVERY: Duration = Duration::from_secs(6);
@@ -96,14 +97,26 @@ pub fn registered(provider: &ProviderKind) -> Vec<u64> {
         .unwrap_or_default()
 }
 
+fn retired_thread(channel: u64) -> bool {
+    with_boot_channels(|boot| boot.is_some_and(|boot| boot.child_retired(channel)))
+}
+
 fn supervised(channel: u64) -> bool {
     let stopped = crate::config::retired_providers::channel_binding_stopped;
-    crate::services::tui_o::turn_mode::transcript_turns(channel)
+    !retired_thread(channel)
+        && transcript_turns(channel)
         && !crate::config_live_reload::current().is_some_and(|config| stopped(&config, channel))
 }
 
+fn watches(provider: &ProviderKind, channel: u64) -> bool {
+    lock(&REGISTERED)
+        .get(provider.as_str())
+        .is_some_and(|set| set.contains(&channel))
+        && supervised(channel)
+}
+
 pub fn observes(provider: &ProviderKind, channel: u64) -> bool {
-    lock(&STARTED).contains_key(provider.as_str()) && registered(provider).contains(&channel)
+    lock(&STARTED).contains_key(provider.as_str()) && watches(provider, channel)
 }
 
 pub fn spawn(shared: Arc<SharedData>, provider: ProviderKind) {
@@ -198,7 +211,10 @@ pub fn turn_busy(channel: Option<&str>) -> Option<bool> {
 }
 
 fn query<T>(channel: u64, read: impl FnOnce(&Presence) -> T) -> Option<T> {
-    if crate::services::tui_o::turn_mode::transcript_turns(channel) {
+    if transcript_turns(channel) {
+        if retired_thread(channel) {
+            return None;
+        }
         let presence = lock(&PRESENCE).get(&channel)?.clone();
         let presence = lock(&presence);
         return presence.notice.is_some().then(|| read(&presence));
@@ -907,10 +923,7 @@ impl Effects for LiveEffects {
     }
 
     fn supervises(&self, channel: u64) -> bool {
-        lock(&REGISTERED)
-            .get(self.provider.as_str())
-            .is_some_and(|set| set.contains(&channel))
-            && supervised(channel)
+        watches(&self.provider, channel)
     }
 
     fn effect_read_pending(&self, channel: u64) -> bool {

@@ -1124,6 +1124,13 @@ mod screen_turns {
                 (22, "추가 요청\t두  칸\n둘째 줄\t표식 여름비파"),
                 (23, "같은 글"),
                 (24, "같은 글"),
+                (25, "같은 글"),
+                (26, "같은 글"),
+                (27, "첫 글"),
+                (28, "둘째 글"),
+                (29, "하나\n\n다음 줄"),
+                (30, "둘"),
+                (31, "셋"),
             ] {
                 cadence.tick().await;
                 seat.offer(
@@ -1160,17 +1167,26 @@ mod screen_turns {
             tokio::time::pause();
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
             tokio::time::resume();
-            terminal.write(&[
-                (15, "USER_INPUT", "<USER_REQUEST>구리여우</USER_REQUEST>", 0),
-                (16, "PLANNER_RESPONSE", "구리여우 답", 0),
-            ]);
+            for (index, body, reply) in [
+                (15, "구리여우", "구리여우 답"),
+                (17, "같은 글\n같은 글", "같은 답 같은 답"),
+                (19, "첫 글\n둘째 글", "첫 답 둘째 답"),
+                (21, "하나\n\n다음 줄\n둘\n셋", "세 글 답"),
+            ] {
+                let input = format!(
+                    "<USER_REQUEST>\n{body}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>context</ADDITIONAL_METADATA>"
+                );
+                terminal.write(&[
+                    (index, "USER_INPUT", &input, 0),
+                    (index + 1, "PLANNER_RESPONSE", reply, 0),
+                ]);
+            }
         };
         let (sent, ()) =
             crate::test_support::wait::await_within(async { tokio::join!(send, offer) }, WAIT_CAP)
                 .await;
         sent.unwrap();
-        let expected =
-            "first answer\n\n연두그늘 답\n\n여름비파 답\n\n같은 답\n\n같은 답\n\n구리여우 답";
+        let expected = "first answer\n\n연두그늘 답\n\n여름비파 답\n\n같은 답\n\n같은 답\n\n구리여우 답\n\n같은 답 같은 답\n\n첫 답 둘째 답\n\n세 글 답";
         assert_eq!(replies, [(expected.to_owned(), Some(vec![]), true)]);
     }
 }

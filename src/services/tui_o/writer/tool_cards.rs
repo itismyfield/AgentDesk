@@ -102,7 +102,8 @@ impl ToolCardRun {
         self.inputs.recorded_cards.extend(
             ledger
                 .card_tools()
-                .filter(|key| !self.recorded.contains_key(key)),
+                .filter(|key| !self.recorded.contains_key(*key))
+                .cloned(),
         );
     }
 

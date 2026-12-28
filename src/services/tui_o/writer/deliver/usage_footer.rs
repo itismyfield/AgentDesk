@@ -2,6 +2,7 @@ use super::*;
 
 use crate::services::runtime_store::usage_footer;
 use crate::services::tui_o::shadow::UnitKind;
+use crate::services::tui_o::store::ledger::PieceDetails;
 
 async fn apply_preference(pool: Option<&sqlx::PgPool>, piece: &PieceWork) -> PieceWork {
     let mut piece = piece.clone();
@@ -102,15 +103,15 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             && let Some(mut hook) = self.repost.take()
         {
             let record = PieceRecord {
-                tool_card_members: Vec::new(),
-                notice_origin: piece.notice_origin.clone(),
-                nonce: None,
-                local_retry: None,
+                details: PieceDetails {
+                    notice_origin: piece.notice_origin.clone(),
+                    payload: piece.payload.clone(),
+                    ..PieceDetails::default()
+                }
+                .into(),
                 outcome_at: None,
-                retry_at: None,
                 unit_key: piece.unit_key.clone(),
                 piece_index: piece.index,
-                payload: piece.payload.clone(),
                 posted_payload_nonblank: false,
                 posted_payload_thinking: false,
                 anchor_id,

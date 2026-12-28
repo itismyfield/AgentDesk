@@ -1551,18 +1551,30 @@ async fn recover_stopping_screen(kind: HostKind, state: &'static str, command: b
     let mut log = std::fs::File::create(logs.join("transcript_full.jsonl")).unwrap();
     let mut write = |step: serde_json::Value| writeln!(log, "{step}").unwrap();
     write(serde_json::json!({"step_index":0,"type":"USER_INPUT","created_at":1,"content":"work"}));
-    if manual {
-        write(
-            serde_json::json!({"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE",
-            "tool_calls":[{"name":"run_command"},{"name":"read_file"}]}),
-        );
-        write(serde_json::json!({"step_index":2,"type":"GENERIC","status":"DONE"}));
-        write(serde_json::json!({"step_index":3,"type":"GENERIC","status":"CANCELLED"}));
-    }
+    let ended = |index, sender: &str| {
+        serde_json::json!({"step_index":index,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE",
+        "content":format!("<SYSTEM_MESSAGE>\n[Message] timestamp=1 sender={sender} priority=high content=Task id \"job/1\" has completed:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>")})
+    };
     if command {
         write(
+            serde_json::json!({"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE",
+            "tool_calls":[{"name":"run_command","args":{"CommandLine":"sleep 20","WaitMsBeforeAsync":10000}}]}),
+        );
+        write(
+            serde_json::json!({"step_index":2,"source":"MODEL","type":"GENERIC","status":"RUNNING",
+            "content":"Tool is running as a background task with task id: job/1"}),
+        );
+        if !manual {
+            write(ended(3, "job/1"));
+        }
+        let mut calls =
+            vec![serde_json::json!({"name":"run_command","args":{"CommandLine":"sleep 97"}})];
+        if manual {
+            calls.insert(0, serde_json::json!({"name":"read_file"}));
+        }
+        write(
             serde_json::json!({"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE",
-            "content":"before","tool_calls":[{"name":"run_command","args":{"CommandLine":"sleep 97"}}]}),
+            "content":"before","tool_calls":calls}),
         );
     }
     let mut owner = test_support::owner(&CHANNEL.to_string());
@@ -1583,15 +1595,26 @@ async fn recover_stopping_screen(kind: HostKind, state: &'static str, command: b
     }));
     let gate = Arc::new(OwnershipGate::default());
     let screen = hosted_screen(&record, &gate).unwrap();
-    let cancel = Arc::new(CancelToken::new());
-    let mut seen = Seen(|_: &RecordedPrompt| cancel.publish_cancel("explicit_stop"));
+    let cancel = (kind != HostKind::HerdrCore).then(|| Arc::new(CancelToken::new()));
+    let mut stop = true;
+    let mut seen = Seen(|prompt: &RecordedPrompt| {
+        if !std::mem::take(&mut stop) {
+            return;
+        }
+        if let Some(token) = &cancel {
+            token.publish_cancel("explicit_stop");
+        } else {
+            let (key, execution) = prompt.ownership();
+            assert!(agy_acp::recorded_steering::cancel_recovered(key, execution));
+        }
+    });
     let header = Header::new(CHANNEL, nonce, "core".into());
     let run = screen.recover(
         (&header, turn_lease(CHANNEL, CHANNEL + 1).key),
         (root.path(), &id, "work", 1),
         vec![],
         vec![],
-        ((&gate, gate.acquired()), Some(&cancel)),
+        ((&gate, gate.acquired()), cancel.as_ref()),
         &mut seen,
     );
     let result = await_within(async {
@@ -1601,7 +1624,10 @@ async fn recover_stopping_screen(kind: HostKind, state: &'static str, command: b
             () = escaped.notified() => {}
         }
         if manual {
-            write(serde_json::json!({"step_index":5,"type":"USER_INPUT","content":"terminal input"}));
+            write(serde_json::json!({"step_index":5,"type":"GENERIC","status":"CANCELLED"}));
+            write(serde_json::json!({"step_index":6,"type":"USER_INPUT","content":"terminal input"}));
+            write(ended(7, "job/10"));
+            write(serde_json::json!({"step_index":8,"type":"GENERIC","status":"DONE","exit_code":0}));
         }
         if command {
             tokio::select! {
@@ -1609,10 +1635,14 @@ async fn recover_stopping_screen(kind: HostKind, state: &'static str, command: b
                 () = tokio::time::sleep(Duration::from_secs(3)) => {}
             }
             host.world().sessions[0].report("done");
-            write(serde_json::json!({"step_index":6,"type":"GENERIC","status":"DONE","exit_code":0}));
+            if manual {
+                write(ended(9, "job/1"));
+            } else {
+                write(serde_json::json!({"step_index":5,"type":"GENERIC","status":"CANCELED"}));
+            }
         }
         let text = if command { "late" } else { "partial" };
-        write(serde_json::json!({"step_index":7,"type":"PLANNER_RESPONSE","status":"DONE","content":text}));
+        write(serde_json::json!({"step_index":10,"type":"PLANNER_RESPONSE","status":"DONE","content":text}));
         tokio::select! {
             result = &mut run => result,
             () = tokio::time::sleep(Duration::from_secs(8)) => panic!("{kind:?} {state} stayed open after completion"),
@@ -1632,7 +1662,7 @@ async fn recover_stopping_screen(kind: HostKind, state: &'static str, command: b
         assert_eq!(
             outcomes,
             [
-                (Some("completed"), None),
+                (Some("completed"), Some(0)),
                 (Some("cancelled"), None),
                 (Some("completed"), Some(0))
             ]
@@ -1653,11 +1683,19 @@ fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
     let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
     begin_move(parent, HostKind::HerdrCore, None, Some(Mode::Tui));
     end_switch(parent, true);
-    for (lost_ack, landed, second) in [
-        (true, false, "bravo"),
-        (true, true, "bravo"),
-        (true, false, "alphabet"),
-        (false, false, "bravo"),
+    for (lost_ack, landed, second, combined, expected_posts) in [
+        (true, false, "bravo", None, [0, 1, 1]),
+        (true, true, "bravo", None, [1, 1, 0]),
+        (true, false, "alphabet", None, [0, 1, 1]),
+        (false, false, "bravo", None, [0, 1, 1]),
+        (false, false, "bravo", Some("alpha\nbravo"), [0, 1, 0]),
+        (
+            false,
+            false,
+            "bravo",
+            Some("alpha\nother\nbravo"),
+            [0, 0, 1],
+        ),
     ] {
         settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
             let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -1697,6 +1735,7 @@ fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
                     "alpha" => {}
                     text => {
                         let context = if lost_ack { "context" } else { "alpha" };
+                        let text = combined.unwrap_or(text);
                         step(
                             4,
                             "USER_INPUT",
@@ -1763,12 +1802,7 @@ fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
             assert_eq!(typed, expected);
             let counts = ["answer A", "answer B", "자동으로 다시 보내지 않았습니다."]
                 .map(|text| posts_of(rig, text));
-            assert_eq!(
-                counts,
-                [usize::from(landed), 1, usize::from(!landed)],
-                "{:?}",
-                contents(&rig.wire)
-            );
+            assert_eq!(counts, expected_posts, "{:?}", contents(&rig.wire));
         });
     }
 }

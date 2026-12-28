@@ -941,7 +941,14 @@ impl<'a> LiveReplay<'a> {
                         "receipt_bot_changed"
                     },
                 };
-                return replay::post_held(port, gate, epoch, key, incident);
+                return replay::post_held(
+                    port,
+                    gate,
+                    epoch,
+                    key,
+                    incident,
+                    self.journal.retained_post_source(Some(index)),
+                );
             }
             return Ok(Progress::Held(
                 "agy activity bot identity is missing".into(),
