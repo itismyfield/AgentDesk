@@ -15,7 +15,6 @@ pub use adopted::EXTERNAL_OWNED;
 mod call_failure;
 #[cfg(unix)]
 pub mod event_stream;
-#[cfg(unix)]
 mod hc;
 pub mod host_action_gate;
 pub mod host_decision;
@@ -43,7 +42,6 @@ pub use recover::{
 };
 pub mod registry;
 mod resolve;
-#[cfg(unix)]
 mod rex;
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub use registry::session_core_rig_tests::session_fixture_tests;

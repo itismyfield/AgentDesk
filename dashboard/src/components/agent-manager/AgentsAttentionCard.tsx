@@ -4,7 +4,7 @@ import { localeName } from "../../i18n";
 import type { Agent } from "../../types";
 import AgentPersona from "../AgentPersona";
 import { Cap, Chip, RowButton, SectionCard } from "../common/KitPrimitives";
-import type { Tr } from "../home/homeModel";
+import { isStuckSuspect, type Tr } from "../home/homeModel";
 import { useAgentTurns } from "../home/useHomeData";
 import { buildAttention, type AttentionEntry } from "./agentsAttention";
 
@@ -46,7 +46,7 @@ export function AgentsAttentionCard({ attention, locale, tr, onOpenAgent }: {
           return (
             <li key={agent.id} className="border-t border-[var(--line-soft)] first:border-t-0">
               <RowButton className="py-2.5" onClick={() => onOpenAgent(agent.id)}>
-                <span aria-hidden className="flex"><AgentPersona agent={agent} size={28} /></span>
+                <span aria-hidden className="flex"><AgentPersona agent={agent} state={isStuckSuspect(agent) ? "stuck" : undefined} size={28} /></span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium text-[var(--fg)]">{localeName(locale, agent)}</span>
                   <Cap className="block truncate" title={first.detail}>
