@@ -2163,6 +2163,64 @@ async fn workspace_ops_alerts_are_opt_in_scoped_and_durable_pg() {
             .unwrap()
             .is_empty()
     );
+
+    let boot = Uuid::new_v4();
+    let sample = |reasons: &[&str], counts| ops_alerts::Sample {
+        reasons: reasons.iter().map(|reason| reason.to_string()).collect(),
+        complete: true,
+        errors: Some((boot, 30, counts)),
+        ..Default::default()
+    };
+    ops_alerts::local(
+        pool,
+        &config,
+        "test-worker",
+        sample(&["provider:codex:disconnected"], [0, 0]),
+    )
+    .await
+    .unwrap();
+    assert!(
+        sqlx::query_as::<_, (String, String)>(alerts)
+            .fetch_all(pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for _ in 0..2 {
+        ops_alerts::local(
+            pool,
+            &config,
+            "test-worker",
+            sample(
+                &[
+                    "provider:codex:disconnected",
+                    "provider:claude:restart_pending",
+                ],
+                [1, 0],
+            ),
+        )
+        .await
+        .unwrap();
+    }
+    let states = sqlx::query_as::<_, (String, String)>(alerts)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    assert_eq!(states.len(), 2);
+    assert!(
+        states
+            .iter()
+            .any(|(text, _)| text.contains("resident_loop_panic"))
+    );
+    assert!(
+        states
+            .iter()
+            .any(|(text, _)| text.contains("provider:claude:restart_pending"))
+    );
+    sqlx::query("DELETE FROM message_outbox WHERE reason_code='workspace_ops_alert'")
+        .execute(pool)
+        .await
+        .unwrap();
     config.workspaces.get_mut("lab").unwrap().ops_alerts = false;
     install(config.clone());
     assert_eq!(

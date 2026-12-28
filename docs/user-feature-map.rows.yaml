@@ -490,6 +490,33 @@ features:
     reason: 안내가 물음을 올린 스레드에 도착하는 것을 확인하는 자동 관측이 아직 없다.
     input_sources:
     - human
+- feature_id: workspace-ops-alerts
+  title: 작업 공간 운영 알림
+  visible_contract: 설정에서 한 작업 공간만 켜면 검증된 담당 에이전트 채널에 작업 공간의 입력 보관과 지속 막힘 및 정해진 서버 상태·오류 범주를 알린다. 원문·비밀·다른 작업 공간의 글은 보내지 않는다. 같은 보관 사건은 재시작 뒤 다시 알리지 않는다.
+  verification: 격리 PG에서 실제 점검 진입점의 끔·켜기·재확인·서로 다른 대상·삭제된 알림 행을 대조한다. 실환경 확인은 착지 뒤 남는다.
+  owner: src/services/project_engine
+  chart: 해당 없음. 기존 상태를 읽는 알림이며 실행 전이를 바꾸지 않는다.
+  needs_live: true
+  test_names:
+  - src/server/routes/projects/tests/waits.rs::workspace_ops_alerts_are_opt_in_scoped_and_durable_pg
+  applicable:
+  - host: hc
+    provider: claude
+    surface: channel
+    state: idle
+    qualifiers:
+      turn_origin: managed
+      output_path: tui_o
+      input_source: human
+    required_assertion_ids:
+    - workspace_ops_alert_observed
+  assertion_sources: {}
+  pending_assertions:
+  - assertion_id: workspace_ops_alert_observed
+    issue: '#7438'
+    reason: 두 노드의 실제 설정과 재시작 뒤 알림의 단일 전달 확인이 남았다.
+    input_sources:
+    - human
 removal_reasons:
 - key: 'applicable:busy-input:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}'
   reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
@@ -1096,6 +1123,13 @@ host_parity:
     verdict: 같음
     owner: '#7438'
     evidence: src/db/projects/waiting.rs 및 src/services/discord/decisions/followup.rs의 공통 검사. 호스트별 실제 전달 관측은 남았다.
+  - feature_id: workspace-ops-alerts
+    scope: 설정에 따른 기존 서버 상태 관측
+    tmux: 공통 상태 관측과 알림 경로
+    herdr: 공통 상태 관측과 알림 경로
+    verdict: 같음
+    owner: '#7438'
+    evidence: src/services/project_engine/ops_alerts.rs 및 src/services/discord/health/snapshot.rs. 실제 호스트별 알림 관측은 남았다.
   - feature_id: null
     scope: Claude `/compact`
     tmux: live 권한 확인 후 기존 Claude command 입력
