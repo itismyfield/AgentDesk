@@ -1460,13 +1460,12 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         db.drop().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(flavor = "current_thread")]
     async fn handoff_codex_local_completion_queues_exactly_one_input_pg() {
         use crate::services::discord::health::{
             hold_busy_channel, queue_texts, register_inject_runtime_for_provider,
         };
         use crate::services::provider::ProviderKind;
-        use std::sync::atomic::{AtomicBool, Ordering};
 
         let root = tempfile::tempdir().unwrap();
         let db = TestPostgresDb::create().await;
@@ -1489,17 +1488,19 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         )
         .await;
         let busy = hold_busy_channel(&runtime, channel).await;
-        let (release, paused) = std::sync::mpsc::channel();
-        let paused = std::sync::Mutex::new(paused);
-        let published = AtomicBool::new(false);
-        let bot = MockDiscord::start_with(Arc::new(move |method, _| {
-            if *method == axum::http::Method::PATCH && published.swap(true, Ordering::Relaxed) {
-                tokio::task::block_in_place(|| {
-                    paused.lock().unwrap().recv_timeout(WAIT_CAP).unwrap()
-                });
+        let release = Arc::new(tokio::sync::Barrier::new(2));
+        let paused = release.clone();
+        let bot = MockDiscord::start_with_request(move |method, _, body| {
+            let closing = *method == axum::http::Method::PATCH
+                && String::from_utf8_lossy(body).contains("끝났");
+            let paused = paused.clone();
+            async move {
+                if closing {
+                    await_within(paused.wait(), WAIT_CAP).await;
+                }
+                None
             }
-            None
-        }))
+        })
         .await;
         registry
             .set_utility_bot_http_for_tests(UtilityBotRole::Notify, bot.http.clone())
@@ -1521,7 +1522,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         );
         assert!(writes.iter().all(|w| !w.contains("continue exact channel")));
         let messages = queue_texts(&runtime, channel).await;
-        release.send(()).unwrap();
+        await_within(release.wait(), WAIT_CAP).await;
         wait_for_closed_card(&bot, "끝났").await;
         assert_eq!(
             messages.as_slice(),
@@ -1572,11 +1573,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         assert_eq!(refused.status(), StatusCode::GONE);
         assert_eq!(accepted.status(), StatusCode::OK);
         let result = json_body(accepted).await;
-        assert_eq!(
-            result["resume_status"], expected,
-            "{}",
-            result["resume_error"]
-        );
+        assert_eq!(result["resume_status"], expected, "{result}");
     }
 
     async fn issue(app: &Router) -> String {
