@@ -213,7 +213,10 @@ pub async fn recover_head(
         return store.return_ended(&mailbox, id).await.map_err(store_error);
     }
     let delivered = seen == Some(true);
-    if !delivered {
+    if !delivered
+        && (!attr.followers.is_empty()
+            || !super::native_effects::ops_episode(attr.owning_episode.as_ref()))
+    {
         let body = "이 글이 전달되지 않았을 수 있으니 다시 보내 주세요.";
         let provider = shared.provider.as_str();
         for msg in attr.originals() {

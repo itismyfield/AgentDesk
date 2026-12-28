@@ -20,7 +20,7 @@ function fixture(t: TestContext, allowSend = true) {
   const stops: number[] = []
   const requests: (number | string | null)[] = []
   let receive: (packet: GatewayReceivePayload) => void
-  let ready: () => void
+  let ready: () => void, connecting: () => void, serverReconnect: () => void
   let speaking: SpeakingMap
   const streams = new Map<string, AudioReceiveStream>()
   const transport: Transport = {
@@ -29,7 +29,8 @@ function fixture(t: TestContext, allowSend = true) {
       receive = onPacket
       return {
         send(packet) {
-          if (packet.op !== 1) requests.push(packet.op === 4 ? packet.d.channel_id : packet.op)
+          if (packet.op === 1) setTimeout(() => onPacket({ op: 11, d: undefined, s: null, t: null }), 0)
+          else requests.push(packet.op === 4 ? packet.d.channel_id : packet.op)
           return true
         },
         close() {},
@@ -46,6 +47,11 @@ function fixture(t: TestContext, allowSend = true) {
       })
       update(options.channelId)
       ready = () => status(VoiceConnectionStatus.Ready)
+      connecting = () => status(VoiceConnectionStatus.Connecting)
+      serverReconnect = () => {
+        status(VoiceConnectionStatus.Signalling)
+        status(update(options.channelId) ? VoiceConnectionStatus.Connecting : VoiceConnectionStatus.Disconnected)
+      }
       speaking = new SpeakingMap()
       streams.clear()
       return {
@@ -93,6 +99,9 @@ function fixture(t: TestContext, allowSend = true) {
       joinRoom()
     },
     quiet(id: string) { speaking.emit('end', id) },
+    connecting() { connecting() },
+    serverReconnect() { serverReconnect() },
+    ready() { ready() },
     rejoin() {
       dispatch('VOICE_STATE_UPDATE', { guild_id: '1', user_id: 'bot', channel_id: null })
       ready()
@@ -162,6 +171,99 @@ test('voice_gateway_probe_reports_only_aggregate_send_failure', async t => {
   assert.equal(f.events.filter(e => e.type === 'playbackProgress').length, 0)
 })
 
+test('voice_gateway_quiet_recovery_resets_only_stable_connections', async t => {
+  const joined = (f: ReturnType<typeof fixture>) => f.events.filter(e => e.type === 'joined')
+  const fatal = (f: ReturnType<typeof fixture>) => f.events.filter(e => e.type === 'error' && e.fatal)
+  const identified = (f: ReturnType<typeof fixture>) => f.requests.filter(request => request === 2).length
+  await t.test('five quiet connections recover and stay Ready', child => {
+    const f = fixture(child), call = f.connect()
+    for (let i = 0; i < 5; i++) {
+      if (i % 2 === 0) f.connecting()
+      else f.serverReconnect()
+      f.ready()
+      child.mock.timers.tick(20_001)
+      assert.equal(joined(f).length, i + 2)
+      assert.deepEqual(fatal(f), [])
+    }
+    assert.equal(identified(f), 1)
+    assert.equal(f.events.filter(e => e.type === 'frame').length, 0)
+    call.leave()
+  })
+  await t.test('rapid reconnects still stop after three', child => {
+    const f = fixture(child)
+    f.connect()
+    for (let i = 0; i < 3; i++) {
+      f.connecting()
+      f.ready()
+      child.mock.timers.tick(10_000)
+    }
+    f.connecting()
+    f.ready()
+    assert.equal(joined(f).length, 4)
+    assert.deepEqual(fatal(f), [{ type: 'error', stage: 'reconnect', fatal: true, generation: 4 }])
+    assert.equal(identified(f), 1)
+  })
+  await t.test('a decode stall survives later quiet connection reconnects', child => {
+    const f = fixture(child)
+    f.connect()
+    f.speak('one')
+    child.mock.timers.tick(6000)
+    f.rejoin()
+    child.mock.timers.tick(20_001)
+    for (let i = 0; i < 2; i++) {
+      f.connecting()
+      f.ready()
+      child.mock.timers.tick(20_001)
+    }
+    f.connecting()
+    f.ready()
+    assert.equal(joined(f).length, 4)
+    assert.deepEqual(fatal(f), [{ type: 'error', stage: 'reconnect', fatal: true, generation: 4 }])
+    assert.equal(identified(f), 1)
+  })
+  await t.test('an error cancels stability without clearing the recovery limit', child => {
+    const f = fixture(child, false), call = f.connect()
+    f.connecting()
+    f.ready()
+    assert.equal(call.play({ userId: 'one', generation: 2, pcm16: Buffer.alloc(ttsFrameBytes) }), true)
+    child.mock.timers.tick(20)
+    assert.ok(f.events.some(e => e.type === 'error' && e.stage === 'send' && !e.fatal))
+    child.mock.timers.tick(20_001)
+    for (let i = 0; i < 2; i++) {
+      f.connecting()
+      f.ready()
+    }
+    f.connecting()
+    assert.equal(joined(f).length, 4)
+    assert.deepEqual(fatal(f), [{ type: 'error', stage: 'reconnect', fatal: true, generation: 4 }])
+    assert.equal(identified(f), 1)
+  })
+  await t.test('leaving before stability prevents late events', child => {
+    const f = fixture(child), call = f.connect()
+    f.connecting()
+    f.ready()
+    child.mock.timers.tick(19_999)
+    call.leave()
+    const before = f.events.length
+    child.mock.timers.tick(20_001)
+    f.ready()
+    assert.equal(f.events.length, before)
+    assert.deepEqual(fatal(f), [])
+    assert.equal(identified(f), 1)
+  })
+  await t.test('a reconnect that never reaches Ready still expires', child => {
+    const f = fixture(child)
+    f.connect()
+    f.connecting()
+    child.mock.timers.tick(19_999)
+    assert.deepEqual(fatal(f), [])
+    child.mock.timers.tick(1)
+    assert.deepEqual(fatal(f), [{ type: 'error', stage: 'reconnect', fatal: true, generation: 1 }])
+    assert.equal(joined(f).length, 1)
+    assert.equal(identified(f), 1)
+  })
+})
+
 test('voice_gateway_stalled_dave_rejoins_three_times_without_identifying_again', async t => {
   const f = fixture(t)
   const call = f.connect()
@@ -176,6 +278,7 @@ test('voice_gateway_stalled_dave_rejoins_three_times_without_identifying_again',
     assert.equal(f.requests.at(-1), null)
     if (i < 3) {
       f.rejoin()
+      t.mock.timers.tick(20_001)
       assert.equal(call.play({ userId: 'one', generation: 1, pcm16: Buffer.alloc(640) }), false)
     }
   }
@@ -197,6 +300,7 @@ test('voice_gateway_decoded_rejoins_reset_the_limit', async t => {
     f.quiet('one')
   }
   assert.deepEqual(f.events.filter(e => e.type === 'frame').map(e => e.generation), [2, 3, 4, 5])
+  assert.equal(f.requests.filter(request => request === 2).length, 1)
 })
 
 test('voice_gateway_opt_in_and_rolling_identify_limit', t => {
