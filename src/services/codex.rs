@@ -201,19 +201,6 @@ fn build_tmux_launch_env_lines(
     env_lines
 }
 
-fn append_feature_override_args(args: &mut Vec<String>, feature: &str, enabled: Option<bool>) {
-    let Some(enabled) = enabled else {
-        return;
-    };
-
-    args.push(if enabled {
-        "--enable".to_string()
-    } else {
-        "--disable".to_string()
-    });
-    args.push(feature.to_string());
-}
-
 fn append_codex_config_overrides(
     args: &mut Vec<String>,
     overrides: impl IntoIterator<Item = String>,
@@ -250,6 +237,13 @@ pub(crate) fn codex_direct_tui_hook_overrides_enabled() -> bool {
 fn codex_config_overrides(options: &CodexLaunchOptions) -> Vec<String> {
     session_prompt::codex_options(options);
     let mut overrides = Vec::new();
+    if let Some(fast) = options.fast_mode_enabled {
+        overrides.extend(fast.then(|| "features.fast_mode=true".to_string()));
+        overrides.push(format!(
+            "service_tier={:?}",
+            if fast { "fast" } else { "default" }
+        ));
+    }
     if let Some(effort) = options.reasoning_effort.as_deref() {
         overrides.push(format!("model_reasoning_effort={effort:?}"));
     }
@@ -268,7 +262,6 @@ fn append_codex_common_launch_args(args: &mut Vec<String>, options: &CodexLaunch
         args.push("-m".to_string());
         args.push(model.to_string());
     }
-    append_feature_override_args(args, "fast_mode", options.fast_mode_enabled);
     if let Some(cwd) = options.cwd.as_deref() {
         args.push("-C".to_string());
         args.push(cwd.to_string());

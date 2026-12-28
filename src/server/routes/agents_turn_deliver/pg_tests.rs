@@ -600,7 +600,6 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
 async fn owner_channel_deliver_is_admitted_pg() {
     use crate::services::discord::health::{register_inject_runtime, test_support};
     use crate::services::turn_orchestrator::QueuePersistenceContext;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_896_402;
@@ -711,7 +710,6 @@ async fn assert_origin_retry_audits_once(staging_failed: bool) {
     use crate::services::discord::health::{hold_busy_channel, register_inject_runtime};
     use std::sync::atomic::Ordering;
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_896_403;
@@ -774,7 +772,7 @@ async fn assert_origin_retry_audits_once(staging_failed: bool) {
     sqlx::query(restore).execute(&pool).await.unwrap();
 
     let retry = if staging_failed {
-        super::tests::retry_across_nodes(&_root, &pool, &pending, &probe, send, count_audits).await
+        super::tests::retry_across_nodes(&pool, &pending, &probe, send, count_audits).await
     } else {
         let (retry, concurrent_retry) = tokio::join!(send(), send());
         assert_eq!(concurrent_retry, retry);
@@ -794,7 +792,6 @@ async fn assert_origin_retry_audits_once(staging_failed: bool) {
 #[tokio::test(flavor = "current_thread")]
 async fn different_origin_ids_accept_equal_text_inside_the_dedup_window_pg() {
     use crate::services::discord::health::{hold_busy_channel, register_inject_runtime};
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_896_401;
@@ -850,7 +847,6 @@ async fn different_origin_ids_accept_equal_text_inside_the_dedup_window_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg() {
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let cc = 6_813_001_u64;
@@ -892,7 +888,6 @@ async fn an_http_input_waits_behind_the_queued_agy_input_pg() {
     use crate::services::discord::health::{
         end_turn, hold_busy_channel, queue_texts, register_inject_runtime_for_provider,
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 9_307_101_u64;
@@ -950,7 +945,6 @@ async fn a_delivery_is_audited_once_through_insert_failures_pg() {
 async fn turn_start_rejects_dm_user_id_without_starting_in_the_channel_pg() {
     use crate::services::discord::health::{queue_texts, register_inject_runtime};
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 6_845_304_u64;
@@ -1064,12 +1058,10 @@ mod s1a {
         shared: Arc<SharedData>,
         channel: u64,
         calls: Arc<AtomicUsize>,
-        _root: crate::config::TestRuntimeRootGuard,
     }
 
     impl Fixture {
         async fn create(channel: u64) -> Self {
-            let root = crate::config::TestRuntimeRootGuard::new();
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             let peer = db.connect_and_migrate().await;
@@ -1103,7 +1095,6 @@ mod s1a {
                 shared,
                 channel,
                 calls: Arc::new(AtomicUsize::new(0)),
-                _root: root,
             }
         }
 
@@ -1398,7 +1389,6 @@ async fn dashboard_tracks_turn_presence_despite_stale_last_tool_pg() {
     };
 
     const CHANNEL: u64 = 7_651_001;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = CHANNEL.to_string();

@@ -2,7 +2,7 @@ use std::{path::Path, process::Command, sync::Arc};
 
 use serde_json::{Value, json};
 
-use super::tests::{EnvVarGuard, health_body};
+use super::tests::health_body;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::health::{
     HealthRegistry, seed_long_unknown_for_tests, seed_presence_for_tests,
@@ -29,8 +29,6 @@ fn health_unknown_reasons_follow_publication_and_recovery() {
         return;
     }
     const CHANNEL: u64 = 71_870_101;
-    let root = tempfile::tempdir().unwrap();
-    let _env = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
     let _channels = test_override::force_channels(&[(CHANNEL, RuntimeHandoffKind::ClaudeTui)]);
     let _confirmed = TestConfirmation::new(CHANNEL);
     let runtime = tokio::runtime::Builder::new_current_thread()
