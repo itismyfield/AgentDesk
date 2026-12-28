@@ -7,7 +7,7 @@ import { setImmediate } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { openVoiceDb, prune, VoiceBudget } from '../src/budget.ts'
-import { connectVoice } from '../src/connect.ts'
+import { connectVoice, voiceAuthority } from '../src/connect.ts'
 import { modelConfig, ttsFrameBytes } from '../src/model_config.ts'
 import { voiceTransport } from '../src/transport.ts'
 import { talk } from './talk.ts'
@@ -25,9 +25,9 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   const posts: { bot: string; content: string; channel_id: string }[] = [], spoken: string[] = []
   const cancels: unknown[] = [], closed: string[] = [], classified: string[] = [], played: string[] = []
   const state = {
-    allowed: true, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
+    allowed: true, authority: () => new AbortController().signal, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
     decision: {} as Record<string, unknown>, failedSend: '', pending: false, approvals: 0,
-    reply: '테스트 대답.', voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], decisionFailure: false, changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
+    reply: '테스트 대답.', voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
   let key = '', playing = 0
   async function api(path: string, init: RequestInit) {
@@ -81,13 +81,13 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   async function start() {
     const session = connectVoice({ callId: randomUUID(), ownerId: owner, generation: 1, channelId: channel,
       parentId: parent, guildId: snow(6), agentId: 'agent', ownerVerified: true, externalConsent: true }, {
-      api, config: modelConfig({ voice: state.voice }), budget: new VoiceBudget(db), authorized: () => state.allowed,
+      api, config: modelConfig({ voice: state.voice }), budget: new VoiceBudget(db), authorized: () => state.allowed, authority: () => state.authority(),
       failed() { state.failures++ },
       call: { leave() {}, stopPlayback() { playing = 0 }, play(frame) { played.push(frame.pcm16.toString('utf16le')); playing = frame.pcm16.length; return true } },
       async *interaction(path, body, signal) {
         const failure = body.response_format.type === 'text' ? state.answerStatus : state.ttsStatus
         if (failure) return yield* voiceTransport(async () => new Response(null, { status: failure })).interaction(path, body, signal)
-        if (body.response_format.type === 'text') { state.asked.push(JSON.parse(body.input).request); yield { type: 'text', text: state.reply } }
+        if (body.response_format.type === 'text') { assert.deepEqual(body.tools, []); state.contexts.push(JSON.parse(body.input)); state.asked.push(state.contexts.at(-1)!.request); yield { type: 'text', text: state.reply } }
         else {
           spoken.push(body.input)
           if (body.input === state.rejectTtsFor) {
@@ -139,6 +139,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     },
     async leave() { await session.receive({ type: 'left', generation: 1 }); await setImmediate() },
     async restart() { session = await start() },
+    suspend() { session.suspend() },
     result(id: string, text: string, outcome = 'completed', target = parent) {
       state.results.set(origin(id), { ok: true, contract: 'input-result-v1', origin_id: origin(id), agent_id: 'agent',
         channel_id: target, turn_id: turn(id), consumption: 'consumed', terminal: { outcome, status: 'success',
@@ -167,8 +168,8 @@ test('voice_request_authority', async t => {
   f.state.asr = 0.5
   await f.say('반복')
   await f.say('반복')
-  assert.equal(f.spoken.length, before + 2)
-  assert.match(f.spoken.at(-1)!, /하지 않았/)
+  assert.equal(f.spoken.length, before + 1)
+  assert.equal(f.played.filter(text => /잘 못 들었어/.test(text)).length, 2)
   assert.deepEqual(f.classified, [])
   f.state.asr = 1
   f.state.confidence = 0.6
@@ -393,8 +394,9 @@ test('voice conversational synthesis failure is counted once without replay or i
 
 test('voice_uncertain_intent_is_always_answered_aloud_and_never_posted', async t => {
   const f = await room(t)
-  const asked = /다시 말해/, declined = /하지 않았/
-  const hear = async (text: string, reply: RegExp) => {
+  f.state.reply = '무엇을 원하는지 알려 줘.'
+  const clarified = /무엇을 원하는지/
+  const hear = async (text: string, reply = clarified) => {
     const before = f.played.length
     await f.say(text)
     assert.equal(f.played.length, before + 1)
@@ -403,23 +405,41 @@ test('voice_uncertain_intent_is_always_answered_aloud_and_never_posted', async t
   f.state.active = message
   f.state.answer = 'work'
   f.state.confidence = 0.6
-  await hear('그거 합쳐 줘', asked)
-  for (const text of ['그거 말이야', '이건 뭐야', '잘 모르겠어']) await hear(text, declined)
+  await hear('그거 합쳐 줘')
+  assert.equal(f.state.contexts.at(-1)!.uncertain_intent, 'work')
+  f.state.answer = 'not_for_me'
+  await hear('이전 말 이어서')
+  assert.ok(f.state.contexts.at(-1)!.conversation.some(s => s.role === 'user' && s.text === '그거 합쳐 줘'))
+  f.state.answer = 'chat'
+  await hear('응')
+  assert.equal(f.state.contexts.at(-1)!.request, '응')
+  f.state.answer = 'not_for_me'
+  f.state.confidence = 0.99
+  const n = f.state.contexts.length
+  await f.say('다른 사람에게 하는 말')
+  assert.equal(f.state.contexts.length, n)
+  f.state.confidence = 0.6
   f.state.answer = 'status'
-  await hear('내 목소리 들려?', declined)
+  await hear('내 목소리 들려?')
   f.state.confidence = 0.7
   await hear('배포 상태 알려줘', /돌고 있어/)
   f.state.confidence = 0.6
   f.state.answer = 'work'
-  await hear('그거 합쳐 줘', asked)
-  await hear('그거 합쳐 달라고', declined)
-  for (const answer of ['work', 'research', 'stop']) {
+  await hear('그거 합쳐 줘')
+  await hear('그거 합쳐 달라고')
+  for (const answer of ['work', 'research', 'stop', 'approval', 'stop_speaking']) {
     f.state.answer = answer
-    await hear('그거 합쳐 줘', declined)
+    f.state.confidence = answer === 'stop_speaking' ? 0.4 : 0.6
+    await hear('그거 합쳐 줘')
+    assert.equal(f.state.contexts.at(-1)!.uncertain_intent, answer)
   }
   f.state.confidence = 1
   f.state.decisionFailure = true
-  await hear('보고서 찾아줘', declined)
+  await hear('보고서 찾아줘')
+  assert.equal(f.state.contexts.at(-1)!.uncertain_intent, 'unknown')
+  f.state.ttsStatus = 429
+  await f.say('확실하지 않은 말')
+  f.state.ttsStatus = 0
   assert.equal(f.state.approvals, 0)
   assert.deepEqual(f.posts, [])
   assert.deepEqual(f.cancels, [])
@@ -438,9 +458,11 @@ test('voice_uncertain_stop_still_silences_the_reply', async t => {
   assert.equal(f.played.at(-1), '테스트 대답.')
   f.state.answer = 'stop'
   f.state.confidence = 0.7
+  f.state.reply = '무엇을 멈출까?'
   await f.progress(2)
   await f.say('멈춰', owner, true)
-  assert.match(f.played.at(-1)!, /다시 말해/)
+  assert.match(f.played.at(-1)!, /무엇을 멈출까/)
+  assert.deepEqual(f.cancels, [])
   await f.finishClip()
   assert.equal(f.db.prepare("SELECT count(*) AS count FROM voice_log WHERE speaker='assistant' AND transcript='테스트 대답.'").get()!.count, 0)
 })
@@ -652,4 +674,64 @@ test('voice_waiting_decision_blocks_new_work_but_not_talk_and_spoken_approval_cr
   assert.deepEqual(r.decisions.map(d => String(d.context).split('\n')[1]), ['초안을 지워 줘.'])
   assert.ok(said(r).includes('아직 기다리고 있어.'))
   assert.equal(r.posts.filter(p => p.bot === 'command').length, 0)
+})
+
+test('voice authority transient failure pauses requests, recovers, and expires only at its deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let verdict: boolean | undefined = true, paused = 0, lost = 0
+  const authority = voiceAuthority(async () => {
+    if (verdict === undefined) throw new Error('unavailable')
+    return verdict
+  }, () => { paused++ }, () => { lost++ })
+  t.after(authority.close)
+  const before = authority.signal
+  verdict = undefined
+  assert.equal(await authority.check(), false)
+  assert.ok(before.aborted)
+  assert.equal(lost, 0)
+  t.mock.timers.tick(119_999)
+  verdict = true
+  assert.equal(await authority.check(), true)
+  assert.notEqual(authority.signal, before)
+  assert.equal(authority.signal.aborted, false)
+  t.mock.timers.tick(1)
+  assert.equal(lost, 0)
+  verdict = undefined
+  assert.equal(await authority.check(), false)
+  t.mock.timers.tick(119_999)
+  assert.equal(await authority.check(), false)
+  assert.equal(lost, 0)
+  t.mock.timers.tick(1)
+  assert.equal(lost, 1)
+  assert.equal(paused, 2)
+  verdict = true
+  assert.equal(await authority.check(), false)
+  const revoked = voiceAuthority(async () => false, () => {}, () => { lost++ })
+  assert.equal(await revoked.check(), false)
+  assert.equal(revoked.signal.aborted, true)
+  assert.equal(lost, 2)
+})
+
+test('voice paused authority does not submit, transcribe externally, or destroy the call', async t => {
+  const f = await room(t)
+  let available = true, lost = 0
+  const permission = voiceAuthority(async () => {
+    if (!available) throw new Error('temporary restart')
+    return true
+  }, f.suspend, () => { lost++ })
+  t.after(permission.close)
+  f.state.authority = () => permission.signal
+  available = false
+  assert.equal(await permission.check(), false)
+  await f.say('보류된 요청')
+  assert.deepEqual(f.classified, [])
+  assert.deepEqual(f.posts, [])
+  assert.deepEqual(f.cancels, [])
+  assert.equal(f.state.approvals, 0)
+  available = true
+  assert.equal(await permission.check(), true)
+  f.state.answer = 'chat'
+  await f.say('이어지는 대화')
+  assert.deepEqual(f.state.asked, ['이어지는 대화'])
+  assert.equal(lost, 0)
 })
