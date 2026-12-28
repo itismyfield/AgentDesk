@@ -219,23 +219,34 @@ pub struct IdleClear<'a>(
     pub &'a Arc<SharedData>,
 );
 
-#[cfg(unix)]
-impl IdleClear<'_> {
-    pub async fn run(
-        self,
-        channels: &[u64],
-        actor: &str,
-    ) -> crate::services::discord::native_owners::IdleResult {
-        let owners = self.1.restart.native_channel_owners.get().ok_or(false)?;
-        (owners.clear_ports().ok_or(false)?.idle)(self.0, self.1, channels, actor).await
-    }
+use crate::services::turn_orchestrator::native_settlement::IdleResult;
+
+pub async fn check_idle(
+    mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
+    fence: Option<&crate::services::turn_orchestrator::native_settlement::ClearFence>,
+) -> Result<(), &'static str> {
+    let current = mailbox.try_snapshot().await.map_err(|_| "mailbox")?;
+    Err(match fence {
+        _ if current.cancel_token.is_some() => "cancel_token",
+        _ if current.v2_queue != Some((0, false)) => "v2_queue",
+        Some(f) if f.episode.is_some() => "episode",
+        Some(f) if !f.targets.markers.is_empty() => "markers",
+        Some(f) if !f.targets.reservations.is_empty() => "reservations",
+        _ => return Ok(()),
+    })
 }
 
-#[cfg(windows)]
-type IdleResult = Result<
-    Vec<Option<crate::services::turn_orchestrator::native_settlement::ClearHostTarget>>,
-    bool,
->;
+impl IdleClear<'_> {
+    pub async fn run(self, channels: &[u64], actor: &str) -> IdleResult {
+        #[cfg(unix)]
+        {
+            let owners = self.1.restart.native_channel_owners.get().ok_or(false)?;
+            (owners.clear_ports().ok_or(false)?.idle)(self.1, channels, actor).await
+        }
+        #[cfg(windows)]
+        (WINDOWS_RELAY.get().ok_or(false)?.idle)(self, channels, actor).await
+    }
+}
 
 #[cfg(windows)]
 pub struct WindowsRelay {
@@ -245,10 +256,3 @@ pub struct WindowsRelay {
 
 #[cfg(windows)]
 pub static WINDOWS_RELAY: std::sync::OnceLock<WindowsRelay> = std::sync::OnceLock::new();
-
-#[cfg(windows)]
-impl IdleClear<'_> {
-    pub async fn run(self, channels: &[u64], actor: &str) -> IdleResult {
-        (WINDOWS_RELAY.get().ok_or(false)?.idle)(self, channels, actor).await
-    }
-}
