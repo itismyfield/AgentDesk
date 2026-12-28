@@ -57,8 +57,8 @@ async fn finish_write(
         if let Some(is_test) = is_test {
             fields["is_test"] = json!(is_test);
         }
-        let key = format!("routine-display:{id}");
-        crate::db::postgres::shared_config::put_or_merge_kv_meta(&mut *tx, &key, None, fields)
+        crate::db::postgres::shared_config::Setting("routine-display", id)
+            .put_or_merge(&mut *tx, None, fields)
             .await?;
     }
     let row = RoutineStore::get_routine_on(&mut *tx, id)
