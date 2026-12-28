@@ -298,13 +298,13 @@ impl Fixture {
             .join("gateway_handback_breaker/claude-7465737467617465.json")
     }
 
-    pub(super) fn hold_handbacks_until(&self, until: u64) -> Vec<u8> {
+    pub(super) fn hold_handbacks_for(&self, secs: u64) {
+        let until = chrono::Utc::now().timestamp() as u64 + secs;
         let path = self.handback_breaker_path();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let state = json!({"pending": null, "empty": [], "activations": [], "suppress_until": until, "manual": false});
         let bytes = serde_json::to_vec(&state).unwrap();
-        std::fs::write(path, &bytes).unwrap();
-        bytes
+        std::fs::write(path, bytes).unwrap();
     }
 
     pub(super) fn breaker_with_clock(

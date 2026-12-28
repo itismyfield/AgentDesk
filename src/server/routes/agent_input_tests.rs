@@ -1730,7 +1730,6 @@ mod dashboard_response_types {
         bindings.response::<crate::db::campaigns::issue_sync::CampaignDetailResponse<'static>>();
         bindings.response::<health_api::dashboard_response::PublicHealthResponse>();
         bindings.response::<handlers::RoutineListResponse>();
-        bindings.response::<handlers::RoutineMetricsResponse>();
         bindings.response::<handlers::RoutineRunsResponse>();
         bindings.response::<crate::services::routines::RoutineRunArchive>();
         bindings.response::<handlers::RoutineLifecycleResult>();

@@ -70,8 +70,8 @@ use observation_values::{
 };
 pub(super) use records::CloseOutcome;
 pub use records::{
-    RoutineLifecycle, RoutineMetrics, RoutineRecord, RoutineRequester, RoutineRunDayCounts,
-    RoutineRunRecord, RoutineRunSearchRecord,
+    RoutineLifecycle, RoutineRecord, RoutineRequester, RoutineRunDayCounts, RoutineRunRecord,
+    RoutineRunSearchRecord,
 };
 pub use run_history::RUNS_STARTED_BETWEEN_SQL;
 use serde::Deserialize;
@@ -446,53 +446,6 @@ struct CloseRun<'a> {
     pause_routine: bool,
     pause_reason: Option<&'a str>,
     decision: Option<&'a NewRequest<'a>>,
-}
-
-impl RoutineStore {
-    pub async fn metrics(
-        &self,
-        agent_id: Option<&str>,
-        since: Option<DateTime<Utc>>,
-    ) -> Result<RoutineMetrics> {
-        sqlx::query_as(
-            r#"
-            SELECT *
-            FROM (
-                SELECT
-                    COUNT(*)::BIGINT AS routines_total,
-                    COUNT(*) FILTER (WHERE status = 'enabled')::BIGINT AS routines_enabled,
-                    COUNT(*) FILTER (WHERE status = 'paused')::BIGINT AS routines_paused,
-                    COUNT(*) FILTER (WHERE status = 'detached')::BIGINT AS routines_detached
-                FROM routines
-                WHERE ($1::text IS NULL OR agent_id = $1)
-            ) definitions
-            CROSS JOIN (
-                SELECT
-                    COUNT(rr.id)::BIGINT AS runs_total,
-                    COUNT(rr.id) FILTER (WHERE rr.status = 'running')::BIGINT AS runs_running,
-                    COUNT(rr.id) FILTER (WHERE rr.status = 'succeeded')::BIGINT AS runs_succeeded,
-                    COUNT(rr.id) FILTER (WHERE rr.status = 'failed')::BIGINT AS runs_failed,
-                    COUNT(rr.id) FILTER (WHERE rr.status = 'skipped')::BIGINT AS runs_skipped,
-                    COUNT(rr.id) FILTER (WHERE rr.status = 'paused')::BIGINT AS runs_paused,
-                    COUNT(rr.id) FILTER (WHERE rr.status = 'interrupted')::BIGINT AS runs_interrupted,
-                    COUNT(rr.id) FILTER (
-                        WHERE rr.status IN ('failed', 'interrupted') OR rr.error IS NOT NULL
-                    )::BIGINT AS runs_error,
-                    AVG(EXTRACT(EPOCH FROM (rr.finished_at - rr.started_at)) * 1000.0)
-                        FILTER (WHERE rr.finished_at IS NOT NULL)::DOUBLE PRECISION AS avg_latency_ms
-                FROM routine_runs rr
-                JOIN routines r ON r.id = rr.routine_id
-                WHERE ($1::text IS NULL OR r.agent_id = $1)
-                  AND ($2::timestamptz IS NULL OR rr.created_at >= $2)
-            ) runs
-            "#,
-        )
-        .bind(agent_id)
-        .bind(since)
-        .fetch_one(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("load routine metrics: {e}"))
-    }
 }
 
 impl RoutineStore {
