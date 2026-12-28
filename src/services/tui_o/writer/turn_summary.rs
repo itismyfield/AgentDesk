@@ -9,11 +9,11 @@ use super::pieces::{Derived, PieceWork};
 use crate::domain::provider_error::{FailureCause, FailureEvidence, claude_failure};
 use crate::services::codex_tui::rollout_index::summary_context;
 use crate::services::tui_o::shadow::capture::same_file;
-use crate::services::tui_o::store::ledger::exclusion_reason::TURN_SUMMARY_REPLACED;
 use crate::services::tui_o::shadow::{
     CODEX_BODYLESS_ABORT_VERSION, CODEX_ERROR_FOOTER_VERSION, ShadowProvider, SourceId,
     TURN_SUMMARY_SUFFIX, UnitKey, UnitKeyRef, UnitKind,
 };
+use crate::services::tui_o::store::ledger::exclusion_reason::TURN_SUMMARY_REPLACED;
 use crate::services::tui_prompt_dedupe::{
     binding_context::verified_codex_execution_root, binding_events as p5,
 };
@@ -153,7 +153,13 @@ impl TurnSummaryRun {
         self.open_for(path).is_some_and(pending) || self.parked.get(path).is_some_and(pending)
     }
 
-    fn open(&mut self, value: &Value, id: Option<String>, codex_source: Option<&SourceId>, execution_nonce: Option<String>) {
+    fn open(
+        &mut self,
+        value: &Value,
+        id: Option<String>,
+        codex_source: Option<&SourceId>,
+        execution_nonce: Option<String>,
+    ) {
         let (model, effort) = self
             .pending_codex_model
             .take()
@@ -193,9 +199,16 @@ impl TurnSummaryRun {
         }
     }
 
-    pub(super) fn prompt(&mut self, value: &Value, execution: impl FnOnce() -> Option<String>) -> Vec<Derived> {
+    pub(super) fn prompt(
+        &mut self,
+        value: &Value,
+        execution: impl FnOnce() -> Option<String>,
+    ) -> Vec<Derived> {
         if self.provider != ShadowProvider::Claude
-            || self.open.as_ref().is_some_and(|turn| turn.first.is_some() && turn.execution_nonce.is_none())
+            || self
+                .open
+                .as_ref()
+                .is_some_and(|turn| turn.first.is_some() && turn.execution_nonce.is_none())
         {
             return Vec::new();
         }
@@ -204,7 +217,10 @@ impl TurnSummaryRun {
         if let Some(turn) = &self.open
             && let Some(first) = &turn.first
         {
-            if turn.execution_nonce.as_ref().zip(execution_nonce.as_ref())
+            if turn
+                .execution_nonce
+                .as_ref()
+                .zip(execution_nonce.as_ref())
                 .is_none_or(|(before, now)| before == now)
             {
                 return work;
@@ -212,11 +228,18 @@ impl TurnSummaryRun {
             let mut unit_key = first.clone();
             unit_key.kind = UnitKind::Tool;
             unit_key.native_key.push_str(TURN_SUMMARY_SUFFIX);
-            if self.inputs.disposed.contains(&UnitKeyRef::from(&unit_key).unit_hash()) {
+            if self
+                .inputs
+                .disposed
+                .contains(&UnitKeyRef::from(&unit_key).unit_hash())
+            {
                 return work;
             }
             if turn.eligible {
-                work.push(Derived::Excluded { unit_key, reason: TURN_SUMMARY_REPLACED.into() });
+                work.push(Derived::Excluded {
+                    unit_key,
+                    reason: TURN_SUMMARY_REPLACED.into(),
+                });
             }
         }
         self.open(value, None, None, execution_nonce);

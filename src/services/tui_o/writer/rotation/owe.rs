@@ -165,11 +165,14 @@ impl<B: BindingEvents> Sources<B> {
                     None => self.notice_origin(source, record),
                 }
             };
-            let prompt_execution = |value: &serde_json::Value| {
-                self.prompt_execution(source, record, bindings, value)
-            };
+            let prompt_execution =
+                |value: &serde_json::Value| self.prompt_execution(source, record, bindings, value);
             deriver.derive_owed(
-                (source, key), record, identity_version, notice_origin, prompt_execution,
+                (source, key),
+                record,
+                identity_version,
+                notice_origin,
+                prompt_execution,
             )
         };
         let Some(link) = self.rotation.links.get(key) else {
@@ -223,7 +226,10 @@ impl<B: BindingEvents> Sources<B> {
         use crate::services::agent_protocol::claude_record::ClaudeRecord;
         let at: chrono::DateTime<chrono::Utc> = value["timestamp"].as_str()?.parse().ok()?;
         let row = ClaudeRecord::new(value);
-        if source.session_id.is_empty() || row.session_id()? != source.session_id.as_str() || !row.human_prompt() {
+        if source.session_id.is_empty()
+            || row.session_id()? != source.session_id.as_str()
+            || !row.human_prompt()
+        {
             return None;
         }
         let history;
@@ -245,25 +251,37 @@ impl<B: BindingEvents> Sources<B> {
         let event = events.iter().rev().find(|event| {
             matches!(event.record, BindingRecord::Bound { .. }) && event.committed_at <= at
         })?;
-        if !binding_before(&origin, (event.seq, &event.tmux_session, event.committed_at), Some(at))
-            || event.execution_nonce.trim().is_empty()
+        if !binding_before(
+            &origin,
+            (event.seq, &event.tmux_session, event.committed_at),
+            Some(at),
+        ) || event.execution_nonce.trim().is_empty()
         {
             return None;
         }
         let (bound, resolved) = event.resolved_source(events).ok()??;
-        if bound != source || events.iter().any(|later| {
-            (later.seq == resolved && later.committed_at > at)
-                || (event.seq < later.seq && later.seq < resolved
-                    && later.tmux_session == event.tmux_session
-                    && !matches!(later.record, BindingRecord::Rejected { .. }))
-        }) {
+        if bound != source
+            || events.iter().any(|later| {
+                (later.seq == resolved && later.committed_at > at)
+                    || (event.seq < later.seq
+                        && later.seq < resolved
+                        && later.tmux_session == event.tmux_session
+                        && !matches!(later.record, BindingRecord::Rejected { .. }))
+            })
+        {
             return None;
         }
         if let BindingRecord::Bound {
-            new: super::BindingTarget::Pending { payload_session_id, payload_transcript_path }, ..
+            new:
+                super::BindingTarget::Pending {
+                    payload_session_id,
+                    payload_transcript_path,
+                },
+            ..
         } = &event.record
             && (payload_session_id != &source.session_id
-                || (!payload_transcript_path.as_os_str().is_empty() && *payload_transcript_path != source.path))
+                || (!payload_transcript_path.as_os_str().is_empty()
+                    && *payload_transcript_path != source.path))
         {
             return None;
         }
