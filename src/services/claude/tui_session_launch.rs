@@ -728,7 +728,8 @@ invalid
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let (root, _env) = tests::fixture_after_shared_test_env_lock();
         let root = root.path().canonicalize().unwrap();
-        let (home, outside) = (root.join("home"), root.join("home2"));
+        let projects = crate::config::test_env::tempdir_outside_workspace();
+        let (home, outside) = (projects.path().join("home"), projects.path().join("home2"));
         let git = |cwd: &Path, args: &[&str]| {
             let mut command = crate::services::git::git_command();
             command.args(["-c", "user.name=t", "-c", "user.email=t@example.com"]);
