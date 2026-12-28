@@ -169,6 +169,25 @@ async fn a_clear_after_the_move_opens_a_new_conversation_on_the_new_core() {
     }
 }
 
+#[tokio::test]
+async fn terminal_switch_refuses_foreign_owner_before_missing_local_socket() {
+    let channel = 7_583_310;
+    for (local, expected) in [
+        ("command-local", "이 채널은 command-owner에서 실행해요"),
+        ("command-owner", "이 노드에 rex 소켓이 설정되어 있지 않아요"),
+    ] {
+        let _hosts = crate::config::session_hosts::force_for_test(
+            Some(local),
+            &[(channel, "command-owner")],
+        );
+        let reason = Switch::admit((None, &ProviderKind::Codex, channel), "rex", None)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(reason, expected);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_move_that_cannot_work_is_refused_before_anything_changes() {
     let channel = 7_583_311;
