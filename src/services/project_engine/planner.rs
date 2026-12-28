@@ -17,7 +17,7 @@ use crate::db::projects::{self, Control, Project, evals};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
 use crate::domain::pipeline::{
-    Candidate, Executor, Outcome, Priority, Run, Stage, State, StopMode,
+    Candidate, Executor, ItemStatus, Outcome, Priority, Run, Stage, State, StopMode,
 };
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
@@ -393,7 +393,12 @@ impl Engine {
                 .await;
         }
         for queue in queues.values_mut() {
-            queue.sort_by_key(|open| open.item.pipeline_revision_id.is_none());
+            queue.sort_by_key(|open| {
+                (
+                    open.item.status == ItemStatus::Waiting || open.item.hold_condition.is_some(),
+                    open.item.pipeline_revision_id.is_none(),
+                )
+            });
             queue.reverse();
         }
         loop {

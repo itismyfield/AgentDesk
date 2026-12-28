@@ -9,7 +9,7 @@ use crate::config::Config;
 use crate::db::projects::runs::{self, Open, TOOL_HASH};
 use crate::domain::pipeline::{Executor, Kind, Outcome, Plan, Run, State};
 
-const IDLE_MINUTES: i64 = 10;
+pub(super) const IDLE_MINUTES: i64 = 10;
 const POSTS_BEFORE_ALERT: usize = 3;
 
 impl Engine {

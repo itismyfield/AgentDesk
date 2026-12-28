@@ -56,7 +56,7 @@ pub struct Open {
     pub needs: Vec<String>,
     pub notes: Vec<(&'static str, Value)>,
     workspace: Option<WorkspaceConfig>,
-    blocked: bool,
+    pub(super) blocked: bool,
     before: Item,
     stored: Vec<Run>,
 }
@@ -225,7 +225,7 @@ impl Open {
             && !self.item.over()
     }
 
-    fn startable(&self) -> bool {
+    pub(super) fn startable(&self) -> bool {
         self.item.hold_condition.is_none() && self.startable_without_hold()
     }
 
@@ -310,6 +310,14 @@ impl Open {
                 }],
                 ..Plan::default()
             };
+        }
+        if self
+            .case
+            .runs
+            .iter()
+            .any(|r| r.open() && r.evidence["hold_review"].is_object())
+        {
+            return Plan::default();
         }
         if !self.startable() || self.item.eval.is_some() && seat.only.is_none() {
             return Plan::default();
@@ -528,7 +536,7 @@ pub async fn live(pool: &PgPool, workspaces: &Workspaces) -> Result<Vec<Open>> {
              (SELECT COUNT(*) FROM project_item_deps e WHERE e.depends_on_uid = i.uid) DESC, i.id)
          FROM project_items i JOIN projects p ON p.id = i.project_id
          WHERE (p.status = 'active' AND p.control = 'running'
-                AND (i.status IN ('ready', 'running', 'needs_decision') OR i.hold_condition IS NOT NULL))
+                AND (i.status IN ('ready', 'waiting', 'running', 'needs_decision') OR i.hold_condition IS NOT NULL))
             OR EXISTS (SELECT 1 FROM stage_runs r WHERE r.item_uid = i.uid AND r.state <> 'settled')
          GROUP BY p.id ORDER BY p.id",
     )
@@ -592,14 +600,14 @@ async fn release_hold(conn: &mut PgConnection, open: &mut Open, actor: &str) -> 
             {
                 return Ok(false);
             }
+            if matches!(condition, Condition::ItemReleased { .. })
+                && waiting::reviewed(conn, open).await?
+            {
+                return Ok(false);
+            }
             let question = waiting::question(conn, open.item.uid, &why).await?;
             let mut case = open.case.clone();
-            let Ok(id) = case.ask_next(question) else {
-                return Ok(false);
-            };
-            if let Some(run) = case.runs.iter_mut().find(|run| run.id == id) {
-                run.evidence["waiting_condition"] = json!(true);
-            } else {
+            if case.review_wait(question, Value::Null).is_err() {
                 return Ok(false);
             }
             open.case = case;
@@ -663,6 +671,9 @@ pub async fn plan(
     let mut tx = pool.begin().await?;
     let mut open = open(&mut tx, uid, true, workspaces).await?;
     release_hold(&mut tx, &mut open, actor).await?;
+    if seat.only.is_none() && open.project.live() && open.item.eval.is_none() {
+        waiting::reconsider(&mut tx, &mut open, seat.seat).await?;
+    }
     let plan = open.reserve(&mut tx, workspaces, seat).await?;
     open.save(&mut tx, actor).await?;
     tx.commit().await?;
@@ -699,6 +710,16 @@ pub async fn change_open<T>(
 ) -> Result<(T, Plan)> {
     let done = act(open)?;
     let stopping = open.project.control == Control::Stopping;
+    let reviewing = |r: &&Run| r.open() && r.evidence["hold_review"].is_object();
+    if let Some(old) = open.stored.iter().find(reviewing)
+        && let Some(run) = open.case.runs.iter().find(|r| r.id == old.id).cloned()
+    {
+        if run.ended(Outcome::Stopped) {
+            open.item.status = ItemStatus::Failed;
+        } else if run.ended(Outcome::Granted) {
+            waiting::apply(conn, open, run, actor).await?;
+        }
+    }
     if stopping || open.item.over() {
         open.case.halt(false);
     }

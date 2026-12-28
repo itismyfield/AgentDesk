@@ -30,6 +30,7 @@ pub type DecisionClose = futures::future::BoxFuture<'static, Result<()>>;
 pub enum DecisionConclusion {
     Result(&'static str),
     Unanswered(&'static str),
+    Hold(String, u64, crate::domain::pipeline::Ask),
 }
 
 pub type ChannelProfiles = fn(std::num::NonZeroU64) -> Option<(ProviderKind, Vec<String>)>;

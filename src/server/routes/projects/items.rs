@@ -129,7 +129,7 @@ pub struct Held {
 
 pub async fn hold(
     scope: Scope,
-    Author(actor): Author,
+    Author(actor, _): Author,
     Path((id, item)): At,
     body: Body<Held>,
 ) -> AppResult<Json<ProjectItemResponse>> {
@@ -143,13 +143,36 @@ pub async fn hold(
     }))
 }
 
+fn dependencies(agent: bool, input: &Value) -> AppResult<()> {
+    let needs = input["depends_on"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    for id in needs.filter(|_| agent) {
+        if input["required_results"][id]
+            .as_str()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            let why = format!("먼저 받아야 하는 결과를 required_results.{id}에 적으세요.");
+            return Err(error(crate::db::projects::invalid(
+                "dependency_result_required",
+                why,
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub async fn create(
     scope: Scope,
-    Author(actor): Author,
+    Author(actor, agent): Author,
     Path(id): Path<String>,
     body: Body<ItemInput>,
 ) -> AppResult<(StatusCode, Json<ProjectItemResponse>)> {
-    let item = items::create(&scope.pool, &id, strict_body(body)?, &actor).await;
+    let input = strict_body(body)?;
+    dependencies(agent, &json!(input))?;
+    let item = items::create(&scope.pool, &id, input, &actor).await;
     let view = view(&scope, &id, &item.map_err(error)?.id).await?;
     Ok((
         StatusCode::CREATED,
@@ -159,7 +182,7 @@ pub async fn create(
 
 pub async fn patch(
     scope: Scope,
-    Author(actor): Author,
+    Author(actor, agent): Author,
     Path((id, item)): At,
     body: Body<Patch>,
 ) -> AppResult<Json<ProjectItemResponse>> {
@@ -167,6 +190,7 @@ pub async fn patch(
     let expected = body.expected_revision;
     let workspaces = &scope.config.workspaces;
     let (at, fields) = ((&*id, &*item), body.fields);
+    dependencies(agent, &json!(fields))?;
     let patched = control::patch(&scope.pool, workspaces, at, expected, fields, &actor).await;
     patched.map_err(error)?;
     Ok(Json(ProjectItemResponse {
@@ -176,19 +200,23 @@ pub async fn patch(
 
 pub async fn transfer(
     scope: Scope,
-    Author(actor): Author,
+    Author(actor, agent): Author,
     Path((id, item)): At,
     body: Body<Move>,
 ) -> AppResult<Json<ProjectItemMoveResponse>> {
     let body = strict_body(body)?;
     let workspaces = &scope.config.workspaces;
+    dependencies(
+        agent,
+        &json!({"depends_on":body.depends_on, "required_results":body.required_results}),
+    )?;
     let moved = moving::transfer(&scope.pool, workspaces, (&id, &item), &body, &actor).await;
     json_result(moved.map(|moved| ProjectItemMoveResponse { moved }))
 }
 
 pub async fn repin(
     scope: Scope,
-    Author(actor): Author,
+    Author(actor, _): Author,
     Path((id, item)): At,
     body: Body<Reason>,
 ) -> AppResult<Json<ProjectItemActionResponse>> {
@@ -213,7 +241,7 @@ pub struct ItemAction {
 
 pub async fn act(
     scope: Scope,
-    Author(actor): Author,
+    Author(actor, _): Author,
     Path((id, item)): At,
     body: Body<ItemAction>,
 ) -> AppResult<Json<ProjectItemActionResponse>> {
@@ -235,7 +263,7 @@ pub async fn act(
 
 pub async fn ask(
     scope: Scope,
-    Author(actor): Author,
+    Author(actor, _): Author,
     Path((id, item)): At,
     body: Body<Asked>,
 ) -> AppResult<Json<ProjectRunResponse>> {
