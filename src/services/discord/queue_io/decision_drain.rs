@@ -69,6 +69,7 @@ pub const INTERRUPTED: &str = "interrupted_before_delivery";
 enum Claim<'a> {
     Other,
     Unfounded,
+    ResultNotice(Uuid, &'a str),
     Event(Uuid, &'a str),
 }
 
@@ -77,9 +78,18 @@ fn claim_of(context: Option<&serde_json::Value>) -> Claim<'_> {
     let Some(context) = context else {
         return Claim::Other;
     };
-    let origin = (context.pointer("/metadata/human_input/origin_id"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|_| ChannelMailboxHandle::decision_input(context));
+    let origin = context
+        .pointer("/metadata/human_input/origin_id")
+        .and_then(serde_json::Value::as_str);
+    if context["source"] == "routine-runtime"
+        && !self_declared(context["source"].as_str(), context.get("metadata"))
+        && let Some(origin) = origin
+        && let Some(id) = origin.strip_prefix(decisions::discussion::RESULT_ORIGIN)
+        && let Ok(id) = Uuid::try_parse(id)
+    {
+        return Claim::ResultNotice(id, origin);
+    }
+    let origin = origin.filter(|_| ChannelMailboxHandle::decision_input(context));
     match origin.and_then(|origin| Some((decisions::event_of_origin(origin)?, origin))) {
         Some((event, origin)) => Claim::Event(event, origin),
         None if self_declared(context["source"].as_str(), context.get("metadata")) => {
@@ -283,18 +293,39 @@ pub async fn hand_front<F: std::future::Future<Output = Attempt>>(
     hand: impl FnOnce(Front) -> F,
 ) -> Attempt {
     use AttemptState::{Closing, Delivered, Failed, MayHaveSent, UnknownClosed};
-    let (event_id, origin) = match claim_of(context) {
-        Claim::Other => return hand(front).await,
-        Claim::Unfounded => return refuse_unapproved(mailbox, &front).await,
-        Claim::Event(event_id, origin) => (event_id, origin),
-    };
-    note_open();
     let unavailable = || {
         Failure::veto(NoKey::new(
             Cause::DecisionStoreUnavailable,
             "decision_store_unavailable",
         ))
     };
+    let (event_id, origin) = match claim_of(context) {
+        Claim::Other => return hand(front).await,
+        Claim::ResultNotice(id, origin) => {
+            let pool = pool.ok_or_else(unavailable)?;
+            if decisions::discussion::result_due(pool, id)
+                .await
+                .map_err(|_| unavailable())?
+            {
+                return hand(front).await;
+            }
+            let (message, origin) = (front.1.message_id, origin.to_owned());
+            mailbox
+                .v2_request(move |slot| {
+                    slot.as_mut()
+                        .ok_or("queue unavailable")?
+                        .discard_decision(message, &origin)
+                })
+                .await?;
+            return Err(Failure::veto(NoKey::new(
+                Cause::DecisionClosed,
+                "decision_closed",
+            )));
+        }
+        Claim::Unfounded => return refuse_unapproved(mailbox, &front).await,
+        Claim::Event(event_id, origin) => (event_id, origin),
+    };
+    note_open();
     let Some(pool) = pool else {
         return Err(unavailable());
     };

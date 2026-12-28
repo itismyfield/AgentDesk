@@ -44,6 +44,13 @@ pub(crate) enum DecisionCommand {
         request: String,
         conclusion: String,
     },
+    #[command(
+        about = "Record one or more selected decisions in order without mentions. Repeat REQUEST BODY for each result"
+    )]
+    Result {
+        #[arg(required = true, num_args = 2.., value_names = ["REQUEST", "BODY"])]
+        pairs: Vec<String>,
+    },
 }
 
 pub(crate) fn run(args: DecisionArgs) -> Result<(), String> {
@@ -80,6 +87,11 @@ pub(crate) fn run(args: DecisionArgs) -> Result<(), String> {
                 super::client::post_local_with(&base, &path, &body, read, owner).map_err(unanswered)
             })?)
         }
+        DecisionCommand::Result { pairs } => results(&root, &pairs, |path, owner, body| {
+            let owner = Some((HEADER, owner));
+            let reply = super::client::post_local_with(&base, path, body, read, owner);
+            answered(reply.map_err(unanswered)?)
+        }),
         DecisionCommand::Close {
             request,
             conclusion,
@@ -91,6 +103,28 @@ pub(crate) fn run(args: DecisionArgs) -> Result<(), String> {
             })?)
         }
     }
+}
+
+fn results(
+    root: &std::path::Path,
+    pairs: &[String],
+    mut post: impl FnMut(&str, &str, &Value) -> Result<(), String>,
+) -> Result<(), String> {
+    let (pairs, rest) = pairs.as_chunks::<2>();
+    if !rest.is_empty() || pairs.is_empty() {
+        return Err("decision result: supply a request and one-line body for each result".into());
+    }
+    for (i, [request, body]) in pairs.iter().enumerate() {
+        owned(root, request, |path, capability| {
+            post(
+                &format!("{path}/result"),
+                capability,
+                &serde_json::json!({"body": body}),
+            )
+        })
+        .map_err(|error| format!("decision result #{}: {error}", i + 1))?;
+    }
+    Ok(())
 }
 
 fn answered((status, reply): (u16, Value)) -> Result<(), String> {

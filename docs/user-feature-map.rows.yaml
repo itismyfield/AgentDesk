@@ -451,6 +451,38 @@ features:
       실행을 증명하지 않으므로 실제 campaign 진행 관측은 pending이다.
     input_sources:
     - human
+- feature_id: project-decisions
+  title: 프로젝트 물음과 처리 결과
+  visible_contract: 사람을 기다리는 물음 글을 project status로 찾고, 고른 글에 처리 결과를 적는다. 처음 점검할 때 이미 하루가 지난 선택은 건너뛴다. 이후 하루 동안 결과가 없으면 요청한 세션이나 부모 채널에 한 번 알린다.
+  verification: 프로젝트 상태와 결과 API 시험을 실행하고 실제 세션에서 결과 안내와 글 닫힘을 확인한다.
+  owner: src/services/discord/decisions
+  chart: 해당 없음. 기존 대기와 닫힘 상태의 진입 조건을 검사한다.
+  needs_live: true
+  test_names:
+  - src/server/routes/projects/tests/board.rs::pending_report_cannot_create_a_person_wait_without_a_decision_pg
+  - src/server/routes/projects/tests/world/cli.rs::project_status_reads_one_board_with_waiting_links_and_elapsed_time_pg
+  - src/services/discord/decisions/ask_tests.rs::selected_decision_gets_one_overdue_notice_and_one_result_without_ping_pg
+  - src/services/discord/decisions/ask_tests.rs::an_overdue_selection_before_the_first_sweep_only_gets_its_result_pg
+  - src/services/discord/decisions/ask_tests.rs::a_selection_whose_delivery_ended_still_takes_its_result_pg
+  - src/services/discord/decisions/ask_tests.rs::confirmed_empty_selection_waits_for_resume_and_takes_a_result_pg
+  applicable:
+  - host: hc
+    provider: claude
+    surface: thread
+    state: idle
+    qualifiers:
+      turn_origin: managed
+      output_path: tui_o
+      input_source: human
+    required_assertion_ids:
+    - project_decision_result_observed
+  assertion_sources: {}
+  pending_assertions:
+  - assertion_id: project_decision_result_observed
+    issue: '#7438'
+    reason: 재시작 뒤 같은 요청 스레드에 안내가 한 번만 도착하고 처리 결과가 달린 글이 닫히는지 실환경 확인이 남았다.
+    input_sources:
+    - human
 removal_reasons:
 - key: 'applicable:busy-input:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}'
   reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
@@ -1050,6 +1082,13 @@ host_parity:
     verdict: 같음
     owner: '원장 조회 계약. #7438 단일 엔진 및 #8120 live'
     evidence: '`src/db/campaigns/tests.rs`의 `postgres_live_status_reads_the_issue_card_without_touching_the_ledger_pg` 및 `src/server/web_surface/tests.rs`의 `retired_server_campaign_routes_are_not_found_including_with_spa_installed`.'
+  - feature_id: project-decisions
+    scope: 게시된 물음과 결과를 연결하는 서버 경로
+    tmux: 결정 요청과 선택 기록을 서버가 확인한다.
+    herdr: 결정 요청과 선택 기록을 서버가 확인한다.
+    verdict: 같음
+    owner: '#7438'
+    evidence: src/db/projects/waiting.rs 및 src/services/discord/decisions/followup.rs의 공통 검사. 호스트별 실제 전달 관측은 남았다.
   - feature_id: null
     scope: Claude `/compact`
     tmux: live 권한 확인 후 기존 Claude command 입력

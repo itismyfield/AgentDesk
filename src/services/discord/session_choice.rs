@@ -90,6 +90,7 @@ struct Card {
     bot: String,
     nonce: String,
     opened: Uuid,
+    guild: Option<u64>,
     channel: u64,
     message: u64,
     state: State,
@@ -643,6 +644,20 @@ impl Worker {
         window: ChoiceWindow,
         prompt: Prompt,
     ) -> Result<(), Error> {
+        let channel = ChannelId::new(self.channel);
+        let guild = if prompt.waiting.is_some() {
+            (self.shared.runtime_ports.channel)(&self.shared.http, channel)
+                .await
+                .ok()
+                .flatten()
+                .filter(|info| info.id == channel)
+                .map(|info| info.guild_id)
+        } else {
+            None
+        };
+        if self.seen().flatten().as_ref() != Some(&window) {
+            return Ok(());
+        }
         let mut card = Card {
             boot: self.boot,
             node: local_node(),
@@ -650,6 +665,7 @@ impl Worker {
             bot: self.shared.token_hash.clone(),
             nonce: window.nonce,
             opened: window.opened,
+            guild,
             channel: self.channel,
             message: 0,
             state: State::Open,
@@ -659,8 +675,8 @@ impl Worker {
             result: None,
             prompt,
         };
-        let channel = ChannelId::new(self.channel);
         let message = dispatch_channel_card(http, channel, &card.body()?).await?;
+        card.guild = message.guild_id.map(|id| id.get()).or(guild);
         card.message = message.id.get();
         self.posting = Some(serde_json::to_string(&card)?);
         self.nonce = Some(card.nonce);

@@ -167,6 +167,13 @@ async fn process_locked(
         return Ok(());
     }
     followup::notify_settled(pool, id).await?;
+    if !shared.restart.input_grants.stopped()
+        && request.selected_at.is_some()
+        && request.closed_at.is_none()
+        && crate::db::global_stop::current(pool).await?.is_none()
+    {
+        followup::remind_result(pool, id).await?;
+    }
     let projected =
         publication::project(pool, registry, &ctx.http, &request, audience.recipient).await;
     if request.lifecycle == Lifecycle::Closed && projected.is_err() {
