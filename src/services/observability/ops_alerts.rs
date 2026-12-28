@@ -620,7 +620,7 @@ async fn prepare(
     let mut queue = decode::<Queue>(setting.read(&mut **tx).await?)?.unwrap_or_default();
     let mut changed = queue.reconcile_active(tx, node, recipient, ready).await?;
     let input = &mut queue.waiting;
-    let log = crate::logging::dcserver_log_path().unwrap_or_default();
+    let log = crate::config::dcserver_log_path().unwrap_or_default();
     for (incident, body) in alerts {
         changed = true;
         if input.count == 0 {

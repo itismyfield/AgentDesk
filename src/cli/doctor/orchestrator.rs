@@ -486,7 +486,7 @@ enum HealthFailure {
 }
 
 fn dcserver_log_hint() -> String {
-    crate::logging::dcserver_log_path()
+    crate::config::dcserver_log_path()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| "~/.adk/release/logs/dcserver.stdout.log".to_string())
 }

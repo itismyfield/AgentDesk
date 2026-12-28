@@ -2369,11 +2369,11 @@ async fn workspace_ops_alerts_follow_the_parent_without_a_receipt_pg() {
     use crate::services::discord::health::HealthRegistry;
     use crate::services::discord::queue_io::retained_notice::provider_exit;
 
-    let log = crate::config::runtime_root().unwrap();
-    let log = log.join("logs/dcserver.stdout.log");
-    assert!(log.is_absolute());
     for provider in ["claude", "codex"] {
         let mut world = ops_world(provider).await;
+        let log = crate::config::runtime_root().unwrap();
+        let log = log.join("logs/dcserver.stdout.log");
+        assert!(log.is_absolute());
         let pool = &world.site.pool.clone();
         let bots = world.bots();
         let registry = HealthRegistry::new();
