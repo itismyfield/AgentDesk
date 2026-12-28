@@ -304,7 +304,6 @@ export function RunningNow({ tasks: rawTasks, open: openProp, defaultOpen = fals
     const lines = tasks.filter((task) => before.has(task.id) && before.get(task.id) !== task.status && (task.status === "waiting" || task.status === "done"))
       .map((task) => task.status === "waiting" ? `${task.title}: ${labels.waitingOne}.` : `${task.title}: ${labels.done}.`);
     if (lines.length) setAnnouncement(lines.join(" "));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statusKey]);
 
   useLayoutEffect(() => {
