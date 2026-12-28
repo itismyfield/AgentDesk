@@ -22,7 +22,6 @@ use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::domain::pipeline::Owner;
 use crate::domain::pipeline::WorkspaceConfig;
 use error::Result;
 pub use error::{Cause, ProjectError, conflict, invalid, missing};
@@ -54,7 +53,6 @@ pub struct Project {
     pub control: Control,
     pub stop_mode: Option<StopMode>,
     pub control_epoch: i64,
-    pub stage_owners: BTreeMap<String, Owner>,
     pub max_active_items: i32,
     pub decision_agent: Option<String>,
     pub paid_cap_usd: Option<f64>,
@@ -263,7 +261,7 @@ pub async fn lock(conn: &mut PgConnection, id: &str) -> Result<Project> {
 macro_rules! columns {
     () => {
         "id, workspace_id, name, repo, umbrella_issue, status, control, stop_mode, control_epoch,
-         stage_owners, max_active_items, decision_agent, paid_cap_usd, pipeline_revision, revision,
+         max_active_items, decision_agent, paid_cap_usd, pipeline_revision, revision,
          description, private, owner_user_id"
     };
 }
@@ -409,7 +407,6 @@ pub async fn create(
         control: Control::Running,
         stop_mode: None,
         control_epoch: 1,
-        stage_owners: BTreeMap::new(),
         max_active_items: input.max_active_items,
         decision_agent: input.decision_agent.clone(),
         paid_cap_usd: None,

@@ -663,7 +663,7 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
             panic!("{calls:?}");
         };
         assert_eq!(*reply_to, Some(original(channel, 0).message_id));
-        assert!(content.contains("맨 앞에서 기다리고"), "{content}");
+        assert!(content.contains("전달하지 못하고"), "{content}");
         assert!(crate::services::discord::queue_io::retained_notice::is_non_turn(content));
     }
     at(channel, start, 110_100).await;

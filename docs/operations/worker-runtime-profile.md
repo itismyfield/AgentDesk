@@ -20,7 +20,8 @@ cluster:
 
 예시의 ID와 주소는 운영자가 지정한 노드 ID 및 실제 접근 가능한 주소로 바꾼다.
 실행 전용 기능 모드에는 명시적인 `role: runner`와
-활성 intake routing이 필요하다. agent 채널에 연결된 provider bot 설정도 필요하다.
+활성 intake routing이 필요하다. provider bot 설정도 필요하다. 이름과 `provider`가 같은 bot은
+agent 채널 항목이 없어도 뜬다. 다른 이름의 bot은 agent 채널에 연결돼 있어야 한다.
 잘못된 조합이나 bot이 없는 실행 전용 기능 모드는 기동을 거절한다.
 기능 모드 변경은 기존 cluster 설정과 동일하게 재시작 후 적용한다.
 

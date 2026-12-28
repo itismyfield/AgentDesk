@@ -147,7 +147,8 @@ class InstanceEnvironmentCliTests(unittest.TestCase):
                         del environment[key]
                     else:
                         environment[key] = bad
-                    result = self.run_cli("--version", environment=environment)
+                    command = ("dcserver", "--invalid") if key == "HOME" else ("--version",)
+                    result = self.run_cli(*command, environment=environment)
                     self.assertNotEqual(result.returncode, 0, key)
                     self.assertIn("test instance", result.stderr)
                     self.assertNotIn(declaration_fixture.SENTINEL, result.stdout + result.stderr)

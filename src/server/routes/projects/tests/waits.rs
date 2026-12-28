@@ -711,7 +711,7 @@ async fn a_judge_of_drafts_reads_and_answers_by_draft_even_when_one_is_left_pg()
 }
 
 #[tokio::test]
-async fn a_person_decides_a_stage_the_coordinator_started_pg() {
+async fn a_person_decides_a_judging_stage_pg() {
     let world = World::open().await;
     let server = world.serve(FALLBACK);
     let by_a_person = |body: &mut Value| {
@@ -722,16 +722,7 @@ async fn a_person_decides_a_stage_the_coordinator_started_pg() {
                     {"key": "again", "label": "다시", "result": "fail"}]}}});
     };
     world.shaped("code", headless(), by_a_person).await;
-    let owner = "/projects/code/stages/check/owner";
-    let own = json!({"owner": "coord", "reason": "이관"});
-    world.site.done("PUT", owner, own).await;
     world.add("code", "fix", "초안").await;
-    let ready = |next: &Value| next[0]["stage_id"] == "check";
-    let next = "/projects/code/next?owner=coord";
-    world.until(next, "next", ready).await;
-    let start = json!({"stage": "check"});
-    let runs = "/projects/code/items/fix/runs";
-    world.site.done("POST", runs, start).await;
     let question = world.question("code", "fix").await;
     world.decide(&question, Some("yes")).await;
     assert_eq!(world.steps("code", "fix").await, PASSED);
@@ -1700,7 +1691,7 @@ async fn commit_review_starts_without_an_evaluation_pg() {
 }
 
 #[tokio::test]
-async fn commit_review_returns_to_server_after_a_failed_evaluation_pg() {
+async fn commit_review_starts_after_a_failed_evaluation_pg() {
     let mut world = World::with(|source| {
         source["projects"]["judge_eval"] = json!({"min_samples": 5});
     })
@@ -1722,13 +1713,6 @@ async fn commit_review_returns_to_server_after_a_failed_evaluation_pg() {
     }
     let result = world.until(evals, "evals", |list| !list[0].is_null()).await;
     assert_eq!(result[0]["payload"]["false_pass"], 5);
-    for owner in ["coord", "server"] {
-        let body = json!({"owner": owner, "reason": "주인 변경"});
-        world
-            .site
-            .done("PUT", "/projects/code/stages/check/owner", body)
-            .await;
-    }
     check_commit(&mut world).await;
     drop(repo);
     world.close(server).await;
@@ -1799,9 +1783,7 @@ async fn a_judge_works_only_after_its_evaluation_pg() {
             "reports": {"make": {"status": "ok", "outputs": {"doc": {"text": "초안"}}}},
             "expected": expected, "proof": {"judged_by": "user"}})
     };
-    let (evals, owner) = ("/projects/code/evals", "/projects/code/stages/check/owner");
-    let own = json!({"owner": "server", "reason": "맡긴다"});
-    let shadow = json!({"owner": "coord", "reason": "그림자"});
+    let evals = "/projects/code/evals";
     let asked = |samples: Vec<Value>| json!({"stage": "check", "candidate": codex_thread(), "samples": samples});
     let mut unproven = sample("초안", "pass");
     unproven["proof"] = json!({"closed_at": Utc::now()});
@@ -1810,11 +1792,6 @@ async fn a_judge_works_only_after_its_evaluation_pg() {
     for (done, (caught, fooled, good)) in [(4, 0, 2), (3, 2, 6), (5, 0, 1)].into_iter().enumerate()
     {
         world.waits("code", "fix", "judge_not_evaluated").await;
-        let refused = world.site.send("PUT", owner, own.clone()).await;
-        refused.refused(409, "judge_not_evaluated");
-        if done == 2 {
-            world.site.done("PUT", owner, shadow.clone()).await;
-        }
         let samples = [
             vec![sample("제목", "fail"); caught],
             vec![sample("초안", "fail"); fooled],
@@ -1834,21 +1811,11 @@ async fn a_judge_works_only_after_its_evaluation_pg() {
             (&json!(caught + fooled), &json!(fooled))
         );
     }
-    world.site.done("PUT", owner, own).await;
     judge(&mut world).await;
     let steps = world.steps("code", "fix").await;
     let whole = [&["make passed", "check not_skipped"][..], &PASSED[1..]].concat();
     assert_eq!(steps, whole);
     world.called("skip-fix", 1).await;
-    let fix = world.status("code", "fix", "done").await;
-    let would = json!(
-        crate::db::projects::events::list(&world.site.pool, "code", Some("would_start"), 0)
-            .await
-            .unwrap()
-    );
-    let would = would.as_array().unwrap().iter();
-    assert!(would.clone().count() > 0);
-    assert!(would.clone().all(|by| by["item_uid"] == fix["uid"]));
     let runs = world.site.get("/project-runs?stage=land").await;
     assert_eq!(runs["runs"].as_array().unwrap().len(), 2);
     for id in ["first-review", "other-review"] {

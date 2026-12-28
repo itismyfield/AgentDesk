@@ -173,7 +173,7 @@ pub(crate) fn execute(
                         local_token(),
                         super::dcserver::instance_agentdesk_config_path(),
                     ) {
-                        Ok(token) => (Some(token), true),
+                        Ok(token) => (token, true),
                         Err(error) => return exit_for_cli(Err(error)),
                     }
                 }

@@ -7,11 +7,10 @@ import { EmptyState } from "../kit/free/empty-state-clean";
 import { SegmentedControl } from "../kit/free/segmented-control-clean";
 import { TextField } from "../kit/free/text-field-clean";
 import AgentPersona from "./AgentPersona";
-import { PERSONA } from "./agent-manager/AgentRow";
 import type { Translator } from "./agent-manager/types";
 import { ShareRows } from "./ShareRows";
 import { Cap, CardNote, CardSkeleton, KitCard, Row, RowButton, SectionCard } from "./common/KitPrimitives";
-import type { HomeAgent } from "./home/homeModel";
+import { homePersonaState, type HomeAgent } from "./home/homeModel";
 import {
   SKILL_CATEGORIES,
   categorizeSkill,
@@ -87,7 +86,7 @@ export default function SkillCatalogView({ tr, locale, roster, onOpenAgent }: {
       {users.map(({ row, agent }) => {
         const body = (
           <>
-            {agent ? <span aria-hidden className="flex"><AgentPersona agent={agent} state={PERSONA[roster.find((entry) => entry.agent.id === agent.id)?.state ?? "unknown"]} size={20} /></span> : null}
+            {agent ? <span aria-hidden className="flex"><AgentPersona agent={agent} state={homePersonaState(roster.find((entry) => entry.agent.id === agent.id) ?? { state: "unknown" })} size={20} /></span> : null}
             <span className="min-w-0 flex-1 truncate text-[13px]">{agent ? localeName(locale, agent) : row.agent_name}</span>
             <Cap className="font-display tabular-nums">{tr(`${row.calls}회`, `${row.calls}`)}</Cap>
           </>

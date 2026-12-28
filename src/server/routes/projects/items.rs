@@ -233,27 +233,6 @@ pub async fn act(
     Ok(Json(ProjectItemActionResponse { item: view, cancel }))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Start {
-    stage: String,
-    #[serde(default)]
-    key: String,
-}
-
-pub async fn start(
-    scope: Scope,
-    Author(actor): Author,
-    Path((id, item)): At,
-    body: Body<Start>,
-) -> AppResult<Json<ProjectRunResponse>> {
-    let at = strict_body(body)?;
-    let uid = uid(&scope, &id, &item).await?;
-    let (workspaces, at) = (&scope.config.workspaces, (&*at.stage, &*at.key));
-    let run = runs::claim(&scope.pool, workspaces, uid, at, &actor).await;
-    json_result(run.map(|run| ProjectRunResponse { run }))
-}
-
 pub async fn ask(
     scope: Scope,
     Author(actor): Author,

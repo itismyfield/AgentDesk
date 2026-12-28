@@ -8,7 +8,6 @@ export const projectFixture = (patch: Partial<Project> = {}): Project => ({
   control: "running",
   stop_mode: null,
   control_epoch: 0,
-  stage_owners: {},
   max_active_items: 2,
   decision_agent: null,
   paid_cap_usd: null,

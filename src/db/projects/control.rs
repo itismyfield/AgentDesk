@@ -11,11 +11,10 @@ use super::runs::{Open, ask_person, busy, change_open, close_down, open};
 use super::waiting::validate;
 use super::{
     Control, Project, Workspaces, conflict, find, fresh, invalid, items, lock, missing, overlaid,
-    pipelines, write_transition,
+    write_transition,
 };
 use crate::domain::pipeline::{
-    Action, Command, Condition, Hold, ItemInput, ItemStatus, ItemVersion, Owner, Plan, Run,
-    StopMode,
+    Action, Command, Condition, Hold, ItemInput, ItemStatus, ItemVersion, Plan, Run, StopMode,
 };
 
 impl Command {
@@ -89,41 +88,6 @@ pub async fn resume(
         json!({"reason": reason}),
     )
     .await?;
-    tx.commit().await?;
-    Ok(project)
-}
-
-pub async fn own(
-    pool: &PgPool,
-    workspaces: &Workspaces,
-    id: &str,
-    (stage, owner): (&str, Owner),
-    actor: &str,
-    reason: &str,
-) -> Result<Project> {
-    let mut tx = pool.begin().await?;
-    let mut project = lock(&mut tx, id).await?;
-    project.editable()?;
-    if pipelines::current(&mut tx, &project)
-        .await?
-        .stage(stage)
-        .is_none()
-    {
-        return Err(missing("stage", stage));
-    }
-    let before = project.stage_owners.insert(stage.to_owned(), owner);
-    write_transition(&mut tx, &project).await?;
-    for uid in busy(&mut tx, id).await? {
-        let mut open = open(&mut tx, uid, true, workspaces).await?;
-        open.case
-            .release(|run| run.stage_id != stage || run.owner == owner);
-        open.save(&mut tx, actor).await?;
-    }
-    let changed = json!({
-        "stage": stage, "owner": owner, "was": before.unwrap_or_default(), "reason": reason,
-        "epoch": project.control_epoch,
-    });
-    record(&mut tx, project.at(), "owner_changed", actor, changed).await?;
     tx.commit().await?;
     Ok(project)
 }

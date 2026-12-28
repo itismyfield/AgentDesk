@@ -100,11 +100,11 @@ export function connectVoice(input: Binding, ports: Ports) {
       typeof value === 'number' && key.endsWith('_id') ? context?.source : value)
   }
   const io: VoiceTransport = { interaction: ports.interaction, decision: voiceTransport(request).decision }
-  function savedClip(text: string, prepared = false): SpokenClip | undefined {
+  function savedClip(text: string, prepared = false, replaying = false): SpokenClip | undefined {
     const exact = phrases.read(text)
     if (exact) return { text, pcm16: exact, stream: 'end' }
     if (prepared) return
-    const saved = readClip.get(text), models = ports.budget.ttsModel(config.tts) === config.tts ? [config.tts] : ttsModels
+    const saved = readClip.get(text), models = replaying || ports.budget.ttsModel(config.tts) !== config.tts ? ttsModels : [config.tts]
     if (saved && models.some(model => clipSettings(model) === saved.settings))
       return { text, pcm16: Buffer.from(saved.pcm as Uint8Array), stream: 'end' }
   }
@@ -122,7 +122,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (!text && valid()) await send('notify', unanswered)
   }
   function replay(text: string) {
-    const play = player.stream(generation, ownerId), saved = savedClip(text)
+    const play = player.stream(generation, ownerId), saved = savedClip(text, false, true)
     if (saved && valid()) play(saved)
     play.close()
   }
@@ -203,7 +203,7 @@ export function connectVoice(input: Binding, ports: Ports) {
         if (valid()) play(clip)
       }, ports.split, play.signal, { conversation: talk.filter(x => !asked.includes(x)), waiting_decision: pending?.content, uncertain_intent: uncertain })
         .finally(() => { if (composing === mine) composing = undefined })
-      timed.run(reference(u), result.firstTextMs ?? null, result.firstClipMs ?? null, result.requests, Number(result.audio === 'rate-limit'), result.audio)
+      timed.run(reference(u), result.firstTextMs ?? null, result.firstClipMs ?? null, result.requests, result.rejected, result.audio)
       if (!valid() || play.signal.aborted || result.audio === 'ready') return
       play.close()
       if (!uncertain) return await unheard(result.completed ? result.text : '')
