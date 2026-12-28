@@ -5,8 +5,6 @@ use std::sync::atomic::Ordering;
 
 #[test]
 fn m1_hold_release_window_preserves_input_until_settlement() {
-    let _lock = crate::config::shared_test_env_lock();
-    let _root = crate::config::TestRuntimeRootGuard::new();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -74,8 +72,6 @@ fn m1_hold_release_window_preserves_input_until_settlement() {
 
 #[test]
 fn m1_host_terminated_settles_exact_turn_and_publishes_queue_once() {
-    let _lock = crate::config::shared_test_env_lock();
-    let _root = crate::config::TestRuntimeRootGuard::new();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -158,8 +154,6 @@ fn m1_host_terminated_settles_exact_turn_and_publishes_queue_once() {
 
 #[test]
 fn m2_natural_a_then_b_late_settlement_preserves_b() {
-    let _lock = crate::config::shared_test_env_lock();
-    let _root = crate::config::TestRuntimeRootGuard::new();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -242,9 +236,9 @@ async fn start_rowless(
 }
 
 fn reserve_agy(root: &std::path::Path, channel: ChannelId, id: u64, nonce: uuid::Uuid) {
+    use crate::services::discord::agy_delivery::{LiveReplay, TurnLease};
     use crate::services::tui_o::ownership::OwnershipGate;
     use crate::services::tui_o::store::agy_delivery::TurnKey;
-    use crate::services::tui_o::writer::agy_delivery::{LiveReplay, TurnLease};
     use std::num::NonZeroU64;
 
     let gate = OwnershipGate::default();
@@ -262,7 +256,7 @@ fn reserve_agy(root: &std::path::Path, channel: ChannelId, id: u64, nonce: uuid:
 
 #[tokio::test]
 async fn recorded_acp_turn_is_captured_from_its_own_delivery_record() {
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let mut shared = super::super::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
     shared.settings.write().await.provider = ProviderKind::Antigravity;
@@ -275,7 +269,7 @@ async fn recorded_acp_turn_is_captured_from_its_own_delivery_record() {
         } else {
             uuid::Uuid::new_v4()
         };
-        reserve_agy(root.path(), channel, 51, recorded);
+        reserve_agy(&root, channel, 51, recorded);
         let capture = capture_turn(&shared, &ProviderKind::Antigravity, channel).await;
         if matches {
             assert_eq!(capture.unwrap().unwrap().nonce(), Some(nonce));
@@ -294,7 +288,7 @@ async fn rowless_host_termination_releases_only_the_captured_turn() {
         begin_reaction_cleanup_recording, take_reaction_cleanup_records,
     };
 
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     for provider in [
         ProviderKind::Claude,
         ProviderKind::Codex,
@@ -317,7 +311,7 @@ async fn rowless_host_termination_releases_only_the_captured_turn() {
             let first = start_rowless(&shared, channel, message, None).await;
             if provider == ProviderKind::Antigravity {
                 reserve_agy(
-                    root.path(),
+                    &root,
                     channel,
                     message,
                     first.turn_nonce().unwrap().parse().unwrap(),
@@ -420,7 +414,6 @@ async fn rowless_host_termination_releases_only_the_captured_turn() {
 async fn bridge_settlement_waiting_on_one_channel_holds_no_other_channel() {
     use super::super::turn_completion_events::subscribe_turn_completion_events;
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within, recv_within};
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = super::super::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let (a, b) = (ChannelId::new(9_054_100), ChannelId::new(9_054_200));
@@ -479,7 +472,6 @@ async fn bridge_settlement_waiting_on_one_channel_holds_no_other_channel() {
 
 #[tokio::test]
 async fn idle_cleanup_requires_the_same_expired_rowless_turn() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = super::super::make_shared_data_for_tests();
     let channel = ChannelId::new(10_184_002);
     let provider = ProviderKind::Claude;
@@ -510,7 +502,6 @@ async fn idle_cleanup_requires_the_same_expired_rowless_turn() {
 #[tokio::test]
 async fn settling_a_turn_of_a_purged_channel_leaves_no_mailbox_behind() {
     use crate::services::turn_orchestrator::registry_purge::MailboxPurgeOutcome;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = super::super::make_shared_data_for_tests();
     let channel = ChannelId::new(10_184_003);
     let provider = ProviderKind::Claude;
@@ -529,7 +520,6 @@ async fn settling_a_turn_of_a_purged_channel_leaves_no_mailbox_behind() {
 async fn retire_after_a_concurrent_write(
     write: impl AsyncFnOnce(&PgPool, &HostedObservation, &HostedExecution),
 ) -> (Result<(), TerminationResult>, HostedRecord, HostedExecution) {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut owner = fixture::owner("10184004");
@@ -594,6 +584,7 @@ mod external_adoption {
 
     use crate::db::dispatched_sessions::hosted_execution::external;
     use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::domain::ids::ChannelId;
     use crate::services::discord::external_adopt::{self, Place, binding};
     use crate::services::provider::ProviderKind;
     use crate::services::tui_prompt_dedupe::binding_events;
@@ -648,7 +639,8 @@ mod external_adoption {
                 shared: crate::services::discord::make_shared_data_for_tests(),
                 http,
                 parent: serde_json::from_value(parent).unwrap(),
-                thread: serde_json::from_value(thread(11, false)).unwrap(),
+                thread: ChannelId::new(THREAD),
+                checked: None,
             };
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate_with_max_connections(4).await;
@@ -663,7 +655,7 @@ mod external_adoption {
             }
         }
 
-        async fn commit(&self) -> Result<(), external::AdoptRefusal> {
+        async fn commit(&mut self) -> Result<(), external::AdoptRefusal> {
             let (key, owner) =
                 external_adopt::destination(&self.place, &ProviderKind::Claude).unwrap();
             let mut tx = self.pool.begin().await.unwrap();
@@ -689,7 +681,7 @@ mod external_adoption {
 
     #[tokio::test]
     async fn a_thread_closed_before_the_claim_is_not_adopted_pg() {
-        let fixture = Fixture::new().await;
+        let mut fixture = Fixture::new().await;
         for (now, code) in [
             (thread(11, true), "thread_closed"),
             (thread(10, false), "not_a_thread"),
@@ -711,11 +703,11 @@ mod external_adoption {
             TerminalMove, begin_terminal_move, terminal_moves,
         };
         use poise::serenity_prelude::{MessageId, UserId};
-        let f = Fixture::new().await;
+        let mut f = Fixture::new().await;
         let provider = ProviderKind::Claude;
         f.commit().await.unwrap();
         let shared = &f.place.shared;
-        let mailbox = shared.mailbox(f.place.thread.id);
+        let mailbox = shared.mailbox(f.place.thread);
         assert!(
             mailbox
                 .try_start_turn(

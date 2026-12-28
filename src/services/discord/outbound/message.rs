@@ -1,31 +1,12 @@
-use poise::serenity_prelude::{ChannelId, MessageId};
-
 use super::policy::DiscordOutboundPolicy;
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::ids::{OutboundChannelId, OutboundMessageId};
 use crate::domain::outbound::intent::OutboundIntent;
 pub(crate) use crate::domain::outbound::key::{OutboundDedupKey, OutboundDeliveryId};
 use crate::domain::outbound::key::{OutboundOperationKey, OutboundTargetKey};
-use crate::services::discord::id_bridge::conversation_from_discord;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OutboundOperation {
-    Send,
-    Edit { message_id: MessageId },
-}
-
-impl From<OutboundOperation> for OutboundOperationKey {
-    fn from(operation: OutboundOperation) -> Self {
-        match operation {
-            OutboundOperation::Send => Self::Send,
-            OutboundOperation::Edit { message_id } => Self::Edit {
-                message_id: outbound_message_id(message_id),
-            },
-        }
-    }
-}
 
 pub(crate) fn outbound_channel_id(id: ChannelId) -> OutboundChannelId {
-    OutboundChannelId::new(conversation_from_discord(id).get())
+    OutboundChannelId::new(id.get())
 }
 
 pub(crate) fn outbound_message_id(id: MessageId) -> OutboundMessageId {
@@ -35,12 +16,6 @@ pub(crate) fn outbound_message_id(id: MessageId) -> OutboundMessageId {
 impl From<OutboundIntent> for DiscordOutboundMessage {
     fn from(intent: OutboundIntent) -> Self {
         let OutboundTargetKey::Channel { channel } = intent.target;
-        let operation = match intent.operation {
-            OutboundOperationKey::Send => OutboundOperation::Send,
-            OutboundOperationKey::Edit { message_id } => OutboundOperation::Edit {
-                message_id: MessageId::new(message_id.get()),
-            },
-        };
         let mut message = Self::new(
             intent.idempotency.correlation_id,
             intent.idempotency.semantic_event_id,
@@ -48,7 +23,14 @@ impl From<OutboundIntent> for DiscordOutboundMessage {
             ChannelId::new(channel.get()),
             intent.policy,
         );
-        message.operation = operation;
+        message.operation = intent.operation;
+        message.create_nonce = intent.nonce;
+        message.reference = intent.reference.map(|(channel, id)| {
+            OutboundReferenceContext::reply_to(
+                ChannelId::new(channel.get()),
+                MessageId::new(id.get()),
+            )
+        });
         message
     }
 }
@@ -73,7 +55,7 @@ pub struct DiscordOutboundMessage {
     pub(crate) idempotency: OutboundDeliveryId,
     pub(crate) content: String,
     pub(crate) target: ChannelId,
-    pub(crate) operation: OutboundOperation,
+    pub(crate) operation: OutboundOperationKey,
     pub(crate) create_nonce: Option<String>,
     pub(crate) reference: Option<OutboundReferenceContext>,
     pub(crate) summary: Option<String>,
@@ -92,7 +74,7 @@ impl DiscordOutboundMessage {
             idempotency: OutboundDeliveryId::new(correlation_id, semantic_event_id),
             content: content.into(),
             target,
-            operation: OutboundOperation::Send,
+            operation: OutboundOperationKey::Send,
             create_nonce: None,
             reference: None,
             summary: None,
@@ -100,18 +82,13 @@ impl DiscordOutboundMessage {
         }
     }
 
-    pub fn with_operation(mut self, operation: OutboundOperation) -> Self {
+    pub fn with_operation(mut self, operation: OutboundOperationKey) -> Self {
         self.operation = operation;
         self
     }
 
     pub(crate) fn with_create_nonce(mut self, nonce: impl Into<String>) -> Self {
         self.create_nonce = Some(nonce.into());
-        self
-    }
-
-    pub(crate) fn with_reference(mut self, reference: OutboundReferenceContext) -> Self {
-        self.reference = Some(reference);
         self
     }
 
@@ -123,7 +100,7 @@ impl DiscordOutboundMessage {
     pub(crate) fn dedup_key(&self) -> OutboundDedupKey {
         self.idempotency.key_for(
             OutboundTargetKey::channel(self.target.get()),
-            self.operation.into(),
+            self.operation,
         )
     }
 }
@@ -136,16 +113,15 @@ mod tests {
     fn sdk_target_and_reference_wire_stays_snowflake_strings() {
         for raw in [1, 42, u64::MAX] {
             let target = OutboundTargetKey::channel(raw);
-            let intent = OutboundIntent::new(
+            let mut intent = OutboundIntent::new(
                 "correlation",
                 "event",
                 "body",
                 target,
                 DiscordOutboundPolicy::review_notification(),
             );
-            let message = DiscordOutboundMessage::from(intent).with_reference(
-                OutboundReferenceContext::reply_to(ChannelId::new(raw), MessageId::new(raw)),
-            );
+            intent.reference = Some((OutboundChannelId::new(raw), OutboundMessageId::new(raw)));
+            let message = DiscordOutboundMessage::from(intent);
             let key = serde_json::to_value(message.dedup_key()).unwrap();
             assert_eq!(message.target.get(), raw);
             assert_eq!(

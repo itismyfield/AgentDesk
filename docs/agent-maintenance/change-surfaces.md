@@ -342,10 +342,7 @@ or a replacement's stale nonce cannot acknowledge another execution's output.
 
 - canonical_modules: `src/cli/*.rs`.
 - legacy_modules: none.
-- do_not_edit_without_migration_plan (giant-file):
-  - `src/cli/doctor/orchestrator.rs` (giant review surface).
-  - `src/cli/{init.rs (1448), client.rs (2955), direct.rs (1781),
-    dcserver.rs (1560)}`.
+- do_not_edit_without_migration_plan (giant-file): none.
 - active_callsite_coverage: n/a.
 - invariants: LaunchAgent plist and runtime layout are generated only — see
   the matrix in `docs/source-of-truth.md`.
@@ -412,59 +409,6 @@ need not match ordinary LoC churn.
 - `src/services/onboarding/mod.rs` (giant review surface) — service-layer route support surface
   split out of the large dashboard route modules. (`src/services/onboarding.rs` (removed)
   and `src/services/api_friction.rs` (removed) have been removed/decomposed.)
-- `src/services/claude.rs` (giant review surface; +9 net from #4553 replacing dead native cache-TTL launch wiring with guarded gateway-proxy launch decisions and covering the simple-command spawn; -21 from #4113 backend_routing/availability extraction),
-  `src/services/codex.rs` (giant review surface) —
-  provider adapters. (#3034 removed dead non-cancel `execute_command_simple*`
-  twins from the claude/codex/gemini adapters and a superseded
-  `select_counterpart_from` from provider. #3263 added the Codex max-of-cache
-  context-window fallback (now cache-first for both `Some(model)` and the
-  provider-default `None` path — constant only on absent/unusable cache),
-  documented per-provider context-window intent, and a
-  `codex_context_window_from_cache` unit-test module. #3281 truthified the
-  Claude TUI producer-exit `lines=` count via `ReadHarvestStats` and added
-  `claude_tui_zero_harvest_*` observability events for delivered turns that
-  forwarded nothing. #3038 S1: +101 from extracting the warm-followup stranded
-  prompt-draft recovery block into `recover_claude_tui_stranded_prompt_draft`
-  with the `#[must_use] ClaudeTuiDraftRecoveryOutcome` carrier — behaviour-
-  preserving, the +101 is the new outcome enum, the two verbatim-extraction doc
-  contracts, and the call-site `match` dispatch (the recovery body itself is a
-  move). #3038 S3 relocates the TUI warm/follow-up hosting cluster into
-  [pre-T3 Claude TUI hosting](https://github.com/itismyfield/AgentDesk/tree/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude_tui/hosting) child modules, ratchets claude.rs at 2950
-  production LoC, and leaves the #3262 turn-lock machinery in the claude.rs
-  root. #3711 adds +12 in codex.rs to persist Codex TUI rollout markers when
-  idle relay bindings are registered, so dcserver restart rehydrate has a
-  stable rollout identity. #3744 retired the unwired generalized envelope and
-  fresh-fork dev-role dedup stubs from provider.rs, leaving only the live Codex
-  resumed-session compaction path. #3823 adds Codex launch binary/version
-  diagnostics so skills/list failures caused by CLI/app skew are traceable.
-  #4047 adds typed fallback pane-readiness plumbing so structured JSONL sessions
-  cannot obtain a pane-scrape readiness value. #4411 adds the kill-switched
-  Codex TUI warm-followup gate and per-pane turn serialization; detailed reuse
-  policy remains isolated in `codex_tui/warm_followup.rs`.)
-- `src/services/codex_tui/input.rs` (giant review surface) — Codex TUI input readiness
-  detector and prompt delivery surface (#2399 hardened the post-turn
-  handoff deadline). Treat as giant-file territory; split before adding
-  non-bugfix behavior beyond the readiness/cancel contract. #4411 promotes the
-  existing action planner to production, consumes composer-ready signals once,
-  and requires two live draft snapshots before a warm submit may be replayed.
-- `src/services/routines/{store.rs (1377),
-  discord_log.rs (1344), agent_executor.rs (1044)}` — durable routine storage,
-  Discord notification plumbing, and agent
-  execution are the canonical scheduled JS routine surfaces. Split focused
-  helper modules before growing these files again.
-- `src/services/platform/binary_resolver.rs` (giant review surface) — provider CLI resolver
-  surface. #3823 adds macOS Codex.app fallback discovery and all-candidate
-  Codex semver probing so AgentDesk prefers the newest compatible Codex binary
-  instead of silently launching a stale npm shim. #4619 threads the opaque
-  `ClaudeBinary` capability newtype through the resolver so the resolved Claude
-  path can only be consumed via `ClaudeCommandBuilder` (raw `Command::new`
-  by-construction blocked). #4627 completes resolver-layer sealing: the public
-  generic `resolve_provider_binary("claude")` scrubs `resolved_path` /
-  `canonical_path` / `exec_path` to `None` and redacts raw-path components from
-  the `attempts` diagnostics (structure preserved, so `attempts` cannot be parsed
-  back into a raw path), and the sole sanctioned raw-path seam
-  `resolve_claude_binary_sealed` takes a `ClaudeSeal` that only
-  `claude_command.rs` can build, so `ClaudeBinary::resolve` is its only caller.
 - `src/services/discord_config_audit.rs` (below the giant threshold after its
   responsibility-based decomposition; config-audit agent sync retains leader ownership).
 - `src/services/turn_orchestrator.rs` (giant review surface; +3 from #3293 declaring the
@@ -523,8 +467,9 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/agents/delegation.rs`
 - `src/services/agy_acp/relay/recorded_output.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`
-- `src/services/agy_acp/relay/tests/streams.rs`
 - `src/services/claude/hosted_turn/handoff.rs`
+- `src/services/discord/agy_delivery/live.rs`
+- `src/services/discord/agy_delivery/producer.rs`
 - `src/services/discord/commands/restart/hosted.rs`
 - `src/services/discord/previous_provider_session.rs`
 - `src/services/discord/router/message_handler/intake_turn.rs`
@@ -533,8 +478,8 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/turn_finalizer/active_supply.rs`
 - `src/services/discord/turn_presence/activity.rs`
 - `src/services/onboarding/mod.rs`
-- `src/services/tui_o/writer/agy_delivery/live.rs`
 - `src/services/tui_o/writer/deliver.rs`
+- `src/services/tui_o/writer/input_facts.rs`
 - `src/services/tui_o/writer/rotation/owe.rs`
 - `src/services/tui_prompt_dedupe/binding_events.rs`
 - `src/services/turn_orchestrator.rs`

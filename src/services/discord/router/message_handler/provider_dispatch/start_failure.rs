@@ -103,8 +103,9 @@ impl Failure {
         channel: poise::serenity_prelude::ChannelId,
         context: &serde_json::Value,
     ) -> Attempt {
-        use crate::services::discord::commands::{SeedBlocked, hosted_seed_permit};
-        let reason = match hosted_seed_permit(shared, channel, context).await {
+        use crate::services::discord::shared_state::SeedBlocked;
+        let reason = match (shared.router_ports.hosted_seed_permit)(shared, channel, context).await
+        {
             Ok(()) => return Ok(()),
             Err(SeedBlocked::Unsettled(reason)) => {
                 super::owner_input::hold_start(&self.mailbox, channel, &self.front).await;
@@ -332,6 +333,9 @@ impl Failure {
             .load(std::sync::atomic::Ordering::Acquire);
         let before_key = turn.cancel.native_stop.first_key().stopped_before_key();
         let stopped = cancelled || before_key;
+        if stopped {
+            crate::logging::intake_timing::note_cancelled();
+        }
         let proof = error.proof();
         let unsent = !self.recovery.repaired() && !bound && proof.no_key();
         if self.hosted_seed_stopped(&turn.cancel) {
@@ -404,20 +408,33 @@ impl Failure {
             .is_ok()
     }
 
-    fn wait_for_retry(&self, channel: u64, cause: RetryWaitCause, read: CauseRead) {
+    fn wait_for_retry(&self, channel: u64, cause: RetryWaitCause, mut read: CauseRead) {
         let (front, number) = (self.front.clone(), self.number);
         let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        use crate::services::session_host::hosted_run;
+        let mut read: held_watch::ScreenProbe = Box::new(move || {
+            read(|record| {
+                hosted_run::of(record)
+                    .is_some_and(|run| run.alive() && run.asks_approval() == Ok(true))
+            })
+        });
+        let blocked = read() == Screen::Blocked;
+        let mailbox = self.mailbox.clone();
         let entered = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            owner.enter_retry_wait_claimed((&front, number), cause, now)
-        });
-        match tokio::runtime::Handle::current().block_on(entered) {
-            Ok(Some(wait_seq)) => {
-                let (mailbox, message) = (self.mailbox.clone(), self.front.1.message_id);
-                held_watch::arm(channel, released(mailbox, message, wait_seq, read));
+            if blocked && owner.owns_claim(&front, number) {
+                owner.end_episode_for_turn(&front)?;
+                owner.hold_front(&front)?;
+                held_watch::arm(channel, read);
+            } else if let Some(seq) =
+                owner.enter_retry_wait_claimed((&front, number), cause, now)?
+            {
+                held_watch::arm(channel, released(mailbox, front.1.message_id, seq, read));
             }
-            Ok(None) => {}
-            Err(error) => tracing::warn!(channel_id = channel, %error, "retry wait not recorded"),
+            Ok(())
+        });
+        if let Err(error) = tokio::runtime::Handle::current().block_on(entered) {
+            tracing::warn!(channel_id = channel, %error, "retry wait not recorded");
         }
     }
 }
@@ -426,7 +443,7 @@ fn released(
     mailbox: ChannelMailboxHandle,
     message: u64,
     wait_seq: u64,
-    mut read: CauseRead,
+    mut read: held_watch::ScreenProbe,
 ) -> held_watch::ScreenProbe {
     Box::new(move || match read() {
         Screen::Ready => {

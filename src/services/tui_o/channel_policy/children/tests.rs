@@ -27,10 +27,7 @@ fn thread(
     channel: u64,
     parent: u64,
 ) -> crate::services::session_host::surface_policy::VerifiedSurface {
-    let channel = serde_json::from_value(serde_json::json!({
-        "id": channel.to_string(), "parent_id": parent.to_string(), "type": 11, "name": "fixture"
-    }))
-    .unwrap();
+    let channel = crate::domain::channel::ChannelInfo::thread_for_test(channel, parent);
     crate::services::session_host::surface_policy::VerifiedSurface::from_discord(
         &channel,
         RuntimeHandoffKind::ClaudeTui,
@@ -465,11 +462,8 @@ fn provider_switch_isolates_only_conflicting_writer_store() {
         assert!(!agy.output_channels().contains(&channel));
         assert!(agy.output_candidate(channel).is_none());
         assert!(agy.output_candidate(child).is_none());
-        let agy_thread = serde_json::from_value(serde_json::json!({
-            "id": (channel + 200).to_string(), "parent_id": channel.to_string(),
-            "type": 11, "name": "fixture"
-        }))
-        .unwrap();
+        let agy_thread =
+            crate::domain::channel::ChannelInfo::thread_for_test(channel + 200, channel);
         assert!(!agy.record_agy_thread(&agy_thread));
         assert!(agy.agy_target(channel + 200).is_none());
         activate(&agy, PEER_PANE);
@@ -493,10 +487,7 @@ async fn thread_child_refused_first_init_is_held_visibly_and_never_handed_to_leg
     let boot = BootChannels::validate(&config())
         .unwrap()
         .adopted(Adoption::Committed);
-    let wrong = serde_json::from_value(serde_json::json!({
-        "id": CHILD.to_string(), "parent_id": "42", "type": 11, "name": "fixture"
-    }))
-    .unwrap();
+    let wrong = crate::domain::channel::ChannelInfo::thread_for_test(CHILD, 42);
     let wrong = crate::services::session_host::surface_policy::VerifiedSurface::from_discord(
         &wrong,
         RuntimeHandoffKind::CodexTui,

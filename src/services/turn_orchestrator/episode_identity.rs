@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use poise::serenity_prelude::MessageId;
+use crate::domain::ids::MessageId;
 
 use super::*;
 
@@ -333,7 +333,7 @@ impl ChannelMailboxState {
 mod tests {
     use std::sync::Arc;
 
-    use poise::serenity_prelude::{ChannelId, UserId};
+    use crate::domain::ids::{ChannelId, UserId};
 
     use super::*;
     use crate::services::provider::{CancelToken, ProviderKind};

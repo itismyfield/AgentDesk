@@ -437,7 +437,6 @@ mod tests {
         ));
 
         use super::serenity::model::channel::MessageType;
-        use crate::services::cluster::intake_turn::IntakePromptOrigin;
 
         let mut message = serenity::Message::default();
         message.id = serenity::MessageId::new(940_000_007_290_501);
@@ -462,7 +461,7 @@ mod tests {
             message.webhook_id = webhook;
             message.kind = kind;
             assert_eq!(
-                IntakePromptOrigin::from_discord_message(&message).verified_human(),
+                adk_discord::services::discord::id_bridge::prompt_origin(&message).verified_human(),
                 expected
             );
         }

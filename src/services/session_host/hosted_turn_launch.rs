@@ -13,7 +13,7 @@ use super::thread_host::{hosted_parent, switch_resume, switching};
 use super::traits::InteractiveSessionHost;
 use super::{
     CreateError, CreateSpec, HostError, HostKey, HostKind, HostLiveness, HostMutation,
-    HostSessionRef, HostStatusObservation, Osc7501State, SubmitAck,
+    HostSessionRef, Osc7501State, SubmitAck,
 };
 use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -106,7 +106,8 @@ pub fn claude(
         if !start_logged(turn.channel_id, &owner.logical_key, &nonce, &session) {
             let detail = format!("session {session} runs but logged no start yet");
             let cause = RetryCause::PendingUnstarted { nonce };
-            return Err(retry_probe::refused(turn, &session, cause, &detail));
+            let at = (turn.pool, &owner, turn.channel_id);
+            return Err(retry_probe::refused(at, Some(&session), cause, &detail));
         }
         let attached = attach(turn, runtime, ports, &nonce, (&session, resumed))?;
         Ok((attached, Lineage::PendingAttached { nonce }))
@@ -138,10 +139,18 @@ pub fn codex(
                     "codex execution {nonce} already took a prompt; bound now: {bound}"
                 ));
             }
-            if matches!(core.host().observe_status(core.session()),
-            HostStatusObservation::Reported(now) if now.state == Osc7501State::Working)
-            {
-                return Err(format!("codex execution {nonce} works but sent no hook"));
+            match core.reported() {
+                Some(Osc7501State::Working) => {
+                    return Err(format!("codex execution {nonce} works but sent no hook"));
+                }
+                Some(Osc7501State::Blocked) => {
+                    let detail = format!("codex execution {nonce} waits for an answer");
+                    let nonce = nonce.clone();
+                    let cause = RetryCause::PendingUnstarted { nonce };
+                    let at = (turn.pool, &owner, turn.channel_id);
+                    return Err(retry_probe::refused(at, None, cause, &detail));
+                }
+                _ => {}
             }
             core.close().map_err(|why| format!("{nonce}: {why:?}"))?;
             place.retire(record)?;
@@ -161,7 +170,7 @@ pub fn codex(
 }
 
 #[derive(Clone)]
-pub(crate) struct Place<'a> {
+pub struct Place<'a> {
     relay: RecordedRelay,
     gateway: Option<(&'a OwnershipGate, u64)>,
     pool: &'a PgPool,
@@ -196,7 +205,7 @@ impl<'a> Place<'a> {
         })
     }
 
-    pub(crate) fn recorded(
+    pub fn recorded(
         pool: &'a PgPool,
         at: (u64, &'a HostedOwner),
         endpoint: (HostKind, &'a HostedLaunchEndpoint),
@@ -272,7 +281,7 @@ impl<'a> Place<'a> {
         at.is_some_and(|at| *at == self.location(at.pane_id.clone()))
     }
 
-    pub(crate) fn starter(
+    pub fn starter(
         &self,
         model: Option<&str>,
         effort: Option<&str>,
@@ -439,7 +448,7 @@ impl<'a> Place<'a> {
         }
     }
 
-    pub(crate) fn settle_pending(
+    pub fn settle_pending(
         &self,
         record: &HostedExecution,
         quiet: Result<(), String>,

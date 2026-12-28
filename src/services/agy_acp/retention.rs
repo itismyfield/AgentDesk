@@ -9,6 +9,7 @@ pub fn protected_conversation_ids(
     busy: &mut HashSet<u64>,
     root: &Path,
     group_gone: impl Fn(u32, u32, Option<u128>, Option<u128>) -> bool,
+    delivered: impl Fn(&State) -> bool,
 ) -> io::Result<HashSet<Uuid>> {
     let gone = |record: &super::child_record::Record| {
         group_gone(
@@ -19,9 +20,7 @@ pub fn protected_conversation_ids(
         )
     };
     for channel in journal_channels(root).map_err(|error| io::Error::other(format!("{error:?}")))? {
-        let delivered =
-            survey(root, channel).is_ok_and(|states| states.iter().all(State::delivered));
-        if !delivered {
+        if !survey(root, channel).is_ok_and(|states| states.iter().all(&delivered)) {
             busy.insert(channel);
         }
     }

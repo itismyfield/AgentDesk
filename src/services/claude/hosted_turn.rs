@@ -425,9 +425,9 @@ fn check_session_start_wait(
 ) -> Result<(), String> {
     if let Some(token) = cancel.filter(|token| cancel_requested(Some(token))) {
         let reason = token.cancel_source().unwrap_or_else(|| "unknown".into());
-        return Err(format!(
-            "hosted turn: cancelled while waiting for Claude SessionStart ({reason})"
-        ));
+        let error =
+            format!("hosted turn: cancelled while waiting for Claude SessionStart ({reason})");
+        return Err(handoff::launch_error("session_start", error));
     }
     if left.is_zero() {
         Err(timed_out())
@@ -449,7 +449,8 @@ fn session_started<T: Seat>(
         let cause = crate::domain::retry_wait::RetryCause::OwnLaunchTimeout {
             nonce: nonce.to_owned(),
         };
-        retry_probe::refused(turn, session_id, cause, detail)
+        let at = (turn.pool, &turn.owner, turn.channel_id);
+        retry_probe::refused(at, Some(session_id), cause, detail)
     };
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -469,7 +470,10 @@ fn session_started<T: Seat>(
             {
                 return Ok(());
             }
-            Ok(Err(RecvError::Closed)) => return Err("hosted turn: hook events closed".into()),
+            Ok(Err(RecvError::Closed)) => {
+                let error = "hosted turn: hook events closed".into();
+                return Err(handoff::launch_error("session_start", error));
+            }
             _ => {}
         }
         if execution.is_none() {

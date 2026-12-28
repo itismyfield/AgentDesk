@@ -18,7 +18,6 @@ async fn last_session_path_uses_scoped_pool_without_bridge_pg() {
     use crate::services::discord::internal_api::with_scoped_for_tests;
     use crate::services::discord::make_shared_data_for_tests_with_storage;
 
-    let _root = TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let public = db.connect_and_migrate().await;
     let local = db.connect_and_migrate_with_max_connections(1).await;
@@ -737,10 +736,10 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
                     .unwrap();
             }
             assert_eq!(launched().await, (ASTRA.into(), "ultra".into()));
-            assert_eq!(channel_fast_mode_setting(shared, thread).await, Some(true));
+            assert_eq!(shared.channel_fast_mode_setting(thread).await, Some(true));
             assert!(fast(thread, false).await.unwrap());
-            assert_eq!(channel_fast_mode_setting(shared, thread).await, Some(false));
-            assert_eq!(channel_fast_mode_setting(shared, parent).await, Some(true));
+            assert_eq!(shared.channel_fast_mode_setting(thread).await, Some(false));
+            assert_eq!(shared.channel_fast_mode_setting(parent).await, Some(true));
             let picker = effective_model_snapshot(shared, thread).await;
             assert_eq!(picker.override_model, None);
             assert_eq!(picker.default_model, ASTRA);

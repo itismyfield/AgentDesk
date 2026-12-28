@@ -463,7 +463,7 @@ pub(in crate::services::discord) async fn handle_event(
             let prompt_origin = if is_allowed_bot_sender {
                 IntakePromptOrigin::Unknown
             } else {
-                IntakePromptOrigin::from_discord_message(new_message)
+                adk_discord::services::discord::id_bridge::prompt_origin(new_message)
             };
             if gate::left_for_remote_writer(data, channel_id.get()) {
                 return Ok(());

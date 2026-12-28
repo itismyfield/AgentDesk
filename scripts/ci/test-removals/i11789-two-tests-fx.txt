@@ -1,0 +1,154 @@
+adk-discord services::discord::herdr_observation_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-discord services::discord::herdr_terminate::relay_state_contract_refs::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-discord services::discord::herdr_terminate::tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+adk-discord services::discord::krx_claude_tests::codex_herdr_turn_restart_resume::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-discord services::discord::krx_claude_tests::herdr_handoff_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-discord services::discord::krx_session_host_test_host::herdr_gate::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-discord services::discord::krx_session_host_test_host::launch_host_t19_real::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-discord services::discord::krx_session_host_test_host::unplaced_rig::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-discord services::discord::krx_tui_o_test_host::host_start::first_init::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-discord services::discord::krx_tui_o_test_host::host_start::herdr_resume::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-discord services::discord::krx_tui_o_test_host::host_start::reclaim::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-discord services::discord::previous_provider_session::expiry_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-discord services::discord::queue_io::input_owner::effect::codex::herdr_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-discord services::discord::queue_io::input_owner::effect::herdr::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-discord services::discord::queue_io::retained_notice::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-discord services::discord::recovery_engine::herdr_server_replaced::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-discord services::discord::session_canonical_identity::krx_services_dl_tests::herdr_launch::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+adk-discord services::discord::turn_presence::activity::unbound::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-engine services::maintenance::jobs::worktree_orphan_sweep::git_pointer_fallback_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-engine services::onboarding::role_map_retirement_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-engine services::turn_orchestrator::actor_hydrate_regression_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime config::runtime_settings::herdr_terminate_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime config::session_hosts::migration::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime config::session_hosts::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime config::session_hosts::user_default::tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+adk-runtime config::session_hosts::user_default_validator_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime config::test_instance::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::claude::fresh_notice::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::claude::herdr_turn::coldstop_input_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+adk-runtime services::claude::herdr_turn::composer::composer_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::claude::herdr_turn::first_input::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::claude::herdr_turn::handoff::tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+adk-runtime services::claude::herdr_turn::hold_resolve::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::claude::herdr_turn::provider_terminal_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::claude::herdr_turn::start_offset::test_hooks::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::claude::herdr_unanswered_stop::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::claude::tui_session_launch::herdr_env_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::claude::tui_session_launch::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::claude_tui::hook_relay::ordered_queue::tests::tq_tests::session_start_retry::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::claude_tui::hook_server::observation_ingress::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::claude_tui::host_input::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::claude_tui::input::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::codex::herdr_turn::busy::tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+adk-runtime services::codex::herdr_turn::coldstop_input_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::codex::herdr_turn::composer_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::codex::herdr_turn::input_hold::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::codex::herdr_turn::observed_input_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::codex::tui_session_launch::launch_policy::fresh_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::codex::tui_session_launch::launch_policy::resume_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::codex::tui_session_launch::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::codex::verified_admission_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::codex_tui::rollout_tail::parser::herdr_terminal_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::herdr_admission::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::herdr_launch::clear_epoch::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::herdr_launch::retired_durability_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::herdr_launch::runtime_marker::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::herdr_launch::unplaced::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::provider::cancel_token_claude_interrupt::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::provider_auth_profile::instance_env_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::session_host::create::tests::herdr_create_sends_the_admitted_request_once_and_keeps_every_reply_distinct | removed | #7583 Herdr user_default 생성 허가와 전용 응답 분류를 담당한 create_herdr를 삭제했다.
+adk-runtime services::session_host::create::tests::recorded_relay::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::session_host::herdr::autostart::real_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::session_host::herdr::autostart::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::session_host::herdr::launch_host::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::session_host::herdr::pane_probe::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::session_host::herdr::policy::boot_grants::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::session_host::herdr::policy::checker::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::session_host::herdr::policy::diagnostics::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::session_host::herdr::policy::durable::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::session_host::herdr::policy::file::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::session_host::herdr::policy::grant_store::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::session_host::herdr::policy::peer::current_image_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::session_host::herdr::policy::peer::loaded_image::tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+adk-runtime services::session_host::herdr::policy::peer::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::session_host::herdr::policy::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::session_host::herdr::provenance::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::session_host::herdr::transport::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::session_host::herdr::wire::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::session_host::herdr_gate::hold_bound_capture::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::session_host::herdr_gate::retired_execution::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::session_host::herdr_host::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::session_host::herdr_registry::census_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::session_host::herdr_socket_rig_tests::t14_client::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::session_host::host_decision::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::session_host::idle_workspaces::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::tui_input::writer_lease::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::tui_o::writer::agy_delivery::agy_delivery_tests::pending::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-runtime services::tui_o::writer::input_facts::receipt_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::tui_o::writer::tests::actor::rotation::recovery_tests::reader_owner_tests::herdr_superseded_codex_sources_retire_after_one_hour_and_clear_degraded | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::tui_o::writer::tests::actor::rotation::retire_tests::codex_end_proof_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::tui_prompt_dedupe::runtime_binding::codex_hook::herdr_resume_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::turn_host::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk cli::doctor::orchestrator::health_snapshot::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+agentdesk cli::doctor::orchestrator::herdr_policy::tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+agentdesk cli::doctor::startup::herdr_checker_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+agentdesk cli::herdr::terminate_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+agentdesk cli::herdr::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+agentdesk cli::herdr::user_probe::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+agentdesk ke_services_test_host::claude_herdr_first_input::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+agentdesk ke_services_test_host::codex_herdr_first_input_pg::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+agentdesk krx_config_unix_tests::environment_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk krx_services_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk krx_session_host_tests::herdr_terminate_real_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+agentdesk krx_session_host_tests::launch_host_real::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+agentdesk server::routes::dispatched_sessions::tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+agentdesk server::routes::health_api::runtime_profile::tests::health_exposes_user_default_proof_refusal_without_server_or_file_io | removed | #7583 Herdr user_default의 시작 증명과 정책 거절 진단이 함께 사라졌다.
+agentdesk server::routes::health_api::runtime_profile::tests::health_projects_the_boot_session_hosts_and_admission | removed | #7583 Herdr 전용 endpoint 정책 표시를 삭제했다. 부팅 설정과 admission 및 재시작 판정은 health_publishes_resolved_default_and_explicit_channel_bindings에서 검증한다.
+agentdesk server::routes::health_api::runtime_profile::tests::herdr_health_publishes_resolved_default_and_explicit_channel_bindings | removed | #7583 기본 및 명시적 채널 연결을 rex로 옮겨 health_publishes_resolved_default_and_explicit_channel_bindings에서 검증한다.
+agentdesk server::routes::herdr_terminate::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::commands::cancel_backstop_tests::slash_clear::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::commands::config::effort_settings_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::commands::control::clear_end_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::commands::control::clear_report::herdr_report_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::commands::control::clear_teardown::clear_end_record_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::commands::control::clear_teardown::execution_cleanup::tests::herdr_postlude::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::commands::control::herdr_recovery::tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+agentdesk services::discord::commands::control::model_catalog_observation_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::commands::control::relaunch_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::commands::diagnostics::recovery_command_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+agentdesk services::discord::commands::text_commands::clear_refusal_reply_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+agentdesk services::discord::commands::tui_passthrough::herdr_settings_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+agentdesk services::discord::commands::tui_passthrough::host_guard_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+agentdesk services::discord::dl_herdr_terminate_test_host::exit_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::dl_herdr_terminate_test_host::http_force_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::dl_herdr_terminate_test_host::route_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+agentdesk services::discord::dl_herdr_terminate_unix_test_host::restart_recovery_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::dl_misc_test_host::claude_herdr_first_input_clear_held::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+agentdesk services::discord::dl_misc_test_host::claude_herdr_first_input_hold::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+agentdesk services::discord::dl_misc_test_host::claude_herdr_first_input_unproven::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+agentdesk services::discord::dl_misc_test_host::herdr_first_input_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+agentdesk services::discord::dl_misc_unix_test_host::claude_tui_hook_server_codex_ingress_tests::codex_herdr_ingress_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::dl_misc_unix_test_host::host_defer_readiness_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::dl_recovery_engine_test_host::herdr_reader_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+agentdesk services::discord::dl_recovery_engine_test_host::herdr_server_replaced_dequeue_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+agentdesk services::discord::dl_turn_bridge_test_host::codex_stop_delivery_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+agentdesk services::discord::dl_turn_bridge_test_host::herdr_stop_pane_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+agentdesk services::discord::dl_turn_presence_test_host::cross_runtime_owners_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::dl_turn_presence_test_host::herdr_bound_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+agentdesk services::discord::dl_turn_presence_test_host::legacy_divergence_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::dl_turn_presence_test_host::live_review_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::dl_turn_presence_test_host::stale_binding_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::model_picker_interaction::truthful_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::router::message_handler::provider_dispatch::codex_herdr_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+agentdesk services::discord::router::message_handler::provider_dispatch::herdr_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+agentdesk services::discord::router::message_handler::provider_dispatch::owner_input::native_input::tests::activation_e2e::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::router::message_handler::provider_dispatch::owner_input::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::runtime_bootstrap::gateway_runtime::slash_command_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::runtime_bootstrap::missing_marker_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+agentdesk services::discord::runtime_bootstrap::o_writer_host::owner_execution_tests::refresh_tests::park_missing_tests::missing_halt_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+agentdesk services::discord::runtime_bootstrap::o_writer_host::owner_execution_tests::refresh_tests::park_missing_tests::missing_marker_turn_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+agentdesk services::discord::tui_prompt_relay::herdr_source::tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+agentdesk services::discord::tui_prompt_relay::relay_e2e::herdr_stop_activation_http_e2e::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+agentdesk services::discord::tui_prompt_relay::relay_e2e::herdr_terminate_e2e::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+agentdesk services::discord::tui_prompt_relay::relay_e2e::herdr_terminate_o_e2e::real::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host

@@ -471,7 +471,6 @@ fn e07_force_retires_then_applies_effects_once_pg() {
     let Some((rig, runtime)) = rig_child("e07_force_retires_then_applies_effects_once_pg") else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         node.sql("UPDATE sessions SET status = 'idle', last_heartbeat = NULL WHERE session_key = $1 AND $2::TEXT IS NULL", None).await;
@@ -533,7 +532,6 @@ fn force_retires_a_confirmed_close_on_an_unlisted_socket_pg() {
     else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         let _hosts = crate::config::session_hosts::force_for_test(
@@ -554,7 +552,6 @@ fn force_terminal_failure_matrix_pg() {
     let Some((rig, runtime)) = rig_child("force_terminal_failure_matrix_pg") else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let refused_case = async |node: &Node, expected: (StatusCode, Value), closes: usize| {
             let untouched = node.effects(&rig).await;
@@ -672,7 +669,6 @@ fn force_duplicate_abort_restart_pg() {
     let Some((rig, runtime)) = rig_child("force_duplicate_abort_restart_pg") else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         node.start_with_waiting_input().await;
@@ -737,7 +733,6 @@ fn force_o_and_legacy_output_continuity_pg() {
     let Some((rig, runtime)) = rig_child("force_o_and_legacy_output_continuity_pg") else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         node.start(51, "turn-a").await;
@@ -788,7 +783,6 @@ fn e07_root_replaced_retired_is_not_http_success_pg() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (shared, registry) =

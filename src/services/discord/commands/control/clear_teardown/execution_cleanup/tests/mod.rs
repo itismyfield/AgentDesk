@@ -33,7 +33,6 @@ async fn owner_cleanup_process_preserves_execution_files_and_conversation_pg() {
         return;
     }
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
     for (channel, provider) in [(73369305, "codex"), (73369306, "claude")] {
         let mut binding = native_for(channel, provider);
         validate_local(provider, channel, "mac-a", &binding).unwrap();

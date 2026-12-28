@@ -10,11 +10,15 @@ mod image_format_tests;
 pub(crate) mod manual_delivery;
 pub mod message;
 pub mod o_writer_io;
+pub mod o_writer_repost_io;
 #[cfg(test)]
 mod outbound_delivery_port_tests;
 pub(crate) mod policy;
+pub mod ports;
+mod raw_message;
 pub mod raw_output;
 pub mod reaction_control;
+pub mod rest;
 pub mod restart_report_types;
 pub mod send_api;
 pub mod send_gate;
@@ -25,15 +29,16 @@ pub use serenity_reference::recovery_notice;
 mod transport;
 
 pub use crate::domain::outbound::policy::DISCORD_MESSAGE_HARD_LIMIT_CHARS as DISCORD_HARD_LIMIT_CHARS;
-pub use crate::domain::outbound::port::DiscordOutboundClient;
 pub use crate::domain::outbound::result::DeliveryResult;
 pub use message::DiscordOutboundMessage;
 pub use policy::DiscordOutboundPolicy;
+pub(super) use transport::{
+    DiscordOutboundClient, SerenityOutboundClient, outbound_full_fingerprint, parse_message_id,
+};
 pub use transport::{
     HttpOutboundClient, OutboundDedupClaim, OutboundDedupReservation, OutboundDeduper,
     outbound_fingerprint,
 };
-pub(super) use transport::{SerenityOutboundClient, outbound_full_fingerprint, parse_message_id};
 
 pub fn shared_outbound_deduper() -> &'static OutboundDeduper {
     static DEDUPER: OnceLock<OutboundDeduper> = OnceLock::new();
@@ -44,6 +49,7 @@ pub fn install_engine_ports() {
     adk_runtime::services::discord_http::install(
         transport::engine_http_deliver,
         transport::ENGINE_HTTP_EDIT,
+        rest::guild_channel_access,
     );
 }
 

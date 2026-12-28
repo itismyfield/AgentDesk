@@ -1,6 +1,7 @@
 use super::gateway_handback_breaker::GatewayHandbackBreaker;
 use super::gateway_lease::{
-    GatewayLeaseAcquisition, try_acquire_discord_gateway_lease, try_acquire_observing_handback,
+    GatewayLeaseAcquisition, GatewayReleaseError, request_gateway_release,
+    try_acquire_discord_gateway_lease, try_acquire_observing_handback,
 };
 use super::*;
 use crate::db::postgres;
@@ -139,7 +140,7 @@ impl Fixture {
             shared,
             TOKEN,
             &ProviderKind::Claude,
-            &ReconcileBarrier::new(0, Arc::new(health::HealthRegistry::new()), 0),
+            &ReconcileBarrier::inactive(Arc::new(health::HealthRegistry::new())),
             breaker,
         )
         .await
@@ -233,7 +234,7 @@ impl Running {
                 &ProviderKind::Claude,
                 acquired.waiter,
                 lease_task,
-                ReconcileBarrier::new(0, Arc::new(health::HealthRegistry::new()), 0),
+                ReconcileBarrier::inactive(Arc::new(health::HealthRegistry::new())),
             )
             .await;
         });
@@ -357,7 +358,7 @@ async fn backend_exit_removes_home_waiter_until_live_home_takes_handback_pg() {
             &waiting_shared,
             TOKEN,
             &ProviderKind::Claude,
-            &ReconcileBarrier::new(0, Arc::new(health::HealthRegistry::new()), 0),
+            &ReconcileBarrier::inactive(Arc::new(health::HealthRegistry::new())),
             &mut breaker,
         )
         .await
@@ -869,7 +870,7 @@ async fn restart_proof_child() {
             &codex_for_wait,
             TOKEN,
             &ProviderKind::Codex,
-            &ReconcileBarrier::new(0, registry_for_wait.clone(), 0),
+            &ReconcileBarrier::inactive(registry_for_wait.clone()),
             &mut breaker,
         )
         .await;

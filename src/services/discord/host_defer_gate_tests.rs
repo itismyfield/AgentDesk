@@ -11,7 +11,6 @@ use poise::serenity_prelude::ChannelId;
 
 #[tokio::test]
 async fn the_promote_gate_reads_the_channel_row_under_another_name_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
@@ -42,7 +41,6 @@ async fn the_promote_gate_reads_the_channel_row_under_another_name_pg() {
 
 #[tokio::test]
 async fn the_promote_gate_leaves_a_hosted_channel_to_its_turn_host_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let configured = ChannelId::new(1_479_671_300_002_000_000);
     let unmapped = ChannelId::new(configured.get() + 1);
     let _hosts = crate::config::session_hosts::force_for_test(
@@ -74,7 +72,6 @@ async fn the_promote_gate_leaves_a_hosted_channel_to_its_turn_host_pg() {
 
 #[tokio::test]
 async fn the_promote_gate_reads_the_channel_row_with_no_channel_name_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
     let (shared, _registry) = with_second_bot(&pool, "typed-locator-second-bot").await;
     let provider = ProviderKind::Claude;
@@ -107,7 +104,6 @@ async fn the_promote_gate_reads_the_channel_row_with_no_channel_name_pg() {
 
 #[tokio::test]
 async fn unconfigured_promotion_never_returns_a_bound_local_execution_to_a_process_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;

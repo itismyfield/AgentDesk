@@ -85,7 +85,6 @@ pub fn native_for(channel: u64, provider: &str) -> serde_json::Value {
 
 #[test]
 fn retired_host_cannot_be_adopted_from_a_stored_native_receipt() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 8486011;
     let mut binding = native_for(channel, "claude");
     let validate = |binding: &Value| validate_local("claude", channel, "mac-a", binding);

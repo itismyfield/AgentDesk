@@ -1,7 +1,7 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use tokio::sync::Notify;
 
 pub struct TurnFinishedSignal {

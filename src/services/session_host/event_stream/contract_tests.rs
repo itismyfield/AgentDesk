@@ -153,8 +153,23 @@ fn korean_thread_and_agy_title_reach_the_host() {
                 assert_eq!(session.name, KOREAN);
                 assert_eq!(session.labels, "Antigravity");
             }
-            HostKind::HerdrCore => assert_eq!(session.labels["adk_name"], KOREAN),
+            HostKind::HerdrCore => {
+                assert_eq!(session.labels["where"], KOREAN);
+                assert!(session.labels.get("adk_name").is_none());
+            }
             HostKind::Retired => unreachable!(),
+        }
+        drop(world);
+        if core.kind() == HostKind::HerdrCore {
+            with_spec("control-title", |spec| {
+                core.host().create(&CreateSpec {
+                    host_name: "개발\n방",
+                    labels: &[("where", "ignored".into())],
+                    ..*spec
+                })
+            })
+            .unwrap();
+            assert!(core.world().sessions[1].labels.get("where").is_none());
         }
     });
 }
@@ -389,7 +404,7 @@ fn contract_first_input_wait_and_blocked_inject() {
                 world.sessions[0].typed.is_empty(),
                 "typed before the TUI was ready"
             );
-            world.sessions[0].report("blocked");
+            world.sessions[0].report("idle");
         });
         let begun = Instant::now();
         let outcome = first_input(&*host, &created, INPUTS[0], waits(10_000, 5_000));
@@ -552,7 +567,10 @@ fn contract_interrupt_and_terminate_liveness() {
 
         core.world().down = true;
         assert_eq!(host.liveness(session), HostLiveness::ProbeError);
-        assert_eq!(host.presence(session), HostPresence::ProbeFailed);
+        assert_eq!(
+            HostPresence::from(host.liveness(session)),
+            HostPresence::ProbeFailed
+        );
         core.world().down = false;
         assert_eq!(host.liveness(session), HostLiveness::Live);
 

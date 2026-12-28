@@ -129,46 +129,6 @@ fn retained_child_owner_keeps_its_exit_status() {
 }
 
 #[tokio::test]
-async fn provider_fixture_exits_when_stdout_is_blocked() {
-    use crate::services::process::stream_child::test_fixture::ProviderFixture;
-    use crate::test_support::wait::poll_within;
-    use std::os::fd::AsRawFd;
-
-    let fixture = ProviderFixture::with_lifetime("codex", "normal", 1);
-    let (_reader, mut writer) = io::pipe().unwrap();
-    let capacity = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETPIPE_SZ) };
-    assert!(capacity > 0);
-    writer.write_all(&vec![0; capacity as usize]).unwrap();
-    let mut child = Command::new(&fixture.cli)
-        .stdout(writer)
-        .spawn_reaping()
-        .unwrap();
-
-    let status = poll_within(
-        async || {
-            child
-                .try_wait()
-                .unwrap()
-                .ok_or_else(|| "provider still running".to_owned())
-        },
-        Duration::from_secs(5),
-        "blocked provider exit",
-    )
-    .await;
-
-    if status.is_err() {
-        let pid = child.id();
-        child.kill().unwrap();
-        drop(child);
-        assert_reaped(pid).await;
-    }
-    assert_eq!(
-        status.unwrap_or_else(|error| panic!("{error}")).code(),
-        Some(124)
-    );
-}
-
-#[tokio::test]
 async fn empty_reaper_stops_polling_and_enqueue_restarts_it() {
     const ISOLATED: &str = "ADK_REAPER_IDLE_TEST_CHILD";
     if std::env::var_os(ISOLATED).is_none() {

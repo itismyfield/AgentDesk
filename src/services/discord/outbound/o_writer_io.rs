@@ -13,7 +13,7 @@ use tokio::time::Instant;
 
 use super::super::SharedData;
 use super::super::health::relay_state::lease::{DeliveryLeaseCell, LeaseToken};
-use crate::services::tui_o::repost::io::{
+use crate::services::discord::outbound::o_writer_repost_io::{
     RepostHttp, UNSENT_LIMIT, Unsupported, acquire_output, create_message, wire_client,
 };
 use crate::services::tui_o::repost::send::{AttemptGuard, WireOutcome};
@@ -256,9 +256,7 @@ impl DiscordPort for GatewayPort {
         async move {
             let message = crate::services::discord::http::text_message(source)
                 .content(content)
-                .allowed_mentions(
-                    crate::services::message_outbox::mentions::relay_allowed_mentions(),
-                );
+                .allowed_mentions(crate::services::discord::http::relay_allowed_mentions());
             let message = match reply_to {
                 Some(id) => message.reference_message(
                     serenity::MessageReference::from((ChannelId::new(channel), MessageId::new(id)))
@@ -454,10 +452,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn link_previews_are_enabled_only_for_writer_bodies_including_agy() {
+        use crate::services::discord::agy_delivery::{LiveTransport, Piece, Post, Transport, hash};
         use crate::services::discord::krx_tui_o_test_host::repost_io::{Mock, reply};
-        use crate::services::tui_o::writer::agy_delivery::{
-            LiveTransport, Piece, Post, Transport, hash,
-        };
         use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
         use std::num::NonZeroU64;
 

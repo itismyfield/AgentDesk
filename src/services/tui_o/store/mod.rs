@@ -129,7 +129,7 @@ impl StoreError {
         })
     }
 
-    pub(in crate::services::tui_o) fn would_block(&self) -> bool {
+    pub fn would_block(&self) -> bool {
         matches!(self, Self::Io(error) if error.kind() == io::ErrorKind::WouldBlock)
     }
 }
@@ -162,7 +162,7 @@ impl From<StoreError> for Halt {
     }
 }
 
-pub(super) fn damage(detail: impl Into<String>) -> StoreError {
+pub fn damage(detail: impl Into<String>) -> StoreError {
     StoreError::halt(HaltReason::StoreDamage, detail.into())
 }
 
@@ -499,6 +499,7 @@ impl OStore {
             ledger_revision: 0,
             sources,
             spool_generation: 0,
+            settled_tails: BTreeMap::new(),
             segment_max,
             spool_cap,
             failed: None,
@@ -521,6 +522,7 @@ pub struct ChannelStore {
     ledger_revision: u64,
     sources: BTreeMap<String, spool::SourceSpool>,
     spool_generation: u64,
+    settled_tails: BTreeMap<String, u64>,
     segment_max: u64,
     spool_cap: u64,
     failed: Option<io::ErrorKind>,

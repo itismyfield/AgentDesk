@@ -39,7 +39,6 @@ async fn a_confirmed_claude_terminal_input_leaves_its_notice_to_the_writer_once_
  {
     use crate::services::discord::admin_host_guard::tests::Recorder;
     use crate::services::tui_o::store::ledger::{LedgerEntry, input_notices};
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let api = Recorder::start().await;
     let registry = Arc::new(super::super::health::HealthRegistry::new());
     let mut shared = super::super::make_shared_data_for_tests_with_storage(None);

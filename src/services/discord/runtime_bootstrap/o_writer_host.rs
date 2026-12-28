@@ -6,6 +6,7 @@ mod owner_port;
 mod thread_lookup_tests;
 pub(super) use owner_port::prepare as prepare_owner_rest;
 type ExecutionPermits = BTreeMap<u64, Result<Arc<OwnerPermit>, String>>;
+use adk_discord::services::discord::id_bridge::channel_info;
 use adk_runtime::services::discord_http::admitted;
 use std::future::Future;
 use std::time::Duration;
@@ -361,7 +362,7 @@ impl HostIo for GatewayHost {
     }
 
     fn repost(&self, channel: u64, port: &Arc<GatewayPort>) -> Option<host::RepostTurn<Self>> {
-        use crate::services::tui_o::repost::{io::probe::evidence::RunScope, runner};
+        use crate::services::tui_o::repost::{probe::evidence::RunScope, runner};
         let pool = self.shared.pg_pool.clone()?;
         let sidecar = crate::config::runtime_root()?
             .join("tui_o")
@@ -485,6 +486,7 @@ fn install_thread_lookup(shared: &Arc<SharedData>, provider: &ProviderKind) {
                 let channel = serenity::ChannelId::new(channel);
                 match admitted(channel.to_channel(&http)).await {
                     Ok(serenity::Channel::Guild(channel)) => {
+                        let channel = channel_info(&channel);
                         remember_channel_identity(&channel);
                         Ok(Some(channel))
                     }
@@ -680,7 +682,6 @@ mod legacy_busy_tests {
 
     #[tokio::test]
     async fn legacy_busy_counts_input_the_v2_owner_holds() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
         let gateway = GatewayHost {
             shared: Arc::clone(&shared),

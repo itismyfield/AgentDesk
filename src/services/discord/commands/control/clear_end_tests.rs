@@ -115,7 +115,6 @@ impl Managed {
 async fn provider_reset_archives_subagent_threads_only_when_the_session_is_replaced_pg() {
     use super::{ManagedReset, reset_channel_provider_state};
     use crate::services::discord::test_fixtures::archive_tests::ArchiveMock;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let provider = ProviderKind::Claude;
@@ -165,7 +164,6 @@ async fn provider_reset_archives_subagent_threads_only_when_the_session_is_repla
 async fn reset_preserves_session_link_without_confirmed_execution_end_pg() {
     use super::{ManagedReset, reset_channel_provider_state};
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
     require_atomic_close(&pool).await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -236,7 +234,6 @@ async fn reset_preserves_session_link_without_confirmed_execution_end_pg() {
 
 #[tokio::test]
 async fn non_tmux_clear_closes_the_stopped_session_and_resets_tokens_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
     require_atomic_close(&pool).await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -342,7 +339,6 @@ fn a_hosted_clear_ends_a_never_attached_pending_with_recorded_evidence_pg() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = postgres().await;
         let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let channel = ChannelId::new(HOSTED_NEVER_ATTACHED_CHANNEL);
@@ -388,7 +384,6 @@ async fn a_held_hosted_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg()
     };
     use crate::services::session_host::session_fixture_tests::SessionFixture;
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let (provider, parent) = (ProviderKind::Claude, 1_479_671_304_900_000_030);
@@ -572,7 +567,6 @@ async fn previous_session_rejects_a_foreign_owner_and_omits_an_untrusted_path_pg
 async fn a_clear_leaves_an_adopted_thread_this_process_has_not_restored_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
     const SID: &str = "82650000-0000-4000-8000-000000000091";
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let transcript = crate::config::runtime_root()
         .unwrap()
         .join(format!("{SID}.jsonl"));
@@ -627,7 +621,6 @@ async fn assert_adopted_input_survives_pg_outage(parent: Option<u64>) {
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
     use crate::services::discord::external_adopt::external_refusal;
     const SID: &str = "82650000-0000-4000-8000-000000000092";
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let root = crate::config::runtime_root().unwrap();
     let transcript = root.join(format!("{SID}.jsonl"));
     std::fs::write(&transcript, "{}\n").unwrap();

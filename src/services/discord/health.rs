@@ -21,8 +21,6 @@ mod consumer_ports;
 mod e2e_cells;
 pub(super) use consumer_ports::registry_for;
 pub(crate) use consumer_ports::resume_ports;
-#[cfg(unix)]
-pub(in crate::services::discord) use e2e_cells::is_e2e_cell;
 mod headless_turn;
 pub(in crate::services::discord) mod mailbox;
 mod provider_probe;
@@ -173,7 +171,7 @@ impl UtilityBotClient {
         clients
             .entry(format!("Bot {token}"))
             .or_insert_with_key(|token| {
-                let http = adk_runtime::services::discord_http::build_serenity_http(token);
+                let http = crate::services::discord::outbound::rest::build_serenity_http(token);
                 Self::with_http(Arc::new(http))
             })
             .clone()

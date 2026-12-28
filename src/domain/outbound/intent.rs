@@ -1,3 +1,4 @@
+use super::ids::{OutboundChannelId, OutboundMessageId};
 use super::key::{OutboundDeliveryId, OutboundOperationKey, OutboundTargetKey};
 use super::policy::DiscordOutboundPolicy;
 
@@ -7,6 +8,8 @@ pub struct OutboundIntent {
     pub content: String,
     pub target: OutboundTargetKey,
     pub operation: OutboundOperationKey,
+    pub reference: Option<(OutboundChannelId, OutboundMessageId)>,
+    pub nonce: Option<String>,
     pub policy: DiscordOutboundPolicy,
 }
 
@@ -23,6 +26,8 @@ impl OutboundIntent {
             content: content.into(),
             target,
             operation: OutboundOperationKey::Send,
+            reference: None,
+            nonce: None,
             policy,
         }
     }

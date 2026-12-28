@@ -9,7 +9,7 @@ pub mod private_directory;
 #[cfg(unix)]
 use std::io::Write;
 #[cfg(unix)]
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
 #[cfg(unix)]
 const SECRET_FILE_MODE: u32 = 0o600;
@@ -22,11 +22,18 @@ fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
 }
 
 fn ensure_secret_parent(path: &Path) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-        #[cfg(unix)]
-        set_mode(parent, SECRET_DIR_MODE)?;
-    }
+    path.parent().map_or(Ok(()), ensure_secret_dir)
+}
+
+pub(crate) fn ensure_secret_dir(dir: &Path) -> io::Result<()> {
+    dir.parent().map_or(Ok(()), fs::create_dir_all)?;
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(SECRET_DIR_MODE);
+    builder.create(dir)?;
+    #[cfg(unix)]
+    set_mode(dir, SECRET_DIR_MODE)?;
     Ok(())
 }
 

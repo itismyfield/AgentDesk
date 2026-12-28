@@ -1,24 +1,13 @@
 use super::super::{RestartWork, tenure_gate};
 use super::*;
 use crate::services::discord;
-use crate::services::discord::inject_disposition::{self, InjectionOutcome};
+use crate::services::discord::runtime_store::dispatched;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 async fn authorize(shared: &discord::SharedData) {
     let mut settings = shared.settings.write().await;
     settings.owner_user_id = Some(OWNER_ID);
     settings.allow_all_users = true;
-}
-
-fn on_disk(
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    message: MessageId,
-    outcome: InjectionOutcome,
-) {
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    inject_disposition::record_terminal(provider, channel_id, message, outcome, now_ms)
-        .expect("ring write");
 }
 
 fn checkpoint(shared: &discord::SharedData, channel_id: ChannelId) -> Option<u64> {
@@ -51,6 +40,7 @@ async fn phase2_after(
         )
         .await;
     }
+    dispatched::record_joined(provider, channel_id, injected).unwrap();
     let api = TestCatchUpApi::new(Vec::new()).with_phase2_messages(vec![
         discord_message(
             channel_id,
@@ -86,39 +76,22 @@ async fn phase1_skips_a_message_the_ring_records_and_passes_it() {
     let shared = discord::make_shared_data_for_tests();
     authorize(&shared).await;
     let provider = ProviderKind::Claude;
-    let mut observed = Vec::new();
-    for (n, outcome) in [InjectionOutcome::Observed, InjectionOutcome::Unconfirmed]
-        .into_iter()
-        .enumerate()
-    {
-        let channel_id = ChannelId::new(5_845_301 + n as u64);
-        #[cfg(unix)]
-        let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
-        let message = message_id_with_age(11 + n as u64, Duration::from_secs(60));
-        write_checkpoint(root.path(), &provider, channel_id, message.get() - 1);
-        on_disk(&provider, channel_id, message, outcome);
-        let api = TestCatchUpApi::new(vec![discord_message(
-            channel_id,
-            message,
-            HUMAN_ID,
-            false,
-            "typed into the busy turn",
-        )]);
-        run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-        let queued = queued_sources(&shared, channel_id).await;
-        let passed = checkpoint(&shared, channel_id) == Some(message.get());
-        observed.push(format!(
-            "{outcome:?}: queued={} passed={passed}",
-            queued.len()
-        ));
-    }
-    assert_eq!(
-        observed,
-        [
-            "Observed: queued=0 passed=true",
-            "Unconfirmed: queued=0 passed=true"
-        ]
-    );
+    let channel_id = ChannelId::new(5_845_301);
+    #[cfg(unix)]
+    let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
+    let message = message_id_with_age(11, Duration::from_secs(60));
+    write_checkpoint(root.path(), &provider, channel_id, message.get() - 1);
+    dispatched::record_joined(&provider, channel_id, message).unwrap();
+    let api = TestCatchUpApi::new(vec![discord_message(
+        channel_id,
+        message,
+        HUMAN_ID,
+        false,
+        "typed into the busy turn",
+    )]);
+    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
+    assert!(queued_sources(&shared, channel_id).await.is_empty());
+    assert_eq!(checkpoint(&shared, channel_id), Some(message.get()));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -127,37 +100,15 @@ async fn phase2_passes_an_injected_message_unless_the_queue_also_holds_it() {
     let shared = discord::make_shared_data_for_tests();
     authorize(&shared).await;
     let provider = ProviderKind::Claude;
-    let mut observed = Vec::new();
-    for (n, (outcome, also_queued)) in [
-        (InjectionOutcome::Unconfirmed, false),
-        (InjectionOutcome::Observed, true),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (n, also_queued) in [false, true].into_iter().enumerate() {
         let channel_id = ChannelId::new(5_845_321 + n as u64);
         #[cfg(unix)]
         let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
         let injected = message_id_with_age(21 + n as u64, Duration::from_secs(120));
-        on_disk(&provider, channel_id, injected, outcome);
         let (retry, bot) =
             phase2_after(&shared, &provider, channel_id, injected, also_queued).await;
-        let stop = if retry == injected.get() {
-            "past_injected"
-        } else if retry == bot {
-            "at_bot"
-        } else {
-            "other"
-        };
-        observed.push(format!("{outcome:?} queued={also_queued}: {stop}"));
+        assert_eq!(retry, if also_queued { bot } else { injected.get() });
     }
-    assert_eq!(
-        observed,
-        [
-            "Unconfirmed queued=false: past_injected",
-            "Observed queued=true: at_bot"
-        ]
-    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -313,7 +264,7 @@ async fn both_phases_refresh_custody_without_replaying_an_answered_command() {
         })
         .await;
     receipt.unwrap();
-    on_disk(&provider, channel, injected, InjectionOutcome::Observed);
+    dispatched::record_joined(&provider, channel, injected).unwrap();
     let second = phase2_sweep::scan_channel(
         &context,
         &candidate,

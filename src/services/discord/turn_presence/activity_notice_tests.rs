@@ -4,7 +4,6 @@ use crate::services::session_host;
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_changed_spawn_nonce_revokes_the_old_notice_publication() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let probe = NoticeReaderProbe::new(6_190_003);
     let label = "notice-reader-6190003";
     let legacy =

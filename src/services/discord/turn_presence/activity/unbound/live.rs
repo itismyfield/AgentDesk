@@ -355,13 +355,13 @@ impl Snapshot {
             && let Some(endpoint) = endpoint
             && let Some(record) = local_record_at(
                 found,
-                HostedState::Retired,
                 ended_at.as_ref().unwrap_or(endpoint),
                 provider,
                 channel.get(),
                 &shared.token_hash,
                 runtime_root.as_deref(),
             )
+            && record.state == HostedState::Retired
             && scope::logical_name(provider, &record.owner.logical_key)
         {
             files.recover(&record.owner.logical_key, &config, effective)?;
@@ -507,14 +507,8 @@ impl Snapshot {
         if let HostedLookup::Found(row) = &self.canonical
             && matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
             && let Some(route) = session_host::thread_host::reattach_route(self.channel.get())
-            && hosted_bound::admitted_at(
-                &shared,
-                &self.provider,
-                self.channel,
-                row,
-                &route.endpoint,
-            )
-            .is_some()
+            && hosted_bound::view_at(&shared, &self.provider, self.channel, row, &route.endpoint)
+                .is_some()
         {
             return false;
         }
@@ -672,13 +666,13 @@ struct QuietStamp {
 }
 
 impl Quiet {
-    pub(in crate::services::discord::turn_presence::activity) async fn admitted_hosted(
+    pub(in crate::services::discord::turn_presence::activity) async fn hosted_view(
         &self,
         shared: &SharedData,
         provider: &ProviderKind,
         channel: ChannelId,
         now: Instant,
-    ) -> Option<hosted_bound::Admitted> {
+    ) -> Option<hosted_bound::View> {
         let id = channel.get();
         let pool = shared.pg_pool.as_ref()?;
         let old = lock(&self.hosted).remove(&id);
@@ -692,20 +686,16 @@ impl Quiet {
                 publication::channel_digest_unchanged(pool, wake, now, keys, expected).await
             };
             if let Some((at, generation)) = sample
-                && let Some(record) =
-                    hosted_bound::admitted_on(shared, provider, channel, &stamp.found, &stamp.route)
+                && let Some(view) =
+                    hosted_bound::view_on(shared, provider, channel, &stamp.found, &stamp.route)
             {
-                let admitted = hosted_bound::Admitted {
-                    record: Box::new(record.clone()),
-                    route: stamp.route.clone(),
-                };
                 (stamp.at, stamp.generation) = (at, generation);
                 lock(&self.hosted).insert(id, stamp);
-                return Some(admitted);
+                return Some(view);
             }
         }
         let generation = self.generation();
-        let (admitted, found) = hosted_bound::read_admitted(shared, provider, channel).await?;
+        let (view, found) = hosted_bound::read_view(shared, provider, channel).await?;
         let keys = vec![channel.to_string()];
         if let Ok(index) = publication::query_index(pool, Some(&keys)).await
             && generation == self.generation()
@@ -714,12 +704,12 @@ impl Quiet {
                 at: now,
                 generation,
                 found,
-                route: admitted.route.clone(),
+                route: view.route.clone(),
                 digest: (keys, index),
             };
             lock(&self.hosted).insert(id, stamp);
         }
-        Some(admitted)
+        Some(view)
     }
 
     pub(in crate::services::discord::turn_presence) fn new(pool: Option<&sqlx::PgPool>) -> Self {

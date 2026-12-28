@@ -155,7 +155,10 @@ async fn ready_thread_writer(f: &mut Fixture) -> serenity::ChannelId {
         unreachable!()
     };
     let _writer = select(&ProviderKind::Claude, f.channel, "mac-a", "mac-a");
-    assert!(cutover::record_thread_child(&guild, false));
+    assert!(cutover::record_thread_child(
+        &adk_discord::services::discord::id_bridge::channel_info(&guild),
+        false
+    ));
     let channels = cutover::boot_ownership()
         .into_iter()
         .filter(|(id, _, _)| *id == thread.get())
@@ -564,7 +567,7 @@ async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
                         "boot-placement-worker",
                         &|| false,
                         IntakeTurnPort {
-                            execute: |_, _, _, _, _| panic!("an empty intake poll cannot execute"),
+                            execute: |_, _, _, _| panic!("an empty intake poll cannot execute"),
                             resolve_runtime: |_, _| panic!("an empty intake poll has no runtime"),
                         },
                     )
@@ -831,11 +834,10 @@ async fn boot_input_recovery_clears_writer_starting_notice_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn boot_input_recovery_keeps_writer_after_lease_socket_eof_pg() {
+    use crate::services::discord::runtime_bootstrap::GatewayHandbackBreaker;
     use crate::services::discord::runtime_bootstrap::gateway_lease::{
-        run_bot_spawn_gateway_lease_keepalive, try_acquire_discord_gateway_lease,
-    };
-    use crate::services::discord::runtime_bootstrap::{
-        GatewayHandbackBreaker, request_gateway_release,
+        request_gateway_release, run_bot_spawn_gateway_lease_keepalive,
+        try_acquire_discord_gateway_lease,
     };
     use crate::services::discord::shared_state::gateway_lease_diagnostics::LeaseResult;
     use crate::test_support::wait::{await_within, poll_within};
@@ -2047,7 +2049,7 @@ async fn i9307_owner_change_recovers_withheld_reply_once_pg() {
     )) {
         return;
     }
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let provider = ProviderKind::Codex;
@@ -2059,7 +2061,7 @@ async fn i9307_owner_change_recovers_withheld_reply_once_pg() {
     let parts = prepare();
     parts.gate.acquired();
     let port = parts.io.port_for(ch).await.unwrap();
-    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root.path())
+    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, &root)
         .unwrap()
         .unwrap();
     let era = store

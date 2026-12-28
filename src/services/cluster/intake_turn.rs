@@ -1,4 +1,4 @@
-use poise::serenity_prelude::{ChannelId, Message, MessageId, MessageType, UserId};
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnKind {
@@ -27,22 +27,6 @@ pub enum IntakePromptOrigin {
 }
 
 impl IntakePromptOrigin {
-    pub fn from_discord_message(message: &Message) -> Self {
-        if crate::services::tui_input::input_key::is_real_discord_message_id_value(message.id.get())
-            && !message.author.bot
-            && !message.author.system
-            && message.webhook_id.is_none()
-            && matches!(
-                message.kind,
-                MessageType::Regular | MessageType::InlineReply
-            )
-        {
-            Self::DiscordHuman
-        } else {
-            Self::Unknown
-        }
-    }
-
     pub const fn verified_human(self) -> bool {
         matches!(self, Self::DiscordHuman)
     }

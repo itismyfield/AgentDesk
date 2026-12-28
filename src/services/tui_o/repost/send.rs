@@ -2,15 +2,13 @@ use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use poise::serenity_prelude as serenity;
-use serenity::{ButtonStyle, CreateActionRow, CreateButton, CreateMessage};
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
 const NONCE_LEN: usize = 25;
 const MAX_NOTE_CHARS: usize = 2048;
 pub const REPOST_NOTE: &str = "재확인 후 추가 전달";
-const BUTTON_PREFIX: &str = "adk:repost:v1:";
+pub const BUTTON_PREFIX: &str = "adk:repost:v1:";
 
 fn is_repost_nonce(text: &str) -> bool {
     text.len() == NONCE_LEN
@@ -83,27 +81,18 @@ impl RepostIds {
                 .is_some_and(|rest| rest.ends_with(' '))
         })
     }
-
-    fn button(&self) -> CreateActionRow {
-        CreateActionRow::Buttons(vec![
-            CreateButton::new(format!("{BUTTON_PREFIX}{}", self.nonce))
-                .label(REPOST_NOTE)
-                .style(ButtonStyle::Secondary)
-                .disabled(true),
-        ])
-    }
 }
 
 #[derive(Clone, Debug)]
 pub struct RepostEnvelope {
-    pub(crate) channel: u64,
+    pub channel: u64,
     content: String,
-    ids: RepostIds,
-    additional: bool,
-    pub(crate) body: bool,
-    pub(crate) output_origin:
+    pub ids: RepostIds,
+    pub additional: bool,
+    pub body: bool,
+    pub output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
-    pub(crate) reply_to: Option<u64>,
+    pub reply_to: Option<u64>,
 }
 
 impl RepostEnvelope {
@@ -156,33 +145,8 @@ impl RepostEnvelope {
         }
     }
 
-    pub(crate) fn payload(&self) -> &str {
+    pub fn payload(&self) -> &str {
         &self.content
-    }
-
-    pub fn message(&self, flags: serenity::MessageFlags) -> CreateMessage {
-        let nonce = serenity::model::channel::Nonce::String(self.ids.nonce.clone());
-        let message = CreateMessage::new()
-            .flags(flags)
-            .content(self.content.clone())
-            .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions())
-            .nonce(nonce)
-            .enforce_nonce(true);
-        let message = match self.reply_to {
-            Some(id) => message.reference_message(
-                serenity::MessageReference::from((
-                    serenity::ChannelId::new(self.channel),
-                    serenity::MessageId::new(id),
-                ))
-                .fail_if_not_exists(false),
-            ),
-            None => message,
-        };
-        if self.additional {
-            message.components(vec![self.ids.button()])
-        } else {
-            message
-        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -197,10 +161,10 @@ impl RepostEnvelope {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CreatedMessage {
-    pub(crate) id: u64,
-    pub(crate) author_id: u64,
-    pub(crate) content: String,
-    pub(crate) footers: Vec<String>,
+    pub id: u64,
+    pub author_id: u64,
+    pub content: String,
+    pub footers: Vec<String>,
 }
 
 #[cfg(any(test, feature = "test-support"))]

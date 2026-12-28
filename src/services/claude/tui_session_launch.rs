@@ -11,9 +11,9 @@ fn launch_code_mode(
     (session_id, transcript): (&str, Option<&std::path::Path>),
     expected_identity: Option<(u64, u64)>,
 ) -> Result<Option<bool>, String> {
+    use crate::domain::ids::ChannelId;
     use crate::services::channel_roles::config_projection::find_channel_binding;
     use crate::services::claude_tui::transcript_tail::recorded_code_mode;
-    use poise::serenity_prelude::ChannelId;
 
     if resume {
         return transcript

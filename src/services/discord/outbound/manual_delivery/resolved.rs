@@ -1,4 +1,4 @@
-use super::super::send_gate::ManualOutboundOptions;
+use super::super::send_gate::{ManualOutboundOptions, ManualSend};
 use super::*;
 use crate::services::discord::command_audit;
 
@@ -23,23 +23,12 @@ pub(in crate::services::discord::outbound) struct ResolvedManualMessage<'a> {
     pub transcript_source_label: Option<&'a str>,
 }
 
-#[cfg(test)]
-pub(in crate::services::discord::outbound) async fn send_resolved_manual_message<
-    C: ManualOutboundClient,
->(
-    client: &C,
-    dedup: &OutboundDeduper,
-    request: ResolvedManualMessage<'_>,
-) -> (&'static str, String) {
-    send_resolved_with_origin(client, dedup, request, None).await
-}
-
-async fn send_resolved_with_origin<C: ManualOutboundClient>(
+async fn send_resolved_with_origin<C: DiscordOutboundClient>(
     client: &C,
     dedup: &OutboundDeduper,
     request: ResolvedManualMessage<'_>,
     options: Option<&ManualOutboundOptions>,
-) -> (&'static str, String) {
+) -> ManualSend {
     let origin = options.and_then(|options| options.output_origin.as_ref());
     let command_actor = options.and_then(|options| options.command_audit_actor.clone());
     let ResolvedManualMessage {
@@ -58,7 +47,7 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
     } = notification;
     if let Some(attachment) = notification.attachment {
         if let Err(detail) = image_delivery::preflight(notification, attachment) {
-            return (
+            return ManualSend::Answered(
                 "400 Bad Request",
                 serde_json::json!({"ok": false, "error": detail}).to_string(),
             );
@@ -82,14 +71,16 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
     };
     let guard = match guard {
         Ok(guard) => guard,
-        Err(output::AcquireError::Withheld(reason)) => return ("409 Conflict", reason.into()),
+        Err(output::AcquireError::Withheld(reason)) => {
+            return ManualSend::Answered("409 Conflict", reason.into());
+        }
         Err(output::AcquireError::Database(error)) => {
-            return ("503 Service Unavailable", error.to_string());
+            return ManualSend::Answered("503 Service Unavailable", error.to_string());
         }
     };
     let command_intent = if let Some(actor) = command_actor {
         let Some(pool) = pg_pool else {
-            return (
+            return ManualSend::Answered(
                 "503 Service Unavailable",
                 serde_json::json!({"ok": false, "error": "Discord audit database unavailable"})
                     .to_string(),
@@ -99,7 +90,7 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
             Ok(intent) => Some(intent),
             Err(error) => {
                 tracing::error!(channel_id = channel_id_raw, %error, "could not persist pre-post command audit intent");
-                return (
+                return ManualSend::Answered(
                     "503 Service Unavailable",
                     serde_json::json!({"ok": false, "error": "could not persist command audit intent"})
                         .to_string(),
@@ -114,7 +105,7 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
         .await
     {
         Ok(result) => result,
-        Err(error) => return ("503 Service Unavailable", error),
+        Err(error) => return ManualSend::Answered("503 Service Unavailable", error),
     };
     match send_result {
         ManualDeliveryOutcome::Sent {
@@ -157,7 +148,7 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
             if target != format!("channel:{channel_id}") {
                 response["requested_target"] = serde_json::Value::String(target.to_string());
             }
-            ("200 OK", response.to_string())
+            ManualSend::Answered("200 OK", response.to_string())
         }
         ManualDeliveryOutcome::Failed { ref detail }
         | ManualDeliveryOutcome::Conflict { ref detail }
@@ -167,24 +158,20 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
             }
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::warn!("  [{ts}] ⚠ ROUTE: failed to send to channel {channel_id}: {detail}");
-            (
-                send_result.failure_status(),
-                serde_json::json!({"ok": false, "error": format!("Discord send failed: {detail}")})
-                    .to_string(),
-            )
+            ManualSend::DiscordFailed(send_result.failure_status(), detail.clone())
         }
     }
 }
 
 pub(in crate::services::discord::outbound) async fn send_authorized_manual_message<
     'a,
-    C: ManualOutboundClient,
+    C: DiscordOutboundClient,
 >(
     client: &C,
     dedup: &OutboundDeduper,
     mut request: ResolvedManualMessage<'a>,
     options: &'a ManualOutboundOptions,
-) -> (&'static str, String) {
+) -> ManualSend {
     request.notification.attachment = options
         .image_attachment
         .as_deref()
@@ -199,7 +186,7 @@ pub(in crate::services::discord::outbound) async fn send_authorized_manual_messa
 }
 
 #[cfg(test)]
-mod origin_tests {
+pub(super) mod origin_tests {
     use super::*;
     use crate::services::cluster::intake_router_hook::owner_record::{
         OwnerIdentity, custody, output,
@@ -210,6 +197,18 @@ mod origin_tests {
         atomic::{AtomicBool, AtomicUsize, Ordering},
     };
     use tokio::sync::Notify;
+
+    pub(in crate::services::discord::outbound) async fn send_resolved_manual_message<
+        C: DiscordOutboundClient,
+    >(
+        client: &C,
+        dedup: &OutboundDeduper,
+        request: ResolvedManualMessage<'_>,
+    ) -> (&'static str, String) {
+        send_resolved_with_origin(client, dedup, request, None)
+            .await
+            .reply()
+    }
 
     struct Client {
         pool: PgPool,
@@ -243,8 +242,7 @@ mod origin_tests {
             self.done.store(true, Ordering::SeqCst);
             Ok("99".into())
         }
-    }
-    impl ManualOutboundClient for Client {
+
         async fn post_text_attachment(
             &self,
             _: &str,
@@ -279,6 +277,7 @@ mod origin_tests {
             None,
         )
         .await
+        .reply()
     }
     #[tokio::test]
     async fn output_origin_unstamped_consumer_holds_existing_fences_until_send_pg() {

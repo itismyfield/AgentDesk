@@ -2,10 +2,9 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::services::discord_http::{
-    REQUEST_LIMIT,
-    rest_admission::{admitted, bucket, execute, post_hook, retry_after},
-};
+use super::rest::{bucket, execute, is_loopback_override, post_hook, retry_after};
+use crate::services::discord::http::relay_allowed_mentions;
+use adk_runtime::services::discord_http::{REQUEST_LIMIT, rest_admission::admitted};
 use poise::serenity_prelude as serenity;
 use reqwest::StatusCode;
 use serenity::http::{LightMethod, Multipart, Request, Route};
@@ -14,15 +13,12 @@ use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
 use crate::services::cluster::intake_router_hook::owner_record::output;
+use crate::services::tui_o::repost::probe::{ProbeRead, matcher::ObservedMessage};
 use crate::services::tui_o::repost::send::{
-    AttemptGuard, BoundedTransport, CreatedMessage, RepostEnvelope, WireOutcome,
+    AttemptGuard, BUTTON_PREFIX, BoundedTransport, CreatedMessage, REPOST_NOTE, RepostEnvelope,
+    WireOutcome,
 };
 use crate::services::tui_o::writer::{PostOutcome, SeenMessage};
-use probe::ProbeRead;
-use probe::matcher::ObservedMessage;
-
-#[path = "../../tui_o/repost/probe.rs"]
-pub mod probe;
 
 pub const UNSENT_LIMIT: Duration = Duration::from_secs(55);
 
@@ -80,7 +76,7 @@ impl RepostHttp {
     }
 
     pub fn new(http: Arc<serenity::Http>) -> Result<Self, Unsupported> {
-        if crate::services::discord_http::is_loopback_override(&http) {
+        if is_loopback_override(&http) {
             let limited = serenity::HttpBuilder::new(http.token()).build();
             return Self::build(Arc::new(limited), http.proxy.clone());
         }
@@ -298,6 +294,37 @@ pub async fn acquire_output(
     }
 }
 
+pub fn repost_message(
+    envelope: &RepostEnvelope,
+    flags: serenity::MessageFlags,
+) -> serenity::CreateMessage {
+    let nonce = envelope.ids.nonce();
+    let message = serenity::CreateMessage::new()
+        .flags(flags)
+        .content(envelope.payload())
+        .allowed_mentions(relay_allowed_mentions())
+        .nonce(serenity::model::channel::Nonce::String(nonce.to_owned()))
+        .enforce_nonce(true);
+    let message = match envelope.reply_to {
+        Some(id) => message.reference_message(
+            serenity::MessageReference::from((
+                ChannelId::new(envelope.channel),
+                MessageId::new(id),
+            ))
+            .fail_if_not_exists(false),
+        ),
+        None => message,
+    };
+    if !envelope.additional {
+        return message;
+    }
+    let button = serenity::CreateButton::new(format!("{BUTTON_PREFIX}{nonce}"))
+        .label(REPOST_NOTE)
+        .style(serenity::ButtonStyle::Secondary)
+        .disabled(true);
+    message.components(vec![serenity::CreateActionRow::Buttons(vec![button])])
+}
+
 impl BoundedTransport for RepostHttp {
     fn create(
         &self,
@@ -316,7 +343,7 @@ impl BoundedTransport for RepostHttp {
         );
         let channel_id = ChannelId::new(envelope.channel);
         let flags = (self.link_preview_flags)(envelope.body.then_some(channel_id));
-        let message = envelope.message(flags);
+        let message = repost_message(envelope, flags);
         let body = serde_json::to_vec(&message);
         async move {
             let hold =

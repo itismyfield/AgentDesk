@@ -1,3 +1,4 @@
+use crate::services::discord::runtime_bootstrap::{ReconcileBarrier, RunBotContext, run_bot};
 use crate::services::session_host::ensure_sessions_dir_on_startup;
 use std::env;
 use std::fs;
@@ -16,7 +17,6 @@ pub(crate) const AGENTDESK_DCSERVER_TMUX_FALLBACK_SESSION: &str =
 pub(crate) const AGENTDESK_DCSERVER_LABEL_ENV: &str = "AGENTDESK_DCSERVER_LABEL";
 #[cfg(target_os = "macos")]
 const AGENTDESK_RELEASE_TMUX_SESSION_ENV: &str = "AGENTDESK_RELEASE_TMUX_SESSION";
-const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
 
 #[cfg(target_os = "macos")]
 pub fn current_launchd_domain() -> Option<String> {
@@ -235,25 +235,6 @@ pub fn current_dcserver_launchd_label() -> String {
         .unwrap_or_else(|| AGENTDESK_DCSERVER_LAUNCHD_LABEL.to_string())
 }
 
-fn dcserver_process_matches_instance(pid: u32) -> bool {
-    let Ok(output) = std::process::Command::new("ps")
-        .args(["eww", "-o", "command=", "-p", &pid.to_string()])
-        .output()
-    else {
-        return false;
-    };
-    let command = String::from_utf8_lossy(&output.stdout);
-    let command = command.trim();
-    if !output.status.success() || !command.contains("agentdesk dcserver") {
-        return false;
-    }
-
-    match trimmed_env(AGENTDESK_ROOT_DIR_ENV) {
-        Some(root) => command.contains(&format!("{AGENTDESK_ROOT_DIR_ENV}={root}")),
-        None => !command.contains(&format!("{AGENTDESK_ROOT_DIR_ENV}=")),
-    }
-}
-
 pub fn dcserver_instance_pids() -> Vec<u32> {
     if !cfg!(unix) {
         return Vec::new();
@@ -269,7 +250,7 @@ pub fn dcserver_instance_pids() -> Vec<u32> {
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| line.trim().parse::<u32>().ok())
-        .filter(|pid| dcserver_process_matches_instance(*pid))
+        .filter(|pid| services::dcserver_singleton::matches_instance(*pid))
         .collect()
 }
 
@@ -439,7 +420,8 @@ pub fn handle_restart_dcserver(
     let settings_display = instance_agentdesk_config_path()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| "agentdesk.yaml".to_string());
-    let configs = load_discord_bot_launch_configs();
+    let configs =
+        load_discord_bot_launch_configs(&config::runtime_config_optional().unwrap_or_default());
     let onboarding_mode = configs.is_empty();
 
     if onboarding_mode {
@@ -538,6 +520,10 @@ pub fn handle_restart_dcserver(
 
 pub(crate) mod startup;
 use startup::raise_fd_soft_limit;
+
+pub(super) struct ProcessStartupDoctorEffects {
+    pub(super) api_port: u16,
+}
 
 pub fn handle_dcserver(
     token: Option<String>,
@@ -660,35 +646,6 @@ pub fn handle_dcserver(
 
         let health_registry = std::sync::Arc::new(services::discord::health::HealthRegistry::new());
         health_registry.init_bot_tokens().await;
-        let launch_configs = services::discord::load_discord_bot_launch_configs();
-        let onboarding_mode =
-            should_run_http_only_onboarding(token.as_deref(), launch_configs.len());
-        let startup_provider_count = if token.is_some() {
-            1
-        } else {
-            launch_configs.len()
-        };
-        if !ad_config.cluster.runtime_profile.is_full() && startup_provider_count == 0 {
-            eprintln!("  ✖ Runner profile requires a configured provider bot for intake execution");
-            std::process::exit(1);
-        }
-
-        if onboarding_mode
-            && ad_config
-                .server
-                .auth_token
-                .as_deref()
-                .map(str::is_empty)
-                .unwrap_or(true)
-        {
-            let loopback = config::loopback();
-            if ad_config.server.host != loopback {
-                eprintln!(
-                    "  ⚠ No auth token configured during onboarding; restricting HTTP server to loopback ({loopback})"
-                );
-                ad_config.server.host = loopback;
-            }
-        }
 
         let discord_pg_pool = {
             let connect_cfg = ad_config.clone();
@@ -702,19 +659,21 @@ pub fn handle_dcserver(
                         else {
                             return Ok(None);
                         };
-                        let cfg = crate::cli::dcserver_pg_bootstrap::initialize_postgres_for_bootstrap(
-                            &startup_pool,
-                            cfg,
-                            root.as_deref(),
+                        let cfg =
+                            crate::cli::dcserver_pg_bootstrap::initialize_postgres_for_bootstrap(
+                                &startup_pool,
+                                cfg,
+                                root.as_deref(),
+                            )
+                            .await?;
+                        drop(startup_pool);
+                        let runtime_pool = crate::db::postgres::connect_runtime_after_bootstrap(
+                            crate::services::settings::startup::connect_options(&cfg)
+                                .map_err(crate::db::postgres::PgConnectFailure::other)?,
+                            cfg.database.pool_max,
+                            cfg.database.foreground_reserve,
                         )
                         .await?;
-                        drop(startup_pool);
-                        let runtime_pool =
-                            crate::db::postgres::connect_runtime_after_bootstrap(
-                                crate::services::settings::startup::connect_options(&cfg)
-                                    .map_err(crate::db::postgres::PgConnectFailure::other)?,
-                                cfg.database.pool_max, cfg.database.foreground_reserve,
-                            ).await?;
                         Ok(runtime_pool.map(|pool| (pool, cfg)))
                     }
                 },
@@ -746,6 +705,18 @@ pub fn handle_dcserver(
                 }
             }
         };
+        let launch_configs = services::discord::load_discord_bot_launch_configs(&ad_config);
+        let onboarding_mode =
+            should_run_http_only_onboarding(token.as_deref(), launch_configs.len());
+        let startup_provider_count = if token.is_some() {
+            1
+        } else {
+            launch_configs.len()
+        };
+        if !ad_config.cluster.runtime_profile.is_full() && startup_provider_count == 0 {
+            eprintln!("  ✖ Runner profile requires a configured provider bot for intake execution");
+            std::process::exit(1);
+        }
         let _config_hot_reload_guard =
             crate::bootstrap::prepare_dcserver_boot(&ad_config, &discord_pg_pool).await;
 
@@ -759,7 +730,9 @@ pub fn handle_dcserver(
             move |addr| {
                 println!("  ▸ HTTP    : listening on {addr} (unified API + health)");
                 if onboarding_mode {
-                    tokio::spawn(startup::announce_onboarding_once_http_ready(addr, auth_token));
+                    tokio::spawn(startup::announce_onboarding_once_http_ready(
+                        addr, auth_token,
+                    ));
                 }
             },
         );
@@ -768,14 +741,17 @@ pub fn handle_dcserver(
                 eprintln!("  ✖ HTTP 서버 오류: {error}");
             }
         });
-        let reconcile = services::discord::ReconcileBarrier::new(
-            startup_provider_count, health_registry.clone(), api_port,
+        let reconcile = ReconcileBarrier::new(
+            startup_provider_count,
+            health_registry.clone(),
+            api_port,
+            std::sync::Arc::new(ProcessStartupDoctorEffects { api_port }),
         );
 
         services::discord::health::spawn_watchdog(api_port);
 
-        let disk_probe_path = crate::config::runtime_root()
-            .unwrap_or_else(|| std::path::PathBuf::from("/"));
+        let disk_probe_path =
+            crate::config::runtime_root().unwrap_or_else(|| std::path::PathBuf::from("/"));
         services::disk_monitor::spawn_disk_monitor_tick(disk_probe_path);
 
         match token {
@@ -783,10 +759,10 @@ pub fn handle_dcserver(
                 let provider = services::discord::resolve_discord_bot_provider(&token);
                 let shutdown_remaining =
                     std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(1));
-                services::discord::run_bot(
+                run_bot(
                     &token,
                     provider,
-                    services::discord::RunBotContext {
+                    RunBotContext {
                         #[cfg(unix)]
                         native_clear_ports,
                         global_active,
@@ -832,10 +808,10 @@ pub fn handle_dcserver(
                     let pg_pool_clone = Some(discord_pg_pool.clone());
                     let replay_restart = replay_restart.clone();
                     tasks.push(tokio::spawn(async move {
-                        services::discord::run_bot(
+                        run_bot(
                             &config.token,
                             config.provider,
-                            services::discord::RunBotContext {
+                            RunBotContext {
                                 #[cfg(unix)]
                                 native_clear_ports,
                                 global_active: ga,

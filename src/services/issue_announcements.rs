@@ -442,8 +442,8 @@ pub async fn send_issue_announcement_message(
         } => first_raw_message_id(&messages)
             .ok_or_else(|| "issue announcement delivery returned no message id".to_string()),
         DeliveryResult::Skip { reason }
-        | DeliveryResult::TransientFailure { reason }
-        | DeliveryResult::PermanentFailure { reason }
+        | DeliveryResult::TransientFailure { reason, .. }
+        | DeliveryResult::PermanentFailure { reason, .. }
         | DeliveryResult::ConfirmedMissing { reason } => Err(reason),
     }
 }

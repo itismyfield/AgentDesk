@@ -4,7 +4,8 @@ features:
 - feature_id: message-delivery
   title: 메시지 전달
   visible_contract: 입력별 provider 본문 marker가 순서대로 정확히 한 번 도착한다. E-50/E-51의 공통 전달 명세이며 인간 인증·병합·보존·clear ack·구체 output
-    path는 증명하지 않는다.
+    path는 증명하지 않는다. 호스트 변경으로 보관된 입력은 이전 세션의 종료를 확인한 뒤 사용자가 다시 보내면 새 호스트에 한 번 전달된다.
+    시작 도중 끊겨 위치가 기록된 실행도 종료를 확인한다. ACP는 전달 정산과 도구 종료까지 확인한다.
   verification: '독립 instance receipt 지정 E2E: message-delivery; 선언 검사: python3 scripts/generate_user_feature_map.py
     --validate --base-ref origin/main'
   owner: src/services/discord
@@ -12,6 +13,9 @@ features:
   needs_live: true
   test_names:
   - scripts/e2e/tui_relay/test_assertions.py::ProviderAuthorScenarios.test_every_turn_wait_and_e36_request_is_provider_scoped
+  - src/services/discord/router/message_handler/provider_dispatch_hosted_reconnect_tests.rs::resend_after_host_change_removed_engine_pg
+  - src/services/discord/router/message_handler/provider_dispatch_hosted_reconnect_tests.rs::resend_after_move_pending_codex_pg
+  - src/services/discord/router/message_handler/intake_turn/agy_recorded.rs::recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg
   applicable:
   - host: hc
     provider: claude
@@ -217,7 +221,7 @@ features:
 - feature_id: threads
   title: 새 스레드·host·출력
   visible_contract: preferred node ready·v1 slots 없음에서 새 thread 첫 입력이 시작된다. 실제 host·source binding·tui_o 출력·후속/취소를
-    확인하고 source not bound를 실패로 본다.
+    확인하고 source not bound를 실패로 본다. 부모의 소켓이나 endpoint 이름이 바뀌면 기존 실행의 종료를 확인한 뒤 새 주소에서 스레드를 시작한다.
   verification: '독립 instance receipt 지정 E2E: threads; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
     --base-ref origin/main'
   owner: src/services/cluster/intake_router_hook/placement.rs
@@ -226,6 +230,7 @@ features:
   test_names:
   - tests/e2e/smoke_test.rs::fake_discord_default_node_new_thread_pg
   - tests/e2e/smoke_test.rs::fake_discord_hc_parent_new_thread_claude_pg
+  - src/services/discord/router/message_handler/provider_dispatch_hosted_reconnect_tests.rs::resend_after_host_change_thread_socket_pg
   applicable:
   - host: hc
     provider: claude
@@ -655,7 +660,7 @@ host_parity:
   - feature_id: message-delivery
     scope: Discord 채널 첫 입력·idle 후속
     tmux: owner를 통해 provider 세션 시작·재사용 후 응답
-    herdr: host admission과 O readiness를 거쳐 Herdr에서 provider 세션 시작·재사용 후 응답
+    herdr: host admission과 O readiness를 거쳐 Herdr에서 provider 세션을 시작하거나 재사용한다. 한 채널의 종료 조회가 늦어져도 다른 채널의 요청은 진행한다.
     verdict: 같음
     owner: '#8120의 실제 양쪽 실행 수용은 계속 필요'
     evidence: '`src/services/discord/router/message_handler/intake_turn.rs:161`, `src/services/turn_host.rs:212`, `src/services/hosted_launch.rs`.
@@ -868,11 +873,11 @@ host_parity:
   - feature_id: reset-clear
     scope: dcserver 부팅·재시작 뒤 실행 복원
     tmux: row/marker 검사로 재연결
-    herdr: hosted row·exact target으로 복원하거나 교체 세대 회복. child 상속·정확한 출력 복원 별도
+    herdr: 실행 기록과 대상이 일치하면 복원하고 교체된 실행도 확인한다. 재시작하면서 소켓이 바뀌면 실행 중인 채널의 입력은 새 소켓으로 보내지 않고 보관한다. 이전 실행의 종료를 확인한 뒤 새 소켓에서 시작한다. 스레드 상속과 출력 복원은 별도로 확인한다.
     verdict: 다름
     owner: '#8118, #7583 및 #8120 E-8/E-9/E-19/E-63의 실제 세대·입력·출력 증거'
     evidence: '`src/services/discord/runtime_bootstrap/owner_execution.rs:70,147`, `src/services/discord/runtime_bootstrap/queued_recovery.rs`의 `restore_queued_work`,
-      `src/services/discord/session_termination/retired_recovery.rs`'
+      `src/services/discord/session_termination/retired_recovery.rs`, `src/services/turn_host.rs`의 `check_placement`'
   - feature_id: reset-clear
     scope: Herdr 서버 재시작 뒤 빈 셸 잔류
     tmux: 관리 workspace 껍데기가 복원되는 동작 없음
@@ -1047,9 +1052,9 @@ host_parity:
     owner: '#8128 C. #7583 S07c 입력 포트, Claude readiness 변경 시 S07a'
     evidence: '`src/services/discord/commands/tui_passthrough.rs:171,190,197,243,373`. Cancel/clear와 같은 exact binding 사용'
   - feature_id: null
-    scope: '`/status`·`/health` 및 `/skill` 진단'
+    scope: '`/status`·`/health` 및 `/skill` 진단과 채널 감시 상태 조회'
     tmux: tmux live 상태와 화면 일부
-    herdr: 일부 상태 본문은 공통, 이름 probe는 unsupported 또는 legacy label
+    herdr: 일부 상태 본문은 공통이다. 채널 감시 상태는 현재 실행의 생존이 확인되면 오래 멈춘 대화 기록의 연결 정체를 알린다. 이름만으로는 생존을 판단하지 않는다.
     verdict: 다름
     owner: '#8128 D. #7583 S07b 보고 및 S07c 세션 상세'
     evidence: '`src/services/discord/commands/diagnostics/reports.rs:37,131,208,291,391`, `src/services/discord/commands/diagnostics/session_details.rs:3`,
@@ -1063,20 +1068,12 @@ host_parity:
     evidence: '`src/services/discord/commands/diagnostics/reports.rs:523,752`,
       `src/server/routes/domains/runtime.rs:106,108,145`. clear/stop/boot 후 목록은 같은 store/state 사용'
   - feature_id: null
-    scope: API `/agents/{id}/turn`·diag·세션 `/output`
+    scope: API `/agents/{id}/turn`·diag
     tmux: 최근 화면과 상태·메타데이터 제공
-    herdr: '`/output`은 현재 hosted locator의 관측만 반환한다. raw tmux 출력 API는 퇴역했다.'
+    herdr: 상태·메타데이터만 제공한다. 언제나 빈 답이던 세션 `/output`과 화면 칸은 지웠다.
     verdict: 다름
-    owner: '#8128 D, #7583 S07a agent 조회, S07e output 관찰 포트'
-    evidence: '`src/server/routes/domains/agents.rs:21,29`, `src/server/routes/domains/runtime.rs:95,99,132,139,144`, `src/server/routes/agents.rs`의 `agent_diag`,
-      `src/services/agents/turn.rs`의 `load_agent_turn_status_pg`, `src/services/dispatched_sessions/output.rs:90,179,219`. watch-agent-turn이 이 API를 소비'
-  - feature_id: null
-    scope: watch-agent-turn
-    tmux: 실제 상태·최근 터미널 출력 관찰
-    herdr: 공통 `/output`을 소비하도록 외부 호출자를 확인해야 한다. 예전 raw tmux 출력 API는 폐기됐다.
-    verdict: 다름
-    owner: '#8128 D와 외부 호출자 확인'
-    evidence: '`src/services/dispatched_sessions/output.rs:90,179`, 저장소 밖 watch-agent-turn 스킬 문서 60·66·88·94행'
+    owner: '#7583'
+    evidence: '`src/server/routes/domains/runtime.rs:127`, `src/server/routes/agents.rs`의 `agent_diag`, `src/services/agents/turn.rs`의 `load_agent_turn_status_pg`'
   - feature_id: null
     scope: API `/sessions/{session_key}/idle-cleanup`와 퇴역한 `kill-tmux`
     tmux: raw tmux 이름 기반 cleanup. 다른 host 소유 marker는 보존

@@ -47,7 +47,6 @@ fn enqueue_is_idempotent_and_removable() {
 
 #[test]
 fn subagent_card_record_keeps_its_kind_on_disk() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let store = runtime_store::discord_status_panel_orphans_root().unwrap();
     record_subagent_card("tok", 100, 5003, None);
     let path = channel_file_path_in_root(&store, &ProviderKind::Claude, "tok", 100);

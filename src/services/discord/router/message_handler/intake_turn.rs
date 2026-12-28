@@ -3,16 +3,16 @@ use super::provider_dispatch::producer_panic;
 use super::*;
 use crate::db::projects::runs::{ThreadSession, thread_session};
 use crate::services::cluster::attachment_transfer::{materialize, uploads::Upload};
-use crate::services::discord::commands::{
-    ResetStart, channel_fast_mode_setting, reset_provider_session_if_pending, turn_launch_settings,
-};
 use crate::services::discord::mailbox_finish::release_unstarted_turn;
 use crate::services::discord::previous_provider_session::{self, ExpiryTarget};
-use crate::services::discord::{adk_session, session_identity, session_locator};
+use crate::services::discord::{
+    adk_session, e2e_channels, model_catalog, session_identity, session_locator,
+};
 use crate::services::provider::session_prompt;
 #[cfg(unix)]
 use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::turn_host::{ExecutionMode, TurnHost};
+use crate::services::turn_orchestrator::ResetStart;
 
 mod adk_thread;
 #[cfg(unix)]
@@ -89,7 +89,7 @@ pub(super) async fn handle_text_message(
         if let Some(channel) = channel_lookup.as_ref() {
             let _ = crate::services::tui_o::cutover::record_discord_channel_read(
                 channel_id.get(),
-                Ok(channel),
+                adk_discord::services::discord::id_bridge::checked_read(channel_id, Ok(channel)),
             );
         }
         shared.record_channel_speaker(channel_id, request_owner, request_owner_name, false);
@@ -415,7 +415,7 @@ pub(super) async fn handle_text_message(
         let memory_scope_channel_id = resolved_role_binding.memory_channel_id(channel_id);
         let role_binding = resolved_role_binding.role_binding;
 
-        let provider = if route.role.is_some() || super::super::super::e2e_control::is_e2e_channel(channel_id) {
+        let provider = if route.role.is_some() || e2e_channels::is_e2e_channel(channel_id) {
             role_binding
                 .as_ref()
                 .and_then(|rb| rb.provider.clone())
@@ -726,16 +726,9 @@ impl Selection {
         ))
         .unwrap_or(DispatchProfile::Full);
         let fast_mode_channel = feature_key(shared, channel, parent).await;
-        if pending_reset.is_some() {
-            reset_provider_session_if_pending(
-                http,
-                shared,
-                provider,
-                channel,
-                fast_mode_channel,
-                pending_reset,
-            )
-            .await;
+        if let Some(start) = pending_reset {
+            let reset = shared.router_ports.reset_pending;
+            reset(http, shared, provider, channel, fast_mode_channel, start).await;
         }
         let mut selection = Self {
             project,
@@ -757,21 +750,6 @@ impl Selection {
         selection.channel_name = session_channel_name(shared, channel)
             .await
             .or_else(|| adk_session::registered_channel_fallback_name(channel, provider));
-        if provider.supports_tui_hosting()
-            && let Some(name) = selection.channel_name.as_deref()
-        {
-            let preferred = adk_session::build_namespaced_session_key(
-                &shared.token_hash,
-                provider,
-                &provider.build_tmux_session_name(name),
-            );
-            selection.tmux =
-                session_locator::channel_key(shared, provider, channel.get(), preferred)
-                    .await
-                    .as_deref()
-                    .and_then(session_identity::tmux_name_from_session_key);
-        }
-        selection.key = adk_session::turn_session_key(shared, channel, provider).await;
         selection
     }
 
@@ -811,6 +789,25 @@ impl Selection {
         transition: &tokio::sync::OwnedMutexGuard<()>,
         claimed: Option<&Arc<CancelToken>>,
     ) -> Result<(), &'static str> {
+        if let Some(name) = self.channel_name.as_deref() {
+            let preferred = adk_session::build_namespaced_session_key(
+                &shared.token_hash,
+                provider,
+                &provider.build_tmux_session_name(name),
+            );
+            let key = session_locator::register_channel_key(
+                shared.pg_pool.as_ref(),
+                &shared.token_hash,
+                provider,
+                channel.get(),
+                preferred,
+            )
+            .await?;
+            if provider.supports_tui_hosting() {
+                self.tmux = session_identity::tmux_name_from_session_key(&key);
+            }
+            self.key = Some(key);
+        }
         let mut restore = super::input_payload::SessionRestore {
             selector_generation: self.generation,
             session_id: &mut self.session_id,
@@ -1128,7 +1125,7 @@ impl TurnStart<'_> {
             provider.as_str(),
             session.session_id.is_some(),
         );
-        let launch = turn_launch_settings(shared, channel, role).await;
+        let launch = model_catalog::launch::turn_launch_settings(shared, channel, role).await;
         let (mut model, mut effort) = launch.model_and_effort(provider).await;
         if let Some(stage) = &session.project {
             model = stage.model.clone().or(model);
@@ -1139,28 +1136,36 @@ impl TurnStart<'_> {
         let recorded = self.recorded.is_some();
         #[cfg(not(unix))]
         let recorded = false;
-        post_adk_session_status_for_channel(
-            shared,
-            channel,
-            session.key.as_deref(),
+        adk_session::TurnStatus {
+            token_hash: &shared.token_hash,
+            channel_id: channel,
+            session_key: session.key.as_deref(),
             name,
-            model.as_deref(),
+            model: model.as_deref(),
             provider,
-            &derive_adk_session_info(Some(self.text), name, Some(&session.path)),
-            &session.path,
-            if recorded || self.opening {
+            session_info: Some(&derive_adk_session_info(
+                Some(self.text),
+                name,
+                Some(&session.path),
+            )),
+            tokens: None,
+            cwd: Some(&session.path),
+            status: if recorded || self.opening {
                 "idle"
             } else {
                 "working"
             },
-            name.and_then(adk_session::parse_thread_channel_id_from_name)
+            thread_channel_id: name
+                .and_then(adk_session::parse_thread_channel_id_from_name)
                 .or_else(|| {
                     self.parent
                         .filter(|_| !self.headless)
                         .map(|_| channel.get())
                 }),
-            role,
-        )
+            agent_id: role.map(|binding| binding.role_id.as_str()),
+            marker: adk_session::TurnMarker::Status,
+        }
+        .post()
         .await;
         turn.turn_nonce = self.cancel.turn_nonce().map(str::to_owned);
         #[cfg(unix)]
@@ -1238,7 +1243,9 @@ impl TurnStart<'_> {
             || crate::services::turn_host::for_key(pool, provider, channel.get(), key, mode);
         let fast_mode = native_fast_mode_override_for_turn(
             provider,
-            channel_fast_mode_setting(shared, session.fast_mode_channel).await,
+            shared
+                .channel_fast_mode_setting(session.fast_mode_channel)
+                .await,
         );
         let compact_token_limit =
             adk_session::codex_compact_token_limit(pool, provider, model.as_deref()).await;

@@ -5,7 +5,6 @@ use crate::test_support::wait::poll_within;
 async fn first_http_row_mismatch_releases_only_its_claim_for_periodic_recheck() {
     use crate::services::discord::queue_io::input_owner::drive;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 9_884_021;
     let message = 9_884_022;
     let registry = ChannelMailboxRegistry::default();
@@ -92,7 +91,6 @@ async fn busy_front_reobserves_only_proven_transients_within_one_call() {
     use crate::services::discord::queue_io::input_owner::admission::Admission;
     use crate::services::discord::queue_io::input_owner::drive::claim_turn;
     use crate::services::discord::shared_state::test_rest::recording_mock;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
     for (offset, (refusal, retry, stop)) in [

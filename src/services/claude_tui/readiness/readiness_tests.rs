@@ -134,7 +134,6 @@ impl Drop for Rig {
 
 #[test]
 fn clear_before_file_admits_the_next_input_only_after_the_typed_turn_ends() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     for init_before_submit in [false, true] {
         let r = Rig::new();
         assert!(!r.path.try_exists().unwrap());
@@ -162,7 +161,6 @@ fn clear_before_file_admits_the_next_input_only_after_the_typed_turn_ends() {
 
 #[test]
 fn resumed_start_closes_on_the_first_turn_record_or_permission_marker_after_it() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let old = Utc::now() - chrono::Duration::hours(1);
     let resumed = || {
         let r = Rig::new();
@@ -226,7 +224,6 @@ fn typed(r: &Rig) {
 
 #[test]
 fn duplicate_stop_invalidates_proof_without_stranding_an_unsent_reservation() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let r = Rig::new();
     r.assistant("done");
     r.terminal();
@@ -358,7 +355,6 @@ mod restored_reply_tests;
 fn idle_compaction_proves_readiness_without_a_later_stop_hook() {
     use crate::services::tui_turn_state::idle_compaction_tests::{end_turn, tail};
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let r = Rig::new();
     r.append(end_turn());
     for record in tail() {
@@ -383,7 +379,6 @@ fn append_local_compact(r: &Rig) {
 #[cfg(unix)]
 #[test]
 fn compact_completed_prefix_cannot_hide_a_new_native_turn_or_require_its_submit_hook() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let r = Rig::new();
     r.assistant("done");
     r.terminal();

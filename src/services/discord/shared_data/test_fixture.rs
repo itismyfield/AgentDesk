@@ -1,5 +1,6 @@
 use std::sync::{Arc, atomic::AtomicUsize};
 
+use super::super::outbound::ports;
 use super::super::shared_state::{RouterPorts, RuntimePorts};
 use super::{SharedData, make_shared_data_for_tests_with_ports};
 
@@ -17,13 +18,19 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     owned_original: |_, _, _, _| unexpected_port("owned_original"),
     #[cfg(unix)]
     attach_restarted_hosted_source: |_, _, _, _| unexpected_port("attach_restarted_hosted_source"),
+    reset_pending: |_, _, _, _, _, _| unexpected_port("reset_pending"),
     #[cfg(unix)]
-    rehydrate_codex_rollout: |_, _, _| unexpected_port("rehydrate_codex_rollout"),
+    resume_owed: |_, _| unexpected_port("resume_owed"),
+    #[cfg(unix)]
+    hosted_seed_permit: |_, _, _| unexpected_port("hosted_seed_permit"),
     #[cfg(unix)]
     owner_start_session_key: |_, _, _| unexpected_port("owner_start_session_key"),
 };
 
 pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
+    typing: ports::typing,
+    open_thread: ports::open_thread,
+    close_thread: ports::close_thread,
     catch_up_retry_sweep: |_, _, _, _| unexpected_port("catch_up_retry_sweep"),
     #[cfg(unix)]
     consent_endpoint: super::super::recovery_engine::consent_endpoint::endpoint,

@@ -2,9 +2,7 @@ use super::*;
 use std::future::Future;
 use std::io;
 
-use crate::services::channel_roles::config_projection::{
-    known_thread_parent, remember_thread_parent,
-};
+use crate::services::channel_roles::config_projection::known_thread_parent;
 
 use super::super::session_owner::{check_settings_row_owner, reject_foreign_owner};
 
@@ -46,6 +44,7 @@ pub(in crate::services::discord::commands) async fn resume_channel_labels(
 ) -> Result<(Option<String>, Option<ResumeParent>, bool), String> {
     use crate::services::discord::session_runtime::resolve_thread_parent_and_record;
     use crate::services::session_host::surface_policy::VerifiedSurface;
+    use adk_discord::services::discord::id_bridge::channel_info;
     use adk_runtime::services::discord_http::admitted;
     use poise::serenity_prelude::{Channel, ChannelType};
 
@@ -81,7 +80,8 @@ pub(in crate::services::discord::commands) async fn resume_channel_labels(
                         ChannelType::PublicThread
                         | ChannelType::PrivateThread
                         | ChannelType::NewsThread => Some(serenity::ChannelId::new(
-                            VerifiedSurface::checked_parent(&guild).ok_or_else(refuse)?,
+                            VerifiedSurface::checked_parent(&channel_info(&guild))
+                                .ok_or_else(refuse)?,
                         )),
                         ChannelType::Unknown(_) => return Err(refuse()),
                         _ => None,
@@ -125,12 +125,6 @@ pub(in crate::services::discord) trait ProviderSettingsExt {
         provider: &ProviderKind,
     ) -> impl Future<Output = ProviderKind> + Send;
 
-    fn feature_settings_channel_id(
-        self: &Arc<Self>,
-        channel_id: serenity::ChannelId,
-        parent_id: Option<serenity::ChannelId>,
-    ) -> impl Future<Output = serenity::ChannelId> + Send;
-
     fn feature_command_channel_id(
         self: &Arc<Self>,
         http: &Arc<serenity::Http>,
@@ -151,25 +145,6 @@ impl ProviderSettingsExt for SharedData {
         provider: &ProviderKind,
     ) -> ProviderKind {
         channel_target(self, channel, provider, None).await.0
-    }
-
-    async fn feature_settings_channel_id(
-        self: &Arc<Self>,
-        channel_id: serenity::ChannelId,
-        parent_id: Option<serenity::ChannelId>,
-    ) -> serenity::ChannelId {
-        if let Some(parent) = parent_id {
-            remember_thread_parent(channel_id, parent);
-        }
-        let settings = self.settings.read().await;
-        if settings
-            .channel_fast_modes
-            .contains_key(&channel_id.get().to_string())
-        {
-            channel_id
-        } else {
-            parent_id.unwrap_or(channel_id)
-        }
     }
 
     async fn feature_command_channel_id(
@@ -367,7 +342,7 @@ mod truthful_tests {
         let provider = ProviderKind::Codex;
         let save = update_channel_fast_mode(&shared, "test-token", fast, &provider, true, fast);
         assert!(rt.block_on(save).is_err());
-        let current = channel_fast_mode_setting(&shared, fast);
+        let current = shared.channel_fast_mode_setting(fast);
         assert!(rt.block_on(current).is_none());
 
         let result = rt.block_on(update_channel_model_override(

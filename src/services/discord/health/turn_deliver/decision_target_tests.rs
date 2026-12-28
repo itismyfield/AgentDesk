@@ -274,10 +274,7 @@ async fn cold_thread_starts_once(retired: bool) {
     let _retired = retired.then(|| {
         use crate::services::session_host::surface_policy::VerifiedSurface;
         use crate::services::tui_o::store::InitOrigin;
-        let guild = serde_json::from_value(serde_json::json!({
-            "id": child.to_string(), "parent_id": parent.to_string(), "type": 11, "name": "decision"
-        }))
-        .unwrap();
+        let guild = crate::domain::channel::ChannelInfo::thread_for_test(child.get(), parent.get());
         let surface = VerifiedSurface::from_discord_for_test(&guild, ClaudeTui).unwrap();
         let mut init = store.read_init(parent.get()).unwrap().unwrap();
         init.channel = child.get();

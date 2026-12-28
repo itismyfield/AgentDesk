@@ -1,6 +1,6 @@
 use super::*;
 #[cfg(unix)]
-use crate::services::discord::runtime_bootstrap::test_fixture::queued_intervention as item;
+use crate::services::discord::router::test_fixture::queued_intervention as item;
 
 #[cfg(unix)]
 use crate::services::turn_orchestrator::QueuePersistenceContext;
@@ -8,12 +8,6 @@ use crate::services::turn_orchestrator::QueuePersistenceContext;
 #[cfg(unix)]
 #[tokio::test]
 async fn c2_sigterm_handler_dispatch_persists_and_consumes_shutdown_slot() {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let temp = tempfile::tempdir().unwrap();
-    let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        temp.path(),
-    );
     let shared = crate::services::discord::make_shared_data_for_tests();
     let provider = ProviderKind::Codex;
     let channel = ChannelId::new(6_325_607);
@@ -80,12 +74,6 @@ async fn c2_sigterm_handler_dispatch_persists_and_consumes_shutdown_slot() {
 #[cfg(unix)]
 #[tokio::test]
 async fn c2_sigterm_preserves_owner_queue_and_checkpoints_through_both_drains() {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let temp = tempfile::tempdir().unwrap();
-    let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        temp.path(),
-    );
     let shared = crate::services::discord::make_shared_data_for_tests();
     let provider = ProviderKind::Codex;
     let channel = ChannelId::new(6_325_591);

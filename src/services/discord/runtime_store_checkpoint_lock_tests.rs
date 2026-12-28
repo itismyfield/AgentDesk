@@ -16,7 +16,6 @@ pub(super) fn after_read() {
 
 #[test]
 fn checkpoint_lock_keeps_max_across_a_paused_low_writer() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 4_162_001;
     let path = last_message_root()
         .unwrap()

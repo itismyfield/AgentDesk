@@ -52,7 +52,7 @@ pub async fn stop_active_turn_with_outcome(
     cleanup_policy: TmuxCleanupPolicy,
     reason: &str,
 ) -> StopOutcome {
-    let target = StopTarget::for_token(provider, token);
+    let target = StopTarget::for_token(token);
     stop_active_turn_on(&target, provider, token, cleanup_policy, reason).await
 }
 

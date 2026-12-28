@@ -9,7 +9,7 @@ use super::transport::parse_channel_id;
 use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
 use crate::domain::bot_role::UtilityBotRole;
 pub(super) use crate::domain::outbound::key::ManualOutboundDeliveryId;
-use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
+use crate::domain::outbound::port::DispatchMessagePostError;
 use crate::domain::outbound::result::{DeliveryResult, FallbackUsed};
 use crate::services::discord::formatting::{build_long_message_attachment, split_message};
 use crate::services::discord::http::{
@@ -30,8 +30,6 @@ mod discord_units_tests;
 mod headless_nonce;
 mod resolved;
 mod routine_incident_nonce;
-#[cfg(test)]
-use resolved::send_resolved_manual_message;
 pub(super) use resolved::{
     ManualNotification, ResolvedManualMessage, send_authorized_manual_message,
 };
@@ -166,33 +164,7 @@ impl DiscordOutboundClient for SerenityManualOutboundClient {
         self.post(target_channel, message, self.untrusted_text)
             .await
     }
-}
 
-pub(super) trait ManualOutboundClient: DiscordOutboundClient {
-    async fn post_binary_attachment(
-        &self,
-        target_channel: &str,
-        content: &str,
-        attachment: crate::services::message_outbox::OutboxAttachment<'_>,
-        nonce: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        let _ = (target_channel, content, attachment, nonce);
-        Err(DispatchMessagePostError::new(
-            DispatchMessagePostErrorKind::Other,
-            "binary attachment transport is unavailable".to_string(),
-        ))
-    }
-
-    async fn post_text_attachment(
-        &self,
-        target_channel: &str,
-        content: &str,
-        summary: Option<&str>,
-        nonce: Option<&str>,
-    ) -> Result<String, DispatchMessagePostError>;
-}
-
-impl ManualOutboundClient for SerenityManualOutboundClient {
     async fn post_binary_attachment(
         &self,
         target_channel: &str,
@@ -222,7 +194,7 @@ impl ManualOutboundClient for SerenityManualOutboundClient {
     }
 }
 
-async fn deliver_manual_notification<C: ManualOutboundClient>(
+async fn deliver_manual_notification<C: DiscordOutboundClient>(
     client: &C,
     dedup: &OutboundDeduper,
     notification: ManualNotification<'_>,
@@ -330,7 +302,7 @@ pub(super) async fn post_with_stored_nonce<C: DiscordOutboundClient>(
     .with_create_nonce(nonce);
     let dedup = crate::services::discord::outbound::shared_outbound_deduper();
     let result = deliver_v3_outbound(client, dedup, message).await;
-    if let DeliveryResult::PermanentFailure { reason } = result {
+    if let DeliveryResult::PermanentFailure { reason, .. } = result {
         return Err(("422 Unprocessable Entity", reason));
     }
     delivery_raw_message_id(result)
@@ -378,10 +350,10 @@ async fn deliver_manual_v3_text<C: DiscordOutboundClient>(
             message_id: first_raw_message_id(&existing_messages).unwrap_or_default(),
             delivery: Some("duplicate"),
         },
-        DeliveryResult::Skip { reason } | DeliveryResult::TransientFailure { reason } => {
+        DeliveryResult::Skip { reason } | DeliveryResult::TransientFailure { reason, .. } => {
             ManualDeliveryOutcome::Failed { detail: reason }
         }
-        DeliveryResult::PermanentFailure { reason }
+        DeliveryResult::PermanentFailure { reason, .. }
         | DeliveryResult::ConfirmedMissing { reason } => {
             ManualDeliveryOutcome::Refused { detail: reason }
         }
@@ -405,7 +377,7 @@ fn finish_manual_delivery(
     result
 }
 
-async fn deliver_oversize<C: ManualOutboundClient>(
+async fn deliver_oversize<C: DiscordOutboundClient>(
     client: &C,
     reservation: Option<&OutboundDedupReservation>,
     channel_id: &str,
