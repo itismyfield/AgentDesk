@@ -765,7 +765,11 @@ impl<'a> Journal<'a> {
         matches!(&self.backing, Backing::Recorded { failed: false })
             && match card {
                 None => self.state.sealed(),
-                Some(index) => self.state.live.as_ref().and_then(|live| live.cards.get(index))
+                Some(index) => self
+                    .state
+                    .live
+                    .as_ref()
+                    .and_then(|live| live.cards.get(index))
                     .is_some_and(|card| card.pending.is_some()),
             }
     }

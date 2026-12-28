@@ -42,9 +42,15 @@ pub(super) fn post_held(
     retained: bool,
 ) -> Result<Progress, Error> {
     if let Some(router) = port.alarm_router() {
-        gate.admit(|current| (current == epoch).then(|| router.with_retained_post_source(retained).agy_post(key, &incident)))
-            .flatten()
-            .ok_or(Error::Authority)?;
+        gate.admit(|current| {
+            (current == epoch).then(|| {
+                router
+                    .with_retained_post_source(retained)
+                    .agy_post(key, &incident)
+            })
+        })
+        .flatten()
+        .ok_or(Error::Authority)?;
     }
     Ok(Progress::UnconfirmedPost(incident))
 }

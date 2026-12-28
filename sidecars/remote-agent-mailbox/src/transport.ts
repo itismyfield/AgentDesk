@@ -2,6 +2,7 @@ import http from 'node:http'
 import https from 'node:https'
 import dns from 'node:dns/promises'
 import ipaddr from 'ipaddr.js'
+import { createLocalJWKSet, decodeJwt, errors, jwtVerify } from 'jose'
 import type { Config } from './config.js'
 import { demand, httpsUrl, timeout } from './config.js'
 
@@ -32,16 +33,16 @@ export async function bytes(input: http.IncomingMessage, max: number) {
   return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))
 }
 
-function post(
+function request(
   secure: boolean,
   options: https.RequestOptions,
-  body: string,
+  body: string | undefined,
   signal: AbortSignal,
   readBody = false,
 ): Promise<Response> {
   return new Promise((resolve, reject) => {
     const req = (secure ? https : http).request(
-      { ...options, method: 'POST', agent: false, signal },
+      { ...options, method: body === undefined ? 'GET' : 'POST', agent: false, signal },
       async (res) => {
         const status = res.statusCode ?? 0
         if (!readBody) {
@@ -84,7 +85,7 @@ export async function callbackPost(url: URL, body: string, headers: Record<strin
   })
   demand(addresses.length && addresses.every((a) => publicAddress(a.address)))
   signal.throwIfAborted()
-  return post(
+  return request(
     true,
     {
       hostname: addresses[0].address,
@@ -103,7 +104,7 @@ export function replyPost(cfg: Config, body: string, ms: number, path: '/replies
   const headers: Record<string, string> = { 'content-type': 'application/json' }
   const credential = path === '/work' ? cfg.work?.token : cfg.publishToken
   if (path !== '/replies' && credential) headers.authorization = 'Bearer ' + credential
-  return post(
+  return request(
     false,
     {
       hostname: cfg.replies.address,
@@ -127,7 +128,62 @@ export async function contract(cfg: Config) {
   return { maxLength: 1600, publish: false }
 }
 
+function clientHint(token: string) {
+  try {
+    return decodeJwt(token).client_id
+  } catch {
+    return undefined
+  }
+}
+
+async function issuerKeys(issuer: string) {
+  const signal = AbortSignal.timeout(timeout)
+  async function get(url: string) {
+    const u = httpsUrl(url)
+    const options = { hostname: u.hostname, port: u.port || 443, path: u.pathname + u.search }
+    const r = await request(true, options, undefined, signal, true)
+    demand(r.status === 200)
+    return JSON.parse(r.body)
+  }
+  const discovery = await get(issuer.replace(/\/$/, '') + '/.well-known/openid-configuration')
+  demand(discovery.issuer === issuer && typeof discovery.jwks_uri === 'string')
+  const jwks = await get(discovery.jwks_uri)
+  demand(jwks.keys?.length)
+  return createLocalJWKSet(jwks)
+}
+
+function workVerifier({ issuer, resource, work }: Config) {
+  if (!work) return
+  let cache: { until: number; keys: ReturnType<typeof issuerKeys> } | undefined
+  const verify = async (token: string) => {
+    if (!cache || cache.until <= Date.now()) {
+      cache = { until: Date.now() + 30_000, keys: issuerKeys(issuer) }
+    }
+    const keys = await cache.keys
+    try {
+      const { payload, protectedHeader } = await jwtVerify(token, keys, {
+        algorithms: ['RS256'],
+        issuer,
+        audience: resource,
+        subject: work.subject,
+        requiredClaims: ['exp', 'iat'],
+      })
+      const issued = payload.iat ?? NaN
+      const active =
+        protectedHeader.typ === 'at+jwt' &&
+        payload.client_id === work.client &&
+        Number.isFinite(issued) && issued <= Date.now() / 1000
+      return { ...payload, active }
+    } catch (e) {
+      if (!(e instanceof errors.JOSEError) || e instanceof errors.JWKSInvalid) throw e
+      return { active: false }
+    }
+  }
+  return { client: work.client, verify }
+}
+
 export function liveHooks(cfg: Config): Hooks {
+  const work = workVerifier(cfg)
   const entry = async (id: string) => new (await import('@napi-rs/keyring')).AsyncEntry('agentdesk-mailbox', id)
   return {
     now: Date.now,
@@ -138,11 +194,12 @@ export function liveHooks(cfg: Config): Hooks {
       remove: async (id) => (await entry(id)).deleteCredential(AbortSignal.timeout(timeout)),
     },
     introspect: async (token) => {
+      if (work && clientHint(token) === work.client) return work.verify(token)
       const u = httpsUrl(cfg.introspection)
       const form = new URLSearchParams({ token, token_type_hint: 'access_token' })
       const formValue = (s: string) => new URLSearchParams({ v: s }).toString().slice(2)
       const auth = Buffer.from(formValue(cfg.client) + ':' + formValue(cfg.clientSecret)).toString('base64')
-      const r = await post(
+      const r = await request(
         true,
         {
           hostname: u.hostname,
