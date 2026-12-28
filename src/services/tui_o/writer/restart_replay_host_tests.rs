@@ -238,7 +238,7 @@ fn replay_linked(harness: &Harness) -> (VecDeque<Derived>, usize, boot::Event) {
     let provider = ShadowProvider::Claude;
     let mut deriver = UnitDeriver::new(CHANNEL, provider).with_turn_summary(SummaryInputs {
         turn_marks: ledger.summary_turn_marks(),
-        disposed: ledger.disposed_unit_hashes(),
+        disposed: ledger.summary_disposed_unit_hashes(),
         context_window: None,
     });
     p5::set_test_root(Some(harness._runtime.path()));
@@ -312,7 +312,7 @@ async fn live_settlement_skips_first_restart_and_backfills_on_retirement() {
     let provider = ShadowProvider::Claude;
     let deriver = UnitDeriver::new(CHANNEL, provider).with_turn_summary(SummaryInputs {
         turn_marks: ledger.summary_turn_marks(),
-        disposed: ledger.disposed_unit_hashes(),
+        disposed: ledger.summary_disposed_unit_hashes(),
         context_window: None,
     });
     p5::set_test_root(Some(harness._runtime.path()));
