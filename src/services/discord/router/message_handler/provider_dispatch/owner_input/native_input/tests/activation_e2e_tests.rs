@@ -400,11 +400,7 @@ async fn prepare_actor(
     let key = TurnKey::new(channel, id, 1).with_episode_nonce(actor.turn_nonce());
     shared
         .mailbox(channel)
-        .restore_active_turn(
-            actor.clone(),
-            poise::serenity_prelude::UserId::new(7),
-            poise::serenity_prelude::MessageId::new(id),
-        )
+        .restore_active_turn(actor.clone(), UserId::new(7), MessageId::new(id))
         .await;
     shared.restart.global_active.fetch_add(1, Ordering::SeqCst);
     (key, actor)
