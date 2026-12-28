@@ -113,6 +113,19 @@ pub struct ClusterConfig {
     pub intake_routing: ClusterIntakeRoutingConfig,
 }
 
+impl ClusterConfig {
+    pub(crate) const STANDALONE_NODE: &str = "single-node";
+
+    pub fn node_name(&self) -> Option<String> {
+        match self.instance_id.as_deref().map(str::trim) {
+            _ if !self.enabled => Some(Self::STANDALONE_NODE.into()),
+            Some(Self::STANDALONE_NODE) => Some(crate::services::platform::hostname_short()),
+            Some("") => None,
+            written => written.map(str::to_owned),
+        }
+    }
+}
+
 impl Default for ClusterConfig {
     fn default() -> Self {
         Self {

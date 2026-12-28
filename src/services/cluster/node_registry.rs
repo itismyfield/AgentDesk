@@ -49,10 +49,10 @@ pub struct ClusterRuntime {
 
 impl ClusterRuntime {
     pub(crate) fn single_node() -> Self {
-        let _ = SELF_INSTANCE_ID.set("single-node".to_string());
+        let _ = SELF_INSTANCE_ID.set(ClusterConfig::STANDALONE_NODE.to_string());
         Self {
             enabled: false,
-            instance_id: "single-node".to_string(),
+            instance_id: ClusterConfig::STANDALONE_NODE.to_string(),
             configured_role: ClusterRole::Hub,
             effective_role: ClusterRole::Hub,
             leadership: LeaderAuthority::default(),
@@ -127,10 +127,10 @@ fn auto_node_can_attempt_leadership(config: &Config) -> bool {
 }
 
 pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRuntime {
-    let instance_id = if config.cluster.enabled && pg_pool.is_some() {
+    let instance_id = if pg_pool.is_some() {
         resolve_instance_id(&config.cluster)
     } else {
-        "single-node".to_owned()
+        ClusterConfig::STANDALONE_NODE.to_owned()
     };
     force_kill::initialize(&instance_id, config.cluster.runtime_profile.is_full());
     if !config.cluster.enabled {
@@ -449,13 +449,8 @@ pub async fn wait_for_self_instance_id(max_wait: std::time::Duration) -> String 
 }
 
 pub fn resolve_instance_id(config: &ClusterConfig) -> String {
-    if let Some(value) = config
-        .instance_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        return value.to_string();
+    if let Some(value) = config.node_name() {
+        return value;
     }
     if let Ok(value) = std::env::var("AGENTDESK_INSTANCE_ID")
         && !value.trim().is_empty()

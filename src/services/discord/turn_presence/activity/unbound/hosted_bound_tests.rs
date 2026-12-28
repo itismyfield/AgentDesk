@@ -121,7 +121,7 @@ fn hosted_record(rig: &Rig, name: &str, case: Case, nonce: &str) -> HostedExecut
 
 fn unname(rig: &Rig, id: u64) {
     let yaml = format!(
-        "server: {{}}\ncluster: {{instance_id: test-node}}\nagents:\n  - id: fixture\n    name: fixture\n    provider: claude\n    channels:\n      claude: {{id: '{id}', runtime: tui}}\n"
+        "server: {{}}\ncluster: {{enabled: true, instance_id: test-node, gateway_preferred_instance_id: test-node}}\nagents:\n  - id: fixture\n    name: fixture\n    provider: claude\n    channels:\n      claude: {{id: '{id}', runtime: tui}}\n"
     );
     let mut config: crate::config::Config = serde_yaml::from_str(&yaml).unwrap();
     config.session_hosts =
