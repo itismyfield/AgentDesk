@@ -57,7 +57,6 @@ pub struct RuntimePorts {
         String,
     ) -> PortFuture<'a, Result<ChannelId, String>>,
     pub close_thread: BotPort<ChannelId, Result<(), String>>,
-    pub user_name: BotPort<UserId, Option<String>>,
     pub catch_up_retry_sweep: CatchUpRetrySweep,
     #[cfg(unix)]
     pub consent_endpoint: fn(u64) -> Option<crate::services::hosted_launch::HostedLaunchEndpoint>,

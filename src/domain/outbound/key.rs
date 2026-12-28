@@ -82,15 +82,5 @@ impl OutboundTargetKey {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OutboundOperationKey {
     Send,
-    Edit {
-        message_id: OutboundMessageId,
-    },
-    Delete {
-        message_id: OutboundMessageId,
-    },
-    React {
-        message_id: OutboundMessageId,
-        emoji: char,
-        add: bool,
-    },
+    Edit { message_id: OutboundMessageId },
 }

@@ -2,9 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::services::discord::http::{
-    delete_channel_message, dispatch_channel_edit, link_preview_flags, post_message,
-};
+use crate::services::discord::http::{dispatch_channel_edit, link_preview_flags, post_message};
 use adk_runtime::services::discord_http::{Edit, HttpOutbound};
 use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
@@ -20,9 +18,6 @@ use crate::domain::outbound::result::DeliveryResult;
 use crate::services::discord::SharedData;
 use crate::services::discord::http::classify_discord_post_error;
 use crate::services::discord::id_bridge::{channel_from_raw, message_from_raw};
-use crate::services::discord::reaction_lifecycle::{
-    ReactionRequest, try_reaction_raw_on_channel_detailed,
-};
 use crate::services::message_outbox::OutboxAttachment;
 
 fn unsupported(what: String) -> DispatchMessagePostError {
@@ -85,28 +80,6 @@ pub trait DiscordOutboundClient: Send + Sync {
     ) -> Result<String, DispatchMessagePostError> {
         Err(unsupported(format!(
             "edit for channel {target_channel} message {message_id}"
-        )))
-    }
-
-    async fn delete_message(
-        &self,
-        target_channel: &str,
-        message_id: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        Err(unsupported(format!(
-            "delete for channel {target_channel} message {message_id}"
-        )))
-    }
-
-    async fn react(
-        &self,
-        target_channel: &str,
-        message_id: &str,
-        _emoji: char,
-        _add: bool,
-    ) -> Result<String, DispatchMessagePostError> {
-        Err(unsupported(format!(
-            "reactions for channel {target_channel} message {message_id}"
         )))
     }
 
@@ -265,46 +238,6 @@ impl DiscordOutboundClient for SerenityOutboundClient {
             .await
             .map(|message| message.id.get().to_string())
             .map_err(classify_discord_post_error)
-    }
-
-    async fn delete_message(
-        &self,
-        target_channel: &str,
-        message_id: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        let (channel, message) = parse_reference(target_channel, message_id)?;
-        delete_channel_message(&self.http, channel, message)
-            .await
-            .map(|()| message.get().to_string())
-            .map_err(classify_discord_post_error)
-    }
-
-    async fn react(
-        &self,
-        target_channel: &str,
-        message_id: &str,
-        emoji: char,
-        add: bool,
-    ) -> Result<String, DispatchMessagePostError> {
-        let (channel, message) = parse_reference(target_channel, message_id)?;
-        let request = ReactionRequest {
-            emoji,
-            add,
-            source: "outbound",
-            observe: false,
-        };
-        try_reaction_raw_on_channel_detailed(&self.http, channel, message, request)
-            .await
-            .map(|()| message.get().to_string())
-            .map_err(|error| {
-                let kind = DispatchMessagePostErrorKind::Other;
-                let detail = error.to_string();
-                let status = error.status().map(reqwest::StatusCode::from_u16);
-                match status {
-                    Some(Ok(status)) => DispatchMessagePostError::http(kind, status, None, detail),
-                    _ => DispatchMessagePostError::new(kind, detail),
-                }
-            })
     }
 }
 

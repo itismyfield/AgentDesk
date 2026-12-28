@@ -3,7 +3,7 @@ use std::sync::Arc;
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{AutoArchiveDuration, ChannelType, CreateThread, EditThread, Http};
 
-use crate::domain::ids::{ChannelId, UserId};
+use crate::domain::ids::ChannelId;
 use crate::services::discord::shared_state::{PortFuture, RuntimeHttpCache};
 
 fn bot(cache: &RuntimeHttpCache) -> Result<Arc<Http>, String> {
@@ -40,15 +40,5 @@ pub fn close_thread(
             .await
             .map(drop)
             .map_err(|error| error.to_string())
-    })
-}
-
-pub fn user_name(cache: &RuntimeHttpCache, user: UserId) -> PortFuture<'_, Option<String>> {
-    Box::pin(async move {
-        let http = bot(cache).ok()?;
-        admitted(user.to_user(&http))
-            .await
-            .ok()
-            .map(|user| user.name)
     })
 }

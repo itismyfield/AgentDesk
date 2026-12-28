@@ -65,7 +65,7 @@ pub async fn deliver_outbound<C: DiscordOutboundClient>(
     let raw = match send_content(client, &message, &channel, &primary).await {
         Ok(raw) => raw,
         Err(error)
-            if message.operation != OutboundOperationKey::Send
+            if matches!(message.operation, OutboundOperationKey::Edit { .. })
                 && error.http_status() == Some(reqwest::StatusCode::NOT_FOUND)
                 && error.discord_error_code() == Some(10_008) =>
         {
@@ -123,24 +123,10 @@ async fn send_content<C: DiscordOutboundClient>(
     } else {
         content
     };
-    match message.operation {
-        OutboundOperationKey::Send => {}
-        OutboundOperationKey::Edit { message_id } => {
-            let id = message_id.get().to_string();
-            return client.edit_message(channel, &id, content).await;
-        }
-        OutboundOperationKey::Delete { message_id } => {
-            let id = message_id.get().to_string();
-            return client.delete_message(channel, &id).await;
-        }
-        OutboundOperationKey::React {
-            message_id,
-            emoji,
-            add,
-        } => {
-            let id = message_id.get().to_string();
-            return client.react(channel, &id, emoji, add).await;
-        }
+    if let OutboundOperationKey::Edit { message_id } = message.operation {
+        return client
+            .edit_message(channel, &message_id.get().to_string(), content)
+            .await;
     }
     match (message.reference, message.create_nonce.as_deref()) {
         (Some(reference), Some(nonce)) => {

@@ -82,7 +82,7 @@ impl DiscordOutboundMessage {
         }
     }
 
-    pub fn with_operation(mut self, operation: OutboundOperation) -> Self {
+    pub fn with_operation(mut self, operation: OutboundOperationKey) -> Self {
         self.operation = operation;
         self
     }
