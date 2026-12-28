@@ -31,7 +31,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   const cancels: unknown[] = [], closed: string[] = [], classified: string[] = [], played: string[] = []
   const state = {
     allowed: true, phrases: true, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
-    decision: {} as Record<string, unknown>, failedSend: '', pending: false, approvals: 0, daily: false, watcherWait: Promise.resolve(),
+    decision: {} as Record<string, unknown>, probabilities: {}, failedSend: '', pending: false, approvals: 0, daily: false, watcherWait: Promise.resolve(),
     reply: '테스트 대답.', replyWait: Promise.resolve(), exhaustAfter: '', voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; tasks: Task[]; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', classificationWait: Promise.resolve(), asrMs: 0, classifyMs: 0, scenes: [] as { recent: { role: string; text: string }[] }[], classificationSignals: [] as (AbortSignal | null | undefined)[], askedAt: [] as number[], results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
   let key = '', playing: number | undefined
@@ -42,7 +42,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
       classified.push(body.state.utterance)
       state.scenes.push(body.state)
       state.classificationSignals.push(init.signal)
-      const result = { answer: state.answer, confidence: state.confidence }
+      const result = { answer: state.answer, confidence: state.confidence, probabilities: state.probabilities }
       await state.classificationWait
       if (state.classifyMs) await new Promise<void>(resolve => setTimeout(resolve, state.classifyMs))
       if (state.decisionFailure) throw new Error()
@@ -61,6 +61,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
         assert.match(header!, /^[a-f0-9]{64}$/)
         key = header!
         state.approvals++
+        await state.posting
         state.decision = { ...body, multiple: false, ok: true, created: true, request_id: randomUUID(), target_channel_id: body.target.channel_id,
           logical_channel_id: parent, publication: state.pending ? 'posting' : 'disabled', lifecycle: 'open',
           forum_thread_id: snow(5), selected_option: null, closed_at: null }
@@ -839,6 +840,19 @@ test('corrections and short answers reach the conversation after uncertain or fa
   assert.deepEqual([f.posts, f.cancels, f.state.approvals], [[], [], 0])
 })
 
+test('split evidence for a cough stays silent while a short answer and a correction reach the conversation', async t => {
+  const f = await room(t)
+  Object.assign(f.state, { answer: 'backchannel', confidence: 0.4543,
+    probabilities: { backchannel: 0.4543, not_for_me: 0.3789, side_talk: 0.0212 } })
+  await f.say('훌륭.')
+  Object.assign(f.state, { answer: 'chat', reply: '내일 출발할까?' })
+  await f.say('여행 계획을 세우자.')
+  f.state.answer = 'backchannel'
+  await f.say('네.')
+  await f.say('아니, 모레로 바꿔 줘.')
+  assert.deepEqual(f.state.asked, ['여행 계획을 세우자.', '네.', '아니, 모레로 바꿔 줘.'])
+})
+
 test('uncertain side talk stays silent without losing corrections and follow-ups', async t => {
   const f = await room(t)
   const lines = readFileSync(new URL('./talk.tsv', import.meta.url), 'utf8').split('\n').map(row => row.split('\t'))
@@ -966,6 +980,22 @@ test('voice_speculative_classification_cannot_dispatch_after_continuation_or_los
   const answered = f.state.asked.length
   await step(700)
   assert.deepEqual([f.posts, f.cancels, f.state.approvals, f.state.asked.length], [[], [], 0, answered])
+
+  const work = Promise.withResolvers<void>(), posting = Promise.withResolvers<void>(), retry = Promise.withResolvers<void>()
+  Object.assign(f.state, { allowed: true, pending: true, classificationWait: work.promise, posting: posting.promise })
+  await f.say('초안을 삭제해 줘.')
+  Object.assign(f.state, { answer: 'chat', classificationWait: Promise.resolve() })
+  await f.begin('어떤 초안이었지?')
+  await step(300)
+  work.resolve()
+  await setImmediate()
+  f.state.classificationWait = retry.promise
+  await step(700)
+  posting.resolve()
+  await setImmediate()
+  retry.resolve()
+  await setImmediate()
+  assert.deepEqual([f.state.approvals, f.state.asked.at(-1), f.commands()], [1, '어떤 초안이었지?', []])
 })
 
 test('voice_reply_survives_a_murmur_a_cough_and_side_talk_and_resumes_where_it_paused', async t => {
