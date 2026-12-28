@@ -225,6 +225,178 @@ async fn a_start_held_behind_a_waiting_writer_is_kept_unsent_at_the_cap() {
     assert_eq!(retained["disposition"], "known_not_sent", "{capped}");
 }
 
+#[tokio::test]
+async fn retained_host_refusal_clears_only_its_queued_generation() {
+    use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use crate::services::discord::queue_io::input_owner::admission::Admission;
+    use crate::services::discord::turn_view_reconciler as view;
+    use crate::services::turn_host::HostedRefusal;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use poise::serenity_prelude::{HttpBuilder, MessageId};
+
+    struct WakeGuard(ChannelId);
+    impl Drop for WakeGuard {
+        fn drop(&mut self) {
+            let _ = set_owner_wake_for_tests(self.0, None);
+        }
+    }
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    for (offset, newer) in [false, true].into_iter().enumerate() {
+        let channel = ChannelId::new(100_000_009_785_101 + offset as u64 * 10);
+        let original_id = channel.get() + 1;
+        let waiting_id = channel.get() + 2;
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let http = Arc::new(
+            HttpBuilder::new("fixture-token")
+                .proxy("http://127.0.0.1:0")
+                .ratelimiter_disabled(true)
+                .build(),
+        );
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(http.clone());
+        let mailbox = shared.mailbox(channel);
+        let path = crate::services::discord::runtime_store::discord_pending_queue_root()
+            .unwrap()
+            .join(format!("claude/retained-marker/{channel}.json"));
+        mailbox
+            .v2_adopt(path, format!("retained-marker-{offset}"))
+            .await
+            .unwrap();
+        for (message_id, text) in [(original_id, PROMPT), (waiting_id, "another original")] {
+            let item: PendingQueueItem = serde_json::from_value(json!({
+                "author_id": 7, "channel_id": channel.get(), "message_id": message_id,
+                "queued_generation": 1, "source_message_ids": [message_id],
+                "merge_consecutive": false, "text": text
+            }))
+            .unwrap();
+            assert!(matches!(
+                admit(&mailbox, &item, AdmissionTicket::new()).await,
+                Admission::Accepted(_)
+            ));
+        }
+        let front = mailbox
+            .v2_request(|slot| {
+                let owner = slot.as_mut().unwrap();
+                let front = owner.front().unwrap();
+                assert!(owner.grant_front(&front)?);
+                Ok(front)
+            })
+            .await
+            .unwrap();
+        assert_eq!(front.1.message_id, original_id);
+        let claim = claim_turn(&mailbox, original_id, &front)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(claim.followers().is_empty());
+
+        for (message, generation) in [(original_id, 1), (waiting_id, 1)]
+            .into_iter()
+            .chain(newer.then_some((original_id, 2)))
+        {
+            assert!(
+                view::note_intake_queue_marker_added(
+                    &shared,
+                    &http,
+                    channel,
+                    MessageId::new(message),
+                    generation,
+                    '📬',
+                    "test_retained_marker"
+                )
+                .await
+            );
+        }
+        let persisted = |message| {
+            crate::services::discord::runtime_store::discord_turn_view_reconciler_root()
+                .unwrap()
+                .join("intake_user_message")
+                .join(format!("{}-{message}.json", channel.get()))
+        };
+        let saved_generation = |message| {
+            let value: Value =
+                serde_json::from_slice(&fs::read(persisted(message)).unwrap()).unwrap();
+            value["owner_generation"].as_u64().unwrap()
+        };
+        assert_eq!(saved_generation(original_id), if newer { 2 } else { 1 });
+        assert_eq!(saved_generation(waiting_id), 1);
+        let before = shared.turn_view_reconciler.ops().len();
+        let woke = Arc::new(tokio::sync::Notify::new());
+        let wake = woke.clone();
+        assert!(
+            set_owner_wake_for_tests(channel, Some(Arc::new(move || wake.notify_one()))).is_none()
+        );
+        let _wake = WakeGuard(channel);
+        let refusal = HostedRefusal::EndpointNotLocal {
+            node: "fixture".into(),
+        };
+        let kind = super::super::start_failure::confirmed(&refusal).unwrap();
+        let failure = super::super::start_failure::Failure::claimed(&mailbox, &claim);
+        assert_eq!(
+            failure
+                .commit(
+                    kind,
+                    refusal.to_string(),
+                    Some(shared.clone()),
+                    channel,
+                    None
+                )
+                .await
+                .unwrap(),
+            Some(true)
+        );
+        await_within(woke.notified(), WAIT_CAP).await;
+        let state = mailbox
+            .v2_request(|slot| slot.as_ref().unwrap().json())
+            .await
+            .unwrap();
+        assert_eq!(
+            state["retained_inputs"].as_array().unwrap().len(),
+            1,
+            "{state}"
+        );
+        assert_eq!(
+            state["retained_inputs"][0]["input"]["original"]["message_id"],
+            original_id
+        );
+        assert_eq!(
+            state["retained_inputs"][0]["input"]["original"]["queued_generation"],
+            1
+        );
+        assert_eq!(state["items"].as_array().unwrap().len(), 1, "{state}");
+        assert_eq!(state["items"][0]["message_id"], waiting_id);
+        let ops = shared.turn_view_reconciler.ops();
+        let present = |message| {
+            ops.iter()
+                .filter(|op| {
+                    op.target.channel_id == channel
+                        && op.target.message_id.get() == message
+                        && op.emoji == '📬'
+                })
+                .fold(false, |_, op| op.add)
+        };
+        assert!(present(waiting_id));
+        assert_eq!(
+            present(original_id),
+            newer,
+            "only the retained source generation is cleared"
+        );
+        let removed: Vec<_> = ops[before..]
+            .iter()
+            .filter(|op| op.target.channel_id == channel && !op.add && op.emoji == '📬')
+            .map(|op| op.target.message_id.get())
+            .collect();
+        assert_eq!(removed, if newer { vec![] } else { vec![original_id] });
+        assert_eq!(persisted(original_id).exists(), newer);
+        if newer {
+            assert_eq!(saved_generation(original_id), 2);
+        }
+        assert_eq!(saved_generation(waiting_id), 1);
+    }
+}
+
 #[path = "owner_input_idle_tests.rs"]
 pub(super) mod idle;
 
