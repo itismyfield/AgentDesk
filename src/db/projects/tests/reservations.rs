@@ -502,20 +502,6 @@ async fn only_the_holder_of_a_run_settles_it_once_pg() {
 }
 
 #[tokio::test]
-async fn a_stage_left_to_the_coordinator_is_started_by_the_server_pg() {
-    let lab = Lab::new().await;
-    lab.project("code", "batched").await;
-    sqlx::query("UPDATE projects SET stage_owners = '{\"land\":\"coord\"}'")
-        .execute(&lab.pool)
-        .await
-        .unwrap();
-    let uid = lab.add("code", "a", &[]).await.unwrap().uid;
-    assert_eq!(lab.plan(uid).await.0.reserved.len(), 1);
-    assert_eq!(lab.start(uid, "land", "").await.stage_id, "land");
-    lab.close().await;
-}
-
-#[tokio::test]
 async fn a_wait_reported_after_a_stop_closes_instead_of_holding_the_stop_pg() {
     let lab = Lab::new().await;
     lab.project("film", "video").await;

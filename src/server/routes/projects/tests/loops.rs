@@ -1347,6 +1347,16 @@ async fn items_landed_together_send_back_only_the_one_that_fails_pg() {
     world.close(server).await;
 }
 
+fn deployed(body: &mut Value, outputs: Value) {
+    body["pipeline"]["roles"]["verifier"] = json!([{"agent": "lab-agent", "provider": "codex"}]);
+    body["pipeline"]["stages"] = json!([
+        {"id": "make", "name": "Make", "run": {"agent": "writer", "brief": "draft"}, "outputs": {"doc": "data"}},
+        {"id": "merge", "name": "Merge", "needs": ["make"], "run": {"tool": "land"}, "outputs": {"main_commit": "commit"}},
+        {"id": "deploy", "name": "Deploy", "needs": ["merge"], "run": {"tool": "deploy_receipt"}, "outputs": outputs},
+        {"id": "verify", "name": "Verify", "judges": "deploy", "needs": ["merge"], "run": {"agent": "verifier", "brief": "check deployment"}, "criteria": "acceptance"}
+    ]);
+}
+
 #[tokio::test]
 async fn deployment_receipt_starts_the_verifier_without_a_coordinator_pg() {
     let mut world = World::with(|source| {
@@ -1367,15 +1377,11 @@ async fn deployment_receipt_starts_the_verifier_without_a_coordinator_pg() {
     let found = |pass: bool| json!({"status": "ok", "criteria": [{"id": "done", "pass": pass, "reason": "배포 기록"}]});
     world.channels(json!({"codex": "4343"})).await;
     world.flag("deploy_receipt-release.hold");
-    world.shaped("release", thread(), |body| {
-        body["pipeline"]["roles"]["verifier"] = json!([verifier]);
-        body["pipeline"]["stages"] = json!([
-            {"id": "make", "name": "Make", "run": {"agent": "writer", "brief": "draft"}, "outputs": {"doc": "data"}},
-            {"id": "merge", "name": "Merge", "needs": ["make"], "run": {"tool": "land"}, "outputs": {"main_commit": "commit"}},
-            {"id": "deploy", "name": "Deploy", "needs": ["merge"], "run": {"tool": "deploy_receipt"}, "outputs": {"rollout": "data"}},
-            {"id": "verify", "name": "Verify", "judges": "deploy", "needs": ["merge"], "run": {"agent": "verifier", "brief": "check deployment"}, "criteria": "acceptance"}
-        ]);
-    }).await;
+    world
+        .shaped("release", thread(), |body| {
+            deployed(body, json!({"rollout": "data"}));
+        })
+        .await;
     let sample = json!({
         "item": {"title": "undeployed", "acceptance": [{"id": "done", "text": "deployed"}]},
         "reports": {
@@ -1426,6 +1432,65 @@ async fn deployment_receipt_starts_the_verifier_without_a_coordinator_pg() {
         ]
     );
     assert!(world.quiet());
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_deployed_commit_is_verified_once_without_an_evaluation_or_a_coordinator_pg() {
+    let mut world = World::with(|source| {
+        source["workspaces"]["lab"]["tools"]["deploy_receipt"] = json!({"argv": ["worker.py"]});
+        source["projects"]["judge_eval"] = json!({"min_samples": 5});
+    })
+    .await;
+    world.channels(json!({"codex": "4343"})).await;
+    let commit = "a".repeat(40);
+    let merged = json!({"status": "ok", "outputs": {"main_commit": commit}});
+    let server = world.serve(SOON);
+    for (id, kinds) in [
+        (
+            "release",
+            json!({"rollout": "data", "deployed_commit": "commit"}),
+        ),
+        ("plain", json!({"rollout": "data"})),
+    ] {
+        let mut receipt = json!({"status": "ok", "outputs": {"rollout": {"deployed": true}}});
+        if id == "release" {
+            receipt["outputs"]["deployed_commit"] = json!(commit);
+        }
+        let deploy = format!("deploy_receipt-{id}");
+        world.answers(&format!("land-{id}"), &merged);
+        world.answers(&deploy, &receipt);
+        world.flag(&format!("{deploy}.hold"));
+        world
+            .shaped(id, thread(), |body| deployed(body, kinds))
+            .await;
+        sqlx::query("UPDATE projects SET stage_owners = '{\"verify\":\"coord\"}'")
+            .execute(&world.site.pool)
+            .await
+            .unwrap();
+        world.add(id, id, id).await;
+        let make = world.turn().await;
+        world.write(&make).await;
+        world.called(&deploy, 1).await;
+        assert!(world.quiet());
+        world.lift(&format!("{deploy}.hold"));
+        if id == "plain" {
+            world.waits(id, id, "judge_not_evaluated").await;
+        } else {
+            let verify = world.turn().await;
+            let input = &world.work(&verify).await["inputs"];
+            assert_eq!(input["merge"]["main_commit"]["hash"], commit);
+            assert_eq!(input["deploy"]["deployed_commit"]["hash"], commit);
+            let mark = json!({"id": "done", "pass": true, "reason": "배포 기록"});
+            world
+                .report(&verify, json!({"status": "ok", "criteria": [mark]}))
+                .await;
+            let steps = world.steps(id, id).await;
+            let once = steps.iter().filter(|step| step.starts_with("verify"));
+            assert_eq!(once.collect::<Vec<_>>(), ["verify passed"]);
+        }
+        assert!(world.quiet());
+    }
     world.close(server).await;
 }
 

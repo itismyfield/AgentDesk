@@ -51,7 +51,7 @@ async fn attempt(world: &World, id: &str, doc: &str, marks: Value) -> Value {
     for (stage, mut report) in [("make", json!({"outputs":{"doc":doc}})), ("check", marks)] {
         report["status"] = json!("ok");
         let run = world.site.start(&path, stage).await.unwrap();
-        last = world.site.settle(&run, report).await;
+        last = world.site.settle(&run["id"], report).await;
     }
     last["run"]["id"].take()
 }
@@ -135,16 +135,9 @@ async fn self_rule_counts_distinct_criterion_attempts_pg() {
             json!({"id":id,"title":"설계","priority":"1","acceptance":[{"id":"done","text":text}]});
         world.site.done("POST", "/projects/code/items", item).await;
         let run = attempt(&world, id, id, marks(false)).await;
-        let path = format!("/project-runs/{}/result", run.as_str().unwrap());
         let mut report = marks(false);
         report["status"] = json!("ok");
-        assert_eq!(
-            world
-                .site
-                .done("POST", &path, json!({"report":report}))
-                .await["accepted"],
-            false
-        );
+        assert_eq!(world.site.settle(&run, report).await["accepted"], false);
         tick(&world).await;
         if id != "three" {
             assert!(world.rules.try_recv().is_err());

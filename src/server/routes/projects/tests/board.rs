@@ -141,7 +141,7 @@ impl Site {
         let run = self
             .start(&format!("/projects/code/items/{id}"), stage)
             .await;
-        self.settle(&run.unwrap(), report).await;
+        self.settle(&run.unwrap()["id"], report).await;
     }
 
     async fn listen(&self) -> PgListener {
@@ -373,7 +373,7 @@ async fn a_claimed_design_keeps_its_result_after_a_level_change_pg() {
         .await
         .unwrap();
     let report = json!({"status":"ok","outputs":{"doc":1}});
-    let sent = site.settle(&run, report).await;
+    let sent = site.settle(&run["id"], report).await;
     assert_eq!(sent["accepted"], true);
     assert_eq!(sent["run"]["outcome"], "passed");
     site.close().await;
@@ -457,7 +457,7 @@ async fn repository_file_scopes_exclude_only_overlapping_reservations_pg() {
     let different = "/projects/code/items/different";
     assert!(site.start(different, "make").await.is_some());
     let report = json!({"status":"ok","outputs":{"doc":1}});
-    site.settle(&first.unwrap(), report).await;
+    site.settle(&first.unwrap()["id"], report).await;
     assert!(site.start(waiting, "make").await.is_some());
     site.close().await;
 }

@@ -177,8 +177,8 @@ impl Site {
         .unwrap()
     }
 
-    async fn settle(&self, run: &Value, report: Value) -> Value {
-        let path = format!("/project-runs/{}/result", run["id"].as_str().unwrap());
+    async fn settle(&self, id: &Value, report: Value) -> Value {
+        let path = format!("/project-runs/{}/result", id.as_str().unwrap());
         self.done("POST", &path, json!({"token": "held", "report": report}))
             .await
     }
@@ -960,7 +960,7 @@ async fn only_old_files_that_nothing_points_at_are_removed_pg() {
     let changed = json!({"expected_revision": revision, "input": {"picture": kept[1].0}});
     site.done("PATCH", "/projects/doc/items/fix", changed).await;
     let report = json!({"status": "ok", "outputs": {"pr": kept[0].0}});
-    site.settle(&run, report).await;
+    site.settle(&run["id"], report).await;
     let logs = root.join("project-runs");
     std::fs::create_dir_all(&logs).unwrap();
     let logs = ["old.log", "new.log"].map(|name| logs.join(name));

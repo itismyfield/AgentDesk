@@ -451,6 +451,7 @@ fn verify_landing(by: &WorkspaceConfig, open: &Open, run: &Run) -> Result<(), &'
         .filter(|proof| {
             proof.item_uid == run.item_uid
                 && proof.pipeline_revision_id == run.pipeline_revision_id
+                && proof.node_id.is_some()
                 && matches!(&proof.executor, Executor::Tool(call) if call.tool == rules.verifier)
                 && target(&proof.stage_id) == Some(stage)
                 && refs

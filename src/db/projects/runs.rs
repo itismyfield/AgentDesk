@@ -921,7 +921,7 @@ async fn ci_evidence(
          CROSS JOIN LATERAL jsonb_array_elements_text(CASE jsonb_typeof(f->'tests')
              WHEN 'array' THEN f->'tests' ELSE '[]'::jsonb END) t(test)
          WHERE LOWER(i.repo) = LOWER($1) AND i.uid <> $2 AND i.eval IS NULL
-           AND r.outcome = 'failed' AND r.executor->>'tool' = 'ci_status'
+           AND r.node_id IS NOT NULL AND r.outcome = 'failed' AND r.executor->>'tool' = 'ci_status'
            AND r.executor->>'type' = 'tool' AND r.verdict->'report'->>'status' = 'ok'
            AND jsonb_typeof(r.verdict->'report'->'measures'->'required_failed') = 'number'
            AND r.verdict->'report'->'measures'->'required_failed' > '0'::jsonb
