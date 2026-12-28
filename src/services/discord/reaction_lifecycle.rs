@@ -46,23 +46,6 @@ pub(in crate::services::discord) struct ReactionStatus {
     thread_archived: bool,
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) fn test_parent_retry_failure_status(
-    initial_status: Option<u16>,
-    final_status: Option<u16>,
-) -> ReactionStatus {
-    let error = |http| ReactionLifecycleError {
-        message: String::new(),
-        status: ReactionStatus {
-            http,
-            ..Default::default()
-        },
-    };
-    error(initial_status)
-        .with_parent_retry_error(ChannelId::new(1), error(final_status))
-        .status()
-}
-
 #[derive(Clone, Debug)]
 pub(in crate::services::discord) struct ReactionLifecycleError {
     message: String,
@@ -289,8 +272,23 @@ pub(in crate::services::discord) async fn try_add_reaction_raw_detailed(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use super::{ReactionLifecycleError, ReactionStatus};
     use crate::domain::ids::{ChannelId, MessageId};
+
+    pub(in crate::services::discord) fn parent_transport_failure() -> super::DeliveryResult {
+        let denied = ReactionLifecycleError {
+            message: "Missing Permissions".into(),
+            status: ReactionStatus {
+                http: Some(403),
+                thread_archived: false,
+            },
+        };
+        let offline =
+            ReactionLifecycleError::from_serenity(super::serenity::Error::Other("offline"));
+        let error = denied.with_parent_retry_error(ChannelId::new(1), offline);
+        super::reaction_failure(error.status(), error.to_string())
+    }
 
     #[tokio::test]
     async fn intake_start_retries_the_verified_discord_thread_parent() {
