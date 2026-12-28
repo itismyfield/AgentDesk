@@ -278,16 +278,26 @@ echo restart >>"{self.root}/restarted"
 
     def test_peer_keeps_its_own_herdr_core_when_the_leader_has_none(self):
         own = yaml.safe_load(self.original)["session_hosts"]["herdr_core"]
-        for value in ({}, None, {"herdr_core": {}}, {"herdr_core": {"endpoints": {}}}, "absent"):
-            with self.subTest(value=value):
-                self.peer.write_text(self.original)
-                self.leader_config(lambda config: config.pop("session_hosts", None) if value == "absent"
-                                   else config.update(session_hosts=value))
-                config, log = self.synced()
-                self.assertEqual(config["session_hosts"], {"herdr_core": own})
-                self.assertIn("shared differences remaining: 0", log)
-                self.assertIn("session_hosts.herdr_core.endpoints.mini-local", log)
-                self.assertIn("already in sync", self.synced()[1])
+        for core in ("herdr_core", "next_core"):
+            local = self.original.replace("  herdr_core:", f"  {core}:")
+            for value in ({}, None, {core: {}}, {core: {"endpoints": {}}}, "absent"):
+                with self.subTest(core=core, value=value):
+                    self.peer.write_text(local)
+                    self.leader_config(lambda config: config.pop("session_hosts", None) if value == "absent"
+                                       else config.update(session_hosts=value))
+                    config, log = self.synced()
+                    self.assertEqual(config["session_hosts"], {core: own})
+                    self.assertIn("shared differences remaining: 0", log)
+                    self.assertIn(f"session_hosts.{core}.endpoints.mini-local", log)
+                    self.assertIn("already in sync", self.synced()[1])
+            canonical = {core: {"default_endpoint": "mini-local", "endpoints": {
+                "mini-local": {"execution_node": "other", "socket_path": "/canonical/core.sock"}}}}
+            for nonlocal_peer in (local.replace("execution_node: mini", "execution_node: other"),
+                                  local.replace("instance_id: mini", 'instance_id: ""')):
+                with self.subTest(core=core, nonlocal_owner=True):
+                    self.peer.write_text(nonlocal_peer)
+                    self.leader_config(lambda config: config.update(session_hosts=canonical))
+                    self.assertEqual(self.synced()[0]["session_hosts"], canonical)
 
     def test_peer_without_bots_takes_the_rest_of_discord(self):
         bots = self.original[self.original.index("  bots:\n"):self.original.index("agents:\n")]
