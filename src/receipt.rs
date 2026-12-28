@@ -141,7 +141,6 @@ struct FileStamp {
     len: u64,
 }
 
-#[derive(Clone)]
 struct CachedClaudeRecord {
     timestamp: DateTime<Utc>,
     model: Arc<str>,
@@ -154,30 +153,38 @@ struct CachedClaudeRecord {
     has_session_id: bool,
 }
 
-#[derive(Clone)]
 struct CachedClaudeFile {
     session_id: Option<String>,
     cwds: Vec<String>,
     records: Vec<CachedClaudeRecord>,
 }
 
-#[derive(Clone)]
 struct CachedCodexTurn {
     model: Arc<str>,
     snapshots: Vec<(DateTime<Utc>, CodexTokenUsage)>,
 }
 
-#[derive(Clone)]
 struct CachedCodexFile {
     session_id: Option<String>,
     cwds: Vec<String>,
     turns: Vec<CachedCodexTurn>,
 }
 
+struct CachedAntigravityStep {
+    timestamp: DateTime<Utc>,
+    model: Arc<str>,
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_tokens: u64,
+}
+
 enum CachedParsedFile {
     Claude(CachedClaudeFile),
     Codex(CachedCodexFile),
-    Antigravity(Vec<UsageRecord>),
+    Antigravity {
+        session_id: Option<String>,
+        steps: Box<[CachedAntigravityStep]>,
+    },
 }
 
 struct CachedUsageFile {
@@ -229,7 +236,6 @@ pub fn cached_file_count_under(root: &Path) -> usize {
     cache.keys().filter(|path| path.starts_with(root)).count()
 }
 
-#[derive(Clone)]
 struct UsageRecord {
     timestamp: DateTime<Utc>,
     model: String,
@@ -494,16 +500,20 @@ fn record_total_tokens(record: &UsageRecord) -> u64 {
         + record.cache_creation_tokens
 }
 
-fn record_costs(record: &UsageRecord) -> Option<(f64, f64)> {
-    let pricing = pricing_for(&record.model)?;
-    let acc = ModelAccum {
+fn model_runs(records: &[UsageRecord]) -> impl Iterator<Item = (&[UsageRecord], Option<Pricing>)> {
+    records
+        .chunk_by(|a, b| a.model == b.model)
+        .map(|rows| (rows, pricing_for(&rows[0].model)))
+}
+
+fn record_usage(record: &UsageRecord) -> ModelAccum {
+    ModelAccum {
         input_tokens: record.input_tokens,
         output_tokens: record.output_tokens,
         cache_read_tokens: record.cache_read_tokens,
         cache_creation_tokens: record.cache_creation_tokens,
         cache_creation_1h_tokens: record.cache_creation_1h_tokens,
-    };
-    Some((actual_cost(&acc, &pricing), no_cache_cost(&acc, &pricing)))
+    }
 }
 
 fn codex_usage_delta(
@@ -1045,14 +1055,15 @@ fn find_antigravity_transcripts(gemini_root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn parse_antigravity_file(path: &Path) -> Vec<UsageRecord> {
+fn parse_antigravity_file(path: &Path) -> CachedParsedFile {
     let session_id = path
         .ancestors()
         .nth(3)
         .and_then(Path::file_name)
         .map(|id| id.to_string_lossy().into_owned());
-    let mut model = "antigravity".to_string();
-    let mut records = Vec::new();
+    let mut models = HashSet::new();
+    let mut model = intern_model(&mut models, "antigravity");
+    let mut steps = Vec::new();
     for_each_line(path, |line| {
         let Ok(step) = serde_json::from_str::<AntigravityStep<'_>>(line) else {
             return;
@@ -1060,23 +1071,23 @@ fn parse_antigravity_file(path: &Path) -> Vec<UsageRecord> {
         let Some(timestamp) = parse_ts(&step.created_at) else {
             return;
         };
-        if let Some(named) = step.model {
-            model = named.into_owned();
+        if let Some(named) = step.model
+            && named != model.as_ref()
+        {
+            model = intern_model(&mut models, &named);
         }
-        records.push(UsageRecord {
+        steps.push(CachedAntigravityStep {
             timestamp,
-            model: model.clone(),
+            model: Arc::clone(&model),
             input_tokens: step.input_tokens,
             output_tokens: step.output_tokens,
             cache_read_tokens: step.cache_read_tokens,
-            cache_creation_tokens: 0,
-            cache_creation_1h_tokens: 0,
-            provider: "Antigravity".into(),
-            agent: "antigravity".into(),
-            session_id: session_id.clone(),
         });
     });
-    records
+    CachedParsedFile::Antigravity {
+        session_id,
+        steps: steps.into_boxed_slice(),
+    }
 }
 
 fn scan_usage_records(home: &Path, start: DateTime<Utc>, end: DateTime<Utc>) -> Vec<UsageRecord> {
@@ -1121,11 +1132,7 @@ fn scan_usage_records(home: &Path, start: DateTime<Utc>, end: DateTime<Utc>) -> 
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         cache.retain(|path, _| {
-            if roots.iter().any(|root| path.starts_with(root)) {
-                active_files.contains(path)
-            } else {
-                true
-            }
+            !roots.iter().any(|root| path.starts_with(root)) || active_files.contains(path)
         });
         for (path, kind, stamp) in candidates {
             let hit = stamp.and_then(|s| {
@@ -1142,41 +1149,28 @@ fn scan_usage_records(home: &Path, start: DateTime<Utc>, end: DateTime<Utc>) -> 
         }
     }
 
-    if !misses.is_empty() {
-        let mut newly_parsed: Vec<(PathBuf, Option<FileStamp>, Arc<CachedParsedFile>)> =
-            Vec::with_capacity(misses.len());
-        for (path, kind, stamp) in misses {
-            let parsed = match kind {
-                SessionFile::Projects => {
-                    Arc::new(CachedParsedFile::Claude(parse_claude_file(&path)))
-                }
-                SessionFile::Rollouts => Arc::new(CachedParsedFile::Codex(parse_codex_file(&path))),
-                SessionFile::Conversations => {
-                    Arc::new(CachedParsedFile::Antigravity(parse_antigravity_file(&path)))
-                }
+    let mut updates = Vec::with_capacity(misses.len());
+    for (path, kind, stamp) in misses {
+        let parsed = Arc::new(match kind {
+            SessionFile::Projects => CachedParsedFile::Claude(parse_claude_file(&path)),
+            SessionFile::Rollouts => CachedParsedFile::Codex(parse_codex_file(&path)),
+            SessionFile::Conversations => parse_antigravity_file(&path),
+        });
+        if let Some(stamp) = stamp {
+            let entry = CachedUsageFile {
+                stamp,
+                parsed: Arc::clone(&parsed),
             };
-            newly_parsed.push((path, stamp, parsed));
+            updates.push((path.clone(), entry));
         }
-
-        {
-            let mut cache = USAGE_FILE_CACHE
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            for (path, stamp, parsed) in &newly_parsed {
-                if let Some(stamp) = *stamp {
-                    cache.insert(
-                        path.clone(),
-                        CachedUsageFile {
-                            stamp,
-                            parsed: Arc::clone(parsed),
-                        },
-                    );
-                }
-            }
-        }
-
-        for (path, _, parsed) in newly_parsed {
-            resolved_files.push((path, parsed));
+        resolved_files.push((path, parsed));
+    }
+    if !updates.is_empty() {
+        let mut cache = USAGE_FILE_CACHE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for (path, entry) in updates {
+            cache.insert(path, entry);
         }
     }
 
@@ -1204,11 +1198,22 @@ fn scan_usage_records(home: &Path, start: DateTime<Utc>, end: DateTime<Utc>) -> 
                 &mut cwd_cache,
                 &mut all,
             ),
-            CachedParsedFile::Antigravity(records) => all.extend(
-                records
+            CachedParsedFile::Antigravity { session_id, steps } => all.extend(
+                steps
                     .iter()
-                    .filter(|record| record.timestamp >= start && record.timestamp <= end)
-                    .cloned(),
+                    .filter(|step| step.timestamp >= start && step.timestamp <= end)
+                    .map(|step| UsageRecord {
+                        timestamp: step.timestamp,
+                        model: step.model.to_string(),
+                        input_tokens: step.input_tokens,
+                        output_tokens: step.output_tokens,
+                        cache_read_tokens: step.cache_read_tokens,
+                        cache_creation_tokens: 0,
+                        cache_creation_1h_tokens: 0,
+                        provider: "Antigravity".into(),
+                        agent: "antigravity".into(),
+                        session_id: session_id.clone(),
+                    }),
             ),
         }
     }
@@ -1223,14 +1228,12 @@ fn build_receipt_data(
     period_label: &str,
 ) -> ReceiptData {
     let mut sessions = HashSet::new();
-    let mut map: HashMap<(String, String), ModelAccum> = HashMap::new();
+    let mut map: HashMap<(&str, &str), ModelAccum> = HashMap::new();
     for r in records {
         if let Some(session_id) = r.session_id.as_ref().filter(|value| !value.is_empty()) {
             sessions.insert(session_id);
         }
-        let acc = map
-            .entry((r.provider.clone(), r.model.clone()))
-            .or_default();
+        let acc = map.entry((&r.provider, &r.model)).or_default();
         acc.input_tokens += r.input_tokens;
         acc.output_tokens += r.output_tokens;
         acc.cache_read_tokens += r.cache_read_tokens;
@@ -1241,7 +1244,7 @@ fn build_receipt_data(
     let mut entries: Vec<_> = map
         .into_iter()
         .map(|(key, acc)| {
-            let pricing = pricing_for(&key.1);
+            let pricing = pricing_for(key.1);
             let cost = pricing.as_ref().map(|p| actual_cost(&acc, p));
             let sub = pricing.as_ref().map(|p| no_cache_cost(&acc, p));
             (key, acc, cost, sub)
@@ -1257,12 +1260,12 @@ fn build_receipt_data(
     let mut grand_sub = 0.0f64;
     let mut grand_total = 0.0f64;
 
-    for ((provider, model), acc, cost, sub) in &entries {
+    for ((provider, model), acc, cost, sub) in entries {
         grand_sub += sub.unwrap_or(0.0);
         grand_total += cost.unwrap_or(0.0);
         models.push(ModelLineItem {
             display_name: shorten_model(model),
-            model: model.clone(),
+            model: model.to_owned(),
             input_tokens: acc.input_tokens,
             output_tokens: acc.output_tokens,
             cache_read_tokens: acc.cache_read_tokens,
@@ -1271,23 +1274,26 @@ fn build_receipt_data(
                 + acc.output_tokens
                 + acc.cache_read_tokens
                 + acc.cache_creation_tokens,
-            cost: *cost,
-            cost_without_cache: *sub,
-            provider: provider.clone(),
+            cost,
+            cost_without_cache: sub,
+            provider: provider.to_owned(),
         });
     }
 
-    let mut agent_stats: HashMap<String, AgentAccum> = HashMap::new();
-    for r in records {
-        let stats = agent_stats.entry(r.agent.clone()).or_default();
-        stats.tokens += record_total_tokens(r);
-        if let Some((cost, sub)) = record_costs(r) {
-            *stats.cost.get_or_insert(0.0) += cost;
-            *stats.cost_without_cache.get_or_insert(0.0) += sub;
+    let mut agent_stats: HashMap<&str, AgentAccum> = HashMap::new();
+    for (rows, pricing) in model_runs(records) {
+        for r in rows {
+            let stats = agent_stats.entry(&r.agent).or_default();
+            stats.tokens += record_total_tokens(r);
+            if let Some(price) = &pricing {
+                let usage = record_usage(r);
+                *stats.cost.get_or_insert(0.0) += actual_cost(&usage, price);
+                *stats.cost_without_cache.get_or_insert(0.0) += no_cache_cost(&usage, price);
+            }
+            stats.input_tokens += r.input_tokens;
+            stats.cache_read_tokens += r.cache_read_tokens;
+            stats.cache_creation_tokens += r.cache_creation_tokens;
         }
-        stats.input_tokens += r.input_tokens;
-        stats.cache_read_tokens += r.cache_read_tokens;
-        stats.cache_creation_tokens += r.cache_creation_tokens;
     }
     let total_tokens: u64 = models.iter().map(|m| m.total_tokens).sum();
     let percentage = |tokens: u64| {
@@ -1301,7 +1307,7 @@ fn build_receipt_data(
         .into_iter()
         .map(|(agent, stats)| AgentShare {
             percentage: percentage(stats.tokens),
-            agent,
+            agent: agent.to_owned(),
             tokens: stats.tokens,
             cost: stats.cost,
             cost_without_cache: stats.cost_without_cache,
@@ -1373,18 +1379,22 @@ fn build_daily_usage(
             cost: 0.0,
         })
         .collect();
-    for record in records {
-        let day = record.timestamp.with_timezone(&Local).date_naive();
-        if day < start || day > end {
-            continue;
+    for (rows, pricing) in model_runs(records) {
+        for record in rows {
+            let day = record.timestamp.with_timezone(&Local).date_naive();
+            if day < start || day > end {
+                continue;
+            }
+            let entry = &mut daily[(day - start).num_days() as usize];
+            entry.input_tokens += record.input_tokens;
+            entry.output_tokens += record.output_tokens;
+            entry.cache_read_tokens += record.cache_read_tokens;
+            entry.cache_creation_tokens += record.cache_creation_tokens;
+            entry.total_tokens += record_total_tokens(record);
+            if let Some(price) = &pricing {
+                entry.cost += actual_cost(&record_usage(record), price);
+            }
         }
-        let entry = &mut daily[(day - start).num_days() as usize];
-        entry.input_tokens += record.input_tokens;
-        entry.output_tokens += record.output_tokens;
-        entry.cache_read_tokens += record.cache_read_tokens;
-        entry.cache_creation_tokens += record.cache_creation_tokens;
-        entry.total_tokens += record_total_tokens(record);
-        entry.cost += record_costs(record).map_or(0.0, |(cost, _)| cost);
     }
     daily
 }
@@ -1513,14 +1523,30 @@ fn build_token_analytics_data(
     period_label: &str,
     period: &str,
 ) -> TokenAnalyticsData {
-    let filtered: Vec<UsageRecord> = records
-        .iter()
-        .filter(|record| record.timestamp >= start && record.timestamp <= end)
-        .cloned()
-        .collect();
-    let receipt = build_receipt_data(&filtered, start, end, period_label);
+    let spec = TokenAnalyticsPeriodSpec {
+        start,
+        period,
+        period_label,
+    };
+    build_period(records, spec, end, build_heatmap(records, end))
+}
+
+fn build_period(
+    records: &[UsageRecord],
+    spec: TokenAnalyticsPeriodSpec<'_>,
+    end: DateTime<Utc>,
+    heatmap: Vec<TokenHeatmapCell>,
+) -> TokenAnalyticsData {
+    let TokenAnalyticsPeriodSpec {
+        start,
+        period,
+        period_label,
+    } = spec;
+    let from = &records[records.partition_point(|r| r.timestamp < start)..];
+    let filtered = &from[..from.partition_point(|r| r.timestamp <= end)];
+    let receipt = build_receipt_data(filtered, start, end, period_label);
     let daily = build_daily_usage(
-        &filtered,
+        filtered,
         start.with_timezone(&Local).date_naive(),
         end.with_timezone(&Local).date_naive(),
     );
@@ -1558,7 +1584,7 @@ fn build_token_analytics_data(
         },
         receipt,
         daily,
-        heatmap: build_heatmap(records, end),
+        heatmap,
     }
 }
 
@@ -1572,11 +1598,10 @@ pub fn collect_token_analytics_batch_from_home(
     };
     let scan_start = heatmap_window_start(end, earliest_start).min(earliest_start);
     let records = scan_usage_records(home, scan_start, end);
+    let heatmap = build_heatmap(&records, end);
     periods
         .iter()
-        .map(|spec| {
-            build_token_analytics_data(&records, spec.start, end, spec.period_label, spec.period)
-        })
+        .map(|&spec| build_period(&records, spec, end, heatmap.clone()))
         .collect()
 }
 
