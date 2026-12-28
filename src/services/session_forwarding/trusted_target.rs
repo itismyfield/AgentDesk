@@ -789,10 +789,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             target
-                .endpoint_for_test("/api/sessions/42/output")
+                .endpoint_for_test("/api/sessions/42/force-kill")
                 .unwrap()
                 .as_str(),
-            "https://worker.example/api/sessions/42/output"
+            "https://worker.example/api/sessions/42/force-kill"
         );
         assert_eq!(
             target
@@ -824,7 +824,7 @@ mod tests {
             &[("worker.example".to_string(), 8791)]
         );
         let request = target
-            .request(Method::GET, "/api/sessions/42/output")
+            .request(Method::GET, "/api/sessions/42/force-kill")
             .unwrap()
             .build()
             .unwrap();

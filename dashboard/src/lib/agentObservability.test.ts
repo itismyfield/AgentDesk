@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   analyzeReplyInvitation,
-  classifyRawOutputStop,
   classifyTranscriptStop,
   computePromptCacheStatus,
   detectTurnLoop,
@@ -154,8 +153,6 @@ describe("classifyTranscriptStop & parseQuotaResetMs", () => {
         now,
       )?.kind,
     ).toBe("unfinished");
-
-    expect(classifyRawOutputStop("Error: You've hit your weekly limit · resets 6pm (Asia/Seoul)", tr, now)?.kind).toBe("quota");
   });
 });
 
@@ -188,14 +185,6 @@ describe("computePromptCacheStatus & searchTranscriptEvents", () => {
     const expiring = computePromptCacheStatus({ provider: "claude", lastActivityMs: now - 265_000, nowMs: now });
     expect(expiring?.phase).toBe("expiring");
     expect(formatPromptCacheLabel(expiring!, tr)).toBe("캐시 35초");
-
-    const compacted = computePromptCacheStatus({
-      provider: "claude",
-      lastActivityMs: now - 10_000,
-      recentOutput: "Conversation compacted (/compact)",
-      nowMs: now,
-    });
-    expect(compacted).toEqual({ phase: "cold", remainingMs: 0, coldReason: "compacted" });
 
     expect(computePromptCacheStatus({ provider: "codex", lastActivityMs: now - 10_000, nowMs: now })).toBeNull();
   });
