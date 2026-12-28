@@ -20,7 +20,10 @@ impl LedgerState {
     pub(crate) fn image_attempted(&self, sha256: &str) -> bool {
         self.excluded
             .keys()
-            .chain(self.latest.keys().map(|(key, _)| UnitKeyRef::from(key)))
+            .chain(
+                self.latest_pieces()
+                    .map(|piece| UnitKeyRef::from(&piece.unit_key)),
+            )
             .any(|key| {
                 if key.kind != UnitKind::ToolImage {
                     return false;

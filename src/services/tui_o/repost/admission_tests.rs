@@ -14,7 +14,7 @@ use crate::services::tui_o::repost::o_piece_attempts::{
 use crate::services::tui_o::repost::o_piece_delivery::{AdmitOutcome, load};
 use crate::services::tui_o::repost::provenance::{ProvenanceEntry, ProvenanceLog};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
-use crate::services::tui_o::store::ledger::{PieceOutcome, PieceRecord};
+use crate::services::tui_o::store::ledger::{PieceDetails, PieceOutcome, PieceRecord};
 
 pub(crate) const CHANNEL: u64 = 6325;
 pub(crate) const BOT: u64 = 900;
@@ -30,15 +30,14 @@ fn unit(native_key: &str, kind: UnitKind) -> UnitKey {
 
 fn record(native_key: &str, payload: &str, outcome: Option<PieceOutcome>) -> PieceRecord {
     PieceRecord {
-        tool_card_members: Vec::new(),
-        notice_origin: None,
-        nonce: None,
-        local_retry: None,
+        details: PieceDetails {
+            payload: payload.into(),
+            ..PieceDetails::default()
+        }
+        .into(),
         outcome_at: None,
-        retry_at: None,
         unit_key: unit(native_key, UnitKind::Body),
         piece_index: 0,
-        payload: payload.into(),
         posted_payload_nonblank: false,
         posted_payload_thinking: false,
         anchor_id: 40,

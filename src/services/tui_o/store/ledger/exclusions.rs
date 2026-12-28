@@ -1,8 +1,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
 use super::exclusion_reason::{ExclusionReason, IMAGE_ATTEMPTED, TOOL_CALL_CARD};
-use super::{LedgerState, NativeExclusions, PieceOutcome};
+use super::{LedgerState, NativeExclusions, PieceOutcome, PieceRecord};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKind};
 use crate::services::tui_o::size_estimate::map_bytes;
 
@@ -27,6 +28,15 @@ impl NativeExclusions {
             &mut self.updates
         };
         entries.insert(key, reason);
+    }
+
+    fn remove(&mut self, key: &str) -> bool {
+        let updated = self.updates.remove(key).is_some();
+        if self.initial.contains_key(key) {
+            Arc::make_mut(&mut self.initial).remove(key);
+            return true;
+        }
+        updated
     }
 
     fn get(&self, key: &str) -> Option<&ExclusionReason> {
@@ -56,21 +66,65 @@ impl NativeExclusions {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Exclusions {
     groups: HashMap<Prefix, NativeExclusions>,
+    card_calls: hashbrown::HashMap<Arc<UnitKey>, bool, RandomState>,
 }
 
 impl Exclusions {
     pub(super) fn estimated_bytes(&self) -> usize {
         map_bytes(self.groups.iter(), |(_, entries)| entries.estimated_bytes())
+            + map_bytes(self.card_calls.iter(), |(key, _)| {
+                size_of::<UnitKey>() + key.native_key.len()
+            })
     }
 
-    fn record(&mut self, key: UnitKey, reason: ExclusionReason) {
+    pub(super) fn card_member(&mut self, key: &UnitKey) -> Arc<UnitKey> {
+        if key.kind != UnitKind::Tool {
+            return Arc::new(key.clone());
+        }
+        let (member, _) = self
+            .card_calls
+            .raw_entry_mut()
+            .from_key(key)
+            .or_insert_with(|| (Arc::new(key.clone()), false));
+        Arc::clone(member)
+    }
+
+    fn record(&mut self, key: UnitKey, reason: ExclusionReason) -> Option<Arc<UnitKey>> {
+        let prefix = (key.channel_id, key.provider, key.kind);
+        if key.kind == UnitKind::Tool {
+            if reason.as_str() == TOOL_CALL_CARD {
+                let replaced = self
+                    .groups
+                    .get_mut(&prefix)
+                    .is_some_and(|entries| entries.remove(&key.native_key));
+                let (member, excluded) = self
+                    .card_calls
+                    .raw_entry_mut()
+                    .from_key(&key)
+                    .or_insert_with(|| (Arc::new(key), false));
+                let first = !*excluded && !replaced;
+                *excluded = true;
+                return first.then(|| Arc::clone(member));
+            }
+            if let Some(excluded) = self.card_calls.get_mut(&key) {
+                *excluded = false;
+            }
+        }
         self.groups
-            .entry((key.channel_id, key.provider, key.kind))
+            .entry(prefix)
             .or_default()
             .insert(key.native_key.into_boxed_str(), reason);
+        None
     }
 
-    pub(super) fn get(&self, key: UnitKeyRef<'_>) -> Option<&str> {
+    pub(super) fn get(&self, key: &UnitKey) -> Option<&str> {
+        if key.kind == UnitKind::Tool && self.card_calls.get(key) == Some(&true) {
+            return Some(TOOL_CALL_CARD);
+        }
+        self.native_reason(key.into())
+    }
+
+    fn native_reason(&self, key: UnitKeyRef<'_>) -> Option<&str> {
         self.groups
             .get(&(key.channel_id, key.provider, key.kind))?
             .get(key.native_key)
@@ -82,7 +136,7 @@ impl Exclusions {
             return false;
         };
         [UnitKind::Body, UnitKind::Tool].into_iter().any(|kind| {
-            self.get(UnitKeyRef {
+            self.native_reason(UnitKeyRef {
                 native_key,
                 kind,
                 ..mark
@@ -104,6 +158,16 @@ impl Exclusions {
                     (key, reason.as_str())
                 })
             })
+            .chain(
+                self.card_exclusions()
+                    .map(|key| (key.into(), TOOL_CALL_CARD)),
+            )
+    }
+
+    fn card_exclusions(&self) -> impl Iterator<Item = &UnitKey> {
+        self.card_calls
+            .iter()
+            .filter_map(|(key, excluded)| excluded.then_some(key.as_ref()))
     }
 
     pub(super) fn keys(&self) -> impl Iterator<Item = UnitKeyRef<'_>> {
@@ -130,8 +194,26 @@ impl LedgerState {
             .unwrap_or_default()
     }
 
-    pub(super) fn index_prepared(&mut self, serial: u64, key: &UnitKey, index: u32, queued: bool) {
-        let previous = self.latest.insert((key.clone(), index), serial);
+    pub(super) fn index_prepared(&mut self, serial: u64, piece: PieceRecord) {
+        let queued = piece.local_retry.is_none();
+        let hasher = &self.latest.hasher;
+        let serials = &mut self.latest.serials;
+        if let Some(old) = self.pieces.insert(serial, Box::new(piece))
+            && let Ok(entry) =
+                serials.find_entry(hasher.hash_one(old.identity()), |&id| id == serial)
+        {
+            entry.remove();
+        }
+        let key = self.pieces[&serial].identity();
+        let mut previous = None;
+        serials
+            .entry(
+                hasher.hash_one(key),
+                |id| self.pieces[id].identity() == key,
+                |id| hasher.hash_one(self.pieces[id].identity()),
+            )
+            .and_modify(|&mut id| previous = Some(id))
+            .insert(serial);
         self.budget_roots.remove(&serial);
         let previous = previous.and_then(|id| {
             self.budget_roots.remove(&id);
@@ -178,7 +260,9 @@ impl LedgerState {
         if reason.as_str() != IMAGE_ATTEMPTED {
             self.unsent_originals.retain(|serial, _| other_unit(serial));
         }
-        self.excluded.record(key, reason);
+        if let Some(member) = self.excluded.record(key, reason) {
+            self.tool_cards.observe_member(member);
+        }
     }
 
     pub(in crate::services::tui_o) fn settled_exclusion(&self, key: &UnitKey, index: u32) -> bool {
@@ -186,18 +270,13 @@ impl LedgerState {
     }
 
     pub fn card_tool_keys(&self) -> BTreeSet<UnitKey> {
-        self.card_tools().collect()
+        self.card_tools().cloned().collect()
     }
 
-    pub(crate) fn card_tools(&self) -> impl Iterator<Item = UnitKey> {
+    pub(crate) fn card_tools(&self) -> impl Iterator<Item = &UnitKey> {
         self.excluded
-            .iter()
-            .filter(|(key, reason)| {
-                key.kind == UnitKind::Tool
-                    && !key.native_key.contains('#')
-                    && *reason == TOOL_CALL_CARD
-            })
-            .map(|(key, _)| key.into_owned())
+            .card_exclusions()
+            .filter(|key| !key.native_key.contains('#'))
     }
 
     pub fn non_card_tool_keys(&self) -> BTreeSet<UnitKey> {
@@ -207,25 +286,23 @@ impl LedgerState {
             .filter(|(_, reason)| *reason != TOOL_CALL_CARD)
             .map(|(key, _)| key);
         excluded
-            .chain(self.latest.keys().map(|(key, _)| UnitKeyRef::from(key)))
+            .chain(
+                self.latest_pieces()
+                    .map(|piece| UnitKeyRef::from(&piece.unit_key)),
+            )
             .filter(|key| key.kind == UnitKind::Tool && !key.native_key.contains('#'))
             .map(UnitKeyRef::into_owned)
             .collect()
     }
 
     pub(crate) fn started_bodies(&self, wanted: impl Fn(&str) -> bool) -> HashSet<UnitKey> {
-        self.latest
-            .iter()
-            .filter(|((key, index), serial)| {
-                *index == 0
-                    && key.kind == UnitKind::Body
-                    && (wanted(&key.native_key)
-                        || self
-                            .pieces
-                            .get(*serial)
-                            .is_some_and(|piece| piece.has_thinking_label()))
+        self.latest_pieces()
+            .filter(|piece| {
+                piece.piece_index == 0
+                    && piece.unit_key.kind == UnitKind::Body
+                    && (wanted(&piece.unit_key.native_key) || piece.has_thinking_label())
             })
-            .map(|((key, _), _)| key.clone())
+            .map(|piece| piece.unit_key.clone())
             .collect()
     }
 
@@ -241,7 +318,10 @@ impl LedgerState {
     pub fn disposed_unit_hashes(&self) -> BTreeSet<u64> {
         self.excluded
             .keys()
-            .chain(self.latest.keys().map(|(key, _)| UnitKeyRef::from(key)))
+            .chain(
+                self.latest_pieces()
+                    .map(|piece| UnitKeyRef::from(&piece.unit_key)),
+            )
             .filter(|key| matches!(key.kind, UnitKind::Body | UnitKind::Tool))
             .map(UnitKeyRef::unit_hash)
             .collect()
