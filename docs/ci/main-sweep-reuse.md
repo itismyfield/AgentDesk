@@ -10,6 +10,10 @@ build, worker, fake E2E (including non-lib tests and doctests), lint and script 
 
 ## CI PR
 
+For same-repository assembly PRs from `stitch/` to `main`, CI skips changed-path
+selection and the build and test jobs. The required judge rejects a skipped
+selection. Reviewed changes run through the normal gates on the landing PR.
+
 The checkout must be the event's synthetic merge commit with the event base
 and head as its parents. The tested tree and the comparison base tree both
 have to match a successful first attempt from the same repository. A
@@ -31,7 +35,8 @@ that route.
 ## CI Main
 
 A push to main runs only `ci-main-build.yml`, which builds the test archives and
-uploads `nextest-plan` and `nextest-baseline`. It is not deployment evidence.
+uploads `nextest-plan` and `nextest-baseline`. This job has no test workers, so it
+plans without fetching historical timings. A successful build alone cannot authorize deployment.
 CI Main (`ci-main.yml`) runs on `workflow_dispatch` from main for a deployment
 candidate. The run belongs to the main head at dispatch time.
 
@@ -52,8 +57,15 @@ base rebuild and first-parent ancestor fallback. Commit-specific optional
 release census evidence remains tied to the run that produced it.
 
 A cache miss or unsuccessful bundle upload selects the regular CI Main
-sweep. Reruns and `cold_build` dispatches also use the regular sweep. A successful reused
-run gives deployment the normal CI Main result.
+sweep. On a first dispatch, the build job can reuse the test archives of a
+successful `ci-main-build.yml` push to main in the same repository at the exact
+checkout SHA. It checks the source run, build identity, archive names and digests
+before using any archive. Missing or incompatible artifacts, reruns and
+`cold_build` dispatches use a fresh build.
+
+CI Main lists the binaries, plans the 12 workers with current timings and the
+current run ID, and runs the full sweep in either case. Only a successful CI Main
+result satisfies the deployment gate.
 
 ## Rollout measurement
 
