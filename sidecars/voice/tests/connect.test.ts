@@ -410,6 +410,10 @@ test('voice_uncertain_intent_is_always_answered_aloud_and_never_posted', async t
   f.state.answer = 'not_for_me'
   await hear('이전 말 이어서')
   assert.ok(f.state.contexts.at(-1)!.conversation.some(s => s.role === 'user' && s.text === '그거 합쳐 줘'))
+  f.state.answer = 'chat'
+  await hear('응')
+  assert.equal(f.state.contexts.at(-1)!.request, '응')
+  f.state.answer = 'not_for_me'
   f.state.confidence = 0.99
   const n = f.state.contexts.length
   await f.say('다른 사람에게 하는 말')
@@ -433,6 +437,9 @@ test('voice_uncertain_intent_is_always_answered_aloud_and_never_posted', async t
   f.state.decisionFailure = true
   await hear('보고서 찾아줘')
   assert.equal(f.state.contexts.at(-1)!.uncertain_intent, 'unknown')
+  f.state.ttsStatus = 429
+  await f.say('확실하지 않은 말')
+  f.state.ttsStatus = 0
   assert.equal(f.state.approvals, 0)
   assert.deepEqual(f.posts, [])
   assert.deepEqual(f.cancels, [])

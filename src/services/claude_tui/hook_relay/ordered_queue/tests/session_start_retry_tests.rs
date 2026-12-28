@@ -289,6 +289,40 @@ fn a_session_start_whose_first_send_fails_is_retried_and_adopted() {
 }
 
 #[test]
+fn a_codex_session_start_whose_first_send_fails_is_resent_before_the_prompt() {
+    let _locks = TqLocks::take();
+    current_thread().block_on(async {
+        let rule: Rule = Arc::new(|_, event, attempt| match (event, attempt) {
+            ("SessionStart", 1) => Fate::Drop,
+            _ => Fate::Forward,
+        });
+        let mut tq = Retry::new(7_541, "codex-first-start", rule);
+        let session = uuid::Uuid::new_v4().to_string();
+        let start = json!({ "session_id": session, "source": "startup" });
+        tq.send("codex", "SessionStart", &session, start);
+        let prompt = json!({ "session_id": session, "prompt": "hello" });
+        tq.send("codex", "UserPromptSubmit", &session, prompt);
+        tq.worker("codex", &session);
+        tq.until("the prompt", |tq| {
+            tq.attempts("UserPromptSubmit").len() == 1
+        })
+        .await;
+        let attempts = tq.attempts.lock().unwrap().clone();
+        let seen: Vec<_> = attempts.iter().map(|a| (a.2.as_str(), a.5)).collect();
+        assert_eq!(
+            seen,
+            [
+                ("SessionStart", Fate::Drop),
+                ("SessionStart", Fate::Forward),
+                ("UserPromptSubmit", Fate::Forward),
+            ]
+        );
+        assert_eq!(attempts[0].0, attempts[1].0, "same request id");
+        assert_eq!(tq.markers("codex"), 0);
+    });
+}
+
+#[test]
 fn a_withheld_hosted_pane_switch_is_resent_through_the_relay_until_admitted() {
     use crate::services::tui_prompt_dedupe::{admit_hosted_execution, withhold_hosted_execution};
     const CHILD: &str = "ADK_TEST_WITHHELD_HOSTED_RELAY_CHILD";

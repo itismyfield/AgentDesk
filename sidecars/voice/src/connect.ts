@@ -99,7 +99,7 @@ export function connectVoice(input: Binding, ports: Ports) {
   function request(path: string, body?: unknown, signal?: AbortSignal) {
     const signals = [AbortSignal.timeout(10_000)]
     if (!path.endsWith('/close')) {
-      if (!valid()) throw new Error('expired call')
+      if (!available()) throw new Error('expired call')
       signals.push(scope.signal)
     }
     if (signal) signals.push(signal)
@@ -126,26 +126,26 @@ export function connectVoice(input: Binding, ports: Ports) {
     const saved = fixed ? savedClip(text) : undefined
     if (saved) { play?.(saved); return { clip: saved } }
     const result = await synthesize(scope, speaker, config, text, io, undefined, play)
-    if (fixed && 'clip' in result && valid()) saveClip.run(text, clipSettings, result.clip.pcm16)
+    if (fixed && 'clip' in result && available()) saveClip.run(text, clipSettings, result.clip.pcm16)
     return result
   }
   async function unheard(text: string, posted = false) {
     failed()
     const sent = posted || !!text && await send('notify', text).then(() => true, () => false)
     const play = player.stream(generation, ownerId), saved = savedClip(sent ? written : unanswered)
-    if (saved && valid()) play(saved)
+    if (saved && available()) play(saved)
     play.close()
-    if (!text && valid()) await send('notify', unanswered)
+    if (!text && available()) await send('notify', unanswered)
   }
   function say(text: string, kind: Speech = 'notice') {
     const play = player.stream(generation, ownerId, kind === 'reply' || kind === 'result' ? hear : undefined)
     speech = speech.then(async () => {
-      if (!available() || play.signal.aborted) return
+      if (!available() || play.signal.aborted) return play.cut()
       try {
         const result = await speak(text, kind !== 'result', clip => { if (available()) play(clip) })
-        if ('clip' in result && valid()) {
+        if ('clip' in result && available()) {
           if (text === notice) noticeAudio = result.clip.pcm16
-        } else if ('error' in result && valid() && !play.signal.aborted) await (kind === 'progress' ? failed() : unheard(text, kind === 'result'))
+        } else if ('error' in result && available() && !play.signal.aborted) await (kind === 'progress' ? failed() : unheard(text, kind === 'result'))
       } finally { if (valid()) play.close() }
     }).catch(failed)
   }
