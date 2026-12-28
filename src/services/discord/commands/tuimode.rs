@@ -3,6 +3,8 @@ use super::super::{Context, Error, check_auth};
 use crate::domain::provider::ProviderKind;
 #[cfg(unix)]
 use crate::services::discord::health::is_e2e_cell;
+#[cfg(unix)]
+use crate::services::discord::queue_io::input_owner::restart_gate::Gate;
 use crate::services::discord::text_reply;
 
 #[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
@@ -31,6 +33,8 @@ pub(in crate::services::discord) async fn cmd_tuimode(
     if !check_auth(user.id, &user.name, &data.shared, &data.token).await {
         return Ok(());
     }
+    #[cfg(unix)]
+    let reservation = mode.map(|_| Gate::begin(&data.shared, ctx.channel_id(), true));
     log_command_received!(ctx.channel_id().get(), &user.name, "/tuimode");
     ctx.defer().await?;
     let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };
@@ -50,7 +54,7 @@ pub(in crate::services::discord) async fn cmd_tuimode(
         if old && matches!(mode, Some(TuiMode::On)) {
             return say(STARTS_NEW.into()).await;
         }
-        native::answer(data, at, &id, (wanted, old), say).await
+        native::answer(data, at, &id, (wanted.zip(reservation), old), say).await
     }
     #[cfg(not(unix))]
     {
@@ -68,7 +72,7 @@ pub(in crate::services::discord) mod native {
     use super::super::super::{Data, Error};
     use super::super::config::provider_settings::ProviderSettingsExt;
     use super::super::restart::{hosted::select, known_conversation, run_switch};
-    use super::ProviderKind;
+    use super::{Gate, ProviderKind};
     use crate::services::discord::agy_delivery::official_ready;
     use crate::services::discord::official_range;
     use crate::services::session_host::surface_policy::{Relation, current_mode, mode, relation};
@@ -136,14 +140,14 @@ pub(in crate::services::discord) mod native {
         data: &Data,
         at: (&serenity::Context, serenity::ChannelId, &serenity::User),
         id: &str,
-        (wanted, old): (Option<Mode>, bool),
+        (wanted, old): (Option<(Mode, Result<Gate, String>)>, bool),
         say: Say,
     ) -> Result<(), Error>
     where
         Say: Fn(String) -> SayFut,
         SayFut: std::future::Future<Output = Result<(), Error>>,
     {
-        let Some(wanted) = wanted else {
+        let Some((wanted, gate)) = wanted else {
             return say(status(&data.provider, at.1.get(), old)).await;
         };
         let switch = match admit(data, at, (wanted, old)).await {
@@ -154,6 +158,6 @@ pub(in crate::services::discord) mod native {
             }
         };
         let by = (id, "/tuimode", at.2.name.as_str());
-        run_switch(data, at.1, switch, by, STOPS_ANSWER, say).await
+        run_switch(data, at.1, (switch, gate), by, STOPS_ANSWER, say).await
     }
 }

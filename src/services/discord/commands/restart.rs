@@ -253,7 +253,10 @@ pub(in crate::services::discord) async fn switch_mode_for_tests(
     };
     let loses = super::tuimode::native::STOPS_ANSWER;
     let by = (id, "/tuimode", "mode-fixture");
-    run_switch(data, channel, switch, by, loses, say).await?;
+    let gate = crate::services::discord::queue_io::input_owner::restart_gate::Gate::begin(
+        shared, channel, true,
+    );
+    run_switch(data, channel, (switch, gate), by, loses, say).await?;
     Ok(replies.into_inner().unwrap())
 }
 

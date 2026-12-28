@@ -33,7 +33,7 @@ pub(in crate::services::discord) mod autocomplete;
 mod cancel_backstop_tests;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use cancel_backstop_tests::{
-    slash_clear_for_test, slash_skill_for_test,
+    slash_clear_for_test, slash_skill_for_test, while_switching,
 };
 mod command_policy;
 mod config;

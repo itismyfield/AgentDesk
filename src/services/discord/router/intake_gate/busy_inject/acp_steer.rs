@@ -46,8 +46,17 @@ pub(in crate::services::discord) async fn offer_seat(
 ) -> recorded_steering::SteeringOffer {
     let token = &shared.token_hash;
     let admit = |action: &mut dyn FnMut()| {
-        !inflight(shared.provider.as_str(), token, channel)
-            && shared.restart.input_grants.unless_stopped(action).is_some()
+        shared
+            .restart
+            .input_grants
+            .unless_stopped(|| {
+                if inflight(shared.provider.as_str(), token, channel) {
+                    return false;
+                }
+                action();
+                true
+            })
+            .unwrap_or(false)
     };
     seat.offer(pool, token, message, input, admit, record_joined)
         .await
