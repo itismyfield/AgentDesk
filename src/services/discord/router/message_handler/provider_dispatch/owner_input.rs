@@ -743,6 +743,10 @@ impl OwnerTurn {
         let _ = self.settled.send(Err(refusal));
     }
 
+    pub(in crate::services::discord) async fn fail_locally(self) {
+        self.finish_claim(QueueOwner::fail_claimed_locally).await;
+    }
+
     pub(in crate::services::discord) async fn complete_locally(self) {
         self.finish_claim(QueueOwner::complete_claimed_locally)
             .await;

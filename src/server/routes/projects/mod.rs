@@ -333,6 +333,11 @@ pub async fn get(scope: Scope, headers: HeaderMap, Path(id): Path<String>) -> Ap
     revalidated(&headers, scope.response(&id, None).await?)
 }
 
+pub async fn status(scope: Scope, Path(name): Path<String>) -> AppResult<Json<Value>> {
+    let mut tx = scope.snapshot().await?;
+    json_result(board::status(&mut tx, &name).await)
+}
+
 pub async fn sync(scope: Scope, Path(id): Path<String>) -> AppResult<Reply> {
     let project = scope.project(&id).await?;
     if project.status == ProjectStatus::Archived {
