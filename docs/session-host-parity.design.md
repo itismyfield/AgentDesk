@@ -665,7 +665,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | 자리 | 고정된 범위 |
 |---|---|
 | **구현** `registry/session_core_rig_tests.rs:590–605,631,744`, `event_stream/contract_tests.rs:23,151–160`, `config/session_hosts.rs:310–334`, `services/tui_input/human_frame/history/v2/native_support.rs:492–495` | FakeCore와 명명 계약은 두 엔진, 일부 fixture는 hc만 쓴다. 명명 시험에 대역이 없는 종류가 들어오면 실패한다. 새 종류가 추가돼도 현역 둘의 단언은 유지한다 |
-| `config/test_instance.rs:276–282`, `config/test_instance/environment.rs:70,184,373`, `scripts/dev_instance/config.py:324,338,443`, 같은 폴더 `manifest.py:27`, `files.py:109,129`, `host.py:66,173`, `resources.py:270–285,325–328,366–368,385`, `down.py:104,122,207` | 시험 인스턴스의 전용 소켓과 관리 프로세스는 hc 기준이다. tmux 도구도 격리한다. rex 실측 M19는 격리한 별도 시험 구성이다 |
+| `config/test_instance.rs:276–282`, `config/test_instance/environment.rs:70,184,373`, `scripts/dev_instance/config.py:324,338,443`, 같은 폴더 `manifest.py:27`, `files.py:109,129`, `host.py:66,173`, `resources.py:270–285,325–328,366–368,385`, `down.py:104,122,207` | 시험 인스턴스의 전용 소켓과 관리 프로세스는 hc 기준이다. tmux 도구도 격리한다. rex 실측 M23은 격리한 별도 시험 구성이다 |
 | `scripts/deploy-release.sh:134–135`, `scripts/e2e/post_deploy_smoke.sh:445,528`, 같은 폴더 `post_deploy_turn_smoke.py:374`, `post_deploy_relay_continuity.py:41`, `run_tui_relay.py:63`, `continuous/smoke_driver.py:124` | 기본 배포 점검과 연속성 검증은 hc를 대상으로 한다 |
 | `scripts/e2e/tui_relay/channel_reset.py:20–28`, 같은 폴더 `clear_fresh_session.py:23,32,73`, `cli_cell_smoke.py:137`, `surface_assertions.py:63,291–299` | hc의 준비 상태와 세션 또는 과거 tmux 표면을 판정한다. 이 결과는 rex 실측 근거로 쓰지 않는다 |
 
@@ -1168,4 +1168,4 @@ tmux·Process 시대의 조사(기준 `f7730305c8`, 2026-11-14)는 [지난 표](
 
 [사용자 기능 전수표 63번](herdr-parity-next-feature-map.design.md)의 hc 새 세션은 `src/services/session_host/hc/host.rs:90–94`에서 WHERE에 채널(스레드) 이름을 보낸다. 이름에 제어 문자가 포함되면 표시 라벨을 생략한다. hc 주소와 기존 ASCII 이름 검증은 그대로이고, 생성 회수는 `adk_op`와 주소를 계속 쓴다. 기존 세션의 라벨을 바꾸지 않는다.
 
-[12-28 실측 M21](https://github.com/itismyfield/AgentDesk/issues/7583#issuecomment-8147071930)에서 새 hc 스레드 네 개 모두 WHERE가 한글 스레드 이름과 일치했다. 창 제목은 Claude에서 대화 내용에 따른 문구, Codex에서 `codex`로 표시됐다. Claude의 [--name 계약](https://code.claude.com/docs/en/cli-reference)은 재개 목록과 이름 기반 재개에도 영향을 주고, Codex의 [tui.terminal_title 계약](https://learn.chatgpt.com/docs/config-file/config-reference)은 표시 항목의 목록이다. 창 제목 변경은 보류하고 시작 인자를 유지한다.
+[12-28 실측 M18](https://github.com/itismyfield/AgentDesk/issues/7583#issuecomment-8147071930)에서 새 hc 스레드 네 개 모두 WHERE가 한글 스레드 이름과 일치했다. 창 제목은 Claude에서 대화 내용에 따른 문구, Codex에서 `codex`로 표시됐다. Claude의 [--name 계약](https://code.claude.com/docs/en/cli-reference)은 재개 목록과 이름 기반 재개에도 영향을 주고, Codex의 [tui.terminal_title 계약](https://learn.chatgpt.com/docs/config-file/config-reference)은 표시 항목의 목록이다. 창 제목 변경은 보류하고 시작 인자를 유지한다.
