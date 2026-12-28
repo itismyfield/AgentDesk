@@ -79,22 +79,33 @@ test('voice_split_answer_contract', async t => {
 })
 
 test('voice_external_failure', async t => {
-  const w = world(t), clips: string[] = []
-  const result = await answer(w.scope, owner, modelConfig(), voiceTransport(async (_path, body) => {
-    const request = body as InteractionRequest
-    return request.response_format.type === 'audio' ? new Response(null, { status: 429 })
-      : sse(start(1, 'model_output'), delta(1, { type: 'text', text: spoken }), success(usage))
-  }), clip => { if (clip.stream !== 'chunk') clips.push(clip.text) })
-  assert.equal(result.audio, 'rate-limit')
-  assert.equal(result.text, spoken)
-  assert.deepEqual(clips, [])
-  assert.equal(w.charged(), 915)
-  assert.equal(result.requests, 1)
-  const recorded = w.budget.usage()
-  assert.equal(recorded.find(r => r.model === 'gemini-helium')?.thought, 100)
-  const tts = recorded.find(r => r.model === 'gemini-3.8-flash-lite-tts')!
-  assert.equal(tts.limited, 1)
-  assert.equal(tts.generated, 0)
+  const refused = (code: string) => Response.json({ error: { code, message: 'limited' } }, { status: 429 })
+  const streamed = (code: string) => sse(event('error', { error: { code, message: 'limited' } }))
+  const { tts } = modelConfig(), other = 'gemini-3.8-flash-tts'
+  for (const [reject, code, later] of [[refused, 'rate_limit_exceeded', tts], [refused, 'quota_exceeded', other], [streamed, 'quota_exceeded', other]] as const) {
+    const w = world(t), clips: string[] = [], syntheses: string[] = []
+    const ask = (scope: VoiceScope) => answer(scope, owner, modelConfig(), voiceTransport(async (_path, body) => {
+      const request = body as InteractionRequest
+      if (request.response_format.type === 'text') return sse(start(1, 'model_output'), delta(1, { type: 'text', text: spoken }), success(usage))
+      syntheses.push(request.model)
+      return syntheses.length === 1 ? reject(code) : audio(request)
+    }), clip => { if (clip.stream !== 'chunk') clips.push(clip.text) })
+    const result = await ask(w.scope)
+    assert.equal(result.audio, 'rate-limit')
+    assert.equal(result.text, spoken)
+    assert.deepEqual(clips, [])
+    if (reject === refused) assert.equal(w.charged(), 915)
+    assert.deepEqual(syntheses, [tts])
+    const recorded = w.budget.usage()
+    assert.equal(recorded.find(r => r.model === 'gemini-helium')?.thought, 100)
+    assert.equal(recorded.find(r => r.model === tts)!.limited, 1)
+    assert.equal(recorded.find(r => r.model === tts)!.generated, 0)
+    for (const [day, model] of [[0, later], [86_400_000, tts]] as const) {
+      const binding = { ownerId: 'owner', generation: 1, ownerVerified: true, externalConsent: true }
+      assert.equal((await ask(new VoiceScope(binding, new VoiceBudget(w.ledger, {}, () => now + day)))).audio, 'ready')
+      assert.deepEqual(syntheses.splice(1), [model, model])
+    }
+  }
 })
 
 test('voice_approval_once', async t => {
@@ -123,9 +134,11 @@ test('voice_approval_once', async t => {
   assert.deepEqual(draft, { intent: 'work', route: 'approval-draft' })
   assert.deepEqual(turnRequest(w.scope, owner, draft as Classified), { request: owner.text, note: '음성에서 온 요청, 잘못 들었을 수 있음. 글 승인 전 실행하지 않는다.' })
   assert.equal(await classify(w.scope, { ...owner, confidence: 0.8 }, decide('work', 0.8)), undefined)
-  for (const [intent, minimum] of [['status', 0.7], ['chat', 0], ['stop_speaking', 0.5], ['research', 0.7], ['work', 0.8], ['approval', 0.9], ['stop', 0.9]] as const) {
-    assert.notEqual(await classify(w.scope, owner, decide(intent, minimum)), 'clarify')
-    for (const unsure of [minimum - 0.01, 1.01, null]) assert.equal(await classify(w.scope, owner, decide(intent, unsure)), 'clarify')
+  for (const [intent, minimum] of [['status', 0.7], ['chat', 0], ['stop_speaking', 0.5], ['research', 0.7], ['work', 0.8], ['approval', 0.9], ['stop', 0.9], ['not_for_me', 0.9]] as const) {
+    assert.equal((await classify(w.scope, owner, decide(intent, minimum)))?.intent, intent)
+    for (const unsure of [minimum - 0.01, 1.01, null]) {
+      assert.deepEqual(await classify(w.scope, owner, decide(intent, unsure)), { intent: 'chat', route: 'conversation', uncertain: intent })
+    }
   }
   w.scope.leave()
   assert.equal(await classify(w.scope, owner, decide('status')), undefined)
@@ -299,4 +312,14 @@ test('aborting a streamed reply discards later chunks while retaining unknown us
   const tts = w.budget.usage().find(r => r.model === modelConfig().tts)!
   assert.equal(tts.generated, 0)
   assert.ok(Number(tts.charged) >= 16_384 * 6)
+})
+
+test('voice_late_classification_becomes_conversation', async t => {
+  const w = world(t), deadline = new AbortController()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => { setTimeout(() => deadline.abort(), ms); return deadline.signal })
+  const pending = classify(w.scope, owner, voiceTransport((_path, _body, signal) =>
+    new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))))
+  t.mock.timers.tick(3000)
+  assert.deepEqual(await pending, { intent: 'chat', route: 'conversation', uncertain: 'unknown' })
 })

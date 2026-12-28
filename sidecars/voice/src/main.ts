@@ -9,6 +9,7 @@ import { voiceTransport } from './transport.ts'
 
 type Models = Parameters<typeof connectVoice>[1]['models']
 const goodbye = '음성 사용 한도에 도달해 통화를 마칠게요. 진행 중인 작업은 글방에서 확인해 주세요.'
+const lost = 'voice authority lost'
 
 export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, http: Api = fetch, models?: Models) {
   if (env.VOICE_ENABLED !== '1' || env.VOICE_EXTERNAL !== '1') return
@@ -30,13 +31,14 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
   }
   async function get<T>(path: string) {
     const response = await api(path, {})
+    if (response.status === 401 || response.status === 403) throw new Error(lost)
     if (!response.ok) throw new Error('voice target unavailable')
     return await response.json() as T
   }
   const db = openVoiceDb(gateway.stateDir, true)
   let call: VoiceCall | undefined, session: ReturnType<typeof connectVoice> | undefined
   let timer: NodeJS.Timeout | undefined, hourly: NodeJS.Timeout | undefined, refresh: NodeJS.Timeout | undefined
-  let stopped = false, limitReached = false, failures = 0, closing = Promise.resolve()
+  let stopped = false, limitReached = false, failures = 0, outage: number | undefined, closing = Promise.resolve()
   const done = Promise.withResolvers<void>()
   function failed() { failures++ }
   function detach() {
@@ -82,12 +84,19 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
       ])
       const matches = routes.bindings.filter(b => b.channelId === (parentId ?? channelId))
       if (matches.length !== 1 || matches[0].agentId !== agentId ||
-        !accounts.users.some(u => u.role === 'owner' && u.discord_user_id === ownerId)) throw new Error('voice authority lost')
+        !accounts.users.some(u => u.role === 'owner' && u.discord_user_id === ownerId)) throw new Error(lost)
+      outage = undefined
+    }
+    async function confirm() {
+      try { await verify() } catch (error) {
+        if ((error as Error).message === lost || Date.now() - (outage ??= Date.now()) >= 120_000) fatal()
+        throw error
+      }
     }
     await verify()
     const checked: Api = async (path, init) => {
       if (init.method === 'POST' && !path.endsWith('/close') && path !== '/api/decision') {
-        try { await verify() } catch (error) { fatal(); throw error }
+        await confirm()
         init.signal?.throwIfAborted()
       }
       return api(path, init)
@@ -114,7 +123,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     if (!call) throw new Error('voice gateway unavailable')
     timer = setTimeout(() => void stop(true), budget.remaining())
     hourly = setInterval(() => { try { prune(db) } catch { fatal() } }, 3_600_000)
-    refresh = setInterval(() => { void verify().catch(fatal) }, 10_000)
+    refresh = setInterval(() => { void confirm().catch(failed) }, 10_000)
     const finished = done.promise.then(() => {
       try { return { failures, limitReached, totals: budget.totals(), usage: budget.usage() } } finally { db.close() }
     })
