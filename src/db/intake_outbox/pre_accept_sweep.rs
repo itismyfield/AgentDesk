@@ -324,10 +324,10 @@ impl<'a> PreparedSweep<'a> {
                 wait_for_completion, preserve_on_cancel, agent_id, provider,
                 owner_instance_id, owner_generation, admission_kind,
                 status, attempt_no, parent_outbox_id, execution_requirements, attachment_refs,
-                replay_source_message_ids, routing_plan
+                replay_source_message_ids, routing_plan, verified_human
             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
                       $13, $14, $15, $16, $17, $18, $19, $20, $21, $22,
-                      $23, $24, $25, $26, $27, $28, $29)
+                      $23, $24, $25, $26, $27, $28, $29, $30)
             RETURNING id"#,
         )
         .bind(&target)
@@ -364,6 +364,7 @@ impl<'a> PreparedSweep<'a> {
                 .as_ref()
                 .filter(|plan| plan["home_proof"]["o_home"] == target),
         )
+        .bind(source.verified_human)
         .fetch_one(&mut *tx)
         .await?;
         Ok((

@@ -116,7 +116,7 @@ async fn pending_insert_metadata_and_pre_accept_retry_preserve_payload_pg() {
         .prepare(INSERT_PENDING_SQL.into_sql_str())
         .await
         .unwrap();
-    assert!(matches!(statement.parameters(), Some(sqlx::Either::Left(types)) if types.len() == 25));
+    assert!(matches!(statement.parameters(), Some(sqlx::Either::Left(types)) if types.len() == 26));
     assert_eq!(statement.columns().len(), 1);
     assert_eq!(statement.columns()[0].name(), "id");
 
@@ -132,6 +132,7 @@ async fn pending_insert_metadata_and_pre_accept_retry_preserve_payload_pg() {
     sqlx::query(
         r#"UPDATE intake_outbox
            SET request_owner_name='Tester', reply_context='previous reply', dm_hint=true,
+               verified_human=true,
                execution_requirements='{"nodes":[]}', attachment_refs='[{"bundle_id":"upload"}]',
                replay_source_message_ids=ARRAY[user_msg_id, 'earlier']
            WHERE id=$1"#,
@@ -159,6 +160,7 @@ async fn pending_insert_metadata_and_pre_accept_retry_preserve_payload_pg() {
         "reply_context",
         "dm_hint",
         "preserve_on_cancel",
+        "verified_human",
         "execution_requirements",
         "attachment_refs",
         "replay_source_message_ids",
