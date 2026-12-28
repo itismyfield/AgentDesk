@@ -1,5 +1,6 @@
 export interface Target { agentId: string; channelId: string; parentId?: string }
 export type Speech = 'notice' | 'reply' | 'result' | 'progress'
+export type Task = { name?: string; state: 'running' | 'sent' }
 export type Api = (path: string, init: RequestInit) => Promise<Response>
 type Read = <T>(path: string, body?: object) => Promise<T>
 type Watcher = { mailbox_active_user_msg_id?: string; relay_health?: { channel_id: string; active_turn: string } }
@@ -16,24 +17,35 @@ export const snowflake = (id: unknown): id is string =>
 export function results({ agentId, channelId, parentId }: Target, read: Read, say: (text: string, kind: Speech) => void, idle: () => boolean) {
   const base = '/api/agents/' + encodeURIComponent(agentId)
   const prefix = 'discord:' + channelId + ':'
-  const waiting = new Set<string>(), ignored = new Set<string>(), spoken = new Set<string>()
+  const waiting = new Map<string, string | undefined>(), ignored = new Set<string>(), spoken = new Set<string>()
   const start = BigInt(Date.now() - 1420070400000) << 22n
   let nextStatus = Date.now() + 30_000
+
+  function track(id: string, name?: string) {
+    if (!ignored.has(id) && (name || !waiting.has(id))) waiting.set(id, name)
+  }
+
+  function tasks(active?: string) {
+    const list: Task[] = []
+    for (const [id, name] of waiting) if (name) list.push({ name, state: id === active ? 'running' : 'sent' })
+    if (active && !waiting.get(active)) list.push({ state: 'running' })
+    return list
+  }
 
   async function watcher() {
     const w = await read<Watcher>(`/api/channels/${channelId}/watcher-state`)
     const id = w?.mailbox_active_user_msg_id
     if (w?.relay_health?.channel_id !== channelId || !snowflake(id)) return
     if (w.relay_health.active_turn === 'foreground') return id
+    waiting.delete(id)
     ignored.add(id)
   }
 
-  async function control(stop: boolean, id?: string, speak = say) {
-    if (!id) return speak('지금 확인된 작업은 없어.', 'reply')
-    if (!stop) return speak(running, 'reply')
+  async function cancel(id?: string) {
+    if (!id) return say('지금 확인된 작업은 없어.', 'reply')
     const reply = await read<{ ok: boolean }>(`/api/turns/${channelId}/cancel`, { expected_message_id: id })
       .catch(() => ({ ok: false }))
-    speak(reply.ok ? '작업을 멈춰 달라고 했어.' : '작업이 멈췄는지 확인 못 했어.', 'reply')
+    say(reply.ok ? '작업을 멈춰 달라고 했어.' : '작업이 멈췄는지 확인 못 했어.', 'reply')
   }
 
   async function discover() {
@@ -43,7 +55,7 @@ export function results({ agentId, channelId, parentId }: Target, read: Read, sa
     for (const row of page.transcripts) {
       if (row.channel_id !== channelId || row.dispatch_id || row.parent_turn_id || !row.turn_id.startsWith(prefix)) continue
       const id = row.turn_id.slice(prefix.length)
-      if (snowflake(id) && BigInt(id) >= start && !ignored.has(id)) waiting.add(id)
+      if (snowflake(id) && BigInt(id) >= start) track(id)
     }
   }
 
@@ -69,14 +81,14 @@ export function results({ agentId, channelId, parentId }: Target, read: Read, sa
   async function poll(failed: () => void) {
     const id = await watcher().catch(failed)
     if (id) {
-      if (!ignored.has(id)) waiting.add(id)
+      track(id)
       if (Date.now() >= nextStatus && idle()) {
         nextStatus = Date.now() + 30_000
         say(running, 'progress')
       }
     }
     await discover().catch(failed)
-    for (const pending of waiting) if (!ignored.has(pending)) await check(pending).catch(failed)
+    for (const pending of waiting.keys()) await check(pending).catch(failed)
   }
-  return { watcher, control, poll, track(id: string) { waiting.add(id) } }
+  return { watcher, cancel, poll, track, tasks }
 }
