@@ -54,42 +54,6 @@ impl SnapshotV2 {
 }
 
 impl Owner {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn successor_not_sent(
-        &mut self,
-        key: &AttemptRef,
-        proof: crate::services::claude_tui::owner_input::NotSentProof,
-        nonce: String,
-    ) -> Result<AttemptRef, String> {
-        proof.into_reason(&serde_json::to_value(key).map_err(|e| e.to_string())?)?;
-        if nonce.is_empty() || nonce == key.attempt.nonce {
-            return Err("successor needs a distinct nonce".into());
-        }
-        let mut next = self.snapshot.clone();
-        let head = next.head_injection.as_mut().ok_or("no live head")?;
-        if !key.matches(head) || !super::front_holds(&next.items, head) {
-            return Err("stale no-content successor".into());
-        }
-        let mut successor = key.clone();
-        successor.attempt.nonce = nonce;
-        head.attempt = Some(successor.attempt.clone());
-        head.phase = HeadPhase::Reserved;
-        head.confirmation_deadline_ms = None;
-        head.payload_window = None;
-        head.resolved_source = None;
-        head.resolved_target = None;
-        head.preparation_hold = None;
-        for bind in &mut next.admission_binds {
-            if let BindAt::Attempt { attempt, .. } = &mut bind.at
-                && *attempt == key.attempt
-            {
-                *attempt = successor.attempt.clone();
-            }
-        }
-        self.commit(next)?;
-        Ok(successor)
-    }
-
     pub fn settle_due(&self) -> Option<u64> {
         let notice = self.hold_notice_due();
         [self.deadline_due(), notice].into_iter().flatten().min()
