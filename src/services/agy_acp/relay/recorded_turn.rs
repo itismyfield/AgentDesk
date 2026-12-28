@@ -483,6 +483,7 @@ struct ScreenTool {
     id: String,
     result: u64,
     task: Option<String>,
+    after_stop: bool,
 }
 
 impl ScreenTurn {
@@ -590,6 +591,7 @@ impl ScreenTurn {
                         id,
                         result: step.step_index.saturating_add(index as u64 + 1),
                         task: None,
+                        after_stop: self.stopping.is_some(),
                     });
                 }
                 if let Some(id) = step.model.filter(|id| !id.is_empty()) {
@@ -794,14 +796,24 @@ impl ScreenTurn {
                 }
                 _ => false,
             };
-            if self.tools.is_empty()
-                && (self.over || quiet && (settled || stop.outcome == InterruptOutcome::Stopped))
-            {
-                return Ok(match stop.outcome {
-                    InterruptOutcome::Refused(_) | InterruptOutcome::Indeterminate(_) => {
-                        Some(RecordedTerminal::Refused)
-                    }
-                    _ => cancelled,
+            let refused = matches!(
+                stop.outcome,
+                InterruptOutcome::Refused(_) | InterruptOutcome::Indeterminate(_)
+            );
+            let ready = if self.tools.is_empty() {
+                self.over || quiet && (settled || stop.outcome == InterruptOutcome::Stopped)
+            } else {
+                !refused
+                    && !self.over
+                    && quiet
+                    && settled
+                    && self.tools.iter().all(|t| t.task.is_some() && !t.after_stop)
+            };
+            if ready {
+                return Ok(if refused {
+                    Some(RecordedTerminal::Refused)
+                } else {
+                    cancelled
                 });
             }
             if self.over || stop.since.elapsed() < REST_WAIT {
@@ -963,6 +975,13 @@ impl Screen {
             };
             if let Some(terminal) = terminal {
                 *open = false;
+                if terminal == RecordedTerminal::Stop(StopReason::Cancelled) {
+                    for tool in turn.tools.iter().filter(|t| t.task.is_some()) {
+                        if let Some(call) = prompt.output.tools.get_mut(&tool.id) {
+                            call.may_still_run = true;
+                        }
+                    }
+                }
                 prompt.screen_pending = Some(
                     turn.inputs
                         .iter()

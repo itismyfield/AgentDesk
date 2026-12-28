@@ -20,10 +20,15 @@ notes: |
   After a background command ends, stop the next tool, both with and without a restart.
   Check that the first command shows completed and the second shows cancelled.
   Once cancellation and idle are visible, the turn must finish before the 30-second fallback.
-  If a new command starts after the stop, record it separately and check that it is tracked.
-  Check that the stopped footer follows the last tool exit and the next prompt gets one reply.
-  Stop a running 97-second command. Verify that it has exited before the stopped footer,
-  then check one reply in the same conversation without the late command result.
+  Wait for the result of any foreground command or tool started after the stop,
+  even if a background command is also pending and the screen is idle.
+  Stop 15 seconds into a 40-second command that has a background task ID.
+  With only pre-existing background commands and two idle polls on a complete log,
+  expect the stopped footer within 60 seconds without waiting for the command result.
+  Its card should say once that execution may continue. Send another prompt and check
+  for one reply, with no old tool result or change to the stopped card.
+  Repeat after restarting the server before the stop, and check that an ordinary
+  turn without a stop continues to track its background command.
 report_marker_counts:
   - "[E2E:E66:{run_id}:AFTER_STOP]"
   - "[E2E:E66:{run_id}:RESUMED]"
