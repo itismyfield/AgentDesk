@@ -168,8 +168,7 @@ pub fn kept_test_tmpdir(label: &str) -> std::path::PathBuf {
         .keep()
 }
 
-#[cfg(test)]
-pub(crate) fn tempdir_outside_workspace() -> tempfile::TempDir {
+pub fn tempdir_outside_workspace() -> tempfile::TempDir {
     [
         Some(std::env::temp_dir()),
         #[cfg(unix)]
