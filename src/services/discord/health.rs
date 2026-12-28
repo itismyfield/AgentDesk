@@ -22,7 +22,7 @@ pub use adk_engine::services::discord::health::state;
 
 pub mod boot_hold;
 mod channel_clear;
-pub(super) mod consumer_ports;
+mod consumer_ports;
 pub mod e2e_cells;
 pub use consumer_ports::resume_ports;
 mod headless_turn;
@@ -104,15 +104,15 @@ pub use snapshot::{
     build_public_health_snapshot,
 };
 
-mod registry {
+pub(super) mod registry {
     use super::Instant;
-    use crate::services::discord::{SharedData, outbound::bot_http::BotHandles};
+    use crate::services::discord::outbound::bot_http::BotHandles;
     use serde::Serialize;
     use std::sync::{Arc, atomic::AtomicU64};
     #[derive(Clone)]
-    pub(in crate::services::discord) struct ProviderEntry {
+    pub(in crate::services::discord) struct ProviderEntry<T> {
         pub(in crate::services::discord) name: String,
-        pub(in crate::services::discord) shared: Arc<SharedData>,
+        pub(in crate::services::discord) shared: T,
         pub(in crate::services::discord) role: ProviderRuntimeRole,
     }
 
@@ -130,8 +130,8 @@ mod registry {
         }
     }
 
-    pub struct HealthRegistry {
-        pub(super) providers: Arc<tokio::sync::Mutex<Vec<ProviderEntry>>>,
+    pub struct HealthRegistry<T> {
+        pub(super) providers: Arc<tokio::sync::Mutex<Vec<ProviderEntry<T>>>>,
         pub(super) registrations: AtomicU64,
         pub(super) started_at: Instant,
         pub bots: Arc<BotHandles>,
@@ -139,8 +139,9 @@ mod registry {
         pub decision_deliveries: std::sync::OnceLock<std::sync::Mutex<Vec<String>>>,
     }
 }
-pub use registry::HealthRegistry;
-pub(super) use registry::{ProviderEntry, ProviderRuntimeRole};
+pub use super::shared_data::HealthRegistry;
+pub(super) use super::shared_data::ProviderEntry;
+pub(super) use registry::ProviderRuntimeRole;
 
 pub(in crate::services::discord) use startup::{
     RECONCILE_STALL_AFTER, note_startup_doctor_saw_empty_registry,

@@ -318,7 +318,7 @@ impl Failure {
                     tracing::warn!(channel_id=channel.get(),%error,"failed episode remains closing");
                     return;
                 }
-                super::owner_input::wake(&shared, channel);
+                shared.wake_owner_drive(channel);
             });
         }
         Ok(decision)

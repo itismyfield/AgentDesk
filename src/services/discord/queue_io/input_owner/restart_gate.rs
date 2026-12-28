@@ -146,10 +146,7 @@ impl Drop for Gate {
             );
         }
         CHANGED.notify_waiters();
-        crate::services::discord::router::message_handler::provider_dispatch::owner_wake(
-            &self.shared,
-            self.channel,
-        );
+        self.shared.owner_wake(self.channel);
     }
 }
 

@@ -958,10 +958,7 @@ impl Effects for LiveEffects {
     fn wake_owner(&self, channel: u64) {
         tracing::info!(channel, "[turn_presence] owner wake channel={channel}");
         #[cfg(unix)]
-        crate::services::discord::router::message_handler::provider_dispatch::owner_wake(
-            &self.shared,
-            ChannelId::new(channel),
-        );
+        self.shared.owner_wake(ChannelId::new(channel));
         #[cfg(not(unix))]
         self.kickoff(channel);
     }

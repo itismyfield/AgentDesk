@@ -326,15 +326,11 @@ pub(super) async fn recover(shared: &Shared, channel: ChannelId) -> bool {
     match recovered {
         Ok(()) => {
             early_pending::sweep_boot(shared, channel).await;
-            crate::services::discord::commands::effort_restart::resume_owed(
-                shared.clone(),
-                channel,
-            )
-            .await;
+            shared.clone().resume_owed(channel).await;
             if native {
                 active_supply::resume_at_boot(shared.clone(), channel.get());
             }
-            wake(shared, channel);
+            shared.wake_owner_drive(channel);
             true
         }
         Err(error) => {

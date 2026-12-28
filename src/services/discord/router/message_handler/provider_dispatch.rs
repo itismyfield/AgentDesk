@@ -11,16 +11,7 @@ use crate::{domain::provider::ProviderKind, services::provider::CancelToken};
 pub mod owner_input;
 #[cfg(unix)]
 pub mod start_failure;
-#[cfg(not(any(test, feature = "test-support")))]
-pub use owner_input::wake as owner_wake;
 pub use owner_input::{OwnerTurn, admit_start as owner_admit_start, recover as owner_recover};
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn owner_wake(
-    shared: &std::sync::Arc<crate::services::discord::SharedData>,
-    channel: crate::domain::ids::ChannelId,
-) {
-    (shared.owner_wake)(shared, channel);
-}
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use owner_input::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe, install_root_recovery_launch,

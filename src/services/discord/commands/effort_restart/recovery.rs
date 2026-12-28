@@ -10,11 +10,11 @@ use crate::services::discord::queue_io::input_owner::ingress::Intake;
 use crate::services::discord::queue_io::resume_intent::{Intent, record, stored};
 use crate::services::turn_orchestrator::effort_intent::{PROMPT, Request};
 
-pub(in crate::services::discord) async fn resume_owed(shared: Arc<SharedData>, channel: ChannelId) {
-    if resolve(&shared, channel).await {
-        crate::services::discord::router::message_handler::provider_dispatch::owner_wake(
-            &shared, channel,
-        );
+impl SharedData {
+    pub(in crate::services::discord) async fn resume_owed(self: Arc<Self>, channel: ChannelId) {
+        if resolve(&self, channel).await {
+            self.owner_wake(channel);
+        }
     }
 }
 

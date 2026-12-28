@@ -234,16 +234,29 @@ impl clear_audit::ClearAudit<'_> {
 
 use crate::services::turn_orchestrator::native_settlement::{IdleBlock, IdleFailure, IdleResult};
 
+impl crate::services::discord::outbound::ports::IdleClear<'_> {
+    pub async fn run(self, channels: &[u64], actor: &str) -> IdleResult {
+        #[cfg(unix)]
+        {
+            let owners = self.1.restart.native_channel_owners.get().ok_or(false)?;
+            if !owners.clear_ready {
+                return Err(false.into());
+            }
+        }
+        #[cfg(windows)]
+        crate::services::discord::outbound::ports::WINDOWS_RELAY
+            .get()
+            .ok_or(false)?;
+        clear_idle(self.1, channels, actor).await
+    }
+}
+
 fn blocked(channel: u64, reason: &'static str) -> IdleFailure {
     IdleFailure::Blocked(IdleBlock::new(channel, reason))
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) async fn clear_idle(
-    shared: &Arc<SharedData>,
-    channels: &[u64],
-    actor: &str,
-) -> IdleResult {
+async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> IdleResult {
     use crate::domain::ids::ChannelId;
     use crate::services::discord::outbound::ports::check_idle;
     use crate::services::hosted_launch::runtime_marker::{Release, release};

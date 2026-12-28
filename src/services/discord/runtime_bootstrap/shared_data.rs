@@ -116,8 +116,7 @@ pub(super) fn run_bot_build_shared_data(
         turn_view_reconciler:
             crate::services::discord::turn_view_reconciler::TurnViewReconciler::default(),
         #[cfg(any(test, feature = "test-support"))]
-        owner_wake:
-            crate::services::discord::router::message_handler::provider_dispatch::owner_input::wake,
+        owner_wake: SharedData::wake_owner_drive,
         #[cfg(all(unix, any(test, feature = "test-support")))]
         attach_restarted_hosted_source: None,
         runtime_ports: crate::services::discord::catch_up::RUNTIME_PORTS,

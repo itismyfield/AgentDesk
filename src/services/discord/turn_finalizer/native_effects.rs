@@ -269,11 +269,13 @@ pub struct NativeEffectPorts<'a> {
     pub(super) shared: &'a Arc<SharedData>,
 }
 
-impl<'a> NativeEffectPorts<'a> {
-    pub fn new(shared: &'a Arc<SharedData>) -> Self {
-        Self { shared }
+impl SharedData {
+    pub fn native_effects(self: &Arc<Self>) -> NativeEffectPorts<'_> {
+        NativeEffectPorts { shared: self }
     }
+}
 
+impl NativeEffectPorts<'_> {
     pub async fn drive(&self, channel: &ChannelOwner, id: &AttemptId) -> Result<bool, String> {
         self.drive_execution(channel, id, false).await
     }

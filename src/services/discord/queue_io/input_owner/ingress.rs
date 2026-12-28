@@ -603,9 +603,7 @@ async fn admit_raw(
         }
         if idle_head || queued.is_none() || !super::drive::notify_follower(channel.get(), &mailbox)
         {
-            crate::services::discord::router::message_handler::provider_dispatch::owner_wake(
-                shared, channel,
-            );
+            shared.owner_wake(channel);
         }
     }
     Some((intake, location))

@@ -11,7 +11,7 @@ use crate::services::discord::commands::stop;
 use crate::services::discord::router::SessionTransitionCompletion;
 #[cfg(unix)]
 use crate::services::discord::session_termination::{
-    IdleRuntime, OperatorTerminate, RetiredExclusion, TerminationResult,
+    IdleRuntime, OperatorTerminate, RetiredExclusion, TerminationResult, UnownedIdle,
     http_force::{Expected, Released, terminate_for_http},
     terminate_idle_session,
 };
@@ -29,14 +29,6 @@ pub(super) async fn provider_runtimes_named(
     super::runtime_resolve::named_entries(&entries, provider.as_str())
         .map(|(_, entry)| entry.shared.clone())
         .collect()
-}
-
-#[cfg(unix)]
-pub(in crate::services::discord) struct UnownedIdle {
-    entries: Arc<tokio::sync::Mutex<Vec<ProviderEntry>>>,
-    runtimes: Vec<Arc<SharedData>>,
-    provider: ProviderKind,
-    channel: ChannelId,
 }
 
 #[cfg(unix)]

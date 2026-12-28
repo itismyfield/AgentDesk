@@ -29,6 +29,6 @@ pub(in crate::services::discord) async fn wake_installed_owner(
         return;
     };
     if mailbox.v2_request(|slot| Ok(slot.is_some())).await == Ok(true) {
-        super::message_handler::provider_dispatch::owner_input::wake(shared, channel);
+        shared.wake_owner_drive(channel);
     }
 }

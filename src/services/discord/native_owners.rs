@@ -1,4 +1,3 @@
-use super::SharedData;
 use crate::domain::ids::ChannelId;
 use std::sync::Arc;
 
@@ -75,27 +74,6 @@ impl ChannelOwners {
     pub fn enable_clear(mut self) -> Self {
         self.clear_ready = true;
         self
-    }
-
-    pub(in crate::services::discord) async fn confirm_ended_host(
-        &self,
-        shared: &Arc<SharedData>,
-        channel: ChannelId,
-        owner: &ChannelOwner,
-        request: uuid::Uuid,
-        host: ClearHostTarget,
-    ) -> Result<(), String> {
-        if !self.clear_ready {
-            return Err("native clear port unavailable".into());
-        }
-        super::commands::control::native::settlement::commit_verified_clear_host(
-            shared,
-            channel,
-            owner,
-            request,
-            ClearHostResult::ExactEnd(Box::new(host)),
-        )
-        .await
     }
 
     pub async fn existing(&self, channel: u64) -> Result<Option<Channel>, String> {

@@ -12,7 +12,6 @@ use crate::services::discord::runtime_store::durable_publish::flush_probe::{
 use crate::services::discord::turn_completion_events::subscribe_turn_completion_events;
 use crate::services::discord::turn_finalizer::TurnKey;
 use crate::services::discord::turn_finalizer::active_supply::port;
-use crate::services::discord::turn_finalizer::native_effects::NativeEffectPorts;
 use crate::services::discord::turn_finalizer::test_support::native_turn::{self, *};
 use crate::services::session_host::HostKind;
 use crate::services::session_host::registry::session_core_rig_tests::FakeCore;
@@ -42,8 +41,7 @@ use tokio::sync::oneshot;
 mod clear;
 
 fn with_root_routes(mut shared: Arc<SharedData>) -> Arc<SharedData> {
-    Arc::get_mut(&mut shared).unwrap().owner_wake =
-        adk_discord::services::discord::router::message_handler::test_support::owner_input::wake;
+    Arc::get_mut(&mut shared).unwrap().owner_wake = SharedData::wake_owner_drive;
     shared
 }
 
@@ -678,7 +676,7 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
         drop(shared);
         let shared = open(2);
         let owner = r3_channel(&shared, run.channel_id).await;
-        let driving = NativeEffectPorts::new(&shared);
+        let driving = shared.native_effects();
         assert!(
             tracing::instrument::WithSubscriber::with_subscriber(
                 driving.drive(&owner, &attempt),
@@ -1254,7 +1252,6 @@ async fn complete_independent_cancel(
     root: &Path,
     channel: u64,
 ) -> TurnKey {
-    use crate::services::discord::turn_finalizer::native_effects::NativeEffectPorts;
     use crate::services::turn_orchestrator::native_settlement::{
         Command, Control, EffectCapture, EffectReason, NativeControlKind, NativeControlResult,
     };
@@ -1315,12 +1312,7 @@ async fn complete_independent_cancel(
         .await
         .unwrap();
     drop(state);
-    assert!(
-        NativeEffectPorts::new(shared)
-            .drive(&owner, &id)
-            .await
-            .unwrap()
-    );
+    assert!(shared.native_effects().drive(&owner, &id).await.unwrap());
     retired(&owner, &id, ResultKind::Cancelled).await;
     let terminal = receipts(shared.pg_pool.as_ref().unwrap(), key).await;
     assert_eq!(terminal.len(), 1);

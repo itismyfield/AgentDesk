@@ -590,7 +590,8 @@ async fn restarted_unresolved_clear(
         drop(store);
         if variant == 13 {
             assert!(
-                NativeEffectPorts::new(&shared)
+                shared
+                    .native_effects()
                     .drive(&owner, &attempt)
                     .await
                     .unwrap()
@@ -772,7 +773,7 @@ async fn queued_t2_clear(
         queue_dispatch::persistence_context,
         turn_finalizer::{
             cleanup::{begin_reaction_cleanup_recording, take_reaction_cleanup_records},
-            native_effects::{NativeEffectPorts, capture_evidence},
+            native_effects::capture_evidence,
         },
     };
     use crate::services::tui_input::human_frame::history::v2::Registry;
@@ -1295,7 +1296,8 @@ async fn queued_t2_clear(
         );
     }
     assert!(
-        NativeEffectPorts::new(&reboot)
+        reboot
+            .native_effects()
             .drive(&owner, &attempt)
             .await
             .unwrap()
@@ -1405,7 +1407,7 @@ async fn completion_records_only_its_own_run_once() {
             .bind(&turn_id)
             .fetch_all(pool)
         };
-        let port = NativeEffectPorts::new(&shared);
+        let port = shared.native_effects();
         owner.lock().await.claim_effect(&id).await.unwrap().unwrap();
         let failed_ack = Watch::new(
             &snapshot,

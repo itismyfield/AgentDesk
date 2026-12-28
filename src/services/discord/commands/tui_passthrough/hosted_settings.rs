@@ -198,10 +198,7 @@ impl Drop for Command {
     fn drop(&mut self) {
         drop(self.order.take());
         #[cfg(unix)]
-        crate::services::discord::router::message_handler::provider_dispatch::owner_wake(
-            &self.shared,
-            self.channel,
-        );
+        self.shared.owner_wake(self.channel);
     }
 }
 

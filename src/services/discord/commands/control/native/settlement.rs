@@ -28,14 +28,39 @@ use tracing::warn;
 
 use super::super::clear_audit::ClearAudit;
 
-pub async fn resume(shared: &Arc<SharedData>, channel: ChannelId) {
-    if shared
-        .restart
-        .native_channel_owners
-        .get()
-        .is_some_and(|owners| owners.clear_ready)
-    {
-        let _ = route_clear(shared, &shared.provider, channel, true, None).await;
+impl crate::services::discord::native_owners::ChannelOwners {
+    pub(in crate::services::discord) async fn confirm_ended_host(
+        &self,
+        shared: &Arc<SharedData>,
+        channel: ChannelId,
+        owner: &ChannelOwner,
+        request: uuid::Uuid,
+        host: ClearHostTarget,
+    ) -> Result<(), String> {
+        if !self.clear_ready {
+            return Err("native clear port unavailable".into());
+        }
+        commit_verified_clear_host(
+            shared,
+            channel,
+            owner,
+            request,
+            ClearHostResult::ExactEnd(Box::new(host)),
+        )
+        .await
+    }
+}
+
+impl SharedData {
+    pub(in crate::services::discord) async fn resume_clear(self: &Arc<Self>, channel: ChannelId) {
+        if self
+            .restart
+            .native_channel_owners
+            .get()
+            .is_some_and(|owners| owners.clear_ready)
+        {
+            let _ = route_clear(self, &self.provider, channel, true, None).await;
+        }
     }
 }
 
@@ -220,7 +245,7 @@ pub async fn commit_verified_clear_host(
         }
     }
     if let Some(fence) = deferred {
-        settle_episode(NativeEffectPorts::new(shared), owner, &fence, true).await?;
+        settle_episode(shared.native_effects(), owner, &fence, true).await?;
     }
 
     let state = owner.lock().await;
@@ -656,7 +681,7 @@ pub(in super::super) async fn settle(
         .host
         .as_ref()
         .is_some_and(|host| host.execution.state == HostedState::Retired);
-    let pending = settle_episode(NativeEffectPorts::new(shared), owner, &fence, retired)
+    let pending = settle_episode(shared.native_effects(), owner, &fence, retired)
         .await
         .map_err(failure_at("episode"))?;
     let effects_pending = !owner.lock().await.settlement().clear_removal_ready();
@@ -664,7 +689,8 @@ pub(in super::super) async fn settle(
         && effects_pending
     {
         drop(prepared.transition);
-        NativeEffectPorts::new(shared)
+        shared
+            .native_effects()
             .drive_execution(owner, &episode.attempt, retired)
             .await
             .map_err(failure_at("effects"))?;
@@ -746,7 +772,8 @@ pub(in super::super) async fn settle(
         }
     }
     if let Some(episode) = &fence.episode {
-        NativeEffectPorts::new(shared)
+        shared
+            .native_effects()
             .drive_execution(owner, &episode.attempt, retired)
             .await
             .map_err(failure_at("effects"))?;

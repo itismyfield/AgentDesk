@@ -196,8 +196,6 @@ pub struct IdleClear<'a>(
     pub &'a Arc<SharedData>,
 );
 
-use crate::services::turn_orchestrator::native_settlement::IdleResult;
-
 pub async fn check_idle(
     mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
     fence: Option<&crate::services::turn_orchestrator::native_settlement::ClearFence>,
@@ -211,21 +209,6 @@ pub async fn check_idle(
         Some(f) if !f.targets.reservations.is_empty() => "reservations",
         _ => return Ok(()),
     })
-}
-
-impl IdleClear<'_> {
-    pub async fn run(self, channels: &[u64], actor: &str) -> IdleResult {
-        #[cfg(unix)]
-        {
-            let owners = self.1.restart.native_channel_owners.get().ok_or(false)?;
-            if !owners.clear_ready {
-                return Err(false.into());
-            }
-        }
-        #[cfg(windows)]
-        WINDOWS_RELAY.get().ok_or(false)?;
-        crate::services::discord::commands::control::clear_idle(self.1, channels, actor).await
-    }
 }
 
 #[cfg(windows)]

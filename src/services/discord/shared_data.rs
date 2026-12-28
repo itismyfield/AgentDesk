@@ -2,7 +2,8 @@ use crate::services::discord::outbound::bot_http::RuntimeHttpCache;
 #[cfg(any(test, feature = "test-support"))]
 pub(super) mod test_fixture;
 
-use super::health::HealthRegistry;
+pub type HealthRegistry = super::health::registry::HealthRegistry<Arc<SharedData>>;
+pub(super) type ProviderEntry = super::health::registry::ProviderEntry<Arc<SharedData>>;
 use super::health::relay_state::{coord::RelayState, lease::DeliveryLeaseCell};
 use super::shared_state::catch_up_retry::CatchUpRetryState;
 use super::{
@@ -340,7 +341,7 @@ pub fn make_shared_data_for_tests_with_ports(
         recorded_prompt_ends: tokio::sync::broadcast::channel(256).0,
         turn_completion_events: turn_completion_events::turn_completion_event_bus(),
         turn_view_reconciler: turn_view_reconciler::TurnViewReconciler::default(),
-        owner_wake: super::router::message_handler::provider_dispatch::owner_input::wake,
+        owner_wake: SharedData::wake_owner_drive,
         #[cfg(unix)]
         attach_restarted_hosted_source: None,
         runtime_ports,

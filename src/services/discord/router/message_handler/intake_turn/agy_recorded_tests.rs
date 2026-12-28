@@ -556,7 +556,7 @@ async fn resume_join_inputs(shared: &Arc<SharedData>, channel: ChannelId, root: 
     crate::db::global_stop::resume(pool).await.unwrap();
     for _ in 0..2 {
         assert!(global_stop::apply(shared, pool, &mut None).await.unwrap());
-        super::super::test_support::owner_input::wake(shared, channel);
+        shared.wake_owner_drive(channel);
         poll_within(
             async || {
                 let waiting = owned_inputs(shared, channel).await;

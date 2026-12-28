@@ -236,9 +236,7 @@ pub async fn recover_head(
         .await?;
     drop(store);
     if delivered {
-        NativeEffectPorts::new(shared)
-            .settle_if_answered(owner, &id)
-            .await;
+        shared.native_effects().settle_if_answered(owner, &id).await;
     }
     Ok(())
 }
@@ -339,7 +337,8 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
                 markers.extend(originals.into_iter().map(queued));
             } else {
                 drop(store);
-                NativeEffectPorts::new(shared)
+                shared
+                    .native_effects()
                     .settle_if_answered(&owner, &id)
                     .await;
                 let mut store = owner.lock().await;
@@ -357,9 +356,7 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
     }
     .await;
     if !futures::future::join_all(markers).await.is_empty() {
-        crate::services::discord::router::message_handler::provider_dispatch::owner_wake(
-            shared, channel,
-        );
+        shared.owner_wake(channel);
     }
     result
 }
@@ -582,7 +579,8 @@ pub async fn settle_ended(
     if cancel {
         cancel_captured(owner, id).await?;
     }
-    NativeEffectPorts::new(shared)
+    shared
+        .native_effects()
         .drive_execution(owner, id, true)
         .await
 }
@@ -618,7 +616,7 @@ pub async fn cancel_captured(owner: &ChannelOwner, id: &AttemptId) -> Result<(),
     if owner.lock().await.native_ticket(id).is_none() {
         return Err("native control ticket missing".into());
     }
-    super::native_control::cancel_owned(owner, id).await
+    owner.cancel_owned(id).await
 }
 
 fn store_error(error: StoreError) -> String {
@@ -974,7 +972,7 @@ impl Port {
                 .await
                 .map_err(store_error)?;
         }
-        let ports = NativeEffectPorts::new(&self.shared);
+        let ports = self.shared.native_effects();
         let done = ports.drive(&owner, &id).await?;
         for peer in consumed {
             ports.drive(&owner, &peer).await?;
@@ -1114,11 +1112,7 @@ impl Port {
             Ok(Some(deferred)) => deferred,
             Ok(None) => {
                 self.bind_clearing_turn(&owner).await;
-                crate::services::discord::commands::control::native::settlement::resume(
-                    &self.shared,
-                    ChannelId::new(self.channel),
-                )
-                .await;
+                self.shared.resume_clear(ChannelId::new(self.channel)).await;
                 return;
             }
             Err(detail) => {
@@ -1176,7 +1170,7 @@ impl Port {
         for (id, ticket) in unbound {
             self.bind_pending(&id, &ticket).await;
         }
-        let ports = NativeEffectPorts::new(&self.shared);
+        let ports = self.shared.native_effects();
         for (id, ended) in effects {
             if let Err(detail) = ports.drive_execution(owner, &id, ended).await {
                 tracing::debug!(channel_id = self.channel, %detail, "native effect pending");

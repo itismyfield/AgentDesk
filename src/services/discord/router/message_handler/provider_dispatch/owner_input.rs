@@ -353,8 +353,7 @@ pub fn owner_drive(
             let (pool, (mailbox, provider)) = (pool.clone(), owed.clone());
             #[cfg(unix)]
             if let Some(shared) = &notice_runtime {
-                use crate::services::discord::commands::effort_restart::resume_owed as resume;
-                tokio::spawn(resume(shared.clone(), ChannelId::new(channel)));
+                tokio::spawn(shared.clone().resume_owed(ChannelId::new(channel)));
             }
             let runtime = notice_runtime.clone();
             Box::pin(async move {
@@ -851,16 +850,25 @@ pub fn drive(shared: &Shared, channel: ChannelId) -> std::sync::Arc<Drive> {
     )
 }
 
-pub fn wake(shared: &Shared, channel: ChannelId) {
-    #[cfg(all(unix, any(test, feature = "test-support")))]
-    crate::services::discord::queue_io::cancel_backstop_test_support::record_owner_wake(channel);
-    #[cfg(all(unix, any(test, feature = "test-support")))]
-    if crate::services::discord::queue_io::cancel_backstop_test_support::run_owner_wake_for_tests(
-        channel,
-    ) {
-        return;
+impl crate::services::discord::SharedData {
+    pub(in crate::services::discord) fn owner_wake(self: &Shared, channel: ChannelId) {
+        #[cfg(any(test, feature = "test-support"))]
+        (self.owner_wake)(self, channel);
+        #[cfg(not(any(test, feature = "test-support")))]
+        self.wake_owner_drive(channel);
     }
-    crate::services::discord::queue_io::input_owner::drive::wake(drive(shared, channel));
+
+    pub fn wake_owner_drive(self: &Shared, channel: ChannelId) {
+        #[cfg(all(unix, any(test, feature = "test-support")))]
+        {
+            use crate::services::discord::queue_io::cancel_backstop_test_support as probe;
+            probe::record_owner_wake(channel);
+            if probe::run_owner_wake_for_tests(channel) {
+                return;
+            }
+        }
+        crate::services::discord::queue_io::input_owner::drive::wake(drive(self, channel));
+    }
 }
 
 #[cfg(all(unix, any(test, feature = "test-support")))]
@@ -1237,7 +1245,7 @@ async fn hold_writer_boot(
             == IntakeRoute::Gateway
         && let Some(shared) = runtime
     {
-        wake(shared, channel);
+        shared.wake_owner_drive(channel);
     }
 }
 

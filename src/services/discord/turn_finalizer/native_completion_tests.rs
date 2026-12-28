@@ -1,7 +1,7 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::turn_finalizer::native_effects::{
-    NativeEffectPorts, capture_evidence,
+    capture_evidence,
 };
 use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_terminal::read_probe::after_next_read;
 use crate::services::discord::test_fixtures::discord_http::MockDiscord;
@@ -31,9 +31,7 @@ mod work_dispatch {
 
     async fn refusal_case(fixture: &CompletionFixture, case: &str) {
         use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-        use crate::services::discord::turn_finalizer::native_effects::{
-            NativeEffectPorts, capture_evidence,
-        };
+        use crate::services::discord::turn_finalizer::native_effects::capture_evidence;
         use crate::services::tui_o::cutover::test_override::force_channels;
         use crate::services::turn_orchestrator::native_settlement::{self as owner, EffectReason};
 
@@ -221,12 +219,7 @@ mod work_dispatch {
                 .await
                 .unwrap();
             drop(store);
-            assert!(
-                NativeEffectPorts::new(&shared)
-                    .drive(&owner, &id)
-                    .await
-                    .is_err()
-            );
+            assert!(shared.native_effects().drive(&owner, &id).await.is_err());
             drop(owner);
             let after = if case == "same-generation-successor" {
                 shared
@@ -254,12 +247,7 @@ mod work_dispatch {
                 );
             }
             let before = after.turn_view_reconciler.ops().len();
-            assert!(
-                NativeEffectPorts::new(&after)
-                    .drive(&reopened, &id)
-                    .await
-                    .unwrap()
-            );
+            assert!(after.native_effects().drive(&reopened, &id).await.unwrap());
             let ops = after.turn_view_reconciler.ops();
             let mut updates = ops.iter().skip(before).filter(|op| op.target == target);
             assert!(
@@ -274,7 +262,7 @@ mod work_dispatch {
             stop_shared(after).await;
             return;
         }
-        let port = NativeEffectPorts::new(&shared);
+        let port = shared.native_effects();
         for _ in 0..2 {
             store
                 .publish_effect(id.clone(), command.clone(), capture.clone())
@@ -390,12 +378,7 @@ async fn a_closed_run_keeps_its_transcript_when_only_later_rows_arrive_during_it
         });
         fixture.commit(&owner, &id, &f, Some("own answer")).await;
         assert!(fired.get(), "{case}");
-        assert!(
-            NativeEffectPorts::new(&shared)
-                .drive(&owner, &id)
-                .await
-                .unwrap()
-        );
+        assert!(shared.native_effects().drive(&owner, &id).await.unwrap());
         let stored: Option<(Option<String>, String)> = sqlx::query_as(
             "SELECT session_key, assistant_message FROM session_transcripts WHERE turn_id = $1",
         )
@@ -783,10 +766,7 @@ async fn check_native_claude_tool_offsets(
                 .await
                 .unwrap();
         }
-        NativeEffectPorts::new(&shared)
-            .drive(&owner, &id)
-            .await
-            .unwrap();
+        shared.native_effects().drive(&owner, &id).await.unwrap();
 
         let (answer, events): (String, serde_json::Value) = sqlx::query_as(
             "SELECT assistant_message, events_json FROM session_transcripts WHERE turn_id = $1",
@@ -941,7 +921,7 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
         .commit(&owner, &id, &f, Some("restored answer"))
         .await;
     assert!(
-        await_within(NativeEffectPorts::new(&shared).drive(&owner, &id), WAIT_CAP)
+        await_within(shared.native_effects().drive(&owner, &id), WAIT_CAP)
             .await
             .unwrap()
     );
@@ -1034,7 +1014,7 @@ async fn native_8148_completion_empty_boot_settles_its_origins_once_pg() {
     .unwrap();
     assert_eq!(before, 0);
     let owner = r3_channel(&shared, channel).await;
-    let port = NativeEffectPorts::new(&shared);
+    let port = shared.native_effects();
     assert!(port.drive(&owner, &id).await.unwrap());
     let revision = owner.lock().await.settlement().revision();
     let origins: Vec<String> =
@@ -1117,7 +1097,7 @@ fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
                     let owner = r3_channel(&shared, channel_id).await;
                     (shared, owner)
                 } else { (shared, owner) };
-                let port = NativeEffectPorts::new(&shared);
+                let port = shared.native_effects();
                 assert!(port.drive(&owner, &attempt).await.unwrap());
                 if case == "after-clear" {
                     let revision = owner.lock().await.settlement().revision();
@@ -1161,7 +1141,7 @@ async fn a_thread_turn_ends_as_its_parents_agent_unless_its_session_has_an_owner
     insert_agent_channels_for_tests(pool, "parent-agent", None, None).await;
     insert_agent_channels_for_tests(pool, "session-owner", None, None).await;
     let shared = fixture.shared(1);
-    let port = NativeEffectPorts::new(&shared);
+    let port = shared.native_effects();
     for (thread, owner, expected, settings) in [
         (parent + 1, None, "parent-agent", Some("parent-agent")),
         (parent + 2, Some("session-owner"), "session-owner", None),
@@ -1257,7 +1237,7 @@ mod live_turn {
         );
 
         fixture.commit(&owner, &id, &f, Some("own answer")).await;
-        let port = NativeEffectPorts::new(&shared);
+        let port = shared.native_effects();
         assert!(port.drive(&owner, &id).await.unwrap());
         let stored = notice(&mut listener).await;
         assert_eq!(stored["id"], turn(&run));
@@ -1291,7 +1271,7 @@ mod live_turn {
         changed(&shared, channel);
         assert_eq!(notice(&mut listener).await["op"], "created");
         commit_fixture_effect(&fixture.pool, &owner, &id, &f, None, Disposition::Cancelled).await;
-        let port = NativeEffectPorts::new(&shared);
+        let port = shared.native_effects();
         assert!(port.drive(&owner, &id).await.unwrap());
         let ended = notice(&mut listener).await;
         assert_eq!(

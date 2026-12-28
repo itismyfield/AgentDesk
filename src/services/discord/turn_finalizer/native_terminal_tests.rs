@@ -987,7 +987,6 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
         hosted_execution::{HostedExecution, HostedOwner, SourceRef},
         rotation_selector::{SelectorClear, capture_selector_pg, clear_selector_pg},
     };
-    use crate::services::discord::turn_finalizer::native_effects::NativeEffectPorts;
     use crate::services::turn_orchestrator::native_settlement::{
         EffectClaim, EffectConfirmation, Refusal, StoreError,
     };
@@ -1078,7 +1077,7 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
     let run = |(owner, id, old_ack): (EffectOwner, settlement::AttemptId, EffectClaim)| {
         let shared = shared.clone();
         tokio::spawn(async move {
-            assert!(NativeEffectPorts::new(&shared).drive(&owner, &id).await?);
+            assert!(shared.native_effects().drive(&owner, &id).await?);
             let mut store = owner.lock().await;
             let revision = store.settlement().revision();
             assert_eq!(
@@ -1279,7 +1278,6 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
     use crate::services::discord::{
         queue_persistence_context,
         runtime_store::durable_probe::{Plan, Step, Watch},
-        turn_finalizer::native_effects::NativeEffectPorts,
     };
     use crate::services::turn_orchestrator::native_settlement::{EffectConfirmation, EffectStep};
     use std::sync::atomic::Ordering;
@@ -1369,7 +1367,7 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
             enqueue_waiting(&shared, channel, waiting).await;
             let (queue, _) =
                 crate::services::turn_orchestrator::v2_queue(&persistence, key.channel_id).unwrap();
-            let port = NativeEffectPorts::new(&shared);
+            let port = shared.native_effects();
             if case != "large" {
                 let failure_path = if case == "persistence" {
                     &queue
@@ -1455,7 +1453,7 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
                 .unwrap()
                 .restart
                 .current_generation = generation;
-            let port = NativeEffectPorts::new(&absent);
+            let port = absent.native_effects();
             assert!(port.drive(&owner, &id).await.is_err());
         }
         drop(owner);
@@ -1470,7 +1468,7 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
                 .unwrap();
             b2b_active(&f, &shared).await;
         }
-        let port = NativeEffectPorts::new(&shared);
+        let port = shared.native_effects();
         assert!(port.drive(&owner, &id).await.unwrap());
         assert_retired(&owner, &id, settlement::Disposition::Cancelled).await;
         assert!(

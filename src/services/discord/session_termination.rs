@@ -13,9 +13,7 @@ use adk_runtime::services::session_host::operation_policy::terminate_enabled;
 pub use never_started::{NeverStartedTerminate, terminate_never_started};
 
 use super::health::HealthRegistry;
-use super::turn_finalizer::{
-    TurnKey, native_control::cancel_owned, native_effects::NativeEffectPorts, settle_rowless,
-};
+use super::turn_finalizer::{TurnKey, settle_rowless};
 use super::{ChannelId, SharedData};
 use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedObservation,
@@ -694,7 +692,7 @@ async fn terminate_with_scope(
                 Ok(Authority::Ordinary) => None,
                 Ok(Authority::Settled(owner, id)) => {
                     owners.ok_or(Refused("native owners missing".into()))?;
-                    if NativeEffectPorts::new(&shared).drive(&owner, &id).await != Ok(true) {
+                    if shared.native_effects().drive(&owner, &id).await != Ok(true) {
                         return Err(Refused("native turn is still settling".into()));
                     }
                     settled = true;
@@ -957,7 +955,8 @@ async fn settle_owned_termination(
             .await
             .map_err(failure)?;
         if let Some(id) = id {
-            NativeEffectPorts::new(shared)
+            shared
+                .native_effects()
                 .drive(&owner, &id)
                 .await
                 .map_err(failure)?;
@@ -970,8 +969,9 @@ async fn settle_owned_termination(
         if turn.is_none() {
             return Err(failure("native terminated turn is unconfirmed".into()));
         }
-        cancel_owned(&owner, &id).await.map_err(failure)?;
-        NativeEffectPorts::new(shared)
+        owner.cancel_owned(&id).await.map_err(failure)?;
+        shared
+            .native_effects()
             .drive(&owner, &id)
             .await
             .map_err(failure)?;
@@ -1185,9 +1185,16 @@ async fn logged_run(
     .unwrap_or_else(|_| TerminationResult::Indeterminate("terminate task cancelled".into()))
 }
 
+pub(in crate::services::discord) struct UnownedIdle {
+    pub(super) entries: Arc<tokio::sync::Mutex<Vec<super::health::ProviderEntry>>>,
+    pub(super) runtimes: Vec<Arc<SharedData>>,
+    pub(super) provider: ProviderKind,
+    pub(super) channel: ChannelId,
+}
+
 pub(in crate::services::discord) enum IdleRuntime {
     Owned(Arc<SharedData>),
-    Unowned(super::health::consumer_ports::UnownedIdle),
+    Unowned(UnownedIdle),
 }
 
 pub(in crate::services::discord) async fn terminate_idle_session<F>(
@@ -1251,7 +1258,7 @@ async fn terminate_unowned_idle(
     request: &OperatorTerminate,
     row: HostedObservation,
     guard: &HostedIdleGuard,
-    scope: &super::health::consumer_ports::UnownedIdle,
+    scope: &UnownedIdle,
 ) -> Result<(), TerminationResult> {
     use TerminationResult::{Indeterminate, Refused};
     let HostedRecord::Known(record) = &row.record else {
