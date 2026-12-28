@@ -1,4 +1,4 @@
-use super::*;
+use super::{TurnViewDelivery, *};
 use crate::services::{discord::turn_presence::supervisor, session_host::surface_policy};
 
 #[derive(Default)]
@@ -220,7 +220,7 @@ impl TurnViewReconciler {
                 }
             } else if self
                 .recently_finalized_state(target, generation)
-                .is_some_and(TurnViewState::terminal)
+                .is_some_and(|state| state.terminal())
             {
                 return TurnViewDelivery::Delivered;
             }
