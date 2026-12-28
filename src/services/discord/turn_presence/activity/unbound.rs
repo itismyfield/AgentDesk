@@ -365,15 +365,15 @@ async fn registration_channel(
     config: &Config,
     channel: crate::domain::ids::ChannelId,
 ) -> Option<u64> {
-    use crate::services::discord::session_runtime::{checked_thread_parent, known_thread_parent};
+    use crate::services::channel_roles::config_projection::known_thread_parent;
     if !bound_to(config, channel.get()).is_empty() {
         return Some(channel.get());
     }
     if let Some(parent) = known_thread_parent(channel) {
         return Some(parent);
     }
-    let http = shared.serenity_http_or_token_fallback()?;
-    let parent = checked_thread_parent(&http, channel).await.ok()?;
+    let http = shared.turn_io()?;
+    let parent = http.checked_thread_parent(channel).await.ok()?;
     Some(parent.unwrap_or(channel).get())
 }
 fn registered_tui(config: &Config, channel: u64, provider: &ProviderKind) -> bool {

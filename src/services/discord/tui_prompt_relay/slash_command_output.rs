@@ -13,11 +13,7 @@ const PAIR_WINDOW: Duration = Duration::from_secs(10);
 static LAST_LOCAL_COMMAND: LazyLock<Mutex<HashMap<String, (String, Instant)>>> =
     LazyLock::new(Default::default);
 
-pub(super) fn take_output_command(
-    tmux_session_name: &str,
-    kind: &str,
-    raw: &str,
-) -> Option<String> {
+pub fn take_output_command(tmux_session_name: &str, kind: &str, raw: &str) -> Option<String> {
     if kind != LOCAL_COMMAND_STDOUT_KIND && !is_local_command_output_row(raw) {
         return None;
     }
@@ -29,7 +25,7 @@ pub(super) fn take_output_command(
     command.filter(|_| kind == LOCAL_COMMAND_STDOUT_KIND)
 }
 
-pub(super) fn local_slash_control_note(
+pub fn local_slash_control_note(
     tmux_session_name: &str,
     kind: &str,
     raw: &str,

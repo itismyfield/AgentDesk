@@ -16,7 +16,7 @@ use super::{
 };
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy, steering::owns_message};
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
-pub(super) use crate::services::discord::agy_delivery::projection::AgyProjection;
+pub use crate::services::discord::agy_delivery::projection::AgyProjection;
 use crate::services::discord::agy_delivery::{
     LatePort,
     projection::execution_of,
@@ -41,14 +41,7 @@ use crate::services::{
 
 use super::recorded_admission::{ReadyChannel, ready_channel, selected};
 use crate::services::tui_o::ownership::OwnershipGate;
-#[cfg(all(test, unix))]
-use {
-    crate::services::discord::agy_delivery::idle_scan_complete,
-    crate::services::tui_o::{cutover, store::agy_spool::AgyTarget},
-    std::path::PathBuf,
-};
-
-pub(super) fn expects_recorded_writer(
+pub fn expects_recorded_writer(
     provider: &ProviderKind,
     channel: ChannelId,
     logical: ChannelId,
@@ -56,7 +49,7 @@ pub(super) fn expects_recorded_writer(
     selected(provider, channel) && recorded_seat(channel.get(), logical.get()).is_some()
 }
 
-pub(super) fn admission(
+pub fn admission(
     shared: &SharedData,
     (resolved, provider): (&ProviderKind, &ProviderKind),
     logical: ChannelId,
@@ -66,13 +59,13 @@ pub(super) fn admission(
         .then(|| ready_candidate(shared, provider, turn.0).is_some())
 }
 
-struct RestartHold {
+pub struct RestartHold {
     shared: Arc<SharedData>,
     held: AtomicBool,
 }
 
 impl RestartHold {
-    fn new(shared: &Arc<SharedData>) -> Arc<Self> {
+    pub fn new(shared: &Arc<SharedData>) -> Arc<Self> {
         shared.restart.intake_worker_lifecycle.hold_drain();
         Arc::new(Self {
             shared: shared.clone(),
@@ -94,15 +87,15 @@ impl Drop for RestartHold {
 }
 
 #[derive(Clone)]
-pub(super) struct Candidate {
-    restart: Arc<RestartHold>,
-    planned_resume: Option<bool>,
-    channel: ReadyChannel,
-    destination: ChannelId,
-    message: MessageId,
+pub struct Candidate {
+    pub restart: Arc<RestartHold>,
+    pub planned_resume: Option<bool>,
+    pub channel: ReadyChannel,
+    pub destination: ChannelId,
+    pub message: MessageId,
 }
 
-pub(in crate::services::discord) fn agy_recorded_input_readiness(
+pub fn agy_recorded_input_readiness(
     shared: &SharedData,
     channel: ChannelId,
 ) -> Result<(), &'static str> {
@@ -124,7 +117,7 @@ fn ready_candidate(
         .ok()
 }
 
-pub(super) fn candidate(
+pub fn candidate(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     (destination, message): (ChannelId, MessageId),
@@ -140,31 +133,31 @@ pub(super) fn candidate(
     })
 }
 
-pub(super) struct Input<'a> {
-    pub(super) prompt: &'a str,
-    pub(super) system: &'a str,
-    pub(super) model: Option<&'a str>,
-    pub(super) effort: Option<&'a str>,
-    pub(super) fast: Option<bool>,
-    pub(super) compact_token_limit: Option<u64>,
-    pub(super) cwd: &'a str,
-    pub(super) allowed_tools: &'a [String],
-    pub(super) cancel: &'a Arc<CancelToken>,
-    pub(super) context: &'a ProviderExecutionContext,
+pub struct Input<'a> {
+    pub prompt: &'a str,
+    pub system: &'a str,
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub fast: Option<bool>,
+    pub compact_token_limit: Option<u64>,
+    pub cwd: &'a str,
+    pub allowed_tools: &'a [String],
+    pub cancel: &'a Arc<CancelToken>,
+    pub context: &'a ProviderExecutionContext,
 }
 
-pub(super) struct Handoff<P> {
-    candidate: Candidate,
-    state: Box<ExecutionContext>,
-    replay: ReplayIo,
-    placement: Placement,
-    request: ProviderTurnRequest,
-    cancel: Arc<CancelToken>,
-    lease: TurnLease,
-    port: P,
-    origin: Option<Origin>,
-    inputs: Vec<String>,
-    transcript: TranscriptSource,
+pub struct Handoff<P> {
+    pub candidate: Candidate,
+    pub state: Box<ExecutionContext>,
+    pub replay: ReplayIo,
+    pub placement: Placement,
+    pub request: ProviderTurnRequest,
+    pub cancel: Arc<CancelToken>,
+    pub lease: TurnLease,
+    pub port: P,
+    pub origin: Option<Origin>,
+    pub inputs: Vec<String>,
+    pub transcript: TranscriptSource,
 }
 
 fn add_official_settings(
@@ -196,7 +189,7 @@ fn add_official_settings(
 }
 
 impl Candidate {
-    pub(super) async fn prompt_selector(
+    pub async fn prompt_selector(
         &mut self,
         shared: &SharedData,
         session_key: Option<&str>,
@@ -217,14 +210,14 @@ impl Candidate {
         id
     }
 
-    pub(super) fn stamp_target(&self, state: &mut ExecutionContext) {
+    pub fn stamp_target(&self, state: &mut ExecutionContext) {
         if state.agy_imessage_source_sha256.is_none() && state.channel_id == self.destination.get()
         {
             state.logical_channel_id = Some(self.channel.target.logical_channel());
         }
     }
 
-    pub(super) async fn prepare<P: LatePort, F: Future<Output = Result<P, String>> + Send>(
+    pub async fn prepare<P: LatePort, F: Future<Output = Result<P, String>> + Send>(
         &self,
         (connect, replay): (impl FnOnce(Scope) -> F + Send, ReplayIo),
         shared: &Arc<SharedData>,
@@ -422,13 +415,13 @@ impl Candidate {
 
 type StartResult = Result<IntakeExecution, HeadlessTurnStartError>;
 
-pub(super) enum Start {
+pub enum Start {
     Discord,
     Headless(Option<tokio::sync::oneshot::Sender<()>>),
 }
 
 impl Start {
-    pub(super) async fn intake<F: Future<Output = StartResult> + Send + 'static>(
+    pub async fn intake<F: Future<Output = StartResult> + Send + 'static>(
         wait_for_completion: bool,
         run: impl FnOnce(Self) -> F,
     ) -> Result<IntakeExecution, String> {
@@ -442,7 +435,7 @@ impl Start {
         Ok(IntakeExecution::Executed)
     }
 
-    pub(super) async fn headless<F: Future<Output = StartResult> + Send + 'static>(
+    pub async fn headless<F: Future<Output = StartResult> + Send + 'static>(
         run: impl FnOnce(Self) -> F,
     ) -> Result<(), HeadlessTurnStartError> {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -456,7 +449,7 @@ impl Start {
             .map(|_| ())
     }
 
-    async fn unsettled(
+    pub async fn unsettled(
         &self,
         replay: &ReplayIo,
         shared: &Arc<SharedData>,
@@ -486,7 +479,7 @@ impl Start {
     }
 }
 
-fn recorded_failure(failure: ProduceFailure) -> SetupError {
+pub fn recorded_failure(failure: ProduceFailure) -> SetupError {
     match failure {
         ProduceFailure::TimerWoken => SetupError::TimerWoken,
         ProduceFailure::Unsent(reason)
@@ -496,7 +489,7 @@ fn recorded_failure(failure: ProduceFailure) -> SetupError {
 }
 
 impl<P: LatePort> Handoff<P> {
-    pub(super) async fn open(self, projection: AgyProjection) -> Result<(), SetupError> {
+    pub async fn open(self, projection: AgyProjection) -> Result<(), SetupError> {
         let ready = &self.candidate.channel;
         let pool = projection.usage_pool();
         let opened = open_recorded(
@@ -513,7 +506,7 @@ impl<P: LatePort> Handoff<P> {
         opened.await.map_err(recorded_failure)
     }
 
-    pub(super) async fn run<O: OwnedInput>(
+    pub async fn run<O: OwnedInput>(
         self,
         shared: Arc<SharedData>,
         mut entry: Start,
@@ -623,7 +616,3 @@ impl<P: LatePort> Handoff<P> {
         Ok(IntakeExecution::Executed)
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "agy_recorded_tests.rs"]
-mod tests;

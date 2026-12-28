@@ -3,10 +3,10 @@ use std::time::{Duration, Instant};
 
 use crate::domain::ids::ChannelId;
 use serde_json::Value;
-use tokio::runtime::Runtime;
-use tokio::sync::oneshot;
 
-use super::pg_tests::runtime as main_runtime;
+use crate::services::discord::health::test_support::observation::{
+    Driver, mailbox, parked_runtime, parked_turn, read_failures, reasons, runtime as main_runtime,
+};
 use crate::services::discord::health::{
     HealthRegistry, build_health_snapshot, build_public_health_snapshot,
 };
@@ -19,50 +19,6 @@ use crate::services::turn_orchestrator::native_settlement::{
 };
 
 const BUDGET: Duration = Duration::from_secs(2);
-
-pub(crate) fn parked_runtime() -> Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-}
-
-pub(crate) fn parked_turn(parked: &Runtime, shared: &Arc<SharedData>, channel: ChannelId) {
-    parked.block_on(nameless_turn(shared, channel));
-}
-
-pub(crate) struct Driver {
-    stop: Option<oneshot::Sender<()>>,
-    thread: Option<std::thread::JoinHandle<Runtime>>,
-}
-
-impl Driver {
-    pub(crate) fn answer_from(parked: Runtime, after: Duration) -> Self {
-        let (stop, stopped) = oneshot::channel::<()>();
-        let thread = std::thread::spawn(move || {
-            std::thread::sleep(after);
-            parked.block_on(async move {
-                let _ = stopped.await;
-            });
-            parked
-        });
-        Self {
-            stop: Some(stop),
-            thread: Some(thread),
-        }
-    }
-}
-
-impl Drop for Driver {
-    fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        if let Some(thread) = self.thread.take() {
-            drop(thread.join());
-        }
-    }
-}
 
 fn channel(base: u64, n: u64) -> ChannelId {
     ChannelId::new(base + n)
@@ -82,44 +38,8 @@ async fn detail(registry: &HealthRegistry) -> (Value, Duration) {
     (serde_json::to_value(snapshot).unwrap(), started.elapsed())
 }
 
-pub(crate) fn mailbox<'a>(
-    json: &'a Value,
-    provider: &str,
-    channel: ChannelId,
-) -> Option<&'a Value> {
-    json["mailboxes"]
-        .as_array()?
-        .iter()
-        .find(|entry| entry["provider"] == provider && entry["channel_id"] == channel.get())
-}
-
-pub(crate) fn read_failures(json: &Value) -> Vec<(String, u64, String)> {
-    json["mailbox_observation_failures"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|failure| {
-            assert_eq!(failure["observation_failure"], "unreachable");
-            (
-                failure["provider"].as_str().unwrap().to_string(),
-                failure["channel_id"].as_u64().unwrap(),
-                failure["read"].as_str().unwrap().to_string(),
-            )
-        })
-        .collect()
-}
-
 fn failed(provider: &str, channel: ChannelId, read: &str) -> (String, u64, String) {
     (provider.to_string(), channel.get(), read.to_string())
-}
-
-pub(crate) fn reasons(json: &Value) -> Vec<String> {
-    json["degraded_reasons"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|reason| reason.as_str().map(str::to_string))
-        .collect()
 }
 
 fn provider_entry<'a>(json: &'a Value, name: &str) -> &'a Value {

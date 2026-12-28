@@ -7,23 +7,6 @@ use crate::services::tui_o::store::agy_spool::ImessageSource;
 use super::audit::DeliveryAudit;
 use super::*;
 
-pub(in crate::server::routes) fn start_redirect(
-    target: &AgentTurnTarget,
-    source: Option<&str>,
-) -> Option<RouteResponse> {
-    if source.map(str::trim) != Some("imessage")
-        || agy_input::selected(
-            &target.provider,
-            target.channel_id,
-            target.logical_channel(),
-        )
-        .is_none()
-    {
-        return None;
-    }
-    Some(failure(StatusCode::CONFLICT, "imessage_deliver_required"))
-}
-
 pub(super) struct ValidOrigin<'a>(&'a str, ImessageSource);
 
 pub(super) fn validate_origin<'a>(

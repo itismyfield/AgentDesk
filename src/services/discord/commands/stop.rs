@@ -1,3 +1,8 @@
+pub(in crate::services::discord) const STOPPING_RESPONSE: &str = "중지하고 있어요...";
+pub(in crate::services::discord) const ALREADY_STOPPING_RESPONSE: &str = "이미 중지 중이에요.";
+pub(in crate::services::discord) const HOST_REFUSED_STOP_RESPONSE: &str =
+    "지금 멈출 턴을 찾지 못했어요. 방금 끝났거나 곧 시작할 수 있으니, 계속 돌면 다시 눌러 주세요.";
+
 use super::super::{SharedData, turn_stop};
 use crate::domain::ids::ChannelId;
 use crate::services::provider::{CancelToken, ProviderKind};
@@ -33,11 +38,11 @@ pub(in crate::services::discord) struct StopReply {
 pub(super) fn command_text(stop: &CommandStop) -> &'static str {
     match stop {
         CommandStop::Observed(sent) => turn_stop::observed_stop_text(*sent),
-        CommandStop::Stop(_) => super::STOPPING_RESPONSE,
+        CommandStop::Stop(_) => STOPPING_RESPONSE,
         #[cfg(unix)]
         CommandStop::Hosted(stop) => stop.reply(),
-        CommandStop::AlreadyStopping => super::ALREADY_STOPPING_RESPONSE,
-        CommandStop::HostRefused => super::HOST_REFUSED_STOP_RESPONSE,
+        CommandStop::AlreadyStopping => ALREADY_STOPPING_RESPONSE,
+        CommandStop::HostRefused => HOST_REFUSED_STOP_RESPONSE,
         CommandStop::ActiveTurnRefused => {
             "이 세션의 호스트를 확인하지 못해 중지하지 않았어요. 턴은 계속 진행돼요."
         }
@@ -109,7 +114,7 @@ pub(in crate::services::discord) async fn run_slash_stop(
     }
 }
 
-pub(crate) async fn run_hosted_cancel(
+pub async fn run_hosted_cancel(
     registry: &crate::services::discord::health::HealthRegistry,
     provider: &ProviderKind,
     channel: u64,
@@ -129,7 +134,7 @@ pub(crate) async fn run_hosted_cancel(
 }
 
 #[cfg(unix)]
-pub(crate) async fn run_hosted_agent_stop(
+pub async fn run_hosted_agent_stop(
     registry: &crate::services::discord::health::HealthRegistry,
     expected: &crate::services::agents::turn::AgentHostedStop,
 ) -> Option<serde_json::Value> {
@@ -153,7 +158,7 @@ pub(crate) async fn run_hosted_agent_stop(
 pub(in crate::services::discord) fn remote_cancel_reply(answer: &serde_json::Value) -> String {
     match answer.get("outcome") {
         Some(_) => holder_reply(answer),
-        None => super::STOPPING_RESPONSE.to_owned(),
+        None => STOPPING_RESPONSE.to_owned(),
     }
 }
 
@@ -185,9 +190,9 @@ fn holder_reply(answer: &serde_json::Value) -> String {
         ("unconfirmed", _) => turn_stop::observed_stop_text(false),
         ("native_pending", _) => turn_stop::observed_stop_text(true),
         ("completed", _) => "중단 대상 작업이 이미 끝났거나 바뀌었어요.",
-        ("stopping", _) => super::STOPPING_RESPONSE,
-        ("already_stopping", _) => super::ALREADY_STOPPING_RESPONSE,
-        ("host_refused", _) => super::HOST_REFUSED_STOP_RESPONSE,
+        ("stopping", _) => STOPPING_RESPONSE,
+        ("already_stopping", _) => ALREADY_STOPPING_RESPONSE,
+        ("host_refused", _) => HOST_REFUSED_STOP_RESPONSE,
         ("no_active_turn", _) => NO_ACTIVE_TURN_RESPONSE,
         _ => return format!("holder 노드가 중지를 거절했어요 ({}).", field("reason")),
     };

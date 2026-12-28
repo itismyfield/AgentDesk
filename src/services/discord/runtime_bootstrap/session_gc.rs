@@ -1,6 +1,6 @@
 use super::super::*;
 
-pub(super) async fn gc_stale_thread_sessions(shared: &Arc<SharedData>) {
+pub async fn gc_stale_thread_sessions(shared: &Arc<SharedData>) {
     let Some(pool) = shared.pg_pool.as_ref() else {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::warn!("  [{ts}] ⚠ Thread session GC skipped: postgres pool unavailable");

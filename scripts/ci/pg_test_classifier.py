@@ -122,7 +122,7 @@ class ModuleRange:
     end: int
     name: str
     is_test: bool
-    directory: str
+    redirect: str | None
 
 
 _ATTR_MOD = re.compile(
@@ -334,7 +334,7 @@ def _module_ranges(
         ranges.append(ModuleRange(
             opening, _matching_brace(clean, opening, counter), name,
             bool(attributed and _CFG_TEST.search(attributed.group("attrs"))),
-            _module_path_attr(source, attributed) or name,
+            _module_path_attr(source, attributed),
         ))
     return ranges
 
@@ -377,13 +377,16 @@ def _external_test_files(repo_root: Path, inventory: rust_test_sources.Inventory
             attrs = attributed.group("attrs") if attributed else ""
             is_test = bool(_CFG_TEST.search(attrs)) or _inside_test_region(match.start(), ranges, False)
             redirect = _module_path_attr(source, attributed)
-            parents = tuple(item.directory for item in ranges if item.start < match.start() < item.end)
+            parents = tuple(item for item in ranges if item.start < match.start() < item.end)
             location = attributed.start() if attributed else match.start()
             line = source.count("\n", 0, location) + 1
             for directory in sorted(directories):
-                base = directory.joinpath(*parents)
+                base, path_base = directory, path.parent
+                for parent in parents:
+                    base = path_base / parent.redirect if parent.redirect else base / parent.name
+                    path_base = base
                 if redirect:
-                    candidates = ((base if parents else path.parent) / redirect,)
+                    candidates = (path_base / redirect,)
                 else:
                     name = match.group("name")
                     candidates = (base / f"{name}.rs", base / name / "mod.rs")

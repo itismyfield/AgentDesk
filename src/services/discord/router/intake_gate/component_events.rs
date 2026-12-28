@@ -20,7 +20,7 @@ pub(super) async fn interaction_allowed(
         return true;
     }
     let binding = match session_runtime::interaction_binding(channel, payload) {
-        None => session_runtime::checked_thread_parent(&ctx.http, channel)
+        None => session_runtime::checked_thread_parent(&(&ctx.http).into(), channel)
             .await
             .ok()
             .flatten(),
@@ -54,7 +54,7 @@ pub(super) async fn handle_component_if_applicable(
 
     let settings_snapshot = { data.shared.settings.read().await.clone() };
     if !crate::services::discord::provider_handles_channel(
-        ctx,
+        &ctx.into(),
         &data.provider,
         &settings_snapshot,
         channel_id,

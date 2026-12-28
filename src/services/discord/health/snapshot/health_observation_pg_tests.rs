@@ -8,10 +8,12 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::tests::{Driver, mailbox, parked_runtime, parked_turn, read_failures, reasons};
 use crate::db::pg_wire_proxy::PgWireProxy;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::health::test_support::observation::{
+    Driver, mailbox, parked_runtime, parked_turn, read_failures, reasons,
+};
 use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
 
 const RTT: Duration = Duration::from_millis(300);
@@ -93,13 +95,7 @@ pub(in crate::services::discord::health) async fn http_get(
     )
 }
 
-pub(in crate::services::discord::health) fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
-        .enable_all()
-        .build()
-        .unwrap()
-}
+pub(in crate::services::discord::health) use crate::services::discord::health::test_support::observation::runtime;
 
 pub(in crate::services::discord::health) async fn gateway(
     registry: &HealthRegistry,

@@ -37,7 +37,7 @@ fn draft<'a>(open: &'a Open, run: &Run, key: &str) -> Option<&'a Draft> {
     drafts.find(|draft| draft.name == name)
 }
 
-pub(crate) async fn submit(
+pub async fn submit(
     pool: &PgPool,
     config: &Config,
     id: Uuid,
@@ -268,7 +268,7 @@ async fn ask_for_run(
     Ok((request, created.then_some((request, ask))))
 }
 
-pub(crate) fn conclude(
+pub fn conclude(
     mut tx: PgTransaction<'static>,
     id: Uuid,
     conclusion: DecisionConclusion,

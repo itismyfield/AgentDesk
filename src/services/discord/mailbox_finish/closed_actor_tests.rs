@@ -205,7 +205,7 @@ async fn unreadable_disk_queue_stops_whole_queue_writes() {
 async fn refused_take_keeps_the_pending_catch_up_retry() {
     let shared = discord::make_shared_data_for_tests();
     let channel = ChannelId::new(5_951_631);
-    discord::catch_up::retry_state::arm_catch_up_retry_for_tests(&shared, channel, 1);
+    discord::catch_up::fixtures::arm_catch_up_retry_for_tests(&shared, channel, 1);
     let old = shared.mailbox(channel);
     let stale = old.v2_request(|slot| Ok(slot.is_some()));
     let wrapper = queued_behind_purge(&shared, channel, stale).await;

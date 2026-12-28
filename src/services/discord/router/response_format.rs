@@ -1,20 +1,20 @@
 use super::super::*;
 
-pub(in crate::services::discord) mod retry_prompt_context;
+pub mod retry_prompt_context;
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct MemoryInjectionPlan {
-    pub(super) shared_knowledge_for_context: Option<String>,
-    pub(super) shared_knowledge_for_system_prompt: Option<String>,
+pub struct MemoryInjectionPlan {
+    pub shared_knowledge_for_context: Option<String>,
+    pub shared_knowledge_for_system_prompt: Option<String>,
 }
 
 impl MemoryInjectionPlan {
-    pub(super) fn sak_for_system_prompt(&self) -> Option<&str> {
+    pub fn sak_for_system_prompt(&self) -> Option<&str> {
         self.shared_knowledge_for_system_prompt.as_deref()
     }
 }
 
-pub(super) fn build_memory_injection_plan(
+pub fn build_memory_injection_plan(
     provider: &ProviderKind,
     has_session_id: bool,
     dispatch_profile: DispatchProfile,
@@ -34,7 +34,7 @@ pub(super) fn build_memory_injection_plan(
     }
 }
 
-pub(super) fn dispatch_profile_label(dispatch_profile: DispatchProfile) -> &'static str {
+pub fn dispatch_profile_label(dispatch_profile: DispatchProfile) -> &'static str {
     match dispatch_profile {
         DispatchProfile::Full => "full",
         DispatchProfile::Lite => "lite",
@@ -42,7 +42,7 @@ pub(super) fn dispatch_profile_label(dispatch_profile: DispatchProfile) -> &'sta
     }
 }
 
-pub(super) fn build_headless_trigger_context(
+pub fn build_headless_trigger_context(
     source: Option<&str>,
     metadata: Option<&serde_json::Value>,
 ) -> Option<String> {
@@ -64,7 +64,7 @@ pub(super) fn build_headless_trigger_context(
     Some(lines.join("\n"))
 }
 
-pub(super) fn build_system_discord_context(
+pub fn build_system_discord_context(
     channel_name: Option<&str>,
     category_name: Option<&str>,
     provider: &ProviderKind,
@@ -73,7 +73,7 @@ pub(super) fn build_system_discord_context(
     prompt_builder::ChannelContext::new(channel_name, category_name, provider, direct)
 }
 
-pub(super) fn wrap_user_prompt_with_author(
+pub fn wrap_user_prompt_with_author(
     request_owner_name: &str,
     request_owner: UserId,
     sanitized_prompt: String,
@@ -86,7 +86,7 @@ pub(super) fn wrap_user_prompt_with_author(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn build_race_requeued_intervention(
+pub fn build_race_requeued_intervention(
     request_owner: UserId,
     user_msg_id: MessageId,
     user_text: impl Into<String>,
@@ -105,7 +105,7 @@ pub(super) fn build_race_requeued_intervention(
         source_message_queued_generations: Vec::new(),
         source_text_segments: Vec::new(),
         text: user_text.into(),
-        mode: super::super::InterventionMode::Soft,
+        mode: crate::services::turn_orchestrator::InterventionMode::Soft,
         created_at: std::time::Instant::now(),
         reply_context,
         has_reply_boundary,
@@ -116,7 +116,7 @@ pub(super) fn build_race_requeued_intervention(
     intervention
 }
 
-pub(super) fn append_queued_sources(
+pub fn append_queued_sources(
     intervention: &mut Intervention,
     sources: impl IntoIterator<Item = MessageId>,
     preserve_on_cancel: bool,

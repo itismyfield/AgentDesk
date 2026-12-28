@@ -4,7 +4,7 @@ pub use crate::services::runtime_ports::{
 };
 
 impl super::HardStopRuntimeResult {
-    pub(crate) fn token_superseded(has_pending_queue: bool) -> Self {
+    pub fn token_superseded(has_pending_queue: bool) -> Self {
         Self {
             cleanup_path: TOKEN_SUPERSEDED_PATH,
             has_pending_queue,
@@ -12,7 +12,7 @@ impl super::HardStopRuntimeResult {
         }
     }
 
-    pub(crate) fn finish_unobserved() -> Self {
+    pub fn finish_unobserved() -> Self {
         Self {
             cleanup_path: FINISH_UNOBSERVED_PATH,
             had_active_turn: true,

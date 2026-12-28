@@ -109,7 +109,6 @@ unicode-normalization = "0.1"
 # From RCC — crypto/encoding
 base64 = "0.22"
 png = "0.18"
-jpeg-decoder = { version = "0.3", default-features = false }
 blake3 = "1"
 
 # From RCC — concurrency
@@ -142,7 +141,7 @@ cc = "1"
 tokio-tungstenite = "0.29"
 ts-rs = { version = "=12.0.1", features = ["chrono-impl", "serde-json-impl", "uuid-impl"] }
 adk-base = { path = "crates/adk-base", features = ["test-support"] }
-adk-discord = { path = "crates/adk-discord", features = ["test-support"] }
+adk-discord = { path = "crates/adk-discord", features = ["test-support", "dashboard-ts"] }
 adk-engine = { path = "crates/adk-engine", features = ["test-support", "dashboard-ts"] }
 adk-runtime = { path = "crates/adk-runtime", features = ["test-support", "dashboard-ts"] }
 adk-test-support = { path = "crates/adk-test-support" }

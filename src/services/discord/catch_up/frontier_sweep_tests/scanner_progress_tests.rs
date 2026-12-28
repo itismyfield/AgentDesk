@@ -119,7 +119,8 @@ async fn i7441_scanner_progress_survives_restart_and_newer_intake_checkpoint() {
 #[tokio::test(flavor = "current_thread")]
 async fn transferred_checkpoint_thread_is_retired_by_either_sweep_phase() {
     use super::super::super::{
-        SweepContext, SweepState, collect_catch_up_channel_candidates, phase1_sweep, phase2_sweep,
+        SweepBotIds, SweepContext, SweepState, collect_catch_up_channel_candidates, o_threads,
+        phase1_sweep, phase2_sweep,
     };
 
     let fx = Fixture::new().await;
@@ -190,13 +191,28 @@ async fn transferred_checkpoint_thread_is_retired_by_either_sweep_phase() {
             current_bot_user_id: Some(CURRENT_BOT_ID),
             foreign_channels: foreign.clone(),
         };
-        if phase == 1 {
-            phase1_sweep::run(&context, &candidates, &mut state).await;
-        } else {
-            phase2_sweep::run(&context, &candidates, &mut state).await;
+        let bots = SweepBotIds::resolve(&context).await;
+        for candidate in candidates.values() {
+            if o_threads::candidate_allowed(
+                &*context.deps.shared.settings.read().await,
+                context.deps.provider,
+                candidate,
+                &context.foreign_channels,
+            ) {
+                if phase == 1 {
+                    phase1_sweep::scan_channel(&context, candidate, &mut state, &mut None, &bots)
+                        .await;
+                } else {
+                    phase2_sweep::scan_channel(
+                        &context, candidate, &mut state, &mut None, &bots, None,
+                    )
+                    .await;
+                }
+            }
         }
         results.push((
-            discord::resolve_runtime_channel_binding_status(&http, &fx.provider, channel).await,
+            discord::resolve_runtime_channel_binding_status(&(&http).into(), &fx.provider, channel)
+                .await,
             api.enqueue_log().len(),
             api.fetch_log().len(),
             fx.surfaces(channel),
@@ -432,7 +448,7 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
     let (http, server, posts) = recording_agy_thread(7_651_401, channel).await;
     let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
     let deps = router::IntakeDeps {
-        http: &http,
+        io: (&http).into(),
         cache: None,
         ctx_for_chained_dispatch: None,
         shared: &fx.shared,
@@ -459,7 +475,8 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
         .with_history(channel, vec![own_reply(channel, old), input.clone()]);
     fx.sweep(&api).await;
     let queued =
-        crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, channel).await;
+        crate::services::discord::catch_up::fixtures::queued_items_for_tests(&fx.shared, channel)
+            .await;
     assert_eq!(queued.len(), 1);
 
     let _open = fx.root.set_value("ADK_INTAKE_ROUTING_MODE", "disabled");
@@ -475,11 +492,13 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
         .unwrap();
     crate::test_support::wait::poll_within(
         async || {
-            crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, channel)
-                .await
-                .is_empty()
-                .then_some(())
-                .ok_or_else(|| "owner has not settled input".into())
+            crate::services::discord::catch_up::fixtures::queued_items_for_tests(
+                &fx.shared, channel,
+            )
+            .await
+            .is_empty()
+            .then_some(())
+            .ok_or_else(|| "owner has not settled input".into())
         },
         Duration::from_secs(5),
         "actual owner settled",
@@ -491,7 +510,7 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
         .with_history(channel, vec![own_reply(channel, old), input.clone()]);
     fx.sweep(&sweep).await;
     assert!(
-        crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, channel)
+        crate::services::discord::catch_up::fixtures::queued_items_for_tests(&fx.shared, channel)
             .await
             .is_empty()
     );
@@ -690,7 +709,7 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
     let (http, server, posts) = recording_agy_thread(parent, unbound).await;
     let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
     let deps = router::IntakeDeps {
-        http: &http,
+        io: (&http).into(),
         cache: None,
         ctx_for_chained_dispatch: None,
         shared: &fx.shared,
@@ -752,7 +771,7 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
     posts.lock().unwrap().clear();
     let deps = router::IntakeDeps {
         shared: &fx.shared,
-        http: &http,
+        io: (&http).into(),
         cache: None,
         ctx_for_chained_dispatch: None,
         token: "fixture",

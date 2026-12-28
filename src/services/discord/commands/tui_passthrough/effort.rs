@@ -7,8 +7,6 @@ use crate::domain::provider::{SettingMethod::*, TuiSetting::*};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{SettingError, surface_policy::uses_relay};
 
-pub(super) const COMPACT: &str = "/compact";
-
 pub(in crate::services::discord::commands) async fn effort_save_notice(
     shared: &std::sync::Arc<SharedData>,
     token: &str,
@@ -120,21 +118,4 @@ pub(super) async fn save_dormant_effort(
     }
     let save = super::super::config::update_channel_effort;
     Some(save(shared, token, channel, &ProviderKind::Claude, level).await)
-}
-
-#[cfg(any(unix, test))]
-pub(super) fn prompt_ready_timeout_notice(provider: &ProviderKind) -> String {
-    let name = COMPACT;
-    let provider = provider.display_name();
-    format!(
-        "{name} 명령을 전달하지 않았습니다. {provider}의 입력 준비를 기다리다 시간이 초과됐습니다. 자동 재시도하지 않으니 현재 작업이 끝난 뒤 {name} 명령을 다시 실행해 주세요."
-    )
-}
-
-pub(super) fn live_session_required_notice(provider: &ProviderKind) -> String {
-    let provider = provider.display_name();
-    let name = COMPACT;
-    format!(
-        "{name} needs a live {provider} session for this channel. Start or resume the {provider} session first."
-    )
 }

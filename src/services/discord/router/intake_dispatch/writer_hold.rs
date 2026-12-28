@@ -3,7 +3,7 @@ use super::{IntakeAdmission, IntakeBlockedReason, IntakeDeps, IntakeRoute, Intak
 use crate::services::tui_o::ownership::execution;
 use crate::services::tui_o::{cutover, cutover::intake_route};
 
-pub(crate) async fn admit_text_intake(
+pub async fn admit_text_intake(
     deps: &IntakeDeps<'_>,
     submission: &IntakeSubmission,
 ) -> IntakeAdmission {

@@ -69,11 +69,11 @@ impl Host {
             .await
             .unwrap();
         assert!(version.contains("PostgreSQL"));
-        let broadcast_tx = crate::eventbus::new_broadcast();
+        let broadcast_tx = adk_runtime::eventbus::new_broadcast();
         let app_state = AppState::<health::HealthRegistry> {
             pg_pool: Some(pool.clone()),
             config: Arc::new(config),
-            batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
+            batch_buffer: adk_runtime::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
             broadcast_tx,
             health_registry: None,
             cluster_instance_id: None,
@@ -239,7 +239,7 @@ fn agy_standby_http_start_refuses_without_queueing_pg() {
             "mini",
         );
         let result = Box::pin(start_reserved_headless_turn_admitted(
-            host.shared.http.cached_serenity_ctx.get().unwrap(),
+            &host.shared.gateway_io().unwrap(),
             channel,
             "headless",
             "caller",
@@ -298,7 +298,7 @@ fn agy_compact_without_a_conversation_keeps_waiting_files_and_the_clear_mark_pg(
             .await
             .unwrap();
         let result = start_reserved_headless_turn_with_owner(
-            host.shared.http.cached_serenity_ctx.get().unwrap(),
+            &host.shared.gateway_io().unwrap(),
             channel,
             "/compact",
             "caller",
@@ -398,8 +398,8 @@ fn agy_start_failure_before_launch_frees_the_channel_pg() {
             let context = serde_json::json!({
                 "source": "api", "request_owner": 7, "request_owner_name": "caller"
             });
-            let ctx = host.shared.http.cached_serenity_ctx.get().unwrap();
-            let at = (ctx, &host.shared, "test-token");
+            let io = host.shared.gateway_io().unwrap();
+            let at = (&io, &host.shared, "test-token");
             let result = start_owner_headless(at, channel, ("headless", &context), owner).await;
             assert!(
                 matches!(
@@ -515,7 +515,7 @@ fn moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg() {
             .unwrap();
         let http = shared.http.cached_serenity_ctx.get().unwrap().http.clone();
         let mut session = Selection::settle(
-            (&http, shared, &provider),
+            (&(&http).into(), shared, &provider),
             (channel, None),
             None,
             (None, false, host._workspace.path().display().to_string()),

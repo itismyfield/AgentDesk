@@ -6,7 +6,7 @@ use tokio::sync::OwnedMutexGuard;
 use super::super::super::SharedData;
 use super::clear_audit::ClearAudit;
 use super::clear_report::ExecutionCleanup;
-use super::{ClearReport, native};
+use super::{ClearReport, native::clear_session_memory};
 use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedLookup, HostedRecord, HostedState,
 };
@@ -142,7 +142,7 @@ async fn commit_conversation_reset(
     report: &mut ClearReport,
 ) {
     super::clear_teardown::write_boundary(shared, channel, previous, report).await;
-    if let Err(error) = native::clear_session_memory(shared, channel).await {
+    if let Err(error) = clear_session_memory(shared, channel).await {
         report.fail("terminal_move", &error);
     }
 }

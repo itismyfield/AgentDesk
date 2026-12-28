@@ -48,7 +48,7 @@ async fn held_input_wakes_when_its_blocked_route_changes_pg() {
     };
     let http = std::sync::Arc::new(serenity::Http::new("Bot blocked-route-test"));
     let deps = super::super::super::message_handler::IntakeDeps {
-        http: &http,
+        io: (&http).into(),
         cache: None,
         ctx_for_chained_dispatch: None,
         shared: &shared,

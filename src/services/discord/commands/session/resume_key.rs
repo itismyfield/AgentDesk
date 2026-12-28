@@ -28,7 +28,7 @@ async fn hosted_resume_key(
     host.endpoint().map(|_| key)
 }
 
-pub(super) async fn resume_key(
+pub async fn resume_key(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     provider: &ProviderKind,

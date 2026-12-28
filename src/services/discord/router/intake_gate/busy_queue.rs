@@ -1,7 +1,7 @@
 use super::super::intake_queue_transaction::SoftInterventionSpec;
 use super::busy_inject::LiveText;
 
-pub(super) fn spec(live: &LiveText<'_>) -> SoftInterventionSpec {
+pub fn spec(live: &LiveText<'_>) -> SoftInterventionSpec {
     SoftInterventionSpec {
         channel_id: live.channel_id,
         author_id: live.author_id,

@@ -92,7 +92,7 @@ type Pin = (Option<super::SourceId>, Option<DateTime<Utc>>);
 pub(super) enum Step {
     Switch,
     Confirm,
-    Resolve,
+    Resolve { reserved_at: Option<DateTime<Utc>> },
     Reclaim,
     Observe,
     Await,
@@ -119,6 +119,32 @@ pub(super) fn reclaims(
         && matches!((published_at, pane.pending_published), (Some(t), Some(since)) if t > since)
 }
 
+fn prompt_reservation(
+    pending: &BindingEvent,
+    record: &BindingEvent,
+    source: &SourceId,
+    verified: bool,
+) -> Option<DateTime<Utc>> {
+    let BindingTarget::Pending {
+        payload_session_id,
+        payload_transcript_path: Some(path),
+    } = &pending.new
+    else {
+        return None;
+    };
+    (verified
+        && record.evidence.hook_event.as_deref() == Some(HookEventKind::UserPromptSubmit.as_str())
+        && pending.evidence.hook_event.is_none()
+        && pending.channel_id == record.channel_id
+        && pending.execution_nonce.is_some()
+        && pending.execution_nonce == record.execution_nonce
+        && pending.old.as_ref() == Some(source)
+        && record.old.as_ref() == Some(source)
+        && payload_session_id == &source.session_id
+        && Path::new(path) == source.path)
+        .then_some(pending.evidence.received_at)
+}
+
 pub(super) fn step(
     record: &BindingEvent,
     published_at: Option<DateTime<Utc>>,
@@ -130,13 +156,17 @@ pub(super) fn step(
     let (source, pin) = match &record.new {
         BindingTarget::Pending { .. } => return Step::Await,
         BindingTarget::Rejected { .. } => return Step::Audit,
-        BindingTarget::Resolved { pending_seq, .. }
-            if waiting.is_some_and(|w| w.seq == *pending_seq) =>
-        {
-            return Step::Resolve;
+        BindingTarget::Resolved {
+            pending_seq,
+            source,
+        } => {
+            if let Some(pending) = waiting.filter(|w| w.seq == *pending_seq) {
+                let reserved_at = prompt_reservation(pending, record, source, verified);
+                return Step::Resolve { reserved_at };
+            }
+            (source, None)
         }
         BindingTarget::Source(source) => (source, current),
-        BindingTarget::Resolved { source, .. } => (source, None),
     };
     if record.cause == BindingCause::Resume
         && pin.is_some_and(|pin| pin == source || (verified && same_file(pin, source)))
@@ -449,10 +479,18 @@ impl ClaudeFold {
             verified.then_some(record.committed_at),
         );
         let session = &source.session_id;
-        if valid && step == Step::Resolve {
+        if valid && let Step::Resolve { reserved_at } = step {
             let since = self.history.awaiting.as_ref().and_then(|w| w.since);
+            let reserved_at = reserved_at.filter(|reserved| {
+                self.history.complete
+                    && *reserved <= at
+                    && self.history.current.as_ref().is_some_and(|visit| {
+                        visit.session == *session
+                            && visit.since.is_some_and(|start| start <= *reserved)
+                    })
+            });
             match since.or(hooked.then_some(at)) {
-                Some(since) => self.adopt(session, pin, since, at),
+                Some(since) => self.adopt(session, pin, since, at, reserved_at),
                 None => {
                     (self.history.awaiting, self.awaiting_seq) = (None, None);
                     self.observe(session, pin, at);
@@ -461,7 +499,7 @@ impl ClaudeFold {
             return;
         }
         match step {
-            Step::Switch | Step::Resolve if hooked => self.adopt(session, pin, at, at),
+            Step::Switch | Step::Resolve { .. } if hooked => self.adopt(session, pin, at, at, None),
             Step::Confirm => self.confirm(session, pin, at),
             Step::Reclaim if hooked => {
                 if let Some(waiting) = self.history.awaiting.take() {
@@ -485,14 +523,21 @@ impl ClaudeFold {
             {
                 current.since = Some(at);
             }
-            (current.pin, current.pinned_at) = pin;
+            current.set_pin(pin);
             current.since.get_or_insert(at);
         } else {
             self.history.current = Some(visit(session, pin, Some(at), at));
         }
     }
 
-    fn adopt(&mut self, session: &str, pin: Pin, since: DateTime<Utc>, seen: DateTime<Utc>) {
+    fn adopt(
+        &mut self,
+        session: &str,
+        pin: Pin,
+        since: DateTime<Utc>,
+        seen: DateTime<Utc>,
+        reserved_at: Option<DateTime<Utc>>,
+    ) {
         if let Some(current) = self.history.current.take().filter(|c| c.session != session) {
             self.leave(current.session, (current.pin, current.pinned_at), since);
         }
@@ -502,13 +547,16 @@ impl ClaudeFold {
             self.leave(waiting.session, (None, None), since);
         }
         self.history.left.remove(session);
-        self.history.current = Some(visit(session, pin, Some(since), seen));
+        self.history.current = Some(Visit {
+            prompt_reserved_at: reserved_at,
+            ..visit(session, pin, Some(since), seen)
+        });
     }
 
     fn observe(&mut self, session: &str, pin: Pin, seen: DateTime<Utc>) {
         if self.current_is(session) {
             let current = self.history.current.as_mut().expect("current checked");
-            (current.pin, current.pinned_at) = pin;
+            current.set_pin(pin);
         } else {
             self.history.current = Some(visit(session, pin, None, seen));
         }
@@ -554,6 +602,15 @@ impl ClaudeFold {
     }
 }
 
+impl Visit {
+    fn set_pin(&mut self, pin: Pin) {
+        if self.pin != pin.0 {
+            self.prompt_reserved_at = None;
+        }
+        (self.pin, self.pinned_at) = pin;
+    }
+}
+
 fn visit(
     session: &str,
     (pin, pinned_at): Pin,
@@ -565,6 +622,7 @@ fn visit(
         session,
         pin,
         pinned_at,
+        prompt_reserved_at: None,
         since,
         seen,
     }

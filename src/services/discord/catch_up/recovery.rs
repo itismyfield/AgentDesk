@@ -216,7 +216,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
         shared.pg_pool.as_ref(),
         messages
             .clone()
-            .filter_map(adk_discord::services::discord::id_bridge::candidate_message_id)
+            .filter_map(crate::services::discord::id_bridge::candidate_message_id)
             .collect(),
     )
     .await;

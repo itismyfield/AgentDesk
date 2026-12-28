@@ -10,7 +10,7 @@ pub(super) async fn absorb_and_claim(
 ) -> String {
     let mut intervention = queued_intervention(primary, 0);
     intervention.source_message_ids = absorbed.iter().copied().chain([primary]).collect();
-    crate::services::discord::catch_up::seed_queue_for_tests(
+    crate::services::discord::catch_up::fixtures::seed_queue_for_tests(
         shared,
         provider,
         channel_id,

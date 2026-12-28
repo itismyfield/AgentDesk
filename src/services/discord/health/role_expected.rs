@@ -1,11 +1,11 @@
 use crate::config::{ClusterConfig, ClusterRole};
 
-pub(crate) fn standby_is_role_expected(cluster: &ClusterConfig) -> bool {
+pub fn standby_is_role_expected(cluster: &ClusterConfig) -> bool {
     cluster.enabled && cluster.role == ClusterRole::Runner
 }
 
-pub(crate) fn configured_runner() -> bool {
-    #[cfg(test)]
+pub fn configured_runner() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(runner) = TEST_OVERRIDE.with(std::cell::Cell::get) {
         return runner;
     }
@@ -13,10 +13,10 @@ pub(crate) fn configured_runner() -> bool {
         .is_some_and(|config| standby_is_role_expected(&config.cluster))
 }
 
-pub(crate) const STANDBY_EXPECTED_FIELD: &str = "standby_expected";
-pub(crate) const ROLE_EXPECTED_REASONS_FIELD: &str = "role_expected_reasons";
+pub const STANDBY_EXPECTED_FIELD: &str = "standby_expected";
+pub const ROLE_EXPECTED_REASONS_FIELD: &str = "role_expected_reasons";
 
-pub(crate) fn attach(
+pub fn attach(
     json: &mut serde_json::Value,
     cluster_standby: bool,
     runner: bool,
@@ -39,20 +39,20 @@ pub(crate) fn attach(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static TEST_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-#[cfg(test)]
-pub(crate) struct ConfiguredRunnerOverride(Option<bool>);
+#[cfg(any(test, feature = "test-support"))]
+pub struct ConfiguredRunnerOverride(Option<bool>);
 
-#[cfg(test)]
-pub(crate) fn set_configured_runner_for_tests(runner: bool) -> ConfiguredRunnerOverride {
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_configured_runner_for_tests(runner: bool) -> ConfiguredRunnerOverride {
     ConfiguredRunnerOverride(TEST_OVERRIDE.with(|cell| cell.replace(Some(runner))))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for ConfiguredRunnerOverride {
     fn drop(&mut self) {
         TEST_OVERRIDE.with(|cell| cell.set(self.0));

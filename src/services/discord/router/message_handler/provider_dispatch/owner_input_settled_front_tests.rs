@@ -462,7 +462,7 @@ async fn an_exhausted_forward_leaves_the_front_with_one_resend_reply_pg() {
 
 #[tokio::test]
 async fn i9101_revoked_local_and_writer_claims_stay_unsent() {
-    use super::{Cause, Failure, InputOrigin, OwnerTurn, Refusal};
+    use super::{Cause, Failure, OwnerTurn, Refusal};
     use crate::services::discord::router::intake_dispatch::fail_unstartable_front;
     use crate::services::tui_o::{cutover::test_override, writer::host};
 
@@ -495,16 +495,7 @@ async fn i9101_revoked_local_and_writer_claims_stay_unsent() {
         .unwrap()
         .unwrap();
     let (settled, answer) = tokio::sync::oneshot::channel();
-    let local = OwnerTurn {
-        mailbox: mailbox.clone(),
-        runtime: None,
-        claim,
-        settled,
-        origin: InputOrigin::Discord,
-        late: Default::default(),
-        recovery: Default::default(),
-        refusal: Default::default(),
-    };
+    let local = OwnerTurn::local_for_test(mailbox.clone(), claim, settled);
     let _site = test_override::force_channels(&[(CHANNEL, RuntimeHandoffKind::ClaudeTui)]);
     let (posts, _rest) = rest_with_revocation(Some(mailbox.clone())).await;
     let writer = || async {

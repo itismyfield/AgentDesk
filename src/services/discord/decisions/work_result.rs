@@ -33,7 +33,7 @@ fn public(text: &str) -> bool {
     })
 }
 
-pub(super) async fn settle(pool: &PgPool) -> Result<(), Error> {
+pub async fn settle(pool: &PgPool) -> Result<(), Error> {
     use adk_runtime::services::remote_agent_mailbox::work;
     let Some((decision, agent, channel, provider, origin, attempt)) = work::pending(pool).await?
     else {

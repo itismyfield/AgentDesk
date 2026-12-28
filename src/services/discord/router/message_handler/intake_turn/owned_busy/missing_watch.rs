@@ -8,7 +8,15 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::hosted_launch::retire::Proof;
 use crate::services::session_host::{PaneReading, registry};
 
-pub(in crate::services::discord) fn guard(
+pub fn same_front(expected: &Front, current: Option<&Front>) -> bool {
+    current.is_some_and(|current| {
+        current.0 == expected.0
+            && current.1.message_id == expected.1.message_id
+            && current.1.queued_generation == expected.1.queued_generation
+    })
+}
+
+pub fn guard(
     pool: Option<&sqlx::PgPool>,
     host: &TurnHost,
     mailbox: ChannelMailboxHandle,
