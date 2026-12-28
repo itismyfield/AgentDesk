@@ -22,7 +22,11 @@ Refs #11422
 
 ## 2. 권한과 도구
 
-공개 범위는 POST /mcp와 두 OAuth 보호 리소스 메타데이터 경로다. 사이드카가 기존 OAuth introspection으로 발급자, 대상 리소스, 활성 상태, 만료, 주체, 클라이언트와 권한을 확인한다. 별도 사전 등록과 Authorization Code + PKCE S256을 사용한다. 원시 자격 정보는 작업 ID나 사용자 이름으로 쓰지 않는다. 운영자만 별도 계정과 등록을 관리한다.
+공개 범위는 POST /mcp와 두 OAuth 보호 리소스 메타데이터 경로다. 별도 사전 등록과 Authorization Code + PKCE S256을 사용한다. 원시 자격 정보는 작업 ID나 사용자 이름으로 쓰지 않는다. 운영자만 별도 계정과 등록을 관리한다.
+
+사이드카는 설정된 작업 앱과 `client_id`가 일치할 때만 서명 검증을 선택한다. 이때 읽은 값은 경로 선택에만 쓴다. 설정한 발급자의 OpenID 안내에서 얻은 HTTPS `jwks_uri`의 공개 키로 RS256 서명을 검증하고 `at+jwt` 유형, 발급자, 대상 리소스, 발급 시각, 시작 시각(있을 때), 만료, 주체, 클라이언트와 권한을 확인한다. 점박이를 비롯한 나머지 토큰은 기존 OAuth introspection으로 활성 상태와 권한을 확인한다.
+
+Pocket ID에서 작업 앱만 `accessTokenDurationMinutes`를 10분으로 설정한다. 발급 서버에서 등록을 폐기해도 발급한 토큰은 만료 전까지 유효할 수 있다. 즉시 차단하려면 홈의 허용 목록에서 해당 신원을 빼고 변경을 적용한다. 작업 설정을 빼고 사이드카를 재시작해도 작업 도구가 닫힌다.
 
 | 도구 | 권한 | 입력 | 출력 |
 |---|---|---|---|
@@ -32,7 +36,7 @@ Refs #11422
 
 사이드카는 발급자·리소스·주체·검증한 클라이언트를 순서대로 담은 JSON 배열의 UTF-8 SHA-256 소문자 hex를 내부 신원으로 쓴다. 본체의 remote_agents.inbound에서 신원별 허용 목록을 확인한다. 사설 POST /work는 기존 홈 노드 listener와 별도 자격을 쓴다. 일반 AgentDesk API, DB, 포럼 주소, 실행 ID, 이벤트 구독은 외부로 제공하지 않는다. 새 도구를 열 때는 사이드카 등록·권한, 본체의 사설 처리 형식과 허용 정책이 모두 필요하다.
 
-점박이는 기존 mailbox:read, mailbox:write, mailbox:events 계약을 유지한다. read_request, reply, report_progress, publish_message와 이벤트는 Gemini에 주지 않는다. 점박이 outbound 허용 목록, 호출자와 구독 소유권은 그대로다. 등록을 폐기하면 새 접수·수락·조회가 거절된다. 이미 실행 중인 턴을 무관한 채널 중지로 취소하지 않는다.
+점박이는 기존 mailbox:read, mailbox:write, mailbox:events 계약을 유지한다. read_request, reply, report_progress, publish_message와 이벤트는 Gemini에 주지 않는다. 점박이 outbound 허용 목록, 호출자와 구독 소유권은 그대로다. 홈 허용 목록에서 등록을 폐기하면 새 접수·수락·조회가 거절된다. 이미 실행 중인 턴을 무관한 채널 중지로 취소하지 않는다.
 
 ## 3. 저장과 전이
 
