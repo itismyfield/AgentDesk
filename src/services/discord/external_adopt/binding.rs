@@ -91,13 +91,10 @@ pub(crate) async fn remember_window(
 pub(crate) async fn screen_window(pool: &PgPool, id: u64, raw: &str) -> Result<Window, String> {
     use crate::services::agy_acp::session_files::Folder;
     use adk_engine::services::session_selector_validity::agy_profile;
-    let folder = agy_profile()
-        .ok_or("agy profile unavailable")?
-        .join(Folder::Shared.name());
-    let path = Screen::transcript(&folder, raw).ok_or("invalid agy conversation")?;
-    if let Some(window) = Window::load(pool, id).await?
-        && window.path == path
-    {
+    let folder = agy_profile().ok_or("agy profile unavailable")?;
+    let path = Screen::transcript(&folder.join(Folder::Shared.name()), raw)
+        .ok_or("invalid agy conversation")?;
+    if let Some(window) = Window::load(pool, id).await?.filter(|w| w.path == path) {
         return Ok(window);
     }
     remember_window(pool, id, &path).await
@@ -107,10 +104,14 @@ pub(crate) async fn switch_window(pool: &PgPool, id: u64, screen: bool) -> Resul
     if !screen {
         crate::services::discord::agy_delivery::autonomous::signal_screen(id, false);
     }
-    if let Some(window) = Window::load(pool, id).await?
-        && (window.edges.len() % 2 == 1) != screen
-    {
-        window.mark(pool, id).await?;
+    if let Some(mut window) = Window::load(pool, id).await? {
+        let open = window.edges.len() % 2 == 1;
+        if screen && open {
+            window.start = None;
+        }
+        if screen || open {
+            window.mark(pool, id).await?;
+        }
     }
     Ok(())
 }
@@ -312,9 +313,6 @@ pub async fn settle_ended(shared: &Arc<SharedData>, pool: &PgPool, provider: &Pr
         let moved = external_probe::original_matches(id, provider.as_str()) == Some(false);
         if !requested && !(moved && matches!(request(pool, &thread).await, Some(Ok(_)))) {
             continue;
-        }
-        if *provider == ProviderKind::Antigravity {
-            crate::services::discord::agy_delivery::autonomous::signal_screen(id, true);
         }
         let channel = ChannelId::new(id);
         let transition = shared.session_transition_locks.lock(channel).lock_owned();

@@ -910,11 +910,12 @@ impl Screen {
         (channel, execution, conversation): (std::num::NonZeroU64, uuid::Uuid, uuid::Uuid),
         sent: &std::collections::HashSet<u64>,
         (rest, expired, gone): (bool, bool, bool),
-    ) -> Result<(u64, bool, Vec<output::RecordedPrompt>), String> {
+    ) -> Result<(u64, Option<bool>, Vec<output::RecordedPrompt>), String> {
         use crate::services::session_notice::input_notice::input_notice_line;
         use output::{RecordedPrompt, RecordedTerminal, StopReason};
         let (log, steps) = screen::read(Log::at(path, read)).await?;
         let mut prompts = Vec::new();
+        let mut ready = None;
         let mut steps = steps.into_iter().peekable();
         while let Some(step) = steps.next() {
             if step.kind != "USER_INPUT" || sent.contains(&step.step_index) {
@@ -935,9 +936,14 @@ impl Screen {
             };
             while let Some(row) = steps.next_if(|s| s.kind != "USER_INPUT") {
                 turn.apply(row, &mut prompt.output, &mut prompt.steered);
+                if turn.answered && unspoken(&prompt.output) {
+                    say(&mut prompt.output, "", true);
+                }
             }
-            if steps.peek().is_some() || gone || rest && !log.partial && (turn.answered || expired)
-            {
+            let background = turn.tools.iter().any(|tool| tool.task.is_some());
+            ready = (!log.partial && !background).then_some(turn.answered && turn.tools.is_empty());
+            let finished = rest && ready.is_some_and(|answered| answered || expired);
+            if steps.peek().is_some() || gone || finished {
                 let end = if turn.answered {
                     RecordedTerminal::Stop(StopReason::EndTurn)
                 } else {
@@ -948,7 +954,7 @@ impl Screen {
             }
             prompts.push(prompt);
         }
-        Ok((log.read, log.partial, prompts))
+        Ok((log.read, ready, prompts))
     }
 
     pub async fn recover(

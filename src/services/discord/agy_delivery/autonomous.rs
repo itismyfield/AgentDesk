@@ -44,14 +44,6 @@ struct Watch {
     activity: watch::Receiver<Activity>,
 }
 
-impl Drop for Watch {
-    fn drop(&mut self) {
-        if let Some((_, tx)) = &self.typed {
-            tx.send_replace(false);
-        }
-    }
-}
-
 pub(crate) fn signal_screen(channel: u64, keep: bool) {
     if let Some((_, tx)) = watches().get(&channel).and_then(|w| w.typed.as_ref()) {
         tx.send_if_modified(|open| *open && std::mem::replace(open, keep));
@@ -141,11 +133,8 @@ pub fn watch<P, D, J>(
     });
 }
 
-type Registration = (
-    Seat,
-    mpsc::UnboundedReceiver<StopRequest>,
-    watch::Sender<Activity>,
-);
+type StopRequests = mpsc::UnboundedReceiver<StopRequest>;
+type Registration = (Seat, StopRequests, watch::Sender<Activity>);
 fn seat(channel: u64, execution: Uuid, typed: Option<ScreenSignal>) -> Option<Registration> {
     let (stops, requests) = mpsc::unbounded_channel();
     let (activity, progress) = watch::channel(Activity {
@@ -166,7 +155,9 @@ fn seat(channel: u64, execution: Uuid, typed: Option<ScreenSignal>) -> Option<Re
             stops: stops.clone(),
             activity: progress,
         };
-        watches.insert(channel, watch);
+        if let Some((_, tx)) = watches.insert(channel, watch).and_then(|old| old.typed) {
+            tx.send_replace(false);
+        }
     }
     Some((Seat { channel, stops }, requests, activity))
 }
@@ -207,7 +198,7 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
     async fn run(
         &self,
         relay: Relay,
-        mut stops: mpsc::UnboundedReceiver<StopRequest>,
+        mut stops: StopRequests,
         activity: watch::Sender<Activity>,
     ) -> Result<(), String> {
         let (dir, header) = &relay;
