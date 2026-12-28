@@ -2,7 +2,7 @@
 
 2026-12-28 기준이다. [#7583](https://github.com/itismyfield/AgentDesk/issues/7583)의 비교 기준은 Herdr가 제공했던 동작이다. tmux 채널 호스트는 #10482, Herdr는 #11899에서 은퇴했다. 이후 추가된 동작은 현재 사용자 계약을 기준으로 삼았다. [이전 tmux·Herdr 비교](https://github.com/itismyfield/AgentDesk/blob/31658ab9369708197ce6f0cfa0d90ff681abce33/docs/herdr-parity-next-feature-map.design.md)와 [호스트 등록·분기 조사](session-host-parity.design.md#새-엔진을-등록하는-자리와-남은-전용-도구)도 참조한다.
 
-**각 엔진에 차이가 세 가지 남는다.** 10·56번은 사용자 결정 U4를 따랐다. 15번의 화면 배치 차이는 사용자 확인이 없다. 다른 노드의 hc에서 Claude를 붙인 뒤 글 둘의 순서와 답 각 한 번, 부모 채널 답 0건을 확인했다. 같은 조건의 rex 기록은 없다. 따라서 두 완료 기준 모두 일부만 확인했다.
+**각 엔진에 차이가 세 가지 남는다.** 10·56번은 사용자 결정 U4를 따랐다. 15번의 창 배치 차이는 사용자 답 대기 중이다. 다른 노드의 hc에서 Claude를 붙인 뒤 글 둘의 순서와 답 각 한 번, 부모 채널 답 0건을 확인했다. 같은 조건의 rex 기록은 없다. 따라서 두 완료 기준 모두 일부만 확인했다.
 
 | 판정 | hc | rex |
 |---|---:|---:|
@@ -83,7 +83,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 12 | Codex 메시지 본문 `/model` | 턴을 열지 않고 슬래시 명령을 안내한다 | 같음(코드) | 같음(코드) | `src/services/discord/router/message_handler/pre_admission_control.rs:66`, `route_branch_table_is_pinned` |
 | 13 | Codex `/effort`·ultra | 저장하고 같은 대화를 새 설정으로 연다 | 같음(코드) | 같음(코드) | `src/services/discord/commands/effort_restart/hosted.rs:175`, `effort_restart_resumes_the_ended_thread_while_an_older_cursor_drains` |
 | 14 | tmux→Herdr 넘김 | tmux 호스트가 은퇴했다 | 해당 없음 | 해당 없음 | #10482 `9b3828bab0`, `tmux_session_assignments_reject_nonempty_legacy_config`. 현행 전환은 50–53번 |
-| 15 | 터미널 배치 | 채널마다 workspace·tab·pane을 만들었다 | 다름(코드) · 채널마다 hc 세션 | 다름(코드) · 채널마다 rex 세션 | `contract_create_naming_and_korean_channel`. 두 엔진의 관리 단위는 세션이다. 4절에서 사용자 확인을 따로 다룬다 |
+| 15 | 터미널 배치 | 채널마다 workspace·tab·pane을 만들었다 | 다름(코드) · 채널마다 hc 세션 | 다름(코드) · 채널마다 rex 세션 | `contract_create_naming_and_korean_channel`. 두 엔진의 관리 단위는 세션이다. 사용자 답 대기(4절) |
 | 16 | 첫 글과 유휴 후속 글 | 첫 글에 세션을 열고 뒤의 글은 같은 세션에 한 번씩 넣는다 | 같음(실측) · M1–3·M22 | 같음(실측) · M1·M5·M23 | `the_queue_owner_submits_the_first_prompt_of_the_session_its_turn_created`. 오래 쉰 기록은 M21, 진행 중 합류는 1번 |
 | 17 | 답 본문 게시 | 공통 작성기가 기록에서 최종 답을 한 번 게시한다 | 같음(실측) · M4 | 같음(실측) · M4 | M4는 최종 답 1회. 카드·푸터의 모양은 따로 비교하지 않았다. 재시작 중 게시는 `a_restarted_writer_recovers_the_newest_post_from_its_ledger` |
 | 18 | API `turn/start`·`turn/deliver` | 접수 후 시작하거나 대기시킨다 | 같음(코드) | 같음(코드) | `turn_start_refusals_and_new_session_contract_pg`, `owner_channel_deliver_is_admitted_pg` |
@@ -161,7 +161,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 번호 | 차이가 생기는 이유 | 사용자 확인 |
 |---|---|---|
 | 10·56 | 은퇴한 Herdr는 저장한 설정을 다음 새 기동부터 사용했다. hc·rex는 쉬는 Claude 대화를 같은 이력으로 다시 열어 모델과 ultra를 적용한다. Herdr에는 이 동작을 추가하지 않기로 했다 | U4로 확인했다. 모델 실측 M12를 ultra 실측으로 세지 않는다 |
-| 15 | Herdr의 workspace·tab·pane은 그 앱의 창 관리 단위다. hc와 rex는 세션을 만들고 이름·라벨을 보내며 Herdr의 창 배치 API가 없다. U7은 이름에 대한 결정이다 | **미확인**. 채널과 스레드를 각 엔진의 세션 목록에서 찾는 방식으로 창 배치를 대체해도 되는지 확인이 필요하다 |
+| 15 | Herdr의 workspace·tab·pane은 그 앱의 창 관리 단위다. hc와 rex는 세션을 만들고 이름·라벨을 보내며 Herdr의 창 배치 API가 없다. U7은 이름에 대한 결정이다 | **사용자 답 대기**. 채널과 스레드를 각 엔진의 세션 목록에서 찾는 방식으로 창 배치를 대체해도 되는지 물었다 |
 
 ## 5. 남은 검증과 알려진 문제
 
