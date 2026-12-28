@@ -113,7 +113,8 @@ base는 항상 main 이력 위의 commit이며 정하지 못하면 skip 대신 e
 |---|---|
 | CI `pull_request` | 병합 commit의 첫 부모. 둘째 부모와 payload의 head SHA, 첫 부모와 payload base SHA의 조상 관계를 확인한다 |
 | CI main `push` | payload의 `before`(HEAD의 엄격한 조상) |
-| CI 기타 | HEAD 자신(형식 검사와 자기 비교) |
+| CI main `workflow_dispatch` | 첫 부모 `HEAD^1`(payload의 ref가 `refs/heads/main`; 첫 부모를 풀지 못하면 오류) |
+| CI 기타(main이 아닌 dispatch 및 그 밖의 이벤트) | HEAD 자신(형식 검사와 자기 비교) |
 | 로컬 | `MODULE_LAYER_BASE_REF`(origin/main 위의 commit) 또는 `git merge-base HEAD origin/main` |
 
 CI에서 `MODULE_LAYER_BASE_REF`가 있으면 거부한다. base는 `git archive`로 푼 base 트리를
