@@ -1035,23 +1035,28 @@ agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 - 등록부에 묻는 성질: `takes_turns`, `input_waits_for_still_screen`, `local_hosts`. 차이를 등록부의 값으로 두었으므로 호출부는 종류를 모른다.
 - 이름만 같은 함수: `is_hosted`(`src/services/tui_o/writer/host.rs:286`)는 채널을 출력 writer가 맡고 있는지를 답한다. 세션 호스트의 종류와 무관하다. 호출 줄 7곳은 이 표에 넣지 않았다.
 
-### 6. 등록부 밖에서 새 엔진을 알려야 하는 곳
+### 6. 새 엔진을 등록하는 자리와 남은 전용 도구
 
-**새 엔진을 등록 한 줄로 넣게 만드는 일은 하지 않는다(메인 결정, 2026-12-28).** 엔진이 hc와 rex 둘로 굳었다. 새 엔진을 넣게 되면 등록부(`src/services/session_host/registry.rs`의 `HOSTS`)의 한 행과 어댑터 모듈 말고 아래도 고친다.
+[#12330](https://github.com/itismyfield/AgentDesk/pull/12330) 착지 뒤에는 새 엔진의 Rust 제품 코드 등록을 세 곳에 모았다. `src/domain/host_observation.rs:1–9`의 `session_host_engines!`에 저장 이름·표시 이름·모듈·환경 변수 등을 한 행으로 등록하고, `src/services/session_host/` 아래 구현 폴더에 `ENGINE`과 trait 구현을 넣고, `src/services/session_host.rs:18`·:45와 같은 모듈 선언을 한 줄 추가한다.
 
-| 곳 | 고치는 것 |
+| 이전에 따로 고쳤던 곳 | 현재 근거 |
 |---|---|
-| `src/domain/host_observation.rs`의 `HostKind` | 저장하는 이름 |
-| `src/domain/host_observation.rs`의 `ENGINES` | 저장된 이름을 읽는 배열과 환경 변수 이름. 빠뜨려도 컴파일된다 |
-| `src/domain/host_observation.rs`의 `label` | 보이는 이름이 저장하는 이름과 다를 때만 |
-| `src/config/session_hosts/boot.rs`의 `SessionHostsConfig` | 설정 칸 |
-| `src/config/session_hosts/boot.rs`의 `cores`와 `core_mut` | 설정 칸 읽기와 쓰기 |
-| `src/config/session_hosts/projection.rs`의 `Projection::of` | 채널별 엔진 고르기 |
-| `src/config/session_hosts.rs`의 기본 엔진 안내 문구 | 설정 칸 이름 |
-| `src/services/session_host.rs` | 모듈 등록 |
-| `agentdesk.example.yaml`의 `session_hosts` | 설정 예시 |
+| `HostKind`와 저장 이름 | `src/domain/host_observation.rs:11–25`, :41의 매크로가 등록 행에서 생성한다 |
+| `ENGINES` 배열과 환경 변수 이름 | 같은 파일 :35–57에서 생성·열거한다. `from_persisted`와 `from_label`도 :59–68에서 같은 등록 행을 읽는다 |
+| 사용자에게 보이는 `label` | 같은 파일 :27–31에서 구현 모듈 이름으로 만든다 |
+| 설정의 `SessionHostsConfig` | `src/config/session_hosts/boot.rs:9–49`에서 같은 매크로로 각 엔진의 설정 칸을 만든다 |
+| `cores`와 `core_mut` | 같은 매크로가 읽기·쓰기 열거를 생성한다 |
+| `Projection::of` | 전용 파일을 지웠다. `src/config/session_hosts.rs:211–270`에서 엔진의 endpoint와 채널 배정을 공통 열거로 검증한다. 노드·절대 경로·중복 배정 검사는 남긴다 |
+| 기본 엔진 안내 문구 | `src/config/session_hosts.rs:10–19`에서 설정 키 목록을 생성한다 |
+| `HOSTS` | `src/services/session_host/registry.rs:95–101`에서 각 구현의 `ENGINE`을 자동으로 모은다 |
+| 구현 모듈 | `src/services/session_host.rs:18`·:45와 같이 모듈 선언만 추가한다 |
+| `agentdesk.example.yaml` | 설정 예시(:211–235)는 선택적으로 추가할 뿐 등록부가 아니다 |
 
-`/terminal`의 선택지는 `hosted_kinds()`에서 나오므로 따로 고치지 않는다.
+`/terminal`의 선택은 `src/services/discord/commands/restart.rs:108`·:127, DB의 현역 호스트 이름은 `src/db/dispatched_sessions/hosted_execution.rs:290`, 온보딩의 지원 엔진 확인은 `src/services/onboarding/dependencies.rs:180`에서 같은 표를 읽는다. 이 조각은 `scripts/sync_shared_config.rb`의 엔진별 이름 목록도 제거했다. 해당 컴퓨터의 endpoint 및 default만 지키는 소유권 판정은 유지했다.
+
+실물 시험 및 예시는 등록부와 별개다. `scripts/dev_instance/config.py:324`·:338·:443, `scripts/dev_instance/resources.py:278`·:325–328·:366–368·:385, `scripts/dev_instance/host.py:173`의 시험 환경 및 `scripts/e2e/tui_relay/clear_fresh_session.py:32`는 hc용이다. `scripts/generate_user_feature_map.py:39`·:45도 현재 실기 축을 고정한다. 새 엔진의 직접 실행·시험 지원에는 그 대역과 실물 검증을 추가해야 한다. 모든 검증 도구까지 등록 행 한 줄로 바뀐 것은 아니다.
+
+앞 절에서 찾았던 실행 중 프로세스 종료와 Codex 재개 결함은 [#11572](https://github.com/itismyfield/AgentDesk/pull/11572)로 수리됐다. 현재 실제 확인 범위와 남은 차이는 [사용자 동작 전수표](herdr-parity-next-feature-map.design.md)의 61번과 4절을 따른다.
 
 ### 7. 11월 28일 댓글의 일곱 항목
 
