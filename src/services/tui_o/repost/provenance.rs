@@ -10,7 +10,7 @@ use super::identity::{PieceKey, marker, payload_sha256, piece_of};
 use super::send::RepostIds;
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::UnitKey;
-use crate::services::tui_o::store::ledger::PieceRecord;
+use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome, PieceRecord};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -168,6 +168,10 @@ pub struct ProvenanceLog {
 
 impl ProvenanceLog {
     pub fn open(path: &Path) -> io::Result<Self> {
+        Self::open_with_ledger(path, None)
+    }
+
+    pub(super) fn open_with_ledger(path: &Path, ledger: Option<&LedgerState>) -> io::Result<Self> {
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -175,7 +179,7 @@ impl ProvenanceLog {
             .truncate(false)
             .open(path)?;
         fsync_parent_dir(path)?;
-        let state = replay(&mut file)?;
+        let state = replay(&mut file, ledger)?;
         Ok(Self {
             path: path.to_owned(),
             state,
@@ -185,6 +189,10 @@ impl ProvenanceLog {
 
     pub fn state(&self) -> &Provenance {
         &self.state
+    }
+
+    pub(super) fn posted(&mut self, serial: u64) {
+        self.state.intents.remove(&serial);
     }
 
     pub fn append(&mut self, entry: ProvenanceEntry) -> io::Result<()> {
@@ -227,7 +235,7 @@ impl ProvenanceLog {
     }
 }
 
-fn replay(file: &mut File) -> io::Result<Provenance> {
+fn replay(file: &mut File, ledger: Option<&LedgerState>) -> io::Result<Provenance> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     let complete = bytes
@@ -247,6 +255,12 @@ fn replay(file: &mut File) -> io::Result<Provenance> {
             let detail = format!("re-post provenance line {}: {error}", number + 1);
             io::Error::new(io::ErrorKind::InvalidData, detail)
         })?;
+        if let ProvenanceEntry::Intent { serial, .. } = &line.entry
+            && let Some(piece) = ledger.and_then(|ledger| ledger.piece(*serial))
+            && matches!(piece.outcome, Some(PieceOutcome::Posted(_)))
+        {
+            continue;
+        }
         state.apply(line.entry);
     }
     Ok(state)

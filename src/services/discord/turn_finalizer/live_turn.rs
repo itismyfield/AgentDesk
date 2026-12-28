@@ -500,10 +500,7 @@ mod tests {
         let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(&meta);
         let run = Run {
             source: Source {
-                target: Value::Null,
-                provider: provider.into(),
-                session_id: "native".into(),
-                transcript: path,
+                origin: Source::origin(Value::Null, provider.into(), "native".into(), path),
                 file: [dev, ino],
                 offset: 0,
                 binding_watermark: None,

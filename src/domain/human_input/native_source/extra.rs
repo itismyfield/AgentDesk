@@ -1,17 +1,31 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Number, Value};
 use std::borrow::Cow;
+use std::sync::Arc;
 
-const KNOWN: [&str; 9] = [
+const KNOWN: &[&str] = &[
+    "agent_id",
     "any_key",
+    "channel_name",
     "closed_episode_ack",
     "closed_episode_proof",
     "control_intent",
     "control_proof",
     "execution",
+    "followup_reply_context",
     "foreign_prompt_barrier",
+    "input_origin_ids",
+    "logical_channel_id",
     "native_proof",
     "not_sent",
+    "request_owner_user_id",
+    "session_key",
+    "started_at",
+    "thread_id",
+    "thread_title",
+    "tmux_session_name",
+    "user_text",
+    "worktree_path",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
@@ -44,21 +58,27 @@ impl Stored {
     }
 }
 
+type Field = (Cow<'static, str>, Stored);
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Extra(Vec<(Cow<'static, str>, Stored)>);
+pub struct Extra(Option<Arc<Vec<Field>>>);
 
 impl Extra {
+    fn fields(&self) -> &[Field] {
+        self.0.as_deref().map_or(&[], Vec::as_slice)
+    }
+
     fn position(&self, name: &str) -> Result<usize, usize> {
-        self.0
+        self.fields()
             .binary_search_by(|(known, _)| known.as_ref().cmp(name))
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.0.is_none()
     }
 
     pub(super) fn text(&self, name: &str) -> Option<&str> {
-        match &self.0[self.position(name).ok()?].1 {
+        match &self.fields()[self.position(name).ok()?].1 {
             Stored::Text(text) => Some(text),
             _ => None,
         }
@@ -70,22 +90,25 @@ impl Extra {
 
     pub fn is_true(&self, name: &str) -> bool {
         self.position(name)
-            .is_ok_and(|at| self.0[at].1 == Stored::Flag(true))
+            .is_ok_and(|at| self.fields()[at].1 == Stored::Flag(true))
     }
 
     pub fn get(&self, name: &str) -> Option<Value> {
-        self.position(name).ok().map(|at| self.0[at].1.value())
+        self.position(name)
+            .ok()
+            .map(|at| self.fields()[at].1.value())
     }
 
     pub fn insert(&mut self, name: String, value: Value) -> Option<Value> {
         let stored = Stored::from(value);
-        match self.position(&name) {
-            Ok(at) => Some(std::mem::replace(&mut self.0[at].1, stored).value()),
+        let position = self.position(&name);
+        let fields = Arc::make_mut(self.0.get_or_insert_default());
+        match position {
+            Ok(at) => Some(std::mem::replace(&mut fields[at].1, stored).value()),
             Err(at) => {
-                let known = KNOWN.into_iter().find(|known| *known == name);
-                self.0.reserve_exact(1);
-                self.0
-                    .insert(at, (known.map_or(Cow::Owned(name), Cow::Borrowed), stored));
+                let known = KNOWN.binary_search(&name.as_str()).ok().map(|at| KNOWN[at]);
+                fields.reserve_exact(1);
+                fields.insert(at, (known.map_or(Cow::Owned(name), Cow::Borrowed), stored));
                 None
             }
         }
@@ -93,7 +116,12 @@ impl Extra {
 
     pub fn remove(&mut self, name: &str) -> Option<Value> {
         let at = self.position(name).ok()?;
-        Some(self.0.remove(at).1.value())
+        let fields = Arc::make_mut(self.0.as_mut()?);
+        let value = fields.remove(at).1.value();
+        if fields.is_empty() {
+            self.0 = None;
+        }
+        Some(value)
     }
 }
 
@@ -109,7 +137,7 @@ impl FromIterator<(String, Value)> for Extra {
 
 impl Serialize for Extra {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map(self.0.iter().map(|(name, stored)| (name, stored)))
+        serializer.collect_map(self.fields().iter().map(|(name, stored)| (name, stored)))
     }
 }
 

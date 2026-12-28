@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use super::queued_head::v2_types::ReplayEvidence;
 use super::queued_head::{QueueIdentity, v2_types::AttemptRef};
+use crate::domain::human_input::native_source::{Source, SourceTarget};
 use crate::services::tui_input::input_key::is_synthetic_headless_message_id_raw;
 pub use control::{
     ClearAck, ClearEpisode, ClearEvent, ClearFence, ClearHostResult, ClearHostTarget, ClearPermit,
@@ -249,6 +250,18 @@ impl Format4 {
                 .set_effect(debt)
                 .map_err(|_| StoreError::Corrupt("native effect outcome mismatch".into()))?;
         }
+        let mut origins = std::collections::HashSet::new();
+        for attempt in state.attempts.values_mut() {
+            if let Some(live) = attempt.attribution.as_deref_mut() {
+                for source in live.sources_mut() {
+                    if let Some(origin) = origins.get(&source.origin) {
+                        share_origin(source, origin);
+                    } else {
+                        origins.insert(source.origin.clone());
+                    }
+                }
+            }
+        }
         Ok(state)
     }
 }
@@ -454,7 +467,8 @@ impl ChannelSettlement {
                 live.queue_refusal.take().is_some()
             }
             #[cfg(unix)]
-            SettlementEvent::StageSourceGrant { attempt, grant } => {
+            SettlementEvent::StageSourceGrant { attempt, mut grant } => {
+                self.committed.share_source(&mut grant.source);
                 let row = next
                     .attempts
                     .get_mut(&attempt)
@@ -501,7 +515,7 @@ impl ChannelSettlement {
             SettlementEvent::BindExactSource {
                 attempt,
                 handle,
-                source,
+                mut source,
                 authority,
             } => {
                 let current = next.attempts.get(&attempt).ok_or(Refusal::UnknownAttempt)?;
@@ -572,6 +586,7 @@ impl ChannelSettlement {
                         Origin::Live,
                     )?;
                     let live = next.live_mut(&attempt).ok_or(Refusal::UnknownAttempt)?;
+                    self.committed.share_source(&mut source);
                     live.source = Some(source);
                     live.source_grant = None;
                     changed
@@ -804,10 +819,13 @@ impl ChannelSettlement {
         attempt: AttemptId,
         ticket: Ticket,
         frame: Frame,
-        attribution: Option<Box<Attribution>>,
+        mut attribution: Option<Box<Attribution>>,
     ) -> Result<bool, Refusal> {
-        if let Some(native) = &attribution {
+        if let Some(native) = &mut attribution {
             native.validate(&attempt, ticket)?;
+            for source in native.sources_mut() {
+                next.share_source(source);
+            }
         }
         let planned = Attempt {
             ticket,
@@ -1017,7 +1035,41 @@ impl Attempt {
     }
 }
 
+fn share_origin(
+    source: &mut Source,
+    origin: &std::sync::Arc<crate::domain::human_input::native_source::SourceOrigin>,
+) {
+    if matches!(source.target, SourceTarget::Known { .. })
+        && source.transcript.as_os_str() == origin.transcript.as_os_str()
+    {
+        source.origin = origin.clone();
+    }
+}
+
+impl Attribution {
+    fn sources_mut(&mut self) -> impl Iterator<Item = &mut Source> {
+        self.source
+            .iter_mut()
+            .chain(self.source_grant.iter_mut().map(|grant| &mut grant.source))
+    }
+}
+
 impl State {
+    fn share_source(&self, source: &mut Source) {
+        let mut origins = self
+            .attempts
+            .values()
+            .filter_map(Attempt::live)
+            .flat_map(|live| {
+                live.source
+                    .iter()
+                    .chain(live.source_grant.iter().map(|grant| &grant.source))
+            });
+        if let Some(held) = origins.find(|held| held.origin == source.origin) {
+            share_origin(source, &held.origin);
+        }
+    }
+
     #[cfg(unix)]
     fn live_mut(&mut self, id: &AttemptId) -> Option<&mut Attribution> {
         let attribution = self.attempts.get_mut(id)?.attribution.as_mut()?;

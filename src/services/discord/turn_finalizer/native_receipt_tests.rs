@@ -71,11 +71,13 @@ async fn a_restored_queued_command_remains_pending_until_its_turn_ends_pg() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut transcript = File::create(&path).unwrap();
     let source = R3Source {
-        target: receipt_target(&live, &root, channel).await,
-        provider: "claude".into(),
-        session_id: "native".into(),
+        origin: R3Source::origin(
+            receipt_target(&live, &root, channel).await,
+            "claude".into(),
+            "native".into(),
+            path.clone(),
+        ),
         file: file_id(&path),
-        transcript: path.clone(),
         offset: 0,
         binding_watermark: None,
     };
@@ -1463,10 +1465,12 @@ async fn codex_answers_reply_to_their_inputs_through_the_running_writer_pg() {
         let metadata = path.metadata().unwrap();
         let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(&metadata);
         let mut source = crate::domain::human_input::native_source::Source {
-            target: receipt_target(&shared, &root, channel).await,
-            provider: "codex".into(),
-            session_id: "native".into(),
-            transcript: path.clone(),
+            origin: crate::domain::human_input::native_source::Source::origin(
+                receipt_target(&shared, &root, channel).await,
+                "codex".into(),
+                "native".into(),
+                path.clone(),
+            ),
             file: [dev, ino],
             offset: metadata.len(),
             binding_watermark: None,
@@ -1793,10 +1797,12 @@ async fn an_interrupted_claude_turn_marks_every_original_stopped_pg() {
         let (dev, ino) =
             crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
         let source = crate::domain::human_input::native_source::Source {
-            target: receipt_target(&shared, &root, channel).await,
-            provider: "claude".into(),
-            session_id: "native".into(),
-            transcript,
+            origin: crate::domain::human_input::native_source::Source::origin(
+                receipt_target(&shared, &root, channel).await,
+                "claude".into(),
+                "native".into(),
+                transcript,
+            ),
             file: [dev, ino],
             offset: 0,
             binding_watermark: None,

@@ -145,7 +145,7 @@ fn validate_source_bindings(snapshot: &SnapshotV2) -> Result<(), String> {
             || intent.pin.session_id.is_empty()
             || intent.pin.owner_root.is_empty()
             || intent.selected.as_ref().is_some_and(|s| {
-                !intent.ticket.key.targets(&s.target)
+                !intent.ticket.key.targets(&s.target.value())
                     || s.provider != "claude"
                     || s.session_id != intent.pin.session_id
                     || s.transcript != intent.pin.transcript

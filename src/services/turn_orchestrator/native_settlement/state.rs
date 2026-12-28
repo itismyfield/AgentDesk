@@ -169,6 +169,10 @@ pub struct Attribution {
 
 impl Attribution {
     pub(super) fn native_ticket(&self) -> Option<native::Ticket> {
+        self.ticket_with_key()
+    }
+
+    fn ticket_with_key<K: From<serde_json::Value>>(&self) -> Option<native::Ticket<K>> {
         Some(native::Ticket {
             channel_id: self.channel?,
             key: serde_json::to_value(&self.key).ok()?.into(),
@@ -193,7 +197,7 @@ struct StoredAttribution {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct StoredRegistration {
-    pub(super) ticket: native::Ticket,
+    pub(super) ticket: native::Ticket<serde_json::Value>,
     pub(super) exact_frame_hash: String,
     pub(super) frame_class_hash: String,
     pub(super) receipts: Vec<(String, Receipt)>,
@@ -249,7 +253,7 @@ impl TryFrom<StoredAttribution> for Attribution {
 
 impl From<Attribution> for StoredAttribution {
     fn from(attr: Attribution) -> Self {
-        let live = attr.native_ticket().map(|ticket| {
+        let live = attr.ticket_with_key().map(|ticket| {
             Box::new(StoredRegistration {
                 ticket,
                 exact_frame_hash: attr.exact_frame_hash,
