@@ -740,6 +740,27 @@ fn acp_activity_preserves_order_and_updates_existing_card_identity() {
         described.render_activity(false)[0].payload,
         "-# ▸ Bash  파일 목록 확인  ?"
     );
+
+    let mut codex = agent("codex-acp");
+    let start = update(json!({
+        "sessionUpdate":"tool_call","toolCallId":"exec-a","name":"exec_command",
+        "kind":"execute","status":"in_progress","title":"pwd",
+        "rawInput":{"command":"/bin/bash -lc pwd","cwd":"/work"}
+    }));
+    let finish = |code| {
+        update(json!({
+            "sessionUpdate":"tool_call_update","toolCallId":"exec-a","status":"completed",
+            "_meta":{"terminal_exit":{"terminal_id":"exec-a","exit_code":code,"signal":null}}
+        }))
+    };
+    let live = codex
+        .append(&[prompt(1), start.clone()])
+        .render_activity(false);
+    let ended = codex.append(&[finish(0), done(1)]);
+    assert_eq!(payloads(ended), ["-# ▸ Bash  Bash · pwd  ·"]);
+    assert_eq!(live[0].payload, "-# ▸ Bash  Bash · pwd  ?");
+    let failed = codex.append(&[prompt(2), start, finish(1), done(2)]);
+    assert_eq!(payloads(failed), ["-# ▸ Bash  Bash · pwd  ✗"]);
 }
 
 #[cfg(test)]

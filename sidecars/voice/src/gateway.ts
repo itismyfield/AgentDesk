@@ -70,6 +70,8 @@ export const discord: Transport = {
   },
 }
 
+const recoveryMs = 20_000
+
 export function startVoice(
   env: NodeJS.ProcessEnv, emit: (event: VoiceEvent) => void, io: Transport = discord, store?: DatabaseSync,
 ): VoiceCall | undefined {
@@ -90,22 +92,23 @@ export function startVoice(
   let audio: ReturnType<typeof connectAudio> | undefined
   let adapter: DiscordGatewayAdapterLibraryMethods | undefined
   let generation = 0
-  let attempts = 0
+  let attempts = 0, decodeStalled = false
   let closed = false
   let leaving = false
   let sequence: number | null = null
   let acknowledged = true
   let heartbeat: NodeJS.Timeout | undefined
-  let deadline: NodeJS.Timeout | undefined
+  let deadline: NodeJS.Timeout | undefined, stable: NodeJS.Timeout | undefined
   const stage = (): VoiceStage => generation || attempts ? 'reconnect' : 'negotiation'
   const socket = io.open(receive, () => fail(stage()))
 
   function armDeadline() {
     clearTimeout(deadline)
-    deadline = setTimeout(() => fail(stage()), 20_000)
+    deadline = setTimeout(() => fail(stage()), recoveryMs)
   }
 
   function detach() {
+    clearTimeout(stable)
     if (!audio) return
     const current = audio
     audio = undefined
@@ -145,6 +148,7 @@ export function startVoice(
   }
 
   function stalled() {
+    decodeStalled = true
     emit({ type: 'error', stage: 'receive', fatal: false, generation })
     leaving = true
     recovering()
@@ -153,6 +157,7 @@ export function startVoice(
 
   function enter() {
     leaving = false
+    let ready = false
     const connection = io.join({
       guildId: guildId!, channelId: channelId!, selfDeaf: false, selfMute: false, daveEncryption: true,
       adapterCreator(methods) {
@@ -161,6 +166,7 @@ export function startVoice(
           sendPayload(packet: GatewayVoiceStateUpdate) {
             if (conflict) return false
             if (link && packet.d.channel_id !== null) {
+              clearTimeout(stable)
               if (attempts >= 3) return false
               recovering()
               if (closed) return true
@@ -172,12 +178,22 @@ export function startVoice(
       },
     }, status => {
       if (closed || connection !== link) return
-      if (status === Status.Ready && !audio) {
+      ready = status === Status.Ready
+      if (!ready) clearTimeout(stable)
+      if (ready && !audio) {
         clearTimeout(deadline)
-        audio = connectAudio(connection, ++generation, bots, event => {
-          if (event.type === 'frame') attempts = 0
+        const source = ++generation
+        const current = () => !closed && connection === link && source === generation && audio !== undefined
+        audio = connectAudio(connection, source, bots, event => {
+          if (current() && (event.type === 'frame' || event.type === 'error')) {
+            clearTimeout(stable)
+            if (event.type === 'frame') { attempts = 0; decodeStalled = false }
+          }
           emit(event)
-        }, stalled)
+        }, () => { if (current()) stalled() })
+        if (current() && attempts && !decodeStalled) stable = setTimeout(() => {
+          if (current() && ready && !decodeStalled) attempts = 0
+        }, recoveryMs)
         emit({ type: 'joined', generation })
       } else if (status === Status.Disconnected || status === Status.Destroyed) {
         fail(stage())

@@ -909,6 +909,7 @@ pub fn safe_tool_summary(name: &str, input: &str, cwd: Option<&str>) -> Option<S
             action @ ("list" | "kill" | "status" | "send_input") => text(action, 60),
             _ => None,
         },
+        _ if key == "exec" => Some(code_mode::command(field(&value, &["command", "cmd"])?, cwd)),
         "Bash" => match field(&value, &["description"]) {
             Some(description) => description_text(description, true),
             None => shell_text(field(&value, &["command", "cmd"])?, cwd),
