@@ -52,6 +52,8 @@ features:
 - feature_id: busy-input
   title: busy 중 입력 주입
   visible_contract: 현재 턴 종료 전 후속 입력이 실제 host에 정확히 한 번 주입되고 수신→submit 지연이 상한 안이다. Claude hc 우선, Codex 대응군.
+    모드 전환이 시작되면 새 글은 순서대로 대기하고 이미 합류한 글은 다시 보내지 않는다.
+    Claude와 Codex 공식 모드에서는 추가 입력의 접수 결과가 답변 종료 뒤에 와도 상태 표시와 푸터에 기록된 답변 종료 시각을 쓴다.
     시험 채널의 agy 화면 모드에서는 작업 중인 화면에 추가 글을 한 번 보낸다. 앞 답 뒤로 밀려도 같은 Discord 턴에서 뒤 답까지 게시한다. 대기 상태이거나 상태를 알 수 없으면 다음 순서로 넘긴다.
   verification: '독립 instance receipt 지정 E2E: busy-input; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
     --base-ref origin/main'
@@ -61,6 +63,8 @@ features:
   test_names:
   - tests/e2e/smoke_test.rs::fake_discord_direct_injection_joins_with_only_plus_pg
   - src/services/agy_acp/lifecycle_tests.rs::a_queued_screen_followup_reaches_the_same_turn_once_pg
+  - src/services/discord/router/message_handler/intake_turn/agy_recorded.rs::registered_bot_steers_active_acp_turn_without_queue_or_duplicate_delivery_pg
+  - src/services/discord/agy_delivery/relay_tests/streams.rs::steering_waits_for_the_recorded_outcome
   applicable:
   - host: hc
     provider: claude
@@ -405,6 +409,7 @@ features:
 - feature_id: effort-model
   title: effort·model 변경
   visible_contract: 선택한 effort/model이 다음 턴의 실제 provider 설정에 적용되고 표시와 일치한다.
+    Codex 공식 모드 푸터는 화면 모드와 같은 모델 ID와 해당 턴의 생각 수준을 표시한다.
   verification: '독립 instance receipt 지정 E2E: effort-model; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
     --base-ref origin/main'
   owner: src/services/discord/commands
@@ -414,6 +419,7 @@ features:
   - src/services/discord/commands/config/effort_settings_tests.rs::codex_effort_persists_and_restores_on_its_channel
   - src/services/claude_tui/session/effort_launch_tests.rs::ultra_persists_and_normal_effort_turns_ultracode_off
   - src/services/agy_acp/relay/recorded_turn.rs::agy_turns_run_on_the_requested_or_opening_model_and_effort
+  - src/services/agy_acp/relay/normalization_tests.rs::footer_reads_the_advertised_effort_for_its_own_provider
   - src/services/discord/router/message_handler/pre_admission_control.rs::route_branch_table_is_pinned
   applicable:
   - host: hc
