@@ -6,7 +6,7 @@ use super::HealthStatus;
 use super::snapshot::{append_cell_alarms, cell_filter};
 use crate::services::discord::turn_presence::supervisor::{UnknownSnapshot, unknown_snapshots};
 
-pub(crate) fn attach_turn_presence_unknown(
+pub fn attach_turn_presence_unknown(
     status: &mut HealthStatus,
     reasons: &mut Vec<Value>,
     body: &mut Value,

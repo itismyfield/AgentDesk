@@ -2,17 +2,17 @@ use crate::domain::ids::ChannelId;
 use crate::services::discord::id_bridge;
 use crate::services::discord::text_reply;
 use poise::serenity_prelude as serenity;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 use std::sync::Arc;
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 use crate::services::session_host::terminal_switch::Switch;
 
 use super::super::{Context, Data, Error, check_auth};
 
 mod channel;
 #[cfg(unix)]
-pub(super) mod hosted;
+pub mod hosted;
 use channel::*;
 #[cfg(unix)]
 pub(super) use channel::{keeps_old, known_conversation, run_switch};
@@ -44,7 +44,7 @@ async fn start_restart_seed_turn(
 
     retry_restart_seed(|| async {
         super::super::router::start_headless_turn(
-            (serenity_ctx, &data.shared, &data.token),
+            (&serenity_ctx.into(), &data.shared, &data.token),
             channel_id,
             RESTART_SEED_PROMPT,
             command_name,
@@ -218,13 +218,11 @@ mod seed_tests;
 #[path = "restart/host_hold_tests.rs"]
 mod host_hold_tests;
 
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use hosted::{
-    probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests,
-};
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use hosted::{probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests};
 
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) async fn restart_channel_for_tests(
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub async fn restart_channel_for_tests(
     http: &Arc<serenity::Http>,
     data: &Data,
     channel: ChannelId,
@@ -234,8 +232,8 @@ pub(in crate::services::discord) async fn restart_channel_for_tests(
     restart_channel_probed_for_tests(http, data, channel, identity, quiet).await
 }
 
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) async fn switch_terminal_for_tests(
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub async fn switch_terminal_for_tests(
     data: &Data,
     channel: ChannelId,
     engine: &str,
@@ -250,8 +248,8 @@ pub(in crate::services::discord) async fn switch_terminal_for_tests(
     Ok(replies.into_inner().unwrap())
 }
 
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) async fn switch_mode_for_tests(
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub async fn switch_mode_for_tests(
     data: &Data,
     channel: ChannelId,
     id: &str,
@@ -276,12 +274,11 @@ pub(in crate::services::discord) async fn switch_mode_for_tests(
     Ok(replies.into_inner().unwrap())
 }
 
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) type SayProbe =
-    Arc<dyn Fn(String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub type SayProbe = Arc<dyn Fn(String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
 
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) async fn restart_channel_probed_for_tests(
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub async fn restart_channel_probed_for_tests(
     http: &Arc<serenity::Http>,
     data: &Data,
     channel: ChannelId,

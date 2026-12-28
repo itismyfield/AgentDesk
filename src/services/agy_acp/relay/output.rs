@@ -92,6 +92,7 @@ pub struct Tool {
     pub(crate) observed_ms: Option<i64>,
     pub(crate) ended: Option<ToolEnd>,
     pub(crate) recorded_status: Option<&'static str>,
+    pub(crate) may_still_run: bool,
 }
 
 impl Tool {
@@ -362,6 +363,7 @@ pub(super) enum Step {
 
 #[derive(Debug, Default)]
 pub struct TurnOutput {
+    pub screen_inputs: Vec<u64>,
     pub body: String,
     pub activity: Vec<(usize, Activity)>,
     pub tools: BTreeMap<String, Tool>,
@@ -623,6 +625,7 @@ impl TurnOutput {
                         return rendered;
                     }
                     let mut cards = ActivityTools::default();
+                    let mut may_still_run = tool.may_still_run;
                     tool.card(
                         &mut cards,
                         self.dialect == Dialect::Codex && is_script_command(id),
@@ -637,11 +640,16 @@ impl TurnOutput {
                                 break;
                             }
                             tool.card(&mut cards, false);
+                            may_still_run |= tool.may_still_run;
                             tool_end = Some(next);
                         }
                         activity.next();
                     }
-                    vec![cards.render()]
+                    let mut payload = cards.render();
+                    if may_still_run {
+                        payload.push_str("\n-# 답은 멈췄고 이 명령은 뒤에서 계속 돌 수 있어요.");
+                    }
+                    vec![payload]
                 }
             };
             rendered.extend(payloads.into_iter().enumerate().map(|(piece, payload)| {

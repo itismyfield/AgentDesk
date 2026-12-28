@@ -7,7 +7,7 @@ use crate::services::turn_orchestrator::{
 
 enum_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(super) enum IntakeQueueCommitSource {
+    pub enum IntakeQueueCommitSource {
         ReconcileGate => "reconcile_gate",
         DrainMode => "drain_mode",
     }
@@ -15,34 +15,33 @@ enum_labels!(
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum IntakeQueuePendingReactionPolicy {
+pub enum IntakeQueuePendingReactionPolicy {
     QueueState,
     Static(char),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct PendingReactionRepair {
-    pub(super) emoji: char,
-    pub(super) delivered: bool,
+pub struct PendingReactionRepair {
+    pub emoji: char,
+    pub delivered: bool,
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct SoftInterventionSpec {
-    pub(super) channel_id: crate::domain::ids::ChannelId,
-    pub(super) author_id: crate::domain::ids::UserId,
-    pub(super) author_is_bot: bool,
-    pub(super) verified_human_origin: bool,
-    pub(super) message_id: crate::domain::ids::MessageId,
-    pub(super) text: String,
-    pub(super) reply_context: Option<String>,
-    pub(super) has_reply_boundary: bool,
-    pub(super) merge_consecutive: bool,
-    pub(super) pending_uploads:
-        crate::services::cluster::attachment_transfer::uploads::PendingUploads,
+pub struct SoftInterventionSpec {
+    pub channel_id: crate::domain::ids::ChannelId,
+    pub author_id: crate::domain::ids::UserId,
+    pub author_is_bot: bool,
+    pub verified_human_origin: bool,
+    pub message_id: crate::domain::ids::MessageId,
+    pub text: String,
+    pub reply_context: Option<String>,
+    pub has_reply_boundary: bool,
+    pub merge_consecutive: bool,
+    pub pending_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
 }
 
 impl SoftInterventionSpec {
-    pub(super) fn into_intervention(self) -> Intervention {
+    pub fn into_intervention(self) -> Intervention {
         let mut intervention = super::response_format::build_race_requeued_intervention(
             self.author_id,
             self.message_id,
@@ -59,35 +58,35 @@ impl SoftInterventionSpec {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct SoftInterventionCommitRequest {
-    pub(super) source: IntakeQueueCommitSource,
-    pub(super) intervention: SoftInterventionSpec,
-    pub(super) pending_reaction: IntakeQueuePendingReactionPolicy,
+pub struct SoftInterventionCommitRequest {
+    pub source: IntakeQueueCommitSource,
+    pub intervention: SoftInterventionSpec,
+    pub pending_reaction: IntakeQueuePendingReactionPolicy,
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct IntakeQueueCommitOutcome {
-    pub(super) channel_id: crate::domain::ids::ChannelId,
-    pub(super) message_id: crate::domain::ids::MessageId,
-    pub(super) mailbox_outcome: MailboxEnqueueOutcome,
+pub struct IntakeQueueCommitOutcome {
+    pub channel_id: crate::domain::ids::ChannelId,
+    pub message_id: crate::domain::ids::MessageId,
+    pub mailbox_outcome: MailboxEnqueueOutcome,
     checkpoint_advanced_to: Option<u64>,
 }
 
 impl IntakeQueueCommitOutcome {
-    pub(super) fn accepted(&self) -> bool {
+    pub fn accepted(&self) -> bool {
         self.mailbox_outcome.enqueued && !self.failed()
     }
 
-    pub(super) fn failed(&self) -> bool {
+    pub fn failed(&self) -> bool {
         self.mailbox_outcome.persistence_error.is_some()
     }
 
-    pub(super) fn checkpoint_advanced(&self) -> bool {
+    pub fn checkpoint_advanced(&self) -> bool {
         self.checkpoint_advanced_to.is_some()
     }
 }
 
-pub(super) trait IntakeQueueCommitEffects {
+pub trait IntakeQueueCommitEffects {
     fn enqueue_soft_intervention(
         &mut self,
         intervention: SoftInterventionSpec,
@@ -113,7 +112,7 @@ pub(super) trait IntakeQueueCommitEffects {
     ) -> u64;
 }
 
-pub(super) async fn commit_soft_intervention_transaction<E>(
+pub async fn commit_soft_intervention_transaction<E>(
     effects: &mut E,
     request: SoftInterventionCommitRequest,
 ) -> IntakeQueueCommitOutcome
@@ -233,7 +232,7 @@ where
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub mod tests {
     use super::*;
 
     struct FakeEffects {

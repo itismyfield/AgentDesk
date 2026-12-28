@@ -7,9 +7,72 @@ use super::super::*;
 use super::control::clear_audit::{ClearCommand, failure_reply};
 use super::text_command_match::{TextCommand, TextCommandMatch, match_text_command};
 
-#[cfg(test)]
-#[path = "text_commands/clear_refusal_reply_tests.rs"]
-mod clear_refusal_reply_tests;
+#[doc = " /stop — Cancel in-progress AI request"]
+#[doc = ""]
+#[doc = " Interrupts the current turn while preserving its session. Native TUI turns"]
+#[doc = " remain observed until termination before mailbox cancellation is published."]
+#[poise::command(slash_command, rename = "stop")]
+pub(in crate::services::discord) async fn cmd_stop(ctx: Context<'_>) -> Result<(), Error> {
+    let user_id = id_bridge::user_id(ctx.author().id);
+    let user_name = &ctx.author().name;
+    if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
+        return Ok(());
+    }
+
+    run_authorized_stop(ctx).await
+}
+
+pub(super) async fn run_authorized_stop(ctx: Context<'_>) -> Result<(), Error> {
+    use super::stop;
+    use crate::services::session_forwarding::{
+        ForwardCallerContext, revalidate_local_cancel_owner,
+    };
+
+    ctx.defer().await?;
+    let channel_id = id_bridge::channel_id(ctx.channel_id());
+    log_command_received!(channel_id.get(), &ctx.author().name, "/stop");
+
+    let (shared, provider) = (&ctx.data().shared, &ctx.data().provider);
+    let forward = ForwardCallerContext::from_live_globals(shared.pg_pool.clone());
+    match stop::forward_cancel(&forward, channel_id).await {
+        Ok(Some(answer)) => {
+            text_reply::say(ctx, answer).await?;
+            log_info_event!(
+                "discord_cancel_acknowledged",
+                channel_id = channel_id.get(),
+                provider = provider.as_str(),
+                status = "acknowledged",
+            );
+            return Ok(());
+        }
+        Ok(None) => {}
+        Err((axum::http::StatusCode::NOT_FOUND, _)) => {
+            text_reply::say(ctx, stop::NO_ACTIVE_TURN_RESPONSE).await?;
+            return Ok(());
+        }
+        Err((_, error)) => {
+            tracing::error!(channel_id = channel_id.get(), error = %error, "/stop remote cancel failed closed");
+            text_reply::say(ctx, stop::FORWARD_FAILED).await?;
+            return Ok(());
+        }
+    }
+
+    if let Err(error) = revalidate_local_cancel_owner(&forward, &channel_id.to_string(), None).await
+    {
+        tracing::error!(channel_id = channel_id.get(), error = %error, "/stop owner moved before local mutation");
+        text_reply::say(
+            ctx,
+            "중지 요청 중 owner가 변경됐어요. 잠시 후 다시 시도해 주세요.",
+        )
+        .await?;
+        return Ok(());
+    }
+
+    let reply = stop::run_slash_stop(shared, provider, channel_id).await;
+    let notice = text_reply::say(ctx, reply.text()).await;
+    reply.finish(shared, provider, channel_id).await;
+    notice.map_err(Into::into)
+}
 
 /// /clear — Clear AI conversation history
 #[poise::command(slash_command, rename = "clear")]
@@ -27,7 +90,13 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
     log_command_received!(channel.get(), user_name, "/clear");
     let http = data.shared.provider_http(ctx.serenity_context());
     let report = match ClearCommand::Slash
-        .run(&http, &data.shared, &data.provider, channel, user_id)
+        .run(
+            &(&http).into(),
+            &data.shared,
+            &data.provider,
+            channel,
+            user_id,
+        )
         .await
     {
         Ok(report) => report,
@@ -55,7 +124,7 @@ pub(in crate::services::discord) async fn clear_from_component(
 ) -> String {
     match ClearCommand::Slash
         .run(
-            &ctx.http,
+            &(&ctx.http).into(),
             &data.shared,
             &data.provider,
             id_bridge::channel_id(component.channel_id),
@@ -69,7 +138,7 @@ pub(in crate::services::discord) async fn clear_from_component(
     }
 }
 
-pub(in crate::services::discord) async fn handle_text_command(
+pub async fn handle_text_command(
     ctx: &serenity::Context,
     msg: &serenity::Message,
     data: &Data,
@@ -105,7 +174,7 @@ pub(in crate::services::discord) async fn handle_text_command(
         TextCommand::Clear => {
             let reply = match ClearCommand::Text
                 .run(
-                    &ctx.http,
+                    &(&ctx.http).into(),
                     &data.shared,
                     &data.provider,
                     channel_id,

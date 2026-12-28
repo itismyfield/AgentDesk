@@ -536,7 +536,7 @@ mod tests {
             message.webhook_id = webhook;
             message.kind = kind;
             assert_eq!(
-                adk_discord::services::discord::id_bridge::prompt_origin(&message).verified_human(),
+                crate::services::discord::id_bridge::prompt_origin(&message).verified_human(),
                 expected
             );
         }

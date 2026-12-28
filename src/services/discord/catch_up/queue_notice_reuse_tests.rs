@@ -176,7 +176,8 @@ async fn boot_checkpoint_holds_live_input_before_the_scan_and_recovers_older_inp
     assert_eq!(state["items"][0]["message_id"], missed.get());
     assert_eq!(state["items"][1]["message_id"], live.get());
     let queued =
-        crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, legacy).await;
+        crate::services::discord::catch_up::fixtures::queued_items_for_tests(&fx.shared, legacy)
+            .await;
     assert_eq!(
         queued
             .iter()
@@ -301,7 +302,7 @@ async fn recovered_delivery_ids(
 #[tokio::test(flavor = "current_thread")]
 async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() {
     use discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
-    use discord::runtime_bootstrap::{register_candidates, restore_queued_and_inflight_for_tests};
+    use discord::runtime_bootstrap::{register_candidates, restore_queued_work};
     use discord::shared_state::RestartWork;
     use tokio::sync::oneshot;
 
@@ -418,7 +419,7 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
         &fx.provider,
         register_candidates,
         &api,
-        restore_queued_and_inflight_for_tests(&http, &fx.shared, &fx.provider),
+        restore_queued_work(&fx.shared, &fx.provider),
     );
     tokio::pin!(recovery);
     let verify = async {
@@ -504,7 +505,7 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
 async fn boot_delivers_an_unsaved_thread_message_before_the_later_one_saved_ahead_of_it() {
     use discord::health::HostedReadyChannel;
     use discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
-    use discord::runtime_bootstrap::{register_candidates, restore_queued_and_inflight_for_tests};
+    use discord::runtime_bootstrap::{register_candidates, restore_queued_work};
     use discord::runtime_store::allocate_and_publish_process_generation_for_tests as boot;
 
     let mut fx = Fixture::new().await;
@@ -552,7 +553,7 @@ async fn boot_delivers_an_unsaved_thread_message_before_the_later_one_saved_ahea
         &fx.provider,
         register_candidates,
         &api,
-        restore_queued_and_inflight_for_tests(&http, &fx.shared, &fx.provider),
+        restore_queued_work(&fx.shared, &fx.provider),
     )
     .await;
 

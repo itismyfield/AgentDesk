@@ -10,18 +10,18 @@ use crate::config::decisions::DecisionsConfig;
 const REFRESH: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
-pub(crate) struct Forums(Mutex<Option<(Instant, HashSet<u64>)>>);
+pub struct Forums(Mutex<Option<(Instant, HashSet<u64>)>>);
 
 static FORUMS: Forums = Forums(Mutex::new(None));
 
-pub(super) fn remember(parent: u64) {
+pub fn remember(parent: u64) {
     let mut known = FORUMS.0.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, forums)) = known.as_mut() {
         forums.insert(parent);
     }
 }
 
-pub(crate) async fn load_forums(
+pub async fn load_forums(
     pool: Option<&PgPool>,
     config: &DecisionsConfig,
 ) -> Result<HashSet<u64>, sqlx::Error> {
@@ -41,7 +41,7 @@ pub(crate) async fn load_forums(
 }
 
 impl Forums {
-    pub(crate) async fn contains(
+    pub async fn contains(
         &self,
         pool: Option<&PgPool>,
         config: &DecisionsConfig,
@@ -86,7 +86,7 @@ fn cached_parent(
         .map(crate::services::discord::id_bridge::channel_id)
 }
 
-pub(in crate::services::discord) async fn consumes(
+pub async fn consumes(
     ctx: &serenity::Context,
     pool: Option<&PgPool>,
     message: &serenity::Message,

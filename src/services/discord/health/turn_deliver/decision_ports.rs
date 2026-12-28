@@ -36,7 +36,7 @@ impl DecisionRuntime for HealthRegistry {
                 .await?;
             let mut started = false;
             let turn =
-                super::super::routine_delivery::start_routine_turn(self, &target, request, || {
+                super::super::routine_ports::start_routine_turn(self, &target, request, || {
                     started = true
                 })
                 .await;

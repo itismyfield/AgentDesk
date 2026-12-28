@@ -1,4 +1,7 @@
 use super::*;
+use crate::services::discord::{
+    ChannelMailboxRegistry, mailbox_finish_cancelled_turn_on, turn_completion_events, turn_stop,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HardStopRuntimeResult {
@@ -176,8 +179,7 @@ pub async fn finish_cancelled_provider_channel_mailbox(
 
     let before = runtime.shared.restart.global_active.load(Ordering::Acquire);
     let finish =
-        discord::mailbox_finish_cancelled_turn_on(&runtime.shared, channel_id, expected_actor)
-            .await;
+        mailbox_finish_cancelled_turn_on(&runtime.shared, channel_id, expected_actor).await;
     if finish.removed_token.is_none() {
         return FinishCancelledMailboxResult {
             cleared_active_turn: false,
@@ -231,10 +233,10 @@ pub async fn stop_runtime_turn_preserving_watcher(
             find_runtime_channel_match(registry, provider_name, channel_id, tmux_name).await
     {
         let (shared, provider, channel) = (&runtime.shared, &runtime.provider, runtime.channel_id);
-        let judged = discord::turn_stop::ChannelStop::judge(shared, provider, channel, None);
+        let judged = turn_stop::ChannelStop::judge(shared, provider, channel, None);
         let judged = judged.await;
-        let judged = discord::turn_stop::ChannelStop::offline_if_closed(judged);
-        if discord::turn_stop::keeps_turn(&judged) {
+        let judged = turn_stop::ChannelStop::offline_if_closed(judged);
+        if turn_stop::keeps_turn(&judged) {
             return HardStopRuntimeResult {
                 cleanup_path: "host-guard-kept",
                 had_active_turn: true,
@@ -268,11 +270,11 @@ pub async fn stop_runtime_turn_preserving_watcher(
     }
 
     if let Some(channel_id) = channel_id
-        && let Some(handle) = discord::ChannelMailboxRegistry::global_handle(channel_id)
+        && let Some(handle) = ChannelMailboxRegistry::global_handle(channel_id)
     {
         let snapshot = handle.snapshot().await;
         if snapshot.queue_depth() > 0 {
-            discord::turn_completion_events::warn_unresolvable_hard_stop_pending_backlog(
+            turn_completion_events::warn_unresolvable_hard_stop_pending_backlog(
                 channel_id,
                 true,
                 stop_source,

@@ -40,9 +40,10 @@ Stop == /\ phase = "active" /\ phase' = "stopping"
         /\ UNCHANGED <<pending,taken,tool,fresh,quiet,recovered,exited,owned>>
 Observe == /\ phase \in {"stopping","boundary"}
            /\ \/ /\ quiet' = TRUE /\ fresh' \in {fresh, TRUE} /\ UNCHANGED <<tool,exited>>
-              \/ /\ \E id \in Tasks \cup {"job/10"} : tool' = tool \ {id}
+              \/ /\ \E id \in Tasks \cup {"lateJob","job/10"} : tool' = tool \ {id}
                  /\ UNCHANGED <<quiet,fresh,exited>>
-              \/ /\ phase = "stopping" /\ ~quiet /\ tool' = tool \cup {"foreground"}
+              \/ /\ phase = "stopping" /\ ~quiet
+                 /\ \E id \in {"foreground","lateJob"} : tool' = tool \cup {id}
                  /\ UNCHANGED <<quiet,fresh,exited>>
               \/ /\ exited' = TRUE /\ UNCHANGED <<quiet,fresh,tool>>
            /\ UNCHANGED <<phase,pending,taken,ack,recovered,owned>>
@@ -53,7 +54,10 @@ Retry == /\ phase = "stopping" /\ recovered /\ tool # {} /\ ~exited
          /\ UNCHANGED <<phase,pending,taken,tool,fresh,quiet,recovered,exited,owned>>
 Close == /\ phase = "stopping" /\ ~recovered /\ owned /\ phase' = "closed"
          /\ exited' = TRUE /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,owned>>
-Proof == exited \/ (tool = {} /\ (phase = "boundary" \/ (quiet /\ (ack = "confirmed" \/ fresh))))
+BackgroundReady == /\ phase = "stopping" /\ quiet /\ ack # "failed"
+                   /\ tool = {"job/1"}
+Proof == exited \/ BackgroundReady
+         \/ (tool = {} /\ (phase = "boundary" \/ (quiet /\ (ack = "confirmed" \/ fresh))))
 ReviewProof == exited \/ (quiet /\ tool = {} /\ (ack = "confirmed" \/ (ack = "sent" /\ fresh)))
 Seal == /\ phase \in {"stopping","boundary","closed"}
         /\ CASE Before -> exited \/ quiet
@@ -61,19 +65,21 @@ Seal == /\ phase \in {"stopping","boundary","closed"}
                 [] OTHER -> Proof
         /\ phase' = IF ack = "failed" /\ ~exited THEN "refused" ELSE "cancelled"
         /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
-Next == Consume \/ Stop \/ Observe \/ Close \/ Seal \/ UNCHANGED vars
-        \/ (Version = "fixed" /\ (Boundary \/ Retry))
+Next == Seal \/ UNCHANGED vars
+        \/ ((Version # "fixed" \/ ~BackgroundReady)
+            /\ (Consume \/ Stop \/ Observe \/ Close \/ (Version = "fixed" /\ (Boundary \/ Retry))))
 KnownRequest == /\ phase # "wrongCut"
                 /\ \A g \in Groups : Match(Bodies(g)) = g
                 /\ Match(<<Words(1),<<"outside">>,Words(2)>>) = <<>>
 Accounting == /\ pending \cup {taken[i] : i \in DOMAIN taken} = Ids
               /\ Cardinality(pending) + Len(taken) = Cardinality(Ids)
               /\ 4 \notin pending => 1 \notin pending
-ToolEnded == phase = "cancelled" => exited \/ tool = {}
+ToolEnded == phase = "cancelled" => exited \/ tool = {} \/ (quiet /\ tool = {"job/1"})
 SafeStop == phase = "cancelled" => exited \/ ack # "failed"
 Evidence == [][(phase' = "cancelled" /\ phase # "cancelled") => Proof]_vars
 Spec == Init /\ [][Next]_vars /\ WF_vars(Seal)
-RecoveredFinishes == (recovered /\ phase \in {"stopping","boundary"} /\ quiet /\ fresh /\ tool = {})
-                     ~> (phase \in {"cancelled","refused"})
+RecoveredFinishes == /\ (recovered /\ phase \in {"stopping","boundary"} /\ quiet /\ fresh /\ tool = {})
+                        ~> (phase \in {"cancelled","refused"})
+                     /\ BackgroundReady ~> (phase = "cancelled")
 Scope == phase = "closed" => owned /\ ~recovered
 =============================================================================

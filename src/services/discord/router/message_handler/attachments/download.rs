@@ -28,7 +28,7 @@ pub(super) fn is_allowed_discord_attachment_url(raw_url: &str) -> bool {
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    pub(in crate::services::discord) static TEST_DOWNLOADS:
+    pub static TEST_DOWNLOADS:
         std::cell::RefCell<std::collections::HashMap<String, Vec<u8>>> = Default::default();
 }
 
@@ -146,7 +146,7 @@ pub(super) async fn download_all(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord::router) struct AttachmentDescriptor {
-    pub(in crate::services::discord::router) filename: String,
-    pub(in crate::services::discord::router) url: String,
+pub struct AttachmentDescriptor {
+    pub filename: String,
+    pub url: String,
 }

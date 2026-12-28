@@ -1,7 +1,7 @@
 use std::{future::Future, sync::Arc};
 
 use crate::domain::ids::ChannelId;
-use poise::serenity_prelude as serenity;
+use crate::services::discord::shared_state::TurnIo;
 
 use super::runtime_resolve::resolve_direct_channel_shared;
 use super::{HealthRegistry, ThreadTurnRuntime};
@@ -39,9 +39,9 @@ pub async fn start_headless_agent_turn(
     .await
 }
 
-pub(crate) struct HttpStart {
+pub struct HttpStart {
     shared: Arc<SharedData>,
-    runtime: (serenity::Context, String),
+    runtime: (TurnIo, String),
     channel: ChannelId,
     reservation: router::HeadlessTurnReservation,
     thread: Option<ThreadTurnRuntime>,
@@ -60,7 +60,7 @@ impl HttpStart {
         self
     }
 
-    pub(crate) async fn prepare(
+    pub async fn prepare(
         registry: &HealthRegistry,
         channel: ChannelId,
         provider: &ProviderKind,
@@ -123,11 +123,11 @@ impl HttpStart {
         })
     }
 
-    pub(crate) fn turn_id(&self) -> String {
+    pub fn turn_id(&self) -> String {
         self.reservation.turn_id(self.channel)
     }
 
-    pub(crate) async fn hold(&self) -> Option<crate::domain::human_input::ExternalHold> {
+    pub async fn hold(&self) -> Option<crate::domain::human_input::ExternalHold> {
         let channel = self.channel;
         let snapshot = self.shared.mailbox(channel).try_snapshot().await;
         if snapshot.map_or(true, |s| s.holds_input()) {
@@ -136,7 +136,7 @@ impl HttpStart {
         self.reservation.hold(&self.shared, channel).await
     }
 
-    pub(crate) async fn previous(
+    pub async fn previous(
         &self,
         pool: &sqlx::PgPool,
         origin: &str,
@@ -217,12 +217,12 @@ impl HttpStart {
         Ok(None)
     }
 
-    pub(crate) async fn clear(&self, actor: &str) -> Result<(), String> {
+    pub async fn clear(&self, actor: &str) -> Result<(), String> {
         let channel = self.channel;
         let outcome = crate::db::session_transcripts::without_context_restore(
             channel.to_string(),
             HealthRegistry::clear_resolved_target(
-                &self.runtime.0.http,
+                &self.runtime.0,
                 &self.shared,
                 channel,
                 actor,
@@ -238,7 +238,7 @@ impl HttpStart {
         }
     }
 
-    pub(crate) async fn start(
+    pub async fn start(
         self,
         prompt: String,
     ) -> Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartError> {

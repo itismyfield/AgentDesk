@@ -274,6 +274,10 @@ async fn settle_held_on_tx(
     Ok(settled)
 }
 
+pub fn agy_window_key(id: &str) -> String {
+    format!("agy_window:{id}")
+}
+
 pub async fn release_thread(
     pool: &PgPool,
     thread: OwnerIdentity,
@@ -287,7 +291,11 @@ pub async fn release_thread(
     else {
         return Ok(false);
     };
-    crate::db::postgres::shared_config::delete_kv_meta(&mut *tx, &[&format!("{MOVE}{id}")]).await?;
+    crate::db::postgres::shared_config::delete_kv_meta(
+        &mut *tx,
+        &[&format!("{MOVE}{id}"), &agy_window_key(id)],
+    )
+    .await?;
     let failed = |error: sqlx::Error| error.to_string();
     settle_held_on_tx(&mut tx, &thread).await.map_err(failed)?;
     notify_release(

@@ -11,7 +11,10 @@ use crate::services::discord::agy_delivery::{
 };
 use crate::services::discord::runtime_store::channel_prefs::settle_move;
 use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
-use crate::services::discord::{self, SharedData};
+use crate::services::discord::{
+    SharedData, mailbox_finish, official_range, previous_provider_session,
+    saturating_decrement_global_active, schedule_deferred_idle_queue_kickoff, turn_view_reconciler,
+};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::cutover::with_boot_channels;
 use crate::services::turn_orchestrator::QueuePersistenceContext;
@@ -29,7 +32,7 @@ impl AgyProjection {
         let channel = prompt.ownership().0.destination.get();
         let (opening, sent) = (prompt.text.clone(), sent.clone());
         let read = tokio::task::spawn_blocking(move || {
-            let find = discord::previous_provider_session::channel_transcript;
+            let find = previous_provider_session::channel_transcript;
             let path = find(&provider, channel, &id, None)?;
             let turn = (accepted_ms, opening.as_str());
             crate::services::codex_tui::busy_inject::landed(&path, turn, &sent)
@@ -43,11 +46,11 @@ impl AgyProjection {
         message: u64,
         framed: &str,
     ) -> Result<bool, String> {
+        use crate::services::discord::mailbox_ops::{mailbox_enqueue_intervention, soft_input};
+        use crate::services::discord::runtime_store::dispatched;
         use crate::services::turn_orchestrator::EnqueueRefusalReason::{
             ClaimedSinceObservation, SourceIdAlreadyQueued, SupersededByClear,
         };
-        use discord::mailbox_ops::{mailbox_enqueue_intervention, soft_input};
-        use discord::runtime_store::dispatched;
         let shared = &self.0;
         let Some((author, body)) = crate::services::tui_input::human_frame::author_and_body(framed)
         else {
@@ -93,7 +96,7 @@ impl AgyProjection {
         if !crate::services::tui_o::cutover::owns_output(channel.get())
             && crate::domain::human_input::is_real_discord_message_id_value(id)
         {
-            discord::turn_view_reconciler::note_intake_turn_cleared(
+            turn_view_reconciler::note_intake_turn_cleared(
                 shared,
                 channel,
                 lease.key.id.into(),
@@ -163,7 +166,7 @@ impl Projection for AgyProjection {
         let channel = record.owner.channel_id.parse::<u64>();
         let channel = channel.map_err(|error| error.to_string())?;
         let at = (provider, channel);
-        discord::official_range::enter(pool, at, conversation, place, entry).await
+        official_range::enter(pool, at, conversation, place, entry).await
     }
 
     async fn conversation_ready(&self, record: &HostedExecution) -> Result<(), String> {
@@ -378,7 +381,7 @@ impl Projection for AgyProjection {
         let (owner, awaits_receipt) = owners.import_delivery(&self.0, &delivery).await?;
         for &message in &delivery.messages {
             if message != id {
-                use discord::runtime_store::dispatched::record_joined;
+                use crate::services::discord::runtime_store::dispatched::record_joined;
                 record_joined(&self.0.provider, channel, message)?;
                 self.0
                     .turn_view_reconciler
@@ -490,14 +493,14 @@ impl Projection for AgyProjection {
                 {
                     return Ok(());
                 }
-                let released = discord::mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
+                let released = mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
                     shared, &shared.provider, channel, lease.key.id.into(), Some(nonce.clone()), cutoff,
                     snapshot.cancel_token,
                 ).await;
                 if released.removed_token.is_none() || released.persistence_error.is_some() {
                     return Err("agy mailbox release did not confirm the turn".into());
                 }
-                discord::saturating_decrement_global_active(shared);
+                saturating_decrement_global_active(shared);
                 let projection = AgyProjection(shared.clone());
                 tokio::spawn(async move {
                     projection.note_released(lease).await;
@@ -512,10 +515,12 @@ impl Projection for AgyProjection {
         let provider = &shared.provider;
         let channel = ChannelId::from(lease.key.destination);
         let (mailbox, adopted) =
-            discord::queue_io::waiting_inputs::adopt_waiting_queue(shared, provider, channel)
-                .await?;
+            crate::services::discord::queue_io::waiting_inputs::adopt_waiting_queue(
+                shared, provider, channel,
+            )
+            .await?;
         if adopted {
-            discord::schedule_deferred_idle_queue_kickoff(
+            schedule_deferred_idle_queue_kickoff(
                 shared.clone(),
                 provider.clone(),
                 channel,

@@ -13,10 +13,7 @@ use crate::services::tui_input::human_frame::author_name;
 
 const PAGE: u8 = 100;
 
-pub(in crate::services::discord) async fn owned(
-    click: &discord::ComponentInteraction,
-    shared: &SharedData,
-) -> bool {
+pub async fn owned(click: &discord::ComponentInteraction, shared: &SharedData) -> bool {
     if !click.data.custom_id.starts_with(publication::BUTTON) {
         return false;
     }
@@ -33,7 +30,7 @@ pub(in crate::services::discord) async fn owned(
         .is_ok_and(|logical| bot_settings_allow_channel(&settings, logical))
 }
 
-pub(in crate::services::discord) async fn component(
+pub async fn component(
     ctx: &discord::Context,
     click: &discord::ComponentInteraction,
     data: &Data,
@@ -61,14 +58,14 @@ pub(in crate::services::discord) async fn component(
 }
 
 #[derive(Debug, PartialEq)]
-pub(super) enum Selection {
+pub enum Selection {
     Recorded,
     Undecided,
     Previous(String),
     Refused,
 }
 
-pub(super) async fn select(
+pub async fn select(
     click: &discord::ComponentInteraction,
     shared: &SharedData,
 ) -> Result<Selection, Error> {
@@ -147,10 +144,7 @@ pub(super) async fn select(
     })
 }
 
-pub(in crate::services::discord) async fn reply(
-    message: &discord::Message,
-    data: &Data,
-) -> Result<(), Error> {
+pub async fn reply(message: &discord::Message, data: &Data) -> Result<(), Error> {
     if let Some(pool) = data.shared.pg_pool.as_ref()
         && let Some(request) = requests::of_thread(pool, message.channel_id.get()).await?
         && let Some(audience) = Audience::of(&data.shared, &request).await
@@ -184,7 +178,7 @@ async fn record(
     Ok(())
 }
 
-pub(super) async fn catch_up(
+pub async fn catch_up(
     pool: &PgPool,
     http: &discord::Http,
     request: &RequestRow,
@@ -225,7 +219,7 @@ pub(super) async fn catch_up(
     Ok(())
 }
 
-pub(super) fn classify(request: &RequestRow, said: &str) -> Option<Vec<i16>> {
+pub fn classify(request: &RequestRow, said: &str) -> Option<Vec<i16>> {
     let pick = |said: &str| -> Option<i16> {
         let number = said.strip_suffix('번').unwrap_or(said);
         (1..).zip(&request.options).find_map(|(n, option)| {
@@ -243,7 +237,7 @@ fn by(user: &discord::User) -> (u64, &str) {
     (user.id.get(), user.display_name())
 }
 
-pub(crate) async fn admit(
+pub async fn admit(
     pool: &PgPool,
     request: &RequestRow,
     ((actor, name), source): ((u64, &str), Source),

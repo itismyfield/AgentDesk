@@ -10,7 +10,7 @@ use crate::test_support::wait::{WAIT_CAP, await_within, recv_within};
 
 fn activate(shared: &Shared, root: &std::path::Path) {
     let root = root.canonicalize().unwrap();
-    let singleton = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let singleton = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     activate_owned(shared, &root, &singleton);
 }
 
@@ -51,7 +51,7 @@ pub(in crate::services::discord) fn owned_for_test(
 async fn native_owner(
     shared: &Shared,
     channel: ChannelId,
-) -> Arc<adk_discord::services::discord::native_owners::ChannelOwner> {
+) -> Arc<crate::services::discord::native_owners::ChannelOwner> {
     shared
         .restart
         .native_channel_owners
@@ -482,7 +482,8 @@ async fn a_crash_before_the_queue_settles_an_unsent_input_keeps_it_queued() {
         let guard = crate::config::TestRuntimeRootGuard::new();
         let _binding_root = native_prepare::BindingRoot::enter(Some(guard.path()));
         let root = guard.path().canonicalize().unwrap();
-        let singleton = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+        let singleton =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
         let channel = ChannelId::new(synthetic_channel_id());
         let round = no_key_front(&root, &singleton, channel, 0).await;
         let (runtime, mailbox) = (round.shared.clone(), round.mailbox.clone());
@@ -531,7 +532,7 @@ async fn shutdown_keeps_front_when_existing_transcript_shrank() {
     let guard = crate::config::runtime_root().unwrap();
     let _binding_root = native_prepare::BindingRoot::enter(Some(&guard));
     let root = guard.canonicalize().unwrap();
-    let singleton = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let singleton = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let channel = ChannelId::new(synthetic_channel_id());
     let mut round = no_key_front(&root, &singleton, channel, 0).await;
     let source = &mut round.prepared.attempt["source"];
@@ -667,7 +668,7 @@ async fn no_key_round_with(
     let guard = crate::config::TestRuntimeRootGuard::new();
     let _binding_root = native_prepare::BindingRoot::enter(Some(guard.path()));
     let base = guard.path().canonicalize().unwrap();
-    let singleton = crate::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+    let singleton = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
     let channel = ChannelId::new(channel);
     let round = no_key_front(&base, &singleton, channel, front_offset).await;
     let (shared, mailbox) = (round.shared.clone(), round.mailbox.clone());

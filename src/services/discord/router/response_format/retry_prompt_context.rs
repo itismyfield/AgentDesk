@@ -1,8 +1,8 @@
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 
-pub(in crate::services::discord) mod store;
+pub mod store;
 
-pub(in crate::services::discord) fn render(context: &RetryPromptContext) -> Option<String> {
+pub fn render(context: &RetryPromptContext) -> Option<String> {
     if !context.may_select() {
         return context.raw.clone();
     }

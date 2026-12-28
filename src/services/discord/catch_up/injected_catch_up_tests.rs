@@ -1,7 +1,10 @@
+#[cfg(test)]
 use super::super::{RestartWork, tenure_gate};
 use super::*;
 use crate::services::discord;
+#[cfg(test)]
 use crate::services::discord::id_bridge;
+#[cfg(test)]
 use crate::services::discord::runtime_store::dispatched;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -15,6 +18,7 @@ fn checkpoint(shared: &discord::SharedData, channel_id: ChannelId) -> Option<u64
     shared.last_message_ids.get(&channel_id).map(|id| *id)
 }
 
+#[cfg(test)]
 async fn phase2_after(
     shared: &Arc<discord::SharedData>,
     provider: &ProviderKind,
@@ -33,7 +37,7 @@ async fn phase2_after(
             MessageId::new(8_300_000_000_000_000_000 + channel_id.get() % 1000 * 100 + index as u64)
         };
         let intervention = queued_intervention(id, index);
-        crate::services::discord::catch_up::seed_queue_for_tests(
+        crate::services::discord::catch_up::fixtures::seed_queue_for_tests(
             shared,
             provider,
             channel_id,
@@ -79,7 +83,7 @@ async fn phase1_skips_a_message_the_ring_records_and_passes_it() {
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(5_845_301);
     #[cfg(unix)]
-    let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
+    let _ready = crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel_id);
     let message = message_id_with_age(11, Duration::from_secs(60));
     write_checkpoint(root.path(), &provider, channel_id, message.get() - 1);
     dispatched::record_joined(&provider, channel_id, message).unwrap();
@@ -104,7 +108,8 @@ async fn phase2_passes_an_injected_message_unless_the_queue_also_holds_it() {
     for (n, also_queued) in [false, true].into_iter().enumerate() {
         let channel_id = ChannelId::new(5_845_321 + n as u64);
         #[cfg(unix)]
-        let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
+        let _ready =
+            crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel_id);
         let injected = message_id_with_age(21 + n as u64, Duration::from_secs(120));
         let (retry, bot) =
             phase2_after(&shared, &provider, channel_id, injected, also_queued).await;
@@ -121,7 +126,7 @@ async fn phase1_preserves_queued_inputs_when_live_intake_fills_last_slot() {
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(5_845_368);
     #[cfg(unix)]
-    let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel);
+    let _ready = crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel);
     let anchor = message_id_with_age(71, Duration::from_secs(90)).get();
     let fresh = MessageId::new(anchor + 1);
     let page = [discord_message(
@@ -143,7 +148,7 @@ async fn phase1_preserves_queued_inputs_when_live_intake_fills_last_slot() {
     let bots = SweepBotIds::resolve(&context).await;
     let entry = |i| queued_intervention(MessageId::new(anchor + 100 + i as u64), i);
     for i in 0..MAX_INTERVENTIONS_PER_CHANNEL - 1 {
-        crate::services::discord::catch_up::seed_queue_for_tests(
+        crate::services::discord::catch_up::fixtures::seed_queue_for_tests(
             &shared,
             &provider,
             channel,
@@ -171,8 +176,10 @@ async fn phase1_preserves_queued_inputs_when_live_intake_fills_last_slot() {
     ));
     assert!(futures::poll!(recovery_pass.as_mut()).is_pending());
     let live = entry(MAX_INTERVENTIONS_PER_CHANNEL - 1);
-    crate::services::discord::catch_up::seed_queue_for_tests(&shared, &provider, channel, live)
-        .await;
+    crate::services::discord::catch_up::fixtures::seed_queue_for_tests(
+        &shared, &provider, channel, live,
+    )
+    .await;
     let before = queued_sources(&shared, channel).await;
     assert_eq!(before.len(), MAX_INTERVENTIONS_PER_CHANNEL);
     recovery_pass.await;
@@ -193,7 +200,7 @@ async fn both_phases_refresh_custody_without_replaying_an_answered_command() {
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(5_845_367);
     #[cfg(unix)]
-    let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel);
+    let _ready = crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel);
     let origin = message_id_with_age(71, Duration::from_secs(90)).get();
     let [anchor, held, injected, command, answer, fresh] =
         [0, 1, 2, 3, 4, 5].map(|n| MessageId::new(origin + n));
@@ -231,7 +238,7 @@ async fn both_phases_refresh_custody_without_replaying_an_answered_command() {
             MessageId::new(origin + 100 + i as u64)
         };
         let entry = queued_intervention(id, i);
-        crate::services::discord::catch_up::seed_queue_for_tests(
+        crate::services::discord::catch_up::fixtures::seed_queue_for_tests(
             &shared, &provider, channel, entry,
         )
         .await;
@@ -290,10 +297,7 @@ async fn both_phases_refresh_custody_without_replaying_an_answered_command() {
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) async fn assert_bot_recovery(
-    message: &serenity::Message,
-    with_followup: bool,
-) {
+pub async fn assert_bot_recovery(message: &serenity::Message, with_followup: bool) {
     let (channel, id) = (
         discord::id_bridge::channel_id(message.channel_id),
         message.id,
@@ -334,6 +338,7 @@ pub(in crate::services::discord) async fn assert_bot_recovery(
     assert_eq!(checkpoint(&shared, channel), Some(newest.get()));
 }
 
+#[cfg(test)]
 pub(in crate::services::discord) async fn history_sweep_for_tests(
     root: &std::path::Path,
     shared: &Arc<discord::SharedData>,
@@ -352,10 +357,12 @@ pub(in crate::services::discord) async fn history_sweep_for_tests(
     (message, queued_sources(shared, channel_id).await)
 }
 
+#[cfg(test)]
 pub(in crate::services::discord) fn live_intervention_for_tests(id: MessageId) -> Intervention {
     queued_intervention(id, 0)
 }
 
+#[cfg(test)]
 async fn preferred_node_pg() -> (crate::db::test_postgres_db::TestPostgresDb, sqlx::PgPool) {
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
@@ -488,7 +495,8 @@ async fn tenure_wait_does_not_age_out_a_message_recoverable_when_it_began_pg() {
         super::super::tenure_gate::begin(&shared, Some("tenure-preferred"));
         let channel_id = ChannelId::new(8_518_031 + n as u64);
         #[cfg(unix)]
-        let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
+        let _ready =
+            crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel_id);
         let message = message_id_with_age(1, Duration::from_secs(age));
         write_checkpoint(root.path(), &provider, channel_id, message.get() - 1);
         let text = "sent while the preferred node was down";

@@ -104,10 +104,7 @@ pub(super) fn run_bot_build_shared_data(
         catch_up_scan_in_progress: dashmap::DashMap::new(),
         tenure_gate: Default::default(),
         channel_rosters: dashmap::DashMap::new(),
-        http: RuntimeHttpCache {
-            cached_serenity_ctx: tokio::sync::OnceCell::new(),
-            cached_bot_token: tokio::sync::OnceCell::new(),
-        },
+        http: RuntimeHttpCache::default(),
         token_hash,
         health_registry: (&health_registry).into(),
         known_slash_commands: tokio::sync::OnceCell::new(),
@@ -124,42 +121,41 @@ pub(super) fn run_bot_build_shared_data(
 }
 
 #[cfg(test)]
-pub(crate) fn shared_data_without_policy_for_tests(
-    registry: &Arc<health::HealthRegistry>,
-    pg_pool: Option<sqlx::PgPool>,
-    settings: DiscordBotSettings,
-    #[cfg(unix)] owner_wake: Option<fn(&Arc<SharedData>, ChannelId)>,
-) -> Arc<SharedData> {
-    let models = restored_model_overrides(&settings);
-    let shared = run_bot_build_shared_data(
-        settings,
-        &ProviderKind::Claude,
-        RuntimeServices {
-            initial_skills: Vec::new(),
-            token_hash: "registry-bootstrap".to_owned(),
-            api_port: 9,
-            health_registry: registry.clone(),
-            pg_pool,
-        },
-        ProcessLifecycleCounters {
-            global_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            global_finalizing: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            shutdown_remaining: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
-        },
-        &models,
-    );
-    #[cfg(unix)]
-    let mut shared = shared;
-    #[cfg(unix)]
-    if let Some(wake) = owner_wake {
-        Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = wake;
-    }
-    shared
-}
-
-#[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    pub(in crate::services::discord::runtime_bootstrap) fn shared_data_without_policy_for_tests(
+        registry: &Arc<health::HealthRegistry>,
+        pg_pool: Option<sqlx::PgPool>,
+        settings: DiscordBotSettings,
+        #[cfg(unix)] owner_wake: Option<fn(&Arc<SharedData>, ChannelId)>,
+    ) -> Arc<SharedData> {
+        let models = restored_model_overrides(&settings);
+        let shared = run_bot_build_shared_data(
+            settings,
+            &ProviderKind::Claude,
+            RuntimeServices {
+                initial_skills: Vec::new(),
+                token_hash: "registry-bootstrap".to_owned(),
+                api_port: 9,
+                health_registry: registry.clone(),
+                pg_pool,
+            },
+            ProcessLifecycleCounters {
+                global_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                global_finalizing: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                shutdown_remaining: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
+            },
+            &models,
+        );
+        #[cfg(unix)]
+        let mut shared = shared;
+        #[cfg(unix)]
+        if let Some(wake) = owner_wake {
+            Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = wake;
+        }
+        shared
+    }
 
     struct RestoreRegistry(Option<Arc<health::HealthRegistry>>);
 
@@ -222,7 +218,15 @@ mod tests {
         let input = async |channel, provider: &ProviderKind| {
             let parent = (channel != parent).then_some(parent);
             let store = shared.feature_settings_channel_id(channel, parent).await;
-            reset(&discord.http, &shared, provider, channel, store, None).await
+            reset(
+                (&discord.http).into(),
+                &shared,
+                provider,
+                channel,
+                store,
+                None,
+            )
+            .await
         };
         assert_eq!(input(own, &Claude).await, None);
         let transition = shared.session_transition_locks.lock(inherited);

@@ -1,4 +1,10 @@
 use super::*;
+#[cfg(unix)]
+use crate::services::discord::queue_io::waiting_inputs::adopt_waiting_queue;
+use crate::services::discord::{
+    mailbox_has_blocking_active_turn_or_unreachable, runtime_store,
+    schedule_deferred_idle_queue_kickoff, settlement_holds_turn_or_unreadable,
+};
 
 use serde::Serialize;
 
@@ -12,7 +18,7 @@ pub struct ProviderMailboxState {
 }
 
 impl ProviderMailboxState {
-    pub(crate) fn from_snapshot(
+    pub fn from_snapshot(
         channel_id: u64,
         snapshot: &crate::services::turn_orchestrator::ChannelMailboxSnapshot,
     ) -> Self {
@@ -25,7 +31,7 @@ impl ProviderMailboxState {
         }
     }
 
-    pub(crate) fn empty(channel_id: u64) -> Self {
+    pub fn empty(channel_id: u64) -> Self {
         Self {
             channel_id,
             has_cancel_token: false,
@@ -46,7 +52,7 @@ pub(super) async fn shared_for_provider(
         .await
 }
 
-pub(crate) async fn resume_runtime_for_channel(
+pub async fn resume_runtime_for_channel(
     registry: &HealthRegistry,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -54,7 +60,7 @@ pub(crate) async fn resume_runtime_for_channel(
     shared_for_provider(registry, provider, channel_id).await
 }
 
-pub(crate) async fn channel_has_active_turn(
+pub async fn channel_has_active_turn(
     registry: &HealthRegistry,
     provider_name: &str,
     channel_id: ChannelId,
@@ -65,8 +71,8 @@ pub(crate) async fn channel_has_active_turn(
     let Some(shared) = shared_for_provider(registry, &provider, channel_id).await else {
         return false;
     };
-    discord::mailbox_has_blocking_active_turn_or_unreachable(&shared, channel_id).await
-        || discord::settlement_holds_turn_or_unreadable(&shared, channel_id).await
+    mailbox_has_blocking_active_turn_or_unreachable(&shared, channel_id).await
+        || settlement_holds_turn_or_unreadable(&shared, channel_id).await
 }
 
 pub async fn snapshot_pending_queue_state(
@@ -104,7 +110,7 @@ async fn snapshot_pending_queue_state_for_shared(
         })
         .await
         .ok()?;
-    let disk_path = discord::runtime_store::discord_pending_queue_root().map(|root| {
+    let disk_path = runtime_store::discord_pending_queue_root().map(|root| {
         root.join(provider.as_str())
             .join(&shared.token_hash)
             .join(format!("{}.json", channel_id.get()))
@@ -137,11 +143,7 @@ pub async fn schedule_pending_queue_drain_after_cancel(
     let post_depth = if snapshot.disk_present != Some(false) {
         #[cfg(unix)]
         {
-            match discord::queue_io::waiting_inputs::adopt_waiting_queue(
-                &shared, &provider, channel_id,
-            )
-            .await
-            {
+            match adopt_waiting_queue(&shared, &provider, channel_id).await {
                 Ok((mailbox, true)) => match mailbox.try_snapshot().await {
                     Ok(snapshot) => snapshot.queue_depth(),
                     Err(_) => return PostCancelDrainOutcome::skipped(),
@@ -159,7 +161,7 @@ pub async fn schedule_pending_queue_drain_after_cancel(
         snapshot.queue_depth
     };
     if post_depth != 0 {
-        discord::schedule_deferred_idle_queue_kickoff(shared.clone(), provider, channel_id, reason);
+        schedule_deferred_idle_queue_kickoff(shared.clone(), provider, channel_id, reason);
     }
     PostCancelDrainOutcome {
         queue_depth_after: Some(post_depth),

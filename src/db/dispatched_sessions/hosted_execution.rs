@@ -28,24 +28,34 @@ pub(super) const UNOCCUPIED: &str = "s.status IN ('idle', 'disconnected', 'abort
     AND COALESCE(s.active_children, 0) = 0
     AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.parent_session_id = s.id AND child.closed_at IS NULL)";
 
-pub(super) const ROUTINE_THREAD_PROVENANCE: &str = "(
-    s.hosted_execution->'owner'->>'channel_id' = s.channel_id
+pub(super) const ROUTINE_THREAD_RUN: &str = "SELECT run.id, run.turn_id
+    FROM routines routine JOIN routine_runs run ON run.routine_id = routine.id
+    WHERE s.hosted_execution->'owner'->>'channel_id' = s.channel_id
     AND s.thread_channel_id = s.channel_id
     AND SUBSTRING(BTRIM(s.session_key) FROM '-t([0-9]{15,})(?:-dev)?$') = s.channel_id
-    AND EXISTS (
-        SELECT 1 FROM routines routine
-        JOIN routine_runs run ON run.routine_id = routine.id
-        WHERE routine.agent_id = s.agent_id
-          AND run.status = 'succeeded' AND run.action = 'agent'
-          AND run.result_json->>'reason' = 'input_enqueued'
-          AND run.result_json->>'agent_id' = s.agent_id
-          AND run.result_json->>'provider' = s.provider
-          AND run.result_json->>'input_thread_id' = s.channel_id
-    )
-)";
+    AND routine.agent_id = s.agent_id
+    AND run.status = 'succeeded' AND run.action = 'agent'
+    AND run.result_json->>'reason' = 'input_enqueued'
+    AND run.result_json->>'agent_id' = s.agent_id
+    AND run.result_json->>'provider' = s.provider
+    AND run.result_json->>'input_thread_id' = s.channel_id";
 
-pub fn idle_cleanup_minutes_sql() -> String {
-    format!("CASE WHEN {ROUTINE_THREAD_PROVENANCE} THEN 60 ELSE $1::text::numeric END")
+pub fn idle_cleanup_policy_sql() -> String {
+    format!(
+        "LEFT JOIN LATERAL ({ROUTINE_THREAD_RUN} LIMIT 1) routine ON TRUE
+         CROSS JOIN LATERAL (
+             SELECT COALESCE(s.last_heartbeat, s.created_at) AS seen,
+                    CASE WHEN routine.id IS NULL THEN $1::text::numeric
+                         WHEN NULLIF(BTRIM(s.raw_provider_session_id), '') IS NOT NULL
+                          AND EXISTS (SELECT 1 FROM turns t WHERE t.turn_id = routine.turn_id
+                              AND t.thread_id = s.channel_id AND t.session_key = s.session_key
+                              AND t.provider = s.provider AND t.terminal_outcome IS NOT NULL)
+                          AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.thread_id = s.channel_id
+                              AND t.turn_id <> routine.turn_id)
+                         THEN 0 ELSE 60 END AS minutes
+             WHERE routine.id IS NULL OR ({UNOCCUPIED})
+         ) latest"
+    )
 }
 
 #[derive(Debug, Clone)]

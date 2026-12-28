@@ -19,25 +19,25 @@ pub(super) enum ThreadHost {
     Cold { channel_name: String },
 }
 
-pub(crate) struct ThreadTurnRuntime {
+pub struct ThreadTurnRuntime {
     pub(super) shared: Arc<SharedData>,
     parent: ChannelId,
-    pub(crate) private: bool,
-    pub(crate) archived_or_locked: bool,
+    pub private: bool,
+    pub archived_or_locked: bool,
     pub(super) start_name: Option<String>,
     pub(super) channel: ChannelId,
 }
 
 impl ThreadTurnRuntime {
-    pub(crate) fn parent_id(&self) -> u64 {
+    pub fn parent_id(&self) -> u64 {
         self.parent.get()
     }
 
-    pub(crate) async fn active_turn_id(&self) -> Option<String> {
+    pub async fn active_turn_id(&self) -> Option<String> {
         live_parent_id(&self.shared, self.channel).await.ok()?
     }
 
-    pub(crate) async fn read(
+    pub async fn read(
         registry: &HealthRegistry,
         parent: ChannelId,
         provider: &ProviderKind,
@@ -48,7 +48,7 @@ impl ThreadTurnRuntime {
             return Err("Discord runtime provider differs from the binding".into());
         }
         use crate::services::session_host::surface_policy::VerifiedSurface;
-        let read = (shared.runtime_ports.channel)(&shared.http, channel).await?;
+        let read = shared.channel(channel).await?;
         let private = read.as_ref().is_some_and(|info| info.private);
         let mut archived_or_locked = false;
         let observed = match read {
@@ -79,7 +79,7 @@ impl ThreadTurnRuntime {
         ))
     }
 
-    pub(crate) async fn startable(
+    pub async fn startable(
         registry: &HealthRegistry,
         parent: ChannelId,
         provider: &ProviderKind,
@@ -115,21 +115,23 @@ impl ThreadTurnRuntime {
         }
     }
 
-    pub(crate) fn parent_consistent(&self) -> bool {
+    pub fn parent_consistent(&self) -> bool {
         let policy = crate::services::tui_o::cutover::writer_policy_channel(self.channel.get());
         policy == self.channel.get() || policy == self.parent.get()
     }
 
-    pub(crate) async fn author_allowed(&self, author_id: u64) -> Result<(), HumanInputError> {
+    pub async fn author_allowed(&self, author_id: u64) -> Result<(), HumanInputError> {
         super::turn_deliver::authorize_on_shared(&self.shared, author_id).await
     }
 
-    pub(crate) async fn start_allowed(&mut self) -> Result<bool, ()> {
+    pub async fn start_allowed(&mut self) -> Result<bool, ()> {
         use crate::services::discord::settings::validate_bot_channel_routing;
         if crate::config::remote_agents::blocks_local(self.channel.get(), Some(self.parent.get())) {
             return Ok(false);
         }
-        let parent = (self.shared.runtime_ports.channel)(&self.shared.http, self.parent)
+        let parent = self
+            .shared
+            .channel(self.parent)
             .await
             .map_err(|_| ())?
             .ok_or(())?;
@@ -173,7 +175,7 @@ impl ThreadTurnRuntime {
         crate::services::tui_o::cutover::claimed_child_input(self.channel.get())
     }
 
-    pub(crate) async fn wait_start_ready(&self) -> Result<(), &'static str> {
+    pub async fn wait_start_ready(&self) -> Result<(), &'static str> {
         self.claim_input().await.map_err(|error| {
             tracing::warn!(channel_id = self.channel.get(), %error, "thread start input held");
             "thread_output_unready"
@@ -191,7 +193,7 @@ impl ThreadTurnRuntime {
         ready
     }
 
-    pub(crate) async fn check_ready(&self) -> Result<(), &'static str> {
+    pub async fn check_ready(&self) -> Result<(), &'static str> {
         let shared = &self.shared;
         let channel = self.channel.get();
         let restart = &shared.restart;
@@ -200,9 +202,7 @@ impl ThreadTurnRuntime {
         {
             return Err("thread_boot_unverified");
         }
-        if shared.http.cached_serenity_ctx.get().is_none()
-            || shared.http.cached_bot_token.get().is_none()
-        {
+        if shared.gateway_io().is_none() || shared.http.cached_bot_token.get().is_none() {
             return Err("thread_runtime_unavailable");
         }
         if !self.parent_consistent() {
@@ -334,9 +334,11 @@ impl ThreadTurnRuntime {
         use crate::services::discord::session_runtime::{
             resolve_thread_parent_and_record, synthetic_thread_channel_name,
         };
-        let ctx = self.shared.http.cached_serenity_ctx.get();
-        let http = &ctx.ok_or("thread_runtime_unavailable")?.http;
-        let (_, parent_name) = resolve_thread_parent_and_record(http, self.channel)
+        let io = self
+            .shared
+            .gateway_io()
+            .ok_or("thread_runtime_unavailable")?;
+        let (_, parent_name) = resolve_thread_parent_and_record(&io, self.channel)
             .await
             .filter(|(parent, _)| *parent == self.parent)
             .ok_or("thread_parent_conflict")?;

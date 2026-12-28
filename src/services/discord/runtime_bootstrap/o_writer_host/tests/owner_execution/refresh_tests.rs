@@ -700,6 +700,73 @@ mod bind_window {
     }
 
     #[tokio::test]
+    async fn an_agy_window_is_found_by_its_open_conversation_and_waited_for() {
+        use crate::services::session_host::{HostKind, thread_host};
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _node = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
+        let home = crate::config::runtime_root()
+            .unwrap()
+            .canonicalize()
+            .unwrap();
+        let cli = home.join(".gemini/antigravity-cli");
+        let logs = cli.join(format!("brain/{SID}/.system_generated/logs"));
+        let lock = cli.join(format!("presence/{SID}.lock"));
+        let second = uuid::Uuid::new_v4().to_string();
+        let brain = cli.join("brain").join(&second);
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        std::fs::write(logs.join("transcript.jsonl"), "{}\n").unwrap();
+        let window = || {
+            Window::spawn(
+                &home,
+                &home,
+                &[],
+                home.join("agy"),
+                &format!(
+                    r#"root="$HOME/.gemini/antigravity-cli"
+if test -f "$root/presence/{SID}.lock"; then exec 3<"$root/presence/{SID}.lock"; fi
+if test -d "$root/brain/{second}"; then exec 4<"$root/brain/{second}"; fi"#
+                ),
+            )
+        };
+        let empty = window();
+        assert_eq!(
+            external_probe::caller(empty.tool).unwrap_err(),
+            external_probe::ProbeRefusal::TranscriptUnproven
+        );
+        drop(empty);
+        std::fs::write(&lock, "").unwrap();
+        let first = window();
+        let (provider, intent) = external_probe::caller(first.tool).unwrap();
+        assert_eq!(provider, ProviderKind::Antigravity);
+        assert_eq!(intent.native_session, SID);
+        let channel = 73_369_729;
+        thread_host::begin_switch(channel, HostKind::Rex, Some(intent));
+        let available = || external_probe::available(channel, provider.as_str());
+        assert!(!available().await);
+        let other = window();
+        drop(first);
+        assert!(!available().await);
+        drop(other);
+        let ready = available().await;
+        thread_host::end_switch(channel, false);
+        assert!(ready && lock.exists());
+        let logs = brain.join(".system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("transcript.jsonl"), "{}\n").unwrap();
+        let both = window();
+        assert_eq!(
+            external_probe::caller(both.tool).unwrap_err(),
+            external_probe::ProbeRefusal::TranscriptUnproven
+        );
+        drop(both);
+        std::fs::rename(&lock, cli.join("previous")).unwrap();
+        let directory = window();
+        let (_, intent) = external_probe::caller(directory.tool).unwrap();
+        assert_eq!(intent.native_session, second);
+    }
+
+    #[tokio::test]
     async fn default_claude_login_is_not_pinned_to_a_config_dir() {
         use crate::services::discord::org_schema::overlay_from_tmux_session;
         use crate::services::session_host::{HostKind, thread_host};

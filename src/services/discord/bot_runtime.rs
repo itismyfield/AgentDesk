@@ -135,5 +135,3 @@ pub fn mark_reconcile_complete_for_test(shared: &SharedData) {
 }
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
-
-pub type Context<'a> = poise::Context<'a, Data, Error>;

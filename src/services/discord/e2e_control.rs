@@ -1,8 +1,6 @@
-#[cfg(test)]
-pub(crate) use super::e2e_channels::{BootConfig, TestControlGuard};
-pub(crate) use super::e2e_channels::{channel_is_allowed, enabled, is_e2e_channel};
-#[cfg(test)]
-use std::collections::HashSet;
+#[cfg(any(test, feature = "test-support"))]
+pub use super::e2e_channels::{BootConfig, TestControlGuard};
+pub use super::e2e_channels::{channel_is_allowed, enabled, is_e2e_channel};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -17,13 +15,13 @@ const INJECTION_TTL: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum DiscordFailureOperation {
+pub enum DiscordFailureOperation {
     Send,
     Delete,
 }
 
 impl DiscordFailureOperation {
-    pub(crate) fn parse(raw: &str) -> Option<Self> {
+    pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "send" => Some(Self::Send),
             "delete" => Some(Self::Delete),
@@ -118,7 +116,7 @@ fn sweep_expired_locked(root: &Path, now: i64) -> usize {
     removed
 }
 
-pub(crate) fn sweep_expired() -> usize {
+pub fn sweep_expired() -> usize {
     if !enabled() {
         return 0;
     }
@@ -131,7 +129,7 @@ pub(crate) fn sweep_expired() -> usize {
     sweep_expired_locked(&root, chrono::Utc::now().timestamp())
 }
 
-pub(crate) fn arm_failure(
+pub fn arm_failure(
     provider: ProviderKind,
     channel_id: u64,
     operation: DiscordFailureOperation,
@@ -163,7 +161,7 @@ pub(crate) fn arm_failure(
         .map_err(|_| "failed to persist injection state")
 }
 
-pub(crate) fn clear_failure(
+pub fn clear_failure(
     provider: &ProviderKind,
     channel_id: u64,
     operation: DiscordFailureOperation,
@@ -183,7 +181,7 @@ pub(crate) fn clear_failure(
     remove_injection_file(&path, &root)
 }
 
-pub(crate) async fn delete_message(
+pub async fn delete_message(
     registry: &HealthRegistry,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -203,32 +201,33 @@ pub(crate) async fn delete_message(
 }
 
 #[cfg(test)]
-pub(crate) fn reset_for_tests() {
-    if let Some(root) = injection_root() {
-        let _ = std::fs::remove_dir_all(root);
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn expire_for_tests(
-    provider: &ProviderKind,
-    channel_id: u64,
-    operation: DiscordFailureOperation,
-) {
-    let Some(path) = injection_path(provider, channel_id, operation) else {
-        return;
-    };
-    let payload = serde_json::to_string(&InjectionState {
-        remaining: 1,
-        expires_at_unix: chrono::Utc::now().timestamp() - 1,
-    })
-    .expect("serialize expired injection");
-    super::runtime_store::atomic_write(&path, &payload).expect("persist expired injection");
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::collections::HashSet;
+
+    fn reset_for_tests() {
+        if let Some(root) = injection_root() {
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    fn expire_for_tests(
+        provider: &ProviderKind,
+        channel_id: u64,
+        operation: DiscordFailureOperation,
+    ) {
+        let Some(path) = injection_path(provider, channel_id, operation) else {
+            return;
+        };
+        let payload = serde_json::to_string(&InjectionState {
+            remaining: 1,
+            expires_at_unix: chrono::Utc::now().timestamp() - 1,
+        })
+        .expect("serialize expired injection");
+        super::super::runtime_store::atomic_write(&path, &payload)
+            .expect("persist expired injection");
+    }
 
     fn isolate_runtime_root() -> (tempfile::TempDir, crate::config::TestEnvVarGuard) {
         let root = tempfile::tempdir().expect("runtime root");

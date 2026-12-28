@@ -9,7 +9,7 @@ use crate::services::discord::relay_health::{
 use crate::services::tui_o::writer::progress::{self, ChannelProgress};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum OWitness {
+pub enum OWitness {
     Unwitnessed,
     Seen {
         debt: usize,
@@ -26,9 +26,7 @@ fn o_owns(channel: u64) -> bool {
         .any(|(id, _, candidate)| id == channel && candidate.is_some_and(|c| c.peek().owned()))
 }
 
-pub(in crate::services::discord) fn classify_relay_stall(
-    relay_health: &RelayHealthSnapshot,
-) -> RelayStallState {
+pub fn classify_relay_stall(relay_health: &RelayHealthSnapshot) -> RelayStallState {
     if !o_owns(relay_health.channel_id) {
         return RelayStallClassifier::classify(relay_health);
     }
@@ -38,7 +36,7 @@ pub(in crate::services::discord) fn classify_relay_stall(
     })
 }
 
-pub(in crate::services::discord) fn observe(channel: u64) -> Option<OWitness> {
+pub fn observe(channel: u64) -> Option<OWitness> {
     if !o_owns(channel) {
         return None;
     }
@@ -64,7 +62,7 @@ fn witness_at(channel: u64, position: Option<ChannelProgress>, now: Instant) -> 
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn witness_for_tests(
     channel: u64,
     position: Option<ChannelProgress>,

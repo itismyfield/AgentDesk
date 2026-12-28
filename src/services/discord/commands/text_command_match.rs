@@ -1,11 +1,11 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum TextCommand {
+pub enum TextCommand {
     Clear,
     Restart,
     Stop,
 }
 
-pub(super) const TEXT_COMMANDS: [(&str, TextCommand, &str); 3] = [
+pub const TEXT_COMMANDS: [(&str, TextCommand, &str); 3] = [
     (
         "!clear",
         TextCommand::Clear,
@@ -55,12 +55,12 @@ const RETIRED_TEXT_COMMANDS: &[(&str, Option<&str>)] = &[
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum TextCommandMatch {
+pub enum TextCommandMatch {
     Kept(TextCommand),
     Retired(&'static str, Option<&'static str>),
 }
 
-pub(in crate::services::discord) fn match_text_command(text: &str) -> Option<TextCommandMatch> {
+pub fn match_text_command(text: &str) -> Option<TextCommandMatch> {
     let mut words = text.split_whitespace();
     let first = words.next()?;
     if let Some((_, command, _)) = TEXT_COMMANDS.iter().find(|(name, ..)| *name == first) {
@@ -78,7 +78,7 @@ pub(in crate::services::discord) fn match_text_command(text: &str) -> Option<Tex
     None
 }
 
-pub(in crate::services::discord) fn is_text_command(text: &str) -> bool {
+pub fn is_text_command(text: &str) -> bool {
     match_text_command(without_leading_mention(text)).is_some()
 }
 

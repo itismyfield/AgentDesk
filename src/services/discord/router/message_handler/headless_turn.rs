@@ -10,11 +10,40 @@ use admission::owner_start;
 mod replay_start;
 
 mod entrypoints;
-pub(in crate::services::discord) use entrypoints::*;
+pub use entrypoints::*;
+
+#[cfg(unix)]
+impl HeadlessTurnReservation {
+    pub async fn start_prepared_human(
+        self,
+        (ctx, shared, token): (&TurnIo, &Arc<SharedData>, &str),
+        request: &crate::services::discord::queue_io::human_input::HumanInputRequest,
+        metadata: Option<serde_json::Value>,
+    ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
+        let name = format!("{}:{}", request.source, request.author_id);
+        Box::pin(start_reserved_headless_turn_admitted(
+            ctx,
+            request.channel_id,
+            &request.text,
+            &name,
+            UserId::new(request.author_id),
+            shared,
+            token,
+            Some(&request.source),
+            metadata,
+            request.channel_name_hint.clone(),
+            None,
+            self,
+            None,
+            true,
+        ))
+        .await
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
-async fn start_reserved_headless_turn_admitted(
-    ctx: &serenity::Context,
+pub async fn start_reserved_headless_turn_admitted(
+    gateway: &TurnIo,
     channel_id: ChannelId,
     prompt: &str,
     request_owner_name: &str,
@@ -73,9 +102,10 @@ async fn start_reserved_headless_turn_admitted(
             .get(&channel_id)
             .and_then(|session| session.channel_name.clone())
     };
-    let http = shared.provider_http(ctx);
+    let selected = shared.turn_io();
+    let io = selected.as_ref().unwrap_or(gateway);
     let early_thread_parent =
-        session_runtime::resolve_thread_parent_and_record(&http, channel_id).await;
+        session_runtime::resolve_thread_parent_and_record(io, channel_id).await;
     if reservation.http_input
         && is_dm_hint == Some(false)
         && early_thread_parent.as_ref().map(|parent| parent.0)
@@ -95,7 +125,7 @@ async fn start_reserved_headless_turn_admitted(
     }
     let early_resolved_channel_name = if early_channel_name.is_none() && channel_name_hint.is_none()
     {
-        let (channel_name, _) = resolve_channel_category(&http, None, channel_id).await;
+        let (channel_name, _) = resolve_channel_category(io, None, channel_id).await;
         channel_name
     } else {
         None
@@ -385,7 +415,7 @@ async fn start_reserved_headless_turn_admitted(
     let continues = reservation.opening
         || source == Some(crate::services::turn_orchestrator::effort_intent::SOURCE);
     let mut session = Selection::settle(
-        (&http, shared, &provider),
+        (io, shared, &provider),
         (channel_id, early_thread_parent.as_ref()),
         project,
         state,
@@ -450,9 +480,10 @@ async fn start_reserved_headless_turn_admitted(
         profiles: PromptProfiles::foreground(session.dispatch)
             .with_delegation_origin(metadata.as_ref()),
     };
+    let cache = shared.http.channel_cache();
     let mut start = TurnStart {
-        http: &http,
-        cache: shared.http.cached_serenity_ctx.get().map(|c| &c.cache),
+        io,
+        cache: cache.as_ref(),
         shared,
         token,
         provider: &provider,
@@ -491,22 +522,7 @@ async fn start_reserved_headless_turn_admitted(
         }
         return Ok(HeadlessTurnStartOutcome::consumed(turn_id));
     }
-    let replay_io = crate::services::discord::outbound::o_writer_io::GatewayPort::replay_io(&http);
-    let running = match start
-        .launch(
-            prepared,
-            false,
-            (
-                |scope| {
-                    crate::services::discord::outbound::o_writer_io::GatewayPort::for_recorded_turn(
-                        &http, scope,
-                    )
-                },
-                replay_io.clone(),
-            ),
-        )
-        .await
-    {
+    let running = match start.launch(prepared, false, None).await {
         Ok(running) => running,
         Err(super::intake_turn::SetupRefused {
             turn,
@@ -515,13 +531,13 @@ async fn start_reserved_headless_turn_admitted(
             ..
         }) => {
             let settle = super::intake_turn::replay_start::settle_owner_setup;
-            settle(&replay_io, shared, &turn, &cancel_token, owner, error).await;
+            settle(&io.replay, shared, &turn, &cancel_token, owner, error).await;
             return Err(HeadlessTurnStartError::original_start_deferred());
         }
         Err(refused) => {
             unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
             if matches!(refused.error, SetupError::TimerWoken) {
-                (replay_io.wake)(shared, channel_id.get());
+                (io.replay.wake)(shared, channel_id.get());
             }
             if let SetupError::AlreadySettled(_) = refused.error {
                 return Ok(HeadlessTurnStartOutcome::consumed(turn_id));
@@ -538,6 +554,3 @@ async fn start_reserved_headless_turn_admitted(
     }
     Ok(HeadlessTurnStartOutcome::started(turn_id, receipt))
 }
-
-#[cfg(all(test, unix))]
-pub(super) mod replay_start_tests;

@@ -2,26 +2,167 @@ use axum::{Json, http::StatusCode};
 use serde_json::json;
 
 use crate::domain::agent_handoff::InterruptPolicy;
-use crate::domain::provider::ProviderKind;
-use crate::services::agents::delegation::{
-    HandoffOrigin, RequesterWake, RequesterWaker, thread_worker::ThreadWorker,
-};
+use crate::services::agents::delegation::{HandoffOrigin, thread_worker::ThreadWorker};
 
-pub(in crate::server) mod rotation;
+pub use crate::services::agents::delegation::{RequesterWake, RequesterWaker};
+#[path = "agents_turn_target/thread.rs"]
 mod thread;
 
-pub(super) use super::respond::fail as target_error;
+use binding::resolve_direct_bound_target;
+pub use binding::{
+    AgentTurnTarget, channel_identifier_matches, channel_override_is_allowed, target_error,
+};
+mod binding {
+    use crate::domain::provider::ProviderKind;
+    use crate::services::discord::health::ThreadTurnRuntime;
+    use axum::{Json, http::StatusCode};
+    use serde_json::json;
+    pub fn target_error(
+        status: StatusCode,
+        error: impl AsRef<str>,
+    ) -> (StatusCode, Json<serde_json::Value>) {
+        (status, Json(json!({"ok": false, "error": error.as_ref()})))
+    }
+
+    fn resolve_channel_identifier(value: &str) -> Option<u64> {
+        crate::config::resolve_channel_alias(value).or_else(|| value.trim().parse::<u64>().ok())
+    }
+
+    pub fn channel_identifier_matches(left: &str, right: &str) -> bool {
+        let left_trimmed = left.trim();
+        let right_trimmed = right.trim();
+        if left_trimmed.eq_ignore_ascii_case(right_trimmed) {
+            return true;
+        }
+
+        match (
+            resolve_channel_identifier(left_trimmed),
+            resolve_channel_identifier(right_trimmed),
+        ) {
+            (Some(left_id), Some(right_id)) => left_id == right_id,
+            _ => false,
+        }
+    }
+
+    pub fn channel_override_is_allowed(
+        override_channel: &str,
+        bindings: &crate::db::agents::AgentChannelBindings,
+    ) -> bool {
+        bindings
+            .all_channels()
+            .into_iter()
+            .any(|channel| channel_identifier_matches(&channel, override_channel))
+    }
+
+    pub struct AgentTurnTarget {
+        pub provider: ProviderKind,
+        pub primary_channel: String,
+        pub channel_id: u64,
+        pub thread: Option<ThreadTurnRuntime>,
+    }
+
+    pub(super) fn resolve_direct_bound_target(
+        bindings: &crate::db::agents::AgentChannelBindings,
+        id: &str,
+        provider_override: Option<&str>,
+        channel_override: Option<&str>,
+    ) -> Result<AgentTurnTarget, (StatusCode, Json<serde_json::Value>)> {
+        if let Some(channel) = channel_override
+            && !channel_override_is_allowed(channel, bindings)
+        {
+            return Err(target_error(
+                StatusCode::FORBIDDEN,
+                format!("channel override {channel} is not allowed for agent {id}"),
+            ));
+        }
+        let requested = provider_override
+            .map(|raw| {
+                ProviderKind::from_str(raw).ok_or_else(|| {
+                    target_error(
+                        StatusCode::BAD_REQUEST,
+                        format!("unsupported provider override: {raw}"),
+                    )
+                })
+            })
+            .transpose()?;
+        if requested.is_none()
+            && channel_override.is_none()
+            && bindings.resolved_primary_provider_kind().is_none()
+        {
+            return Err(target_error(
+                StatusCode::CONFLICT,
+                "agent primary provider is not configured",
+            ));
+        }
+        let primary_channel = channel_override
+            .map(str::to_owned)
+            .or_else(|| {
+                if provider_override.is_some() {
+                    bindings.channel_for_provider(provider_override)
+                } else {
+                    bindings.primary_channel()
+                }
+            })
+            .ok_or_else(|| {
+                target_error(
+                    StatusCode::CONFLICT,
+                    "agent channel is not configured for the requested provider",
+                )
+            })?;
+        let provider = bindings
+            .provider_for_channel(|channel| channel_identifier_matches(channel, &primary_channel))
+            .ok_or_else(|| {
+                target_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "channel provider is missing or ambiguous",
+                )
+            })?;
+        if requested.is_some_and(|requested| requested != provider) {
+            return Err(target_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "provider override does not match channel binding",
+            ));
+        }
+        let channel_id = crate::config::resolve_channel_alias(&primary_channel)
+            .or_else(|| primary_channel.parse::<u64>().ok())
+            .filter(|channel| *channel != 0)
+            .ok_or_else(|| {
+                target_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("agent primary channel is invalid: {primary_channel}"),
+                )
+            })?;
+        Ok(AgentTurnTarget {
+            provider,
+            primary_channel,
+            channel_id,
+            thread: None,
+        })
+    }
+}
+fn start_redirect(
+    target: &AgentTurnTarget,
+    source: Option<&str>,
+) -> Option<(StatusCode, Json<serde_json::Value>)> {
+    if source.map(str::trim) != Some("imessage")
+        || crate::services::imsg_reply::agy_input::selected(
+            &target.provider,
+            target.channel_id,
+            target.logical_channel(),
+        )
+        .is_none()
+    {
+        return None;
+    }
+    Some(target_error(
+        StatusCode::CONFLICT,
+        "imessage_deliver_required",
+    ))
+}
 
 use crate::services::discord::health::{HealthRegistry, HttpStart, ThreadTurnRuntime};
 
-pub(super) struct AgentTurnTarget {
-    pub(super) provider: ProviderKind,
-    pub(super) primary_channel: String,
-    pub(super) channel_id: u64,
-    pub(super) thread: Option<ThreadTurnRuntime>,
-}
-
-pub(super) async fn delegation_requester(
+pub async fn delegation_requester(
     pool: &sqlx::PgPool,
     registry: &HealthRegistry,
     requester: &str,
@@ -55,7 +196,7 @@ async fn turn_running(channel: u64) -> Result<bool, (u16, &'static str)> {
         || state.holds_input())
 }
 
-pub(super) async fn delegation_worker(
+pub async fn delegation_worker(
     pool: &sqlx::PgPool,
     agent: &str,
     prepared: &mut HandoffOrigin,
@@ -92,7 +233,7 @@ pub(super) async fn delegation_worker(
     Ok(None)
 }
 
-pub(super) async fn handoff_parent_turn_id(
+pub async fn handoff_parent_turn_id(
     pool: &sqlx::PgPool,
     registry: &HealthRegistry,
     bindings: Option<&crate::db::agents::AgentChannelBindings>,
@@ -105,8 +246,7 @@ pub(super) async fn handoff_parent_turn_id(
     };
     if id.starts_with("discord:") {
         let channel = discord_parent_channel(id)?;
-        return super::agents::channel_override_is_allowed(&channel.to_string(), bindings)
-            .then(|| id.to_owned());
+        return channel_override_is_allowed(&channel.to_string(), bindings).then(|| id.to_owned());
     }
     recorded_parent(pool, requester, id, None, false).await
 }
@@ -152,7 +292,7 @@ async fn recorded_parent(
 }
 
 impl AgentTurnTarget {
-    pub(super) async fn handoff_parent_turn_id(
+    pub async fn handoff_parent_turn_id(
         &self,
         pool: &sqlx::PgPool,
         registry: &HealthRegistry,
@@ -176,17 +316,17 @@ impl AgentTurnTarget {
         recorded_parent(pool, requester, id, Some(self.channel_id), discord).await
     }
 
-    pub(super) fn private(&self) -> bool {
+    pub fn private(&self) -> bool {
         self.thread.as_ref().is_some_and(|thread| thread.private)
     }
 
-    pub(super) fn logical_channel(&self) -> u64 {
+    pub fn logical_channel(&self) -> u64 {
         self.thread
             .as_ref()
             .map_or(self.channel_id, ThreadTurnRuntime::parent_id)
     }
 
-    pub(super) async fn prepare_http_start(
+    pub async fn prepare_http_start(
         self,
         registry: &HealthRegistry,
         source: Option<String>,
@@ -208,7 +348,7 @@ impl AgentTurnTarget {
     }
 }
 
-async fn prepare_start(
+pub async fn prepare_start(
     pool: &sqlx::PgPool,
     registry: &HealthRegistry,
     (agent, provider, channel): (&str, Option<&str>, Option<&str>),
@@ -254,7 +394,7 @@ impl RequesterWaker for HealthRegistry {
     }
 }
 
-pub(super) async fn resolve_agent_turn_target(
+pub async fn resolve_agent_turn_target(
     pool: &sqlx::PgPool,
     registry: Option<&HealthRegistry>,
     id: &str,
@@ -279,95 +419,14 @@ pub(super) async fn resolve_agent_turn_target(
     };
 
     if let Some(raw) = channel_override
-        && !super::agents::channel_override_is_allowed(raw, &bindings)
+        && !channel_override_is_allowed(raw, &bindings)
     {
         return thread::resolve(registry, &bindings, id, provider_override, raw).await;
     }
     resolve_direct_bound_target(&bindings, id, provider_override, channel_override)
 }
 
-fn resolve_direct_bound_target(
-    bindings: &crate::db::agents::AgentChannelBindings,
-    id: &str,
-    provider_override: Option<&str>,
-    channel_override: Option<&str>,
-) -> Result<AgentTurnTarget, (StatusCode, Json<serde_json::Value>)> {
-    if let Some(channel) = channel_override
-        && !super::agents::channel_override_is_allowed(channel, bindings)
-    {
-        return Err(target_error(
-            StatusCode::FORBIDDEN,
-            format!("channel override {channel} is not allowed for agent {id}"),
-        ));
-    }
-    let requested = provider_override
-        .map(|raw| {
-            ProviderKind::from_str(raw).ok_or_else(|| {
-                target_error(
-                    StatusCode::BAD_REQUEST,
-                    format!("unsupported provider override: {raw}"),
-                )
-            })
-        })
-        .transpose()?;
-    if requested.is_none()
-        && channel_override.is_none()
-        && bindings.resolved_primary_provider_kind().is_none()
-    {
-        return Err(target_error(
-            StatusCode::CONFLICT,
-            "agent primary provider is not configured",
-        ));
-    }
-    let primary_channel = channel_override
-        .map(str::to_owned)
-        .or_else(|| {
-            if provider_override.is_some() {
-                bindings.channel_for_provider(provider_override)
-            } else {
-                bindings.primary_channel()
-            }
-        })
-        .ok_or_else(|| {
-            target_error(
-                StatusCode::CONFLICT,
-                "agent channel is not configured for the requested provider",
-            )
-        })?;
-    let provider = bindings
-        .provider_for_channel(|channel| {
-            super::agents::channel_identifier_matches(channel, &primary_channel)
-        })
-        .ok_or_else(|| {
-            target_error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "channel provider is missing or ambiguous",
-            )
-        })?;
-    if requested.is_some_and(|requested| requested != provider) {
-        return Err(target_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "provider override does not match channel binding",
-        ));
-    }
-    let channel_id = crate::config::resolve_channel_alias(&primary_channel)
-        .or_else(|| primary_channel.parse::<u64>().ok())
-        .filter(|channel| *channel != 0)
-        .ok_or_else(|| {
-            target_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("agent primary channel is invalid: {primary_channel}"),
-            )
-        })?;
-    Ok(AgentTurnTarget {
-        provider,
-        primary_channel,
-        channel_id,
-        thread: None,
-    })
-}
-
-pub(super) fn start_metadata(
+pub fn start_metadata(
     metadata: Option<serde_json::Value>,
     origin_id: Option<String>,
     dm_user_id: Option<serde_json::Value>,
@@ -400,13 +459,13 @@ pub(super) fn start_metadata(
         .map_err(|error| target_error(StatusCode::BAD_REQUEST, error))
 }
 
-pub(super) async fn check_http_start(
+pub async fn check_http_start(
     target: &mut AgentTurnTarget,
     (source, metadata): (Option<&str>, Option<&serde_json::Value>),
     agent: &str,
     raw: Option<&str>,
 ) -> Option<(StatusCode, Json<serde_json::Value>)> {
-    if let Some(response) = super::agents_turn_deliver::agy_input::start_redirect(target, source) {
+    if let Some(response) = start_redirect(target, source) {
         return Some(response);
     }
     let thread = target.thread.as_mut()?;
@@ -450,7 +509,7 @@ pub(super) async fn check_http_start(
     None
 }
 
-pub(super) fn turn_presence(
+pub fn turn_presence(
     bindings: &crate::db::agents::AgentChannelBindings,
     id: &str,
 ) -> serde_json::Value {
@@ -464,6 +523,7 @@ pub(super) fn turn_presence(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::provider::ProviderKind;
 
     #[test]
     fn agent_turn_channel_override_selects_its_provider_and_rejects_mismatch() {

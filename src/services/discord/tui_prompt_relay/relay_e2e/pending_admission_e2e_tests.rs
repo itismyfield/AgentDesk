@@ -20,7 +20,7 @@ struct Effect {
     active: Option<MessageId>,
 }
 
-pub(super) struct EffectProbe {
+struct EffectProbe {
     shared: Weak<SharedData>,
     history: Mutex<Vec<Effect>>,
     message_reads: Mutex<Vec<String>>,
@@ -30,7 +30,7 @@ pub(super) struct EffectProbe {
 }
 
 impl EffectProbe {
-    pub(super) async fn observe(&self, method: &axum::http::Method, path: &str) {
+    async fn observe(&self, method: &axum::http::Method, path: &str) {
         if path.contains("/reactions") {
             let shared = self.shared.upgrade().expect("live fixture");
             let snapshot = shared.mailbox(ChannelId::new(CHANNEL_ID)).snapshot().await;
@@ -72,7 +72,11 @@ fn observe(h: &RelayE2eHarness, hold_channel: bool) -> Arc<EffectProbe> {
         arrived: Notify::new(),
         release: Notify::new(),
     });
-    *h.mock.admission_probe.lock().unwrap() = Some(probe.clone());
+    let observed = probe.clone();
+    *h.mock.admission_probe.lock().unwrap() = Some(Arc::new(move |method, path| {
+        let observed = observed.clone();
+        Box::pin(async move { observed.observe(method, path).await })
+    }));
     probe
 }
 
@@ -101,9 +105,9 @@ async fn start_waiting(h: &RelayE2eHarness, message: u64, text: &str) -> impl Si
         std::time::Instant::now(),
     );
     let deps = IntakeDeps {
-        http: &h.ctx.http,
+        io: (&h.ctx.http).into(),
         cache: None,
-        ctx_for_chained_dispatch: Some(&h.ctx),
+        ctx_for_chained_dispatch: Some((&h.ctx).into()),
         shared,
         token: "test-token",
     };

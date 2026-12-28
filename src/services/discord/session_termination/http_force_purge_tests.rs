@@ -215,7 +215,7 @@ fn e07_snapshot_purge_records_exact_receipt_pg() {
                 ),
                 "re-inflow" => {
                     let original = shared.mailbox(channel()).v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items[0].clone())).await.unwrap();
-                    crate::services::turn_cancel_queue_guard::set_pre_record_probe_for_test(
+                    adk_engine::services::turn_cancel_queue_guard::set_pre_record_probe_for_test(
                         channel(),
                         Box::new(move || {
                             async move {

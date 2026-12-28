@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::domain::ids::ChannelId;
-use poise::serenity_prelude as serenity;
+use crate::services::discord::shared_state::TurnIo;
 
 use super::HealthRegistry;
 use crate::services::cluster::intake_worker::IntakeWorkerRuntime;
@@ -33,7 +33,7 @@ pub(super) async fn live_parent_id(
 }
 
 impl HealthRegistry {
-    pub(crate) async fn active_turn_id_for_channel(
+    pub async fn active_turn_id_for_channel(
         &self,
         id: u64,
         provider: &ProviderKind,
@@ -48,7 +48,7 @@ impl HealthRegistry {
         live_parent_id(&shared, channel).await.ok()?
     }
 
-    pub(crate) async fn active_turn_id_for_agent_channels(
+    pub async fn active_turn_id_for_agent_channels(
         &self,
         bindings: &crate::db::agents::AgentChannelBindings,
     ) -> Option<String> {
@@ -107,9 +107,9 @@ async fn find_direct_channel_shared(
     let explicit = !matches.is_empty();
     if !explicit {
         for (shared, settings) in probes {
-            let owns = match shared.http.cached_serenity_ctx.get() {
+            let owns = match shared.gateway_io() {
                 Some(ctx) => {
-                    provider_handles_channel(ctx, owner_provider, &settings, channel_id).await
+                    provider_handles_channel(&ctx, owner_provider, &settings, channel_id).await
                 }
                 None => settings.allowed_channel_ids.contains(&parent),
             };
@@ -166,28 +166,29 @@ pub(super) async fn resolve_direct_channel_runtime(
     registry: &HealthRegistry,
     channel_id: ChannelId,
     owner_provider: &ProviderKind,
-) -> Result<(Arc<serenity::Http>, Arc<SharedData>), String> {
+) -> Result<(TurnIo, Arc<SharedData>), String> {
     let provider_name = owner_provider.as_str();
     let shared_candidates = registry.all_shared_for_provider(owner_provider).await;
     let (shared, unbound_fallback) =
         select_direct_channel_shared(&shared_candidates, channel_id, owner_provider).await?;
-    let http = match shared.serenity_http_or_token_fallback() {
-        Some(http) => http,
-        None if unbound_fallback => registry
+    let io = match shared.turn_io() {
+        Some(io) => io,
+        None if unbound_fallback => (&registry
             .bots
             .resolve_bot_http(provider_name)
             .await
-            .map_err(|(_, body)| body)?,
+            .map_err(|(_, body)| body)?)
+            .into(),
         None => {
             return Err(runtime_error(format!(
                 "matched runtime is not ready for provider {provider_name} on channel {channel_id}"
             )));
         }
     };
-    Ok((http, shared))
+    Ok((io, shared))
 }
 
-pub(crate) async fn resolve_intake_worker_runtime(
+pub async fn resolve_intake_worker_runtime(
     claimant: &SharedData,
     channel_id: ChannelId,
 ) -> Result<IntakeWorkerRuntime<SharedData>, String> {
@@ -246,8 +247,7 @@ pub(super) async fn resolve_direct_channel_shared(
 }
 
 async fn unbound_single_runtime_allowed(shared: &SharedData) -> bool {
-    shared.http.cached_serenity_ctx.get().is_some()
-        || shared.settings.read().await.allowed_channel_ids.is_empty()
+    shared.gateway_io().is_some() || shared.settings.read().await.allowed_channel_ids.is_empty()
 }
 
 #[cfg(test)]
@@ -350,14 +350,14 @@ mod direct_channel_candidate_tests {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod owner_runtime_for_tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod owner_runtime_for_tests {
     use super::super::HealthRegistry;
     use crate::services::discord::{SharedData, make_shared_data_for_tests};
     use crate::services::provider::ProviderKind;
     use std::sync::Arc;
 
-    pub(crate) async fn registered(provider: &str) -> (Arc<HealthRegistry>, Arc<SharedData>) {
+    pub async fn registered(provider: &str) -> (Arc<HealthRegistry>, Arc<SharedData>) {
         let registry = Arc::new(HealthRegistry::new());
         let mut shared = make_shared_data_for_tests();
         let data = Arc::get_mut(&mut shared).unwrap();

@@ -111,7 +111,7 @@ async fn run_skill_slash_command(
             text_reply::say(ctx, "`/clear` 슬래시 명령을 사용해 주세요.").await?;
             return Ok(());
         }
-        "stop" => return super::control::run_authorized_stop(ctx).await,
+        "stop" => return super::text_commands::run_authorized_stop(ctx).await,
         "health" => return super::diagnostics::run_health(ctx).await,
         "status" => return super::diagnostics::run_status(ctx).await,
         "help" => {
@@ -124,7 +124,7 @@ async fn run_skill_slash_command(
     let workspace = auto_restore_session(
         &ctx.data().shared,
         id_bridge::channel_id(ctx.channel_id()),
-        ctx.serenity_context(),
+        &ctx.serenity_context().into(),
     )
     .await;
 
@@ -155,7 +155,7 @@ async fn run_skill_slash_command(
             ),
         )
         .await?;
-        auto_restore_session(&ctx.data().shared, channel_id, serenity_ctx).await;
+        auto_restore_session(&ctx.data().shared, channel_id, &serenity_ctx.into()).await;
         return dispatch_confirmed_skill(ctx, confirm_id, skill_prompt).await;
     }
 

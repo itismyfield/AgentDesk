@@ -295,6 +295,7 @@ mod tests {
             path: alias.join("native.jsonl"),
             file: (0, 0),
             visit: Utc::now(),
+            stop_since: Utc::now(),
             launched: Utc::now(),
         };
         let path = path(&source, "child-a").unwrap();
