@@ -1,5 +1,7 @@
-import { useLayoutEffect, useRef, type BaseSyntheticEvent, type KeyboardEvent, type ReactNode } from "react";
+import { Suspense, useLayoutEffect, useRef, type BaseSyntheticEvent, type ComponentType, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { lazyRoute } from "../../app/staleChunkReload";
+import { CardBoundary } from "../common/CardBoundary";
 import { Cap } from "../common/KitPrimitives";
 import { lockBackground } from "../common/overlay/lockBackground";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
@@ -13,6 +15,23 @@ const FOCUSABLE =
 export type AgentOverlayVariant = "sheet" | "drawer";
 
 export type DetailPending = "loading" | "failed";
+
+export function lazyAgentOverlay<P extends { tr: Translator; locale: string }>(load: () => Promise<{ default: ComponentType<P> }>) {
+  const Content = lazyRoute(load);
+  return function LazyAgentOverlay(props: P) {
+    const { tr } = props;
+    const position = "fixed top-4 left-1/2 z-[90] w-max max-w-[90vw] -translate-x-1/2";
+    const loading = <div role="status" className={`${position} rounded-lg bg-(--bg-2) p-3 text-sm text-(--fg) shadow-md animate-[agent-fade-in_150ms_ease-out_350ms_backwards]`}>
+      {tr("불러오는 중…", "Loading…")}
+    </div>;
+    return createPortal(
+      <CardBoundary name={tr("에이전트 창", "agent dialog")} isKo={props.locale.startsWith("ko")} className={position}>
+        <Suspense fallback={loading}><Content {...props} /></Suspense>
+      </CardBoundary>,
+      document.body,
+    );
+  };
+}
 
 export function AgentDetailGate({ pending, tr, onRetry }: { pending?: DetailPending; tr: Translator; onRetry?: () => void }) {
   const loading = tr("에이전트 설정을 불러오는 중이에요.", "Loading the agent's settings…");
