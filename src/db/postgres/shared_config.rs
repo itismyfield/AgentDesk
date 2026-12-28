@@ -85,14 +85,6 @@ impl Setting<'_> {
         write.execute(db).await.map(drop)
     }
 
-    pub async fn read_live(self, db: impl PgExecutor<'_>) -> sqlx::Result<Option<String>> {
-        let query = sqlx::query_scalar(
-            "SELECT value FROM kv_meta WHERE setting_name=$1 AND scope_key=$2
-             AND (expires_at IS NULL OR expires_at > NOW()) LIMIT 1",
-        );
-        query.bind(self.0).bind(self.1).fetch_optional(db).await
-    }
-
     pub async fn insert_if_absent(self, pool: &PgPool, value: &str) -> sqlx::Result<bool> {
         let query = sqlx::query(
             "INSERT INTO kv_meta(setting_name,scope_key,value) VALUES ($1,$2,$3) ON CONFLICT(key) DO NOTHING",
@@ -146,11 +138,10 @@ pub async fn choices(pool: &PgPool) -> sqlx::Result<Vec<String>> {
 }
 
 pub async fn insert_choice(pool: &PgPool, nonce: &str, raw: &str) -> sqlx::Result<()> {
-    let query = sqlx::query(
-        "INSERT INTO kv_meta(setting_name,scope_key,value) VALUES ('session_choice',$1,$2)
-                 ON CONFLICT(key) DO NOTHING",
-    );
-    query.bind(nonce).bind(raw).execute(pool).await.map(drop)
+    Setting("session_choice", nonce)
+        .insert_if_absent(pool, raw)
+        .await
+        .map(drop)
 }
 
 pub async fn change_choice(
@@ -167,10 +158,9 @@ pub async fn change_choice(
         );
         changed(pool, update.bind(nonce).bind(expected).bind(raw)).await
     } else {
-        let delete = sqlx::query(
-            "DELETE FROM kv_meta WHERE setting_name='session_choice' AND scope_key=$1 AND value=$2",
-        );
-        changed(pool, delete.bind(nonce).bind(expected)).await
+        Setting("session_choice", nonce)
+            .delete_value(pool, expected)
+            .await
     }
 }
 
@@ -411,8 +401,12 @@ pub(crate) async fn delete_waiting_rotations(
          WHERE CASE WHEN setting_name='session-rotation' AND starts_with(scope_key, $1)
                     THEN (value::jsonb->>'attempts')::int < $2 ELSE FALSE END",
     );
-    query.bind(prefix).bind(max_attempts).execute(db).await?;
-    Ok(())
+    query
+        .bind(prefix)
+        .bind(max_attempts)
+        .execute(db)
+        .await
+        .map(drop)
 }
 
 pub async fn delete_fresh_deadlock_checks(pool: &PgPool, minutes: i32) -> sqlx::Result<()> {

@@ -6,7 +6,6 @@ use super::{
     lock_channel_transcript_clear_fence,
 };
 
-pub const SESSION_ROTATION_PREFIX: &str = "session-rotation:";
 pub const SESSION_ROTATION_ATTEMPTS: u8 = 3;
 
 tokio::task_local! {

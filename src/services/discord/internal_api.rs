@@ -246,8 +246,13 @@ pub async fn get_kv_value_async(
             .pg_pool
             .ok_or_else(|| "direct runtime pg context is unavailable".to_string())?,
     };
-    setting
-        .read_live(&pool)
+    let read = sqlx::query_scalar(
+        "SELECT value FROM kv_meta WHERE setting_name=$1 AND scope_key=$2
+         AND (expires_at IS NULL OR expires_at > NOW()) LIMIT 1",
+    );
+    read.bind(setting.0)
+        .bind(setting.1)
+        .fetch_optional(&pool)
         .await
         .map_err(|err| format!("load pg kv_meta {}:{}: {err}", setting.0, setting.1))
 }

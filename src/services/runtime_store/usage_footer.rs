@@ -10,22 +10,22 @@ fn shown(saved: Option<&str>) -> bool {
     saved != Some("false")
 }
 
+async fn own(pool: &PgPool, channel: u64) -> Result<Option<String>, String> {
+    Setting(FOOTER, &channel.to_string())
+        .read(pool)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 async fn inherited(pool: &PgPool, channel: u64) -> Result<Option<String>, String> {
     match inherited_settings_parent(ChannelId::new(channel)) {
-        Some((parent, _)) => Setting(FOOTER, &parent.get().to_string())
-            .read(pool)
-            .await
-            .map_err(|error| error.to_string()),
+        Some((parent, _)) => own(pool, parent.get()).await,
         None => Ok(None),
     }
 }
 
 async fn resolved(pool: &PgPool, channel: u64) -> Result<Option<String>, String> {
-    match Setting(FOOTER, &channel.to_string())
-        .read(pool)
-        .await
-        .map_err(|error| error.to_string())?
-    {
+    match own(pool, channel).await? {
         Some(own) => Ok(Some(own)),
         None => inherited(pool, channel).await,
     }

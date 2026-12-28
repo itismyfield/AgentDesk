@@ -23,10 +23,8 @@ pub async fn peek(
     scope: &str,
     deadline: Option<Instant>,
 ) -> Option<String> {
-    read_before(
-        deadline,
-        internal_api::get_kv_value_async(pool, Setting("turn_end_wip_warning", scope)),
-    )
-    .await
-    .flatten()
+    let setting = Setting("turn_end_wip_warning", scope);
+    read_before(deadline, internal_api::get_kv_value_async(pool, setting))
+        .await
+        .flatten()
 }

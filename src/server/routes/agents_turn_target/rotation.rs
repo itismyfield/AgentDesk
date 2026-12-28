@@ -6,7 +6,6 @@ use sqlx::PgPool;
 use tokio::sync::Notify;
 
 use crate::db::postgres::shared_config::{self, Setting};
-use crate::db::session_transcripts::SESSION_ROTATION_PREFIX as PREFIX;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::server::single_flight::KeyedLocks;
 use crate::services::agents::input_result::metadata_origin_id;
@@ -17,8 +16,8 @@ use crate::services::message_outbox::{
 pub(in crate::server) mod advance;
 
 static DEFERRED: Notify = Notify::const_new();
-pub(in crate::server::routes) static STARTS: LazyLock<KeyedLocks> =
-    LazyLock::new(KeyedLocks::default);
+pub(in crate::server::routes) const PREFIX: &str = "session-rotation:";
+static STARTS: LazyLock<KeyedLocks> = LazyLock::new(KeyedLocks::default);
 
 #[derive(Deserialize, Serialize)]
 pub(in crate::server::routes) struct Rotation {
