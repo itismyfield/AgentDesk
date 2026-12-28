@@ -21,19 +21,42 @@ pub fn profile_reset(provider: &str, profile: &str, danger: u64, now: i64) -> Op
     with_pressure(|map| map.get(&key)?.reset(danger, stale_sec(), now))
 }
 
-pub(crate) fn least_used<'a>(provider: &str, profiles: &'a [String]) -> Option<&'a str> {
-    let now = chrono::Utc::now().timestamp();
-    let stale = stale_sec();
-    with_pressure(|map| {
-        profiles
+pub(crate) fn launch_filter<'a>(
+    provider: &'a crate::domain::provider::ProviderKind,
+    candidates: &'a [String],
+    project: bool,
+    valid: impl Fn(&str) -> bool + 'a,
+) -> impl Fn(&str) -> bool + 'a {
+    let available = move |id: &str| !profile_deferred(provider, id) && valid(id);
+    let preferred = if project {
+        let eligible = candidates
             .iter()
-            .filter_map(|id| {
-                let used = map
-                    .get(&account_key(provider, id))?
-                    .utilization(stale, now)?;
-                Some((id.as_str(), used))
-            })
-            .min_by_key(|(_, used)| *used)
-            .map(|(id, _)| id)
-    })
+            .filter(|id| available(id))
+            .collect::<Vec<_>>();
+        let now = chrono::Utc::now().timestamp();
+        let stale = stale_sec();
+        let best = with_pressure(|map| {
+            eligible
+                .iter()
+                .copied()
+                .filter_map(|id| {
+                    let used = map
+                        .get(&account_key(provider.as_str(), id))?
+                        .utilization(stale, now)?;
+                    Some((id, used))
+                })
+                .min_by_key(|(_, used)| *used)
+                .map(|(id, _)| id)
+        });
+        best.or_else(|| {
+            tracing::info!(
+                provider = provider.as_str(),
+                "project quota unavailable, using configured profile order"
+            );
+            eligible.first().copied().or_else(|| candidates.first())
+        })
+    } else {
+        None
+    };
+    move |id: &str| preferred.map_or_else(|| available(id), |best| best == id)
 }

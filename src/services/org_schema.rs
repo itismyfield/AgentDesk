@@ -47,21 +47,6 @@ fn list_profile_bindings_from_schema(
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::services::provider_auth_profile::queries::provider_auth_catalog;
 
-fn fallback_profile_available(
-    provider: &ProviderKind,
-    id: &str,
-    catalog: &HashMap<String, ProviderAuthProfileDef>,
-) -> bool {
-    !crate::services::provider_usage::auth_profiles::profile_deferred(provider, id)
-        && crate::services::provider_auth_profile::resolve(
-            provider.clone(),
-            Some(id),
-            None,
-            catalog,
-        )
-        .is_ok()
-}
-
 pub fn spawn_auth_overlay(
     provider: ProviderKind,
     channel_id: Option<u64>,
@@ -219,23 +204,6 @@ enum AccountLookup {
     Preview,
 }
 
-fn signed_in(
-    provider: &ProviderKind,
-    id: &str,
-    catalog: &HashMap<String, ProviderAuthProfileDef>,
-) -> bool {
-    use crate::services::provider::runtime::ProviderRuntimeExt;
-    use crate::services::provider_auth::detect_provider_credentials_with_overlay;
-    use crate::services::provider_auth_profile::resolve;
-    let Ok(overlay) = resolve(provider.clone(), Some(id), None, catalog) else {
-        return false;
-    };
-    provider.registry_entry().is_some_and(|entry| {
-        detect_provider_credentials_with_overlay(provider.as_str(), &entry.auth, Some(&overlay))
-            .credential_present
-    })
-}
-
 fn routed_launch_overlay(
     provider: &ProviderKind,
     channel_id: Option<u64>,
@@ -269,31 +237,33 @@ fn routed_launch_overlay(
             &primary_overlay.profile_id,
             &catalog,
         );
-        let preferred = if parent.is_some() {
-            use crate::services::provider_usage::auth_profiles::{least_used, profile_deferred};
-            let eligible = candidates
-                .iter()
-                .filter(|id| !profile_deferred(provider, id) && signed_in(provider, id, &catalog))
-                .cloned()
-                .collect::<Vec<_>>();
-            let best = least_used(provider.as_str(), &eligible);
-            if best.is_none() {
-                tracing::info!(
-                    provider = provider.as_str(),
-                    "project quota unavailable, using configured profile order"
-                );
+        let valid = |id: &str| {
+            use crate::services::provider_auth::{
+                ProviderAuthSpec, detect_provider_credentials_with_overlay,
+            };
+            use crate::services::provider_auth_profile::{
+                detect_relative_paths, provider_credential_env_keys,
+            };
+            let Ok(overlay) = resolve(provider.clone(), Some(id), None, &catalog) else {
+                return false;
+            };
+            if parent.is_none() {
+                return true;
             }
-            Some(
-                best.unwrap_or_else(|| eligible.first().unwrap_or(&primary_overlay.profile_id))
-                    .to_owned(),
-            )
-        } else {
-            None
+            let spec = ProviderAuthSpec {
+                credential_paths: detect_relative_paths(provider),
+                env_keys: provider_credential_env_keys(provider),
+                auth_check_argv: None,
+            };
+            detect_provider_credentials_with_overlay(provider.as_str(), &spec, Some(&overlay))
+                .credential_present
         };
-        let available = |id: &str| match &preferred {
-            Some(best) => best == id,
-            None => fallback_profile_available(provider, id, &catalog),
-        };
+        let available = crate::services::provider_usage::auth_profiles::launch_filter(
+            provider,
+            &candidates,
+            parent.is_some(),
+            valid,
+        );
         crate::services::provider_auth_profile::fallback::launch_account(
             provider,
             channel_id.unwrap_or(channel),
