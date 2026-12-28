@@ -102,6 +102,11 @@ impl BootChannels {
             .unwrap_or(false)
     }
 
+    pub fn child_retired(&self, channel: u64) -> bool {
+        self.with_life(channel, |life| life.phase == Phase::Retired)
+            .unwrap_or(false)
+    }
+
     pub fn retire_released(&self, channel: u64) {
         self.with_life(channel, |life| life.phase = Phase::Retired);
     }
