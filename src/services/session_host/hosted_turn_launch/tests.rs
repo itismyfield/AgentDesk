@@ -634,6 +634,16 @@ impl Program {
         std::fs::write(cursors.join(name), serde_json::to_vec(&cursor).unwrap()).unwrap();
     }
 
+    fn fast_feature(&self, key: &str) -> bool {
+        let logical = execution_context("codex", key).unwrap().tmux_session;
+        let script = crate::services::tmux_common::session_temp_path(&logical, "sh");
+        let launched = std::fs::read_to_string(script).unwrap();
+        let config = std::fs::read_to_string(self.home.join("config.toml")).unwrap_or_default();
+        launched.contains("features.fast_mode=true")
+            || !(launched.contains("features.fast_mode=false")
+                || config.contains("fast_mode = false"))
+    }
+
     fn answer_as_codex(&self, session: &mut CoreSession) {
         let (context, now) = (self.context(session), Utc::now());
         let fresh = || format!("019e660d-4859-7522-9cee-{}", &session.key[..12]);
@@ -662,8 +672,12 @@ impl Program {
         }
         let typed = session.typed.last().cloned().unwrap_or_default();
         if let Some(chosen) = typed.strip_prefix("/model ") {
-            let (model, speed) = chosen.split_once(' ').unwrap_or((chosen, ""));
-            let tier = ["default", "priority"][usize::from(speed == "--speed=fast")];
+            let model = chosen.split(' ').next().unwrap();
+            let fast = chosen.ends_with("--speed=fast");
+            if fast && !self.fast_feature(&session.key) {
+                return self.read_by_o(id, path);
+            }
+            let tier = ["default", "priority"][usize::from(fast)];
             let settings = json!({"model": model, "service_tier": tier});
             let applied = json!({"type": "thread_settings_applied", "thread_settings": settings});
             append(&path, &[json!({"type": "event_msg", "payload": applied})]);
@@ -1373,6 +1387,33 @@ async fn a_codex_model_changed_on_a_live_session_applies_to_the_next_turn_of_the
         assert_eq!(rig.conversation(), conversation, "{kind:?}");
         let sessions = taken(&rig.core(kind).world());
         assert_eq!(sessions, [(false, 4), (true, 1)], "{kind:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_fast_turned_on_after_an_off_launch_or_a_refusal_still_answers_the_prompt_pg() {
+    let cases = [
+        (
+            "[features]\nfast_mode = false\n",
+            None,
+            vec![(false, 2), (true, 1)],
+        ),
+        ("", Some(false), vec![(true, 3)]),
+    ];
+    for ((config, launched, sessions), channel) in cases.into_iter().zip(7_583_471..) {
+        let mut rig = Rig::start(HostKind::HerdrCore, ProviderKind::Codex, channel).await;
+        std::fs::write(rig.home.join("config.toml"), config).unwrap();
+        rig.fast = launched;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{launched:?}");
+        let conversation = rig.conversation();
+        rig.fast = Some(true);
+        assert_eq!(rig.turn(), Ok(()), "{launched:?}");
+        assert_eq!(rig.conversation(), conversation, "{launched:?}");
+        let world = rig.core(HostKind::HerdrCore).world();
+        assert_eq!(taken(&world), sessions, "{launched:?}");
+        let last = world.sessions.last().unwrap();
+        assert_eq!(last.typed.last(), Some(&rig.typed()), "{launched:?}");
     }
 }
 
