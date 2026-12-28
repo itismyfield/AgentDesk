@@ -36,6 +36,7 @@ pub enum DecisionConclusion {
 
 pub type ChannelProfiles = fn(std::num::NonZeroU64) -> Option<(ProviderKind, Vec<String>)>;
 
+#[derive(Clone)]
 pub struct AgentPorts {
     pub end_turn: fn(u64) -> futures::future::BoxFuture<'static, Result<bool, String>>,
     pub close_session:
@@ -43,6 +44,7 @@ pub struct AgentPorts {
     pub channel_profiles: ChannelProfiles,
 }
 
+#[derive(Clone)]
 pub struct Engine {
     pub agent_ports: AgentPorts,
     pub close_decision:
