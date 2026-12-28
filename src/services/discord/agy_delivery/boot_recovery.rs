@@ -156,7 +156,7 @@ impl RecoveryTurn {
     }
 }
 
-async fn selected_destination(snapshot: &BootChannels, channel: u64) -> bool {
+pub(super) async fn selected_destination(snapshot: &BootChannels, channel: u64) -> bool {
     if snapshot.agy_target(channel).is_some() {
         return true;
     }
@@ -621,6 +621,9 @@ where
 {
     use crate::services::hosted_launch::unplaced::launch_in_flight;
     let node = crate::config::session_hosts::local_node();
+    if explicit_clear {
+        super::autonomous::signal_screen(channel, false);
+    }
     let turns = super::unfinished_all(scope.root, channel).map_err(|error| format!("{error:?}"))?;
     for turn in turns
         .into_iter()

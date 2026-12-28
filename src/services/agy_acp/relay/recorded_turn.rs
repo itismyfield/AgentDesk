@@ -526,12 +526,14 @@ struct ScreenTool {
     after_stop: bool,
 }
 
+fn request(content: &str) -> Option<&str> {
+    let (_, body) = content.split_once("<USER_REQUEST>")?;
+    Some(body.rsplit_once("</USER_REQUEST>")?.0)
+}
+
 impl ScreenTurn {
     fn consume(&self, content: &str, steered: &mut BTreeSet<u64>) -> bool {
-        let Some((body, _)) = content
-            .split_once("<USER_REQUEST>")
-            .and_then(|(_, rest)| rest.rsplit_once("</USER_REQUEST>"))
-        else {
+        let Some(body) = request(content) else {
             return false;
         };
         let mut rest = body;
@@ -883,6 +885,78 @@ impl ScreenTurn {
 }
 
 impl Screen {
+    pub fn transcript(folder: &Path, id: &str) -> Option<std::path::PathBuf> {
+        Some(Log::of(folder, id)?.path)
+    }
+
+    pub fn missed(
+        path: &Path,
+        edges: &[u64],
+        sent: &std::collections::HashSet<u64>,
+    ) -> std::io::Result<bool> {
+        for pair in edges.chunks(2) {
+            let mut log = Log::at(path.into(), pair[0]);
+            let steps = log.take(pair.get(1).copied().unwrap_or(u64::MAX))?;
+            let mut inputs = steps.iter().filter(|s| s.kind == "USER_INPUT");
+            if inputs.any(|s| !sent.contains(&s.step_index)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub async fn typed(
+        (path, read): (std::path::PathBuf, u64),
+        (channel, execution, conversation): (std::num::NonZeroU64, uuid::Uuid, uuid::Uuid),
+        sent: &std::collections::HashSet<u64>,
+        (rest, expired, gone): (bool, bool, bool),
+    ) -> Result<(u64, Option<bool>, Vec<output::RecordedPrompt>), String> {
+        use crate::services::session_notice::input_notice::input_notice_line;
+        use output::{RecordedPrompt, RecordedTerminal, StopReason};
+        let (log, steps) = screen::read(Log::at(path, read)).await?;
+        let mut prompts = Vec::new();
+        let mut ready = None;
+        let mut steps = steps.into_iter().peekable();
+        while let Some(step) = steps.next() {
+            if step.kind != "USER_INPUT" || sent.contains(&step.step_index) {
+                continue;
+            }
+            let Some(body) = request(&step.content).filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            let key = TurnKey::autonomous(channel, execution, step.step_index);
+            let session = (conversation, conversation.to_string());
+            let mut prompt = RecordedPrompt::begun((key, execution), session, (1, 0));
+            prompt.output.screen_inputs.push(step.step_index);
+            say(&mut prompt.output, &input_notice_line(body.trim()), true);
+            let mut turn = ScreenTurn {
+                started: true,
+                last: step.step_index,
+                ..Default::default()
+            };
+            while let Some(row) = steps.next_if(|s| s.kind != "USER_INPUT") {
+                turn.apply(row, &mut prompt.output, &mut prompt.steered);
+                if turn.answered && unspoken(&prompt.output) {
+                    say(&mut prompt.output, "", true);
+                }
+            }
+            let background = turn.tools.iter().any(|tool| tool.task.is_some());
+            ready = (!log.partial && !background).then_some(turn.answered && turn.tools.is_empty());
+            let finished = rest && ready.is_some_and(|answered| answered || expired);
+            if steps.peek().is_some() || gone || finished {
+                let end = if turn.answered {
+                    RecordedTerminal::Stop(StopReason::EndTurn)
+                } else {
+                    RecordedTerminal::Refused
+                };
+                prompt.terminal = Some((turn.last.saturating_add(1), end));
+                prompt.terminal_at = Some(chrono::Utc::now());
+            }
+            prompts.push(prompt);
+        }
+        Ok((log.read, ready, prompts))
+    }
+
     pub async fn recover(
         &self,
         (header, key): (&Header, TurnKey),

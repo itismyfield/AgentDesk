@@ -32,10 +32,22 @@ struct Activity {
     posting: bool,
 }
 
+#[cfg(unix)]
+pub(in crate::services::discord) mod screens;
+
+type ScreenSignal = ((Uuid, u64), watch::Sender<bool>);
+
 struct Watch {
+    typed: Option<ScreenSignal>,
     execution: Uuid,
     stops: mpsc::UnboundedSender<StopRequest>,
     activity: watch::Receiver<Activity>,
+}
+
+pub(crate) fn signal_screen(channel: u64, keep: bool) {
+    if let Some((_, tx)) = watches().get(&channel).and_then(|w| w.typed.as_ref()) {
+        tx.send_if_modified(|open| *open && std::mem::replace(open, keep));
+    }
 }
 
 static WATCHES: LazyLock<Mutex<HashMap<u64, Watch>>> = LazyLock::new(Default::default);
@@ -102,30 +114,12 @@ pub fn watch<P, D, J>(
         return;
     };
     let (channel, execution) = (relay.1.destination, relay.1.execution_nonce);
-    let (stops, requests) = mpsc::unbounded_channel();
-    let (activity, progress) = watch::channel(Activity {
-        running: false,
-        posting: true,
-    });
-    {
-        let mut watches = watches();
-        if watches
-            .get(&channel)
-            .is_some_and(|watch| watch.execution == execution)
-        {
-            return;
-        }
-        let watch = Watch {
-            execution,
-            stops: stops.clone(),
-            activity: progress,
-        };
-        watches.insert(channel, watch);
-    }
+    let Some((seat, requests, activity)) = seat(channel, execution, None) else {
+        return;
+    };
     let watcher = Watcher {
-        seat: Seat { channel, stops },
+        seat,
         root,
-        relay,
         gate,
         epoch,
         port,
@@ -133,10 +127,39 @@ pub fn watch<P, D, J>(
         projection,
     };
     tokio::spawn(async move {
-        if let Err(error) = watcher.run(requests, activity).await {
+        if let Err(error) = watcher.run(relay, requests, activity).await {
             tracing::warn!(channel, %error, "autonomous turn watch stopped");
         }
     });
+}
+
+type StopRequests = mpsc::UnboundedReceiver<StopRequest>;
+type Registration = (Seat, StopRequests, watch::Sender<Activity>);
+fn seat(channel: u64, execution: Uuid, typed: Option<ScreenSignal>) -> Option<Registration> {
+    let (stops, requests) = mpsc::unbounded_channel();
+    let (activity, progress) = watch::channel(Activity {
+        running: false,
+        posting: typed.is_none(),
+    });
+    {
+        let mut watches = watches();
+        if watches.get(&channel).is_some_and(|watch| {
+            watch.execution == execution
+                && watch.typed.as_ref().map(|t| t.0) == typed.as_ref().map(|t| t.0)
+        }) {
+            return None;
+        }
+        let watch = Watch {
+            execution,
+            typed,
+            stops: stops.clone(),
+            activity: progress,
+        };
+        if let Some((_, tx)) = watches.insert(channel, watch).and_then(|old| old.typed) {
+            tx.send_replace(false);
+        }
+    }
+    Some((Seat { channel, stops }, requests, activity))
 }
 
 struct Seat {
@@ -164,7 +187,6 @@ impl Drop for Seat {
 struct Watcher<P, D, J> {
     seat: Seat,
     root: PathBuf,
-    relay: Relay,
     gate: Arc<OwnershipGate>,
     epoch: u64,
     port: P,
@@ -175,10 +197,11 @@ struct Watcher<P, D, J> {
 impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
     async fn run(
         &self,
-        mut stops: mpsc::UnboundedReceiver<StopRequest>,
+        relay: Relay,
+        mut stops: StopRequests,
         activity: watch::Sender<Activity>,
     ) -> Result<(), String> {
-        let (dir, header) = &self.relay;
+        let (dir, header) = &relay;
         let authority = (self.gate.as_ref(), self.epoch);
         let mut owner = self.gate.subscribe();
         let settled: HashSet<_> = survey(&self.root, self.seat.channel)
@@ -187,7 +210,7 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
             .filter(|state| state.is_terminal())
             .map(|state| state.lease().key)
             .collect();
-        let mut segments = open(&self.relay).await?;
+        let mut segments = open(&relay).await?;
         let (mut held, mut shown, mut started, mut gone) = (None, None, None, false);
         loop {
             if owner.borrow_and_update().epoch() != Some(self.epoch) {
@@ -217,7 +240,7 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
                     tokio::select! {
                         biased;
                         Some(reply) = stops.recv() => {
-                            let _ = reply.send(halt(&mut held, &self.relay, &foreground, authority).await);
+                            let _ = reply.send(halt(&mut held, &relay, &foreground, authority).await);
                         }
                         posted = &mut posting => break posted.map_err(|error| format!("{error:?}"))?,
                     }
@@ -260,7 +283,7 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
                 biased;
                 _ = owner.changed() => {}
                 Some(reply) = stops.recv() => {
-                    let _ = reply.send(halt(&mut held, &self.relay, &foreground, authority).await);
+                    let _ = reply.send(halt(&mut held, &relay, &foreground, authority).await);
                 }
                 () = tokio::time::sleep(REPOST), if !posted => held = None,
                 () = tokio::time::sleep(POLL), if held.is_some() && !segments.unanswered.is_empty() => {}

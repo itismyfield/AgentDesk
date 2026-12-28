@@ -1,0 +1,195 @@
+use super::super::{boot_recovery::*, producer, projection::AgyProjection, recovery};
+use super::*;
+use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, external};
+use crate::services::{
+    agy_acp::relay::launch::Screen,
+    discord::{
+        external_adopt::binding::{Window, screen_window},
+        queue_dispatch::canary_workspace::watch_directory,
+    },
+    session_host::{
+        hosted::external_probe,
+        model::{HostError, HostStatusObservation::*, Osc7501State},
+        registry::CoreExecution,
+        terminal_choice::registration,
+    },
+    tui_o::{cutover, store::agy_delivery::Terminal},
+};
+
+pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
+    scope: &RecoveryScope<'_>,
+    ports: impl Fn() -> (D, AgyProjection),
+    only: Option<u64>,
+    connect: impl Future<Output = Option<Arc<P>>> + Clone,
+) {
+    let Some(boot) = cutover::boot_snapshot() else {
+        return;
+    };
+    let node = crate::config::session_hosts::local_node();
+    type Row = (String, String, Option<serde_json::Value>, bool);
+    let rows = sqlx::query_as::<_, Row>(
+        "SELECT s.channel_id,s.raw_provider_session_id,s.hosted_execution,e.bind_state IS NOT DISTINCT FROM 'registered'
+        FROM sessions s LEFT JOIN external_threads e ON e.thread_id=s.channel_id
+        WHERE s.provider='antigravity' AND s.identity_kind='discord_channel' AND s.instance_id=$1
+        AND s.discord_token_hash=$2 AND ($3::text IS NULL OR s.channel_id=$3)
+        AND s.raw_provider_session_id IS NOT NULL AND e.bind_state IS DISTINCT FROM 'released'")
+    .bind(&node).bind(scope.token_hash).bind(only.map(|id| id.to_string()))
+    .fetch_all(scope.pool).await;
+    let attach = async |(id, raw, record, original): Row| {
+        let dest = id.parse::<NonZeroU64>().ok()?;
+        let conversation = Uuid::parse_str(&raw).ok()?;
+        let channel = dest.get();
+        selected_destination(&boot, channel).await.then_some(())?;
+        let (gate, epoch) = fence(&boot, scope.provider, channel)?;
+        let registered = || registration(channel).is_some_and(|r| r.native_session == raw);
+        let (execution, host, window) = match HostedRecord::decode(record.as_ref()) {
+            HostedRecord::Known(r)
+                if scope.owns(&r, channel, node.as_deref()) && recovery::screen_record(&r) =>
+            {
+                let key = Uuid::parse_str(&r.execution_nonce).ok()?;
+                let host = producer::hosted_screen(&r, &gate)?;
+                let window = screen_window(scope.pool, channel, &raw).await.ok()?;
+                (key, Some((host, r)), window)
+            }
+            HostedRecord::Legacy if original && registered() => {
+                let window = Window::load(scope.pool, channel).await.ok()??;
+                (conversation, None, window)
+            }
+            _ => {
+                signal_screen(channel, false);
+                return None;
+            }
+        };
+        let mut start = window.start.filter(|_| window.edges.len() % 2 == 1)?;
+        let (tx, mut changed) = watch::channel(true);
+        let signal = Some(((conversation, epoch), tx.clone()));
+        if only.is_some() {
+            signal_screen(channel, true);
+        }
+        let (seat, _, _) = seat(channel, execution, signal)?;
+        let directory = watch_directory(window.path.parent()?, tx.clone())
+            .inspect_err(|error| tracing::warn!(channel,%error,"agy screen watch unavailable"))
+            .ok()?;
+        let (pool, port) = (scope.pool.clone(), connect.clone().await?);
+        let (delivery, projection) = ports();
+        let watcher = Watcher {
+            seat,
+            gate,
+            epoch,
+            port: port.late_port(),
+            root: scope.root.into(),
+            delivery,
+            projection,
+        };
+        tokio::spawn(async move {
+            let _directory = directory;
+            let shared = &watcher.projection.0;
+            let mut owner = watcher.gate.subscribe();
+            let (mut shown, mut listening) = (None, None);
+            let (mut pending, mut ready, mut warned) = (false, None, false);
+            changed.mark_changed();
+            'wake: loop {
+                let expired = tokio::select! {
+                    biased;
+                    _ = owner.wait_for(|now| now.epoch()!=Some(epoch)) => return None,
+                    _ = changed.changed() => false,
+                    _ = tokio::time::sleep(Duration::from_secs(30)), if pending => true,
+                };
+                let transition = shared.session_transition_locks.lock(dest.into());
+                let _lock = transition.lock_owned().await;
+                let expired = expired && !changed.has_changed().unwrap_or(true);
+                if !*changed.borrow_and_update() || watcher.gate.current().epoch() != Some(epoch) {
+                    return None;
+                }
+                let active = shared.has_active_recorded_mailbox(channel);
+                if !pending && active.await.unwrap_or(true) {
+                    continue;
+                }
+                let (rest, gone) = if let Some((host, _)) = &host {
+                    match host.status().await {
+                        Ok(Exited) => (true, true),
+                        Ok(Reported(status)) => {
+                            let blocked = status.state == Osc7501State::Blocked;
+                            let notify = pending && blocked && !warned;
+                            if notify && let Some(io) = shared.turn_io() {
+                                let why = "화면 agy가 권한이나 답을 기다리고 있어요. 터미널에서 확인해 주세요.";
+                                warned = (io.replay.send)(dest.into(), why).await.is_ok();
+                            }
+                            warned &= blocked;
+                            (status.rests(), false)
+                        }
+                        _ => (false, false),
+                    }
+                } else {
+                    let ended = external_probe::available(channel, "antigravity").await;
+                    (expired, ended)
+                };
+                let timeout = expired
+                    && (host.is_some() || external::detached(&pool, &id).await.unwrap_or(false));
+                if expired && !gone && (!rest || !ready.is_some_and(|done| done || timeout)) {
+                    continue;
+                }
+                let turns = survey(&watcher.root, channel).ok()?;
+                let mut sent = HashSet::new();
+                for state in turns {
+                    if !state.is_terminal() {
+                        if state.autonomous() {
+                            continue;
+                        }
+                        if !state.sealed() {
+                            continue 'wake;
+                        }
+                    }
+                    let same = state.recorded_source().is_ok_and(|(seal, _)| {
+                        matches!(seal.terminal, Terminal::Done { conversation: id, .. } if id == conversation)
+                    });
+                    if let Some(live) = state.live
+                        && (same || live.execution_nonce == execution)
+                    {
+                        sent.extend(live.screen_inputs);
+                    }
+                }
+                let source = (dest, execution, conversation);
+                let at = (window.path.clone(), start);
+                let read = Screen::typed(at, source, &sent, (rest, timeout, gone));
+                let (end, evidence, prompts) = read.await.ok()?;
+                ready = evidence;
+                for prompt in prompts {
+                    let posted = watcher.post(&prompt, &mut shown).await.ok()?;
+                    posted.then_some(())?;
+                    pending = prompt.terminal.is_none();
+                }
+                if gone {
+                    return Some(());
+                }
+                if !pending {
+                    start = end;
+                    listening = None;
+                } else if let Some((_, record)) = host.as_ref().filter(|_| listening.is_none()) {
+                    let record = record.clone();
+                    let (stop, subscription) = oneshot::channel::<()>();
+                    listening = Some(subscription);
+                    let tx = tx.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let core = CoreExecution::of(&record)?;
+                        let mut events = core.host().subscribe_osc_events(core.session()).ok()?;
+                        while !stop.is_closed() {
+                            match events.next_event(std::time::Instant::now() + POLL) {
+                                Err(HostError::Timeout) => continue,
+                                Ok(Some(_)) => {
+                                    tx.send_if_modified(|open| *open && !stop.is_closed())
+                                }
+                                _ => break,
+                            };
+                        }
+                        Some(())
+                    });
+                }
+            }
+        });
+        Some(())
+    };
+    for row in rows.unwrap_or_default() {
+        let _ = attach(row).await;
+    }
+}

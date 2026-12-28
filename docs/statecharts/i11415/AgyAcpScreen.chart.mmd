@@ -3,6 +3,22 @@ stateDiagram-v2
   Stopping: 중단 요청 확인 중
   Cancelled: 중단 확정
   Closed: 원래 답과 미처리 글 정산
+  [*] --> Idle
+  Idle --> Following: Discord 글 접수
+  Idle --> Typed: 연결 이후 완성된 직접 입력을 발견
+  Typed --> Awaiting: 입력 표시를 한 번 게시
+  Typed --> Typed: 재시작 후 같은 턴의 영수증 대조
+  Awaiting --> Awaiting: 재시작, 작업 중 응답, 권한 확인 또는 외부 창의 무변경
+  Awaiting --> Awaiting: 해제 요청을 저장하고 이어지는 답을 게시
+  Awaiting --> Ready: 관리 화면 휴지와 답 완료, 외부 답 뒤 조용한 구간, 해제 대기 만료 또는 다음 입력
+  Awaiting --> Ended: 창 종료 확인
+  Ended --> Ended: 재시작 후 미완 턴 복구
+  Ready --> Settled: 답과 도구 정산
+  Ended --> Settled: 마지막 완성 줄을 반영하고 무응답도 정산
+  Settled --> Detached: 해제 요청이 있으면 게시 뒤 연결 해제
+  Detached --> [*]
+  Settled --> Following: 대기하던 Discord 글 접수
+  Settled --> Idle: 다음 입력 대기
   [*] --> Following
   Following --> Following: 보낸 글의 번호와 원문 보관
   Following --> Following: 단건 원문 또는 LF로 이은 미처리 원문 전체 일치 시 각 번호 한 번 처리
