@@ -297,6 +297,7 @@ impl UnitDeriver {
         record: &CapturedRecord,
         version: u32,
         notice_origin: impl Fn() -> Result<NoticeOrigin, String>,
+        prompt_execution: impl Fn(&serde_json::Value) -> Option<String>,
     ) -> Vec<Derived> {
         self.enter_source(source);
         let mut parsed = self.classify_record(record, IDENTITY_VERSION);
@@ -321,8 +322,12 @@ impl UnitDeriver {
         };
         let logical_session = || notice_origin().ok().map(|origin| origin.logical_session);
         let binding_origin = || notice_origin().ok();
-        let derived =
-            self.derive_parsed(record, version, (logical_session, binding_origin), parsed);
+        let derived = self.derive_parsed(
+            record,
+            version,
+            (logical_session, binding_origin, prompt_execution),
+            parsed,
+        );
         let derived = self.scope(derived, source, record, origin);
         if let Some(coords) = &mut self.owed_coords {
             for (key, index) in derived.iter().filter_map(owed_coord_key) {
@@ -422,7 +427,12 @@ impl UnitDeriver {
         logical_session: impl Fn() -> Option<String>,
     ) -> Vec<Derived> {
         let parsed = self.classify_record(record, identity_version);
-        self.derive_parsed(record, identity_version, (logical_session, || None), parsed)
+        self.derive_parsed(
+            record,
+            identity_version,
+            (logical_session, || None, |_| None),
+            parsed,
+        )
     }
 
     fn unit_key(&self, native_key: String, kind: UnitKind) -> UnitKey {
@@ -451,6 +461,7 @@ impl UnitDeriver {
         origins: (
             impl Fn() -> Option<String>,
             impl Fn() -> Option<NoticeOrigin>,
+            impl Fn(&serde_json::Value) -> Option<String>,
         ),
         parsed: serde_json::Result<(serde_json::Value, Vec<RecordFact>)>,
     ) -> Vec<Derived> {
@@ -551,7 +562,9 @@ impl UnitDeriver {
                     }
                     if let Some(summary) = &mut self.summary {
                         match boundary {
-                            RecordFact::Prompt(true, _) => summary.prompt(&value),
+                            RecordFact::Prompt(true, _) => {
+                                out.extend(summary.prompt(&value, || (origins.2)(&value)))
+                            }
                             RecordFact::TurnStart(id) => {
                                 summary.start(&value, id, self.source.as_ref())
                             }

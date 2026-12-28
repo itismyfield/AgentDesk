@@ -156,7 +156,7 @@ impl<B: BindingEvents> Sources<B> {
             if streamed {
                 return excluded((self.channel, self.provider), record);
             }
-            deriver.derive_owed((source, key), record, identity_version, || {
+            let notice_origin = || {
                 if let Some(origin) = physical.clone() {
                     return Ok(origin);
                 }
@@ -164,7 +164,16 @@ impl<B: BindingEvents> Sources<B> {
                     Some(events) => self.notice_origin_from(source, record, events),
                     None => self.notice_origin(source, record),
                 }
-            })
+            };
+            let prompt_execution =
+                |value: &serde_json::Value| self.prompt_execution(source, record, bindings, value);
+            deriver.derive_owed(
+                (source, key),
+                record,
+                identity_version,
+                notice_origin,
+                prompt_execution,
+            )
         };
         let Some(link) = self.rotation.links.get(key) else {
             return owed.owe(source, record, derive());
@@ -204,6 +213,78 @@ impl<B: BindingEvents> Sources<B> {
                 }
             }
         }
+    }
+
+    fn prompt_execution(
+        &self,
+        source: &SourceId,
+        record: &CapturedRecord,
+        bindings: Option<&[BindingEvent]>,
+        value: &serde_json::Value,
+    ) -> Option<String> {
+        use super::super::input_notices::admission::binding_before;
+        use crate::services::agent_protocol::claude_record::ClaudeRecord;
+        let at: chrono::DateTime<chrono::Utc> = value["timestamp"].as_str()?.parse().ok()?;
+        let row = ClaudeRecord::new(value);
+        if source.session_id.is_empty()
+            || row.session_id()? != source.session_id.as_str()
+            || !row.human_prompt()
+        {
+            return None;
+        }
+        let history;
+        let events = match bindings {
+            Some(events) => events,
+            None => {
+                history = self.bindings.binding_events_since(self.channel, 0).ok()?;
+                &history
+            }
+        };
+        if events.iter().enumerate().any(|(i, event)| {
+            event.seq != i as u64 + 1
+                || event.channel_id != self.channel
+                || event.provider != self.provider
+        }) {
+            return None;
+        }
+        let origin = self.notice_origin_from(source, record, events).ok()?;
+        let event = events.iter().rev().find(|event| {
+            matches!(event.record, BindingRecord::Bound { .. }) && event.committed_at <= at
+        })?;
+        if !binding_before(
+            &origin,
+            (event.seq, &event.tmux_session, event.committed_at),
+            Some(at),
+        ) || event.execution_nonce.trim().is_empty()
+        {
+            return None;
+        }
+        let (bound, resolved) = event.resolved_source(events).ok()??;
+        if bound != source
+            || events.iter().any(|later| {
+                event.seq < later.seq
+                    && later.seq < resolved
+                    && later.tmux_session == event.tmux_session
+                    && !matches!(later.record, BindingRecord::Rejected { .. })
+            })
+        {
+            return None;
+        }
+        if let BindingRecord::Bound {
+            new:
+                super::BindingTarget::Pending {
+                    payload_session_id,
+                    payload_transcript_path,
+                },
+            ..
+        } = &event.record
+            && (payload_session_id != &source.session_id
+                || (!payload_transcript_path.as_os_str().is_empty()
+                    && *payload_transcript_path != source.path))
+        {
+            return None;
+        }
+        Some(event.execution_nonce.clone())
     }
 
     pub(crate) fn notice_origin(
