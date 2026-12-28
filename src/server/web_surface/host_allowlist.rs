@@ -53,20 +53,6 @@ impl HostAllowlist {
         allowlist
     }
 
-    #[cfg(test)]
-    pub(crate) fn fixed(names: &[&str], ips: &[IpAddr], ts_net_label: Option<&str>) -> Arc<Self> {
-        Arc::new(Self {
-            names: RwLock::new(names.iter().map(|name| normalize_name(name)).collect()),
-            ts_net_label: ts_net_label.map(str::to_string),
-            configured_ips: HashSet::new(),
-            local_ips: RwLock::new(ips.iter().copied().collect()),
-            ips_refresh_due: Mutex::new(Instant::now() + IP_REFRESH_INTERVAL),
-            tailscale_requery_due: Mutex::new(None),
-            discover: false,
-            tailscale_responses: Mutex::new(None),
-        })
-    }
-
     pub(crate) fn host_allowed(self: &Arc<Self>, host: &str) -> bool {
         let Some((name, _)) = split_authority(host) else {
             return false;
@@ -206,6 +192,25 @@ impl HostAllowlist {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl HostAllowlist {
+        pub(crate) fn fixed(
+            names: &[&str],
+            ips: &[IpAddr],
+            ts_net_label: Option<&str>,
+        ) -> Arc<Self> {
+            Arc::new(Self {
+                names: RwLock::new(names.iter().map(|name| normalize_name(name)).collect()),
+                ts_net_label: ts_net_label.map(str::to_string),
+                configured_ips: HashSet::new(),
+                local_ips: RwLock::new(ips.iter().copied().collect()),
+                ips_refresh_due: Mutex::new(Instant::now() + IP_REFRESH_INTERVAL),
+                tailscale_requery_due: Mutex::new(None),
+                discover: false,
+                tailscale_responses: Mutex::new(None),
+            })
+        }
+    }
 
     pub(super) fn tailscale_status(hosts: &HostAllowlist) -> Option<Option<serde_json::Value>> {
         hosts

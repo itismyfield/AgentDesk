@@ -75,14 +75,6 @@ pub fn write_codex_tui_launch_options_fingerprint(
         .map_err(|error| format!("failed to write Codex TUI launch-options fingerprint: {error}"))
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn read_codex_tui_launch_options_fingerprint(tmux_session_name: &str) -> Option<String> {
-    match read_codex_tui_launch_options_fingerprint_file(tmux_session_name) {
-        LaunchEvidenceFile::Present(value) => Some(value),
-        LaunchEvidenceFile::Missing | LaunchEvidenceFile::Unreadable(_) => None,
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LaunchEvidenceFile {
     Missing,
@@ -234,25 +226,6 @@ pub fn install_codex_tui_runtime_binding(
             authority, binding,
         );
     });
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn advance_codex_tui_rollout_marker_start_offset(
-    tmux_session_name: &str,
-    rollout_path: &Path,
-    rollout_start_offset: u64,
-) -> Result<(), String> {
-    with_tmux_source_authority(tmux_session_name, |authority| {
-        let existing_session_id = read_codex_tui_rollout_marker(authority.session())
-            .filter(|marker| codex_tui_rollout_paths_same(&marker.rollout_path, rollout_path))
-            .and_then(|marker| marker.session_id);
-        write_codex_tui_rollout_marker_under_source_authority(
-            authority,
-            rollout_path,
-            existing_session_id.as_deref(),
-            Some(rollout_start_offset),
-        )
-    })
 }
 
 fn preserved_rollout_start_offset_for_marker(

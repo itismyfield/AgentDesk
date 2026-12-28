@@ -245,11 +245,6 @@ pub fn install_successor(record: Successor) {
     SUCCESSOR.with(|slot| *slot.borrow_mut() = Some(record));
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn record_successor_for_test(nonce: &str) -> Result<(), String> {
-    record_successor(nonce)
-}
-
 #[cfg(unix)]
 pub(crate) fn record_successor(nonce: &str) -> Result<(), String> {
     SUCCESSOR.with(|slot| {
