@@ -638,6 +638,21 @@ pub async fn prepare_recorded(
         HostedRecord::Legacy => None,
         _ => return Err("agy recorded session is unreadable".into()),
     };
+    let screen = match known.as_deref() {
+        Some(r) if super::recovery::screen_record(r) => Uuid::parse_str(&r.execution_nonce).ok(),
+        None if dialect == Dialect::Agy => {
+            registration(channel).and_then(|r| Uuid::parse_str(&r.native_session).ok())
+        }
+        _ => None,
+    };
+    if let Some(id) = screen
+        && super::unfinished_all(root, channel)
+            .map_err(problem)?
+            .into_iter()
+            .any(|t| t.execution == id && t.lease.key.is_autonomous(id))
+    {
+        return Err(ProduceFailure::TimerWoken);
+    }
     if let Some(record) = &known {
         let initial = &record.source_ref.initial_source;
         if !dialect.streams() || resume.is_some() {
@@ -1060,6 +1075,12 @@ async fn bound_execution(
 ) -> Result<(HostedExecution, Option<String>), ProduceFailure> {
     let plan = placement.launch.plan();
     let owner = &plan.owner;
+    #[cfg(unix)]
+    if placement.launch.screen()
+        && let Some(id) = placement.selector.as_deref()
+    {
+        crate::services::discord::external_adopt::binding::screen_window(pool, channel, id).await?;
+    }
     if !placement.reattach {
         launch_bound(pool, channel, &placement.launch, gate, epoch.get())
             .await

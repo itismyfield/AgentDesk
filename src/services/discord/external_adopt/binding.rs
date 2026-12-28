@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::agy_acp::relay::launch::Screen;
 use crate::services::channel_roles;
 use crate::services::cluster::intake_router_hook::owner_record::plan;
 use crate::services::discord::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
@@ -7,7 +8,7 @@ use crate::services::session_host::{
     hosted::external_probe,
     thread_host::{self, PolicyHost},
 };
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io;
 use std::path::{Path, PathBuf};
 
 async fn blocking<T: Send + 'static, E: Send + 'static>(
@@ -29,9 +30,9 @@ pub(in crate::services::discord) async fn state(
 }
 
 #[derive(serde::Serialize, Deserialize)]
-struct Window {
-    path: PathBuf,
-    edges: Vec<u64>,
+pub(crate) struct Window {
+    pub(crate) path: PathBuf,
+    pub(crate) edges: Vec<u64>,
 }
 
 fn problem(error: impl std::fmt::Debug) -> String {
@@ -39,7 +40,7 @@ fn problem(error: impl std::fmt::Debug) -> String {
 }
 
 impl Window {
-    async fn load(pool: &PgPool, id: u64) -> Result<Option<Self>, String> {
+    pub(crate) async fn load(pool: &PgPool, id: u64) -> Result<Option<Self>, String> {
         let value: Option<String> = sqlx::query_scalar("SELECT value FROM kv_meta WHERE key=$1")
             .bind(plan::agy_window_key(&id.to_string()))
             .fetch_optional(pool)
@@ -51,7 +52,7 @@ impl Window {
             .map_err(problem)
     }
 
-    async fn mark(mut self, db: impl sqlx::PgExecutor<'_>, id: u64) -> Result<(), String> {
+    async fn mark(mut self, db: impl sqlx::PgExecutor<'_>, id: u64) -> Result<Self, String> {
         use crate::db::postgres::shared_config::put_kv_meta;
         use crate::services::codex_tui::session::checkpoint;
         let end = match self.path.metadata() {
@@ -62,41 +63,8 @@ impl Window {
         self.edges.push(end);
         let value = serde_json::to_string(&self).map_err(problem)?;
         let key = plan::agy_window_key(&id.to_string());
-        put_kv_meta(db, &key, &value).await.map_err(problem)
-    }
-
-    fn direct(&self, sent: &std::collections::HashSet<u64>) -> io::Result<bool> {
-        let mut file = match std::fs::File::open(&self.path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-            result => result?,
-        };
-        let end = file.metadata()?.len();
-        for pair in self.edges.chunks(2) {
-            let to = pair.get(1).copied().unwrap_or(end);
-            file.seek(SeekFrom::Start(pair[0]))?;
-            let range = (&mut file).take(to.saturating_sub(pair[0]));
-            let mut reader = BufReader::new(range);
-            let mut line = Vec::new();
-            while reader.read_until(b'\n', &mut line)? > 0 {
-                if !line.ends_with(b"\n") {
-                    break;
-                }
-                if line.len() == 1 {
-                    line.clear();
-                    continue;
-                }
-                let step: Value = serde_json::from_slice(&line)?;
-                line.clear();
-                if step["type"] == "USER_INPUT"
-                    && !step["step_index"]
-                        .as_u64()
-                        .is_some_and(|i| sent.contains(&i))
-                {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
+        put_kv_meta(db, &key, &value).await.map_err(problem)?;
+        Ok(self)
     }
 }
 
@@ -104,7 +72,7 @@ pub(crate) async fn remember_window(
     db: impl sqlx::PgExecutor<'_>,
     id: u64,
     transcript: &Path,
-) -> Result<(), String> {
+) -> Result<Window, String> {
     Window {
         path: transcript.with_file_name("transcript_full.jsonl"),
         edges: Vec::new(),
@@ -113,7 +81,29 @@ pub(crate) async fn remember_window(
     .await
 }
 
+pub(crate) async fn screen_window(
+    pool: &PgPool,
+    id: u64,
+    conversation: &str,
+) -> Result<Window, String> {
+    use crate::services::agy_acp::session_files::Folder;
+    use adk_engine::services::session_selector_validity::agy_profile;
+    let folder = agy_profile()
+        .ok_or("agy profile unavailable")?
+        .join(Folder::Shared.name());
+    let path = Screen::transcript(&folder, conversation).ok_or("invalid agy conversation")?;
+    if let Some(window) = Window::load(pool, id).await?
+        && window.path == path
+    {
+        return Ok(window);
+    }
+    remember_window(pool, id, &path).await
+}
+
 pub(crate) async fn switch_window(pool: &PgPool, id: u64, screen: bool) -> Result<(), String> {
+    if !screen {
+        crate::services::discord::agy_delivery::autonomous::signal_screen(id, false);
+    }
     if let Some(window) = Window::load(pool, id).await?
         && (window.edges.len() % 2 == 1) != screen
     {
@@ -136,7 +126,11 @@ pub(crate) async fn agy_notice(pool: &PgPool, id: u64) -> Result<bool, String> {
             .filter_map(|turn| turn.live)
             .flat_map(|live| live.screen_inputs)
             .collect();
-        window.map_or(Ok(false), |w| w.direct(&sent).map_err(problem))
+        let Some(w) = window else { return Ok(false) };
+        match Screen::missed(&w.path, &w.edges, &sent) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            result => result.map_err(problem),
+        }
     })
     .await
     .map_err(problem)?
@@ -268,6 +262,11 @@ pub(super) async fn bind(
             _ => cutover::record_thread_child(thread),
         })
         .ok_or_else(|| unavailable("binding registered; parent relation unavailable"))?;
+    if provider == ProviderKind::Antigravity
+        && let Some(io) = place.shared.turn_io()
+    {
+        (io.replay.wake)(&place.shared, thread);
+    }
     let guild = place.parent.guild_id;
     Ok(
         json!({"notice":"원래 창을 닫으면 AgentDesk의 다른 세션처럼 권한을 묻지 않고 이어서 실행합니다. 원하지 않으면 닫기 전에 `agentdesk unbind`를 실행하세요.",
@@ -439,6 +438,9 @@ async fn finish(
         || release(Some(0)).await?
     {
         return Err("awaiting writer".into());
+    }
+    if agy {
+        crate::services::discord::agy_delivery::autonomous::signal_screen(id, false);
     }
     if let Some(fence) = closing.0.take() {
         fence.detach();

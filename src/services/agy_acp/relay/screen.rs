@@ -137,26 +137,29 @@ impl Step {
 
 #[derive(Clone)]
 pub(super) struct Log {
-    path: PathBuf,
-    read: u64,
+    pub(super) path: PathBuf,
+    pub(super) read: u64,
     pub(super) partial: bool,
 }
 
 impl Log {
     pub(super) fn of(folder: &Path, conversation: &str) -> Option<Self> {
         let path = log_path(folder, conversation, "transcript_full.jsonl")?;
-        Some(Self {
+        Some(Self::at(path, 0))
+    }
+    pub(super) fn at(path: PathBuf, read: u64) -> Self {
+        Self {
             path,
-            read: 0,
+            read,
             partial: false,
-        })
+        }
     }
 
     pub(super) fn position(&self) -> (PathBuf, u64) {
         (self.path.clone(), self.read)
     }
 
-    fn take(&mut self) -> io::Result<Vec<Step>> {
+    pub(super) fn take(&mut self, end: u64) -> io::Result<Vec<Step>> {
         let mut file = match std::fs::File::open(&self.path) {
             Err(error) if self.read == 0 && error.kind() == io::ErrorKind::NotFound => {
                 return Ok(Vec::new());
@@ -168,7 +171,8 @@ impl Log {
         }
         file.seek(SeekFrom::Start(self.read))?;
         let mut text = Vec::new();
-        file.read_to_end(&mut text)?;
+        file.take(end.saturating_sub(self.read))
+            .read_to_end(&mut text)?;
         let whole = text.iter().rposition(|byte| *byte == b'\n');
         let whole = whole.map_or(0, |at| at + 1);
         self.partial = whole < text.len();
@@ -182,7 +186,7 @@ impl Log {
 }
 
 pub(super) async fn read(mut log: Log) -> Result<(Log, Vec<Step>), String> {
-    let read = tokio::task::spawn_blocking(move || log.take().map(|steps| (log, steps)));
+    let read = tokio::task::spawn_blocking(move || log.take(u64::MAX).map(|steps| (log, steps)));
     read.await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())

@@ -12,6 +12,11 @@ notes: |
   Daily continuous scenario for the production adk-agy-e2e channel, driven by
   scripts/e2e/continuous/agy_driver.py. It restarts nothing and reads no provider state.
   Separately, after deployment, repeat in screen mode on hc and rex, including a thread.
+  While idle, type a unique prompt directly into the screen and check that its
+  direct-input notice, reply and footer each arrive once, in order. During that reply
+  send a Discord prompt and check that it follows without a direct-input notice.
+  Repeat on a freshly bound external window before sending the first Discord message.
+  Unbind and verify that the delivered exchange causes no missing-input warning.
   Send two follow-ups 47 ms apart, then one with tabs, repeated spaces and a newline.
   Check that one combined answer covers both inputs once with no unhandled input notice.
   Repeat with identical inputs, then with three inputs including an internal blank line.
