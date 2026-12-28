@@ -8080,39 +8080,6 @@
   },
   {
     "category": "queue",
-    "description": "Start one ready stage that `coord` owns and get its run; a repeated call answers the open run. 409 `stage_owned_by_server` or `stage_not_ready`. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
-    "method": "POST",
-    "params": {
-      "id": {
-        "description": "Project id.",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "item": {
-        "description": "Item id inside the project.",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "key": {
-        "description": "Stage instance.",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "stage": {
-        "description": "Stage id.",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/projects/{id}/items/{item}/runs",
-    "subcategory": "projects"
-  },
-  {
-    "category": "queue",
     "description": "Ask the operator before a stage starts; the stage waits for the answer. 409 `stage_not_ready` unless the project runs and the item can start without a hold; 422 `stage_not_waiting` once the stage has begun. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
@@ -8286,60 +8253,6 @@
       }
     },
     "path": "/api/projects/{id}/resume",
-    "subcategory": "projects"
-  },
-  {
-    "category": "queue",
-    "description": "Set who starts a stage. Unconsumed reservations of the former owner are released. 409 `judge_not_evaluated` when `server` would run a judge without a passing evaluation. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
-    "method": "PUT",
-    "params": {
-      "id": {
-        "description": "Project id.",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "owner": {
-        "description": "server or coord.",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      },
-      "reason": {
-        "description": "Non-empty reason, kept in the project events.",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      },
-      "stage": {
-        "description": "Stage id.",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/projects/{id}/stages/{stage}/owner",
-    "subcategory": "projects"
-  },
-  {
-    "category": "queue",
-    "description": "Runs the given owner could reserve now. Nothing is stored.",
-    "method": "GET",
-    "params": {
-      "id": {
-        "description": "Project id.",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "owner": {
-        "description": "server or coord.",
-        "location": "query",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/projects/{id}/next",
     "subcategory": "projects"
   },
   {

@@ -17,7 +17,7 @@ use crate::db::projects::{self, Control, Project, evals};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
 use crate::domain::pipeline::{
-    Candidate, Executor, Outcome, Owner, Priority, Run, Stage, State, StopMode,
+    Candidate, Executor, Outcome, Priority, Run, Stage, State, StopMode,
 };
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
@@ -137,7 +137,6 @@ impl Room {
         };
         all_paused
             && run.pipeline_revision_id == open.case.revision_id
-            && run.owner == Owner::Server
             && run.state == State::Reserved
             && run.node_id.is_none()
             && run.started_at.is_none()
@@ -222,11 +221,8 @@ impl Engine {
             |run: &&Run| run.state != State::Reserved && room.active(run) && run.agent().is_some();
         let busy = room.open.iter().filter(busy).count();
         room.slots = (config.projects.max_agent_runs as usize).saturating_sub(busy + room.reviews);
-        let ours = |run: &&Run| {
-            run.open() && (run.owner == Owner::Server || run.executor == Executor::Decision)
-        };
         for open in &opened {
-            for run in open.case.runs.iter().filter(ours) {
+            for run in open.case.runs.iter().filter(|run| run.open()) {
                 let tended = self.tend(config, open, run, &offline, &mut room);
                 let tended = tokio::time::timeout(TEND_LIMIT, tended).await;
                 if let Err(error) = tended.map_err(Error::from).flatten() {

@@ -59,16 +59,6 @@ pub enum Outcome {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectOwner"))]
-pub enum Owner {
-    #[default]
-    Server,
-    Coord,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectItemStatus"))]
 pub enum ItemStatus {
     #[default]
@@ -193,7 +183,6 @@ pub struct Run {
     pub attempt: i32,
     pub kind: Kind,
     pub target_run_id: Option<Uuid>,
-    pub owner: Owner,
     pub input_digest: String,
     pub input: Input,
     pub executor: Executor,
@@ -320,8 +309,7 @@ impl Run {
     }
 
     pub fn occupies_item_seat(&self) -> bool {
-        self.owner == Owner::Server
-            && self.executor != Executor::Decision
+        self.executor != Executor::Decision
             && self.open()
             && self.state != State::Unknown
             && self.check_after.is_none()
