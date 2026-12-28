@@ -59,7 +59,7 @@ async fn poll(record: &HostedExecution, idle: bool) -> io::Result<IdleRelay> {
             false => IdleRelay::Sealed,
         });
     };
-    let run = header.execution_nonce;
+    let channel = header.destination;
     let asked = match idle {
         true => relay::retire_idle(&dir, header, end).await,
         false => relay::close(&dir, header).await,
@@ -77,7 +77,7 @@ async fn poll(record: &HostedExecution, idle: bool) -> io::Result<IdleRelay> {
                 let end = prefix.durable_end()?;
                 match idle {
                     true => relay::sealed_quiet(prefix, end),
-                    false => relay::ended((&dir, run), prefix, end),
+                    false => relay::ended((&dir, channel), prefix, end),
                 }
             })
             .await??

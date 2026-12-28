@@ -831,17 +831,18 @@ os._exit(0)"#;
     }
 
     #[tokio::test]
-    async fn close_ends_the_tool_of_a_killed_claude_and_spares_a_detached_command() {
+    async fn close_ends_the_tool_of_a_killed_claude_and_spares_detached_commands() {
         const CLAUDE: &str = r#"
 import os, signal, subprocess, sys
-def run(name, *argv):
-    env = dict(os.environ, CLAUDE_PID=str(os.getpid()))
-    pid = subprocess.Popen(argv, env=env, start_new_session=True).pid
-    print(pid, file=open(name, "w"), flush=True)
-    return pid
-wait = "import time; time.sleep(600)"
-tool = run("tool", "/bin/sh", "-c", f": /shell-snapshots/snapshot-; {sys.executable} -c '{wait}'; :")
-run("detached", sys.executable, "-c", wait)
+tmp = os.environ.get("CLAUDE_CODE_TMPDIR", "/tmp")
+def start(*argv):
+    return subprocess.Popen(argv, start_new_session=True).pid
+def shell(name):
+    return ["/bin/sh", "-c", f"echo $$ > {name}; sleep 600 && pwd -P >| {tmp}/claude-ab12-cwd"]
+other_claude = "import subprocess, sys; subprocess.run(sys.argv[1:], start_new_session=True)"
+tool = start(*shell("tool"))
+start(sys.executable, "-c", other_claude, *shell("other"))
+start("/bin/sh", "-c", "echo $$ > detached; exec sleep 600")
 def stop(*_):
     os.killpg(tool, signal.SIGKILL)
     os._exit(0)
@@ -873,8 +874,8 @@ while True: signal.pause()
             while !String::from_utf8_lossy(&std::fs::read(&log).unwrap()).contains("inbound") {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
-            let [cli, tool, detached] =
-                ["claude", "tool", "detached"].map(|name| super::pid_file(&root, name));
+            let [cli, tool, other, detached] =
+                ["claude", "tool", "other", "detached"].map(|name| super::pid_file(&root, name));
             if claude == "killed" {
                 assert_eq!(unsafe { libc::kill(cli as i32, libc::SIGKILL) }, 0);
                 let parent = || crate::services::process::tree::parents().unwrap()[&tool];
@@ -887,8 +888,8 @@ while True: signal.pause()
             let closed = crate::services::agy_acp::close_relay(&record).await;
             let ended =
                 super::eventually(std::time::Duration::from_secs(1), || !super::alive(tool));
-            let spared = super::alive(detached);
-            for pid in [tool, detached] {
+            let spared = super::alive(other) && super::alive(detached);
+            for pid in [tool, other, detached] {
                 unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
             }
             assert_eq!(

@@ -462,7 +462,7 @@ pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) 
         return relay.fail_before_spawn(io::Error::other(error)).await;
     }
     #[cfg(unix)]
-    command.env(tree::RUN_ENV, relay.header.execution_nonce.to_string());
+    tree::mark_tools(&mut command, relay.header.destination);
     command
         .args(&spec.args)
         .current_dir(&spec.cwd)

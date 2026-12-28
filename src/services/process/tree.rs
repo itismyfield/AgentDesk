@@ -4,10 +4,9 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use super::identity::{ProcessIdentity, ProcessIdentityProbe};
 use super::reaping::output_within;
 
-pub(crate) const RUN_ENV: &str = "AGENTDESK_ACP_RUN";
+const TOOL_DIR: &str = "agentdesk-";
 
 fn unreadable() -> io::Error {
     io::Error::other("process list is unreadable")
@@ -27,7 +26,7 @@ fn listed(args: &[&str]) -> io::Result<String> {
     if !output.status.success() || output.stdout.len() > 4 * 1024 * 1024 {
         return Err(unreadable());
     }
-    String::from_utf8(output.stdout).map_err(|_| unreadable())
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 pub(crate) fn parents() -> io::Result<HashMap<u32, u32>> {
@@ -46,27 +45,34 @@ pub(crate) fn parents() -> io::Result<HashMap<u32, u32>> {
     Ok(parents)
 }
 
-pub(crate) fn end_orphaned_tool_shells(run: uuid::Uuid) -> io::Result<()> {
+pub(crate) fn mark_tools(command: &mut Command, channel: u64) {
+    let default = std::env::var_os("TMPDIR").filter(|_| cfg!(target_os = "linux"));
+    let chosen = std::env::var_os("CLAUDE_CODE_TMPDIR").or(default);
+    let tmp = std::path::Path::new("/tmp").join(chosen.unwrap_or_default());
+    let marked = tmp.join(format!("{TOOL_DIR}{channel}"));
+    let _ = std::os::unix::fs::symlink(".", &marked);
+    command.env("CLAUDE_CODE_TMPDIR", marked);
+}
+
+pub(crate) fn end_orphaned_tools(channel: u64) -> io::Result<()> {
     let parents = parents()?;
-    let with_env = ["eww", "-Eww"][usize::from(cfg!(target_os = "macos"))];
+    let parent = |pid: &u32| parents.get(pid).copied().filter(|parent| *parent != 0);
+    let reapers: Vec<_> = std::iter::successors(Some(std::process::id()), parent).collect();
+    let marked = format!("/{TOOL_DIR}{channel}/claude-");
+    let orphan = |line: &str| {
+        let pid = line.split_whitespace().next()?.parse::<u32>().ok()?;
+        let tool = line.contains("pwd -P >| ") && line.contains(&marked);
+        let leads = tool && unsafe { libc::getsid(pid as i32) } == pid as i32;
+        (leads && reapers.contains(&parent(&pid)?)).then_some(pid as i32)
+    };
     let processes = listed(&["-ewwo", "pid=,args="])?;
-    let pid = |line: &str| line.split_whitespace().next()?.parse::<u32>().ok();
-    let tool = |line: &&str| line.contains("/shell-snapshots/snapshot-");
-    for shell in processes.lines().filter(tool).filter_map(pid) {
-        let identity = ProcessIdentity::capture(shell);
-        let (group, session) = (shell as i32, shell as i32);
-        let in_session = |pid: &&u32| unsafe { libc::getsid(**pid as i32) } == session;
-        let members = parents.keys().filter(in_session).map(u32::to_string);
-        let members = members.collect::<Vec<_>>().join(",");
-        let env = listed(&[with_env, "-o", "args=", "-p", &members]).unwrap_or_default();
-        let has = |entry: String| env.split_whitespace().any(|word| word == entry);
-        let orphaned = |cli| env.contains(" CLAUDE_PID=") && !has(format!("CLAUDE_PID={cli}"));
-        let ours = has(format!("{RUN_ENV}={run}")) && parents.get(&shell).is_some_and(orphaned);
-        if ours && identity.probe(shell) == ProcessIdentityProbe::Same {
-            OwnedGroup { group, session }.end()?;
-        }
-    }
-    Ok(())
+    let Some(group) = processes.lines().find_map(orphan) else {
+        return Ok(());
+    };
+    let session = group;
+    let ended = OwnedGroup { group, session }.end()?;
+    ended.then_some(()).ok_or(io::ErrorKind::ResourceBusy)?;
+    end_orphaned_tools(channel)
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]

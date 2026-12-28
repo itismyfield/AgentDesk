@@ -672,24 +672,16 @@ async fn reap(
         _ = terminate.recv() => (false, false),
         closed = stdout_eof => (false, closed.is_ok()),
     };
-    let (grace, run) = shared
+    let grace = shared
         .with(move |s| {
             if drain {
                 s.stdout_closed = true;
             } else {
                 s.progress.send_modify(|p| p.retiring = true);
             }
-            let dialect = s.idle.dialect();
-            let claude = dialect == super::dialect::Dialect::Claude;
-            let run = claude.then_some(s.header.execution_nonce);
-            Ok((dialect.exit_grace(), run))
+            Ok(s.idle.dialect().exit_grace())
         })
         .await?;
-    let end_orphaned_tools = async || {
-        let end = move || run.map(crate::services::process::tree::end_orphaned_tool_shells);
-        let _ = tokio::task::spawn_blocking(end).await;
-    };
-    end_orphaned_tools().await;
     let deadline = Instant::now() + grace;
     let signalled = !ended && !group.exited()? && group.signal_group(false)?;
     if !ended {
@@ -711,10 +703,7 @@ async fn reap(
     };
     if remaining {
         sleep_until(deadline).await;
-        if group.signal_orphans(true)? {
-            vanished(|| group.has_orphans()).await?;
-            end_orphaned_tools().await;
-        }
+        group.signal_orphans(true)?;
     }
     Ok((status, vanished(|| group.has_orphans()).await?))
 }
@@ -743,6 +732,15 @@ async fn record_exit(shared: &Shared, (status, gone): (ExitStatus, bool)) -> io:
         .await?;
     if !gone {
         return Err(invalid("relay process group outlived its kill"));
+    }
+    #[cfg(unix)]
+    {
+        use super::dialect::Dialect::Claude;
+        use crate::services::process::tree::end_orphaned_tools;
+        let claude = |s: &mut State| Ok((s.idle.dialect() == Claude, s.header.destination));
+        if let (true, channel) = shared.with(claude).await? {
+            tokio::task::spawn_blocking(move || end_orphaned_tools(channel)).await??;
+        }
     }
     shared.append(Record::Seal).await.map(drop)
 }
