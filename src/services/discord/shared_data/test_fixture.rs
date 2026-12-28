@@ -1,5 +1,6 @@
 use std::sync::{Arc, atomic::AtomicUsize};
 
+use super::super::outbound::ports;
 use super::super::shared_state::{RouterPorts, RuntimePorts};
 use super::{SharedData, make_shared_data_for_tests_with_ports};
 
@@ -27,6 +28,11 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
 };
 
 pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
+    outbound: ports::outbound,
+    typing: ports::typing,
+    open_thread: ports::open_thread,
+    close_thread: ports::close_thread,
+    user_name: ports::user_name,
     catch_up_retry_sweep: |_, _, _, _| unexpected_port("catch_up_retry_sweep"),
     #[cfg(unix)]
     consent_endpoint: super::super::recovery_engine::consent_endpoint::endpoint,

@@ -305,14 +305,13 @@ impl HttpOutbound {
 }
 
 impl OutboundDelivery for HttpOutbound {
-    fn deliver(&self, intent: OutboundIntent) -> impl Future<Output = DeliveryResult> + Send {
-        async move {
-            match PORT.get() {
-                Some(port) => (port.deliver)(self.clone(), intent).await,
-                None => DeliveryResult::PermanentFailure {
-                    reason: "discord http outbound not installed".to_string(),
-                },
-            }
+    fn deliver(&self, intent: OutboundIntent) -> BoxFuture<'_, DeliveryResult> {
+        match PORT.get() {
+            Some(port) => (port.deliver)(self.clone(), intent),
+            None => Box::pin(std::future::ready(DeliveryResult::PermanentFailure {
+                reason: "discord http outbound not installed".to_string(),
+                unsent: true,
+            })),
         }
     }
 }

@@ -1,4 +1,5 @@
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
+use crate::services::discord::outbound::raw_output::RequestError;
 use adk_runtime::services::channel_roles::config_projection::channel_link_previews_enabled;
 pub use adk_runtime::services::discord_http::NO_LINK_PREVIEWS;
 use adk_runtime::services::discord_http::{
@@ -55,7 +56,7 @@ pub fn classify_discord_post_error(error: serenity::Error) -> DispatchMessagePos
             detail,
         );
     }
-    DispatchMessagePostError::new(kind, detail)
+    DispatchMessagePostError::new(kind, detail).with_unsent(error.certainly_unsent())
 }
 
 pub fn is_unknown_message(error: &serenity::Error) -> bool {

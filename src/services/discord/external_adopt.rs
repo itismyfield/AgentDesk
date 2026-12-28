@@ -2,10 +2,7 @@ use adk_runtime::services::discord_http::admitted;
 use std::sync::Arc;
 use std::time::Duration;
 
-use poise::serenity_prelude::{
-    AutoArchiveDuration, Channel, ChannelId, ChannelType, CreateThread, EditThread, GuildChannel,
-    Http,
-};
+use poise::serenity_prelude::{Channel, ChannelId, ChannelType, GuildChannel, Http};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -126,7 +123,7 @@ pub(super) struct Place {
     pub(super) shared: Arc<SharedData>,
     pub(super) http: Arc<Http>,
     pub(super) parent: GuildChannel,
-    pub(super) thread: GuildChannel,
+    pub(super) thread: ChannelId,
 }
 
 async fn guild_channel(http: &Arc<Http>, channel: ChannelId) -> Result<GuildChannel, Refusal> {
@@ -163,10 +160,8 @@ async fn place(
         return Err(Refusal::new(409, "parent_unsupported", parent.id));
     }
     let name = format!("{} {}", provider.as_str(), directory.to_string_lossy());
-    let builder = CreateThread::new(name.chars().take(100).collect::<String>())
-        .kind(ChannelType::PublicThread)
-        .auto_archive_duration(AutoArchiveDuration::OneWeek);
-    let thread = admitted(parent.id.create_thread(&http, builder))
+    let name = name.chars().take(100).collect();
+    let thread = (shared.runtime_ports.open_thread)(&shared, parent.id, name)
         .await
         .map_err(|error| Refusal::new(502, "thread_create_failed", error))?;
     Ok(Place {
@@ -179,7 +174,7 @@ async fn place(
 
 impl Place {
     async fn unused_here(&self) -> bool {
-        let thread = self.thread.id;
+        let thread = self.thread;
         let id = thread.get();
         super::settings::direct_role_binding(thread, None).is_none()
             && crate::config::runtime_root().is_some_and(|root| store::no_channel_store(&root, id))
@@ -198,7 +193,7 @@ impl Place {
 
     pub(super) async fn usable(&self) -> Result<(), AdoptRefusal> {
         let deadline = tokio::time::Instant::now() + LOCK_WAIT;
-        let read = guild_channel(&self.http, self.thread.id);
+        let read = guild_channel(&self.http, self.thread);
         let thread = match tokio::time::timeout_at(deadline, read).await {
             Ok(Ok(thread)) => thread,
             _ => return Err(AdoptRefusal::ThreadUnreadable),
@@ -224,9 +219,9 @@ impl Place {
     }
 
     async fn discard(self) {
-        let archived = EditThread::new().archived(true).locked(true);
-        if let Err(error) = admitted(self.thread.id.edit_thread(&self.http, archived)).await {
-            tracing::warn!(thread = %self.thread.id, %error, "unused adoption thread not archived");
+        let close = self.shared.runtime_ports.close_thread;
+        if let Err(error) = close(&self.shared, self.thread).await {
+            tracing::warn!(thread = %self.thread, %error, "unused adoption thread not archived");
         }
     }
 }
@@ -238,7 +233,7 @@ pub(super) fn destination(
     place: &Place,
     provider: &ProviderKind,
 ) -> Result<(String, HostedOwner), Refusal> {
-    let thread = place.thread.id;
+    let thread = place.thread;
     let basis = super::session_runtime::synthetic_thread_channel_name(&place.parent.name, thread);
     let session_key = build_namespaced_session_key(
         &place.shared.token_hash,

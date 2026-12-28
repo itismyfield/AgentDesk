@@ -86,6 +86,7 @@ pub async fn post_raw_message_once(
             DispatchMessagePostErrorKind::Other,
             format!("failed to post dispatch message to {channel_id}: {error}"),
         )
+        .with_unsent(error.is_connect() || error.is_builder())
     })?;
     decode_message_response(
         response,
@@ -121,6 +122,7 @@ pub async fn edit_raw_message_once(
             DispatchMessagePostErrorKind::Other,
             format!("failed to edit dispatch message {message_id}: {error}"),
         )
+        .with_unsent(error.is_connect() || error.is_builder())
     })?;
 
     decode_message_response(

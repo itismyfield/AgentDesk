@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::message_outbox::OutboxAttachment;
 
-pub(super) async fn deliver<C: ManualOutboundClient>(
+pub(super) async fn deliver<C: DiscordOutboundClient>(
     client: &C,
     notification: ManualNotification<'_>,
     attachment: OutboxAttachment<'_>,

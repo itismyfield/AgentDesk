@@ -12,8 +12,9 @@ use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::domain::ids::{ChannelId, MessageId, UserId};
+use crate::domain::outbound::OutboundDelivery;
 use poise::serenity_prelude as serenity;
-use poise::serenity_prelude::{ChannelId, MessageId};
 
 use crate::domain::provider::ProviderKind;
 
@@ -47,7 +48,15 @@ impl IdleClear<'_> {
     }
 }
 
+type SharedPort<A, T> = for<'a> fn(&'a SharedData, A) -> PortFuture<'a, T>;
+
 pub struct RuntimePorts {
+    pub outbound: fn(&Arc<SharedData>) -> Option<Arc<dyn OutboundDelivery>>,
+    pub typing: SharedPort<ChannelId, Result<(), String>>,
+    pub open_thread:
+        for<'a> fn(&'a SharedData, ChannelId, String) -> PortFuture<'a, Result<ChannelId, String>>,
+    pub close_thread: SharedPort<ChannelId, Result<(), String>>,
+    pub user_name: SharedPort<UserId, Option<String>>,
     pub catch_up_retry_sweep: CatchUpRetrySweep,
     #[cfg(unix)]
     pub consent_endpoint: fn(u64) -> Option<crate::services::hosted_launch::HostedLaunchEndpoint>,

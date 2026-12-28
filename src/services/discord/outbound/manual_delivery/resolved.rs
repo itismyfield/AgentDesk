@@ -25,7 +25,7 @@ pub(in crate::services::discord::outbound) struct ResolvedManualMessage<'a> {
 
 #[cfg(test)]
 pub(in crate::services::discord::outbound) async fn send_resolved_manual_message<
-    C: ManualOutboundClient,
+    C: DiscordOutboundClient,
 >(
     client: &C,
     dedup: &OutboundDeduper,
@@ -34,7 +34,7 @@ pub(in crate::services::discord::outbound) async fn send_resolved_manual_message
     send_resolved_with_origin(client, dedup, request, None).await
 }
 
-async fn send_resolved_with_origin<C: ManualOutboundClient>(
+async fn send_resolved_with_origin<C: DiscordOutboundClient>(
     client: &C,
     dedup: &OutboundDeduper,
     request: ResolvedManualMessage<'_>,
@@ -178,7 +178,7 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
 
 pub(in crate::services::discord::outbound) async fn send_authorized_manual_message<
     'a,
-    C: ManualOutboundClient,
+    C: DiscordOutboundClient,
 >(
     client: &C,
     dedup: &OutboundDeduper,
@@ -243,8 +243,7 @@ mod origin_tests {
             self.done.store(true, Ordering::SeqCst);
             Ok("99".into())
         }
-    }
-    impl ManualOutboundClient for Client {
+
         async fn post_text_attachment(
             &self,
             _: &str,

@@ -12,6 +12,7 @@ use crate::services::channel_roles::{RegisteredChannelBinding, channels_owned_by
 use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
 
 #[cfg(test)]
+use super::outbound::ports;
 use super::shared_state::catch_up_retry::take_catch_up_retry_checkpoint_after_queue_drain;
 use super::shared_state::catch_up_retry::{
     CATCH_UP_RETRY_DEFERRED_REARM_LIMIT, CATCH_UP_RETRY_FETCH_FAILURE_LIMIT, CatchUpRetryState,
@@ -443,6 +444,11 @@ async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
 }
 
 pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
+    outbound: ports::outbound,
+    typing: ports::typing,
+    open_thread: ports::open_thread,
+    close_thread: ports::close_thread,
+    user_name: ports::user_name,
     catch_up_retry_sweep: |http, shared, provider, retry_checkpoints| {
         Box::pin(async move {
             let api = SerenityCatchUpDiscordApi { http };

@@ -13,6 +13,7 @@ pub mod o_writer_io;
 #[cfg(test)]
 mod outbound_delivery_port_tests;
 pub(crate) mod policy;
+pub mod ports;
 pub mod raw_output;
 pub mod reaction_control;
 pub mod restart_report_types;
@@ -25,13 +26,12 @@ pub use serenity_reference::recovery_notice;
 mod transport;
 
 pub use crate::domain::outbound::policy::DISCORD_MESSAGE_HARD_LIMIT_CHARS as DISCORD_HARD_LIMIT_CHARS;
-pub use crate::domain::outbound::port::DiscordOutboundClient;
 pub use crate::domain::outbound::result::DeliveryResult;
 pub use message::DiscordOutboundMessage;
 pub use policy::DiscordOutboundPolicy;
 pub use transport::{
-    HttpOutboundClient, OutboundDedupClaim, OutboundDedupReservation, OutboundDeduper,
-    outbound_fingerprint,
+    DiscordOutboundClient, HttpOutboundClient, OutboundDedupClaim, OutboundDedupReservation,
+    OutboundDeduper, outbound_fingerprint,
 };
 pub(super) use transport::{SerenityOutboundClient, outbound_full_fingerprint, parse_message_id};
 

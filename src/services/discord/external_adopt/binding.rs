@@ -81,7 +81,7 @@ pub(super) async fn bind(
         ));
     };
     let place = place(health, &provider, ChannelId::new(parent), cwd).await?;
-    let thread = place.thread.id.get();
+    let thread = place.thread.get();
     let (key, owner) = destination(&place, &provider)?;
     let mut tx = pool.begin().await.map_err(unavailable)?;
     let registered = external::register(
