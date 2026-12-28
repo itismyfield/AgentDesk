@@ -886,6 +886,46 @@ async fn agent_ids_after_sync(pool: &PgPool) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn agent_sync_and_worker_listing_do_not_require_retired_tables_pg() {
+    let test_db = TestDatabase::create().await;
+    let config = postgres_test_config(&test_db);
+    let pool = connect_test_pool_and_migrate_config(&config, "retired table readers fixture")
+        .await
+        .expect("connect and migrate postgres")
+        .expect("postgres pool");
+    let database: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&pool)
+        .await
+        .expect("verify fixture database");
+    assert_eq!(database, test_db.database_name);
+    sqlx::raw_sql("DROP TABLE pipeline_stages, dispatch_outbox")
+        .execute(&pool)
+        .await
+        .expect("remove retired tables from fixture");
+    insert_stale_agent_for_sync(&pool, "gone-agent").await;
+    sqlx::query("INSERT INTO worker_nodes(instance_id,last_heartbeat_at) VALUES ('fixture-node',NOW())")
+        .execute(&pool)
+        .await
+        .expect("register fixture node");
+
+    let sync = sync_agents_from_config_pg(&pool, &config.agents).await;
+    let nodes = crate::services::cluster::node_registry::list_worker_nodes(&pool, 60).await;
+    let ids = agent_ids_after_sync(&pool).await;
+    close_test_pool(pool, "retired table readers fixture")
+        .await
+        .expect("close postgres pool");
+    test_db.drop().await;
+
+    assert!(sync.is_ok() && nodes.is_ok(), "sync={sync:?}, nodes={nodes:?}");
+    assert_eq!(sync.unwrap(), config.agents.len());
+    assert_eq!(ids, ["pg-agent"]);
+    let nodes = nodes.unwrap();
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0]["instance_id"], "fixture-node");
+    assert_eq!(nodes[0]["status"], "online");
+}
+
+#[tokio::test]
 async fn a_failed_agent_sync_leaves_no_partial_roster() {
     let test_db = TestDatabase::create().await;
     let config = postgres_test_config(&test_db);
