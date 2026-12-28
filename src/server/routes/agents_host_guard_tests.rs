@@ -318,7 +318,6 @@ async fn concurrent_channel_and_thread_turns_both_listed_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn diagnosis_finds_an_agy_channel_bound_only_by_provider_channels_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (pg_db, pool) = postgres().await;
     sqlx::query(
         "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc, provider_channels)
