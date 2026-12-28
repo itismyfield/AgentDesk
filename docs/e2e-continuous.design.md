@@ -311,9 +311,9 @@ ready primary/primary offline의 두 통제군으로 실패가 단순 auth/준�
 같게 이식한 harness commit을 별도 기록하고 제품 수정 바이트가 들어가지 않았음을 diff로 증명한다.
 원인 제거 뮤턴트는 각 단언에 RED, 복원 바이트 SHA256 동일과 복원 후 GREEN을 요구한다.
 
-#8123 기능 지도와 실행 명세를 연결할 표는 다음과 같다. operation 이름은 아직 등록되지 않은 계약이다.
+아래 시나리오의 operation 이름은 아직 등록되지 않은 계약이다.
 
-| 기능 claim | scenario / 필수 operation | 원증상 qualifier | 현재 live 증거 |
+| 사용자 동작 | scenario / 필수 operation | 원증상 qualifier | 현재 live 증거 |
 | --- | --- | --- | --- |
 | busy 입력 결과 표시 | R-marker / reaction_history, host_identity | #8113, human/managed/Claude/Herdr/channel/busy | gap; 기존 fixture RED는 별도 |
 | busy 입력 즉시 합류 | R-inject / inject_before_turn_end, injection_latency, exactly_once, pre_submit_busy_witness | #8114, human 또는 controlled_ingress(별도)/native-busy/Claude/Herdr/channel; B 직전 managed claim/inflight·durable external holder 없음 | gap; witness 없으면 UNEVALUABLE |
@@ -372,7 +372,6 @@ summary와 별도로 단일 supervisor의 `status.json`에 heartbeat·enabled·r
 
 occurrence key는 scenario×provider×host×surface×idle/busy에 ingress provenance(human_gateway/controlled_ingress/bot)·managed/native·
 preferred-node 조건·O/Legacy qualifier와 assertion operation/occurrence를 더한다.
-#8123 기능 지도에는 같은 key로 join한다. 선언 coverage와 실제 실행 최근성은 별도 열이다.
 같은 cell의 다른 host나 bot/controlled_ingress 실행을 human Gateway/Herdr 칸에 합산하지 않는다.
 
 PASS는 expected=executed live occurrence set, 실행 수>0, 필수 assertion 전부 complete/pass,
@@ -541,7 +540,7 @@ SDK vendoring이나 외부 소비자 코드를 숨기지 않는다. giant driver
 `docs/test-infra.design.md:482`의 Codex Herdr 생성·후속·회수·취소 실물 각1회다.
 같은 조건의 기존 증거를 검증해 재사용하거나 I3b 이후 시험 인스턴스에서 확보한 뒤 **그 Codex Herdr 칸만** 연다.
 없으면 BLOCKED_CAPABILITY이며 다른 Claude 조각까지 가짜 PASS 또는 전면 대기로 바꾸지 않는다.
-#8123는 metadata key/기능 지도 join을 먼저 착지할 수 있으나 신규 operation을 실행 증거 없이 covered로 표시하지 않는다.
+새 operation은 실행 증거가 있어야 검증된 것으로 표시한다.
 
 각 구현 조각은 대상 시험·RED/GREEN·뮤턴트 복원·자기 파일 clippy 경고0·필수 CI 선택을 확인하고,
 리뷰 전에 source-scan readers와 정적 prepush를 수행한다. 이번 문서는 설계 단계이므로 cargo/실물 시험을
