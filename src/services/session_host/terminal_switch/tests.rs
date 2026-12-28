@@ -535,6 +535,7 @@ async fn same_host_mode_switch_carries_the_conversation() {
         assert_eq!(carried, Some(&conversation), "{provider:?}");
         let done = "공식 통신 방식으로 바꿨어요.";
         assert_eq!(outcome.response().await.as_deref(), Some(done));
+        restore_mode(&rig.pool, channel).await.unwrap();
         assert_eq!(mode(&provider, channel), Ok(Mode::Stream), "{provider:?}");
 
         let moving = changing(&rig, Mode::Tui, resume, unopened()).await;
