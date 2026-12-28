@@ -118,7 +118,6 @@ impl From<CodexTurnError> for StreamMessage {
         Self::Error {
             message: error.message,
             stderr: error.code,
-            exit_code: None,
         }
     }
 }
@@ -188,17 +187,11 @@ pub enum StreamMessage {
     Error {
         message: String,
         stderr: String,
-        #[allow(dead_code)]
-        exit_code: Option<i32>,
     },
     StatusUpdate {
         model: Option<String>,
         cost_usd: Option<f64>,
         total_cost_usd: Option<f64>,
-        #[allow(dead_code)]
-        duration_ms: Option<u64>,
-        #[allow(dead_code)]
-        num_turns: Option<u32>,
         input_tokens: Option<u64>,
         cache_create_tokens: Option<u64>,
         cache_read_tokens: Option<u64>,
