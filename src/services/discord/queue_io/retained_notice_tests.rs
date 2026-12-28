@@ -89,12 +89,8 @@ async fn a_batch_over_a_submitted_source_asks_only_for_its_new_part_pg() {
     })).await;
     let shared = crate::services::discord::make_shared_data_for_tests();
     let _rest = crate::services::discord::shared_state::test_rest::install(mock.http.clone());
-    assert_eq!(
-        drain(&pool, &handle, "claude", CHANNEL, Some(&shared))
-            .await
-            .unwrap(),
-        1
-    );
+    let drain_notices = || drain(&pool, &handle, "claude", CHANNEL, Some(&shared));
+    assert_eq!(drain_notices().await.unwrap(), 1);
     let posted = posts(&pool, CHANNEL).await;
     assert_eq!(posted.len(), 1, "{posted:?}");
     assert!(posted[0].contains(OPAQUE), "{posted:?}");
@@ -111,16 +107,10 @@ async fn a_batch_over_a_submitted_source_asks_only_for_its_new_part_pg() {
     let mut known = retained[0].clone();
     known["disposition"] = json!("known_not_sent");
     let until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-    super::enqueue(
-        &pool,
-        "claude",
-        CHANNEL + 1,
-        "opaque",
-        &known,
-        Some((&shared, until)),
-    )
-    .await
-    .unwrap();
+    let lookup = Some((shared.as_ref(), until));
+    super::enqueue(&pool, "claude", CHANNEL + 1, "opaque", &known, lookup)
+        .await
+        .unwrap();
     let posted = posts(&pool, CHANNEL + 1).await;
     assert_eq!(posted.len(), 1, "{posted:?}");
     assert!(posted[0].contains(RESEND), "{posted:?}");
@@ -139,12 +129,7 @@ async fn a_batch_over_a_submitted_source_asks_only_for_its_new_part_pg() {
         })
         .await
         .unwrap();
-    assert_eq!(
-        drain(&pool, &handle, "claude", CHANNEL, Some(&shared))
-            .await
-            .unwrap(),
-        1
-    );
+    assert_eq!(drain_notices().await.unwrap(), 1);
     let posted = posts(&pool, CHANNEL).await;
     assert!(posted[1].contains("원문은 보관하지 않으며") && posted[1].contains("원문: 둘째 요청"));
     assert!(!posted[1].contains("confidential") && !posted[1].contains("숨긴 글"));
@@ -152,4 +137,28 @@ async fn a_batch_over_a_submitted_source_asks_only_for_its_new_part_pg() {
         "https://discord.com/channels/42/{CHANNEL}/{}",
         id + 1
     )));
+}
+
+#[tokio::test]
+async fn retained_notice_is_shared_across_nodes_but_a_resend_is_new_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let send = async |node: &str, id: u64, generation: u64, nonce: &str| {
+        let entry = json!({"input": {
+            "identity":{"primary":id,"queued_generation":generation,
+                "sources":[{"message_id":id,"queued_generation":generation}]},
+            "original":{"message_id":id,"text":"same request"},"attempt":{"nonce":nonce}},
+            "notice":{"kind":"retained_retry_required","enqueued":false},"disposition":"known_not_sent"});
+        super::enqueue(&pool, "claude", CHANNEL, node, &entry, None)
+            .await
+            .unwrap()
+    };
+    let first = send("node-a", BASE, 1, "a1").await;
+    assert_eq!(first, send("node-b", BASE, 2, "b1").await);
+    assert_eq!(posts(&pool, CHANNEL).await.len(), 1);
+    assert_ne!(first, send("node-b", BASE + 1, 2, "b2").await);
+    assert_eq!(posts(&pool, CHANNEL).await.len(), 2);
+    let local = crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+    let other = send("node-a", local, 1, "a1").await;
+    assert_ne!(other, send("node-b", local, 1, "a1").await);
 }

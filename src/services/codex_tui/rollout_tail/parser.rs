@@ -514,8 +514,6 @@ pub(super) fn token_count_status(payload: &Value) -> Option<StreamMessage> {
         model: None,
         cost_usd: None,
         total_cost_usd: None,
-        duration_ms: None,
-        num_turns: None,
         input_tokens,
         cache_create_tokens: None,
         cache_read_tokens,

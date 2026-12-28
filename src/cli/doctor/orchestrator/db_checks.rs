@@ -17,10 +17,7 @@ pub(super) fn check_postgres_connection(cfg: &config::Config) -> Check {
         return disabled;
     }
 
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
+    let runtime = match super::runtime_checks::build_check_runtime() {
         Ok(runtime) => runtime,
         Err(error) => {
             return tmpl

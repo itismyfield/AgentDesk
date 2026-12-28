@@ -164,8 +164,11 @@ pub async fn waiting(pool: &PgPool, channel: u64, provider: &ProviderKind) -> bo
     match state {
         Ok(None | Some((false, false))) => false,
         Ok(Some((false, true))) => {
-            thread_host::registration(channel).is_none()
-                || !external_probe::available(channel, provider.as_str()).await
+            let name = provider.as_str();
+            let remote = cutover::intake_route::remote_writer(name, channel)
+                .zip(cutover::intake_route::routed_home(name, channel))
+                .is_some_and(|(writer, (_, home))| writer.owner == home);
+            !remote && !external_probe::available(channel, name).await
         }
         _ => true,
     }

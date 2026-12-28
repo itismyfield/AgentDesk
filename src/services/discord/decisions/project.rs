@@ -14,7 +14,7 @@ use crate::domain::decision_options::AskOption;
 use crate::domain::pipeline::{Artifact, Draft, Run, digest};
 use crate::services::discord::internal_api;
 use crate::services::project_engine::{
-    DecisionClose,
+    DecisionClose, DecisionConclusion,
     agent::parent_of,
     decision::{asker, review_options},
     rules::prepare,
@@ -268,18 +268,35 @@ async fn ask_for_run(
     Ok((request, created.then_some((request, ask))))
 }
 
-pub(crate) fn conclude(mut tx: PgTransaction<'static>, id: Uuid, stale: bool) -> DecisionClose {
+pub(crate) fn conclude(
+    mut tx: PgTransaction<'static>,
+    id: Uuid,
+    conclusion: DecisionConclusion,
+) -> DecisionClose {
     Box::pin(async move {
-        use crate::db::decisions::discussion::end_if_decided;
-        if end_if_decided(&mut tx, id).await?.is_some() {
-            return Ok(());
-        }
-        let why = if stale {
-            "그사이 단계 정의가 바뀌어 이전 설명 수정안은 더 묻지 않습니다."
-        } else {
-            "지난 실행과 설명 수정안을 비교하지 못해 현재 판을 유지합니다."
+        use crate::db::decisions::discussion;
+        let closed = match conclusion {
+            DecisionConclusion::Unanswered(why) => {
+                if discussion::end_if_decided(&mut tx, id).await?.is_some() {
+                    return Ok(());
+                }
+                followup::close_locked(tx, id, why, true).await
+            }
+            DecisionConclusion::Result(body) => {
+                let published = sqlx::query(
+                    "SELECT 1 FROM decision_requests r JOIN decision_publications p USING(request_id)
+                     WHERE r.request_id=$1 AND r.record_only AND r.closed_at IS NULL
+                       AND r.forum_deleted_at IS NULL AND p.state='disabled' FOR UPDATE OF r",
+                )
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+                if published.is_none() || !discussion::result_ready(&mut tx, id).await? {
+                    return Ok(tx.commit().await?);
+                }
+                followup::result_locked(tx, id, body).await
+            }
         };
-        let closed = followup::close_locked(tx, id, why, true).await;
         closed.map(drop).map_err(|e| anyhow::anyhow!("{e:?}"))
     })
 }

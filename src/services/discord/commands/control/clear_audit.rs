@@ -4,8 +4,8 @@ use crate::domain::ids::ChannelId;
 use poise::serenity_prelude::Http;
 use sqlx::PgPool;
 
-use super::super::session_owner::check_clear_owner;
-use super::clear_report::ClearReport;
+use super::super::session_owner::remote_clear_owner;
+use super::clear_report::{ClearReport, RemoteClear};
 use crate::db::discord_audit::{self, Event};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
@@ -28,6 +28,7 @@ pub(in crate::services::discord) enum ClearCommand {
     Slash,
     Text,
     Http { reason: String },
+    Forwarded(&'static str),
 }
 
 impl ClearCommand {
@@ -39,18 +40,54 @@ impl ClearCommand {
         channel: ChannelId,
         actor: impl std::fmt::Display,
     ) -> anyhow::Result<ClearReport> {
+        use crate::services::session_forwarding::{
+            self as forward, ForwardCallerContext, ForwardResolution,
+        };
+        let discord = matches!(self, Self::Slash | Self::Text);
+        let forwarded = matches!(self, Self::Forwarded(_));
         let (command, reason) = match self {
             Self::Slash => ("/clear", None),
             Self::Text => ("!clear", None),
             Self::Http { reason } => ("POST /api/channels/{id}/clear", Some(reason)),
+            Self::Forwarded(command) => (command, None),
         };
-        check_clear_owner(shared, provider, channel)
-            .await
-            .map_err(|error| ClearOwnerRefused(error.to_string()))?;
         let Some(pool) = shared.pg_pool.as_ref() else {
+            anyhow::ensure!(!forwarded, "clear owner unavailable");
             return super::clear_channel_session_state(http, shared, provider, channel, command)
                 .await;
         };
+        if let Some(owner) = remote_clear_owner(shared, pool, provider, channel)
+            .await
+            .map_err(|error| ClearOwnerRefused(error.to_string()))?
+        {
+            let state = ForwardCallerContext::from_live_globals(Some(pool.clone()));
+            if discord
+                && let ForwardResolution::Forward(target) =
+                    forward::resolve_forward_target(&state, Some(&owner), pool).await
+            {
+                let path = format!("/api/channels/{channel}/clear");
+                let request =
+                    forward::trusted_request(&state, &target, reqwest::Method::POST, &path)
+                        .map_err(|_| anyhow::anyhow!("clear forwarding unavailable"))?;
+                let response = request.json(&serde_json::json!({
+                    "provider": provider.as_str(), "reason": command, "discord_actor": actor.to_string()
+                })).send().await?;
+                let success = response.status().is_success();
+                let remote: RemoteClear = response.json().await?;
+                anyhow::ensure!(
+                    !remote.refused && remote.cleared == success,
+                    "remote clear refused"
+                );
+                return Ok(ClearReport {
+                    remote: Some(remote),
+                    ..Default::default()
+                });
+            }
+            return Err(ClearOwnerRefused(format!(
+                "노드 `{owner}`에 초기화 요청을 전달하지 못했어요."
+            ))
+            .into());
+        }
         let mut audit = ClearAudit::new(pool, channel, actor, command);
         audit.reason = reason;
         let report = super::clear_channel_session_state_with_audit(

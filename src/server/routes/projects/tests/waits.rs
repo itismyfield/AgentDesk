@@ -103,6 +103,10 @@ async fn an_item_over_its_limit_asks_once_and_the_answer_is_followed_pg() {
     assert_eq!(world.runs(&failed).await, before);
     assert!(world.runs(&dependent).await.is_empty());
     world.called("write-stop", 1).await;
+    for (question, effect) in asked.iter().zip(["채택", "다시", "중단"]) {
+        let id = world.request(question).await.request_id;
+        world.assert_result(id, effect).await;
+    }
     let back = json!({"action": "reopen", "reason": "다시 본다"});
     world
         .site
