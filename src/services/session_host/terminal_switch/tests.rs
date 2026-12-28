@@ -613,6 +613,8 @@ async fn new_execution_reads_mode_committed_by_previous_owner() {
     let rig = Rig::start(HostKind::HerdrCore, ProviderKind::Claude, 7_583_459).await;
     let channel = rig.channel;
     assert_eq!(mode(&rig.provider, channel), Ok(Mode::Tui));
+    let agy = mode(&ProviderKind::Antigravity, channel);
+    assert_eq!(agy, Ok(Mode::Stream));
     let committed = change_surface(&rig.pool, channel, |surface| {
         surface.mode = Some(Mode::Stream);
         surface.applied = Mode::Stream;

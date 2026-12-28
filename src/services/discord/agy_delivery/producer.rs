@@ -520,10 +520,9 @@ pub async fn prepare_recorded(
         true => None,
         false => Some(chosen(pool, channel, None, None).await?),
     };
-    let models = choice
-        .is_some()
-        .then(|| last_model_options(root, None))
-        .flatten();
+    let models = choice.as_ref().and_then(|_| {
+        last_model_options(root, Some(channel)).or_else(|| last_model_options(root, None))
+    });
     let (model, effort) = (request.model.as_deref(), request.effort.as_deref());
     let settings = models
         .map(|models| models.screen(model, effort))

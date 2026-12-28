@@ -134,6 +134,9 @@ impl ModelOptions {
     }
 
     pub fn screen(&self, model: Option<&str>, effort: Option<&str>) -> Settings {
+        if explicit(model).or(effort).is_none() {
+            return Settings::default();
+        }
         let family = match explicit(model) {
             Some(model) => self.resolve(model),
             None => current(&self.opened, MODEL_CONFIG),

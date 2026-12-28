@@ -163,7 +163,7 @@ impl Osc7501Record {
     }
 
     #[cfg(unix)]
-    pub(super) fn root(record: &serde_json::Value, turn: Option<u64>) -> Option<Self> {
+    pub(crate) fn root(record: &serde_json::Value, turn: Option<u64>) -> Option<Self> {
         if record["id"].as_str().is_some_and(|id| !id.is_empty()) {
             return None;
         }
