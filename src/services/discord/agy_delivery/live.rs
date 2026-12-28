@@ -389,6 +389,25 @@ impl<'a> LiveReplay<'a> {
         }
     }
 
+    pub(super) fn screen_notices(&self) -> Vec<(usize, usize, String)> {
+        use crate::services::agy_acp::relay::launch::Screen;
+        self.cards()
+            .iter()
+            .filter(|card| card.piece == SPEECH_PIECE)
+            .filter_map(|card| {
+                let text = card
+                    .pending
+                    .as_ref()
+                    .map_or(card.payload.as_str(), |write| &write.payload)
+                    .trim();
+                let notice = Screen::is_notice(text);
+                #[cfg(unix)]
+                let notice = notice || crate::services::discord::turn_presence::activity::choice_window::is_trust_window_text(text);
+                notice.then(|| (card.ordinal, card.body_offset, text.to_owned()))
+            })
+            .collect()
+    }
+
     fn posted_speech(&self) -> BTreeSet<usize> {
         let speech = self
             .cards()
@@ -663,7 +682,9 @@ impl<'a> LiveReplay<'a> {
             times.map(|(_, ended)| ended),
             quota,
         );
-        if outcome == Outcome::Failed {
+        if outcome == Outcome::Failed
+            && !(prompt.screen_pending.is_some() && matches!(terminal, RecordedTerminal::Refused))
+        {
             footer.push('\n');
             footer.push_str(&failure_notice(
                 &dialect.provider(),
@@ -685,6 +706,10 @@ impl<'a> LiveReplay<'a> {
             Terminal::Failed
         };
         let done = matches!(&terminal, Terminal::Done { .. });
+        let mut members = steering.joined;
+        if cancelled && let Some(pending) = &prompt.screen_pending {
+            members.extend(pending);
+        }
         self.save_seal(
             *last_seq,
             terminal,
@@ -693,7 +718,7 @@ impl<'a> LiveReplay<'a> {
             } else {
                 with_notice(footer, done)
             },
-            steering.joined.iter().copied().collect(),
+            members.into_iter().collect(),
             Some(&prompt.output),
         )
     }
@@ -1080,6 +1105,41 @@ pub(super) struct CardChanges {
 }
 
 impl CardChanges {
+    pub(super) fn verify_screen(
+        &mut self,
+        root: &Path,
+        channel: u64,
+        prompt: &RecordedPrompt,
+        saved: &[Card],
+    ) -> Result<(), String> {
+        if saved.is_empty() {
+            return Ok(());
+        }
+        let cards = visible_cards(
+            root,
+            channel,
+            &prompt.output,
+            prompt.terminal.as_ref(),
+            self,
+        );
+        for old in saved {
+            let payload = old
+                .pending
+                .as_ref()
+                .map_or(&old.payload, |pending| &pending.payload);
+            if !cards.iter().any(|new| {
+                let card = &new.activity;
+                old.ordinal == card.ordinal
+                    && old.piece == card.piece
+                    && old.body_offset == card.body_offset
+                    && (old.piece < SPEECH_PIECE || payload == &card.payload)
+            }) {
+                return Err("agy screen transcript differs from published activity".into());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn retain(&mut self, card: &mut VisibleCard) -> bool {
         let activity = &card.activity;
         let key = (activity.ordinal, activity.piece);

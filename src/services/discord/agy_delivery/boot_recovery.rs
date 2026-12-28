@@ -1,5 +1,7 @@
 use super::autonomous::{Relay, owns, watched};
 use super::producer::BootHost;
+pub use super::recovery::RecoveryScope;
+use super::recovery::{Recovery, ScreenRecovery, screen_record, screen_turn};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, HostedState, SourceRef,
 };
@@ -40,7 +42,7 @@ pub async fn bound_executions(
     let records = local_records(scope, HostedState::Bound, node.as_deref(), None).await?;
     Ok(records
         .iter()
-        .filter_map(|(record, _)| {
+        .filter_map(|(record, ..)| {
             Some((
                 record.owner.channel_id.parse().ok()?,
                 uuid::Uuid::parse_str(&record.execution_nonce).ok()?,
@@ -49,24 +51,41 @@ pub async fn bound_executions(
         .collect())
 }
 
+type LocalRecord = (
+    HostedExecution,
+    Value,
+    Option<(super::Unfinished, Option<String>)>,
+);
+
 async fn local_records(
     scope: &RecoveryScope<'_>,
     state: HostedState,
     node: Option<&str>,
     only: Option<u64>,
-) -> Result<Vec<(HostedExecution, Value)>, sqlx::Error> {
-    let rows = sqlx::query_as::<_, (String, Value)>(
-        "SELECT channel_id, hosted_execution FROM sessions WHERE provider=$1 AND identity_kind='discord_channel'
+) -> Result<Vec<LocalRecord>, sqlx::Error> {
+    type Row = (String, Value, Option<String>, Option<String>);
+    let screens = state == HostedState::Bound && *scope.provider == ProviderKind::Antigravity;
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT channel_id, hosted_execution, raw_provider_session_id, active_turn_nonce::text
+         FROM sessions WHERE provider=$1 AND identity_kind='discord_channel'
          AND discord_token_hash=$2 AND channel_id IS NOT NULL AND instance_id=$3 AND ($4::text IS NULL OR channel_id=$4)
-         AND hosted_execution->'state'=$5 AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL",
-    ).bind(scope.provider.as_str()).bind(scope.token_hash).bind(node).bind(only.map(|id| id.to_string())).bind(sqlx::types::Json(state)).fetch_all(scope.pool).await?;
+         AND hosted_execution->'state'=$5 AND (hosted_execution->'source_ref'->>'initial_source' IS NOT NULL OR $6)",
+    ).bind(scope.provider.as_str()).bind(scope.token_hash).bind(node).bind(only.map(|id| id.to_string())).bind(sqlx::types::Json(state)).bind(screens).fetch_all(scope.pool).await?;
     Ok(rows
         .into_iter()
-        .filter_map(|(channel, raw)| match HostedRecord::decode(Some(&raw)) {
-            HostedRecord::Known(r) if scope.owns(&r, channel.parse().ok()?, node) => {
-                Some((*r, raw))
+        .filter_map(|(channel, raw, selector, active)| {
+            let channel = channel.parse().ok()?;
+            let HostedRecord::Known(record) = HostedRecord::decode(Some(&raw)) else {
+                return None;
+            };
+            if !scope.owns(&record, channel, node) {
+                return None;
             }
-            _ => None,
+            let screen = match &record.source_ref.initial_source {
+                Some(_) => None,
+                None => Some((screen_turn(scope.root, &record, channel, active)?, selector)),
+            };
+            Some((*record, raw, screen))
         })
         .collect())
 }
@@ -122,24 +141,6 @@ fn fence(
     let gate = relay_gate(snapshot, provider.as_str(), channel)?;
     let epoch = gate.current().epoch()?;
     Some((gate, epoch))
-}
-
-pub struct RecoveryScope<'a> {
-    pub root: &'a Path,
-    pub pool: &'a sqlx::PgPool,
-    pub provider: &'a ProviderKind,
-    pub token_hash: &'a str,
-}
-
-impl RecoveryScope<'_> {
-    fn owns(&self, record: &HostedExecution, channel: u64, node: Option<&str>) -> bool {
-        let owner = &record.owner;
-        owner.provider == self.provider.as_str()
-            && owner.channel_id == channel.to_string()
-            && owner.discord_token_hash == self.token_hash
-            && Some(owner.owner_node.as_str()) == node
-            && Path::new(&owner.runtime_root) == self.root
-    }
 }
 
 pub struct RecoveryTurn {
@@ -236,12 +237,13 @@ where
         (&mailbox_active, &permit),
     )
     .await;
-    let records = checked(
+    let mut records = checked(
         local_records(&scope, HostedState::Bound, node.as_deref(), only).await,
         only,
         "agy recorded rows could not be read",
     )
     .unwrap_or_default();
+    records.sort_by_key(|(_, _, screen)| screen.is_some());
     let observed = async |channel| {
         checked(
             observe(channel).await,
@@ -251,8 +253,8 @@ where
     };
     let mut connect = std::pin::pin!(connect);
     let transport = tokio::sync::OnceCell::new();
-    for (record, raw) in records {
-        let Some((channel, log_id, dir)) = relay_source(&record) else {
+    for (record, raw, screen) in records {
+        let Ok(channel) = record.owner.channel_id.parse() else {
             continue;
         };
         let Ok(nonce) = uuid::Uuid::parse_str(&record.execution_nonce) else {
@@ -262,6 +264,56 @@ where
             continue;
         }
         let Some((gate, epoch)) = fence(&snapshot, provider, channel) else {
+            continue;
+        };
+        let still_owned = async |record: &HostedExecution, timer| {
+            let check = check_owner(pool, record, &raw, timer);
+            let Ok(owner) = super::replay::guarded(&gate, epoch, check, || Ok(())).await else {
+                return false;
+            };
+            checked(
+                owner,
+                Some(channel),
+                "agy recovery execution could not be rechecked",
+            ) == Some(true)
+        };
+        if let Some((turn, selector)) = screen {
+            let Some(Some(current)) = observed(channel).await else {
+                continue;
+            };
+            if current.execution != nonce || current.lease != turn.lease {
+                continue;
+            }
+            let pending = connect.as_mut();
+            let Some(port) = transport.get_or_init(move || pending).await.as_ref() else {
+                break;
+            };
+            if !still_owned(&record, None).await {
+                continue;
+            }
+            let Some(host) = super::producer::hosted_screen(&record, &gate) else {
+                continue;
+            };
+            let screen = ScreenRecovery {
+                pool,
+                record: &record,
+                turn,
+                selector: selector.as_deref(),
+                host: &host,
+            };
+            let resume = super::recovery::recover(
+                (root, channel),
+                Recovery::Screen(screen),
+                (&gate, epoch),
+                current.cancel.as_ref(),
+                port,
+                lease,
+                projection,
+            );
+            checked(resume.await, Some(channel), "agy screen recovery held");
+            continue;
+        }
+        let Some((_, log_id, dir)) = relay_source(&record) else {
             continue;
         };
         let moved = moved(&snapshot, channel, &record);
@@ -316,20 +368,8 @@ where
         } else {
             None
         };
-        match super::replay::guarded(
-            &gate,
-            epoch,
-            check_owner(pool, &record, &raw, timer),
-            || Ok(()),
-        )
-        .await
-        {
-            Ok(Ok(true)) => {}
-            Ok(Err(error)) => {
-                tracing::warn!(channel, %error, "agy recovery execution could not be rechecked");
-                continue;
-            }
-            _ => continue,
+        if !still_owned(&record, timer).await {
+            continue;
         }
         if retiring && let Some(host) = transition {
             let resolved = super::producer::recover_execution(pool, record, (&gate, epoch), host);
@@ -507,7 +547,7 @@ async fn take_over_pending<M>(
         "unbound recorded launches could not be read",
     )
     .unwrap_or_default();
-    for (record, _) in records {
+    for (record, ..) in records {
         let Some((channel, ..)) = relay_source(&record) else {
             continue;
         };
@@ -557,7 +597,8 @@ pub async fn stop_autonomous(
     let records = local_records(scope, HostedState::Bound, node.as_deref(), Some(channel))
         .await
         .map_err(|error| error.to_string())?;
-    let Some((_, log_id, dir)) = records.first().and_then(|(r, _)| relay_source(r)) else {
+    let relay = records.iter().find(|(_, _, screen)| screen.is_none());
+    let Some((_, log_id, dir)) = relay.and_then(|(r, ..)| relay_source(r)) else {
         return Ok(None);
     };
     let header = crate::services::agy_acp::relay::Prefix::header(&dir, log_id)
@@ -665,6 +706,9 @@ where
                         && scope.owns(&record, channel, node)
                         && record.execution_nonce == turn.execution.simple().to_string() =>
                 {
+                    if screen_record(&record) {
+                        return Ok(None);
+                    }
                     screen = super::producer::screen_at_rest(&record).await;
                     screen
                 }

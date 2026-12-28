@@ -2070,7 +2070,7 @@ mod bind_resume {
             let (rig, _, _writer) = outside(provider.clone(), kind, channel).await;
             let other = CORES[usize::from(kind == CORES[0])];
             let at = (Some(&rig.pool), &provider, channel);
-            let switch = Switch::admit(at, other.label(), None).await.unwrap();
+            let switch = Switch::admit(at, other.label(), None, false).await.unwrap();
             switch.begin(None).await.unwrap().settle(true).await;
             end_switch(channel, false);
             restore_choices(&rig.pool).await.unwrap();
@@ -2087,7 +2087,7 @@ mod bind_resume {
             let (rig, _, _writer) = outside(ProviderKind::Claude, kind, channel).await;
             let other = CORES[usize::from(kind == CORES[0])];
             let at = (Some(&rig.pool), &rig.provider, channel);
-            let switch = Switch::admit(at, other.label(), None).await.unwrap();
+            let switch = Switch::admit(at, other.label(), None, false).await.unwrap();
             switch.begin(None).await.unwrap().settle(false).await;
             end_switch(channel, false);
             restore_choices(&rig.pool).await.unwrap();
