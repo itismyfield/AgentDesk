@@ -95,6 +95,7 @@ impl Owner {
                 Some(&reason),
             );
             for (index, original) in members.iter().enumerate() {
+                let automatic = next.ops_queued(index);
                 next.retained_inputs.push(RetainedInput::unattempted(
                     original,
                     reason.clone(),
@@ -102,7 +103,7 @@ impl Owner {
                         kind,
                         failures: next.items[index].entry.start_failures,
                     }),
-                    false,
+                    automatic,
                 ));
             }
             next.retain_unattempted(members.len());

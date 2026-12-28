@@ -1,3 +1,15 @@
+pub const ROUTINE_SOURCE: &str = "routine-runtime";
+pub const OPS_ORIGIN_PREFIX: &str = "workspace_ops:";
+
+pub fn is_ops_origin(id: &str) -> bool {
+    id.strip_prefix(OPS_ORIGIN_PREFIX).is_some_and(|hash| {
+        hash.len() == 64
+            && hash
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    })
+}
+
 enum_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum AgentHandoffChannelKind {

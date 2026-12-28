@@ -363,6 +363,35 @@ pub struct OriginReceipt {
     pub terminal_confirmed_at: chrono::DateTime<chrono::Utc>,
 }
 
+impl OriginReceipt {
+    pub async fn failed_before_start<'e>(
+        &self,
+        db: impl sqlx::PgExecutor<'e>,
+    ) -> sqlx::Result<bool> {
+        if self.terminal_outcome != TerminalOutcome::Failed.as_str() {
+            return Ok(false);
+        }
+        if self.retained_reason.is_some() {
+            return Ok(true);
+        }
+        sqlx::query_scalar(
+            "SELECT COALESCE(bool_and(started_at = $2 AND finished_at = $2
+                AND session_key IS NULL AND duration_ms IS NULL AND output_tokens = 0), false)
+             FROM (
+                SELECT started_at, finished_at, session_key, duration_ms, output_tokens
+                  FROM turns WHERE turn_id = $1
+                UNION ALL
+                SELECT started_at, finished_at, session_key, duration_ms, output_tokens
+                  FROM turns_archive WHERE turn_id = $1
+             ) receipts",
+        )
+        .bind(&self.turn_id)
+        .bind(self.terminal_confirmed_at)
+        .fetch_one(db)
+        .await
+    }
+}
+
 pub async fn find_origin_receipt<'e>(
     pool: impl sqlx::PgExecutor<'e>,
     origin_id: &str,

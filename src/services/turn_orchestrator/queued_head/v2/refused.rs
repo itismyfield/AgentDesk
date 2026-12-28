@@ -19,6 +19,7 @@ impl Owner {
         let members: Vec<PendingQueueItem> = input.members().cloned().collect();
         next.cancel_refused_continuation(&members);
         let attempt = &key.attempt;
+        let automatic = next.ops_attempt(&input);
         next.drop_attempt_binds(attempt);
         next.closed.refuse(RefusedInput {
             input: RefusalKey {
@@ -29,7 +30,7 @@ impl Owner {
             reason,
             notice: NoticeIntent {
                 kind: READINESS_UNPROVEN.into(),
-                enqueued: false,
+                enqueued: automatic,
             },
             refused_at_ms: now,
         });
