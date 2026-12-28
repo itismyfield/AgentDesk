@@ -92,7 +92,7 @@ async fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary()
     let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home);
     let backup = home.join(".adk/profiles/codex/backup");
     let root = backup.join("sessions");
-    let org = crate::services::discord::runtime_store::org_schema_path().unwrap();
+    let org = crate::services::runtime_store::org_schema_path().unwrap();
     fs::create_dir_all(org.parent().unwrap()).unwrap();
     fs::write(
         org,

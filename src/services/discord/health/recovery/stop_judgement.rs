@@ -6,9 +6,9 @@ use crate::domain::ids::ChannelId;
 use super::{HardStopRuntimeResult, HealthRegistry, RuntimeTurnStopResult, shared_for_provider};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::MailboxLookup::{Create, Peek};
-use crate::services::discord::health::health_port::TurnStopJudgement;
 use crate::services::discord::turn_stop::{ChannelJudgement, ChannelStop, keeps_turn};
 use crate::services::discord::{self as discord, SharedData};
+use crate::services::runtime_ports::TurnStopJudgement;
 use crate::services::turn_orchestrator::{FinishTurnResult, TokenFinish, fenced_execution};
 
 #[cfg(test)]

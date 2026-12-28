@@ -787,10 +787,8 @@ fn a_supersession_from_another_generation_is_refused() {
 mod store {
     use super::evidence_contract::fixtures::*;
     use super::*;
-    use crate::services::discord::runtime_store::durable_publish::flush_probe::{
-        Plan, Step, Watch,
-    };
-    use crate::services::discord::runtime_store::rename_fault::Armed;
+    use crate::services::runtime_store::durable_publish::flush_probe::{Plan, Step, Watch};
+    use crate::services::runtime_store::rename_fault::Armed;
     use adk_test_support::test_support::wait::{WAIT_CAP, join_within};
 
     pub(super) fn write_snapshot(

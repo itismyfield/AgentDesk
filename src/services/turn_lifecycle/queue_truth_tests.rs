@@ -184,7 +184,7 @@ pub(crate) mod policy_observability {
         registry.register("claude".into(), shared.clone()).await;
         let (mailboxes, token) = shared.queue_fixture_parts();
         let channel = ChannelId::new(6038742);
-        let disk_path = crate::services::discord::runtime_store::discord_pending_queue_root()
+        let disk_path = crate::services::runtime_store::discord_pending_queue_root()
             .unwrap()
             .join("claude")
             .join(token)

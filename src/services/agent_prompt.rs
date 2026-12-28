@@ -49,7 +49,7 @@ fn git_command_error_detail(error: &GitCommandError) -> String {
 pub(crate) fn resolve_agent_prompt_path(agent_id: &str, provider: Option<&str>) -> Option<PathBuf> {
     validate_agent_id(agent_id).ok()?;
     let runtime_root = crate::config::runtime_root()?;
-    let config = crate::services::discord::agentdesk_config::load_agent_setup_config(&runtime_root)
+    let config = crate::config::config_path::load_agent_setup_config(&runtime_root)
         .ok()
         .map(|(config, _, _)| config);
 

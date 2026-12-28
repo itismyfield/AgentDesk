@@ -2,7 +2,7 @@ use crate::services::claude_tui::activity::events::{
     agent_id_from_tool_use_result, summary_from_tool_use_result, tool_use_result_is_async_launch,
 };
 use crate::services::claude_tui::transcript_tail::find_last_complete_line;
-use adk_runtime::services::discord::tui_task_card;
+use adk_runtime::services::tui_task_card;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::io::{BufRead, Seek, SeekFrom};
