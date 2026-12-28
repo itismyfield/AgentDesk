@@ -23,6 +23,7 @@ async fn open_intake(pool: &PgPool, channel: u64, provider: &str) -> i64 {
         channel_id: channel.to_string(),
         user_msg_id: format!("message-{channel}"),
         replay_source_message_ids: None,
+        verified_human: None,
         request_owner_id: "user".into(),
         request_owner_name: None,
         user_text: "hi".into(),
