@@ -8,7 +8,7 @@ use tokio::time::Instant;
 
 use super::super::prepare_start;
 use super::{DEFERRED, PREFIX, Rotation, STARTS, patch};
-use crate::db::postgres::shared_config::Setting;
+use crate::db::postgres::shared_config::{Setting, delete_settings};
 use crate::db::session_transcripts::SESSION_ROTATION_ATTEMPTS as MAX_ATTEMPTS;
 use crate::domain::human_input::ExternalHold;
 use crate::services::discord::health::HealthRegistry;
@@ -124,7 +124,7 @@ pub(in crate::server) async fn advance_all(
                 waiting = true;
                 continue;
             }
-            Ok(Step::Done) => setting.delete(pool).await,
+            Ok(Step::Done) => delete_settings(pool, &[setting.0], setting.1).await,
             Ok(Step::Failed { error, attempts }) => {
                 tracing::warn!(key, error, attempts, "session rotation failed");
                 waiting |= attempts < MAX_ATTEMPTS;

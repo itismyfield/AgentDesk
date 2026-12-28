@@ -121,10 +121,6 @@ impl Setting<'_> {
         changed(pool, query.bind(self.0).bind(self.1).bind(fields)).await
     }
 
-    pub async fn delete(self, db: impl PgExecutor<'_>) -> Result<(), String> {
-        delete_settings(db, &[self.0], self.1).await
-    }
-
     pub async fn delete_value(self, pool: &PgPool, value: &str) -> sqlx::Result<bool> {
         let query =
             sqlx::query("DELETE FROM kv_meta WHERE setting_name=$1 AND scope_key=$2 AND value=$3");

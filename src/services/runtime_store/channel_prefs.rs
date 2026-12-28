@@ -159,7 +159,7 @@ pub async fn end_terminal_move(
             .await
             .map_err(text)?;
     }
-    Setting(MOVE, &channel.to_string()).delete(&mut *tx).await?;
+    shared_config::delete_settings(&mut *tx, &[MOVE], &channel.to_string()).await?;
     tx.commit().await.map_err(text)
 }
 
@@ -171,7 +171,7 @@ pub async fn settle_move(pool: &PgPool, channel: u64, arrived: Option<&str>) -> 
                 (surface.mode, surface.applied) = (Some(mode), mode);
             })
             .await?;
-            Setting(MOVE, &channel.to_string()).delete(&mut *tx).await?;
+            shared_config::delete_settings(&mut *tx, &[MOVE], &channel.to_string()).await?;
             tx.commit().await.map_err(text)?;
         }
         None => end_terminal_move(pool, channel, arrived).await?,
