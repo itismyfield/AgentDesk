@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::postgres::shared_config::Setting;
 use crate::services::channel_roles;
 use crate::services::cluster::intake_router_hook::owner_record::plan;
 use crate::services::discord::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
@@ -40,9 +41,8 @@ fn problem(error: impl std::fmt::Debug) -> String {
 
 impl Window {
     async fn load(pool: &PgPool, id: u64) -> Result<Option<Self>, String> {
-        let value: Option<String> = sqlx::query_scalar("SELECT value FROM kv_meta WHERE key=$1")
-            .bind(plan::agy_window_key(&id.to_string()))
-            .fetch_optional(pool)
+        let value = Setting("agy_window", &id.to_string())
+            .read(pool)
             .await
             .map_err(problem)?;
         value
@@ -52,7 +52,6 @@ impl Window {
     }
 
     async fn mark(mut self, db: impl sqlx::PgExecutor<'_>, id: u64) -> Result<(), String> {
-        use crate::db::postgres::shared_config::put_kv_meta;
         use crate::services::codex_tui::session::checkpoint;
         let end = match self.path.metadata() {
             Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
@@ -61,8 +60,10 @@ impl Window {
         };
         self.edges.push(end);
         let value = serde_json::to_string(&self).map_err(problem)?;
-        let key = plan::agy_window_key(&id.to_string());
-        put_kv_meta(db, &key, &value).await.map_err(problem)
+        Setting("agy_window", &id.to_string())
+            .put(db, &value, false)
+            .await
+            .map_err(problem)
     }
 
     fn direct(&self, sent: &std::collections::HashSet<u64>) -> io::Result<bool> {

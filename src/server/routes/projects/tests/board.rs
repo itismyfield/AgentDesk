@@ -755,6 +755,29 @@ async fn unchanged_sync_twice_writes_and_notifies_nothing_pg() {
 }
 
 #[tokio::test]
+async fn opening_a_stage_thread_tells_the_open_item_to_read_its_link_pg() {
+    use crate::db::projects::runs;
+    let site = Site::open().await;
+    let workspaces = &site.config.workspaces;
+    site.project("code", "checked").await;
+    site.add("a").await;
+    let run = site.start("/projects/code/items/a", "make").await.unwrap();
+    let uid = run["item_uid"].as_str().unwrap().parse().unwrap();
+    let mut listener = site.listen().await;
+    let open = |open: &mut runs::Open| {
+        open.case.runs[0].evidence["thread_id"] = json!("42");
+        Ok(())
+    };
+    let opened = runs::change(&site.pool, workspaces, uid, false, "server", open).await;
+    opened.unwrap();
+    let heard = site.heard(&mut listener).await;
+    assert!(heard.iter().any(|event| event["id"] == "a"));
+    assert_eq!(site.item("a").await["stages"][0]["thread"], "42");
+    drop(listener);
+    site.close().await;
+}
+
+#[tokio::test]
 async fn recorded_hold_requires_a_condition_and_blocks_until_it_releases_pg() {
     let site = Site::open().await;
     site.umbrella().await;

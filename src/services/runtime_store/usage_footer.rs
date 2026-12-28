@@ -1,26 +1,31 @@
 use crate::domain::ids::ChannelId;
 use sqlx::PgPool;
 
-use super::channel_prefs::{change, load};
+use crate::db::postgres::shared_config::Setting;
 use crate::services::channel_roles::config_projection::inherited_settings_parent;
 
-fn key(channel: u64) -> String {
-    format!("discord_usage_footer:{channel}")
-}
+const FOOTER: &str = "discord_usage_footer";
 
 fn shown(saved: Option<&str>) -> bool {
     saved != Some("false")
 }
 
+async fn own(pool: &PgPool, channel: u64) -> Result<Option<String>, String> {
+    Setting(FOOTER, &channel.to_string())
+        .read(pool)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 async fn inherited(pool: &PgPool, channel: u64) -> Result<Option<String>, String> {
     match inherited_settings_parent(ChannelId::new(channel)) {
-        Some((parent, _)) => load(pool, &key(parent.get())).await,
+        Some((parent, _)) => own(pool, parent.get()).await,
         None => Ok(None),
     }
 }
 
 async fn resolved(pool: &PgPool, channel: u64) -> Result<Option<String>, String> {
-    match load(pool, &key(channel)).await? {
+    match own(pool, channel).await? {
         Some(own) => Ok(Some(own)),
         None => inherited(pool, channel).await,
     }
@@ -47,11 +52,16 @@ pub async fn update(
         Some(_) => None,
         None => inherited(pool, channel).await?,
     };
-    let mut next = true;
-    change(pool, &key(channel), |saved| {
-        next = requested.unwrap_or(!shown(saved.or(parent).as_deref()));
-        Ok(Some(next.to_string()))
-    })
-    .await?;
+    let text = |error: sqlx::Error| error.to_string();
+    let mut tx = pool.begin().await.map_err(text)?;
+    let channel = channel.to_string();
+    let setting = Setting(FOOTER, &channel);
+    let saved = setting.lock_preference(&mut tx).await.map_err(text)?;
+    let next = requested.unwrap_or(!shown(saved.or(parent).as_deref()));
+    setting
+        .put(&mut *tx, &next.to_string(), false)
+        .await
+        .map_err(text)?;
+    tx.commit().await.map_err(text)?;
     Ok(next)
 }
