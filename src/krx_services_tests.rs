@@ -233,4 +233,17 @@ fn recorded_relay_enters_from_test_instance_hosted_home() {
     test_support::assert_single_test_passed(&result, TEST);
     assert!(relay.dir().is_dir());
     assert_eq!(std::fs::read(root.join("proof")).unwrap(), b"served");
+    fn check_stopped(dir: &std::path::Path) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                check_stopped(&entry.path());
+            } else {
+                assert!(kind.is_file(), "left a special file at {:?}", entry.path());
+            }
+        }
+    }
+    check_stopped(relay.dir());
+    check_stopped(&root.join("tmp"));
 }

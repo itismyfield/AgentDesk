@@ -1,8 +1,11 @@
+use super::tuimode::TuiMode;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextCommand {
     Clear,
     Restart,
     Stop,
+    TuiMode(Option<TuiMode>),
 }
 
 pub const TEXT_COMMANDS: [(&str, TextCommand, &str); 3] = [
@@ -61,8 +64,21 @@ pub enum TextCommandMatch {
 }
 
 pub fn match_text_command(text: &str) -> Option<TextCommandMatch> {
+    match_text_command_for(text, crate::config::test_instance::requested())
+}
+
+pub(super) fn match_text_command_for(text: &str, test_instance: bool) -> Option<TextCommandMatch> {
     let mut words = text.split_whitespace();
     let first = words.next()?;
+    if test_instance && first == "!tuimode" {
+        let mode = match (words.next(), words.next()) {
+            (None, _) => None,
+            (Some("on"), None) => Some(TuiMode::On),
+            (Some("off"), None) => Some(TuiMode::Off),
+            _ => return None,
+        };
+        return Some(TextCommandMatch::Kept(TextCommand::TuiMode(mode)));
+    }
     if let Some((_, command, _)) = TEXT_COMMANDS.iter().find(|(name, ..)| *name == first) {
         if *command == TextCommand::Clear && words.next().is_some() {
             return None;

@@ -169,14 +169,108 @@ pub(super) fn check_socket(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-pub(super) fn check_socket(dir: &Path) -> io::Result<()> {
+pub(super) fn instance_tmp_dir(root: &Path, name: &str) -> io::Result<PathBuf> {
+    let tmp = root.join("tmp");
+    check_directory(&tmp)?;
+    let path = tmp.join(name);
+    match create_directory(&path) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => check_directory(&path)?,
+        result => result?,
+    }
+    Ok(path)
+}
+
+#[cfg(unix)]
+pub(super) struct PaneSocket {
+    path: PathBuf,
+    identity: (u64, u64),
+}
+
+#[cfg(unix)]
+impl Drop for PaneSocket {
+    fn drop(&mut self) {
+        if self
+            .path
+            .parent()
+            .is_some_and(|folder| check_directory(folder).is_ok())
+            && socket_identity(&self.path).ok() == Some(self.identity)
+        {
+            let _ = crate::runtime_layout::remove_file_if_present(&self.path);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn socket_identity(path: &Path) -> io::Result<(u64, u64)> {
+    let meta = fs::symlink_metadata(path)?;
+    private(&meta, 0o600)?;
+    if !meta.file_type().is_socket() || meta.nlink() != 1 {
+        return Err(invalid("invalid relay endpoint"));
+    }
+    Ok((meta.dev(), meta.ino()))
+}
+
+#[cfg(unix)]
+fn pane_address(endpoint: &Path, pid: u32) -> io::Result<PathBuf> {
+    let root = endpoint
+        .ancestors()
+        .nth(4)
+        .ok_or_else(|| invalid("invalid relay endpoint"))?;
+    Ok(root.join("tmp/cc-socks").join(format!("{pid}.sock")))
+}
+
+#[cfg(unix)]
+pub(super) fn bind(
+    dir: &Path,
+) -> io::Result<(std::os::unix::net::UnixListener, Option<PaneSocket>)> {
+    let endpoint = socket_address(dir)?;
+    let instance = crate::config::test_instance::current().map_err(io::Error::other)?;
+    let pid = std::process::id();
+    let path = if let Some(instance) = instance {
+        instance_tmp_dir(&instance.root, "cc-socks")?;
+        pane_address(&endpoint, pid)?
+    } else {
+        endpoint
+    };
+    let listener = std::os::unix::net::UnixListener::bind(&path)?;
+    listener.set_nonblocking(true)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    let pane = if let Some(instance) = instance {
+        let pane = PaneSocket {
+            identity: socket_identity(&path)?,
+            path: instance
+                .root
+                .join("tmp/cc-socks")
+                .join(format!("{pid}.sock")),
+        };
+        replace_json(&dir.join(SOCKET), &(pid, pane.identity))?;
+        Some(pane)
+    } else {
+        None
+    };
+    Ok((listener, pane))
+}
+
+#[cfg(unix)]
+pub(super) fn check_socket(dir: &Path) -> io::Result<PathBuf> {
     check_directory(dir)?;
-    let meta = fs::symlink_metadata(dir.join(SOCKET))?;
+    let endpoint = socket_address(dir)?;
+    if let Some(instance) = crate::config::test_instance::current().map_err(io::Error::other)? {
+        let (pid, identity): (u32, (u64, u64)) = serde_json::from_reader(open_private(&endpoint)?)?;
+        check_directory(&instance.root.join("tmp"))?;
+        check_directory(&instance.root.join("tmp/cc-socks"))?;
+        let path = pane_address(&endpoint, pid)?;
+        if pid <= 1 || socket_identity(&path)? != identity {
+            return Err(invalid("test relay socket changed"));
+        }
+        return Ok(path);
+    }
+    let meta = fs::symlink_metadata(&endpoint)?;
     private(&meta, 0o600)?;
     if !meta.file_type().is_socket() {
         return Err(invalid("invalid relay endpoint"));
     }
-    Ok(())
+    Ok(endpoint)
 }
 
 #[cfg(unix)]
