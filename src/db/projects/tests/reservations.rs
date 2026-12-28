@@ -443,40 +443,6 @@ async fn a_begun_action_is_followed_while_stopping_without_new_work_in_its_batch
     lab.close().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stage_has_one_owner_even_while_it_is_switched_pg() {
-    let lab = Lab::new().await;
-    lab.project("code", "batched").await;
-    let (pool, workspaces) = (&lab.pool, &lab.workspaces);
-    let grab = |uid| claim(pool, workspaces, uid, ("land", ""), ME);
-    let switch = |owner| own(pool, workspaces, "code", ("land", owner), ME, "시험");
-    for round in 0..10 {
-        let uid = lab
-            .add("code", &format!("n{round}"), &[])
-            .await
-            .unwrap()
-            .uid;
-        let refused = grab(uid).await.unwrap_err();
-        assert_eq!(reason(&refused), "stage_owned_by_server");
-        let (switched, planned, claimed) =
-            tokio::join!(switch(Owner::Coord), lab.plan(uid), grab(uid));
-        switched.unwrap();
-        drop((planned, claimed));
-        let open = lab.open(uid, "land", "").await;
-        assert!(open.iter().all(|run| run.owner == Owner::Coord));
-        let run = grab(uid).await.unwrap();
-        assert_eq!(grab(uid).await.unwrap().id, run.id);
-        assert_eq!(lab.open(uid, "land", "").await.len(), 1);
-        assert!(lab.plan(uid).await.0.reserved.is_empty());
-        switch(Owner::Server).await.unwrap();
-        assert_eq!(
-            get(pool, run.id).await.unwrap().outcome,
-            Some(Outcome::NotStarted)
-        );
-    }
-    lab.close().await;
-}
-
 #[tokio::test]
 async fn a_stop_starts_nothing_and_waits_for_what_runs_pg() {
     let lab = Lab::new().await;
@@ -532,27 +498,6 @@ async fn only_the_holder_of_a_run_settles_it_once_pg() {
         (shown.state, shown.evidence.get("token")),
         (State::Settled, None)
     );
-    lab.close().await;
-}
-
-#[tokio::test]
-async fn a_server_batch_leaves_out_what_the_coordinator_holds_pg() {
-    let lab = Lab::new().await;
-    lab.project("code", "batched").await;
-    lab.project("help", "batched").await;
-    let (pool, workspaces) = (&lab.pool, &lab.workspaces);
-    own(pool, workspaces, "help", ("land", Owner::Coord), ME, "시험")
-        .await
-        .unwrap();
-    let theirs = lab.add("help", "b", &[]).await.unwrap().uid;
-    let theirs = claim(pool, workspaces, theirs, ("land", ""), ME).await;
-    let theirs = theirs.unwrap().id;
-    let ours = lab.add("code", "a", &[]).await.unwrap().uid;
-    let ours = lab.plan(ours).await.1.remove(0).id;
-    let batch = lab.take(ours).await.unwrap();
-    assert_eq!(batch.iter().map(|run| run.id).collect::<Vec<_>>(), [ours]);
-    let refused = lab.take(theirs).await.unwrap_err();
-    assert_eq!(reason(&refused), "stage_owned_by_coord");
     lab.close().await;
 }
 

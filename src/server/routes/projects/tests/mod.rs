@@ -151,6 +151,37 @@ impl Site {
         assert!(reply.status.is_success(), "{path}: {}", reply.json());
         reply.json()
     }
+
+    async fn start(&self, item: &str, stage: &str) -> Option<Value> {
+        use crate::db::projects::runs;
+        let uid = self.get(item).await["item"]["uid"].take();
+        let uid: uuid::Uuid = uid.as_str().unwrap().parse().unwrap();
+        let seat = runs::Seat {
+            only: Some((stage, "")),
+            seat: true,
+            load: &|_, _, _| Ok(0),
+        };
+        runs::plan(&self.pool, &self.config.workspaces, uid, seat, "server")
+            .await
+            .unwrap();
+        sqlx::query_scalar(
+            r#"UPDATE stage_runs SET evidence = evidence || '{"token":"held"}'
+               WHERE item_uid = $1 AND stage_id = $2 AND state <> 'settled'
+                 AND executor->>'type' <> 'decision'
+               RETURNING to_jsonb(stage_runs)"#,
+        )
+        .bind(uid)
+        .bind(stage)
+        .fetch_optional(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn settle(&self, id: &Value, report: Value) -> Value {
+        let path = format!("/project-runs/{}/result", id.as_str().unwrap());
+        self.done("POST", &path, json!({"token": "held", "report": report}))
+            .await
+    }
 }
 
 #[cfg(unix)]
@@ -920,26 +951,16 @@ async fn only_old_files_that_nothing_points_at_are_removed_pg() {
         let file = hash.as_str().unwrap().trim_start_matches("sha256:");
         kept.push((hash.clone(), root.join("artifacts").join(file)));
     }
-    let owner = json!({"owner": "coord", "reason": "이관"});
-    site.done("PUT", "/projects/doc/stages/land/owner", owner)
-        .await;
     let item = json!({
         "id": "fix", "title": "고침", "priority": "1", "input": {"picture": kept[2].0},
         "acceptance": [{"id": "done", "text": "된다"}]});
     site.done("POST", "/projects/doc/items", item).await;
-    let start = json!({"stage": "land"});
-    let run = site
-        .done("POST", "/projects/doc/items/fix/runs", start)
-        .await;
+    let run = site.start("/projects/doc/items/fix", "land").await.unwrap();
     let revision = site.get("/projects/doc/items/fix").await["item"]["revision"].take();
     let changed = json!({"expected_revision": revision, "input": {"picture": kept[1].0}});
     site.done("PATCH", "/projects/doc/items/fix", changed).await;
-    let path = format!(
-        "/project-runs/{}/result",
-        run["run"]["id"].as_str().unwrap()
-    );
-    let report = json!({"report": {"status": "ok", "outputs": {"pr": kept[0].0}}});
-    site.done("POST", &path, report).await;
+    let report = json!({"status": "ok", "outputs": {"pr": kept[0].0}});
+    site.settle(&run["id"], report).await;
     let logs = root.join("project-runs");
     std::fs::create_dir_all(&logs).unwrap();
     let logs = ["old.log", "new.log"].map(|name| logs.join(name));

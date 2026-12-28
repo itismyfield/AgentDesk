@@ -329,8 +329,6 @@ impl Flow {
     fn plan(&mut self) -> Plan {
         self.case.now += Duration::minutes(1);
         let plan = self.case.plan(&Desk {
-            owner: Owner::Server,
-            owners: &BTreeMap::new(),
             only: None,
             seat: true,
             files_available: true,
