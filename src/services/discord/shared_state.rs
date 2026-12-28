@@ -9,7 +9,7 @@ pub mod outbound;
 #[path = "router_ports.rs"]
 mod router_ports;
 pub mod selector_cwd;
-pub use router_ports::{ManagedReset, PortFuture, ReplayIo, RouterPorts, SeedBlocked, TurnIo};
+pub use router_ports::{ManagedReset, PortFuture, ReplayIo, SeedBlocked, TurnIo};
 
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
@@ -28,9 +28,7 @@ use super::{ModelPickerPendingState, SharedData};
 use crate::services::turn_host::TurnHost;
 
 #[cfg(unix)]
-pub type ChannelOwners = super::native_owners::ChannelOwners<SharedData>;
-#[cfg(unix)]
-pub type NativeClearPorts = super::native_owners::NativeClearPorts<SharedData>;
+pub use super::native_owners::ChannelOwners;
 
 type BotPort<A, T> = for<'a> fn(&'a RuntimeHttpCache, A) -> PortFuture<'a, T>;
 type OutboundPort = fn(&SharedData, Option<&str>) -> Option<Arc<dyn OutboundDelivery>>;
@@ -53,8 +51,6 @@ pub struct RuntimePorts {
         String,
     ) -> PortFuture<'a, Result<ChannelId, String>>,
     pub close_thread: BotPort<ChannelId, Result<(), String>>,
-    #[cfg(unix)]
-    pub consent_endpoint: fn(u64) -> Option<crate::services::hosted_launch::HostedLaunchEndpoint>,
 }
 
 #[cfg(any(test, feature = "test-support"))]

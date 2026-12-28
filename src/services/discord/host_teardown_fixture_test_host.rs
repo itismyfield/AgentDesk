@@ -27,7 +27,7 @@ pub async fn with_second_bot(pool: &PgPool, other: &str) -> (Arc<SharedData>, Ar
     let mut shared = shared_on(pool).await;
     let registry = Arc::new(HealthRegistry::new());
     let own = Arc::get_mut(&mut shared).expect("an unshared runtime");
-    own.health_registry = (&registry).into();
+    own.health_registry = std::sync::Arc::downgrade(&registry);
     let mut second = crate::services::discord::make_shared_data_for_tests();
     Arc::get_mut(&mut second)
         .expect("an unshared runtime")

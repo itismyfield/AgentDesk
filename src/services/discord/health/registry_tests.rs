@@ -7,7 +7,7 @@ async fn utility_bot_user_id_cache_rejects_stale_http_after_reload() {
     let role = UtilityBotRole::Command;
     let runtime = registry.bots.utility_bot(role);
     assert_eq!(
-        registry.utility_bot_user_id_resolution(role).await,
+        registry.bots.utility_bot_user_id_resolution(role).await,
         UtilityBotUserIdResolution::Unconfigured
     );
     registry

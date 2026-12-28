@@ -361,7 +361,7 @@ async fn register_boot_catch_up_candidates(
     register_candidates(shared, provider, history);
 }
 
-async fn boot_catch_up<R: Future>(
+pub(super) async fn boot_catch_up<R: Future>(
     http: &Arc<serenity::Http>,
     gateway: &serenity::Cache,
     shared: &Arc<SharedData>,
@@ -435,7 +435,7 @@ pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     channel: ports::channel,
     message: ports::message,
     marked_message: ports::marked_message,
-    thread_starter: super::router::thread_starter,
+    thread_starter: super::router::intake_gate::thread_starter,
     user_name: ports::user_name,
     safety_refused: ports::safety_refused,
     archive_threads: ports::archive_threads,
@@ -444,8 +444,6 @@ pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     turn_typing: start_launched_turn,
     open_thread: ports::open_thread,
     close_thread: ports::close_thread,
-    #[cfg(unix)]
-    consent_endpoint: super::recovery_engine::consent_endpoint::endpoint,
 };
 
 struct SweepContext<'a, A: CatchUpDiscordApi + ?Sized> {

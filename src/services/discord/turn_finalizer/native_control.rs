@@ -5,11 +5,10 @@ use crate::services::turn_orchestrator::native_settlement::{
     EffectConfirmation, EffectReason, OriginalGroup,
 };
 
-pub async fn cancel_owned(
-    store: &crate::services::discord::native_owners::ChannelOwner,
-    id: &AttemptId,
-) -> Result<(), String> {
-    cancel_attempt(&mut *store.lock().await, id).await
+impl crate::services::discord::native_owners::ChannelOwner {
+    pub async fn cancel_owned(&self, id: &AttemptId) -> Result<(), String> {
+        cancel_attempt(&mut *self.lock().await, id).await
+    }
 }
 
 pub(super) async fn cancel_attempt(state: &mut ChannelStore, id: &AttemptId) -> Result<(), String> {

@@ -456,7 +456,7 @@ impl RelayE2eHarness {
             let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
             Arc::get_mut(&mut shared)
                 .expect("fresh shared")
-                .health_registry = (&registry).into();
+                .health_registry = std::sync::Arc::downgrade(&registry);
             registry
         });
         {

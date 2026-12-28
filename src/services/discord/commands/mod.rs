@@ -120,12 +120,10 @@ pub(in crate::services::discord) use super::model_catalog::{
     provider_supports_model_override, validate_model_input,
 };
 pub(super) use config::cmd_allowall;
-pub(in crate::services::discord) use config::provider_settings::ProviderSettingsExt;
 pub(in crate::services::discord) use config::{
     ModelPickerAction, build_model_picker_components_from_snapshot,
-    build_model_picker_embed_from_snapshot, clear_model_picker_pending, effective_model_snapshot,
-    model_grade_replaces_configured_effort, model_picker_pending_to_override,
-    parse_model_picker_custom_id, update_channel_model_override,
+    build_model_picker_embed_from_snapshot, clear_model_picker_pending,
+    parse_model_picker_custom_id,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use config::{channel_model_and_effort, update_channel_effort};
@@ -135,7 +133,6 @@ pub use control::clear_audit::ClearCommand;
 pub use control::clear_channel_session_state;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use control::reset_channel_provider_state;
-pub use control::reset_provider_session_if_pending;
 #[cfg(any(test, feature = "test-support"))]
 pub use diagnostics::{build_health_report, build_status_report};
 pub(super) use diagnostics::{cmd_health, cmd_queue, cmd_status};
@@ -144,7 +141,7 @@ pub(super) use help::cmd_help;
 pub(super) use model_picker::cmd_model;
 pub(super) use node::cmd_node;
 pub(in crate::services::discord) use node::{
-    channel_node_override, handle_node_picker_interaction, is_node_picker_custom_id,
+    handle_node_picker_interaction, is_node_picker_custom_id,
 };
 pub(super) use receipt::cmd_usage;
 pub(super) use restart::{cmd_restart, cmd_terminal};

@@ -24,11 +24,10 @@ mod channel_runtime;
 mod runtime_lookup;
 mod runtime_stop;
 
-use channel_runtime::shared_for_provider;
+pub use channel_runtime::channel_has_active_turn;
 pub use channel_runtime::{
     ProviderMailboxState, schedule_pending_queue_drain_after_cancel, snapshot_pending_queue_state,
 };
-pub use channel_runtime::{channel_has_active_turn, resume_runtime_for_channel};
 pub use runtime_lookup::{
     HardStopRuntimeResult, finish_cancelled_provider_channel_mailbox,
     provider_channel_mailbox_state,

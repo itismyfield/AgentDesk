@@ -3,15 +3,15 @@ use futures::future::BoxFuture;
 use sqlx::PgPool;
 
 use super::{
-    ChannelRuntimeLookup, ExplicitProof, HostedObservation, Logged, OperatorTerminate,
-    RetiredExclusion, TerminateScope, TerminationResult, runtime_of, terminate_with_scope,
+    ExplicitProof, HealthRegistry, HostedObservation, Logged, OperatorTerminate, RetiredExclusion,
+    TerminateScope, TerminationResult, runtime_of, terminate_with_scope,
 };
 use crate::db::dispatched_sessions::hosted_execution::http_force::active_dispatch_pg;
 use crate::services::session_host::operation_policy::terminate_enabled;
 pub use crate::services::turn_orchestrator::{Expected, Released};
 
 pub async fn terminate_for_http<T, P>(
-    registry: &(impl ChannelRuntimeLookup + ?Sized),
+    registry: &HealthRegistry,
     pool: PgPool,
     (request, expected): (OperatorTerminate, Expected),
     reason: &str,
@@ -26,7 +26,7 @@ where
 }
 
 pub async fn terminate_for_http_with_transition<T, P>(
-    registry: &(impl ChannelRuntimeLookup + ?Sized),
+    registry: &HealthRegistry,
     pool: PgPool,
     (request, expected): (OperatorTerminate, Expected),
     reason: &str,

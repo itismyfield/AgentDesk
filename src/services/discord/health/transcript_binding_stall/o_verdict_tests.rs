@@ -76,7 +76,6 @@ fn a_continuing_stall_warns_once_across_consumers_and_ticks() {
             Some("AgentDesk-codex-7333-warn-once"),
             Some(&path),
             None,
-            |_| false,
             Some(true),
             TurnFacts {
                 channel_id: 7_333_201,
@@ -134,7 +133,6 @@ async fn an_o_delivery_stall_reaches_health_and_leaves_when_o_moves() {
             Some("AgentDesk-codex-7333-o-health"),
             None,
             None,
-            |_| false,
             Some(true),
             TurnFacts {
                 channel_id: channel,

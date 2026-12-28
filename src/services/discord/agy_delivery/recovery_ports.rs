@@ -11,7 +11,6 @@ use futures::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub use crate::services::discord::shared_state::ReplayIo;
 pub use recorded::RecordedPort;
 
 mod recorded {

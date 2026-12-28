@@ -758,7 +758,7 @@ mod tests {
         let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let own = Arc::get_mut(&mut shared).unwrap();
         own.provider = ProviderKind::Codex;
-        own.router_ports.owner_wake = |_, _| {};
+        own.owner_wake = |_, _| {};
         let channel = ChannelId::new(8_834_501);
         let mailbox = shared.mailbox(channel);
         let context = QueuePersistenceContext::new(&shared.provider, &shared.token_hash, None);

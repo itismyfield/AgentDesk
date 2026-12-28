@@ -1,3 +1,4 @@
+use crate::services::discord::health::HealthRegistry;
 use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
 
@@ -6,7 +7,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::publication::Audience;
-use super::runtime::{DecisionRuntime, LOCK, WAKE, binding};
+use super::runtime::{LOCK, WAKE, binding};
 use super::{discussion as replies, followup, publication};
 use crate::db::decisions::discussion;
 use crate::db::decisions::requests::{self, Lifecycle, PublicationState, RequestRow};
@@ -18,7 +19,7 @@ use crate::services::discord::{Error, SharedData, decision_drain};
 const SWEEP: Duration = Duration::from_secs(15);
 const FIRST_POST: Duration = Duration::from_secs(10);
 
-pub fn spawn(shared: &Arc<SharedData>, registry: Arc<dyn DecisionRuntime>, bots: Arc<BotHandles>) {
+pub fn spawn(shared: &Arc<SharedData>, registry: Arc<HealthRegistry>, bots: Arc<BotHandles>) {
     let Some(pool) = shared.pg_pool.clone() else {
         return;
     };
@@ -51,7 +52,7 @@ pub fn spawn(shared: &Arc<SharedData>, registry: Arc<dyn DecisionRuntime>, bots:
 
 pub async fn sweep(
     pool: &PgPool,
-    registry: &dyn DecisionRuntime,
+    registry: &HealthRegistry,
     bots: &BotHandles,
     shared: &SharedData,
 ) -> Result<(), Error> {
@@ -82,7 +83,7 @@ fn identity(shared: &SharedData) -> Option<(u64, u64)> {
 
 pub async fn publish_now(
     pool: &PgPool,
-    registry: Arc<dyn DecisionRuntime>,
+    registry: Arc<HealthRegistry>,
     bots: Arc<BotHandles>,
     id: Uuid,
 ) -> Result<(), Error> {
@@ -100,7 +101,7 @@ pub async fn publish_now(
 
 async fn process(
     pool: &PgPool,
-    registry: &dyn DecisionRuntime,
+    registry: &HealthRegistry,
     bots: &BotHandles,
     shared: &SharedData,
     id: Uuid,
@@ -113,7 +114,7 @@ async fn process(
 
 async fn process_locked(
     pool: &PgPool,
-    registry: &dyn DecisionRuntime,
+    registry: &HealthRegistry,
     bots: &BotHandles,
     shared: &SharedData,
     id: Uuid,
@@ -202,7 +203,7 @@ async fn process_locked(
 
 async fn deliver(
     pool: &PgPool,
-    registry: &dyn DecisionRuntime,
+    registry: &HealthRegistry,
     worker: &SharedData,
     request: &RequestRow,
 ) -> Result<(), Error> {

@@ -1,10 +1,11 @@
+use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::id_bridge;
 use poise::serenity_prelude as discord;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::runtime::{self, DecisionRuntime, Post};
+use super::runtime::{self, Post};
 use super::{publication, requester};
 use crate::db::decisions::{discussion, requests};
 use crate::db::postgres::PooledAdvisoryLock;
@@ -415,7 +416,7 @@ fn footer(id: Uuid) -> String {
 }
 
 pub async fn send(
-    registry: &dyn DecisionRuntime,
+    registry: &HealthRegistry,
     bots: &BotHandles,
     pool: &PgPool,
     outbox_id: i64,
@@ -470,7 +471,7 @@ fn replied(error: discord::Error) -> Post {
 }
 
 async fn post(
-    registry: &dyn DecisionRuntime,
+    registry: &HealthRegistry,
     bots: &BotHandles,
     pool: &PgPool,
     row: FollowupRow,

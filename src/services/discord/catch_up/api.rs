@@ -150,6 +150,7 @@ pub(super) trait CatchUpDiscordApi: Sync {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn record_too_old_dead_letter<'a>(
         &'a self,
         pool: Option<&'a sqlx::PgPool>,
@@ -169,7 +170,7 @@ pub(super) trait CatchUpDiscordApi: Sync {
         ),
     > {
         Box::pin(async move {
-            let Some(registry) = health::registry_for(shared) else {
+            let Some(registry) = shared.health_registry() else {
                 return (
                     health::UtilityBotUserIdResolution::Unconfigured,
                     health::UtilityBotUserIdResolution::Unconfigured,
@@ -177,11 +178,13 @@ pub(super) trait CatchUpDiscordApi: Sync {
             };
             (
                 registry
+                    .bots
                     .utility_bot_user_id_resolution(
                         crate::domain::bot_role::UtilityBotRole::Command,
                     )
                     .await,
                 registry
+                    .bots
                     .utility_bot_user_id_resolution(crate::domain::bot_role::UtilityBotRole::Notify)
                     .await,
             )

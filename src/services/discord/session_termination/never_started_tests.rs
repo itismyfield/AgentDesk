@@ -5,7 +5,7 @@ use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket
 use crate::services::discord::queue_io::input_owner::drive::{Front, FrontClaim, claim_turn};
 use crate::services::discord::queue_io::input_owner::pending_recovery::recover;
 use crate::services::discord::router::message_handler::{
-    OwnerTurn, install_root_recovery_launch, start_idle_for_test,
+    install_root_recovery_launch, start_idle_for_test, test_support::owner_input::OwnerTurn,
 };
 use crate::services::discord::session_termination::probe_after_close;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
@@ -275,7 +275,7 @@ fn start_idle_retires_the_dead_pending_before_the_launch_takes_the_original() {
         let launched = Arc::new(Mutex::new(Vec::new()));
         let seen = launched.clone();
         let stop = Box::new(move |owner: OwnerTurn, text: &str| -> Result<(), String> {
-            let front = owner.front();
+            let front = owner.claim().front();
             seen.lock()
                 .unwrap()
                 .push((front.0.clone(), front.1.message_id, text.to_string()));

@@ -3,7 +3,7 @@ use sqlx::PgPool;
 use super::send_gate::{ManualOutboundOptions, send_manual_message};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::command_audit::CommandActor;
-use crate::services::discord::shared_state::health_ports::RuntimeHealth;
+use crate::services::discord::health::HealthRegistry;
 use crate::services::message_outbox::source_registry::SendCallerClass;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -53,7 +53,7 @@ pub(crate) fn parse_send_to_agent_body(
 }
 
 pub async fn handle_send_to_agent(
-    registry: &impl RuntimeHealth,
+    registry: &HealthRegistry,
     pg_pool: Option<&PgPool>,
     body: &str,
     audit_actor: CommandActor,

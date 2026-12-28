@@ -150,7 +150,7 @@ pub fn restore_foreign_disposed_marker(root: &std::path::Path, disposed: &str, n
     );
 }
 
-fn release_deferred_restart_ownership(shared: &SharedData) {
+pub(super) fn release_deferred_restart_ownership(shared: &SharedData) {
     shared
         .restart
         .shutdown_counted
@@ -170,10 +170,6 @@ fn release_deferred_restart_ownership(shared: &SharedData) {
 pub fn rollback_deferred_restart(shared: &SharedData) {
     shared.restart.intake_worker_lifecycle.unfence_admission();
     shared.restart.legacy_deferred_rollback();
-    release_deferred_restart_ownership(shared);
-}
-
-pub fn handoff_superseded_restart(shared: &SharedData) {
     release_deferred_restart_ownership(shared);
 }
 

@@ -1230,10 +1230,7 @@ fn reattached_source_keeps_the_osc_question_and_wakes_the_queue_once_pg() {
     let core = FakeCore::start(crate::services::session_host::HostKind::HerdrCore);
     presence_runtime(id).block_on(async {
         let mut rig = Rig::new(id, true, false).await;
-        Arc::get_mut(&mut rig.shared)
-            .unwrap()
-            .router_ports
-            .owner_wake = |_, _| {
+        Arc::get_mut(&mut rig.shared).unwrap().owner_wake = |_, _| {
             WAKES.fetch_add(1, Ordering::SeqCst);
         };
         let (name, shared) = (rig.name(), rig.shared.clone());

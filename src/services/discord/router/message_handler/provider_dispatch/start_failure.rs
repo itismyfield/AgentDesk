@@ -75,7 +75,6 @@ mod recovery {
 }
 #[derive(Clone)]
 pub struct Failure {
-    wake: fn(&Shared, crate::domain::ids::ChannelId),
     mailbox: ChannelMailboxHandle,
     front: Front,
     number: u64,
@@ -84,13 +83,8 @@ pub struct Failure {
     notice: Arc<tokio::sync::Mutex<Option<String>>>,
 }
 impl Failure {
-    pub(super) fn with_wake(
-        mailbox: &ChannelMailboxHandle,
-        claim: &FrontClaim,
-        wake: fn(&Shared, crate::domain::ids::ChannelId),
-    ) -> Self {
+    pub fn claimed(mailbox: &ChannelMailboxHandle, claim: &FrontClaim) -> Self {
         Self {
-            wake,
             recovery: MissingRecovery::default(),
             notice: Arc::default(),
             mailbox: mailbox.clone(),
@@ -116,16 +110,18 @@ impl Failure {
         context: &serde_json::Value,
     ) -> Attempt {
         use crate::services::discord::shared_state::SeedBlocked;
-        let reason = match (shared.router_ports.hosted_seed_permit)(shared, channel, context).await
-        {
-            Ok(()) => return Ok(()),
-            Err(SeedBlocked::Unsettled(reason)) => {
-                super::owner_input::hold_start(&self.mailbox, channel, &self.front).await;
-                let held = NoKey::new(Cause::RestartRecovery, reason);
-                return Err(EffectFailure::veto(held));
-            }
-            Err(SeedBlocked::Refused(reason)) => reason,
-        };
+        let reason =
+            match crate::services::discord::commands::hosted_seed_permit(shared, channel, context)
+                .await
+            {
+                Ok(()) => return Ok(()),
+                Err(SeedBlocked::Unsettled(reason)) => {
+                    super::owner_input::hold_start(&self.mailbox, channel, &self.front).await;
+                    let held = NoKey::new(Cause::RestartRecovery, reason);
+                    return Err(EffectFailure::veto(held));
+                }
+                Err(SeedBlocked::Refused(reason)) => reason,
+            };
         let detail = format!("restart greeting refused: {reason}");
         let (kind, shared) = (Kind::ExecutorNotWired, Some(shared.clone()));
         self.clone()
@@ -271,7 +267,6 @@ impl Failure {
         }
         let mailbox = self.mailbox.clone();
         let members = self.members.clone();
-        let wake = self.wake;
         let decision = mailbox
             .v2_request(move |slot| {
                 let owner = slot.as_mut().ok_or("missing owner")?;
@@ -323,7 +318,7 @@ impl Failure {
                     tracing::warn!(channel_id=channel.get(),%error,"failed episode remains closing");
                     return;
                 }
-                wake(&shared, channel);
+                shared.wake_owner_drive(channel);
             });
         }
         Ok(decision)

@@ -186,12 +186,7 @@ pub fn close_thread(
 
 impl SharedData {
     pub fn provider_http(&self, ctx: &serenity::Context) -> Arc<serenity::Http> {
-        self.serenity_http_or_token_fallback()
-            .unwrap_or_else(|| ctx.http.clone())
-    }
-
-    pub fn serenity_http_or_token_fallback(&self) -> Option<Arc<serenity::http::Http>> {
-        self.http.bot()
+        self.http.bot().unwrap_or_else(|| ctx.http.clone())
     }
 }
 
@@ -200,8 +195,6 @@ pub struct IdleClear<'a>(
     pub &'a crate::services::discord::shared_state::TurnIo,
     pub &'a Arc<SharedData>,
 );
-
-use crate::services::turn_orchestrator::native_settlement::IdleResult;
 
 pub async fn check_idle(
     mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
@@ -218,22 +211,9 @@ pub async fn check_idle(
     })
 }
 
-impl IdleClear<'_> {
-    pub async fn run(self, channels: &[u64], actor: &str) -> IdleResult {
-        #[cfg(unix)]
-        {
-            let owners = self.1.restart.native_channel_owners.get().ok_or(false)?;
-            (owners.clear_ports().ok_or(false)?.idle)(self.1, channels, actor).await
-        }
-        #[cfg(windows)]
-        (WINDOWS_RELAY.get().ok_or(false)?.idle)(self.1, channels, actor).await
-    }
-}
-
 #[cfg(windows)]
 pub struct WindowsRelay {
     pub ready: for<'a> fn(&'a str) -> PortFuture<'a, bool>,
-    pub idle: for<'a> fn(&'a Arc<SharedData>, &'a [u64], &'a str) -> PortFuture<'a, IdleResult>,
 }
 
 #[cfg(windows)]

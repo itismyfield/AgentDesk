@@ -263,11 +263,9 @@ pub mod services {
             RuntimeChannelBindingStatus, auto_restore_session_force, provider_handles_channel,
             resolve_runtime_channel_binding_status,
         };
-        pub use settings::direct_role_binding as direct_channel_role_binding;
         use settings::{
             check_auth, check_owner, cleanup_old_uploads, direct_role_binding, load_bot_settings,
         };
-        pub use skills_scan::scan_skills;
         use synthetic_headless_message_id::is_synthetic_headless_message_id_raw;
         #[cfg(all(any(test, feature = "test-support"), unix))]
         pub use test_fixtures::{
