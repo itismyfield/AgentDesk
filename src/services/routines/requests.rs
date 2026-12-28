@@ -18,10 +18,10 @@ use super::provider_choice::{AgentProviderChannels, ProviderChoice, ProviderRout
 use super::run_diagnostics::{self, RunEntryPath};
 use super::runtime::{RoutineRunOutcome, execute_claimed_script_run};
 use super::store::{
-    ClaimedRoutineRun, HookClaim, NewRoutine, RoutineLifecycle, RoutineMetrics, RoutinePatch,
-    RoutineRecord, RoutineRequester, RoutineRunDayCounts, RoutineRunRecord, RoutineRunSearchRecord,
-    RoutineStore, RunPlacement, hook_token_hash, is_resume_routine_requires_next_due_at,
-    source_message_channel, validate_routine_schedule,
+    ClaimedRoutineRun, HookClaim, NewRoutine, RoutineLifecycle, RoutinePatch, RoutineRecord,
+    RoutineRequester, RoutineRunDayCounts, RoutineRunRecord, RoutineRunSearchRecord, RoutineStore,
+    RunPlacement, hook_token_hash, is_resume_routine_requires_next_due_at, source_message_channel,
+    validate_routine_schedule,
 };
 use super::{builtin_check, script_refs};
 use crate::config::RoutinesConfig;
@@ -403,14 +403,6 @@ impl<'a> Routines<'a> {
             created_at: routine.created_at,
             updated_at: routine.updated_at,
         }
-    }
-
-    pub async fn metrics(
-        &self,
-        agent_id: Option<&str>,
-        since: Option<DateTime<Utc>>,
-    ) -> RequestResult<RoutineMetrics> {
-        Ok(self.store.metrics(agent_id, since).await?)
     }
 
     pub async fn archive(

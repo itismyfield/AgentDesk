@@ -3558,57 +3558,6 @@
   },
   {
     "category": "routines",
-    "description": "Aggregate routine status counts, run outcome/error counts, and average finished-run latency with optional agent and time-window filters.",
-    "example": {
-      "request": {
-        "query": {
-          "agent_id": "codex",
-          "since": "2026-04-29T00:00:00Z"
-        }
-      },
-      "response": {
-        "filters": {
-          "agent_id": "codex",
-          "since": "2026-04-29T00:00:00Z"
-        },
-        "metrics": {
-          "avg_latency_ms": 1532.4,
-          "routines_detached": 0,
-          "routines_enabled": 2,
-          "routines_paused": 1,
-          "routines_total": 3,
-          "runs_error": 2,
-          "runs_failed": 1,
-          "runs_interrupted": 1,
-          "runs_paused": 0,
-          "runs_running": 1,
-          "runs_skipped": 0,
-          "runs_succeeded": 9,
-          "runs_total": 12
-        }
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "params": {
-      "agent_id": {
-        "description": "Filter metrics to one attached agent",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "since": {
-        "description": "Optional RFC3339 lower bound for routine_runs.created_at",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      }
-    },
-    "path": "/api/routines/metrics"
-  },
-  {
-    "category": "routines",
     "description": "Daily archive of every routine's runs by KST calendar day. Days are half-open [00:00 KST, next 00:00 KST) on routine_runs.started_at; from..to spans 1 to 31 days and every day is returned, zero-filled. failed counts failed and error rows. With date, runs lists that day's runs of all statuses newest first (started_at, created_at, id), including error, capped by limit.",
     "example": {
       "request": {
@@ -5767,46 +5716,6 @@
     },
     "path": "/api/claude-accounts/switch",
     "subcategory": "claude-accounts"
-  },
-  {
-    "category": "ops",
-    "description": "Operator one-shot handback on the node serving the Discord gateway: it releases the provider's lease and self-fences when the preferred node is waiting, even while handbacks are suppressed. Breaker state is unchanged; 409 when this node is not a non-preferred holder or the preferred node is not waiting; 500 when it self-fenced but the advisory unlock reported an error.",
-    "error_example": {
-      "request": {
-        "body": {
-          "provider": "claude"
-        }
-      },
-      "response": {
-        "error": "this node does not serve the claude gateway"
-      },
-      "scenario": "error",
-      "status": 409
-    },
-    "example": {
-      "request": {
-        "body": {
-          "provider": "claude"
-        }
-      },
-      "response": {
-        "provider": "claude",
-        "released": true
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "params": {
-      "provider": {
-        "description": "Provider runtime name, e.g. claude or codex.",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/cluster/gateway/release",
-    "subcategory": "cluster"
   },
   {
     "category": "ops",
