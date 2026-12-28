@@ -120,6 +120,8 @@ pub mod services {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) use adk_runtime::services::hosted_admission;
     pub(crate) use adk_runtime::services::hosted_launch;
+    #[cfg(test)]
+    pub(crate) use adk_runtime::services::image_format;
     pub(crate) use adk_runtime::services::memory;
     pub(crate) use adk_runtime::services::message_outbox;
 
@@ -157,12 +159,12 @@ pub mod services {
         use adk_engine::services::discord::synthetic_headless_message_id;
         use adk_engine::services::discord::tmux_error_detect;
         pub(in crate::services::discord) use adk_runtime::domain::session_identity;
-        pub(crate) use adk_runtime::services::discord::org_schema;
-        pub(crate) use adk_runtime::services::discord::response_sanitizer;
-        pub use adk_runtime::services::discord::runtime_store;
-        pub(crate) use adk_runtime::services::discord::session_notice;
-        pub(super) use adk_runtime::services::discord::session_transition;
-        use adk_runtime::services::discord::tui_task_card;
+        pub(crate) use adk_runtime::services::org_schema;
+        pub(crate) use adk_runtime::services::response_sanitizer;
+        pub use adk_runtime::services::runtime_store;
+        pub(crate) use adk_runtime::services::session_notice;
+        pub(super) use adk_runtime::services::session_transition;
+        use adk_runtime::services::tui_task_card;
         #[cfg(any(test, feature = "test-support"))]
         pub use shared_data::test_fixture::{
             make_shared_data_for_tests, make_shared_data_for_tests_with_storage,

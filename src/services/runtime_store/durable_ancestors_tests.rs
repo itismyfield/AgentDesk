@@ -3,12 +3,12 @@ use std::fs;
 use std::time::UNIX_EPOCH;
 
 use super::*;
-use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
+use crate::services::runtime_store::durable_probe::{Plan, Step, Watch};
 
 #[cfg(unix)]
 #[test]
 fn record_lock_reopens_replaced_sidecar() {
-    use crate::services::discord::runtime_store::record_lock::lock_sidecar;
+    use crate::services::runtime_store::record_lock::lock_sidecar;
 
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("record.json.lock");

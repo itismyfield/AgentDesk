@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use sha2::{Digest, Sha256};
 
 use super::pieces::PieceWork;
-use crate::services::discord::session_notice::input_notice;
+use crate::services::session_notice::input_notice;
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKey, UnitKind};
 pub use crate::services::tui_o::store::ledger::input_notices::NoticeOrigin;
 use crate::services::tui_o::store::ledger::input_notices::RecordId;

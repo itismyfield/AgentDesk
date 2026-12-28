@@ -113,6 +113,9 @@ pub mod services {
     pub(crate) use adk_runtime::services::session_host;
     pub(crate) use adk_runtime::services::settings;
 
+    pub(crate) use adk_runtime::services::org_schema;
+    pub(crate) use adk_runtime::services::runtime_store;
+    pub(crate) use adk_runtime::services::session_transition;
     pub(crate) use adk_runtime::services::tui_input;
     pub(crate) use adk_runtime::services::tui_o;
     pub(crate) use adk_runtime::services::tui_prompt_dedupe;
@@ -150,10 +153,6 @@ pub mod services {
     pub mod turn_orchestrator;
 
     pub mod discord {
-        pub(crate) use adk_runtime::services::discord::org_schema;
-        pub(crate) use adk_runtime::services::discord::runtime_store;
-        pub(crate) use adk_runtime::services::discord::session_transition;
-
         pub mod health {
             pub mod relay_state;
             pub mod state;

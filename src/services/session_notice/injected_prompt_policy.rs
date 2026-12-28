@@ -91,7 +91,7 @@ pub fn classify_injected_prompt_with_origin(
     }
 }
 
-pub(in crate::services::discord) fn is_slash_command_control_prompt(prompt: &str) -> bool {
+fn is_slash_command_control_prompt(prompt: &str) -> bool {
     let (normalized, peeled_caveat) = normalize_local_control_prompt(prompt);
     if peeled_caveat && normalized.is_empty() {
         return true;
@@ -132,7 +132,7 @@ pub fn is_start_anchored_task_notification(prompt: &str) -> bool {
     is_start_anchored_task_notification_prompt(prompt)
 }
 
-pub(in crate::services::discord) fn is_system_continuation_prompt(prompt: &str) -> bool {
+fn is_system_continuation_prompt(prompt: &str) -> bool {
     let normalized = strip_terminal_controls(prompt);
     let normalized = strip_leading_injection_wrapper(normalized.trim_start()).trim_start();
     const SYSTEM_CONTINUATION_OPENINGS: &[&str] = &[
@@ -230,7 +230,7 @@ pub fn format_slash_command_control_note(
     super::super::session_notice::subtext(icon, &content)
 }
 
-pub(in crate::services::discord) fn extract_loop_body(prompt: &str) -> Option<String> {
+fn extract_loop_body(prompt: &str) -> Option<String> {
     let normalized = strip_terminal_controls(prompt);
     let normalized = strip_leading_injection_wrapper(normalized.trim_start()).trim_start();
     if let Some(start) = normalized.find("<command-args>") {
@@ -327,7 +327,7 @@ mod session_resetting_lifecycle_tests {
 
         let normalizer_count = [
             include_str!("injected_prompt_policy.rs"),
-            include_str!("../../tui_prompt_control.rs"),
+            include_str!("../tui_prompt_control.rs"),
         ]
         .into_iter()
         .flat_map(str::lines)

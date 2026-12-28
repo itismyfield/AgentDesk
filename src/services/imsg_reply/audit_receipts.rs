@@ -6,7 +6,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::db::imsg_reply::DeliveryAuditEntry;
-use crate::services::discord::runtime_store::{self, durable_publish::publish_store_row};
+use crate::services::runtime_store::{self, durable_publish::publish_store_row};
 
 fn digest(value: Value) -> String {
     format!("{:x}", Sha256::digest(value.to_string()))

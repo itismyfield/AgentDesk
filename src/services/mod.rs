@@ -30,9 +30,12 @@ pub use adk_runtime::services::disk_monitor;
 pub use adk_runtime::services::git;
 pub(crate) use adk_runtime::services::hosted_admission;
 pub(crate) use adk_runtime::services::hosted_launch;
+pub(crate) use adk_runtime::services::image_format;
 pub use adk_runtime::services::mcp_config;
 pub use adk_runtime::services::memory;
 pub use adk_runtime::services::message_outbox;
+#[cfg(test)]
+pub(crate) use adk_runtime::services::runtime_store;
 pub(crate) use adk_runtime::services::tui_input;
 
 pub mod observability {

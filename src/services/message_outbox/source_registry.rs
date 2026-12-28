@@ -1,5 +1,5 @@
 use crate::domain::outbound::outbox::source::{RETIRED_SEND_SOURCES, is_allowed_static_source};
-use crate::services::discord::org_schema;
+use crate::services::org_schema;
 
 pub const IMESSAGE_INPUT_NOTICE_SOURCE: &str = "imessage_input_notice";
 
