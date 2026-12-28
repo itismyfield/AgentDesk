@@ -79,22 +79,28 @@ test('voice_split_answer_contract', async t => {
 })
 
 test('voice_external_failure', async t => {
-  const w = world(t), clips: string[] = []
-  const result = await answer(w.scope, owner, modelConfig(), voiceTransport(async (_path, body) => {
-    const request = body as InteractionRequest
-    return request.response_format.type === 'audio' ? new Response(null, { status: 429 })
-      : sse(start(1, 'model_output'), delta(1, { type: 'text', text: spoken }), success(usage))
-  }), clip => { if (clip.stream !== 'chunk') clips.push(clip.text) })
-  assert.equal(result.audio, 'rate-limit')
-  assert.equal(result.text, spoken)
-  assert.deepEqual(clips, [])
-  assert.equal(w.charged(), 915)
-  assert.equal(result.requests, 1)
-  const recorded = w.budget.usage()
-  assert.equal(recorded.find(r => r.model === 'gemini-helium')?.thought, 100)
-  const tts = recorded.find(r => r.model === 'gemini-3.8-flash-lite-tts')!
-  assert.equal(tts.limited, 1)
-  assert.equal(tts.generated, 0)
+  for (const period of ['daily', 'minute']) {
+    const w = world(t), clips: string[] = [], syntheses: string[] = []
+    const result = await answer(w.scope, owner, modelConfig(), voiceTransport(async (_path, body) => {
+      const request = body as InteractionRequest
+      if (request.response_format.type === 'audio') {
+        syntheses.push(request.model)
+        return Response.json({ error: { status: 'RESOURCE_EXHAUSTED', period } }, { status: 429 })
+      }
+      return sse(start(1, 'model_output'), delta(1, { type: 'text', text: spoken }), success(usage))
+    }), clip => { if (clip.stream !== 'chunk') clips.push(clip.text) })
+    assert.equal(result.audio, 'rate-limit')
+    assert.equal(result.text, spoken)
+    assert.deepEqual(clips, [])
+    assert.equal(w.charged(), 915)
+    assert.equal(result.requests, 1)
+    assert.deepEqual(syntheses, [modelConfig().tts])
+    const recorded = w.budget.usage()
+    assert.equal(recorded.find(r => r.model === 'gemini-helium')?.thought, 100)
+    const tts = recorded.find(r => r.model === 'gemini-3.8-flash-lite-tts')!
+    assert.equal(tts.limited, 1)
+    assert.equal(tts.generated, 0)
+  }
 })
 
 test('voice_approval_once', async t => {
@@ -123,9 +129,13 @@ test('voice_approval_once', async t => {
   assert.deepEqual(draft, { intent: 'work', route: 'approval-draft' })
   assert.deepEqual(turnRequest(w.scope, owner, draft as Classified), { request: owner.text, note: '음성에서 온 요청, 잘못 들었을 수 있음. 글 승인 전 실행하지 않는다.' })
   assert.equal(await classify(w.scope, { ...owner, confidence: 0.8 }, decide('work', 0.8)), undefined)
-  for (const [intent, minimum] of [['status', 0.7], ['chat', 0], ['stop_speaking', 0.5], ['research', 0.7], ['work', 0.8], ['approval', 0.9], ['stop', 0.9]] as const) {
-    assert.notEqual(await classify(w.scope, owner, decide(intent, minimum)), 'clarify')
-    for (const unsure of [minimum - 0.01, 1.01, null]) assert.equal(await classify(w.scope, owner, decide(intent, unsure)), 'clarify')
+  for (const [intent, minimum] of [['status', 0.7], ['chat', 0], ['stop_speaking', 0.5], ['research', 0.7], ['work', 0.8], ['approval', 0.9], ['stop', 0.9], ['not_for_me', 0.9]] as const) {
+    assert.equal((await classify(w.scope, owner, decide(intent, minimum)))?.intent, intent)
+    for (const unsure of [minimum - 0.01, 1.01, null]) {
+      const result = await classify(w.scope, owner, decide(intent, unsure))
+      assert.deepEqual(result, { intent: 'chat', route: 'conversation', uncertain: intent })
+      assert.equal(turnRequest(w.scope, owner, result!), undefined)
+    }
   }
   w.scope.leave()
   assert.equal(await classify(w.scope, owner, decide('status')), undefined)
@@ -299,4 +309,16 @@ test('aborting a streamed reply discards later chunks while retaining unknown us
   const tts = w.budget.usage().find(r => r.model === modelConfig().tts)!
   assert.equal(tts.generated, 0)
   assert.ok(Number(tts.charged) >= 16_384 * 6)
+})
+
+test('voice late classifier result never authorizes work', async t => {
+  const w = world(t)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const reply = Promise.withResolvers<Response>()
+  const pending = classify(w.scope, owner, voiceTransport(async () => reply.promise))
+  t.mock.timers.tick(3000)
+  const result = await pending
+  assert.deepEqual(result, { intent: 'chat', route: 'conversation', uncertain: 'unknown' })
+  reply.resolve(Response.json({ answer: 'work', confidence: 1 }))
+  assert.equal(turnRequest(w.scope, owner, result!), undefined)
 })
