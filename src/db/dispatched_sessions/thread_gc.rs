@@ -14,11 +14,12 @@ const EXACT: &str = "s.id = $1::BIGINT AND s.thread_channel_id = $8::TEXT AND s.
 fn retain_resume_selector() -> String {
     format!(
         "(
-        s.hosted_execution->>'state' = 'retired'
+        (s.hosted_execution IS NULL AND s.status = 'disconnected')
+        OR (s.hosted_execution->>'state' = 'retired'
         AND (NULLIF(BTRIM(s.claude_session_id), '') IS NOT NULL
              OR NULLIF(BTRIM(s.raw_provider_session_id), '') IS NOT NULL)
         AND (COALESCE(s.last_heartbeat, s.created_at) >= NOW() - INTERVAL '7 days'
-             OR {ROUTINE_THREAD_PROVENANCE} IS NOT TRUE)
+             OR {ROUTINE_THREAD_PROVENANCE} IS NOT TRUE))
     ) IS TRUE"
     )
 }
