@@ -6,13 +6,15 @@ use std::time::Duration;
 
 use super::reaping::output_within;
 
+const TOOL_DIR: &str = "agentdesk-";
+
 fn unreadable() -> io::Error {
     io::Error::other("process list is unreadable")
 }
 
-fn listed(columns: &str) -> io::Result<String> {
+fn listed(args: &[&str]) -> io::Result<String> {
     let child = Command::new("/bin/ps")
-        .args(["-eo", columns])
+        .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .process_group(0)
@@ -24,11 +26,11 @@ fn listed(columns: &str) -> io::Result<String> {
     if !output.status.success() || output.stdout.len() > 4 * 1024 * 1024 {
         return Err(unreadable());
     }
-    String::from_utf8(output.stdout).map_err(|_| unreadable())
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 pub(crate) fn parents() -> io::Result<HashMap<u32, u32>> {
-    let processes = listed("pid=,ppid=")?;
+    let processes = listed(&["-eo", "pid=,ppid="])?;
     let mut parents = HashMap::new();
     for line in processes.lines() {
         let mut fields = line.split_whitespace().map(str::parse::<u32>);
@@ -41,6 +43,35 @@ pub(crate) fn parents() -> io::Result<HashMap<u32, u32>> {
         }
     }
     Ok(parents)
+}
+
+pub(crate) fn mark_tools(command: &mut Command, channel: u64) {
+    let default = std::env::var_os("TMPDIR").filter(|_| cfg!(target_os = "linux"));
+    let chosen = std::env::var_os("CLAUDE_CODE_TMPDIR").or(default);
+    let tmp = std::path::Path::new("/tmp").join(chosen.unwrap_or_default());
+    let marked = tmp.join(format!("{TOOL_DIR}{channel}"));
+    let _ = std::os::unix::fs::symlink(".", &marked);
+    command.env("CLAUDE_CODE_TMPDIR", marked);
+}
+
+pub(crate) fn end_orphaned_tools(channel: u64) -> io::Result<()> {
+    let parents = parents()?;
+    let parent = |pid: &u32| parents.get(pid).copied().filter(|parent| *parent != 0);
+    let reapers: Vec<_> = std::iter::successors(Some(std::process::id()), parent).collect();
+    let marked = format!("/{TOOL_DIR}{channel}/claude-");
+    let orphan = |line: &str| {
+        let pid = line.split_whitespace().next()?.parse::<i32>().ok()?;
+        let tool = line.contains("pwd -P >| ") && line.contains(&marked);
+        let orphaned = tool && reapers.contains(&parent(&(pid as u32))?);
+        (orphaned && unsafe { libc::getsid(pid) } == pid).then_some((pid, pid))
+    };
+    let processes = listed(&["-ewwo", "pid=,args="])?;
+    let Some((group, session)) = processes.lines().find_map(orphan) else {
+        return Ok(());
+    };
+    let ended = OwnedGroup { group, session }.end()?;
+    ended.then_some(()).ok_or(io::ErrorKind::ResourceBusy)?;
+    end_orphaned_tools(channel)
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -79,6 +110,6 @@ impl OwnedGroup {
                 && fields.next().is_some_and(|state| !state.starts_with('Z'))
                 && unsafe { libc::getsid(pid) } == self.session
         };
-        Ok(self.group > 1 && listed("pid=,pgid=,stat=")?.lines().any(member))
+        Ok(self.group > 1 && listed(&["-eo", "pid=,pgid=,stat="])?.lines().any(member))
     }
 }
