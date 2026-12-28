@@ -14,6 +14,7 @@ use super::plan::Plan;
 use super::replay::{self, Error, Progress, Projection, Replay, TurnLease};
 use super::translate::{ThoughtPiece, Translations};
 use crate::domain::provider_error::FailureCause;
+use crate::services::agy_acp::dialect::Dialect;
 use crate::services::agy_acp::relay::{
     Header,
     launch::{RecordedObserver, Screen, recover_prompt},
@@ -344,18 +345,21 @@ async fn seal_resumed(
         .and_then(replay::transcript_start)
         .zip(Some(prompt.terminal_at.unwrap_or_else(chrono::Utc::now)))
         .filter(|(started, ended)| started <= ended);
+    let dialect = prompt.output.dialect;
+    let default_profile = source.is_some_and(|source| source.default_usage_profile);
     let quota = if times.is_some()
         && let Some(pool) = projection.usage_pool()
-        && source.is_some_and(|source| source.default_usage_profile)
+        && (default_profile || dialect == Dialect::Claude)
         && crate::services::discord::runtime_store::usage_footer::enabled(Some(pool), channel).await
     {
         use crate::services::turn_summary_line::quota;
         use adk_runtime::services::provider_auth_profile::DEFAULT_PROFILE_ID;
         let model = prompt.output.model.as_ref().map(|model| model.id.as_str());
-        let dialect = prompt.output.dialect;
-        let profile = (dialect.id(), DEFAULT_PROFILE_ID);
+        let profile = (dialect.id(), default_profile.then_some(DEFAULT_PROFILE_ID));
         match dialect.streams() {
-            true => quota::for_profile(profile, channel, chrono::Utc::now()),
+            true => prompt
+                .output
+                .stream_quota(profile, channel, chrono::Utc::now()),
             false => quota::antigravity::for_recorded_prompt(pool, model).await,
         }
     } else {
@@ -434,7 +438,6 @@ impl ScreenRecovery<'_> {
         cancel: Option<&Arc<CancelToken>>,
         observer: &mut impl RecordedObserver,
     ) -> Result<Option<RecordedPrompt>, String> {
-        use crate::services::agy_acp::dialect::Dialect;
         use crate::services::agy_acp::{session_files::Folder, steering};
         use adk_engine::services::session_selector_validity::agy_profile;
 

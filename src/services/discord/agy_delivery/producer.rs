@@ -36,7 +36,7 @@ use crate::services::agy_acp::{
             RecordedObserver, RecordedRequest, RelayLaunch, Screen, ScreenHost, last_model_options,
             prompt_on,
         },
-        output::RecordedPrompt,
+        output::{RecordedPrompt, TurnOutput},
     },
     session_files::{Folder, homes},
 };
@@ -1332,7 +1332,7 @@ pub async fn footer_quota(
     pool: &PgPool,
     channel: u64,
     overlay: &ProviderAuthOverlay,
-    model: Option<&str>,
+    output: &TurnOutput,
     now: DateTime<Utc>,
 ) -> Option<Quota> {
     use crate::services::turn_summary_line::quota;
@@ -1340,10 +1340,11 @@ pub async fn footer_quota(
         return None;
     }
     if overlay.provider != ProviderKind::Antigravity {
-        let profile = (overlay.provider.as_str(), overlay.profile_id.as_str());
-        return quota::for_profile(profile, channel, now);
+        let profile = (overlay.provider.as_str(), Some(overlay.profile_id.as_str()));
+        return output.stream_quota(profile, channel, now);
     }
     let profile = overlay.is_default().then_some(DEFAULT_PROFILE_ID)?;
+    let model = output.model.as_ref().map(|model| model.id.as_str());
     quota::antigravity::for_prompt(Some(profile), model, now)
 }
 
@@ -1456,7 +1457,7 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
                 self.selected.pool,
                 self.channel,
                 &self.selected.request.auth_overlay,
-                prompt.output.model.as_ref().map(|model| model.id.as_str()),
+                &prompt.output,
                 Utc::now(),
             )
             .await;

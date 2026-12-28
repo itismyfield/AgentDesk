@@ -312,25 +312,52 @@ async fn create(
     let (pid, window_id) = (body.pid, body.window_id);
     let (id, hash) = new_secret();
     drop(permit_creation(&state, &sessions).await?);
-    let capture = sessions.backend.check_window(pid, window_id).await?;
-    let mut session = Session {
-        card: None,
-        driver: format!("handoff-{hash}"),
-        pid,
-        window_id,
-        viewer: None,
-        capture,
-        active_stream: None,
-        resume: Some(resume),
-    };
     let url = format!("{}/handoff/{id}", base.as_str().trim_end_matches('/'));
+    let (app, browser) = sessions.backend.window_info(pid).await?;
     let created = tokio::spawn(async move {
-        let args = json!({
-            "session": session.driver, "pid": session.pid, "window_id": session.window_id,
-            "include_accessibility_tree": false, "max_image_dimension": 0,
+        let driver = format!("handoff-{hash}");
+        let tree = json!({
+            "session": driver, "pid": pid, "window_id": window_id,
+            "include_screenshot": false, "full_output": true, "tree_format": "elements",
         });
+        let inspect = || driver::inspect(&sessions.driver_bin, &tree, browser);
+        let show = request.as_ref().is_some_and(|r| !r.no_thumbnail);
+        let before = if show { inspect().await } else { Err("hidden") };
+        let capture = match sessions.backend.check_window(pid, window_id).await {
+            Ok(capture) => capture,
+            Err(error) => {
+                if show {
+                    driver::close(&sessions.driver_bin, &driver).await;
+                }
+                return Err(error);
+            }
+        };
+        let mut session = Session {
+            card: None,
+            driver,
+            pid,
+            window_id,
+            viewer: None,
+            capture,
+            active_stream: None,
+            resume: Some(resume),
+        };
         let activate = async {
-            driver::call(&sessions.driver_bin, "get_window_state", args).await?;
+            drop(permit_creation(&state, &sessions).await?);
+            let mut preview = session
+                .capture
+                .preview(sessions.backend.as_ref(), before, inspect())
+                .await;
+            let args = json!({
+                "session": session.driver, "pid": pid, "window_id": window_id,
+                "include_accessibility_tree": false, "max_image_dimension": 0,
+            });
+            if let Err(error) = driver::call(&sessions.driver_bin, "get_window_state", args).await {
+                if request.is_none() || matches!(error, HandoffError::WindowClosed) {
+                    return Err(error);
+                }
+                preview = Err("driver");
+            }
             let deployment = permit_creation(&state, &sessions).await?;
             let started = Instant::now();
             let (expires, deadline) = match session.resume.as_ref().ok_or(HandoffError::Closed)? {
@@ -360,17 +387,13 @@ async fn create(
                         )
                         .await?,
                 );
-                let preview = session
-                    .capture
-                    .preview(
-                        sessions.backend.as_ref(),
-                        pid,
-                        window_id,
-                        request.no_thumbnail,
-                    )
-                    .await?;
+                session.capture.frames.borrow().as_ref().map_err(|e| *e)?;
                 drop(permit_creation(&state, &sessions).await?);
-                card.publish(&request.task, &url, expires, preview).await?;
+                if let Err(reason) = preview {
+                    tracing::info!(reason, "handoff thumbnail omitted");
+                }
+                card.publish(&request.task, &url, expires, (app, preview.ok()))
+                    .await?;
                 drop(permit_creation(&state, &sessions).await?);
                 if deadline <= Instant::now() {
                     return Err(HandoffError::Closed);

@@ -31,13 +31,16 @@ async fn late<T>(deadline: Instant, read: impl Future<Output = T>) -> Late<T> {
 }
 
 pub(super) struct Initial {
-    pub(super) server_up: Result<bool, Elapsed>,
+    pub(super) server_up: Option<bool>,
     pub(super) kv: Result<Option<HealthKvMeta>, Elapsed>,
 }
 
 impl Initial {
-    pub(super) fn timed_out(&self) -> bool {
-        self.server_up.is_err() || self.kv.is_err()
+    pub(super) fn from_recipient_lookup(elapsed: Duration) -> Self {
+        Self {
+            server_up: (elapsed < HEALTH_DB_BUDGET).then_some(true),
+            kv: Ok(None),
+        }
     }
 }
 
@@ -52,29 +55,26 @@ pub(super) async fn read_initial_alongside<T>(
         timeout_at(deadline, health_diagnostics::load_health_kv_meta(pool)),
         alongside,
     );
-    let initial = Initial { server_up, kv };
+    let initial = Initial {
+        server_up: server_up.ok(),
+        kv,
+    };
     (initial, alongside)
 }
 
 pub(super) struct LateReads {
     pub(super) sessions: Option<MailboxSessions>,
     pub(super) standby_without_gateway: bool,
-    timed_out: bool,
-}
-
-impl LateReads {
-    pub(super) fn timed_out(&self) -> bool {
-        self.timed_out
-    }
+    pub(super) timed_out: bool,
 }
 
 pub(super) async fn read_late(
-    state: &AppState,
+    pool: Option<&sqlx::PgPool>,
+    config: &crate::config::Config,
     detailed: bool,
     json: &serde_json::Value,
     deadline: Instant,
 ) -> LateReads {
-    let pool = state.pg_pool_ref();
     let channels = if detailed {
         health_diagnostics::mailbox_session_channels(json)
     } else {
@@ -82,8 +82,7 @@ pub(super) async fn read_late(
     };
     let reasons = json["degraded_reasons"]
         .as_array()
-        .cloned()
-        .unwrap_or_default();
+        .map_or(&[][..], Vec::as_slice);
     let sessions = async {
         if channels.is_empty() {
             return Late::Done(SessionLookups::new());
@@ -96,7 +95,7 @@ pub(super) async fn read_late(
     };
     let standby = late(
         deadline,
-        cluster_standby_without_gateway(state, true, &reasons),
+        cluster_standby_without_gateway(pool, &config.cluster, reasons),
     );
     let (sessions, standby) = tokio::join!(sessions, standby);
     let unmeasured = |message: &str| {

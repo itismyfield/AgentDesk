@@ -1,5 +1,7 @@
+use serde_json::{Value, json};
+
 use super::dashboard_response::PublicHealthResponse;
-use super::db_collection::{self, Initial};
+use super::db_collection::{self, Initial, LateReads, read_late};
 use super::*;
 
 pub(super) async fn health_response(state: &AppState, detailed: bool) -> Response {
@@ -55,7 +57,8 @@ pub(super) async fn registry_response(
     let alongside = async {
         let snapshot = snapshot.await;
         let wire = snapshot.wire();
-        let late = db_collection::read_late(state, detailed, &wire, deadline).await;
+        let pool = state.pg_pool_ref();
+        let late = read_late(pool, &state.config, detailed, &wire, deadline).await;
         (snapshot, wire, late)
     };
     let reads = db_collection::read_initial_alongside(state, deadline, alongside);
@@ -74,23 +77,111 @@ pub(super) async fn registry_response(
         Default::default()
     };
     let ((initial, response), results) = tokio::join!(reads, readiness);
-    assemble(
-        state,
-        detailed,
-        initial,
-        Some((registry, response)),
-        results,
-    )
-    .await
+    let snapshot = Some((registry, response));
+    assemble(state, detailed, initial, snapshot, results).await
+}
+
+pub(in crate::server) async fn ops_sample(
+    pool: &sqlx::PgPool,
+    registry: &health::HealthRegistry,
+    config: &crate::config::Config,
+    recipient: u64,
+    db_elapsed: std::time::Duration,
+) -> anyhow::Result<adk_runtime::services::observability::ops_alerts::Sample> {
+    let deadline = db_collection::deadline();
+    let snapshot = registry.health_snapshot_by(true, deadline).await;
+    let mut json = json!({"degraded_reasons": snapshot.degraded_reasons()});
+    let late = read_late(Some(pool), config, false, &json, deadline).await;
+    let initial = Initial::from_recipient_lookup(db_elapsed);
+    assess_health(&mut json, false, &initial, Some(&late), |expected| {
+        snapshot.provider_status(expected)
+    });
+    let reasons = serde_json::from_value(json["degraded_reasons"].take())?;
+    Ok(snapshot.ops_sample(config, recipient, reasons))
+}
+
+fn assess_health(
+    json: &mut Value,
+    detailed: bool,
+    initial: &Initial,
+    late: Option<&LateReads>,
+    provider_status: impl FnOnce(bool) -> (health::HealthStatus, bool),
+) -> (bool, Option<bool>) {
+    use crate::config::test_instance::lifecycle::health_witness;
+    use health::HealthStatus::{Degraded, Healthy, Unhealthy};
+    let server_up = initial.server_up == Some(true);
+    let standby = server_up && late.is_some_and(|read| read.standby_without_gateway);
+    let runner = late.is_some() && health::role_expected::configured_runner();
+    let expected = runner && standby;
+    let (mut status, recovered) = provider_status(expected);
+    let mut reasons = json["degraded_reasons"]
+        .as_array_mut()
+        .map(std::mem::take)
+        .unwrap_or_default();
+    if late.is_some() {
+        health::attach_turn_presence_unknown(&mut status, &mut reasons, json, detailed);
+        if expected {
+            reasons.retain(|reason| reason != "no_providers_registered");
+        }
+    }
+    if !server_up {
+        status = Unhealthy;
+    }
+    if initial.server_up == Some(false) {
+        reasons.push(json!("db_unavailable"));
+    }
+    if initial.server_up.is_none() || initial.kv.is_err() || late.is_some_and(|read| read.timed_out)
+    {
+        status = status.worsen(Degraded);
+        reasons.push(json!("db_slow"));
+    }
+    let path = crate::config::runtime_root().unwrap_or_else(|| "/".into());
+    if let Some(disk) = disk_monitor::probe(&path) {
+        if late.is_some() && disk.is_low() {
+            status = status.worsen(Degraded);
+            reasons.push(json!(format!("disk_low_free_bytes:{}", disk.free_bytes)));
+        }
+        json["disk_free_bytes"] = json!(disk.free_bytes);
+        json["disk_total_bytes"] = json!(disk.total_bytes);
+        json["disk_used_pct"] = json!(disk.used_pct());
+        json["disk_low"] = json!(disk.is_low());
+    }
+    apply_worker_recovery_reasons(&mut status, &mut reasons);
+    let backlog_recovered = late.map(|_| {
+        provider_deferred_hooks_backlog_recovered(
+            json["deferred_hooks"].as_u64().unwrap_or(0),
+            &reasons,
+        )
+    });
+    if late.is_some() {
+        if standby {
+            json["cluster_standby"] = json!(true);
+            if !expected {
+                status = status.worsen(Degraded);
+                reasons.push(json!("gateway_standby"));
+            }
+        }
+        let cluster_standby = json["cluster_standby"] == true;
+        let role_reasons = expected
+            .then(|| json!("gateway_standby"))
+            .into_iter()
+            .collect();
+        health::role_expected::attach(json, cluster_standby, runner, role_reasons);
+    } else {
+        json["ok"] = json!(status == Healthy);
+    }
+    json["fully_recovered"] = json!(recovered);
+    json["status"] = json!(status);
+    json["degraded_reasons"] = Value::Array(reasons);
+    json["db"] = json!(server_up);
+    json["server_up"] = json!(server_up);
+    let verified = attach_test_instance(json, health_witness());
+    (verified && status.is_http_ready(), backlog_recovered)
 }
 
 type Snapshot<'a> = (
     &'a health::HealthRegistry,
-    (
-        RegistrySnapshot,
-        serde_json::Value,
-        db_collection::LateReads,
-    ),
+    (RegistrySnapshot, Value, LateReads),
 );
 
 async fn assemble(
@@ -100,125 +191,39 @@ async fn assemble(
     snapshot: Option<Snapshot<'_>>,
     agy_readiness: std::collections::HashMap<u64, Result<(), &'static str>>,
 ) -> Response {
-    let server_up = matches!(initial.server_up, Ok(true));
-    let db_unavailable = !server_up && initial.server_up.is_ok();
-    let late_timed_out = snapshot
-        .as_ref()
-        .is_some_and(|(_, (_, _, late))| late.timed_out());
-    let db_slow = initial.timed_out() || late_timed_out;
-    let disk_probe_path =
-        crate::config::runtime_root().unwrap_or_else(|| std::path::PathBuf::from("/"));
-    let disk_snapshot = disk_monitor::probe(&disk_probe_path);
-    let mut kv = initial.kv.ok().flatten();
-    let config_audit_report = kv.as_mut().and_then(|kv| kv.config_audit.take());
-
-    let mut json = serde_json::json!({
-        "version": env!("CARGO_PKG_VERSION"),
-        "deferred_hooks": 0,
-        "queue_depth": 0,
-        "recovery_duration": 0.0,
-    });
-    let mut status = health::HealthStatus::Healthy;
-    let mut degraded_reasons = Vec::new();
-    let mut fully_recovered = server_up;
-    let mut role = None;
-    if let Some((registry, (snapshot, wire, late))) = snapshot {
-        json = wire;
-        let cluster_standby_without_gateway = late.standby_without_gateway && server_up;
-        let configured_runner = health::role_expected::configured_runner();
-        let expected_standby = configured_runner && cluster_standby_without_gateway;
-        (status, fully_recovered) = snapshot.provider_status(expected_standby);
+    let registered = snapshot.is_some();
+    let (mut json, assessment) = if let Some((registry, (snapshot, mut wire, late))) = snapshot {
         if let Some(lookups) = &late.sessions {
-            health_diagnostics::enrich_mailbox_sessions(&mut json, lookups).await;
+            health_diagnostics::enrich_mailbox_sessions(&mut wire, lookups).await;
         }
-        degraded_reasons = json["degraded_reasons"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        health::attach_turn_presence_unknown(
-            &mut status,
-            &mut degraded_reasons,
-            &mut json,
-            detailed,
-        );
-        if expected_standby {
-            degraded_reasons.retain(|reason| reason.as_str() != Some("no_providers_registered"));
+        if registry.all_providers_are_standby().await {
+            wire["cluster_standby"] = json!(true);
         }
-        let all_registered_providers_standby = registry.all_providers_are_standby().await;
-        let cluster_standby = cluster_standby_without_gateway || all_registered_providers_standby;
-        if cluster_standby {
-            json["cluster_standby"] = serde_json::json!(true);
-        }
-        role = Some((
-            cluster_standby,
-            configured_runner,
-            expected_standby,
-            cluster_standby_without_gateway,
-        ));
-    }
-
-    if !server_up {
-        status = status.worsen(health::HealthStatus::Unhealthy);
-    }
-    if db_unavailable {
-        degraded_reasons.push(serde_json::json!("db_unavailable"));
-    }
-    if db_slow {
-        status = status.worsen(health::HealthStatus::Degraded);
-        degraded_reasons.push(serde_json::json!("db_slow"));
-    }
-    if role.is_some()
-        && let Some(snapshot) = disk_snapshot
-        && snapshot.is_low()
-    {
-        status = status.worsen(health::HealthStatus::Degraded);
-        degraded_reasons.push(serde_json::json!(format!(
-            "disk_low_free_bytes:{}",
-            snapshot.free_bytes
-        )));
-    }
-    apply_worker_recovery_reasons(&mut status, &mut degraded_reasons);
-
-    let backlog_recovered = role.map(|_| {
-        provider_deferred_hooks_backlog_recovered(
-            json["deferred_hooks"].as_u64().unwrap_or(0),
-            &degraded_reasons,
-        )
-    });
-    if let Some((cluster_standby, configured_runner, expected_standby, standby_without_gateway)) =
-        role
-    {
-        let mut node_role_expected_reasons = Vec::new();
-        if expected_standby {
-            node_role_expected_reasons.push(serde_json::json!("gateway_standby"));
-        } else if standby_without_gateway {
-            status = status.worsen(health::HealthStatus::Degraded);
-            degraded_reasons.push(serde_json::json!("gateway_standby"));
-        }
-        health::role_expected::attach(
-            &mut json,
-            cluster_standby,
-            configured_runner,
-            node_role_expected_reasons,
-        );
-        json["rate_limit_dispatch_gate"] = dispatch_gate_json(kv.as_ref());
+        let health = assess_health(&mut wire, detailed, &initial, Some(&late), |expected| {
+            snapshot.provider_status(expected)
+        });
+        (wire, health)
     } else {
-        json["ok"] = serde_json::json!(status == health::HealthStatus::Healthy);
+        let mut json = json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "deferred_hooks": 0,
+            "queue_depth": 0,
+            "recovery_duration": 0.0,
+        });
+        let health = assess_health(&mut json, detailed, &initial, None, |_| {
+            (
+                health::HealthStatus::Healthy,
+                initial.server_up == Some(true),
+            )
+        });
+        (json, health)
+    };
+    let (ready, backlog_recovered) = assessment;
+    let mut kv = initial.kv.ok().flatten();
+    if registered {
+        json["rate_limit_dispatch_gate"] = dispatch_gate_json(kv.as_ref());
     }
-
-    json["fully_recovered"] = serde_json::json!(fully_recovered);
-    json["status"] =
-        serde_json::to_value(status).unwrap_or_else(|_| serde_json::json!("unhealthy"));
-    json["degraded_reasons"] = serde_json::Value::Array(degraded_reasons);
-    json["db"] = serde_json::json!(server_up);
-    json["server_up"] = serde_json::json!(server_up);
-    if let Some(snapshot) = disk_snapshot {
-        json["disk_free_bytes"] = serde_json::json!(snapshot.free_bytes);
-        json["disk_total_bytes"] = serde_json::json!(snapshot.total_bytes);
-        json["disk_used_pct"] = serde_json::json!(snapshot.used_pct());
-        json["disk_low"] = serde_json::json!(snapshot.is_low());
-    }
-    if let Some(report) = config_audit_report {
+    if let Some(report) = kv.as_mut().and_then(|kv| kv.config_audit.take()) {
         json["config_audit"] = report;
     }
     #[cfg(unix)]
@@ -235,9 +240,9 @@ async fn assemble(
         state,
         detailed,
         json,
-        status.is_http_ready(),
+        ready,
         backlog_recovered,
-        role.map(|_| &agy as &dyn Fn(u64) -> Result<(), &'static str>),
+        registered.then_some(&agy as &dyn Fn(u64) -> Result<(), &'static str>),
     )
 }
 
@@ -301,11 +306,7 @@ fn finalize_health_body(
     json["intake_routing"]["input_fallback"] =
         crate::services::cluster::input_fallback_config::status_json();
 
-    let instance_verified = attach_test_instance(
-        &mut json,
-        crate::config::test_instance::lifecycle::health_witness(),
-    );
-    let http_status = if http_ready && instance_verified {
+    let http_status = if http_ready {
         StatusCode::OK
     } else {
         StatusCode::SERVICE_UNAVAILABLE
