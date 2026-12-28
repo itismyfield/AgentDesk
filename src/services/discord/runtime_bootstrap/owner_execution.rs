@@ -86,7 +86,14 @@ async fn read_with_deadline<T, E>(
     result
 }
 
-async fn read_mode(pool: &sqlx::PgPool, channel: u64) -> Result<(), execution::ReadError> {
+async fn read_mode(
+    pool: &sqlx::PgPool,
+    provider: &ProviderKind,
+    channel: u64,
+) -> Result<(), execution::ReadError> {
+    if *provider == ProviderKind::Antigravity {
+        return Ok(());
+    }
     #[cfg(windows)]
     use crate::services::discord::runtime_store::channel_prefs::restore_direct_mode as restore_mode;
     #[cfg(unix)]
@@ -109,14 +116,9 @@ pub(in crate::services::discord) async fn prepare(
     let Some(snapshot) = cutover::boot_snapshot() else {
         return;
     };
-    let Some(kind) = tui_kind(provider) else {
+    let Some(channels) = local_channels(&snapshot, provider) else {
         return;
     };
-    let channels: Vec<_> = snapshot
-        .proactive_channels()
-        .into_iter()
-        .filter(|ch| snapshot.kind(*ch) == Some(kind))
-        .collect();
     if channels.is_empty() {
         return;
     }
@@ -134,7 +136,7 @@ pub(in crate::services::discord) async fn prepare(
                         execution::ReadError::temporary("execution owner PG read timed out")
                     })
                     .and_then(|r| r);
-                read_mode(pool, channel).await.and(read)
+                read_mode(pool, provider, channel).await.and(read)
             }
             (None, _) => Err(execution::ReadError::temporary(
                 "execution owner PG pool unavailable",
@@ -319,6 +321,11 @@ fn local_channels(
     snapshot: &crate::services::tui_o::channel_policy::BootChannels,
     provider: &ProviderKind,
 ) -> Option<Vec<u64>> {
+    if *provider == ProviderKind::Antigravity {
+        return snapshot
+            .agy_acp_enabled()
+            .then(|| snapshot.agy_destinations());
+    }
     snapshot.refresh_child_records();
     let kind = tui_kind(provider)?;
     let channels = snapshot
@@ -424,7 +431,7 @@ pub(super) async fn refresh(
                 let (result, pool_wait_us, execution_us) =
                     execution::read_refresh(pool, &read_pool, provider.as_str(), channel, local)
                         .await;
-                let result = read_mode(&read_pool, channel).await.and(result);
+                let result = read_mode(&read_pool, provider, channel).await.and(result);
                 (result, Some(pool_wait_us), execution_us)
             }
             (None, _) => (
