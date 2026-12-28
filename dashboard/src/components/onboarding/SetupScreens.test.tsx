@@ -104,7 +104,7 @@ it("recommends only missing programs and installs only the explicitly selected i
   ];
   const found: OnboardingEnginesResponse = { engines: [engine("hc", { state: "usable" })], selected: "hc", step: "chosen", programs };
   await showEngines(found);
-  const recommended = () => container.querySelector('[aria-label="권유 프로그램"]')!;
+  const recommended = () => container.querySelector('[aria-label="있으면 좋은 프로그램"]')!;
   expect(recommended()).not.toBeNull();
   for (const item of programs.slice(1)) {
     expect(recommended().textContent).toContain(item.name);

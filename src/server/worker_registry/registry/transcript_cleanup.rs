@@ -336,7 +336,6 @@ mod tests {
 
     #[tokio::test]
     async fn relays_named_by_a_session_or_an_open_delivery_outlive_the_age_limit_pg() {
-        let _runtime = crate::config::TestRuntimeRootGuard::new();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (_temp, home, root) = relay_fixture_home();
@@ -490,7 +489,7 @@ mod tests {
 
     #[tokio::test]
     async fn long_disconnected_session_no_longer_protects_its_expired_rollout_pg() {
-        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let runtime = crate::config::runtime_root().unwrap();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let home = tempfile::tempdir().unwrap();
@@ -597,7 +596,7 @@ mod tests {
         let ids = super::super::protected_transcript_ids(Arc::new(pool.clone()), DB_WAIT);
         let evidence = protection(
             &pool,
-            runtime.path(),
+            &runtime,
             Some("unix-fixture"),
             ids,
             crate::services::process::recorded_group_gone,
@@ -605,7 +604,7 @@ mod tests {
         .await;
         let held = &evidence.0.as_ref().unwrap().ids;
         assert!(held.contains(&recent_closed));
-        let report = kernel::cleanup(&home, runtime.path(), now, || false, || evidence);
+        let report = kernel::cleanup(&home, &runtime, now, || false, || evidence);
         assert!(
             !archive(stale).exists(),
             "expired idle row still protects its archive"
@@ -631,7 +630,7 @@ mod tests {
         use std::fs;
         use std::os::unix::fs::PermissionsExt;
 
-        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let runtime = crate::config::runtime_root().unwrap();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let foreign = serde_json::json!({
@@ -647,7 +646,7 @@ mod tests {
         .await
         .unwrap();
         let active = Uuid::new_v4();
-        let actor = runtime.path().join("agy_acp/1");
+        let actor = runtime.join("agy_acp/1");
         fs::create_dir_all(&actor).unwrap();
         let pid = std::process::id();
         fs::write(
@@ -694,7 +693,7 @@ mod tests {
         let ids = super::super::protected_transcript_ids(Arc::new(pool.clone()), DB_WAIT);
         let snapshot = protection(
             &pool,
-            runtime.path(),
+            &runtime,
             Some("unix-fixture"),
             ids,
             crate::services::process::recorded_group_gone,
@@ -702,7 +701,7 @@ mod tests {
         .await;
         assert!(snapshot.0.is_some());
         assert!(snapshot.1.as_ref().unwrap().ids.contains(&active));
-        let report = kernel::cleanup(&home_path, runtime.path(), now, || false, || snapshot);
+        let report = kernel::cleanup(&home_path, &runtime, now, || false, || snapshot);
         assert_eq!(
             (report.codex_deleted_files, report.agy_deleted_dirs),
             (1, 1)

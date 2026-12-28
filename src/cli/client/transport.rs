@@ -188,7 +188,7 @@ pub(crate) fn post_full(path: &str, body: Value, action: &str) -> Result<(), Str
         LocalPostError::NotLoopback => "loopback Full server required",
         LocalPostError::Redirect(_) => "loopback API redirect rejected",
         LocalPostError::Transport(_) | LocalPostError::Body(_) => {
-            "Full 서버 응답을 확인할 수 없습니다. 장애 알림은 discord-sendmessage"
+            "AgentDesk 서버의 답을 받지 못했어요. 보내졌는지 먼저 확인해 주세요. 서버가 꺼졌다면 장애 알림은 discord-sendmessage 명령으로 보낼 수 있어요."
         }
     };
     let (status, reply) = post_json_local_at(&base, path, &body).map_err(failure)?;

@@ -2,42 +2,25 @@ use crate::domain::provider::ProviderKind;
 use crate::services::discord::text_reply;
 use crate::services::session_host::surface_policy::uses_relay;
 
-use super::super::{Context, Error};
+use super::super::{Context, Error, model_catalog::effort::codex_supports_fast, org_schema};
 use super::config::provider_settings::{ProviderSettingsExt, settings_store_channel};
 use super::config::{
     feature_target, resolve_model_for_turn, session_toggle_reset_line, update_channel_fast_mode,
 };
 
-fn build_fast_enabled_notice(provider: &ProviderKind, reset_pending: bool) -> String {
-    format!(
-        "`/fast` 설정 저장: {} 채널의 native fast mode를 켜도록 저장했습니다.\n속도 우선 모드는 공급자 정책에 따라 동작합니다. provider 정책상 응답은 더 빨라질 수 있지만 사용량/비용은 더 크게 집계될 수 있습니다.\n{}",
-        provider.display_name(),
-        session_toggle_reset_line(reset_pending),
-    )
-}
-
-fn build_fast_disabled_notice(provider: &ProviderKind, reset_pending: bool) -> String {
-    format!(
-        "`/fast` 설정 저장: {} 채널의 native fast mode를 끄도록 저장했습니다.\n리셋 후 기본 응답 모드로 실행합니다.\n{}",
-        provider.display_name(),
-        session_toggle_reset_line(reset_pending),
-    )
-}
-
-fn build_fast_relaunch_notice(
-    provider: &ProviderKind,
-    enabled: bool,
-    shared_with_parent: bool,
-) -> String {
-    let state = if enabled { "켜도록" } else { "끄도록" };
-    let scope = if shared_with_parent {
-        "\n이 스레드는 부모 채널과 설정을 공유합니다. 설정을 공유하는 각 세션은 다음 새 턴에서 변경을 반영합니다."
+fn build_fast_notice(provider: &ProviderKind, enabled: bool, reset_pending: bool) -> String {
+    let (state, detail) = if enabled {
+        (
+            "켜도록",
+            "속도 우선 모드는 공급자 정책에 따라 동작합니다. provider 정책상 응답은 더 빨라질 수 있지만 사용량/비용은 더 크게 집계될 수 있습니다.",
+        )
     } else {
-        ""
+        ("끄도록", "리셋 후 기본 응답 모드로 실행합니다.")
     };
     format!(
-        "`/fast` 설정 저장: {} TUI의 fast mode를 {state} 저장했습니다.\n다음 새 턴 시작 때 같은 세션에 적용하고, 실행 중에 바꿀 수 없으면 TUI를 재기동합니다(맥락 유지, 수 초). 진행 중인 턴에 합류하는 메시지는 기존 설정으로 처리됩니다.\n실제 활성 여부와 추가 사용량은 계정과 모델에 따라 달라집니다.{scope}",
-        provider.display_name()
+        "`/fast` 설정 저장: {} 채널의 native fast mode를 {state} 저장했습니다.\n{detail}\n{}",
+        provider.display_name(),
+        session_toggle_reset_line(reset_pending),
     )
 }
 
@@ -145,11 +128,28 @@ pub(in crate::services::discord) async fn fast_save_notice(
     }
     let runtime_channel_id = channel_id;
     let channel_id = settings_channel.await;
-    let currently_enabled = shared
+    let next_enabled = !shared
         .channel_fast_mode_setting(channel_id)
         .await
         .unwrap_or(false);
-    let next_enabled = !currently_enabled;
+    if next_enabled && *effective_provider == ProviderKind::Codex {
+        let model = resolve_model_for_turn(shared, runtime_channel_id, effective_provider).await;
+        match tokio::task::spawn_blocking(move || {
+            let home = org_schema::predicted_launch_home(
+                ProviderKind::Codex,
+                Some(runtime_channel_id.get()),
+                "",
+            )
+            .ok()?;
+            codex_supports_fast(model.as_deref(), home.as_deref())
+        })
+        .await
+        {
+            Ok(Some(false)) => return Ok("이 모델에서는 빠른 모드를 켤 수 없어요.".into()),
+            Ok(Some(true)) => {}
+            _ => return Ok("현재 모델의 빠른 모드 지원 여부를 확인하지 못했어요.".into()),
+        }
+    }
     update_channel_fast_mode(
         shared,
         token,
@@ -166,11 +166,14 @@ pub(in crate::services::discord) async fn fast_save_notice(
         ));
     }
     if endpoint.is_some() {
-        let shared_with_parent = runtime_channel_id != channel_id;
-        return Ok(build_fast_relaunch_notice(
-            effective_provider,
-            next_enabled,
-            shared_with_parent,
+        let scope = if runtime_channel_id != channel_id {
+            "\n이 스레드는 부모 채널과 설정을 공유합니다. 설정을 공유하는 각 세션은 다음 새 턴에서 변경을 반영합니다."
+        } else {
+            ""
+        };
+        return Ok(format!(
+            "`/fast` 설정 저장: {} TUI의 fast mode를 `{next_enabled}`로 저장했습니다(실제 적용은 아직 확인하지 않았어요).\n다음 새 턴에서 변경을 시도하고, 실행 중에 바꿀 수 없으면 TUI를 설정된 속도로 재기동합니다(맥락 유지, 수 초). 진행 중인 턴에 합류하는 메시지는 기존 설정으로 처리됩니다.\n실제 활성 여부와 추가 사용량은 계정과 모델에 따라 달라집니다.{scope}",
+            effective_provider.display_name()
         ));
     }
     let reset_pending = shared
@@ -182,11 +185,7 @@ pub(in crate::services::discord) async fn fast_save_notice(
             .overrides
             .model_session_reset_pending
             .contains(&channel_id);
-    let notice = if next_enabled {
-        build_fast_enabled_notice(effective_provider, reset_pending)
-    } else {
-        build_fast_disabled_notice(effective_provider, reset_pending)
-    };
+    let notice = build_fast_notice(effective_provider, next_enabled, reset_pending);
     let scope = feature_scope_notice(runtime_channel_id != channel_id);
     Ok(format!("{notice}{scope}"))
 }

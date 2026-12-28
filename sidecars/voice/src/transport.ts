@@ -16,10 +16,19 @@ async function* chunks(response: Response, limit: number) {
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
 }
 
+const limits = ['rate_limit_exceeded', 'quota_exceeded', 'too_many_requests']
+const daily = (error?: { code?: unknown }) => error?.code === 'quota_exceeded'
+
+async function text(response: Response, limit: number) {
+  let data = ''
+  for await (const chunk of chunks(response, limit)) data += chunk
+  return data
+}
+
 async function* events(response: Response): AsyncGenerator<InteractionEvent> {
   if (!response.ok) {
-    await response.body?.cancel()
-    yield { type: 'error', status: response.status, rejected: response.status === 429 }
+    const body = await text(response, 65_536).then(JSON.parse).catch(() => undefined)
+    yield { type: 'error', status: response.status, rejected: response.status === 429, daily: daily(body?.error) }
     return
   }
   if (!response.headers.get('content-type')?.startsWith('text/event-stream')) throw new Error('invalid voice stream')
@@ -49,7 +58,8 @@ async function* events(response: Response): AsyncGenerator<InteractionEvent> {
         else yield { type: 'error', status: 502 }
         return
       } else if (value.event_type === 'error') {
-        yield { type: 'error', status: value.error?.code === 429 || value.error?.status === 'RESOURCE_EXHAUSTED' ? 429 : 502 }
+        const { error } = value
+        yield { type: 'error', status: limits.includes(error?.code) || error?.code === 429 || error?.status === 'RESOURCE_EXHAUSTED' ? 429 : 502, daily: daily(error) }
         return
       }
     }
@@ -62,9 +72,7 @@ export function voiceTransport(post: Post): VoiceTransport {
       signal.throwIfAborted()
       const response = await post(path, body, signal)
       if (!response.ok) { await response.body?.cancel(); return { status: response.status, body: null } }
-      let data = ''
-      for await (const chunk of chunks(response, 65_536)) data += chunk
-      return { status: response.status, body: JSON.parse(data) }
+      return { status: response.status, body: JSON.parse(await text(response, 65_536)) }
     },
     async *interaction(_path, body, signal) {
       signal.throwIfAborted()
