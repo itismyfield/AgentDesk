@@ -1815,7 +1815,22 @@ fn official_first_input_after_boot_has_no_tui_effect_pg() {
         assert_eq!(held, Err(r#"NotSent("acp_turn_running")"#.into()));
         assert!(started.lock().unwrap().is_empty());
         assert_eq!(owned_inputs(shared, channel).await, [first.get()]);
-        mailbox_finish_turn(shared, &provider, channel).await;
+        let (_wake, _guard) = kicks_at(channel);
+        crate::services::discord::commands::while_switching(shared, channel, async {
+            let next = MessageId::new(first.get() + 1);
+            admit_fixture(shared, channel, next, "second input").await;
+            mailbox_finish_turn(shared, &provider, channel).await;
+            assert_eq!(
+                hand().await.map_err(String::from),
+                Err(r#"NotSent("writer_boot_held")"#.into())
+            );
+            assert!(started.lock().unwrap().is_empty());
+            assert_eq!(
+                owned_inputs(shared, channel).await,
+                [first.get(), next.get()]
+            );
+        })
+        .await;
         assert_eq!(hand().await.map_err(String::from), Ok(()));
         assert_eq!(*started.lock().unwrap(), [first.get()]);
         assert!(core.world().sessions.is_empty());
