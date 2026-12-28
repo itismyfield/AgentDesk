@@ -218,10 +218,8 @@ pub fn flush_target_path() -> PathBuf {
             return PathBuf::from(override_path);
         }
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home)
-        .join(".adk")
-        .join("release")
+    crate::config::runtime_root()
+        .unwrap_or_else(|| PathBuf::from(".adk/release"))
         .join("logs")
         .join("observability-events.jsonl")
 }
@@ -303,17 +301,8 @@ pub fn flush_dead_letter_jsonl<T: serde::Serialize>(
     if rows.is_empty() {
         return Ok(());
     }
-    let base = flush_target_path();
-    let parent = base.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(home)
-            .join(".adk")
-            .join("release")
-            .join("logs")
-    });
-    let _ = create_dir_all(&parent);
-    let file_name = format!("observability-{suffix}-dlq.jsonl");
-    let path = parent.join(file_name);
+    let path = flush_target_path().with_file_name(format!("observability-{suffix}-dlq.jsonl"));
+    let _ = path.parent().map(create_dir_all);
     let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
     for row in rows {
         let line = serde_json::to_string(row)
