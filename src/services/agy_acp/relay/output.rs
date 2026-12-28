@@ -436,7 +436,7 @@ impl TurnOutput {
     }
 
     pub fn recorded_tool_spans(&self, started_ms: Option<i64>) -> Vec<RecordedToolSpan> {
-        if self.dialect != Dialect::Agy {
+        if self.dialect.streams() {
             return Vec::new();
         }
         self.activity
@@ -452,7 +452,7 @@ impl TurnOutput {
     }
 
     pub fn recorded_thoughts(&self) -> Vec<usize> {
-        if self.dialect != Dialect::Agy {
+        if self.dialect.streams() {
             return Vec::new();
         }
         let mut previous = None;
@@ -656,12 +656,9 @@ impl TurnOutput {
         quota: Option<Quota>,
     ) -> String {
         let model = self.model.as_ref();
-        let name = model.map(|model| {
-            model
-                .name
-                .as_deref()
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or(&model.id)
+        let name = model.map(|model| match model.name.as_deref() {
+            Some(name) if self.dialect != Dialect::Codex && !name.trim().is_empty() => name,
+            _ => model.id.as_str(),
         });
         let context_pct = self.usage.as_ref().and_then(|usage| {
             (u128::from(usage.used) * 100)

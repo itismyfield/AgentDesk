@@ -1,7 +1,6 @@
-use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityKind, resolve_session_row_pg,
-};
+use crate::db::dispatched_session_canonical_identity::resolve_session_row_pg;
 use crate::domain::provider::ProviderKind;
+use crate::services::discord::session_canonical_identity::channel_identity;
 use crate::services::discord::{adk_session, session_identity::SessionIdentity};
 use sqlx::{PgPool, Row};
 
@@ -47,11 +46,7 @@ pub(super) async fn collect(
     channel: u64,
 ) -> Result<CanonicalTarget, String> {
     let channel_text = channel.to_string();
-    let identity = CanonicalSessionIdentity {
-        kind: SessionIdentityKind::DiscordChannel,
-        discord_token_hash: token_hash,
-        channel_id: &channel_text,
-    };
+    let identity = channel_identity(token_hash, &channel_text);
     let canonical = resolve_session_row_pg(pool, None, Some(provider.as_str()), Some(identity))
         .await
         .map_err(|_| "canonical locator lookup failed")?
