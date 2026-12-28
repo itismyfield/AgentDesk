@@ -1,12 +1,7 @@
-use super::{TurnViewDelivery, *};
+use super::{PendingInjections, TurnViewDelivery, *};
 use crate::services::{discord::turn_presence::supervisor, session_host::surface_policy};
 
-#[derive(Default)]
-pub(super) struct Pending {
-    channels: std::sync::Mutex<HashMap<ChannelId, HashMap<MessageId, TurnViewIdentity>>>,
-}
-
-impl Pending {
+impl PendingInjections {
     pub(super) fn forget(&self, target: TurnViewTarget) {
         let mut channels = self
             .channels

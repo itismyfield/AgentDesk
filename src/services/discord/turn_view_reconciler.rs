@@ -335,8 +335,13 @@ struct PersistedTargetState {
 }
 
 #[derive(Default)]
+struct PendingInjections {
+    channels: std::sync::Mutex<HashMap<ChannelId, HashMap<MessageId, TurnViewIdentity>>>,
+}
+
+#[derive(Default)]
 pub struct TurnViewReconciler {
-    injected: injected::Pending,
+    injected: PendingInjections,
     targets: DashMap<TurnViewTarget, AppliedTarget>,
     target_locks: std::sync::Mutex<HashMap<TurnViewTarget, Arc<tokio::sync::Mutex<()>>>>,
     next_start_attempt: AtomicU64,
