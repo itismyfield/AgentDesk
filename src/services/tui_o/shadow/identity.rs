@@ -1,8 +1,8 @@
 use serde_json::Value;
 
 use super::{ShadowProvider, THINKING_LABEL_VERSION, UnitKind};
-use crate::services::discord::response_sanitizer::is_standalone_tui_response_chrome;
 use crate::services::provider::ProviderKind::{Claude as ClaudeKind, Codex as CodexKind};
+use crate::services::response_sanitizer::is_standalone_tui_response_chrome;
 use crate::services::tui_turn_state::envelope_is_turn_end_terminator;
 
 pub fn visible_assistant_block_text(block: &serde_json::Value) -> Option<&str> {

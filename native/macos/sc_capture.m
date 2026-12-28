@@ -178,49 +178,76 @@ static id attribute(AXUIElementRef element, CFStringRef key, AXError *error) {
     return CFBridgingRelease(value);
 }
 
-static int passwordField(AXUIElementRef element, double deadline, int depth) {
-    if (depth > 64 || NSProcessInfo.processInfo.systemUptime >= deadline) return -1;
+typedef enum {
+    ADKClear = 0, ADKPassword = 1, ADKAccessDenied = -1, ADKNoWindowAPI = -2,
+    ADKNoApplication = -3, ADKWindowListFailed = -4, ADKWindowIDFailed = -5,
+    ADKWindowNotFound = -6, ADKDeadline = -7, ADKUnresponsive = -8, ADKDepthLimit = -9,
+    ADKRoleFailed = -10, ADKSubroleFailed = -11, ADKChildrenFailed = -12,
+    ADKEmptyWebArea = -13, ADKEmptyWindow = -14
+} ADKInspection;
+
+static ADKInspection inspectionError(AXError error, ADKInspection reason) {
+    if (error == kAXErrorCannotComplete) return ADKUnresponsive;
+    if (error == kAXErrorAPIDisabled) return ADKAccessDenied;
+    return reason;
+}
+
+static ADKInspection passwordField(AXUIElementRef element, double deadline, int depth) {
+    if (depth > 64) return ADKDepthLimit;
+    if (NSProcessInfo.processInfo.systemUptime >= deadline) return ADKDeadline;
     AXError error;
     NSString *role = attribute(element, kAXRoleAttribute, &error);
-    if (error || ![role isKindOfClass:NSString.class] || !role.length || [role isEqual:@"AXUnknown"]) return -1;
-    if ([role isEqual:@"AXSecureTextField"]) return 1;
+    if (error || ![role isKindOfClass:NSString.class] || !role.length) return inspectionError(error, ADKRoleFailed);
+    if ([role isEqual:@"AXSecureTextField"]) return ADKPassword;
     NSString *sub = attribute(element, kAXSubroleAttribute, &error);
-    if ([sub isEqual:@"AXSecureTextField"]) return 1;
-    if (error && error != kAXErrorAttributeUnsupported && error != kAXErrorNoValue) return -1;
-    if ([role isEqual:@"AXTextField"] && ![sub isKindOfClass:NSString.class]) return -1;
-    BOOL container = !depth || [role isEqual:@"AXWebArea"] || [role isEqual:@"AXGroup"] ||
+    if ([sub isEqual:@"AXSecureTextField"]) return ADKPassword;
+    BOOL absent = !sub && (error == kAXErrorAttributeUnsupported || error == kAXErrorNoValue);
+    if (!absent && (error || ![sub isKindOfClass:NSString.class])) return inspectionError(error, ADKSubroleFailed);
+    BOOL web = [role isEqual:@"AXWebArea"];
+    BOOL container = !depth || web || [role isEqual:@"AXUnknown"] || [role isEqual:@"AXGroup"] ||
         [role isEqual:@"AXScrollArea"] || [role isEqual:@"AXSheet"] || [role isEqual:@"AXDialog"];
     NSArray *children = attribute(element, kAXChildrenAttribute, &error);
-    if (error == kAXErrorAttributeUnsupported && !container) return 0;
-    if (error || ![children isKindOfClass:NSArray.class] || (container && !children.count)) return -1;
+    if (error == kAXErrorAttributeUnsupported && !container) return ADKClear;
+    if (error || ![children isKindOfClass:NSArray.class]) return inspectionError(error, ADKChildrenFailed);
+    if (web && !children.count) return ADKEmptyWebArea;
+    if (!depth && !children.count) return ADKEmptyWindow;
     for (id child in children) {
-        if (CFGetTypeID((__bridge CFTypeRef)child) != AXUIElementGetTypeID()) return -1;
-        int result = passwordField((__bridge AXUIElementRef)child, deadline, depth + 1);
-        if (result) return result;
+        if (CFGetTypeID((__bridge CFTypeRef)child) != AXUIElementGetTypeID()) return ADKChildrenFailed;
+        ADKInspection result = passwordField((__bridge AXUIElementRef)child, deadline, depth + 1);
+        if (result != ADKClear) return result;
     }
-    return 0;
+    return ADKClear;
 }
 
 int adk_window_info(pid_t pid, CGWindowID wid, char *name, size_t cap) {
     @autoreleasepool {
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
         [app.localizedName getCString:name maxLength:cap encoding:NSUTF8StringEncoding];
-        if (!_AXUIElementGetWindow || !AXIsProcessTrusted()) return -1;
+        if (!AXIsProcessTrusted()) return ADKAccessDenied;
+        if (!_AXUIElementGetWindow) return ADKNoWindowAPI;
+        double deadline = NSProcessInfo.processInfo.systemUptime + 2;
         AXUIElementRef owner = AXUIElementCreateApplication(pid);
-        if (!owner) return -1;
+        if (!owner) return ADKNoApplication;
         AXUIElementSetMessagingTimeout(owner, 0.3);
         AXError error;
         NSArray *windows = attribute(owner, kAXWindowsAttribute, &error);
         CFRelease(owner);
-        if (error || ![windows isKindOfClass:NSArray.class]) return -1;
+        if (error || ![windows isKindOfClass:NSArray.class]) return inspectionError(error, ADKWindowListFailed);
+        ADKInspection result = ADKWindowNotFound;
         for (id item in windows) {
-            if (CFGetTypeID((__bridge CFTypeRef)item) != AXUIElementGetTypeID()) return -1;
+            if (NSProcessInfo.processInfo.systemUptime >= deadline) return ADKDeadline;
+            if (CFGetTypeID((__bridge CFTypeRef)item) != AXUIElementGetTypeID()) return ADKWindowListFailed;
             AXUIElementRef window = (__bridge AXUIElementRef)item;
             CGWindowID candidate = 0;
-            if (_AXUIElementGetWindow(window, &candidate) == kAXErrorSuccess && candidate == wid)
-                return passwordField(window, NSProcessInfo.processInfo.systemUptime + 2, 0);
+            error = _AXUIElementGetWindow(window, &candidate);
+            if (error) {
+                result = inspectionError(error, ADKWindowIDFailed);
+            } else if (candidate == wid) {
+                result = passwordField(window, deadline, 0);
+                break;
+            }
         }
-        return -1;
+        return NSProcessInfo.processInfo.systemUptime >= deadline ? ADKDeadline : result;
     }
 }
 

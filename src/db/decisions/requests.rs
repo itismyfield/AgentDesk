@@ -289,6 +289,12 @@ pub struct RequestRow {
     pub request_ref: String,
     pub title: String,
     pub context: String,
+    #[serde(skip)]
+    pub work_digest: Option<String>,
+    #[serde(skip)]
+    pub work_owner: Option<String>,
+    #[serde(skip)]
+    pub work_provider: Option<String>,
     pub record_only: bool,
     pub multiple: bool,
     pub created_at: chrono::DateTime<chrono::Utc>,
@@ -370,7 +376,8 @@ async fn read(
 ) -> Result<Option<RequestRow>, sqlx::Error> {
     sqlx::query_as(concat!(
         "SELECT r.request_id, r.requester_agent_id AS agent_id, r.logical_channel_id,
-                r.target_channel_id, r.request_ref, r.title, r.context, r.images, r.uploads, r.record_only, r.multiple, r.created_at, r.expires_at,
+                r.target_channel_id, r.request_ref, r.title, COALESCE(w.request_text,r.context) AS context,
+                w.input_digest AS work_digest,w.work_owner,w.work_provider,r.images, r.uploads, r.record_only, r.multiple, r.created_at, r.expires_at,
                 r.recipient_user_id AS recipient,
                 r.closed_at, r.conclusion, COALESCE(p.state, 'pending') AS publication, p.forum_id,
                 p.forum_thread_id, p.forum_message_id, p.error AS publication_error,
@@ -399,6 +406,7 @@ async fn read(
                  FROM decision_options o WHERE o.request_id = r.request_id) AS options
          FROM decision_requests r
          LEFT JOIN decision_publications p USING (request_id)
+         LEFT JOIN remote_agent_requests w ON w.work_decision=r.request_id
          LEFT JOIN decision_input_events s
                 ON s.request_id = r.request_id AND s.kind = 'selection'
          LEFT JOIN decision_delivery_attempts a ON a.event_id = s.event_id

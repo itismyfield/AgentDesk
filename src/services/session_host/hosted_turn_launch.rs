@@ -45,7 +45,6 @@ use crate::services::codex::hosted_turn::{
 };
 use crate::services::codex_tui::input::{TuiInputAction, submission::plan_text};
 use crate::services::codex_tui::signal::CodexPane;
-use crate::services::discord::runtime_store::channel_prefs::settle_move;
 use crate::services::hosted_launch::RecordedRelay;
 use crate::services::hosted_launch::{
     ChildLaunchPlan, HostedLaunchEndpoint, HostedLaunchError, HostedLaunchOutcome,
@@ -54,6 +53,7 @@ use crate::services::hosted_launch::{
 };
 use crate::services::platform::merged_runtime_path;
 use crate::services::provider::{CancelToken, ProviderKind, cancel_requested};
+use crate::services::runtime_store::channel_prefs::settle_move;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 

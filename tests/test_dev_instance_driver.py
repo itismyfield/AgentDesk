@@ -363,7 +363,7 @@ class DriverTests(unittest.TestCase):
                 fixture_json(root, transcript, dict(type='user', sessionId='native-session', message={'content':text}))
                 records[:] = [{'provider':'claude','channel_id':channel,'turn_id':f'discord:{channel}:900009',
                                'session_key':'claude/fixture/node:thread','user_message':self.marker,'assistant_message':self.marker}]
-                if 'progress update' not in text:
+                if 'before any tool call' not in text:
                     with transcript.open('a') as output:
                         output.write('\n' + json.dumps(dict(type='assistant', sessionId='native-session',
                             message=dict(stop_reason='end_turn', content=self.marker))))
@@ -697,7 +697,8 @@ class DriverTests(unittest.TestCase):
             def request(method, path, body, headers):
                 self.assertEqual((method, path), ('POST','/api/agents/claude/turn/start'))
                 posted.append(json.loads(body))
-            log = ('owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=1\n'
+            log = ('owner front handoff channel_id=900008 message_id=900009 delivered=false held=true at_ms=0\n'
+                   'owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=1\n'
                    f'owner front handoff channel_id=900008 message_id=900011 delivered=true held={held} at_ms=3')
             with mock.patch.object(driver.http.client, 'HTTPConnection') as http, \
                  mock.patch.object(driver, 'instance_log', return_value=log.encode()), \
@@ -710,6 +711,7 @@ class DriverTests(unittest.TestCase):
             self.assertEqual([item['source'] for item in posted], ['wake-watch'])
             self.assertEqual(result['status']=='OBSERVED', held=='false', result)
             self.assertNotIn('lifecycle_steps', result)
+            self.assertEqual(result.get('first_wait_ms'), 1 if held=='false' else None)
 
     def test_one_allowed_bot_turn_uses_current_instance_and_author_adapter(self):
         driver,_,_=self.modules()

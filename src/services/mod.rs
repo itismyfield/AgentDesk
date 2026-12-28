@@ -30,9 +30,12 @@ pub use adk_runtime::services::disk_monitor;
 pub use adk_runtime::services::git;
 pub(crate) use adk_runtime::services::hosted_admission;
 pub(crate) use adk_runtime::services::hosted_launch;
+pub(crate) use adk_runtime::services::image_format;
 pub use adk_runtime::services::mcp_config;
 pub use adk_runtime::services::memory;
 pub use adk_runtime::services::message_outbox;
+#[cfg(test)]
+pub(crate) use adk_runtime::services::runtime_store;
 pub(crate) use adk_runtime::services::tui_input;
 
 pub mod observability {
@@ -64,6 +67,7 @@ pub use adk_engine::services::project_engine;
 pub use adk_engine::services::queue;
 pub use adk_engine::services::routines;
 pub(crate) use adk_engine::services::running_binary;
+pub(crate) use adk_engine::services::runtime_ports;
 pub use adk_engine::services::session_activity;
 pub use adk_engine::services::session_resume;
 pub use adk_runtime::services::platform;
@@ -109,9 +113,9 @@ pub(crate) use adk_runtime::services::session_identity_metadata;
 mod onboarding_tests {
     use super::discord::agentdesk_config::{
         AgentSetupConfigInput, AgentSetupConfigMutation, ensure_agent_setup_config,
-        load_agent_setup_config,
     };
     use super::onboarding::{plan_completion, save_existing_for_test};
+    use crate::config::config_path::load_agent_setup_config;
 
     #[tokio::test(flavor = "current_thread")]
     async fn web_onboarding_keeps_new_agent_channels_authorized_pg() {

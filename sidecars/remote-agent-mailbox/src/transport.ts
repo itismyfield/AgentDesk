@@ -99,9 +99,10 @@ export async function callbackPost(url: URL, body: string, headers: Record<strin
   )
 }
 
-export function replyPost(cfg: Config, body: string, ms: number, path: '/replies' | '/publish' | '/capabilities' = '/replies') {
+export function replyPost(cfg: Config, body: string, ms: number, path: '/replies' | '/publish' | '/capabilities' | '/work' = '/replies') {
   const headers: Record<string, string> = { 'content-type': 'application/json' }
-  if (path !== '/replies' && cfg.publishToken) headers.authorization = 'Bearer ' + cfg.publishToken
+  const credential = path === '/work' ? cfg.work?.token : cfg.publishToken
+  if (path !== '/replies' && credential) headers.authorization = 'Bearer ' + credential
   return post(
     false,
     {
@@ -112,7 +113,7 @@ export function replyPost(cfg: Config, body: string, ms: number, path: '/replies
     },
     body,
     AbortSignal.timeout(ms),
-    path === '/capabilities',
+    path === '/capabilities' || path === '/work',
   )
 }
 

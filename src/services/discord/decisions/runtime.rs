@@ -73,5 +73,12 @@ pub(super) async fn registered(
         channel == Some(logical.get())
     };
     let provider = bindings.and_then(|bindings| bindings.provider_for_channel(is_logical));
+    if let Some(owner) = &request.work_owner
+        && (!adk_runtime::services::remote_agent_mailbox::work::allowed(owner, &request.agent_id)
+            || provider.as_ref().map(|p| p.as_str()) != request.work_provider.as_deref()
+            || request.target_channel_id != request.logical_channel_id)
+    {
+        return Ok(None);
+    }
     Ok(provider.map(|kind| (logical, kind)))
 }

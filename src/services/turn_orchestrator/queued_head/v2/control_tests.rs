@@ -127,7 +127,7 @@ fn a_full_v2_queue_refuses_enqueue_without_dropping_the_attempted_head() {
 
 #[test]
 fn enqueue_keeps_one_custody_across_pending_retries() {
-    use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
+    use crate::services::runtime_store::durable_probe::{Plan, Step, Watch};
     run(async {
         let registry = ChannelMailboxRegistry::default();
         let channel = ChannelId::new(7_272_691);

@@ -113,6 +113,8 @@ const ENTRIES: &str = concat!(
                 CASE WHEN s.event_id IS NOT NULL THEN 'already_selected'
                      WHEN r.closed_at IS NOT NULL THEN 'closed'
                      WHEN p.state IS DISTINCT FROM 'disabled' THEN 'not_published'
+                     WHEN EXISTS (SELECT 1 FROM remote_agent_requests w
+                                  WHERE w.work_decision = r.request_id) THEN 'forum_only'
                      END AS not_selectable_reason,
                 (SELECT COALESCE(jsonb_agg(jsonb_build_object(
                             'ordinal', o.ordinal, 'label', o.label, 'key', o.option_key,

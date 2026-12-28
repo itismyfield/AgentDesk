@@ -48,9 +48,7 @@ fn agents_command(
     let claude = crate::services::provider::ProviderKind::Claude;
     let home = match original {
         Some(home) => home,
-        None => crate::services::discord::org_schema::predicted_launch_home(
-            claude, channel_id, tmux_name,
-        )?,
+        None => crate::services::org_schema::predicted_launch_home(claude, channel_id, tmux_name)?,
     };
     let (binary, resolution) = ClaudeBinary::resolve()?;
     let mut builder = ClaudeCommandBuilder::for_agents(&binary, &resolution);
