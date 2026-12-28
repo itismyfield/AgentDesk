@@ -198,7 +198,11 @@ fn channel_templates_preserve_context_and_echo() {
     let root = runtime_with_tool_output_template();
     let config = crate::runtime_layout::config_dir(root.path());
     fs::create_dir_all(&config).unwrap();
-    let channel = ChannelId::new(7_378_904);
+    let channel = ChannelId::new(7_378_921);
+    crate::services::channel_roles::config_projection::remember_thread_parent(
+        channel,
+        ChannelId::new(7_378_922),
+    );
     let participant = UserRecord::new(UserId::new(18), "{{channel_id}}");
     let one = std::slice::from_ref(&participant);
     let full = PromptProfiles::foreground(DispatchProfile::Full);
@@ -249,7 +253,7 @@ fn channel_templates_preserve_context_and_echo() {
             full,
             "channel #{{channel_id}}",
         ),
-        (ProviderKind::Codex, None, full, "channel 7378904"),
+        (ProviderKind::Codex, None, full, "channel 7378921"),
         (
             ProviderKind::Antigravity,
             Some("general"),
@@ -262,6 +266,7 @@ fn channel_templates_preserve_context_and_echo() {
         let prompt = &built.system_prompt;
         assert!(prompt.contains(&format!("Discord context: {expected}")));
         assert_eq!(prompt.contains("(category: team)"), name.is_some());
+        assert!(prompt.contains("7378922"));
         assert!(prompt.contains("- none recorded yet"));
         assert!(!prompt.contains("[DM requester]"));
         assert!(prompt.contains(workspace.to_str().unwrap()));
