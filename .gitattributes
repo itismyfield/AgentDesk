@@ -28,3 +28,5 @@ scripts/ci/rust_test_relocations.txt merge=agentdesk-list
 docs/generated/route-inventory.md merge=regen-inventory
 docs/generated/worker-inventory.md merge=regen-inventory
 docs/data/api-endpoints.json merge=regen-inventory
+
+docs/user-feature-map.rows.yaml merge=union

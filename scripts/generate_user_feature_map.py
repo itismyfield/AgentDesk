@@ -186,8 +186,15 @@ def validate_rows(rows):
     return index
 
 
+class UniqueKeyLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        require(len({key.value for key, _ in node.value}) == len(node.value),
+                f"schema: duplicate key at line {node.start_mark.line + 1}")
+        return super().construct_mapping(node, deep)
+
+
 def load_yaml(path):
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    return yaml.load(path.read_text(encoding="utf-8"), UniqueKeyLoader)
 
 
 def validate_test_sources(root, index):

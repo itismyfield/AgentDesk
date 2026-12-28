@@ -67,9 +67,10 @@ impl HealthRegistry {
         provider: Option<&str>,
         actor: &str,
         reason: String,
+        forwarded: Option<&'static str>,
     ) -> Result<ChannelClearOutcome, ChannelClearError> {
         let (http, shared) = self.channel_runtime(channel_id, provider).await?;
-        Ok(Self::clear_resolved_target(&http, &shared, channel_id, actor, reason).await)
+        Ok(Self::clear_resolved_target(&http, &shared, channel_id, actor, reason, forwarded).await)
     }
 
     pub(crate) async fn channel_runtime(
@@ -123,11 +124,11 @@ impl HealthRegistry {
         channel_id: ChannelId,
         actor: &str,
         reason: String,
+        forwarded: Option<&'static str>,
     ) -> ChannelClearOutcome {
         let provider = &shared.provider;
-        let result = ClearCommand::Http { reason }
-            .run(http, shared, provider, channel_id, actor)
-            .await;
+        let command = forwarded.map_or(ClearCommand::Http { reason }, ClearCommand::Forwarded);
+        let result = command.run(http, shared, provider, channel_id, actor).await;
         let (cleared, refused, turn_stopped, discarded_count, failed, notice, reason) = match result
         {
             Ok(report) => {
@@ -169,12 +170,13 @@ impl HealthRegistry {
                 "channel clear not confirmed"
             );
         }
-        let posted = shared
-            .deliver(direct_intent(channel_id, &notice, false))
-            .await;
-        if let Err(error) = &posted {
-            tracing::warn!(channel_id = channel_id.get(), %error, "clear notice not posted");
-        }
+        let posted = if forwarded.is_some() {
+            None
+        } else {
+            shared.deliver(direct_intent(channel_id, &notice, false)).await.inspect_err(|error| {
+                tracing::warn!(channel_id = channel_id.get(), %error, "clear notice not posted");
+            }).ok().flatten()
+        };
         ChannelClearOutcome {
             cleared,
             refused,
@@ -184,10 +186,7 @@ impl HealthRegistry {
             reason,
             provider: provider.as_str().to_string(),
             notice,
-            notice_message_id: posted
-                .ok()
-                .flatten()
-                .map(|message| message.get().to_string()),
+            notice_message_id: posted.map(|message| message.get().to_string()),
         }
     }
 }
