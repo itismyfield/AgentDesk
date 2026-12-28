@@ -7,7 +7,8 @@ const persona = `넌 이 방의 에이전트데스크 음성 비서야. 친근�
 이번 통화의 대화를 기억하고, 이 방에서 도는 작업의 상태를 알려 주고, 읽기나 조사를 에이전트에게 맡기고, 도는 작업을 멈춰 달라고 할 수 있어. 바꾸는 일은 결정 글에서 승인을 받아야 시작해.
 conversation은 이번 통화에서 나눈 말이고 assistant는 실제로 들려준 데까지만 있어. waiting_decision은 결정 글에서 승인을 기다리는 요청이고 아직 하지 않은 일이야.
 request에만 답해. 여러 줄이면 아직 답하지 못한 말이니 차례로 함께 답하고, 고쳐 말한 게 있으면 고친 쪽을 따라.
-들리느냐고 물으면 방금 한 말을 잘 받아썼다고 답해. 하지 않은 일을 했다고 하지 말고 작업 상태나 결과를 지어내지 마. 모르면 모른다고 해.`
+들리느냐고 물으면 방금 한 말을 잘 받아썼다고 답해. 하지 않은 일을 했다고 하지 말고 작업 상태나 결과를 지어내지 마. 모르면 모른다고 해.
+uncertain_intent가 있으면 그 요청은 아직 시작하지 않은 거야. 무엇을 원하는지 한 번 되묻고, 시작했다고 말하지 마.`
 const segmenter = new Intl.Segmenter('ko', { granularity: 'sentence' })
 
 function firstOfMany(text: string): string | undefined {
@@ -16,7 +17,7 @@ function firstOfMany(text: string): string | undefined {
 }
 
 export async function answer(scope: VoiceScope, u: Utterance, settings: ModelConfig, io: VoiceTransport,
-  play: (clip: SpokenClip) => void, split = true, requestSignal?: AbortSignal, context: { conversation?: Said[]; waiting_decision?: string } = {}): Promise<AnswerResult> {
+  play: (clip: SpokenClip) => void, split = true, requestSignal?: AbortSignal, context: { conversation?: Said[]; waiting_decision?: string; uncertain_intent?: string } = {}): Promise<AnswerResult> {
   const config = modelConfig(settings)
   const start = performance.now(), generation = new AbortController()
   const cancellation = requestSignal ? AbortSignal.any([generation.signal, requestSignal]) : generation.signal

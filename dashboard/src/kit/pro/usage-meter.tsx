@@ -303,7 +303,6 @@ export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter'
     const percent = Math.round((limitsLayout ? worstLimit?.limitRatio ?? 0 : ratio) * 100);
     setAnnouncement(level === 'danger' ? text.announceDanger(title, actual, percent) : text.announce(state, title, actual, percent));
     // Announcements follow level changes only, never the numeric animation or period alone.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [level]);
 
   useLayoutEffect(() => {

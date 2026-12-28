@@ -77,7 +77,7 @@ function ProgramSection({ setup, required, tr }: { setup: EngineSetup; required:
   const items = setup.found?.programs.filter((item) => item.required === required && (required || item.state !== "ready")) ?? [];
   if (!items.length) return null;
   return (
-    <WizardSection title={required ? tr("필수 프로그램", "Required programs") : tr("권유 프로그램", "Recommended programs")}>
+    <WizardSection title={required ? tr("필수 프로그램", "Required programs") : tr("있으면 좋은 프로그램", "Recommended programs")}>
       {!required && <Cap>{tr("필요한 기능만 골라 설치하거나 모두 건너뛸 수 있어요.", "Install only the features you want, or skip all of them.")}</Cap>}
       <ul className={STATUS_LIST}>
         {items.map(({ id, name, note, state, install, manual }) => {

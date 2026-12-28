@@ -23,14 +23,15 @@ pub(super) fn build_optional_connector_checks() -> Vec<Check> {
 pub(super) fn program_check(row: OnboardingProgram) -> Check {
     let template = CheckTemplate::new(row.id, CheckGroup::OptionalConnectors, row.name)
         .with_evidence(json!({"program": row.id, "state": row.state, "optional": !row.required}));
-    let detail = format!("{:?}: {}", row.state, row.note);
-    if row.state == ProgramState::Ready {
-        template.ok(detail)
-    } else {
-        template
-            .warn(detail, row.manual)
-            .with_next_steps(vec![install_hint(row.install).to_owned()])
-    }
+    let state = match row.state {
+        ProgramState::Ready => return template.ok(row.note),
+        ProgramState::Missing => "없음",
+        ProgramState::LoginRequired => "로그인 필요",
+        ProgramState::Unavailable => "쓸 수 없음",
+    };
+    template
+        .warn(format!("{state}: {}", row.note), row.manual)
+        .with_next_steps(vec![install_hint(row.install).to_owned()])
 }
 
 pub(super) fn optional_connector_check(status: connectors::OptionalConnectorStatus) -> Check {

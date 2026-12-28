@@ -62,7 +62,7 @@ export function lab(stateDir: string) {
       close() {},
     }),
     join() {
-      receive({ op: 10, s: null, t: null, d: { heartbeat_interval: 60000 } })
+      receive({ op: 10, s: null, t: null, d: { heartbeat_interval: 600000 } })
       dispatch('READY', { user: { id: 'bot' } })
       dispatch('GUILD_CREATE', { id: guild, voice_states: [{ user_id: owner, channel_id: room }] })
       ready()
