@@ -32,18 +32,21 @@ impl<'a> IntakeRoutingTelemetry<'a> {
         }
     }
 
-    fn to(self, target: &'a str) -> Self {
-        Self {
-            would_assign_target: Some(target),
-            ..self
-        }
+    fn to(mut self, target: &'a str) -> Self {
+        self.would_assign_target = Some(target);
+        self
     }
 }
 
-pub(crate) fn blocked(reason: &IntakeBlockedReason) -> IntakeRoutingTelemetry<'_> {
+pub fn blocked_reason_code(reason: &IntakeBlockedReason) -> &'static str {
+    blocked(reason).reason_code
+}
+
+fn blocked(reason: &IntakeBlockedReason) -> IntakeRoutingTelemetry<'_> {
     use IntakeBlockedReason::*;
 
     let codes = |code, owner| IntakeRoutingTelemetry::new(code, owner, NOT_EVALUATED);
+    let unevaluated = |code| codes(code, NOT_EVALUATED);
     match reason {
         OwnerLookupFailed { .. } => codes("owner_lookup_failed", "failed"),
         StaleSessionOwners { .. } => codes("stale_session_owners", "stale"),
@@ -52,21 +55,19 @@ pub(crate) fn blocked(reason: &IntakeBlockedReason) -> IntakeRoutingTelemetry<'_
         }
         OwnerProtocolIncompatible { .. } => codes("owner_protocol_incompatible", "incompatible"),
         OverrideUnavailable { target_instance_id } => {
-            codes("override_unavailable", NOT_EVALUATED).to(target_instance_id)
+            unevaluated("override_unavailable").to(target_instance_id)
         }
         NonPortableAttachmentForeignOwner { owner_instance_id } => {
             codes("nonportable_attachment_foreign_owner", "live_foreign").to(owner_instance_id)
         }
         NonPortableAttachmentRoutedTarget { target_instance_id } => {
-            codes("nonportable_attachment_routed_target", NOT_EVALUATED).to(target_instance_id)
+            unevaluated("nonportable_attachment_routed_target").to(target_instance_id)
         }
-        ExternalSessionUnbound => codes("external_session_unbound", NOT_EVALUATED),
-        WriterStartupFailed => codes("startup_failed", NOT_EVALUATED),
-        AttachmentUnavailable { .. } => codes("attachment_unavailable", NOT_EVALUATED),
-        AttachmentPending { .. } => codes("attachment_pending", NOT_EVALUATED),
-        RoutingDependencyFailed { .. } | Transient(_) => {
-            codes("routing_dependency_failed", NOT_EVALUATED)
-        }
+        ExternalSessionUnbound => unevaluated("external_session_unbound"),
+        WriterStartupFailed => unevaluated("startup_failed"),
+        AttachmentUnavailable { .. } => unevaluated("attachment_unavailable"),
+        AttachmentPending { .. } => unevaluated("attachment_pending"),
+        RoutingDependencyFailed { .. } | Transient(_) => unevaluated("routing_dependency_failed"),
         RemoteOWriter { owner_instance_id } => {
             codes("remote_o_writer", "live_foreign").to(owner_instance_id)
         }

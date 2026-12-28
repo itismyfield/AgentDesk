@@ -124,7 +124,7 @@ pub(super) async fn notify_blocked_intake(
             owner("세션 owner를 안전하게 확인하지 못했습니다.".into())
         }
     };
-    let code = crate::services::cluster::intake_routing_telemetry::blocked(reason).reason_code;
+    let code = crate::services::cluster::intake_routing_telemetry::blocked_reason_code(reason);
     let request = &submission.request;
     if permanent {
         if let Err(error) = notify_refusal(
