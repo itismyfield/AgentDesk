@@ -14,7 +14,7 @@ fn a_held_original_outlives_its_due_and_a_turn_wait_ends_its_episode() {
     let channel = 8_459_231;
     let _switch = owner_input::force_pre_key_hold_for_test(channel);
     let registry = ChannelMailboxRegistry::default();
-    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
+    let mailbox = registry.handle(crate::domain::ids::ChannelId::new(channel));
     let attempt = |nonce: String| {
         json!({"nonce":nonce,"provider":"claude",
                "target":{"host":"herdr_core","owner":"fixture","root":"/test","execution_nonce":"boot"},
@@ -136,10 +136,10 @@ fn an_error_description_cannot_grant_or_change_send_proof() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn owned_first_prompt_without_delivery_keeps_the_same_front() {
     use super::super::{drive, notice};
+    use crate::domain::ids::ChannelId;
     use crate::services::provider::ProviderKind::{self, Claude, Codex};
     use crate::services::session_host::{HostKind, hosted_turn_launch::tests::Rig};
     use crate::services::turn_orchestrator::pending_queue_file_path;
-    use poise::serenity_prelude::ChannelId;
     use tokio::runtime::Handle;
 
     const TEXT: &str = "앞에 남을 첫 질문";

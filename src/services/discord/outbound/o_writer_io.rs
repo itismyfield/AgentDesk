@@ -6,9 +6,10 @@ use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use crate::domain::ids::{ChannelId, MessageId};
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, GetMessages, MessageId};
+use serenity::GetMessages;
 use tokio::time::Instant;
 
 use super::super::agy_delivery::recovery_ports::O_LEASE_TTL;
@@ -67,28 +68,6 @@ impl GatewayPort {
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
         Ok(Self::new(http.clone(), bot.id.get()).with_owner_scope(scope))
-    }
-
-    pub fn replay_io(
-        http: &Arc<serenity::Http>,
-    ) -> crate::services::discord::agy_delivery::recovery_ports::ReplayIo {
-        let (send, wake) = (http.clone(), http.clone());
-        crate::services::discord::agy_delivery::recovery_ports::ReplayIo {
-            send: Arc::new(move |channel, content| {
-                let http = send.clone();
-                Box::pin(async move {
-                    crate::services::discord::http::send_channel_message(&http, channel, content)
-                        .await
-                        .map(drop)
-                        .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> {
-                            Box::new(error)
-                        })
-                })
-            }),
-            wake: Arc::new(move |shared, channel| {
-                agy::recovery::wake_timer(&wake, shared, channel)
-            }),
-        }
     }
 
     pub fn with_owner_scope(mut self, scope: output::Scope) -> Self {
@@ -287,8 +266,11 @@ impl DiscordPort for GatewayPort {
                 .allowed_mentions(crate::services::discord::http::relay_allowed_mentions());
             let message = match reply_to {
                 Some(id) => message.reference_message(
-                    serenity::MessageReference::from((ChannelId::new(channel), MessageId::new(id)))
-                        .fail_if_not_exists(false),
+                    serenity::MessageReference::from((
+                        serenity::ChannelId::new(channel),
+                        serenity::MessageId::new(id),
+                    ))
+                    .fail_if_not_exists(false),
                 ),
                 None => message,
             };
@@ -410,9 +392,9 @@ impl DiscordPort for GatewayPort {
         async move {
             let limit = u8::try_from(confirm::HISTORY_PAGE).unwrap_or(u8::MAX);
             let page = GetMessages::new()
-                .after(MessageId::new(after.max(1)))
+                .after(serenity::MessageId::new(after.max(1)))
                 .limit(limit);
-            let messages = admitted(ChannelId::new(channel).messages(&*http, page)).await;
+            let messages = admitted(serenity::ChannelId::new(channel).messages(&*http, page)).await;
             Ok(messages
                 .map_err(|error| error.to_string())?
                 .into_iter()
@@ -431,7 +413,7 @@ impl DiscordPort for GatewayPort {
             let Some(id) = std::num::NonZeroU64::new(id) else {
                 return Ok(None);
             };
-            match admitted(http.get_message(ChannelId::new(channel), id.into())).await {
+            match admitted(http.get_message(serenity::ChannelId::new(channel), id.into())).await {
                 Ok(message) => Ok(Some(seen(message))),
                 Err(error) if http_status(&error) == Some(404) => Ok(None),
                 Err(error) => Err(error.to_string()),

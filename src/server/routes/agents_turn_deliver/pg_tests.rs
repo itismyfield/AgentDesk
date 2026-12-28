@@ -11,12 +11,12 @@ use crate::services::provider::ProviderKind;
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn provider_channels_antigravity_new_session_pg() {
+    use crate::domain::ids::ChannelId;
     use crate::server::routes::agents_turn_target::{
         handoff_parent_turn_id, resolve_agent_turn_target,
     };
     use crate::services::discord::admin_host_guard::tests::api_child;
     use crate::services::discord::health::test_support::HeadlessHost;
-    use poise::serenity_prelude::ChannelId;
 
     if !api_child(concat!(
         module_path!(),
@@ -93,6 +93,7 @@ async fn provider_channels_antigravity_new_session_pg() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delegation_parent_uses_verified_requester_thread_pg() {
     use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt};
+    use crate::domain::ids::ChannelId;
     use crate::server::routes::agents::agent_handoff;
     use crate::server::routes::agents_turn_target::{delegation_requester, handoff_parent_turn_id};
     use crate::services::agents::{
@@ -112,7 +113,6 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
         Json,
         extract::{Path, State},
     };
-    use poise::serenity_prelude::ChannelId;
 
     if !api_child(concat!(
         module_path!(),
@@ -435,6 +435,7 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turn_start_refusals_and_new_session_contract_pg() {
+    use crate::domain::ids::ChannelId;
     use crate::services::discord::admin_host_guard::tests::api_child;
     use crate::services::discord::health::{
         queue_texts,
@@ -442,7 +443,6 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
     };
     use crate::services::discord::{input_mailbox_for_test, input_owner_installed_for_test};
     use crate::services::tui_o::cutover::intake_route;
-    use poise::serenity_prelude::ChannelId;
 
     if !api_child(concat!(
         module_path!(),
@@ -617,7 +617,7 @@ async fn owner_channel_deliver_is_admitted_pg() {
     let generation = crate::services::discord::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "1").unwrap();
-    let id = poise::serenity_prelude::ChannelId::new(channel);
+    let id = crate::domain::ids::ChannelId::new(channel);
     crate::services::discord::host_defer_gate::tests::map_channel(&shared, id, "owner-deliver")
         .await;
     crate::services::discord::health::end_turn(&shared, channel).await;
@@ -821,7 +821,7 @@ async fn different_origin_ids_accept_equal_text_inside_the_dedup_window_pg() {
         turns.push((body["turn_id"].clone(), text.to_string()));
     }
     let handle = crate::services::turn_orchestrator::ChannelMailboxRegistry::global_handle(
-        poise::serenity_prelude::ChannelId::new(channel),
+        crate::domain::ids::ChannelId::new(channel),
     )
     .unwrap();
     let queue = handle
@@ -866,7 +866,7 @@ async fn a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg() {
     }
     end_turn(&shared, cc).await;
 
-    let channel = poise::serenity_prelude::ChannelId::new(cc);
+    let channel = crate::domain::ids::ChannelId::new(cc);
     let handle = ChannelMailboxRegistry::global_handle(channel).expect("intake mailbox");
     let queue = handle
         .v2_request(|slot| Ok(slot.as_ref().ok_or("owner absent")?.snapshot.items.clone()))
@@ -910,7 +910,7 @@ async fn an_http_input_waits_behind_the_queued_agy_input_pg() {
     .await;
     let wake =
         crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
-    let destination = poise::serenity_prelude::ChannelId::new(channel);
+    let destination = crate::domain::ids::ChannelId::new(channel);
     let previous = wake(destination, Some(Arc::new(|| {})));
     let _busy = hold_busy_channel(&shared, channel).await;
     let app = router(Some(pool.clone()), Some(registry));
@@ -1240,7 +1240,7 @@ mod s1a {
 
         let _busy = f.busy().await;
         let uncertain = input(Some("uncertain-refusal"), "queue write failed", 200);
-        let channel = poise::serenity_prelude::ChannelId::new(f.channel);
+        let channel = crate::domain::ids::ChannelId::new(f.channel);
         let persistence = f.shared.queue_persistence_context(&ProviderKind::Claude);
         let handle = f.shared.queue_fixture_parts().0.handle(channel);
         let (path, namespace) =
@@ -1336,7 +1336,7 @@ mod s1a {
     }
 
     mod s1b {
-        use poise::serenity_prelude::ChannelId;
+        use crate::domain::ids::ChannelId;
 
         use super::*;
         use crate::services::imsg_reply::ReplyObligation;
@@ -1463,6 +1463,7 @@ async fn dashboard_tracks_turn_presence_despite_stale_last_tool_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn new_session_waits_for_the_running_turn_then_starts_the_handoff_pg() {
+    use crate::domain::ids::ChannelId;
     use crate::server::routes::agents_turn_target::rotation;
     use crate::services::discord::admin_host_guard::tests::api_child;
     use crate::services::discord::health::{
@@ -1471,7 +1472,6 @@ async fn new_session_waits_for_the_running_turn_then_starts_the_handoff_pg() {
     };
     use crate::services::discord::input_mailbox_for_test;
     use crate::services::turn_orchestrator::ActiveTurnKind;
-    use poise::serenity_prelude::ChannelId;
 
     if !api_child(concat!(
         module_path!(),
@@ -1607,8 +1607,8 @@ mod rotation {
     use std::collections::HashMap;
     use std::time::Duration;
 
+    use crate::domain::ids::ChannelId;
     use axum::{Router, http::StatusCode};
-    use poise::serenity_prelude::ChannelId;
     use serde_json::{Value, json};
     use tokio::time::Instant;
 

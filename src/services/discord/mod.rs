@@ -5,6 +5,7 @@ pub(crate) mod agent_handoff;
 pub(crate) use adk_discord::services::discord::command_audit;
 #[cfg(unix)]
 pub(crate) use adk_discord::services::discord::external_adopt;
+pub(crate) use adk_discord::services::discord::id_bridge;
 use adk_discord::services::discord::previous_provider_session;
 pub(crate) use adk_discord::services::discord::session_locator;
 #[cfg(unix)]
@@ -201,6 +202,7 @@ use std::time::Instant;
 
 use tokio::sync::Mutex;
 
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::ui::ai_screen::{HistoryItem, HistoryType};
 use adk_session::{build_adk_session_key, derive_adk_session_info};
@@ -209,7 +211,6 @@ use poise::serenity_prelude as serenity;
 use prompt_builder::build_system_prompt_with_manifest;
 pub(in crate::services::discord) use prompt_builder::load_channel_recent_context;
 pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;
-use serenity::{ChannelId, MessageId, UserId};
 use settings::{channel_upload_dir, cleanup_old_uploads, direct_role_binding, load_bot_settings};
 pub(super) use skills_scan::scan_skills;
 

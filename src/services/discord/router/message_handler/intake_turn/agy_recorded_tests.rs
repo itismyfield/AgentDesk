@@ -1,7 +1,9 @@
 use super::super::serenity;
 use super::*;
+use crate::domain::ids::{ChannelId, UserId};
 use crate::services::discord::agy_delivery::recovery_ports::recover_channels;
 use crate::services::discord::agy_delivery::{custody_open, finish_recorded};
+use crate::services::discord::id_bridge;
 use crate::services::discord::outbound::o_writer_io::GatewayPort;
 use crate::services::discord::router::offer_seat;
 use crate::services::session_host::{
@@ -388,7 +390,7 @@ fn acp_launch(
 async fn stopped_join_inputs(
     shared: &Arc<SharedData>,
     channel: ChannelId,
-    user: serenity::UserId,
+    user: UserId,
     mut request: crate::services::discord::health::turn_deliver::HumanInputRequest,
 ) -> (Vec<u64>, tokio::task::JoinHandle<()>) {
     use crate::db::imsg_reply::{AdmissionIdentity, reserve_admission};
@@ -445,8 +447,8 @@ async fn stopped_join_inputs(
         (stopped_message, STOPPED_INPUTS[0]),
     ] {
         let mut message = discord_mock::user_message(id, text);
-        message.channel_id = channel;
-        message.author.id = user;
+        message.channel_id = id_bridge::sdk_channel(channel);
+        message.author.id = id_bridge::sdk_user(user);
         let event = serenity::FullEvent::Message {
             new_message: message,
         };
@@ -622,7 +624,7 @@ async fn recorded_sealed_exit(
     let original = MessageId::new(completion_key.unwrap_or(100_000_833_900_002));
     let answered = restart || completion_key.is_some();
     let said = said.unwrap_or(if answered { &["recovered answer"] } else { &[] });
-    let user = serenity::UserId::new(833_900_003);
+    let user = UserId::new(833_900_003);
     let cancel = Arc::new(CancelToken::new());
     let nonce = cancel.turn_nonce().unwrap();
     let turn = TurnKey {
@@ -943,7 +945,7 @@ async fn recorded_sealed_exit(
                 let transition =
                     crate::services::discord::session_transition::UnplacedLease::try_acquire(
                         shared.as_ref(),
-                        serenity::ChannelId::new(destination),
+                        ChannelId::new(destination),
                     )
                     .unwrap();
                 Ok(Some(transition))
@@ -1211,7 +1213,7 @@ async fn recorded_sealed_exit(
                 let restarted = fixture(process_generation());
                 let ready = &restarted.restart.reconcile_done;
                 ready.store(true, Ordering::Release);
-                let at = (channel, message.id);
+                let at = (channel, id_bridge::message_id(message.id));
                 let next = (&shared, &restarted);
                 Box::pin(reenter_owned(next, root.path(), &gate, at, logical)).await;
                 shared = restarted;
@@ -1700,7 +1702,7 @@ async fn attempt_setup(
     let (owner, _result) = OwnerTurn::claimed_for_test(shared, channel).await;
     assert_eq!(owner.front().1.message_id, expected.get());
     let cancel = Arc::new(CancelToken::new());
-    let user = serenity::UserId::new(7);
+    let user = UserId::new(7);
     let front = Some(owner.front().clone());
     assert!(start_front(shared, channel, cancel.clone(), user, expected, front).await);
     increment_global_active(shared, "agy owned input");
@@ -1788,7 +1790,7 @@ fn official_first_input_after_boot_has_no_tui_effect_pg() {
         let place = (provider.clone(), channel.get());
         assert_eq!(ingress::execution(&place.0, place.1), Execution::Acp);
         let [running, first] = [1, 2].map(|n| MessageId::new(100_000_008_834_600 + n));
-        let (token, user) = (Arc::new(CancelToken::new()), serenity::UserId::new(7));
+        let (token, user) = (Arc::new(CancelToken::new()), UserId::new(7));
         assert!(mailbox_try_start_turn(shared, channel, token, user, running).await);
         admit_fixture(shared, channel, first, "first input").await;
         let started: Arc<std::sync::Mutex<Vec<u64>>> = Arc::default();
@@ -2046,7 +2048,7 @@ async fn check_owned_waiting_inputs() {
             &shared,
             channel,
             token.clone(),
-            serenity::UserId::new(7),
+            UserId::new(7),
             message,
             Some(claimed.front().clone()),
         )
@@ -2179,14 +2181,7 @@ async fn unsettled_input(
     state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
     state.intake_outbox_id = outbox;
     assert!(
-        mailbox_try_start_turn(
-            &shared,
-            channel,
-            cancel.clone(),
-            serenity::UserId::new(100),
-            message
-        )
-        .await
+        mailbox_try_start_turn(&shared, channel, cancel.clone(), UserId::new(100), message).await
     );
     increment_global_active(&shared, "agy setup");
     (shared, state, cancel)
@@ -2321,7 +2316,7 @@ async fn unsettled_stage_two_headless_returns_conflict_without_discord_requeue()
     let result = Start::headless(move |entry| async move {
         entry
             .unsettled(
-                &Arc::new(serenity::Http::new("fixture")),
+                &GatewayPort::replay_io(&Arc::new(serenity::Http::new("fixture"))),
                 &actor,
                 &state,
                 &cancel,
@@ -2486,7 +2481,7 @@ async fn claimed_queued(
             shared,
             channel,
             cancel.clone(),
-            serenity::UserId::new(7),
+            UserId::new(7),
             messages[0],
             Some(owner.front().clone())
         )
@@ -2975,7 +2970,7 @@ async fn clear_after_footer(overlap: FooterOverlap) {
                     &shared,
                     channel,
                     Arc::new(CancelToken::new()),
-                    serenity::UserId::new(7),
+                    UserId::new(7),
                     next,
                 )
             };
@@ -3702,7 +3697,13 @@ async fn unsent_silent_discord_turn_releases_the_next_queued_input() {
     state.silent_turn = true;
     let (mut kicks, _hook) = kicks_at(channel);
     let result = Start::Discord
-        .unsettled(&offline_http(), &shared, &state, &cancel, "unsent".into())
+        .unsettled(
+            &GatewayPort::replay_io(&offline_http()),
+            &shared,
+            &state,
+            &cancel,
+            "unsent".into(),
+        )
         .await;
     assert!(result.is_err());
     tokio::time::timeout(Duration::from_secs(1), kicks.recv())

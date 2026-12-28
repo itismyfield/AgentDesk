@@ -18,7 +18,7 @@ async fn mailbox(registry: &ChannelMailboxRegistry, channel: u64) -> ChannelMail
         .unwrap()
         .join("claude/restart-seed");
     std::fs::create_dir_all(&dir).unwrap();
-    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
+    let mailbox = registry.handle(crate::domain::ids::ChannelId::new(channel));
     let path = dir.join(format!("{channel}.json"));
     mailbox.v2_adopt(path, "restart-seed".into()).await.unwrap();
     mailbox
@@ -104,7 +104,7 @@ async fn restart_seed_is_created_once_joined_by_a_second_request_and_read_by_tic
 async fn restart_seed_needs_an_adopted_owner_and_no_other_ingress_admits_its_source() {
     let registry = ChannelMailboxRegistry::default();
     let channel = 8_128_712;
-    let unowned = registry.handle(poise::serenity_prelude::ChannelId::new(channel + 1));
+    let unowned = registry.handle(crate::domain::ids::ChannelId::new(channel + 1));
     let refused = Seed::of(&unowned, &operation(channel + 1, "message:1")).await;
     assert_eq!(refused.err().as_deref(), Some("V2 not adopted"));
     let mailbox = mailbox(&registry, channel).await;

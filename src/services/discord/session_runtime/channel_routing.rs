@@ -4,7 +4,7 @@ pub use crate::services::channel_roles::config_projection::known_thread_parent;
 use crate::services::channel_roles::config_projection::{
     remember_channel_identity, remember_thread_parent,
 };
-use crate::services::discord::id_bridge::{channel_info, checked_read};
+use crate::services::discord::id_bridge::{self, channel_info, checked_read};
 use crate::services::discord::outbound::rest::channel as fetch_channel;
 use adk_runtime::services::discord_http::REQUEST_LIMIT;
 use tokio::time::Instant;
@@ -66,7 +66,9 @@ pub async fn timed_channel_read(
             .as_ref()?
             .borrow()
             .iter()
-            .find(|(client, value)| Arc::ptr_eq(client, http) && value.id() == channel)
+            .find(|(client, value)| {
+                Arc::ptr_eq(client, http) && id_bridge::channel_id(value.id()) == channel
+            })
             .map(|(_, value)| value.clone())
     });
     if let Ok(Some(value)) = cached {
@@ -95,7 +97,7 @@ pub async fn timed_channel_read(
     };
     timing.finish(result);
     if let Ok(value) = &response
-        && value.id() == channel
+        && id_bridge::channel_id(value.id()) == channel
     {
         if let serenity::Channel::Guild(channel) = value {
             remember_channel_identity(&channel_info(channel));
@@ -167,8 +169,12 @@ pub async fn resolve_channel_category(
 
         if let Some(cat_name) = cached_cat_name {
             Some(cat_name)
-        } else if let Ok(parent_ch) =
-            timed_channel_read(http, parent_id, "restore_http_category").await
+        } else if let Ok(parent_ch) = timed_channel_read(
+            http,
+            id_bridge::channel_id(parent_id),
+            "restore_http_category",
+        )
+        .await
         {
             match parent_ch {
                 serenity::model::channel::Channel::Guild(cat) => Some(cat.name.clone()),
@@ -250,7 +256,9 @@ async fn rest_route(
     let (channel_name, parent) = match target {
         Some(serenity::model::channel::Channel::Guild(gc)) if !is_dm => (
             Some(gc.name),
-            gc.parent_id.filter(|_| is_actual_thread_kind(gc.kind)),
+            gc.parent_id
+                .filter(|_| is_actual_thread_kind(gc.kind))
+                .map(id_bridge::channel_id),
         ),
         _ => (None, None),
     };
@@ -343,12 +351,20 @@ pub async fn observe_intake_channel(
     let read = timed_channel_read(http, channel_id, "policy_http_thread_guard_target").await;
     record_thread_parent_read(channel_id, read.as_ref().map_err(ToString::to_string));
     let (channel_name, is_dm, parent_lookup) = match read {
-        Ok(serenity::Channel::Private(channel)) if channel.id == channel_id => (None, true, None),
+        Ok(serenity::Channel::Private(channel))
+            if id_bridge::channel_id(channel.id) == channel_id =>
+        {
+            (None, true, None)
+        }
         Ok(serenity::Channel::Guild(channel))
-            if channel.id == channel_id && !matches!(channel.kind, ChannelType::Unknown(_)) =>
+            if id_bridge::channel_id(channel.id) == channel_id
+                && !matches!(channel.kind, ChannelType::Unknown(_)) =>
         {
             let parent_lookup = if is_actual_thread_kind(channel.kind) {
-                let Some(parent_id) = channel.parent_id.filter(|parent| *parent != channel_id)
+                let Some(parent_id) = channel
+                    .parent_id
+                    .map(id_bridge::channel_id)
+                    .filter(|parent| *parent != channel_id)
                 else {
                     return observed;
                 };
@@ -369,7 +385,7 @@ pub async fn observe_intake_channel(
         observed.parent = Some(parent_id);
         match timed_channel_read(http, parent_id, "policy_http_parent").await {
             Ok(serenity::Channel::Guild(parent))
-                if parent.id == parent_id
+                if id_bridge::channel_id(parent.id) == parent_id
                     && parent.guild_id == guild_id
                     && !is_actual_thread_kind(parent.kind)
                     && !matches!(parent.kind, ChannelType::Unknown(_)) =>
@@ -504,12 +520,13 @@ async fn resolve_channel_binding_status(
         record_thread_parent_read(channel_id, Ok(channel));
     }
     match read {
-        Ok(serenity::Channel::Guild(channel)) if is_actual_thread_kind(channel.kind) => {
-            channel.parent_id.map_or(Unowned, |parent| {
+        Ok(serenity::Channel::Guild(channel)) if is_actual_thread_kind(channel.kind) => channel
+            .parent_id
+            .map(id_bridge::channel_id)
+            .map_or(Unowned, |parent| {
                 remember_thread_parent(channel_id, parent);
                 configured(parent)
-            })
-        }
+            }),
         Ok(serenity::Channel::Guild(_)) => direct,
         Ok(_) => Unowned,
         Err(_) if direct == Owned => Owned,
@@ -602,15 +619,16 @@ pub async fn intake_parent_id(
     let serenity::Channel::Guild(gc) = read? else {
         return Ok(None);
     };
-    if gc.id != channel_id || !is_actual_thread_kind(gc.kind) {
+    if id_bridge::channel_id(gc.id) != channel_id || !is_actual_thread_kind(gc.kind) {
         return Ok(None);
     }
-    let parent =
-        gc.parent_id
-            .filter(|parent| *parent != channel_id)
-            .ok_or(serenity::Error::Other(
-                "Discord thread has no parent channel",
-            ))?;
+    let parent = gc
+        .parent_id
+        .map(id_bridge::channel_id)
+        .filter(|parent| *parent != channel_id)
+        .ok_or(serenity::Error::Other(
+            "Discord thread has no parent channel",
+        ))?;
     remember_thread_parent(channel_id, parent);
     Ok(Some(parent))
 }
@@ -637,7 +655,10 @@ pub async fn checked_thread_parent(
     else {
         return Ok(None);
     };
-    let parent = gc.parent_id.filter(|_| is_actual_thread_kind(gc.kind));
+    let parent = gc
+        .parent_id
+        .filter(|_| is_actual_thread_kind(gc.kind))
+        .map(id_bridge::channel_id);
     if let Some(parent) = parent {
         remember_thread_parent(channel_id, parent);
     }
@@ -649,8 +670,12 @@ pub async fn read_thread_parent(
     thread: ChannelId,
 ) -> Result<Option<ChannelId>, serenity::Error> {
     use adk_runtime::services::session_host::surface_policy::VerifiedSurface;
-    match adk_runtime::services::discord_http::admitted(thread.to_channel(http)).await? {
-        serenity::Channel::Guild(channel) if channel.id == thread => {
+    match adk_runtime::services::discord_http::admitted(
+        id_bridge::sdk_channel(thread).to_channel(http),
+    )
+    .await?
+    {
+        serenity::Channel::Guild(channel) if id_bridge::channel_id(channel.id) == thread => {
             let info = channel_info(&channel);
             remember_channel_identity(&info);
             Ok(VerifiedSurface::checked_parent(&info).map(ChannelId::new))
@@ -663,9 +688,11 @@ pub fn interaction_binding(
     channel_id: crate::domain::ids::ChannelId,
     payload: Option<&serenity::PartialChannel>,
 ) -> Option<crate::domain::ids::ChannelId> {
-    match payload.filter(|channel| channel.id == channel_id) {
+    match payload.filter(|channel| id_bridge::channel_id(channel.id) == channel_id) {
         Some(channel) if !is_actual_thread_kind(channel.kind) => Some(channel_id),
-        Some(channel) if channel.parent_id.is_some() => channel.parent_id,
+        Some(channel) if channel.parent_id.is_some() => {
+            channel.parent_id.map(id_bridge::channel_id)
+        }
         _ => known_thread_parent(channel_id).map(crate::domain::ids::ChannelId::new),
     }
 }

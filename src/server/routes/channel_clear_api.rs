@@ -49,7 +49,7 @@ pub async fn clear_channel(
         use crate::services::{
             discord::commands::node::movement::verify_family, session_forwarding,
         };
-        use adk_discord::services::discord::outbound::bot_http::IdleClear;
+        use adk_discord::services::discord::outbound::ports::IdleClear;
         let Some(Extension(axum::extract::ConnectInfo(peer))) = peer else {
             return unavailable();
         };

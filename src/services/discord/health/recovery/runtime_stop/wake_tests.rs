@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 
 use super::super::stop_judgement::judged_finish_tests::{claude, force_kill, run};
 use crate::services::discord;

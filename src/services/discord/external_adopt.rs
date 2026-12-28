@@ -10,7 +10,7 @@ use sqlx::PgPool;
 
 use super::SharedData;
 use super::adk_session::build_namespaced_session_key;
-use super::id_bridge::channel_info;
+use super::id_bridge::{channel_id, channel_info, sdk_channel};
 use super::session_runtime::{is_actual_thread_kind, timed_channel_read};
 use super::shared_state::health_ports::RuntimeHealth;
 use crate::db::dispatched_sessions::hosted_execution::external::{self, AdoptRefusal};
@@ -51,8 +51,10 @@ async fn discord_reads_no_thread(shared: &SharedData, channel: ChannelId) -> boo
     };
     let read = timed_channel_read(&http, channel, "external_ownership");
     match tokio::time::timeout(LOCK_WAIT, read).await {
-        Ok(Ok(Channel::Guild(gc))) => gc.id == channel && !is_actual_thread_kind(gc.kind),
-        Ok(Ok(Channel::Private(dm))) => dm.id == channel,
+        Ok(Ok(Channel::Guild(gc))) => {
+            channel_id(gc.id) == channel && !is_actual_thread_kind(gc.kind)
+        }
+        Ok(Ok(Channel::Private(dm))) => channel_id(dm.id) == channel,
         _ => false,
     }
 }
@@ -131,11 +133,11 @@ pub(super) struct Place {
 }
 
 async fn guild_channel(http: &Arc<Http>, channel: ChannelId) -> Result<GuildChannel, Refusal> {
-    admitted(channel.to_channel(http))
+    admitted(sdk_channel(channel).to_channel(http))
         .await
         .map_err(|error| Refusal::new(409, "channel_unreadable", error))?
         .guild()
-        .filter(|read| read.id == channel)
+        .filter(|read| channel_id(read.id) == channel)
         .ok_or_else(|| Refusal::new(409, "not_a_guild_channel", channel))
 }
 
@@ -161,14 +163,14 @@ async fn place(
             || snapshot.kind(parent.id.get())
                 != cutover::intake_route::provider_kind(provider.as_str())
     }) {
-        return Err(unserved(parent.id));
+        return Err(unserved(channel_id(parent.id)));
     }
     if parent.kind != ChannelType::Text {
         return Err(Refusal::new(409, "parent_unsupported", parent.id));
     }
     let name = format!("{} {}", provider.as_str(), directory.to_string_lossy());
     let name = name.chars().take(100).collect();
-    let thread = (shared.runtime_ports.open_thread)(&shared.http, parent.id, name)
+    let thread = (shared.runtime_ports.open_thread)(&shared.http, channel_id(parent.id), name)
         .await
         .map_err(|error| Refusal::new(502, "thread_create_failed", error))?;
     Ok(Place {

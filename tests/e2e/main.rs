@@ -2115,7 +2115,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let root = ActivationRoot::activate(&owned, path, namespace).unwrap();
             let mut store = root.open(self.channel).unwrap();
             let mailbox = ChannelMailboxRegistry::default()
-                .handle(serenity::all::ChannelId::new(self.channel));
+                .handle(adk_runtime::domain::ids::ChannelId::new(self.channel));
             mailbox
                 .v2_adopt(queue.to_owned(), namespace.to_owned())
                 .await

@@ -6,7 +6,7 @@ pub(in crate::services::discord) use crate::services::discord::outbound::raw_out
 };
 use crate::services::tui_o::repost::send::WireOutcome;
 use crate::services::tui_o::writer::{DiscordPort, PostOutcome};
-use poise::serenity_prelude::{ChannelId, MessageId};
+use crate::domain::ids::{ChannelId, MessageId};
 use std::{sync::Arc, time::Duration};
 
 #[tokio::test]

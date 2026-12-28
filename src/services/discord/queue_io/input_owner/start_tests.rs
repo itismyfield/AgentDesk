@@ -30,7 +30,7 @@ async fn items(mailbox: &ChannelMailboxHandle) -> usize {
 async fn a_repeated_headless_start_is_admitted_once_under_its_reservation() {
     let registry = ChannelMailboxRegistry::default();
     let channel = 7_272_712;
-    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
+    let mailbox = registry.handle(crate::domain::ids::ChannelId::new(channel));
     let dir = crate::services::discord::runtime_store::discord_pending_queue_root()
         .unwrap()
         .join("claude/input-owner-start");

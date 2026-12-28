@@ -19,7 +19,7 @@ impl CardBot {
 
 #[derive(Clone, Default)]
 pub struct CardDeliveryClients {
-    bots: Vec<CardBot>,
+    pub(super) bots: Vec<CardBot>,
 }
 
 impl CardDeliveryClients {
@@ -31,14 +31,6 @@ impl CardDeliveryClients {
             }
         }
         Self { bots: unique }
-    }
-
-    pub(super) fn for_event(&self, event: &super::TaskCardEvent) -> Option<&CardBot> {
-        if event.payload.is_completion_card() {
-            self.bots.first()
-        } else {
-            self.by_key(&super::provider_bot_key(&event.scope.provider))
-        }
     }
 
     pub fn by_key(&self, key: &str) -> Option<&CardBot> {

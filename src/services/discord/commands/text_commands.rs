@@ -1,3 +1,5 @@
+use crate::domain::ids::ChannelId;
+use crate::services::discord::id_bridge;
 mod native_stop;
 use poise::serenity_prelude as serenity;
 
@@ -12,7 +14,7 @@ mod clear_refusal_reply_tests;
 #[poise::command(slash_command, rename = "clear")]
 pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;
-    let user_id = ctx.author().id;
+    let user_id = id_bridge::user_id(ctx.author().id);
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
         text_reply::say(ctx, "권한이 없어 세션을 초기화하지 않았어요.").await?;
@@ -28,7 +30,7 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
                 &http,
                 &ctx.data().shared,
                 &ctx.data().provider,
-                ctx.channel_id(),
+                id_bridge::channel_id(ctx.channel_id()),
                 user_id,
             )
             .await
@@ -63,8 +65,8 @@ pub(in crate::services::discord) async fn clear_from_component(
             &ctx.http,
             &data.shared,
             &data.provider,
-            component.channel_id,
-            component.user.id,
+            id_bridge::channel_id(component.channel_id),
+            id_bridge::user_id(component.user.id),
         )
         .await
     {
@@ -78,7 +80,7 @@ pub(in crate::services::discord) async fn handle_text_command(
     ctx: &serenity::Context,
     msg: &serenity::Message,
     data: &Data,
-    channel_id: serenity::ChannelId,
+    channel_id: ChannelId,
     text: &str,
 ) -> Result<bool, Error> {
     let command = match match_text_command(text) {
@@ -115,13 +117,13 @@ pub(in crate::services::discord) async fn handle_text_command(
                         &data.shared,
                         &data.provider,
                         channel_id,
-                        msg.author.id,
+                        id_bridge::user_id(msg.author.id),
                     )
                     .await?;
                 let _ = crate::services::discord::http::send_channel_message_reply(
                     &ctx.http,
                     msg,
-                    report.excluding(msg.id).reply(),
+                    report.excluding(id_bridge::message_id(msg.id)).reply(),
                 )
                 .await;
                 anyhow::Ok(())

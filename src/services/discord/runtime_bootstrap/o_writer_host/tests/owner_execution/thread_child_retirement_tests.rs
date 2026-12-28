@@ -390,10 +390,10 @@ async fn thread_start_is_served_after_its_rowless_store_retired_pg() {
 }
 
 async fn rowless_thread_start(retired: bool) {
+    use crate::domain::ids::ChannelId;
     use crate::services::discord::health::ThreadTurnRuntime;
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_pg;
-    use poise::serenity_prelude::ChannelId;
     let root = crate::config::runtime_root().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -709,7 +709,7 @@ async fn unbind_finishes_after_gc_retired_the_ended_childs_writer_pg() {
     let permit = execution::read(&pool, "claude", child, "mac-a").await;
     let boot = cutover::boot_snapshot().unwrap();
     boot.install_execution(child, Some(Ok(permit.unwrap().unwrap())));
-    let id = poise::serenity_prelude::ChannelId::new(child);
+    let id = ChannelId::new(child);
     let mailbox = shared.mailbox(id);
     let saved = queue_dispatch::persistence_context(&shared, &shared.provider, id);
     mailbox.v2_ensure_channel(&saved, id).await.unwrap();

@@ -1,4 +1,5 @@
 #![cfg(unix)]
+use crate::domain::ids::ChannelId;
 
 use super::*;
 use crate::db::dispatched_session_canonical_identity::{
@@ -75,7 +76,7 @@ impl CanaryFixture {
         crate::config_live_reload::install(config);
         assert_eq!(
             crate::services::discord::settings::resolve_workspace(
-                serenity::ChannelId::new(CANARY_CHANNEL),
+                ChannelId::new(CANARY_CHANNEL),
                 None,
             ),
             Some(root.path().display().to_string()),
@@ -147,7 +148,7 @@ impl CanaryFixture {
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool));
         Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
         shared.settings.write().await.provider = ProviderKind::Codex;
-        let channel = serenity::ChannelId::new(CANARY_CHANNEL);
+        let channel = ChannelId::new(CANARY_CHANNEL);
         clear_persist_failure_tests::seed_session(&shared, channel).await;
         {
             let mut core = shared.core.lock().await;
@@ -301,7 +302,7 @@ async fn native_codex_clear_commits_the_exact_old_source_end_once_pg() {
     let namespace = format!("codex/{}", shared.token_hash);
     let active = ActivationRoot::activate(&singleton, &root, &namespace).unwrap();
     let owners = ChannelOwners::new(active).unwrap();
-    let channel = serenity::ChannelId::new(CANARY_CHANNEL);
+    let channel = ChannelId::new(CANARY_CHANNEL);
     let owner = owners.channel(channel.get()).await.unwrap();
     let pool = shared.pg_pool.as_ref().unwrap();
     let last = p5::binding_events_since(channel.get(), 0)

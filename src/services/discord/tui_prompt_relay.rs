@@ -175,7 +175,7 @@ async fn relay_local_only_control(
         );
         return;
     };
-    let Some(post) = notice_gateway::fallback_notice_sender(shared) else {
+    let Some(post) = notice_gateway::fallback_notice_sender(&shared.http) else {
         tracing::warn!(
             provider = %prompt.provider,
             channel_id = channel_id.get(),

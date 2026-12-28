@@ -1,4 +1,4 @@
-use poise::serenity_prelude::{ChannelId, MessageId};
+use crate::domain::ids::{ChannelId, MessageId};
 
 use super::delivery::{deliver_outbound, first_raw_message_id};
 use super::{

@@ -119,8 +119,7 @@
         "src/server/routes/e2e_control.rs": 1,
         "src/services/discord/e2e_control.rs": 2,
         "src/services/discord/http.rs": 2,
-        "src/services/discord/outbound/transport.rs": 1,
-        "src/services/discord/session_idle_cleanup.rs": 1
+        "src/services/discord/outbound/transport.rs": 1
       }
     },
     "discord_message_edit": {

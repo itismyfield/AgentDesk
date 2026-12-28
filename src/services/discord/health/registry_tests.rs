@@ -129,7 +129,7 @@ async fn accept_card_uses_the_requesting_channels_bot() {
 #[cfg(unix)]
 #[tokio::test]
 async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
-    use poise::serenity_prelude::MessageId;
+    use crate::domain::ids::MessageId;
     use serde_json::json;
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1031,7 +1031,7 @@ mod subagent_card_regressions {
         forget_observation_for_tests(
             ChannelId::new(source),
             parent,
-            serenity::MessageId::new(card),
+            crate::domain::ids::MessageId::new(card),
         );
         drop(old);
         let new = crate::services::discord::make_shared_data_for_tests();
@@ -1145,7 +1145,7 @@ mod subagent_card_regressions {
         forget_observation_for_tests(
             ChannelId::new(channel),
             parent.path(),
-            serenity::MessageId::new(871_491),
+            crate::domain::ids::MessageId::new(871_491),
         );
         (old_bot, old_token, parent)
     }
@@ -1299,7 +1299,7 @@ mod subagent_card_regressions {
             forget_observation_for_tests(
                 ChannelId::new(SOURCE),
                 parent.path(),
-                serenity::MessageId::new(CARD),
+                crate::domain::ids::MessageId::new(CARD),
             ),
             (false, true)
         );
@@ -1309,7 +1309,7 @@ mod subagent_card_regressions {
             forget_observation_for_tests(
                 ChannelId::new(PARENT),
                 parent.path(),
-                serenity::MessageId::new(CARD),
+                crate::domain::ids::MessageId::new(CARD),
             ),
             (false, true)
         );
@@ -1342,7 +1342,7 @@ mod subagent_card_regressions {
         forget_observation_for_tests(
             ChannelId::new(SOURCE),
             parent.path(),
-            serenity::MessageId::new(CARD),
+            crate::domain::ids::MessageId::new(CARD),
         );
     }
 
@@ -1428,7 +1428,7 @@ mod subagent_card_regressions {
             connect_card(
                 &slow,
                 ChannelId::new(CHANNEL),
-                serenity::MessageId::new(THREAD),
+                crate::domain::ids::MessageId::new(THREAD),
                 serenity::UserId::new(7),
             ),
             WAIT_CAP,
@@ -1459,7 +1459,7 @@ mod subagent_card_regressions {
             connect_card(
                 &mock.http,
                 ChannelId::new(CHANNEL),
-                serenity::MessageId::new(THREAD),
+                crate::domain::ids::MessageId::new(THREAD),
                 serenity::UserId::new(7),
             )
         };
@@ -1518,7 +1518,7 @@ mod subagent_card_regressions {
             connect_card(
                 &mock.http,
                 ChannelId::new(871474),
-                serenity::MessageId::new(871475),
+                crate::domain::ids::MessageId::new(871475),
                 serenity::UserId::new(7),
             )
         };

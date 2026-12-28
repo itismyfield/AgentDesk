@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::domain::ids::{ChannelId, MessageId};
+use crate::services::discord::id_bridge;
 use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, MessageId};
 
 use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::{RegisteredChannelBinding, channels_owned_by_other_providers};
@@ -305,7 +306,7 @@ fn catch_up_intervention_created_at(
 ) -> Instant {
     let message_created_at = message_id.created_at();
     match scan_wall_time
-        .signed_duration_since(*message_created_at)
+        .signed_duration_since(message_created_at)
         .to_std()
     {
         Ok(age) => scan_instant.checked_sub(age).unwrap_or(scan_instant),
@@ -1016,7 +1017,7 @@ mod catch_up_recovery_tests {
         ChannelId, MessageId, ProviderKind, RecentPageDecision, RuntimeChannelBindingStatus,
         SystemClock, catch_up_fetch_mode_for_scan, catch_up_intervention_created_at,
         classify_catch_up_message, collect_catch_up_retry_pending_channels,
-        consume_catch_up_retry_state_for_scan, insert_configured_catch_up_candidate,
+        consume_catch_up_retry_state_for_scan, id_bridge, insert_configured_catch_up_candidate,
         is_restart_gap_notice, parse_catch_up_scan_pace, prune_stale_checkpoint_files,
         rearm_catch_up_retry_after_defer, recent_page_decision, run_catch_up_sweep,
         should_pace_before_scan, take_catch_up_retry_checkpoint_after_queue_drain,
@@ -1109,7 +1110,11 @@ mod catch_up_recovery_tests {
             msg: &serenity::Message,
         ) {
             if let Some(hook) = &self.cleanup_hook {
-                hook(shared, msg.channel_id, msg.id);
+                hook(
+                    shared,
+                    id_bridge::channel_id(msg.channel_id),
+                    id_bridge::message_id(msg.id),
+                );
             }
         }
     }
@@ -1620,7 +1625,7 @@ mod catch_up_recovery_tests {
                 &provider,
                 channel_id,
                 Intervention {
-                    author_id: serenity::UserId::new(author_id),
+                    author_id: crate::domain::ids::UserId::new(author_id),
                     author_is_bot: false,
                     message_id,
                     queued_generation: crate::services::discord::runtime_store::process_generation(

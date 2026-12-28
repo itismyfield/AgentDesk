@@ -1,6 +1,6 @@
 use super::root_test_support::{human, hydrate, plant_head, queue, run as block_on};
 use super::*;
-use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 
 const TOKEN: &str = "queued-head";
 

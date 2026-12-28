@@ -5,9 +5,9 @@ use crate::services::session_host;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use poise::serenity_prelude as serenity;
 use serde_json::Value;
-use serenity::{ChannelId, MessageId, UserId};
 
 use super::super::SESSION_CLEARED_RESPONSE;
 use super::clear_persist_failure_tests::fail_queue_writes;
@@ -238,9 +238,9 @@ impl Rig {
             }
             Entry::Text => {
                 let mut message = serenity::Message::default();
-                message.id = MessageId::new(channel.get() + 3);
-                message.channel_id = channel;
-                message.author.id = author;
+                message.id = serenity::MessageId::new(channel.get() + 3);
+                message.channel_id = crate::services::discord::id_bridge::sdk_channel(channel);
+                message.author.id = crate::services::discord::id_bridge::sdk_user(author);
                 message.author.name = "clear-entry".into();
                 message.content = "!clear".into();
                 let handle = super::super::text_commands::handle_text_command;
@@ -463,8 +463,8 @@ async fn discord_clear_audits_verified_actor_once_pg() {
             for (offset, author) in [(1, UserId::new(43)), (2, text_author)] {
                 let mut message =
                     discord_mock::user_message(text_channel.get() + offset, "  !clear  ");
-                message.channel_id = text_channel;
-                message.author.id = author;
+                message.channel_id = crate::services::discord::id_bridge::sdk_channel(text_channel);
+                message.author.id = crate::services::discord::id_bridge::sdk_user(author);
                 let event = serenity::FullEvent::Message {
                     new_message: message,
                 };
@@ -1794,9 +1794,9 @@ mod safety_refusal_choice {
 
     async fn click(rig: &Rig, channel: ChannelId, custom_id: &str, user: u64) -> String {
         let mut message = discord_mock::user_message(900_001, "card");
-        message.channel_id = channel;
+        message.channel_id = crate::services::discord::id_bridge::sdk_channel(channel);
         let mut actor = message.author.clone();
-        actor.id = UserId::new(user);
+        actor.id = serenity::UserId::new(user);
         let component = serde_json::from_value(serde_json::json!({
             "id":"940487400000042", "application_id":"940487400000003",
             "data":{"custom_id":custom_id, "component_type":2},
@@ -1998,9 +1998,9 @@ async fn slash_and_text_clear_refuse_foreign_owner_before_discard_pg() {
 
 async fn invoke_text_stop(rig: &Rig, channel: ChannelId) {
     let mut message = serenity::Message::default();
-    message.id = MessageId::new(channel.get() + 3);
-    message.channel_id = channel;
-    message.author.id = UserId::new(OWNER);
+    message.id = serenity::MessageId::new(channel.get() + 3);
+    message.channel_id = crate::services::discord::id_bridge::sdk_channel(channel);
+    message.author.id = serenity::UserId::new(OWNER);
     message.author.name = "stop-entry".into();
     message.content = "!stop".into();
     assert!(

@@ -3,6 +3,7 @@ use super::super::{Context, Error, check_auth};
 use crate::domain::provider::ProviderKind;
 #[cfg(unix)]
 use crate::services::discord::health::is_e2e_cell;
+use crate::services::discord::id_bridge;
 use crate::services::discord::text_reply;
 
 #[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
@@ -28,7 +29,14 @@ pub(in crate::services::discord) async fn cmd_tuimode(
     #[description = "on / off / on-new(agy 새 대화) (비우면 지금 모드)"] mode: Option<TuiMode>,
 ) -> Result<(), Error> {
     let (user, data) = (ctx.author(), ctx.data());
-    if !check_auth(user.id, &user.name, &data.shared, &data.token).await {
+    if !check_auth(
+        id_bridge::user_id(user.id),
+        &user.name,
+        &data.shared,
+        &data.token,
+    )
+    .await
+    {
         return Ok(());
     }
     log_command_received!(ctx.channel_id().get(), &user.name, "/tuimode");
@@ -37,7 +45,11 @@ pub(in crate::services::discord) async fn cmd_tuimode(
     #[cfg(unix)]
     {
         let id = ctx.id().to_string();
-        let at = (ctx.serenity_context(), ctx.channel_id(), user);
+        let at = (
+            ctx.serenity_context(),
+            id_bridge::channel_id(ctx.channel_id()),
+            user,
+        );
         let wanted = mode.map(|mode| match mode {
             TuiMode::On | TuiMode::OnNew => native::Mode::Tui,
             TuiMode::Off => native::Mode::Stream,
@@ -69,6 +81,7 @@ pub(in crate::services::discord) mod native {
     use super::super::config::provider_settings::ProviderSettingsExt;
     use super::super::restart::{hosted::select, known_conversation, run_switch};
     use super::ProviderKind;
+    use crate::domain::ids::ChannelId;
     use crate::services::discord::agy_delivery::official_ready;
     use crate::services::discord::official_range;
     use crate::services::session_host::surface_policy::{Relation, current_mode, mode, relation};
@@ -98,7 +111,7 @@ pub(in crate::services::discord) mod native {
 
     async fn admit(
         data: &Data,
-        (ctx, channel, user): (&serenity::Context, serenity::ChannelId, &serenity::User),
+        (ctx, channel, user): (&serenity::Context, ChannelId, &serenity::User),
         (wanted, old): (Mode, bool),
     ) -> Result<Switch, String> {
         let (shared, provider) = (&data.shared, &data.provider);
@@ -134,7 +147,7 @@ pub(in crate::services::discord) mod native {
 
     pub(in crate::services::discord) async fn answer<Say, SayFut>(
         data: &Data,
-        at: (&serenity::Context, serenity::ChannelId, &serenity::User),
+        at: (&serenity::Context, ChannelId, &serenity::User),
         id: &str,
         (wanted, old): (Option<Mode>, bool),
         say: Say,

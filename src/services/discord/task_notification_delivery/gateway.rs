@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
+use crate::domain::ids::{ChannelId, MessageId};
 use adk_runtime::services::discord_http::admitted;
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, MessageId};
 
 use super::content_hash;
 
@@ -211,9 +211,9 @@ async fn history_page(
 ) -> Result<Vec<ResponseChunkHistoryMessage>, CardPostReconcile> {
     let mut builder = serenity::GetMessages::new().limit(limit.min(100) as u8);
     if let Some(before) = before_message_id {
-        builder = builder.before(MessageId::new(before));
+        builder = builder.before(serenity::MessageId::new(before));
     }
-    admitted(ChannelId::new(channel_id).messages(http, builder))
+    admitted(serenity::ChannelId::new(channel_id).messages(http, builder))
         .await
         .map_err(classify_serenity_history_error)?
         .into_iter()

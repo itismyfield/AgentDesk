@@ -1,3 +1,4 @@
+use crate::services::discord::id_bridge;
 use poise::serenity_prelude as discord;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -566,7 +567,11 @@ async fn post(
     let prefix = publication::mention(pinged);
     let text = format!("{prefix}{body}\n{}", footer(followup));
     crate::services::discord::http::send_channel_message_pinging_only(
-        &ctx.http, thread, &text, reply_to, pinged,
+        &ctx.http,
+        id_bridge::channel_id(thread),
+        &text,
+        reply_to,
+        pinged.map(id_bridge::user_id),
     )
     .await
     .map(receipt)

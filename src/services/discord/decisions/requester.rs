@@ -131,11 +131,11 @@ impl Route {
                 return Ok(None);
             }
             if meta.archived
-                && !crate::services::discord::health::routine_delivery::thread_target(
-                    http.clone(),
+                && !crate::services::discord::thread_api::reopen_thread(
+                    http,
+                    ChannelId::new(channel),
                     false,
                 )
-                .reopen_thread(channel)
                 .await?
             {
                 return Ok(None);

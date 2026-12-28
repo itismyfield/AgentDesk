@@ -1,9 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock};
 
-use crate::services::discord::SharedData;
-#[cfg(windows)]
-use crate::services::discord::shared_state::PortFuture;
 use futures::{StreamExt, stream::FuturesUnordered};
 use poise::serenity_prelude::{self as serenity, Http};
 
@@ -222,17 +219,6 @@ pub struct RuntimeHttpCache {
     pub cached_bot_token: tokio::sync::OnceCell<String>,
 }
 
-impl SharedData {
-    pub fn provider_http(&self, ctx: &serenity::Context) -> Arc<serenity::Http> {
-        self.serenity_http_or_token_fallback()
-            .unwrap_or_else(|| ctx.http.clone())
-    }
-
-    pub fn serenity_http_or_token_fallback(&self) -> Option<Arc<serenity::http::Http>> {
-        self.http.bot()
-    }
-}
-
 impl RuntimeHttpCache {
     pub fn bot(&self) -> Option<Arc<serenity::http::Http>> {
         #[cfg(any(test, feature = "test-support"))]
@@ -253,45 +239,5 @@ impl RuntimeHttpCache {
     pub fn owner_bot(&self) -> Result<Arc<serenity::http::Http>, String> {
         self.bot()
             .ok_or_else(|| "channel owner Discord REST credentials unavailable".to_string())
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct IdleClear<'a>(
-    pub &'a Arc<poise::serenity_prelude::Http>,
-    pub &'a Arc<SharedData>,
-);
-
-#[cfg(unix)]
-impl IdleClear<'_> {
-    pub async fn run(
-        self,
-        channels: &[u64],
-        actor: &str,
-    ) -> crate::services::discord::native_owners::IdleResult {
-        let owners = self.1.restart.native_channel_owners.get().ok_or(false)?;
-        (owners.clear_ports().ok_or(false)?.idle)(self.0, self.1, channels, actor).await
-    }
-}
-
-#[cfg(windows)]
-type IdleResult = Result<
-    Vec<Option<crate::services::turn_orchestrator::native_settlement::ClearHostTarget>>,
-    bool,
->;
-
-#[cfg(windows)]
-pub struct WindowsRelay {
-    pub ready: for<'a> fn(&'a str) -> PortFuture<'a, bool>,
-    pub idle: for<'a> fn(IdleClear<'a>, &'a [u64], &'a str) -> PortFuture<'a, IdleResult>,
-}
-
-#[cfg(windows)]
-pub static WINDOWS_RELAY: std::sync::OnceLock<WindowsRelay> = std::sync::OnceLock::new();
-
-#[cfg(windows)]
-impl IdleClear<'_> {
-    pub async fn run(self, channels: &[u64], actor: &str) -> IdleResult {
-        (WINDOWS_RELAY.get().ok_or(false)?.idle)(self, channels, actor).await
     }
 }

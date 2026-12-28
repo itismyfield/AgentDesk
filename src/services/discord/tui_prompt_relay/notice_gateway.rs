@@ -13,14 +13,16 @@ fn sender(http: Arc<serenity::Http>) -> NoticeSender {
                 serenity::CreateMessage::new().content(content),
             )
             .await
-            .map(|message| message.id)
+            .map(|message| super::super::id_bridge::message_id(message.id))
             .map_err(|error| error.to_string())
         })
     })
 }
 
-pub(super) fn fallback_notice_sender(shared: &SharedData) -> Option<NoticeSender> {
-    shared.serenity_http_or_token_fallback().map(sender)
+pub(super) fn fallback_notice_sender(
+    cache: &super::super::RuntimeHttpCache,
+) -> Option<NoticeSender> {
+    cache.bot().map(sender)
 }
 
 pub(super) async fn deliver_card(
@@ -102,7 +104,7 @@ pub(super) async fn channel_provider_sender(
     provider: &str,
     channel_id: ChannelId,
 ) -> Option<Result<NoticeSender, String>> {
-    let registry = crate::services::discord::health::registry_for(shared)?;
+    let registry = shared.health_registry()?;
     let provider = ProviderKind::from_str_or_unsupported(provider);
     Some(
         super::super::outbound::send_gate::provider_http(registry.as_ref(), &provider, channel_id)

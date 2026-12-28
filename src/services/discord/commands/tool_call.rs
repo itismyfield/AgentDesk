@@ -1,3 +1,4 @@
+use crate::services::discord::id_bridge;
 use crate::services::discord::text_reply;
 
 use poise::CreateReply;
@@ -97,7 +98,7 @@ fn provider(ctx: Context<'_>) -> Option<ProviderKind> {
 async fn run(ctx: Context<'_>, display: Display, enabled: Option<Level>) -> Result<(), Error> {
     let author = ctx.author();
     if !check_auth(
-        author.id,
+        id_bridge::user_id(author.id),
         &author.name,
         &ctx.data().shared,
         &ctx.data().token,

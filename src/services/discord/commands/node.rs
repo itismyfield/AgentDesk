@@ -1,3 +1,4 @@
+use crate::services::discord::id_bridge;
 use crate::services::discord::text_reply;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -100,7 +101,7 @@ pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(
         return Ok(());
     }
 
-    let channel_id = ctx.channel_id();
+    let channel_id = id_bridge::channel_id(ctx.channel_id());
     if inherited_settings_parent(channel_id).is_some() {
         text_reply::say(
             ctx,
@@ -155,7 +156,7 @@ pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(
     NODE_PICKER_PENDING.insert(
         posted,
         NodePickerPending {
-            owner: ctx.author().id,
+            owner: id_bridge::user_id(ctx.author().id),
             target_channel_id: channel_id,
             updated_at: Instant::now(),
             revision,
@@ -171,7 +172,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     component: &serenity::ComponentInteraction,
     data: &Data,
 ) -> Result<(), Error> {
-    let user_id = component.user.id;
+    let user_id = id_bridge::user_id(component.user.id);
     let user_name = &component.user.name;
     if !check_auth(user_id, user_name, &data.shared, &data.token).await {
         return ephemeral_reply(ctx, component, "Not authorized for this bot.").await;
@@ -182,7 +183,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         .get(&message_id)
         .filter(|entry| {
             entry.updated_at.elapsed() <= NODE_PICKER_TTL
-                && entry.target_channel_id == component.channel_id
+                && entry.target_channel_id == id_bridge::channel_id(component.channel_id)
                 && entry.provider == data.provider.as_str()
         })
         .map(|entry| entry.clone())
@@ -243,7 +244,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
 
     let mut cleared = false;
     let result = movement::apply(
-        adk_discord::services::discord::outbound::bot_http::IdleClear(
+        adk_discord::services::discord::outbound::ports::IdleClear(
             &data.shared.provider_http(ctx),
             &data.shared,
         ),

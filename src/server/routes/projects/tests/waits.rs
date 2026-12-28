@@ -492,6 +492,7 @@ async fn an_open_limit_follows_the_current_owner_and_channel_pg() {
 
 #[tokio::test]
 async fn project_limit_waits_for_its_own_turn_pg() {
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
     use crate::services::discord::queue_io::input_owner::{
         admission::{Admission as OwnerAdmission, admit_with_context},
         drive::grant_stalled_for_tests,
@@ -501,7 +502,6 @@ async fn project_limit_waits_for_its_own_turn_pg() {
     use crate::services::provider::{CancelToken, ProviderKind};
     use crate::services::routines::discord_port::RoutineTurnStartRequest;
     use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
     let mut world = manual_limits().await;
     let _generation = allocate_and_publish_process_generation_for_tests(true);

@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
-use poise::serenity_prelude::{ChannelId, cache::Cache};
+use crate::domain::ids::ChannelId;
+use poise::serenity_prelude::cache::Cache;
 
 use super::api::CatchUpDiscordApi;
 use super::boot_scan::gateway_read_target;

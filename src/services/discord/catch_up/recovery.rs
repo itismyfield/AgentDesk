@@ -325,7 +325,11 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                         continue;
                     }
                     Phase2PreGate::TooOld { age_secs } if !history.delivered.contains(&mid) => {
-                        log_catch_up_phase2_age_out(channel_id, msg.id, age_secs);
+                        log_catch_up_phase2_age_out(
+                            channel_id,
+                            id_bridge::message_id(msg.id),
+                            age_secs,
+                        );
                         if !hold_expired {
                             pass.stats.record(CatchUpClassification::TooOld);
                             continue;
@@ -369,7 +373,12 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             break;
         };
         let intervention = catch_up_intervention_text(text);
-        let command = consumed.evidence(&intervention, msg.id, history.scanned, current_bot);
+        let command = consumed.evidence(
+            &intervention,
+            id_bridge::message_id(msg.id),
+            history.scanned,
+            current_bot,
+        );
         if command == TextCommandEvidence::Consumed
             && (outcome == CatchUpClassification::Recover
                 || (unanswered.is_none() && outcome == CatchUpClassification::TooOld))
@@ -449,7 +458,12 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             | Phase2EnqueueCommit::NotYetEvidenced => true,
         };
         if !safe_commit {
-            log_catch_up_enqueue_not_accepted(name, channel_id, msg.id, &enqueue);
+            log_catch_up_enqueue_not_accepted(
+                name,
+                channel_id,
+                id_bridge::message_id(msg.id),
+                &enqueue,
+            );
             pass.defer(context, channel_id, mid, &history, Block::Deferred);
             break;
         }

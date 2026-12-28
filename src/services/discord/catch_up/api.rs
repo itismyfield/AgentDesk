@@ -1,9 +1,10 @@
 use adk_runtime::services::discord_http::admitted;
 use std::sync::Arc;
 
+use crate::domain::ids::ChannelId;
+use crate::services::discord::id_bridge;
 use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, MessageId};
 
 use crate::domain::provider::ProviderKind;
 use crate::services::turn_orchestrator::{ClaimObservation, Intervention};
@@ -50,8 +51,8 @@ impl CatchUpFetchRequest {
     fn into_get_messages(self) -> serenity::builder::GetMessages {
         let request = serenity::builder::GetMessages::new().limit(self.limit);
         match self.cursor {
-            Some(CatchUpFetchCursor::After(id)) => request.after(MessageId::new(id)),
-            Some(CatchUpFetchCursor::Before(id)) => request.before(MessageId::new(id)),
+            Some(CatchUpFetchCursor::After(id)) => request.after(serenity::MessageId::new(id)),
+            Some(CatchUpFetchCursor::Before(id)) => request.before(serenity::MessageId::new(id)),
             None => request,
         }
     }
@@ -222,9 +223,11 @@ impl CatchUpDiscordApi for SerenityCatchUpDiscordApi<'_> {
         request: CatchUpFetchRequest,
     ) -> BoxFuture<'_, Result<Vec<serenity::Message>, FetchError>> {
         Box::pin(async move {
-            admitted(channel_id.messages(self.http, request.into_get_messages()))
-                .await
-                .map_err(FetchError::from)
+            admitted(
+                id_bridge::sdk_channel(channel_id).messages(self.http, request.into_get_messages()),
+            )
+            .await
+            .map_err(FetchError::from)
         })
     }
 }

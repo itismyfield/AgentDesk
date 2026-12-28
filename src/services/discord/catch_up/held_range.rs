@@ -1,4 +1,5 @@
-use poise::serenity_prelude::{ChannelId, Message};
+use crate::domain::ids::ChannelId;
+use poise::serenity_prelude::Message;
 
 use super::{CATCH_UP_FETCH_LIMIT, CatchUpDiscordApi, CatchUpFetchRequest};
 

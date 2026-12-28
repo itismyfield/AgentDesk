@@ -1,6 +1,7 @@
 use super::*;
 use crate::config::snapshot_reader_support::{Fixture, isolated};
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::ids::ChannelId;
 
 #[test]
 fn settings_owner_uses_installed_lease_ttl_pg() {
@@ -26,7 +27,7 @@ fn settings_owner_uses_installed_lease_ttl_pg() {
             sqlx::query("INSERT INTO sessions (session_key, provider, channel_id, instance_id, status) VALUES ('snapshot-settings-session', 'codex', '734921', 'snapshot-settings-remote', 'idle')")
                 .execute(&pool).await.unwrap();
             let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-            let channel = serenity::ChannelId::new(734921);
+            let channel = ChannelId::new(734921);
             let before = shared.check_settings_owner(&ProviderKind::Codex, channel).await.unwrap_err().to_string();
             assert!(before.contains("정리되지 않은 소유 기록"), "{before}");
             assert!(before.contains("snapshot-settings-remote"), "{before}");

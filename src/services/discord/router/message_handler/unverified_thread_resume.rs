@@ -62,7 +62,7 @@ pub(in crate::services::discord) async fn apply(
         session.restore_provider_session(None);
     }
     crate::services::discord::thread_api::archive_replaced_session(
-        shared,
+        &shared.http,
         provider,
         channel_id,
         (Some(&replaced), None),

@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::ids::ChannelId;
 use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
 
 #[tokio::test]
@@ -10,7 +11,7 @@ async fn busy_upload_failure_reaches_the_drive_as_a_held_unsent_original() {
     let channel = 100_000_008_458_503_u64;
     let message = channel + 1;
     let _writer = crate::services::tui_o::writer::host::process_readiness().claim_for_test(channel);
-    let mailbox = shared.mailbox(poise::serenity_prelude::ChannelId::new(channel));
+    let mailbox = shared.mailbox(ChannelId::new(channel));
     let path = crate::services::discord::runtime_store::discord_pending_queue_root()
         .unwrap()
         .join(format!("codex/hold-uploads/{channel}.json"));

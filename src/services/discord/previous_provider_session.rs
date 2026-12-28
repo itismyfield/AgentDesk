@@ -660,7 +660,7 @@ pub async fn expire_before_resume(
         session.clear_provider_session();
     }
     crate::services::discord::thread_api::archive_replaced_session(
-        shared,
+        &shared.http,
         provider,
         channel,
         (Some(&turn.id), None),

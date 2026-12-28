@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{

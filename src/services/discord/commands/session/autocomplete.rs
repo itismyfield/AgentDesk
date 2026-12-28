@@ -1,8 +1,10 @@
+use crate::services::discord::id_bridge;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use poise::serenity_prelude::{ChannelId, CreateAutocompleteResponse};
+use crate::domain::ids::ChannelId;
+use poise::serenity_prelude::CreateAutocompleteResponse;
 
 use super::super::super::Context;
 use super::super::autocomplete::{authorized, complete, query_deadline};
@@ -36,7 +38,7 @@ pub(super) async fn autocomplete_session(
         session_choices(
             &data.shared,
             &data.provider,
-            ctx.channel_id(),
+            id_bridge::channel_id(ctx.channel_id()),
             partial,
             deadline,
         )
@@ -152,7 +154,7 @@ pub(super) async fn autocomplete_cwd(
         }
         let core = ctx.data().shared.core.lock().await;
         core.sessions
-            .get(&ctx.channel_id())
+            .get(&id_bridge::channel_id(ctx.channel_id()))
             .and_then(|session| session.current_path.as_ref())
             .map(|path| (format!("현재 작업 · {path}"), path.clone()))
             .into_iter()

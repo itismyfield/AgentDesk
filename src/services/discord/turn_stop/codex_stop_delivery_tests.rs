@@ -168,10 +168,10 @@ fn with_cases(mut check: impl FnMut(&Case, &tokio::runtime::Runtime)) {
 
 #[test]
 fn a_codex_stop_after_compact_ends_only_the_new_turn() {
+    use crate::domain::ids::{MessageId, UserId};
     use crate::services::codex::hosted_turn::capture_codex_start;
     use crate::services::provider::{CancelToken, cancel_token_claude_interrupt::HostedSubmission};
     use crate::services::turn_orchestrator::TokenFinish;
-    use poise::serenity_prelude::{MessageId, UserId};
 
     for (ended, early) in [
         ("compact", false),

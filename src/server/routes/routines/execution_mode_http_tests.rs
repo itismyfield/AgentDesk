@@ -1596,12 +1596,12 @@ mod placement {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
     use crate::services::discord::{health::HealthRegistry, make_shared_data_for_tests};
     use crate::services::provider::{CancelToken, ProviderKind};
     use crate::services::turn_orchestrator::{
         Intervention, InterventionMode, QueuePersistenceContext,
     };
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
     let root = crate::config::runtime_root().unwrap();
     let db = TestPostgresDb::create().await;
@@ -1912,6 +1912,7 @@ struct StopNode {
 
 impl StopNode {
     async fn boot(f: &StopFixture, api_opens_late: bool) -> Self {
+        use crate::domain::ids::{ChannelId, MessageId, UserId};
         use crate::services::discord::health::HealthRegistry;
         use crate::services::discord::internal_api::with_scoped_for_tests;
         use crate::services::provider::ProviderKind;
@@ -1919,7 +1920,6 @@ impl StopNode {
         use crate::services::turn_orchestrator::queued_head::root_test_support::human;
         use adk_discord::services::discord::global_stop::follow;
         use axum::middleware::{Next, from_fn};
-        use poise::serenity_prelude::{ChannelId, MessageId, UserId};
         use std::sync::atomic::Ordering::SeqCst;
 
         let pool = Some(f.pool.clone());
@@ -2260,13 +2260,13 @@ async fn a_repeated_stop_still_waits_for_an_open_input_admission_pg() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_requester_stop_cancels_an_input_kept_only_on_disk_pg() {
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
     use crate::services::discord::{health::HealthRegistry, make_shared_data_for_tests};
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{
         ChannelMailboxRegistry, Intervention, InterventionMode, QueuePersistenceContext,
         read_channel_queue,
     };
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
     let mut f = StopFixture::new().await;
     let shared = make_shared_data_for_tests();

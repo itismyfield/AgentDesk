@@ -1,3 +1,4 @@
+use crate::domain::ids::ChannelId;
 use crate::services::discord::health::turn_deliver::inject_codex_tests::QueuedCodex;
 use crate::services::discord::queue_io::input_owner::cold::v2_cold_observed;
 use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
@@ -6,9 +7,7 @@ use serde_json::json;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn completion_clock_keeps_retained_a_fence_without_touching_active_b_pg() {
     let f = QueuedCodex::new(7_272_415).await;
-    let mailbox = f
-        .shared
-        .mailbox(poise::serenity_prelude::ChannelId::new(f.channel));
+    let mailbox = f.shared.mailbox(ChannelId::new(f.channel));
     let (key,original)=mailbox.v2_request(|s| {
         let owner=s.as_mut().unwrap();let original=serde_json::to_value(&owner.snapshot.items[0]).map_err(|e|e.to_string())?;
         let attempt=serde_json::from_value(json!({"nonce":"clock-a","provider":"codex","target":{"host":"tmux","owner":"clock-target","root":"/test","execution_nonce":"execution"},"source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}})).unwrap();
@@ -77,9 +76,7 @@ async fn live_payload_refusal_proof_preserves_raw_without_becoming_restart_autho
         atomic::{AtomicUsize, Ordering},
     };
     let fixture = QueuedCodex::new(7_272_425).await;
-    let mailbox = fixture
-        .shared
-        .mailbox(poise::serenity_prelude::ChannelId::new(fixture.channel));
+    let mailbox = fixture.shared.mailbox(ChannelId::new(fixture.channel));
     let path = fixture.disk_path().with_file_name("payload-refusal.json");
     let attempt = json!({"nonce":"payload-refusal","provider":"codex","target":{"host":"herdr_core","owner":"payload-refusal","root":"/test","execution_nonce":"execution"},"source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}});
     v2_cold_fixture(
@@ -150,9 +147,7 @@ async fn live_payload_refusal_proof_preserves_raw_without_becoming_restart_autho
         "retained proof is not a replay permit"
     );
     assert_eq!(keys.load(Ordering::SeqCst), 0);
-    let other = fixture
-        .shared
-        .mailbox(poise::serenity_prelude::ChannelId::new(7272426));
+    let other = fixture.shared.mailbox(ChannelId::new(7272426));
     v2_cold_fixture(
         &other,
         fixture.disk_path().with_file_name("ambiguous-content.json"),

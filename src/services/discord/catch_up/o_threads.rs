@@ -86,7 +86,7 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
             let info = channel_info(&thread);
             if thread.guild_id == guild
                 && VerifiedSurface::checked_parent(&info).is_some_and(|id| parents.contains(&id))
-                && !has_foreign_owner(foreign_channels, thread.id)
+                && !has_foreign_owner(foreign_channels, id_bridge::channel_id(thread.id))
                 && match kind {
                     Some(_) => cutover::record_thread_child(&info, false),
                     None => boot.record_agy_thread(&info),
@@ -199,17 +199,18 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         ..
     } = context.deps;
     let queued_generation = crate::services::discord::runtime_store::process_generation();
-    let source_generation = SourceMessageQueuedGeneration::new(msg.id, queued_generation);
+    let message_id = id_bridge::message_id(msg.id);
+    let source_generation = SourceMessageQueuedGeneration::new(message_id, queued_generation);
     let reply_context = match api.discord_http() {
         Some(http) => router::build_reply_context(http, channel_id, msg).await,
         None => None,
     };
     let mut intervention = Intervention {
-        author_id: msg.author.id,
+        author_id: id_bridge::user_id(msg.author.id),
         author_is_bot: msg.author.bot,
-        message_id: msg.id,
+        message_id,
         queued_generation,
-        source_message_ids: vec![msg.id],
+        source_message_ids: vec![message_id],
         source_message_queued_generations: vec![source_generation],
         source_text_segments: Vec::new(),
         text: intervention_text.to_owned(),
@@ -217,7 +218,7 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         created_at: catch_up_intervention_created_at(
             context.scan_wall_time,
             context.scan_instant,
-            msg.id,
+            message_id,
         ),
         reply_context: reply_context.and_then(|raw| RetryPromptContext::raw(Some(raw)).encode()),
         has_reply_boundary: msg.message_reference.is_some(),
@@ -225,7 +226,7 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         pending_uploads: Vec::new(),
     }
     .with_verified_human_origin(
-        msg.channel_id == channel_id && prompt_origin(msg).verified_human(),
+        id_bridge::channel_id(msg.channel_id) == channel_id && prompt_origin(msg).verified_human(),
     );
     let enqueue = async move {
         if has_attachments(msg) {
@@ -249,5 +250,5 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
             .await
     };
     let enqueue = queue_io::input_owner::ingress::notice_claimed(already_noticed, enqueue);
-    consumed.guard(enqueue, msg.id, intervention_text).await
+    consumed.guard(enqueue, message_id, intervention_text).await
 }

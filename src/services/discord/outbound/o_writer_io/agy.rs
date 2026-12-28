@@ -2,13 +2,12 @@ pub mod recovery;
 use std::num::NonZeroU64;
 
 use super::{DiscordPort, GatewayPort, PostOutcome, confirm, serenity};
+use crate::domain::ids::ChannelId;
 use crate::services::cluster::intake_router_hook::owner_record::output::{Artifact, Scope};
 use crate::services::discord::agy_delivery::projection::execution_of;
 use crate::services::discord::agy_delivery::{Evidence, Piece, Post, Transport, hash, hash_echo};
 use adk_runtime::services::discord_http::admitted;
-use serenity::{
-    Channel, ChannelId, ChannelType, CreateMessage, GetMessages, Nonce, Permissions, UserId,
-};
+use serenity::{Channel, ChannelType, CreateMessage, GetMessages, Nonce, Permissions};
 
 #[derive(Clone)]
 pub(super) struct Correlation {
@@ -143,7 +142,7 @@ impl Transport for GatewayPort {
         if let Some(before) = before {
             page = page.before(before);
         }
-        let messages = admitted(ChannelId::new(channel).messages(&*self.http, page))
+        let messages = admitted(serenity::ChannelId::new(channel).messages(&*self.http, page))
             .await
             .map_err(|error| error.to_string())?;
         Ok(messages.into_iter().map(evidence).collect())
@@ -151,7 +150,7 @@ impl Transport for GatewayPort {
 
     async fn check_history_access(&self, channel: u64) -> Result<(), String> {
         let http = &*self.http;
-        let mut channel = match admitted(http.get_channel(ChannelId::new(channel)))
+        let mut channel = match admitted(http.get_channel(serenity::ChannelId::new(channel)))
             .await
             .map_err(|error| error.to_string())?
         {
@@ -173,9 +172,10 @@ impl Transport for GatewayPort {
         let guild = admitted(http.get_guild(channel.guild_id))
             .await
             .map_err(|error| error.to_string())?;
-        let member = admitted(http.get_member(channel.guild_id, UserId::new(self.bot_id)))
-            .await
-            .map_err(|error| error.to_string())?;
+        let member =
+            admitted(http.get_member(channel.guild_id, serenity::UserId::new(self.bot_id)))
+                .await
+                .map_err(|error| error.to_string())?;
         if !guild
             .user_permissions_in(&channel, &member)
             .contains(Permissions::VIEW_CHANNEL | Permissions::READ_MESSAGE_HISTORY)
@@ -189,7 +189,12 @@ impl Transport for GatewayPort {
 impl crate::services::discord::agy_delivery::LiveTransport for GatewayPort {
     async fn activity(&self, channel: u64, id: NonZeroU64) -> Result<Option<Evidence>, String> {
         use super::http_status;
-        match admitted(self.http.get_message(ChannelId::new(channel), id.into())).await {
+        match admitted(
+            self.http
+                .get_message(serenity::ChannelId::new(channel), id.into()),
+        )
+        .await
+        {
             Ok(message) => Ok(Some(evidence(message))),
             Err(error) if http_status(&error) == Some(404) => Ok(None),
             Err(error) => Err(error.to_string()),
@@ -251,12 +256,12 @@ impl crate::services::discord::agy_delivery::LiveTransport for GatewayPort {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::ids::{MessageId, UserId};
     use crate::services::discord;
     use crate::services::discord::agy_delivery::projection::AgyProjection;
     use crate::services::discord::agy_delivery::{Projection, TurnLease};
     use crate::services::provider::{CancelToken, ProviderKind};
     use crate::services::tui_o::store::agy_delivery::TurnKey;
-    use poise::serenity_prelude::{MessageId, UserId};
     use std::sync::Arc;
 
     #[cfg(unix)]
@@ -455,8 +460,8 @@ mod tests {
         };
         let expected = Correlation::from(&piece);
         let mut message = serenity::Message::default();
-        message.channel_id = ChannelId::new(7);
-        message.author.id = UserId::new(9);
+        message.channel_id = serenity::ChannelId::new(7);
+        message.author.id = serenity::UserId::new(9);
         message.content = payload.into();
         assert!(expected.matches(&message, 7, 9));
         message.content = payload.trim().into();

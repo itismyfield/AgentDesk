@@ -1,5 +1,5 @@
 use crate::services::agy_acp::{CLAUDE_CLI, dialect::Dialect};
-use crate::services::discord::agy_delivery::recovery_ports::ChannelLeases;
+use crate::services::discord::agy_delivery::recovery_ports::{ChannelLeases, ReplayIo};
 use crate::services::discord::{SharedData, outbound::o_writer_io, serenity::Http};
 use crate::services::provider::CancelToken;
 use crate::services::{
@@ -13,6 +13,26 @@ use crate::services::{
 use adk_runtime::services::claude_command::ClaudeBinary;
 use futures::FutureExt;
 use std::sync::Arc;
+
+impl o_writer_io::GatewayPort {
+    pub fn replay_io(http: &Arc<Http>) -> ReplayIo {
+        let (send, wake) = (http.clone(), http.clone());
+        ReplayIo {
+            send: Arc::new(move |channel, content| {
+                let http = send.clone();
+                Box::pin(async move {
+                    crate::services::discord::http::send_channel_message(&http, channel, content)
+                        .await
+                        .map(drop)
+                        .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> {
+                            Box::new(error)
+                        })
+                })
+            }),
+            wake: Arc::new(move |shared, channel| wake_timer(&wake, shared, channel)),
+        }
+    }
+}
 
 pub fn wake_timer(http: &Arc<Http>, shared: &Arc<SharedData>, channel: u64) {
     if shared.restart.timer_woken.insert(channel, true).is_some() {
@@ -65,11 +85,10 @@ pub async fn adopt_restarted_turns(
     shared: &Arc<SharedData>,
     resume: Option<&Arc<Http>>,
 ) -> Vec<u64> {
+    use crate::domain::ids::{ChannelId, UserId};
     use crate::services::discord::{
-        bot_runtime::increment_global_active, mailbox_clear_recovery_marker, serenity,
-        task_supervisor,
+        bot_runtime::increment_global_active, mailbox_clear_recovery_marker, task_supervisor,
     };
-    use serenity::{ChannelId, UserId};
 
     if Dialect::named(shared.provider.as_str()).is_none() {
         return Vec::new();

@@ -509,7 +509,7 @@ async fn resume_inner(
                             return Err(HostedResumeError::TransitionBusy);
                         }
                         crate::services::discord::thread_api::archive_replaced_session(
-                            &mirror,
+                            &mirror.http,
                             &request.provider,
                             request.channel,
                             (

@@ -250,6 +250,16 @@ pub(super) struct TaskCardScope {
     terminal_delivery_fingerprint: Option<String>,
 }
 
+impl CardDeliveryClients {
+    fn for_event(&self, event: &TaskCardEvent) -> Option<&CardBot> {
+        if event.payload.is_completion_card() {
+            self.bots.first()
+        } else {
+            self.by_key(&provider_bot_key(&event.scope.provider))
+        }
+    }
+}
+
 pub fn provider_bot_key(provider: &str) -> String {
     format!("provider:{}", provider.trim().to_ascii_lowercase())
 }

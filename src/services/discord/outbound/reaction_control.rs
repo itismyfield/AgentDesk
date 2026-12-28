@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use poise::serenity_prelude as serenity;
+use crate::domain::ids::{ChannelId, MessageId};
 
 use crate::services::discord::SharedData;
 
@@ -26,9 +26,9 @@ impl ReactionControlReplyReason {
 }
 
 pub async fn ensure_queue_reaction_or_fallback_http(
-    channel_id: serenity::ChannelId,
+    channel_id: ChannelId,
     shared: &Arc<SharedData>,
-    message_id: serenity::MessageId,
+    message_id: MessageId,
     delivered: bool,
 ) -> bool {
     if delivered {
@@ -79,8 +79,8 @@ pub fn take_test_reply_deliveries() -> Vec<ReactionControlReplyReason> {
 }
 
 pub fn reaction_control_reply_delivery_ids(
-    channel_id: serenity::ChannelId,
-    message_id: serenity::MessageId,
+    channel_id: ChannelId,
+    message_id: MessageId,
     reason: ReactionControlReplyReason,
 ) -> (String, String) {
     let correlation = format!(
@@ -99,7 +99,7 @@ mod tests {
         ReactionControlReplyReason, ensure_queue_reaction_or_fallback_http,
         take_test_reply_deliveries,
     };
-    use poise::serenity_prelude::{ChannelId, MessageId};
+    use crate::domain::ids::{ChannelId, MessageId};
 
     #[tokio::test(flavor = "current_thread")]
     async fn queue_reaction_delivery_uses_fallback_only_on_failure() {

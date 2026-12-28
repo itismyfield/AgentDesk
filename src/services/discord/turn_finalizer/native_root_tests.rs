@@ -1,4 +1,5 @@
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::ids::ChannelId;
 use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use crate::services::claude_tui::hook_server::observation_ingress::tests::{Ingress, claude, uuid};
 use crate::services::discord;
@@ -27,7 +28,6 @@ use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, Disposition as ResultKind,
 };
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within, poll_within};
-use poise::serenity_prelude::ChannelId;
 use serde_json::{Value, json};
 use std::fs;
 use std::fs::File;
@@ -217,6 +217,7 @@ async fn r1_shared_history_publish_latch_of_one_channel_holds_no_other_channel()
 
 #[tokio::test]
 async fn restart_keyed_keeps_hourglass_and_notifies_once_without_resend_pg() {
+    use crate::domain::ids::MessageId;
     use crate::services::discord::{
         host_teardown_gate::test_support::ResumeOwnerWakeProbe,
         queue_io::input_owner::early_pending,
@@ -226,7 +227,6 @@ async fn restart_keyed_keeps_hourglass_and_notifies_once_without_resend_pg() {
     use crate::services::turn_orchestrator::native_settlement::{
         AttemptPhase, Command, Disposition, EffectCapture, EffectReason, Outcome,
     };
-    use poise::serenity_prelude::MessageId;
 
     async fn assert_no_catch_up_remove(shared: &Arc<SharedData>, target: TurnViewTarget) {
         let cleanup = recovered_reaction_cleanup(shared, target, &["⏳".into()]).unwrap();
@@ -537,6 +537,7 @@ async fn upgrade_reuses_unacked_native_notice_pg() {
 
 #[tokio::test]
 async fn told_started_turn_recovers_transient_delete_pg() {
+    use crate::domain::ids::MessageId;
     use crate::services::discord::{
         host_teardown_gate::test_support::ResumeOwnerWakeProbe,
         router::message_handler::owner_recover,
@@ -544,7 +545,6 @@ async fn told_started_turn_recovers_transient_delete_pg() {
             TurnViewDelivery, TurnViewReconciler, note_intake_turn_started_current,
         },
     };
-    use poise::serenity_prelude::MessageId;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
     let dir = root.join("runtime");
@@ -1410,7 +1410,7 @@ pub(in crate::services::discord) async fn bound_thread_exchange(
 #[tokio::test]
 async fn stopping_before_a_receipt_releases_the_thread_for_parent_node_selection_pg() {
     use crate::services::discord::{
-        commands::node::movement::verify_family, outbound::bot_http::IdleClear,
+        commands::node::movement::verify_family, outbound::ports::IdleClear,
     };
     use crate::services::turn_orchestrator::native_settlement::NativeControlResult::{
         InterruptAccepted, Unconfirmed,

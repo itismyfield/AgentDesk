@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use super::message::{DiscordOutboundMessage, outbound_channel_id};
+use super::message::DiscordOutboundMessage;
 use super::policy::LengthStrategy;
 use super::transport::{DiscordOutboundClient, OutboundDedupClaim, OutboundDeduper};
 use crate::domain::outbound::key::OutboundOperationKey;
@@ -19,12 +19,7 @@ pub(in crate::services::discord) async fn deliver_outbound<C: DiscordOutboundCli
     message: DiscordOutboundMessage,
 ) -> DeliveryResult {
     let dedup_key = message.dedup_key();
-    let receipt = |raw: String| {
-        vec![DeliveredMessage::single_raw(
-            outbound_channel_id(message.target),
-            raw,
-        )]
-    };
+    let receipt = |raw: String| vec![DeliveredMessage::single_raw(message.target, raw)];
     let reservation = if message.policy.idempotent {
         let key = serde_json::to_string(&dedup_key).unwrap_or_else(|_| format!("{dedup_key:?}"));
         match dedup.reserve(&key, None).await {
@@ -187,15 +182,13 @@ fn truncate_with_marker(content: &str) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::ids::ChannelId;
+    use crate::domain::ids::MessageId;
     use crate::domain::outbound::intent::OutboundIntent;
     use crate::domain::outbound::key::OutboundTargetKey;
     use crate::domain::outbound::port::DispatchMessagePostErrorKind;
-    use crate::services::discord::outbound::message::{
-        DiscordOutboundMessage, outbound_message_id,
-    };
+    use crate::services::discord::outbound::message::DiscordOutboundMessage;
     use crate::services::discord::outbound::policy::DiscordOutboundPolicy;
-    use poise::serenity_prelude::ChannelId;
-    use serenity::model::id::MessageId;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -352,7 +345,7 @@ mod tests {
             DiscordOutboundPolicy::preserve_inline_content().without_idempotency(),
         )
         .with_operation(OutboundOperationKey::Edit {
-            message_id: outbound_message_id(MessageId::new(456)),
+            message_id: MessageId::new(456),
         });
         deliver_outbound(
             &EditErrorClient {
@@ -478,10 +471,7 @@ mod tests {
         let dedup = OutboundDeduper::new();
         let make = || {
             DiscordOutboundMessage::from(OutboundIntent {
-                reference: Some((
-                    outbound_channel_id(ChannelId::new(123)),
-                    outbound_message_id(MessageId::new(456)),
-                )),
+                reference: Some((ChannelId::new(123), MessageId::new(456))),
                 nonce: Some("stable-lifecycle-nonce".into()),
                 ..OutboundIntent::new(
                     "intake-reaction-control:123:456",

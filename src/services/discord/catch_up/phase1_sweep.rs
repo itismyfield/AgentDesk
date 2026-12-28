@@ -107,7 +107,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
                             boot.and_then(|boot| boot.agy_thread_created_at(channel_id.get()))
                         })
                     })
-                    .unwrap_or_else(|| *channel_id.created_at());
+                    .unwrap_or_else(|| channel_id.created_at());
                 (context.scan_wall_time.signed_duration_since(created)
                     <= chrono::Duration::seconds(RECOVERY_WINDOW.as_secs() as i64))
                 .then_some(progress.unwrap_or(0))

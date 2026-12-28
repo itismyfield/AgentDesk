@@ -393,7 +393,7 @@ impl HostIo for GatewayHost {
         super::super::queue_io::schedule_writer_ready_queue_kick(
             self.shared.clone(),
             provider,
-            serenity::ChannelId::new(channel),
+            ChannelId::new(channel),
         );
     }
 

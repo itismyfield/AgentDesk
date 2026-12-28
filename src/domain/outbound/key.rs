@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::ids::{OutboundChannelId, OutboundMessageId};
+use crate::domain::ids::{ChannelId, MessageId};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutboundDeliveryId {
@@ -68,13 +68,13 @@ pub struct OutboundDedupKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OutboundTargetKey {
-    Channel { channel: OutboundChannelId },
+    Channel { channel: ChannelId },
 }
 
 impl OutboundTargetKey {
     pub fn channel(id: u64) -> Self {
         Self::Channel {
-            channel: OutboundChannelId::new(id),
+            channel: ChannelId::new(id),
         }
     }
 }
@@ -84,13 +84,13 @@ impl OutboundTargetKey {
 pub enum OutboundOperationKey {
     Send,
     Edit {
-        message_id: OutboundMessageId,
+        message_id: MessageId,
     },
     Delete {
-        message_id: OutboundMessageId,
+        message_id: MessageId,
     },
     React {
-        message_id: OutboundMessageId,
+        message_id: MessageId,
         emoji: char,
         add: bool,
         observe: bool,

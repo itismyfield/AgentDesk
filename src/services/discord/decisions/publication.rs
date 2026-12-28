@@ -1,3 +1,4 @@
+use crate::services::discord::id_bridge;
 use adk_discord::services::discord::a2ui::{CATALOG, DiscordMessage, Surface};
 use adk_runtime::services::discord_http::admitted;
 use discord::http::{LightMethod, Request, Route};
@@ -235,8 +236,12 @@ pub(super) async fn reconcile(
             continue;
         }
         let starter = thread.id.get().into();
-        let Ok(starter) =
-            crate::services::discord::http::channel_message_value(http, thread.id, starter).await
+        let Ok(starter) = crate::services::discord::http::channel_message_value(
+            http,
+            id_bridge::channel_id(thread.id),
+            starter,
+        )
+        .await
         else {
             all_read &= thread.id.created_at().unix_timestamp() < since;
             continue;
@@ -360,7 +365,13 @@ async fn render(
     let controls = (request.button_handles.as_slice(), disabled);
     let mut message = json!(layout(request, &sections, controls, mentions)?);
     message["content"] = Value::Null;
-    crate::services::discord::http::dispatch_channel_edit(http, thread, starter, message).await?;
+    crate::services::discord::http::dispatch_channel_edit(
+        http,
+        id_bridge::channel_id(thread),
+        starter,
+        message,
+    )
+    .await?;
     discussion::rendered(pool, request.request_id, &sections.join("\n")).await?;
     Ok(thread)
 }

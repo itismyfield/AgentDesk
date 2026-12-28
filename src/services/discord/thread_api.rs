@@ -1,6 +1,8 @@
+use super::id_bridge::{channel_id, sdk_channel};
+use crate::domain::ids::ChannelId;
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, GuildChannel, GuildId};
+use serenity::{GuildChannel, GuildId};
 use std::sync::Arc;
 
 pub async fn active_threads(http: &Arc<serenity::Http>, guild: GuildId) -> Vec<GuildChannel> {
@@ -10,6 +12,24 @@ pub async fn active_threads(http: &Arc<serenity::Http>, guild: GuildId) -> Vec<G
             tracing::debug!(%guild, %error, "could not list active Discord threads");
             Vec::new()
         }
+    }
+}
+
+pub async fn reopen_thread(
+    http: &serenity::Http,
+    thread: ChannelId,
+    unlock: bool,
+) -> anyhow::Result<bool> {
+    let awake = serenity::EditThread::new().archived(false);
+    let awake = if unlock { awake.locked(false) } else { awake };
+    match admitted(sdk_channel(thread).edit_thread(http, awake)).await {
+        Ok(_) => Ok(true),
+        Err(serenity::Error::Http(gone))
+            if gone.status_code() == Some(serenity::StatusCode::NOT_FOUND) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -36,6 +56,7 @@ pub fn card_parent(channel: &GuildChannel) -> Option<ChannelId> {
     matches!(channel.kind, NewsThread | PublicThread)
         .then_some(channel.parent_id)
         .flatten()
+        .map(channel_id)
 }
 
 pub async fn starter_source(
@@ -52,7 +73,7 @@ pub async fn starter_source(
 }
 
 pub fn archive_replaced_session(
-    shared: &super::SharedData,
+    cache: &super::outbound::bot_http::RuntimeHttpCache,
     provider: &super::ProviderKind,
     channel: ChannelId,
     (previous, next): (Option<&str>, Option<&str>),
@@ -64,9 +85,7 @@ pub fn archive_replaced_session(
         && let Some(old) = previous.map(str::trim).filter(|id| !id.is_empty())
         && !next
             .is_some_and(|id| old == id.trim() || uuid(old).is_some_and(|a| Some(a) == uuid(id)))
-        && let Some(http) = http
-            .cloned()
-            .or_else(|| shared.serenity_http_or_token_fallback())
+        && let Some(http) = http.cloned().or_else(|| cache.bot())
     {
         archive_threads(http, channel);
     }
@@ -79,7 +98,7 @@ pub fn archive_threads(http: Arc<serenity::Http>, source: ChannelId) {
 
 async fn archive_before(http: Arc<serenity::Http>, source: ChannelId, before: i64) {
     let lookup = tokio::try_join!(
-        admitted(source.to_channel(&http)),
+        admitted(sdk_channel(source).to_channel(&http)),
         admitted(http.get_current_user())
     );
     let Ok((serenity::Channel::Guild(channel), bot)) = lookup else {
@@ -88,10 +107,10 @@ async fn archive_before(http: Arc<serenity::Http>, source: ChannelId, before: i6
     };
     let parent = card_parent(&channel).unwrap_or(source);
     for thread in active_threads(&http, channel.guild_id).await {
-        if thread.parent_id == Some(parent)
+        if thread.parent_id.map(channel_id) == Some(parent)
             && thread.id.created_at().timestamp_millis() < before
             && thread.owner_id == Some(bot.id)
-            && starter_source(&http, bot.id, parent, thread.id).await == Some(source)
+            && starter_source(&http, bot.id, parent, channel_id(thread.id)).await == Some(source)
         {
             let end = serenity::EditThread::new().archived(true);
             if let Err(error) = admitted(thread.id.edit_thread(&http, end)).await {

@@ -1,7 +1,7 @@
 use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
 
-use poise::serenity_prelude as discord;
+use crate::domain::ids::ChannelId;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -199,7 +199,7 @@ async fn deliver(
     worker: &SharedData,
     request: &RequestRow,
 ) -> Result<(), Error> {
-    let target: discord::ChannelId = request.target_channel_id.parse()?;
+    let target: ChannelId = request.target_channel_id.parse()?;
     let pending = discussion::pending(pool, request.request_id).await?;
     let open = crate::db::decisions::unsettled(pool, Some(target.get()), None).await?;
     if pending.is_empty() && open.is_empty() {

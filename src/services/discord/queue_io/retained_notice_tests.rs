@@ -1,8 +1,8 @@
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::ids::ChannelId;
 use crate::services::discord::queue_io::input_owner::notice::drain;
 use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
-use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 
 const CHANNEL: u64 = 7_272_611;

@@ -1785,9 +1785,14 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
     async fn an_overdue_selection_before_the_first_sweep_only_gets_its_result_pg() {
         let rig = Rig::new().await;
         let id = rig.ask().await;
-        worker::publish_now(&rig.pool, rig.registry.clone(), id)
-            .await
-            .unwrap();
+        worker::publish_now(
+            &rig.pool,
+            rig.registry.clone(),
+            rig.registry.bots.clone(),
+            id,
+        )
+        .await
+        .unwrap();
         rig.select_and_settle(id, AttemptState::Delivered).await;
         rig.age_selection(id).await;
         rig.sweep().await;
@@ -1916,7 +1921,9 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let origin = serde_json::from_str::<Value>(&sent[0].1).unwrap()["turn_id"].clone();
         let mut context = json!({"source": crate::services::routines::discord_port::RoutineTurnStartRequest::SOURCE,
             "metadata":{"human_input":{"origin_id":origin}}});
-        let mailbox = rig.shared.mailbox(serenity::ChannelId::new(CHILD));
+        let mailbox = rig
+            .shared
+            .mailbox(crate::domain::ids::ChannelId::new(CHILD));
         let root = discord::runtime_store::discord_pending_queue_root().unwrap();
         let file = root.join("claude/decision").join(format!("{CHILD}.json"));
         mailbox.v2_adopt(file, "decision".into()).await.unwrap();
@@ -2517,7 +2524,12 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         #[cfg(unix)]
         let ready = {
             use crate::services::discord::host_defer_gate::tests::map_channel;
-            map_channel(&rig.shared, serenity::ChannelId::new(CHANNEL), "asker").await;
+            map_channel(
+                &rig.shared,
+                crate::domain::ids::ChannelId::new(CHANNEL),
+                "asker",
+            )
+            .await;
             crate::services::discord::health::HostedReadyChannel::claude(CHANNEL)
         };
         rig.allow(&[RECIPIENT, LISTED]).await;

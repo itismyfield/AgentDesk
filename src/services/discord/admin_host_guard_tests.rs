@@ -1,6 +1,8 @@
+use crate::domain::ids::{MessageId, UserId};
 use crate::services::session_host;
 use std::sync::{Arc, Mutex};
 
+use crate::domain::ids::ChannelId;
 use crate::services::discord::{
     admin_host_guard::ManagedReset,
     commands::{
@@ -16,7 +18,7 @@ use crate::services::session_host::{HostKind, registry::session_core_rig_tests::
 use axum::body::Bytes;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::IntoResponse;
-use poise::serenity_prelude::{ChannelId, Http, HttpBuilder};
+use poise::serenity_prelude::{Http, HttpBuilder};
 
 #[path = "admin_host_guard_http_tests.rs"]
 mod http;
@@ -403,13 +405,13 @@ fn intake_request(
     channel: ChannelId,
     text: &str,
 ) -> crate::services::cluster::intake_turn::IntakeRequest {
-    let message = poise::serenity_prelude::MessageId::new(channel.get() + 7);
+    let message = MessageId::new(channel.get() + 7);
     crate::services::cluster::intake_turn::IntakeRequest {
         intake_outbox_id: None,
         channel_id: channel,
         user_msg_id: message,
         source_message_ids: Vec::new(),
-        request_owner: poise::serenity_prelude::UserId::new(4350),
+        request_owner: UserId::new(4350),
         request_owner_name: "p9b1-entry".to_string(),
         user_text: text.to_string(),
         reply_to_user_message: false,
@@ -655,7 +657,7 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
                 channel,
                 "status",
                 "p9b1-entry",
-                poise::serenity_prelude::UserId::new(1),
+                UserId::new(1),
                 &shared,
                 "test-token",
                 None,

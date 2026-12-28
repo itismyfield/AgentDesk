@@ -11,7 +11,7 @@ use crate::services::discord::{
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::turn_orchestrator::ResetStart;
-use poise::serenity_prelude::{self as serenity};
+use poise::serenity_prelude as serenity;
 use std::sync::Arc;
 
 const SETTINGS_CHANGE: &str = "세션 설정 변경";
@@ -263,7 +263,7 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
         if let Some(key) = key {
             match finish(shared.pg_pool.as_ref(), shared.api_port, &key, false).await {
                 Ok(previous) => crate::services::discord::thread_api::archive_replaced_session(
-                    shared,
+                    &shared.http,
                     provider,
                     channel_id,
                     (previous.as_deref(), None),

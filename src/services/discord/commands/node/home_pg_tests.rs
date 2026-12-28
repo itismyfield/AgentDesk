@@ -1,5 +1,6 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::discord::SharedData;
 use std::sync::Arc;
 
@@ -31,7 +32,7 @@ async fn node_pg_commit_readback_reset_and_late_seed_without_owner_pg() {
         channel_node_override(
             other_mac.pg_pool.as_ref().unwrap(),
             &other_mac.provider,
-            serenity::ChannelId::new(733601)
+            ChannelId::new(733601)
         )
         .await
         .unwrap(),
@@ -61,7 +62,7 @@ async fn node_pg_commit_readback_reset_and_late_seed_without_owner_pg() {
         channel_node_override(
             old_local.pg_pool.as_ref().unwrap(),
             &old_local.provider,
-            serenity::ChannelId::new(733601)
+            ChannelId::new(733601)
         )
         .await
         .unwrap(),
@@ -110,7 +111,7 @@ async fn node_pg_borrowed_owner_transaction_rolls_back_and_read_failure_is_not_l
         channel_node_override(
             shared.pg_pool.as_ref().unwrap(),
             &shared.provider,
-            serenity::ChannelId::new(733602)
+            ChannelId::new(733602)
         )
         .await
         .is_err()
@@ -163,8 +164,8 @@ async fn a_thread_shows_the_node_it_inherits_from_its_parent_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let provider = ProviderKind::Claude;
-    let parent = serenity::ChannelId::new(1_489_000_000_010_926_380);
-    let thread = serenity::ChannelId::new(1_489_000_000_010_926_381);
+    let parent = ChannelId::new(1_489_000_000_010_926_380);
+    let thread = ChannelId::new(1_489_000_000_010_926_381);
     remember_thread_parent(thread, parent);
     let id = OwnerIdentity::new("claude", &parent.get().to_string());
     homes::write(&pool, &id, 0, Uuid::new_v4(), Some("desk-A"))
@@ -224,7 +225,7 @@ mod movement_tests {
         turn_orchestrator::native_settlement::boot::ActivationRoot,
     };
     use ProviderKind::{Claude, Codex};
-    use adk_discord::services::discord::outbound::bot_http::IdleClear;
+    use adk_discord::services::discord::outbound::ports::IdleClear;
     use serde_json::json;
 
     use crate::db::intake_outbox as outbox;
@@ -1171,7 +1172,7 @@ mod movement_tests {
             .v2_ensure_channel(&persistence, child.into())
             .await
             .unwrap();
-        let message = serenity::MessageId::new(7930712);
+        let message = MessageId::new(7930712);
         let input = serde_json::from_value(json!({
             "author_id": 42, "message_id": message.get(), "source_message_ids": [message.get()],
             "channel_id": child, "queued_generation": 1, "text": "waiting in the thread"
