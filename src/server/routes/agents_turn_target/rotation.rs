@@ -16,8 +16,9 @@ use crate::services::message_outbox::{
 pub(in crate::server) mod advance;
 
 static DEFERRED: Notify = Notify::const_new();
-pub(in crate::server::routes) const PREFIX: &str = "session-rotation:";
-static STARTS: LazyLock<KeyedLocks> = LazyLock::new(KeyedLocks::default);
+const PREFIX: &str = "session-rotation:";
+pub(in crate::server::routes) static STARTS: LazyLock<KeyedLocks> =
+    LazyLock::new(KeyedLocks::default);
 
 #[derive(Deserialize, Serialize)]
 pub(in crate::server::routes) struct Rotation {
