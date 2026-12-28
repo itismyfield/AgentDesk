@@ -1260,7 +1260,7 @@ mod tests {
             &[&core],
         );
         let _hosts = crate::config::session_hosts::force_config_for_test(&hosted);
-        assert!(recorded_endpoint(channel.get(), logical).is_some());
+        let endpoint = recorded_endpoint(channel.get(), logical).unwrap();
         let config = serde_json::from_value(json!({
             "server": {},
             "agents": [{"id": "fixture", "name": "Fixture", "channels":{
@@ -1329,7 +1329,13 @@ mod tests {
         let location = binding.location.as_mut().unwrap();
         location.execution_node = owner.owner_node.clone();
         location.host = core.kind().as_str().into();
-        location.socket_addr = core.socket().display().to_string();
+        location.socket_addr = endpoint.socket_addr;
+        location.endpoint_config_key = endpoint.config_key;
+        location.named_session = endpoint.session_name;
+        if !answered {
+            location.pane_id = core.open_outside(&location.named_session);
+            core.world().sessions[0].end(Some(0));
+        }
         binding.source_ref.initial_source =
             Some(format!("{}:{}", header.log_id, relay_dir.display()));
         let workspace = root.path().join("workspace").display().to_string();
@@ -1868,6 +1874,39 @@ mod tests {
             return;
         }
 
+        let stored_state = async || {
+            sqlx::query_scalar::<_, String>(
+        "SELECT hosted_execution->>'state' FROM sessions WHERE session_key='agy-recorded-fixture'",
+    ).fetch_one(&pool).await.unwrap()
+        };
+        {
+            let next = FakeCore::start(core.kind());
+            let config = boot_config(
+                ("agy-fixture", &channel_name, &provider),
+                next.kind(),
+                &[&next],
+            );
+            let _moved = crate::config::session_hosts::force_config_for_test(&config);
+            core.world().down = true;
+            recover().await;
+            assert_eq!(stored_state().await, "bound");
+            core.world().down = false;
+            recover().await;
+            assert_eq!(stored_state().await, "retired");
+            use crate::services::turn_host::{HostedRefusal, for_turn};
+            let host = for_turn(
+                Some(&pool),
+                &provider,
+                channel.get(),
+                Some("agy-recorded-fixture"),
+            )
+            .await;
+            assert!(!matches!(
+                host,
+                TurnHost::Refused(HostedRefusal::HostedUnconfigured { .. })
+            ));
+            assert_eq!(*sink.0.lock().unwrap(), delivered);
+        }
         let id = original.get() + 21;
         let incoming = TurnKey {
             destination: turn.destination,
@@ -1938,11 +1977,6 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        };
-        let stored_state = async || {
-            sqlx::query_scalar::<_, String>(
-        "SELECT hosted_execution->>'state' FROM sessions WHERE session_key='agy-recorded-fixture'",
-    ).fetch_one(&pool).await.unwrap()
         };
         for (offset, spawn_failed, placed, expected) in [
             (22, false, false, HostedState::Pending),

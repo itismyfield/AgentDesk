@@ -159,6 +159,11 @@ pub async fn observe_source_busy(
     Some(busy)
 }
 
+pub fn expect_compact_end(channel: u64, sent_at: DateTime<Utc>) {
+    let presence = lock(&PRESENCE).entry(channel).or_default().clone();
+    lock(&presence).compact.push(sent_at);
+}
+
 pub fn snapshot() -> serde_json::Value {
     let mut channels = adk_runtime::services::agy_acp::relay::launch::recorded_channels();
     channels.extend(lock(&PRESENCE).keys().copied());
@@ -180,7 +185,8 @@ pub fn turn_busy(channel: Option<&str>) -> Option<bool> {
 fn query<T>(channel: u64, read: impl FnOnce(&Presence) -> T) -> Option<T> {
     if crate::services::tui_o::turn_mode::transcript_turns(channel) {
         let presence = lock(&PRESENCE).get(&channel)?.clone();
-        return Some(read(&lock(&presence)));
+        let presence = lock(&presence);
+        return presence.notice.is_some().then(|| read(&presence));
     }
     use adk_runtime::services::agy_acp::relay::{
         launch::recorded_state,
@@ -235,6 +241,8 @@ pub struct Presence {
     queue_held: Option<(&'static str, DateTime<Utc>, Instant)>,
     held_noticed: bool,
     mismatch: Option<(String, String)>,
+    compact: Vec<DateTime<Utc>>,
+    compact_through: u64,
 }
 
 impl Presence {
@@ -430,11 +438,10 @@ impl<E: Effects> Supervisor<E> {
 
     pub fn presence(&mut self, channel: u64) -> Arc<Mutex<Presence>> {
         let presence = self.channels.entry(channel).or_insert_with(|| {
-            let presence = Arc::new(Mutex::new(Presence {
-                notice: Some(notices::Owner::get(self.effects.notice_scope(channel))),
-                ..Presence::default()
-            }));
-            lock(&PRESENCE).insert(channel, presence.clone());
+            let presence = lock(&PRESENCE).entry(channel).or_default().clone();
+            lock(&presence)
+                .notice
+                .get_or_insert_with(|| notices::Owner::get(self.effects.notice_scope(channel)));
             presence
         });
         presence.clone()
@@ -483,17 +490,31 @@ impl<E: Effects> Supervisor<E> {
         let quiet = None;
         let reading = self.effects.read(channel, quiet).await;
         let waiting = self.effects.mailbox(channel).await;
+        let ends = reading.watch.as_ref().map(|w| lock(w).compact_ends());
         let published = reading
             .publish_if_current(|| {
                 let mut presence = lock(presence);
-                let actions = apply(
+                let mut actions = Vec::new();
+                if presence.source.as_deref() != reading.source() {
+                    presence.compact_through = 0;
+                }
+                for (offset, at, end) in ends.into_iter().flatten() {
+                    if offset > presence.compact_through
+                        && let Some(index) = presence.compact.iter().position(|sent| *sent <= at)
+                    {
+                        presence.compact_through = offset;
+                        presence.compact.remove(index);
+                        actions.push(Action::Notice(end.into()));
+                    }
+                }
+                actions.extend(apply(
                     &mut presence,
                     channel,
                     now,
                     &reading,
                     waiting,
                     self.effects.agent_id(channel),
-                );
+                ));
                 if reading.observed.activity == Activity::Idle {
                     self.effects.idle(
                         channel,
@@ -608,14 +629,10 @@ impl<E: Effects> Supervisor<E> {
                 });
             }
             Action::Notice(text) => {
-                tracing::warn!(channel, "[turn_presence] unknown_notice channel={channel}");
-                let effects = self.effects.clone();
-                let notice = async move {
-                    if let Err(error) = effects.notice(channel, text).await {
-                        tracing::warn!(channel, %error, "[turn_presence] notice failed");
-                    }
-                };
-                tokio::spawn(notice);
+                tracing::info!(channel, "[turn_presence] notice channel={channel}");
+                if let Err(error) = self.effects.notice(channel, text).await {
+                    tracing::warn!(channel, %error, "[turn_presence] notice failed");
+                }
             }
         }
     }

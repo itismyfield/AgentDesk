@@ -464,20 +464,10 @@ impl QueueService {
         pool: &PgPool,
         channel_id: &str,
     ) -> ServiceResult<Option<(String, Option<String>)>> {
-        sqlx::query_as(
-            "SELECT id,
-                    CASE
-                      WHEN discord_channel_cc = $1 OR discord_channel_id = $1 THEN 'claude'
-                      WHEN discord_channel_cdx = $1 OR discord_channel_alt = $1 THEN 'codex'
-                      ELSE NULL
-                    END AS requested_provider
-             FROM agents
-             WHERE discord_channel_id = $1
-                OR discord_channel_alt = $1
-                OR discord_channel_cc = $1
-                OR discord_channel_cdx = $1
-             LIMIT 1",
-        )
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT id, channel_provider FROM {} LIMIT 1",
+            crate::db::agents::CHANNEL_AGENTS_SQL
+        )))
         .bind(channel_id)
         .fetch_optional(pool)
         .await

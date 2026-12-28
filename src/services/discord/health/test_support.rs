@@ -17,7 +17,7 @@ pub(crate) fn admit_child_thread(
     kind: crate::services::agent_protocol::RuntimeHandoffKind,
 ) -> impl Sized {
     use crate::services::hosted_admission::{Admission, force_for_test};
-    use crate::services::tui_o::cutover::{intake_route, test_override};
+    use crate::services::tui_o::cutover::{intake_route, test_override, with_boot_channels};
     let boot = test_override::force_channels(&[(parent.get(), kind)]);
     let root = crate::config::runtime_root().unwrap();
     let ids = [parent.get(), thread.get()];
@@ -36,7 +36,7 @@ pub(crate) fn admit_child_thread(
         }
         id == thread.get()
             && store.peek_binding_checkpoint(id).unwrap().is_some()
-            && test_override::with_channels(|boot| {
+            && with_boot_channels(|boot| {
                 boot.and_then(|boot| boot.child(id))
                     .and_then(Result::ok)
                     .is_some_and(|child| child.candidate.confirm_store_for_test())

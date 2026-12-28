@@ -84,6 +84,7 @@ export default function AppShell({
   const { settings, setSettings, isKo, locale, tr } = useSettings();
   const {
     agents,
+    agentsFailed,
     sessions,
     setSessions,
     sessionsFailed,
@@ -570,6 +571,7 @@ export default function AppShell({
               recentNotifications={recentNotifications}
               resolvedTheme={resolvedTheme}
               runningTasks={runningTasks}
+              agentsFailed={agentsFailed}
               onOpenRunningTask={handleOpenRunningTask}
               onStopRunningTask={handleStopRunningTask}
               onViewAllRunning={() => navigateToRoute(currentRoute?.id === "home" ? "/agents" : "/home")}

@@ -680,6 +680,121 @@ mod movement_tests {
         exercise(HerdrCore, Claude, 7930703, Some(7930704), false).await;
     }
 
+    #[tokio::test]
+    async fn registered_external_thread_blocks_parent_movement_before_discovery_pg() {
+        use crate::services::session_host::surface_policy::{Relation, relation};
+        let (parent, child, other, foreign) = (7930731_u64, 7930732_u64, 7930733_u64, 7930734_u64);
+        let deleted = 7930735_u64;
+        let _root = RuntimeRoot::new();
+        let _id = local(NODE);
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let mut config = boot_config((NODE, &parent.to_string(), &Claude), HerdrCore, &[]);
+        config.agents.push(serde_json::from_value(json!({"id":"other", "name":"Other", "channels":{"claude":{"id":other.to_string(),"runtime":"tui"}}})).unwrap());
+        config.tui_o =
+            serde_json::from_value(json!({"writer":{"channels":[parent,other]}})).unwrap();
+        let _hosts = force_config_for_test(&config);
+        let _boot = force_boot(BootChannels::validate(&config).unwrap());
+        acquire(&pool, parent, NODE).await;
+        acquire(&pool, other, NODE).await;
+        for (id, token, key) in [
+            (child, TOKEN.to_string(), "bound"),
+            (foreign, format!("{TOKEN}_other"), "foreign-bound"),
+            (deleted, TOKEN.to_string(), "deleted-bound"),
+        ] {
+            let mut owner = test_support::owner(&id.to_string());
+            owner.discord_token_hash = token;
+            let mut tx = pool.begin().await.unwrap();
+            external::register(&mut tx, &owner, key, "/", key, async { Ok(()) })
+                .await
+                .unwrap()
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let payload = json!({"id":child.to_string(),"guild_id":"1","parent_id":parent.to_string(),"type":11,"name":"thread","position":0,"permission_overwrites":[]});
+        let reply = payload.clone();
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            let (status, body) = if uri.path().ends_with(&deleted.to_string()) {
+                (404, json!({"code":10003,"message":"Unknown Channel"}))
+            } else {
+                (200, reply.clone())
+            };
+            let status = axum::http::StatusCode::from_u16(status).unwrap();
+            async move { (status, axum::Json(body)) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http = Arc::new(
+            serenity::HttpBuilder::new("fixture")
+                .proxy(format!("http://{}", listener.local_addr().unwrap()))
+                .ratelimiter_disabled(true)
+                .build(),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (unused_http, shared, _runtime) = runtime(&pool, &Claude);
+        assert_eq!(relation(child), Relation::NotChild);
+        let idle = IdleClear(&http, &shared);
+        let error = movement::verify_family(idle, &[parent], NODE)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            error
+                .downcast_ref::<Blocked>()
+                .map(|blocked| blocked.channel),
+            Some(child)
+        );
+        assert!(movement::verify_family(idle, &[other], NODE).await.is_ok());
+        discord::session_runtime::remember_thread_parent_for_tests(deleted.into(), other.into());
+        let error = movement::verify_family(idle, &[other], NODE)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            error
+                .downcast_ref::<Blocked>()
+                .map(|blocked| blocked.channel),
+            Some(deleted)
+        );
+        let pick = NodePickerPending {
+            owner: 42.into(),
+            target_channel_id: parent.into(),
+            revision: 0,
+            operation: Uuid::new_v4(),
+            provider: Claude.as_str().into(),
+            updated_at: Instant::now(),
+        };
+        let mut cleared = false;
+        let error = movement::apply(idle, &pick, Some(B), &mut cleared)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            error
+                .downcast_ref::<Blocked>()
+                .map(|blocked| blocked.channel),
+            Some(child)
+        );
+        assert!(!cleared);
+        let read = serde_json::from_value(payload).unwrap();
+        let read = adk_discord::services::discord::id_bridge::checked_read(child.into(), Ok(&read));
+        assert!(record_discord_channel_read(child, read).unwrap());
+        assert_eq!(relation(child), Relation::Child { parent });
+        let error = movement::verify_family(IdleClear(&unused_http, &shared), &[parent], NODE)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            error
+                .downcast_ref::<Blocked>()
+                .map(|blocked| blocked.channel),
+            Some(child)
+        );
+        server.abort();
+        drop(shared);
+        pool.close().await;
+        db.drop().await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sender_moves_a_thread_known_only_from_its_completed_input_pg() {
         use crate::services::cluster::intake_router_hook::owner_record::snapshot::tests::Fixture;

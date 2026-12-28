@@ -1,10 +1,11 @@
 use sqlx::PgPool;
 
 use super::bot_http::ChannelRuntimeHttp;
-use super::send_gate::{ManualOutboundOptions, send_message_with_backends_and_delivery_options};
+use super::send_gate::{ManualOutboundOptions, send_manual_message};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::command_audit::CommandActor;
 use crate::services::discord::shared_state::health_ports::RuntimeHealth;
+use crate::services::message_outbox::source_registry::SendCallerClass;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ParsedSendToAgentRequest {
@@ -69,19 +70,17 @@ pub async fn handle_send_to_agent(
     };
 
     let target = format!("agent:{}", request.role_id);
-    send_message_with_backends_and_delivery_options(
+    send_manual_message(
         registry,
         pg_pool,
-        &target,
-        &request.message,
-        "system",
-        request.mode.alias(),
-        None,
-        None,
+        (&target, &request.message, "system", request.mode.alias()),
+        (None, None),
         ManualOutboundOptions {
             command_audit_actor: (request.mode == UtilityBotRole::Command).then_some(audit_actor),
             ..Default::default()
         },
+        SendCallerClass::LoopbackInternal,
     )
     .await
+    .reply()
 }

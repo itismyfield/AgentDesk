@@ -11,7 +11,7 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::dispatched_sessions as service;
 pub use crate::services::dispatched_sessions::{
     DeleteSessionQuery, ForceKillOptions, HookSessionBody, HookSessionQuery, IdleCleanupOptions,
-    ListDispatchedSessionsQuery, SessionOutputQuery,
+    ListDispatchedSessionsQuery,
 };
 
 pub async fn list_dispatched_sessions(
@@ -53,15 +53,6 @@ pub async fn clear_stale_session_id(
     body: Json<serde_json::Value>,
 ) -> AppResult<Reply> {
     service::clear_stale_session_id(state, body).await
-}
-
-pub async fn session_output(
-    state: State<AppState>,
-    headers: HeaderMap,
-    id: Path<i64>,
-    query: Query<SessionOutputQuery>,
-) -> Reply {
-    service::session_output(state, headers, id, query).await
 }
 
 pub(crate) async fn idle_cleanup_candidates(

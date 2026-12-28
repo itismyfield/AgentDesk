@@ -192,3 +192,30 @@ async fn new_thread_inheriting_off_gateway_labels_waits_until_placement_recovers
     pool.close().await;
     fixture.drop().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn preferred_node_applies_to_an_agy_channel_bound_only_by_provider_channels_pg() {
+    let fixture = TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let (legacy, mapped) = ("9307401", "9307402");
+    let labels = json!(["preferred"]);
+    seed_agent_with_preference(&pool, "two-ai", legacy, labels.clone()).await;
+    sqlx::query("UPDATE agents SET provider_channels = $1 WHERE id = 'two-ai'")
+        .bind(json!({"claude": legacy, "antigravity": mapped}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let worker = json!({"intake_worker": {"enabled": true, "providers": ["antigravity"],
+        "features": ["preserve_on_cancel_v1"]}});
+    seed_worker_node_with_capabilities(&pool, RUNNER, labels, "online", worker).await;
+    let mut decisions = Vec::new();
+    for channel in [legacy, mapped] {
+        let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, channel);
+        ctx.provider = "antigravity";
+        decisions.push(try_route_intake(&pool, &ctx).await);
+    }
+    pool.close().await;
+    fixture.drop().await;
+    assert!(forwarded_to_runner(&decisions[0]), "legacy: {decisions:?}");
+    assert!(forwarded_to_runner(&decisions[1]), "mapped: {decisions:?}");
+}
