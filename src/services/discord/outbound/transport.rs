@@ -29,7 +29,6 @@ use crate::services::discord::reaction_lifecycle::{
     ReactionRequest, reaction_failure, try_reaction_raw_on_channel_detailed,
     try_reaction_raw_once_on_channel_detailed,
 };
-use crate::services::message_outbox::OutboxAttachment;
 
 fn refused(detail: String) -> DispatchMessagePostError {
     DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, detail).with_unsent(true)
@@ -93,18 +92,6 @@ pub(in crate::services::discord) trait DiscordOutboundClient:
     ) -> Result<String, DispatchMessagePostError> {
         Err(unsupported(format!(
             "edit for channel {target_channel} message {message_id}"
-        )))
-    }
-
-    async fn post_binary_attachment(
-        &self,
-        target_channel: &str,
-        _content: &str,
-        _attachment: OutboxAttachment<'_>,
-        _nonce: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        Err(unsupported(format!(
-            "image attachments for channel {target_channel}"
         )))
     }
 

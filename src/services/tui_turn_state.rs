@@ -398,7 +398,7 @@ mod tests {
     fn latest_jsonl_records_decide_the_observed_turn_state() {
         use ProviderKind::{Claude, Codex};
         use TuiTurnState::{Idle, Streaming, Unknown, UserSubmitted};
-        let cases: [(&str, ProviderKind, &[&str], TuiTurnState); 30] = [
+        let cases: [(&str, ProviderKind, &[&str], TuiTurnState); 37] = [
             (
                 "result marks idle even when pane scrape would be ambiguous",
                 Claude,
@@ -662,6 +662,82 @@ mod tests {
                     r#"{"type":"model-mode","model":"opus"}"#,
                 ],
                 Idle,
+            ),
+            (
+                "terminal behind an unidentified permission marker is unknown",
+                Claude,
+                &[
+                    r#"{"type":"user","message":{"content":"hi"}}"#,
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}"#,
+                    r#"{"type":"system","subtype":"stop_hook_summary","session_id":"s"}"#,
+                    r#"{"type":"system","subtype":"turn_duration","session_id":"s"}"#,
+                    r#"{"type":"last-prompt","prompt":"hi"}"#,
+                    r#"{"type":"ai-title","title":"chat"}"#,
+                    r#"{"type":"mode","mode":"default"}"#,
+                    r#"{"type":"permission-mode","mode":"default"}"#,
+                    r#"{"type":"pr-link","url":"https://example.com/pr/1"}"#,
+                ],
+                Unknown,
+            ),
+            (
+                "new user after result remains submitted past an attachment",
+                Claude,
+                &[
+                    r#"{"type":"result","result":"done","session_id":"s"}"#,
+                    r#"{"type":"user","message":{"content":"next question"}}"#,
+                    r#"{"type":"attachment","path":"/tmp/x"}"#,
+                ],
+                UserSubmitted,
+            ),
+            (
+                "interior corruption before torn permission remains unknown",
+                Claude,
+                &[
+                    r#"{"type":"result","result":"done","session_id":"s"}"#,
+                    "{interior-corruption",
+                    r#"{"type":"permission-mode","mode":"def"#,
+                ],
+                Unknown,
+            ),
+            (
+                "torn ordinary mode preserves streaming",
+                Claude,
+                &[
+                    r#"{"type":"user","message":{"content":"hi"}}"#,
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#,
+                    r#"{"type":"mode","mode":"def"#,
+                ],
+                Streaming,
+            ),
+            (
+                "renamed permission mode after renamed model mode preserves terminal",
+                Claude,
+                &[
+                    r#"{"type":"result","result":"done","session_id":"s"}"#,
+                    r#"{"type":"model-mode","model":"opus"}"#,
+                    r#"{"type":"permission_mode","permissionMode":"default"}"#,
+                ],
+                Idle,
+            ),
+            (
+                "renamed model mode cannot end streaming",
+                Claude,
+                &[
+                    r#"{"type":"user","message":{"content":"hi"}}"#,
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"x"}]}}"#,
+                    r#"{"type":"model-mode","model":"opus"}"#,
+                ],
+                Streaming,
+            ),
+            (
+                "unknown root envelope cannot end streaming",
+                Claude,
+                &[
+                    r#"{"type":"user","message":{"content":"hi"}}"#,
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"x"}]}}"#,
+                    r#"{"type":"some-brand-new-envelope","data":1}"#,
+                ],
+                Streaming,
             ),
         ];
         for (name, provider, lines, expected) in cases {
