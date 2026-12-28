@@ -109,6 +109,12 @@ mod tests {
                 assert_eq!(view.ops().len(), before, "{state:?} retain={retain}");
                 assert_eq!(pending(target), 0);
                 drop(held);
+                if retain {
+                    confirm(target).await;
+                    assert_eq!(view.ops().len(), before);
+                    assert_eq!(pending(target), 0);
+                    assert!(view.current_view(&shared, target, "fixture").is_none());
+                }
             }
         }
 
