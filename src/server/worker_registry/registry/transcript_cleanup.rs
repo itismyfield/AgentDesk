@@ -386,13 +386,13 @@ mod tests {
     #[test]
     fn unreadable_and_live_provider_process_list_protects_ambiguous_agy() {
         let runtime = tempfile::tempdir().unwrap();
-        let actor = runtime.join("agy_acp/1");
+        let actor = runtime.path().join("agy_acp/1");
         std::fs::create_dir_all(&actor).unwrap();
         let path = actor.join("child.json");
         std::fs::write(&path, b"not a process record").unwrap();
         let protected = || {
             local_agy_conversation_ids(
-                &runtime,
+                runtime.path(),
                 crate::services::process::recorded_group_gone,
                 &mut Default::default(),
             )
@@ -413,8 +413,8 @@ mod tests {
         )
         .unwrap();
         assert!(protected().unwrap().contains(&id));
-        std::fs::create_dir(runtime.join("o_store")).unwrap();
-        std::fs::write(runtime.join("o_store/1"), b"not a store").unwrap();
+        std::fs::create_dir(runtime.path().join("o_store")).unwrap();
+        std::fs::write(runtime.path().join("o_store/1"), b"not a store").unwrap();
         assert!(protected().is_err());
     }
     #[test]
