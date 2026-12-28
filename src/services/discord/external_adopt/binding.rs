@@ -133,7 +133,7 @@ pub(super) async fn bind(
     }
     thread_host::begin_switch(thread, host, moved.resume);
     (place.checked.as_ref())
-        .filter(|thread| cutover::record_thread_child(thread, false))
+        .filter(|thread| cutover::record_thread_child(thread))
         .ok_or_else(|| unavailable("binding registered; parent relation unavailable"))?;
     let guild = place.parent.guild_id;
     Ok(

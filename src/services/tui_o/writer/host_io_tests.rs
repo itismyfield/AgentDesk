@@ -345,50 +345,57 @@ async fn first_claude_activation_alarms_if_adoption_was_already_decided() {
     use crate::services::tui_o::writer::adoption;
     use futures::FutureExt;
 
-    let (channel, provider) = (82_705, ShadowProvider::Claude);
-    for state in [Adoption::Held, Adoption::Released] {
-        let runtime = tempfile::tempdir().unwrap();
-        let root = runtime.path();
-        let path = root.join("bound.jsonl");
-        std::fs::write(&path, b"{\"type\":\"assistant\"}\n").unwrap();
-        let source = source_id_for("s1", &path).unwrap();
-        let io = TestHost::new([(channel, source)]);
-        assert!(adoption::holds_output(
-            &*io.bindings(channel, provider),
-            channel
-        ));
+    for provider in [ShadowProvider::Claude, ShadowProvider::Codex] {
+        let channel = 82_705;
+        for state in [Adoption::Held, Adoption::Released] {
+            let runtime = tempfile::tempdir().unwrap();
+            let root = runtime.path();
+            let path = root.join("bound.jsonl");
+            std::fs::write(&path, b"{\"type\":\"assistant\"}\n").unwrap();
+            let source = source_id_for("s1", &path).unwrap();
+            let io = TestHost::new([(channel, source)]);
+            if provider == ShadowProvider::Claude {
+                assert!(adoption::holds_output(
+                    &*io.bindings(channel, provider),
+                    channel
+                ));
+            }
 
-        let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root)
-            .unwrap()
-            .unwrap();
-        let candidate = Candidate::new(state).with_fixture_scope(channel);
-        let gate = Arc::new(OwnershipGate::default());
-        gate.acquired();
-        let claim = Arc::new(Readiness::default()).claim(channel).unwrap();
-        let (signal, stopping) = watch::channel(false);
-        let start = first_init::start(
-            &io,
-            (channel, provider),
-            root,
-            store,
-            &candidate,
-            (&gate, &stopping, &claim),
-        );
-        assert!(matches!(start.now_or_never(), Some(None)), "{state:?}");
-        let raised = locked(&io.alarms.0).clone();
-        let cause = format!("adoption is already {state:?}");
-        assert!(
-            matches!(
-                (state, &raised[..]),
-                (Adoption::Held, [(at, WriterAlarm::Halted { detail })])
-                    | (Adoption::Released, [(at, WriterAlarm::Released { detail })])
-                    if *at == channel && detail.contains(&cause)
-            ),
-            "{state:?}: {raised:?}"
-        );
-        assert_eq!(candidate.peek(), state);
-        assert!(no_channel_store(root, channel));
-        drop(signal);
-        claim.release();
+            let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root)
+                .unwrap()
+                .unwrap();
+            let candidate = Candidate::new(state).with_fixture_scope(channel);
+            let gate = Arc::new(OwnershipGate::default());
+            gate.acquired();
+            let claim = Arc::new(Readiness::default()).claim(channel).unwrap();
+            let (signal, stopping) = watch::channel(false);
+            let start = first_init::start(
+                &io,
+                (channel, provider),
+                root,
+                store,
+                &candidate,
+                (&gate, &stopping, &claim),
+            );
+            assert!(
+                matches!(start.now_or_never(), Some(None)),
+                "{provider:?} {state:?}"
+            );
+            let raised = locked(&io.alarms.0).clone();
+            let cause = format!("adoption is already {state:?}");
+            assert!(
+                matches!(
+                    (state, &raised[..]),
+                    (Adoption::Held, [(at, WriterAlarm::Halted { detail })])
+                        | (Adoption::Released, [(at, WriterAlarm::Released { detail })])
+                        if *at == channel && detail.contains(&cause)
+                ),
+                "{provider:?} {state:?}: {raised:?}"
+            );
+            assert_eq!(candidate.peek(), state);
+            assert!(no_channel_store(root, channel));
+            drop(signal);
+            claim.release();
+        }
     }
 }
