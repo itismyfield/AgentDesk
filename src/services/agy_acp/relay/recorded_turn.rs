@@ -776,7 +776,7 @@ impl ScreenTurn {
     ) -> Result<Option<output::RecordedTerminal>, String> {
         use output::{RecordedTerminal, StopReason};
         let cancelled = Some(RecordedTerminal::Stop(StopReason::Cancelled));
-        if matches!(seen, HostStatusObservation::Exited) {
+        if *seen == HostStatusObservation::Exited {
             return Ok(cancelled);
         }
         if let Some(stop) = &self.stopping {
@@ -944,15 +944,24 @@ impl Screen {
             let terminal = if let Some(force) =
                 request.filter(|_| !turn.over || turn.stopping.is_some())
             {
-                let stopped = turn.stop(self, &seen, force, rests_for(POLL * 2)).await?;
-                if complete && stopped == Some(RecordedTerminal::Refused) {
+                let stopped = turn
+                    .stop(self, &seen, force, rests_for(POLL * 2))
+                    .await?
+                    .filter(|_| complete);
+                if stopped == Some(RecordedTerminal::Refused) {
                     say(
                         &mut prompt.output,
                         "화면 agy의 중단 요청이 전달됐는지 확인하지 못했어요.",
                         false,
                     );
+                } else if stopped.is_some() {
+                    for tool in turn.tools.iter().filter(|t| t.task.is_some()) {
+                        if let Some(call) = prompt.output.tools.get_mut(&tool.id) {
+                            call.may_still_run = true;
+                        }
+                    }
                 }
-                stopped.filter(|_| complete)
+                stopped
             } else if !complete || joined {
                 None
             } else if turn.answered
@@ -975,13 +984,6 @@ impl Screen {
             };
             if let Some(terminal) = terminal {
                 *open = false;
-                if terminal == RecordedTerminal::Stop(StopReason::Cancelled) {
-                    for tool in turn.tools.iter().filter(|t| t.task.is_some()) {
-                        if let Some(call) = prompt.output.tools.get_mut(&tool.id) {
-                            call.may_still_run = true;
-                        }
-                    }
-                }
                 prompt.screen_pending = Some(
                     turn.inputs
                         .iter()
