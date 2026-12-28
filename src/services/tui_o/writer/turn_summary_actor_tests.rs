@@ -138,13 +138,15 @@ async fn an_answer_after_a_mid_turn_exit_counts_time_from_its_own_input() {
         a.channel_id = channel;
         a.execution_nonce = "a".repeat(32);
         a.committed_at = "2026-11-01T15:54:59Z".parse().unwrap();
-        let mut b = bound(
-            2,
-            Some(&source),
-            BindingTarget::Source(source.clone()),
-            BindingCause::Resume,
-            None,
-        );
+        let target = if restart == 4 {
+            BindingTarget::Pending {
+                payload_session_id: source.session_id.clone(),
+                payload_transcript_path: source.path.clone(),
+            }
+        } else {
+            BindingTarget::Source(source.clone())
+        };
+        let mut b = bound(2, Some(&source), target, BindingCause::Resume, None);
         b.channel_id = channel;
         b.execution_nonce = if changed {
             "b".repeat(32)
@@ -152,14 +154,6 @@ async fn an_answer_after_a_mid_turn_exit_counts_time_from_its_own_input() {
             a.execution_nonce.clone()
         };
         b.committed_at = "2026-11-01T15:55:39Z".parse().unwrap();
-        if restart == 4 {
-            if let BindingRecord::Bound { new, .. } = &mut b.record {
-                *new = BindingTarget::Pending {
-                    payload_session_id: source.session_id.clone(),
-                    payload_transcript_path: source.path.clone(),
-                };
-            }
-        }
         bindings.commit(a);
         harness.gate.acquired();
         let spawn = || spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
@@ -197,10 +191,14 @@ async fn an_answer_after_a_mid_turn_exit_counts_time_from_its_own_input() {
             bindings.commit(b.clone());
         }
         if restart == 4 {
-            let mut resolved = event(3, BindingRecord::Resolved {
-                resolves_seq: 2,
-                source: source.clone(),
-            }, "2026-11-01T15:55:41Z".parse().unwrap());
+            let mut resolved = event(
+                3,
+                BindingRecord::Resolved {
+                    resolves_seq: 2,
+                    source: source.clone(),
+                },
+                "2026-11-01T15:55:41Z".parse().unwrap(),
+            );
             resolved.channel_id = channel;
             resolved.execution_nonce.clone_from(&b.execution_nonce);
             bindings.commit(resolved);
