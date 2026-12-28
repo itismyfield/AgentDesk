@@ -761,6 +761,27 @@ fn acp_activity_preserves_order_and_updates_existing_card_identity() {
     assert_eq!(live[0].payload, "-# ▸ Bash  Bash · pwd  ?");
     let failed = codex.append(&[prompt(2), start, finish(1), done(2)]);
     assert_eq!(payloads(failed), ["-# ▸ Bash  Bash · pwd  ✗"]);
+
+    let listing = [
+        prompt(3),
+        update(json!({
+            "sessionUpdate":"tool_call","toolCallId":"exec-b","name":"exec_command",
+            "kind":"read","status":"in_progress","title":"List files in 'x'"
+        })),
+        update(json!({
+            "sessionUpdate":"tool_call_update","toolCallId":"exec-b","status":"failed",
+            "rawOutput":{"exit_code":1},
+            "_meta":{"terminal_output_delta":{"terminal_id":"exec-b","data":"private error"}}
+        })),
+        done(3),
+    ];
+    assert_eq!(
+        payloads(codex.append(&listing)),
+        ["-# ▸ Bash  Bash · List files in 'x'  ✗"]
+    );
+    for mut other in [agent("claude-agent-acp"), Recording::new()] {
+        assert_eq!(payloads(other.append(&listing)), ["-# ▸ Bash  exit 1  ✗"]);
+    }
 }
 
 #[cfg(test)]
