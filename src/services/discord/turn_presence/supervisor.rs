@@ -3,10 +3,10 @@ use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
+use crate::domain::ids::ChannelId;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use futures::FutureExt;
-use poise::serenity_prelude::ChannelId;
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::Instant;
 
@@ -968,15 +968,7 @@ impl Effects for LiveEffects {
     }
 
     async fn notice(&self, channel: u64, text: String) -> Result<(), String> {
-        let http = self.shared.serenity_http_or_token_fallback();
-        let http = http.ok_or_else(|| "no http".to_string())?;
-        let said = crate::services::discord::http::send_channel_message(
-            &http,
-            ChannelId::new(channel),
-            &text,
-        )
-        .await;
-        said.map(|_| ()).map_err(|error| error.to_string())
+        self.shared.say(ChannelId::new(channel), &text, false).await
     }
 
     async fn inject_target(&self, session: &str) -> Option<(String, String)> {

@@ -283,13 +283,16 @@ registration to a later tick. See the [fresh conditions](relay-state-contract.md
 This does not automatically resolve old Pending links, including the investigated sequence 122.
 
 The operator boundary-resolution CLI was retired (#7266). Use ordinary `/clear` for a fresh
-session; keep the old unresolved source Pending;
-this build provides no command to choose its delivery start. Do not edit its ledger or cursor.
+session. Do not edit the ledger or cursor. A live unresolved source continues to hold output.
+Elapsed time, hook time and EOF alone cannot establish a safe delivery start.
 
-Automatic resume byte boundaries and automatic re-evaluation of existing resume Pending states
-are not provided. Hook publication time, elapsed time and current EOF do not prove the resume
-position. Reopening automatic boundary work requires a provider signal proving the exact resume
-byte position or a separately verified boundary contract.
+On startup and during capture the writer checks the binding history and end evidence. A
+confirmed switch or an absent producer allows the writer to close the drained prefix. A
+verified restart covers only the bytes through its cutoff. Check the original channel for a
+notice identifying the time of the first missed reply. The writer waits for the notice to
+enter the outbox before recording the exclusion. A reply already delivered through a closed
+official range needs no notice. If health remains degraded, check for an active producer,
+an open official range, incomplete capture, or an outbox enqueue failure.
 
 See the [TUI O resume contract](relay-state-contract.md#appendix-tui-o-unseen-resume-boundary)
 for code evidence, acceptance-test assertions and health reconciliation.

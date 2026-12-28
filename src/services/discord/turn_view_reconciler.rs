@@ -10,11 +10,16 @@ use std::{
 };
 
 use dashmap::DashMap;
+#[cfg(any(test, feature = "test-support"))]
 use poise::serenity_prelude as serenity;
 use serde::{Deserialize, Serialize};
-use serenity::{ChannelId, MessageId};
 
-use super::{SharedData, queue_reactions, reaction_lifecycle, runtime_store, settings};
+use super::{SharedData, queue_reactions, runtime_store};
+use crate::domain::ids::{ChannelId, MessageId};
+use crate::domain::outbound::OutboundDelivery;
+use crate::domain::outbound::result::DeliveryResult;
+#[cfg(any(test, feature = "test-support"))]
+use reaction_hook_test_support::test_outbound;
 
 #[cfg(unix)]
 mod accept_pending;
@@ -79,11 +84,13 @@ impl TurnViewDelivery {
         }
     }
 
-    fn from_reaction_error_status(status: Option<u16>) -> Self {
-        if status.is_some_and(super::placeholder_sweeper::is_permanent_message_gone_status) {
-            Self::FailedPermanent
-        } else {
-            Self::Failed
+    fn from_reaction(result: &DeliveryResult) -> Self {
+        match result {
+            DeliveryResult::PermanentFailure { .. } => Self::FailedPermanent,
+            DeliveryResult::TransientFailure { .. } | DeliveryResult::ConfirmedMissing { .. } => {
+                Self::Failed
+            }
+            _ => Self::Delivered,
         }
     }
 }
@@ -223,7 +230,6 @@ impl TurnViewStartRecord {
 
 #[derive(Clone)]
 pub enum TurnViewIdentity {
-    IntakeHttp(Arc<serenity::http::Http>),
     IntakeShared,
     #[cfg(any(test, feature = "test-support"))]
     Test(&'static str),
@@ -233,7 +239,7 @@ pub enum TurnViewIdentity {
 struct ResolvedIdentity {
     label: String,
     token_hash: Option<String>,
-    http: Arc<serenity::http::Http>,
+    outbound: Arc<dyn OutboundDelivery>,
 }
 
 #[derive(Clone)]
@@ -497,7 +503,7 @@ impl TurnViewReconciler {
         add: bool,
         source: &'static str,
     ) -> TurnViewDelivery {
-        if !super::reaction_lifecycle::is_real_discord_message_id(target.message_id) {
+        if !crate::domain::human_input::is_real_discord_message_id_value(target.message_id.get()) {
             tracing::debug!(
                 channel_id = target.channel_id.get(),
                 message = target.message_id.get(),
@@ -603,7 +609,7 @@ impl TurnViewReconciler {
             );
             return TurnViewDelivery::Delivered;
         }
-        if !super::reaction_lifecycle::is_real_discord_message_id(target.message_id) {
+        if !crate::domain::human_input::is_real_discord_message_id_value(target.message_id.get()) {
             tracing::debug!(
                 channel_id = target.channel_id.get(),
                 message = target.message_id.get(),

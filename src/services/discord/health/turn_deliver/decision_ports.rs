@@ -11,7 +11,7 @@ use super::{HealthRegistry, ProviderKind, SharedData};
 use crate::db::decisions::DecisionProvenance;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::Error;
-use crate::services::discord::decisions::runtime::DecisionRuntime;
+use crate::services::discord::decisions::runtime::{DecisionRuntime, Post};
 
 impl DecisionRuntime for HealthRegistry {
     fn bound<'a>(
@@ -27,9 +27,40 @@ impl DecisionRuntime for HealthRegistry {
 
     fn command(&self) -> BoxFuture<'_, Result<Arc<discord::Http>, Error>> {
         Box::pin(async move {
-            super::super::resolve_utility_bot_http(self, UtilityBotRole::Command)
-                .await
+            self.bots
+                .resolve_utility_bot_http(UtilityBotRole::Command)
                 .map_err(|(_, error)| error.into())
+        })
+    }
+
+    fn notice_target(
+        &self,
+        http: Arc<discord::Http>,
+    ) -> crate::services::routines::discord_port::RoutineInputTarget {
+        super::super::routine_delivery::thread_target(http, false)
+    }
+
+    fn remind(
+        &self,
+        request: crate::services::routines::discord_port::RoutineTurnStartRequest,
+    ) -> BoxFuture<'_, Result<String, Post>> {
+        use crate::services::routines::discord_port::RoutineBotHttpPort;
+        Box::pin(async move {
+            let parent = request.parent_channel_id;
+            let target = self
+                .input_target(&request.provider, parent, request.channel_id != parent)
+                .await?;
+            let mut started = false;
+            let turn =
+                super::super::routine_delivery::start_routine_turn(self, &target, request, || {
+                    started = true
+                })
+                .await;
+            match turn {
+                Ok(turn) => Ok(turn.turn_id),
+                Err(error) if started => Err(Post::Unconfirmed(error.into())),
+                Err(error) => Err(Post::NotSent(error.into())),
+            }
         })
     }
 

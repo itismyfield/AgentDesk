@@ -1,46 +1,7 @@
 use super::*;
 use crate::services::agent_protocol::claude_record::LocalCommand;
 
-const TURN_STATE_MAX_TAIL_BYTES: u64 = 1024 * 1024;
-
-pub fn jsonl_strict_terminator_idle(provider: &ProviderKind, path: &Path) -> bool {
-    let Ok(window) = read_recent_jsonl_window(path, TURN_STATE_TAIL_BYTES) else {
-        return false;
-    };
-    match scan_strict_terminator(provider, &window) {
-        StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => return true,
-        StrictTerminatorScan::Busy => return false,
-        StrictTerminatorScan::Inconclusive | StrictTerminatorScan::ClassifierNeedsPrompt => {
-            if window.window_covers_file {
-                return false;
-            }
-        }
-    }
-
-    let Ok(wide) = read_recent_jsonl_window(path, TURN_STATE_MAX_TAIL_BYTES) else {
-        return false;
-    };
-    match scan_strict_terminator(provider, &wide) {
-        StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => true,
-        StrictTerminatorScan::Busy
-        | StrictTerminatorScan::Inconclusive
-        | StrictTerminatorScan::ClassifierNeedsPrompt => false,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StrictTerminatorScan {
-    Idle,
-    ClassifierStopped,
-    ClassifierNeedsPrompt,
-    Busy,
-    Inconclusive,
-}
-
-fn scan_strict_terminator(
-    provider: &ProviderKind,
-    window: &JsonlTailWindow,
-) -> StrictTerminatorScan {
+pub(super) fn claude_classifier_stopped(window: &JsonlTailWindow) -> Option<bool> {
     let lines = &window.lines;
     let mut local_output = None;
     let mut skipped_local = false;
@@ -56,70 +17,46 @@ fn scan_strict_terminator(
                 if allow_torn_trailing_skip
                     && rev_index == 0
                     && is_torn_trailing_fragment(trimmed)
-                    && partial_is_skippable_housekeeping(provider, trimmed)
+                    && partial_is_skippable_housekeeping(trimmed)
                 {
                     allow_torn_trailing_skip = false;
                     continue;
                 }
-                return StrictTerminatorScan::Busy;
+                return Some(false);
             }
         };
         allow_torn_trailing_skip = false;
-        let claude = (*provider == ProviderKind::Claude).then(|| ClaudeRecord::new(&json));
-        if let Some(row) = claude {
-            let earlier = &lines[..lines.len() - rev_index - 1];
-            if !row.sidechain {
-                if let Some(output) = local_output.take() {
-                    let mut command = LocalCommand::default();
-                    command.observe(&json, false);
-                    if command.observe(&output, false) {
-                        skipped_local = true;
-                        continue;
-                    }
-                }
-                if LocalCommand::output(&json) {
-                    local_output = Some(json);
+        let row = ClaudeRecord::new(&json);
+        let earlier = &lines[..lines.len() - rev_index - 1];
+        if !row.sidechain {
+            if let Some(output) = local_output.take() {
+                let mut command = LocalCommand::default();
+                command.observe(&json, false);
+                if command.observe(&output, false) {
+                    skipped_local = true;
                     continue;
                 }
             }
-            match claude_classifier_ends_turn(row, earlier) {
-                Some(true) => return StrictTerminatorScan::ClassifierStopped,
-                None => return StrictTerminatorScan::ClassifierNeedsPrompt,
-                Some(false) => {}
+            if LocalCommand::output(&json) {
+                local_output = Some(json);
+                continue;
             }
         }
-        let classified = match provider {
-            ProviderKind::Claude => claude.and_then(ClaudeRecord::turn_state),
-            ProviderKind::Codex => codex_envelope_turn_state(&json),
-            _ => None,
-        };
-        match classified {
-            Some(TuiTurnState::Idle) if skipped_local => {
-                return StrictTerminatorScan::ClassifierStopped;
-            }
-            Some(TuiTurnState::Idle) => return StrictTerminatorScan::Idle,
-            Some(TuiTurnState::Streaming | TuiTurnState::UserSubmitted) => {
-                return StrictTerminatorScan::Busy;
-            }
+        match claude_classifier_ends_turn(row, earlier) {
+            Some(true) => return Some(true),
+            None => return window.window_covers_file.then_some(false),
+            Some(false) => {}
+        }
+        match row.turn_state() {
+            Some(TuiTurnState::Idle) => return Some(skipped_local),
+            Some(TuiTurnState::Streaming | TuiTurnState::UserSubmitted) => return Some(false),
             Some(TuiTurnState::Unknown) | None => continue,
         }
     }
     if skipped_local || local_output.is_some() {
-        return if window.window_covers_file {
-            StrictTerminatorScan::ClassifierStopped
-        } else {
-            StrictTerminatorScan::ClassifierNeedsPrompt
-        };
+        return window.window_covers_file.then_some(true);
     }
-    StrictTerminatorScan::Inconclusive
-}
-
-pub(super) fn claude_classifier_stopped(window: &JsonlTailWindow) -> Option<bool> {
-    match scan_strict_terminator(&ProviderKind::Claude, window) {
-        StrictTerminatorScan::ClassifierStopped => Some(true),
-        StrictTerminatorScan::ClassifierNeedsPrompt if !window.window_covers_file => None,
-        _ => Some(false),
-    }
+    Some(false)
 }
 
 fn claude_classifier_ends_turn(row: ClaudeRecord<'_>, earlier: &[String]) -> Option<bool> {
@@ -157,17 +94,14 @@ pub(super) fn is_torn_trailing_fragment(trimmed: &str) -> bool {
     bytes.first() == Some(&b'{') && bytes.last() != Some(&b'}')
 }
 
-fn partial_is_skippable_housekeeping(provider: &ProviderKind, trimmed: &str) -> bool {
+fn partial_is_skippable_housekeeping(trimmed: &str) -> bool {
     if !trimmed.trim_start().starts_with('{') {
         return false;
     }
     let Some(type_value) = top_level_string_field_fragment(trimmed, "type") else {
         return false;
     };
-    match provider {
-        ProviderKind::Claude => is_interactive_mode_housekeeping_type(&type_value),
-        _ => false,
-    }
+    is_interactive_mode_housekeeping_type(&type_value)
 }
 
 pub(super) fn is_interactive_mode_housekeeping_type(type_str: &str) -> bool {
@@ -177,11 +111,12 @@ pub(super) fn is_interactive_mode_housekeeping_type(type_str: &str) -> bool {
         || type_str.contains("permission")
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    #[cfg(unix)]
     fn local_pair_walks_past_sidechain_and_requires_the_prior_boundary() {
         let pair = include_str!("../../../tests/fixtures/claude_letter_local_command.jsonl");
         let (prompt, output) = pair.split_once('\n').unwrap();
@@ -197,6 +132,36 @@ mod tests {
         window.lines.insert(0, r#"{"type":"result"}"#.into());
         assert_eq!(claude_classifier_stopped(&window), Some(true));
         window.lines[0] = r#"{"type":"user","message":{"content":"real"}}"#.into();
+        assert_eq!(claude_classifier_stopped(&window), Some(false));
+
+        window.lines = vec![output.into()];
+        assert_eq!(claude_classifier_stopped(&window), None);
+        window.window_covers_file = true;
+        assert_eq!(claude_classifier_stopped(&window), Some(true));
+
+        let torn_permission = r#"{"type":"permission-mode","mode":"def"#;
+        window.lines = vec![
+            r#"{"type":"result"}"#.into(),
+            prompt.into(),
+            output.into(),
+            torn_permission.into(),
+        ];
+        assert_eq!(claude_classifier_stopped(&window), Some(true));
+        *window.lines.last_mut().unwrap() = r#"{"type":"user","message":"new"#.into();
+        assert_eq!(claude_classifier_stopped(&window), Some(false));
+        *window.lines.last_mut().unwrap() = torn_permission.into();
+        window.lines.insert(3, "{interior-corruption".into());
+        assert_eq!(claude_classifier_stopped(&window), Some(false));
+
+        let refusal = r#"{"type":"system","subtype":"model_refusal_no_fallback","refusedUserMessageUuid":"u","sessionId":"s"}"#;
+        window.lines = vec![refusal.into()];
+        assert_eq!(claude_classifier_stopped(&window), Some(false));
+        window.window_covers_file = false;
+        assert_eq!(claude_classifier_stopped(&window), None);
+        let prompt = r#"{"type":"user","uuid":"u","sessionId":"s","message":{"content":"real"}}"#;
+        window.lines.insert(0, prompt.into());
+        assert_eq!(claude_classifier_stopped(&window), Some(true));
+        window.lines[0] = prompt.replace(r#""sessionId":"s""#, r#""sessionId":"other""#);
         assert_eq!(claude_classifier_stopped(&window), Some(false));
     }
 }

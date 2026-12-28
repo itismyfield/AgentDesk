@@ -2,14 +2,16 @@ use std::sync::Arc;
 
 use poise::serenity_prelude as serenity;
 
+use super::reaction_lifecycle::own_reactions;
 use super::{SharedData, turn_view_reconciler};
 
 pub(in crate::services::discord) fn cleanup_recovered_catch_up_hourglass(
-    http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     msg: &serenity::Message,
 ) -> Option<tokio::task::JoinHandle<()>> {
-    let cleanup = turn_view_reconciler::recovered_reaction_cleanup(shared, http, msg)?;
+    let target = turn_view_reconciler::TurnViewTarget::intake_user_message(msg.channel_id, msg.id);
+    let own = own_reactions(msg);
+    let cleanup = turn_view_reconciler::recovered_reaction_cleanup(shared, target, &own)?;
     Some(super::task_supervisor::spawn_observed(
         "recovered_catch_up_hourglass",
         cleanup,
@@ -31,18 +33,17 @@ mod tests {
     #[tokio::test]
     async fn recovered_catch_up_message_removes_stale_hourglass() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let http = Arc::new(serenity::Http::new("Bot test-token"));
         let mut shared = crate::services::discord::make_shared_data_for_tests();
         let mut msg = serenity::Message::default();
         msg.channel_id = serenity::ChannelId::new(1514980137932000000);
         msg.id = serenity::MessageId::new(1515631448300000008);
-        assert!(cleanup_recovered_catch_up_hourglass(&http, &shared, &msg).is_none());
+        assert!(cleanup_recovered_catch_up_hourglass(&shared, &msg).is_none());
         msg.reactions = vec![
             reaction("⏳", false),
             reaction("✅", true),
             reaction("👀", true),
         ];
-        assert!(cleanup_recovered_catch_up_hourglass(&http, &shared, &msg).is_none());
+        assert!(cleanup_recovered_catch_up_hourglass(&shared, &msg).is_none());
         let target =
             turn_view_reconciler::TurnViewTarget::intake_user_message(msg.channel_id, msg.id);
         let prior = turn_view_reconciler::TurnViewOwner::for_message(msg.channel_id, msg.id, 1);
@@ -53,7 +54,7 @@ mod tests {
                     &shared,
                     target,
                     prior,
-                    turn_view_reconciler::TurnViewIdentity::IntakeHttp(http.clone()),
+                    turn_view_reconciler::TurnViewIdentity::IntakeShared,
                     "old_start"
                 )
                 .await
@@ -64,7 +65,8 @@ mod tests {
         msg.reactions
             .extend([reaction("⏳", true), reaction("⚠", true)]);
         let cleanup =
-            turn_view_reconciler::recovered_reaction_cleanup(&shared, &http, &msg).unwrap();
+            turn_view_reconciler::recovered_reaction_cleanup(&shared, target, &own_reactions(&msg))
+                .unwrap();
         tokio::pin!(cleanup);
         assert!(futures::poll!(cleanup.as_mut()).is_pending());
         assert!(futures::poll!(cleanup.as_mut()).is_pending());
@@ -79,7 +81,6 @@ mod tests {
         assert_eq!(writes(), [('⏳', false)]);
         let start = turn_view_reconciler::note_intake_turn_started_current_with_attempt(
             &shared,
-            &http,
             msg.channel_id,
             msg.id,
             "new_start",

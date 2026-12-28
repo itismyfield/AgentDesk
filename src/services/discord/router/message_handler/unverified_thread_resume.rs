@@ -1,7 +1,7 @@
 use super::super::super::SharedData;
+use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::previous_provider_session::{self, Selection};
-use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 
 pub(in crate::services::discord) const REASON: &str = "thread_unverified_provider_session";

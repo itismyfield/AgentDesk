@@ -1,28 +1,13 @@
 use std::sync::Arc;
 
+use crate::domain::ids::ChannelId;
 use poise::serenity_prelude as serenity;
-use serenity::ChannelId;
 
 use super::HealthRegistry;
-use crate::domain::bot_role::UtilityBotRole;
 use crate::services::cluster::intake_worker::IntakeWorkerRuntime;
 use crate::services::discord::SharedData;
-use crate::services::discord::outbound::bot_http;
-use crate::services::discord::shared_state::health_ports::RuntimeHealth;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::MailboxUnreachable;
-
-pub async fn resolve_bot_http(
-    registry: &HealthRegistry,
-    bot: &str,
-) -> Result<Arc<serenity::Http>, (&'static str, String)> {
-    bot_http::resolve_bot_http(
-        bot,
-        |role| registry.utility_bot_http_clone(role),
-        registry.provider_bot_http(bot),
-    )
-    .await
-}
 
 pub(super) async fn live_parent_id(
     shared: &SharedData,
@@ -88,39 +73,6 @@ impl HealthRegistry {
             }
         }
         active
-    }
-
-    pub(super) async fn provider_bot_http(&self, bot: &str) -> Option<Arc<serenity::Http>> {
-        let clients = self.discord_http.lock().await;
-        for (name, http) in clients.iter() {
-            if bot_names_match(name, bot) {
-                return Some(http.clone());
-            }
-        }
-        None
-    }
-}
-
-pub(crate) async fn resolve_utility_bot_http(
-    registry: &(impl RuntimeHealth + ?Sized),
-    role: UtilityBotRole,
-) -> Result<Arc<serenity::Http>, (&'static str, String)> {
-    bot_http::resolve_utility_bot_http(role, registry.utility_bot_http_clone(role)).await
-}
-
-fn bot_names_match(registered: &str, requested: &str) -> bool {
-    let registered = registered.trim();
-    let requested = requested.trim();
-    if registered == requested || registered.eq_ignore_ascii_case(requested) {
-        return true;
-    }
-
-    match (
-        ProviderKind::from_str(registered),
-        ProviderKind::from_str(requested),
-    ) {
-        (Some(left), Some(right)) => left == right,
-        _ => false,
     }
 }
 
@@ -221,7 +173,9 @@ pub(super) async fn resolve_direct_channel_runtime(
         select_direct_channel_shared(&shared_candidates, channel_id, owner_provider).await?;
     let http = match shared.serenity_http_or_token_fallback() {
         Some(http) => http,
-        None if unbound_fallback => resolve_bot_http(registry, provider_name)
+        None if unbound_fallback => registry
+            .bots
+            .resolve_bot_http(provider_name)
             .await
             .map_err(|(_, body)| body)?,
         None => {
@@ -298,15 +252,15 @@ async fn unbound_single_runtime_allowed(shared: &SharedData) -> bool {
 
 #[cfg(test)]
 mod direct_channel_candidate_tests {
-    use poise::serenity_prelude::ChannelId;
+    use crate::domain::ids::ChannelId;
 
     #[tokio::test]
     async fn delegation_parent_requires_one_active_bound_turn() {
+        use crate::domain::ids::{MessageId, UserId};
         use crate::services::discord::{
             health::HealthRegistry, mailbox_try_start_turn, make_shared_data_for_tests,
         };
         use crate::services::provider::CancelToken;
-        use poise::serenity_prelude::{MessageId, UserId};
         use std::sync::Arc;
         let registry = HealthRegistry::new();
         let bindings = crate::db::agents::AgentChannelBindings {

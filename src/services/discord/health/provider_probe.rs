@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use serde::Serialize;
 
 use super::e2e_cells::E2eCells;
@@ -321,7 +321,7 @@ mod tests {
         atomic::{AtomicU64, Ordering},
     };
 
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
 
     use crate::services::discord::health::role_expected::set_configured_runner_for_tests;
     use crate::services::discord::health::{HealthRegistry, HealthStatus, build_health_snapshot};

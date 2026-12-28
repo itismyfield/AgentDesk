@@ -12,7 +12,7 @@ use super::phases::listed;
 use super::{Activity, Control, Workspaces, missing, runs};
 use crate::db::session_status::{AWAITING_BG, TURN_ACTIVE};
 use crate::domain::lifecycle::STALE_TURN_GRACE;
-use crate::domain::pipeline::{ItemStatus, Owner, Priority, ProjectStatus, StopMode};
+use crate::domain::pipeline::{ItemStatus, Priority, ProjectStatus, StopMode};
 
 pub const TODO: &str = "$todo";
 pub const DONE: &str = "$done";
@@ -108,7 +108,6 @@ pub struct ProjectCard {
     control: Control,
     stop_mode: Option<StopMode>,
     control_epoch: i64,
-    stage_owners: BTreeMap<String, Owner>,
     max_active_items: i32,
     decision_agent: Option<String>,
     paid_cap_usd: Option<f64>,
@@ -307,7 +306,7 @@ pub async fn projects(
         "SELECT jsonb_build_object(
                     'id', p.id, 'workspace_id', p.workspace_id, 'name', p.name,
                     'status', p.status, 'control', p.control, 'stop_mode', p.stop_mode,
-                    'control_epoch', p.control_epoch, 'stage_owners', p.stage_owners,
+                    'control_epoch', p.control_epoch,
                     'max_active_items', p.max_active_items, 'decision_agent', p.decision_agent,
                     'paid_cap_usd', p.paid_cap_usd, 'private', p.private, 'repo', p.repo,
                     'revision', p.revision, 'pipeline_revision', p.pipeline_revision,
@@ -404,6 +403,70 @@ pub async fn project(
     }
     (card.description, card.board) = (Some(description), Some(board));
     Ok(card)
+}
+
+pub async fn status(conn: &mut PgConnection, name: &str) -> ProjectResult<Value> {
+    let found: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, name FROM projects WHERE id = $1 OR name = $1
+         ORDER BY (id = $1) DESC, id LIMIT 2",
+    )
+    .bind(name)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(read_unavailable)?;
+    let (id, title) = found.first().ok_or_else(|| missing("project", name))?;
+    if id != name && found.len() > 1 {
+        return Err(super::conflict(
+            "project_name_ambiguous",
+            "프로젝트 ID로 다시 조회하세요.",
+        ));
+    }
+    let items: Vec<Value> = sqlx::query_scalar(listed!(
+        "SELECT jsonb_build_object(
+            'id', i.id, 'title', i.title, 'stage', i.place, 'status', i.status,
+            'stage_entered_at', i.since,
+            'elapsed_seconds', GREATEST(0, floor(EXTRACT(EPOCH FROM (NOW() - i.since)))::BIGINT),
+            'blocked_reason', COALESCE(i.waiting->>'text', i.pending->>'text'),
+            'decision_request_id', decision.request_id, 'decision_url', CASE
+                WHEN i.pending->>'reason'='user_reply' AND decision.request_id IS NULL THEN i.choice_url
+                ELSE decision.url END)
+         FROM listed i LEFT JOIN LATERAL (
+             SELECT d.request_id, CASE WHEN f.guild_id ~ '^[0-9]+$'
+                AND p.forum_thread_id ~ '^[0-9]+$' AND p.forum_message_id ~ '^[0-9]+$'
+                THEN 'https://discord.com/channels/' || f.guild_id || '/' ||
+                     p.forum_thread_id || '/' || p.forum_message_id END AS url
+             FROM decision_requests d JOIN stage_runs r ON r.id=d.stage_run_id
+             JOIN project_items origin ON origin.uid=r.item_uid
+             LEFT JOIN decision_publications p ON p.request_id=d.request_id AND p.state='disabled'
+             LEFT JOIN decision_forums f ON f.forum_id=p.forum_id AND f.state='ready'
+             WHERE origin.project_id=i.project_id AND d.forum_deleted_at IS NULL
+               AND r.revoked_at IS NULL
+               AND (d.request_id::text=i.waiting->>'decision_request_id' AND origin.uid=i.uid
+                    OR i.waiting->'condition'->>'kind'='decision'
+                       AND d.request_id::text=i.waiting->'condition'->>'request_id'
+                       AND origin.uid<>i.uid AND EXISTS (SELECT 1 FROM decision_options o
+                           WHERE o.request_id=d.request_id
+                             AND o.option_key=i.waiting->'condition'->>'option'))
+               AND (d.closed_at IS NULL AND r.state <> 'settled'
+                    AND NOT EXISTS (SELECT 1 FROM decision_input_events e
+                                    WHERE e.request_id=d.request_id AND e.kind='selection')
+                    OR i.waiting->'condition'->>'owner_device'='true'
+                       AND d.request_id::text=i.waiting->'condition'->>'request_id'
+                       AND (r.state <> 'settled' OR (r.outcome IN ('granted','passed','failed','stopped')
+                            AND r.verdict->>'choice'=i.waiting->'condition'->>'option'))
+                       AND EXISTS (SELECT 1 FROM decision_input_events e JOIN decision_options o USING(request_id)
+                           WHERE e.request_id=d.request_id AND e.kind='selection'
+                             AND e.requester_agent_id=d.requester_agent_id AND e.logical_channel_id=d.target_channel_id
+                             AND o.option_key=i.waiting->'condition'->>'option'
+                             AND o.ordinal=ANY(e.option_ordinals)))
+             ORDER BY d.created_at, d.request_id LIMIT 1) decision ON true
+         WHERE i.project_id=$1 AND i.eval IS NULL ORDER BY i.id"
+    ))
+    .bind(id)
+    .fetch_all(conn)
+    .await
+    .map_err(read_unavailable)?;
+    Ok(json!({"project": {"id": id, "name": title}, "items": items}))
 }
 
 async fn controls(conn: &mut PgConnection, id: &str) -> super::error::Result<ProjectControls> {

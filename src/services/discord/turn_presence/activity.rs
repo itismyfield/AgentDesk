@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use tracing::Instrument as _;
 
 use crate::domain::human_input::ExternalHold;
@@ -604,6 +604,7 @@ struct HostReading {
     turn: Option<u64>,
     working_from: Option<(u64, u64)>,
     owner: crate::db::dispatched_sessions::hosted_execution::HostedOwner,
+    location: Option<crate::db::dispatched_sessions::hosted_execution::HostedLocation>,
     status: Option<Osc7501Record>,
     liveness: SessionLiveness,
 }
@@ -638,6 +639,7 @@ impl HostReading {
             turn: status.as_ref().and_then(|r| r.turn),
             working_from: None,
             owner: record.owner,
+            location: record.location,
             status,
             liveness,
         }

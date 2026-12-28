@@ -31,9 +31,9 @@ use crate::config::{Config, WorkspaceConfig, workspaces::ordered};
 use crate::db::decisions::inbox::SNAPSHOT;
 use crate::db::projects::board::{self, ProjectCard, ProjectFilter};
 use crate::db::projects::{
-    self, Cause, Project, ProjectError, conflict, control, evals, invalid, missing, pipelines,
+    self, Cause, Project, ProjectError, conflict, control, invalid, missing, pipelines,
 };
-use crate::domain::pipeline::{Command, Owner, ProjectInput, ProjectStatus, StopMode};
+use crate::domain::pipeline::{Command, ProjectInput, ProjectStatus, StopMode};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::server::single_flight::KeyedLocks;
 use crate::services::git::project_repo;
@@ -333,6 +333,11 @@ pub async fn get(scope: Scope, headers: HeaderMap, Path(id): Path<String>) -> Ap
     revalidated(&headers, scope.response(&id, None).await?)
 }
 
+pub async fn status(scope: Scope, Path(name): Path<String>) -> AppResult<Json<Value>> {
+    let mut tx = scope.snapshot().await?;
+    json_result(board::status(&mut tx, &name).await)
+}
+
 pub async fn sync(scope: Scope, Path(id): Path<String>) -> AppResult<Reply> {
     let project = scope.project(&id).await?;
     if project.status == ProjectStatus::Archived {
@@ -555,38 +560,4 @@ pub async fn resume(
     let resumed = control::resume(&scope.pool, &id, &actor, body).await;
     let project = resumed.map_err(error)?;
     Ok(Json(scope.response(&id, project.repo).await?))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Own {
-    owner: Owner,
-    reason: String,
-}
-
-pub async fn own(
-    scope: Scope,
-    Author(actor): Author,
-    Path((id, stage)): Path<(String, String)>,
-    body: Body<Own>,
-) -> AppResult<Json<ProjectResponse>> {
-    let body = strict_body(body)?;
-    let reason = explained(&body.reason)?;
-    let to = (&*stage, body.owner);
-    if body.owner == Owner::Server {
-        let rule = &scope.config.projects.judge_eval;
-        let proven = evals::proven(
-            &scope.pool,
-            rule.min_samples,
-            rule.min_agreement,
-            rule.max_false_pass,
-            &id,
-            &stage,
-        );
-        proven.await.map_err(error)?;
-    }
-    let workspaces = &scope.config.workspaces;
-    let owned = control::own(&scope.pool, workspaces, &id, to, &actor, reason).await;
-    owned.map_err(error)?;
-    Ok(Json(scope.response(&id, None).await?))
 }

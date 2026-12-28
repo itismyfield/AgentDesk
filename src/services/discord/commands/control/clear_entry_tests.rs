@@ -232,7 +232,7 @@ impl Rig {
         match entry {
             Entry::Slash => {
                 let run = super::super::cancel_backstop_tests::invoke_real_slash_action;
-                let command = super::cmd_clear();
+                let command = super::super::text_commands::cmd_clear();
                 let data = &self.data;
                 assert!(run(&self.ctx, data, channel, author, command, "clear").await);
             }
@@ -2141,6 +2141,117 @@ async fn hold_execution_on_foreign_node(
         .bind(serde_json::to_value(execution).unwrap()).execute(&rig.pool).await.unwrap();
     sqlx::query("INSERT INTO worker_nodes (instance_id, status, last_heartbeat_at) VALUES ($1, 'online', NOW())")
         .bind(&owner.owner_node).execute(&rig.pool).await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn local_active_owner_ignores_configured_remote_but_not_recorded_execution_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::HostedState;
+    use crate::services::discord::commands::config::provider_settings::ProviderSettingsExt;
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
+    let provider = &rig.data.provider;
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let configured = "clear-configured-remote";
+    let session_remote = "clear-session-remote";
+    sqlx::query("INSERT INTO worker_nodes (instance_id, status, capabilities, last_heartbeat_at) VALUES ($1, 'online', $3, NOW()), ($2, 'online', $3, NOW())")
+        .bind(configured).bind(session_remote)
+        .bind(serde_json::json!({"intake_worker":{"enabled":true,"providers":["claude"]}}))
+        .execute(&rig.pool).await.unwrap();
+    for (n, case) in [
+        (106, "local"),
+        (107, "absent"),
+        (108, "execution"),
+        (109, "stale"),
+        (110, "unavailable"),
+        (111, "session"),
+    ] {
+        let (channel, _) = rig.channel(n, Fault::Clean).await;
+        if case != "absent" {
+            sqlx::query("INSERT INTO intake_session_owners (provider, raw_channel_id, owner_instance_id, generation) VALUES ($1, $2, $3, 0)")
+                .bind(provider.as_str()).bind(channel.to_string()).bind(&local)
+                .execute(&rig.pool).await.unwrap();
+        }
+        match case {
+            "stale" => {
+                sqlx::query("INSERT INTO intake_session_owners (provider, raw_channel_id, owner_instance_id, generation, status) VALUES ($1, $2, $3, 1, 'released')")
+                    .bind(provider.as_str()).bind(channel.to_string()).bind(&local)
+                    .execute(&rig.pool).await.unwrap();
+            }
+            "execution" => {
+                hold_execution_on_foreign_node(&rig, channel, HostedState::Bound).await;
+            }
+            "unavailable" => {
+                sqlx::query("UPDATE sessions SET identity_kind='discord_channel', discord_token_hash=$2, channel_id=$3, hosted_execution='{}'::jsonb WHERE session_key=$1")
+                    .bind(rig.key(channel).await).bind(&rig.shared().token_hash).bind(channel.to_string())
+                    .execute(&rig.pool).await.unwrap();
+            }
+            "session" => {
+                sqlx::query(
+                    "UPDATE sessions SET channel_id=$2, instance_id=$3 WHERE session_key=$1",
+                )
+                .bind(rig.key(channel).await)
+                .bind(channel.to_string())
+                .bind(session_remote)
+                .execute(&rig.pool)
+                .await
+                .unwrap();
+            }
+            _ => {}
+        }
+        let _hosts = crate::config::session_hosts::force_for_test(
+            Some(&local),
+            &[(channel.get(), configured)],
+        );
+        let _relation = force_relation_for_test(channel.get(), Relation::NotChild);
+        use crate::services::session_host::host_decision::HostDecision;
+        let host = crate::services::discord::host_defer_gate::host_decision_of;
+        assert!(matches!(
+            host(rig.shared(), provider, channel.get()).await,
+            HostDecision::Hosted { execution_node, .. } if execution_node == configured
+        ));
+        let settings = rig.shared().check_settings_owner(provider, channel).await;
+        let replies = rig.clear(Entry::Text, channel).await;
+        let selector = rig.stored_selector(channel).await;
+        if case == "local" {
+            assert!(
+                settings.is_ok()
+                    && replies.len() == 1
+                    && replies[0].starts_with(SESSION_CLEARED_RESPONSE)
+                    && selector.is_none(),
+                "settings: {settings:?}, clear: {replies:?}, selector: {selector:?}"
+            );
+        } else {
+            let foreign = match case {
+                "execution" => "held-foreign-owner",
+                "unavailable" => "소유 노드를 확인하지 못했어요",
+                "session" => session_remote,
+                _ => configured,
+            };
+            assert!(
+                settings.unwrap_err().to_string().contains(foreign)
+                    && replies.len() == 1
+                    && replies[0].contains(foreign)
+                    && selector.as_deref() == Some("sid"),
+                "clear: {replies:?}, selector: {selector:?}"
+            );
+            if case == "execution" {
+                sqlx::query("UPDATE worker_nodes SET status='offline' WHERE instance_id=$1")
+                    .bind(foreign)
+                    .execute(&rig.pool)
+                    .await
+                    .unwrap();
+                assert!(
+                    rig.shared()
+                        .check_settings_owner(provider, channel)
+                        .await
+                        .unwrap_err()
+                        .to_string()
+                        .contains(foreign)
+                );
+            }
+        }
+    }
+    rig.finish().await;
 }
 
 #[tokio::test(flavor = "current_thread")]

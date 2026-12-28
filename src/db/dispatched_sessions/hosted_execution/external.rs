@@ -73,21 +73,15 @@ pub async fn thread_is_external_pg<'e>(
 
 pub async fn detached(pool: &PgPool, thread: &str) -> sqlx::Result<bool> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM external_threads WHERE thread_id=$1 AND release_requested)",
+        "SELECT EXISTS (SELECT 1 FROM external_threads WHERE thread_id=$1 AND (
+            release_requested OR bind_state='released' OR
+            (bind_state IS NULL AND EXISTS (
+                SELECT 1 FROM sessions WHERE channel_id=$1 AND hosted_execution -> 'ownership' IS NOT NULL
+            ))))",
     )
     .bind(thread)
     .fetch_one(pool)
     .await
-}
-
-pub async fn has_external_session_pg<'e>(
-    executor: impl sqlx::PgExecutor<'e>,
-    thread_id: &str,
-) -> sqlx::Result<bool> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sessions WHERE channel_id=$1 AND hosted_execution -> 'ownership' IS NOT NULL)")
-        .bind(thread_id)
-        .fetch_one(executor)
-        .await
 }
 
 async fn thread_refusal(

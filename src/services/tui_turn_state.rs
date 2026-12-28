@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::services::agent_protocol::claude_record::ClaudeRecord;
 pub(crate) use crate::services::agent_protocol::claude_record::claude_sidechain_record;
-use crate::services::agent_protocol::{RuntimeHandoffKind, codex_payload_turn_id};
+use crate::services::agent_protocol::codex_payload_turn_id;
 use crate::services::provider::ProviderKind;
 
 const TURN_STATE_TAIL_BYTES: u64 = 64 * 1024;
@@ -20,7 +20,7 @@ mod completion_scan;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "tui_turn_state/idle_compaction_tests.rs"]
 pub mod idle_compaction_tests;
-pub use self::completion_scan::{envelope_is_turn_end_terminator, jsonl_strict_terminator_idle};
+pub use self::completion_scan::envelope_is_turn_end_terminator;
 #[path = "tui_turn_state/tool_open.rs"]
 mod tool_open;
 pub use self::tool_open::latest_provider_record_unix_nanos;
@@ -39,27 +39,6 @@ enum_labels!(
 impl TuiTurnState {
     pub fn is_busy(self) -> bool {
         matches!(self, Self::Streaming | Self::UserSubmitted)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TuiReadyState {
-    Ready,
-    Busy,
-    Unknown,
-}
-
-impl TuiReadyState {
-    pub(crate) fn from_turn_state(state: TuiTurnState) -> Self {
-        match state {
-            TuiTurnState::Idle => Self::Ready,
-            TuiTurnState::Streaming | TuiTurnState::UserSubmitted => Self::Busy,
-            TuiTurnState::Unknown => Self::Unknown,
-        }
-    }
-
-    pub fn is_ready(self) -> bool {
-        matches!(self, Self::Ready)
     }
 }
 
@@ -133,42 +112,6 @@ fn codex_event_is_conversation(payload_type: &str) -> bool {
             | "web_search_end"
             | "error"
     )
-}
-
-pub fn provider_runtime_has_structured_jsonl_turn_state(
-    provider: &ProviderKind,
-    runtime_kind: Option<RuntimeHandoffKind>,
-) -> bool {
-    matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
-        && runtime_kind != Some(RuntimeHandoffKind::LegacyTmuxWrapper)
-}
-
-pub fn jsonl_ready_for_input(
-    provider: &ProviderKind,
-    runtime_kind: Option<RuntimeHandoffKind>,
-    path: &Path,
-    consumed_offset: Option<u64>,
-) -> Option<TuiReadyState> {
-    if !provider_runtime_has_structured_jsonl_turn_state(provider, runtime_kind) {
-        return None;
-    }
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return Some(TuiReadyState::Unknown);
-    };
-    if !metadata.is_file() || metadata.len() == 0 {
-        return Some(TuiReadyState::Unknown);
-    }
-    let offset_behind = consumed_offset.is_some_and(|offset| metadata.len() > offset);
-    if offset_behind {
-        return if jsonl_strict_terminator_idle(provider, path) {
-            Some(TuiReadyState::Ready)
-        } else {
-            Some(TuiReadyState::Busy)
-        };
-    }
-    Some(TuiReadyState::from_turn_state(
-        observe_provider_jsonl_turn_state(provider, path),
-    ))
 }
 
 pub fn observe_claude_jsonl_turn_state(path: &Path) -> TuiTurnState {
@@ -455,7 +398,7 @@ mod tests {
     fn latest_jsonl_records_decide_the_observed_turn_state() {
         use ProviderKind::{Claude, Codex};
         use TuiTurnState::{Idle, Streaming, Unknown, UserSubmitted};
-        let cases: [(&str, ProviderKind, &[&str], TuiTurnState); 30] = [
+        let cases: [(&str, ProviderKind, &[&str], TuiTurnState); 37] = [
             (
                 "result marks idle even when pane scrape would be ambiguous",
                 Claude,
@@ -720,6 +663,82 @@ mod tests {
                 ],
                 Idle,
             ),
+            (
+                "terminal behind an unidentified permission marker is unknown",
+                Claude,
+                &[
+                    r#"{"type":"user","message":{"content":"hi"}}"#,
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}"#,
+                    r#"{"type":"system","subtype":"stop_hook_summary","session_id":"s"}"#,
+                    r#"{"type":"system","subtype":"turn_duration","session_id":"s"}"#,
+                    r#"{"type":"last-prompt","prompt":"hi"}"#,
+                    r#"{"type":"ai-title","title":"chat"}"#,
+                    r#"{"type":"mode","mode":"default"}"#,
+                    r#"{"type":"permission-mode","mode":"default"}"#,
+                    r#"{"type":"pr-link","url":"https://example.com/pr/1"}"#,
+                ],
+                Unknown,
+            ),
+            (
+                "new user after result remains submitted past an attachment",
+                Claude,
+                &[
+                    r#"{"type":"result","result":"done","session_id":"s"}"#,
+                    r#"{"type":"user","message":{"content":"next question"}}"#,
+                    r#"{"type":"attachment","path":"/tmp/x"}"#,
+                ],
+                UserSubmitted,
+            ),
+            (
+                "interior corruption before torn permission remains unknown",
+                Claude,
+                &[
+                    r#"{"type":"result","result":"done","session_id":"s"}"#,
+                    "{interior-corruption",
+                    r#"{"type":"permission-mode","mode":"def"#,
+                ],
+                Unknown,
+            ),
+            (
+                "torn ordinary mode preserves streaming",
+                Claude,
+                &[
+                    r#"{"type":"user","message":{"content":"hi"}}"#,
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#,
+                    r#"{"type":"mode","mode":"def"#,
+                ],
+                Streaming,
+            ),
+            (
+                "renamed permission mode after renamed model mode preserves terminal",
+                Claude,
+                &[
+                    r#"{"type":"result","result":"done","session_id":"s"}"#,
+                    r#"{"type":"model-mode","model":"opus"}"#,
+                    r#"{"type":"permission_mode","permissionMode":"default"}"#,
+                ],
+                Idle,
+            ),
+            (
+                "renamed model mode cannot end streaming",
+                Claude,
+                &[
+                    r#"{"type":"user","message":{"content":"hi"}}"#,
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"x"}]}}"#,
+                    r#"{"type":"model-mode","model":"opus"}"#,
+                ],
+                Streaming,
+            ),
+            (
+                "unknown root envelope cannot end streaming",
+                Claude,
+                &[
+                    r#"{"type":"user","message":{"content":"hi"}}"#,
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"x"}]}}"#,
+                    r#"{"type":"some-brand-new-envelope","data":1}"#,
+                ],
+                Streaming,
+            ),
         ];
         for (name, provider, lines, expected) in cases {
             let file = write_jsonl(lines);
@@ -734,91 +753,88 @@ mod tests {
     #[test]
     fn codex_tail_events_decide_the_turn_state_and_drain() {
         use TuiTurnState::{Idle, Streaming, Unknown};
-        let cases: [(&str, &[&str], TuiTurnState, bool); 11] = [
+        let cases: [(&str, &[&str], TuiTurnState); 13] = [
             (
                 "task complete settings preserves drain",
                 &["task_complete", "thread_settings_applied"],
                 Idle,
-                true,
             ),
             (
                 "turn completed settings preserves drain",
                 &["turn.completed", "thread_settings_applied"],
                 Idle,
-                true,
             ),
             (
                 "new task after settings is busy after task_complete",
                 &["task_complete", "thread_settings_applied", "task_started"],
                 Streaming,
-                false,
             ),
             (
                 "new task after settings is busy after turn.completed",
                 &["turn.completed", "thread_settings_applied", "task_started"],
                 Streaming,
-                false,
             ),
             (
                 "complete token preserves idle after task_complete",
                 &["task_complete", "token_count"],
                 Idle,
-                true,
             ),
             (
                 "complete token preserves idle after turn.completed",
                 &["turn.completed", "token_count"],
                 Idle,
-                true,
             ),
             (
                 "item completed token is busy",
                 &["turn.completed", "item_completed", "token_count"],
                 Streaming,
-                false,
             ),
             (
                 "agent reasoning tail is busy",
                 &["turn.completed", "agent_reasoning"],
                 Streaming,
-                false,
             ),
             (
                 "unknown tail is busy",
                 &["turn.completed", "future_event"],
                 Streaming,
-                false,
             ),
             (
                 "settings only is unknown",
                 &["thread_settings_applied"],
                 Unknown,
-                false,
+            ),
+            ("torn tail is unknown", &["turn.completed", "torn"], Unknown),
+            (
+                "unidentifiable fragment after terminal is unknown",
+                &["turn.completed", "fragment"],
+                Unknown,
             ),
             (
-                "torn tail is unknown",
-                &["turn.completed", "torn"],
+                "torn token event after terminal is unknown",
+                &["turn.completed", "torn_token"],
                 Unknown,
-                false,
             ),
         ];
-        for (name, events, observed, drain) in cases {
+        for (name, events, observed) in cases {
             let lines: Vec<String> = events
                 .iter()
                 .map(|event| match *event {
                     "turn.completed" => r#"{"type":"turn.completed"}"#.to_owned(),
                     "torn" => r#"{"type":"event_msg","payload":{"type":"task_started""#.to_owned(),
+                    "fragment" => r#"{"ty"#.to_owned(),
+                    "torn_token" => r#"{"type":"event_msg","payload":{"type":"token_co"#.to_owned(),
                     _ => serde_json::json!({"type": "event_msg", "payload": {"type": event}})
                         .to_string(),
                 })
                 .collect();
             let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
             let file = write_jsonl(&refs);
-            let actual = (
+            assert_eq!(
                 observe_codex_jsonl_turn_state(file.path()),
-                jsonl_strict_terminator_idle(&ProviderKind::Codex, file.path()),
+                observed,
+                "{name}: {events:?}"
             );
-            assert_eq!(actual, (observed, drain), "{name}: {events:?}");
         }
     }
 
@@ -860,24 +876,11 @@ mod tests {
                         " ".repeat(shift)
                     );
                     let file = write_jsonl(&[&line]);
-                    let eof = std::fs::metadata(file.path()).unwrap().len();
                     assert_eq!(
-                        (
-                            observe_claude_jsonl_turn_state(file.path()),
-                            jsonl_ready_for_input(
-                                &ProviderKind::Claude,
-                                None,
-                                file.path(),
-                                Some(eof)
-                            )
-                        ),
-                        (TuiTurnState::Streaming, Some(TuiReadyState::Busy)),
+                        observe_claude_jsonl_turn_state(file.path()),
+                        TuiTurnState::Streaming,
                         "{kind}/{shift}"
                     );
-                    assert!(!jsonl_strict_terminator_idle(
-                        &ProviderKind::Claude,
-                        file.path()
-                    ));
                 }
             }
         }
@@ -885,10 +888,6 @@ mod tests {
         assert_eq!(
             observe_claude_jsonl_turn_state(empty.path()),
             TuiTurnState::Idle
-        );
-        assert_eq!(
-            jsonl_ready_for_input(&ProviderKind::Claude, None, empty.path(), Some(0)),
-            Some(TuiReadyState::Unknown)
         );
     }
 
@@ -913,10 +912,6 @@ mod tests {
                     observe_codex_jsonl_turn_state(complete.path()),
                     TuiTurnState::Idle
                 );
-                assert!(jsonl_strict_terminator_idle(
-                    &ProviderKind::Codex,
-                    complete.path()
-                ));
                 let claude = write_jsonl(&[&huge, r#"{"type":"result"}"#, &" ".repeat(shift)]);
                 assert_eq!(
                     observe_claude_jsonl_turn_state(claude.path()),
@@ -939,10 +934,6 @@ mod tests {
                 observe_codex_jsonl_turn_state(file.path()),
                 TuiTurnState::Unknown
             );
-            assert!(!jsonl_strict_terminator_idle(
-                &ProviderKind::Codex,
-                file.path()
-            ));
         }
     }
 
@@ -1065,190 +1056,6 @@ mod tests {
     }
 
     #[test]
-    fn structured_jsonl_ready_tracks_the_last_turn_at_stale_and_current_offsets() {
-        use TuiReadyState::{Busy, Ready};
-
-        let claude = (&ProviderKind::Claude, RuntimeHandoffKind::ClaudeTui);
-        let codex = (&ProviderKind::Codex, RuntimeHandoffKind::CodexTui);
-        let halfway: fn(u64) -> u64 = |len| len / 2;
-        let one_behind: fn(u64) -> u64 = |len| len.saturating_sub(1);
-        let five_behind: fn(u64) -> u64 = |len| len.saturating_sub(5);
-        let current: fn(u64) -> u64 = |len| len;
-
-        let duration = r#"{"type":"system","subtype":"turn_duration","session_id":"s"}"#;
-        let user = r#"{"type":"user","message":{"content":"hi"}}"#;
-        let done = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}"#;
-        let result = r#"{"type":"result","result":"done","session_id":"s"}"#;
-        let working =
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#;
-        let fragment = r#"{"ty"#;
-        let completed = r#"{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}"#;
-        let torn_permission = r#"{"type":"permission-mode","mode":"def"#;
-        let model_mode = r#"{"type":"model-mode","model":"opus"}"#;
-        let assistant =
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"x"}]}}"#;
-
-        let cases: &[(&str, _, &[&str], _, _)] = &[
-            ("idle terminator", claude, &[duration], one_behind, Ready),
-            ("idle terminator", claude, &[duration], current, Ready),
-            (
-                "trailing housekeeping",
-                claude,
-                &[
-                    user,
-                    done,
-                    r#"{"type":"system","subtype":"stop_hook_summary","session_id":"s"}"#,
-                    duration,
-                    r#"{"type":"last-prompt","prompt":"hi"}"#,
-                    r#"{"type":"ai-title","title":"chat"}"#,
-                    r#"{"type":"mode","mode":"default"}"#,
-                    r#"{"type":"permission-mode","mode":"default"}"#,
-                    r#"{"type":"pr-link","url":"https://example.com/pr/1"}"#,
-                ],
-                halfway,
-                Ready,
-            ),
-            (
-                "inflight user",
-                claude,
-                &[
-                    result,
-                    r#"{"type":"user","message":{"content":"next question"}}"#,
-                    r#"{"type":"attachment","path":"/tmp/x"}"#,
-                ],
-                halfway,
-                Busy,
-            ),
-            ("streaming", claude, &[user, working], one_behind, Busy),
-            ("quick exit", claude, &[user, done, result], halfway, Ready),
-            (
-                "partial new user",
-                claude,
-                &[result, fragment],
-                five_behind,
-                Busy,
-            ),
-            (
-                "partial after turn.completed",
-                codex,
-                &[completed, fragment],
-                five_behind,
-                Busy,
-            ),
-            (
-                "turn.completed",
-                codex,
-                &[
-                    r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
-                    r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}"#,
-                    r#"{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}"#,
-                ],
-                one_behind,
-                Ready,
-            ),
-            (
-                "torn housekeeping",
-                claude,
-                &[user, done, result, torn_permission],
-                halfway,
-                Ready,
-            ),
-            (
-                "unidentifiable fragment",
-                claude,
-                &[result, fragment],
-                five_behind,
-                Busy,
-            ),
-            (
-                "torn active user",
-                claude,
-                &[result, r#"{"type":"user","message":{"content":"new prompt"#],
-                halfway,
-                Busy,
-            ),
-            (
-                "interior corruption",
-                claude,
-                &[result, r#"{interior-corruption"#, torn_permission],
-                halfway,
-                Busy,
-            ),
-            (
-                "torn mode above streaming",
-                claude,
-                &[user, working, r#"{"type":"mode","mode":"def"#],
-                halfway,
-                Busy,
-            ),
-            (
-                "renamed mode after terminator",
-                claude,
-                &[
-                    result,
-                    model_mode,
-                    r#"{"type":"permission_mode","permissionMode":"default"}"#,
-                ],
-                halfway,
-                Ready,
-            ),
-            (
-                "renamed mode without terminator",
-                claude,
-                &[user, assistant, model_mode],
-                halfway,
-                Busy,
-            ),
-            (
-                "unknown above streaming",
-                claude,
-                &[
-                    user,
-                    assistant,
-                    r#"{"type":"some-brand-new-envelope","data":1}"#,
-                ],
-                halfway,
-                Busy,
-            ),
-            (
-                "torn Codex event",
-                codex,
-                &[
-                    completed,
-                    r#"{"type":"event_msg","payload":{"type":"token_co"#,
-                ],
-                halfway,
-                Busy,
-            ),
-        ];
-        for &(case, (provider, runtime), lines, offset, expected) in cases {
-            let file = write_jsonl(lines);
-            let len = std::fs::metadata(file.path()).unwrap().len();
-            let consumed = offset(len);
-            assert_eq!(
-                jsonl_ready_for_input(provider, Some(runtime), file.path(), Some(consumed)),
-                Some(expected),
-                "{case} at {consumed}/{len}"
-            );
-        }
-    }
-
-    #[test]
-    fn legacy_wrapper_runtime_does_not_claim_structured_ready_state() {
-        let file = write_jsonl(&[r#"{"type":"result","result":"done","session_id":"s"}"#]);
-
-        assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::LegacyTmuxWrapper),
-                file.path(),
-                None,
-            ),
-            None
-        );
-    }
-
-    #[test]
     fn structured_jsonl_ready_terminator_beyond_default_window_is_ready() {
         let mut lines: Vec<String> = vec![
             r#"{"type":"user","message":{"content":"hi"}}"#.to_string(),
@@ -1271,13 +1078,8 @@ mod tests {
         );
 
         assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-                Some(len / 2),
-            ),
-            Some(TuiReadyState::Ready),
+            observe_claude_jsonl_turn_state(file.path()),
+            TuiTurnState::Idle,
             "a terminator pushed out of the 64KB window by a housekeeping burst \
              must still be found by the bounded widened re-scan"
         );
@@ -1298,16 +1100,9 @@ mod tests {
         }
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), lines.join("\n")).unwrap();
-        let len = std::fs::metadata(file.path()).unwrap().len();
-
         assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-                Some(len / 2),
-            ),
-            Some(TuiReadyState::Busy),
+            observe_claude_jsonl_turn_state(file.path()),
+            TuiTurnState::Streaming,
             "no terminator anywhere in a large streaming file must stay Busy"
         );
     }
@@ -1346,7 +1141,7 @@ mod tests {
         for (provider, lines, idle) in cases {
             let file = write_jsonl(lines);
             assert_eq!(
-                jsonl_strict_terminator_idle(&provider, file.path()),
+                observe_provider_jsonl_turn_state(&provider, file.path()) == TuiTurnState::Idle,
                 idle,
                 "{lines:?}"
             );

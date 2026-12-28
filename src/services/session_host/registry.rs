@@ -19,7 +19,7 @@ use super::traits::InteractiveSessionHost;
 #[cfg(unix)]
 use super::{
     HostedEndpointId, HostedExecutionReader, HostedPaneEvidence, HostedPaneReading, ServerWitness,
-    hc::HcHost, rex::RexHost, traits::ServerProbe,
+    traits::ServerProbe,
 };
 use super::{HostedGateRefusal, PaneProvider, PaneReading, TerminationFence};
 use crate::config::session_hosts::boot::{ChannelEndpoint, local_node};
@@ -41,16 +41,21 @@ const INTERRUPT_WAIT: Duration = Duration::from_secs(5);
 type Opened = Result<Option<Box<dyn InteractiveSessionHost>>, String>;
 
 pub(super) struct Registered {
-    kind: HostKind,
-    default_socket: fn() -> Option<PathBuf>,
+    pub(super) kind: HostKind,
+    pub(super) default_socket: fn() -> Option<PathBuf>,
     #[cfg(unix)]
-    open: fn(&Path) -> Opened,
+    pub(super) open: fn(&Path) -> Opened,
     pub(super) codex_args: &'static [&'static str],
-    list_args: &'static [&'static str],
     #[cfg(unix)]
-    target: for<'a> fn(&'a mut Command, &Path) -> &'a mut Command,
-    note: &'static str,
-    install: EngineInstall,
+    pub(super) list_args: &'static [&'static str],
+    #[cfg(unix)]
+    pub(super) list_env: Option<&'static str>,
+    pub(super) attach: Option<fn(&str) -> Option<String>>,
+    #[cfg(unix)]
+    pub(super) target: for<'a> fn(&'a mut Command, &Path) -> &'a mut Command,
+    #[cfg(unix)]
+    pub(super) note: &'static str,
+    pub(super) install: EngineInstall,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -85,51 +90,15 @@ macro_rules! install_script {
     };
 }
 
-const REX_INSTALL: EngineInstall = if cfg!(target_os = "macos") {
-    EngineInstall::Open("https://www.superlogical.com/rex/download")
-} else {
-    install_script!(
-        "https://pkgs.superlogical.com/rex/install.sh",
-        " -s -- --user"
-    )
-};
+pub(super) use install_script;
 
-const HOSTS: &[Registered] = &[
-    Registered {
-        kind: HostKind::HerdrCore,
-        default_socket: hc_socket,
-        #[cfg(unix)]
-        open: |socket| {
-            let hc = |at: &Path| core_binary("hc", at);
-            Ok(Some(Box::new(HcHost::new(socket.into(), hc))))
-        },
-        codex_args: &["-c", "tui.animations=false"],
-        list_args: &["ls"],
-        #[cfg(unix)]
-        target: |cmd, path| cmd.env("HC_SOCKET", path),
-        note: "hc는 공개 터미널 엔진이에요. Linux와 macOS에서 명령 한 줄로 설치해요.",
-        install: install_script!(
-            "https://releases.herdr.dev/core/install.sh",
-            "",
-            r#"'mktemp() { if [ "$*" = -d ] && [ -n "${TMPDIR:-}" ]; then set -- -d "$TMPDIR/hc.XXXXXX"; fi; command mktemp "$@"; }' "#
-        ),
-    },
-    Registered {
-        kind: HostKind::Rex,
-        default_socket: rex_socket,
-        #[cfg(unix)]
-        open: |socket| {
-            let binary = core_binary("rex", socket).ok_or("rex is not installed on this node")?;
-            Ok(Some(Box::new(RexHost::new(binary, socket.into()))))
-        },
-        codex_args: &[],
-        list_args: &["--autostart=false", "ls"],
-        #[cfg(unix)]
-        target: |cmd, path| cmd.args(["-S", &format!("unix://{}", path.display())]),
-        note: "Superlogical의 터미널이에요. Linux는 서버만, macOS는 앱으로 설치해요.",
-        install: REX_INSTALL,
-    },
-];
+macro_rules! registered_hosts {
+    ($(($kind:ident, $storage:ident, $module:ident, $($rest:tt)*)),+ $(,)?) => {
+        const HOSTS: &[Registered] = &[$(super::$module::ENGINE),+];
+    };
+}
+
+adk_base::session_host_engines!(registered_hosts);
 
 pub(super) fn registered(kind: HostKind) -> Option<&'static Registered> {
     HOSTS.iter().find(|host| host.kind == kind)
@@ -174,7 +143,9 @@ impl InteractiveSessionHost for ServerProbe<'_> {
                 command.env(key, value);
             }
         }
-        command.envs(std::env::var_os("HC_SESSION").map(|value| ("HC_SESSION", value)));
+        if let Some(key) = host.list_env {
+            command.envs(std::env::var_os(key).map(|value| (key, value)));
+        }
         if let Some(path) = self.1 {
             (host.target)(&mut command, path);
         }
@@ -271,6 +242,14 @@ fn run_install(_: &str, _: Duration) -> Result<(), String> {
     Err("engine install is not supported on this platform".into())
 }
 
+pub fn attach_command(at: &HostedLocation) -> Option<String> {
+    let host = registered(HostKind::from_persisted(&at.host)?)?;
+    let attach = host.attach?;
+    let socket = (host.default_socket)()?;
+    (socket.is_absolute() && socket.as_path() == Path::new(&at.socket_addr)).then_some(())?;
+    attach(&at.pane_id)
+}
+
 pub fn reports_choice_windows(kind: HostKind) -> bool {
     registered(kind).is_some()
 }
@@ -306,7 +285,7 @@ fn fake_binary(socket: &Path) -> Option<PathBuf> {
     fake.map(|(_, binary)| binary.clone())
 }
 
-fn core_binary(name: &str, _socket: &Path) -> Option<PathBuf> {
+pub(super) fn core_binary(name: &str, _socket: &Path) -> Option<PathBuf> {
     #[cfg(any(test, feature = "test-support"))]
     let fake = fake_binary(_socket)?;
     #[cfg(any(test, feature = "test-support"))]
@@ -332,15 +311,15 @@ pub fn onboarding_core(_kind: HostKind, _cores: &[ChannelEndpoint]) -> Option<Pa
     None
 }
 
-fn env_path(key: &str) -> Option<PathBuf> {
+pub(super) fn env_path(key: &str) -> Option<PathBuf> {
     std::env::var_os(key).map(PathBuf::from)
 }
 
-fn xdg_home(key: &str, fallback: &str) -> Option<PathBuf> {
+pub(super) fn xdg_home(key: &str, fallback: &str) -> Option<PathBuf> {
     env_path(key).or_else(|| dirs::home_dir().map(|home| home.join(fallback)))
 }
 
-fn xdg_runtime() -> Option<PathBuf> {
+pub(super) fn xdg_runtime() -> Option<PathBuf> {
     let runtime = env_path("XDG_RUNTIME_DIR");
     #[cfg(unix)]
     let runtime = runtime.or_else(|| {
@@ -348,53 +327,6 @@ fn xdg_runtime() -> Option<PathBuf> {
         path.is_dir().then_some(path)
     });
     runtime
-}
-
-fn hc_socket() -> Option<PathBuf> {
-    if let Some(socket) = env_path("HC_SOCKET") {
-        return Some(socket);
-    }
-    let config = xdg_home("XDG_CONFIG_HOME", ".config")?.join("herdr-core/config.toml");
-    if config.try_exists().ok()? {
-        let text = std::fs::read_to_string(config).ok()?;
-        let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
-        if let Some(socket) = doc.get("socket") {
-            return socket.as_str().map(PathBuf::from);
-        }
-    }
-    let session = std::env::var("HC_SESSION").unwrap_or_else(|_| "default".into());
-    if session.is_empty() || session.contains('/') || matches!(session.as_str(), "." | "..") {
-        return None;
-    }
-    let dir = xdg_runtime()
-        .map(|dir| dir.join("herdr-core"))
-        .or_else(|| {
-            xdg_home("XDG_STATE_HOME", ".local/state")
-                .map(|dir| dir.join("herdr-core").join(&session))
-        })?;
-    Some(dir.join(format!("{session}.sock")))
-}
-
-fn rex_socket() -> Option<PathBuf> {
-    if let Some(server) = env_path("REX_SERVER") {
-        if server.is_absolute() {
-            return Some(server);
-        }
-        let path = server.to_str()?.strip_prefix("unix://")?;
-        let url = url::Url::parse(&format!("file://{path}")).ok()?;
-        return url.to_file_path().ok();
-    }
-    let fallback = || {
-        if cfg!(target_os = "macos") {
-            dirs::data_dir().map(|dir| dir.join("rex"))
-        } else {
-            xdg_home("XDG_STATE_HOME", ".local/state").map(|dir| dir.join("rex/run"))
-        }
-    };
-    let dir = env_path("REX_RUNTIME_DIR")
-        .or_else(|| xdg_runtime().map(|dir| dir.join("rex")))
-        .or_else(fallback)?;
-    Some(dir.join("server.sock"))
 }
 
 pub fn live_process(

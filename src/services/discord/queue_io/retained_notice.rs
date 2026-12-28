@@ -1,8 +1,8 @@
+use crate::domain::ids::{ChannelId, MessageId};
+use crate::services::discord::SharedData;
 use crate::services::message_outbox::{
     OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
 };
-use adk_runtime::services::discord_http::admitted;
-use poise::serenity_prelude::{Channel, ChannelId, Http, MessageId};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, timeout_at};
@@ -33,12 +33,12 @@ async fn enqueue_notice(
     .map_err(|error| error.to_string())
 }
 
-type Lookup<'a> = Option<(&'a Http, Instant)>;
+type Lookup<'a> = Option<(&'a SharedData, Instant)>;
 
 async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Option<String> {
     use crate::services::discord::{session_notice::preview, tui_task_card::truncate_chars_ascii};
     use crate::services::tui_input::input_key::is_real_discord_message_id_value;
-    let (http, until) = lookup?;
+    let (shared, until) = lookup?;
     let original = &input["original"];
     let id = input["identity"]["primary"]
         .as_u64()
@@ -52,14 +52,15 @@ async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Opti
         return None;
     }
     let channel = ChannelId::new(target);
-    let read = admitted(channel.message(http, MessageId::new(id)));
+    let (ports, http) = (&shared.runtime_ports, &shared.http);
+    let read = (ports.message)(http, (channel, MessageId::new(id)));
     let msg = timeout_at(until, read).await.ok()?.ok()?;
     if msg.channel_id != channel
         || msg.id.get() != id
-        || msg.author.bot
+        || msg.author_is_bot
         || original["author_id"]
             .as_u64()
-            .is_some_and(|a| a != msg.author.id.get())
+            .is_some_and(|a| a != msg.author_id.get())
     {
         return None;
     }
@@ -73,13 +74,16 @@ async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Opti
     }
     let guild = match msg.guild_id {
         Some(guild) => Some(guild),
-        None => match timeout_at(until, admitted(channel.to_channel(http))).await {
-            Ok(Ok(Channel::Guild(c))) if c.id == channel => Some(c.guild_id),
-            Ok(Ok(Channel::Private(c))) if c.id == channel => None,
+        None => match timeout_at(until, (ports.channel)(http, channel)).await {
+            Ok(Ok(Some(info))) if info.id == channel => Some(info.guild_id),
+            Ok(Ok(None)) => None,
             _ => return Some(detail),
         },
     };
-    detail.push_str(&format!("\n원본 메시지: <{}>", msg.id.link(channel, guild)));
+    let guild = guild.map_or_else(|| "@me".to_owned(), |guild| guild.to_string());
+    detail.push_str(&format!(
+        "\n원본 메시지: <https://discord.com/channels/{guild}/{target}/{id}>"
+    ));
     Some(detail)
 }
 
@@ -108,7 +112,7 @@ pub async fn enqueue(
     let host_change;
     let body = match kind {
         _ if refused => {
-            "⚠️ 이 입력은 세션이 입력을 받을 준비가 됐다는 증거를 확보하지 못해 전달하지 않고 종료했습니다. 원문은 보관하지 않으며 자동으로 다시 보내지 않습니다. 다음 입력은 계속 처리합니다. 필요하면 같은 내용을 새 메시지로 보내 주세요."
+            "⚠️ 세션이 끝내 준비되지 않아 이 입력은 전달하지 못했습니다. 원문은 보관하지 않으며 자동으로 다시 보내지 않습니다. 필요하면 같은 내용을 새 메시지로 보내 주세요."
         }
         _ if identity["disposition"] == "opaque_unsent" => {
             "⚠️ 일부 출처가 이미 접수되어 이 묶음은 추가로 전달하지 않고 보관했습니다. 다음 입력은 계속 처리합니다. 필요한 새 부분을 따로 보내 주세요. 전체를 다시 보내면 중복 실행될 수 있습니다."
@@ -121,7 +125,7 @@ pub async fn enqueue(
             host_change.as_str()
         }
         Some("retained_retry_required") => {
-            "⚠️ 이 입력은 전달되지 않은 것을 확인해 원문을 보관했습니다. 다음 입력은 계속 처리합니다. 필요하면 같은 내용을 다시 보내 주세요."
+            "⚠️ 이 입력은 전달되지 않은 것을 확인해 원문을 보관했습니다. 필요하면 같은 내용을 다시 보내 주세요."
         }
         _ => {
             "⚠️ 이 입력은 전달 여부를 확인하지 못해 원문을 보관했습니다. 다음 입력은 계속 처리합니다. 자동으로 다시 보내지 않습니다. 같은 내용을 새 메시지로 보내면 중복 실행될 수 있습니다."

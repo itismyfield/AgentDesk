@@ -54,6 +54,7 @@ pub struct AttachRoutineBody {
     post_prompt: Option<Option<bool>>,
     pub check_input: Option<Value>,
     pub requester_channel_id: Option<String>,
+    pub delivery_channel_id: Option<String>,
     pub wake_on_check: Option<bool>,
     pub one_shot: Option<bool>,
     pub expires_at: Option<DateTime<Utc>>,
@@ -478,7 +479,7 @@ impl<'a> Routines<'a> {
     pub async fn attach<E, F>(
         &self,
         mut body: AttachRoutineBody,
-        resolve_requester: impl FnOnce(String, String) -> F + Send,
+        resolve_requester: impl Fn(String, String) -> F + Send,
     ) -> Result<(RoutineRecord, Option<String>), AttachRequestError<E>>
     where
         F: Future<Output = Result<RoutineRequester, E>> + Send,
@@ -507,6 +508,18 @@ impl<'a> Routines<'a> {
                 return Err(invalid("prompt requires agent_id and schedule or next_due_at").into());
             }
             if body.schedule.is_none() {
+                let now = Utc::now();
+                if let Some(due) = body
+                    .next_due_at
+                    .filter(|due| *due < now - Duration::minutes(2))
+                {
+                    return Err(invalid(format!(
+                        "next_due_at {} is already past; the server time is {}",
+                        due.to_rfc3339(),
+                        now.to_rfc3339()
+                    ))
+                    .into());
+                }
                 body.one_shot = Some(true);
             }
             body.script_ref = Some(PROMPT.into());
@@ -534,30 +547,6 @@ impl<'a> Routines<'a> {
         validate_schedule_request(body.schedule.as_deref())?;
         let agent_id =
             validate_agent_id_request(self.store.pool(), body.agent_id.as_deref()).await?;
-        if choice.provider.is_some() || prompt.is_some() {
-            let agent = agent_id
-                .as_deref()
-                .ok_or_else(|| invalid("provider requires agent_id"))?;
-            let channels = AgentProviderChannels::load(self.store.pool(), agent)
-                .await
-                .map_err(|error| match error {
-                    ProviderRouteError::Database(_) => {
-                        RoutineRequestError::from(anyhow::Error::from(error))
-                    }
-                    _ => invalid(error),
-                })?;
-            let route = channels.route(agent, &choice).map_err(invalid)?;
-            if crate::config::channel_snowflake(&route.channel).is_none() {
-                return Err(invalid(format!(
-                    "agent {agent} has no valid {} channel for this routine",
-                    route.provider.as_str()
-                ))
-                .into());
-            }
-            if choice.provider.is_some() {
-                choice.provider = Some(route.provider.as_str().into());
-            }
-        }
         let execution = definition_for_create(
             body.execution_mode.as_deref(),
             body.runner.as_ref(),
@@ -577,6 +566,58 @@ impl<'a> Routines<'a> {
             None => RoutineRequester::default(),
         };
         validate_source_message(body.source_message_url.as_deref(), &requester)?;
+        let channel_mode = execution
+            .as_ref()
+            .is_some_and(|definition| definition.mode == RoutineExecutionMode::Channel);
+        let explicit = body.delivery_channel_id.is_some();
+        let mut destination = requester.clone();
+        if let Some(channel) = body.delivery_channel_id.take() {
+            let agent = agent_id.clone().filter(|_| channel_mode);
+            let agent =
+                agent.ok_or_else(|| invalid("delivery_channel_id requires a channel agent"))?;
+            let resolved = resolve_requester(agent, channel).await;
+            destination = resolved.map_err(AttachRequestError::Requester)?;
+        }
+        let registered = destination.registered_channel.filter(|_| channel_mode);
+        let mut input_thread = None;
+        if choice.provider.is_some() || prompt.is_some() || registered.is_some() {
+            let agent = agent_id
+                .as_deref()
+                .ok_or_else(|| invalid("provider requires agent_id"))?;
+            let channels = AgentProviderChannels::load(self.store.pool(), agent)
+                .await
+                .map_err(|error| match error {
+                    ProviderRouteError::Database(_) => {
+                        RoutineRequestError::from(anyhow::Error::from(error))
+                    }
+                    _ => invalid(error),
+                })?;
+            if let Some(id) = registered.filter(|_| choice.provider.is_none()) {
+                let primary = channels.primary_provider();
+                let owner = channels.registered_parent(id, primary.as_ref());
+                let other = owner.filter(|(provider, _)| primary.as_ref() != Some(provider));
+                choice.provider = other.map(|(provider, _)| provider.as_str().into());
+            }
+            let route = channels.route(agent, &choice).map_err(invalid)?;
+            if crate::config::channel_snowflake(&route.channel).is_none() {
+                return Err(invalid(format!(
+                    "agent {agent} has no valid {} channel for this routine",
+                    route.provider.as_str()
+                ))
+                .into());
+            }
+            let reached = crate::config::channel_snowflake(&route.channel) == registered;
+            if explicit && !reached {
+                return Err(
+                    invalid("delivery_channel_id is not under the provider channel").into(),
+                );
+            }
+            input_thread = (destination.channel_id)
+                .filter(|id| reached && crate::config::channel_snowflake(id) != registered);
+            if choice.provider.is_some() {
+                choice.provider = Some(route.provider.as_str().into());
+            }
+        }
         let mut lifecycle = RoutineLifecycle {
             requester,
             check_state: None,
@@ -605,6 +646,10 @@ impl<'a> Routines<'a> {
         )
         .await
         .map_err(invalid)?;
+        if let Some(thread) = input_thread {
+            lifecycle.check_state.get_or_insert_with(|| json!({}))["input_thread_id"] =
+                json!(thread);
+        }
         let name = body
             .name
             .unwrap_or_else(|| fallback_name(script_ref.as_deref().unwrap_or_default()));

@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::provider::ProviderKind;
 use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
 
 #[tokio::test]

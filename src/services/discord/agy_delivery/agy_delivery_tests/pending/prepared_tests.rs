@@ -16,11 +16,11 @@ use crate::services::hosted_launch::retire;
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::session_host::registry::{
     self,
-    session_core_rig_tests::{World, boot_config},
+    session_core_rig_tests::{CoreSession, FakeCore, World, boot_config},
 };
 use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
-use crate::services::session_host::terminal_choice::Mode;
-use crate::services::session_host::thread_host::DIRECT_FOR_TEST;
+use crate::services::session_host::terminal_choice::{Mode, end_switch, note_live};
+use crate::services::session_host::thread_host::{DIRECT_FOR_TEST, begin_move};
 use crate::services::tui_o::store::agy_delivery::survey;
 use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override, ownership};
 use std::os::unix::fs::PermissionsExt;
@@ -294,6 +294,17 @@ impl Rig {
         placement: Placement,
         message: u64,
     ) -> Result<Plan, ProduceFailure> {
+        self.produce_with(request, placement, message, &Settled)
+            .await
+    }
+
+    async fn produce_with(
+        &self,
+        request: &ProviderTurnRequest,
+        placement: Placement,
+        message: u64,
+        projection: &(impl Projection + Sync),
+    ) -> Result<Plan, ProduceFailure> {
         let lease = turn_lease(self.channel, message);
         let execution = placement.nonce();
         let transcript = TranscriptSource {
@@ -322,7 +333,7 @@ impl Rig {
             inputs: &[],
             transcript: &transcript,
         };
-        let produced = Box::pin(produce_recorded(turn, &self.wire, &Delivery, &Settled))
+        let produced = Box::pin(produce_recorded(turn, &self.wire, &Delivery, projection))
             .await
             .map(|(plan, _)| plan);
         lease
@@ -437,17 +448,27 @@ fn relay_started_without_a_terminal() {
 
 fn direct_turns(check: impl AsyncFn(&mut Rig, Log)) {
     for dialect in [Dialect::Agy, Dialect::Claude, Dialect::Codex] {
-        settled_on(dialect, true, "one", async |rig: &mut Rig, log: Log| {
-            check(rig, log).await
-        });
+        settled_on(
+            dialect,
+            true,
+            None,
+            "one",
+            async |rig: &mut Rig, log: Log| check(rig, log).await,
+        );
     }
 }
 
 fn settled_turn(dialect: Dialect, first: &str, check: impl AsyncFnOnce(&mut Rig, Log)) {
-    settled_on(dialect, false, first, check);
+    settled_on(dialect, false, None, first, check);
 }
 
-fn settled_on(dialect: Dialect, direct: bool, first: &str, check: impl AsyncFnOnce(&mut Rig, Log)) {
+fn settled_on(
+    dialect: Dialect,
+    direct: bool,
+    rex: Option<&FakeCore>,
+    first: &str,
+    check: impl AsyncFnOnce(&mut Rig, Log),
+) {
     let runtime_root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let root = runtime_root.path().to_owned();
     let _enabled = steering_tests::enable();
@@ -457,7 +478,15 @@ fn settled_on(dialect: Dialect, direct: bool, first: &str, check: impl AsyncFnOn
         Dialect::Claude => (100, "AGENTDESK_CLAUDE_PATH", CLI, Some("claude-agent-acp")),
         Dialect::Codex => (200, "AGENTDESK_CODEX_PATH", CLI, Some("codex-acp")),
     };
-    let channel = CHANNEL + offset + if direct { 1000 } else { 0 };
+    let channel = CHANNEL
+        + offset
+        + if direct {
+            1000
+        } else if rex.is_some() {
+            2000
+        } else {
+            0
+        };
     let program = |path: PathBuf, script: &str| {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, script).unwrap();
@@ -476,10 +505,11 @@ fn settled_on(dialect: Dialect, direct: bool, first: &str, check: impl AsyncFnOn
         &program(root.join("agy"), script),
     );
     let core = agy_core();
+    let cores: Vec<_> = (!direct).then_some(&core).into_iter().chain(rex).collect();
     let mut config = boot_config(
         ("test-node", &channel.to_string(), &provider),
         core.kind(),
-        &[&core][..usize::from(!direct)],
+        &cores,
     );
     config.agy_acp.enabled = true;
     let _home = (direct || dialect.streams()).then(|| {
@@ -778,6 +808,29 @@ fn recorded_close_requires_owned_children_gone_pg() {
             unsafe { libc::kill(tool as i32, libc::SIGKILL) };
         }
         assert!(log.sealed() && !survived);
+    });
+}
+
+#[test]
+fn official_open_distinguishes_refusal_from_changed_placement_pg() {
+    use crate::services::hosted_admission::{Admission, force_for_test};
+
+    settled_turn(Dialect::Claude, "one", async |rig: &mut Rig, log: Log| {
+        rig.end(&log).await;
+        let request = rig.request("two");
+        let attempt = async |rig: &Rig| match rig.prepare(&request).await {
+            Err(ProduceFailure::Unsent(reason)) => reason,
+            _ => panic!("expected the opening to be refused before start"),
+        };
+        let refused = {
+            let _stop = force_for_test(Admission::new(false, None));
+            attempt(rig).await
+        };
+        rig.owner.owner_node.push_str("-previous");
+        let changed = attempt(rig).await;
+        assert_eq!(changed, "agy recorded placement changed before approval");
+        assert_eq!(refused, "admission_stopped");
+        assert_eq!(rig.received(), ["one"]);
     });
 }
 
@@ -1090,4 +1143,512 @@ fn official_cards_and_long_leading_space_piece_pg() {
             usize::from(rig.dialect == Dialect::Claude)
         );
     });
+}
+
+async fn retire_recording(rig: &Rig, log: &Log) -> Option<String> {
+    let known = rig.selector().await;
+    assert!(known.is_some());
+    rig.end(log).await;
+    let key = lookup(&rig.owner, SessionIdentityKind::DiscordChannel);
+    let HostedLookup::Found(row) = load_hosted_execution_pg(&rig.pool, key).await else {
+        panic!("missing execution");
+    };
+    let ended = registry::retire(&rig.pool, &row, retire::Scope::Ended).await;
+    ended.unwrap();
+    known
+}
+
+async fn prepared_screen(rig: &Rig, log: &Log, request: &ProviderTurnRequest) -> Placement {
+    let known = retire_recording(rig, log).await;
+    let screen = rig.prepare(request).await.unwrap();
+    assert!(screen.launch.screen() && screen.selector == known);
+    screen
+}
+
+#[test]
+fn an_ended_agy_screen_opens_in_its_parents_mode_on_the_next_input_pg() {
+    let parent = CHANNEL - 1;
+    let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
+    let choose = |mode| {
+        begin_move(parent, HostKind::HerdrCore, None, Some(mode));
+        end_switch(parent, true);
+    };
+    choose(Mode::Tui);
+    settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
+        let request = rig.request("two");
+        let screen = prepared_screen(rig, &log, &request).await;
+        let known = screen.selector.clone();
+        let opened = launch_bound(&rig.pool, CHANNEL, &screen.launch, &rig.gate, rig.epoch);
+        opened.await.unwrap();
+        choose(Mode::Stream);
+        let kept = rig.prepare(&request).await.unwrap();
+        assert!(kept.reattach && kept.launch.screen());
+
+        let end = |world: &mut World| world.sessions.last_mut().unwrap().end(None);
+        end(&mut rig.world.lock().unwrap());
+        let next = rig.prepare(&request).await.unwrap();
+        assert_eq!(next.selector, known);
+        assert!(!next.launch.screen());
+    });
+}
+
+#[test]
+fn only_a_channel_that_chose_the_screen_leaves_its_old_agy_conversation_pg() {
+    after_a_settled_turn("one", async |rig: &Rig, log: Log| {
+        let folder = |placement: &Placement| {
+            let spec = placement.launch.dir().parent().unwrap().join("spec.json");
+            let spec: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(spec).unwrap()).unwrap();
+            let args = spec["args"].as_array().unwrap();
+            args.last().unwrap().as_str().unwrap().to_owned()
+        };
+        let known = rig.selector().await;
+        assert!(known.is_some());
+        rig.end(&log).await;
+        let parent = CHANNEL - 1;
+        begin_move(parent, HostKind::HerdrCore, None, Some(Mode::Tui));
+        end_switch(parent, true);
+        let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
+        note_live(CHANNEL, None);
+        let request = rig.request("two");
+        let kept = rig.prepare(&request).await.unwrap();
+        assert_eq!(kept.selector, known);
+        assert_eq!(folder(&kept), "antigravity-acp");
+
+        begin_move(CHANNEL, HostKind::HerdrCore, None, Some(Mode::Tui));
+        let fresh = rig.prepare(&request).await;
+        end_switch(CHANNEL, false);
+        let fresh = fresh.unwrap();
+        assert!(fresh.numbers() && fresh.selector.is_none());
+        assert_eq!(folder(&fresh), "antigravity-cli");
+    });
+}
+
+#[test]
+fn a_restarted_screen_keeps_published_cards_and_finishes_once_pg() {
+    let parent = CHANNEL - 1;
+    let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
+    begin_move(parent, HostKind::HerdrCore, None, Some(Mode::Tui));
+    end_switch(parent, true);
+    settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
+        let _home =
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &rig.root);
+        let request = rig.request("repeat");
+        let screen = prepared_screen(rig, &log, &request).await;
+        let logs = rig
+            .root
+            .join(".gemini/antigravity-cli/brain")
+            .join(screen.selector.as_ref().unwrap())
+            .join(".system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let path = logs.join("transcript_full.jsonl");
+        let step = |index, kind: &str, content: &str| {
+            let when = if index < 2 {
+                "2000-01-01T00:00:00Z".into()
+            } else {
+                chrono::Utc::now().to_rfc3339()
+            };
+            let mut row = serde_json::json!({"step_index":index, "created_at":when, "type":kind, "content":content, "status":"DONE"});
+            if index == 3 {
+                row["tool_calls"] =
+                    serde_json::json!([{"name":"read_file","args":{"Path":"example.txt"}}]);
+            }
+            format!("{row}\n")
+        };
+        std::fs::write(
+            &path,
+            step(0, "USER_INPUT", "repeat") + &step(1, "PLANNER_RESPONSE", "stale reply"),
+        )
+        .unwrap();
+        let log = path.clone();
+        rig.world.lock().unwrap().program(
+            |screen| screen.report("idle"),
+            move |screen| {
+                use std::io::Write;
+                screen.report("working");
+                let mut file = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+                write!(
+                    file,
+                    "{}{}",
+                    step(2, "USER_INPUT", "repeat"),
+                    step(3, "PLANNER_RESPONSE", "first card")
+                )
+                .unwrap();
+            },
+        );
+        tokio::select! {
+            result = rig.produce(&request, screen, CHANNEL + 11) => panic!("{result:?}"),
+            () = rig.posted("first card") => {}
+        }
+        rig.gate.lost();
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {}, "agents": [{"id":"test","name":"Test","channels":{"antigravity":{"id":CHANNEL.to_string(),"runtime":"tui"}}}],
+            "tui_o":{"writer":{"channels":[CHANNEL],"all_tui":false}}
+        })).unwrap();
+        let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
+        ownership::gate(rig.dialect.id()).acquired();
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+            write!(
+                file,
+                "{}{}",
+                step(4, "GENERIC", "private result"),
+                step(5, "PLANNER_RESPONSE", "remaining reply")
+            )
+            .unwrap();
+        }
+        rig.world
+            .lock()
+            .unwrap()
+            .sessions
+            .last_mut()
+            .unwrap()
+            .report("done");
+        rig.recover().await;
+        rig.recover().await;
+        let typed = rig
+            .world
+            .lock()
+            .unwrap()
+            .sessions
+            .last()
+            .unwrap()
+            .typed
+            .clone();
+        let counts = [
+            "first card",
+            "remaining reply",
+            "stale reply",
+            "private result",
+        ]
+        .map(|text| posts_of(rig, text));
+        assert_eq!(
+            (typed, counts, unfinished(&rig.root, CHANNEL).unwrap().len()),
+            (vec!["repeat".to_owned()], [1, 1, 0, 0], 0)
+        );
+    });
+}
+
+fn answer_screen(
+    rig: &Rig,
+    world: &mut World,
+    selector: &str,
+    start: impl FnMut(&mut CoreSession) + Send + 'static,
+    reply: &'static str,
+) {
+    let logs = rig
+        .root
+        .join(".gemini/antigravity-cli/brain")
+        .join(selector)
+        .join(".system_generated/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    world.program(start, move |screen| {
+        let input = serde_json::json!({"step_index":0,"type":"USER_INPUT","content":screen.typed.last().unwrap(),"status":"DONE"});
+        let answer = serde_json::json!({"step_index":1,"type":"PLANNER_RESPONSE","content":reply,"status":"DONE"});
+        std::fs::write(logs.join("transcript_full.jsonl"), format!("{input}\n{answer}\n")).unwrap();
+        screen.report("done");
+    });
+}
+
+#[test]
+fn switching_an_agy_screen_to_rex_delivers_input_and_answer_once_pg() {
+    use crate::services::discord::{
+        make_shared_data_for_tests_with_storage, outbound::o_writer_io::agy::AgyProjection,
+        runtime_store::channel_prefs::terminals,
+    };
+    use crate::services::session_host::{surface_policy::current_mode, terminal_switch::Switch};
+    let channel = CHANNEL + 2000;
+    let parent = channel - 1;
+    let _thread = force_relation_for_test(channel, Relation::Child { parent });
+    begin_move(parent, HostKind::HerdrCore, None, Some(Mode::Tui));
+    end_switch(parent, true);
+    let rex = FakeCore::start(HostKind::Rex);
+    rex.world().pid = Some(std::process::id());
+    settled_on(
+        Dialect::Agy,
+        false,
+        Some(&rex),
+        "one",
+        async |rig: &mut Rig, log: Log| {
+            let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "HOME", &rig.root,
+            );
+            let known = retire_recording(rig, &log).await;
+            let provider = rig.dialect.provider();
+            let mut shared = make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
+            let inner = Arc::get_mut(&mut shared).unwrap();
+            inner.provider = provider.clone();
+            inner.set_token_hash_for_test(&rig.owner.discord_token_hash);
+            let at = |dest| (Some(&rig.pool), &provider, dest);
+            let screen_mode = |dest, old| current_mode(&provider, dest, old) == Ok(Mode::Tui);
+            let other = channel + 1;
+            let refused = Switch::admit(at(other), "rex", None, screen_mode(other, false))
+                .await
+                .err()
+                .expect("official agy cannot switch engines");
+            assert!(refused.contains("터미널 엔진을 쓰지 않아요"), "{refused}");
+            let id = known.as_deref().unwrap();
+            let old = keeps_own_conversation(&rig.pool, id).await;
+            let switch =
+                Switch::admit(at(channel), "rex", known.clone(), screen_mode(channel, old))
+                    .await
+                    .unwrap();
+            let outcome = switch.outcome.clone();
+            switch.begin(None).await.unwrap().settle(true).await;
+            let reply = outcome.response().await.unwrap();
+            assert!(reply.contains("rex"), "{reply}");
+            let request = rig.request("on rex");
+            let screen = rig.prepare(&request).await.unwrap();
+            assert!(screen.launch.screen(), "{reply}");
+            answer_screen(
+                rig,
+                &mut rex.world(),
+                id,
+                |screen| screen.report("idle"),
+                "rex reply",
+            );
+            let projection = AgyProjection(shared);
+            let plan = rig
+                .produce_with(&request, screen, channel + 11, &projection)
+                .await
+                .unwrap();
+            assert!(rig.finish(&plan).await);
+            let saved = terminals(&rig.pool).await.unwrap();
+            assert_eq!(
+                saved.get(&channel).map(String::as_str),
+                Some(HostKind::Rex.as_str()),
+                "{reply}"
+            );
+            note_live(channel, None);
+            let typed = {
+                let world = rex.world();
+                let [session] = world.sessions.as_slice() else {
+                    panic!("{reply}")
+                };
+                let argv = session.argv.to_string();
+                assert!(
+                    argv.contains("--conversation") && argv.contains(id),
+                    "{argv}"
+                );
+                session.typed.clone()
+            };
+            assert_eq!(
+                (typed, posts_of(rig, "rex reply"), rig.selector().await),
+                (vec!["on rex".to_owned()], 1, known)
+            );
+        },
+    );
+}
+
+#[test]
+fn a_screen_waiting_for_trust_delivers_its_first_input_once_pg() {
+    use crate::services::discord::{
+        make_shared_data_for_tests_with_storage, outbound::o_writer_io::agy::AgyProjection,
+    };
+    use crate::services::session_host::{terminal_switch::Switch, thread_host::reattach_route};
+    let parent = CHANNEL - 1;
+    let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
+    begin_move(parent, HostKind::HerdrCore, None, Some(Mode::Tui));
+    end_switch(parent, true);
+    settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
+        let _home =
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &rig.root);
+        let route = reattach_route(CHANNEL).unwrap();
+        let _socket = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "HC_SOCKET",
+            &route.endpoint.socket_path,
+        );
+        let request = rig.request("waiting");
+        let screen = prepared_screen(rig, &log, &request).await;
+        answer_screen(
+            rig,
+            &mut rig.world.lock().unwrap(),
+            screen.selector.as_deref().unwrap(),
+            |screen| screen.ask("permission", "trust this folder"),
+            "trust reply",
+        );
+        let provider = rig.dialect.provider();
+        let mut shared = make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
+        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+        let projection = AgyProjection(shared);
+        begin_move(CHANNEL, HostKind::HerdrCore, None, Some(Mode::Tui));
+        let run = rig.produce_with(&request, screen, CHANNEL + 11, &projection);
+        tokio::pin!(run);
+        let (can_turn_off, plan) = tokio::select! {
+            result = &mut run => (false, result),
+            () = rig.posted("hc attach ") => {
+                let off = Switch::admit_mode((Some(&rig.pool), &provider, CHANNEL),
+                    (Mode::Stream, false), None, Box::new(|| Box::pin(async { Ok(false) }))).await;
+                let allowed = off.is_ok();
+                drop(off);
+                {
+                    let mut world = rig.world.lock().unwrap();
+                    let screen = world.sessions.last_mut().unwrap();
+                    assert!(screen.keys.is_empty() && screen.typed.is_empty());
+                    screen.report("idle");
+                }
+                (allowed, run.await)
+            }
+        };
+        end_switch(CHANNEL, false);
+        note_live(CHANNEL, None);
+        change_surface(&rig.pool, CHANNEL, |saved| saved.mode = None)
+            .await
+            .unwrap();
+        restore_direct_mode(&rig.pool, CHANNEL).await.unwrap();
+        assert!(rig.finish(&plan.unwrap()).await);
+        let posted = contents(&rig.wire);
+        let notices = posted
+            .iter()
+            .filter(|post| post.contains("test-node") && post.contains("hc attach t"))
+            .count();
+        let typed = rig
+            .world
+            .lock()
+            .unwrap()
+            .sessions
+            .last()
+            .unwrap()
+            .typed
+            .clone();
+        assert_eq!(
+            (can_turn_off, notices, typed, posts_of(rig, "trust reply")),
+            (true, 1, vec!["waiting".to_owned()], 1),
+            "{posted:?}"
+        );
+    });
+}
+
+#[test]
+fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
+    use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
+    use crate::services::discord::{
+        make_shared_data_for_tests_with_storage, outbound::o_writer_io::agy::AgyProjection,
+    };
+    use std::io::Write;
+
+    let parent = CHANNEL - 1;
+    let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
+    begin_move(parent, HostKind::HerdrCore, None, Some(Mode::Tui));
+    end_switch(parent, true);
+    for (lost_ack, landed, second) in [
+        (true, false, "bravo"),
+        (true, true, "bravo"),
+        (true, false, "alphabet"),
+        (false, false, "bravo"),
+    ] {
+        settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
+            let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "HOME", &rig.root,
+            );
+            let request = rig.request("start");
+            let screen = prepared_screen(rig, &log, &request).await;
+            rig.gate = ownership::gate(rig.dialect.id());
+            rig.epoch = rig.gate.acquired();
+            let logs = rig
+                .root
+                .join(".gemini/antigravity-cli/brain")
+                .join(screen.selector.as_ref().unwrap())
+                .join(".system_generated/logs");
+            std::fs::create_dir_all(&logs).unwrap();
+            let mut log = std::fs::File::create(logs.join("transcript_full.jsonl")).unwrap();
+            let mut step = move |index: u64, kind: &str, text: &str| {
+                let mut row = serde_json::json!({"step_index":index,"type":kind,"content":text,"status":"DONE"});
+                if index == 1 {
+                    row["tool_calls"] =
+                        serde_json::json!([{"name":"read_file","args":{"Path":"example.txt"}}]);
+                }
+                writeln!(log, "{row}").unwrap();
+            };
+            rig.world.lock().unwrap().program(
+                |screen| screen.report("idle"),
+                move |screen| match screen.typed.last().unwrap().as_str() {
+                    "start" => {
+                        step(0, "USER_INPUT", "<USER_REQUEST>start</USER_REQUEST>");
+                        step(1, "PLANNER_RESPONSE", "first card");
+                        screen.report("working");
+                    }
+                    "alpha" if landed => {
+                        step(2, "USER_INPUT", "<USER_REQUEST>alpha</USER_REQUEST>");
+                        step(3, "PLANNER_RESPONSE", "answer A");
+                    }
+                    "alpha" => {}
+                    text => {
+                        let context = if lost_ack { "context" } else { "alpha" };
+                        step(
+                            4,
+                            "USER_INPUT",
+                            &format!("{context}\n<USER_REQUEST>\n{text}\n</USER_REQUEST>"),
+                        );
+                        step(5, "PLANNER_RESPONSE", "answer B");
+                        screen.report("done");
+                    }
+                },
+            );
+            let mut shared = make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
+            Arc::get_mut(&mut shared).unwrap().provider = rig.dialect.provider();
+            let projection = AgyProjection(shared);
+            let run = rig.produce_with(&request, screen, CHANNEL + 11, &projection);
+            tokio::pin!(run);
+            tokio::select! {
+                result = &mut run => panic!("{result:?}"),
+                () = rig.posted("first card") => {}
+            }
+            let seat = active(CHANNEL).unwrap();
+            {
+                let mut world = rig.world.lock().unwrap();
+                world.lose_reply = lost_ack;
+                world.starting = usize::from(lost_ack && !landed);
+            }
+            let offer = async {
+                for (message, text) in [(CHANNEL + 12, "alpha"), (CHANNEL + 13, second)] {
+                    let result = seat
+                        .offer(
+                            &rig.pool,
+                            &rig.owner.discord_token_hash,
+                            message,
+                            text.to_owned(),
+                            |send| {
+                                send();
+                                true
+                            },
+                            |_, _, _| Ok(()),
+                        )
+                        .await;
+                    assert_eq!(result, SteeringOffer::Joined);
+                }
+            };
+            let (plan, ()) = tokio::join!(run, offer);
+            assert!(rig.finish(&plan.unwrap()).await);
+            note_live(CHANNEL, None);
+            let typed = rig
+                .world
+                .lock()
+                .unwrap()
+                .sessions
+                .last()
+                .unwrap()
+                .typed
+                .clone();
+            let expected = if lost_ack && !landed {
+                vec!["start", second]
+            } else {
+                vec!["start", "alpha", second]
+            };
+            assert_eq!(typed, expected);
+            let counts = ["answer A", "answer B", "자동으로 다시 보내지 않았습니다."]
+                .map(|text| posts_of(rig, text));
+            assert_eq!(
+                counts,
+                [
+                    usize::from(landed),
+                    usize::from(lost_ack),
+                    usize::from(!landed)
+                ],
+                "{:?}",
+                contents(&rig.wire)
+            );
+        });
+    }
 }

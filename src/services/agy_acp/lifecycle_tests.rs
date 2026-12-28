@@ -903,3 +903,231 @@ while True: signal.pause()
         }
     }
 }
+
+#[cfg(test)]
+mod screen_turns {
+    use std::num::NonZeroU64;
+
+    use uuid::Uuid;
+
+    use crate::services::agy_acp::relay::launch::{
+        PromptFailure, RecordedRequest, RelayLaunch, Screen, ScreenHost, prompt_on,
+        recorded_fixture::{Observation, TestRelay},
+    };
+    use crate::services::session_host::model::{HostMutation, HostStatusObservation};
+    use crate::services::tui_o::{ownership::OwnershipGate, store::agy_delivery::TurnKey};
+    use crate::test_support::wait::WAIT_CAP;
+
+    struct Terminal {
+        state: std::sync::Mutex<&'static str>,
+        sent: std::sync::Mutex<Vec<String>>,
+        log: std::path::PathBuf,
+    }
+
+    impl Terminal {
+        fn write(&self, steps: &[(u64, &str, &str, usize)]) {
+            use std::io::Write;
+            let mut log = std::fs::File::options();
+            let mut log = log.create(true).append(true).open(&self.log).unwrap();
+            for (step_index, kind, content, tools) in steps {
+                let step = serde_json::json!({"step_index": step_index, "type": kind,
+                    "status": "DONE", "content": content, "tool_calls": vec![(); *tools]});
+                writeln!(log, "{step}").unwrap();
+            }
+        }
+    }
+
+    impl ScreenHost for std::sync::Arc<Terminal> {
+        fn status(&self) -> HostStatusObservation {
+            let state = serde_json::json!({"state": *self.state.lock().unwrap()});
+            let seen = crate::services::session_host::model::Osc7501Record::root(&state, None);
+            HostStatusObservation::Reported(seen.unwrap())
+        }
+
+        fn submit(&self, text: &str) -> HostMutation {
+            *self.state.lock().unwrap() = "working";
+            self.sent.lock().unwrap().push(text.into());
+            if text == "queued" {
+                self.write(&[(2, "USER_INPUT", text, 0)]);
+                return HostMutation::Confirmed;
+            }
+            if text == "follow up" {
+                return HostMutation::Confirmed;
+            }
+            self.write(&[
+                (2, "USER_INPUT", "<REQUEST>\noriginal\n</REQUEST>", 0),
+                (3, "PLANNER_RESPONSE", "looking", 1),
+                (4, "PLANNER_RESPONSE", "new answer", 0),
+                (5, "USER_INPUT", "typed at the terminal", 0),
+                (6, "PLANNER_RESPONSE", "another answer", 0),
+            ]);
+            HostMutation::Confirmed
+        }
+
+        fn merge(&self) {
+            panic!("not running a tool")
+        }
+
+        fn stop(&self, _: bool) -> Result<(), String> {
+            unreachable!()
+        }
+    }
+
+    fn fixture(
+        root: &std::path::Path,
+        id: &str,
+    ) -> (RelayLaunch, Screen, std::sync::Arc<Terminal>) {
+        let mut provider = crate::services::agy_acp::Launch {
+            program: "agy".into(),
+            resolution: None,
+            args: Vec::new(),
+            cwd: root.to_owned(),
+            env: vec![("HOME".into(), root.to_str().unwrap().into())],
+            unset_env: Vec::new(),
+        };
+        provider.on_screen(Some(id), &Default::default());
+        let plan = TestRelay::plan();
+        let launch = RelayLaunch::on_screen(plan, &provider, Default::default(), true).unwrap();
+        let logs = root.join(".gemini/antigravity-cli/brain").join(id);
+        let logs = logs.join(".system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let terminal = std::sync::Arc::new(Terminal {
+            state: std::sync::Mutex::new("idle"),
+            sent: Default::default(),
+            log: logs.join("transcript_full.jsonl"),
+        });
+        terminal.write(&[
+            (0, "USER_INPUT", "original", 0),
+            (1, "PLANNER_RESPONSE", "old answer", 0),
+        ]);
+        let screen = Screen(std::sync::Arc::new(terminal.clone()));
+        (launch, screen, terminal)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_screen_turn_delivers_only_its_own_answer_and_never_types_into_a_question() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let id = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+        let (launch, screen, terminal) = fixture(root.path(), id);
+        let gate = OwnershipGate::default();
+        let authority = (&gate, gate.acquired());
+        let turn = async |id_of_turn: u64| {
+            let request = RecordedRequest {
+                key: TurnKey {
+                    destination: NonZeroU64::new(41).unwrap(),
+                    id: NonZeroU64::new(id_of_turn).unwrap(),
+                    nonce: Uuid::new_v4(),
+                },
+                prompt: "original",
+                system: None,
+                model: None,
+                effort: None,
+                fast: None,
+                resume: Some(id),
+                cancel: None,
+                budget: WAIT_CAP,
+            };
+            let mut seen = Observation::default();
+            let sent = prompt_on((&launch, Some(&screen)), request, authority, &mut seen).await;
+            (sent, seen.terminal)
+        };
+        let (sent, answer) = turn(19).await;
+        assert!(sent.is_ok(), "{sent:?}");
+        assert_eq!(answer.as_deref(), Some("looking\n\nnew answer"));
+
+        *terminal.state.lock().unwrap() = "blocked";
+        let (held, answer) = turn(20).await;
+        assert!(matches!(held, Err(PromptFailure::Refused(_))), "{held:?}");
+        assert_eq!((answer, terminal.sent.lock().unwrap().len()), (None, 1));
+    }
+
+    #[tokio::test]
+    async fn a_queued_screen_followup_reaches_the_same_turn_once_pg() {
+        use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+        use crate::services::agy_acp::{recorded_steering::active, relay::steering_tests};
+        let root = crate::config::TestRuntimeRootGuard::with_env_lock();
+        let _enabled = steering_tests::enable();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let id = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+        let (launch, screen, terminal) = fixture(root.path(), id);
+        let key = TurnKey {
+            destination: NonZeroU64::new(41).unwrap(),
+            id: NonZeroU64::new(19).unwrap(),
+            nonce: Uuid::new_v4(),
+        };
+        let plan = launch.plan();
+        let owner = &plan.owner;
+        let nonce = plan.execution_nonce.simple().to_string();
+        let execution = test_support::record(owner, &nonce, HostedState::Bound);
+        sqlx::query("INSERT INTO sessions(session_key,provider,status,identity_kind,channel_id,discord_token_hash,instance_id,hosted_execution)
+                     VALUES ('screen','antigravity','idle','discord_channel','41',$1,$2,$3)")
+            .bind(&owner.discord_token_hash).bind(&owner.owner_node).bind(test_support::wire(&execution))
+            .execute(&pool).await.unwrap();
+        let turn = key.nonce.to_string();
+        assert!(
+            execution
+                .bind_selector_pg(&pool, id, None, Some(&turn), None)
+                .await
+                .unwrap()
+        );
+        let gate = crate::services::tui_o::ownership::gate(&owner.provider);
+        let request = RecordedRequest {
+            key,
+            prompt: "queued",
+            resume: Some(id),
+            budget: WAIT_CAP,
+            cancel: None,
+            system: None,
+            model: None,
+            effort: None,
+            fast: None,
+        };
+        let first = std::sync::Arc::new(tokio::sync::Notify::new());
+        let mut seen = Observation {
+            written: Some(first.clone()),
+            ..Default::default()
+        };
+        let send = prompt_on(
+            (&launch, Some(&screen)),
+            request,
+            (&gate, gate.acquired()),
+            &mut seen,
+        );
+        let offer = async {
+            first.notified().await;
+            if let Some(seat) = active(41) {
+                seat.offer(
+                    &pool,
+                    &owner.discord_token_hash,
+                    20,
+                    "follow up".into(),
+                    |act| {
+                        act();
+                        true
+                    },
+                    |_, _, _| Ok(()),
+                )
+                .await;
+            }
+            terminal.write(&[
+                (3, "PLANNER_RESPONSE", "first answer", 0),
+                (4, "USER_INPUT", "<USER_REQUEST>follow up</USER_REQUEST>", 0),
+                (5, "PLANNER_RESPONSE", "second answer", 0),
+            ]);
+            *terminal.state.lock().unwrap() = "done";
+        };
+        let (sent, ()) =
+            crate::test_support::wait::await_within(async { tokio::join!(send, offer) }, WAIT_CAP)
+                .await;
+        let typed = terminal.sent.lock().unwrap().clone();
+        assert_eq!(
+            (sent.is_ok(), typed, seen.terminal.as_deref()),
+            (
+                true,
+                vec!["queued".to_owned(), "follow up".to_owned()],
+                Some("first answer\n\nsecond answer")
+            )
+        );
+    }
+}

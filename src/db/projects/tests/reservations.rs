@@ -299,6 +299,119 @@ async fn a_batch_holds_one_seat_until_its_last_run_ends_pg() {
     lab.close().await;
 }
 
+async fn retake(lab: &Lab, id: Uuid) -> Run {
+    sqlx::query("UPDATE stage_runs SET check_after = clock_timestamp() WHERE id = $1")
+        .bind(id)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    lab.take(id).await.unwrap().remove(0)
+}
+
+#[tokio::test]
+async fn an_agent_that_puts_its_work_off_is_not_overdue_while_it_waits_pg() {
+    let mut lab = Lab::new().await;
+    lab.pipelines["reviewed"]["stages"][1]["timeout_min"] = json!(1);
+    lab.project("code", "reviewed").await;
+    let uid = lab.add("code", "deferred", &[]).await.unwrap().uid;
+    lab.finish(uid, "make", "", made(json!({"doc":1}))).await;
+    let review = lab.start(uid, "review", "").await;
+    let wait = json!({"status":"pending","check_after_s":120});
+    assert!(lab.report(&review, wait.clone()).await.0);
+    let first = get(&lab.pool, review.id).await.unwrap();
+    assert_eq!(first.state, State::Started);
+    assert!(first.deadline_at > first.check_after);
+    assert_eq!(
+        first.deadline_at.unwrap() - review.deadline_at.unwrap(),
+        chrono::Duration::seconds(120)
+    );
+
+    assert!(lab.report(&review, wait.clone()).await.0);
+    let second = get(&lab.pool, review.id).await.unwrap();
+    assert_eq!(
+        second.deadline_at.unwrap() - first.deadline_at.unwrap(),
+        second.check_after.unwrap() - first.check_after.unwrap()
+    );
+
+    let again = retake(&lab, review.id).await;
+    assert_eq!(again.deadline_at, second.deadline_at);
+    sqlx::query("UPDATE stage_runs SET evidence = evidence || '{\"cancel\":true}' WHERE id = $1")
+        .bind(review.id)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    assert!(lab.report(&again, wait).await.0);
+    let stopping = get(&lab.pool, review.id).await.unwrap();
+    assert!(stopping.check_after.is_some());
+    assert_eq!(stopping.deadline_at, second.deadline_at);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn an_unstarted_tool_wait_moves_its_deadline_but_a_begun_tool_keeps_it_pg() {
+    let mut lab = Lab::new().await;
+    lab.pipelines["video"]["stages"][0]["timeout_min"] = json!(1);
+    lab.project("film", "video").await;
+    let uid = lab.add("film", "deferred", &[]).await.unwrap().uid;
+    let first = lab.start(uid, "story", "").await;
+    let deadline = first.deadline_at.unwrap();
+    let moved = Some(deadline + chrono::Duration::seconds(120));
+    let wait = json!({"status":"pending","started":false,"check_after_s":120});
+    let refused = submit(
+        &lab.pool,
+        &lab.workspaces,
+        first.id,
+        None,
+        &wait,
+        ME,
+        clean_review,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reason(&refused), "token_mismatch");
+    assert_eq!(
+        get(&lab.pool, first.id).await.unwrap().deadline_at,
+        Some(deadline)
+    );
+
+    assert!(lab.report(&first, wait.clone()).await.0);
+    let deferred = get(&lab.pool, first.id).await.unwrap();
+    assert_eq!(deferred.state, State::Consumed);
+    assert!(deferred.started_at.is_none());
+    assert!(deferred.check_after.unwrap() > deadline);
+    assert_eq!(deferred.deadline_at, moved);
+    assert!(!deferred.flagged());
+
+    let again = retake(&lab, first.id).await;
+    assert!(again.evidence["token"] == first.evidence["token"]);
+    assert!(again.started_at.is_none() && again.check_after.is_none());
+    assert_eq!(again.deadline_at, moved);
+
+    let pending = json!({"status":"pending","check_after_s":120});
+    assert!(lab.report(&again, pending).await.0);
+    let begun = retake(&lab, first.id).await;
+    assert_eq!(begun.state, State::Started);
+    assert!(begun.started_at.is_some());
+    assert_eq!(begun.deadline_at, moved);
+    assert!(lab.report(&begun, wait.clone()).await.0);
+    let still = get(&lab.pool, first.id).await.unwrap();
+    assert_eq!(still.deadline_at, moved);
+    assert_eq!(still.started_at, begun.started_at);
+
+    let uid = lab.add("film", "handled", &[]).await.unwrap().uid;
+    let handled = lab.start(uid, "story", "").await;
+    let mut with_handle = wait;
+    with_handle["handle"] = json!({"task":1});
+    assert!(lab.report(&handled, with_handle).await.0);
+    assert_eq!(
+        get(&lab.pool, handled.id).await.unwrap().deadline_at,
+        handled
+            .deadline_at
+            .map(|at| at + chrono::Duration::seconds(120))
+    );
+    lab.close().await;
+}
+
 #[tokio::test]
 async fn a_begun_action_is_followed_while_stopping_without_new_work_in_its_batch_pg() {
     let lab = Lab::new().await;
@@ -327,40 +440,6 @@ async fn a_begun_action_is_followed_while_stopping_without_new_work_in_its_batch
         get(&lab.pool, runs[1].id).await.unwrap().state,
         State::Reserved
     );
-    lab.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stage_has_one_owner_even_while_it_is_switched_pg() {
-    let lab = Lab::new().await;
-    lab.project("code", "batched").await;
-    let (pool, workspaces) = (&lab.pool, &lab.workspaces);
-    let grab = |uid| claim(pool, workspaces, uid, ("land", ""), ME);
-    let switch = |owner| own(pool, workspaces, "code", ("land", owner), ME, "시험");
-    for round in 0..10 {
-        let uid = lab
-            .add("code", &format!("n{round}"), &[])
-            .await
-            .unwrap()
-            .uid;
-        let refused = grab(uid).await.unwrap_err();
-        assert_eq!(reason(&refused), "stage_owned_by_server");
-        let (switched, planned, claimed) =
-            tokio::join!(switch(Owner::Coord), lab.plan(uid), grab(uid));
-        switched.unwrap();
-        drop((planned, claimed));
-        let open = lab.open(uid, "land", "").await;
-        assert!(open.iter().all(|run| run.owner == Owner::Coord));
-        let run = grab(uid).await.unwrap();
-        assert_eq!(grab(uid).await.unwrap().id, run.id);
-        assert_eq!(lab.open(uid, "land", "").await.len(), 1);
-        assert!(lab.plan(uid).await.0.reserved.is_empty());
-        switch(Owner::Server).await.unwrap();
-        assert_eq!(
-            get(pool, run.id).await.unwrap().outcome,
-            Some(Outcome::NotStarted)
-        );
-    }
     lab.close().await;
 }
 
@@ -419,27 +498,6 @@ async fn only_the_holder_of_a_run_settles_it_once_pg() {
         (shown.state, shown.evidence.get("token")),
         (State::Settled, None)
     );
-    lab.close().await;
-}
-
-#[tokio::test]
-async fn a_server_batch_leaves_out_what_the_coordinator_holds_pg() {
-    let lab = Lab::new().await;
-    lab.project("code", "batched").await;
-    lab.project("help", "batched").await;
-    let (pool, workspaces) = (&lab.pool, &lab.workspaces);
-    own(pool, workspaces, "help", ("land", Owner::Coord), ME, "시험")
-        .await
-        .unwrap();
-    let theirs = lab.add("help", "b", &[]).await.unwrap().uid;
-    let theirs = claim(pool, workspaces, theirs, ("land", ""), ME).await;
-    let theirs = theirs.unwrap().id;
-    let ours = lab.add("code", "a", &[]).await.unwrap().uid;
-    let ours = lab.plan(ours).await.1.remove(0).id;
-    let batch = lab.take(ours).await.unwrap();
-    assert_eq!(batch.iter().map(|run| run.id).collect::<Vec<_>>(), [ours]);
-    let refused = lab.take(theirs).await.unwrap_err();
-    assert_eq!(reason(&refused), "stage_owned_by_coord");
     lab.close().await;
 }
 
@@ -524,12 +582,96 @@ async fn a_run_taken_just_before_its_withdrawal_goes_on_pg() {
     lab.close().await;
 }
 
-async fn hold_for_owner_device(lab: &Lab, id: &str, needs: &[&str]) -> Uuid {
-    let item = lab.add("code", id, needs).await.unwrap();
-    let hold = serde_json::from_value(json!({
-        "reason": "blocked", "text": "소유자 기기 연결", "condition": {"kind": "owner_device"}
+async fn request_for_owner_device(lab: &Lab, id: &str) -> (Uuid, Uuid) {
+    use crate::db::decisions::requests::{
+        NewRequest, PublicationOutcome, begin_publication, create_on_tx, settle_publication,
+    };
+    let question = lab
+        .add("code", &format!("{id}-question"), &[])
+        .await
+        .unwrap();
+    let asked: runs::Asked = serde_json::from_value(json!({
+        "stage":"make","question":"기기를 연결한 뒤 진행할까요?",
+        "options":[{"key":"go","label":"진행"},{"key":"stop","label":"중단"}]
     }))
     .unwrap();
+    let options = asked.options.clone();
+    let run = runs::ask(&lab.pool, &lab.workspaces, question.uid, asked, ME)
+        .await
+        .unwrap();
+    let mut tx = lab.pool.begin().await.unwrap();
+    let request_id = create_on_tx(
+        &mut tx,
+        &NewRequest {
+            agent_id: "fixture-agent",
+            record_only: true,
+            logical_channel_id: 1,
+            target_channel_id: 2,
+            request_ref: id,
+            idempotency_key: id,
+            payload_sha256: "fixture",
+            capability_sha256: "fixture",
+            title: "기기를 연결해 주세요.",
+            options: &options,
+            stage_run_id: Some(run.id),
+            ..NewRequest::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert!(
+        begin_publication(&lab.pool, request_id, 10, 11, 12, &[])
+            .await
+            .unwrap()
+    );
+    assert!(
+        settle_publication(
+            &lab.pool,
+            request_id,
+            PublicationOutcome::Disabled {
+                thread_id: (request_id.as_u128() as u64).max(1),
+                message_id: 14
+            }
+        )
+        .await
+        .unwrap()
+    );
+    (request_id, run.id)
+}
+
+async fn select_owner_device(lab: &Lab, request_id: Uuid, run: Uuid) {
+    use crate::db::decisions::{
+        discussion::{Admission, Source, admit},
+        requests,
+    };
+    let row = requests::load(&lab.pool, request_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let source = Source::Dashboard {
+        idempotency_key: None,
+    };
+    let recorded = admit(&lab.pool, &row, (1, source), Some(&[1]), "진행")
+        .await
+        .unwrap();
+    assert!(matches!(recorded, Admission::Recorded(_)));
+    assert!(
+        runs::choose(&lab.pool, &lab.workspaces, run, "go", None, ME)
+            .await
+            .unwrap()
+            .0
+    );
+}
+
+async fn hold_for_owner_device(lab: &Lab, id: &str, needs: &[&str]) -> Uuid {
+    let item = lab.add("code", id, needs).await.unwrap();
+    let (request_id, run) = request_for_owner_device(lab, id).await;
+    let hold = serde_json::from_value(json!({
+        "reason": "blocked", "text": "소유자 기기 연결",
+        "condition": {"kind": "decision", "request_id":request_id, "option":"go", "owner_device":true}
+    })).unwrap();
     control::hold(
         &lab.pool,
         &lab.workspaces,
@@ -540,6 +682,7 @@ async fn hold_for_owner_device(lab: &Lab, id: &str, needs: &[&str]) -> Uuid {
     )
     .await
     .unwrap();
+    select_owner_device(lab, request_id, run).await;
     item.uid
 }
 
@@ -669,6 +812,73 @@ async fn owner_device_redemption_wakes_the_planner_and_releases_the_hold_once_pg
     assert_eq!(released, 1);
     let already = hold_for_owner_device(&lab, "already-connected", &[]).await;
     assert_eq!(lab.plan(already).await.1.len(), 1);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_linked_human_wait_needs_selection_time_and_device_pg() {
+    let lab = Lab::new().await;
+    lab.project("code", "checked").await;
+    let item = lab.add("code", "held", &[]).await.unwrap();
+    let (request_id, run) = request_for_owner_device(&lab, "held").await;
+    let stage = |at: &str| {
+        serde_json::from_value(json!({
+        "reason":"blocked","text":"기기 연결과 사용자 승인 대기",
+        "condition":{"kind":"decision","request_id":request_id,"option":"go","owner_device":true,"after":at}
+    })).unwrap()
+    };
+    let past = stage("2000-01-01T00:00:00Z");
+    control::hold(
+        &lab.pool,
+        &lab.workspaces,
+        ("code", "held"),
+        item.revision,
+        Some(past),
+        ME,
+    )
+    .await
+    .unwrap();
+    connect_device(
+        &lab,
+        None,
+        81,
+        &crate::db::user_sessions::hash("fixture-owner"),
+    )
+    .await;
+    let (plan, reserved) = lab.plan(item.uid).await;
+    assert!(reserved.is_empty());
+    assert!(
+        plan.waiting
+            .iter()
+            .any(|wait| wait.reason == "hold_condition" && wait.until.is_none())
+    );
+    assert!(plan.waiting.iter().all(|wait| wait.until.is_none()));
+    let revision = lab.view("code", "held").await.item.revision;
+    control::hold(
+        &lab.pool,
+        &lab.workspaces,
+        ("code", "held"),
+        revision,
+        Some(stage("2099-01-01T00:00:00Z")),
+        ME,
+    )
+    .await
+    .unwrap();
+    select_owner_device(&lab, request_id, run).await;
+    assert!(lab.plan(item.uid).await.1.is_empty());
+    let revision = lab.view("code", "held").await.item.revision;
+    control::hold(
+        &lab.pool,
+        &lab.workspaces,
+        ("code", "held"),
+        revision,
+        Some(stage("2000-01-01T00:00:00Z")),
+        ME,
+    )
+    .await
+    .unwrap();
+    assert_eq!(lab.plan(item.uid).await.1.len(), 1);
+    assert!(lab.plan(item.uid).await.1.is_empty());
     lab.close().await;
 }
 

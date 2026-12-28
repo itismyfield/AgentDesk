@@ -14,6 +14,7 @@ use crate::services::turn_orchestrator::{
 #[cfg(unix)]
 use {
     super::StreamingTurn,
+    crate::domain::ids::MessageId,
     crate::services::claude::hosted_turn::retry_probe::{self, RetryObservation},
     crate::services::claude_tui::busy_inject::Screen,
     crate::services::claude_tui::host_input::busy::BusyObservation,
@@ -32,7 +33,6 @@ use {
     crate::services::provider::CancelToken,
     crate::services::tui_o::cutover::intake_route::{self, IntakeRoute},
     crate::services::turn_host::TurnHost,
-    poise::serenity_prelude::MessageId,
     serde_json::{Value, json},
     std::cell::RefCell,
     std::path::PathBuf,
@@ -211,7 +211,7 @@ pub(in crate::services::discord) fn owner_drive(
                 runtime.as_ref(),
                 &provider,
                 channel,
-                poise::serenity_prelude::MessageId::new(front.1.message_id),
+                crate::domain::ids::MessageId::new(front.1.message_id),
             )
             .await
             {
@@ -357,8 +357,7 @@ pub(in crate::services::discord) fn owner_drive(
             let runtime = notice_runtime.clone();
             Box::pin(async move {
                 let drain = crate::services::discord::queue_io::input_owner::notice::drain;
-                let http = || runtime.as_ref()?.serenity_http_or_token_fallback();
-                let drain = drain(&pool, &mailbox, &provider, channel, Some(&http)).await;
+                let drain = drain(&pool, &mailbox, &provider, channel, runtime.as_ref()).await;
                 if let Err(error) = drain {
                     tracing::warn!(channel_id = channel, %error, "owner notices stay owed");
                 }
@@ -596,11 +595,11 @@ async fn paste_busy(
     }
     let payload = bodies.join("\n\n");
     if let Some(shared) = &runtime
-        && let Some(http) = shared.serenity_http_or_token_fallback()
+        && shared.outbound().is_ok()
     {
         for item in std::iter::once(&head).chain(claim.followers()) {
             crate::services::discord::router::intake_dispatch::watch_notice_sources(
-                (shared, &http),
+                shared,
                 &provider,
                 ChannelId::new(channel),
                 MessageId::new(item.message_id),
@@ -742,6 +741,10 @@ impl OwnerTurn {
 
     fn defer(self, refusal: Failure) {
         let _ = self.settled.send(Err(refusal));
+    }
+
+    pub(in crate::services::discord) async fn fail_locally(self) {
+        self.finish_claim(QueueOwner::fail_claimed_locally).await;
     }
 
     pub(in crate::services::discord) async fn complete_locally(self) {
@@ -1050,7 +1053,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         }
     };
     let owner_name = crate::services::discord::queue_dispatch::kickoff::queued_owner_name;
-    let name = owner_name(deps.http, intervention.author_id).await;
+    let name = owner_name(&shared, intervention.author_id).await;
     let at = (shared.provider.clone(), channel);
     let with_claim = crate::services::imsg_reply::agy_input::with_claim;
     let started = match (&kept, deps.ctx_for_chained_dispatch) {

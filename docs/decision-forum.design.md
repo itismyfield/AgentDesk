@@ -3,13 +3,13 @@
 
 <!-- doc-path-refs: proposed src/cli/args/decision.rs src/db/decisions/followups.rs src/db/decisions/messages.rs src/db/decisions/selection.rs src/server/routes/agents_turn_deliver/decision.rs src/services/discord/decisions/action_handle.rs src/services/discord/decisions/classify.rs src/services/discord/decisions/component.rs src/services/discord/decisions/lifecycle.rs src/services/discord/decisions/opinion.rs src/services/discord/decisions/scan.rs src/services/discord/decisions/thread_target.rs src/services/discord/decisions/transport.rs -->
 
-설계 기준 코드는 `1161162a18`이다. 이 문서는 #8211 설계 개정 3(독립 리뷰 P0 0·P1 0·P2 3)의 요지이며, 리뷰 P2 3건을 다음 조각의 수용 조건으로 넣었다. 상태 모델은 [decision-request 모델](statecharts/decision-request/decision-request.report.md)에 있다. 줄 번호는 설계 기준 코드의 좌표이며 이후 편집으로 밀릴 수 있다.
+설계 기준 코드는 `1161162a18`이다. 이 문서는 #8211 설계 개정 3(독립 리뷰 P0 0·P1 0·P2 3)의 요지이며, 리뷰 P2 3건을 다음 조각의 수용 조건으로 넣었다. 줄 번호는 설계 기준 코드의 좌표이며 이후 편집으로 밀릴 수 있다.
 
 사용자 원칙: 거부된 입력은 옛 경로로 보내지도 보관하지도 않는다. 정상화가 먼저이고, 실패하면 이유를 분명히 보이고 버린다. 선택지 밖 의견 입력과 요청자의 reply/close도 이 기능 범위다.
 
 ## 구현 상태
 
-여섯 조각이 모두 배선됐다. 아래 설계와 구현이 다른 곳은 다음과 같고, 코드 좌표는 [상태 모델 보고서](statecharts/decision-request/decision-request.report.md)의 "조각 3b~6" 절에 있다.
+여섯 조각이 모두 연결됐다. 다음은 아래 설계와 실제 구현의 차이다.
 
 - 선택과 의견은 별도 테이블 없이 `decision_events`의 유일한 source key로 한 번만 받는다.
 - 버튼 ID는 `decision:<uuid>`이며 게시 원장에 저장한다.
@@ -99,7 +99,8 @@
 - `POST /api/decisions`, `GET /api/decisions/{id}`는 기존 HumanInputCaller 인증을 쓴다. GET은 그 요청을 물은 cap도 요구한다: cap이 없거나 다른 requester의 것이면 403이고 요청 본문을 돌려주지 않는다(없는 id도 같은 403). CLI `get`은 사설 cache에서 그 요청의 cap을 찾아 자동으로 붙인다. body는 agent_id, target.channel_id, provider_hint, ref/idempotency_key, title/context, options 2~5개(`multiple`이면 1~25개), recommendation이다. category·forum·operator·선택 결과는 body가 정하지 못한다.
 - ask CLI는 요청 전에 256-bit requester capability를 만들어 현재 agent/logical channel 사설 cache(디렉터리 0700, 파일 0600)에 저장하고 `X-AgentDesk-Decision-Owner` 헤더로 보낸다. 서버는 hash와 scope만 저장한다. 같은 idempotency key는 같은 cap hash를 요구한다. GET·표시·오류·기본 출력·로그에는 cap을 내보내지 않는다.
 - `POST /api/decisions/{id}/reply`({text, idempotency_key}), `POST /api/decisions/{id}/close`({conclusion, idempotency_key})는 HumanInputCaller와 그 요청의 cap이 모두 필요하다. 다른 agent·다른 요청의 cap이나 cap 없음은 403이고 게시·수명 변경은 0이다.
-- CLI: `agentdesk decision ask --json-file <path|->`, `get <id>`, `reply <ref> "<답>" [--request-id]`, `close <ref> "<결론>" [--request-id]`. ref는 현재 requester scope에서만 해석하고 모호하면 `ambiguous_ref`다.
+- `POST /api/decisions/{id}/result`({body})는 원래 요청의 cap과 기존 HumanInputCaller로 선택한 요청의 결과를 한 줄 기록한다. 선택 전이거나 입력이 정산 중이면 거절한다. 전달이 실패나 불명으로 끝났거나 모두 제외를 확정해도 결과를 적을 수 있다. 선택 기록은 그대로 유지한다. 같은 결과는 재게시하지 않는다. 선택 후 24시간 동안 결과가 없으면 기록 전용을 포함해 기존 발송 장부로 요청 세션에 한 번 알린다. 처음 점검할 때 이미 24시간이 지난 선택은 자동 안내에서 제외한다. 전역 정지 중에는 새 안내를 대기열에 넣지 않는다. 프로젝트 물음은 담당 검토 실행의 스레드를 찾는다. 자동 보관된 공개 스레드는 다시 연다. 세션이 끝났거나 스레드가 잠겼거나 부모가 스레드 상속을 껐으면 원래 부모 채널에, 요청자 연결이 사라졌으면 확인 가능한 결정 담당 채널에 멘션 없이 알린다. 기록 전용의 선택과 의견 자체는 세션에 보내지 않는다.
+- CLI: `agentdesk decision ask --json-file <path|->`, `get <id>`, `reply <ref> "<답>" [--request-id]`, `close <ref> "<결론>" [--request-id]`, `result <ref|id> "<결과>" [<ref|id> "<결과>" ...]`. 여러 결과는 각각의 cap으로 차례로 보내며 첫 실패에서 멈춘다. ref는 현재 requester scope에서만 해석하고 모호하면 `ambiguous_ref`다.
 - ask 응답: 201=해당 interface 활성까지 확인, 202=저장·게시·비활성 준비 중, 4xx=검증·권한, 502/503=확정 외부 실패·미준비. 같은 key/hash/cap은 같은 request, 다른 payload/cap은 409다. 초기 게시 확정 실패는 자동 재POST하지 않는다.
 - reply는 Open/Selecting/Closed 모두 허용하고 논리 상태를 바꾸지 않는다. close는 Open/Selecting을 Closed로 만든다. 같은 close key/body는 같은 결과, 다른 결론의 같은 key는 409, 이미 결론이 있으면 `already_concluded`다. 공개 choose/retry/force/reopen API는 없다.
 - 글은 제목·배경·결정 이유·선택별 결과/비용/위험·Gemini 추천 %·agent/ref·상태로 그 글만 읽어도 이해되게 쓴다. 제목·맥락·선택지·agent/ref 합이 1,400 UTF-16 unit을 넘으면 422로 돌린다(Components V2 글 한도 4,000 안). 맥락, 선택지별 Section(제목 줄·설명·accessory 버튼), 작은 글씨 상태 줄을 Separator로 나눈다. Helper는 % 없이 요청하고 서버의 decision_gate가 추천 %를 계산한다. 일시 오류는 재시도하며 게시 시점 미확보면 "추천 확인 불가"로 먼저 게시한 뒤 같은 글에 후속 판정을 반영한다.
@@ -338,7 +339,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 
 ## 상태 모델
 
-[decision-request 모델 보고서](statecharts/decision-request/decision-request.report.md)가 DecisionRequest(입력 workflow), DecisionForum(포럼 생성), DecisionDiscussion(의견·cursor·reply/close)를 설명한다. 기대값은 [decision-request의 모델별 TSV](statecharts/expected/decision-request/)에 있는 56개 행(정상 9, 의도한 반례 47)이다. ForumRace는 잠금 없는 생성, ForumUnknown은 결과 불명 뒤 재POST가 NoDuplicateForum을 깨는 대조다. 상징 모델 PASS는 코드 자체의 증명이 아니며 조각별 RED→GREEN 시험이 실제 경계를 확인한다.
+설계 당시 입력 처리, 포럼 생성, 의견·cursor·reply/close를 나눠 검증했다. 잠금 없는 생성과 결과 불명 후 재요청은 모두 중복 포럼을 만들 수 있었다. 실제 경계는 조각별 회귀 시험에서 확인한다.
 
 ## 미확인
 

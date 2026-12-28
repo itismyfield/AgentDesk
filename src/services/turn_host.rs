@@ -521,8 +521,9 @@ fn configured_plan(
         return Err(HostedRefusal::EndpointNotLocal { node });
     }
     if execution {
+        let now = mode(provider, channel_id);
         let provider = provider.as_str().to_owned();
-        match mode(channel_id) {
+        match now {
             Ok(Mode::Tui) => {}
             Ok(Mode::Stream) => return Err(HostedRefusal::ProviderUnsupported { provider }),
             Err(_) => return Err(HostedRefusal::OWriterNotReady),
@@ -634,16 +635,14 @@ pub fn claude_missing_eligible(
     channel: u64,
     session_key: Option<&str>,
     row: Option<&HostedObservation>,
-    endpoint: &ChannelEndpoint,
+    _: &ChannelEndpoint,
 ) -> bool {
     use crate::services::claude::hosted_turn::handoff;
     let Some(HostedRecord::Known(record)) = row.map(|observed| &observed.record) else {
         return false;
     };
     let admits: fn(u64, &str, &str) -> bool = match &record.location {
-        Some(at) if at.matches_node_and_name(&endpoint.execution_node, &endpoint.session_name) => {
-            handoff::missing_writer_admits
-        }
+        Some(_) => handoff::missing_writer_admits,
         None if record.expected.is_none() => handoff::missing_writer_admits_unplaced,
         _ => return false,
     };
@@ -822,12 +821,6 @@ pub async fn recheck_cold_dispatch(
                 match &current.record {
                     HostedRecord::Known(record) => {
                         expected_owner(provider, channel, key).as_ref() == Some(&record.owner)
-                            && record.location.as_ref().is_none_or(|at| {
-                                at.matches_node_and_name(
-                                    &plan.endpoint.execution_node,
-                                    &plan.endpoint.session_name,
-                                )
-                            })
                     }
                     HostedRecord::Legacy => true,
                     _ => false,

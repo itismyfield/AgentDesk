@@ -7,8 +7,16 @@ use anyhow::{Result, ensure};
 use super::{Config, channel_effective_tui_request, tui_binding_ids};
 use crate::domain::host_observation::HostKind;
 
-const DEFAULT_KEY: &str =
-    "session_hosts.herdr_core.default_endpoint or session_hosts.rex.default_endpoint";
+macro_rules! define_default_key {
+    (($kind:ident, $first:ident, $($first_rest:tt)*) $(, ($next:ident, $storage:ident, $($rest:tt)*))* $(,)?) => {
+        const DEFAULT_KEY: &str = concat!(
+            "session_hosts.", stringify!($first), ".default_endpoint"
+            $(, " or session_hosts.", stringify!($storage), ".default_endpoint")*
+        );
+    };
+}
+
+adk_base::session_host_engines!(define_default_key);
 const TMUX_KEY: &str = "session_hosts.tmux_channels";
 
 pub(crate) mod boot;

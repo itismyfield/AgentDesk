@@ -22,7 +22,7 @@
 - P2-2 → 「headless」와 D: primary mailbox 양방향 대기, `primary_busy`, routine-owned thread/DM만 actor retire, 반대 방향 입력 RED를 추가했다.
 - P2-3 → 「상태 차트」: owner Submit를 만료/복구와 독립시켜 first-key 경합 및 cancel_after_key mutant를 검사한다.
 - P2-4 → 「진입점 전수표」의 모델 열, 「상태 차트」: TerminalLeavesNothingQueued·unconditional LateDispatch·3개 비공허 mutant와 Consumed 분류를 추가했다.
-- P2-5 → 「사건×방식 알림」: script/interrupted dashboard-only·classification TTL을 고정했고, headless 정책은 아래 r2b 사용자 결정3으로 대체했다.
+- P2-5 → 「사건×방식 알림」: script/interrupted dashboard-only를 고정했고, headless 정책은 아래 r2b 사용자 결정3으로 대체했다.
 - P2-6 → 「레거시 계약 행렬」·「thread」: 시작 전 일시 오류 60/600초 같은 thread deferral, primary fallback0, current_attempt_started_at 기준을 명시했다.
 - P2-7 → 「C1/C2와 본문 비교」: 현재6 실물 비교, legacy는 terminal NO_REPLY만 억제·그 외 full 유지, 7개 이전은 B+C1만으로 분리했다.
 - P2-8 → 「channel」: Codex 기존 Busy routes와 하나의 busy_participation 훅, unsupported Held→idle/deadline 처분을 고정했다.
@@ -59,9 +59,9 @@
 
 | 방식 | 실행·세션 | Discord에서 보임 | Discord에서 안 보임 | run 이력·대시보드 |
 |---|---|---|---|---|
-| headless | 매 실행 새 process 세션·synthetic session key. primary mailbox는 공유하므로 양방향 입력이 대기할 수 있음 | 실패1..N은 primary 알림만, N+1은 명령봇 기존 intake의 대응 턴1회. paused/stale/classification은 알림만. 업무 iMessage는 별개 | 본문·배너·진단·NO_REPLY·routine thread 생성0 | 실행/대기/primary_busy·원인·실패 카드(사전 판정은 후속) |
+| headless | 매 실행 새 process 세션·synthetic session key. primary mailbox는 공유하므로 양방향 입력이 대기할 수 있음 | 실패1..N은 primary 알림만, N+1은 명령봇 기존 intake의 대응 턴1회. paused/stale은 알림만. 업무 iMessage는 별개 | 본문·배너·진단·NO_REPLY·routine thread 생성0 | 실행/대기/primary_busy·원인·실패 카드(사전 판정은 후속) |
 | thread | 루틴당 지정 스레드 하나. 매 실행 새 provider 세션 | explicit C2=최종 결과, legacy C1=terminal NO_REPLY만0·그 외 full 유지; 조치 알림 | 공통 run/script/count/checkpoint/action/prompt/preview/banner0. 중간 진행 전체 억제는 explicit C2만 | 진단·원문·답 링크/배달 상태 |
-| channel | 에이전트 본 채널의 현재 세션. 없으면 기존 cold start; Busy면 같은 owner로 프롬프트 주입 | 주입 뒤 사람 Discord 입력과 같은 답·표시·순서; 주입 전 실패 임계/paused/stale만 non-turn P | 루틴 전용 진행/출처/공유 라벨·O 편집·별도 thread·원문 재게시·추가 루틴 전용 새 세션 진단0 | 같은 original/attempt의 수용·합류/다음 턴 이관·공유 답 참조·오류 |
+| channel | 에이전트 본 채널의 현재 세션. 본 채널 아래 스레드에서 등록한 루틴은 그 스레드의 세션. 없으면 기존 cold start; Busy면 같은 owner로 프롬프트 주입 | 주입 뒤 사람 Discord 입력과 같은 답·표시·순서; 주입 전 실패 임계/paused/stale만 non-turn P | 루틴 전용 진행/출처/공유 라벨·O 편집·별도 thread·원문 재게시·추가 루틴 전용 새 세션 진단0 | 같은 original/attempt의 수용·합류/다음 턴 이관·공유 답 참조·오류 |
 | script | QuickJS의 종결 action 또는 직접 command 실행. AgentDesk provider 턴 0 | 없음 | agent/session/thread/성공 로그·stdout/stderr 원문 | 결과·stdout/stderr·종료 코드/신호·timeout·실패/paused 알림 카드 |
 
 후속 PJ가 도입되면 prejudge_no_work skip도 provider 턴0이며 현재 #8117 실행 경로에는 gate 호출이 없다. ‘실행 한 번에 에이전트 턴 정확히 1’은 **agent action이 실제 수용되어 성공한 run의 원문 1회 실행**, 모든 run의 중복 실행 0으로 검증한다. JS complete/skip/pause, script 모드, 시작 전 실패·취소는 턴 0이며 성공한 agent 실행으로 세지 않는다. channel Busy는 한 프롬프트가 이미 진행 중인 native 턴에 합류할 수 있어 새 native 턴 수를 무조건 1로 강제할 수 없다. run에 `execution_count=0|1|unknown`, `completion_evidence`를 구별해 기록하고, unknown을 0/PASS로 표시하지 않는다. N+1의 명령봇 대응은 실패한 원 run의 retry가 아니라 별도 기존 채널 입력이며 원 run의 execution_count를 늘리지 않는다. `Consumed` 명령 처리는 `outcome_kind=command_consumed`, agent count0인 별도 종결로 투영하며 agent 실행 1 성공과 구분한다.
@@ -222,7 +222,7 @@ per-run 세션 행 계약(PR3b-2): per-run 행은 provider session ID를 기록�
 
 실패 경로 계약(PR3b-2, 새 claim부터): run_spec에 `retry_after_start=false`·`primary_fallback=false`를 pin한다. 제출된 턴이 실패하면(provider 오류·조기 실패·timeout) 방식과 무관하게 새 턴·fallback agent 없이 failed로 닫고, 제출 전 실패(NotSent)는 기존 retry 예산을 그대로 쓴다. routine thread 준비가 일시 실패(5xx·429·408·응답 없는 조회·bot 미준비)하면 같은 thread로 60초/600초 보류하고 창이 닫히면 `thread_unavailable`로 실패한다. 영구 실패는 곧바로 실패한다. 어느 경우에도 primary에서 대신 실행하지 않는다. headless의 보류 소진은 `primary_busy`다. 창 소진·영구 거절·응답 없이 끊긴 thread 생성, 그리고 headless의 `primary_busy` 소진은 retry 예산·fallback agent를 거치지 않고 곧바로 failed다(result `thread_failure`는 `unreachable`·`refused`·`create_unconfirmed`). thread 준비 실패로 끝난 run(`thread_failure`가 있는 run)의 실패 알림은 저장된 thread를 믿지도 새 thread를 만들지도 않고 agent의 primary channel로 간다. 이는 알림의 전달 대상일 뿐 실행의 primary fallback이 아니다. headless로 claim된 run은 저장 thread가 남아 있어도 recovery 진단을 게시하지 않는다. pin이 없는 진행 중 run은 옛 정책으로 끝난다.
 
-백엔드 미지원은 명시 실패이며 tmux/채널로 조용히 fallback하지 않는다. 새 headless는 Claude/Codex process 지원 범위부터 제공한다. 기존 thread는 현 지원 provider를 유지한다. 외부 업무 전송은 routine의 명시 도구 호출 범위이며 이 게시 억제가 업무 iMessage 발송까지 막지 않는다. 실패1..N은 primary에 알림만 보내고 정확히N+1에서 기존 명령봇을 통해 별도 대응 턴을 요청한다. paused·stale-paused·classification 알림 자체는 턴을 만들지 않는다. 아래 사건표와 전송 계약을 따른다. 어느 경우에도 routine thread 생성 경로는 호출하지 않는다.
+백엔드 미지원은 명시 실패이며 tmux/채널로 조용히 fallback하지 않는다. 새 headless는 Claude/Codex process 지원 범위부터 제공한다. 기존 thread는 현 지원 provider를 유지한다. 외부 업무 전송은 routine의 명시 도구 호출 범위이며 이 게시 억제가 업무 iMessage 발송까지 막지 않는다. 실패1..N은 primary에 알림만 보내고 정확히N+1에서 기존 명령봇을 통해 별도 대응 턴을 요청한다. paused·stale-paused 알림 자체는 턴을 만들지 않는다. 아래 사건표와 전송 계약을 따른다. 어느 경우에도 routine thread 생성 경로는 호출하지 않는다.
 
 
 **mailbox 공유는 세션 격리와 별개 계약이다.** `router/turn_start.rs:142-178`과 `headless_turn/process_mailbox.rs:35-62`는 channel 단위 mailbox를 쓴다. 헤드리스가 돌면 본 채널 사람 입력은 기존 Busy/queue 정책으로 그 작업 뒤에서 대기한다(`health/turn_deliver.rs:199-284`). 반대로 사람이 먼저 600초 넘게 일하면 루틴은 provider spawn0인 채 deferral을 소진하고 `primary_busy`로 끝난다. UI mode 설명에 이 두 방향을 적는다. run 전용 mailbox key는 후속 검토이며 가짜 Discord channel id로 우회하지 않는다.
@@ -237,7 +237,7 @@ per-run 세션 행 계약(PR3b-2): per-run 행은 provider session ID를 기록�
 
 게시 정책은 **기존 7개 이행 C1과 명시 thread FinalOnly C2를 구별**한다. C1은 qualifying Claude process의 wire만 terminal까지 보류하며 raw full_response/transcript는 계속 쌓는다. exact terminal=NO_REPLY이면 앞 진행까지 본문0·배너0, 그 외는 기존 full body를 기존 owner에 한 번 넘긴다. 이미 게시한 old inflight는 serde-default Legacy로 drain하고 새 start에만 policy를 pin한다. 7개 소음 제거는 중간 진행을 모두 지우는 계약으로 넓히지 않는다. 명시 thread의 FinalOnly는 final record만 남기는 별도 opt-in 의미이고, 스트리밍/TUI/Codex 분류는 C2다. 두 정책 모두 run/script/count/checkpoint/action/prompt/preview 재게시·새 세션 진단은0이다.
 
-`full_response`/`assistant_message_preview`는 final record가 아니다. C1은 같은 exact turn의 `SessionTranscriptEventKind::Result`/Claude terminal result를 사용한다(`turn_bridge/stream_loop/content_arms.rs:381-396`, `claude/stream_result.rs:5-21`). terminal이 없거나 여러 개여서 attribution이 불명확하면 raw preview의 꼬리 NO_REPLY로 지우지 않고 기존 full을 보존·classification 사건을 기록한다. C2는 Codex `final_answer`/TUI O의 structured native record와 기존 lease/frontier를 사용한다. `codex_tui/rollout_tail/parser.rs`의 `response_message_items`는 commentary도 phase 없는 `StreamMessage::Text`(`agent_protocol.rs:178-187`)로 내보낸다. C2는 이 메시지를 final 판정에 쓰지 않는다. source record를 원래 수집 경계에서 presentation projection으로 보존하고 새 reader/본문 emitter는 만들지 않는다.
+`full_response`/`assistant_message_preview`는 final record가 아니다. C1은 같은 exact turn의 `SessionTranscriptEventKind::Result`/Claude terminal result를 사용한다(`turn_bridge/stream_loop/content_arms.rs:381-396`, `claude/stream_result.rs:5-21`). terminal이 없거나 여러 개여서 attribution이 불명확하면 raw preview의 꼬리 NO_REPLY로 지우지 않고 기존 full을 보존한다. C2는 Codex `final_answer`/TUI O의 structured native record와 기존 lease/frontier를 사용한다. `codex_tui/rollout_tail/parser.rs`의 `response_message_items`는 commentary도 phase 없는 `StreamMessage::Text`(`agent_protocol.rs:178-187`)로 내보낸다. C2는 이 메시지를 final 판정에 쓰지 않는다. source record를 원래 수집 경계에서 presentation projection으로 보존하고 새 reader/본문 emitter는 만들지 않는다.
 
 정확한 final control token `NO_REPLY`(trim·기존 대소문자 호환)는 successful-no-visible-result로 정산하며 앞 진행문을 대신 게시하지 않는다. 일반 결과 안의 인용된 문자열은 지우지 않는다. raw transcript/full_response와 원래 delivery identity/range는 보존하고 화면 문자열 길이로 frontier를 다시 계산하지 않는다. C1은 legacy `[보고 메시지, 도구, "완료"]` fixture의 보고 메시지를 보존하고 명시 FinalOnly는 final="완료"만 남긴다. terminal=NO_REPLY이면 둘 다 본문0이다. 진단은 run API에 남으며 body0을 미배달로 잘못 복구 재게시하지 않는다.
 
@@ -386,12 +386,11 @@ run drawer는 ‘결과’와 ‘진단’ 탭으로 구분한다. 결과에는 
 | stale-paused | P 기존 TTL1, 턴0 | T 기존 TTL1 | P 기존 TTL1, thread 생성0 | — |
 | interrupted(boot/lease/재시작) | —, streak 중립 | — | — | — |
 | completion_unconfirmed | terminal failed면 같은 실패 행에 합산, 별도 trigger0 | T 실패 요약1 | — | — |
-| result_classification_unavailable | P routine당24h1, 이 사건 자체는 턴0 | T routine당24h1 | — | — |
 | auto-resume | — | — | — | — |
 
 channel 주입 전 실패 임계는 기존 global threshold(기본3/0disable)다. leading terminal 실패 중 입력 수용0이 확정된 run만 연속으로 세며 post-injection/unknown은 추가 P 근거가 아니다. JS 오류3회면 P1·thread 생성0, 주입 뒤 결과는 routine 알림으로 재게시하지 않는다.
 
-thread의 기존 연속실패 임계는 전역 threshold 기본3/0disable이며 정확히임계 도달1이라는 이전 의미를 유지한다. 새 headless N과 다르다. classification은 C1에서 full 보존+degraded, explicit FinalOnly에서 확정불가 failed다. 반복 classification notice는 기존 outbox routine당24h TTL1로 합치되 **실제 failed 카운트와 N+1 escalation을 억제하지 않는다.** 같은 failed run의 일반 notice/paused/classification은 안전 요약1건으로 합칠 수 있지만 N+1 command는 별도 목적 키로 반드시 기록한다. 새 dedup store를 만들지 않는다.
+thread의 기존 연속실패 임계는 전역 threshold 기본3/0disable이며 정확히임계 도달1이라는 이전 의미를 유지한다. 새 headless N과 다르다. classification은 C1에서 full 보존+degraded, explicit FinalOnly에서 확정불가 failed다. 같은 failed run의 일반 notice/paused는 안전 요약1건으로 합칠 수 있지만 N+1 command는 별도 목적 키로 반드시 기록한다. 새 dedup store를 만들지 않는다.
 
 ### 헤드리스 실패 알림과 N+1 대응
 
@@ -405,7 +404,7 @@ N=3 예: 실패1·2·3은 non-turn P만, 실패4는 Announce 명령 메시지1�
 
 streak 첫 failed run id로 기존 message_outbox 사건 키 `routine:{id}:failure_incident:{first_failed_run_id}`를 고정하고 기존 persistent dedupe transaction으로 terminal 저장/incident 예약을 결합한다. incident row에는 만료 없는 기존 보존 계약을 사용한다. **현행 generic outbox는 post-accept Unknown에서 재시도할 수 있어 그대로 exactly1이라고 주장하지 않는다.** H는 같은 outbox row의 기존 전송 경계에 stable Discord nonce·durable posting/ACK/unknown 상태를 최소 확장한다. 기존 source/bot/target 검증 뒤 post 전에 posting을 commit하고 ACK는 같은 row에 기록한다. 작은 incident 본문에 한해 기존 manual v3의 `with_create_nonce` 경계(`outbound/manual_delivery.rs`)를 typed purpose로 확장한다. headless_nonce의 기존 source=headless_turn 제한(`outbound/manual_delivery/headless_nonce.rs:71-97`)을 임의 source 전체로 넓히지 않는다. HTTP200/in-flight/skipped만으로는 ACK가 아니며 nonempty 실제 Discord message ID와 nonce/claim CAS가 필요하다. positive NotSent만 같은 사건 재시도, MayHaveSent/ACK 저장 실패·post 뒤 재시작은 `completion_unconfirmed`로 종결해 대시보드에 남기고 자동 재게시0이다. transport row는 기존 held+NULL expiry로 계속 dedupe fence를 보존하고, 진단 projection만 completion_unconfirmed terminal로 닫는다. failed로 내려 partial unique key를 풀거나 GC로 지우지 않는다(`message_outbox.rs:293,766-788`). nonce가 보존된 같은 기존 전송기의 권위 있는 확인만 보충 가능하며 새 receipt store/입력 owner/별도 sender를 만들지 않는다. 기존 routing_notice의 다른 owner pointer는 가져다 쓰지 않는다. ACK는 Discord 게시 증거이지 native 대응 턴 완료 증거가 아니다. P2-H: incident held row는 staging activation(`message_outbox.rs:713-722`)·activate_or_confirm·circuit/recovery에서 purpose guard로 제외한다. require-mention/거절 fixture는 ACK1·owner효과0을 ‘게시됨 · 대응 턴 미확인’으로 보이며 ACK만으로 ‘턴 연결됨’을 만들지 않는다. 원 run은 이미 failed이며 대응 턴 성공까지 run liveness를 연장하지 않는다. 불확실 전송에서 대응 턴이 생긴다고 보장하지 않는다.
 
-RED(P2-C/D/H): N3에서 failure1/2/3 non-turn P만·4 Announce1·5추가turn0, N1 경계, outcome 재로그/동시 poll/재시작 중복0, success/reset·interrupted중립·N변경streak고정, paused/stale/classification 자체command0. 실제 Announce 메시지가 기존 intake를 통과해 owner/native1로 가는 fixture와 Announce+OperationalAlert 차단 positive control이 필요하다. Unknown은 completion_unconfirmed/재게시0, outbox 전송오류와 원 run 실패를 각각 남긴다. mutant는 off-by-one·non-turn P도trigger·OperationalAlert provenance·--start-turn우회·post후blind retry·같은streak반복·성공reset누락이다. 모델은 이 사건 전이를 검사하며 실제 Discord 배달은 구현 시험/자연 슬롯 후속 증거가 필요하다.
+RED(P2-C/D/H): N3에서 failure1/2/3 non-turn P만·4 Announce1·5추가turn0, N1 경계, outcome 재로그/동시 poll/재시작 중복0, success/reset·interrupted중립·N변경streak고정, paused/stale 자체command0. 실제 Announce 메시지가 기존 intake를 통과해 owner/native1로 가는 fixture와 Announce+OperationalAlert 차단 positive control이 필요하다. Unknown은 completion_unconfirmed/재게시0, outbox 전송오류와 원 run 실패를 각각 남긴다. mutant는 off-by-one·non-turn P도trigger·OperationalAlert provenance·--start-turn우회·post후blind retry·같은streak반복·성공reset누락이다. 모델은 이 사건 전이를 검사하며 실제 Discord 배달은 구현 시험/자연 슬롯 후속 증거가 필요하다.
 
 ## 스택 PR·조각·크기·RED 계약
 
@@ -483,11 +482,9 @@ H의 새 독립 책임은 `src/services/routines/discord_log/failure_escalation.
 
 ## 상태 차트와 검증 범위
 
-r1의 실제 RoutineRun 모델군은 outbound-port 아래였다. r2 브리프 경로에 맞춰 **`docs/statecharts/routine-run/`으로 RoutineRun군만 이동**하고 기존 OutboundCallerFlow/OutboundPort transport 모델을 유지했다. README/expected.tsv는 새 경로와 cfg별 기대 위반만 연결하며 기존 unrelated 기대는 약화하지 않는다.
-
 r2는 owner Submit에서 expired/recovering 가드를 없애 루틴 timer/recovery와 독립시킨다. RearmKnownUnsent는 루틴의 결정이므로 기존 guard를 유지한다. TerminalLeavesNothingQueued를 추가하고 LateDispatch는 Policy와 무관하게 검사한다. channel_teardown/script_agent/consumed_as_agent/cancel_after_key의 RED로 종전 공허한 규칙을 감시한다. 후속 PJ의 추상조건 cfg는 기존 기본off와 enabled no→prejudge_no_work skip0·rc2/3fallback 결과를 보존한다. 키 없음 ≡ PrejudgeEnabled=FALSE이며 현 스택의 판정 구현/키 경로 증거가 아니다. Headless/Thread/Channel의 **agent 세 cfg는 같은 상태 공간**이며 Discord 표면 차이는 모델 밖이다. source/actor 정확성은 기존 권위를 외부 전제로 두고 추가 ledger를 만들지 않는다.
 
-r1(off agent49/127·script15/33) 뒤 수정한 같은 r2 source에서 18cfg를 새로 실행했다. off agent3는 각58states/158steps, enabled prejudge agent3는 각196/524, script off/강제enabled 제외는 각25/53이다. 총 **8 GREEN·10 기대 RED**, 공식 checker도 같은 바이트18cfg/실제TLC50회/53.6초/expected집합18/18일치·exit0이다. BeforeHeld는 미종결 RED를 유지하며 noDeadline/noRecovery는 TerminalLeavesNothingQueued와 NoLateDispatch 모두 RED, ResendUnknown은 중복·성공1·late 모두 RED다. 신규 cancel_after_key는 6step NoLateDispatch RED, channel_teardown은 SharedSessionPreserved, script_agent는 ScriptHasNoAgentTurn, consumed_as_agent는 SuccessfulAgentExactlyOne을 각각 깬다. r2 모델 SHA256 `1afd1bc11f42c7909d7490e1b719096c53f8eaf526309f0b1d5df26d8800b5b3`이며 원시 `sc-out-r2/<cfg>/`·`official-checker.stdout.log`·`results.json`에 실제 결과를 남겼다. 전체18cfg 표와 수정 전/후는 모델 보고서를 따른다.
+r1(off agent49/127·script15/33) 뒤 수정한 같은 r2 source에서 18cfg를 새로 실행했다. off agent3는 각58states/158steps, enabled prejudge agent3는 각196/524, script off/강제enabled 제외는 각25/53이다. 총 **8 GREEN·10 기대 RED**, 공식 checker도 같은 바이트18cfg/실제TLC50회/53.6초/expected집합18/18일치·exit0이다. BeforeHeld는 미종결 RED를 유지하며 noDeadline/noRecovery는 TerminalLeavesNothingQueued와 NoLateDispatch 모두 RED, ResendUnknown은 중복·성공1·late 모두 RED다. 신규 cancel_after_key는 6step NoLateDispatch RED, channel_teardown은 SharedSessionPreserved, script_agent는 ScriptHasNoAgentTurn, consumed_as_agent는 SuccessfulAgentExactlyOne을 각각 깬다. r2 모델 SHA256 `1afd1bc11f42c7909d7490e1b719096c53f8eaf526309f0b1d5df26d8800b5b3`이며 원시 `sc-out-r2/<cfg>/`·`official-checker.stdout.log`·`results.json`에 실제 결과를 남겼다.
 
 모든 변수/정규화된 failure kind는 위 진입점 표의 값/분기에서 유래한다. 표의 모델 action 열에 미모델링 사유를 적었고, command 비0 종료는 provider 없는 FailBeforeSubmit 대표 실패로만 검사하여 실제 OS process group을 모델링했다고 주장하지 않는다. 세션/본문/알림/OS 검증은 각 PR RED에서 필요하다. 수정 전 r1 결과와 r2 결과·뮤턴트 원시 로그·재현 명령·공정성/생략 범위는 #8595 전환 전 Git 이력의 모델 보고서에 있다.
 
@@ -524,7 +521,7 @@ PR1은 P2-C/H의 새 mode/incident 기능을 선행 구현하지 않는다. 현�
 
 1. 채널 표시: A/B 모두 채택하지 않고 프롬프트 주입 뒤 사람이 Discord에 입력한 것과 동일 처리. 루틴 전용 진행/출처/공유 라벨·O 편집·별도 thread0, 귀속은 run API/대시보드만. P2-E 보완으로 주입 전 실패 임계·paused·stale의 non-turn primary 알림(thread 생성0)을 기본값으로 진행하며 코디네이터 브리핑에서 사용자 확인을 요청한다(진행 차단 아님).
 2. 단순 스크립트: A 확정. 같은 루틴 폼/API에서 executable·argv·cwd 직접 등록.
-3. 조용한 headless: N(설정 가능, 기본3)회까지 primary 알림만, N+1에 기존 명령봇 Announce→intake 대응 턴1회. paused/stale/classification 자체는 알림만이며 성공 시 카운터0.
+3. 조용한 headless: N(설정 가능, 기본3)회까지 primary 알림만, N+1에 기존 명령봇 Announce→intake 대응 턴1회. paused/stale 자체는 알림만이며 성공 시 카운터0.
 
 사전 판정 도입은 승인됐으나 현재7을 켜라는 승인은 아니다. 키 없음은 호출0·warn0·기동1줄 Off이며 PJ는 #8127 뒤 후속이다. 마지막 리뷰를 r2c에 반영했으며 더 이상 설계 리뷰는 없다. 남은 P2는 아래 구현 RED로 이관한다.
 

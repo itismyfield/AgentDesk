@@ -100,6 +100,7 @@ pub struct RecordedPrompt {
     pub output: TurnOutput,
     pub text: String,
     pub steered: BTreeSet<u64>,
+    pub screen_pending: Option<Vec<u64>>,
     pub unproven: BTreeMap<u64, String>,
     pub declined: BTreeMap<u64, String>,
     pub accepted_ms: Option<i64>,
@@ -111,7 +112,7 @@ pub struct RecordedPrompt {
 }
 
 impl RecordedPrompt {
-    pub(super) fn begun(
+    pub(in crate::services::agy_acp::relay) fn begun(
         (key, execution_nonce): (TurnKey, Uuid),
         (conversation, session): (Uuid, String),
         (start, rpc_id): (u64, u64),
@@ -132,6 +133,7 @@ impl RecordedPrompt {
             output: TurnOutput::default(),
             text: String::new(),
             steered: BTreeSet::new(),
+            screen_pending: None,
             unproven: BTreeMap::new(),
             declined: BTreeMap::new(),
             accepted_ms: None,

@@ -28,6 +28,54 @@ fn cards(work: &[Derived]) -> Vec<&PieceWork> {
 }
 
 #[test]
+fn unread_code_mode_calls_show_first_line_description_or_literal_executable() {
+    let call = "text(await tools.exec_command({cmd:`cd ${dir} && rg ${needle} src`}));";
+    for (description, expected) in [
+        ("", "rg"),
+        ("// 결과 확인\n", "결과 확인"),
+        ("// TOKEN=FixtureValue\n", "rg"),
+    ] {
+        let mut derive = deriver();
+        derive.derive(&record(json!({"type":"response_item","payload":{
+            "type":"custom_tool_call","id":"native-exec","call_id":"exec","name":"exec",
+            "input":format!("{description}{call}")
+        }})));
+        let work = derive.derive(&end());
+        let posted = cards(&work);
+        assert_eq!(posted.len(), 1);
+        let text = &posted[0].payload;
+        assert!(text.contains(expected), "{text}");
+        assert!(
+            !text.contains("FixtureValue") && !text.contains("needle"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn accuracy_codex_rollout_code_mode_and_spawn_launch_card() {
+    let mut derive = deriver();
+    let mut work = Vec::new();
+    for payload in [
+        json!({"type":"custom_tool_call","id":"native-js","call_id":"js","name":"exec","input":"text(await tools.exec_command({cmd:'cargo check'}));"}),
+        json!({"type":"function_call","id":"native-spawn","call_id":"spawn","name":"spawn_agent","arguments":"{\"message\":\"PRIVATE_PROMPT\"}"}),
+        json!({"type":"function_call_output","call_id":"spawn","output":"{\"agent_id\":\"agent-1\"}","is_error":false}),
+    ] {
+        work.extend(derive.derive(&record(json!({"type":"response_item","payload":payload}))));
+    }
+    work.extend(derive.derive(&end()));
+    let posted = cards(&work);
+    assert_eq!(posted.len(), 1);
+    let text = &posted[0].payload;
+    assert!(
+        text.contains("cargo check") && !text.contains("PRIVATE_PROMPT"),
+        "{text}"
+    );
+    let task = text.lines().find(|line| line.contains("Task")).unwrap();
+    assert!(!task.contains('✓'), "{text}");
+}
+
+#[test]
 fn code_mode_exec_status_line_resolves_the_card_result() {
     let failed_command = "{\"exit_code\":1,\"output\":\"error: could not compile\"}";
     for (header, is_error, expected) in [

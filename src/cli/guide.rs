@@ -55,11 +55,21 @@ fn operation(topic: &str) -> Option<String> {
     let body = match topic {
         "onboarding" => include_str!("../../docs/onboarding.md"),
         "automation" => {
-            r#"알림이나 반복 작업은 아래 POST /api/routines의 prompt 예에서 시작한다. cron은 루틴 시간대(기본 KST)를 따른다. requester_channel_id에 현재 에이전트 채널이나 그 스레드 ID를 넣는다. 내 자동 작업은 Discord 글로 연 턴에서만 조회·중지할 수 있고, 세션 창에 직접 입력한 턴에서는 요청자를 확인할 수 없다. 한 항목을 멈출 때는 목록에서 해당 항목의 `id`를 접두어까지 복사한다.
+            r#"사람이 나중에 한 번 알려 달라거나 반복 알림·조건 변경 감시를 부탁하면, 도구 이름을 말하지 않아도 몇 분 뒤라도 `agentdesk api POST /api/routines`로 세션 종료 뒤 계속되는 AgentDesk 루틴을 등록한다. 다른 예약 도구로 만든 것은 이 채널에 오지 않는다. "N분 뒤"는 먼저 `date`로 현재 시각을 확인해 계산한다.
+
+요청한 작업·시간·조건·종료 시점·전달 대상 범위만 등록하고, 성공 응답의 루틴 ID를 확인해 알려 준다. 등록이 막히면 못 했음을 알리고 제한을 우회하지 않는다. `requester_channel_id`에는 현재 에이전트의 실제 채널이나 스레드 ID를 넣는다. `channel` 방식은 부탁받은 그 채널이나 스레드에 전달하고, provider를 생략하면 그 채널의 provider를 쓴다. 본 채널처럼 다른 곳에 알려 달라면 `delivery_channel_id`에 그 채널이나 스레드 ID를 더 넣는다. provider를 따로 지정했는데 부탁받은 곳이 그 provider의 채널이 아니면 지정한 provider의 등록 채널로 간다. `thread` 방식은 등록 채널 아래에 새 스레드를 연다.
+
+시간이 정해진 자연어 작업은 `prompt`로 등록한다. `agentdesk routine add`는 설치된 스크립트용이다. 예의 ID·내용·시각은 요청에 맞게 바꾸고, 1회는 `next_due_at`만, 반복은 `schedule`을 쓴다. cron은 루틴 시간대(기본 KST)를 따른다.
+- 1회 `agentdesk api POST /api/routines '{"agent_id":"ID","requester_channel_id":"123","prompt":"날씨를 확인해 알려 줘","next_due_at":"2027-01-15T09:00:00+09:00"}'`
+- 반복 `agentdesk api POST /api/routines '{"agent_id":"ID","requester_channel_id":"123","prompt":"새 글 확인","schedule":"0 9 * * *"}'`
+
+내 자동 작업은 Discord 글로 연 턴에서만 조회·중지할 수 있고, 세션 창에 직접 입력한 턴에서는 요청자를 확인할 수 없다. 한 항목을 멈출 때는 목록에서 해당 항목의 `id`를 접두어까지 복사한다.
 
 봇이나 다른 에이전트가 연 턴에서는 `GET /api/routines?agent_id=<내 에이전트>`로 루틴을 찾아 자기 채널에서 만든 것만 `POST /api/routines/{id}/pause`로 멈춘다.
 
-내장 감시는 `name`에 조건이 맞을 때 할 일을 쓴다. 다음 두 종류는 `one_shot`을 true로 설정한다.
+내장 감시는 `name`에 조건이 맞을 때 할 일을 쓴다. 웹 변경·빌드·메일 및 첫 감지로 끝내는 요청은 `one_shot`을 true로, 종료 시각이 있으면 `expires_at`으로 지정한다.
+- 웹 페이지가 바뀌면 알리기 `agentdesk api POST /api/routines '{"agent_id":"ID","requester_channel_id":"123","name":"페이지가 바뀌면 알려 줘","script_ref":"builtin/watch-web","execution_mode":"channel","schedule":"@every 5m","wake_on_check":true,"one_shot":true,"check_input":{"url":"https://example.org","expect":{"changed":true}}}'`
+- 페이지가 열릴 때만 알리려면 `expect`를 `{"status":200}`으로 바꾼다.
 - 빌드 완료는 `script_ref`에 `builtin/watch-build`, `check_input`에 `{"repo":"owner/repo","run_id":123}`을 넣는다. 인증된 gh가 필요하다.
 - 메일 도착은 `script_ref`에 `builtin/watch-mail`, `check_input`에 `{"from_contains":"example.org","subject_contains":"결과"}`를 넣는다. 메일 검사기가 연결돼 있어야 한다.
 
@@ -74,7 +84,7 @@ fn operation(topic: &str) -> Option<String> {
 
 `{"agent_id":"ID","target":{"channel_id":"123"},"ref":"report-format","title":"결과를 어떻게 받을까요?","options":[{"label":"표"},{"label":"요약문"}]}`
 
-`agentdesk decision ask --json-file ask.json`으로 보내면 CLI가 소유자 헤더를 관리한다. 같은 요청을 재시도할 때는 ref와 내용을 유지한다. 기본적으로 답은 세션으로 돌아오며 `agentdesk decision get report-format`으로도 확인할 수 있다."#
+`agentdesk decision ask --json-file ask.json`으로 보내면 CLI가 소유자 헤더를 관리한다. 같은 요청을 재시도할 때는 ref와 내용을 유지한다. 기본적으로 답은 세션으로 돌아오며 `agentdesk decision get report-format`으로도 확인할 수 있다. 선택한 결정을 처리한 뒤 같은 요청의 결과를 `agentdesk decision result report-format "처리를 완료했어요."`로 적으면 결과 한 줄을 남기고 닫는다. 여러 건은 요청과 결과를 한 쌍씩 이어 적는다. 오류가 나면 그 쌍에서 멈추고 같은 결과로 다시 실행해도 중복되지 않는다."#
         }
         "commands" | "session" => {
             "From an external Claude or Codex session, use `agentdesk bind [channel]` to resume in a new thread after exit without permission prompts. Use `agentdesk unbind [thread]` to disconnect after the current answer or `agentdesk bindings` to list registrations. Only suggest these controls in your own channel when the user requests them. Send `!clear` by itself to start fresh, `!restart` to restart the session, or `!stop` to stop the active turn. Use `/tool-call detail` (default) for existing cards, `/tool-call minimal` to hide inner REPL calls (REPL counts cover only calls in the same batch), `/tool-call off` to hide tool cards, and `/tool-call status` to see the current level. Do not offer to operate another agent's channel. To hand your work to a fresh session, `POST /api/agents/{id}/turn/start` with your `channel_id`, `new_session: true`, and the handoff as `prompt`; it starts after this answer ends.\n\nExample: “이 채널에서 새 대화를 시작하려면 `!clear`만 보내 주세요.”"

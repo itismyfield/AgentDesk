@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
+use crate::domain::ids::ChannelId;
 use futures::FutureExt;
-use poise::serenity_prelude::ChannelId;
 
-use super::super::channel_settings::{SettingOutcome::*, SettingResult};
-use super::super::tui_passthrough::{effort_saved, hosted_settings::Command};
+use super::super::channel_settings::{SettingOutcome::*, SettingResult, effort_saved};
+use super::super::tui_passthrough::hosted_settings::Command;
 use super::intent::{self, Step, cancel_pending};
 use crate::services::discord::queue_io::resume_intent::{record_hosted, stored};
 #[derive(Debug, PartialEq, Eq)]
@@ -92,10 +92,44 @@ pub(in crate::services::discord) async fn notice(
                 }
             ),
         ),
-        (restart, _) => (
-            Deferred,
-            super::super::tui_passthrough::restart_notice(&said, provider, restart),
+        (restart, _) => (Deferred, restart_notice(&said, provider, restart)),
+    }
+}
+
+fn restart_notice(saved: &str, provider: &ProviderKind, restart: Restart) -> String {
+    match restart {
+        Restart::Restarted {
+            continues: true,
+            told: true,
+        } => format!("{saved} 같은 세션으로 TUI를 지금 다시 시작합니다(맥락 유지)."),
+        Restart::Restarted {
+            continues: true,
+            told: false,
+        } => format!(
+            "{saved} 같은 세션으로 TUI를 지금 다시 시작합니다(맥락 유지). 진행 중이던 작업은 중단했고, 재기동 뒤 자동으로 이어갑니다."
         ),
+        Restart::Restarted {
+            continues: false, ..
+        } => format!(
+            "{saved} 실행 중이던 TUI를 종료했고, 다음 입력부터 같은 세션에서 이 값으로 이어집니다(맥락 유지)."
+        ),
+        Restart::Admitting => format!(
+            "{saved} 기존 TUI를 종료했습니다. 자동 이어하기 접수를 확인한 뒤 같은 세션으로 다시 시작합니다."
+        ),
+        Restart::Kept(reason) => format!(
+            "{saved} 지금은 재기동하지 않았습니다: {reason}. {}",
+            next_launch_notice(provider)
+        ),
+        Restart::Unfinished(reason) => format!(
+            "{saved} TUI는 종료했지만 중단한 작업의 자동 이어하기를 접수하지 못했습니다: {reason}. 대기 중인 입력은 보존되며, 다음 입력부터 같은 세션에서 이어집니다."
+        ),
+    }
+}
+
+fn next_launch_notice(provider: &ProviderKind) -> &'static str {
+    match provider {
+        ProviderKind::Codex => "다음 Codex TUI 기동부터 적용합니다.",
+        _ => "다음 새 턴 시작 때 같은 세션으로 TUI를 재기동해 적용합니다(맥락 유지).",
     }
 }
 

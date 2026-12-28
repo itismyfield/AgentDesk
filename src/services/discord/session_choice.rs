@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use adk_discord::services::discord::a2ui::{OPENUI, Phase, Surface};
 use adk_discord::services::discord::turn_presence::activity::choice_window::{
-    CHOICE_WINDOWS, ChoiceWindow, admitted_execution,
+    CHOICE_WINDOWS, ChoiceWindow, TRUST, admitted_execution, trust_window_text,
 };
 use poise::serenity_prelude::{ChannelId, ComponentInteraction, Context, Http, MessageId};
 use serde::{Deserialize, Serialize};
@@ -90,6 +90,7 @@ struct Card {
     bot: String,
     nonce: String,
     opened: Uuid,
+    guild: Option<u64>,
     channel: u64,
     message: u64,
     state: State,
@@ -158,10 +159,9 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         title: format!("{provider} {kind}"),
         waiting: project.then(|| {
             let msg = whole(record.message()).0;
-            let trust = "이 폴더를 신뢰할지 확인해 주세요.";
             let tool = msg.strip_prefix("approve ").and_then(|s| s.split_once(':'));
             let msg = match (record.kind, msg.as_str(), tool) {
-                (Some(Permission), "trust this folder", _) => trust.into(),
+                (Some(Permission), "trust this folder", _) => TRUST.into(),
                 (Some(Permission), _, Some((name, _))) => {
                     format!("{name} 사용을 허용할지 확인해 주세요.")
                 }
@@ -171,7 +171,15 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 "{kind} · {msg} 터미널 목록에서 이 스레드의 {provider} 세션을 열어 답해 주세요."
             )
         }),
-        text: "터미널에서 답해 주세요. 어떤 요청인지 확인되면 여기에 버튼이 생겨요.".into(),
+        text: if claude
+            && !project
+            && record.kind == Some(Permission)
+            && record.message() == "trust this folder"
+        {
+            trust_window_text(&window.owner, window.location.as_ref())
+        } else {
+            "터미널에서 답해 주세요. 어떤 요청인지 확인되면 여기에 버튼이 생겨요.".into()
+        },
         note: None,
         request: None,
         reported_at: window.record.reported_at,
@@ -636,6 +644,20 @@ impl Worker {
         window: ChoiceWindow,
         prompt: Prompt,
     ) -> Result<(), Error> {
+        let channel = ChannelId::new(self.channel);
+        let guild = if prompt.waiting.is_some() {
+            (self.shared.runtime_ports.channel)(&self.shared.http, channel)
+                .await
+                .ok()
+                .flatten()
+                .filter(|info| info.id == channel)
+                .map(|info| info.guild_id)
+        } else {
+            None
+        };
+        if self.seen().flatten().as_ref() != Some(&window) {
+            return Ok(());
+        }
         let mut card = Card {
             boot: self.boot,
             node: local_node(),
@@ -643,6 +665,7 @@ impl Worker {
             bot: self.shared.token_hash.clone(),
             nonce: window.nonce,
             opened: window.opened,
+            guild,
             channel: self.channel,
             message: 0,
             state: State::Open,
@@ -652,8 +675,8 @@ impl Worker {
             result: None,
             prompt,
         };
-        let channel = ChannelId::new(self.channel);
         let message = dispatch_channel_card(http, channel, &card.body()?).await?;
+        card.guild = message.guild_id.map(|id| id.get()).or(guild);
         card.message = message.id.get();
         self.posting = Some(serde_json::to_string(&card)?);
         self.nonce = Some(card.nonce);

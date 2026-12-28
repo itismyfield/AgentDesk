@@ -3,7 +3,6 @@ use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
 use sqlx::PgPool;
 
-use super::bot_http::{ChannelRuntimeHttp, provider_http, resolve_bot_http};
 use super::manual_delivery::{
     ManualNotification, ManualOutboundDeliveryId, ResolvedManualMessage,
     SerenityManualOutboundClient, send_authorized_manual_message,
@@ -15,7 +14,7 @@ use super::send_target::{
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::outbound::shared_outbound_deduper;
 use crate::services::discord::session_runtime::timed_channel_read;
-use crate::services::discord::shared_state::health_ports::RuntimeHealth;
+use crate::services::discord::shared_state::health_ports::{ChannelRuntimeLookup, RuntimeHealth};
 use crate::services::provider::ProviderKind;
 
 use crate::services::message_outbox::source_registry::{SendCallerClass, validate_send_source_for};
@@ -38,14 +37,12 @@ pub struct ManualOutboundOptions {
     pub allow_unbound_internal_channel: bool,
     pub trusted_internal_outbox: bool,
     pub channel_owner_provider: Option<ProviderKind>,
-    pub image_attachment:
-        Option<std::sync::Arc<crate::services::message_outbox::StoredOutboxAttachment>>,
     pub record_transcript: bool,
     pub transcript_source_label: Option<String>,
 }
 
 pub async fn resolve_manual_bot_http(
-    registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
+    registry: &impl RuntimeHealth,
     bot: &str,
     channel_id: ChannelId,
     options: &ManualOutboundOptions,
@@ -55,14 +52,11 @@ pub async fn resolve_manual_bot_http(
             .await
             .map_err(|error| ("503 Service Unavailable", error));
     }
-    resolve_bot_http(bot, |role| registry.utility_bot_http_clone(role), async {
-        registry.provider_bot_http(bot).await
-    })
-    .await
+    registry.bots().resolve_bot_http(bot).await
 }
 
 pub async fn post_routing_notice(
-    registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
+    registry: &impl RuntimeHealth,
     channel_id: u64,
     content: &str,
     bot: &str,
@@ -161,7 +155,7 @@ pub async fn resolve_original_bot_http(
             }
             Err(())
         };
-        let named = async { registry.original_reply_http(bot).await.ok_or(()) };
+        let named = async { registry.bots().original_reply_http(bot).await.ok_or(()) };
         let (http, _) = select_ok([named.boxed(), provider.boxed()])
             .await
             .map_err(|()| unavailable("original mailbox bot unavailable"))?;
@@ -225,7 +219,7 @@ impl ManualSend {
 }
 
 pub async fn attempt_manual_delivery<'a>(
-    registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
+    registry: &impl RuntimeHealth,
     pg_pool: Option<&PgPool>,
     (target, content, source, bot): (&'a str, &'a str, &'a str, &'a str),
     (summary, delivery_id): (Option<&'a str>, Option<ManualOutboundDeliveryId<'a>>),
@@ -259,7 +253,7 @@ fn rejects_untrusted_message_outbox_delivery_id(
 }
 
 async fn authorize_manual_send(
-    registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
+    registry: &impl RuntimeHealth,
     pg_pool: Option<&PgPool>,
     (target, content, source, bot): (&str, &str, &str, &str),
     delivery_id: Option<ManualOutboundDeliveryId<'_>>,
@@ -274,12 +268,6 @@ async fn authorize_manual_send(
                 "error": "delivery_id correlation namespace is reserved"
             })
             .to_string(),
-        ));
-    }
-    if options.image_attachment.is_some() && !options.trusted_internal_outbox {
-        return Err((
-            "400 Bad Request",
-            r#"{"ok":false,"error":"binary attachment requires trusted outbox"}"#.to_string(),
         ));
     }
     if content.is_empty() {
@@ -435,7 +423,7 @@ async fn authorize_manual_send(
 }
 
 pub async fn send_manual_message<'a>(
-    registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
+    registry: &impl RuntimeHealth,
     pg_pool: Option<&PgPool>,
     (target, content, source, bot): (&'a str, &'a str, &'a str, &'a str),
     (summary, delivery_id): (Option<&'a str>, Option<ManualOutboundDeliveryId<'a>>),
@@ -475,7 +463,6 @@ pub async fn send_manual_message<'a>(
                 summary,
                 delivery_id,
                 headless_nonce_enabled: false,
-                attachment: None,
             },
         },
         &options,
@@ -496,6 +483,25 @@ fn routine_hint_authorizes(
         && routine_parent_hint.is_some_and(|parent| {
             crate::services::discord::settings::direct_role_binding(parent, hint_name).is_some()
         })
+}
+
+pub async fn provider_http(
+    registry: &(impl ChannelRuntimeLookup + ?Sized),
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Result<std::sync::Arc<serenity::Http>, String> {
+    let shared = registry
+        .shared_for_provider_on_channel(provider, channel)
+        .await
+        .ok_or_else(|| {
+            format!(
+                "channel provider runtime unavailable or ambiguous: {} on {channel}",
+                provider.as_str()
+            )
+        })?;
+    shared
+        .serenity_http_or_token_fallback()
+        .ok_or_else(|| "channel provider credentials unavailable".to_string())
 }
 
 #[cfg(test)]
@@ -622,12 +628,8 @@ agents:
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub use wire_support::deliver_options_on_wire;
-
-#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::outbound) mod wire_support {
     use super::*;
-    use crate::services::discord::outbound::OutboundDeduper;
     use axum::{
         Json, Router,
         body::Body,
@@ -794,44 +796,5 @@ pub(in crate::services::discord::outbound) mod wire_support {
                 .build(),
         );
         (state, super::production_manual_outbound_client(http), task)
-    }
-
-    pub async fn deliver_options_on_wire(
-        options: super::ManualOutboundOptions,
-        content: &str,
-        correlation: &str,
-        semantic: &str,
-    ) -> (&'static str, String, Vec<(Value, Vec<u8>)>) {
-        let (wire, client, task) = client().await;
-        let (status, body) = send_authorized_manual_message(
-            &client,
-            &OutboundDeduper::new(),
-            ResolvedManualMessage {
-                channel_id_raw: 7001,
-                target: "channel:7001",
-                pg_pool: None,
-                record_transcript: false,
-                transcript_source_label: None,
-                notification: ManualNotification {
-                    channel_id: "7001",
-                    content,
-                    bot: "notify",
-                    source: "headless_turn",
-                    summary: None,
-                    delivery_id: Some(ManualOutboundDeliveryId {
-                        correlation_id: correlation,
-                        semantic_event_id: semantic,
-                    }),
-                    headless_nonce_enabled: false,
-                    attachment: None,
-                },
-            },
-            &options,
-        )
-        .await
-        .reply();
-        let payloads = wire.payloads.lock().unwrap().clone();
-        task.abort();
-        (status, body, payloads)
     }
 }

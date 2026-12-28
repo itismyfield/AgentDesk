@@ -544,6 +544,36 @@ async fn health_handler_db_deadline_covers_late_queries() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn health_handler_snapshot_delay_marks_bulk_unmeasured() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = Db::start(Duration::ZERO, 8).await;
+    db.seed_blocks().await;
+    let channels = mailboxes(3);
+    let registry = registry_with_mailboxes(&channels).await;
+    let state = state(&db.pool, Some(registry), Default::default());
+    for detailed in [true, false] {
+        let (_, body, elapsed) =
+            registry_body_after(&state, detailed, Duration::from_millis(1_600), None).await;
+        assert!(elapsed < BUDGET, "{elapsed:?}: {body}");
+        assert!(
+            !reasons(&body).iter().any(|reason| reason == "db_slow"),
+            "{body}"
+        );
+        assert_eq!(body["db"], true, "{body}");
+        if detailed {
+            assert_eq!(body["rate_limit_dispatch_gate"]["danger_pct"], 77, "{body}");
+            assert_eq!(mailbox_rows(&body).len(), channels.len(), "{body}");
+            for row in mailbox_rows(&body) {
+                let error = &row["session_lookup_error"];
+                assert_eq!(error["safety_gate"], "measurement_unavailable", "{row}");
+                assert_eq!(error["cause"], "not_started", "{row}");
+            }
+        }
+    }
+    db.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn health_handler_select1_timeout_is_unhealthy() {
     let db = Db::start(Duration::ZERO, 8).await;
     db.proxy.stall("SELECT 1");

@@ -4,6 +4,8 @@ const MODEL_CONFIG: &str = "model";
 const DEFAULT_MODEL: &str = "antigravity-default";
 pub(super) const EFFORT_CONFIG: &str = "thought_level";
 
+pub type Settings = (Option<String>, Option<String>);
+
 #[derive(Default)]
 pub struct ModelOptions {
     advertised: Vec<Value>,
@@ -97,15 +99,20 @@ impl ModelOptions {
         })
     }
 
-    pub(super) fn selected(&self, requested: Option<&str>) -> Option<SelectedModel> {
+    pub(super) fn selected(&self, config: &str, requested: Option<&str>) -> Option<SelectedModel> {
         let id = self.current().filter(|s| !s.is_empty())?;
         let name = self
             .resolve(id)
             .and_then(|listed| self.choices(MODEL_CONFIG).find(|o| o["value"] == listed))
             .and_then(|o| o["name"].as_str());
-        let effort = current(&self.advertised, EFFORT_CONFIG)
-            .or_else(|| effort_suffix(id))
-            .or_else(|| effort_suffix(requested.filter(|model| self.applied(model))?));
+        let reported = current(&self.advertised, config);
+        let effort = if config == EFFORT_CONFIG {
+            reported
+                .or_else(|| effort_suffix(id))
+                .or_else(|| effort_suffix(requested.filter(|model| self.applied(model))?))
+        } else {
+            reported.filter(|level| self.choices(config).any(|o| o["value"] == *level))
+        };
         Some(SelectedModel {
             id: id.into(),
             name: name.map(str::to_owned),
@@ -129,6 +136,26 @@ impl ModelOptions {
                 (id.strip_suffix(level)?.strip_suffix('-') == family).then_some(level)
             })
             .collect()
+    }
+
+    pub fn screen(&self, model: Option<&str>, effort: Option<&str>) -> Settings {
+        if explicit(model).or(effort).is_none() {
+            return Settings::default();
+        }
+        let family = match explicit(model) {
+            Some(model) => self.resolve(model),
+            None => current(&self.opened, MODEL_CONFIG),
+        };
+        let level = requested_effort(model, effort);
+        let level = level.or_else(|| current(&self.opened, EFFORT_CONFIG));
+        let paired = family
+            .zip(level)
+            .map(|(family, level)| format!("{family}-{level}"));
+        let listed = |id: &str| self.listed.iter().any(|(known, _)| known == id);
+        let id = paired.filter(|id| listed(id));
+        let id = id.or_else(|| Some(explicit(model).filter(|id| listed(id))?.to_owned()));
+        let effort = id.as_deref().and_then(effort_suffix).map(str::to_owned);
+        (id, effort)
     }
 
     fn values(&self) -> impl Iterator<Item = &str> {

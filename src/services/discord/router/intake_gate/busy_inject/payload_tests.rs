@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::cluster::attachment_transfer::uploads::Upload;
 use crate::services::discord::agy_delivery::{Evidence, LiveTransport, Piece, Post, Transport};
+use poise::serenity_prelude as serenity;
 use serde_json::json;
 use std::{
     num::NonZeroU64,
@@ -28,9 +29,22 @@ fn message(channel: u64, text: &str, attachments: usize) -> serenity::Message {
 }
 
 fn live<'a>(message: &'a serenity::Message, uploads: &'a [Upload]) -> LiveText<'a> {
+    let author = &message.author;
+    let nick = message
+        .member
+        .as_ref()
+        .and_then(|member| member.nick.as_deref());
     LiveText {
         channel_id: message.channel_id,
-        message,
+        message_id: message.id,
+        author_id: author.id,
+        author_is_bot: author.bot,
+        author_name: crate::services::tui_input::human_frame::display_name(
+            nick,
+            author.global_name.as_deref(),
+            &author.name,
+        ),
+        attachments: message.attachments.len(),
         verified_human_origin: false,
         text: &message.content,
         reply_context: None,
@@ -154,6 +168,7 @@ pub(in crate::services::discord::router) async fn steer_bot(
     mock.allow_guild_channel(channel.get(), "agy-fixture");
     let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
+    let _rest = crate::services::discord::shared_state::test_rest::install(ctx.http.clone());
     let mut bot = Box::new(message(channel.get(), "bot update", 0));
     bot.id = MessageId::new(id);
     bot.author.bot = true;
@@ -167,11 +182,11 @@ pub(in crate::services::discord::router) async fn steer_bot(
     let queue = || mailbox.v2_request(|slot| slot.as_ref().map(|owner| owner.json()).transpose());
     let before = queue().await.unwrap();
     for _ in 0..2 {
-        assert!(offered(&ctx, &data, &input).await);
+        assert!(offered(&data, &input).await);
     }
     assert_eq!(queue().await.unwrap(), before);
     assert!(mock.written_texts().is_empty());
-    settle(&ctx, &data, &input, BusyOffer::Held).await;
+    settle(&data, &input, BusyOffer::Held).await;
     assert!(mock.written_texts().iter().any(|text| text == "❓ 보낸 글이 전달됐는지 확인하지 못했습니다. 중복이면 무시하세요."));
     server.abort();
     bot

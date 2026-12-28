@@ -33,7 +33,7 @@ mod restart;
 type ClearReply = oneshot::Sender<Result<(), String>>;
 pub use super::actor::native_input::RepostTurn;
 use super::actor::native_input::{hold, stopped, unless_stopped};
-pub use activation_io::{Custody, FencedFacts};
+pub use activation_io::FencedFacts;
 pub use child_retirement::{ChildStores, drained, keep_stoppable, no_debt};
 pub use fresh_input::initial_fresh_refusal;
 pub(super) use managed_start::BootRetry;
@@ -112,7 +112,6 @@ pub trait HostIo: Send + Sync + 'static {
     ) -> impl Future<Output = Result<FencedFacts, String>> + Send {
         self.intake_fence(channel, provider)
     }
-    fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String>;
     fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send;
     fn adopted(&self, channel: u64, provider: ShadowProvider) {
         let pane = match provider {
@@ -704,7 +703,7 @@ async fn host_channel<I: HostIo>(
     phase.finish("ok");
     let bindings = bindings.unwrap_or_else(|| io.bindings(channel, provider));
     let hosted = Hosted {
-        io: &*io,
+        io,
         channel,
         provider,
         runtime_root: &runtime_root,
@@ -721,7 +720,7 @@ async fn host_channel<I: HostIo>(
 
 struct Hosted<'a, I: HostIo> {
     boot: super::boot::Trace,
-    io: &'a I,
+    io: Arc<I>,
     channel: u64,
     provider: ShadowProvider,
     runtime_root: &'a Path,
@@ -754,7 +753,19 @@ impl<I: HostIo> Hosted<'_, I> {
         let (stop_tx, stop) = watch::channel(false);
         let (resumed_tx, resumed) = watch::channel(false);
         let (unsettled_tx, unsettled) = watch::channel(None);
-        let owing = Owing::default();
+        let io = self.io.clone();
+        let provider = self.provider;
+        let owing = Owing {
+            producer_absent: Some(Box::new(move || {
+                let io = io.clone();
+                Box::pin(async move {
+                    missing::read_missing_producer(io.as_ref(), channel, provider)
+                        .await
+                        .is_some_and(|p| p.presence == super::ProducerPresence::Absent)
+                })
+            })),
+            ..Owing::default()
+        };
         let owed = OwedView {
             published: owing.published.subscribe(),
             demand: owing.demand.clone(),

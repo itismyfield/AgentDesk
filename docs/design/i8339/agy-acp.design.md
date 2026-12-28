@@ -49,9 +49,8 @@
 | 행 없는 journal·Queue 완료 | 부팅 때 journal을 독립적으로 조사한다. Queue는 대기열이 비었음(CheckedEmpty) 또는 내구 인계(DurableHandoff)가 확인돼야 Complete로 넘어간다. | `src/services/tui_o/writer/agy_delivery/boot_recovery.rs:14`, `src/services/tui_o/writer/agy_delivery/mod.rs:371`, `src/services/discord/outbound/o_writer_io/agy.rs:504` |
 | 권한·#8299 | `agy acp --dangerously-skip-permissions --app-data-dir antigravity-acp`로 시작한다. 제한 도구 정책은 거부한다. 권한 요청은 현재 세션이고 취소 중이 아닐 때만 허용 옵션을 고르며 나머지는 취소로 응답한다. | `src/services/agy_acp/mod.rs:70`, `src/services/agy_acp/mod.rs:100`, `src/services/agy_acp/relay/recorded_turn.rs:1274`, `src/services/agy_acp/wire.rs:194` |
 | 모델 | 세션 `configOptions`가 선택 기준이다. 빈 값·`antigravity-default`는 세션을 열 때 알려 온 첫 모델과 `thought_level`로 되돌리고, 현재 값은 다시 쓰지 않는다. effort 지정은 모델 다음에 `thought_level`로 쓰되 세션이 내놓은 단계만 보낸다. 명시한 ID는 정확히 일치하는 값 또는 사고 수준 접미사를 뺀 가장 긴 등록 모델로 검증한다. `session/set_config_option` 결과를 확인한 뒤 prompt를 보낸다. 미지원·적용 실패 시 `-p` 우회 없이 중단한다. | `src/services/agy_acp/model.rs:15`, `src/services/agy_acp/model.rs:24`, `src/services/agy_acp/model.rs:49`, `src/services/agy_acp/model.rs:60`, `src/services/agy_acp/relay/recorded_turn.rs:357`, `src/services/agy_acp/relay/recorded_turn.rs:388` |
-| 6시간 유휴 정리(#8409) | agy 유휴 한도는 6시간이다. 초기 조사 미완료, 열린 steering 또는 미정산 원장이 있으면 정리를 보류한다. 종료와 로컬 상태를 다시 확인한다. | `src/services/agy_acp/dialect.rs:10`, `src/services/agy_acp/dialect.rs:162`, `src/services/discord/session_idle_cleanup.rs:385`, `src/services/discord/session_idle_cleanup.rs:565`, `src/services/discord/session_idle_cleanup.rs:626` |
+| 유휴 정리(#8409) | 반복 예약이 있으면 별도 유휴 한도를 쓴다. 초기 조사 미완료, 열린 steering 또는 미정산 원장이 있으면 정리를 보류한다. 종료와 로컬 상태를 다시 확인한다. | [기본 한도](../../../src/services/agy_acp/dialect.rs)와 [예약·활동 판정](../../../src/services/agy_acp/relay/idle.rs) |
 | 계획 재시작·배포·되돌리기 | 중계와 기록을 보존해 재부착한다. rollback 전 agy ACP 호환성 검사를 거쳐 복구할 수 없는 버전으로 되돌리는 것을 막는다. | `src/services/agy_acp/relay/journal.rs:18`, `src/services/agy_acp/relay/launch.rs:328`, `scripts/lib/deploy_rollback.sh:179`, `scripts/lib/deploy_rollback.sh:344` |
-| 상태 차트 | 기존 세션 모델의 자식 기록 불변식과 writer의 종료 적용 전이를 참조한다. 현행 실행 경로와 단계명은 1·4절 기준이다. | `docs/statecharts/agy-acp/AgyAcpSession.tla:720`, `docs/statecharts/tui-o-writer/WriterAdoption.tla:864` |
 
 ## 2. 조각 순서와 상태
 
@@ -69,7 +68,7 @@ r2c-2 §4의 조각 표를 따른다. 줄 수는 r2c-2의 구현 전 추정(제�
 | S4c | journal 독립 발견·게시 권한 | 20 / 370–620 | 착수 전 |
 | S4d | 큐(marker 보존·checked Queue 판정) | 22 / 330–550 | 착수 전 |
 | S5 | 원본 권한·배선·호환·**사람 채널에 ACP 켜기** | 16 / 470–800 | 착수 전 |
-| S6 | 6시간 유휴 정리(#8409 통합) | 9 / 190–300 | 착수 전 |
+| S6 | 유휴 정리(#8409 통합) | 9 / 190–300 | 착수 전 |
 | 합계 | | 조각당 최대 26 / 5,260–8,210 | |
 
 - S1a와 S2는 꺼진 채 착지한다. S3·S4 구동을 검증한 뒤 S5에서 켠다.
@@ -86,7 +85,7 @@ r2c-2 §4의 조각 표를 따른다. 줄 수는 r2c-2의 구현 전 추정(제�
 | #8160 긴 답 Done 오프셋 | **흡수, 남는 일 없음(닫힘).** 헤드리스 stream-json 경로의 수리는 이 이슈로 끝났다. ACP 쪽 같은 부류는 #8339 S4 절단점 시험으로 흡수한다. | issuecomment-7387913034 |
 | #8299 권한 우회 | **남는 일 없음(닫힘).** ACP 경로도 `--dangerously-skip-permissions`를 쓴다. 권한 규칙 파일 대체가 필요해지면 새 이슈로 연다. | issuecomment-7387913611 |
 | #8274 agy 출력 tui_o 전환 | **#8339로 흡수됐다(11-28 닫힘, 다시 열지 않음).** agy 출력은 ACP 이벤트를 `agy_delivery` journal에 바로 넣는 경로로 게시한다. 남은 DoD 가운데 긴 답·Done 정산·재시작 수렴은 S4 시험으로 가고, 실기·E2E는 #8297 셀로 간다. 배포 뒤 antigravity LegacyBody 0건 확인은 S5 뒤 확인 항목이다. 댓글은 이것을 추정으로 표시했고, r2c-2가 이 지표를 직접 적지는 않았다. | issuecomment-7387927591 |
-| #8409 6시간 유휴 | S6에 통합했다(이슈 본문). | — |
+| #8409 유휴 | S6에 통합했다(이슈 본문). | — |
 
 ## 4. agy 채널 실행 진입점 전수표
 
@@ -159,7 +158,6 @@ Boot + NonCompleteJournal → ReopenAtStage
 - INVARIANT: `RestoreBeforeRetirement`, `RestartPreservesLive`, `OnlyOTerminal`, `PostRequiresOwner`, `BadMemberRequiresNotice`, `NoMissingOrigin`, `ConflictWritesNothing`, `NoSuccessorMutation`, `CompleteNeedsQueueEvidence`.
 - PROPERTY: `RelayRediscovered`·`ContinuationProgress`, `HalfCustodyProgress`·`ForcedTerminationProgress`, `TerminalSettlementProgress`·`OrphanJournalProgress`, `QueueWakeProgress`. 복구 호출이나 Attached, wake/Complete 플래그를 전제에 넣지 않는다.
 - 안정된 서비스·권한·저장소에서 내부 발견·fold·drive에 fairness를 둔다. 공급자 종료나 외부 POST 성공은 강제하지 않는다.
-- S4d의 Queue 완료 전이는 [AgyAcpQueueCompletion.tla](../../statecharts/agy-acp/AgyAcpQueueCompletion.tla)와 [설정](../../statecharts/agy-acp/AgyAcpQueueCompletion.cfg)에 있다. 릴레이 연결과 부팅 복구는 [AgyAcpRelay.tla](../../statecharts/agy-acp/AgyAcpRelay.tla), 세션·steering은 [AgyAcpSession.tla](../../statecharts/agy-acp/AgyAcpSession.tla)와 [보고서](../../statecharts/agy-acp/agy-acp.report.md)에 있다.
 
 ### S4d Queue 완료 판정
 
@@ -186,7 +184,7 @@ Boot + NonCompleteJournal → ReopenAtStage
 | `RefuseUnsettled` | `src/services/tui_o/writer/agy_delivery/producer.rs:336-341`에서 앞 실행이 미정산이면 인계를 거절한다. |
 | `RetryWake`, `Complete` | `src/services/tui_o/writer/agy_delivery/mod.rs:268-279,404-416`. 실패로 `Held`이면 다음 `advance`가 같은 wake를 다시 요청한다. |
 
-다음 표는 S4d 최초 판정이다. 미예약 선두와 재시작을 포함한 c3 판정은 [Queue 완료 보고서](../../statecharts/agy-acp/agy-acp.report.md#queue-completion-with-a-waiting-successor-8339-c3)에 있다. TLC 2.19에서 수정 전의 예약 성공 전이와 수정 후의 증거 전이를 대조했다. 수정 전 liveness 반례는 예약 뒤 `Complete`를 저장하고 wake가 시작되기 전에 크래시해, 부팅 뒤 선두가 남은 상태로 멈춘다. Queue 완료 모델은 예약 직후와 판정 직후의 크래시를 포함해 106개 도달 상태를 검사했다. 진척 규칙은 안정화 이후 재개·wake·저장에 대한 모델 fairness를 전제로 한다. 실제 저널 발견과 writer 기동은 S4c의 범위다.
+다음 표는 S4d 최초 판정이다. TLC 2.19에서 수정 전의 예약 성공 전이와 수정 후의 증거 전이를 대조했다. 수정 전 liveness 반례는 예약 뒤 `Complete`를 저장하고 wake가 시작되기 전에 크래시해, 부팅 뒤 선두가 남은 상태로 멈춘다. Queue 완료 모델은 예약 직후와 판정 직후의 크래시를 포함해 106개 도달 상태를 검사했다. 진척 규칙은 안정화 이후 재개·wake·저장에 대한 모델 fairness를 전제로 한다. 실제 저널 발견과 writer 기동은 S4c의 범위다.
 
 | 속성 | 수정 전 | 수정 후 |
 |---|---|---|
@@ -375,7 +373,7 @@ ACP 어댑터(`agy_acp::turn`)는 기존 runner와 같은 두 출구로만 내�
 | 비용 | 턴마다 기동과 resume 왕복이 든다(T3 메모로는 기동마다 약 1GB 압축 해제, [U5]) | destination마다 상주 메모리가 든다. 유휴 만료 30분으로 줄인다 |
 | steering | 턴 안에서만 가능하다. 턴 경계와 프로세스 경계가 같아 늦게 온 입력이 종료와 경합한다 | 세션이 살아 있어 자연스럽다 |
 | 위험 | 반환 경계는 단순하다. 사용 형태가 `-p` 자동 루프처럼 보인다 | incarnation 간 늦은 응답, clear 뒤 옛 세션, 취소 무응답, steering 경합을 막아야 한다 |
-| 모델 | PerTurn GREEN | Design·DesignLoad GREEN. 변이는 각각 `expected.tsv`의 규칙만 깬다(17절) |
+| 모델 | PerTurn GREEN | Design·DesignLoad GREEN. 변이는 각각 의도한 규칙만 깼다(17절) |
 
 **선택: 상주.** 허용된 사용 형태(D0)인 "사람이 모는 대화형 클라이언트"에 맞는다. 기본 동작인 steering과 세션을 유지하는 cancel도 상주 세션에서 의미가 있다.
 
@@ -691,10 +689,10 @@ T3 Code(MIT, `c89ca0a2f2c1d996d9b461568860991febaca04f`)는 읽기만 했다. �
 
 ### 17. 상태 차트 결과 요약
 
-> **[상태]** 대체됨 → 5절. 지금 커밋된 모델과 보고서는 이 옛 판 기준이다.
+> 아래는 5절로 대체된 옛 설계의 검증 기록이다.
 
 - **규칙(안전 10개와 PROPERTY 1개):** 입력마다 게시 1개 이하(`AtMostOnePost`), 받은 입력은 결국 덮임(`EveryInputSettles`, PROPERTY), prompt 실행 1회(`NoDuplicateExecution`), 남의 응답으로 닫지 않음(`NoForeignResponse`), clear 뒤 옛 세션 금지(`NoPromptToClearedSession`), 게시에는 내구 종료 기록이 있음(`PostOnlyWithDisposition`), steering 입력 조건 2개(`AnswerCoversWholeSteer`, `NoAnswerForRefusedSteer`), 보낸 입력의 내구 소유자(`DurableOwner`), clear 뒤 되살아남 0(`NoReviveAfterClear`), steering 입력의 영수증 누락 0(`NoMissingOrigin`).
-- **결과:** 설계 3구성(Design: 상주·resume·steering·steer 오류는 턴에 남기고 안내·완료 영수증 직전 원본 병합·옛 자식 정리, DesignLoad, PerTurn)은 모든 규칙을 통과한다. 변이 10개와 합본 1개는 각각 `expected.tsv`의 규칙만 깬다. 14개 구성 모두 `scripts/ci/statecharts_tlc.py`에서 일치한다(보고서).
+- 설계 3개 구성은 모든 규칙을 통과했고 변이 10개와 합본 1개는 각각 의도한 규칙만 위반했다.
 - **1e(B-noreturn)에서 바뀐 것:**
   - `SteerRejected`, `ReturnToQueue`, Returning 변수를 걷어 냈다. steer 오류는 두 종류 모두 `SteerErrored` 하나로 모았다. 입력은 턴에 남고, `Settle`이 실패 안내를 붙인다(`noticed`).
   - 반환 변이 3개(SteerRefuseDrop, SteerReturnVolatile, ClearReturnsOld)를 지웠다.
@@ -707,7 +705,6 @@ T3 Code(MIT, `c89ca0a2f2c1d996d9b461568860991febaca04f`)는 읽기만 했다. �
   - Design에서는 증인 `NoMergeOnCancel`이 "취소된 턴의 영수증에 B가 병합으로만 들어감"이 실제로 일어남을 보인다. 재시작은 부팅이 디스크 행으로 정산하므로 병합 없이도 B가 들어간다.
 - **모델 밖:** 플랫폼별 종료 호출(Unix 그룹 신호, Windows `taskkill /T`와 dcserver job). Windows는 job이 크래시 때 트리를 닫아 orphan이 생기지 않는다. 그래서 모델의 orphan 경로가 두 플랫폼을 함께 덮는다. 신호가 남의 프로세스에 닿지 않는지는 조각 1 프로세스 시험 ⑤⑥이 맡는다.
 - **도달성:** Design에서 steering 응답, 실패한 steer의 턴 게시, clear 뒤 실패한 steer의 턴 게시, 취소된 턴의 영수증 병합이 실제로 일어남을 증인 불변식 위반(rc=12)으로 확인했다.
-- 상세는 [보고서](../../statecharts/agy-acp/agy-acp.report.md)에 있다.
 
 ### 18. 사용자 결정과 미확인 가정
 

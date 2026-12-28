@@ -266,11 +266,11 @@ fn agy_choices(
     partial: &str,
     deadline: Instant,
 ) -> Vec<ResumeChoice> {
-    use crate::services::agy_acp::session_files::{conversations, transcript_path};
+    use crate::services::agy_acp::session_files::{Folder, conversations, transcript_path};
     let Some(profile) = crate::services::session_selector_validity::agy_profile() else {
         return Vec::new();
     };
-    let found = conversations(&profile).unwrap_or_else(|error| {
+    let found = conversations(&profile, Folder::Own).unwrap_or_else(|error| {
         tracing::warn!(%error, "agy conversation list is unreadable");
         Vec::new()
     });

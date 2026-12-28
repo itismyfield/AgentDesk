@@ -2,6 +2,32 @@ use sqlx::PgConnection;
 use sqlx::types::Json;
 use uuid::Uuid;
 
+macro_rules! person_wait_pattern {
+    () => {
+        "('((사용자|사람|소유자|담당자|운영자|관리자)(님)?(의|가|에게|로부터)?[[:space:]]*'
+         || '(답변|답장|답|응답|회신|승인|동의|확인|입력|선택|결정|버튼|단추|기기[[:space:]]*연결)'
+         || '|답변|답장|승인|동의|버튼|단추|기기[[:space:]]*연결)'
+         || '(을|를|이|이 올 때까지|할 때까지)?[[:space:]]*(대기|기다|필요(?![[:space:]]*(없|하지[[:space:]]*않))|부탁|요청[[:space:]]*$)'
+         || '|(waiting for|awaiting) (the )?(user|owner|operator|human)(''s)? (answer|reply|response|input|confirmation|approval|device|button)'
+         || '|(waiting for|awaiting) (a )?(reply|response|input|approval) from (the )?(user|owner|operator|human)')"
+    };
+}
+pub(super) use person_wait_pattern;
+
+macro_rules! open_choice {
+    () => {
+        "SELECT k.value::jsonb AS card
+         FROM sessions s JOIN kv_meta k ON k.key = 'session_choice:' || (s.hosted_execution->>'execution_nonce')
+         WHERE s.channel_id = r.evidence->>'thread_id' AND s.closed_at IS NULL
+           AND s.hosted_execution->>'state' IN ('pending','bound')
+           AND CASE WHEN starts_with(k.key, 'session_choice:') THEN
+               k.value::jsonb->>'state' = 'open' AND k.value::jsonb->>'channel' = s.channel_id
+               AND k.value::jsonb->>'message' ~ '^[1-9][0-9]*$' END
+         LIMIT 1"
+    };
+}
+pub(super) use open_choice;
+
 macro_rules! listed {
     ($rest:expr) => {
         concat!(
@@ -17,13 +43,12 @@ macro_rules! listed {
                  SELECT i.*, w.waiting,
                      CASE WHEN i.status = 'failed' THEN COALESCE(f.stage_id, '$todo')
                           WHEN i.status IN ('running','needs_decision')
-                              THEN COALESCE(NULLIF(a.stage_id, '$budget'), run.stage_id,
-                                  CASE WHEN c.reason = 'coord' THEN c.stage END, i.board_stage)
+                              THEN COALESCE(NULLIF(a.stage_id, '$budget'), run.stage_id, i.board_stage)
                           ELSE i.board_stage END AS place,
                      GREATEST(i.stage_entered_at, a.created_at,
                          CASE WHEN i.status IN ('running','needs_decision') AND i.board_stage <> run.stage_id
                               THEN run.since END) AS since,
-                     run.phases AS active, c.stage AS pending_stage,
+                     run.phases AS active, run.choice_url, c.stage AS pending_stage,
                      CASE
                          WHEN i.status IN ('draft','done','cancelled','failed') THEN i.status
                          WHEN a.request_id IS NOT NULL THEN 'approval'
@@ -46,7 +71,6 @@ macro_rules! listed {
                              WHEN 'needs' THEN '앞선 일감을 기다려요' || COALESCE(' · ' || needs.names, '')
                              WHEN 'planned' THEN '프로젝트를 켜면 시작해요'
                              WHEN 'stopped' THEN '프로젝트를 다시 켜면 이어서 해요'
-                             WHEN 'coord' THEN '코디의 확인을 기다려요'
                              WHEN 'review' THEN '담당 에이전트의 판단을 기다려요'
                              WHEN 'file_conflict' THEN '같은 파일을 고치는 일감이 끝나기를 기다려요'
                              WHEN 'judging' THEN '다른 판정이 끝나기를 기다려요'
@@ -76,7 +100,7 @@ macro_rules! listed {
                        AND r.revoked_at IS NULL
                      ORDER BY r.settled_at DESC LIMIT 1) f ON true
                  LEFT JOIN LATERAL (
-                     SELECT r.stage_id, r.executor->>'tool' AS tool, y.why, q.prompt, r.evidence->>'error' AS repo_error,
+                     SELECT r.stage_id, r.executor->>'tool' AS tool, y.why, q.prompt, q.choice_url, r.evidence->>'error' AS repo_error,
                          max(COALESCE(r.started_at, r.reserved_at))
                              FILTER (WHERE y.why IS DISTINCT FROM 'seat') OVER () AS since,
                          jsonb_agg(jsonb_build_object(
@@ -98,33 +122,27 @@ macro_rules! listed {
                              ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS phases
                      FROM stage_runs r
                      LEFT JOIN LATERAL (
-                         SELECT k.value::jsonb->'prompt'->>'waiting' AS prompt
-                         FROM sessions s JOIN kv_meta k ON k.key = 'session_choice:' || (s.hosted_execution->>'execution_nonce')
-                         WHERE s.channel_id = r.evidence->>'thread_id' AND s.hosted_execution->>'state' IN ('pending','bound')
-                           AND CASE WHEN starts_with(k.key, 'session_choice:') THEN k.value::jsonb->>'state' END = 'open'
-                         LIMIT 1) q ON true
+                         SELECT card->'prompt'->>'waiting' AS prompt,
+                             CASE WHEN card->>'guild' ~ '^[1-9][0-9]*$' AND card->>'channel' ~ '^[1-9][0-9]*$'
+                                  THEN 'https://discord.com/channels/' || (card->>'guild') || '/' ||
+                                       (card->>'channel') || '/' || (card->>'message') END AS choice_url
+                         FROM (", $crate::db::projects::phases::open_choice!(), ") choice) q ON true
                      CROSS JOIN LATERAL (SELECT r.stage_id IN ('review','design_review') AS is_review) stage
                      CROSS JOIN LATERAL (SELECT CASE
                          WHEN r.state = 'unknown' THEN 'unknown'
                          WHEN q.prompt IS NOT NULL THEN 'user_reply'
                          WHEN r.verdict->'report'->>'status' = 'pending'
-                              AND r.verdict->'report'->>'reason' ~* (
-                                  '사용자(님)?(의|가|에게|로부터)? *(답변|답장|답|응답|회신|확인|승인|입력|선택|결정)'
-                                  || '(을|를|이|이 올 때까지|할 때까지)? *(대기|기다|필요)'
-                                  || '|(waiting for|awaiting) (the )?user(''s)? (answer|reply|response|input|confirmation|approval)'
-                                  || '|(waiting for|awaiting) (a )?(reply|response|input) from (the )?user')
+                              AND r.verdict->'report'->>'reason' ~* ", $crate::db::projects::phases::person_wait_pattern!(), "
                              THEN 'user_reply'
                          WHEN r.state = 'reserved' AND r.evidence->'paused_build' = 'true' THEN 'paused_build_nodes'
                          WHEN r.state IN ('reserved','consumed') AND r.executor->>'type' = 'agent'
                               AND r.evidence->>'error' IS NOT NULL AND r.evidence->>'error_at' IS NULL
                              THEN 'repo_unmapped'
                          WHEN r.state = 'reserved' AND r.evidence->'idle' = 'true' THEN 'no_node'
-                         WHEN stage.is_review AND r.owner = 'server'
+                         WHEN stage.is_review
                               AND (r.state = 'reserved' OR r.state = 'consumed' AND r.started_at IS NULL)
                              THEN 'seat'
                          WHEN r.state = 'reserved' THEN CASE
-                             WHEN stage.is_review THEN NULL
-                             WHEN r.owner = 'coord' OR p.stage_owners->>r.stage_id = 'coord' THEN 'coord'
                              WHEN r.stage_id = 'deploy' THEN 'deploy'
                              ELSE 'seat' END
                          WHEN r.state = 'started' AND (r.stage_id = 'ci' OR r.executor->>'tool' = 'ci_status')
@@ -177,9 +195,7 @@ macro_rules! listed {
                      WHEN i.status = 'waiting' THEN 'needs'
                      WHEN p.status = 'planned' THEN 'planned'
                      WHEN p.control <> 'running' THEN 'stopped'
-                     WHEN run.stage_id IS NULL AND p.stage_owners->>i.board_stage = 'coord' THEN 'coord'
                      ELSE COALESCE(run.why, i.status_reason->'waiting'->0->>'reason', CASE
-                         WHEN i.status_reason ? 'shadow' THEN 'coord'
                          WHEN i.status = 'ready' THEN 'seat'
                          WHEN EXISTS (SELECT 1 FROM stage_runs r
                                       WHERE r.item_uid = i.uid AND r.state <> 'settled'
@@ -187,9 +203,7 @@ macro_rules! listed {
                                         AND r.evidence->'limit_review'->>'escalation' IS NULL)
                              THEN 'review'
                          WHEN i.status = 'needs_decision' THEN 'asking' END) END AS reason,
-                     COALESCE(run.stage_id,
-                         CASE WHEN p.stage_owners->>i.board_stage = 'coord' THEN i.board_stage END,
-                         i.status_reason->'waiting'->0->>'stage', i.status_reason->'shadow'->0->>0) AS stage) c),
+                     COALESCE(run.stage_id, i.status_reason->'waiting'->0->>'stage') AS stage) c),
              listed AS (
                  SELECT placed.*, CASE WHEN pause IS NULL AND active IS NOT NULL THEN active
                      ELSE jsonb_build_array(jsonb_build_object(

@@ -67,13 +67,6 @@ impl<I: HostIo> HostIo for Paused<I> {
     ) -> impl Future<Output = Result<host::FencedFacts, String>> + Send {
         self.io.intake_fence(channel, provider)
     }
-    fn local_custody(
-        &self,
-        channel: u64,
-        provider: ShadowProvider,
-    ) -> Result<host::Custody, String> {
-        self.io.local_custody(channel, provider)
-    }
     fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
         self.io.intake_busy(channel)
     }

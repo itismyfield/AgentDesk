@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::future::Future;
 
-use poise::serenity_prelude::MessageId;
+use crate::domain::ids::MessageId;
 
 use super::super::SESSION_CLEARED_RESPONSE;
 use crate::services::turn_orchestrator::ClearChannelResult;

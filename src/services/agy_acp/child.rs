@@ -4,6 +4,8 @@ use std::process::Command;
 use crate::services::platform::apply_binary_resolution;
 
 use super::Launch;
+use super::model::Settings;
+use super::session_files::{Folder, profile_dir};
 
 impl Launch {
     pub(crate) fn provider_command(&self) -> Result<Command, String> {
@@ -20,15 +22,42 @@ impl Launch {
         Ok(command)
     }
 
-    pub(super) fn transcript_profile(&self) -> Option<PathBuf> {
-        transcript_profile(&self.provider_command().ok()?)
+    pub fn open_in(&mut self, folder: Folder) {
+        self.args[super::ACP_ARGS.len() - 1] = folder.name().into();
+    }
+
+    pub fn on_screen(&mut self, conversation: Option<&str>, (model, effort): &Settings) {
+        self.args = SCREEN_ARGS.map(str::to_owned).to_vec();
+        let options = [
+            ("--conversation", conversation),
+            ("--model", model.as_deref()),
+            ("--effort", effort.as_deref()),
+        ];
+        for (name, value) in options {
+            let option = value.map(|value| [name.to_owned(), value.to_owned()]);
+            self.args.extend(option.into_iter().flatten());
+        }
+        let signals = [
+            ("AGY_CLI_OSC7501", "on"),
+            ("AGY_CLI_OSC7501_MESSAGES", "brief"),
+        ];
+        self.env
+            .extend(signals.map(|(key, value)| (key.to_owned(), value.to_owned())));
+    }
+
+    pub(super) fn data_folder(&self) -> Option<PathBuf> {
+        let folder = match self.args.as_slice() {
+            [first, ..] if first == SCREEN_ARGS[0] => Folder::Shared,
+            [acp @ .., name] if acp == &super::ACP_ARGS[..3] => Folder::named(name)?,
+            _ => return None,
+        };
+        Some(profile_of(&self.provider_command().ok()?)?.join(folder.name()))
     }
 }
 
-fn transcript_profile(command: &Command) -> Option<PathBuf> {
-    if !command.get_args().eq(super::ACP_ARGS) {
-        return None;
-    }
+const SCREEN_ARGS: [&str; 2] = ["--no-server", "--dangerously-skip-permissions"];
+
+fn profile_of(command: &Command) -> Option<PathBuf> {
     let child_env = |key: &str| match command.get_envs().find(|(name, _)| {
         if cfg!(windows) {
             name.eq_ignore_ascii_case(key)
@@ -40,5 +69,5 @@ fn transcript_profile(command: &Command) -> Option<PathBuf> {
         None if crate::config::test_instance::requested() => None,
         None => std::env::var_os(key),
     };
-    super::session_files::profile_dir(child_env)
+    profile_dir(child_env)
 }

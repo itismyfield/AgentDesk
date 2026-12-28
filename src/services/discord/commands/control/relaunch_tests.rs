@@ -8,6 +8,7 @@ async fn hosted_saved_fast_and_model_resets_are_consumed_with_one_notice() {
 
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let discord = Recorder::start().await;
+    let _rest = crate::services::discord::shared_state::test_rest::install(discord.http.clone());
     let shared = crate::services::discord::make_shared_data_for_tests();
     let token = "test-token";
     shared.http.cached_bot_token.set(token.to_owned()).unwrap();

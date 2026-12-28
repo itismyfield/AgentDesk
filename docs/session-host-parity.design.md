@@ -64,7 +64,7 @@
 | provider_reset·자동 큐 관리 reset·health recovery | reset/clear 재확인 뒤 처리 | configured refusal | actual locator 의존 | direct endpoint 불일치 | R의 exact end/relaunch를 소비, 기존 recheck 보존 | #8128 R2 | #8119 뒤. `D=commands/control/provider_reset.rs:16`, `S=auto_queue/runtime.rs:485`, `D=health/recovery.rs:267` |
 | `/resume` | explicit session rebind | 하위 session_resume에서 refusal | name 기반 | raw child host 누락 가능 | actual host 대상 rebind, R 계약 재사용 | #8128 R2 | **#8119 S8b1 뒤**. `D=commands/session.rs:80`, `S=session_resume.rs:402` |
 | `/stop`·`!stop`·HTTP cancel | 기존 turn/token/host stop | Herdr 중단키 전달·settlement 경로 있음 | child target이어야 함 | H 정책과 actual T가 다를 수 있음 | actual host·nonce에 대해 기존 stop 의미 유지 | #8118 H2, #8128 검증 | host 상속만으로 pane close 권한 새로 부여하지 않음. `D=commands/stop.rs:39,75,134`, `D=herdr_terminate.rs:185` |
-| `/stop`·`!stop` 작업 중 중단(Claude) | 됨. 단 Code Mode 비동기 도구 실행 중은 같은 분류기라 코드상 같은 거절(실기 미확인) | Code Mode 비동기 도구 실행 중·생성 초반에 안 됨 → #8081 이 수리 | 실제 실행 host가 tmux면 tmux 채널과 같음 | 실제 실행 host가 herdr면 herdr 채널과 같음 | #8081 조각 1 이후 같은 소유 실행의 구조화 `Generating`/`Tool`에만 Esc 1회. 제출만 됨·유휴·배경만·종료·신원 불명에는 0회. 화면의 초안·모달·판독 성공 여부와 무관 | #8081 /stop 수리 | 기존 실행/턴 소유권과 Cancel pin, 전송 직전 `ForegroundEvidence::still_active`를 재확인한다. 배포 뒤 실기 A·B 재현 필요. `D=turn_stop/claude_stop_foreground.rs`, `D=turn_stop/codex_stop_delivery.rs`, [모델](statecharts/claude-stop/claude-stop.report.md) |
+| `/stop`·`!stop` 작업 중 중단(Claude) | 됨. 단 Code Mode 비동기 도구 실행 중은 같은 분류기라 코드상 같은 거절(실기 미확인) | Code Mode 비동기 도구 실행 중·생성 초반에 안 됨 → #8081 이 수리 | 실제 실행 host가 tmux면 tmux 채널과 같음 | 실제 실행 host가 herdr면 herdr 채널과 같음 | #8081 조각 1 이후 같은 소유 실행의 구조화 `Generating`/`Tool`에만 Esc 1회. 제출만 됨·유휴·배경만·종료·신원 불명에는 0회. 화면의 초안·모달·판독 성공 여부와 무관 | #8081 /stop 수리 | 기존 실행/턴 소유권과 Cancel pin, 전송 직전 `ForegroundEvidence::still_active`를 재확인한다. 배포 뒤 실기 A·B 재현 필요. `D=turn_stop/claude_stop_foreground.rs`, `D=turn_stop/codex_stop_delivery.rs` |
 | `!clear`·`/clear` 세션 종료 | stop·기록·selector clear, 다음 입력에서 새 실행 | end_herdr 전용 경로 이미 있음 | child 기록·locator | child가 부모 pane에 매핑되면 안 됨 | 현재 clear 의미 유지, child exact 실행 종료 | #8118 H2, #8128 E | #8119 뒤. `D=commands/control/clear_teardown.rs:70,81,115`, `commands/control/herdr_recovery.rs:28` |
 | `!clear` 이전 세션 종료 기록 | Claude/Codex tmux capture/기록 | 일부 기록 수집·Codex capture skip | tmux 기록 | host 판정 불일치 | 이미 보유한 native history/usage로 같은 결과 기록 | #8128 E | tmux 화면을 Herdr로 합성하지 않음. `D=commands/control/clear_teardown/clear_end_record.rs:45`, [pre-T3 codex end record L15](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/clear_teardown/codex_end_record.rs#L15) |
 | 부팅·restore·cleanup·reaper·turn_presence | row/inflight/marker 실제 대상 | configured guard+hosted record | 복원마다 parent lookup 코드 있음 | raw child endpoint는 H 누락 | 정책 상속 복원 후 actual child locator 검증 | #8118 H2/H3, #8119 S8b2 뒤 | `D=recovery_engine/restore_inflight.rs:677,722,949`, [pre-T3 restore L198](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/restore.rs#L198), `session_idle_cleanup.rs:75`, `turn_presence/activity/unbound.rs:305` |
@@ -259,20 +259,20 @@ B는 if/else-if·match guard·bool let/closure의 조건을 lexical token으로 
 
 ## §4 상태 차트 가정과 조각 0단계
 
-`docs/statecharts/README.md` 색인과 아래 기존 모델을 읽었다. 이번 설계에서는 **TLC를 돌리지 않았다**. T3 이후 현역 모델은 [Herdr 세션](statecharts/session-lifecycle/HerdrSession.tla), [부팅·mirror 승인](statecharts/session-lifecycle/SessionHostSelection.tla), [스레드 배치](statecharts/thread-host/ThreadHostS1b.tla)다. 아래 표와 부록의 tmux 호출 경로는 당시 비교용으로만 남긴다. 따라서 이 표는 실행 결과가 아니라 모델 delta 명세다. `expected.tsv:215-216`의 기본 session-lifecycle cfg는 known-gap RED이며 현재 main이 GREEN이라는 근거가 아니다. 기존 RED를 지우거나 invariant를 약하게 해 통과시키지 않는다. #8119의 old/new locator delta와 겹치는 모델은 그 조각 뒤 합성한다.
+아래는 설계 당시 세션, 부팅·mirror 승인, 스레드 배치에 필요한 모델 변경을 정리한 표다. **이 설계에서는 TLC를 실행하지 않았다.** 당시 세션 수명 모델에는 알려진 반례가 있었다. 표와 부록의 tmux 호출 경로는 당시 비교용이다.
 
-| 기존 모델·좌표 | 현재 가정 | 바꿀 delta·담당 조각 0단계 | 지킬 safety/liveness·RED/뮤턴트 |
+| 당시 모델 | 설계 당시 가정 | 바꿀 delta·담당 조각 0단계 | 지킬 safety/liveness·RED/뮤턴트 |
 |---|---|---|---|
 | [기준 모델 TmuxSession](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/docs/statecharts/session-lifecycle/TmuxSession.tla) (퇴역) | 한 channel, channel에서 유도한 tmux name·queue·inflight, crash/restore/open | policy parent와 actual child/session/locator 분리. #8119 locator delta 뒤 H1/H2·R | LiveLocatorPreserved, CleanupRequiresSameExecution. live old T+H policy에서 T 보존, child→parent kill 뮤턴트 RED |
-| `session-lifecycle/HerdrSession.tla:13,34,110,135,159,184` | 한 channel의 Pending/Bound/Retired·pane·pin | child actual row/key/nonce와 parent policy 분리(H1), authorized restart cancel/close-confirmed/retire/launch/seed 추가(R) | PromptOnlyToAgent·NoDuplicatePane·RowMatchesPane 유지. close 불명→spawn, stale nonce close, parent close 뮤턴트 RED. restart seed eventually 완료/명시 실패는 exact end 관측 가정 아래 검사 |
+| `HerdrSession` | 한 channel의 Pending/Bound/Retired·pane·pin | child actual row/key/nonce와 parent policy 분리(H1), authorized restart cancel/close-confirmed/retire/launch/seed 추가(R) | PromptOnlyToAgent·NoDuplicatePane·RowMatchesPane 유지. close 불명→spawn, stale nonce close, parent close 뮤턴트 RED. restart seed eventually 완료/명시 실패는 exact end 관측 가정 아래 검사 |
 | [기준 모델 HostMigration](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/docs/statecharts/host-migration/HostMigration.tla) (퇴역) | boot mapping과 actual row/marker/native id가 같은 channel | mapping lookup만 verified parent, actual child는 독립(H1/H3) | direct child가 T/Return 선택하는 Before, UnknownNeverMeansMissing·live native continuity 유지. parent locator 치환 뮤턴트 RED |
-| `input-single-path/InputOwnership.tla:2,33,799,801,804` | Claude tmux 한 channel, src=discord/imessage 사람·start 기계 | surface/verified parent와 common adapter 관측 추가(#8114 Slice2 배포 뒤 H1·T1/T2); src 분류는 기존대로 | StartOwnTurn·StartOnce·NativeHeldRuns. iMessage GUID start는 사람, generic start/routine/seed는 기계. raw metadata parent 신뢰·machine→human·parent origin key 뮤턴트 RED |
-| `tui-o-writer/WriterAdoption.tla:12,28,185,220` | selection/site/runtime/execution/adoption이 한 channel, restart store seed | selectedPolicyId와 actualDestinationId, verified/unknown parent, child own adoption/store·공유 child entry의 unresolved→complete 공개·기록 우선 boot REST0·legacy refresh·reserved_late/Committed/Fresh 경계(O-a/O-b) | NoLegacyBodyOnTui·AnswerAtMostOnce·HeadlessKept 유지. parent O/child legacy Before RED→O 1회. parent Candidate alias·일반 Pending으로 boot late 대체·재spawn Candidate 재생성·snapshot child 미공유·candidate 없음/unknown→legacy mutant RED |
-| `tui-o-writer/WriterWake.tla:32,49,220,258` | 모든 writer start/ready→원본 wake; source key=(provider,channel,source) | child 등록·기록 child/store-only REST0 복원·legacy Held의 기존2초 refresh 회복·gateway resume·논리 은퇴/next input O 재활성화와 child ready wake(O-a/O-b) | ThreadBodyEventuallyAnswered/held original eventual retry는 child writer 활성화/ready 공정성을 명시. hold로 영구 멈춤을 가린 PASS 금지. parent key 치환·ready wake 삭제 뮤턴트 RED |
-| `execution-authority/ExecutionAuthority.tla:2,22,54,138,193,263` | 한 O channel의 view/permit/host와 기존2초 refresh, gateway/worker/standby·retirement wait | **O-a/O-b**: parent policy와 child/sibling execution 분리, init 기록/legacy parent 해소·child view/permit·refresh target 열거. 코드 `owner_execution.rs:70,146,157`, `channel_policy.rs:427,496`, `ownership/execution.rs:128`, `owner_cleanup.rs:18,86` | **Before 기능 RED**: child가 enumeration에서 빠져 ChildAdmissionResumes 실패 → **After GREEN**: 기존 tick의 parent 해소 후 child permit/ready·일시 PG 실패 후 회복 → **mutant RED**: child refresh 누락·parent permit alias·old writer retirement 생략. 영구 REST/PG 장애에 진행성을 주장하지 않음 |
-| `hosted-cleanup/HostedCleanup.tla:153,178,242,275` (`ThreadGC*.cfg`) | GC 후보·occupancy·local owner/Missing probe·exact row SQL delete. 기존 Bound/Unknown 보호 | **H2/H3·O-b 은퇴**: child Herdr 행+tmux probe delete0, parent 정책/actual child 분리, GC success→fresh debt 관측→same writer stopped→durable dormant 및 next input 재개. 코드 `hosted_cleanup/thread_gc.rs:13,54,63`, `db/dispatched_sessions/thread_gc.rs:80`, `writer/host.rs:277,499` | 기존 GC safety Before GREEN 보존. **새 retirement 기능 Before RED**: 삭제 뒤 active child candidate 누적 → **After GREEN**: exact settled child만 dormant·ledger 보존/O 재개 → **mutant RED**: H child+tmux Missing 삭제·delete 실패인데 은퇴·debt/default0·writer 미종료·late tombstone이 새 generation 숨김·dormant→Legacy |
-| `turn-presence/TurnPresence.tla:11,60,190,206,403` | session/owner/nonce/turn/source/core identity와 progress 분리, retired marker·local vacancy | **H2**: endpoint policy는 parent지만 presence proof/row/marker/source는 child. 코드 `turn_presence/activity/unbound.rs:305,509,525`, `unbound/herdr_bound.rs:18` | **Before 기능 RED**: H parent Bound child가 direct endpoint(None)로 Busy 게시 누락 → **After GREEN**: ChildBoundPublishesBusy·exact retired child만 다음 입력 허용 → **mutant RED**: parent proof alias·child endpoint 누락 복원·H policy만으로 live old T를 absence 처리. 기존 publication liveness 유지 |
-| `intake-consent/IntakeConsent.tla:2,10,49,221` | Herdr 동의 UI 자체가 아닌 before-effects worker authority/rollback, original·claim/generation·private scope proof | **H3**: parent endpoint/user-default consent 선택만 상속, request/IntentRef/row/source/claim은 child. 코드 `cluster/intake_worker/o_input.rs:80`, `intake_turn/worker_entry.rs:58`, `herdr_consent/admission.rs:440`, `worker_handoff.rs:17` | 기존 proof safety Before GREEN 보존. **새 child parity Before RED**: direct child endpoint로 consent 분기 누락 → **After GREEN**: actual child original만 custody 이관/release1 → **mutant RED**: parent로 proof/request 재key·source/claim 생략·private key 공개·effect 뒤 rollback 변환 |
+| `InputOwnership` | Claude tmux 한 channel, src=discord/imessage 사람·start 기계 | surface/verified parent와 common adapter 관측 추가(#8114 Slice2 배포 뒤 H1·T1/T2); src 분류는 기존대로 | StartOwnTurn·StartOnce·NativeHeldRuns. iMessage GUID start는 사람, generic start/routine/seed는 기계. raw metadata parent 신뢰·machine→human·parent origin key 뮤턴트 RED |
+| `WriterAdoption` | selection/site/runtime/execution/adoption이 한 channel, restart store seed | selectedPolicyId와 actualDestinationId, verified/unknown parent, child own adoption/store·공유 child entry의 unresolved→complete 공개·기록 우선 boot REST0·legacy refresh·reserved_late/Committed/Fresh 경계(O-a/O-b) | NoLegacyBodyOnTui·AnswerAtMostOnce·HeadlessKept 유지. parent O/child legacy Before RED→O 1회. parent Candidate alias·일반 Pending으로 boot late 대체·재spawn Candidate 재생성·snapshot child 미공유·candidate 없음/unknown→legacy mutant RED |
+| `WriterWake` | 모든 writer start/ready→원본 wake; source key=(provider,channel,source) | child 등록·기록 child/store-only REST0 복원·legacy Held의 기존2초 refresh 회복·gateway resume·논리 은퇴/next input O 재활성화와 child ready wake(O-a/O-b) | ThreadBodyEventuallyAnswered/held original eventual retry는 child writer 활성화/ready 공정성을 명시. hold로 영구 멈춤을 가린 PASS 금지. parent key 치환·ready wake 삭제 뮤턴트 RED |
+| `ExecutionAuthority` | 한 O channel의 view/permit/host와 기존2초 refresh, gateway/worker/standby·retirement wait | **O-a/O-b**: parent policy와 child/sibling execution 분리, init 기록/legacy parent 해소·child view/permit·refresh target 열거. 코드 `owner_execution.rs:70,146,157`, `channel_policy.rs:427,496`, `ownership/execution.rs:128`, `owner_cleanup.rs:18,86` | **Before 기능 RED**: child가 enumeration에서 빠져 ChildAdmissionResumes 실패 → **After GREEN**: 기존 tick의 parent 해소 후 child permit/ready·일시 PG 실패 후 회복 → **mutant RED**: child refresh 누락·parent permit alias·old writer retirement 생략. 영구 REST/PG 장애에 진행성을 주장하지 않음 |
+| `HostedCleanup` | GC 후보·occupancy·local owner/Missing probe·exact row SQL delete. 기존 Bound/Unknown 보호 | **H2/H3·O-b 은퇴**: child Herdr 행+tmux probe delete0, parent 정책/actual child 분리, GC success→fresh debt 관측→same writer stopped→durable dormant 및 next input 재개. 코드 `hosted_cleanup/thread_gc.rs:13,54,63`, `db/dispatched_sessions/thread_gc.rs:80`, `writer/host.rs:277,499` | 기존 GC safety Before GREEN 보존. **새 retirement 기능 Before RED**: 삭제 뒤 active child candidate 누적 → **After GREEN**: exact settled child만 dormant·ledger 보존/O 재개 → **mutant RED**: H child+tmux Missing 삭제·delete 실패인데 은퇴·debt/default0·writer 미종료·late tombstone이 새 generation 숨김·dormant→Legacy |
+| `TurnPresence` | session/owner/nonce/turn/source/core identity와 progress 분리, retired marker·local vacancy | **H2**: endpoint policy는 parent지만 presence proof/row/marker/source는 child. 코드 `turn_presence/activity/unbound.rs:305,509,525`, `unbound/herdr_bound.rs:18` | **Before 기능 RED**: H parent Bound child가 direct endpoint(None)로 Busy 게시 누락 → **After GREEN**: ChildBoundPublishesBusy·exact retired child만 다음 입력 허용 → **mutant RED**: parent proof alias·child endpoint 누락 복원·H policy만으로 live old T를 absence 처리. 기존 publication liveness 유지 |
+| `IntakeConsent` | Herdr 동의 UI 자체가 아닌 before-effects worker authority/rollback, original·claim/generation·private scope proof | **H3**: parent endpoint/user-default consent 선택만 상속, request/IntentRef/row/source/claim은 child. 코드 `cluster/intake_worker/o_input.rs:80`, `intake_turn/worker_entry.rs:58`, `herdr_consent/admission.rs:440`, `worker_handoff.rs:17` | 기존 proof safety Before GREEN 보존. **새 child parity Before RED**: direct child endpoint로 consent 분기 누락 → **After GREEN**: actual child original만 custody 이관/release1 → **mutant RED**: parent로 proof/request 재key·source/claim 생략·private key 공개·effect 뒤 rollback 변환 |
 
 모델 변수 값의 코드 출처는 §1 모든 행과 §2 소비 좌표다. r2 표의 Before RED→After GREEN→mutant RED는 새 기능 수용 projection의 실행 계획이다. main이 이미 지키는 GC/consent safety의 Before GREEN을 RED로 날조하지 않고 기존 known-gap cfg도 보존한다. O의 floor/init/capability/rollback 순서는 WriterAdoption의 lifecycle projection 또는 같은 조각의 작은 cfg에 추가하고 floor 없이 child init·O-a로 rollback을 금지하는 invariant를 검증한다. 최소한 `surface={channel,thread}`, `parentResolution={notThread,recorded,legacyUnresolved,verified,unknown}`, `policyHost={T,H}`, `actualHost={T,H,unknown}`, `inputSource={discord,imessage,terminal,genericStart}`와 기존 `originClass={human,machine}`, `writerStart={gateway,execution,cleanup/resume,threadAdmission}`, `stage={cold,restoring,ready,held,restarting,retirementPending,dormant}`를 각 해당 기존 모델에 필요한 만큼만 넣는다. 단순히 모든 변수를 한 새 거대 모델에 넣지 않는다.
 
@@ -848,7 +848,7 @@ hc·rex 칸은 모두 통과다. Herdr 칸은 통과라고 적은 것 말고는 
 | O3 작업 폴더 | `src/services/discord/session_runtime/restore_cwd.rs:352`, `src/services/discord/commands/tui_passthrough/herdr_settings.rs:199`, 정리 보호 `src/services/maintenance/jobs/worktree_orphan_sweep/live_owners.rs:23` | `src/services/session_host/registry.rs:740` | 같은 함수의 trait 구현(통과). 서버 전체 목록만 우회 `src/services/maintenance/jobs/worktree_orphan_sweep/live_owners.rs:56` | 〃 / `RecordedExecution` |
 | O4 재시작 뒤 다시 붙기 | `src/services/discord/recovery_engine/herdr_reader.rs:729` | `src/services/session_host/registry.rs:929` | `src/services/session_host/recover.rs:103` | 〃 / 비교 함수 `src/services/session_host/recover.rs:194` |
 | O5 끝났나 | 다음 글 `src/services/discord/router/message_handler/intake_turn/owned_busy/dead_bound.rs:79`, 대기 중 화면 `src/services/discord/router/message_handler/intake_turn/owned_busy/missing_watch.rs:30`, 답 도중 종료 `src/services/discord/turn_finalizer/active_supply.rs:1068`, 명령 전 확인 `src/services/discord/herdr_terminate.rs:339` | `src/services/session_host/registry.rs:835`, `src/services/discord/herdr_terminate.rs:328` | `src/services/session_host/registry.rs:845`, `src/services/discord/herdr_terminate.rs:285` | 〃 / `registry::prove`, `registry::retire` |
-| O6 운영자가 보는 화면과 상태 | `/status` `src/services/discord/admin_host_guard.rs:9`, `agentdesk herdr status` `src/cli/herdr.rs:260` | `src/services/session_host/registry.rs:809`. 화면은 두 호스트 모두 없다고 답한다 | 같은 함수(통과), CLI만 우회 | CLI는 Herdr 행이 없어진 뒤. 화면 API는 #7583에서 지웠다 |
+| O6 운영자가 보는 화면과 상태 | 당시 `/status`와 Herdr CLI | 두 호스트 모두 화면 없음 | 당시 CLI만 우회 | #7583에서 화면 API를 제거했다 |
 | O7 주인 없는 활동 판정 | `src/services/discord/turn_presence/activity/unbound/live.rs:99` | 저장된 표식과 행만 본다 | 위 두 가지에 더해 떠 있는 Herdr 서버에 못 적은 실행이 있는지 본다 `src/services/discord/turn_presence/activity/unbound/live.rs:301` | C6과 함께 / 판정표 `src/services/discord/turn_presence/activity/unbound/live_scope.rs:115` |
 
 #### 중단
@@ -889,7 +889,7 @@ agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 
 | 좌표 | 함수 | 셈 | 경로 |
 |---|---|---|---|
-| `src/cli/herdr.rs:261,262` | `read_pane` | 관찰 1 대상 1 | O6 |
+| 당시 Herdr CLI | `read_pane` | 관찰 1 대상 1 | O6 |
 | `src/services/claude/herdr_turn/composer.rs:113` | `run_ready` | 입력 1 | I2 |
 | `src/services/claude/herdr_turn/dispatch.rs:52` | `execute_planned` | 생성 1 | C1 |
 | `src/services/claude/herdr_turn/first_input.rs:404` | `write` | 입력 1 | I1 |
@@ -996,7 +996,7 @@ agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 
 | 좌표 | 함수 | 판정 | 무엇을 묻나 |
 |---|---|---|---|
-| `src/cli/herdr.rs:271` | `listed` | 질문 | `herdr` 명령이 Herdr 행만 고른다 |
+| 당시 Herdr CLI | `listed` | 질문 | Herdr 행만 선택했다 |
 | `src/services/discord/herdr_terminate/restart_recovery.rs:84,134` | `recover_ended_with_transition` | 질문 | 끝난 실행을 확인하는 법이 코어와 Herdr에서 다르다 |
 | `src/services/discord/herdr_terminate.rs:328,334` | `ended_as` | 질문 | 끝났는지 읽는 법을 고른다 |
 | `src/services/discord/herdr_terminate.rs:941` | `fenced` | 질문 | 닫을 대상을 고르고 코어의 유휴 종료를 거절한다 |
@@ -1035,23 +1035,28 @@ agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 - 등록부에 묻는 성질: `takes_turns`, `input_waits_for_still_screen`, `local_hosts`. 차이를 등록부의 값으로 두었으므로 호출부는 종류를 모른다.
 - 이름만 같은 함수: `is_hosted`(`src/services/tui_o/writer/host.rs:286`)는 채널을 출력 writer가 맡고 있는지를 답한다. 세션 호스트의 종류와 무관하다. 호출 줄 7곳은 이 표에 넣지 않았다.
 
-### 6. 등록부 밖에서 새 엔진을 알려야 하는 곳
+### 6. 새 엔진을 등록하는 자리와 남은 전용 도구
 
-**새 엔진을 등록 한 줄로 넣게 만드는 일은 하지 않는다(메인 결정, 2026-12-28).** 엔진이 hc와 rex 둘로 굳었다. 새 엔진을 넣게 되면 등록부(`src/services/session_host/registry.rs`의 `HOSTS`)의 한 행과 어댑터 모듈 말고 아래도 고친다.
+[#12330](https://github.com/itismyfield/AgentDesk/pull/12330) 착지 뒤에는 새 엔진의 Rust 제품 코드 등록을 세 곳에 모았다. `src/domain/host_observation.rs:1–9`의 `session_host_engines!`에 저장 이름·표시 이름·모듈·환경 변수 등을 한 행으로 등록하고, `src/services/session_host/` 아래 구현 폴더에 `ENGINE`과 trait 구현을 넣고, `src/services/session_host.rs:18`·:45와 같은 모듈 선언을 한 줄 추가한다.
 
-| 곳 | 고치는 것 |
+| 이전에 따로 고쳤던 곳 | 현재 근거 |
 |---|---|
-| `src/domain/host_observation.rs`의 `HostKind` | 저장하는 이름 |
-| `src/domain/host_observation.rs`의 `ENGINES` | 저장된 이름을 읽는 배열과 환경 변수 이름. 빠뜨려도 컴파일된다 |
-| `src/domain/host_observation.rs`의 `label` | 보이는 이름이 저장하는 이름과 다를 때만 |
-| `src/config/session_hosts/boot.rs`의 `SessionHostsConfig` | 설정 칸 |
-| `src/config/session_hosts/boot.rs`의 `cores`와 `core_mut` | 설정 칸 읽기와 쓰기 |
-| `src/config/session_hosts/projection.rs`의 `Projection::of` | 채널별 엔진 고르기 |
-| `src/config/session_hosts.rs`의 기본 엔진 안내 문구 | 설정 칸 이름 |
-| `src/services/session_host.rs` | 모듈 등록 |
-| `agentdesk.example.yaml`의 `session_hosts` | 설정 예시 |
+| `HostKind`와 저장 이름 | `src/domain/host_observation.rs:11–25`, :41의 매크로가 등록 행에서 생성한다 |
+| `ENGINES` 배열과 환경 변수 이름 | 같은 파일 :35–57에서 생성·열거한다. `from_persisted`와 `from_label`도 :59–68에서 같은 등록 행을 읽는다 |
+| 사용자에게 보이는 `label` | 같은 파일 :27–31에서 구현 모듈 이름으로 만든다 |
+| 설정의 `SessionHostsConfig` | `src/config/session_hosts/boot.rs:9–49`에서 같은 매크로로 각 엔진의 설정 칸을 만든다 |
+| `cores`와 `core_mut` | 같은 매크로가 읽기·쓰기 열거를 생성한다 |
+| `Projection::of` | 전용 파일을 지웠다. `src/config/session_hosts.rs:211–270`에서 엔진의 endpoint와 채널 배정을 공통 열거로 검증한다. 노드·절대 경로·중복 배정 검사는 남긴다 |
+| 기본 엔진 안내 문구 | `src/config/session_hosts.rs:10–19`에서 설정 키 목록을 생성한다 |
+| `HOSTS` | `src/services/session_host/registry.rs:95–101`에서 각 구현의 `ENGINE`을 자동으로 모은다 |
+| 구현 모듈 | `src/services/session_host.rs:18`·:45와 같이 모듈 선언만 추가한다 |
+| `agentdesk.example.yaml` | 설정 예시(:211–235)는 선택적으로 추가할 뿐 등록부가 아니다 |
 
-`/terminal`의 선택지는 `hosted_kinds()`에서 나오므로 따로 고치지 않는다.
+`/terminal`의 선택은 `src/services/discord/commands/restart.rs:108`·:127, DB의 현역 호스트 이름은 `src/db/dispatched_sessions/hosted_execution.rs:290`, 온보딩의 지원 엔진 확인은 `src/services/onboarding/dependencies.rs:180`에서 같은 표를 읽는다. 이 조각은 `scripts/sync_shared_config.rb`의 엔진별 이름 목록도 제거했다. 해당 컴퓨터의 endpoint 및 default만 지키는 소유권 판정은 유지했다.
+
+실물 시험 및 예시는 등록부와 별개다. `scripts/dev_instance/config.py:324`·:338·:443, `scripts/dev_instance/resources.py:278`·:325–328·:366–368·:385, `scripts/dev_instance/host.py:173`의 시험 환경 및 `scripts/e2e/tui_relay/clear_fresh_session.py:32`는 hc용이다. `scripts/generate_user_feature_map.py:39`·:45도 현재 실기 축을 고정한다. 새 엔진의 직접 실행·시험 지원에는 그 대역과 실물 검증을 추가해야 한다. 모든 검증 도구까지 등록 행 한 줄로 바뀐 것은 아니다.
+
+앞 절에서 찾았던 실행 중 프로세스 종료와 Codex 재개 결함은 [#11572](https://github.com/itismyfield/AgentDesk/pull/11572)로 수리됐다. 현재 실제 확인 범위와 남은 차이는 [사용자 동작 전수표](herdr-parity-next-feature-map.design.md)의 61번과 4절을 따른다.
 
 ### 7. 11월 28일 댓글의 일곱 항목
 

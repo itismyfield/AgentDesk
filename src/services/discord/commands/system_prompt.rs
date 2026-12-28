@@ -139,7 +139,17 @@ pub(in crate::services::discord) async fn cmd_system_prompt(ctx: Context<'_>) ->
         provider.as_str(),
         &channel.to_string(),
         &session,
-        || reconstruct::build(ctx, &provider, &session),
+        || async {
+            let is_dm = ctx.guild_id().is_none();
+            let parent = if is_dm {
+                None
+            } else {
+                let http = data.shared.provider_http(ctx.serenity_context());
+                super::super::resolve_thread_parent(&http, channel).await
+            };
+            let author = (ctx.author().id, ctx.author().name.as_str());
+            reconstruct::build(data, channel, (is_dm, parent), author, &provider, &session).await
+        },
     )
     .await?;
     for message in inspection.messages(&session, historical) {

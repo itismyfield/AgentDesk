@@ -154,8 +154,7 @@ root credential은 같은 UID의 임의 파일읽기를 막는 sandbox가 아니
 | 네 앱 OAuth | `bot` 및 제품 slash 시험 대상 수신 앱의 `applications.commands` | 운영 앱 token·기존 운영 command 등록 경로 공유 |
 
 첫 기동에서 앱 ID와 slash 등록 대상 application ID를 기록한다.
-현재 `src/services/discord/runtime_bootstrap/framework_setup.rs:35`는 guild 등록을 호출한다.
-별도 앱의 command namespace인지 SDK 호출 경로와 실제 시험 앱의 command read-back으로 확인한다.
+[명령 등록 코드](../src/services/discord/commands/registration.rs)는 시험 인스턴스에서 길드 명령 동기화를 건너뛴다. 시험 앱의 명령을 읽어 별도 앱의 명령 공간인지 확인한다.
 운영 command 목록을 변경하거나 운영 API로 확인하지 않는다.
 앱의 guild 명령은 운영 채널에도 목록으로 보일 수 있다. 준비 때 Discord Integrations에서 **시험 앱 명령을 시험 category로 제한**한다.
 `src/services/discord/runtime_bootstrap/gateway_runtime/command_guard.rs:29`의 담당 채널 외 ephemeral 거절도 유지하고, 비허용 채널을 모사한 음성 시험에서 거절·시험 PG 변화0을 확인한다(운영 채널에 시험 명령을 보내지 않음).
@@ -324,7 +323,7 @@ dry-run/fixture/unsupported/NA/skip/누락은 coverage 0이며, 필요한 칸에
 이는 제품 DM 입력 기능과 별개인 알림 전송이다. recipient ID는 비밀 없는 설정으로 한 번 준비하고, provider 봇이 보는 시험 채널에는 알림을 게시하지 않는다.
 job가 죽거나 timeout이면 supervisor가 summary 부재를 실패로 만든다. 네트워크/Discord 장애는 outbox를 보존하고 제한 재시도하며,
 중앙 감시 소비자가 heartbeat 만료·미전달 outbox를 읽는다. 이 소비자 배선까지가 상시화 완료 조건이다.
-캠페인/브리핑 점검은 summary와 coverage JSON을 읽고 실패/최근성/빈 칸을 표시한다. runner가 DAG·이슈를 자동 수정하지 않는다.
+캠페인과 브리핑에서는 실행 보고서의 실패·최근성과 기능 지도에서 확인한 빈 칸을 구분한다. runner가 DAG·이슈를 자동 수정하지 않는다.
 기존 운영 스모크는 `scripts/e2e/post_deploy_smoke.sh`의 실패 보고와 `scripts/deploy-release.sh`의 `_notify_channel` 알림을 유지한다.
 이 경로는 release API를 쓰므로 독립 시험 runner의 전송 경로로 복사하지 않는다.
 
@@ -349,9 +348,7 @@ usage를 얻을 수 없는 provider는 `unknown`으로 두고 턴·시간 상한
 
 ### 3.1 표와 정본
 
-수기 정본은 신규 `docs/user-feature-map.rows.yaml`, 시나리오 정본은 기존 YAML이다.
-생성기가 착지용 `docs/user-feature-map.md`를 만들고, PR/main contracts에서 비교 요약과 coverage JSON을 산출물로 제공한다.
-수기 문서의 '덮는 칸'을 따로 편집하지 않는다. source-of-truth 및 runbook에는 이 지도 링크만 추가한다.
+기능 계약의 정본은 [기능 지도 원본](user-feature-map.rows.yaml)이다. [시나리오 YAML](../tests/e2e/tui_relay/scenarios/README.md#user-feature-claims)의 선언을 대조해 적용 조합과 빈 칸 수를 집계한다.
 
 | 열 | 관리 주체·의미 |
 | --- | --- |
@@ -359,16 +356,14 @@ usage를 얻을 수 없는 provider는 `unknown`으로 두고 턴·시간 상한
 | 사용자에게 보이는 것 | 정상/실패 표시·순서·정확 1회·시간 등 관측 계약 |
 | 확인 명령 / scenario IDs | 시험 receipt를 요구하는 API·CLI·E2E 명령. 운영 URL 기본값 금지 |
 | 적용 조합·필수 단언 | 수기 명시 tuple(host/provider/surface/state)·qualifier 및 조합별 `required_assertion_ids`. 불가능한 조합은 제외 이유 |
-| 덮는 E2E 칸 / 빈 칸 수 | **시나리오 메타데이터에서 생성**. live 명세 coverage와 실행 증거 최근성을 별도 표시 |
+| 덮는 E2E 칸 / 빈 칸 수 | 시나리오 선언으로 집계한다. 실행 시점은 E2E 보고서에서 확인한다. |
 | 담당 모듈 / 상태 차트 | repo 경로와 기존 모델 링크 또는 해당 없음 사유 |
 
 초기 모든 기능 행은 메시지 전달, busy 주입, 반응 표시, 취소·중지, reset·clear, 스레드,
 DM, 루틴, Herdr 넘김, effort·model 변경, 캠페인을 포함한다.
 정본/명령표/기존 시나리오와 대조해 빠진 사용자 기능을 추가하고, 지원하지 않는 행도 삭제하지 않고 gap으로 남긴다.
-현재 메타데이터는 agent_mode/coverage_class/cells/steps/assertions 수준이다
-(`docs/e2e/multi-provider-e2e.md:34`). 신규 feature claim이 필요하다.
 
-### 3.2 시나리오 메타데이터와 생성 검사
+### 3.2 시나리오 메타데이터와 입력 검사
 
 기존 YAML에 아래 형식을 추가한다. 이름은 예시이며 **선언만으로 단언 구현·실행이 생기지 않는다.**
 
@@ -377,7 +372,7 @@ feature_coverage:
   schema: 1
   claims:
     - feature_id: busy-input
-      host: herdr
+      host: hc
       provider: claude
       surface: thread
       state: busy
@@ -387,36 +382,31 @@ feature_coverage:
 
 위 예시 operation은 E1의 **미구현 계약 예시**이므로 M1에서 claim으로 등록하지 않는다.
 M1의 assertion ID는 기존 runner의 **operation명**이다. `ASSERTION_OPTIONS`를 신규 순수 모듈
-`scripts/e2e/tui_relay/assertion_registry.py`로 옮겨 driver와 generator가 함께 import한다
+`scripts/e2e/tui_relay/assertion_registry.py`로 옮겨 드라이버와 검사기가 함께 import한다
 (`scripts/e2e/run_tui_relay.py:1073`, `:1093`). full driver import·AST scrape·표 복제는 하지 않는다.
 현재 assertion sibling은 requires_feature만 허용하므로 임의 invocation id를 YAML에 넣지 않는다(`run_tui_relay.py:1106`).
 개별 실행 occurrence ID/report join은 E1에서 구현한다. M1은 operation 참조 무결성과 선언 coverage만 제공한다.
 수기 row의 조합·qualifier별 `required_assertion_ids`가 필수 목록의 기계 판독 정본이다.
 아직 없는 필수 operation은 row의 `pending_assertions`에 issue/미구현 사유·input_source 범위를 함께 명시하고 gap으로 둔다. registry에 가짜 지원 operation을 올리지 않는다.
 claim은 그 목록을 모두 포함해야 coverage 한 칸으로 센다. 예를 들어 reaction 단언을 뺀 busy-input claim은 검사 실패다.
-generator는 feature unknown·중복 ID·잘못된 축·수기 applicable 밖 claim·없는 assertion·필수 단언 누락을 실패시킨다.
+검사기는 feature unknown·중복 ID·잘못된 축·수기 applicable 밖 claim·없는 assertion·필수 단언 누락을 실패시킨다.
 `cells`의 무조건 Cartesian product나 wildcard로 thread/busy coverage를 부풀리지 않는다.
 P2-8의 네 검사는 다음과 같이 고정한다.
 
-1. claim host×provider가 **그 시나리오의 cells**에서 가능한 명시 조합이어야 한다. M1은 검증된 네 TUI cell 매핑만 사용하며 pipe/빈 orchestration cells는 임의 추론하지 않는다.
+1. claim host×provider가 **그 시나리오의 cells**에서 가능한 명시 조합이어야 한다. 검사기는 등록된 TUI cell 매핑만 사용하며 pipe/빈 orchestration cells는 임의 추론하지 않는다.
 2. `claim.assertion_ids ⊆ (해당 YAML assertions의 실제 action keys ∩ exported runner registry)`여야 한다. registry에만 있거나 YAML에만 있는 ID 모두 실패한다.
 3. thread/busy claim에는 `surface_thread_observed`/`state_busy_observed` witness를 자동 필수로 포함한다. 미구현 witness는 gap이며 metadata 선언만으로 통과시키지 않는다.
-4. `--base-ref` 대비 feature/applicable/required assertion 감축은 제거 대상 안정 key와 맞는 새 `removal_reason`이 없으면 `--check` 실패다. 옛 일반 사유를 다음 감축에 재사용하지 못하며 base ref 조회 실패도 실패다.
+4. `--base-ref` 대비 feature/applicable/required assertion 감축은 제거 대상 안정 key와 맞는 새 `removal_reasons` 항목이 없으면 검사에 실패한다. 옛 일반 사유를 다음 감축에 재사용하지 못하며 base ref 조회 실패도 실패다.
 
 human-only 필수 계약과 allowed_bot claim을 연결하면 coverage0이며, 잘못된 claim은 진단한다(P2-7).
 coverage 조건은 live class + 지원되는 실행 lane + 해당 claim의 필수 단언 연결이며,
-fixture/known-gap/retired는 별도 수치다. 선언 coverage는 실행 PASS와 구분한다.
+fixture/known-gap/retired는 집계에서 뺀다. 선언 coverage는 실행 PASS와 구분한다.
 
-`scripts/generate_user_feature_map.py --validate`는 입력 계약을 검사한다.
-착지에서 `--write`로 Markdown을 갱신하고, `--check`로 게시할 바이트를 비교한다.
-수기 행의 계약/적용 조합과 시나리오 claim이 어긋나면 문서 검사 실패다. feature·축·필수 단언 감축은 위 base-diff 사유 검사와 리뷰를 함께 거친다.
-base는 명시 전달하고, 로컬 static은 검증 가능한 origin/main base를 사용한다. base 부재·조회 실패를 초기 지도0/PASS로 축약하지 않는다.
-base commit이 유효하나 rows가 아직 없는 **최초 도입**은 명시 bootstrap으로 처리한다. 이때도 §3.1 전체 기능 행이 존재하고 비어 있지 않아야 하며, commit 조회 오류와 구별한다.
-감축 사유는 제거된 feature/tuple/qualifier/assertion의 안정 key에 대응시켜 base의 옛 사유로 새 감축을 허용하지 않는다.
-생성 JSON은 schema_version·applicable·covered·missing·unsupported·by_feature와 source hash를 담는다.
+착지는 `scripts/generate_user_feature_map.py --validate --base-ref HEAD`로 현재 입력을 검사한다.
+로컬에서 변경 전후를 비교할 때는 `--base-ref origin/main`을 쓴다. 기준 커밋에서는 삭제 여부와 사유 재사용만 대조한다.
+유효한 기준 커밋에 원본이 아직 없는 최초 도입에서도 현재 행은 전체 규칙을 충족해야 한다.
 빈 칸 = 적용 tuple − 지원 live claim이며, 실행 증거의 freshness/head/instance는 별도 summary join이다.
 E1 실행 join key는 scenario×cell×claim tuple×qualifiers×assertion operation/occurrence다. 같은 네 축의 managed/native·output path·input_source를 섞지 않는다.
-브리핑/캠페인은 이 JSON을 읽고 수기 숫자 사본을 만들지 않는다.
 
 ### 3.3 먼저 채울 빈 칸과 main에 이미 있는 것
 
@@ -430,7 +420,7 @@ E1 실행 join key는 scenario×cell×claim tuple×qualifiers×assertion operati
 | thread host·출력 #8118 | herdr/Claude/thread/idle와 busy; tmux 통제군, Codex 확대 | `src/services/herdr_launch.rs:59` → `src/config/session_hosts.rs:158` exact lookup; `src/services/tui_o/channel_policy.rs:74`에 parent 상속 없음. host뿐 아니라 source binding·tui_o·후속/취소까지 |
 
 #8118의 댓글에 있는 간헐 `source not bound`도 busy thread 계약의 반례로 넣는다.
-E-14의 thread 선언이나 E-50/E-51의 herdr cell만으로 위 칸이 채워졌다고 하지 않는다.
+E-14의 thread 선언이나 E-50/E-51의 hc cell만으로 위 칸이 채워졌다고 하지 않는다.
 
 브리프·리뷰 프롬프트 틀에 함께 넣을 한 줄:
 
@@ -469,7 +459,7 @@ r1의 SSH helper·원격 owner·TTL 상태/분산 복구 모델은 제거한다.
 | 조각 | 범위·착지 가능 조건 | 추정 prod | RED → GREEN·수용 증거 |
 | --- | --- | --- | --- |
 | 0 | §4.1 flock/FD 수명 모델·현재 lock/후계/정리 진입점 전수표. TLC는 구현 때 | 0–1파일 / +0–100 | wrapper crash/상속 누락/LOCK_UN/동시 후계/외부 cleanup 반례와 원인 뮤턴트 RED → 고정 모델 GREEN |
-| M1 (#8123) | 전체 기능 행·metadata schema·순수 registry export·generator·CI/static 검사. instance 없이 착지 | 5파일 / +550–850 | P2-7/8의 cells 교집합·witness·source·base 감축·생성 drift·선택 배선 RED/뮤턴트. 새 실행 단언 미등록, 네 결함 칸은 gap |
+| M1 (#8123) | 전체 기능 행·metadata schema·순수 registry export·입력 검사. instance 없이 착지 | 5파일 / +550–850 | P2-7/8의 cells 교집합·witness·source·base 감축·선택 배선 RED/뮤턴트. 새 실행 단언 미등록, 네 결함 칸은 gap |
 | I1 (#8124 최소 선행) | startup test manifest·config/root/독립 PG·root credential·명시 기능 프로필 | 8–12 / +600–950 | P2-1/2: 플래그 누락은 UNEVALUABLE; 외부 path/DSN·inline token·token env 상속·unknown legacy credential 거부. sentinel env 노출 제거 뮤턴트 RED |
 | I2 (#8124 최소 선행) | tmux/socket·Herdr 수동 기동·provider HOME·label/API/Memento·전체 scan 경계·복원/clear/cancel | 10–16 / +800–1100 | P2-3/4: 누락 label/default API·Memento·autostart·release orphan 줄·foreign receipt가 경계를 넘지 않음. monitoring은 시험 API, down 뒤 자기 Herdr0. keychain 미확인은 BLOCKED_AUTH |
 | I3a (#8124 수명) | **시험 호스트 launcher/supervisor·상속 flock·down/reap·자원 상한·health read-back**. Driver REST 미포함 | 4–7 / +550–850 | P2-5/10: up→ready→down/reap, identity 조회까지만. 동시 acquire1000회 성공1, wrapper SIGKILL 후 dcserver 생존 시 새 acquire 거부, orphan 보유자 종료 뒤 재획득·자기 자원 정리 |

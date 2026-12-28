@@ -216,7 +216,7 @@ impl EffectDebt {
                 id,
                 channel,
                 &attempt.attribution,
-                self.outcome,
+                attempt.phase.outcome().ok_or(Refusal::EffectMismatch)?,
                 self.outcome_revision,
                 &self.capture_digest,
             ),
@@ -269,13 +269,11 @@ impl AttemptPhase {
     }
 
     pub(super) fn set_effect(&mut self, debt: EffectDebt) -> Result<(), Refusal> {
+        let outcome = self.outcome();
         match self {
-            Self::OutcomeCommitted {
-                effect, outcome, ..
-            }
-            | Self::CleanupDone {
-                effect, outcome, ..
-            } if effect.is_none() && *outcome == debt.outcome => {
+            Self::OutcomeCommitted { effect, .. } | Self::CleanupDone { effect, .. }
+                if effect.is_none() && outcome == Some(debt.outcome) =>
+            {
                 *effect = Some(Box::new(debt));
                 Ok(())
             }
@@ -302,13 +300,15 @@ impl State {
             .iter()
             .filter_map(|(id, input)| Some((id, input.phase.effect()?)))
     }
+
+    pub(super) fn pending_effects(&self) -> impl Iterator<Item = (&AttemptId, &EffectDebt)> {
+        self.effects().filter(|(_, debt)| debt.next().is_some())
+    }
 }
 
 impl ChannelSettlement {
     pub fn pending_effects(&self) -> impl Iterator<Item = (&AttemptId, &EffectDebt)> {
-        self.committed
-            .effects()
-            .filter(|(_, debt)| debt.next.is_some())
+        self.committed.pending_effects()
     }
 
     pub(super) fn apply_effect(
@@ -465,8 +465,11 @@ impl ChannelSettlement {
         covered_by_owner: bool,
     ) -> Result<bool, Refusal> {
         let outcome = command.outcome().ok_or(Refusal::InvalidOutcome)?;
-        if let Some(existing) = next.attempts.get(&attempt).and_then(|a| a.phase.effect()) {
-            if existing.capture_digest != capture_digest(&capture)? || existing.outcome != outcome {
+        if let Some(phase) = next.attempts.get(&attempt).map(|input| &input.phase)
+            && let Some(existing) = phase.effect()
+        {
+            let digest = capture_digest(&capture)?;
+            if existing.capture_digest != digest || phase.outcome() != Some(outcome) {
                 return Err(Refusal::EffectMismatch);
             }
             self.transition(next, &attempt, &command, Origin::Live)?;
@@ -482,16 +485,13 @@ impl ChannelSettlement {
         let input = next.attempts.get(&attempt).ok_or(Refusal::UnknownAttempt)?;
         capture.validate(self.channel, input, outcome)?;
         let AttemptPhase::OutcomeCommitted {
-            outcome: saved,
+            outcome,
             withdrawal_notice_acked,
             ..
         } = input.phase
         else {
             return Err(Refusal::OutcomeFixed);
         };
-        if saved != outcome {
-            return Err(Refusal::EffectMismatch);
-        }
         let absorbed_membership = capture.proof.as_ref().and_then(|proof| {
             let evidence = &proof["evidence"];
             let (start, end) =
@@ -561,29 +561,26 @@ impl ChannelSettlement {
             (_, _, true) => EffectStep::TerminalReceipt,
             _ => EffectStep::ObserveAck,
         };
+        let input = next
+            .attempts
+            .get_mut(&attempt)
+            .ok_or(Refusal::UnknownAttempt)?;
         if let Some(range) = absorbed_membership
-            && let Some(live) = next
-                .attempts
-                .get_mut(&attempt)
-                .and_then(|input| input.attribution.as_mut())
+            && let Some(live) = input.attribution.as_mut()
         {
             live.absorbed_membership = Some(range);
         }
-        next.attempts
-            .get_mut(&attempt)
-            .ok_or(Refusal::UnknownAttempt)?
-            .phase
-            .set_effect(EffectDebt {
-                capture_digest: capture_digest(&capture)?,
-                reason: capture.reason.clone(),
-                primary,
-                capture: Some(capture),
-                outcome,
-                outcome_revision: revision,
-                next: Some(first),
-                claim: None,
-                superseded: false,
-            })?;
+        input.phase.set_effect(EffectDebt {
+            capture_digest: capture_digest(&capture)?,
+            reason: capture.reason.clone(),
+            primary,
+            capture: Some(capture),
+            outcome,
+            outcome_revision: revision,
+            next: Some(first),
+            claim: None,
+            superseded: false,
+        })?;
         Ok(true)
     }
 
@@ -598,6 +595,7 @@ impl ChannelSettlement {
 
     pub fn effect_claim(&self, id: &AttemptId) -> Option<EffectClaim> {
         let input = self.attempt(id)?;
+        let outcome = input.phase.outcome()?;
         let debt = input.phase.effect()?;
         let stamp = debt.claim.as_ref()?;
         let step = debt.next?;
@@ -614,7 +612,7 @@ impl ChannelSettlement {
             superseded: debt.superseded,
             target: attribution.key.attempt.target.clone(),
             step,
-            outcome: debt.outcome,
+            outcome,
             capture: capture.clone(),
             outcome_revision: debt.outcome_revision,
             stamp: stamp.clone(),

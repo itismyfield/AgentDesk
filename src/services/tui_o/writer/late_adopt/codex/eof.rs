@@ -1,9 +1,9 @@
 use super::{Taken, Takeover};
-use crate::services::tui_o::writer::host::{Custody, FencedFacts, HostIo};
+use crate::services::tui_o::writer::host::HostIo;
 use crate::services::tui_o::writer::{activation, adoption};
 
 pub(super) async fn take<I: HostIo>(takeover: &Takeover<'_, I>, after: u64) -> Result<bool, Taken> {
-    let (io, channel, provider) = (takeover.io, takeover.channel, takeover.provider);
+    let channel = takeover.channel;
     let (candidate, gate, store) = (takeover.candidate, takeover.gate, takeover.store);
     if !candidate.first_ready() {
         return Ok(false);
@@ -21,16 +21,7 @@ pub(super) async fn take<I: HostIo>(takeover: &Takeover<'_, I>, after: u64) -> R
         .map_err(|error| Taken::Retry(error.to_string()))?
         .map_err(Taken::Retry)?;
     let changed = || Taken::Retry("gateway ownership changed before O activation".into());
-    let expected = gate.current().epoch().ok_or_else(changed)?;
-    let FencedFacts {
-        hold,
-        facts,
-        queued_bodies,
-    } = io
-        .intake_fence(channel, provider)
-        .await
-        .map_err(Taken::Retry)?;
-    let taken = (|| {
+    let write = |expected, facts: activation::ActivationFacts, queued_bodies| {
         if let Some(detail) = facts.final_blocker(candidate) {
             return Err(Taken::Final(detail));
         }
@@ -51,18 +42,13 @@ pub(super) async fn take<I: HostIo>(takeover: &Takeover<'_, I>, after: u64) -> R
             pinned.unchanged()?;
             Ok(vec![pinned.init()])
         };
-        let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
         gate.admit(|epoch| {
-            (epoch == expected).then(|| {
-                activation::activate_with(store, channel, Ok(facts), local, candidate, sources)
-            })
+            (epoch == expected)
+                .then(|| activation::activate_with(store, channel, Ok(facts), candidate, sources))
         })
         .flatten()
         .ok_or_else(changed)?
         .map_err(|detail| failure.unwrap_or(Taken::Retry(detail)))
-    })();
-    if let Err(error) = hold.release().await {
-        tracing::warn!(channel, %error, "[tui_o] intake fence rollback failed");
-    }
-    taken.map(|()| true)
+    };
+    takeover.under_fence(|| Ok(()), write).await.map(|()| true)
 }

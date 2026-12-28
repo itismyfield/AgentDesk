@@ -1,9 +1,16 @@
 # 웹 없이 처음 설정하기
 
-서버가 꺼져 있어도 `agentdesk onboarding`으로 현재 단계와 필요한 필드를 확인할 수 있다. `field`와 `action`부터 읽는다. 종료 코드 2는 입력 오류, 1은 검사·저장 실패, 3은 승인이나 외부 작업 대기다. 0은 설정 저장과 서비스 응답을 확인했다는 뜻이다.
+서버가 꺼져 있어도 `agentdesk onboarding`으로 현재 단계와 필요한 필드를 확인할 수 있다. `field`와 `action`부터 읽는다. 종료 코드 2는 필수 입력 누락이나 입력 오류, 1은 검사·저장 실패, 3은 승인이나 외부 작업 대기다. 0은 설정 저장과 서비스 응답을 확인했다는 뜻이다.
 
 1. https://discord.com/developers/applications 에서 프로바이더 봇과 커맨드 봇을 만들고 서버에 초대한다. 각 봇의 Message Content Intent를 켠다. 두 봇에 채널 보기·기록 읽기·메시지 보내기, 새 채널을 만들 커맨드 봇에 채널 관리 권한을 준다.
-2. PostgreSQL 데이터베이스와 사용자를 준비하고 입력한 위치를 검사하도록 설정 셸에서 DATABASE_URL을 해제한다. Claude는 `claude auth login`, Codex는 `codex login`, agy는 `agy login`으로 직접 로그인한다. 처음에는 고정된 기본 엔진이 없다. hc와 rex 중 하나만 응답하면 그 엔진을 선택한다. 둘 다 응답하면 hc가 먼저 표시된다. 이때 `draft.engine`에 표시된 이름을 넣는다. 설치는 승인한 항목만 별도 요청으로 보낸다. 예를 들어 `{"install":"hc"}`로 설치하고 상태를 다시 읽는다. hc는 macOS와 Linux에서 설치 스크립트를 실행한다. rex는 macOS에서 앱을 내려받고 Linux에서는 사용자 계정에 설치한다. 있으면 좋은 프로그램은 건너뛸 수 있다. OS 권한은 직접 허용한다.
+2. PostgreSQL 데이터베이스와 사용자를 준비한다. 입력한 위치를 검사하려면 설정 셸에서 `DATABASE_URL`을 해제한다. AgentDesk를 실행할 OS 계정에서 사용할 공급자별로 아래 명령을 실행해 `READY`라는 답을 받는다. 로그인을 요구하면 해당 줄의 안내를 따라 로그인하고 다시 묻는다.
+
+   - Codex — `codex exec --skip-git-repo-check "READY 한 단어로 답해 줘"`. 처음에는 `codex login`으로 로그인한다. 다시 로그인하라고 나오면 `codex logout` 뒤에 `codex login`을 실행한다.
+   - Claude — `claude -p "READY 한 단어로 답해 줘"`. `claude auth login`으로 로그인한다.
+   - agy — `agy -p "READY 한 단어로 답해 줘"`. `agy login`으로 로그인한다.
+
+   hc와 rex 중 하나만 응답하면 그 엔진을 선택한다. 둘 다 응답하면 hc가 먼저 표시된다. 이때 `draft.engine`에 표시된 이름을 넣는다. 설치는 승인한 항목만 별도 요청으로 보낸다. 예를 들어 `{"install":"hc"}`로 설치하고 상태를 다시 읽는다. hc는 macOS와 Linux에서 설치 스크립트를 실행한다. rex는 macOS에서 앱을 내려받고 Linux에서는 사용자 계정에 설치한다. 선택 프로그램은 건너뛸 수 있다. OS 권한은 직접 허용한다.
+
 3. 입력은 `agentdesk onboarding --input -`의 표준 입력 또는 Unix에서 본인 소유인 일반 파일로만 받는다. 파일은 만들기 전 `umask 077`을 설정하고 권한을 0600으로 맞춘다. `agentdesk onboarding --input ./setup.json`으로 검사한다. 토큰과 비밀번호를 인자, 로그, 대화에 쓰지 않는다. Windows에서는 표준 입력을 쓴다. 아래의 빈 비밀 칸과 예시 ID를 교체한다.
 
 ```json
@@ -25,7 +32,7 @@
 }
 ```
 
-- 서버와 채널 ID를 모르면 먼저 `draft.command_token`만 제출하고 응답의 `discord` 목록을 읽는다. 여러 채널을 한 역할에 연결할 때는 `solo`를 쓴다. 기존 대표가 선택 목록에 있으면 유지하고 처음에는 첫 채널을 대표로 쓴다. 역할을 나누려면 `small-team`과 각 역할의 ID를 쓴다. 채널 생성은 `channel_id`를 생략하고 `channel_name`에 이름을 넣는다. 같은 이름이 있으면 재사용한다.
+- 서버와 채널 ID를 모르면 먼저 `draft.command_token`만 제출한다. 다른 필수 입력이 빠져 종료 코드 2가 나와도 `discord.guilds`에 서버와 채널 목록이 있으면 그 ID를 사용한다. 여러 채널을 한 역할에 연결할 때는 `solo`를 쓴다. 기존 대표가 선택 목록에 있으면 유지하고 처음에는 첫 채널을 대표로 쓴다. 역할을 나누려면 `small-team`과 각 역할의 ID를 쓴다. 채널 생성은 `channel_id`를 생략하고 `channel_name`에 이름을 넣는다. 같은 이름이 있으면 재사용한다.
 - CLI와 웹 모두 새 설치에서는 채널 허용 목록을 만들지 않는다. 목록이 없거나 비어 있으면 등록된 채널을 사용할 수 있고 소유자와 허용된 사용자에 대한 접근 규칙은 그대로 적용된다. 기존 목록에 항목이 있으면 온보딩은 요청한 채널만 추가한다. 대시보드에서 에이전트를 추가하면 해당 프로바이더의 기존 목록에도 새 채널이 들어간다. 이 경우 목록 변경은 서비스를 다시 시작한 뒤 적용된다.
 - 프로바이더 값은 `claude`, `codex`, `antigravity` 중 하나다. `notify_token`은 선택이다. 비서의 `secretary_answers`는 호칭, 말투, 언어, 시간대, 먼저 제안하는 강도 순이다. null은 유지, 빈 문자열은 지우기다.
 - 검사 후 같은 입력에서 `apply`를 true로 바꿔 제출한다. 기존 설정을 바꾸려면 변경 범위를 확인하고 `draft.confirm_rerun_overwrite`를 true로 넣는다. 비밀은 초안에 남지 않는다. 중단 뒤에는 상태를 읽고 필요한 토큰과 저장 전 DB 설정을 다시 제공한다. 부분 적용 중에는 같은 채널 계획으로 재시도한다. 오류가 있으면 해당 필드를 고치거나 로그인·권한·연결을 복구한 뒤 다시 실행한다.
@@ -35,7 +42,9 @@
 
 ## Linux 처음부터 끝까지 점검표
 
-2026년 12월 26~28일 Linux(WSL)에서 격리 홈과 임시 PostgreSQL을 사용했다. 첫 답은 시험 봇과 시험용 일반 채널에서 확인했다. 시험 인스턴스는 파일 기억만 허용하므로 AnchorMind 연결과 회수는 봇이 없는 별도 격리 홈에서 시험용 MCP 서버로 확인했다.
+2026년 12월 26~28일 Linux(WSL)에서 격리 홈과 임시 PostgreSQL을 사용했다. Claude와 Codex의 첫 답은 시험 봇과 시험용 일반 채널에서 확인했다. 시험 인스턴스는 파일 기억만 허용하므로 AnchorMind 연결과 회수는 봇이 없는 별도 격리 홈에서 시험용 MCP 서버로 확인했다.
+
+12월 28일 일회용 Ubuntu 24.04 러너(빌드 `d46a1a100a`)의 서비스 점검도 15번에 추가했다. 이 러너는 가짜 Discord 서버와 버전·로그인 확인에만 답하는 Claude·Codex 대역을 사용했고 실제 공급자 세션은 띄우지 않았다.
 
 | 단계 | 한 일 | 본 것 | 문제와 처리 |
 |---|---|---|---|
@@ -53,6 +62,9 @@
 | 12. AnchorMind 연결 | 온보딩에서 시험 서버에 연결하고 AgentDesk를 재시작해 상태를 다시 읽었다. | `connected`가 `false`에서 `true`로 바뀌고 재시작 후에도 유지됐다. | 새 MCP 클라이언트 두 개에서 같은 기억을 찾은 뒤 실제 CLI 세션에서도 아래 절차로 확인했다(PR #11490). |
 | 13. 접속 키 | 웹 화면과 브라우저 콘솔, Claude·Codex 터미널 화면과 표준 출력·오류, 서버 콘솔과 전체 로그, 온보딩·설정·런타임 설정 응답에서 시험 키를 찾았다. | 각각 0건이었다. 웹 입력란은 가려졌고 연결 뒤 사라졌다. | 첫 답 시험에서는 기억 연결을 건너뛰었다. 키를 사용한 세션은 Discord에 글을 보내지 않아 글 노출 건수는 미확인이다. |
 | 14. 종료 | 격리 서버와 엔진, 임시 DB를 종료하고 소켓과 잠금을 확인했다. | 임시 소켓이 사라지고 시험 자리와 채널 잠금이 풀렸다. | 잠금 보조 프로세스가 오류로 끝난 경우에도 실제 해제를 따로 확인했다. |
+| 15. 서비스 등록 | 12월 28일 Ubuntu 24.04 일회용 러너(`d46a1a100a`)에서 `start=true`로 등록·기동하고 지운 뒤 재등록했다. | 강제 종료 후 정상 응답까지 5.8초, 서비스 기동 상태에서 `agentdesk doctor` 실패 0건이었다. | 제품에 지우는 명령이 없어 운영체제 명령을 썼다. `enable-linger`는 미리 켰고 재부팅 후 자동 기동은 관찰하지 않았다. |
+
+Linux agy 첫 답은 시험 자리에 agy 로그인이 없어 12월 28일 점검에서 확인하지 않았다.
 
 ### 새 세션에서 기억 확인
 
@@ -63,31 +75,35 @@ Claude와 Codex에 서로 다른 임의의 낱말을 하나씩 저장하게 했�
 | Claude | 시험 로그인 경로를 격리 홈에 연결한 뒤 hc를 기동했다. 저장 후 새 hc 세션에서 찾았다. | 01:06:42.151 저장, 01:06:48.948 조회. 낱말이 일치했다. | 처음에는 시험 명령이 격리 홈의 MCP 설정까지 제외해 도구가 보이지 않았다. 해당 설정을 읽도록 시험 명령을 고쳤다. |
 | Codex | rex에서 저장하고 새 rex 세션에서 찾았다. | 01:05:35.435 저장, 01:05:57.516 조회. 낱말이 일치했다. | CLI 종료 뒤에도 시험 터미널이 남아 해당 rex 세션을 종료했다. |
 | Claude → Codex | 별도 rex 세션에서 Claude가 저장한 주제로 조회했다. | 01:06:58.009에 Claude의 낱말을 찾았다. | 두 CLI가 같은 시험 저장소를 사용했다. |
-| agy | PR #11676 이후 로그인 응답을 모의해 ACP 활성화와 옛 Herdr 채널 지정이 없음을 확인했다. 12월 28일에는 격리 홈에서 실제 로그인을 검사하고 ACP 세션을 요청했다. | `agy login --status`는 미로그인(1)이었다. ACP 초기화는 성공했지만 `session/new`가 인증을 요구했다(`-32000`). | 시험 계정으로 `agy login`을 마친 뒤 저장과 새 세션 조회를 확인해야 한다. |
+| agy | PR #11676 이후 로그인 응답을 모의해 ACP 활성화와 옛 Herdr 채널 지정이 없음을 확인했다. 12월 28일에는 격리 홈에서 실제 로그인을 검사하고 ACP 세션을 요청했다. | ACP 초기화는 성공했지만 `session/new`가 인증을 요구했다(`-32000`). | 시험 계정으로 `agy login`을 마친 뒤 저장과 새 세션 조회를 확인해야 한다. |
 | 스레드 | 해당 없음 | 첫 답은 일반 채널, 기억은 CLI 세션에서 확인했다. | 스레드에 따로 질문하지 않았다. |
 
 ## macOS 처음부터 끝까지 점검표
 
-2026년 12월 27일 macOS 27.3(arm64)에서 배포본 0.1.3을 복사해 확인했다. **설정 완료와 첫 답은 두 공급자 모두 미확인이다.** 봇 없이 온보딩용 HTTP 서버를 띄워 엔진 선택과 로그인 안내까지 확인했다. 화면과 브라우저를 열지 않고 HTTP 응답을 읽었다.
+2026년 12월 27일 macOS 27.3(arm64)에서 배포본 0.1.3을 복사해 봇 없이 엔진 선택·로그인 안내까지 확인했다. 화면과 브라우저를 열지 않고 HTTP 응답을 읽었다. 12월 28일 빌드 `d46a1a100a`로 다음 두 환경을 다시 점검했다.
+
+- 일회용 러너(macOS 15.8.3): 가짜 Discord 서버와 버전·로그인 확인에만 답하는 Claude·Codex 대역을 사용했다. 실제 공급자 세션은 띄우지 않았다.
+- 맥 실물(배포본 0.1.3, 시험 봇, hc만 확인): 명령으로 봇 두 개와 일반 채널 하나의 설정을 완료했다(종료 0). 웹으로 설정을 끝내는 것은 미확인이다. **Claude·Codex·agy의 Discord 첫 답은 확인하지 않았다.** Claude 폴더 신뢰 창을 누르지 않았고 격리 홈에는 Codex·agy 로그인이 없었다. 사용자가 12월 28일 Linux 결과로 이번 점검을 끝내기로 했다. 기억 연결·키 노출 검사는 봇 없는 별도 홈에서 수행했다.
 
 | 단계 | 한 일 | 본 것 | 판정 |
 |---|---|---|---|
 | 1. 시작과 초안 재개 | 빈 홈에서 `agentdesk onboarding`으로 시작한다. | `init`은 없는 명령이다(종료 1). `onboarding`은 `none`(3), 비서만 입력하면 `provider_bots`(2), 다시 열면 `checking`(3)이었다. | HTTP로도 초안에서 같은 비서를 확인했다. `b1dad914ae`에서 실행 순서를 고쳤다. |
 | 2. 있으면 좋은 프로그램 | 선택 항목을 설치하지 않았다. | gh, cua-driver, ego lite, Tailscale 모두 `required=false`였다. | 네 항목 없이 엔진 검사까지 진행했다. |
 | 3. 로그인 | CLI 사본을 두기 전후에 두 공급자를 각각 검사했다. | 처음에는 둘 다 `not_found`였다. 이후 Claude 2.1.358은 첫 설정, Codex 0.180.0은 `codex login`을 안내했다. | 둘 다 `installed=true`, `logged_in=false`였다. |
-| 4. 엔진 설치 | hc와 rex가 모두 없는 상태에서 설치를 요청했다. | `step=install`, `selected=null`이었다. rex는 앱 다운로드 주소를 반환했다. hc 자동 설치는 격리 홈 밖에 임시 폴더를 만들려다 멈췄다. | hc 0.1.23을 격리 홈에 수동 설치했다. `b1dad914ae`에서 임시 경로 지정을 고쳤다. macOS 재확인은 남았다. |
-| 5. 설치 재시도 | HTTP에서 다운로드를 차단한 뒤 CLI에서 hc 다운로드를 허용했다. | HTTP 200 본문의 `error`에 DNS 실패와 수동 명령이 나왔다. 재조회해도 `install`이었다. CLI에서는 임시 폴더 오류로 바뀌었다. | HTTP 상태 코드만으로 설치 성공을 판단할 수 없다. |
+| 4. 엔진 설치 | 12월 27일에는 hc·rex가 모두 없는 상태에서 설치를 요청했다. 12월 28일 일회용 러너(`d46a1a100a`)에서 CLI·웹으로 hc를 다시 설치했다. | 27일에는 rex 앱 다운로드 주소를 받았고 hc는 격리 홈 밖 임시 폴더 오류로 수동 설치했다. 28일에는 CLI와 웹 모두 hc 자동 설치에 성공했다. | 임시 경로 고침(`b1dad914ae`, #11845)을 28일 러너에서 재확인했다. rex 앱 신규 설치는 미확인이다. |
+| 5. 설치 재시도 | 12월 28일 일회용 러너(`d46a1a100a`)에서 다운로드를 막았다가 풀고 같은 요청을 다시 보냈다. | 막으면 까닭과 직접 칠 명령이 나왔고, 풀면 같은 요청으로 설치됐다. 초안도 남았다. | 27일에는 HTTP 200 본문에 DNS 실패, CLI에 임시 폴더 오류가 있었다. HTTP 상태 코드만으로 설치 성공을 판단할 수 없다. |
 | 6. rex 기동 | 기존 앱의 서명된 서버 번들 사본만 격리 홈에 두고 서버를 직접 시작했다. | 정지 시 `recheck`와 `unanswered`, 기동 후 `chosen`과 `selected=rex`였다. | rex 1.0.1 동작을 확인했다. 새 앱 설치와 로그인 항목은 미확인이다. |
-| 7. 채널과 기본값 | 시험 프로필의 일반 채널 두 개를 초안에 넣고 엔진 조합을 바꿨다. | 단독으로 응답한 hc 또는 rex가 선택됐다. 둘 다 응답하면 `ask`였고 사전 선택은 hc였다. | 봇 연결과 채널 저장은 미확인이다. |
-| 8. 기억 건너뛰기 | 설정 완료 전에 CLI와 HTTP에서 각각 건너뛰기를 요청했다. | CLI는 `field=draft`(2), HTTP는 200과 `connected=false`, `error=null`을 반환했다. | HTTP로 건너뛸 수 있었다. CLI의 저장 후 단계는 미확인이다. |
-| 9. 서버 재기동 | 같은 격리 홈과 임시 PostgreSQL로 다시 시작했다. | 초안이 남았고 `completed=false`, `partial_apply=false`였다. 대시보드와 온보딩 API가 응답했지만 시작 안내는 온보딩을 쓸 수 없다고 했다. | `c51dbdb395`에서 기동 안내를 고쳤다. 저장한 엔진의 유지 여부는 미확인이다. |
-| 10. Claude 첫 답 | 첫 번째 시험 채널과 hc를 쓸 예정이었다. | 격리 홈에 첫 설정과 로그인이 없었다. | 질문 미전송, 첫 답 글 번호 없음. |
-| 11. Codex 첫 답 | 두 번째 시험 채널과 rex를 쓸 예정이었다. | 격리 홈에서 `codex login status`는 `Not logged in`이었다. | 질문 미전송, 첫 답 글 번호 없음. |
-| 12. AnchorMind | 건너뛴 뒤 다시 시작해 연결 상태를 읽었다. | `connected=false`였다. | 외부 기억 연결과 새 세션 조회는 미검증이다. |
-| 13. 접속 키 | 시험 프로필의 봇 ID와 채널 ID만 대조했다. | 두 공급자와 질문용 봇이 등록된 시험 ID와 일치했다. | 토큰과 키를 입력하지 않아 노출 여부는 판정하지 않았다. |
-| 14. 종료 | 격리 주소의 rex와 hc를 멈추고 직접 띄운 서버와 PostgreSQL을 종료했다. | 격리 홈의 열린 파일과 소켓, HTTP 수신 프로세스가 각각 0개였다. | 시험 프로세스가 남지 않았다. |
+| 7. 채널과 기본값 | 12월 27일 초안에서 엔진 조합을 바꿨고, 28일 실물(`d46a1a100a`, 0.1.3)에서 시험 봇 두 개와 채널 하나를 CLI로 연결했다. | 27일에는 엔진 하나면 자동 선택, 둘이면 `ask`와 hc 사전 선택이었다. 28일에는 종료 0, hc 자동 선택, 옛 Herdr 항목 없음이었다. | 실물의 CLI 저장 완료를 확인했다. 실물의 웹 저장 완료는 미확인이다. |
+| 8. 기억 건너뛰기 | 12월 27일 설정 완료 전 CLI·HTTP에서 요청했고, 28일 실물(`d46a1a100a`)에서 CLI 저장 후 건너뛰었다. | 27일에는 CLI가 초안을 요구하고 HTTP는 `connected=false`를 반환했다. 28일에는 나중에 기억을 연결하는 명령이 나왔다. | 저장 후 CLI 안내를 실물에서 확인했다. |
+| 9. 서버 재기동 | 12월 27일 격리 홈에서 재기동했고, 28일 일회용 러너와 실물(`d46a1a100a`)에서 다시 확인했다. | 27일에는 초안이 남고 API가 응답했지만 시작 안내가 잘못됐다. 28일 러너에서는 기동 안내 고침을 재확인했다. 실물에서는 재시작 앞뒤 hc 설정과 세션이 유지됐다. | 기동 안내 고침(`c51dbdb395`, #11767)은 러너에서 재확인했다. 안내된 웹 화면은 열지 않았고, 실물 재시작 뒤 답도 보지 못했다. |
+| 10. Claude 첫 답 | 12월 28일 실물(`d46a1a100a`)에서 시험 봇과 hc 세션으로 시작했다. | 폴더 신뢰 물음에서 멈췄다. 약 1분 15초 동안 Discord에는 반응 표시만 있었고 그 뒤 서버를 껐다. 첫 답을 받지 못했다. | 물음을 누르지 않기로 한 조건이었다. 사용자가 12월 28일 Linux 결과로 끝내기로 해 추가 시험을 하지 않았다. |
+| 11. Codex·agy 첫 답 | 12월 28일 실물(`d46a1a100a`, hc만 확인)에서 격리 홈의 두 공급자를 확인했다. | 로그인이 없어 `codex login`, `agy login` 안내까지만 봤다. | 격리 홈에 로그인이 없어 첫 답을 확인하지 않았다. 12월 28일 사용자 결정에 따라 추가 시험을 하지 않았다. |
+| 12. 기억 연결과 조회 | 12월 28일 실물(`d46a1a100a`)의 봇 없는 별도 홈에서 웹으로 시험용 기억 서버에 연결하고 재시작했다. | 연결 상태가 유지됐고 틀린 키는 401로 거절됐다. `claude -p` 세션 둘에서 기억 낱말이 일치했다. | 실제 CLI 세션의 기억 조회를 확인했다. Discord 세션이나 Codex·agy의 기억 조회는 미확인이다. |
+| 13. 접속 키 | 12월 27일에는 키를 넣지 않았고, 28일 실물(`d46a1a100a`)의 기억 연결 시험에서 노출을 확인했다. | 접속 키는 웹 화면, 응답, 로그, Claude 출력 각각 0건이었다. | 기억 시험은 봇 없는 별도 홈이었다. Discord 글 노출은 미확인이다. |
+| 14. 종료 | 12월 27일 격리 주소의 rex와 hc를 멈추고 직접 띄운 서버와 PostgreSQL을 종료했다. | 격리 홈의 열린 파일과 소켓, HTTP 수신 프로세스가 각각 0개였다. | 27일 시험 프로세스가 남지 않았다. |
+| 15. 서비스 등록 | 12월 28일 macOS 15.8.3 일회용 러너(`d46a1a100a`)에서 `start=true`로 등록·기동하고 지운 뒤 재등록했다. | 강제 종료 후 정상 응답까지 3.6~4.4초, 서비스 기동 상태에서 `agentdesk doctor` 실패 0건이었다. | 제품에 지우는 명령이 없어 운영체제 명령을 썼다. 재부팅 뒤 자동 기동은 관찰하지 않았다. |
 
-### 실행 순서와 관측 범위
+### 12월 27일 실행 순서와 관측 범위
 
 `$W`는 `mktemp -d /private/tmp/i11359-mini.XXXXXX`로 만든 전용 홈이다. 실행 환경은 `env -i`로 비우고 `HOME=$W`, `TMPDIR=$W/tmp`, `AGENTDESK_ROOT_DIR=$W/root`, `AGENTDESK_CONFIG=$W/root/config/walk.yml`을 지정했다. XDG 경로, `HC_SOCKET=$W/run/hc.sock`, `REX_SERVER=$W/run/rex/rex.sock`도 이 홈 아래에 뒀다. 시험 프로세스는 macOS 샌드박스에서 실행해 사용자 홈, 기존 앱, 키체인과 launchctl 접근 및 격리 홈 밖 쓰기를 차단했다. 아래 포트는 이번 실행에서만 쓴 번호다.
 
@@ -96,7 +112,7 @@ Claude와 Codex에 서로 다른 임의의 낱말을 하나씩 저장하게 했�
 3. PostgreSQL 17.11의 `initdb -D "$W/pg" -U walk --locale=C -E UTF8 --auth-local=trust --auth-host=reject --no-sync` 후 `postgres -D "$W/pg" -h '' -k "$W/run" -p 63679 -c shared_buffers=16MB -c max_connections=40`을 실행했다. DB는 전용 유닉스 소켓만 열었다. 별도 설정에 이 주소와 HTTP 수신 주소 `127.0.0.1:63678`을 지정하고 `agentdesk dcserver`를 직접 실행했다.
 4. `GET /api/health`, `GET /`과 `/api/onboarding/` 아래의 `GET status`, `GET draft`, `GET engines`, `GET memory`, `POST check-provider`를 요청했다. `POST install-engine`에 rex, hc 순으로 요청하고 `GET engines`로 재확인했다.
 5. `agentdesk onboarding --input -`에 `{"install":"hc"}`를 보냈다. 실패 후 공식 배포 목록에서 macOS arm64 압축 파일을 내려받아 SHA-256을 대조하고 홈 안에 풀어 앱 서명을 검증했다. 번들 실행 파일을 `$bundled`로 두고 `"$bundled" --hc-install-bundle "$bundled" "$W/.local/bin/herdr-core"`, `hc --version`, `hc server status`를 실행했다. launchd 사용이 차단되자 hc가 직접 기동했다.
-6. 배포본의 `dashboard/dist`를 격리 루트에 복사하고 3번의 서버들을 다시 띄워 HTTP로 확인했다. `hc ls`, `hc server stop` 후 인증 정보 없이 Claude와 Codex 실행 파일만 복사했다. `claude --version`, `codex --version`, `codex login status`를 실행했다.
+6. 배포본의 `dashboard/dist`를 격리 루트에 복사하고 3번의 서버들을 다시 띄워 HTTP로 확인했다. `hc ls`, `hc server stop` 후 인증 정보 없이 Claude와 Codex 실행 파일만 복사했다. `claude --version`과 `codex --version`으로 버전을 확인했다.
 7. `~/.adk/dev/i8653-profiles/tui-live.json`의 `channels` 순서대로 `solo` 비서에 두 채널을 지정했다. 토큰을 비운 초안으로 `agentdesk onboarding --input -`에 `apply=false`를 보내고 상태를 재조회한 뒤 `apply=true`와 기억 건너뛰기를 따로 보냈다. 검사와 적용 모두 필수 입력에서 멈췄다(2). 서버를 다시 띄워 두 공급자를 재검사하고 `POST /api/onboarding/memory`에 `{"choice":"skip"}`을 보냈다.
 8. `Rex Server.rex` 사본에서 `rex version`, `rex -S "unix://$REX_SERVER" --autostart=false ls`를 실행했다. 격리 홈의 hc 링크를 잠시 PATH 밖에 두고 `rex -S "unix://$REX_SERVER" server start` 후 같은 목록 조회를 실행했다. 시작 전후와 hc 링크를 되돌린 뒤 각각 서버를 다시 띄워 `GET /api/onboarding/engines`를 확인했다. `rex -S "unix://$REX_SERVER" --autostart=false server stop`, `hc server stop` 후 소켓과 `lsof` 결과를 확인했다.
 
@@ -107,36 +123,87 @@ Claude와 Codex에 서로 다른 임의의 낱말을 하나씩 저장하게 했�
 | 재현 순서 | 관측과 원인 | 코드 위치 |
 |---|---|---|
 | 빈 홈에서 `agentdesk init`을 실행한다. | `unrecognized subcommand 'init'`이 나온다. 첫 설정 명령은 이미 `agentdesk onboarding`이다(`3d18fc923e`). `init`은 점검 때 시도한 명령이라 추가하지 않고 `b1dad914ae`에서 실행 순서에서 뺐다. | `src/cli/args.rs:28`, `src/cli/run.rs:195` |
-| 격리 홈 밖 쓰기를 차단하고 `{"install":"hc"}`를 제출한다. | `TMPDIR`을 지정해도 설치 스크립트의 `mktemp -d`가 macOS 사용자 임시 경로를 골라 거절됐다. 같은 환경에서 경로를 명시한 `mktemp -d "$TMPDIR/isolated.XXXXXX"`는 성공했다. `b1dad914ae`에서 hc 설치 시 지정한 `TMPDIR` 아래에 임시 폴더를 만들도록 했다. | `src/services/session_host/registry.rs:74,115,280`, 당시 외부 `core/install.sh:39,101–103` |
+| 격리 홈 밖 쓰기를 차단하고 `{"install":"hc"}`를 제출한다. | `TMPDIR`을 지정해도 설치 스크립트의 `mktemp -d`가 macOS 사용자 임시 경로를 골라 거절됐다. 같은 환경에서 경로를 명시한 `mktemp -d "$TMPDIR/isolated.XXXXXX"`는 성공했다. `b1dad914ae`에서 hc 설치 시 지정한 `TMPDIR` 아래에 임시 폴더를 만들도록 했다(#11845). 12월 28일 macOS 일회용 러너에서 CLI·웹 자동 설치를 재확인했다. | `src/services/session_host/registry.rs:74,115,280`, 당시 외부 `core/install.sh:39,101–103` |
 | macOS에서 rex 설치를 요청한다. | CLI는 종료 1, HTTP는 200과 수동 설치 안내를 반환한다. 서버 실행 파일만 복사하면 서명 검사에서 `invalid Info.plist`가 나왔다. `Rex Server.rex` 번들 전체를 복사하면 검사를 통과했다. | `src/services/session_host/registry.rs:85,284`, `src/server/routes/onboarding.rs:73` |
 | 바이너리만 복사하고 빌드 폴더를 볼 수 없는 홈에서 `GET /`을 요청한다. | 404였다. 배포 정적 파일까지 복사한 뒤 200과 HTML 1,758바이트를 받았다. API는 복사 전에도 응답했다. | `src/server/dashboard_provision.rs:86–92,157–179` |
 | 샌드박스에서 수신을 막고 `agentdesk dcserver`를 실행한다. | `listening` 출력 뒤 `HTTP server error: Operation not permitted`가 나왔다. `c51dbdb395`에서 포트를 연 뒤에만 수신 안내를 출력하도록 고쳤다. 격리 포트의 루프백 통신을 허용하고 다시 확인했다. | `src/cli/dcserver.rs:808–822`, `src/server/mod.rs:194–202` |
-| 봇 없이 DB와 HTTP를 설정해 기동하고 시작 안내 직후 상태를 조회한다. | 약 15초 뒤 `onboarding mode unavailable`이 나왔지만 `GET /`과 `GET /api/onboarding/status`는 200이었다. 기동 판정에 쓰는 `/api/health`만 봇 부재로 503과 `no_providers_registered`를 반환했다. `c51dbdb395`에서 온보딩 안내 기준을 `/api/onboarding/status` 응답으로 바꿨다. | `src/cli/dcserver.rs`, `src/cli/dcserver/startup.rs:105–116`, `src/services/discord/health/snapshot/provider_status.rs:8–14` |
+| 봇 없이 DB와 HTTP를 설정해 기동하고 시작 안내 직후 상태를 조회한다. | 약 15초 뒤 `onboarding mode unavailable`이 나왔지만 `GET /`과 `GET /api/onboarding/status`는 200이었다. 기동 판정에 쓰는 `/api/health`만 봇 부재로 503과 `no_providers_registered`를 반환했다. `c51dbdb395`에서 온보딩 안내 기준을 `/api/onboarding/status` 응답으로 바꿨다(#11767). 12월 28일 macOS 일회용 러너에서 기동 안내 고침을 재확인했다. 안내된 웹 화면은 열지 않았다. | `src/cli/dcserver.rs`, `src/cli/dcserver/startup.rs:105–116`, `src/services/discord/health/snapshot/provider_status.rs:8–14` |
 | 빈 홈에 포트와 DB 설정만 먼저 넣고 CLI 초안을 다시 검사한다. | HTTP 상태가 `fresh`여도 CLI는 설정 파일이 있어 `confirm_rerun_overwrite`를 추가로 요구했다. | `src/services/onboarding/init.rs:11–13`, `src/services/onboarding/steps.rs:98,394` |
 | 저장 전 CLI와 HTTP에 같은 기억 건너뛰기 선택을 보낸다. | CLI는 초안 완료를 요구한다. HTTP는 이 단계에서도 선택을 받아들인다. | `src/services/onboarding/steps.rs:364`, `src/server/routes/onboarding.rs:87–89`, `src/services/onboarding/memory.rs:69–80` |
+
+### 12월 28일 새로 찾은 문제와 고침
+
+아래 다섯 문제의 고침은 모두 main에 있다. A, B, D, E는 12월 28일 PR #12333의 CI 빌드(`8fe4004e36`)로 Linux(WSL)에서 다시 확인했다. E는 시험 봇을 쓴 시험 인스턴스, A·B·D는 봇 없는 임시 홈에서 봤다. macOS에서는 다시 확인하지 않았다.
+
+| 문제 | 고침 | 상태 |
+|---|---|---|
+| A. 봇이 없을 때 `doctor`가 켜진 서버에 닿지 않는다고 했다. | `2df13c4a72`: 형식이 맞는 비정상 상태 응답(HTTP 503)의 상태 필드를 읽어 서버 응답 여부와 실제 건강 상태를 구분한다(`src/cli/doctor/orchestrator/health_snapshot.rs`). | 12월 28일 Linux 재확인(`8fe4004e36`). 봇 없는 서버의 503 응답을 `unhealthy`와 까닭(`no_providers_registered`)으로 표시했고 상태 JSON을 그대로 찍지 않았다. |
+| B. 키 폴더 권한이 넓게 만들어질 수 있었다. | `2df13c4a72`: 키 폴더를 일반 폴더 생성에서 분리하고 Unix에서 생성 때와 기존 키 폴더의 권한을 0700으로 맞춘다(`src/runtime_layout/mod.rs`, `src/utils/secret_file.rs`). | 12월 28일 Linux 재확인(`8fe4004e36`). `umask 022`에서 새로 만든 키 폴더가 0700이었다. |
+| C. macOS에서 뜨는 중에 `start=true`를 다시 넣으면 서버가 재시작됐다. | `9f9cb6fda8`, `487a80629f`: 같은 런타임의 실행 중 서버를 식별하고, 기동 중인 서버에는 저장한 봇 설정이 달라진 경우에만 재시작을 요청한다(`src/services/dcserver_singleton.rs`, `src/cli/init.rs`). | 고침, 재확인 기록 없음 |
+| D. `DATABASE_URL`만 주면 31초 뒤 까닭 없이 꺼졌다. | `9f9cb6fda8`, `487a80629f`: DB 비활성 상태는 연결 재시도 없이 종료하며, `database.enabled`를 true로 설정할 파일을 안내한다(`src/cli/dcserver_pg_bootstrap.rs`). | 12월 28일 Linux 재확인(`8fe4004e36`). 0.1초 만에 종료 코드 1로 끝났고 `agentdesk.yaml`의 `database.enabled`를 켜라고 안내했다. |
+| E. 첫 Claude 세션이 폴더 신뢰 창에서 멈췄는데 채널에 안내가 없었다. | `c92854c730`(PR #12161): 첫 실행 기록이 `Pending`이어도 막힌 창을 관측한다. `a74e6201d8`(PR #12318): 일반 채널에서도 신뢰 확인에서 멈췄다는 안내와 해당 세션을 여는 방법을 표시한다(`src/services/discord/session_choice.rs`). | 12월 28일 Linux 시험 인스턴스 재확인(`8fe4004e36`, hc). 신뢰 창을 화면으로 확인한 3번(채널 2, 스레드 1) 모두 안내가 한 번 왔다. 서버를 재시작하면 옛 안내가 닫히고 새 안내가 하나 왔다. rex는 설치돼 있지 않아 보지 않았다. |
+
+앞서 실물 기록을 찾지 못한 두 문제는 12월 28일에 코드로만 확인했다.
+
+- **재시작 뒤 노드 이름이 바뀜:** 고쳐져 있다. 온보딩에서 엔진을 정하면 노드 이름을 `cluster.instance_id`에 저장하고(`src/config/session_hosts.rs`의 `configure_onboarding_core`) 재시작 때 그 값을 먼저 쓴다. 호스트 이름과 프로세스 번호로 만드는 이름은 이 값과 `AGENTDESK_INSTANCE_ID`가 모두 없을 때만 쓴다(`src/services/cluster/node_registry.rs`의 `resolve_instance_id`).
+- **웹 설정이 실패하면 Discord 채널만 남음:** 기존 연결과의 충돌은 채널을 만들기 전에 확인한다. 그 뒤에 실패해도 만든 채널을 자동으로 지우지는 않는다. 채널을 만들 때마다 번호를 저장하고, 같은 내용으로 다시 시도하면 그 채널을 다시 쓰기 때문이다(`src/services/onboarding/mod.rs`, `src/services/onboarding/channel.rs`의 `resolve_targets`). 채널 구성을 바꿔 다시 시도하면 새로 만들기 전에 멈추고 까닭을 알려 준다.
+
+알려진 한계: 하루 안에 DB를 비우고 다시 설치하면 앞 글에 답이 한 번 더 올 수 있다. 잃는 것이 없고 드물어 막지 않는다.
 
 ### 사람이 새 맥에서 봐야 함
 
 - **다운로드와 첫 실행** — 사본의 `com.apple.quarantine`은 rex에만 있었다. 속성을 지우지 않았다. 새로 받은 AgentDesk, hc, Rex 앱을 처음 열 때 보안 확인 창이 뜨는지, 앱 설치와 로그인 항목 등록을 묻는지 확인한다. 이번에는 창의 표시 여부를 관찰하지 않았다.
-- **로그인과 권한** — Claude의 첫 터미널 설정, `claude auth login`, `codex login`에서 키체인 접근과 브라우저 인증이 언제 필요한지 확인한다. 첫 세션의 폴더 신뢰와 권한 요청도 확인한다. 선택 도구를 쓴다면 cua-driver의 손쉬운 사용·화면 기록과 Tailscale의 네트워크 권한을 따로 확인한다.
-- **명령만으로 첫 답 받기(#11514)** — 시험 채널의 다른 호스트 사용 여부를 확인하고 두 채널의 잠금을 확보한다. 이번에는 공유 잠금과 독립된 시험 로그인을 확보하지 못해 봇을 연결하지 않았다. 웹을 열지 않고 위의 입력 예로 검사한 뒤 `apply=true`, 기억 선택, `agentdesk dcserver`, `agentdesk onboarding` 순으로 완료(0)를 확인한다. Claude와 Codex에 각각 고유한 질문을 한 번 보내고 `agentdesk discord read 채널ID --after 질문ID`로 해당 봇의 답 한 건과 글 번호를 기록한다. 재시작 후 선택한 엔진이 유지되는지도 확인한다.
+- **로그인과 권한** — Claude의 첫 터미널 설정, `claude auth login`, `codex login`, `agy login`에서 키체인 접근과 브라우저 인증이 언제 필요한지 확인한다. 첫 세션의 폴더 신뢰 물음은 보았으나 누르지 않았다. 12월 28일 사용자 결정으로 이번 점검에서는 추가 로그인을 하지 않는다. 이후 실제 권한 요청은 미확인이다. 선택 도구를 쓴다면 cua-driver의 손쉬운 사용·화면 기록과 Tailscale의 네트워크 권한을 따로 확인한다.
+- **설정 완료와 첫 답 받기(#11514)** — 12월 28일 실물에서 CLI 설정 완료(0)와 재시작 뒤 hc 설정·세션 유지는 확인했다. 실물에서 웹으로 설정 완료, rex를 고른 때의 재시작 전후 유지, 재시작 뒤 실제 답은 여전히 확인해야 한다. 시험 채널의 다른 호스트 사용 여부를 확인하고 사용할 채널 잠금을 확보한다. Claude·Codex·agy 첫 답은 이상의 이유로 미확인이다. 12월 28일 사용자 결정에 따라 맥의 첫 답 재시험을 이번 점검에 포함하지 않는다. 이후 확인할 때는 각 공급자에게 고유한 질문을 한 번 보내고 `agentdesk discord read 채널ID --after 질문ID`로 해당 봇의 답 한 건과 글 번호를 기록한다.
+- **서비스 자동 기동** — 일회용 러너에서 등록·기동·삭제·재등록 및 강제 종료 후 복구는 확인했으나, 재부팅 후 자동 기동은 보지 못했다. 실물의 서비스 등록·자동 기동은 따로 확인한다.
+- **기억과 접속 키** — 실물에서 봇 없는 홈의 웹 연결 및 Claude CLI 기억 조회와 해당 화면·응답·로그·출력의 키 미노출은 확인했다. Discord 세션, Codex·agy의 기억 조회와 해당 표시 경로는 확인해야 한다.
 
 <!-- doc-path-refs: removed core/install.sh -->
 
 ## Windows ACP and runner join
 
-Windows 실행 노드는 직접 중계 실행과 노드 배정 지원이 모두 포함된 배포본에서 준비한다. WSL이나 별도 터미널 엔진을 설치할 필요는 없다. 최초 설치 전에 Node.js 22 이상과 각 제공자 CLI를 같은 Windows 사용자의 환경에 설치하고 직접 로그인한다. `onboarding`의 필수 프로그램 목록에서 Node.js, Claude ACP, Codex ACP, ACP 초기화 상태를 확인한다. CLI의 설치·로그인 확인과 어댑터 초기화 확인은 별개이며 어느 하나라도 실패하면 새 노드의 합류를 진행하지 않는다.
+Windows 실행 노드는 직접 중계 실행과 노드 배정 지원이 모두 포함된 배포본에서 준비한다. [README의 Windows 해시 검사](../README.md#windows-and-linux-native-runtime)를 따른다. 공개 릴리스가 없으면 운영자가 같은 커밋의 Release 워크플로를 `publish=false`로 실행해 성공한 `agentdesk-x86_64-pc-windows-msvc` 산출물의 ZIP과 대응하는 `.sha256` 파일을 준비한다. 공개 릴리스의 `checksums.txt` 대신 그 파일에서 한 개의 정확한 ZIP 이름과 SHA-256 값을 대조한다. 산출물은 14일 보관되므로 만료됐거나 커밋이 다르면 다시 준비한다.
 
-검증한 AgentDesk 바이너리와 **같은 릴리스의 소스**에 있는 `sidecars/acp-agents` 파일을 새 빈 런타임의 `acp-agents` 폴더에 준비한다. 자동 설치가 아니라 사용자가 직접 아래 절차를 수행한다. 이미 실행 중인 런타임이나 다른 설치의 파일을 덮어쓰지 않는다.
+WSL이나 별도 터미널 엔진을 설치하지 않는다. Node.js 22 이상과 세 제공자 CLI를 같은 Windows 사용자의 환경에 설치하고 이 문서 첫 절의 2단계에 따라 각각 답을 받는다. 기존 허브에서 시험할 Claude·Codex 채널은 `/tuimode`의 공식 통신 방식으로 설정돼 있어야 한다. agy는 ACP가 활성화돼 있어야 한다.
 
-- 같은 릴리스의 `package.json`, `package-lock.json`, `.npmrc`, `verify.mjs` 네 파일을 복사한다.
-- 해당 폴더에서 `npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund`를 실행한다. 매니페스트와 잠금 파일은 Claude ACP 및 Codex ACP의 정확한 버전을 고정한다. 별도의 최신 버전을 가져오거나 어댑터에 딸린 CLI를 설치하지 않는다.
-- `node .\verify.mjs .`로 두 어댑터의 이름과 재개 기능을 포함한 초기화 응답을 확인한다. 이 검사는 모의 CLI로 초기화만 확인하며 실제 제공자 계정 로그인이나 답변 성공을 증명하지 않는다.
-- 초기화가 실패하거나 버전이 다르면 새 입력을 받기 전에 해당 문제를 해결하고 확인 화면을 다시 연다.
+합류할 러너의 런타임은 처음부터 `%USERPROFILE%\.adk\release`여야 한다. 자동 기동이 이 자리만 받는다. 이미 `.adk\release`가 있으면 여기서 멈추고 별도 백업 및 정리 여부를 운영자와 확인한다. 기존 파일이나 WSL의 런타임·설정은 덮어쓰지 않는다. 아래는 사용자가 직접 하는 준비 절차다. 순서대로 한다.
 
-기존 묶음에 합류할 경우에는 독립 허브로 온보딩을 적용하거나 기존 설정을 새로 쓰지 않는다. 자동 기동을 사용할 새 Windows 계정에는 기존 스크립트가 요구하는 표준 사용자별 `.adk\release` 런타임 레이아웃(바이너리는 `bin\agentdesk.exe`)을 준비하고 필요한 릴리스 파일을 함께 둔다.
+1. **저장된 환경 변수.** PowerShell에서 아래 명령으로 이름만 확인한다. 자동 기동 등록도 사용자와 컴퓨터 범위에 저장된 값을 다시 읽으므로 지금 창에서만 지워서는 안 된다. 나온 이름이 있으면 무엇이 쓰는지 확인하고 운영자와 정리한 뒤 새 창을 연다. 아무것도 나오지 않아야 다음으로 간다. 직접 접속으로 합류하는 러너는 `DATABASE_URL`을 남긴다.
 
-1. 사용자가 기존 묶음의 Tailnet에 Windows 컴퓨터를 승인된 기기로 추가한다. 허브의 대시보드 설정에서 **컴퓨터 추가**를 열어 새로운 고유 노드 ID와 그 컴퓨터의 확인된 HTTPS 주소를 지정한다. 허브가 안내한 공유 PostgreSQL 대상과 기존 암호화된 연결만 사용한다. 올바른 공유 대상이 확인되지 않으면 멈춘다. DB 포트를 새로 외부에 열거나 loopback 주소로 공유 DB 신원 검증을 우회하지 않는다.
-2. 공유 DB 및 Discord REST 인증 정보는 새 컴퓨터의 기존 로컬 보호 방식으로 준비한다. 비밀값을 명령 인자·출력·대화에 넣지 않는다. 대시보드가 생성한 `cluster join` 명령을 새 컴퓨터에서 직접 실행한다. 기존 설정을 덮어쓰지 않는 검사, 공유 DB의 온라인 허브 확인과 노드 ID 중복 확인을 통과한 경우에만 실행 전용 러너가 시작된다.
-3. 허브의 신뢰 목록 변경은 운영자가 화면의 안내를 검토하고 별도로 승인·적용한다. 합류만으로 업무 채널을 배정하거나 게이트웨이 역할을 가져오지 않는다. 직접 중계 실행이 준비됐다고 확인되기 전에는 채널을 맡기지 않는다. 준비 확인 후 시험 채널만 먼저 배정한다.
-4. 첫 정상 접속과 시험 응답을 확인한 뒤 동일 사용자가 기존 `scripts/install-windows-runtime-task.ps1`을 사용한다. 작업 스케줄러가 실행되는 로그인 사용자·작업 대상 경로를 확인하고 필요한 기존 승인된 연결만 사용한다. 재부팅 후 첫 로그인 자동 기동, 같은 답변의 단일 게시, 노드 종료 격리·재접속과 동일 컴퓨터의 Linux 환경 불변은 실제 기기에서 별도로 검증한다.
+   ```powershell
+   foreach ($scope in 'Process', 'User', 'Machine') {
+     foreach ($name in 'AGENTDESK_ROOT_DIR', 'AGENTDESK_CONFIG', 'AGENTDESK_TOKEN', 'DATABASE_URL') {
+       if ([Environment]::GetEnvironmentVariable($name, $scope)) { "$scope $name" }
+     }
+   }
+   ```
+
+2. **배치.** 검증한 ZIP의 `agentdesk.exe`는 표준 루트 아래 `bin`에, 나머지 파일과 `scripts` 폴더는 그대로 루트에 둔다. `acp-agents`와 `credential` 폴더를 루트에 만든다. **같은 릴리스의 소스**에 있는 `sidecars/acp-agents`에서 `package.json`, `package-lock.json`, `.npmrc`, `verify.mjs` 네 파일을 `acp-agents`로 복사한다.
+3. **어댑터 설치와 확인.** 매니페스트와 잠금 파일은 Claude ACP 및 Codex ACP의 정확한 버전을 고정한다. 별도의 최신 버전을 가져오거나 어댑터에 딸린 CLI를 설치하지 않는다. `verify.mjs`는 모의 CLI로 두 어댑터의 이름과 재개 기능을 포함한 초기화 응답만 확인하며 실제 제공자 계정 로그인이나 답변 성공을 증명하지 않는다. 실패하거나 버전이 다르면 해결한 뒤 다음으로 간다.
+
+   ```powershell
+   Set-Location "$env:USERPROFILE\.adk\release\acp-agents"
+   npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund
+   node .\verify.mjs .
+   ```
+
+4. **필수 프로그램 확인.** 루트로 돌아와 실행하고 `programs`에서 Node.js, Claude ACP, Codex ACP, ACP 초기화 상태를 읽는다. CLI가 답하지 않거나 어댑터 초기화에 실패하면 합류를 중단한다. 이후 합류와 자동 기동 명령도 모두 이 루트에서 실행한다.
+
+   ```powershell
+   Set-Location "$env:USERPROFILE\.adk\release"
+   .\bin\agentdesk.exe onboarding
+   ```
+
+`dev-instance.sh`는 Windows 네이티브를 지원하지 않는다. 실제 Windows 검사는 운영과 분리한 별도 시험 환경에서 진행한다.
+
+기존 묶음에 붙는 Windows 러너는 독립 허브 온보딩을 적용하지 않는다. [합류의 공통 신원 검사와 HTTPS 준비](operations/cluster-node-observability.md#adding-a-device)를 먼저 읽고 아래 순서로 진행한다.
+
+1. **봇 열쇠.** 운영자가 승인한 봇 열쇠 세 개를 새 런타임의 `credential` 폴더에 직접 둔다. 파일 이름은 `claude_bot_token`, `codex_bot_token`, `antigravity_bot_token`이다. 폴더 권한은 이 사용자와 SYSTEM, Administrators만 남기고 직접 확인한다. 합류 명령은 열쇠를 옮기거나 출력하지 않으며, 빠졌거나 비었거나 읽을 수 없거나 값이 서로 같은 파일의 경로를 모두 말하고 멈춘다. 사용자 환경 변수의 `AGENTDESK_TOKEN`은 지운다. 남아 있으면 터널 합류는 멈추고, 직접 접속 합류는 파일을 보지 않고 그 봇 하나로만 시작한다.
+2. **DB 터널.** 허브의 **컴퓨터 추가** 안내에 터널 명령이 함께 나오면 새 컴퓨터에서 그 명령을 먼저 열고 합류하는 동안 켜 둔다. `<database-ssh-alias>`는 이 사용자의 SSH 설정에 있는 DB 컴퓨터 별칭으로 바꾼다. 호스트 키가 고정돼 있어야 한다. SSH가 인증을 맡으므로 DB 비밀번호를 옮기지 않고, DB 수신 범위도 넓히지 않는다. DB가 루프백 접속을 비밀번호 없이 받지 않으면 여기서 멈춘다. `DATABASE_URL`도 지운다. 남아 있으면 합류가 멈춘다.
+3. **합류.** 안내가 만든 명령의 `agentdesk`를 `.\bin\agentdesk.exe`로 바꿔 실행한다. 터널로 붙을 때는 `--pg-tunnel`이 붙는다. 이 표시가 없으면 루프백 주소를 거절하고, 표시가 있으면 루프백 주소만 받는다. 터널이 닿은 DB에 요청한 허브가 같은 주소로 온라인이 아니면 다른 DB로 보고 설정을 쓰지 않는다.
+4. **쓰인 설정.** 합류는 `role: runner` 설정만 쓴다. 제공자 셋의 봇 항목, 켜진 `agy_acp`, 러너용 DB 접속 수(`pool_max: 8`, `foreground_reserve: 2`)가 들어간다. 터널로 합류한 러너는 환경 변수 없이 이 설정과 열쇠 파일만으로 다시 뜬다.
+5. **채널을 맡기기 전.** 합류는 에이전트와 허용 사용자를 옮기지 않는다. 운영자가 맡길 시험 에이전트의 제공자별 채널과 이 컴퓨터의 작업 폴더, `discord.owner_id`, 봇의 허용 사용자를 러너 설정에 적고 다시 시작한다. 채널 항목이 없으면 역할 안내와 작업 폴더가 적용되지 않고, 재시작 뒤 대기 입력 복구가 제공자를 확인하지 못할 수 있다.
+
+노드가 온라인이고 세 제공자가 준비된 것을 확인한 뒤 자동 기동을 등록한다. 직접 띄운 러너와 터널을 먼저 끄고, 같은 루트에서 안내의 `.\scripts\install-windows-runtime-task.ps1` 명령을 실행한다. 이 스크립트는 터널과 러너를 로그인 시 실행되는 현재 사용자의 예약 작업으로 등록한다. 일반 온보딩의 `start=true`는 NSSM 서비스를 등록하므로 이 러너에서는 사용하지 말고 둘을 동시에 실행하지 않는다. 기존 작업이라면 소유자·실행 파일·대상을 먼저 확인하고 답변 진행 중에는 멈추지 않는다. 일반 서버 재시작 명령은 이 예약 작업 방식의 재시작을 지원하지 않는다. 운영자가 작업 스케줄러에서 정확한 사용자 작업을 선택해 안전한 종료 뒤 다시 시작하고 준비 상태를 확인한다.
+
+갱신은 허브와 러너의 호환 커밋·DB 스키마를 먼저 확인하고 동일 커밋의 검증된 바이너리와 ACP 잠금 파일을 준비한다. 실행 중인 입력이 모두 정리될 때 기존 작업을 안전하게 종료한 다음 런타임 파일만 교체한다. 기존 설정·키·대기열·대화는 보존한다. 첫 로그인 자동 기동 및 세 제공자의 첫 답, 배정·해제, 노드 종료 격리·복귀와 WSL 빌드·시험 불변은 별도 실제 기기 검증에 남는다.

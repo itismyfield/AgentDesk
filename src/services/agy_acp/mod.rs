@@ -9,7 +9,7 @@ mod idle;
 pub mod retention;
 pub use idle::{IdleRelay, close_relay, end_relay, leave_quiet};
 mod model;
-pub use model::{ModelOptions, effort_suffix};
+pub use model::{ModelOptions, Settings, effort_suffix};
 pub mod plan;
 pub mod protocol;
 pub mod relay;

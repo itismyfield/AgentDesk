@@ -1,6 +1,7 @@
 use super::message_handler::{self, IntakeDeps, IntakeRequest};
 use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
+use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::cluster::intake_router_hook::{
     IntakeBlockedReason, IntakeRouterContext, IntakeRouterDecision, ResolvedSessionOwner,
     TransientIntake, try_route_intake,
@@ -9,12 +10,10 @@ use crate::services::cluster::intake_routing_config::OwnerAuthorityChannelOptIn;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
-use poise::serenity_prelude as serenity;
 
 use crate::services::cluster::intake_router_hook::owner_record::input_start as routed;
 
 mod admission;
-pub(in crate::services::discord::router) use admission::turn_mode_uploads;
 pub(crate) use writer_hold::admit_text_intake;
 mod attachment;
 pub(in crate::services::discord::router) mod boot_custody;
@@ -32,6 +31,13 @@ mod writer_hold;
 pub(super) use upload_take::after_upload_take;
 pub(crate) mod replay_admission;
 mod skill;
+fn mark_forwarded_recv(admission: &IntakeAdmission, submission: &IntakeSubmission) {
+    if matches!(admission, IntakeAdmission::Forwarded { .. }) {
+        let message = submission.request.user_msg_id.get();
+        crate::logging::intake_stage::mark(message, "recv", None);
+    }
+}
+
 #[cfg(test)]
 mod tests;
 #[cfg(any(test, feature = "test-support"))]
@@ -62,19 +68,14 @@ pub(crate) enum IntakeOrigin {
     RawAttachment,
 }
 
-impl IntakeOrigin {
-    fn should_notify_blocked(self, reason: &IntakeBlockedReason) -> bool {
-        !matches!(self, Self::QueuedDrain(_)) || queue_discards(reason)
-    }
-}
-
-fn queue_discards(reason: &IntakeBlockedReason) -> bool {
+fn permanent_refusal(reason: &IntakeBlockedReason) -> bool {
     matches!(
         reason,
         IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. }
             | IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. }
             | IntakeBlockedReason::AttachmentUnavailable { .. }
             | IntakeBlockedReason::ExternalSessionUnbound
+            | IntakeBlockedReason::WriterStartupFailed
     )
 }
 
@@ -85,8 +86,7 @@ pub(crate) struct IntakeSubmission {
     pub(crate) has_nonportable_uploads: bool,
     pub(in crate::services::discord::router) attachments:
         Vec<message_handler::AttachmentDescriptor>,
-    pub(crate) preloaded_uploads:
-        crate::services::cluster::attachment_transfer::uploads::PendingUploads,
+    pub(crate) preloaded_uploads: PendingUploads,
     pub(in crate::services::discord) owner: Option<message_handler::OwnerTurn>,
 }
 
@@ -94,9 +94,9 @@ pub(crate) struct IntakeSubmission {
 pub(crate) struct LocalAdmissionPermit {
     delivery: Option<i64>,
     admission: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
-    channel_id: serenity::ChannelId,
-    request_owner: serenity::UserId,
-    prepared_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
+    channel_id: crate::domain::ids::ChannelId,
+    request_owner: crate::domain::ids::UserId,
+    prepared_uploads: PendingUploads,
 }
 
 impl LocalAdmissionPermit {
@@ -119,14 +119,8 @@ impl LocalAdmissionPermit {
 #[derive(Debug)]
 pub(crate) enum IntakeAdmission {
     Local(LocalAdmissionPermit),
-    DeferredWriterBoot(
-        String,
-        Result<crate::services::cluster::attachment_transfer::uploads::PendingUploads, String>,
-    ),
-    Transient(
-        TransientIntake,
-        crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-    ),
+    DeferredWriterBoot(String, Result<PendingUploads, IntakeBlockedReason>),
+    Transient(TransientIntake, PendingUploads),
     WriterBlocked {
         cause: &'static str,
         reason: IntakeBlockedReason,
@@ -140,7 +134,7 @@ pub(crate) enum IntakeAdmission {
     ReplayDeferred(replay_admission::ReplayDefer),
     DeferredOpenRoute {
         target_instance_id: String,
-        prepared_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
+        prepared_uploads: PendingUploads,
     },
     Blocked {
         reason: IntakeBlockedReason,
@@ -173,7 +167,7 @@ pub(crate) async fn finish_nonlocal_attachment_admission(
     admission: IntakeAdmission,
     submission: IntakeSubmission,
 ) -> Result<(), super::super::Error> {
-    attachment::mark_forwarded_recv(&admission, &submission);
+    mark_forwarded_recv(&admission, &submission);
     let waits = matches!(
         admission,
         IntakeAdmission::DeferredWriterBoot(..)
@@ -200,6 +194,7 @@ pub(crate) async fn finish_nonlocal_attachment_admission(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SourceDisposition {
     Checkpoint,
+    Refused,
     LeaveUnread,
 }
 
@@ -210,7 +205,7 @@ async fn finish_deferred(
     checkpoint: impl FnOnce(),
 ) -> Result<(), super::super::Error> {
     let disposition = Box::pin(finish_admission(deps, admission, submission)).await?;
-    if disposition == SourceDisposition::Checkpoint {
+    if disposition != SourceDisposition::LeaveUnread {
         checkpoint();
     }
     Ok(())
@@ -234,8 +229,7 @@ async fn finish_admission(
         }
         IntakeAdmission::WriterBlocked { cause, ref reason } => {
             let notice = BlockedNotice::Refused(Some(cause));
-            notify_blocked_intake(deps, &submission, reason, notice).await;
-            return Ok(SourceDisposition::LeaveUnread);
+            return Ok(notify_blocked_intake(deps, &submission, reason, notice).await);
         }
         IntakeAdmission::Local(permit) => {
             finish_admitted_local(deps, permit, submission).await?;
@@ -248,9 +242,7 @@ async fn finish_admission(
             let ids = (request.channel_id, request.user_msg_id);
             if let Some(outcome) = enqueue_live_submission(deps, submission, false, None).await {
                 let site = "open_route_deferred";
-                let (http, shared) = (deps.http, deps.shared);
-                let verdict =
-                    super::enqueue_loss::notify_if_lost(http, shared, ids, &outcome, site);
+                let verdict = super::enqueue_loss::notify_if_lost(deps.shared, ids, &outcome, site);
                 if verdict.await == super::enqueue_loss::EnqueueVerdict::Pending {
                     return Err(format!("open-route input {} awaits owner admission", ids.1).into());
                 }
@@ -266,19 +258,16 @@ async fn finish_admission(
             let why = format!("replay check deferred ({defer:?})");
             hold_in_custody(deps, submission, why).await?;
         }
-        IntakeAdmission::Blocked { ref reason }
-            if submission.origin.should_notify_blocked(reason) =>
-        {
+        IntakeAdmission::Blocked { ref reason } => {
             let notice = match reason {
                 IntakeBlockedReason::OwnerLookupFailed { .. } => BlockedNotice::Held,
                 _ => BlockedNotice::Refused(None),
             };
-            notify_blocked_intake(deps, &submission, reason, notice).await;
+            return Ok(notify_blocked_intake(deps, &submission, reason, notice).await);
         }
         IntakeAdmission::Forwarded { .. }
         | IntakeAdmission::SkippedDuplicate
-        | IntakeAdmission::ConsumedToHold
-        | IntakeAdmission::Blocked { .. } => {}
+        | IntakeAdmission::ConsumedToHold => {}
     }
     Ok(SourceDisposition::Checkpoint)
 }
@@ -332,7 +321,6 @@ pub(crate) async fn finish_admitted_local(
         };
         if let Some(outcome) = loss {
             super::enqueue_loss::notify_if_lost(
-                deps.http,
                 deps.shared,
                 (
                     submission.request.channel_id,

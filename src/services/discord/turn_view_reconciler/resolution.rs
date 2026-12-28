@@ -39,7 +39,9 @@ impl TurnViewReconciler {
         (pending, queued): (u64, u64),
     ) -> Result<Option<(AppliedTarget, ClassifierView)>, String> {
         if target.kind != TurnViewTargetKind::IntakeUserMessage
-            || !reaction_lifecycle::is_real_discord_message_id(target.message_id)
+            || !crate::domain::human_input::is_real_discord_message_id_value(
+                target.message_id.get(),
+            )
         {
             return Ok(None);
         }
@@ -183,7 +185,7 @@ impl TurnViewReconciler {
         source: &'static str,
     ) -> (TurnViewDelivery, Option<TurnStartAttempt>) {
         let start_attempt = self.start_attempt_for(desired);
-        if !reaction_lifecycle::is_real_discord_message_id(target.message_id) {
+        if !crate::domain::human_input::is_real_discord_message_id_value(target.message_id.get()) {
             tracing::debug!(
                 channel_id = target.channel_id.get(),
                 message = target.message_id.get(),

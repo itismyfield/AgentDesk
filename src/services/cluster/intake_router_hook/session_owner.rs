@@ -80,7 +80,7 @@ impl SessionOwnerResolution {
         }
     }
 
-    async fn from_candidates(
+    pub(super) async fn from_candidates(
         mut ids: Vec<String>,
         local: &str,
         nodes: impl std::future::Future<Output = Result<Vec<Value>, String>>,

@@ -9,6 +9,8 @@ param(
     [int]$DatabaseLocalPort = 15433,
     [ValidateRange(1, 65535)]
     [int]$DatabaseRemotePort = 5432,
+    [ValidatePattern('^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9][A-Za-z0-9.-]*)$')]
+    [string]$DatabaseRemoteHost = '127.0.0.1',
     [switch]$Start
 )
 
@@ -66,11 +68,12 @@ if ($DatabaseSshAlias) {
     # Three unanswered probes detect a dead tunnel within about 45 seconds.
     $keepAliveIntervalSeconds = 15
     $keepAliveMissLimit = 3
-    $arguments = "-N -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=$keepAliveIntervalSeconds -o ServerAliveCountMax=$keepAliveMissLimit -L 127.0.0.1:${DatabaseLocalPort}:127.0.0.1:${DatabaseRemotePort} $DatabaseSshAlias"
+    $arguments = "-N -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=$keepAliveIntervalSeconds -o ServerAliveCountMax=$keepAliveMissLimit -L 127.0.0.1:${DatabaseLocalPort}:${DatabaseRemoteHost}:${DatabaseRemotePort} $DatabaseSshAlias"
     $action = New-ScheduledTaskAction -Execute $ssh -Argument $arguments -WorkingDirectory $env:USERPROFILE
     Install-OwnedTask $tunnelName $action 'AgentDesk PostgreSQL tunnel; uses the current user SSH config and pinned known host.'
     if ($Start -and $PSCmdlet.ShouldProcess($tunnelName, 'Start database tunnel')) { Start-ScheduledTask -TaskName $tunnelName }
 }
+$trigger = @($trigger, (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)))
 $action = New-ScheduledTaskAction -Execute $binary -Argument 'dcserver' -WorkingDirectory $runtimeRoot
 Install-OwnedTask $TaskName $action 'AgentDesk runtime under the signed-in user. Requires an interactive logon; credentials remain in the user profile.'
 if ($Start -and $PSCmdlet.ShouldProcess($TaskName, 'Start AgentDesk runtime')) { Start-ScheduledTask -TaskName $TaskName }

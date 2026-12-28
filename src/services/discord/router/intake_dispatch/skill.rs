@@ -1,14 +1,12 @@
-use poise::serenity_prelude as serenity;
-
 use super::{IntakeOrigin, IntakeSubmission, SourceDisposition, dispatch_text_intake};
 use crate::domain::provider::ProviderKind;
 
 pub(crate) async fn dispatch_skill_intake(
     deps: &super::super::message_handler::IntakeDeps<'_>,
     provider: ProviderKind,
-    channel_id: serenity::ChannelId,
-    user_msg_id: serenity::MessageId,
-    request_owner: serenity::UserId,
+    channel_id: crate::domain::ids::ChannelId,
+    user_msg_id: crate::domain::ids::MessageId,
+    request_owner: crate::domain::ids::UserId,
     request_owner_name: String,
     prompt: String,
 ) -> Result<SourceDisposition, super::super::super::Error> {

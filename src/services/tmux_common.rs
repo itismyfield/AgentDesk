@@ -184,18 +184,12 @@ mod sentinel_tests {
     #[test]
     fn agentdesk_temp_dir_ensures_sessions_dir_once_per_runtime_root() {
         use std::os::unix::fs::PermissionsExt;
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
         let mode = |dir: &Path| std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
         let first_root = tempfile::tempdir().expect("first root");
         let second_root = tempfile::tempdir().expect("second root");
 
         {
-            let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-                "AGENTDESK_ROOT_DIR",
-                first_root.path(),
-            );
+            let _root = crate::config::set_agentdesk_root_for_test(first_root.path());
             let dir = std::path::PathBuf::from(session_host::agentdesk_temp_dir());
             assert_eq!(dir, first_root.path().join("runtime/sessions"));
             assert_eq!(mode(&dir), 0o700);
@@ -212,10 +206,7 @@ mod sentinel_tests {
             );
         }
 
-        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            second_root.path(),
-        );
+        let _root = crate::config::set_agentdesk_root_for_test(second_root.path());
         let dir = std::path::PathBuf::from(session_host::agentdesk_temp_dir());
         assert_eq!(dir, second_root.path().join("runtime/sessions"));
         assert_eq!(mode(&dir), 0o700, "a new runtime root must be ensured");

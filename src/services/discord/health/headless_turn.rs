@@ -1,7 +1,7 @@
 use std::{future::Future, sync::Arc};
 
+use crate::domain::ids::ChannelId;
 use poise::serenity_prelude as serenity;
-use serenity::ChannelId;
 
 use super::runtime_resolve::resolve_direct_channel_shared;
 use super::{HealthRegistry, ThreadTurnRuntime};
@@ -282,7 +282,7 @@ impl HttpStart {
             self.channel,
             &prompt,
             self.source.as_deref().unwrap_or("system"),
-            serenity::UserId::new(1),
+            crate::domain::ids::UserId::new(1),
             &self.shared,
             token,
             self.source.as_deref(),

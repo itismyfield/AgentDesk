@@ -1,8 +1,6 @@
-use std::sync::Arc;
+use poise::serenity_prelude::ChannelId;
 
-use poise::serenity_prelude::{ChannelId, Http};
-
-use super::{ProviderKind, health::HealthRegistry, outbound::bot_http};
+use super::{ProviderKind, health::HealthRegistry, outbound::send_gate};
 
 pub(crate) async fn channel_provider(
     registry: &HealthRegistry,
@@ -39,21 +37,8 @@ pub(crate) async fn channel_provider(
         }
         owners.remove(0)
     };
-    bot_http::provider_http(registry, &provider, channel).await?;
+    send_gate::provider_http(registry, &provider, channel).await?;
     Ok(provider)
-}
-
-impl bot_http::ChannelRuntimeHttp for HealthRegistry {
-    async fn channel_runtime_http(
-        &self,
-        provider: &ProviderKind,
-        channel: ChannelId,
-    ) -> Option<Option<Arc<Http>>> {
-        let shared = self
-            .shared_for_provider_on_channel(provider, channel)
-            .await?;
-        Some(shared.serenity_http_or_token_fallback())
-    }
 }
 
 #[cfg(test)]

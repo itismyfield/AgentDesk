@@ -4,15 +4,12 @@ pub(super) const SOURCE: &str = "recovered_catch_up_hourglass";
 
 pub fn recovered_reaction_cleanup(
     shared: &Arc<SharedData>,
-    http: &Arc<serenity::Http>,
-    msg: &serenity::Message,
+    target: TurnViewTarget,
+    own: &[String],
 ) -> Option<impl std::future::Future<Output = ()> + Send + use<>> {
     let mine = |emoji| {
-        msg.reactions.iter().any(|reaction| {
-            reaction.me
-                && matches!(&reaction.reaction_type, serenity::ReactionType::Unicode(name)
-            if name.trim_end_matches('\u{fe0f}').chars().eq([emoji]))
-        })
+        own.iter()
+            .any(|name| name.trim_end_matches('\u{fe0f}').chars().eq([emoji]))
     };
     let observed: Vec<_> = TURN_VIEW_REACTIONS
         .into_iter()
@@ -21,12 +18,11 @@ pub fn recovered_reaction_cleanup(
     if observed.is_empty() {
         return None;
     }
-    let (shared, http) = (shared.clone(), http.clone());
-    let target = TurnViewTarget::intake_user_message(msg.channel_id, msg.id);
+    let shared = shared.clone();
     Some(async move {
         shared
             .turn_view_reconciler
-            .clear_recovered_marks(&shared, http, target, &observed)
+            .clear_recovered_marks(&shared, target, &observed)
             .await;
     })
 }
@@ -35,17 +31,13 @@ impl TurnViewReconciler {
     async fn clear_recovered_marks(
         &self,
         shared: &SharedData,
-        http: Arc<serenity::Http>,
         target: TurnViewTarget,
         observed: &[char],
     ) {
         let generation = shared.restart.current_generation;
-        let Some(identity) = self.resolve_identity(
-            shared,
-            target.kind,
-            TurnViewIdentity::IntakeHttp(http),
-            SOURCE,
-        ) else {
+        let Some(identity) =
+            self.resolve_identity(shared, target.kind, TurnViewIdentity::IntakeShared, SOURCE)
+        else {
             return;
         };
         let current = || {

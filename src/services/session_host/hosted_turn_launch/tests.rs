@@ -872,9 +872,12 @@ fn remember_destination(channel: u64, parent: Option<u64>) -> &'static str {
     };
     remember_channel_identity(&ChannelInfo {
         id: ChannelId::new(channel),
+        guild_id: 1,
         name: title.into(),
         parent_id: parent.map(ChannelId::new),
         kind,
+        private: false,
+        closed: false,
         thread_created: None,
     });
     title
@@ -1798,7 +1801,7 @@ mod bind_resume {
     use crate::services::tui_o::writer::activation::ActivationFacts;
     use crate::services::tui_o::writer::binding::ChannelBindingLog;
     use crate::services::tui_o::writer::host::test_io::{Alarms, AnyLease, Posts, TestHost};
-    use crate::services::tui_o::writer::host::{self, Custody, HostIo, HostParts};
+    use crate::services::tui_o::writer::host::{self, HostIo, HostParts};
     use crate::services::tui_o::writer::{ProducerObservation, ProducerPresence};
 
     const ID: &str = "019e660d-4859-7522-9cee-114140000001";
@@ -1849,10 +1852,6 @@ mod bind_resume {
             provider: ShadowProvider,
         ) -> impl Future<Output = Result<ActivationFacts, String>> + Send {
             self.0.activation_facts(channel, provider)
-        }
-
-        fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
-            self.0.local_custody(channel, provider)
         }
 
         fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
@@ -2071,7 +2070,7 @@ mod bind_resume {
             let (rig, _, _writer) = outside(provider.clone(), kind, channel).await;
             let other = CORES[usize::from(kind == CORES[0])];
             let at = (Some(&rig.pool), &provider, channel);
-            let switch = Switch::admit(at, other.label(), None).await.unwrap();
+            let switch = Switch::admit(at, other.label(), None, false).await.unwrap();
             switch.begin(None).await.unwrap().settle(true).await;
             end_switch(channel, false);
             restore_choices(&rig.pool).await.unwrap();
@@ -2088,7 +2087,7 @@ mod bind_resume {
             let (rig, _, _writer) = outside(ProviderKind::Claude, kind, channel).await;
             let other = CORES[usize::from(kind == CORES[0])];
             let at = (Some(&rig.pool), &rig.provider, channel);
-            let switch = Switch::admit(at, other.label(), None).await.unwrap();
+            let switch = Switch::admit(at, other.label(), None, false).await.unwrap();
             switch.begin(None).await.unwrap().settle(false).await;
             end_switch(channel, false);
             restore_choices(&rig.pool).await.unwrap();

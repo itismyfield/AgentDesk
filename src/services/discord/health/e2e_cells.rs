@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use serde::Serialize;
 
 use super::HealthStatus;
@@ -20,6 +20,11 @@ pub(super) struct E2eCells {
 struct CellAlarm {
     kind: String,
     channel_id: u64,
+}
+
+#[cfg(unix)]
+pub(in crate::services::discord) fn is_e2e_cell(channel_id: u64) -> bool {
+    E2eCells::is_configured_cell(channel_id)
 }
 
 impl E2eCells {

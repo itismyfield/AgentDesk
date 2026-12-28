@@ -1,9 +1,11 @@
 use super::runtime_resolve::resolve_direct_channel_runtime;
 use super::{ChannelId, HealthRegistry, ProviderKind};
+use crate::domain::outbound::intent::direct_intent;
 use crate::services::discord::commands::{
     ClearCommand, ProviderSettingsExt,
     channel_settings::{ChannelSetting, SettingResult, Target},
 };
+use crate::services::discord::model_picker_interaction::set_model;
 use crate::services::discord::settings::{SettingsChannel, resolve_role_binding};
 use std::sync::Arc;
 
@@ -110,7 +112,7 @@ impl HealthRegistry {
         };
         let result = match setting {
             ChannelSetting::Effort(value) => target.set_effort(&value).await,
-            ChannelSetting::Model(value) => target.set_model(value).await,
+            ChannelSetting::Model(value) => set_model(target, value).await,
         };
         Ok((provider, result))
     }
@@ -167,8 +169,9 @@ impl HealthRegistry {
                 "channel clear not confirmed"
             );
         }
-        let posted =
-            crate::services::discord::http::send_channel_message(http, channel_id, &notice).await;
+        let posted = shared
+            .deliver(direct_intent(channel_id, &notice, false))
+            .await;
         if let Err(error) = &posted {
             tracing::warn!(channel_id = channel_id.get(), %error, "clear notice not posted");
         }
@@ -181,7 +184,10 @@ impl HealthRegistry {
             reason,
             provider: provider.as_str().to_string(),
             notice,
-            notice_message_id: posted.ok().map(|message| message.id.get().to_string()),
+            notice_message_id: posted
+                .ok()
+                .flatten()
+                .map(|message| message.get().to_string()),
         }
     }
 }

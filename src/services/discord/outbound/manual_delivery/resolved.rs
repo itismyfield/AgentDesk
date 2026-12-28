@@ -11,7 +11,6 @@ pub(in crate::services::discord::outbound) struct ManualNotification<'a> {
     pub summary: Option<&'a str>,
     pub delivery_id: Option<ManualOutboundDeliveryId<'a>>,
     pub headless_nonce_enabled: bool,
-    pub attachment: Option<crate::services::message_outbox::OutboxAttachment<'a>>,
 }
 
 pub(in crate::services::discord::outbound) struct ResolvedManualMessage<'a> {
@@ -45,14 +44,6 @@ async fn send_resolved_with_origin<C: DiscordOutboundClient>(
         bot,
         ..
     } = notification;
-    if let Some(attachment) = notification.attachment {
-        if let Err(detail) = image_delivery::preflight(notification, attachment) {
-            return ManualSend::Answered(
-                "400 Bad Request",
-                serde_json::json!({"ok": false, "error": detail}).to_string(),
-            );
-        }
-    }
     let channel_id = ChannelId::new(channel_id_raw);
     use crate::services::cluster::intake_router_hook::owner_record::output;
     let scope = match (pg_pool, origin) {
@@ -172,16 +163,12 @@ pub(in crate::services::discord::outbound) async fn send_authorized_manual_messa
     mut request: ResolvedManualMessage<'a>,
     options: &'a ManualOutboundOptions,
 ) -> ManualSend {
-    request.notification.attachment = options
-        .image_attachment
-        .as_deref()
-        .map(|image| image.borrowed());
-    request.notification.headless_nonce_enabled = options.image_attachment.is_none()
-        && (headless_nonce::headless_discord_nonce_enabled(options.trusted_internal_outbox)
+    request.notification.headless_nonce_enabled =
+        headless_nonce::headless_discord_nonce_enabled(options.trusted_internal_outbox)
             || routine_incident_nonce::enabled(
                 options.trusted_internal_outbox,
                 request.notification.source,
-            ));
+            );
     send_resolved_with_origin(client, dedup, request, Some(options)).await
 }
 
@@ -268,7 +255,6 @@ pub(super) mod origin_tests {
                     summary: None,
                     delivery_id: None,
                     headless_nonce_enabled: false,
-                    attachment: None,
                 },
                 pg_pool: Some(pool),
                 record_transcript: false,

@@ -1,4 +1,8 @@
 use super::super::{Context, Error, check_auth};
+#[cfg(unix)]
+use crate::domain::provider::ProviderKind;
+#[cfg(unix)]
+use crate::services::discord::health::is_e2e_cell;
 use crate::services::discord::text_reply;
 
 #[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
@@ -7,13 +11,21 @@ pub(in crate::services::discord) enum TuiMode {
     On,
     #[name = "off"]
     Off,
+    #[name = "on-new"]
+    OnNew,
 }
 
-#[doc = "Claude·Codex 채널이 화면(on)으로 답할지 공식 통신 방식(off)으로 답할지 정합니다"]
+#[cfg(unix)]
+const NOT_READY: &str = "agy의 화면 모드는 아직 준비 중이에요. 지금 방식 그대로 써 주세요.";
+
+#[cfg(unix)]
+const STARTS_NEW: &str = "이 채널의 agy 대화는 예전 폴더에 있어서 화면 모드에서는 이어지지 않아요. 켜면 새 대화로 시작하고, 새 대화는 개인 agy 목록에도 보여요. 그래도 켜려면 `/tuimode on-new`를 골라 주세요. 지금 대화를 계속하려면 그대로 두면 돼요.";
+
+#[doc = "채널이 화면(on)으로 답할지 공식 통신 방식(off)으로 답할지 정합니다"]
 #[poise::command(slash_command, rename = "tuimode")]
 pub(in crate::services::discord) async fn cmd_tuimode(
     ctx: Context<'_>,
-    #[description = "on / off (비우면 지금 모드)"] mode: Option<TuiMode>,
+    #[description = "on / off / on-new(agy 새 대화) (비우면 지금 모드)"] mode: Option<TuiMode>,
 ) -> Result<(), Error> {
     let (user, data) = (ctx.author(), ctx.data());
     if !check_auth(user.id, &user.name, &data.shared, &data.token).await {
@@ -27,10 +39,18 @@ pub(in crate::services::discord) async fn cmd_tuimode(
         let id = ctx.id().to_string();
         let at = (ctx.serenity_context(), ctx.channel_id(), user);
         let wanted = mode.map(|mode| match mode {
-            TuiMode::On => native::Mode::Tui,
+            TuiMode::On | TuiMode::OnNew => native::Mode::Tui,
             TuiMode::Off => native::Mode::Stream,
         });
-        native::answer(data, at, &id, wanted, say).await
+        let agy = data.provider == ProviderKind::Antigravity;
+        if agy && wanted == Some(native::Mode::Tui) && !is_e2e_cell(at.1.get()) {
+            return say(NOT_READY.into()).await;
+        }
+        let old = agy && super::restart::keeps_old(data, at.1).await;
+        if old && matches!(mode, Some(TuiMode::On)) {
+            return say(STARTS_NEW.into()).await;
+        }
+        native::answer(data, at, &id, (wanted, old), say).await
     }
     #[cfg(not(unix))]
     {
@@ -48,28 +68,29 @@ pub(in crate::services::discord) mod native {
     use super::super::super::{Data, Error};
     use super::super::config::provider_settings::ProviderSettingsExt;
     use super::super::restart::{hosted::select, known_conversation, run_switch};
-    use crate::domain::provider::ProviderKind;
+    use super::ProviderKind;
     use crate::services::discord::agy_delivery::official_ready;
     use crate::services::discord::official_range;
-    use crate::services::session_host::surface_policy::{Relation, mode, relation};
+    use crate::services::session_host::surface_policy::{Relation, current_mode, mode, relation};
     pub(super) use crate::services::session_host::terminal_choice::Mode;
     use crate::services::session_host::terminal_choice::{saved_mode, switch_mode};
     use crate::services::session_host::terminal_switch::Switch;
 
-    const ALWAYS_OFFICIAL: &str = "이 채널은 늘 공식 통신 방식을 써요.";
     pub(in crate::services::discord::commands) const STOPS_ANSWER: &str =
         "진행 중인 답변은 여기서 멈춰요. 이미 나온 글은 남아요.";
 
-    fn status(channel: u64) -> String {
+    fn status(provider: &ProviderKind, channel: u64, old: bool) -> String {
         if let Some(target) = switch_mode(channel) {
             return format!("모드를 바꾸는 중이에요. 바꿀 모드: {}.", target.label());
         }
+        let now = current_mode(provider, channel, old);
         let origin = match (saved_mode(channel), relation(channel)) {
+            _ if now != mode(provider, channel) => "예전 대화를 이어 감",
             (Some(_), _) => "이 채널에서 직접 지정",
             (None, Relation::Child { .. }) => "상위 채널을 따름",
             (None, _) => "기본값",
         };
-        match mode(channel) {
+        match now {
             Ok(now) => format!("지금 모드: {} ({origin}).", now.label()),
             Err(why) => format!("⚠ 저장된 모드를 확인하지 못했어요: {why}"),
         }
@@ -78,12 +99,12 @@ pub(in crate::services::discord) mod native {
     async fn admit(
         data: &Data,
         (ctx, channel, user): (&serenity::Context, serenity::ChannelId, &serenity::User),
-        wanted: Mode,
+        (wanted, old): (Mode, bool),
     ) -> Result<Switch, String> {
         let (shared, provider) = (&data.shared, &data.provider);
         let owner = shared.check_settings_owner(provider, channel).await;
         owner.map_err(|error| error.to_string())?;
-        if wanted == Mode::Stream && mode(channel.get())? != wanted {
+        if wanted == Mode::Stream && current_mode(provider, channel.get(), old)? != wanted {
             let provider = provider.clone();
             tokio::task::spawn_blocking(move || official_ready(&provider, channel.get()))
                 .await
@@ -108,27 +129,24 @@ pub(in crate::services::discord) mod native {
                 Ok::<_, String>(before.is_some() && now != before)
             }) as _
         });
-        Switch::admit_mode(at, wanted, conversation, opener).await
+        Switch::admit_mode(at, (wanted, old), conversation, opener).await
     }
 
     pub(in crate::services::discord) async fn answer<Say, SayFut>(
         data: &Data,
         at: (&serenity::Context, serenity::ChannelId, &serenity::User),
         id: &str,
-        wanted: Option<Mode>,
+        (wanted, old): (Option<Mode>, bool),
         say: Say,
     ) -> Result<(), Error>
     where
         Say: Fn(String) -> SayFut,
         SayFut: std::future::Future<Output = Result<(), Error>>,
     {
-        if data.provider == ProviderKind::Antigravity {
-            return say(ALWAYS_OFFICIAL.into()).await;
-        }
         let Some(wanted) = wanted else {
-            return say(status(at.1.get())).await;
+            return say(status(&data.provider, at.1.get(), old)).await;
         };
-        let switch = match admit(data, at, wanted).await {
+        let switch = match admit(data, at, (wanted, old)).await {
             Ok(switch) => switch,
             Err(why) => {
                 let why = why.trim_end_matches('.');

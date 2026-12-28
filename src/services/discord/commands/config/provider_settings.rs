@@ -2,20 +2,21 @@ use super::*;
 use std::future::Future;
 use std::io;
 
+use crate::domain::channel::ChannelKind;
 use crate::services::channel_roles::config_projection::known_thread_parent;
 
-use super::super::session_owner::{check_settings_row_owner, reject_foreign_owner};
+use super::super::session_owner::check_settings_row_owner;
 
 pub(in crate::services::discord::commands) fn feature_settings_parent(
-    channel: serenity::ChannelId,
-) -> Option<serenity::ChannelId> {
-    known_thread_parent(channel).map(serenity::ChannelId::new)
+    channel: crate::domain::ids::ChannelId,
+) -> Option<crate::domain::ids::ChannelId> {
+    known_thread_parent(channel).map(crate::domain::ids::ChannelId::new)
 }
 
 pub(in crate::services::discord::commands) async fn settings_store_channel(
-    channel: serenity::ChannelId,
-    settings_channel: impl std::future::Future<Output = serenity::ChannelId>,
-) -> serenity::ChannelId {
+    channel: crate::domain::ids::ChannelId,
+    settings_channel: impl std::future::Future<Output = crate::domain::ids::ChannelId>,
+) -> crate::domain::ids::ChannelId {
     use crate::services::session_host::surface_policy::{Relation, relation};
     match relation(channel.get()) {
         Relation::Child { .. } => settings_channel.await,
@@ -23,10 +24,10 @@ pub(in crate::services::discord::commands) async fn settings_store_channel(
     }
 }
 
-type ResumeParent = (serenity::ChannelId, Option<String>);
+type ResumeParent = (crate::domain::ids::ChannelId, Option<String>);
 
 pub(in crate::services::discord::commands) fn inherited_launch_role(
-    channel: serenity::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     channel_name: Option<&str>,
     parent: Option<ResumeParent>,
 ) -> Option<crate::services::channel_roles::RoleProjection> {
@@ -40,13 +41,10 @@ pub(in crate::services::discord::commands) fn inherited_launch_role(
 
 pub(in crate::services::discord::commands) async fn resume_channel_labels(
     shared: &SharedData,
-    channel: serenity::ChannelId,
+    channel: crate::domain::ids::ChannelId,
 ) -> Result<(Option<String>, Option<ResumeParent>, bool), String> {
     use crate::services::discord::session_runtime::resolve_thread_parent_and_record;
     use crate::services::session_host::surface_policy::VerifiedSurface;
-    use adk_discord::services::discord::id_bridge::channel_info;
-    use adk_runtime::services::discord_http::admitted;
-    use poise::serenity_prelude::{Channel, ChannelType};
 
     let parent = feature_settings_parent(channel);
     let (channel_name, parent) = {
@@ -68,30 +66,24 @@ pub(in crate::services::discord::commands) async fn resume_channel_labels(
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let parent_id = parent.as_ref().map(|(id, _)| *id);
         let (channel_name, checked_parent) = if channel_name.is_none() || parent_id.is_none() {
-            let read = admitted(channel.to_channel(&http))
-                .await
-                .map_err(|_| refuse())?;
-            if read.id() != channel {
-                return Err(refuse());
-            }
-            match read {
-                Channel::Guild(guild) => {
-                    let parent = match guild.kind {
-                        ChannelType::PublicThread
-                        | ChannelType::PrivateThread
-                        | ChannelType::NewsThread => Some(serenity::ChannelId::new(
-                            VerifiedSurface::checked_parent(&channel_info(&guild))
-                                .ok_or_else(refuse)?,
-                        )),
-                        ChannelType::Unknown(_) => return Err(refuse()),
-                        _ => None,
+            let read = (shared.runtime_ports.channel)(&shared.http, channel).await;
+            match read.map_err(|_| refuse())? {
+                Some(info) if info.id == channel => {
+                    let parent = match info.kind {
+                        ChannelKind::Thread => Some(
+                            VerifiedSurface::checked_parent(&info)
+                                .ok_or_else(refuse)?
+                                .into(),
+                        ),
+                        ChannelKind::Unknown => return Err(refuse()),
+                        ChannelKind::Other => None,
                     };
                     if parent_id.is_some() && parent_id != parent {
                         return Err(refuse());
                     }
-                    (Some(guild.name), parent)
+                    (Some(info.name), parent)
                 }
-                Channel::Private(_) if parent_id.is_none() => (channel_name, None),
+                None if parent_id.is_none() => (channel_name, None),
                 _ => return Err(refuse()),
             }
         } else {
@@ -99,8 +91,8 @@ pub(in crate::services::discord::commands) async fn resume_channel_labels(
         };
         let parent = match (parent, checked_parent) {
             (Some((id, name @ Some(_))), _) => Some((id, name)),
-            (Some((id, None)), _) => match admitted(id.to_channel(&http)).await {
-                Ok(Channel::Guild(guild)) if guild.id == id => Some((id, Some(guild.name))),
+            (Some((id, None)), _) => match (shared.runtime_ports.channel)(&shared.http, id).await {
+                Ok(Some(info)) if info.id == id => Some((id, Some(info.name))),
                 _ => return Err(refuse()),
             },
             (None, Some(expected)) => {
@@ -121,27 +113,27 @@ pub(in crate::services::discord::commands) async fn resume_channel_labels(
 pub(in crate::services::discord) trait ProviderSettingsExt {
     fn settings_provider(
         self: &Arc<Self>,
-        channel: serenity::ChannelId,
+        channel: crate::domain::ids::ChannelId,
         provider: &ProviderKind,
     ) -> impl Future<Output = ProviderKind> + Send;
 
     fn feature_command_channel_id(
         self: &Arc<Self>,
         http: &Arc<serenity::Http>,
-        channel_id: serenity::ChannelId,
-    ) -> impl Future<Output = serenity::ChannelId> + Send;
+        channel_id: crate::domain::ids::ChannelId,
+    ) -> impl Future<Output = crate::domain::ids::ChannelId> + Send;
 
     fn check_settings_owner(
         &self,
         provider: &ProviderKind,
-        channel_id: serenity::ChannelId,
+        channel_id: crate::domain::ids::ChannelId,
     ) -> impl Future<Output = io::Result<()>> + Send;
 }
 
 impl ProviderSettingsExt for SharedData {
     async fn settings_provider(
         self: &Arc<Self>,
-        channel: serenity::ChannelId,
+        channel: crate::domain::ids::ChannelId,
         provider: &ProviderKind,
     ) -> ProviderKind {
         channel_target(self, channel, provider, None).await.0
@@ -150,8 +142,8 @@ impl ProviderSettingsExt for SharedData {
     async fn feature_command_channel_id(
         self: &Arc<Self>,
         http: &Arc<serenity::Http>,
-        channel_id: serenity::ChannelId,
-    ) -> serenity::ChannelId {
+        channel_id: crate::domain::ids::ChannelId,
+    ) -> crate::domain::ids::ChannelId {
         let parent = super::super::super::resolve_thread_parent(http, channel_id)
             .await
             .map(|(parent, _)| parent);
@@ -161,31 +153,29 @@ impl ProviderSettingsExt for SharedData {
     async fn check_settings_owner(
         &self,
         provider: &ProviderKind,
-        channel_id: serenity::ChannelId,
+        channel_id: crate::domain::ids::ChannelId,
     ) -> io::Result<()> {
         let local =
             crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
         use crate::services::session_host::host_decision::{HoldReason, HostDecision};
         let host = super::super::super::admin_host_guard::host_decision_of;
-        match host(self, provider, channel_id.get()).await {
-            HostDecision::Hosted { execution_node, .. } => {
-                reject_foreign_owner(&local, &[execution_node], "설정을 변경하세요")?;
-            }
-            HostDecision::Unconfigured | HostDecision::Hold(HoldReason::RelationUnresolved) => {}
+        let configured_node = match host(self, provider, channel_id.get()).await {
+            HostDecision::Hosted { execution_node, .. } => Some(execution_node),
+            HostDecision::Unconfigured | HostDecision::Hold(HoldReason::RelationUnresolved) => None,
             HostDecision::Hold(reason) => {
                 return Err(io::Error::other(format!(
                     "실행 호스트를 확인하지 못해 설정 변경을 거절합니다({reason})"
                 )));
             }
-        }
-        check_settings_row_owner(self, provider, channel_id, &local).await
+        };
+        check_settings_row_owner(self, provider, channel_id, &local, configured_node).await
     }
 }
 
 pub(in crate::services::discord) async fn session_endpoint(
     shared: &SharedData,
     provider: &ProviderKind,
-    channel: serenity::ChannelId,
+    channel: crate::domain::ids::ChannelId,
 ) -> Option<String> {
     let decide = super::super::super::admin_host_guard::host_decision_of;
     decide(shared, provider, channel.get()).await.endpoint()
@@ -199,7 +189,7 @@ pub(in crate::services::discord) struct ModelChange {
 pub(in crate::services::discord) async fn update_channel_model_override(
     shared: &Arc<SharedData>,
     token: &str,
-    channel_id: serenity::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
     provider: &ProviderKind,
     next_override: Option<String>,
 ) -> io::Result<Option<ModelChange>> {
@@ -275,10 +265,10 @@ pub(in crate::services::discord) async fn update_channel_model_override(
 pub(in crate::services::discord) async fn update_channel_fast_mode(
     shared: &Arc<SharedData>,
     token: &str,
-    mut channel_id: serenity::ChannelId,
+    mut channel_id: crate::domain::ids::ChannelId,
     provider: &ProviderKind,
     enabled: bool,
-    runtime_channel_id: serenity::ChannelId,
+    runtime_channel_id: crate::domain::ids::ChannelId,
 ) -> io::Result<bool> {
     shared
         .check_settings_owner(provider, runtime_channel_id)
@@ -338,7 +328,7 @@ mod truthful_tests {
         std::fs::create_dir_all(root.path().join("config/bot_settings.json")).unwrap();
         let shared = make_shared_data_for_tests();
         let rt = test_rt();
-        let [fast, channel] = [648611, 6486].map(serenity::ChannelId::new);
+        let [fast, channel] = [648611, 6486].map(crate::domain::ids::ChannelId::new);
         let provider = ProviderKind::Codex;
         let save = update_channel_fast_mode(&shared, "test-token", fast, &provider, true, fast);
         assert!(rt.block_on(save).is_err());
@@ -358,6 +348,8 @@ mod truthful_tests {
         rt.block_on(async {
             let discord =
                 crate::services::discord::admin_host_guard::tests::Recorder::start().await;
+            let _rest =
+                crate::services::discord::shared_state::test_rest::install(discord.http.clone());
             let reset = crate::services::discord::commands::reset_provider_session_if_pending;
             for id in [fast, channel] {
                 assert!(
@@ -386,7 +378,7 @@ mod truthful_tests {
             .execute(&pool).await.unwrap();
         let shared =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        let channel = serenity::ChannelId::new(648640);
+        let channel = crate::domain::ids::ChannelId::new(648640);
         let error = update_channel_model_override(
             &shared,
             "test-token",

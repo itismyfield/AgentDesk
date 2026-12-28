@@ -1,5 +1,3 @@
-use poise::serenity_prelude as serenity;
-
 use super::{
     IntakeAdmission, IntakeOrigin, IntakeSubmission, admit_text_intake, finish_admitted_local,
 };
@@ -34,40 +32,43 @@ pub(in crate::services::discord) async fn fail_unstartable_front(
     }
     Some(
         async {
-            let http = shared
-                .serenity_http_or_token_fallback()
-                .ok_or("discord_unavailable")?;
+            use crate::domain::ids::{ChannelId, MessageId};
             let claimed = crate::services::discord::queue_io::input_owner::drive::claim_turn(
                 mailbox, input, front,
             )
             .await?
             .ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
+            let (channel, input) = (ChannelId::new(channel), MessageId::new(input));
+            let sources = front.1.source_message_ids.iter().copied();
             super::boot_custody::watch_notice_sources(
-                (shared, &http),
+                shared,
                 provider,
-                serenity::ChannelId::new(channel),
-                serenity::MessageId::new(input),
-                front
-                    .1
-                    .source_message_ids
-                    .iter()
-                    .copied()
-                    .map(serenity::MessageId::new),
+                channel,
+                input,
+                sources.clone().map(MessageId::new),
             );
-            if !resend_requested {
-                super::notice::notify_failed_writer_custody(
-                    &http,
-                    provider.as_str(),
-                    serenity::ChannelId::new(channel),
-                    serenity::MessageId::new(input),
-                    released,
-                )
-                .await?;
-            }
+            let posted = if resend_requested {
+                Ok(())
+            } else {
+                let notice = if released {
+                    super::notice::UNBOUND
+                } else {
+                    super::notice::START_FAILED
+                };
+                super::notice::notify_refusal(shared, provider, channel, input, sources, notice)
+                    .await
+            };
             mailbox
                 .v2_request(move |slot| {
                     let owner = slot.as_mut().ok_or("V2 not adopted")?;
-                    Ok(owner.fail_claimed_locally((claimed.front(), claimed.number()), 0))
+                    let key = (claimed.front(), claimed.number());
+                    if let Err(error) = posted {
+                        if owner.owns_claim(key.0, key.1) {
+                            owner.hold_front(key.0)?;
+                        }
+                        return Err(error);
+                    }
+                    Ok(owner.fail_claimed_locally(key, 0))
                 })
                 .await?
                 .map_err(Failure::from)
@@ -78,7 +79,7 @@ pub(in crate::services::discord) async fn fail_unstartable_front(
 
 pub(crate) async fn start_owner_front(
     deps: &super::super::message_handler::IntakeDeps<'_>,
-    (provider, channel_id): (ProviderKind, serenity::ChannelId),
+    (provider, channel_id): (ProviderKind, crate::domain::ids::ChannelId),
     intervention: &Intervention,
     request_owner_name: String,
     owner: super::super::message_handler::OwnerTurn,
@@ -115,9 +116,16 @@ pub(crate) async fn start_owner_front(
         IntakeAdmission::Forwarded { .. }
         | IntakeAdmission::SkippedDuplicate
         | IntakeAdmission::ConsumedToHold => {}
-        IntakeAdmission::Blocked { reason } if super::queue_discards(&reason) => {
+        IntakeAdmission::Blocked { reason } if super::permanent_refusal(&reason) => {
             let notice = super::BlockedNotice::Refused(None);
-            super::notify_blocked_intake(deps, &submission, &reason, notice).await;
+            if super::notify_blocked_intake(deps, &submission, &reason, notice).await
+                == super::SourceDisposition::Refused
+            {
+                owner.fail_locally().await;
+                return Ok(super::super::IntakeExecution::Executed);
+            }
+            owner.hold_before_submit("refusal_not_posted").await;
+            return Err(held(Cause::FrontChanged, "refusal_not_posted"));
         }
         _ => {
             owner.hold_before_submit("owner_front_not_admitted").await;
@@ -131,8 +139,8 @@ pub(crate) async fn start_owner_front(
 
 async fn turn_completed(
     deps: &super::super::message_handler::IntakeDeps<'_>,
-    channel_id: serenity::ChannelId,
-    message_id: serenity::MessageId,
+    channel_id: crate::domain::ids::ChannelId,
+    message_id: crate::domain::ids::MessageId,
 ) -> bool {
     let Some(pool) = deps.shared.pg_pool.as_ref() else {
         return false;
@@ -177,9 +185,9 @@ async fn resend_requested(
 
 fn queued_submission(
     provider: ProviderKind,
-    channel_id: serenity::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
     intervention: &Intervention,
-    (request_owner, request_owner_name): (serenity::UserId, String),
+    (request_owner, request_owner_name): (crate::domain::ids::UserId, String),
 ) -> IntakeSubmission {
     IntakeSubmission {
         provider,

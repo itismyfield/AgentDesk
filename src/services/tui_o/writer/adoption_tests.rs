@@ -315,9 +315,13 @@ fn turn(key: &str) -> String {
     rows.iter().map(|row| format!("{row}\n")).collect()
 }
 
-fn append(path: &Path, text: &str) {
+fn append_padding(path: &Path, bytes: usize) {
     let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
-    file.write_all(text.as_bytes()).unwrap();
+    let row = format!("{:8191}\n", "{}");
+    for _ in 0..bytes / row.len() {
+        file.write_all(row.as_bytes()).unwrap();
+    }
+    file.write_all(&vec![b'\n'; bytes % row.len()]).unwrap();
 }
 
 struct Channel {
@@ -364,7 +368,6 @@ impl Channel {
             store,
             channel,
             facts,
-            || Ok(false),
             &self.candidate.clone().with_fixture_scope(channel),
             sources,
         )
@@ -412,6 +415,10 @@ fn past_sources_exactly_at_the_byte_budget_are_all_pinned_and_the_next_older_is_
     let newest = std::fs::metadata(&past[2].path).unwrap().len();
     let middle = std::fs::metadata(&past[1].path).unwrap().len();
     let pad = PAST_BUDGET_BYTES - newest - middle;
-    append(&past[1].path, &"\n".repeat(pad as usize));
+    append_padding(&past[1].path, pad as usize);
+    assert_eq!(
+        std::fs::metadata(&past[1].path).unwrap().len() + newest,
+        PAST_BUDGET_BYTES
+    );
     assert_eq!(adopted_sources(&channel), head_then(&channel, &past[1..]));
 }

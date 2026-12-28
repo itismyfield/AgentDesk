@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use super::super::config::provider_settings::{
     ProviderSettingsExt, inherited_launch_role, resume_channel_labels,

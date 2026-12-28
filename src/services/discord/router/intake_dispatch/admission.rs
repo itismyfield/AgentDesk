@@ -1,9 +1,13 @@
 use super::*;
-use crate::services::cluster::attachment_transfer::{staged, store, uploads::Upload};
+use crate::services::cluster::attachment_transfer::{
+    staged, store,
+    uploads::{BundleRef, Upload},
+};
 
-fn attachment_failure(error: store::ReadError) -> IntakeBlockedReason {
+pub(super) fn attachment_failure(error: store::ReadError) -> IntakeBlockedReason {
     match error {
         store::ReadError::Rejected(detail) => IntakeBlockedReason::AttachmentUnavailable { detail },
+        store::ReadError::Temporary(detail) => IntakeBlockedReason::AttachmentPending { detail },
         store::ReadError::Storage(error) => {
             IntakeBlockedReason::postgres("attachment storage", error)
         }
@@ -21,13 +25,7 @@ pub(super) async fn portable_uploads(
     pool: &sqlx::PgPool,
     submission: &IntakeSubmission,
     channel_id: &str,
-) -> Result<
-    (
-        crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-        Vec<crate::services::cluster::attachment_transfer::uploads::BundleRef>,
-    ),
-    IntakeBlockedReason,
-> {
+) -> Result<(PendingUploads, Vec<BundleRef>), IntakeBlockedReason> {
     let mut prepared_uploads = Vec::new();
     if !submission.attachments.is_empty() {
         let identity = crate::services::cluster::attachment_transfer::AttachmentMessageIdentity {
@@ -50,7 +48,7 @@ pub(super) async fn portable_uploads(
             Upload::Staged(reference) => {
                 let bundle = staged::load(reference.clone())
                     .await
-                    .map_err(|detail| IntakeBlockedReason::AttachmentUnavailable { detail })?;
+                    .map_err(attachment_failure)?;
                 attachment_refs.push(
                     store::put_checked(pool, &bundle)
                         .await
@@ -71,23 +69,22 @@ pub(super) async fn portable_uploads(
     Ok((prepared_uploads, attachment_refs))
 }
 
-pub(in crate::services::discord::router) async fn turn_mode_uploads(
+pub(super) async fn turn_mode_uploads(
     deps: &IntakeDeps<'_>,
     submission: &IntakeSubmission,
     channel_id: &str,
-) -> Result<crate::services::cluster::attachment_transfer::uploads::PendingUploads, String> {
+) -> Result<PendingUploads, IntakeBlockedReason> {
     if submission.attachments.is_empty() {
         return Ok(Vec::new());
     }
-    let pool = deps
-        .shared
-        .pg_pool
-        .as_ref()
-        .ok_or("no Postgres for portable attachments")?;
-    let prepared = portable_uploads(pool, submission, channel_id).await;
-    prepared
+    let pool = deps.shared.pg_pool.as_ref().ok_or_else(|| {
+        IntakeBlockedReason::RoutingDependencyFailed {
+            detail: "no Postgres for portable attachments".into(),
+        }
+    })?;
+    portable_uploads(pool, submission, channel_id)
+        .await
         .map(|(uploads, _)| uploads)
-        .map_err(|reason| format!("{reason:?}"))
 }
 
 pub(super) async fn admit_after_remote_check(
@@ -282,6 +279,9 @@ pub(super) async fn admit_after_remote_check(
         policy_channel_id: &policy_channel_id,
         user_msg_id: &user_msg_id,
         replay_source_message_ids: None,
+        verified_human: request.prompt_origin.verified_human()
+            && (request.source_message_ids.is_empty()
+                || request.source_message_ids.as_slice() == [request.user_msg_id]),
         request_owner_id: &request_owner_id,
         request_owner_name: Some(&request.request_owner_name),
         user_text: &request.user_text,

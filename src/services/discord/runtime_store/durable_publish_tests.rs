@@ -21,23 +21,16 @@ use crate::services::turn_orchestrator::{
 const TOKEN: &str = "durable-token";
 
 struct RootEnv {
+    _env: crate::config::TestEnvVarGuard,
     temp: tempfile::TempDir,
-    previous: Option<String>,
-    _lock: std::sync::MutexGuard<'static, ()>,
 }
 
 impl RootEnv {
     fn new() -> Self {
-        let lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         let temp = tempfile::tempdir().unwrap();
-        let previous = std::env::var("AGENTDESK_ROOT_DIR").ok();
-        unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", temp.path()) };
         Self {
+            _env: crate::config::set_agentdesk_root_for_test(temp.path()),
             temp,
-            previous,
-            _lock: lock,
         }
     }
 
@@ -54,15 +47,6 @@ impl RootEnv {
             .join("discord_pending_queue/codex")
             .join(TOKEN)
             .join(format!("{channel}.json"))
-    }
-}
-
-impl Drop for RootEnv {
-    fn drop(&mut self) {
-        match &self.previous {
-            Some(previous) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", previous) },
-            None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
-        }
     }
 }
 

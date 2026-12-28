@@ -651,6 +651,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cold_dispatch_rechecks_the_selected_row_before_start_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let _local = force_hosts(Some("test-node"), &[]);
@@ -669,6 +670,13 @@ async fn cold_dispatch_rechecks_the_selected_row_before_start_pg() {
     assert!(recheck_cold_dispatch(&host, Some(&pool), &provider, CHANNEL, key).await);
     seed(&pool, recorded(HostedState::Bound)).await;
     assert!(!recheck_cold_dispatch(&host, Some(&pool), &provider, CHANNEL, key).await);
+    let _moved = force_hosts(Some("test-node"), &[(CHANNEL, "test-node")]);
+    let owner = expected_owner(&provider, CHANNEL, key).unwrap();
+    let mut ended = record(&owner, "nonce-2", HostedState::Retired);
+    ended.location.as_mut().unwrap().host = "rex".into();
+    seed(&pool, Some(serde_json::to_value(ended).unwrap())).await;
+    let host = for_observation(Some(&pool), &provider, CHANNEL, key).await;
+    assert!(recheck_cold_dispatch(&host, Some(&pool), &provider, CHANNEL, key).await);
     pool.close().await;
     db.drop().await;
 }

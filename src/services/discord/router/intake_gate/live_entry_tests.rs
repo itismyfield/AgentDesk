@@ -62,6 +62,7 @@ struct HttpState {
 async fn discord_http(State(state): State<HttpState>, request: Request<Body>) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_string();
+    discord_mock::wait_gateway_fixture(&method, &path).await;
     state
         .calls
         .lock()
@@ -427,7 +428,7 @@ async fn live_fixture(
 ) -> (serenity::Message, Arc<crate::services::discord::SharedData>) {
     let channel = serenity::ChannelId::new(branch.channel());
     let message_id = serenity::MessageId::new(branch.channel() + 4);
-    assert!(crate::services::discord::reaction_lifecycle::is_real_discord_message_id(message_id));
+    assert!(crate::domain::human_input::is_real_discord_message_id_value(message_id.get()));
     let mut message = discord_mock::user_message(message_id.get(), "  original live input  ");
     message.channel_id = channel;
     message.guild_id = Some(serenity::GuildId::new(96_326_000_999));
@@ -1299,6 +1300,91 @@ async fn agy_standby_live_gate_leaves_checkpoint_untouched() {
     assert!(!shared.last_message_ids.contains_key(&channel));
     assert!(nothing_waits(&data, channel).await);
     assert!(transport.notices.lock().unwrap().is_empty());
+}
+
+#[test]
+fn live_inputs_keep_order_across_slow_rejected_and_cancelled_reads() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    let branch = Branch::IdleBacklog;
+    let check = async |root: &Path| {
+        let (original, shared) = live_fixture(branch, root).await;
+        let transport = Transport::start().await;
+        let token = String::from("test-token");
+        let cached = &shared.http.cached_serenity_ctx;
+        assert!(cached.set(transport.ctx.clone()).is_ok());
+        shared.http.cached_bot_token.set(token.clone()).unwrap();
+        let data = Data {
+            shared,
+            token,
+            provider: ProviderKind::Claude,
+        };
+        let parent = original.channel_id;
+        let thread = serenity::ChannelId::new(parent.get() + 20);
+        let info = json!({
+            "id": thread, "type": 11, "guild_id": original.guild_id,
+            "parent_id": parent, "name": "busy-thread"
+        });
+        transport
+            .channels
+            .lock()
+            .unwrap()
+            .insert(thread.get(), (StatusCode::OK, info));
+        let delivered = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = delivered.clone();
+        let _probe = router::boot_probe::install_final_local_probe(move |submission| {
+            seen.borrow_mut().push(submission.request.user_msg_id);
+            Ok(router::IntakeExecution::Executed)
+        });
+        let mut expected = Vec::new();
+        for (offset, reject, cancel) in [(0u64, false, false), (3, true, false), (6, false, true)] {
+            let message = |n: u64| {
+                let mut msg = original.clone();
+                msg.id = serenity::MessageId::new(original.id.get() + offset + n);
+                msg
+            };
+            let (mut first, second, mut child) = (message(0), message(1), message(2));
+            child.channel_id = thread;
+            if reject {
+                first.author.id = transport.ctx.cache.current_user().id;
+            }
+            let held = discord_mock::hang_channel_reads(parent.get(), 1);
+            let mut earlier = Box::pin(transport.send(&data, first));
+            tokio::select! {
+                _ = held.1.entered.notified() => (),
+                () = &mut earlier => panic!("first input did not reach channel lookup"),
+            }
+            let mut later = Box::pin(transport.send(&data, second));
+            expected.push(child.id);
+            tokio::select! {
+                biased;
+                () = &mut later => panic!("later input overtook the stalled input"),
+                () = async {
+                    transport.send(&data, child).await;
+                    wait_started(&delivered, expected.len()).await;
+                } => (),
+            }
+            assert_eq!(*delivered.borrow(), expected);
+            if cancel {
+                drop(earlier);
+                held.1.release.notify_one();
+                later.await;
+            } else {
+                held.1.release.notify_one();
+                tokio::join!(earlier, later);
+                if !reject {
+                    expected.push(message(0).id);
+                }
+            }
+            expected.push(message(1).id);
+            wait_started(&delivered, expected.len()).await;
+            assert_eq!(*delivered.borrow(), expected);
+        }
+    };
+    with_gateway(
+        "live_inputs_keep_order_across_slow_rejected_and_cancelled_reads",
+        &[branch],
+        |root, _, runtime| runtime.block_on(await_within(check(root), WAIT_CAP)),
+    );
 }
 
 #[test]

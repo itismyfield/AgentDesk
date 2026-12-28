@@ -1,21 +1,16 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use poise::serenity_prelude::{ChannelId, MessageId};
+use poise::serenity_prelude::ChannelId;
 
-use super::super::reaction_lifecycle::is_real_discord_message_id_value;
+use super::super::SharedData;
 use super::super::recovery_known_ids::RecoveryKnownIdArm;
-use super::super::{
-    SharedData, advance_last_message_checkpoint, is_synthetic_headless_message_id_raw,
-    mailbox_clear_channel,
-};
 use super::clock::CatchUpClock;
 use super::settled_frontier::RetainedBarrier;
 use super::{
     CATCH_UP_RETRY_DEFERRED_REARM_LIMIT, CATCH_UP_RETRY_FETCH_FAILURE_LIMIT, CatchUpRetryState,
 };
 use crate::domain::provider::ProviderKind;
-use crate::services::turn_orchestrator::ClearChannelResult;
 
 pub(super) fn arm_catch_up_retry_state(
     shared: &SharedData,
@@ -459,49 +454,6 @@ pub(super) async fn record_exhausted_hold_expiry<A: super::api::CatchUpDiscordAp
         "catch-up exhausted hold expired at 24h TTL; message preserved in TooOld DLQ"
     );
     Some(recorded)
-}
-
-pub(in crate::services::discord) async fn clear_channel_discarding_catch_up_backlog(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) -> ClearChannelResult {
-    let cleared = mailbox_clear_channel(shared, provider, channel_id).await;
-    if cleared.persistence.failed.is_empty() && !cleared.persistence.count_unknown {
-        discard_cleared_backlog(
-            shared,
-            provider,
-            channel_id,
-            cleared.discarded_message_ids.iter().map(|id| id.get()),
-        );
-    }
-    cleared
-}
-
-pub(in crate::services::discord) fn discard_cleared_backlog(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    discarded: impl Iterator<Item = u64>,
-) {
-    let mut scan = shared.catch_up_scan_in_progress.entry(channel_id);
-    shared.catch_up_retry_pending.remove(&channel_id);
-    if let dashmap::mapref::entry::Entry::Occupied(slot) = &mut scan {
-        slot.get_mut().1 = None;
-    }
-    let real = |id: &u64| {
-        is_real_discord_message_id_value(*id) && !is_synthetic_headless_message_id_raw(*id)
-    };
-    if let Some(newest) = discarded.filter(real).max() {
-        advance_last_message_checkpoint(shared, provider, channel_id, MessageId::new(newest));
-        super::scan_progress::advance(
-            provider,
-            channel_id,
-            newest,
-            super::scan_progress::Origin::ExplicitDiscard,
-        );
-    }
-    drop(scan);
 }
 
 #[cfg(test)]

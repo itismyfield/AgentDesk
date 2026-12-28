@@ -412,18 +412,20 @@ The unseen-resume baseline was checked against main `538af4dbd`. R5-2 (`47901f43
 allows an in-session resume into a first-seen session to be adopted at its SessionStart; it
 does not establish a resume byte boundary (`src/services/claude_tui/source_verify.rs:361–390`).
 The boundary-resolution CLI was retired (#7266). Existing durable boundary records remain
-readable; unresolved sources stay Pending. Use ordinary `/clear` to start a fresh session,
+readable. Live unresolved sources stay Pending. Use ordinary `/clear` to start a fresh session,
 following the [current recovery notes](tui-o-writer-canary-runbook.md#9-resolve-an-unseen-resume-boundary).
 
 | Contract | Current code evidence |
 |---|---|
 | First-seen source: no stored cursor or rotation link; a Resume without a verified parent starts Pending and raises `BoundaryPending`. An earlier unread binding also forces Pending. | `src/services/tui_o/writer/rotation.rs:592–604`; `src/services/tui_o/writer/past_bind.rs:24–34` |
 | Pending spools history and new rows but derives no delivery work. It is not a completed delivery or a discarded source. | `src/services/tui_o/store/rotation.rs:23–29`; `src/services/tui_o/writer/rotation/owe.rs:37–42` |
-| This build has no operator boundary-resolution command. Pending history stays retained; ordinary `/clear` starts a fresh session. | `docs/tui-o-writer-canary-runbook.md` §9; `src/services/discord/commands/control/clear_teardown.rs` |
+| This build has no operator boundary-resolution command. Ordinary `/clear` starts a fresh session. The writer settles the previous prefix once it verifies the switch and drains the source. | `docs/tui-o-writer-canary-runbook.md` §9; `src/services/discord/commands/control/clear_teardown.rs` |
 | Existing `BoundaryResolved` records retain `from` and `excluded_range: 0..from`; writer startup applies Pending → `Owed { from }` and replays retained records. | `ChannelStore::apply_resolved_boundaries`; `Sources::resume_selected` |
 | The historical prefix `[0, from)` is excluded; records starting at or after `from` remain owed, subject to the existing parent mask. | `src/services/tui_o/store/ledger.rs:75–82`; `src/services/tui_o/writer/rotation/owe.rs:37–42` |
 | Pending is not collectible; both the writer collector and the direct store GC path refuse it. | `src/services/tui_o/writer/rotation.rs`; `src/services/tui_o/store/rotation.rs:135–140`; `src/services/tui_o/store/spool.rs:588–596` |
-| `tui_o:boundary_pending:<channel>` makes health at least degraded: the boundary is unresolved and output withheld, without proving loss or duplication. After successful resume or capture, suspended sources are excluded. A retired Pending source stops counting only when the binding log is current, the source is historical, its successor is proven, and every record of that source's captured spool is settled: delivered or excluded in the ledger, already settled for the source it was inherited from, or wholly inside a closed official range. Other sources' open turns and unresolved sends do not count against it. The stored boundary and spool are retained. Missing lineage evidence still counts. | `Sources::{resume,capture,reconcile_boundary_pending}`; `Sources::resume_selected`; `AlarmRouter::reconcile_boundary_pending` |
+| `tui_o:boundary_pending:<channel>` counts selected Pending sources and unresolved retired lineage. Live sources retain their output. Recovery uses the existing resolution ledger. | `Sources::{resume,capture,reconcile_boundary_pending}`, `AlarmRouter::reconcile_boundary_pending` |
+| With a current binding log, a verified producer exit or a proven successor permits closure at the drained cursor. A verified restart end permits closure through its covered prefix. An incomplete spool or an open official delivery keeps the boundary pending. | `Sources::reconcile_boundary_pending`, `Projection::ended_prefix`, `ChannelStore::first_missed_output` |
+| A missed reply requires a local notice with its time in Korea before the writer records `BoundaryResolved`. The outbox deduplicates the notice across recovery. Replaying the resolved prefix produces no historical post. Later records remain eligible. | `AlarmRouter::missed_output`, `ChannelStore::close_ended_boundary`, `Sources::replay_boundary` |
 
 New Codex rehydration can record `CauseSource::Launch` only when (1) the current spawn nonce
 matches a schema-1 Codex context, tmux session, channel and runtime owner; (2) that context is
@@ -440,23 +442,13 @@ newlines without trimming. An incomplete header or prompt, or an unavailable/rep
 defers registration until a later tick; definitive mismatches remain observed. This first-bind
 classification does not reclassify old Pending links, including the investigated sequence 122.
 
-Unseen-resume byte boundaries and existing resume Pending states have no automatic resolution
-policy. Hook publication time, elapsed time and EOF are not exact resume-position evidence.
-Automatic boundary work may resume only with a provider signal proving the exact resume byte
-position or a separately verified boundary contract. This does not remove the existing verified
-parent-lineage classification (`src/services/tui_o/writer/rotation/owe.rs:44–60`).
+Hook publication time, elapsed time and EOF alone cannot establish the resume position.
+The writer still accepts verified lineage or explicit binding evidence while a run is active.
+When the run ends it excludes the completed prefix without estimating the resume position.
 
-Acceptance evidence below is the existing test source, not a new test execution:
-
-- `an_adopted_resume_holds_its_rows_until_an_operator_resolves`
-  (`src/services/tui_o/writer/reclaim_tests.rs`) drives the adopted
-  resume into Pending, checks one alarm, no posts and a retained spool, then selects the end of
-  history and starts another writer; only the new `b out` is posted.
-
-
-An operator resolution only appends `BoundaryResolved`. Verify the actual managed writer reopen,
-retained-output delivery and reconciled health; a successful CLI command alone does not apply
-the boundary or establish recovery.
+Regression coverage includes `ended_pending_thread_restarts_three_times_and_retires_after_one_notice`,
+`live_pending_restarts_then_delivers_once_and_announces_the_next_source_pg` and
+`a_resolution_logged_before_a_crash_is_applied_without_a_second_entry`.
 
 ## How to add a new invariant
 

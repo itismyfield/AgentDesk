@@ -6850,7 +6850,7 @@
   },
   {
     "category": "agents",
-    "description": "Store an agent's Decision request and post it to the Decision forum of the target channel's category, with one button per option. The answer is 201 once the post is confirmed, 202 while it is stored but not yet confirmed (the server keeps reconciling the same post and never creates a second one), and 502 when Discord definitely refused it. publication is pending before the attempt, posting during it or while its outcome is unknown, disabled once the starter is confirmed, or post_failed; forum_id, forum_thread_id, forum_message_id and publication_error are optional. The post mentions the recipient, or the owner when recipient is omitted. The first valid choice (button, number or option name) by the recipient or the owner is stored and delivered to the requesting agent's current session once; any other message of theirs in the thread is delivered as an opinion. The delivered input names who answered, and nobody else's answer is recorded. With record_only true nothing is delivered to any session: the choice closes the request, which is archived and locked, and choice and opinions are only recorded for GET /api/decisions/{id}; target may then be omitted and the agent's own channel is used. Asking again under the same idempotency key with the same body and capability returns the same request with created false. Only the SHA-256 of the capability is stored. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. When omitted, the server calculates percentages through decision_gate; if temporarily unavailable, the server can publish first and fill them in on the same post later. With multiple true the post lists the options under one menu with three buttons that confirm the picked, the recommended or no options; numbers joined by commas in a reply count as the same choice, no percentages are calculated or accepted, and nothing is delivered before a confirmation. The body cannot name a category, forum, operator or result. campaign_wait binds the request to one campaign node wait, so the owner's approval shows that node as wait_satisfied in GET /api/campaigns only while the node still matches the binding; it cannot be combined with recipient or multiple. 400 invalid fields, campaign_wait_invalid, decision_owner_required, target_required; 403 caller_not_allowed, recipient_not_allowed; 409 idempotency_conflict; 422 decision_post_too_long or invalid images; 503 decision_store_unavailable, decision_bot_unavailable (a recipient cannot be checked without the posting bot). Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "description": "Store an agent's Decision request and post it to the Decision forum of the target channel's category, with one button per option. The answer is 201 once the post is confirmed, 202 while it is stored but not yet confirmed (the server keeps reconciling the same post and never creates a second one), and 502 when Discord definitely refused it. publication is pending before the attempt, posting during it or while its outcome is unknown, disabled once the starter is confirmed, or post_failed; forum_id, forum_thread_id, forum_message_id and publication_error are optional. The post mentions the recipient, or the owner when recipient is omitted. The first valid choice (button, number or option name) by the recipient or the owner is stored and delivered to the requesting agent's current session once; any other message of theirs in the thread is delivered as an opinion. The delivered input names who answered, and nobody else's answer is recorded. With record_only true the choice and opinions are available through GET /api/decisions/{id} and stay out of the session. The choice archives and locks the thread. The target defaults to the agent's channel. After a selection has waited 24 hours for a result and its inputs have settled, the server reminds the requesting session or its parent channel once. Selections already overdue at the first sweep are excluded. Asking again under the same idempotency key with the same body and capability returns the same request with created false. Only the SHA-256 of the capability is stored. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. When omitted, the server calculates percentages through decision_gate; if temporarily unavailable, the server can publish first and fill them in on the same post later. With multiple true the post lists the options under one menu with three buttons that confirm the picked, the recommended or no options; numbers joined by commas in a reply count as the same choice, no percentages are calculated or accepted, and nothing is delivered before a confirmation. The body cannot name a category, forum, operator or result. campaign_wait binds the request to one campaign node wait, so the owner's approval shows that node as wait_satisfied in GET /api/campaigns only while the node still matches the binding; it cannot be combined with recipient or multiple. 400 invalid fields, campaign_wait_invalid, decision_owner_required, target_required; 403 caller_not_allowed, recipient_not_allowed; 409 idempotency_conflict; 422 decision_post_too_long or invalid images; 503 decision_store_unavailable, decision_bot_unavailable (a recipient cannot be checked without the posting bot). Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
         "body": {
@@ -7215,6 +7215,70 @@
     "path": "/api/decisions/{id}/close"
   },
   {
+    "category": "agents",
+    "description": "Record a single-line result on a published, selected Decision and close it without mentioning the recipient. The selection is preserved, including an explicit choice of no options. A final failed or unknown_closed delivery permits a result. All admitted inputs must have settled. 202 created true queues one fenced result; 200 created false for the same recorded result; 409 decision_selection_unsettled, decision_already_closed or decision_not_published; 422 empty, too long or multiline result. Only the original request capability and the existing authenticated caller may write it. Missing or wrong capability is 403 not_request_owner. Requests with uncertain delivery are not replayed.",
+    "error_example": {
+      "request": {
+        "header": {
+          "X-AgentDesk-Decision-Owner": "<64 hex>"
+        },
+        "path": {
+          "id": "00000000-0000-4000-8000-000000000002"
+        },
+        "body": {
+          "body": "처리가 달라졌어요."
+        }
+      },
+      "response": {
+        "error": "decision_already_closed",
+        "ok": false
+      },
+      "scenario": "error",
+      "status": 409
+    },
+    "example": {
+      "request": {
+        "header": {
+          "X-AgentDesk-Decision-Owner": "<64 hex>"
+        },
+        "path": {
+          "id": "00000000-0000-4000-8000-000000000002"
+        },
+        "body": {
+          "body": "처리를 완료했어요."
+        }
+      },
+      "response": {
+        "created": true,
+        "ok": true
+      },
+      "scenario": "happy",
+      "status": 202
+    },
+    "method": "POST",
+    "params": {
+      "X-AgentDesk-Decision-Owner": {
+        "description": "The capability this request was asked under",
+        "location": "header",
+        "required": true,
+        "type": "string"
+      },
+      "body": {
+        "description": "One-line result of processing the selected decision",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "id": {
+        "description": "Request id (UUID) the ask answered",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/decisions/{id}/result"
+  },
+  {
     "category": "ops",
     "description": "Whether this browser is a connected device of the owner or a registered member: {authenticated, user: {id, name, role, color} | null, expires_at | null}. An expired, revoked or former owner's session reads as not authenticated. A session last renewed 24 hours ago or more is extended to 90 days and the same cookie is set again. All /api/user-session responses are Cache-Control: no-store without an ETag.",
     "method": "GET",
@@ -7493,7 +7557,7 @@
         "type": "string"
       },
       "provider": {
-        "description": "Bound provider: claude or codex. Defaults to the agent's primary provider.",
+        "description": "Bound provider (claude, codex or antigravity, alias agy). Defaults to the agent's primary provider.",
         "location": "query",
         "required": false,
         "type": "string"
@@ -7550,7 +7614,7 @@
         "type": "string"
       },
       "provider": {
-        "description": "Bound provider: claude or codex. Defaults to the agent's primary provider.",
+        "description": "Bound provider (claude, codex or antigravity, alias agy). Defaults to the agent's primary provider.",
         "location": "query",
         "required": false,
         "type": "string"
@@ -7638,6 +7702,21 @@
       }
     },
     "path": "/api/projects/{id}",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Read one project and all its non-evaluation items in one read-only snapshot. Each item reports its current stage, stage-entered time, elapsed_seconds, blocked_reason, and any current linked decision request and Discord post URL. The URL is null until publication. A selected decision remains linked while its required owner device is still awaited. An open provider choice card can supply the URL without a decision request ID when its guild is known. Exact project ID wins. A unique name also resolves, and ambiguous names return 409 project_name_ambiguous. 404 project_not_found.",
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Project ID or unique project name.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/status",
     "subcategory": "projects"
   },
   {
@@ -7934,7 +8013,7 @@
         "type": "integer"
       },
       "waiting": {
-        "description": "`{reason: blocked|failed, text: 1-300 characters, condition}` or null. `condition` is `{kind: after, at}`, `{kind: item_released, uid}`, `{kind: deployment, run_id}`, `{kind: decision, request_id, option}` or `{kind: owner_device}` (any active owner device session, no arguments); ids belong to other items of the same project.",
+        "description": "`{reason: blocked|failed, text: 1-300 characters, condition}` or null. `condition` is `{kind: after, at, automatic: retry|quota|scheduled}`, `{kind: item_released, uid}`, `{kind: deployment, run_id}`, or `{kind: decision, request_id, option, after?, owner_device?}`. Human waits require a published decision and may add after and owner_device. Legacy retry and quota reset holds retain their time-only form. IDs belong to other items of the same project.",
         "location": "body",
         "required": true,
         "type": "object"
@@ -8076,39 +8155,6 @@
       }
     },
     "path": "/api/projects/{id}/items/{item}/actions",
-    "subcategory": "projects"
-  },
-  {
-    "category": "queue",
-    "description": "Start one ready stage that `coord` owns and get its run; a repeated call answers the open run. 409 `stage_owned_by_server` or `stage_not_ready`. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
-    "method": "POST",
-    "params": {
-      "id": {
-        "description": "Project id.",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "item": {
-        "description": "Item id inside the project.",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "key": {
-        "description": "Stage instance.",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "stage": {
-        "description": "Stage id.",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/projects/{id}/items/{item}/runs",
     "subcategory": "projects"
   },
   {
@@ -8290,60 +8336,6 @@
   },
   {
     "category": "queue",
-    "description": "Set who starts a stage. Unconsumed reservations of the former owner are released. 409 `judge_not_evaluated` when `server` would run a judge without a passing evaluation. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
-    "method": "PUT",
-    "params": {
-      "id": {
-        "description": "Project id.",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "owner": {
-        "description": "server or coord.",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      },
-      "reason": {
-        "description": "Non-empty reason, kept in the project events.",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      },
-      "stage": {
-        "description": "Stage id.",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/projects/{id}/stages/{stage}/owner",
-    "subcategory": "projects"
-  },
-  {
-    "category": "queue",
-    "description": "Runs the given owner could reserve now. Nothing is stored.",
-    "method": "GET",
-    "params": {
-      "id": {
-        "description": "Project id.",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "owner": {
-        "description": "server or coord.",
-        "location": "query",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/projects/{id}/next",
-    "subcategory": "projects"
-  },
-  {
-    "category": "queue",
     "description": "Read item timing and overlapping stage runs for a project or workspace. Excludes evaluation samples and omits run inputs and results.",
     "method": "GET",
     "params": {
@@ -8413,7 +8405,7 @@
   },
   {
     "category": "queue",
-    "description": "Submit a run result. A late result answers `accepted: false` and changes nothing; 409 `token_mismatch` for anyone but the holder. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Submit a run result. Use needs_decision with question and options rather than pending when waiting for human input (422 waiting_decision_required unless the run already has an open provider question card). A late result answers `accepted: false` and changes nothing; 409 `token_mismatch` for anyone but the holder. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "report": {
@@ -8487,7 +8479,7 @@
     "example": {
       "request": {
         "body": {
-          "reason": "idle 6시간 초과 — 자동 정리"
+          "reason": "유휴 기준 초과 — 자동 정리"
         },
         "path": {
           "session_key": "claude/hash123/mac-mini:AgentDesk-example-channel-01"

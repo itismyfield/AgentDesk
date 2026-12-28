@@ -1,5 +1,4 @@
-use poise::serenity_prelude as serenity;
-use serenity::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use std::sync::Arc;
 
@@ -151,7 +150,7 @@ pub async fn mailbox_finish_turn_if_matches(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
-    expected_user_message_id: serenity::model::id::MessageId,
+    expected_user_message_id: crate::domain::ids::MessageId,
 ) -> FinishTurnResult {
     let handle = shared.mailbox(channel_id);
     let result = handle
@@ -227,7 +226,7 @@ pub async fn mailbox_finish_turn_if_matches_episode_started_before_with_actor_wi
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
-    expected_user_message_id: serenity::model::id::MessageId,
+    expected_user_message_id: crate::domain::ids::MessageId,
     expected_turn_nonce: Option<String>,
     active_started_before: std::time::Instant,
     expected_actor: Option<std::sync::Arc<crate::services::provider::CancelToken>>,

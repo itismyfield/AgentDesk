@@ -723,7 +723,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let response = reqwest::Client::builder().no_proxy().build().unwrap()
                 .post(format!("{origin}/api/routines"))
                 .header(reqwest::header::ORIGIN, origin)
-                .json(&json!({"agent_id":"scenario","prompt":"scheduled8484","next_due_at":"2000-01-01T00:00:00Z"}))
+                .json(&json!({"agent_id":"scenario","prompt":"scheduled8484","next_due_at":chrono::Utc::now()}))
                 .send().await.unwrap();
             let status = response.status();
             let created: Value = response.json().await.unwrap();

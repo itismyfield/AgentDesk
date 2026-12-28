@@ -17,8 +17,8 @@ pub use definition::{
 };
 pub use plan::{Desk, Plan, StageView, Waiting};
 pub use run::{
-    Artifact, Ask, Draft, Executor, Failure, Input, ItemStatus, Kind, Outcome, Owner, Ref, Run,
-    Spec, State, TOOL_INTENT, Verdict,
+    Artifact, Ask, Draft, Executor, Failure, Input, ItemStatus, Kind, Outcome, Ref, Run, Spec,
+    State, TOOL_INTENT, Verdict,
 };
 pub use verdict::Refusal;
 
@@ -200,14 +200,37 @@ pub struct Moved {
     pub dry_run: bool,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutomaticWait {
+    Retry,
+    Quota,
+    Scheduled,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Condition {
-    After { at: DateTime<Utc> },
+    After {
+        at: DateTime<Utc>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        automatic: Option<AutomaticWait>,
+    },
     OwnerDevice {},
-    ItemReleased { uid: Uuid },
-    Deployment { run_id: Uuid },
-    Decision { request_id: Uuid, option: String },
+    ItemReleased {
+        uid: Uuid,
+    },
+    Deployment {
+        run_id: Uuid,
+    },
+    Decision {
+        request_id: Uuid,
+        option: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<DateTime<Utc>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner_device: Option<bool>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

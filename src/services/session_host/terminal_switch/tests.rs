@@ -4,6 +4,7 @@ use tokio::task::block_in_place;
 
 use super::super::hosted_turn_launch::tests::Rig;
 use super::super::model::CreateSpec;
+use super::super::surface_policy::{Relation, force_relation_for_test};
 use super::super::terminal_choice::saved_mode;
 use super::super::thread_host::end_switch;
 use super::*;
@@ -20,7 +21,7 @@ const PROVIDERS: [ProviderKind; 2] = [ProviderKind::Claude, ProviderKind::Codex]
 async fn moving(rig: &Rig, engine: &str) -> Moving {
     let conversation = Some(rig.conversation());
     let at = (Some(&rig.pool), &rig.provider, rig.channel);
-    let switch = Switch::admit(at, engine, conversation).await;
+    let switch = Switch::admit(at, engine, conversation, false).await;
     let switch = switch.unwrap_or_else(|why| panic!("{why}"));
     let record = rig.record();
     let resume = moved_conversation(&record, "restart-operation".into()).unwrap();
@@ -103,7 +104,7 @@ async fn red_terminal_switch_indeterminate_recovery_and_minimal_failure() {
         let switch = moved(&rig, "hc").await;
         assert_eq!(rig.greeting(), Ok(()), "{provider:?}");
         assert_eq!(rig.conversation(), conversation, "{provider:?}");
-        let done = "터미널 엔진을 hc(으)로 바꿨어요.";
+        let done = "터미널 엔진을 hc로 바꿨어요.";
         assert_eq!(told(switch).as_deref(), Some(done), "{provider:?}");
         assert_eq!(saved().await.as_deref(), Some("herdr_core"), "{provider:?}");
         let rex = vec![(false, 0), (false, 1), (false, 1)];
@@ -169,6 +170,25 @@ async fn a_clear_after_the_move_opens_a_new_conversation_on_the_new_core() {
     }
 }
 
+#[tokio::test]
+async fn terminal_switch_refuses_foreign_owner_before_missing_local_socket() {
+    let channel = 7_583_310;
+    for (local, expected) in [
+        ("command-local", "이 채널은 command-owner에서 실행해요"),
+        ("command-owner", "이 노드에 rex 소켓이 설정되어 있지 않아요"),
+    ] {
+        let _hosts = crate::config::session_hosts::force_for_test(
+            Some(local),
+            &[(channel, "command-owner")],
+        );
+        let reason = Switch::admit((None, &ProviderKind::Codex, channel), "rex", None, false)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(reason, expected);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_move_that_cannot_work_is_refused_before_anything_changes() {
     let channel = 7_583_311;
@@ -178,7 +198,7 @@ async fn a_move_that_cannot_work_is_refused_before_anything_changes() {
     let (codex, agy) = (&ProviderKind::Codex, &ProviderKind::Antigravity);
     let admit = async |pool, provider, channel, engine, kept: &str| {
         let conversation = Some(kept.to_owned());
-        let admitted = Switch::admit((pool, provider, channel), engine, conversation);
+        let admitted = Switch::admit((pool, provider, channel), engine, conversation, false);
         admitted.await.err()
     };
     let (pool, kept) = (Some(&rig.pool), rig.conversation());
@@ -232,7 +252,7 @@ async fn a_move_whose_old_session_was_kept_changes_and_tells_nothing() {
     rig.answers();
     assert_eq!(rig.turn(), Ok(()));
     let at = (Some(&rig.pool), &rig.provider, rig.channel);
-    let switch = Switch::admit(at, "hc", None).await;
+    let switch = Switch::admit(at, "hc", None, false).await;
     let switch = switch.unwrap_or_else(|why| panic!("{why}"));
     assert_eq!(told(switch.outcome), None);
     assert_eq!(rig.turn(), Ok(()));
@@ -271,7 +291,7 @@ async fn a_restart_before_the_old_session_ended_forgets_the_move() {
     rig.answers();
     assert_eq!(rig.turn(), Ok(()));
     let at = (Some(&rig.pool), &rig.provider, channel);
-    let switch = Switch::admit(at, "rex", None).await.ok().unwrap();
+    let switch = Switch::admit(at, "rex", None, false).await.ok().unwrap();
     drop(switch.begin(None).await.ok().unwrap());
     restore_choices(&rig.pool).await.unwrap();
     assert_eq!(switching(channel), None);
@@ -318,7 +338,7 @@ async fn a_live_thread_stays_on_its_core_when_its_parent_moves_and_follows_once_
     rig.answers();
     assert_eq!(rig.turn(), Ok(()));
     let at = (Some(&rig.pool), &rig.provider, parent);
-    let switch = Switch::admit(at, "rex", None).await;
+    let switch = Switch::admit(at, "rex", None, false).await;
     let begun = switch
         .unwrap_or_else(|why| panic!("{why}"))
         .begin(None)
@@ -332,6 +352,24 @@ async fn a_live_thread_stays_on_its_core_when_its_parent_moves_and_follows_once_
     assert_eq!(rig.turn(), Ok(()));
     assert_eq!(sessions(&rig), [vec![(false, 2)], vec![(true, 1)]]);
     install_choices(HashMap::new());
+}
+
+#[test]
+fn a_live_agy_thread_keeps_its_screen_until_it_ends_when_its_parent_turns_it_off() {
+    let (parent, thread) = (11_415_811, 11_415_812);
+    let _child = force_relation_for_test(thread, Relation::Child { parent });
+    let host = HostKind::HerdrCore;
+    let now = || current_mode(&ProviderKind::Antigravity, thread, false);
+    let choose = |mode| {
+        begin_move(parent, host, None, Some(mode));
+        end_switch(parent, true);
+    };
+    choose(Mode::Tui);
+    note_live(thread, Some((host, Mode::Tui)));
+    choose(Mode::Stream);
+    assert_eq!(now(), Ok(Mode::Tui));
+    note_live(thread, None);
+    assert_eq!(now(), Ok(Mode::Stream));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -419,7 +457,7 @@ async fn asking_whether_a_core_answers_opens_and_ends_nothing_there() {
     foreign.unwrap();
     rex.world().calls.clear();
     let at = (Some(&rig.pool), &rig.provider, channel);
-    let admitted = Switch::admit(at, "rex", Some(rig.conversation())).await;
+    let admitted = Switch::admit(at, "rex", Some(rig.conversation()), false).await;
     assert_eq!(admitted.err(), None);
     let world = rex.world();
     let changed = |call: &String| matches!(call.as_str(), "session.create" | "session.destroy");
@@ -435,7 +473,7 @@ async fn a_session_that_opened_a_conversation_named_like_the_kept_one_is_not_mov
     let own = rig.conversation();
     rig.core(HostKind::Rex).world().sessions[0].conversation = format!("{own}-other");
     let at = (Some(&rig.pool), &rig.provider, rig.channel);
-    let refused = Switch::admit(at, "hc", Some(own)).await.err();
+    let refused = Switch::admit(at, "hc", Some(own), false).await.err();
     let refused = refused.unwrap_or_default();
     assert!(refused.contains("다른 대화를 열고 있어요"), "{refused:?}");
 }
@@ -465,7 +503,7 @@ fn unopened() -> Opener {
 
 async fn changing(rig: &Rig, mode: Mode, resume: Option<EffortResume>, open: Opener) -> Moving {
     let at = (Some(&rig.pool), &rig.provider, rig.channel);
-    let switch = Switch::admit_mode(at, mode, Some(rig.conversation()), open).await;
+    let switch = Switch::admit_mode(at, (mode, false), Some(rig.conversation()), open).await;
     let switch = switch.unwrap_or_else(|why| panic!("{why}"));
     let moved = || moved_conversation(&rig.record(), "restart-operation".into()).unwrap();
     switch.begin(resume.or_else(moved)).await.unwrap()
@@ -479,10 +517,10 @@ async fn same_host_mode_switch_carries_the_conversation() {
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
         let conversation = rig.conversation();
         let (heard, opened) = tokio::sync::oneshot::channel();
-        let pool = rig.pool.clone();
+        let (pool, kind) = (rig.pool.clone(), provider.clone());
         let open: Opener = Box::new(move || {
             Box::pin(async move {
-                let _ = heard.send((mode(channel), switch_resume(channel)));
+                let _ = heard.send((mode(&kind, channel), switch_resume(channel)));
                 settle_move(&pool, channel, Some("rex")).await?;
                 Ok(false)
             })
@@ -495,15 +533,19 @@ async fn same_host_mode_switch_carries_the_conversation() {
         assert_eq!(opened_in, Ok(Mode::Stream), "{provider:?}");
         let carried = resume.as_ref().map(|resume| &resume.native_session);
         assert_eq!(carried, Some(&conversation), "{provider:?}");
-        let done = "공식 통신 방식(으)로 바꿨어요.";
+        let done = "공식 통신 방식으로 바꿨어요.";
         assert_eq!(outcome.response().await.as_deref(), Some(done));
-        assert_eq!(mode(channel), Ok(Mode::Stream), "{provider:?}");
+        assert_eq!(mode(&provider, channel), Ok(Mode::Stream), "{provider:?}");
 
         let moving = changing(&rig, Mode::Tui, resume, unopened()).await;
         moving.settle(true).await;
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
         assert_eq!(rig.conversation(), conversation, "{provider:?}");
-        let now = (switch_mode(channel), mode(channel), policy_host(channel));
+        let now = (
+            switch_mode(channel),
+            mode(&provider, channel),
+            policy_host(channel),
+        );
         assert_eq!(now, (None, Ok(Mode::Tui), Some(HostKind::Rex)));
         assert_eq!(sessions(&rig), [vec![], vec![(false, 1), (true, 1)]]);
     }
@@ -515,7 +557,10 @@ async fn mode_switch_restarts_at_each_durable_boundary() {
         end_switch(rig.channel, false);
         note_live(rig.channel, None);
         restore_choices(&rig.pool).await.unwrap();
-        (switch_mode(rig.channel), mode(rig.channel).unwrap())
+        (
+            switch_mode(rig.channel),
+            mode(&rig.provider, rig.channel).unwrap(),
+        )
     };
     for (provider, channel) in PROVIDERS.into_iter().zip(7_583_431..) {
         let rig = Rig::start(HostKind::HerdrCore, provider.clone(), channel).await;
@@ -537,7 +582,12 @@ async fn mode_switch_restarts_at_each_durable_boundary() {
         let carried = resume.as_ref().map(|resume| &resume.native_session);
         assert_eq!(carried, Some(&conversation), "{provider:?}");
         let at = (Some(&rig.pool), &provider, channel);
-        let again = Switch::admit_mode(at, Mode::Tui, Some(conversation.clone()), unopened());
+        let again = Switch::admit_mode(
+            at,
+            (Mode::Tui, false),
+            Some(conversation.clone()),
+            unopened(),
+        );
         assert!(again.await.is_err(), "{provider:?}");
         assert_eq!(switch_mode(channel), Some(Mode::Stream), "{provider:?}");
 
@@ -588,22 +638,24 @@ async fn mode_boot_corruption_is_channel_scoped() {
     write(format!("channel_pref:terminal_move:{switch}"), "{").await;
 
     restore_choices(&rig.pool).await.unwrap();
-    assert!(mode(ranges).is_err() && mode(switch).is_err());
-    assert_eq!(mode(whole), Ok(Mode::Stream));
+    assert!(mode(&rig.provider, ranges).is_err() && mode(&rig.provider, switch).is_err());
+    assert_eq!(mode(&rig.provider, whole), Ok(Mode::Stream));
     assert_eq!(rig.turn(), Ok(()));
 
     let repaired = r#"{"mode":"stream","applied":"stream"}"#;
     write(format!("channel_pref:tuimode:{ranges}"), repaired).await;
     restore_mode(&rig.pool, ranges).await.unwrap();
-    assert_eq!(mode(ranges), Ok(Mode::Stream));
-    assert!(mode(switch).is_err());
+    assert_eq!(mode(&rig.provider, ranges), Ok(Mode::Stream));
+    assert!(mode(&rig.provider, switch).is_err());
 }
 
 #[tokio::test]
 async fn new_execution_reads_mode_committed_by_previous_owner() {
     let rig = Rig::start(HostKind::HerdrCore, ProviderKind::Claude, 7_583_459).await;
     let channel = rig.channel;
-    assert_eq!(mode(channel), Ok(Mode::Tui));
+    assert_eq!(mode(&rig.provider, channel), Ok(Mode::Tui));
+    let agy = mode(&ProviderKind::Antigravity, channel);
+    assert_eq!(agy, Ok(Mode::Stream));
     let committed = change_surface(&rig.pool, channel, |surface| {
         surface.mode = Some(Mode::Stream);
         surface.applied = Mode::Stream;
@@ -613,7 +665,7 @@ async fn new_execution_reads_mode_committed_by_previous_owner() {
     tokio::spawn(async move { restore_mode(&pool, channel).await.unwrap() })
         .await
         .unwrap();
-    assert_eq!(mode(channel), Ok(Mode::Stream));
+    assert_eq!(mode(&rig.provider, channel), Ok(Mode::Stream));
 }
 
 async fn keeps_its_conversation(provider: ProviderKind, first: u64) {
@@ -635,13 +687,18 @@ async fn keeps_its_conversation(provider: ProviderKind, first: u64) {
             let resume = rig.talks_officially(&conversation).await;
             restore_mode(&rig.pool, channel).await.unwrap();
             let at = (Some(&rig.pool), &rig.provider, channel);
-            let switch = Switch::admit_mode(at, Mode::Tui, Some(conversation.clone()), unopened());
+            let switch = Switch::admit_mode(
+                at,
+                (Mode::Tui, false),
+                Some(conversation.clone()),
+                unopened(),
+            );
             let switch = switch.await.unwrap_or_else(|why| panic!("{case}: {why}"));
             switch.begin(Some(resume)).await.unwrap().settle(true).await;
 
             let prompt = std::mem::take(&mut rig.prompt);
             assert_eq!(rig.turn(), Ok(()), "{case}: opening");
-            assert_eq!(mode(channel), Ok(Mode::Tui), "{case}");
+            assert_eq!(mode(&provider, channel), Ok(Mode::Tui), "{case}");
             if provider == ProviderKind::Codex {
                 rig.notes_settings(&conversation);
             }

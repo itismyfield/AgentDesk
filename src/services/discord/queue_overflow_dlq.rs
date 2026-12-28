@@ -1,4 +1,4 @@
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use super::SharedData;
 use crate::services::turn_orchestrator::{QueueExitEvent, QueueExitKind};
@@ -69,8 +69,8 @@ pub(super) fn handle_queue_overflow(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::ids::{MessageId, UserId};
     use crate::services::turn_orchestrator::{Intervention, InterventionMode};
-    use poise::serenity_prelude::{MessageId, UserId};
     use std::time::Instant;
 
     fn event(message_id: u64, kind: QueueExitKind) -> QueueExitEvent {

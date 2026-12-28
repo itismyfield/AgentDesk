@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::{Author, Body, Scope, error, json_result, strict_body};
 use crate::db::projects::evals::{self, EvalInput};
 use crate::db::projects::runs;
-use crate::domain::pipeline::{Owner, Run};
+use crate::domain::pipeline::Run;
 use crate::error::AppResult;
 use crate::services::discord::decisions::project;
 use crate::services::project_engine::work::brief;
@@ -26,12 +26,6 @@ pub struct ProjectRunsResponse {
 pub struct ProjectRunDetailResponse {
     run: Run,
     work: Value,
-}
-
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct ProjectNextRunsResponse {
-    next: Vec<Run>,
 }
 
 #[derive(Serialize)]
@@ -67,21 +61,6 @@ pub async fn get(scope: Scope, Path(id): Path<Uuid>) -> AppResult<Json<ProjectRu
     let url = scope.config.server.local_base_url();
     let work = brief(&open.map_err(error)?, &run, &url);
     Ok(Json(ProjectRunDetailResponse { run, work }))
-}
-
-#[derive(Deserialize)]
-pub struct For {
-    owner: Owner,
-}
-
-pub async fn next(
-    scope: Scope,
-    Path(id): Path<String>,
-    Query(query): Query<For>,
-) -> AppResult<Json<ProjectNextRunsResponse>> {
-    let workspaces = &scope.config.workspaces;
-    let runs = runs::next(&scope.pool, workspaces, &id, query.owner).await;
-    json_result(runs.map(|next| ProjectNextRunsResponse { next }))
 }
 
 #[derive(Deserialize)]

@@ -2,6 +2,7 @@ use crate::db::session_transcripts::{
     PersistSessionTranscript, SessionTranscriptEvent, persist_ticketless_run_pg,
 };
 use crate::db::turns::{TerminalOutcome, TurnTokenUsage, completed_duration_ms};
+use crate::domain::ids::MessageId;
 use crate::domain::provider::ProviderKind;
 use crate::services::api_friction::extract_api_friction_reports;
 use crate::services::claude_tui::transcript_tail::claude_transcript_line_timestamp;
@@ -26,7 +27,6 @@ use crate::services::tui_o::{
 };
 use crate::services::turn_orchestrator::native_settlement::{Attempt, AttemptId, ReceiptKind};
 use crate::utils::format::safe_truncate;
-use poise::serenity_prelude::MessageId;
 use std::sync::Arc;
 use std::{
     fs::File,

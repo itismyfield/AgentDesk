@@ -139,9 +139,8 @@ impl<'a> ThreadLaunchFacts<'a> {
                 if live_elsewhere(record, endpoint)
                     || expected_owner(provider, self.channel, self.session_key).as_ref()
                         != Some(&record.owner)
-                    || record.location.as_ref().is_some_and(|at| {
-                        !at.matches_node_and_name(&endpoint.execution_node, &endpoint.session_name)
-                    })
+                    || record.state == HostedState::Pending
+                        && placed_elsewhere(record, Some(endpoint))
                 {
                     return hold("hosted row is not this thread's execution");
                 }
@@ -191,7 +190,7 @@ pub(super) fn host_of(record: &HostedExecution) -> Option<HostKind> {
 }
 
 pub(super) fn running_mode(record: &HostedExecution) -> Mode {
-    Mode::running(&record.owner.provider, record.is_recorded())
+    Mode::running(record.is_recorded())
 }
 
 fn hosted(endpoint: &ChannelEndpoint, kind: HostedLaunchKind) -> ThreadLaunch {

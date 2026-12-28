@@ -48,7 +48,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 
 ## 2. 상태 차트(0단계)
 
-- 기존 모델 `docs/statecharts/thread-host/ThreadHostS1b.tla`에 **S2 배치 절**(`SpecS2`)을 더했다. S1 부분의 동작은 바꾸지 않았다. 기존 19개 cfg는 결과가 그대로이고, 새 cfg 10개와 합쳐 29/29가 `expected.tsv`와 같다.
+- 설계 당시 `ThreadHostS1b`에 S2 배치 절(`SpecS2`)을 더했다. 기존 S1 구성 19개와 새 구성 10개에서 모두 예상한 결과를 확인했다.
 - 모드:
   - `Main`: b04ea56650.
   - `S2Naive`: 활성화만 한 경우다. `turn_host`가 selector 없는 스레드를 `configured_turn`으로 보내고, 허가·boot 복구·idle 정리는 main 그대로다.
@@ -84,8 +84,6 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | `MutS2TabNoMarker` | RED | `NoDuplicatePane`. `FirstInputResolves`는 pane 2개 상한에서 멈춰서 생긴 것이다(유한화 결과) |
 | `MutS2SelectorIgnored` | RED | `ExistingTmuxStaysTmux` |
 | `MutS2ReplayResubmit` | RED | `SingleSubmit`. 이건 계약 뮤턴트이고, 재생 경로가 실제로 다시 제출하는지는 [U]다(Q12) |
-
-자세한 결과는 `docs/statecharts/thread-host/thread-host-s1b.report.md`의 S2 절에 있다.
 
 ## 3. 진입점 전수표
 

@@ -279,7 +279,11 @@ impl<I: HostIo> Hosted<'_, I> {
     async fn quarantine(&self) {
         self.allow_fresh(None, None);
         self.claim
-            .quarantine_boot(self.io, &self.stopping, "writer recovery exhausted")
+            .quarantine_boot(
+                self.io.as_ref(),
+                &self.stopping,
+                "writer recovery exhausted",
+            )
             .await;
     }
 

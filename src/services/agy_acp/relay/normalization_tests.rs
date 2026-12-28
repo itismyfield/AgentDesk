@@ -476,6 +476,65 @@ fn agent(name: &str) -> Recording {
     log
 }
 
+#[test]
+fn footer_reads_the_advertised_effort_for_its_own_provider() {
+    use crate::services::turn_summary_line::Outcome;
+    let config = |model: &str, key: &str, current: &str| {
+        json!([
+            {"id":"model","type":"select","currentValue":model,
+             "options":[{"value":model,"name":"Fixture"}]},
+            {"id":key,"type":"select","currentValue":current,
+             "options":[{"value":"low"},{"value":"high"}]}
+        ])
+    };
+    let footer =
+        |turn: &TurnOutput| turn.summary_footer(Outcome::Completed, Some(1000), None, None, None);
+    for (adapter, key, foreign) in [
+        ("claude-agent-acp", "effort", "thought_level"),
+        ("codex-acp", "reasoning_effort", "thought_level"),
+        ("", "thought_level", "reasoning_effort"),
+    ] {
+        let agy = adapter.is_empty();
+        let mut log = if agy {
+            Recording::new()
+        } else {
+            agent(adapter)
+        };
+        let turn = log.append(&[
+            rpc::request(10, "session/new", wire::new_session_params("/w", None)),
+            rpc::response(
+                &json!(10),
+                json!({"sessionId":"s","configOptions":config("fixture", key, "low")}),
+            ),
+            prompt(1),
+            done(1),
+        ]);
+        assert!(
+            footer(turn).contains("Fixture (low)"),
+            "{adapter}: {}",
+            footer(turn)
+        );
+        let turn = log.append(&[
+            update(json!({"sessionUpdate":"config_option_update","configOptions":config("fixture-high", foreign, "low")})),
+            prompt(2), done(2),
+        ]);
+        let told = footer(turn);
+        assert!(!told.contains("(low)"), "{adapter}: {told}");
+        assert_eq!(told.contains("(high)"), agy, "{adapter}: {told}");
+        if !agy {
+            let turn = log.append(&[
+                update(json!({"sessionUpdate":"config_option_update","configOptions":config("fixture", key, "unknown")})),
+                prompt(3), done(3),
+            ]);
+            assert!(
+                !footer(turn).contains("(unknown)"),
+                "{adapter}: {}",
+                footer(turn)
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 fn said(message: &str, text: &str) -> Value {
     update(

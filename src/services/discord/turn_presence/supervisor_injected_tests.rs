@@ -148,7 +148,6 @@ async fn idle_completes_only_its_injections_and_preserves_anchor_and_queue_lifec
     assert!(
         note_intake_turn_completed(
             &shared,
-            &Arc::new(poise::serenity_prelude::Http::new("test-token")),
             anchor.channel_id,
             anchor.message_id,
             1,

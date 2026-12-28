@@ -4,7 +4,10 @@ use crate::services::turn_orchestrator::ChannelMailboxHandle;
 pub async fn recover_owner(
     handle: &ChannelMailboxHandle,
     (path, namespace): (std::path::PathBuf, String),
-    notices: Option<(&sqlx::PgPool, Option<super::notice::HttpSource<'_>>)>,
+    notices: Option<(
+        &sqlx::PgPool,
+        Option<&std::sync::Arc<crate::services::discord::SharedData>>,
+    )>,
     (provider, channel, now): (&str, u64, u64),
 ) -> Result<usize, String> {
     prepare_owner(
@@ -16,7 +19,9 @@ pub async fn recover_owner(
     )
     .await?;
     match notices {
-        Some((pool, http)) => super::notice::drain(pool, handle, provider, channel, http).await,
+        Some((pool, runtime)) => {
+            super::notice::drain(pool, handle, provider, channel, runtime).await
+        }
         None => Ok(0),
     }
 }

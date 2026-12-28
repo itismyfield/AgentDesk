@@ -88,7 +88,7 @@ async fn resolve_routine_target(
     }
     let owner = super::runtime_resolve::resolve_direct_channel_shared(
         registry,
-        poise::serenity_prelude::ChannelId::new(channel),
+        crate::domain::ids::ChannelId::new(channel),
         &route.provider,
     )
     .await;

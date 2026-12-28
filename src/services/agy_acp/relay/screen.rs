@@ -1,0 +1,173 @@
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::Deserialize;
+
+use crate::services::agy_acp::session_files::log_path;
+use crate::services::session_host::model::{HostMutation, HostStatusObservation, Osc7501State};
+
+pub trait ScreenHost: Send + Sync {
+    fn status(&self) -> HostStatusObservation;
+    fn submit(&self, text: &str) -> HostMutation;
+    fn start(&self, text: &str, _: u64) -> bool {
+        !matches!(self.submit(text), HostMutation::Refused(_))
+    }
+    fn merge(&self);
+    fn stop(&self, end: bool) -> Result<(), String>;
+}
+
+#[derive(Clone)]
+pub struct Screen(pub Arc<dyn ScreenHost>);
+
+impl Screen {
+    pub fn is_notice(text: &str) -> bool {
+        text == UNREAD || crate::services::session_host::model::is_agy_question(text)
+    }
+
+    pub(crate) fn steer(&self, text: &str, tool: Option<&(PathBuf, u64)>) -> Option<bool> {
+        let working = || matches!(self.0.status(), HostStatusObservation::Reported(now) if now.state == Osc7501State::Working);
+        if is_command(text) || squash(text).is_empty() || !working() {
+            return None;
+        }
+        match self.0.submit(text) {
+            HostMutation::Refused(_) => None,
+            HostMutation::Indeterminate(_) => Some(false),
+            HostMutation::Confirmed => {
+                if let Some((path, end)) = tool
+                    && working()
+                    && path.metadata().is_ok_and(|file| file.len() == *end)
+                {
+                    self.0.merge();
+                }
+                Some(true)
+            }
+        }
+    }
+
+    pub(super) async fn run<T: Send + 'static>(
+        &self,
+        act: impl FnOnce(&dyn ScreenHost) -> T + Send + 'static,
+    ) -> Result<T, String> {
+        let host = self.0.clone();
+        tokio::task::spawn_blocking(move || act(&*host))
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub(super) async fn status(&self) -> Result<HostStatusObservation, String> {
+        self.run(|host| host.status()).await
+    }
+
+    pub async fn at_rest(&self) -> bool {
+        match self.status().await {
+            Ok(HostStatusObservation::Reported(now)) => now.rests(),
+            Ok(HostStatusObservation::Exited) => true,
+            _ => false,
+        }
+    }
+
+    pub(super) async fn stop(&self, end: bool) -> Result<bool, String> {
+        let stopped = self.run(move |host| host.stop(end)).await?;
+        if let Err(why) = &stopped {
+            tracing::warn!(end, %why, "agy screen did not stop");
+        }
+        Ok(stopped.is_ok())
+    }
+}
+
+pub(super) const ENDED: &str =
+    "화면 agy가 끝나서 답을 끝까지 받지 못했어요. 다시 보내면 같은 대화를 다시 열어요.";
+pub(super) const UNREAD: &str = "화면 agy의 상태를 읽지 못하고 있어요.";
+pub(super) const STALLED: &str =
+    "화면 agy가 답을 마치지 않고 멈췄어요. 터미널 화면을 확인해 주세요.";
+pub(super) const CUT: &str = "답이 끝나기 전에 터미널에서 다른 글이 들어와 여기서 멈췄어요.";
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(super) struct Step {
+    pub(super) step_index: u64,
+    #[serde(rename = "type")]
+    pub(super) kind: String,
+    pub(super) status: String,
+    pub(super) content: String,
+    pub(super) tool_calls: Vec<serde_json::Value>,
+    pub(super) thinking: Option<String>,
+    pub(super) created_at: serde_json::Value,
+    pub(super) exit_code: Option<i64>,
+    pub(super) model: Option<String>,
+}
+
+impl Step {
+    pub(super) fn timestamp(&self) -> Option<i64> {
+        self.created_at.as_i64().or_else(|| {
+            let date = chrono::DateTime::parse_from_rfc3339(self.created_at.as_str()?).ok()?;
+            Some(date.timestamp())
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Log {
+    path: PathBuf,
+    read: u64,
+    pub(super) partial: bool,
+}
+
+impl Log {
+    pub(super) fn of(folder: &Path, conversation: &str) -> Option<Self> {
+        let path = log_path(folder, conversation, "transcript_full.jsonl")?;
+        Some(Self {
+            path,
+            read: 0,
+            partial: false,
+        })
+    }
+
+    pub(super) fn position(&self) -> (PathBuf, u64) {
+        (self.path.clone(), self.read)
+    }
+
+    fn take(&mut self) -> io::Result<Vec<Step>> {
+        let mut file = match std::fs::File::open(&self.path) {
+            Err(error) if self.read == 0 && error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Vec::new());
+            }
+            file => file?,
+        };
+        if file.metadata()?.len() < self.read {
+            return Err(io::Error::other("agy transcript truncated"));
+        }
+        file.seek(SeekFrom::Start(self.read))?;
+        let mut text = Vec::new();
+        file.read_to_end(&mut text)?;
+        let whole = text.iter().rposition(|byte| *byte == b'\n');
+        let whole = whole.map_or(0, |at| at + 1);
+        self.partial = whole < text.len();
+        self.read += whole as u64;
+        let lines = text[..whole].split(|byte| *byte == b'\n');
+        let steps = lines.filter(|line| !line.is_empty());
+        Ok(steps
+            .map(serde_json::from_slice)
+            .collect::<Result<_, _>>()?)
+    }
+}
+
+pub(super) async fn read(mut log: Log) -> Result<(Log, Vec<Step>), String> {
+    let read = tokio::task::spawn_blocking(move || log.take().map(|steps| (log, steps)));
+    read.await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+}
+
+pub(super) fn squash(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+pub(super) fn is_command(text: &str) -> bool {
+    let word = text.split_whitespace().next().unwrap_or_default();
+    word.starts_with('!')
+        || word
+            .strip_prefix('/')
+            .is_some_and(|name| !name.contains('/'))
+}

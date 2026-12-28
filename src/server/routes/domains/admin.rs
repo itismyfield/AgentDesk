@@ -69,6 +69,10 @@ fn project_router() -> Router<Site> {
                 .layer(from_fn_with_state(PROJECT, shared)),
         )
         .route(
+            "/projects/{id}/status",
+            get(projects::status).layer(from_fn_with_state(ONLY_WHILE_READING, shared)),
+        )
+        .route(
             "/projects/{id}/pipeline",
             get(projects::pipeline)
                 .put(projects::save)
@@ -107,10 +111,6 @@ fn project_router() -> Router<Site> {
             post(projects::items::act),
         )
         .route(
-            "/projects/{id}/items/{item}/runs",
-            post(projects::items::start),
-        )
-        .route(
             "/projects/{id}/evals",
             get(projects::runs::evaluated).post(projects::runs::evaluate),
         )
@@ -121,8 +121,6 @@ fn project_router() -> Router<Site> {
         .route("/projects/{id}/sync", post(projects::sync))
         .route("/projects/{id}/stop", post(projects::stop))
         .route("/projects/{id}/resume", post(projects::resume))
-        .route("/projects/{id}/stages/{stage}/owner", put(projects::own))
-        .route("/projects/{id}/next", get(projects::runs::next))
         .route_layer(from_fn(count_own_writes))
         .route_layer(from_fn(seat_own_writes))
 }
