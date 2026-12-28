@@ -5,8 +5,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use tokio::sync::Notify;
 
-use crate::db::postgres::shared_config;
-use crate::db::session_transcripts::SESSION_ROTATION_PREFIX as PREFIX;
+use crate::db::postgres::shared_config::{self, Setting};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::server::single_flight::KeyedLocks;
 use crate::services::agents::input_result::metadata_origin_id;
@@ -17,6 +16,7 @@ use crate::services::message_outbox::{
 pub(in crate::server) mod advance;
 
 static DEFERRED: Notify = Notify::const_new();
+const PREFIX: &str = "session-rotation:";
 pub(in crate::server::routes) static STARTS: LazyLock<KeyedLocks> =
     LazyLock::new(KeyedLocks::default);
 
@@ -44,8 +44,8 @@ impl Rotation {
         metadata_origin_id(self.metadata.as_ref()).unwrap_or_default()
     }
 
-    fn key(&self) -> String {
-        format!("{PREFIX}{}:{}", self.channel_id, self.origin())
+    fn scope(&self) -> String {
+        format!("{}:{}", self.channel_id, self.origin())
     }
 
     pub(in crate::server::routes) async fn defer(
@@ -53,15 +53,16 @@ impl Rotation {
         pool: &PgPool,
         held: bool,
     ) -> Result<bool, String> {
-        let key = self.key();
-        let kept = shared_config::rotation_exists(pool, &key[PREFIX.len()..])
+        let scope = self.scope();
+        let kept = shared_config::rotation_exists(pool, &scope)
             .await
             .map_err(|error| error.to_string())?;
         if !kept && !held {
             return Ok(false);
         }
         let fields = json!({"attempts": 0, "node": self.node, "round": self.round.to_string()});
-        shared_config::put_or_merge_kv_meta(pool, &key, Some(&json!(self).to_string()), fields)
+        Setting("session-rotation", &scope)
+            .put_or_merge(pool, Some(&json!(self).to_string()), fields)
             .await
             .map_err(|error| error.to_string())?;
         DEFERRED.notify_one();
@@ -85,7 +86,7 @@ impl Rotation {
             reason_code: Some("session_rotation.kept"),
             session_key: Some(&origin),
         };
-        let dedupe = format!("{}:{}", self.key(), self.round);
+        let dedupe = format!("{PREFIX}{}:{}", self.scope(), self.round);
         enqueue_outbox_pg_with_exact_origin(pool, message, &dedupe, None, None, None)
             .await
             .map(drop)
@@ -93,8 +94,9 @@ impl Rotation {
     }
 }
 
-async fn patch(pool: &PgPool, key: &str, fields: serde_json::Value) -> Result<bool, String> {
-    shared_config::merge_kv_meta(pool, key, fields)
+async fn patch(pool: &PgPool, scope: &str, fields: serde_json::Value) -> Result<bool, String> {
+    Setting("session-rotation", scope)
+        .merge(pool, fields)
         .await
         .map_err(|error| error.to_string())
 }

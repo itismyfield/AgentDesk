@@ -322,16 +322,11 @@ async fn settle_held_on_tx(
     Ok(settled)
 }
 
-pub fn agy_window_key(id: &str) -> String {
-    format!("agy_window:{id}")
-}
-
 pub async fn release_thread(
     pool: &PgPool,
     thread: OwnerIdentity,
     notice: &str,
 ) -> Result<bool, String> {
-    use crate::services::runtime_store::channel_prefs::MOVE;
     let id = thread.raw_channel_id();
     let Some(mut tx) = external::begin_release(pool, &thread)
         .await
@@ -339,9 +334,10 @@ pub async fn release_thread(
     else {
         return Ok(false);
     };
-    crate::db::postgres::shared_config::delete_kv_meta(
+    crate::db::postgres::shared_config::delete_settings(
         &mut *tx,
-        &[&format!("{MOVE}{id}"), &agy_window_key(id)],
+        &["channel_pref:terminal_move", "agy_window"],
+        id,
     )
     .await?;
     let failed = |error: sqlx::Error| error.to_string();
