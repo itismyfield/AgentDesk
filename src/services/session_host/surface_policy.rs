@@ -17,7 +17,10 @@ pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
     let saved = |channel| choices.modes.get(&channel).cloned().unwrap_or(Ok(None));
     let moving = |channel| choices.switching.get(&channel)?.mode;
     let own = saved(channel)?;
-    let live = choices.live.get(&channel).map(|(_, mode)| *mode);
+    let live = match provider {
+        ProviderKind::Antigravity => None,
+        _ => choices.live.get(&channel).map(|(_, mode)| *mode),
+    };
     match (moving(channel).or(live).or(own), relation) {
         (Some(mode), _) => Ok(mode),
         (None, Relation::NotChild) => Ok(unset),
