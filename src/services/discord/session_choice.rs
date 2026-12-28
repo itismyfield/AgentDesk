@@ -34,7 +34,7 @@ use crate::services::session_host::{HostKey, HostMutation, HostStatusObservation
 use crate::utils::redact::redact_known_secrets;
 
 const PREFIX: &str = "sc:";
-const KEY: &str = "session_choice:";
+const CHOICE: &str = "session_choice";
 const SHOWN_CHARS: usize = 900;
 const LONG_PROMPT: &str = "permission prompt";
 const CONFIRM_WITHIN: Duration = Duration::from_secs(5);
@@ -314,10 +314,7 @@ struct Row {
 
 impl Row {
     async fn load(pool: &PgPool, nonce: &str) -> Result<Option<Self>, Error> {
-        let raw = sqlx::query_scalar::<_, String>("SELECT value FROM kv_meta WHERE key=$1")
-            .bind(format!("{KEY}{nonce}"))
-            .fetch_optional(pool)
-            .await?;
+        let raw = shared_config::Setting(CHOICE, nonce).read(pool).await?;
         raw.map(|raw| {
             let card = serde_json::from_str(&raw)?;
             Ok(Self { raw, card })
@@ -333,10 +330,8 @@ impl Row {
         let mut card = self.card.clone();
         change(&mut card);
         let raw = serde_json::to_string(&card)?;
-        let key = format!("{KEY}{}", self.card.nonce);
-        let notify = Some("adk_session_choice");
         let done =
-            shared_config::compare_exchange_kv_meta(pool, &key, &self.raw, &raw, notify).await?;
+            shared_config::change_choice(pool, &self.card.nonce, &self.raw, Some(&raw)).await?;
         if done {
             *self = Self { raw, card };
         }
@@ -359,8 +354,7 @@ impl Row {
         if self.card.state != State::Closed || retain {
             return Ok(false);
         }
-        let key = format!("{KEY}{}", self.card.nonce);
-        Ok(shared_config::delete_kv_meta_value(pool, &key, &self.raw).await?)
+        Ok(shared_config::change_choice(pool, &self.card.nonce, &self.raw, None).await?)
     }
 }
 
@@ -598,7 +592,7 @@ impl Worker {
         let nonce = self.nonce.as_ref().or(window.as_ref().map(|w| &w.nonce));
         let Some(nonce) = nonce else { return Ok(None) };
         if let Some(raw) = &self.posting {
-            shared_config::put_kv_meta_if_absent(&self.pool, &format!("{KEY}{nonce}"), raw).await?;
+            shared_config::insert_choice(&self.pool, nonce, raw).await?;
             self.posting = None;
         }
         let mut row = Row::load(&self.pool, nonce).await?;
@@ -870,11 +864,7 @@ async fn stored_channels(
     provider: &ProviderKind,
 ) -> Result<HashMap<u64, Option<String>>, Error> {
     let pool = shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
-    let rows =
-        sqlx::query_scalar::<_, String>("SELECT value FROM kv_meta WHERE starts_with(key,$1)")
-            .bind(KEY)
-            .fetch_all(pool)
-            .await?;
+    let rows = shared_config::choices(pool).await?;
     let ours = |card: &Card| {
         card.bot == shared.token_hash
             && card.provider == provider.as_str()
