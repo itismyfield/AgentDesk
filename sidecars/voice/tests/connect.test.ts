@@ -2,12 +2,13 @@ import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { chmodSync, mkdtempDisposableSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { openVoiceDb, prune, VoiceBudget } from '../src/budget.ts'
 import { connectVoice } from '../src/connect.ts'
+import phrases from '../config/phrases.ko.json' with { type: 'json' }
 import { startAssistant } from '../src/main.ts'
 import { modelConfig, ttsFrameBytes } from '../src/model_config.ts'
 import { voiceTransport } from '../src/transport.ts'
@@ -29,7 +30,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   const state = {
     allowed: true, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
     decision: {} as Record<string, unknown>, failedSend: '', pending: false, approvals: 0,
-    reply: '테스트 대답.', voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
+    reply: '테스트 대답.', replyWait: Promise.resolve(), voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
   let key = '', playing = 0
   async function api(path: string, init: RequestInit) {
@@ -89,7 +90,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
       async *interaction(path, body, signal) {
         const failure = body.response_format.type === 'text' ? state.answerStatus : state.ttsStatus
         if (failure) return yield* voiceTransport(async () => new Response(null, { status: failure })).interaction(path, body, signal)
-        if (body.response_format.type === 'text') { state.contexts.push(JSON.parse(body.input)); state.asked.push(state.contexts.at(-1)!.request); yield { type: 'text', text: state.reply } }
+        if (body.response_format.type === 'text') { state.contexts.push(JSON.parse(body.input)); state.asked.push(state.contexts.at(-1)!.request); await state.replyWait; yield { type: 'text', text: state.reply } }
         else {
           spoken.push(body.input)
           if (body.input === state.rejectTtsFor) {
@@ -148,6 +149,62 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     },
   }
 }
+
+test('voice_cached_fillers_keep_the_previous_answer_and_never_enter_history', async t => {
+  const f = await room(t, file => {
+    using db = openVoiceDb(dirname(file))
+    const clips = db.prepare('INSERT INTO voice_clips(text,settings,pcm) VALUES(?,?,?)')
+    const { tts, voice } = modelConfig()
+    for (const text of Object.values(phrases).flat()) clips.run(text, JSON.stringify([tts, voice]), Buffer.from(text, 'utf16le'))
+  })
+  await f.drain()
+  f.played.length = f.spoken.length = 0
+  Object.assign(f.state, { answer: 'chat', reply: '앞 답변.' })
+  await f.say('앞 질문')
+  assert.deepEqual(f.played, [phrases.think[0]])
+  await f.progress(4)
+
+  const ready = Promise.withResolvers<void>()
+  Object.assign(f.state, { reply: '다음 답변.', replyWait: ready.promise })
+  await f.say('다음 질문', owner, true)
+  assert.equal(f.played.at(-1), '앞 답변.')
+  await f.drain()
+  const before = [phrases.think[0], '앞 답변.', phrases.think[1]]
+  assert.deepEqual(f.played, before)
+  t.mock.timers.tick(1499)
+  await setImmediate()
+  assert.deepEqual(f.played, before)
+  t.mock.timers.tick(1)
+  await f.drain()
+  ready.resolve()
+  await setImmediate()
+  await f.drain()
+  const heard = [...before, phrases.late[0], '다음 답변.']
+  assert.deepEqual(f.played, heard)
+  assert.deepEqual(f.spoken, ['앞 답변.', '다음 답변.'])
+  f.state.answer = 'stop_speaking'
+  await f.say('그만 읽어')
+  assert.deepEqual(f.played, heard)
+  assert.deepEqual(f.posts, [])
+
+  for (const text of phrases.think) f.db.prepare('DELETE FROM voice_clips WHERE text=?').run(text)
+  const later = Promise.withResolvers<void>()
+  Object.assign(f.state, { answer: 'chat', reply: '문구 없는 답변.', replyWait: later.promise })
+  await f.say('준비 안 된 문구 질문')
+  assert.deepEqual(f.played, heard)
+  t.mock.timers.tick(1500)
+  await f.drain()
+  assert.deepEqual(f.played, [...heard, phrases.late[1]])
+  later.resolve()
+  await setImmediate()
+  await f.drain()
+  assert.deepEqual(f.played, [...heard, phrases.late[1], '문구 없는 답변.'])
+
+  const wanted = Object.values(phrases).flat()
+  const records = f.db.prepare('SELECT transcript FROM voice_log').all()
+  assert.ok(!records.some(row => wanted.includes(String(row.transcript))))
+  assert.ok(!f.state.contexts.some(context => wanted.some(text => JSON.stringify(context).includes(text))))
+})
 
 test('voice_missing_asr_confidence_allows_owner_request', async t => {
   const f = await room(t)
