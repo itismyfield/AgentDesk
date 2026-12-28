@@ -185,7 +185,6 @@ async fn a_removal_stays_owed_across_every_commit_boundary_until_its_receipt_lan
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_cancel_and_clear_entries_settle_what_they_remove_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared =
@@ -244,7 +243,6 @@ async fn the_cancel_and_clear_entries_settle_what_they_remove_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_notice_post_still_settles_what_a_removal_owes_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_340_503;
@@ -433,7 +431,6 @@ async fn recover_retained_fronts(cases: &[(u64, bool, bool)]) {
 #[tokio::test(flavor = "current_thread")]
 async fn an_input_waiting_in_a_channel_is_not_answered_by_its_threads_receipt_pg() {
     use crate::db::turns::{TerminalOutcome, TurnReceipt, record_native_turn_receipt};
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (channel, thread) = (7_340_521_u64, 7_340_522_u64);
