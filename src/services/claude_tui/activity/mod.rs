@@ -218,7 +218,7 @@ impl Snapshot {
     fn unknown() -> Self {
         Self {
             foreground: Foreground::Unknown,
-            background: Background::Unknown,
+            background: Background::Unknown("no_frame"),
             children: Vec::new(),
             source: None,
             turn: None,
@@ -427,7 +427,9 @@ fn recorded(binding: &RecordedBinding<'_>) -> Option<Snapshot> {
 pub(crate) fn background_for_idle_cleanup(session: &str) -> Background {
     poll::start();
     observe_with(session, clock(session), false, None, read_caught_up)
-        .map_or(Background::Unknown, |snapshot| snapshot.background)
+        .map_or(Background::Unknown("read_failed"), |snapshot| {
+            snapshot.background
+        })
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -549,16 +551,14 @@ fn make_snapshot(
         Foreground::Submitted => frame.turn.as_ref().map(|turn| turn.at + tools::TOOL_LEASE),
         _ => None,
     };
-    let coherent = !entry.tainted && frame.caught_up() && frame.turn.is_some();
-    let background = if coherent {
-        frame.children.state(&source)
+    let (background, children) = if entry.tainted {
+        (Background::Unknown("tainted"), Vec::new())
+    } else if !frame.caught_up() {
+        (Background::Unknown("partial"), Vec::new())
+    } else if frame.turn.is_none() {
+        (Background::Unknown("no_turn"), Vec::new())
     } else {
-        Background::Unknown
-    };
-    let children = if coherent {
-        frame.children.children()
-    } else {
-        Vec::new()
+        (frame.children.state(&source), frame.children.children())
     };
     Snapshot {
         foreground,
