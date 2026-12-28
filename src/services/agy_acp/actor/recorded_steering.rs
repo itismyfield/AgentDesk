@@ -10,6 +10,7 @@ use tokio::sync::{Mutex as TurnLock, MutexGuard, watch};
 
 use crate::domain::provider::ProviderKind;
 use crate::services::agy_acp::dialect::Dialect;
+use crate::services::agy_acp::relay::launch::Screen;
 use crate::services::agy_acp::relay::output::recorded_prompt;
 use crate::services::agy_acp::relay::{
     Header, SteerRequest, Steered, fence_steering, observe_steering_at_barrier, steering_outcome,
@@ -24,11 +25,22 @@ const STEERING_REPLY: std::time::Duration = std::time::Duration::from_secs(10);
 
 static ACTIVE: LazyLock<Mutex<HashMap<u64, Arc<Active>>>> = LazyLock::new(Default::default);
 
+#[derive(Default)]
+pub(crate) struct ScreenInputs {
+    pub ready: bool,
+    pub tool: Option<(PathBuf, u64)>,
+    pub accepted: Vec<(u64, String)>,
+}
+
+enum Target {
+    Relay(PathBuf, u64),
+    Screen(Screen, Mutex<ScreenInputs>),
+}
+
 pub struct Active {
     key: TurnKey,
     header: Header,
-    dir: PathBuf,
-    epoch: u64,
+    target: Target,
     dialect: Dialect,
     gate: Arc<OwnershipGate>,
     gateway: u64,
@@ -48,11 +60,43 @@ impl SteeringSeat {
         (dialect, gate, gateway): (Dialect, Option<Arc<OwnershipGate>>, u64),
         cancel: Option<Arc<CancelToken>>,
     ) -> Self {
+        Self::place(
+            Target::Relay(dir.to_owned(), epoch),
+            header,
+            key,
+            (dialect, gate, gateway),
+            cancel,
+        )
+    }
+
+    pub(crate) fn on_screen(
+        screen: &Screen,
+        header: &Header,
+        key: TurnKey,
+        (gate, epoch): (&OwnershipGate, u64),
+        cancel: Option<Arc<CancelToken>>,
+    ) -> Self {
+        let target = Target::Screen(screen.clone(), Mutex::default());
+        Self::place(
+            target,
+            header,
+            key,
+            (Dialect::Agy, gate.handle(), epoch),
+            cancel,
+        )
+    }
+
+    fn place(
+        target: Target,
+        header: &Header,
+        key: TurnKey,
+        (dialect, gate, gateway): (Dialect, Option<Arc<OwnershipGate>>, u64),
+        cancel: Option<Arc<CancelToken>>,
+    ) -> Self {
         let seat = Arc::new(Active {
             key,
             header: header.clone(),
-            dir: dir.to_owned(),
-            epoch,
+            target,
             dialect,
             gate: gate.unwrap_or_else(|| ownership::gate(dialect.id())),
             gateway,
@@ -65,6 +109,13 @@ impl SteeringSeat {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key.destination.get(), seat.clone());
         Self(seat)
+    }
+
+    pub(crate) fn screen_inputs(&self) -> std::sync::MutexGuard<'_, ScreenInputs> {
+        let Target::Screen(_, inputs) = &self.0.target else {
+            unreachable!()
+        };
+        inputs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) async fn closing(&self) -> MutexGuard<'_, bool> {
@@ -102,7 +153,7 @@ pub fn cancel_recovered(key: TurnKey, execution: uuid::Uuid) -> bool {
         .filter(|seat| {
             seat.key == key
                 && seat.header.execution_nonce == execution
-                && seat.recovered.get().is_some()
+                && (seat.recovered.get().is_some() || matches!(seat.target, Target::Screen(..)))
         })
         .and_then(|seat| seat.cancel.clone())
     else {
@@ -170,7 +221,10 @@ impl Active {
     }
 
     async fn judge(&self, pool: &PgPool, message: u64, wait: std::time::Duration) -> SteeringOffer {
-        let relay = (self.dir.as_path(), &self.header, self.key);
+        let Target::Relay(dir, _) = &self.target else {
+            unreachable!()
+        };
+        let relay = (dir.as_path(), &self.header, self.key);
         match steering_outcome(relay, message, wait).await {
             Ok(Steered::Declined) => self.withdraw(pool, message).await,
             Ok(Steered::Absent | Steered::Joined | Steered::Started | Steered::Refused) => {
@@ -205,11 +259,15 @@ impl Active {
         {
             return prior.await;
         }
-        let (dir, log) = (self.dir.clone(), header.clone());
-        match tokio::task::spawn_blocking(move || recorded_prompt(&dir, &log, key)).await {
-            Ok(Ok(Some(prompt))) if prompt.terminal.is_none() => {}
-            Ok(Ok(_)) => return prior.await,
-            _ => return SteeringOffer::Held,
+        if let Target::Relay(dir, _) = &self.target {
+            let (dir, log) = (dir.clone(), header.clone());
+            match tokio::task::spawn_blocking(move || recorded_prompt(&dir, &log, key)).await {
+                Ok(Ok(Some(prompt))) if prompt.terminal.is_none() => {}
+                Ok(Ok(_)) => return prior.await,
+                _ => return SteeringOffer::Held,
+            }
+        } else if !active(channel).is_some_and(|seat| std::ptr::eq(self, &*seat)) {
+            return prior.await;
         }
         let owner = (self.dialect.id(), token);
         let allowed = || admit(&mut || {});
@@ -239,18 +297,32 @@ impl Active {
         original: String,
         admit: impl Fn(&mut dyn FnMut()) -> bool + Send + Sync,
     ) -> SteeringOffer {
-        let (gate, key, epoch) = (&self.gate, self.key, self.epoch);
-        let request = SteerRequest {
-            header: self.header.clone(),
-            epoch,
-            key,
-            message,
-            original,
-        };
+        let (gate, key) = (&self.gate, self.key);
         let started = AtomicBool::new(false);
-        let mut submit = std::pin::pin!(submit_steering(&self.dir, request, &started));
+        let mut submit = std::pin::pin!(async {
+            match &self.target {
+                Target::Relay(dir, epoch) => {
+                    let request = SteerRequest {
+                        header: self.header.clone(),
+                        epoch: *epoch,
+                        key,
+                        message,
+                        original,
+                    };
+                    submit_steering(dir, request, &started).await
+                }
+                Target::Screen(screen, inputs) => {
+                    let mut inputs = inputs.lock().unwrap_or_else(PoisonError::into_inner);
+                    if !inputs.ready || !screen.steer(&original, inputs.tool.as_ref()) {
+                        return Ok(false);
+                    }
+                    inputs.accepted.push((message, original));
+                    Ok(true)
+                }
+            }
+        });
         let failed = |reason| Poll::Ready(Err(std::io::Error::other(reason)));
-        let result = poll_fn(|cx| {
+        let mut poll_submit = |cx: &mut std::task::Context<'_>| {
             let mut result = failed("agy steering stopped");
             admit(&mut || {
                 result = gate
@@ -273,11 +345,24 @@ impl Active {
                     .unwrap_or_else(|| failed("agy steering gateway held"));
             });
             result
+        };
+        let result = poll_fn(|cx| {
+            if matches!(self.target, Target::Screen(..))
+                && tokio::runtime::Handle::current().runtime_flavor()
+                    == tokio::runtime::RuntimeFlavor::MultiThread
+            {
+                tokio::task::block_in_place(|| poll_submit(cx))
+            } else {
+                poll_submit(cx)
+            }
         })
         .await;
         let result = match result {
             Err(_) if started.load(Ordering::Relaxed) => {
-                let (dir, header) = (&self.dir, &self.header);
+                let Target::Relay(dir, epoch) = &self.target else {
+                    unreachable!()
+                };
+                let (header, epoch) = (&self.header, *epoch);
                 match fence_steering(dir, header.clone(), epoch, key, message).await {
                     Ok(end) => {
                         observe_steering_at_barrier(dir, header, key, message, epoch, end).await
