@@ -539,7 +539,10 @@ fn codex_effort_saved_during_compaction_keeps_execution_pg() {
     use crate::services::discord::model_catalog::launch::turn_launch_settings;
     use crate::services::discord::turn_presence::{
         activity::tests::{codex, codex_probe, strict_reading, write},
-        supervisor::{PRESENCE, compact_pending, lock, tests::NoticeProbe},
+        supervisor::{
+            compact_pending,
+            tests::{NoticeProbe, forget},
+        },
     };
     use crate::services::tui_o::turn_mode::TestConfirmation;
 
@@ -563,7 +566,7 @@ fn codex_effort_saved_during_compaction_keeps_execution_pg() {
     let (provider, channel) = (ProviderKind::Codex, ChannelId::new(CHANNEL));
     let threads = core.thread_installer((NODE, &CHANNEL.to_string(), &provider), &[]);
     runtime_with(&rig, threads).block_on(async {
-        lock(&PRESENCE).remove(&CHANNEL);
+        forget(CHANNEL);
         let _confirmed = TestConfirmation::new(CHANNEL);
         let fx = Fixture::for_provider(&rig, HostedState::Bound, provider.clone()).await;
         let mut record = fx.execution.clone();
@@ -634,7 +637,7 @@ fn codex_effort_saved_during_compaction_keeps_execution_pg() {
                 .as_deref(),
             Some("high")
         );
-        lock(&PRESENCE).remove(&CHANNEL);
+        forget(CHANNEL);
         fx.finish().await;
     });
 }

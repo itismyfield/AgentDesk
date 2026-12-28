@@ -165,7 +165,7 @@ pub fn expect_compact_end(channel: u64, sent_at: DateTime<Utc>) {
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) fn compact_pending(channel: u64, nonce: &str) -> bool {
+pub fn compact_pending(channel: u64, nonce: &str) -> bool {
     let since =
         crate::services::tui_prompt_dedupe::binding_context::execution_context("codex", nonce)
             .ok()

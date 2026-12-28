@@ -205,9 +205,9 @@ async fn a_changed_setting_waits_for_the_codex_compaction_and_its_message_arrive
         let registry = ChannelMailboxRegistry::default();
         let id = poise::serenity_prelude::ChannelId::new(channel);
         let mailbox = registry.handle(id);
-        let queue = crate::config::runtime_root()
-            .unwrap()
-            .join(format!("compact-{channel}.json"));
+        let queue =
+            crate::services::turn_orchestrator::pending_queue_file_path(&Codex, "fixture", id)
+                .unwrap();
         mailbox
             .v2_adopt(queue, "codex/fixture".into())
             .await
