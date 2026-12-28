@@ -12,7 +12,7 @@ use crate::services::session_host::surface_policy::{Relation, relation};
 use crate::services::tui_o::cutover::with_boot_channels;
 use crate::services::tui_o::ownership::{GatewayOwnership, OwnershipGate};
 use crate::services::turn_orchestrator::{
-    ChannelMailboxHandle, EnqueueRefusalReason, PendingQueueItem,
+    ChannelMailboxHandle, EnqueueRefusalReason, PendingQueueItem, QueuePersistenceContext,
     queued_head::v2_types::InputLocation,
 };
 use serde_json::json;
@@ -472,23 +472,21 @@ pub async fn adopt(
     shared
         .mailboxes
         .with_current_mailbox(channel, |handle| async move {
-            adopt_on(shared, provider, channel, &handle).await
+            adopt_on(shared.queue_persistence_context(provider), channel, &handle).await
         })
         .await
 }
 
 async fn adopt_on(
-    shared: &SharedData,
-    provider: &ProviderKind,
+    persistence: QueuePersistenceContext,
     channel: ChannelId,
     handle: &ChannelMailboxHandle,
 ) -> Result<bool, String> {
     use super::origin::Execution::{Acp, LocalTui};
-    let execution = execution(provider, channel.get());
+    let execution = execution(&persistence.provider, channel.get());
     if !matches!(execution, LocalTui | Acp) {
         return Ok(false);
     }
-    let persistence = shared.queue_persistence_context(provider);
     handle.v2_ensure_channel(&persistence, channel).await?;
     installed(handle).await
 }
@@ -562,7 +560,7 @@ async fn admit_raw(
     let admission = shared
         .mailboxes
         .with_current_mailbox(channel, |handle| async move {
-            if !adopt_on(shared, provider, channel, &handle).await? {
+            if !adopt_on(shared.queue_persistence_context(provider), channel, &handle).await? {
                 return Ok(None);
             }
             let original = original(provider, channel, None, raw)?;

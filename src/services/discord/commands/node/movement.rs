@@ -36,12 +36,8 @@ pub(super) fn thread_action(reason: &str) -> &'static str {
     match reason {
         "stream" => "`/tuimode off`로 공식 통신 방식을 선택한 뒤 다시 옮겨 주세요.",
         "external" => "외부 세션 연결을 푼 뒤 다시 옮겨 주세요.",
-        "queued" | "v2_queue" | "reservations" => {
-            "대기 중인 글을 취소하거나 답변이 끝난 뒤 다시 옮겨 주세요."
-        }
-        "answering" | "cancel_token" | "active attempt" | "episode" => {
-            "답변이 끝난 뒤 다시 옮겨 주세요."
-        }
+        "queued" | "v2_queue" | "reservations" => "대기 글을 취소하거나 답변을 기다려 주세요.",
+        "answering" | "cancel_token" | "active attempt" | "episode" => ANSWERING,
         "unresolved" => "상위 채널을 확인한 뒤 다시 옮겨 주세요.",
         _ => "진행 중인 작업을 확인한 뒤 다시 옮겨 주세요.",
     }

@@ -1,4 +1,4 @@
-use crate::config::session_hosts::boot::{core_endpoint, has_core_assignment};
+use crate::config::session_hosts::boot::has_core_assignment;
 use crate::domain::ids::ChannelId;
 
 use super::terminal_choice::{Mode, choices, saved_mode, switch_mode};
@@ -12,21 +12,24 @@ pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
         _ if cfg!(windows) && !has_core_assignment(channel, parent) => Mode::Stream,
         _ => Mode::default(),
     };
+    use super::thread_host::{PolicyHost, configured_policy, selected_home};
+    let direct = match relation {
+        Relation::Child { parent } => {
+            selected_home(parent).is_some_and(|node| match configured_policy(parent) {
+                PolicyHost::Hosted { endpoint, .. } => endpoint.on_node(&node).is_none(),
+                PolicyHost::Unconfigured => true,
+                PolicyHost::Unknown(_) => false,
+            })
+        }
+        _ => false,
+    };
     let choices = choices();
     if let Some(error) = &choices.unread {
         return Err(error.clone());
     }
     let saved = |channel| choices.modes.get(&channel).cloned().unwrap_or(Ok(None));
     let moving = |channel| choices.switching.get(&channel)?.mode;
-    let mut own = saved(channel)?;
-    if own == Some(Mode::Tui)
-        && let Relation::Child { parent } = relation
-        && let Some((_, Some(node))) = choices.homes.get(&parent)
-        && core_endpoint(parent).is_none_or(|core| core.on_node(node).is_none())
-        && saved(parent)? == Some(Mode::Stream)
-    {
-        own = None;
-    }
+    let own = saved(channel)?.filter(|mode| *mode != Mode::Tui || !direct);
     let live = choices.live.get(&channel).map(|(_, mode)| *mode);
     match (moving(channel).or(live).or(own), relation) {
         (Some(mode), _) => Ok(mode),
