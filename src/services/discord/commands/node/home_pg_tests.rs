@@ -905,6 +905,7 @@ mod movement_tests {
 
     #[tokio::test]
     async fn registered_external_thread_blocks_parent_movement_before_discovery_pg() {
+        use crate::services::discord::runtime_store::channel_prefs::settle_move;
         use crate::services::session_host::surface_policy::{Relation, relation};
         let (parent, child, other, foreign) = (7930731_u64, 7930732_u64, 7930733_u64, 7930734_u64);
         let deleted = 7930735_u64;
@@ -919,7 +920,7 @@ mod movement_tests {
         let _hosts = force_config_for_test(&config);
         let _boot = force_boot(BootChannels::validate(&config).unwrap());
         acquire(&pool, parent, NODE).await;
-        acquire(&pool, other, NODE).await;
+        acquire(&pool, other, B).await;
         for (id, token, key) in [
             (child, TOKEN.to_string(), "bound"),
             (foreign, format!("{TOKEN}_other"), "foreign-bound"),
@@ -966,9 +967,9 @@ mod movement_tests {
                 .map(|blocked| blocked.channel),
             Some(child)
         );
-        assert!(movement::verify_family(idle, &[other], NODE).await.is_ok());
+        assert!(movement::verify_family(idle, &[other], B).await.is_ok());
         discord::session_runtime::remember_thread_parent_for_tests(deleted.into(), other.into());
-        let error = movement::verify_family(idle, &[other], NODE)
+        let error = movement::verify_family(idle, &[other], B)
             .await
             .err()
             .unwrap();
@@ -986,18 +987,21 @@ mod movement_tests {
             provider: Claude.as_str().into(),
             updated_at: Instant::now(),
         };
-        let mut cleared = false;
-        let error = movement::apply(idle, &pick, Some(B), false, &mut cleared)
+        let refused = async || {
+            let mut cleared = false;
+            let error = movement::apply(idle, &pick, Some(B), false, &mut cleared)
+                .await
+                .unwrap_err();
+            assert!(!cleared);
+            let blocked = error.downcast_ref::<Blocked>().unwrap();
+            assert_eq!(blocked.channel, child);
+            blocked.reason
+        };
+        let registered = refused().await;
+        settle_move(&pool, child, Some(HerdrCore.as_str()))
             .await
-            .err()
             .unwrap();
-        assert_eq!(
-            error
-                .downcast_ref::<Blocked>()
-                .map(|blocked| blocked.channel),
-            Some(child)
-        );
-        assert!(!cleared);
+        assert_eq!(refused().await, registered);
         let read = serde_json::from_value(payload).unwrap();
         let read = adk_discord::services::discord::id_bridge::checked_read(child.into(), Ok(&read));
         assert!(record_discord_channel_read(child, read).unwrap());
@@ -1012,6 +1016,16 @@ mod movement_tests {
                 .map(|blocked| blocked.channel),
             Some(child)
         );
+        let thread = child.to_string();
+        let state = external::request_release(&pool, &thread).await.unwrap();
+        assert_eq!(state.as_deref(), Some("managed"));
+        assert_eq!(refused().await, registered);
+        let id = OwnerIdentity::new(&pick.provider, &thread);
+        assert!(plan::release_thread(&pool, id, "detached").await.unwrap());
+        let mut cleared = false;
+        let moved = movement::apply(idle, &pick, Some(B), false, &mut cleared).await;
+        assert!(matches!(moved.unwrap(), WriteOutcome::Applied(_)));
+        placement(&pool, &pick, parent, B).await;
         server.abort();
         drop(shared);
         pool.close().await;
