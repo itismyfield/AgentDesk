@@ -1,4 +1,4 @@
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use crate::config::Config;
 use crate::services::discord::{SharedData, mailbox_snapshot};

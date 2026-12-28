@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use crate::services::turn_orchestrator::MAX_INTERVENTIONS_PER_CHANNEL;
 

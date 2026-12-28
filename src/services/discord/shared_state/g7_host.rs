@@ -22,7 +22,7 @@ impl SharedData {
         channel: u64,
     ) -> Result<UnplacedLease, String> {
         let transition =
-            UnplacedLease::try_acquire(self, poise::serenity_prelude::ChannelId::new(channel))
+            UnplacedLease::try_acquire(self, crate::domain::ids::ChannelId::new(channel))
                 .map_err(|_| "agy Pending channel transition busy")?;
         Ok(transition)
     }

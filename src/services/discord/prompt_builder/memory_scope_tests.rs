@@ -192,9 +192,9 @@ fn registered_template_binding_rejects_missing_context() {
 
 #[test]
 fn channel_templates_preserve_context_and_echo() {
+    use crate::domain::ids::UserId;
     use crate::services::provider::ProviderKind;
     use adk_engine::services::routines::AttachRoutineBody;
-    use poise::serenity_prelude::UserId;
 
     let root = runtime_with_tool_output_template();
     let config = crate::runtime_layout::config_dir(root.path());

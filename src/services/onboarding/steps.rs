@@ -807,7 +807,7 @@ mod tests {
             assert!(resume(&config, &state).is_some());
             for id in [101, 102] {
                 let role = crate::services::channel_roles::direct_role_binding(
-                    poise::serenity_prelude::ChannelId::new(id),
+                    crate::domain::ids::ChannelId::new(id),
                     None,
                 )
                 .unwrap();

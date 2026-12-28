@@ -99,8 +99,7 @@ impl SessionCards {
         self.retry_at = None;
         let provider = ProviderKind::Codex;
         while let Some(event) = self.pending.front() {
-            let sent =
-                task_notification_prompt::deliver_card(shared, provider.as_str(), channel, event);
+            let sent = notice_gateway::deliver_card(shared, provider.as_str(), channel, event);
             if let Err(error) = sent.await {
                 tracing::warn!(%channel, %error, "Codex background completion card not confirmed");
                 if !matches!(

@@ -1,4 +1,4 @@
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use std::collections::HashSet;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::Mutex;

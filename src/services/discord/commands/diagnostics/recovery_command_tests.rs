@@ -1,7 +1,7 @@
 use super::*;
+use crate::domain::ids::ChannelId;
 use crate::services::discord::DiscordSession;
 use crate::services::provider::ProviderKind;
-use poise::serenity_prelude::ChannelId;
 
 #[tokio::test]
 async fn status_shows_complete_session_cwd_and_missing_transcript() {
@@ -125,9 +125,9 @@ async fn deferred_report(
     via_skill: bool,
     health: bool,
 ) -> String {
+    use crate::domain::ids::UserId;
     use crate::services::discord::commands::cancel_backstop_tests::invoke_real_slash_action_with_options;
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-    use poise::serenity_prelude::UserId;
     use serde_json::{Value, json};
 
     let (_, gateway_url, gateway) =

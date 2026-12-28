@@ -1,7 +1,7 @@
 use super::source_admission::Custody;
 use super::*;
+use crate::domain::ids::ChannelId;
 use crate::services::provider::ProviderKind;
-use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 
 const BASE: u64 = 1_490_000_000_000_000_000;
@@ -88,7 +88,7 @@ async fn cancel_and_clear_leave_every_reserved_member_in_custody() {
         .await
         .unwrap();
     let follower = handle
-        .cancel_queued_primary_message(poise::serenity_prelude::MessageId::new(BASE + 2), ctx())
+        .cancel_queued_primary_message(crate::domain::ids::MessageId::new(BASE + 2), ctx())
         .await;
     assert!(
         follower.removed.is_none(),

@@ -6,7 +6,7 @@ use crate::services::cluster::{intake_router_hook::command_target, node_registry
 use crate::services::discord::{gateway_holder, host_defer_gate, sidecar_interaction, text_reply};
 use crate::services::session_host::host_decision::HostDecision;
 use crate::services::tui_o::cutover;
-use adk_discord::services::discord::id_bridge::channel_info;
+use adk_discord::services::discord::id_bridge::{self, channel_info};
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{CreateInteractionResponse as Response, Interaction};
 use std::sync::atomic::AtomicBool;
@@ -293,10 +293,11 @@ impl CommandBot {
         if name == "help" {
             return Ok(true);
         }
-        if !check_auth(user.id, &user.name, &data.shared, &data.token).await {
+        let user_id = id_bridge::user_id(user.id);
+        if !check_auth(user_id, &user.name, &data.shared, &data.token).await {
             return Ok(false);
         }
-        if name == "allowall" && !check_owner(user.id, &data.shared).await {
+        if name == "allowall" && !check_owner(user_id, &data.shared).await {
             return Ok(false);
         }
         if data
@@ -320,25 +321,26 @@ impl CommandBot {
     async fn receive(&self, ctx: &serenity::Context, event: &Interaction) {
         let (channel, payload, user, name) = match event {
             Interaction::Command(c) | Interaction::Autocomplete(c) => (
-                c.channel_id,
+                id_bridge::channel_id(c.channel_id),
                 c.channel.as_ref(),
                 &c.user,
                 c.data.name.as_str(),
             ),
             Interaction::Component(c) => {
+                let channel = id_bridge::channel_id(c.channel_id);
                 let id = &c.data.custom_id;
                 let name = if commands::is_node_picker_custom_id(id) {
                     "node"
                 } else if sidecar_interaction::is_sidecar_custom_id(id) {
                     "sidecar"
-                } else if commands::parse_model_picker_custom_id(id, c.channel_id)
-                    .is_some_and(|(_, target)| target == c.channel_id)
+                } else if commands::parse_model_picker_custom_id(id, channel)
+                    .is_some_and(|(_, target)| target == channel)
                 {
                     "model"
                 } else {
                     return;
                 };
-                (c.channel_id, c.channel.as_ref(), &c.user, name)
+                (channel, c.channel.as_ref(), &c.user, name)
             }
             _ => return,
         };

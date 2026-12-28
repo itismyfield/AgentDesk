@@ -1,6 +1,6 @@
 use super::{SessionTransitionHost, SessionTransitionLease, SessionTransitionLocks, UnplacedLease};
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use std::sync::Arc;
 
 struct FixtureHost {

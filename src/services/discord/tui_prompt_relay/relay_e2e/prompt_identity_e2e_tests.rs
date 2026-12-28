@@ -1,3 +1,4 @@
+use crate::domain::ids::ChannelId;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -97,7 +98,7 @@ fn observe_hooks(
                 if let Some(owner) =
                     dedupe::owner_channel_for_tmux_session(&prompt.tmux_session_name)
                 {
-                    let channel = poise::serenity_prelude::ChannelId::new(owner);
+                    let channel = ChannelId::new(owner);
                     let decision = relay_observed_prompt_injected_prompt_decision(&prompt.prompt);
                     let observation = task_notification_prompt::observe(
                         &prompt,

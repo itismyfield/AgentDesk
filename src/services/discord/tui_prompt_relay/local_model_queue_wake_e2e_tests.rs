@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use crate::domain::ids::MessageId;
 use futures::future::BoxFuture;
-use poise::serenity_prelude::MessageId;
 
 use super::relay_e2e::{self, RelayE2eHarness};
 use crate::db::test_postgres_db::TestPostgresDb;

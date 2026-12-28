@@ -1,6 +1,7 @@
 use super::session_override_cluster_characterization_tests::test_rt as runtime;
 use super::*;
 use crate::config::{TestEnvVarGuard, TestRuntimeRootGuard};
+use crate::domain::ids::ChannelId;
 use crate::services::discord::settings::{SettingsChannel, resolve_role_binding};
 use crate::services::discord::{
     SharedData, make_shared_data_for_tests, settings::direct_role_binding,
@@ -24,9 +25,8 @@ async fn last_session_path_uses_scoped_pool_without_bridge_pg() {
     let local = db.connect_and_migrate_with_max_connections(1).await;
     let shared = make_shared_data_for_tests_with_storage(Some(public.clone()));
     let fallback = make_shared_data_for_tests_with_storage(Some(local.clone()));
-    let [path, missing, blank, stale] =
-        [819101, 819102, 819103, 819104].map(serenity::ChannelId::new);
-    let key = |channel: serenity::ChannelId| {
+    let [path, missing, blank, stale] = [819101, 819102, 819103, 819104].map(ChannelId::new);
+    let key = |channel: ChannelId| {
         format!(
             "discord:last_session:{}:{}",
             shared.token_hash,
@@ -95,7 +95,7 @@ async fn last_session_path_uses_scoped_pool_without_bridge_pg() {
     assert_eq!(memory.as_deref(), Some("/memory"));
 }
 
-fn fixture(check: impl FnOnce(&Arc<SharedData>, serenity::ChannelId, &Path)) {
+fn fixture(check: impl FnOnce(&Arc<SharedData>, ChannelId, &Path)) {
     let _hosting = crate::services::provider_hosting::TEST_CONFIG_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -121,10 +121,10 @@ fn fixture(check: impl FnOnce(&Arc<SharedData>, serenity::ChannelId, &Path)) {
     let _restore =
         crate::services::discord::health::test_support::HostingConfig::tui(&["claude", "codex"]);
     let shared = make_shared_data_for_tests();
-    check(&shared, serenity::ChannelId::new(8109101), &home);
+    check(&shared, ChannelId::new(8109101), &home);
 }
 
-fn on_hosted(channel: serenity::ChannelId) -> impl Sized {
+fn on_hosted(channel: ChannelId) -> impl Sized {
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     (crate::config::session_hosts::force_for_test(
         Some(&local),
@@ -261,7 +261,7 @@ fn codex_fast_requires_advertised_priority_and_launch_requests_the_selected_tier
     });
 }
 
-fn codex_channel(channel: serenity::ChannelId, model: &str, effort: &str) {
+fn codex_channel(channel: ChannelId, model: &str, effort: &str) {
     let yaml = format!(
         "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: codex\n    channels:\n      codex: {{id: '{channel}', model: {model}, reasoning_effort: {effort}}}\n"
     );
@@ -758,7 +758,7 @@ fn a_bound_codex_thread_under_a_hosted_parent_accepts_effort_pg() {
             .execute(&pool)
             .await
             .unwrap();
-            let (codex, channel) = (ProviderKind::Codex, serenity::ChannelId::new(thread));
+            let (codex, channel) = (ProviderKind::Codex, ChannelId::new(thread));
             shared
                 .overrides
                 .model_overrides
@@ -792,7 +792,7 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
     use crate::services::discord::e2e_control::TestControlGuard;
 
     fixture(|shared, parent, _| {
-        let thread = serenity::ChannelId::new(8109111);
+        let thread = ChannelId::new(8109111);
         let _hosted = on_hosted(thread);
         crate::services::channel_roles::config_projection::remember_thread_parent(thread, parent);
         codex_channel(parent, LUNA, "low");
@@ -857,7 +857,7 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
             let yaml = std::fs::read_to_string(&path).unwrap();
             let stopped = yaml.replace("model:", "thread_inherit: false, model:");
             std::fs::write(&path, stopped).unwrap();
-            let unbound = serenity::ChannelId::new(8109112);
+            let unbound = ChannelId::new(8109112);
             assert_eq!(
                 channel_model_and_effort(shared, &provider, thread).await,
                 channel_model_and_effort(shared, &provider, unbound).await

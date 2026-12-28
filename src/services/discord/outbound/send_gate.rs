@@ -1,6 +1,7 @@
+use super::super::id_bridge;
+use crate::domain::ids::ChannelId;
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
-use serenity::ChannelId;
 use sqlx::PgPool;
 
 use super::manual_delivery::{
@@ -159,9 +160,9 @@ pub async fn resolve_original_bot_http(
         let (http, _) = select_ok([named.boxed(), provider.boxed()])
             .await
             .map_err(|()| unavailable("original mailbox bot unavailable"))?;
-        match admitted(channel.to_channel(&http)).await {
+        match admitted(id_bridge::sdk_channel(channel).to_channel(&http)).await {
             Ok(serenity::Channel::Guild(verified))
-                if verified.id == channel
+                if id_bridge::channel_id(verified.id) == channel
                     && verified.guild_id.get() == guild
                     && verified.kind == serenity::ChannelType::Text
                     && (!dedicated
@@ -353,7 +354,9 @@ async fn authorize_manual_send(
                     guild.as_ref().map(|target| target.name.as_str()),
                 )
                 .is_some();
-                discord_parent = guild.and_then(|target| target.parent_id);
+                discord_parent = guild
+                    .and_then(|target| target.parent_id)
+                    .map(id_bridge::channel_id);
                 if let (Some(actual), Some(expected)) = (discord_parent, routine_parent_hint)
                     && actual != expected
                 {

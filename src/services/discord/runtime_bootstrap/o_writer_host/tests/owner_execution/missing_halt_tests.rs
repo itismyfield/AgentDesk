@@ -2,6 +2,7 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLocation, HostedOwner, HostedState, test_support::record,
 };
+use crate::domain::ids::ChannelId;
 use crate::services::discord::turn_presence::activity::{self, Activity};
 use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use crate::services::tui_o::cutover::test_override::isolated_binding_case as isolated;
@@ -395,7 +396,7 @@ async fn scenario(wake: Wake) {
     native_boot(&shared);
     crate::services::discord::host_defer_gate::tests::map_channel(
         &shared,
-        serenity::ChannelId::new(channel),
+        ChannelId::new(channel),
         &name,
     )
     .await;
@@ -448,12 +449,8 @@ async fn scenario(wake: Wake) {
         Some(serde_json::to_value(&row).unwrap()),
     )
     .await;
-    let reading = activity::reading_now(
-        &shared,
-        &ProviderKind::Claude,
-        serenity::ChannelId::new(channel),
-    )
-    .await;
+    let reading =
+        activity::reading_now(&shared, &ProviderKind::Claude, ChannelId::new(channel)).await;
     assert_eq!(
         reading.observed.activity,
         if dormant {
@@ -699,7 +696,7 @@ async fn scenario(wake: Wake) {
         *log.1.lock().unwrap() = Some(Box::new(move || {
             let barrier =
                 crate::services::discord::queue_dispatch::kickoff::install_owner_race_pause(
-                    serenity::ChannelId::new(channel),
+                    ChannelId::new(channel),
                     "activity_before_final_publication",
                 );
             assert!(arm.send(barrier).is_ok());
@@ -823,12 +820,9 @@ async fn scenario(wake: Wake) {
                 std::fs::write(&pending_path, b"").unwrap();
                 expect_missing_route(channel, true).await;
                 handles.remove(0).stop_and_join().await.unwrap();
-                let reading = activity::reading_now(
-                    &shared,
-                    &ProviderKind::Claude,
-                    serenity::ChannelId::new(channel),
-                )
-                .await;
+                let reading =
+                    activity::reading_now(&shared, &ProviderKind::Claude, ChannelId::new(channel))
+                        .await;
                 assert_eq!(
                     (reading.observed.activity, reading.observed.reason),
                     (Activity::Idle, "no_session")
@@ -1085,12 +1079,8 @@ async fn scenario(wake: Wake) {
         .await;
         tokio::time::sleep(Duration::from_millis(600)).await;
     }
-    let stable = activity::reading_now(
-        &shared,
-        &ProviderKind::Claude,
-        serenity::ChannelId::new(channel),
-    )
-    .await;
+    let stable =
+        activity::reading_now(&shared, &ProviderKind::Claude, ChannelId::new(channel)).await;
     assert_eq!(stable.observed.activity, Activity::Unknown);
     eprintln!(
         "MISSING_HALT_STABLE wake={wake:?} boots={} halts={} generation={:?} presence={:?}",
@@ -1220,12 +1210,8 @@ async fn scenario(wake: Wake) {
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(1200)).await;
-        let failed = activity::reading_now(
-            &shared,
-            &ProviderKind::Claude,
-            serenity::ChannelId::new(channel),
-        )
-        .await;
+        let failed =
+            activity::reading_now(&shared, &ProviderKind::Claude, ChannelId::new(channel)).await;
         assert!(
             matches!(
                 failed.observed.reason,

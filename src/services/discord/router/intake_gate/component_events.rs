@@ -3,7 +3,7 @@ use crate::services::discord::model_picker_interaction::handle_model_picker_inte
 
 pub(super) fn is_model_picker_component_custom_id(
     custom_id: &str,
-    fallback_channel_id: serenity::ChannelId,
+    fallback_channel_id: ChannelId,
 ) -> bool {
     crate::services::discord::commands::parse_model_picker_custom_id(custom_id, fallback_channel_id)
         .is_some()
@@ -47,7 +47,8 @@ pub(super) async fn handle_component_if_applicable(
     if crate::services::discord::delegation_card::component(ctx, component, data).await? {
         return Ok(true);
     }
-    if !is_model_picker_component_custom_id(&component.data.custom_id, component.channel_id) {
+    let channel_id = id_bridge::channel_id(component.channel_id);
+    if !is_model_picker_component_custom_id(&component.data.custom_id, channel_id) {
         return Ok(false);
     }
 
@@ -56,7 +57,7 @@ pub(super) async fn handle_component_if_applicable(
         ctx,
         &data.provider,
         &settings_snapshot,
-        component.channel_id,
+        channel_id,
     )
     .await
     {

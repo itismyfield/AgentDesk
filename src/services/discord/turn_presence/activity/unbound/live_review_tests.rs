@@ -19,7 +19,7 @@ use crate::services::discord::adk_session;
 use crate::services::provider::ProviderKind;
 use crate::services::tmux_common;
 use crate::services::session_host::{self, HostKindMarker};
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

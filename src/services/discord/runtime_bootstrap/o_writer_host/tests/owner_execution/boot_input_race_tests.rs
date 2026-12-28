@@ -1,11 +1,12 @@
 use super::*;
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
 use crate::services::discord::{mailbox_snapshot, queue_io};
 use crate::test_support::wait::poll_within;
 
 const CAP: Duration = Duration::from_secs(5);
-fn channel(f: &Fixture) -> serenity::ChannelId {
-    serenity::ChannelId::new(f.channel)
+fn channel(f: &Fixture) -> ChannelId {
+    ChannelId::new(f.channel)
 }
 
 fn one_original(f: &Fixture) {
@@ -152,12 +153,12 @@ async fn writer_boot_v2_active_front_is_held_before_busy_branch_and_resumes_once
                     .restart
                     .reconcile_done
                     .store(true, Ordering::SeqCst);
-                let old_message = serenity::MessageId::new(f.message - 1);
+                let old_message = MessageId::new(f.message - 1);
                 let mailbox = f.shared.mailbox(channel(f));
                 mailbox
                     .restore_active_turn(
                         Arc::new(crate::services::provider::CancelToken::new()),
-                        serenity::UserId::new(7),
+                        UserId::new(7),
                         old_message,
                     )
                     .await;

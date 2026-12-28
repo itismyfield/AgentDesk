@@ -1,4 +1,3 @@
-use super::serenity::{ChannelId, MessageId};
 use super::*;
 use crate::services::discord::reaction_lifecycle;
 use crate::services::discord::turn_presence::supervisor::{self, tests::LiveSupervisor};

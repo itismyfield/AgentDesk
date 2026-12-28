@@ -1,3 +1,4 @@
+use crate::services::discord::id_bridge;
 use poise::serenity_prelude as discord;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -7,6 +8,7 @@ use super::runtime::{self, DecisionRuntime, Post};
 use super::{publication, requester};
 use crate::db::decisions::{discussion, requests};
 use crate::db::postgres::PooledAdvisoryLock;
+use crate::services::discord::outbound::bot_http::BotHandles;
 use crate::services::discord::{Error, decision_forums};
 use crate::services::message_outbox::{
     OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx as enqueue_on_tx,
@@ -414,6 +416,7 @@ fn footer(id: Uuid) -> String {
 
 pub(crate) async fn send(
     registry: &dyn DecisionRuntime,
+    bots: &BotHandles,
     pool: &PgPool,
     outbox_id: i64,
     body: &str,
@@ -441,7 +444,7 @@ pub(crate) async fn send(
             Ok(lock) => lock,
             Err(error) => return deferred(error.to_string()),
         };
-    let sent = post(registry, pool, row, body).await;
+    let sent = post(registry, bots, pool, row, body).await;
     if let Err(error) = lock.unlock().await {
         tracing::warn!(%error, "decision lock release failed; the session end frees it");
     }
@@ -455,15 +458,20 @@ pub(crate) async fn send(
             "422 Unprocessable Entity".into(),
             "decision already answered".into(),
         ),
-        Err(Post::Replied(error)) => match decision_forums::status(&error) {
-            Some(400 | 401 | 403 | 404) => ("403 Forbidden".into(), error.to_string()),
-            _ => ("502 Bad Gateway".into(), error.to_string()),
+        Err(Post::Replied(status, error)) => match status {
+            Some(400 | 401 | 403 | 404) => ("403 Forbidden".into(), error),
+            _ => ("502 Bad Gateway".into(), error),
         },
     }
 }
 
+fn replied(error: discord::Error) -> Post {
+    Post::Replied(decision_forums::status(&error), error.to_string())
+}
+
 async fn post(
     registry: &dyn DecisionRuntime,
+    bots: &BotHandles,
     pool: &PgPool,
     row: FollowupRow,
     body: &str,
@@ -531,7 +539,7 @@ async fn post(
         let notice = route
             .notice(
                 pool,
-                (&ctx.http, registry),
+                &ctx.http,
                 &shared.token_hash,
                 current.guild_id.get(),
                 id,
@@ -548,7 +556,7 @@ async fn post(
         )
         .await
         .map(receipt)
-        .map_err(Post::Replied);
+        .map_err(replied);
     }
     let pinged = ((pings || reminds) && publication::can_ping(&ctx.http, &request).await)
         .then_some(audience.recipient);
@@ -561,7 +569,7 @@ async fn post(
     } else if request.lifecycle == requests::Lifecycle::Closed {
         discussion::reopen_moderation(pool, request.request_id).await?;
     }
-    let thread = publication::open_thread(registry, current).await?;
+    let thread = publication::open_thread(bots, current).await?;
     let reply_to = row
         .reference_message_id
         .as_deref()
@@ -570,9 +578,13 @@ async fn post(
     let prefix = publication::mention(pinged);
     let text = format!("{prefix}{body}\n{}", footer(followup));
     crate::services::discord::http::send_channel_message_pinging_only(
-        &ctx.http, thread, &text, reply_to, pinged,
+        &ctx.http,
+        id_bridge::channel_id(thread),
+        &text,
+        reply_to,
+        pinged.map(id_bridge::user_id),
     )
     .await
     .map(receipt)
-    .map_err(Post::Replied)
+    .map_err(replied)
 }

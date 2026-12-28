@@ -1,3 +1,4 @@
+use crate::services::discord::id_bridge;
 use poise::serenity_prelude as serenity;
 use std::sync::Arc;
 
@@ -44,7 +45,7 @@ pub(in crate::services::discord) use provider_reset::{
 /// remain observed until termination before mailbox cancellation is published.
 #[poise::command(slash_command, rename = "stop")]
 pub(in crate::services::discord) async fn cmd_stop(ctx: Context<'_>) -> Result<(), Error> {
-    let user_id = ctx.author().id;
+    let user_id = id_bridge::user_id(ctx.author().id);
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
         return Ok(());
@@ -60,7 +61,7 @@ pub(super) async fn run_authorized_stop(ctx: Context<'_>) -> Result<(), Error> {
     };
 
     ctx.defer().await?;
-    let channel_id = ctx.channel_id();
+    let channel_id = id_bridge::channel_id(ctx.channel_id());
     log_command_received!(channel_id.get(), &ctx.author().name, "/stop");
 
     let (shared, provider) = (&ctx.data().shared, &ctx.data().provider);
@@ -335,7 +336,7 @@ fn discard_native_cleared(
 }
 
 use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
-use adk_discord::services::discord::shared_state::IdleClear;
+use adk_discord::services::discord::outbound::ports::IdleClear;
 #[cfg(unix)]
 async fn clear_idle(
     IdleClear(_, shared): IdleClear<'_>,
@@ -445,6 +446,7 @@ pub(crate) async fn clear_idle_direct(
     use crate::db::dispatched_sessions::rotation_selector::{
         SelectorClear, capture_selector_pg, clear_absent_selector_pg, clear_selector_pg,
     };
+    use crate::domain::ids::ChannelId;
     use crate::services::discord::previous_provider_session::canonical_lookup;
     use crate::services::discord::session_idle_cleanup as idle;
     use crate::services::{
@@ -453,7 +455,6 @@ pub(crate) async fn clear_idle_direct(
         session_host::registry,
     };
     use clear_audit::ClearAudit;
-    use serenity::ChannelId;
     let pool = shared.pg_pool.as_ref().ok_or(false)?;
     let provider = shared.provider.as_str();
     let hash = &shared.token_hash;

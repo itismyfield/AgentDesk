@@ -1,19 +1,19 @@
 use super::*;
+use crate::domain::ids::MessageId;
 use crate::services::discord::queue_io::input_owner::delay_notice::{
     DelayNotice, Request, SendFailure, Sender,
 };
 use crate::services::discord::queue_io::input_owner::held_watch;
 use crate::services::turn_orchestrator::RetryWaitCause;
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within, poll_within};
-use poise::serenity_prelude::MessageId;
 use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
 
 #[tokio::test(start_paused = true)]
 async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_changes() {
+    use crate::domain::ids::MessageId;
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::QueuePersistenceContext;
-    use poise::serenity_prelude::MessageId;
     use tracing::{Event, Level, Subscriber, field};
     use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
@@ -282,7 +282,7 @@ async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_driv
         .unwrap()
         .join(format!("claude/input-owner-drive/{channel}.json"));
     let registry = ChannelMailboxRegistry::default();
-    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
+    let mailbox = registry.handle(crate::domain::ids::ChannelId::new(channel));
     let at = ("claude", channel, wall_ms(channel));
     let queue = (path, "input-owner".to_string());
     crate::services::discord::queue_io::input_owner::recovery::recover_owner(
@@ -839,6 +839,7 @@ async fn input_owner_retries_momentary_refusals_silently_and_delivers_once() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_source_owner_change_rechecks_the_original_after_parent_finishes() {
+    use crate::domain::ids::{ChannelId, UserId};
     use crate::services::discord::shared_state::ChannelOwners;
     use crate::services::provider::{CancelToken, ProviderKind};
     use crate::services::tui_input::human_frame::history::v2::scoped_channel_ticket;
@@ -846,7 +847,6 @@ async fn native_source_owner_change_rechecks_the_original_after_parent_finishes(
         AttemptPhase, boot::ActivationRoot,
     };
     use crate::services::turn_orchestrator::{QueuePersistenceContext, TokenFinish, v2_queue};
-    use poise::serenity_prelude::{ChannelId, UserId};
 
     let root = TestRuntimeRootGuard::with_isolated_config();
     let base = root.path().canonicalize().unwrap();
@@ -989,13 +989,13 @@ async fn native_io_done(
 
 #[tokio::test(start_paused = true)]
 async fn native_delivery_clears_its_posted_delay_notice_across_a_failed_edit_and_a_restart() {
+    use crate::domain::ids::ChannelId;
     use crate::services::discord::queue_io::input_owner::recovery;
     use crate::services::discord::shared_state::ChannelOwners;
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
     use crate::services::turn_orchestrator::queued_head::v2_types::AttemptRef;
     use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_channels, v2_queue};
-    use poise::serenity_prelude::ChannelId;
 
     for (channel, answered_late) in [(7_292_851, false), (7_292_852, true)] {
         let root = TestRuntimeRootGuard::with_isolated_config();

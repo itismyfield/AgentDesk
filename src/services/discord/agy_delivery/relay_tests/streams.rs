@@ -18,6 +18,7 @@ struct Agent {
     dialect: Dialect,
     peer: Peer,
     notices: bool,
+    forms: bool,
 }
 
 impl Agent {
@@ -54,6 +55,7 @@ impl Agent {
         let frame = self.frame().await;
         assert_eq!(frame["method"], "initialize");
         let id = frame["id"].as_u64().unwrap();
+        self.forms = frame["params"]["clientCapabilities"]["elicitation"]["form"].is_object();
         self.notices = frame["params"]["clientCapabilities"]["session"]["notices"].is_object();
         let name = match self.dialect {
             Dialect::Agy => "antigravity",
@@ -149,6 +151,7 @@ impl Stream {
                 dialect,
                 peer,
                 notices: false,
+                forms: false,
             },
         }
     }
@@ -600,6 +603,7 @@ async fn adapter_options_follow_advertised_capabilities() {
             let (done, seen) = stream
                 .turn(request, async |agent: &mut Agent| {
                     agent.greet().await;
+                    assert_eq!(agent.forms, dialect == Dialect::Codex);
                     let id = agent.peer.request("session/new").await;
                     let mut opened = agent.opened();
                     let options = opened["configOptions"].as_array_mut().unwrap();
@@ -778,6 +782,43 @@ async fn autonomous_segment_ends_at_the_next_prompt_position() {
 }
 
 #[tokio::test]
+async fn codex_form_returns_one_answer_even_after_end_turn() {
+    within(async {
+        let mut stream = Stream::start(Dialect::Codex).await;
+        let request = stream.relay.request(None);
+        let ask = async |agent: &mut Agent, name: &str, meta: Value, required: Vec<&str>| {
+            let q = json!({"type":"string","title":"Color?","oneOf":[{"const":"Red"},{"const":"Blue"}],
+                "_meta":{"codex":{"isSecret":false}}});
+            agent.peer.send(json!({"jsonrpc":"2.0","id":name,"method":"elicitation/create",
+                "params":{"sessionId":THREAD,"mode":"form","toolCallId":name,"_meta":{"codex":meta},
+                "requestedSchema":{"properties":{(name):q},"required":required}}})).await;
+        };
+        let answer = async |agent: &mut Agent, name: &str| {
+            until(|| recorded_state(CHANNEL).is_some_and(|t| t.question.is_some())).await;
+            let turn = recorded_state(CHANNEL).unwrap();
+            turn.pick("Blue".into());
+            turn.pick("Red".into());
+            let reply = agent.frame().await;
+            assert_eq!(reply["id"], name);
+            assert_eq!(reply["result"], json!({"action":"accept", "content":{(name):"Blue"}}));
+        };
+        let (done, _) = stream.turn(request, async |agent: &mut Agent| {
+            let id = agent.open().await;
+            ask(agent, "color", json!({"autoResolutionMs":null}), vec!["color"]).await;
+            answer(agent, "color").await;
+            agent.say("asked").await;
+            ask(agent, "question_0", json!({"delivery":"async"}), vec![]).await;
+            agent.end(id).await;
+        }).await;
+        done.unwrap();
+        stream.watch(&Wire::default());
+        answer(&mut stream.agent, "question_0").await;
+        assert_eq!(stream.replies(), 2);
+        stream.restart().await;
+    }).await;
+}
+
+#[tokio::test]
 async fn permission_during_an_autonomous_turn_is_answered_once() {
     within(async {
         for dialect in [Dialect::Claude, Dialect::Codex] {
@@ -906,7 +947,7 @@ async fn output_after_the_terminal_is_published_once_across_restart() {
 #[tokio::test]
 async fn consecutive_autonomous_turns_are_each_published_once_pg() {
     use crate::services::discord;
-    use crate::services::discord::outbound::o_writer_io::agy::AgyProjection;
+    use crate::services::discord::agy_delivery::projection::AgyProjection;
     use crate::services::discord::shared_state::ChannelOwners;
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;

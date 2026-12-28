@@ -2,11 +2,11 @@ use crate::services::discord::health::test_support::queued_for_process;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
+use crate::domain::ids::ChannelId;
 use axum::http::StatusCode;
 use futures::FutureExt;
 use poise::serenity_prelude as serenity;
 use serde_json::{Value, json};
-use serenity::{ChannelId, MessageId, UserId};
 
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::admin_host_guard::tests::Recorder;
@@ -152,9 +152,9 @@ impl Overlap {
 impl Text {
     async fn text_clear(&self) -> (bool, Vec<String>) {
         let mut message = serenity::Message::default();
-        message.id = MessageId::new(CHANNEL + 2);
-        message.channel_id = channel();
-        message.author.id = UserId::new(1);
+        message.id = serenity::MessageId::new(CHANNEL + 2);
+        message.channel_id = crate::services::discord::id_bridge::sdk_channel(channel());
+        message.author.id = serenity::UserId::new(1);
         message.author.name = "clear-test".into();
         message.content = "!clear".into();
         self.api.take();
@@ -357,8 +357,8 @@ async fn hosted_key(node: &Overlap) -> String {
 mod channel_clear_api {
     use std::sync::atomic::Ordering;
 
+    use crate::domain::ids::ChannelId;
     use axum::http::StatusCode;
-    use poise::serenity_prelude::ChannelId;
     use serde_json::{Value, json};
 
     use crate::db::test_postgres_db::TestPostgresDb;

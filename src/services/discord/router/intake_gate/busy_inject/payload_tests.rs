@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::cluster::attachment_transfer::uploads::Upload;
 use crate::services::discord::agy_delivery::{Evidence, LiveTransport, Piece, Post, Transport};
+use crate::services::discord::id_bridge;
 use poise::serenity_prelude as serenity;
 use serde_json::json;
 use std::{
@@ -10,8 +11,8 @@ use std::{
 
 fn message(channel: u64, text: &str, attachments: usize) -> serenity::Message {
     let mut message = serenity::Message::default();
-    message.id = MessageId::new(channel + 100);
-    message.channel_id = ChannelId::new(channel);
+    message.id = serenity::MessageId::new(channel + 100);
+    message.channel_id = serenity::ChannelId::new(channel);
     message.author.id = serenity::UserId::new(200);
     message.author.name = "lane-user".into();
     message.content = text.into();
@@ -35,9 +36,9 @@ fn live<'a>(message: &'a serenity::Message, uploads: &'a [Upload]) -> LiveText<'
         .as_ref()
         .and_then(|member| member.nick.as_deref());
     LiveText {
-        channel_id: message.channel_id,
-        message_id: message.id,
-        author_id: author.id,
+        channel_id: id_bridge::channel_id(message.channel_id),
+        message_id: id_bridge::message_id(message.id),
+        author_id: id_bridge::user_id(author.id),
         author_is_bot: author.bot,
         author_name: crate::services::tui_input::human_frame::display_name(
             nick,
@@ -170,7 +171,7 @@ pub(in crate::services::discord::router) async fn steer_bot(
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
     let _rest = crate::services::discord::shared_state::test_rest::install(ctx.http.clone());
     let mut bot = Box::new(message(channel.get(), "bot update", 0));
-    bot.id = MessageId::new(id);
+    bot.id = serenity::MessageId::new(id);
     bot.author.bot = true;
     let input = live(&bot, &[]);
     let data = Data {

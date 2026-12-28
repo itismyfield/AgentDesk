@@ -1,3 +1,4 @@
+use crate::domain::ids::ChannelId;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::process::Command;
@@ -118,9 +119,9 @@ fn health_handler_actor_and_db_share_one_deadline() {
     let claude = main.block_on(gateway(&registry));
     let base = 6_871_350_000;
     let (slow, thread, normal) = (
-        poise::serenity_prelude::ChannelId::new(base + 1),
-        poise::serenity_prelude::ChannelId::new(base + 2),
-        poise::serenity_prelude::ChannelId::new(base + 3),
+        ChannelId::new(base + 1),
+        ChannelId::new(base + 2),
+        ChannelId::new(base + 3),
     );
     let slow_runtime = parked_runtime();
     parked_turn(&slow_runtime, &claude, slow);
@@ -207,8 +208,8 @@ fn health_timeout_consumers_keep_existing_gates() {
     let stalled_registry = Arc::new(HealthRegistry::new());
     let ready_registry = Arc::new(HealthRegistry::new());
     let slow_registry = Arc::new(HealthRegistry::new());
-    let stalled = poise::serenity_prelude::ChannelId::new(6_871_360_001);
-    let slow = poise::serenity_prelude::ChannelId::new(6_871_360_002);
+    let stalled = ChannelId::new(6_871_360_001);
+    let slow = ChannelId::new(6_871_360_002);
     let (shared, slow_shared) = main.block_on(async {
         gateway(&ready_registry).await;
         (

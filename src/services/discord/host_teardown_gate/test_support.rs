@@ -1,7 +1,7 @@
 use crate::services::session_host;
 use std::sync::Arc;
 
-use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use sqlx::PgPool;
 
 use crate::db::dispatched_sessions::hosted_execution::HostedState;

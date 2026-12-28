@@ -133,7 +133,7 @@ pub(super) fn append_queued_sources(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poise::serenity_prelude::UserId;
+    use crate::domain::ids::UserId;
 
     #[test]
     fn race_requeue_carries_the_intake_cancel_preservation_decision() {

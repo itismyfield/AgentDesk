@@ -1,3 +1,5 @@
+use crate::domain::ids::{ChannelId, MessageId, UserId};
+use crate::services::discord::id_bridge;
 mod slash_clear;
 pub(in crate::services::discord) use slash_clear::slash_clear_for_test;
 
@@ -170,10 +172,10 @@ impl ActionTransport {
 
 pub(in crate::services::discord) async fn while_switching(
     shared: &Arc<crate::services::discord::SharedData>,
-    channel: serenity::ChannelId,
+    channel: ChannelId,
     during: impl Future<Output = ()>,
 ) {
-    let author = serenity::UserId::new(7);
+    let author = UserId::new(7);
     let previous = shared
         .settings
         .write()
@@ -203,8 +205,8 @@ pub(in crate::services::discord) async fn while_switching(
 
 pub(in crate::services::discord) async fn slash_skill_for_test(
     data: &Data,
-    channel: serenity::ChannelId,
-    author: serenity::UserId,
+    channel: ChannelId,
+    author: UserId,
     mock: discord_mock::DiscordMockState,
     registered: bool,
 ) -> Vec<Value> {
@@ -239,8 +241,8 @@ pub(in crate::services::discord) async fn slash_skill_for_test(
 pub(super) async fn invoke_real_slash_action(
     ctx: &serenity::Context,
     data: &Data,
-    channel: serenity::ChannelId,
-    author: serenity::UserId,
+    channel: ChannelId,
+    author: UserId,
     command: poise::Command<Data, Error>,
     name: &str,
 ) -> bool {
@@ -251,8 +253,8 @@ pub(super) async fn invoke_real_slash_action(
 pub(super) async fn invoke_real_slash_action_with_options(
     ctx: &serenity::Context,
     data: &Data,
-    channel: serenity::ChannelId,
-    author: serenity::UserId,
+    channel: ChannelId,
+    author: UserId,
     command: poise::Command<Data, Error>,
     name: &str,
     raw_options: Value,
@@ -265,8 +267,8 @@ pub(super) async fn invoke_real_slash_action_with_options(
 async fn slash_result(
     ctx: &serenity::Context,
     data: &Data,
-    channel: serenity::ChannelId,
-    author: serenity::UserId,
+    channel: ChannelId,
+    author: UserId,
     command: poise::Command<Data, Error>,
     name: &str,
     raw_options: Value,
@@ -291,7 +293,7 @@ async fn slash_result(
             presence: None,
         });
     let mut user = serenity::User::default();
-    user.id = author;
+    user.id = id_bridge::sdk_user(author);
     user.name = "cancel-command-action".into();
     let interaction: serenity::CommandInteraction = serde_json::from_value(json!({
         "id": "60163003",
@@ -342,8 +344,8 @@ async fn slash_result(
 pub(super) async fn invoke_real_stop_action(
     ctx: &serenity::Context,
     data: &Data,
-    channel: serenity::ChannelId,
-    author: serenity::UserId,
+    channel: ChannelId,
+    author: UserId,
     alias: bool,
 ) -> Result<bool, Error> {
     let (command, name, options) = if alias {
@@ -367,7 +369,7 @@ async fn unauthorized_slash_actions_leave_interactions_unanswered_and_fast_mode_
     let transport = ActionTransport::new(mock).await;
     let shared = crate::services::discord::make_shared_data_for_tests();
     shared.settings.write().await.owner_user_id = Some(42);
-    let author = serenity::UserId::new(43);
+    let author = UserId::new(43);
     let fast_modes = shared.settings.read().await.channel_fast_modes.clone();
     for provider in [
         ProviderKind::Claude,
@@ -379,7 +381,7 @@ async fn unauthorized_slash_actions_leave_interactions_unanswered_and_fast_mode_
             token: "test-token".into(),
             provider,
         };
-        for channel in [parent, thread].map(serenity::ChannelId::new) {
+        for channel in [parent, thread].map(ChannelId::new) {
             for command in [
                 super::cmd_health(),
                 super::cmd_status(),
@@ -419,7 +421,7 @@ async fn unauthorized_slash_actions_leave_interactions_unanswered_and_fast_mode_
     }
 }
 
-fn pending(author: serenity::UserId, id: serenity::MessageId) -> Intervention {
+fn pending(author: UserId, id: MessageId) -> Intervention {
     Intervention {
         author_id: author,
         text: "queued after real slash stop".into(),
@@ -441,7 +443,7 @@ async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
     )
     .await;
     let pool = db.connect_and_migrate_with_max_connections(4).await;
-    let author = serenity::UserId::new(42);
+    let author = UserId::new(42);
     for (provider, id, fail, alias, replace) in [
         (ProviderKind::Claude, 60163001, true, false, false),
         (ProviderKind::Codex, 60163011, true, false, false),
@@ -452,23 +454,19 @@ async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
         let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         shared.settings.write().await.owner_user_id = Some(author.get());
-        let channel = serenity::ChannelId::new(id);
-        let parent = serenity::ChannelId::new(id + 4);
+        let channel = ChannelId::new(id);
+        let parent = ChannelId::new(id + 4);
         if provider == ProviderKind::Codex {
             discord::session_runtime::remember_thread_parent_for_tests(channel, parent);
             assert!(
                 shared
                     .mailbox(parent)
-                    .try_start_turn(
-                        Arc::new(CancelToken::new()),
-                        author,
-                        serenity::MessageId::new(id + 5)
-                    )
+                    .try_start_turn(Arc::new(CancelToken::new()), author, MessageId::new(id + 5))
                     .await
             );
         }
-        let active_id = serenity::MessageId::new(id + 1);
-        let queued_id = serenity::MessageId::new(id + 2);
+        let active_id = MessageId::new(id + 1);
+        let queued_id = MessageId::new(id + 2);
         let mailbox = shared.mailbox(channel);
         let token = Arc::new(CancelToken::new());
         let child = if replace {
@@ -517,7 +515,7 @@ async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
                 .await;
                 assert!(
                     mailbox
-                        .try_start_turn(successor.clone(), author, serenity::MessageId::new(id + 3))
+                        .try_start_turn(successor.clone(), author, MessageId::new(id + 3))
                         .await
                 );
                 pause.release();
@@ -606,8 +604,8 @@ mod tool_call_tests {
         let answered = invoke_real_slash_action_with_options(
             &transport.ctx,
             data,
-            serenity::ChannelId::new(channel),
-            serenity::UserId::new(42),
+            ChannelId::new(channel),
+            UserId::new(42),
             command,
             name,
             json!([{"name":"action","type":4,"value":choice}]),

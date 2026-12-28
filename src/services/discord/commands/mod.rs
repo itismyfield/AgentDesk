@@ -1,8 +1,13 @@
 macro_rules! authorize_command {
     ($ctx:ident, $command:expr) => {
         let (user, data) = ($ctx.author(), $ctx.data());
-        if !$crate::services::discord::check_auth(user.id, &user.name, &data.shared, &data.token)
-            .await
+        if !$crate::services::discord::check_auth(
+            $crate::services::discord::id_bridge::user_id(user.id),
+            &user.name,
+            &data.shared,
+            &data.token,
+        )
+        .await
         {
             return Ok(());
         }

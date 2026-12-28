@@ -112,9 +112,9 @@ mod tests {
     #![cfg(unix)]
 
     use super::*;
+    use crate::domain::ids::ChannelId;
     use crate::services::discord::runtime_store::{discord_pending_queue_root, durable_probe};
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
-    use poise::serenity_prelude::ChannelId;
     use std::path::PathBuf;
 
     fn input(id: u64, text: &str) -> PendingQueueItem {

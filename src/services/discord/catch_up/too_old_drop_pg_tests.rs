@@ -50,7 +50,7 @@ async fn production_sweep_replies_only_to_unprocessed_expired_humans_pg() {
     };
     let pool = pg_db.connect_and_migrate().await;
     let now = message_id_with_age(0, Duration::ZERO);
-    let clock = DropClock(*now.created_at(), Instant::now());
+    let clock = DropClock(now.created_at(), Instant::now());
     let at = |secs: u64| MessageId::new(now.get() - ((secs * 1000) << 22));
     let [
         archived,
@@ -139,7 +139,7 @@ async fn production_sweep_replies_only_to_unprocessed_expired_humans_pg() {
                 [boundary, after_five, five]
             );
             assert!(!shared.catch_up_retry_pending.contains_key(&channel));
-            messages.retain(|msg| msg.id < boundary);
+            messages.retain(|msg| msg.id.get() < boundary.get());
             messages.push(discord_message(
                 channel,
                 second,

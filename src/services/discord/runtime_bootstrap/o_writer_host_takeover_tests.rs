@@ -442,12 +442,12 @@ fn claude_takeover_commits_while_a_discord_turn_holds_the_mailbox_and_its_row_pg
 
 #[cfg(unix)]
 async fn busy_takeover() {
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::provider::CancelToken;
     use crate::services::tui_o::shadow::{UnitKey, UnitKind};
     use crate::services::tui_o::store::{InitOrigin, ledger::confirmed_post};
     use crate::services::tui_o::writer::host;
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let shared =

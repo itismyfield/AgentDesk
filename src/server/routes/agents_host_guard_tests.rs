@@ -101,7 +101,7 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
             .execute(&pool)
             .await
             .expect("set provider");
-        let channel_id = poise::serenity_prelude::ChannelId::new(channel);
+        let channel_id = crate::domain::ids::ChannelId::new(channel);
         let token = nameless_turn(&shared, channel_id).await;
         if other_host {
             let moved = format!("{name}-moved");

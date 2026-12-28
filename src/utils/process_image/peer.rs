@@ -1,6 +1,6 @@
-use super::super::provenance;
 use super::Unverified;
 use super::file::{self, FileToken};
+use super::provenance;
 
 #[path = "loaded_image.rs"]
 mod loaded_image;

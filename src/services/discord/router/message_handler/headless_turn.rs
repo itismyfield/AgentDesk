@@ -491,7 +491,22 @@ async fn start_reserved_headless_turn_admitted(
         }
         return Ok(HeadlessTurnStartOutcome::consumed(turn_id));
     }
-    let running = match start.launch(prepared, false).await {
+    let replay_io = crate::services::discord::outbound::o_writer_io::GatewayPort::replay_io(&http);
+    let running = match start
+        .launch(
+            prepared,
+            false,
+            (
+                |scope| {
+                    crate::services::discord::outbound::o_writer_io::GatewayPort::for_recorded_turn(
+                        &http, scope,
+                    )
+                },
+                replay_io.clone(),
+            ),
+        )
+        .await
+    {
         Ok(running) => running,
         Err(super::intake_turn::SetupRefused {
             turn,
@@ -500,17 +515,13 @@ async fn start_reserved_headless_turn_admitted(
             ..
         }) => {
             let settle = super::intake_turn::replay_start::settle_owner_setup;
-            settle(&http, shared, &turn, &cancel_token, owner, error).await;
+            settle(&replay_io, shared, &turn, &cancel_token, owner, error).await;
             return Err(HeadlessTurnStartError::original_start_deferred());
         }
         Err(refused) => {
             unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
             if matches!(refused.error, SetupError::TimerWoken) {
-                crate::services::discord::outbound::o_writer_io::agy::recovery::wake_timer(
-                    &http,
-                    shared,
-                    channel_id.get(),
-                );
+                (replay_io.wake)(shared, channel_id.get());
             }
             if let SetupError::AlreadySettled(_) = refused.error {
                 return Ok(HeadlessTurnStartOutcome::consumed(turn_id));

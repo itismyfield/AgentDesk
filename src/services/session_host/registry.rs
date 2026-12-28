@@ -8,8 +8,8 @@ use sqlx::PgPool;
 use super::host_action_gate::{
     CORE_MUTATION_WAIT, Mutation, MutationPermit, PermitResult, admit_recorded, close_recorded,
 };
+use super::hosted::observe::process_stamp;
 use super::hosted::pane_probe::{HostOs, ProcessOs, RecordedProcess, recorded_process};
-use super::hosted::provenance::process_stamp;
 use super::model::{
     HostError, HostKey, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
     HostSessionRef, HostStatusObservation, InterruptOutcome, SubmitAck, TerminateOutcome,
@@ -509,7 +509,8 @@ impl CoreExecution {
     pub fn press_in(
         &self,
         window: super::model::Osc7501Record,
-        key: HostKey,
+        keys: &[HostKey],
+        text: Option<&str>,
         current: impl FnOnce() -> bool,
     ) -> Option<Result<HostMutation, HostError>> {
         use super::model::HostStatusObservation::{Exited, Reported};
@@ -519,14 +520,26 @@ impl CoreExecution {
                 return None;
             }
             match self.host.observe_status(self.session()) {
-                Reported(seen) if seen == window => {
-                    Some(self.host.send_keys(self.session(), &[key]))
-                }
+                Reported(seen) if seen == window => Some(match text {
+                    Some(label) => self
+                        .host
+                        .submit_input(self.session(), label)
+                        .map(|ack| ack.mutation),
+                    None => self.host.send_keys(self.session(), keys),
+                }),
                 Reported(_) | Exited => None,
                 other => refused(HostRefusal::NotReady(format!("{other:?}"))),
             }
         };
-        self.admitted(self.permit(Mutation::Input), send)
+        let owned = || match text {
+            None => send(),
+            Some(label) if label.trim_start().starts_with(['/', '!']) => None,
+            Some(_) => {
+                writer_lease::content(self.host.kind().as_str(), &self.writer(), || Ok(send()))
+                    .unwrap_or_else(|why| refused(HostRefusal::Precondition(why)))
+            }
+        };
+        self.admitted(self.permit(Mutation::Input), owned)
             .unwrap_or_else(refused)
     }
 

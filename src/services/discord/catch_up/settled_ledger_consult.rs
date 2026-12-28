@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
-use poise::serenity_prelude::{ChannelId, Message};
+use crate::domain::ids::ChannelId;
+use poise::serenity_prelude::Message;
 
 use crate::db::turns;
 use crate::domain::provider::ProviderKind;

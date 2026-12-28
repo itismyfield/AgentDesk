@@ -114,6 +114,7 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::DiscordSendcard(_)
         | Commands::SendToAgent(_)
         | Commands::AskExternal(_)
+        | Commands::ScreenHandoff(_)
         | Commands::Guide(_)
         | Commands::Decision(_)
         | Commands::Project(_)
@@ -249,6 +250,7 @@ pub(crate) fn execute(
                 "send-to-agent",
             ))
         }
+        Commands::ScreenHandoff(args) => exit_for_cli(super::screen_handoff::run(args)),
         Commands::AskExternal(args) => exit_for_cli(super::ask_external::run(args)),
         Commands::Guide(args) => {
             let result = super::guide::run(args.topic.as_deref(), json);

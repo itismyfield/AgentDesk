@@ -162,6 +162,59 @@ mod tests {
     }
 
     #[test]
+    fn agy_launch_trust_is_session_only_and_never_applies_to_claude() {
+        use super::super::{Launch, session_files::HOME_KEY};
+        use serde_json::{Value, json};
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        let mut config = crate::config::Config::default();
+        let cwd = root.path().join("project.with.dot '한글'");
+        std::fs::create_dir(&cwd).unwrap();
+        config.agents.push(
+            serde_json::from_value(
+                json!({"id":"fixture","name":"Agent","channels":{"antigravity":{"workspace":cwd}}}),
+            )
+            .unwrap(),
+        );
+        crate::config_live_reload::install(config);
+        let dir = root.path().join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        let original = json!({"model":"kept","trustedWorkspaces":["existing"]}).to_string();
+        std::fs::write(&file, &original).unwrap();
+        let launch = |cwd: &PathBuf, provider: ProviderKind| {
+            let mut cmd = Launch {
+                program: "agy".into(),
+                resolution: None,
+                args: Vec::new(),
+                cwd: cwd.clone(),
+                env: vec![(HOME_KEY.into(), root.path().display().to_string())],
+                unset_env: vec![],
+            };
+            if provider == ProviderKind::Antigravity {
+                cmd.on_screen(None, &(None, None));
+            }
+            cmd.screen_args(provider.as_str())
+        };
+        assert!(launch(&cwd, ProviderKind::Claude).is_empty());
+        assert!(
+            !launch(&dir, ProviderKind::Antigravity)
+                .iter()
+                .any(|arg| arg == "--settings")
+        );
+        let args = launch(&cwd, ProviderKind::Antigravity);
+        let value = &args
+            .windows(2)
+            .find(|pair| pair[0] == "--settings")
+            .unwrap()[1];
+        assert_eq!(
+            serde_json::from_str::<Value>(value).unwrap(),
+            json!({"trustedWorkspaces":[cwd.canonicalize().unwrap()]})
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    }
+
+    #[test]
     fn restricted_policy_fails_before_prepare() {
         let mut req = request();
         req.tool_policy =

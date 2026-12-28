@@ -339,7 +339,7 @@ fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
         let referenced = human.with_delegation_origin(Some(&receipt));
         let synthetic = PromptProfiles::for_intake(
             full,
-            poise::serenity_prelude::MessageId::new(
+            crate::domain::ids::MessageId::new(
                 crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE + 1,
             ),
             true,

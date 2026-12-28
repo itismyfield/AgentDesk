@@ -1,3 +1,5 @@
+use super::id_bridge::{channel_id, sdk_channel, sdk_message, sdk_user};
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 use crate::services::discord::outbound::raw_output::RequestError;
 use crate::services::discord::outbound::rest::{discord_json, discord_request};
@@ -6,9 +8,65 @@ use adk_runtime::services::discord_http::rest_admission::admitted;
 use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
 use serenity::http::{LightMethod, Request, Route};
-use serenity::{
-    ChannelId, CreateActionRow, CreateMessage, EditMessage, Message, MessageFlags, MessageId,
-};
+use serenity::{CreateActionRow, CreateMessage, EditMessage, Message, MessageFlags};
+
+const IDLE_RECAP_CLEAR_BUTTON_PREFIX: &str = "idle_recap:clear:";
+
+fn message_is_idle_recap_card(message: &serenity::Message) -> bool {
+    let text = message.content.trim_start();
+    let mut components = message.components.iter().flat_map(|row| &row.components);
+    (text == "📦" || text.starts_with("📦 "))
+        && components.any(|component| {
+            matches!(
+                component,
+                serenity::ActionRowComponent::Button(serenity::Button {
+                    data: serenity::ButtonKind::NonLink { custom_id, .. }, ..
+                }) if custom_id.starts_with(IDLE_RECAP_CLEAR_BUTTON_PREFIX)
+            )
+        })
+}
+
+pub async fn delete_captured_idle_recap_card(
+    http: &serenity::Http,
+    channel_id: u64,
+    message_id: u64,
+) {
+    let channel = ChannelId::new(channel_id);
+    let message = MessageId::new(message_id);
+    match adk_runtime::services::discord_http::admitted(
+        http.get_message(sdk_channel(channel), sdk_message(message)),
+    )
+    .await
+    {
+        Ok(current) if message_is_idle_recap_card(&current) => {
+            let result = delete_channel_message(http, channel, message).await;
+            crate::services::observability::emit_relay_delete_result(
+                "",
+                channel_id,
+                message_id,
+                "idle_recap_previous_card",
+                "delete_nonterminal",
+                &result,
+            );
+        }
+        Ok(current) => {
+            tracing::warn!(
+                channel_id = channel_id,
+                message_id = message_id,
+                author_id = current.author.id.get(),
+                "idle_recap: preserving recorded message because it is not an idle recap card"
+            );
+        }
+        Err(error) => {
+            tracing::debug!(
+                channel_id = channel_id,
+                message_id = message_id,
+                error = %error,
+                "idle_recap: previous card probe failed; skipping destructive delete"
+            );
+        }
+    }
+}
 
 pub const NO_LINK_PREVIEWS: MessageFlags = MessageFlags::SUPPRESS_EMBEDS;
 
@@ -114,7 +172,10 @@ fn channel_message_builder(
         .content(discord_content_or_zwsp(content)?)
         .allowed_mentions(relay_allowed_mentions());
     if let Some((reference_channel_id, reference_message_id)) = reference {
-        message = message.reference_message((reference_channel_id, reference_message_id));
+        message = message.reference_message((
+            sdk_channel(reference_channel_id),
+            sdk_message(reference_message_id),
+        ));
     }
     if let Some(nonce) = nonce {
         message = message
@@ -143,7 +204,7 @@ pub async fn send_channel_message_reply(
         .content(content)
         .reference_message(original)
         .allowed_mentions(relay_allowed_mentions().replied_user(false));
-    post_message(http, original.channel_id, reply).await
+    post_message(http, channel_id(original.channel_id), reply).await
 }
 
 pub async fn send_channel_message_pinging_only(
@@ -151,12 +212,12 @@ pub async fn send_channel_message_pinging_only(
     channel_id: ChannelId,
     content: &str,
     reply_to: Option<MessageId>,
-    pinged: Option<serenity::UserId>,
+    pinged: Option<crate::domain::ids::UserId>,
 ) -> serenity::Result<Message> {
     let reference = reply_to.map(|id| (channel_id, id));
     let message = channel_message_builder(Some(channel_id), content, reference, None)
         .map_err(serenity::Error::Other)?
-        .allowed_mentions(serenity::CreateAllowedMentions::new().users(pinged));
+        .allowed_mentions(serenity::CreateAllowedMentions::new().users(pinged.map(sdk_user)));
     post_message(http, channel_id, message).await
 }
 
@@ -201,7 +262,7 @@ pub async fn dispatch_channel_message_with_policy(
         Some(flags) => message.flags(flags),
         None => message,
     };
-    admitted("post", channel_id.send_message(http, message)).await
+    admitted("post", sdk_channel(channel_id).send_message(http, message)).await
 }
 
 pub(in crate::services::discord) async fn send_notice_with_reference(
@@ -280,8 +341,8 @@ pub async fn channel_message_value(
     message_id: MessageId,
 ) -> serenity::Result<serde_json::Value> {
     let route = Route::ChannelMessage {
-        channel_id,
-        message_id,
+        channel_id: sdk_channel(channel_id),
+        message_id: sdk_message(message_id),
     };
     discord_json(http, Request::new(route, LightMethod::Get), "read").await
 }
@@ -299,7 +360,12 @@ pub(super) fn post_message<'a>(
     channel_id: ChannelId,
     message: impl serde::Serialize,
 ) -> BoxFuture<'a, serenity::Result<Message>> {
-    let request = Request::new(Route::ChannelMessages { channel_id }, LightMethod::Post);
+    let request = Request::new(
+        Route::ChannelMessages {
+            channel_id: sdk_channel(channel_id),
+        },
+        LightMethod::Post,
+    );
     let payload = serde_json::to_value(message);
     Box::pin(async move { write_message(http, request, payload?).await })
 }
@@ -332,8 +398,8 @@ pub async fn dispatch_channel_edit(
     edit: impl serde::Serialize,
 ) -> serenity::Result<Message> {
     let route = Route::ChannelMessage {
-        channel_id,
-        message_id,
+        channel_id: sdk_channel(channel_id),
+        message_id: sdk_message(message_id),
     };
     let request = Request::new(route, LightMethod::Patch);
     Box::pin(write_message(http, request, without_link_previews(edit)?)).await
@@ -362,8 +428,8 @@ pub async fn delete_channel_message(
     message_id: MessageId,
 ) -> serenity::Result<()> {
     let route = Route::ChannelMessage {
-        channel_id,
-        message_id,
+        channel_id: sdk_channel(channel_id),
+        message_id: sdk_message(message_id),
     };
     discord_request(http, Request::new(route, LightMethod::Delete), "delete")
         .await
@@ -378,11 +444,10 @@ mod tests {
         edit_channel_message, edit_channel_message_with_components, send_channel_message,
         send_channel_message_with_components, send_notice_with_reference,
     };
+    use crate::domain::ids::{ChannelId, MessageId};
     use crate::domain::message_split::DISCORD_MSG_LIMIT;
     use crate::services::discord::formatting::discord_message_units;
-    use poise::serenity_prelude::{
-        ChannelId, CreateActionRow, CreateButton, EditMessage, HttpBuilder, MessageId,
-    };
+    use poise::serenity_prelude::{CreateActionRow, CreateButton, EditMessage, HttpBuilder};
 
     #[tokio::test]
     async fn discord_send_and_edit_reject_oversized_content_before_network() {
@@ -451,8 +516,8 @@ mod tests {
             .default_allowed_mentions(relay_allowed_mentions())
             .build();
         let mut original = super::serenity::Message::default();
-        original.id = MessageId::new(90_062);
-        original.channel_id = ChannelId::new(4_055);
+        original.id = super::serenity::MessageId::new(90_062);
+        original.channel_id = super::serenity::ChannelId::new(4_055);
         original.guild_id = Some(super::serenity::GuildId::new(70_001));
         original.author.id = super::serenity::UserId::new(70_002);
         original.content = "!restart original command".to_owned();

@@ -171,11 +171,11 @@ async fn system_prompt_idle_channel_uses_latest_scoped_snapshot_read_only_pg() {
     );
     #[cfg(unix)]
     {
+        use crate::domain::ids::{ChannelId, UserId};
         use crate::services::discord::commands::cancel_backstop_tests::{
             ActionTransport, invoke_real_slash_action,
         };
         use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-        use poise::serenity_prelude::{ChannelId, UserId};
         let agy = provider_session_prompts::SessionPrompt {
             provider: "antigravity".into(),
             system_prompt: "recorded ACP policy --key agy-private-value".into(),
@@ -214,8 +214,8 @@ async fn system_prompt_idle_channel_uses_latest_scoped_snapshot_read_only_pg() {
 
 #[test]
 fn system_prompt_rebuilt_for_a_thread_keeps_its_parents_role_and_profile() {
+    use crate::domain::ids::ChannelId;
     use crate::services::discord::DispatchProfile;
-    use poise::serenity_prelude::ChannelId;
 
     let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();

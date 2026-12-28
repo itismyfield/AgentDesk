@@ -125,7 +125,7 @@ async fn hold_inputs(
     use crate::services::turn_orchestrator::{
         ChannelMailboxRegistry, QueuePersistenceContext, v2_queue,
     };
-    let id = poise::serenity_prelude::ChannelId::new(channel);
+    let id = crate::domain::ids::ChannelId::new(channel);
     let (path, namespace) =
         v2_queue(&QueuePersistenceContext::new(&provider, "", None), id).unwrap();
     let handle = ChannelMailboxRegistry::default().handle(id);
@@ -344,8 +344,8 @@ async fn owner_records_alone_answer_for_every_bound_channel_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn a_queued_origin_reads_accepted_then_its_owed_receipt_pg() {
+    use crate::domain::ids::ChannelId;
     use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
-    use poise::serenity_prelude::ChannelId;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_340_601_u64;
@@ -418,10 +418,10 @@ async fn check_retained_cap(
     channel: u64,
 ) {
     use crate::db::turns::TerminalOutcome;
+    use crate::domain::ids::ChannelId;
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
     use crate::services::queue::settle_v2_drops;
     use crate::services::turn_orchestrator::test_support::queue_item;
-    use poise::serenity_prelude::ChannelId;
     let _switch = force_pre_key_hold_for_test(channel);
     let id = 8_000_000_000_000_340_602_u64;
     let original = queue_item(channel, id, 1, 6, "waiting");
@@ -1072,8 +1072,8 @@ async fn agent_transcripts_cursor_channel_summary_detail_and_etag_pg() {
     }]))
     .unwrap();
     adk_discord::services::discord::session_runtime::remember_thread_parent_for_tests(
-        serenity::model::id::ChannelId::new(9_991_000_001_016_301),
-        serenity::model::id::ChannelId::new(42),
+        crate::domain::ids::ChannelId::new(9_991_000_001_016_301),
+        crate::domain::ids::ChannelId::new(42),
     );
     let app = Router::new().nest("/api", router_with(config, Some(pool.clone())));
     let uri = "/api/agents/page-agent/transcripts";

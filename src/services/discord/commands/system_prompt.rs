@@ -1,6 +1,7 @@
 use super::super::prompt_builder::system_prompt_audit;
 use super::super::{Context, Error, check_auth};
 use crate::db::provider_session_prompts;
+use crate::services::discord::id_bridge;
 use crate::services::discord::text_reply;
 use crate::services::provider::ProviderKind;
 
@@ -96,7 +97,7 @@ pub(in crate::services::discord) async fn cmd_system_prompt(ctx: Context<'_>) ->
     ctx.defer().await?;
     let data = ctx.data();
     if !check_auth(
-        ctx.author().id,
+        id_bridge::user_id(ctx.author().id),
         &ctx.author().name,
         &data.shared,
         &data.token,
@@ -106,7 +107,7 @@ pub(in crate::services::discord) async fn cmd_system_prompt(ctx: Context<'_>) ->
         text_reply::say(ctx, "이 명령을 사용할 권한이 없어요.").await?;
         return Ok(());
     }
-    let channel = ctx.channel_id();
+    let channel = id_bridge::channel_id(ctx.channel_id());
     let (provider, _) =
         super::config::channel_target(&data.shared, channel, &data.provider, None).await;
     let mailbox = super::super::mailbox_snapshot(&data.shared, channel).await;
@@ -147,7 +148,10 @@ pub(in crate::services::discord) async fn cmd_system_prompt(ctx: Context<'_>) ->
                 let http = data.shared.provider_http(ctx.serenity_context());
                 super::super::resolve_thread_parent(&http, channel).await
             };
-            let author = (ctx.author().id, ctx.author().name.as_str());
+            let author = (
+                id_bridge::user_id(ctx.author().id),
+                ctx.author().name.as_str(),
+            );
             reconstruct::build(data, channel, (is_dm, parent), author, &provider, &session).await
         },
     )

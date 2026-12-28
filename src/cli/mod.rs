@@ -21,6 +21,7 @@ pub(crate) mod guide;
 pub(crate) mod init;
 pub(crate) mod project;
 pub(crate) mod run;
+mod screen_handoff;
 pub(crate) mod utils;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

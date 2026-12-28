@@ -5296,7 +5296,7 @@
   },
   {
     "category": "dispatches",
-    "description": "Create a private link to one macOS window from a direct, non-browser loopback client. Supply exactly one of resume_prompt or routine_wait. Returns 201 with url and expires_at. A prompt link lasts ten minutes. A routine link uses the wait deadline.",
+    "description": "Create a private link to one macOS window from a direct, non-browser loopback client. Supply exactly one of resume_prompt or routine_wait. Returns 201 with url and expires_at. A prompt link lasts ten minutes. A routine link uses the wait deadline. During deployment or restart, retry after the server restarts.",
     "method": "POST",
     "params": {
       "agent_id": {
@@ -5306,10 +5306,16 @@
         "type": "string"
       },
       "channel_id": {
-        "description": "Target channel for resume_prompt. Omit for routine_wait.",
+        "description": "Post the task and expiring link in this bound channel or thread and resume there. Omit for a link only. Not available for routine_wait.",
         "location": "body",
         "required": false,
         "type": "string"
+      },
+      "no_thumbnail": {
+        "description": "Show only the app name for the window. Set for login, codes, payments and private data. The server also hides the image unless accessibility checks rule out password fields.",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
       },
       "pid": {
         "description": "Process ID of the window owner.",
@@ -5334,6 +5340,12 @@
         "location": "body",
         "required": false,
         "type": "object"
+      },
+      "task": {
+        "description": "Public instruction on the channel card, one or two lines up to 512 characters. Defaults to a generic request. The private resume_prompt is never used as the card text.",
+        "location": "body",
+        "required": false,
+        "type": "string"
       },
       "window_id": {
         "description": "ID of the window to capture and control.",
