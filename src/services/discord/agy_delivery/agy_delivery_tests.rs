@@ -5244,7 +5244,14 @@ IFS= read -r stop
             let channel_id = ChannelId::new(channel);
             let prepare = async |epoch| {
                 let transition = UnplacedLease::try_acquire(&transition_host, channel_id).unwrap();
-                available(&pool, &owner, &target, (&transition, (&gate, epoch)), None).await
+                available(
+                    &pool,
+                    &owner,
+                    Some(&target),
+                    (&transition, (&gate, epoch)),
+                    None,
+                )
+                .await
             };
             if index == 12 {
                 let first = Uuid::new_v4();

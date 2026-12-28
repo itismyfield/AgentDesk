@@ -297,7 +297,7 @@ fn reservation(
 }
 
 fn reserved_adoption(channel: u64) -> Adoption {
-    test_override::with_channels(|boot| {
+    cutover::with_boot_channels(|boot| {
         boot.unwrap()
             .output_candidate_for_test(channel)
             .unwrap()

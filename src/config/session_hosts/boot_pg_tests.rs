@@ -1,12 +1,9 @@
-use crate::config::session_hosts::approval_store::{ApprovalStore, FileApprovalStore, Loaded};
-use crate::config::session_hosts::migration::{self, RowSource};
 use crate::config::session_hosts::{self, BootSessionHosts};
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record};
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 use crate::db::postgres;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::host_observation::HostKind;
-use crate::services::settings::startup::PgRows;
 
 fn config(root: &std::path::Path, socket: &str) -> crate::config::Config {
     serde_json::from_value(serde_json::json!({
@@ -87,7 +84,7 @@ async fn migration_run(pool: &sqlx::PgPool) -> String {
 }
 
 #[test]
-fn boot_entries_select_approved_hosts_pg() {
+fn boot_entries_install_configured_hosts_pg() {
     const MCP_URL: &str = "http://127.0.0.1:0/mcp";
     const CELL: &str = "ADK_TEST_HOSTS_BOOT_CELL";
     const MIGRATION_RUN: &str = "boot-migration-run=";
@@ -105,10 +102,12 @@ fn boot_entries_select_approved_hosts_pg() {
                 for scenario in [
                     "first",
                     "unchanged",
-                    "unchanged-not-durable",
-                    "refused",
+                    "interrupted",
+                    "moved",
                     "removed-agent",
-                    "unreadable",
+                    "newer",
+                    "unknown-engine",
+                    "unwritable",
                     "no-pool",
                 ] {
                     use std::os::unix::fs::PermissionsExt;
@@ -128,7 +127,7 @@ fn boot_entries_select_approved_hosts_pg() {
                             std::process::Command::new(std::env::current_exe().unwrap())
                                 .args([
                                     "--exact",
-                                    "bootstrap::tests::boot_entries_select_approved_hosts_pg",
+                                    "bootstrap::tests::boot_entries_install_configured_hosts_pg",
                                     "--nocapture",
                                 ])
                                 .env("HOME", home.path())
@@ -147,7 +146,7 @@ fn boot_entries_select_approved_hosts_pg() {
                         String::from_utf8_lossy(&output.stderr)
                     );
                     assert!(stdout.contains("1 passed; 0 failed"));
-                    if entry != "cli" && scenario == "first" {
+                    if scenario == "first" {
                         let codex = std::fs::read_to_string(&codex_config)
                             .expect("boot must publish Codex MCP servers");
                         if broken_codex_config {
@@ -172,8 +171,7 @@ fn boot_entries_select_approved_hosts_pg() {
                 }
             }
             template.drop().await;
-            assert_eq!(runs.len(), 1, "the 21 cells share one migration run");
-            println!("boot cells passed=21 migration_runs={}", runs.len());
+            assert_eq!(runs.len(), 1, "the boot cells share one migration run");
         });
         return;
     };
@@ -196,7 +194,7 @@ fn boot_entries_select_approved_hosts_pg() {
         .await
         .unwrap();
         let mut old_config = config(&root, "old.sock");
-        if matches!(scenario, "first" | "unchanged" | "unchanged-not-durable") {
+        if matches!(scenario, "first" | "unchanged" | "interrupted") {
             let hc = &mut old_config.session_hosts.herdr_core;
             hc
                 .endpoints
@@ -217,47 +215,41 @@ fn boot_entries_select_approved_hosts_pg() {
             }
         }
         let mut candidate = old_config.clone();
-        let old = BootSessionHosts::from_config(&old_config).unwrap();
-        let store = FileApprovalStore::runtime(crate::services::discord::runtime_store::atomic_write);
-        if matches!(scenario, "unchanged" | "unchanged-not-durable") {
-            store.save(&old).unwrap();
-        }
-        if scenario == "unchanged-not-durable" {
-            store.save(&old).unwrap();
-            std::fs::write(
-                store.0.as_ref().unwrap().join("pending"),
-                br#"{"state":"pending","had_previous":true}"#,
-            )
-            .unwrap();
-            if entry != "cli" {
-                crate::config::session_hosts::approval_store::FAIL_CURRENT_SYNC
-                    .with(|fault| fault.set(true));
+        let prior = root.join("runtime/session_hosts_approval");
+        let stale = match scenario {
+            "newer" => Some(serde_json::json!({"schema": 999})),
+            "unknown-engine" => Some(serde_json::json!({"schema": 1, "projection": {"hosts": {"unknown": {}}}})),
+            "moved" | "removed-agent" | "interrupted" => Some(serde_json::json!({
+                "schema": 1, "projection": {"local_node": "test-node", "hosts": old_config.session_hosts}
+            })),
+            _ => None,
+        };
+        if let Some(snapshot) = &stale {
+            std::fs::create_dir_all(&prior).unwrap();
+            std::fs::write(prior.join("current.json"), snapshot.to_string()).unwrap();
+            if scenario == "interrupted" {
+                std::fs::write(prior.join("pending"), br#"{"state":"pending","had_previous":true}"#).unwrap();
             }
+        } else if scenario == "unwritable" {
+            std::fs::create_dir_all(prior.parent().unwrap()).unwrap();
+            std::fs::write(&prior, "occupied").unwrap();
         }
-        if matches!(scenario, "refused" | "removed-agent" | "no-pool") {
-            store.save(&old).unwrap();
+        if matches!(scenario, "moved" | "removed-agent" | "no-pool") {
             candidate = config(&root, "new.sock");
         }
-        if matches!(scenario, "refused" | "removed-agent") {
+        if matches!(scenario, "moved" | "removed-agent") {
             seed(&pool, &root, HostedState::Bound, HostKind::HerdrCore, 41).await;
         }
-        if scenario == "refused" {
+        if scenario == "moved" {
             let hc = &mut candidate.session_hosts.herdr_core;
             hc.channels.clear();
             hc.default_endpoint = Some("core".into());
-            let claude = candidate.agents[0].channels.get("claude").unwrap().clone();
-            candidate.agents[0].channels =
-                crate::config::AgentChannels::new().with("claude", claude);
         }
         if scenario == "removed-agent" {
             candidate.agents.clear();
             candidate.session_hosts.herdr_core.channels.clear();
         }
-        if scenario == "unreadable" {
-            std::fs::create_dir_all(store.0.as_ref().unwrap()).unwrap();
-            std::fs::write(store.0.as_ref().unwrap().join("current.json"), "{").unwrap();
-        }
-        if entry != "cli" && scenario == "first" {
+        if scenario == "first" {
             candidate.mcp_servers.insert(
                 "memento".into(),
                 crate::config::McpServerConfig {
@@ -266,7 +258,7 @@ fn boot_entries_select_approved_hosts_pg() {
                 },
             );
         }
-        let restores_quota = entry != "cli" && scenario == "first";
+        let restores_quota = scenario == "first";
         let _tmp = restores_quota.then(|| _root.set_value("TMPDIR", root.to_str().unwrap()));
         let account_footer = || {
             use crate::services::turn_summary_line::{Footer, Outcome, quota::snapshot, render};
@@ -315,52 +307,19 @@ fn boot_entries_select_approved_hosts_pg() {
             let footer = account_footer();
             assert!(footer.contains("5h 13%"), "{entry} boot: {footer}");
         }
-        if matches!(scenario, "first" | "unchanged" | "unchanged-not-durable") {
-            session_hosts::with_boot(|boot| {
-                assert_eq!(
-                    boot.unwrap(),
-                    &BootSessionHosts::from_config(&candidate).unwrap(),
-                    "boot equality contract: {scenario} ({entry})"
-                );
-            });
-        }
-        if scenario == "unreadable" {
-            use crate::services::turn_host::{HostedRefusal, TurnHost, for_turn};
-            let mut tmux = 0;
-            let result = for_turn(
-                Some(&pool),
-                &crate::services::provider::ProviderKind::Claude,
-                41,
-                Some("no-such-session"),
-            )
-            .await;
-            if matches!(result, TurnHost::NonTerminal) {
-                tmux += 1;
-            }
-            assert!(
-                matches!(
-                    result,
-                    TurnHost::Refused(HostedRefusal::AdmissionStopped {
-                        cause: crate::services::hosted_admission::StopCause::ApprovalSnapshot
-                    })
-                ),
-                "{result:?}"
-            );
-            assert_eq!(
-                tmux, 0,
-                "an unreadable approval cannot send a new channel to tmux"
-            );
-        }
         session_hosts::with_boot(|boot| {
-            let boot = boot.unwrap();
-            assert_eq!(
-                boot.channel_endpoints(),
-                old.channel_endpoints(),
-                "installed registry differs from the pre-change registry"
-            );
-            assert_eq!(boot.config(), old.config());
-            assert_eq!(boot.local_node(), old.local_node());
+            assert_eq!(boot.unwrap(), &BootSessionHosts::from_config(&candidate).unwrap());
         });
+        if let Some(snapshot) = stale {
+            assert_eq!(std::fs::read_to_string(prior.join("current.json")).unwrap(), snapshot.to_string());
+            if scenario == "interrupted" {
+                assert_eq!(std::fs::read(prior.join("pending")).unwrap(), br#"{"state":"pending","had_previous":true}"#);
+            }
+        } else if scenario == "unwritable" {
+            assert_eq!(std::fs::read_to_string(&prior).unwrap(), "occupied");
+        } else {
+            assert!(!prior.exists());
+        }
         let health = hosts_health(&candidate, &pool).await;
         assert_eq!(health["restart_required"], false);
         if scenario == "first" {
@@ -384,106 +343,20 @@ fn boot_entries_select_approved_hosts_pg() {
                 for_observation(Some(&pool), &Claude, 43, vacant).await,
                 TurnHost::Hosted(_)
             ));
-            if entry != "cli" {
-                let Loaded::Known(approved, None) = store.load() else {
-                    panic!("boot did not save the resolved default assignment");
-                };
-                assert_eq!(approved.channel_endpoints(), old.channel_endpoints());
-            }
         }
-        match scenario {
-            "first" | "unchanged" => {
-                assert!(health.get("migration").is_none());
-                assert_eq!(
-                    store.0.as_ref().unwrap().join("current.json").exists(),
-                    entry != "cli" || scenario == "unchanged",
-                    "the read-only CLI never seeds approval"
-                );
-            }
-            "unchanged-not-durable" => {
-                assert_eq!(
-                    health["migration"]["reason"],
-                    "approval_snapshot_not_durable"
-                );
-                let action = health["migration"]["action"].as_str().unwrap();
-                assert!(
-                    action.contains(
-                        &store
-                            .0
-                            .as_ref()
-                            .unwrap()
-                            .join("pending")
-                            .display()
-                            .to_string()
-                    )
-                );
-                assert!(action.contains("interrupted"));
-            }
-            "refused" | "removed-agent" => {
-                let reason = if entry == "cli" {
-                    "session_hosts_migration_pending"
-                } else {
-                    "session_hosts_migration_refused"
-                };
-                assert_eq!(health["migration_refused"], entry != "cli");
-                assert_eq!(health["migration"]["reason"], reason);
-                if scenario == "refused" {
-                    assert_eq!(
-                        health["configured_channels"],
-                        serde_json::json!(["41", "42"])
-                    );
-                    assert_eq!(
-                        health["candidate_channels"],
-                        serde_json::json!({"41": "core"})
-                    );
-                    let mut edited = candidate.clone();
-                    edited.agents.clear();
-                    assert_eq!(hosts_health(&edited, &pool).await["restart_required"], true);
-                } else {
-                    assert_eq!(health["candidate_channels"], serde_json::json!({}));
-                }
-                let before = std::fs::read(store.0.as_ref().unwrap().join("current.json")).unwrap();
-                let cli = migration::select(
-                    BootSessionHosts::from_config(&candidate).unwrap(),
-                    &store,
-                    &PgRows(Some(&pool)),
-                    true,
-                )
-                .await
-                .into_parts_for_test()
-                .0;
-                assert_eq!(
-                    cli.channel_endpoints(),
-                    old.channel_endpoints(),
-                    "read-only CLI must follow the approved endpoint"
-                );
-                assert_eq!(
-                    std::fs::read(store.0.as_ref().unwrap().join("current.json")).unwrap(),
-                    before
-                );
-                candidate
-                    .session_hosts
-                    .herdr_core
-                    .endpoints
-                    .get_mut("core")
-                    .unwrap()
-                    .socket_path
-                    .push("edited");
-                assert_eq!(
-                    hosts_health(&candidate, &pool).await["restart_required"],
-                    true
-                );
-            }
-            "unreadable" => {}
-            "no-pool" => assert_eq!(
-                health["migration"]["reason"],
-                if entry == "cli" {
-                    "session_hosts_migration_pending"
-                } else {
-                    "session_hosts_migration_unverified"
-                }
-            ),
-            _ => unreachable!(),
+        if scenario == "moved" {
+            assert_eq!(health["configured_channels"], serde_json::json!(["41", "42"]));
+            assert_eq!(session_hosts::core_endpoint(42).unwrap().socket_path, root.join("new.sock"));
+            let mut edited = candidate.clone();
+            edited.agents.clear();
+            assert_eq!(hosts_health(&edited, &pool).await["restart_required"], true);
+            let mut edited = candidate.clone();
+            edited.session_hosts.herdr_core.endpoints.get_mut("core").unwrap().socket_path.push("edited");
+            assert_eq!(hosts_health(&edited, &pool).await["restart_required"], true);
+            assert_eq!(session_hosts::core_endpoint(41).unwrap().socket_path, root.join("new.sock"));
+        }
+        if scenario == "removed-agent" {
+            assert_eq!(health["configured_channels"], serde_json::json!([]));
         }
         println!("{MIGRATION_RUN}{}", migration_run(&pool).await);
         pool.close().await;
@@ -491,7 +364,7 @@ fn boot_entries_select_approved_hosts_pg() {
 }
 
 #[tokio::test]
-async fn migration_row_query_preserves_all_channel_records_pg() {
+async fn hosted_lookup_preserves_unplaced_remote_unknown_and_conflicting_rows_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed(
@@ -535,43 +408,23 @@ async fn migration_row_query_preserves_all_channel_records_pg() {
     .await;
     sqlx::query("UPDATE sessions SET discord_token_hash = 'discord_fedcba9876543210' WHERE channel_id = '44'")
         .execute(&pool).await.unwrap();
-    let rows = PgRows(Some(&pool))
-        .rows(&[41, 42, 43, 44].into(), &[])
-        .await
-        .unwrap();
-    assert_eq!(
-        rows.iter()
-            .map(|row| row.channel)
-            .collect::<std::collections::BTreeSet<_>>(),
-        [41, 42, 43, 44].into()
-    );
-    assert!(matches!(&rows[0].record, HostedRecord::Known(row) if row.location.is_none()));
-    assert!(
-        matches!(&rows[1].record, HostedRecord::Known(row) if row.location.as_ref().unwrap().execution_node == "remote-node")
-    );
-    assert!(matches!(rows[2].record, HostedRecord::Unknown(_)));
-    assert!(
-        matches!(rows[3].record, HostedRecord::Unknown(_)),
-        "an internally valid Retired payload with a different row owner must remain protected"
-    );
-    let moved = |host| session_hosts::ChannelEndpoint {
-        host,
-        key: "core".into(),
-        execution_node: "remote-node".into(),
-        socket_path: Default::default(),
-        session_name: String::new(),
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedLookupKey, load_hosted_execution_pg,
     };
-    for (host, expected) in [
-        (HostKind::HerdrCore, vec![42, 44]),
-        (HostKind::Rex, vec![41]),
-    ] {
-        let placed = PgRows(Some(&pool))
-            .rows(&[].into(), &[moved(host)])
-            .await
-            .unwrap();
-        let channels: Vec<_> = placed.iter().map(|row| row.channel).collect();
-        assert_eq!(channels, expected);
-    }
+    let lookup = async |channel| {
+        let key = format!("claude/discord_0123456789abcdef/test-node:fixture-{channel}");
+        load_hosted_execution_pg(&pool, HostedLookupKey::SessionKey(&key)).await
+    };
+    assert!(
+        matches!(lookup(41).await, HostedLookup::Found(row) if matches!(&row.record, HostedRecord::Known(r) if r.location.is_none() && r.persisted_host() == HostKind::Rex.as_str()))
+    );
+    assert!(
+        matches!(lookup(42).await, HostedLookup::Found(row) if matches!(&row.record, HostedRecord::Known(r) if r.location.as_ref().unwrap().execution_node == "remote-node"))
+    );
+    assert!(
+        matches!(lookup(43).await, HostedLookup::Found(row) if matches!(&row.record, HostedRecord::Unknown(_)))
+    );
+    assert!(matches!(lookup(44).await, HostedLookup::Conflict(_)));
     pool.close().await;
     db.drop().await;
 }

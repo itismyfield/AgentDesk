@@ -2,6 +2,7 @@ use sqlx::PgPool;
 use sqlx::postgres::PgRow;
 
 use super::CancelTurnSessionInfo;
+use crate::db::agents::CHANNEL_AGENTS_SQL;
 use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCode};
 
 pub async fn load_cancel_turn_session(
@@ -51,19 +52,10 @@ pub(super) async fn select<'e, R>(
         );
     }
 
-    let rows = sqlx::query(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH channel_agent AS (
-           SELECT id AS agent_id,
-                  CASE
-                    WHEN discord_channel_cc = $1 OR discord_channel_id = $1 THEN 'claude'
-                    WHEN discord_channel_cdx = $1 OR discord_channel_alt = $1 THEN 'codex'
-                    ELSE NULL
-                  END AS requested_provider
-           FROM agents
-           WHERE discord_channel_id = $1
-              OR discord_channel_alt = $1
-              OR discord_channel_cc = $1
-              OR discord_channel_cdx = $1
+           SELECT id AS agent_id, channel_provider AS requested_provider
+           FROM {CHANNEL_AGENTS_SQL}
            LIMIT 1
          )
          SELECT s.session_key,
@@ -88,7 +80,7 @@ pub(super) async fn select<'e, R>(
              OR ca.agent_id IS NOT NULL
            )
          ORDER BY s.last_heartbeat DESC NULLS LAST, s.session_key ASC",
-    )
+    )))
     .bind(channel_id)
     .fetch_all(executor)
     .await

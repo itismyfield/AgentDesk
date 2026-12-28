@@ -580,17 +580,14 @@ async fn agent_id_and_preferred_labels(
     pool: &PgPool,
     channel_id: &str,
 ) -> Result<Option<AgentLabels>, sqlx::Error> {
-    let row: Option<(String, String, serde_json::Value)> = sqlx::query_as(
-        "SELECT id, provider, preferred_intake_node_labels FROM agents
-         WHERE discord_channel_id = $1
-            OR discord_channel_alt = $1
-            OR discord_channel_cc = $1
-            OR discord_channel_cdx = $1
-         LIMIT 1",
-    )
-    .bind(channel_id)
-    .fetch_optional(pool)
-    .await?;
+    let row: Option<(String, String, serde_json::Value)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT id, provider, preferred_intake_node_labels FROM {} LIMIT 1",
+            crate::db::agents::CHANNEL_AGENTS_SQL
+        )))
+        .bind(channel_id)
+        .fetch_optional(pool)
+        .await?;
 
     Ok(row.map(|(agent_id, provider, labels)| {
         let labels = labels.as_array().into_iter().flatten();
