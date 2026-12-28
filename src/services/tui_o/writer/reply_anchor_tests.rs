@@ -264,6 +264,32 @@ async fn reply_to_left_before_its_prepared_is_no_other_pieces_reply() {
 }
 
 #[tokio::test]
+async fn an_answer_after_a_mid_turn_exit_replies_to_its_own_input() {
+    let f = Fixture::new();
+    f.register("a", "first");
+    f.register("b", "second");
+    f.append(&[user("u1", "first"), answer("cut")]);
+    let own = append(&f, &[user("u2", "second"), answer("own")]);
+    f.append(&[close()]);
+    let mut inputs = registrations(&f, &[("a", A), ("b", B)]);
+    let next = inputs.iter_mut().map(std::sync::Arc::make_mut);
+    for r in next.filter(|r| r.ticket.key.primary() == Some(B)) {
+        let mut key = r.ticket.key.to_value();
+        key["attempt"]["target"]["execution_nonce"] = json!("birth-2");
+        r.ticket.key = key.into();
+        r.ticket.source.as_mut().unwrap().target["execution_nonce"] = json!("birth-2");
+    }
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let (mut writer, anchors) = (harness.writer(), Anchors::default());
+    writer.attach_reply_anchors(anchors.clone());
+    settle(&f, &anchors, &inputs);
+    assert_eq!(writer.deliver(&piece(&f, "own", own)).await, Step::Done);
+    assert_eq!(*harness.port.reply_to.lock().unwrap(), [Some(B)]);
+    assert!(harness.port.joined.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn http_turn_first_body_posts_without_a_discord_reply() {
     for (id, expected) in [(A, Some(A)), (17_219_935_083_925_223_181, None)] {
         let f = Fixture::new();
