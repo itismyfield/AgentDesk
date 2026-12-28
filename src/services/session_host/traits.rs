@@ -70,7 +70,8 @@ pub trait InteractiveSessionHost: Send + Sync {
 
     #[cfg(unix)]
     fn server_witness(&self) -> super::hosted::contract::Witnessed {
-        use super::{RestoreUnverified, ServerWitness, hosted::provenance};
+        use super::{RestoreUnverified, ServerWitness};
+        use crate::utils::process_image::provenance;
         let socket = self.socket().ok_or(RestoreUnverified::NoPeer)?;
         let stream = std::os::unix::net::UnixStream::connect(socket)
             .map_err(|_| RestoreUnverified::NoPeer)?;

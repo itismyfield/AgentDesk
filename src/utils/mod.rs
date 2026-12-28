@@ -75,6 +75,7 @@ pub mod input_validation;
 pub mod loopback_url;
 pub mod observed_task;
 pub mod parsed_bytes;
+pub mod process_image;
 pub mod redact;
 pub(crate) mod retention_days {
     use std::env::{self, VarError};

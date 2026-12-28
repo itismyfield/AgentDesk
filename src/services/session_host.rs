@@ -4,8 +4,7 @@ pub mod hosted {
     pub mod external_probe;
     pub mod observe;
     pub mod pane_probe;
-    pub mod policy;
-    pub mod provenance;
+    pub mod process_stamp;
     #[cfg(unix)]
     pub mod server_env;
 }
@@ -64,10 +63,7 @@ pub use host_action_gate::{
 pub use hosted::contract::ServerWitness;
 pub use hosted::observe::RestoreUnverified;
 pub use hosted::pane_probe::START_SLACK;
-pub use hosted::policy;
-#[cfg(unix)]
-pub use hosted::provenance::StartIdentity;
-pub(crate) use hosted::provenance::process_stamp;
+pub(crate) use hosted::process_stamp::process_stamp;
 pub use idle_cleanup::IdleWorkspaceSweep;
 pub use model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
