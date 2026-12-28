@@ -13,7 +13,7 @@ file. `Description` comes from the variable-name table in
 Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this file drifts.
 
 - AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 54
-- Platform and third-party variables: 36
+- Platform and third-party variables: 38
 
 ## AgentDesk variables
 
@@ -83,6 +83,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `ASDF_DATA_DIR` | `src/services/platform/binary_resolver.rs` |  |
 | `BUN_INSTALL` | `src/services/platform/binary_resolver.rs` |  |
 | `CARGO_MANIFEST_DIR` | `src/services/maintenance/jobs/target_sweep.rs` | Order matters: `CARGO_MANIFEST_DIR` is set by cargo during dev/test runs (resolving the actual checkout) but is UNSET in the deployed release binary, so it cle… |
+| `CLAUDE_CODE_TMPDIR` | `src/services/process/tree.rs` |  |
 | `CLAUDE_CONFIG_DIR` | `src/services/claude/tui_session_launch/project_trust.rs`, `src/services/claude_tui/hook_output_guard.rs`, `src/services/claude_tui/transcript_tail.rs` | The Claude home this host reads rollout transcripts under, honouring the `CLAUDE_CONFIG_DIR` override. |
 | `CODEX_HOME` | `src/services/codex_tui/rollout_tail/discovery.rs` | The Codex home this host reads rollouts under, honouring the `CODEX_HOME` override. |
 | `COMPUTERNAME` | `src/services/session_host/source_fence.rs` |  |
@@ -109,6 +110,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `SESSIONNAME` | `src/cli/dashboard.rs` |  |
 | `SHELL` | `src/services/platform/binary_resolver.rs` |  |
 | `SSH_AUTH_SOCK` | `src/services/session_host/hosted/server_env.rs` | The environment the server and its panes inherit: identity, a fixed PATH and locale only. |
+| `TMPDIR` | `src/services/process/tree.rs` |  |
 | `USER` | `src/utils/home_path.rs` |  |
 | `USERPROFILE` | `src/services/platform/binary_resolver.rs`, `src/utils/home_path.rs` |  |
 | `VOLTA_HOME` | `src/services/platform/binary_resolver.rs` |  |
