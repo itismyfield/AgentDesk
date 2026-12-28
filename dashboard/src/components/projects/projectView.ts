@@ -75,7 +75,7 @@ export const waitingPath = (project: string, item: ProjectItem) =>
 const PHASE_LABELS: Record<string, [DotTone, string, string]> = {
   making: ["info", "만드는 중", "Implementing"],
   designing: ["info", "설계 중", "Designing"],
-  reviewing: ["info", "심사 중", "In review"],
+  reviewing: ["info", "리뷰 중", "In review"],
   checking: ["info", "자동 검사 중", "Checking"],
   merging: ["info", "합치는 중", "Merging"],
   landing: ["info", "PR 여는 중", "Opening PR"],

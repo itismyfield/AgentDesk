@@ -25,7 +25,7 @@ use crate::services::agy_acp::session_files::{Folder, homes};
 use crate::services::hosted_launch::HostedLaunchEndpoint;
 use crate::services::platform::private_file::create_private;
 #[cfg(unix)]
-use crate::services::process::reaping::CommandReapExt;
+use crate::services::process::{reaping::CommandReapExt, tree};
 use crate::services::session_host::ServerWitness;
 use crate::services::tui_prompt_dedupe::binding_context::{CONTEXT_ENV, context_path};
 
@@ -530,6 +530,8 @@ pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) 
     {
         return relay.fail_before_spawn(io::Error::other(error)).await;
     }
+    #[cfg(unix)]
+    tree::mark_tools(&mut command, relay.header.destination);
     command
         .args(&spec.args)
         .current_dir(&spec.cwd)
@@ -549,7 +551,7 @@ pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) 
         Ok(child) => {
             let recorded = super::journal::replace_json(
                 &base.join(super::CHILD),
-                &crate::services::process::tree::OwnedGroup::of(child.id()),
+                &tree::OwnedGroup::of(child.id()),
             );
             if recorded.is_err() {
                 let retire = |state: &mut super::State| {

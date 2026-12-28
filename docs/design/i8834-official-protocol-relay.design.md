@@ -250,7 +250,6 @@ T3 Code의 파일은 기준 커밋에서 직접 읽었다. 줄 번호는 부록 
 | `current_working_dir` | 쓰지 않는다. 중계 실행 명세의 작업 폴더가 정본이다 | 있음 | 있음 |
 | `submit_input`·`send_keys`·`interrupt` | 쓰지 않는다. 입력, 끼어들기, 중지는 ACP로 간다 | 있음 | 있음 |
 | `observe_status`·`observe_resume_command`·`subscribe_osc_events` | 쓰지 않는다. 중계 세션은 화면 상태를 읽는 쪽에서 뺀다 | 상태와 구독은 있음, 재개 명령은 지원 안 함 | 있음 |
-| `capture_screen` | 쓰지 않는다. 중계 화면에는 답이 없다 | 기본값(지원 안 함) | 기본값(지원 안 함) |
 
 호출부 규칙은 두 가지다.
 

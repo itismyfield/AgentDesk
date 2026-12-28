@@ -172,7 +172,7 @@ it("moves the card, phase and start time together when a new revision arrives", 
   expect(columns()).toMatchObject({ 구현: ["b"], 리뷰: ["a"] });
   const moved = container.querySelector('[data-board-card="a"]')!;
   expect(moved.querySelector("time")?.dateTime).toBe("2026-12-20T02:30:00Z");
-  expect(moved.textContent).toContain("심사 중");
+  expect(moved.textContent).toContain("리뷰 중");
   expect(container.querySelector('[data-board-card="a"]')?.textContent).toContain("새 제목");
 
   server.items = [server.items[0], projectItemFixture({ id: "b", revision: 5, board_stage: "$done", status: "done" })];
@@ -429,7 +429,7 @@ const phase = (kind: string, stage = "implement", round = 1) => ({ kind, stage, 
 
 it.each<[string, string, Partial<ProjectItem>, object[], string, string | null, string | null, string?]>([
   ["고치는 중 (2번째)", "fixing", {}, [step("implement", "started", 2), step("review", "waiting", 0)], "리뷰", null, "단계0/2"],
-  ["심사 중", "reviewing", { board_stage: "review" }, [step("implement", "passed"), step("review", "started")], "끝남", null, "단계1/2"],
+  ["리뷰 중", "reviewing", { board_stage: "review" }, [step("implement", "passed"), step("review", "started")], "끝남", null, "단계1/2"],
   ["준비됨 · 배정 기다림", "seat", { status: "ready", board_stage: "$todo", pending: { reason: "seat", stage: null, text: "배정을 기다려요" } }, [], "시작 전", "배정을 기다려요", null],
   ["자리 기다림", "seat", { pending: { reason: "seat", stage: "review", text: "시작할 자리가 나기를 기다려요" } }, [step("implement", "passed"), step("review", "reserved", 0)],
     "리뷰", "시작할 자리가 나기를 기다려요", "단계1/2"],
@@ -482,16 +482,16 @@ it("keeps parallel review and CI on the server clock and shows elapsed times for
   const stages = [{ ...step("implement", "passed"), duration_ms: 122000 }, step("review", "reserved"), step("ci", "started")];
   await openItem({ board_stage: "review", phases, stage_entered_at: "2026-12-20T02:53:00Z" }, { stages });
   expect(columns()).toEqual({ 리뷰: ["a"] });
-  expect(shown("item-now")).toBe("심사 중 · 자동 검사 중11:53부터 · 7분");
+  expect(shown("item-now")).toBe("리뷰 중 · 자동 검사 중11:53부터 · 7분");
   await settle(60_000);
-  expect(shown("item-now")).toBe("심사 중 · 자동 검사 중11:53부터 · 8분");
+  expect(shown("item-now")).toBe("리뷰 중 · 자동 검사 중11:53부터 · 8분");
   expect(container.querySelector('[data-board-card="a"] time')?.textContent).toBe("11:53부터 · 8분");
   await act(async () => folds()[0].click());
   expect(document.querySelector('[data-testid="project-item"] li')?.textContent).toContain("통과 · 2분 2초");
   Object.assign(server.items[0], { phases: [phase("reviewing", "review")], revision: 2, stage_entered_at: "2026-12-20T03:01:00Z" });
   await change("project_item", "a", 2);
   await settle();
-  expect(shown("item-now")).toBe("심사 중12:01부터 · 1분 미만");
+  expect(shown("item-now")).toBe("리뷰 중12:01부터 · 1분 미만");
 });
 
 it("keeps the details folded and opens each with one press as headings and lists", async () => {

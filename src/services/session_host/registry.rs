@@ -14,7 +14,7 @@ use super::model::{
     HostSessionRef, HostStatusObservation, InterruptOutcome, SubmitAck, TerminateOutcome,
 };
 pub use super::traits::CoreEngineUsability;
-use super::traits::{Captured, InteractiveSessionHost};
+use super::traits::InteractiveSessionHost;
 #[cfg(unix)]
 use super::{
     HostedEndpointId, HostedExecutionReader, HostedPaneEvidence, HostedPaneReading, ServerWitness,
@@ -712,11 +712,6 @@ impl CoreExecution {
             false => self.working_dir().map(Some),
         }
     }
-
-    fn capture(&self, history_lines: u32) -> Option<Captured> {
-        let screen = self.host().capture_screen(self.session(), history_lines);
-        (self.liveness() == HostLiveness::Live).then(|| (self.host().kind().as_str(), screen))
-    }
 }
 
 pub fn execution_host(record: &HostedExecution) -> Option<Box<CoreExecution>> {
@@ -739,13 +734,6 @@ pub fn kept_dir(record: &HostedExecution) -> Option<Option<PathBuf>> {
 #[cfg(unix)]
 pub fn keeps_turn_target(record: &HostedExecution) -> bool {
     execution_host(record).is_some()
-}
-
-pub fn capture_execution(
-    record: &HostedExecution,
-    history_lines: u32,
-) -> Option<(&'static str, Result<String, HostError>)> {
-    execution_host(record)?.capture(history_lines)
 }
 
 pub async fn execution_alive(record: &HostedExecution) -> bool {
