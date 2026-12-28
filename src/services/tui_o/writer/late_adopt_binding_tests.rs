@@ -89,9 +89,6 @@ impl HostIo for Io {
     ) -> impl Future<Output = Result<FencedFacts, String>> + Send {
         self.base.intake_fence(channel, provider)
     }
-    fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
-        self.base.local_custody(channel, provider)
-    }
     fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
         self.base.intake_busy(channel)
     }

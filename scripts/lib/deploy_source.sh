@@ -380,7 +380,8 @@ _select_release_source() {
     elif [ -n "${AGENTDESK_DEPLOY_BINARY:-}" ]; then
         SOURCE_BINARY="$AGENTDESK_DEPLOY_BINARY"
     fi
-    if [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && [ -n "$(_schema_order_peers)" ]; then
+    if [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && { [ -n "$(_schema_order_peers)" ] ||
+        [ "${DEPLOY_ALL_NODES:-0}:${DEPLOY_PEER_INVOCATION:-0}" = 1:0 ]; }; then
         # shellcheck disable=SC2034
         DEPLOY_BUILT_SOURCE_SHA="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || true)"
     fi

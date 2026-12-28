@@ -126,15 +126,20 @@ Claude와 Codex에 서로 다른 임의의 낱말을 하나씩 저장하게 했�
 
 ### 12월 28일 새로 찾은 문제와 고침
 
-아래 다섯 문제 중 A~D의 고침 커밋과 E의 관측 경로 고침은 main에 포함된 것을 확인했다. E의 일반 채널 안내 고침은 이 문서와 같은 변경이다. 고친 뒤 실물 재확인 기록은 없다.
+아래 다섯 문제의 고침은 모두 main에 있다. A, B, D, E는 12월 28일 PR #12333의 CI 빌드(`8fe4004e36`)로 Linux(WSL)에서 다시 확인했다. E는 시험 봇을 쓴 시험 인스턴스, A·B·D는 봇 없는 임시 홈에서 봤다. macOS에서는 다시 확인하지 않았다.
 
 | 문제 | 고침 | 상태 |
 |---|---|---|
-| A. 봇이 없을 때 `doctor`가 켜진 서버에 닿지 않는다고 했다. | `2df13c4a72`: 형식이 맞는 비정상 상태 응답(HTTP 503)의 상태 필드를 읽어 서버 응답 여부와 실제 건강 상태를 구분한다(`src/cli/doctor/orchestrator/health_snapshot.rs`). | 고침, 재확인 기록 없음 |
-| B. 키 폴더 권한이 넓게 만들어질 수 있었다. | `2df13c4a72`: 키 폴더를 일반 폴더 생성에서 분리하고 Unix에서 생성 때와 기존 키 폴더의 권한을 0700으로 맞춘다(`src/runtime_layout/mod.rs`, `src/utils/secret_file.rs`). | 고침, 재확인 기록 없음 |
+| A. 봇이 없을 때 `doctor`가 켜진 서버에 닿지 않는다고 했다. | `2df13c4a72`: 형식이 맞는 비정상 상태 응답(HTTP 503)의 상태 필드를 읽어 서버 응답 여부와 실제 건강 상태를 구분한다(`src/cli/doctor/orchestrator/health_snapshot.rs`). | 12월 28일 Linux 재확인(`8fe4004e36`). 봇 없는 서버의 503 응답을 `unhealthy`와 까닭(`no_providers_registered`)으로 표시했고 상태 JSON을 그대로 찍지 않았다. |
+| B. 키 폴더 권한이 넓게 만들어질 수 있었다. | `2df13c4a72`: 키 폴더를 일반 폴더 생성에서 분리하고 Unix에서 생성 때와 기존 키 폴더의 권한을 0700으로 맞춘다(`src/runtime_layout/mod.rs`, `src/utils/secret_file.rs`). | 12월 28일 Linux 재확인(`8fe4004e36`). `umask 022`에서 새로 만든 키 폴더가 0700이었다. |
 | C. macOS에서 뜨는 중에 `start=true`를 다시 넣으면 서버가 재시작됐다. | `9f9cb6fda8`, `487a80629f`: 같은 런타임의 실행 중 서버를 식별하고, 기동 중인 서버에는 저장한 봇 설정이 달라진 경우에만 재시작을 요청한다(`src/services/dcserver_singleton.rs`, `src/cli/init.rs`). | 고침, 재확인 기록 없음 |
-| D. `DATABASE_URL`만 주면 31초 뒤 까닭 없이 꺼졌다. | `9f9cb6fda8`, `487a80629f`: DB 비활성 상태는 연결 재시도 없이 종료하며, `database.enabled`를 true로 설정할 파일을 안내한다(`src/cli/dcserver_pg_bootstrap.rs`). | 고침, 재확인 기록 없음 |
-| E. 첫 Claude 세션이 폴더 신뢰 창에서 멈췄는데 채널에 안내가 없었다. | `c92854c730`(PR #12161): 첫 실행 기록이 `Pending`이어도 막힌 창을 관측한다. 이 문서와 같은 변경: 일반 채널에서도 신뢰 확인에서 멈췄다는 안내와 해당 세션을 여는 방법을 표시한다(`src/services/discord/session_choice.rs`). | 고침, 배포 뒤 재확인 전 |
+| D. `DATABASE_URL`만 주면 31초 뒤 까닭 없이 꺼졌다. | `9f9cb6fda8`, `487a80629f`: DB 비활성 상태는 연결 재시도 없이 종료하며, `database.enabled`를 true로 설정할 파일을 안내한다(`src/cli/dcserver_pg_bootstrap.rs`). | 12월 28일 Linux 재확인(`8fe4004e36`). 0.1초 만에 종료 코드 1로 끝났고 `agentdesk.yaml`의 `database.enabled`를 켜라고 안내했다. |
+| E. 첫 Claude 세션이 폴더 신뢰 창에서 멈췄는데 채널에 안내가 없었다. | `c92854c730`(PR #12161): 첫 실행 기록이 `Pending`이어도 막힌 창을 관측한다. `a74e6201d8`(PR #12318): 일반 채널에서도 신뢰 확인에서 멈췄다는 안내와 해당 세션을 여는 방법을 표시한다(`src/services/discord/session_choice.rs`). | 12월 28일 Linux 시험 인스턴스 재확인(`8fe4004e36`, hc). 신뢰 창을 화면으로 확인한 3번(채널 2, 스레드 1) 모두 안내가 한 번 왔다. 서버를 재시작하면 옛 안내가 닫히고 새 안내가 하나 왔다. rex는 설치돼 있지 않아 보지 않았다. |
+
+앞서 실물 기록을 찾지 못한 두 문제는 12월 28일에 코드로만 확인했다.
+
+- **재시작 뒤 노드 이름이 바뀜:** 고쳐져 있다. 온보딩에서 엔진을 정하면 노드 이름을 `cluster.instance_id`에 저장하고(`src/config/session_hosts.rs`의 `configure_onboarding_core`) 재시작 때 그 값을 먼저 쓴다. 호스트 이름과 프로세스 번호로 만드는 이름은 이 값과 `AGENTDESK_INSTANCE_ID`가 모두 없을 때만 쓴다(`src/services/cluster/node_registry.rs`의 `resolve_instance_id`).
+- **웹 설정이 실패하면 Discord 채널만 남음:** 기존 연결과의 충돌은 채널을 만들기 전에 확인한다. 그 뒤에 실패해도 만든 채널을 자동으로 지우지는 않는다. 채널을 만들 때마다 번호를 저장하고, 같은 내용으로 다시 시도하면 그 채널을 다시 쓰기 때문이다(`src/services/onboarding/mod.rs`, `src/services/onboarding/channel.rs`의 `resolve_targets`). 채널 구성을 바꿔 다시 시도하면 새로 만들기 전에 멈추고 까닭을 알려 준다.
 
 알려진 한계: 하루 안에 DB를 비우고 다시 설치하면 앞 글에 답이 한 번 더 올 수 있다. 잃는 것이 없고 드물어 막지 않는다.
 
