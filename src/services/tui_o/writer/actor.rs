@@ -97,13 +97,19 @@ impl Drop for Wanting {
 pub struct Owing {
     pub published: watch::Sender<Option<Undelivered>>,
     pub demand: Demand,
+    pub(super) producer_absent:
+        Option<Box<dyn Fn() -> futures::future::BoxFuture<'static, bool> + Send + Sync>>,
 }
 
 impl Default for Owing {
     fn default() -> Self {
         let published = watch::channel(None).0;
         let demand = Demand::default();
-        Self { published, demand }
+        Self {
+            published,
+            demand,
+            producer_absent: None,
+        }
     }
 }
 

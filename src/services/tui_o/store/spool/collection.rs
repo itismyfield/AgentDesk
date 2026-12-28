@@ -65,13 +65,6 @@ fn tail_settled(
         }
         let refused = refused.map(|prompt| format!("{prompt}#safety_classifier"));
         refused.is_none_or(|notice| delivered(notice, UnitKind::Body, 1))
-            && input.is_none_or(|input| {
-                let key = input.uuid.map(|id| unit(id, UnitKind::InputNotice));
-                let prior = |id| notices.evidence.get(id).is_some_and(|e| e.unit_key == key);
-                key.as_ref().is_some_and(|key| {
-                    ledger.input_notice_settled(key) || notices.settled.keys().any(prior)
-                })
-            })
     } else {
         let id = (source.clone(), record.start, record.end);
         !(provider == ShadowProvider::Claude && row.refusal())
@@ -251,39 +244,58 @@ impl super::super::OStore {
 }
 
 impl ChannelStore {
-    pub(in crate::services::tui_o) fn retired_output_settled(
+    pub(in crate::services::tui_o) fn first_missed_output(
         &mut self,
-        source: &SourceId,
+        link: &super::super::rotation::SourceLink,
         provider: ShadowProvider,
-        posted_officially: impl Fn(&CapturedRecord) -> bool,
-    ) -> bool {
-        let Some(cursor) = self.cursor(source).filter(|c| c.retired) else {
-            return false;
-        };
-        if self.ledger.violation().is_some() {
-            return false;
-        }
-        let (key, through) = (source_key(source), cursor.captured_through);
-        if self.settled_tails.get(&key) == Some(&through) {
-            return true;
-        }
-        let route = (self.init.channel, provider);
-        let (mut end, mut own) = (Some(0), OwnTurn::default());
-        let read = self.for_each_frame_with_ledger(source, |frame, version, ledger| {
-            end = match frame {
-                SpoolFrame::Record(r) if end == Some(r.start) => {
-                    let settled = posted_officially(&r)
-                        || tail_settled(ledger, route, source, &r, version, Some(&mut own));
-                    settled.then_some(r.end)
-                }
-                _ => None,
+        through: u64,
+    ) -> Result<std::task::Poll<Option<chrono::DateTime<chrono::Utc>>>, StoreError> {
+        use crate::services::session_host::terminal_choice::{stream_closed, streamed};
+        use std::task::Poll;
+        let source = &link.source;
+        let channel = self.init.channel;
+        let (mut end, mut own) = (0, OwnTurn::default());
+        let mut missed = None;
+        let mut waiting = self.ledger.violation().is_some();
+        self.for_each_frame_with_ledger(source, |frame, version, ledger| {
+            if waiting || frame.start() >= through {
+                return;
+            }
+            let SpoolFrame::Record(r) = frame else {
+                waiting = true;
+                return;
             };
-        });
-        let settled = read.is_ok() && end == Some(through);
-        if settled {
-            self.settled_tails.insert(key, through);
-        }
-        settled
+            waiting = r.start != end;
+            end = r.end;
+            let (name, path) = (&source.session_id, &source.path);
+            if stream_closed(channel, name, path, (r.start, r.end))
+                || tail_settled(
+                    ledger,
+                    (channel, provider),
+                    source,
+                    &r,
+                    version,
+                    Some(&mut own),
+                )
+            {
+                return;
+            }
+            waiting |= streamed(channel, name, path, r.start);
+            if missed.is_none() {
+                let row: serde_json::Value = serde_json::from_slice(&r.line).unwrap_or_default();
+                missed = Some(
+                    row["timestamp"]
+                        .as_str()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(link.committed_at),
+                );
+            }
+        })?;
+        Ok(if waiting || end != through {
+            Poll::Pending
+        } else {
+            Poll::Ready(missed)
+        })
     }
 
     pub(in crate::services::tui_o) fn outlived_retention(at: SystemTime, now: SystemTime) -> bool {
