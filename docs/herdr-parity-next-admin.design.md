@@ -9,7 +9,7 @@
 # #8128 행 1 — 세션 관리와 진단
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/router/intake_gate/stale_turn.rs -->
 
-기준은 origin/main `cd9951d3cac6a4f0b81d02789facabbc6ed2a55d`다. 좌표와 비교는 기준 커밋의 소스에 근거한다. 첫 restart 조각 `ef2256904fd66c16aee9e13f1dd1295275c1a895`가 이 커밋의 조상이다. 실제 호스트 조합 수용은 #8120에서 확인한다. [기능 지도 원본](user-feature-map.rows.yaml)의 `reset-clear`, `effort-model`, `cancel-stop`, `threads`, `routines` 행과 연결한다.
+기준은 origin/main `cd9951d3cac6a4f0b81d02789facabbc6ed2a55d`다. 좌표와 비교는 기준 커밋의 소스에 근거한다. 첫 restart 조각 `ef2256904fd66c16aee9e13f1dd1295275c1a895`가 이 커밋의 조상이다. 실제 호스트 조합 수용은 #8120에서 확인한다.
 
 ## 사용자 진입점과 결과
 
@@ -54,7 +54,7 @@ git grep -nE 'release_zombie_foreground_turn|release_turn_lease_if_matches|turn-
 | restart와 owner | `src/services/discord/commands/text_commands.rs`의 `run_text_restart` 호출; `src/services/discord/commands/restart.rs:142,175,213,227,232,248,268,289,305,317,336,360,385`; `src/services/discord/commands/restart/herdr.rs:183,253,305,330,371,431,546,563`; `src/services/discord/router/message_handler/provider_dispatch/start_failure.rs:54` | tmux guard 및 seed, Herdr own row·nonce·dispatch·clear epoch 검증, 실제 종료·복구·seed 재개. |
 | Auto queue 진입 세 갈래 | `src/server/routes/domains/ops.rs`; `src/server/routes/auto_queue.rs:100`; `src/services/auto_queue/control_routes.rs:57,64`; `src/services/auto_queue/activate_command.rs:443,469,527`; `src/services/auto_queue/cleanup_tasks.rs:942,964`; `src/services/dispatches/discord_delivery/orchestration.rs:758`; `src/services/dispatches/discord_delivery/transport.rs`의 `reset_stale_slot_thread_if_needed` | 외부 reset, 재사용 전 clear, 완료 run cleanup 및 전달 fallback. 재활성화한 다른 run/thread 보호. |
 | Auto queue runtime | `src/services/auto_queue/runtime.rs:67,149,162,177,193,207,216,226,243,253,265,269,289,346,354,375,378,380,472,485,502,535,555,569` | 후보 행 집합·owner/run exclusion·replay held·active 검증. 기존 tmux는 SQL 뒤 runtime verdict가 후속될 수 있다. |
-| 정기 idle 정리 | 현행 경로는 [기능 지도 원본](user-feature-map.rows.yaml)의 `reset-clear` 정기 idle 정리 행을 참조한다. | 기존 native selector를 남기고 확인된 종료만 정책 예산에서 센다. |
+| 정기 idle 정리 | 현행 경로는 [사용자 동작 전수표](herdr-parity-next-feature-map.design.md#3-전수표) 31번을 참조한다. | 기존 native selector를 남기고 확인된 종료만 정책 예산에서 센다. |
 | Native 입력 passthrough | `src/services/discord/commands/tui_passthrough.rs:171,190,218,243,373`; `src/services/discord/commands/tui_passthrough/herdr_settings.rs:122,183,245,282,318` | provider·live 존재·busy·권한 확인과 native input. configured 여부와 actual pane 구별. |
 | 에이전트 진단 API | `src/server/routes/domains/agents.rs:21`; `src/server/routes/domains/runtime.rs:132`; `src/server/routes/agents.rs:180,186,195,206,244,408,415,416`; `src/services/agents/turn.rs:90,98,181,243,255,273,297,304,309,437,479` | row 선택·effective activity·tui readiness·화면·redaction·tool events. |
 | Discord 진단 보고 | `src/services/discord/commands/diagnostics/mod.rs:23,40,57,77`; `src/services/discord/commands/skill.rs:148,158,168`; `src/services/discord/commands/diagnostics/reports.rs:37,46,52,54,208,224,313,327,350,391,422,523,752`; `src/services/discord/commands/diagnostics/session_details.rs:3,11,24,35` | 이름 기반 보고는 주로 존재·cwd·transcript 상태다. 화면 캡처 자체는 API 소비자 집합에 있다. |
@@ -80,7 +80,7 @@ git grep -nE 'release_zombie_foreground_turn|release_turn_lease_if_matches|turn-
 - apply 전 row·nonce·dispatch 등 해당 권한의 식별자가 변하면 새 실행을 보호한다. 현재 `src/services/discord/commands/control/provider_reset.rs:21,38,58,70`의 기존 tmux 경로가 bool recreate 결과를 성공 여부에 반영하지 않는 문제는 별도 범위다. Herdr 적용 응답은 종결과 후처리 확인에 따른다.
 - `agents_crud.rs` 1,500줄, `health/recovery.rs` 5,178줄, `intake_turn.rs` 2,277줄 등 giant에는 호출 교체·블록 이동만 한다.
 - D는 관측, C는 기존 native 입력 소비, H는 기존 holder stop 소비이므로 별도 수명 모델은 해당 없음이다. Z와 R2는 기존 exact 정산·종료 전이와 queue wake를 재사용한다. Z의 새 관측 분기와 실제 재개는 양쪽 entry point에서 확인한다. R2c의 슬롯 commit/replay를 위한 새 상태전이는 두지 않는다.
-- 신규 운영 명령·스위치가 필요한 행은 0개다. 승인된 restart 인사말 순서 예외와 raw tmux 전용 도구는 기능 지도에서 추적한다.
+- 신규 운영 명령·스위치가 필요한 행은 0개다.
 
 ## 구현 조각의 수용 시험
 
