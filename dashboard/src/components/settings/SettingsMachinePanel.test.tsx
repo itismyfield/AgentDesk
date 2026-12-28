@@ -138,6 +138,15 @@ it("builds the join command only from a verified hub and a valid origin", async 
   expect(instructions.textContent).not.toContain(privateValue);
 });
 
+it("stops the join guide when the shared database is unavailable", async () => {
+  joinReplies = [{ status: "postgres_target_unavailable" }];
+  await click(named(container, "Add device"));
+  const guide = () => container.querySelector<HTMLElement>('[aria-label="Device join instructions"]')!;
+  await until(() => guide()?.textContent?.includes("Loopback tunnel joins are not supported yet"));
+  expect(guide().textContent).toContain("Stop here rather than exposing the database");
+  expect(guide().querySelector("input, pre")).toBeNull();
+});
+
 it("rechecks only the selected device, keeps newer evidence, and recovers after offline and timeout failures", async () => {
   await click(card(0).querySelector("button")!);
   await click(card(1).querySelector("button")!);

@@ -10,7 +10,7 @@ const CODE_CLASS = "m-0 overflow-auto rounded-[var(--r-sm)] border border-[var(-
 function unavailableReason(status: ClusterJoinInstructions["status"] | undefined, tr: SettingsTr): string {
   if (status === "cluster_disabled") return tr("허브에서 공유 PostgreSQL과 클러스터를 켠 뒤 다시 열어 주세요.", "Enable the shared PostgreSQL database and cluster on the hub, then reopen this guide.");
   if (status === "tailnet_origin_unavailable") return tr("허브에 Tailnet 주소를 정해 주세요. 다른 컴퓨터에서 보고 있다면 등록된 주소와 같아야 해요.", "Configure the hub’s tailnet address. When viewing from another node, its trusted origin must match the hub’s registration.");
-  if (status === "postgres_target_unavailable") return tr("공유 PostgreSQL이 Tailnet 주소에서 듣고 있지 않아요. DB 컴퓨터의 listen_addresses에 그 컴퓨터의 Tailnet 주소를 직접 적어 주세요.", "The shared PostgreSQL database is not listening on a tailnet address. Name the database device’s tailnet address explicitly in its listen_addresses.");
+  if (status === "postgres_target_unavailable") return tr("공유 PostgreSQL을 확인할 수 없어요. 루프백 터널 합류는 아직 지원하지 않으므로 DB를 새로 외부에 열지 말고 멈춰 주세요.", "No supported shared PostgreSQL target is confirmed. Loopback tunnel joins are not supported yet. Stop here rather than exposing the database.");
   return tr("지금 켜져 있는 허브를 확인하지 못했어요.", "No single online hub is confirmed.");
 }
 
@@ -62,7 +62,7 @@ export function MachineJoinGuide({ tr }: { tr: SettingsTr }) {
                 <p className="m-0 text-[var(--fg-dim)]">{tr("공유 DB와 Discord 로그인 정보는 새 컴퓨터에서만 준비해 주세요. 로컬 금고(예: agent-op)에서 꺼내 ", "Provision shared DB and Discord REST credentials on the new device only. Use your local vault (for example agent-op) to supply ")}<code>DATABASE_URL</code>{tr("과 ", " and ")}<code>AGENTDESK_TOKEN</code>{tr(" 환경 변수로만 넘겨요.", " through the local environment only.")}</p>
                 {command && node.success && origin.success ? (
                   <>
-                    <p className="m-0">{tr("새 컴퓨터에서 실행하면 러너가 시작돼요. 이미 있는 설정 파일은 덮어쓰지 않아요.", "Run on the new device to start the runner. It will not overwrite an existing configuration.")}</p>
+                    <p className="m-0">{tr("이 명령은 단일 봇으로 러너를 시작해요. Windows에서 제공자 셋으로 합류하거나 재부팅 뒤 자동 기동하려면 아직 준비가 더 필요해요. 이미 있는 설정 파일은 덮어쓰지 않아요.", "This command starts a single-bot runner. Windows joins using all three providers and automatic startup after reboot need further setup. It will not overwrite an existing configuration.")}</p>
                     <pre className={CODE_CLASS}>{command}</pre>
                     <p className="m-0">{tr("허브 운영자가 확인하고 적용할 설정이에요. 위 명령만으로는 허브의 신뢰 목록이 바뀌지 않아요.", "Forwarding draft for the hub operator to review and apply. Joining does not change the hub's trust list.")}</p>
                     <pre className={CODE_CLASS}>{`cluster:\n  nodes:\n    ${JSON.stringify(node.data)}:\n      trusted_forward_origin: ${origin.data}\n      allow_private_forwarding: true`}</pre>
