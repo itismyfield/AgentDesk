@@ -8,7 +8,7 @@ use crate::domain::host_observation::HostKind;
 fn config(root: &std::path::Path, socket: &str) -> crate::config::Config {
     serde_json::from_value(serde_json::json!({
         "server": {}, "data": {"dir": root.join("data")},
-        "cluster": {"enabled": true, "instance_id": "test-node"},
+        "cluster": {"instance_id": "test-node"},
         "agents": [{"id": "fixture", "name": "fixture", "channels": {
             "claude": {"id": "41", "runtime": "tui"}, "codex": {"id": "42", "runtime": "tui"}
         }}], "session_hosts": {"herdr_core": {
@@ -25,11 +25,9 @@ async fn seed(
     host: HostKind,
     channel: u64,
 ) {
-    let mut row = record(
-        &owner(&channel.to_string()),
-        &format!("nonce-{channel}"),
-        state,
-    );
+    let mut previous = owner(&channel.to_string());
+    previous.runtime_root = root.display().to_string();
+    let mut row = record(&previous, &format!("nonce-{channel}"), state);
     if let Some(launch) = row.launch.as_mut() {
         launch.host = host.as_str().into();
     }
@@ -41,7 +39,7 @@ async fn seed(
             .display()
             .to_string();
     }
-    sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3, $4)")
+    sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution, instance_id) VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3, $4, 'single-node')")
         .bind(format!("claude/discord_0123456789abcdef/test-node:fixture-{channel}"))
         .bind(&row.owner.discord_token_hash).bind(channel.to_string()).bind(serde_json::to_value(row).unwrap())
         .execute(pool).await.unwrap();
@@ -239,6 +237,7 @@ fn boot_entries_install_configured_hosts_pg() {
         }
         if matches!(scenario, "moved" | "removed-agent") {
             seed(&pool, &root, HostedState::Bound, HostKind::HerdrCore, 41).await;
+            seed(&pool, &root.join("other"), HostedState::Bound, HostKind::HerdrCore, 42).await;
         }
         if scenario == "moved" {
             let hc = &mut candidate.session_hosts.herdr_core;
@@ -310,6 +309,12 @@ fn boot_entries_install_configured_hosts_pg() {
         session_hosts::with_boot(|boot| {
             assert_eq!(boot.unwrap(), &BootSessionHosts::from_config(&candidate).unwrap());
         });
+        if matches!(scenario, "moved" | "removed-agent") {
+            let owners = sqlx::query_scalar::<_, String>(
+                "SELECT instance_id FROM sessions WHERE channel_id IN ('41','42') ORDER BY channel_id"
+            ).fetch_all(&pool).await.unwrap();
+            assert_eq!(owners, ["test-node", "single-node"]);
+        }
         if let Some(snapshot) = stale {
             assert_eq!(std::fs::read_to_string(prior.join("current.json")).unwrap(), snapshot.to_string());
             if scenario == "interrupted" {
