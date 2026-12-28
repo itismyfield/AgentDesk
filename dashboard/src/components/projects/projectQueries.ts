@@ -164,6 +164,7 @@ function patchList(client: QueryClient, id: string, project: Project | null) {
 }
 
 export async function refreshProject(client: QueryClient, id: string): Promise<void> {
+  await client.getQueryCache().find({ queryKey: projectKey(id) })?.promise?.catch(() => undefined);
   try {
     const project = await client.fetchQuery({ ...projectOptions(id), staleTime: 0 });
     if (project.status !== "archived" && !client.getQueryData<Project[]>(projectListKey)?.some((known) => known.id === id)) {
