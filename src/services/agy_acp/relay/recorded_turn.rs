@@ -410,10 +410,23 @@ impl ScreenTurn {
         else {
             return false;
         };
-        while let Some((id, wanted, confirmed)) = self.pending.front() {
-            if body.trim() == wanted.trim() {
-                self.consumed.push(*id);
-                self.pending.pop_front();
+        let body = squash(body);
+        while let Some((id, _, confirmed)) = self.pending.front() {
+            let mut rest = body.as_str();
+            let mut count = 0;
+            for (index, (_, wanted, _)) in self.pending.iter().enumerate() {
+                let Some(tail) = rest.strip_prefix(squash(wanted).as_str()) else {
+                    break;
+                };
+                if tail.is_empty() {
+                    count = index + 1;
+                    break;
+                }
+                rest = tail;
+            }
+            if count != 0 && !body.is_empty() {
+                self.consumed
+                    .extend(self.pending.drain(..count).map(|(id, ..)| id));
                 return true;
             }
             if *confirmed {
@@ -482,7 +495,12 @@ impl ScreenTurn {
                         .activity
                         .push((answer.body.len(), output::Activity::Thought(thought)));
                 }
-                say(answer, &step.content, !self.answered);
+                let more = if step.content.trim().is_empty() {
+                    unspoken(answer)
+                } else {
+                    !self.answered
+                };
+                say(answer, &step.content, more);
                 for (index, call) in step.tool_calls.iter().enumerate() {
                     let id = format!("{}:{index}", step.step_index);
                     answer.screen_call(id.clone(), call, millis);
@@ -627,7 +645,14 @@ async fn drive_screen(
         token.record_admitted_prompt(id, request.system, known.is_empty(), None);
     }
     screen
-        .follow((turn, log, prompt), &seat, request.cancel, epoch, observer)
+        .follow(
+            (turn, log, prompt),
+            &seat,
+            request.cancel,
+            authority,
+            None,
+            observer,
+        )
         .await?;
     Ok(())
 }
@@ -660,11 +685,24 @@ impl Screen {
         };
         let owner = (key, header.execution_nonce);
         let prompt = output::RecordedPrompt::begun(owner, (conversation, id.to_owned()), (1, 0));
+        let stop = match cancel {
+            Some(token)
+                if token
+                    .turn_nonce()
+                    .and_then(|nonce| uuid::Uuid::parse_str(nonce).ok())
+                    == Some(key.nonce) =>
+            {
+                token.clone()
+            }
+            Some(_) => return Err("agy screen recovery cancel turn changed".into()),
+            None => Arc::new(CancelToken::from_persisted_turn_nonce(Some(
+                key.nonce.to_string(),
+            ))),
+        };
         begin_display((Path::new(""), header, key), authority, false);
-        let stop = recovery_cancel(cancel);
         let seat = SteeringSeat::on_screen(self, header, key, authority, Some(stop.clone()));
         let input = (turn, log, prompt);
-        let run = self.follow(input, &seat, Some(&stop), authority.1, observer);
+        let run = self.follow(input, &seat, Some(&stop), authority, Some(&stop), observer);
         while_owned(updates, run).await
     }
 
@@ -673,20 +711,59 @@ impl Screen {
         (mut turn, mut log, mut prompt): (ScreenTurn, Log, output::RecordedPrompt),
         seat: &SteeringSeat,
         cancel: Option<&CancelToken>,
-        epoch: u64,
+        authority: Authority<'_>,
+        recovered_stop: Option<&Arc<CancelToken>>,
         observer: &mut impl RecordedObserver,
     ) -> Result<Option<output::RecordedPrompt>, String> {
         use output::{RecordedTerminal, StopReason};
+        let (gate, epoch) = authority;
         let owner = prompt.ownership();
         let resumed = turn.after.is_some();
         let (mut rested, mut stopping) = (None::<Instant>, None::<Instant>);
         let mut unsure = 0u32;
+        let mut unread = 0u32;
         let mut beat = Instant::now();
         loop {
+            let explicit = cancel.is_some_and(|token| screen_user_stop(token, owner.0.nonce));
+            if recovered_stop.is_some() && cancel.and_then(cancel_kind).is_some() && !explicit {
+                return Err(RECOVERY_LOST.into());
+            }
             if let Some(force) = cancel.and_then(cancel_kind)
                 && stopping.is_none_or(|since| since.elapsed() >= REST_WAIT)
             {
-                self.stop(!resumed && (force || stopping.is_some())).await?;
+                if let Some(token) = recovered_stop {
+                    observer.heartbeat().await?;
+                    let gate = gate.handle().ok_or(RECOVERY_LOST)?;
+                    let token = token.clone();
+                    let stopped = self
+                        .run(move |host| {
+                            gate.admit(|now| {
+                                if now != epoch || !screen_user_stop(&token, owner.0.nonce) {
+                                    return None;
+                                }
+                                crate::services::hosted_launch::clear_epoch::admit_recorded(
+                                    owner.0.destination.get(),
+                                    || match host.status() {
+                                        HostStatusObservation::Exited => Ok(()),
+                                        HostStatusObservation::Reported(now) if now.rests() => {
+                                            Ok(())
+                                        }
+                                        HostStatusObservation::Reported(_) => host.stop(false),
+                                        _ => Err(UNREAD.to_owned()),
+                                    },
+                                )
+                                .ok()
+                            })
+                            .flatten()
+                        })
+                        .await?
+                        .ok_or(RECOVERY_LOST)?;
+                    if let Err(why) = stopped {
+                        tracing::warn!(%why, "agy recovered screen did not stop");
+                    }
+                } else {
+                    self.stop(force || stopping.is_some()).await?;
+                }
                 stopping = Some(Instant::now());
             }
             let mut open = seat.closing().await;
@@ -713,13 +790,23 @@ impl Screen {
             }
             let gone = seen == HostStatusObservation::Exited;
             let (resting, why) = match &seen {
-                _ if !readable => (false, Some(UNREAD.to_owned())),
                 HostStatusObservation::Reported(now) => match now.state {
                     Osc7501State::Working => (false, None),
                     Osc7501State::Blocked => (false, Some(screen_question(observer, now.kind))),
                     _ => (true, None),
                 },
                 _ => (gone, (!gone).then(|| UNREAD.to_owned())),
+            };
+            let incomplete = !readable || log.partial;
+            unread = if incomplete {
+                unread.saturating_add(1)
+            } else {
+                0
+            };
+            let why = if !readable || log.partial && gone {
+                Some(UNREAD.to_owned())
+            } else {
+                why
             };
             rested = rested
                 .filter(|_| resting && !changed && !joined)
@@ -729,12 +816,26 @@ impl Screen {
             update_display(owner, epoch, |shown| shown.permission_pending = unsure > 0);
             let ended = turn.over || gone;
             let expired = rests_for(REST_WAIT);
-            let terminal = if !readable || log.partial && !gone {
-                None
-            } else if stopping.is_some() && (ended || rests_for(POLL * 2)) {
+            let terminal = if stopping.is_some()
+                && ((!incomplete && ended)
+                    || (gone || rests_for(POLL * 2))
+                        && (!incomplete
+                            || cancel.is_some_and(|token| screen_user_stop(token, owner.0.nonce))))
+            {
                 Some(RecordedTerminal::Stop(StopReason::Cancelled))
             } else if joined || cancel.and_then(cancel_kind).is_some() && stopping.is_none() {
                 None
+            } else if incomplete {
+                if stopping.is_none() && gone && unread >= UNSURE_POLLS {
+                    if resumed && !turn.started {
+                        *open = false;
+                        return Ok(None);
+                    }
+                    say(&mut prompt.output, ENDED, false);
+                    Some(RecordedTerminal::Refused)
+                } else {
+                    None
+                }
             } else if turn.answered
                 && (turn.over && turn.pending.is_empty()
                     || !turn.over
@@ -771,6 +872,7 @@ impl Screen {
             }
             if let Some(why) = why.filter(|text| {
                 (!resumed || turn.started)
+                    && !(incomplete && prompt.terminal.is_some())
                     && unsure >= UNSURE_POLLS
                     && turn.shown.as_ref() != Some(text)
             }) {
@@ -805,6 +907,19 @@ async fn read_prompt(
     .await
     .map_err(error)?
     .map_err(error)
+}
+
+fn screen_user_stop(token: &CancelToken, nonce: uuid::Uuid) -> bool {
+    cancel_kind(token).is_some()
+        && token
+            .turn_nonce()
+            .and_then(|value| uuid::Uuid::parse_str(value).ok())
+            == Some(nonce)
+        && token.cancel_source_kind() == Some(CancelSource::ExplicitStop)
+        && matches!(
+            token.cancel_source().as_deref(),
+            Some("explicit_stop" | "user_cancel_recorded_acp")
+        )
 }
 
 fn cancel_kind(token: &CancelToken) -> Option<bool> {
