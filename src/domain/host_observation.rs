@@ -1,17 +1,44 @@
-enum_labels!(
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub enum HostKind {
-        Retired => "herdr",
-        HerdrCore => "herdr_core",
-        Rex => "rex",
-    }
-    pub fn as_str(self) -> &'static str
-);
+#[macro_export]
+macro_rules! session_host_engines {
+    ($define:ident) => {
+        $define! {
+            (HerdrCore, herdr_core, hc, b"HC_", ["HC_SOCKET"]),
+            (Rex, rex, rex, b"REX_", ["REX_SERVER", "REX_RUNTIME_DIR"]),
+        }
+    };
+}
 
-const ENGINES: &[(HostKind, &[u8], &[&str])] = &[
-    (HostKind::HerdrCore, b"HC_", &["HC_SOCKET"]),
-    (HostKind::Rex, b"REX_", &["REX_SERVER", "REX_RUNTIME_DIR"]),
-];
+macro_rules! define_host_kinds {
+    ($(($kind:ident, $storage:ident, $module:ident, $prefix:literal, [$($var:literal),*])),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum HostKind {
+            Retired,
+            $($kind,)+
+        }
+
+        impl HostKind {
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    Self::Retired => "herdr",
+                    $(Self::$kind => stringify!($storage),)+
+                }
+            }
+
+            pub fn label(self) -> &'static str {
+                match self {
+                    Self::Retired => "herdr",
+                    $(Self::$kind => stringify!($module),)+
+                }
+            }
+        }
+
+        const ENGINES: &[(HostKind, &[u8], &[&str])] = &[
+            $((HostKind::$kind, $prefix, &[$($var),*]),)+
+        ];
+    };
+}
+
+session_host_engines!(define_host_kinds);
 
 pub fn hosted_kinds() -> impl Iterator<Item = HostKind> {
     ENGINES.iter().map(|&(kind, _, _)| kind)
@@ -38,13 +65,6 @@ impl HostKind {
 
     pub fn from_label(value: &str) -> Option<Self> {
         hosted_kinds().find(|kind| kind.label() == value)
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::HerdrCore => "hc",
-            host => host.as_str(),
-        }
     }
 }
 
