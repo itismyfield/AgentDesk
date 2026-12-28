@@ -5,6 +5,8 @@ use uuid::Uuid;
 use super::output::{RenderedActivity, StopReason};
 use super::output::{SessionOutput, TurnOutput};
 use super::{Action, Direction, Header, Prefix, Record, Relay};
+#[cfg(test)]
+use crate::services::agy_acp::dialect::Dialect;
 use crate::services::agy_acp::{rpc, wire};
 
 #[cfg(test)]
@@ -328,7 +330,11 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
     let session = Uuid::new_v4();
     let model = |id| json!([{"id":"model","type":"select","currentValue":id}]);
     log.append(&[
-        rpc::request(10, "session/new", wire::new_session_params("/w", None)),
+        rpc::request(
+            10,
+            "session/new",
+            wire::open_params(Dialect::Agy, "/w", None),
+        ),
         rpc::response(
             &json!(10),
             json!({"sessionId":session,"configOptions":model("initial")}),
@@ -501,7 +507,11 @@ fn footer_reads_the_advertised_effort_for_its_own_provider() {
             agent(adapter)
         };
         let turn = log.append(&[
-            rpc::request(10, "session/new", wire::new_session_params("/w", None)),
+            rpc::request(
+                10,
+                "session/new",
+                wire::open_params(Dialect::Agy, "/w", None),
+            ),
             rpc::response(
                 &json!(10),
                 json!({"sessionId":"s","configOptions":config("fixture", key, "low")}),
@@ -911,7 +921,11 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
     };
     let mut log = Recording::new();
     let open = log.append(&[
-        rpc::request(10, "session/new", wire::new_session_params("/w", None)),
+        rpc::request(
+            10,
+            "session/new",
+            wire::open_params(Dialect::Agy, "/w", None),
+        ),
         rpc::response(
             &json!(10),
             json!({"sessionId":"s","configOptions":options("one")}),
