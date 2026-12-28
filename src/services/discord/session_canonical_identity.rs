@@ -1,6 +1,9 @@
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedLookup, HostedLookupKey, load_hosted_execution_pg,
+};
 use crate::services::provider::ProviderKind;
 
 pub(super) fn channel_identity<'a>(
@@ -12,6 +15,16 @@ pub(super) fn channel_identity<'a>(
         discord_token_hash: hash,
         channel_id: channel,
     }
+}
+
+pub(super) async fn lookup_hosted(
+    pool: &sqlx::PgPool,
+    hash: &str,
+    provider: &str,
+    channel: &str,
+) -> HostedLookup {
+    let identity = channel_identity(hash, channel);
+    load_hosted_execution_pg(pool, HostedLookupKey::Canonical { provider, identity }).await
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
