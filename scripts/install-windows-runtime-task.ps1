@@ -71,6 +71,7 @@ if ($DatabaseSshAlias) {
     Install-OwnedTask $tunnelName $action 'AgentDesk PostgreSQL tunnel; uses the current user SSH config and pinned known host.'
     if ($Start -and $PSCmdlet.ShouldProcess($tunnelName, 'Start database tunnel')) { Start-ScheduledTask -TaskName $tunnelName }
 }
+$trigger = @($trigger, (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)))
 $action = New-ScheduledTaskAction -Execute $binary -Argument 'dcserver' -WorkingDirectory $runtimeRoot
 Install-OwnedTask $TaskName $action 'AgentDesk runtime under the signed-in user. Requires an interactive logon; credentials remain in the user profile.'
 if ($Start -and $PSCmdlet.ShouldProcess($TaskName, 'Start AgentDesk runtime')) { Start-ScheduledTask -TaskName $TaskName }

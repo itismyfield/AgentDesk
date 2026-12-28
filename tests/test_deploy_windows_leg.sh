@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "$0")/../scripts" && pwd)"
+. "$SCRIPT_DIR/lib/deploy_windows.sh"
+ADK_REL="$(mktemp -d)"
+trap 'rm -rf "$ADK_REL"' EXIT
+mkdir "$ADK_REL"/{runtime,logs,config}
+cd "$ADK_REL"
+DEPLOY_ALL_NODES=1 DEPLOY_PEER_INVOCATION=0 DEPLOY_SSH_CONNECT_TIMEOUT=1
+DEPLOY_BUILT_SOURCE_SHA="$(printf '%040d' 1)"
+advance=0
+_migration_floor_may_advance() { [ "$advance" = 1 ]; }
+ssh() {
+    cat >sent.ps1
+    echo "${*: -1}" >>calls
+    case "$mode" in
+        offline) echo unreachable; return 255 ;;
+        fail) if [[ ${*: -1} == *-Activate* ]]; then echo activation-failed; return 1; fi ;;
+        late) if [[ ${*: -1} == *-Activate* ]]; then while [ ! -f resume ]; do sleep .1; done; fi ;;
+        slow) while [ ! -e release ]; do sleep .1; done ;;
+    esac
+}
+run() {
+    local mode="$1" WINDOWS_LEG_PID="" WINDOWS_LOG=""
+    : > calls
+    _start_windows_leg
+    if [ "$mode" = newer ]; then
+        sleep 1
+        [ "$(wc -l <calls)" -eq 1 ]
+        kill -0 "$WINDOWS_LEG_PID"
+    fi
+    _start_windows_leg -Activate
+    _finish_windows_leg >out
+    cat out
+}
+quiet() { run "$1"; [ ! -s calls ] && [ ! -s out ]; }
+quiet absent
+echo 'win # alias' >config/deploy-windows-node.txt
+DEPLOY_PEER_INVOCATION=1 quiet peer
+DEPLOY_ALL_NODES=0 quiet local
+DEPLOY_BUILT_SOURCE_SHA= quiet unsigned
+run offline
+grep -q '^⚠ \[windows\].*unreachable' out
+[ "$(wc -l <calls)" -eq 1 ]
+run fail
+grep -q "update failed: activation-failed" out
+[ "$(wc -l <calls)" -eq 2 ]
+AGENTDESK_DEPLOY_WINDOWS_WAIT_SECS=1 run late
+[ "$(wc -l <calls)" -eq 2 ] || { echo "FAIL: retry skipped after failed activation"; exit 1; }
+grep -q "still updating" out
+touch resume; wait
+run recent; grep -q "skipped (recent successful update)" out
+[ ! -s calls ]
+advance=1 AGENTDESK_DEPLOY_WINDOWS_WAIT_SECS=1 run slow
+grep -q 'still updating' out
+[ "$(wc -l <calls)" -eq 1 ]
+old="$(cat runtime/windows-generation)"
+DEPLOY_BUILT_SOURCE_SHA="$(printf '%040d' 2)"
+run newer
+new="$(cat runtime/windows-generation)"
+(( new > old ))
+[ "$(grep -c -- "-Generation $new" calls)" -eq 2 ]
+cmp sent.ps1 "$SCRIPT_DIR/update-windows-runtime.ps1"
+grep -Fq 'while (!$cargo.WaitForExit(500)) { Assert-Current }' sent.ps1
+grep -Fq 'taskkill.exe /F /T /PID $cargo.Id' sent.ps1
+grep -q '^✓ \[windows\]' out
+[ "$(wc -l <calls)" -eq 2 ]
+grep -q -- "-Commit '$DEPLOY_BUILT_SOURCE_SHA'" calls
+[[ "$(head -1 calls)" != *Activate* ]]
+tail -1 calls | grep -q Activate
+touch release
+wait
+[ "$(wc -l <calls)" -eq 2 ]
+[ ! -e "runtime/windows-generation.$old.updated" ]
+run recent; grep -q "skipped (recent successful update)" out
+[ ! -s calls ]
+advance=1 run schema
+grep -q '^✓ \[windows\]' out
+[ "$(wc -l <calls)" -eq 2 ]
+echo 1 >"runtime/windows-generation.$(cat runtime/windows-generation).updated"
+run expired
+grep -q '^✓ \[windows\]' out
+[ "$(wc -l <calls)" -eq 2 ]
+order="$(grep -E '^(_stage_release_assets|DEPLOY_OK=1|_start_windows_leg.*|_finish_windows_leg)$' "$SCRIPT_DIR/deploy-release.sh" | paste -sd ' ' -)"
+[ "$order" = "_stage_release_assets _start_windows_leg DEPLOY_OK=1 _start_windows_leg -Activate _finish_windows_leg" ]
+echo "test_deploy_windows_leg: all assertions passed"

@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+
+_windows_ssh() {
+    ssh -o BatchMode=yes -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" \
+        -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "$node" \
+        "powershell.exe -NoProfile -NonInteractive -Command \"& ([scriptblock]::Create([Console]::In.ReadToEnd())) -Commit '$DEPLOY_BUILT_SOURCE_SHA' -Generation $generation $1\"" \
+        <"$SCRIPT_DIR/update-windows-runtime.ps1"
+}
+
+_windows_worker() {
+    _windows_ssh "" || return 1
+    [ "$(cat "$latest")" = "$generation" ] || { echo superseded; return 1; }
+    while [ "$(cat "$latest.activate" 2>/dev/null || :)" != "$generation" ]; do
+        kill -0 "$$" && [ "$(cat "$latest")" = "$generation" ] || return 1
+        sleep 1
+    done
+    [ "$(cat "$latest")" = "$generation" ] || { echo superseded; return 1; }
+    _windows_ssh -Activate || return 1
+    date +%s >"$latest.$generation.updated"
+}
+
+_start_windows_leg() {
+    if [ "${1:-}" = -Activate ]; then
+        if [[ ${WINDOWS_LEG_PID:-} =~ ^[0-9]+$ ]] && ! echo "$WINDOWS_GENERATION" >"$ADK_REL/runtime/windows-generation.activate"; then
+            WINDOWS_LEG_PID=""
+            echo "⚠ [windows] cannot signal activation"
+        fi
+        return 0
+    fi
+    WINDOWS_LEG_PID=""
+    local config="$ADK_REL/config/deploy-windows-node.txt" node generation last=0 now
+    [ "$DEPLOY_ALL_NODES:$DEPLOY_PEER_INVOCATION" = 1:0 ] && [ -f "$config" ] || return 0
+    [[ "$DEPLOY_BUILT_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || return 0
+    node="$(sed -n '1{s/#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;p;}' "$config")" || return 0
+    [[ "$node" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || return 0
+    local latest="$ADK_REL/runtime/windows-generation" previous=0 stamp
+    if [ -f "$latest" ]; then read -r previous <"$latest" || previous=0; fi
+    [[ "$previous" =~ ^[1-9][0-9]*$ ]] || previous=0
+    stamp="$latest.$previous.updated"
+    now="$(date +%s)" || return 0
+    if [ -f "$stamp" ] && read -r last <"$stamp" && [[ "$last" =~ ^[0-9]+$ ]] &&
+        (( now - last < 3 * 3600 )) && ! _migration_floor_may_advance; then
+        WINDOWS_LEG_PID=skipped
+        return 0
+    fi
+    generation="$now"
+    (( previous < now )) || generation=$((previous + 1))
+    WINDOWS_GENERATION="$generation"
+    WINDOWS_LOG="$ADK_REL/logs/deploy-windows.$generation.log"
+    if ! echo "$generation" >"$latest" || ! rm -f "$stamp"; then
+        echo "⚠ [windows] cannot record build request"
+        return 0
+    fi
+    _windows_worker >"$WINDOWS_LOG" 2>&1 &
+    WINDOWS_LEG_PID=$!
+}
+
+_finish_windows_leg() {
+    local wait_secs="${AGENTDESK_DEPLOY_WINDOWS_WAIT_SECS:-30}"
+    case "${WINDOWS_LEG_PID:-}" in
+        "") return 0 ;;
+        skipped) echo "▸ [windows] skipped (recent successful update)"; return 0 ;;
+    esac
+    [[ "$wait_secs" =~ ^([0-9]|[12][0-9]|30)$ ]] || wait_secs=30
+    local deadline=$((SECONDS + wait_secs))
+    while kill -0 "$WINDOWS_LEG_PID" 2>/dev/null; do
+        if (( SECONDS >= deadline )); then
+            echo "⚠ [windows] still updating; see $WINDOWS_LOG"
+            return 0
+        fi
+        sleep 1
+    done
+    if wait "$WINDOWS_LEG_PID"; then
+        echo "✓ [windows] running $DEPLOY_BUILT_SOURCE_SHA"
+    else
+        echo "⚠ [windows] update failed: $(tail -1 "$WINDOWS_LOG")"
+    fi
+}
