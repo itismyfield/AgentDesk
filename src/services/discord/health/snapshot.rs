@@ -94,6 +94,60 @@ pub struct DiscordHealthSnapshot {
     persisted_queues: PersistedQueues,
 }
 
+impl DiscordHealthSnapshot {
+    pub(crate) fn ops_sample(
+        self,
+        config: &crate::config::Config,
+        recipient: u64,
+    ) -> adk_runtime::services::observability::ops_alerts::Sample {
+        use crate::services::channel_roles::config_projection::{
+            channel_name, find_channel_binding, known_thread_parent,
+        };
+        let mut sample = adk_runtime::services::observability::ops_alerts::Sample {
+            reasons: self.degraded_reasons,
+            complete: !self.providers.is_empty() && self.mailbox_observation_failures.is_empty(),
+            ..Default::default()
+        };
+        for mailbox in self.mailboxes {
+            let id = mailbox.channel_id;
+            if id == 0 || id == recipient {
+                continue;
+            }
+            let channel = ChannelId::new(id);
+            let name = channel_name(id);
+            let binding = find_channel_binding(config, channel, name.as_deref()).or_else(|| {
+                let parent = known_thread_parent(channel)?;
+                find_channel_binding(
+                    config,
+                    ChannelId::new(parent),
+                    channel_name(parent).as_deref(),
+                )
+            });
+            if binding.is_some_and(|(agent, _, _)| {
+                agent.id.ends_with("-e2e") || agent.name.ends_with("-e2e")
+            }) {
+                continue;
+            }
+            let stalled = mailbox.agent_turn_status == "idle" && mailbox.queue_depth > 0
+                || matches!(
+                    mailbox.relay_stall_state.as_str(),
+                    "tmux_alive_relay_dead"
+                        | "stale_thread_proof"
+                        | "orphan_pending_token"
+                        | "unpaired_active_token"
+                        | "queue_blocked"
+                );
+            if stalled {
+                let label = name.unwrap_or_else(|| format!("<#{id}>"));
+                sample
+                    .blocked
+                    .insert((mailbox.provider, id.to_string()), label);
+            }
+        }
+        sample
+    }
+}
+
 fn trace_relay_health_classification(
     relay_health: &RelayHealthSnapshot,
     relay_stall_state: RelayStallState,

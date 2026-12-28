@@ -101,6 +101,25 @@ async fn deliver_with_bot(
         Ok(options) => options,
         Err(error) => return Err(("400 Bad Request", error.to_string())),
     };
+    if row.source == "system" && row.reason_code.as_deref() == Some("workspace_ops_alert") {
+        if crate::config_live_reload::ops_alerts_since().is_none() {
+            return Err(("403 Forbidden", "ops alerts disabled".into()));
+        }
+        let (_, id) = super::maintenance::ops_recipient(pg_pool)
+            .await
+            .map_err(|_| {
+                (
+                    "503 Service Unavailable",
+                    "ops alert recipient unavailable".into(),
+                )
+            })?;
+        if bot != crate::domain::bot_role::UtilityBotRole::Notify.alias()
+            || row.target != format!("channel:{id}")
+        {
+            return Err(("403 Forbidden", "ops alert recipient changed".into()));
+        }
+        options.allow_unbound_internal_channel = false;
+    }
     if row.source == "headless_turn" {
         let stored = sqlx::query_scalar::<_, Option<serde_json::Value>>(
             "SELECT output_origin FROM message_outbox WHERE id=$1 AND target=$2 AND content=$3",
@@ -121,7 +140,7 @@ async fn deliver_with_bot(
     }
     let (correlation_id, semantic_event_id) = row.delivery_ids();
     let content = delivery_content(&row.content, &row.source, row.reason_code.as_deref());
-    attempt_manual_delivery(
+    adk_runtime::services::observability::ops_alerts::untracked(attempt_manual_delivery(
         registry,
         Some(pg_pool),
         (&row.target, &content, &row.source, bot),
@@ -133,7 +152,7 @@ async fn deliver_with_bot(
             }),
         ),
         options,
-    )
+    ))
     .await
 }
 

@@ -10,7 +10,10 @@ use sqlx::PgPool;
 mod nightly_replay;
 
 use super::worker_registry::WorkerExecutionScope::{self, LeaderOnly, WorkerLocal};
+use crate::services::cluster::node_registry::ClusterRuntime;
+use crate::services::discord::health::{HealthRegistry, build_health_snapshot};
 use crate::services::maintenance::jobs;
+use adk_runtime::services::observability::ops_alerts;
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -49,7 +52,61 @@ where
     }
 }
 
-fn job_table(retention: crate::config::PromptManifestRetentionConfig) -> Vec<MaintenanceJob> {
+pub(super) async fn ops_recipient(
+    pool: &PgPool,
+) -> anyhow::Result<(Arc<crate::config::Config>, u64)> {
+    let config =
+        crate::config::snapshot().ok_or_else(|| anyhow::anyhow!("missing live settings"))?;
+    let workspace = config
+        .workspaces
+        .values()
+        .find(|space| space.ops_alerts)
+        .ok_or_else(|| anyhow::anyhow!("ops alerts disabled"))?;
+    let (_, id) =
+        crate::services::project_engine::agent::parent_of(pool, &workspace.decision_agent, None)
+            .await
+            .map_err(|_| anyhow::anyhow!("ops alert recipient unavailable"))?;
+    Ok((config, id))
+}
+
+pub(crate) async fn check_ops_alerts(
+    pool: &PgPool,
+    registry: Option<&HealthRegistry>,
+    cluster: &ClusterRuntime,
+    clock: impl FnOnce() -> DateTime<Utc>,
+) -> anyhow::Result<()> {
+    let Some(activation) = crate::config_live_reload::ops_alerts_since() else {
+        return Ok(());
+    };
+    ops_alerts::untracked(async {
+        let (config, recipient) = ops_recipient(pool).await?;
+        let sample = match registry {
+            Some(registry) => Some(
+                build_health_snapshot(registry)
+                    .await
+                    .ops_sample(&config, recipient),
+            ),
+            None => None,
+        };
+        ops_alerts::check(
+            pool,
+            cluster.instance_id(),
+            || cluster.leader_epoch(),
+            (config, recipient),
+            activation,
+            sample,
+            clock(),
+        )
+        .await
+    })
+    .await
+}
+
+fn job_table(
+    retention: crate::config::PromptManifestRetentionConfig,
+    registry: Option<Arc<HealthRegistry>>,
+    cluster: ClusterRuntime,
+) -> Vec<MaintenanceJob> {
     vec![
         job(
             "maintenance.noop_heartbeat",
@@ -171,6 +228,20 @@ fn job_table(retention: crate::config::PromptManifestRetentionConfig) -> Vec<Mai
             WorkerLocal,
             crate::services::project_engine::retention::sweep,
         ),
+        MaintenanceJob {
+            persist_runs: false,
+            ..job(
+                "workspace_ops_alerts",
+                MINUTE,
+                0,
+                WorkerLocal,
+                move |pool| {
+                    let registry = registry.clone();
+                    let cluster = cluster.clone();
+                    async move { check_ops_alerts(&pool, registry.as_deref(), &cluster, Utc::now).await }
+                },
+            )
+        },
         job(
             "campaign.land_node_prune",
             HOUR,
@@ -277,8 +348,10 @@ pub(crate) async fn scheduler_loop(
     pg_pool: Arc<PgPool>,
     prompt_manifest_retention: crate::config::PromptManifestRetentionConfig,
     scope: WorkerExecutionScope,
+    registry: Option<Arc<HealthRegistry>>,
+    cluster: ClusterRuntime,
 ) {
-    let table = job_table(prompt_manifest_retention);
+    let table = job_table(prompt_manifest_retention, registry, cluster);
     tracing::info!(
         scope = scope.as_doc_str(),
         job_count = jobs_in(&table, scope).count(),
@@ -630,8 +703,12 @@ mod registry_membership_tests {
     }
 
     #[test]
-    fn only_node_local_file_sweeps_run_outside_the_leader() {
-        let table = job_table(Default::default());
+    fn only_node_local_jobs_run_outside_the_leader() {
+        let table = job_table(
+            Default::default(),
+            None,
+            ClusterRuntime::test_node("local", false),
+        );
         assert_eq!(
             jobs_in(&table, WorkerLocal)
                 .map(|(_, job)| job.name)
@@ -644,6 +721,7 @@ mod registry_membership_tests {
                 "tui_o_nightly_replay",
                 "rate_limit.codex_footer_quota",
                 "storage.project_files",
+                "workspace_ops_alerts",
             ]
         );
     }
