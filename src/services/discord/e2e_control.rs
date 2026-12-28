@@ -225,7 +225,8 @@ mod tests {
             expires_at_unix: chrono::Utc::now().timestamp() - 1,
         })
         .expect("serialize expired injection");
-        super::runtime_store::atomic_write(&path, &payload).expect("persist expired injection");
+        super::super::runtime_store::atomic_write(&path, &payload)
+            .expect("persist expired injection");
     }
 
     fn isolate_runtime_root() -> (tempfile::TempDir, crate::config::TestEnvVarGuard) {

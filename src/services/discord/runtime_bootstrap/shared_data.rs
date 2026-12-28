@@ -121,10 +121,10 @@ pub(super) fn run_bot_build_shared_data(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn shared_data_without_policy_for_tests(
+    pub(in crate::services::discord::runtime_bootstrap) fn shared_data_without_policy_for_tests(
         registry: &Arc<health::HealthRegistry>,
         pg_pool: Option<sqlx::PgPool>,
         settings: DiscordBotSettings,

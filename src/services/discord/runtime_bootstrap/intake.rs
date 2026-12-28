@@ -131,6 +131,7 @@ mod tests {
 
     #[tokio::test]
     async fn windows_handback_gateway_keeps_overlapping_inputs_after_reconcile() {
+        use super::super::shared_data::tests::shared_data_without_policy_for_tests;
         use crate::services::cluster::intake_turn::{IntakeRequest, TurnKind};
         use crate::services::discord::queue_io::input_owner::ingress::{
             Intake, IntakeSource, intake,
@@ -139,7 +140,7 @@ mod tests {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let registry = health::runtime_registry::runtime_registry()
             .unwrap_or_else(|| Arc::new(health::HealthRegistry::new()));
-        let mut shared = super::super::shared_data::shared_data_without_policy_for_tests(
+        let mut shared = shared_data_without_policy_for_tests(
             &registry,
             None,
             Default::default(),

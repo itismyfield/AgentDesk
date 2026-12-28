@@ -109,10 +109,10 @@ pub use snapshot::{
 };
 
 mod registry {
+    use super::Instant;
     use crate::services::discord::{SharedData, outbound::bot_http::BotHandles};
     use serde::Serialize;
     use std::sync::{Arc, atomic::AtomicU64};
-    use std::time::Instant;
     #[derive(Clone)]
     pub(in crate::services::discord) struct ProviderEntry {
         pub(in crate::services::discord) name: String,

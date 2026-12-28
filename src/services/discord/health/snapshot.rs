@@ -175,16 +175,12 @@ fn authoritative_tmux_session(
 }
 
 impl HealthRegistry {
-    pub(crate) async fn resolve_ops_channels(
-        &self,
-        channels: std::collections::BTreeSet<ChannelId>,
-    ) {
+    pub async fn resolve_ops_channels(&self, channels: std::collections::BTreeSet<ChannelId>) {
         let runtimes = self.provider_runtimes().await;
         for channel in channels {
             for shared in &runtimes {
                 if shared.http.cached_serenity_ctx.get().is_some()
-                    && let Ok(Some(info)) =
-                        (shared.runtime_ports.channel)(&shared.http, channel).await
+                    && let Ok(Some(info)) = shared.channel(channel).await
                     && info.id == channel
                 {
                     crate::services::channel_roles::config_projection::remember_channel_identity(
