@@ -7,12 +7,14 @@ features:
     path는 증명하지 않는다. 호스트 변경으로 보관된 입력은 이전 세션의 종료를 확인한 뒤 사용자가 다시 보내면 새 호스트에 한 번 전달된다.
     시작 도중 끊겨 위치가 기록된 실행도 종료를 확인한다. ACP는 전달 정산과 도구 종료까지 확인한다.
     agy 화면 모드가 켜졌거나 켤 수 있으면 /terminal에서 hc와 rex 중 하나를 고른다. 시험 채널의 agy 화면 모드는 도구 카드와 생각을 공식 게시기로 보낸다. 첫 글이 권한 확인에 막히면 창을 여는 방법을 한 번 안내한다. 터미널에서 직접 답하면 이어 보내고, 기다리는 동안에도 화면 모드를 끌 수 있다. 답변 중 재시작하면 대화 기록과 게시 영수증을 대조해 남은 답을 이어 보낸다.
+    같은 출력 정지가 재시작 뒤 이어지면 안내를 반복하지 않는다. 복구해 답을 보낸 뒤 같은 사유로 다시 멈추면 새로 알린다.
   verification: '독립 instance receipt 지정 E2E: message-delivery; 선언 검사: python3 scripts/generate_user_feature_map.py
     --validate --base-ref origin/main'
   owner: src/services/discord
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
   needs_live: true
   test_names:
+  - src/services/tui_o/alarm.rs::recovered_writer_announces_recurring_halts_across_restarts_pg
   - scripts/e2e/tui_relay/test_assertions.py::ProviderAuthorScenarios.test_every_turn_wait_and_e36_request_is_provider_scoped
   - src/services/discord/router/message_handler/provider_dispatch_hosted_reconnect_tests.rs::resend_after_host_change_removed_engine_pg
   - src/services/discord/router/message_handler/provider_dispatch_hosted_reconnect_tests.rs::resend_after_move_pending_codex_pg
@@ -190,12 +192,14 @@ features:
 - feature_id: reset-clear
   title: reset·clear
   visible_contract: clear acknowledgement와 새 세션 identity, 이후 첫 응답을 함께 확인한다. wait step과 marker만으로 ack 전체를 세지 않는다.
+    이전 대화에서 빠진 답은 전환 확인 후 시각을 한 번 알리고 새 대화에 다시 올리지 않는다.
   verification: '독립 instance receipt 지정 E2E: reset-clear; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
     --base-ref origin/main'
   owner: src/services/discord/commands
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
   needs_live: true
   test_names:
+  - src/services/tui_o/writer/rotation_tests.rs::i8834_a_proven_switch_reports_a_missing_reply_once
   - src/services/discord/commands/control/clear_end_tests.rs::a_held_hosted_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg
   - src/services/discord/commands/control/retired_clear_tests.rs::live_clear_forgets_the_retired_selector_pg
   applicable:
@@ -229,6 +233,7 @@ features:
   visible_contract: preferred node ready·v1 slots 없음에서 새 thread 첫 입력이 시작된다. 실제 host·source binding·tui_o 출력·후속/취소를
     확인하고 source not bound를 실패로 본다. 부모의 소켓이나 endpoint 이름이 바뀌면 기존 실행의 종료를 확인한 뒤 새 주소에서 스레드를 시작한다.
     세션과 연결이 끊긴 스레드의 글은 채널이나 새로 연결한 스레드에 쓰도록 한 번 안내하고 대기에서 뺀다. 재시작해도 같은 글을 다시 안내하지 않는다.
+    실행이 끝난 스레드는 이전 답의 누락을 한 번 알린 뒤 재시작해도 같은 안내를 반복하지 않고 정리할 수 있다.
   verification: '독립 instance receipt 지정 E2E: threads; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
     --base-ref origin/main'
   owner: src/services/cluster/intake_router_hook/placement.rs
@@ -236,6 +241,7 @@ features:
   needs_live: true
   test_names:
   - src/services/discord/catch_up/frontier_sweep_tests/scanner_progress_tests.rs::permanently_refused_input_is_told_once_and_not_recovered_pg
+  - src/services/tui_o/writer/boundary_pending_health_tests.rs::ended_pending_thread_restarts_three_times_and_retires_after_one_notice
   - tests/e2e/smoke_test.rs::fake_discord_default_node_new_thread_pg
   - tests/e2e/smoke_test.rs::fake_discord_hc_parent_new_thread_claude_pg
   - src/services/discord/router/message_handler/provider_dispatch_hosted_reconnect_tests.rs::resend_after_host_change_thread_socket_pg

@@ -31,14 +31,6 @@ impl From<String> for SourceFailure {
 }
 
 #[cfg(unix)]
-pub(crate) fn verify_source_detail(
-    context: &BindingContext,
-    source: &crate::services::tui_prompt_dedupe::binding_events::SourceId,
-) -> Result<std::path::PathBuf, SourceFailure> {
-    verify_source_for(context, source, Some("shadow"))
-}
-
-#[cfg(unix)]
 pub(crate) fn verify_source_for(
     context: &BindingContext,
     source: &crate::services::tui_prompt_dedupe::binding_events::SourceId,

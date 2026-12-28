@@ -711,7 +711,7 @@ fn log_binding(runtime: &Path, event: &BindingEvent) {
 
 async fn check_boundary_after_clear(first_channel: u64, unread: Unread) {
     use crate::services::session_host::terminal_choice::{Range, install_ranges};
-    use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};
+    use crate::services::tui_o::alarm::tests::{router, sent};
     use crate::services::tui_o::turn_mode::TestConfirmation;
     use crate::services::tui_o::writer::actor::run_channel;
     use crate::services::tui_prompt_dedupe::binding_events::set_test_root;
@@ -730,13 +730,13 @@ async fn check_boundary_after_clear(first_channel: u64, unread: Unread) {
             bindings.commit(event);
         };
         let start = || {
-            let health = Arc::new(AlarmHealth::default());
+            let (router, recorder, health) = router(Some(900));
             let writer = ChannelWriter::new(
                 harness.channel(),
                 harness.gate.clone(),
                 harness.port.clone(),
                 harness.lease.clone(),
-                AlarmRouter::new(None, None, health.clone()),
+                router,
             );
             let (stop, stopped) = watch::channel(false);
             let task = tokio::spawn(run_channel(
@@ -751,7 +751,7 @@ async fn check_boundary_after_clear(first_channel: u64, unread: Unread) {
                     .current_at(std::time::Instant::now())
                     .contains(&format!("tui_o:boundary_pending:{channel}"))
             };
-            (stop, task, pending)
+            (stop, task, pending, recorder)
         };
         let replies = || {
             let mut posts = harness.port.posts();
@@ -761,7 +761,7 @@ async fn check_boundary_after_clear(first_channel: u64, unread: Unread) {
             posts
         };
         bind(1, None, &first, BindingCause::Startup);
-        let (stop, task, pending) = start();
+        let (stop, task, pending, recorder) = start();
         polls(3).await;
         let previous = finished_turn(provider);
         append(&path, &previous);
@@ -800,7 +800,7 @@ async fn check_boundary_after_clear(first_channel: u64, unread: Unread) {
         let (new_path, new) = transcript(&path, "fresh.jsonl", "fresh", &fresh);
         bind(3, Some(&old), &new, BindingCause::Clear);
         polls(14).await;
-        let held = unread != Unread::Nothing;
+        let held = unread == Unread::PostedOfficially;
         assert_eq!(pending(), held, "{provider:?} after clear");
 
         if unread == Unread::PostedOfficially {
@@ -812,16 +812,24 @@ async fn check_boundary_after_clear(first_channel: u64, unread: Unread) {
         );
         polls(3).await;
         let missing = unread == Unread::Missing;
-        assert_eq!(pending(), missing, "{provider:?} during the next turn");
+        assert!(!pending(), "{provider:?} during the next turn");
+        assert_eq!(
+            sent(&recorder)
+                .iter()
+                .filter(|(to, _)| *to == channel)
+                .count(),
+            usize::from(missing)
+        );
         halt(stop, task).await;
         assert!(retired(&harness, &old));
         let posted = ["already posted", "new reply", "next reply"];
         assert_eq!(replies(), posted, "{provider:?}");
 
-        let (stop, task, pending) = start();
+        let (stop, task, pending, recorder) = start();
         polls(3).await;
         halt(stop, task).await;
-        assert_eq!(pending(), missing, "{provider:?} after restart");
+        assert!(!pending(), "{provider:?} after restart");
+        assert!(sent(&recorder).iter().all(|(to, _)| *to != channel));
         assert_eq!(replies(), posted, "{provider:?}");
         install_ranges(channel, Vec::new());
         set_test_root(None);
@@ -834,7 +842,7 @@ async fn i8834_boundary_alarm_clears_after_a_proven_switch_with_all_replies_post
 }
 
 #[tokio::test(start_paused = true)]
-async fn i8834_boundary_alarm_survives_a_proven_switch_with_a_missing_reply() {
+async fn i8834_a_proven_switch_reports_a_missing_reply_once() {
     check_boundary_after_clear(88340023, Unread::Missing).await;
 }
 

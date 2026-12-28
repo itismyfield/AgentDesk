@@ -275,7 +275,7 @@ impl ClaudeMissing {
         if !self.no_successor(host)? {
             return Some(false);
         }
-        let sample = read_missing_producer(host.io, host.channel, host.provider).await?;
+        let sample = read_missing_producer(host.io.as_ref(), host.channel, host.provider).await?;
         Some(sample.presence == ProducerPresence::Absent)
     }
 
@@ -449,7 +449,7 @@ impl Observation {
     pub(super) async fn read<I: HostIo>(host: &Hosted<'_, I>) -> Self {
         Self {
             binding: binding(host),
-            producer: read_missing_producer(host.io, host.channel, host.provider).await,
+            producer: read_missing_producer(host.io.as_ref(), host.channel, host.provider).await,
             ..Self::default()
         }
     }
@@ -541,7 +541,8 @@ impl Observation {
                     unchanged(host, &mut bindings).await;
                     continue;
                 }
-                let producer = read_missing_producer(host.io, host.channel, host.provider).await;
+                let producer =
+                    read_missing_producer(host.io.as_ref(), host.channel, host.provider).await;
                 retry = producer.is_none();
                 Self {
                     binding: current,
