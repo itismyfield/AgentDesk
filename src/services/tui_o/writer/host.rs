@@ -527,6 +527,7 @@ pub type OwnedChannels = Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidate>
 pub struct ManagedWriterHandle {
     channel: u64,
     generation: u64,
+    intake_busy: Box<dyn Fn() -> futures::future::BoxFuture<'static, bool> + Send + Sync>,
     settled: Arc<AtomicBool>,
     stop: StopOnDrop,
     host: JoinHandle<()>,

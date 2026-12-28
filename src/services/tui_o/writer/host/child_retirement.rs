@@ -57,6 +57,15 @@ impl ChildStore for ChildStores {
             .collect()
     }
 
+    fn busy(&self, pinned: &RetirementRequest) -> BoxFuture<'static, bool> {
+        let thread = pinned.ticket.channel();
+        let moving = crate::services::session_host::thread_host::switching(thread).is_some();
+        match locked(&KEPT).get(&thread) {
+            Some(handle) if !moving => (handle.intake_busy)(),
+            _ => Box::pin(async { true }),
+        }
+    }
+
     fn retire<'a>(
         &'a self,
         pinned: RetirementRequest,
