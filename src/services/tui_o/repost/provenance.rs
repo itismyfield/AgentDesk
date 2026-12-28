@@ -168,6 +168,13 @@ pub struct ProvenanceLog {
 
 impl ProvenanceLog {
     pub fn open(path: &Path) -> io::Result<Self> {
+        Self::open_filtering_posted(path, |_| false)
+    }
+
+    pub(super) fn open_filtering_posted(
+        path: &Path,
+        posted: impl Fn(u64) -> bool,
+    ) -> io::Result<Self> {
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -175,7 +182,7 @@ impl ProvenanceLog {
             .truncate(false)
             .open(path)?;
         fsync_parent_dir(path)?;
-        let state = replay(&mut file)?;
+        let state = replay(&mut file, posted)?;
         Ok(Self {
             path: path.to_owned(),
             state,
@@ -185,6 +192,10 @@ impl ProvenanceLog {
 
     pub fn state(&self) -> &Provenance {
         &self.state
+    }
+
+    pub(super) fn posted(&mut self, serial: u64) {
+        self.state.intents.remove(&serial);
     }
 
     pub fn append(&mut self, entry: ProvenanceEntry) -> io::Result<()> {
@@ -227,7 +238,7 @@ impl ProvenanceLog {
     }
 }
 
-fn replay(file: &mut File) -> io::Result<Provenance> {
+fn replay(file: &mut File, posted: impl Fn(u64) -> bool) -> io::Result<Provenance> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     let complete = bytes
@@ -247,6 +258,11 @@ fn replay(file: &mut File) -> io::Result<Provenance> {
             let detail = format!("re-post provenance line {}: {error}", number + 1);
             io::Error::new(io::ErrorKind::InvalidData, detail)
         })?;
+        if let ProvenanceEntry::Intent { serial, .. } = &line.entry
+            && posted(*serial)
+        {
+            continue;
+        }
         state.apply(line.entry);
     }
     Ok(state)

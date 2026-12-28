@@ -120,10 +120,7 @@ pub fn in_attempt<T>(
         }},
     }));
     let source = Source {
-        target,
-        provider: provider.into(),
-        session_id: "native".into(),
-        transcript: transcript.into(),
+        origin: Source::origin(target, provider.into(), "native".into(), transcript.into()),
         file,
         offset,
         binding_watermark: None,

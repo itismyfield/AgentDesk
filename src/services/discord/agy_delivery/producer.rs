@@ -179,7 +179,12 @@ impl Choice {
         self.opens() && same
     }
 
-    async fn settings(&self, at: (PathBuf, u64), asked: Settings) -> Result<Settings, String> {
+    async fn settings(
+        &self,
+        at: (PathBuf, u64),
+        asked: Settings,
+        specified: bool,
+    ) -> Result<Settings, String> {
         if !self.opens() || asked == Settings::default() {
             return Ok(Settings::default());
         }
@@ -187,6 +192,7 @@ impl Choice {
             last_model_options(&at.0, Some(at.1))
                 .or_else(|| last_model_options(&at.0, None))
                 .map(|models| models.screen(asked.0.as_deref(), asked.1.as_deref()))
+                .or_else(|| specified.then_some(asked))
         });
         Ok(read.await.map_err(problem)?.unwrap_or_default())
     }
@@ -638,6 +644,20 @@ pub async fn prepare_recorded(
         HostedRecord::Legacy => None,
         _ => return Err("agy recorded session is unreadable".into()),
     };
+    let screen = match known.as_deref() {
+        Some(r) if super::recovery::screen_record(r) => Uuid::parse_str(&r.execution_nonce).ok(),
+        None if dialect == Dialect::Agy => {
+            registration(channel).and_then(|r| Uuid::parse_str(&r.native_session).ok())
+        }
+        _ => None,
+    };
+    if let Some(id) = screen {
+        let turns = super::unfinished_all(root, channel).map_err(problem)?;
+        let mut matching = turns.iter().filter(|t| t.execution == id);
+        if matching.any(|t| t.lease.key.is_autonomous(id)) {
+            return Err(ProduceFailure::TimerWoken);
+        }
+    }
     if let Some(record) = &known {
         let initial = &record.source_ref.initial_source;
         if !dialect.streams() || resume.is_some() {
@@ -692,7 +712,13 @@ pub async fn prepare_recorded(
     while !dialect.streams() && choice.is_none() {
         let found = chosen(pool, channel, known.as_deref(), selector.clone()).await?;
         let asked = (request.model.clone(), request.effort.clone());
-        settings = found.settings((root.into(), channel), asked).await?;
+        settings = found
+            .settings(
+                (root.into(), channel),
+                asked,
+                context.project_model_specified,
+            )
+            .await?;
         match known.as_deref().filter(|_| running) {
             Some(record) if !found.fits(record, &settings) => {
                 current = match record.is_recorded() {
@@ -1060,6 +1086,12 @@ async fn bound_execution(
 ) -> Result<(HostedExecution, Option<String>), ProduceFailure> {
     let plan = placement.launch.plan();
     let owner = &plan.owner;
+    #[cfg(unix)]
+    if placement.launch.screen()
+        && let Some(id) = placement.selector.as_deref()
+    {
+        crate::services::discord::external_adopt::binding::screen_window(pool, channel, id).await?;
+    }
     if !placement.reattach {
         launch_bound(pool, channel, &placement.launch, gate, epoch.get())
             .await

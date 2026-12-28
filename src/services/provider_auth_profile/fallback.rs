@@ -97,114 +97,65 @@ struct Router {
 const ROUTE_TTL_SECONDS: i64 = 86400;
 
 impl Router {
-    fn prune(&mut self, now: i64) {
-        self.routes
-            .retain(|_, route| now.saturating_sub(route.touched_at) < ROUTE_TTL_SECONDS);
-    }
-
     fn preferred(
         &self,
         provider: &str,
         channel: u64,
         candidates: &[String],
         now: i64,
-        available: impl Fn(&str) -> bool,
+        choose: impl FnOnce(Option<&str>) -> Option<String>,
     ) -> Option<String> {
-        self.routes
+        let prior = self
+            .routes
             .get(&(provider.to_string(), channel))
             .filter(|route| {
                 route.candidates == candidates
                     && now.saturating_sub(route.touched_at) < ROUTE_TTL_SECONDS
-            })
-            .map(|route| &route.selected)
-            .filter(|selected| candidates.contains(selected) && available(selected))
-            .cloned()
-            .or_else(|| candidates.iter().find(|id| available(id)).cloned())
+            });
+        choose(prior.map(|route| route.selected.as_str()))
     }
 
-    fn preview_for_launch(
-        &self,
-        provider: &str,
-        channel: u64,
-        candidates: &[String],
-        now: i64,
-        available: impl Fn(&str) -> bool,
-    ) -> Option<String> {
-        self.preferred(provider, channel, candidates, now, available)
-            .or_else(|| candidates.first().cloned())
-    }
-
-    fn select(
+    fn launch(
         &mut self,
         provider: &str,
         channel: u64,
         candidates: &[String],
         now: i64,
-        available: impl Fn(&str) -> bool,
+        preview: bool,
+        choose: impl FnOnce(Option<&str>) -> Option<String>,
     ) -> Option<String> {
-        self.prune(now);
-        let selected = self.preferred(provider, channel, candidates, now, available);
-        let route = self
-            .routes
-            .entry((provider.to_string(), channel))
-            .or_default();
-        if route.candidates != candidates {
-            *route = Route {
-                candidates: candidates.to_vec(),
-                ..Route::default()
-            };
+        let selected = self
+            .preferred(provider, channel, candidates, now, choose)
+            .or_else(|| candidates.first().cloned())?;
+        if !preview {
+            self.routes
+                .retain(|_, route| now.saturating_sub(route.touched_at) < ROUTE_TTL_SECONDS);
+            self.routes.insert(
+                (provider.to_owned(), channel),
+                Route {
+                    candidates: candidates.to_vec(),
+                    selected: selected.clone(),
+                    touched_at: now,
+                },
+            );
         }
-        let selected = selected?;
-        route.selected = selected.clone();
-        route.touched_at = now;
         Some(selected)
-    }
-
-    fn select_for_launch(
-        &mut self,
-        provider: &str,
-        channel: u64,
-        candidates: &[String],
-        now: i64,
-        available: impl Fn(&str) -> bool,
-    ) -> Option<String> {
-        if let Some(selected) = self.select(provider, channel, candidates, now, available) {
-            return Some(selected);
-        }
-        let primary = candidates.first()?.clone();
-        let route = self.routes.get_mut(&(provider.to_string(), channel))?;
-        route.selected = primary.clone();
-        route.touched_at = now;
-        tracing::info!(provider, channel, profile_id = %primary,
-            "no healthy auth profile; allowing session launch with configured primary");
-        Some(primary)
     }
 }
 
 static ROUTER: OnceLock<Mutex<Router>> = OnceLock::new();
 
-fn router() -> &'static Mutex<Router> {
-    ROUTER.get_or_init(|| Mutex::new(Router::default()))
-}
-
 pub(crate) fn launch_account(
     provider: &ProviderKind,
     channel: u64,
     candidates: &[String],
-    available: impl Fn(&str) -> bool,
+    choose: impl FnOnce(Option<&str>) -> Option<String>,
     preview: bool,
 ) -> Option<String> {
-    if !preview {
-        return select_for_launch(provider, channel, candidates, available);
-    }
     let now = chrono::Utc::now().timestamp();
-    let snapshot = ROUTER
-        .get()
-        .map(|router| router.lock().unwrap_or_else(|p| p.into_inner()));
-    snapshot
-        .as_deref()
-        .unwrap_or(&Router::default())
-        .preview_for_launch(provider.as_str(), channel, candidates, now, available)
+    let router = ROUTER.get_or_init(|| Mutex::new(Router::default()));
+    let mut router = router.lock().unwrap_or_else(|p| p.into_inner());
+    router.launch(provider.as_str(), channel, candidates, now, preview, choose)
 }
 
 pub fn select_for_launch(
@@ -213,9 +164,19 @@ pub fn select_for_launch(
     candidates: &[String],
     available: impl Fn(&str) -> bool,
 ) -> Option<String> {
-    let now = chrono::Utc::now().timestamp();
-    let mut router = router().lock().unwrap_or_else(|p| p.into_inner());
-    router.select_for_launch(provider.as_str(), channel, candidates, now, available)
+    let choose = |prior: Option<&str>| configured(candidates, prior, available);
+    launch_account(provider, channel, candidates, choose, false)
+}
+
+pub(crate) fn configured(
+    candidates: &[String],
+    prior: Option<&str>,
+    available: impl Fn(&str) -> bool,
+) -> Option<String> {
+    prior
+        .filter(|id| candidates.iter().any(|c| c == id) && available(id))
+        .map(str::to_owned)
+        .or_else(|| candidates.iter().find(|id| available(id)).cloned())
 }
 
 #[cfg(test)]

@@ -565,6 +565,10 @@ impl World {
     }
 
     pub fn serve(&self, most: Duration) -> Server {
+        self.serve_node(most, true)
+    }
+
+    pub fn serve_node(&self, most: Duration, planner: bool) -> Server {
         let mut runtime = Builder::new_multi_thread();
         let runtime = runtime.worker_threads(2).enable_all().build().unwrap();
         let (url, port) = (self.site.db.database_url.clone(), self.port);
@@ -582,8 +586,12 @@ impl World {
                 bots: Some(bots),
             };
             let runner = runner_at(pool.clone(), node, dir, port);
-            let runner = runner_loop(runner, woken(), most);
-            tokio::join!(planner_loop(engine, woken(), most), runner);
+            let runner = runner_loop(runner, engine.clone(), (woken(), woken()), most);
+            if planner {
+                tokio::join!(planner_loop(engine, woken(), most), runner);
+            } else {
+                runner.await;
+            }
         };
         runtime.spawn(with_scoped_for_tests(port, None, loops));
         Server(Some(runtime))

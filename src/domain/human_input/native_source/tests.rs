@@ -22,9 +22,15 @@ fn ticket(id: u64, pre_source: bool) -> Value {
 
 #[test]
 fn stored_tickets_reencode_byte_for_byte_with_unknown_fields_and_shapes() {
-    let typed = ticket(42, false);
+    let mut typed = ticket(42, false);
+    typed["source"] = json!({
+        "target":typed["key"]["attempt"]["target"], "provider":"claude",
+        "session_id":"session-42","transcript":"/fixture/42.jsonl",
+        "file":[1,42],"offset":42,"binding_watermark":null
+    });
     let mut unknown_field = typed.clone();
     unknown_field["key"]["attempt"]["target"]["future"] = json!("kept");
+    unknown_field["source"]["target"]["future"] = json!({"kept":[1,null]});
     unknown_field["key"]["future"] = json!(true);
     unknown_field["key"]["identity"]["sources"][0]["added"] = json!({"numbers": [1, 0.1]});
     let mut unknown_kind = typed.clone();
@@ -43,6 +49,7 @@ fn stored_tickets_reencode_byte_for_byte_with_unknown_fields_and_shapes() {
         .remove("binding_watermark");
     let mut null_target = typed.clone();
     null_target["key"]["attempt"]["target"] = Value::Null;
+    null_target["source"]["target"] = Value::Null;
     for raw in [
         typed,
         ticket(43, true),

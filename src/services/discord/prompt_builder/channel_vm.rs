@@ -5,13 +5,12 @@ use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::config_projection::{
     channel_has_agent_binding, known_thread_parent,
 };
-use crate::services::discord::UserRecord;
 use crate::services::discord::response_sanitizer::PromptSection;
 use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
 
 pub struct ChannelContext {
     direct: bool,
-    name: Option<String>,
+    pub(super) name: Option<String>,
     category: Option<String>,
     provider: Option<String>,
     literal: Option<String>,
@@ -47,15 +46,6 @@ impl From<&str> for ChannelContext {
     }
 }
 
-pub(super) struct ChannelVm<'a> {
-    pub(super) context: ChannelContext,
-    pub(super) participants: &'a [UserRecord],
-    pub(super) current_path: &'a str,
-    pub(super) id: ChannelId,
-    pub(super) profile: &'static str,
-    pub(super) docs: bool,
-}
-
 fn session_choices(provider: Option<&str>, channel: ChannelId) -> bool {
     if provider != Some(ProviderKind::Claude.as_str()) {
         return false;
@@ -71,34 +61,65 @@ fn session_choices(provider: Option<&str>, channel: ChannelId) -> bool {
         && channel_has_agent_binding(via_parent.map_or(channel, ChannelId::new), None)
 }
 
-impl ChannelVm<'_> {
-    pub(super) fn render(&self) -> Option<Rendered> {
-        let direct = self.context.direct;
-        let choices = !direct && session_choices(self.context.provider.as_deref(), self.id);
+impl ChannelContext {
+    pub(super) fn from_base<'a>(
+        base: &'a str,
+        provider: &ProviderKind,
+    ) -> (Self, Vec<String>, &'a str) {
+        let field = |key: &str| base.lines().find_map(|line| line.strip_prefix(key));
+        let context = field("Discord context: ").unwrap_or_default();
+        let name = context
+            .strip_prefix("channel #")
+            .and_then(|s| s.split_once(" (ID: "))
+            .map(|(n, _)| n);
+        let category = context.split_once(") (category: ").and_then(|(_, s)| {
+            s.split_once("), a thread of main channel ")
+                .map(|(category, _)| category)
+                .or_else(|| s.strip_suffix(')'))
+        });
+        let channel = Self::new(name, category, provider, context == "DM");
+        let labels = base
+            .lines()
+            .skip_while(|s| *s != "Channel participants:")
+            .skip(1)
+            .map_while(|line| line.strip_prefix("- "))
+            .filter(|s| *s != "none recorded yet")
+            .map(|s| s.trim_end_matches(" [DM requester]").to_owned())
+            .collect();
+        let path = field("Current working directory: ").unwrap_or_default();
+        (channel, labels, path)
+    }
+
+    pub(super) fn render(
+        self,
+        id: ChannelId,
+        participants: impl ExactSizeIterator<Item = String>,
+        current_path: &str,
+        profile: &str,
+        docs: bool,
+    ) -> Option<Rendered> {
+        let direct = self.direct;
+        let requester = direct && participants.len() == 1;
+        let choices = !direct && session_choices(self.provider.as_deref(), id);
         let values = Bindings::default()
-            .value("legacy_context", self.context.literal.clone())
-            .value("channel_id", Some(self.id.get().to_string()))
-            .value("channel.name", self.context.name.clone())
-            .value("channel.category", self.context.category.clone())
+            .value("legacy_context", self.literal)
+            .value("channel_id", Some(id.get().to_string()))
+            .value("channel.name", self.name)
+            .value("channel.category", self.category)
             .value(
                 "channel.parent_id",
-                known_thread_parent(self.id).map(|parent| parent.to_string()),
+                known_thread_parent(id).map(|parent| parent.to_string()),
             )
-            .value("current_path", Some(self.current_path.to_owned()))
-            .value("provider", self.context.provider.clone())
-            .value("profile", Some(self.profile.to_owned()))
+            .value("current_path", Some(current_path.to_owned()))
+            .value("provider", self.provider)
+            .value("profile", Some(profile.to_owned()))
             .flag("channel.session_choices", choices)
             .flag("dm", direct)
-            .flag("workspace.docs", self.docs)
+            .flag("workspace.docs", docs)
             .rows(
                 "participants",
                 ["participant.label", "participant.requester"],
-                self.participants.iter().map(|user| {
-                    [
-                        Some(user.label()),
-                        (direct && self.participants.len() == 1).then(|| "true".to_owned()),
-                    ]
-                }),
+                participants.map(|label| [Some(label), requester.then(|| "true".to_owned())]),
             );
         render_section(PromptSection::Base, &values)
     }

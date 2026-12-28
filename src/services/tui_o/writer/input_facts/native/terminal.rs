@@ -64,7 +64,7 @@ pub(super) fn foreign_prompt(
     let Some(member_row) = member_row else {
         return Err(());
     };
-    let target = &owner.ticket.source.as_ref().ok_or(())?.target;
+    let target = &owner.ticket.source.as_ref().ok_or(())?.target.value();
     let same_execution = |r: &&Registration| {
         r.ticket.channel_id == binding.channel_id && r.ticket.key.targets(target)
     };

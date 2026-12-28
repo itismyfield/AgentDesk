@@ -233,7 +233,7 @@ impl Ticket {
                         [binding.source.dev, binding.source.ino],
                         devices,
                     )
-                    && self.key.targets(&s.target)
+                    && self.key.targets(&s.target.value())
                     && s.target["execution_nonce"]
                         .as_str()
                         .is_some_and(|n| !n.is_empty())
