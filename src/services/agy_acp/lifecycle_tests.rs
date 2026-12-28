@@ -914,7 +914,9 @@ mod screen_turns {
         PromptFailure, RecordedRequest, RelayLaunch, Screen, ScreenHost, prompt_on,
         recorded_fixture::{Observation, TestRelay},
     };
-    use crate::services::session_host::model::{HostMutation, HostStatusObservation};
+    use crate::services::session_host::model::{
+        HostMutation, HostStatusObservation, InterruptOutcome,
+    };
     use crate::services::tui_o::{ownership::OwnershipGate, store::agy_delivery::TurnKey};
     use crate::test_support::wait::WAIT_CAP;
 
@@ -948,10 +950,12 @@ mod screen_turns {
             *self.state.lock().unwrap() = "working";
             self.sent.lock().unwrap().push(text.into());
             if text == "queued" {
-                self.write(&[(2, "USER_INPUT", text, 0)]);
-                return HostMutation::Confirmed;
+                self.write(&[
+                    (2, "USER_INPUT", text, 0),
+                    (3, "PLANNER_RESPONSE", "first answer", 1),
+                ]);
             }
-            if text == "follow up" {
+            if text != "original" {
                 return HostMutation::Confirmed;
             }
             self.write(&[
@@ -964,11 +968,13 @@ mod screen_turns {
             HostMutation::Confirmed
         }
 
-        fn merge(&self) {
-            panic!("not running a tool")
+        fn merge(&self) {}
+
+        fn interrupt(&self) -> InterruptOutcome {
+            unreachable!()
         }
 
-        fn stop(&self, _: bool) -> Result<(), String> {
+        fn close(&self) -> Result<(), String> {
             unreachable!()
         }
     }
@@ -1044,6 +1050,9 @@ mod screen_turns {
     #[tokio::test]
     async fn a_queued_screen_followup_reaches_the_same_turn_once_pg() {
         use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+        use crate::services::agy_acp::relay::{
+            launch::recorded_fixture::Seen, output::RecordedPrompt,
+        };
         use crate::services::agy_acp::{recorded_steering::active, relay::steering_tests};
         let root = crate::config::TestRuntimeRootGuard::with_env_lock();
         let _enabled = steering_tests::enable();
@@ -1083,11 +1092,22 @@ mod screen_turns {
             effort: None,
             fast: None,
         };
-        let first = std::sync::Arc::new(tokio::sync::Notify::new());
-        let mut seen = Observation {
-            written: Some(first.clone()),
-            ..Default::default()
-        };
+        let first = tokio::sync::Notify::new();
+        let later = tokio::sync::Notify::new();
+        let mut replies = Vec::new();
+        let mut seen = Seen(|prompt: &RecordedPrompt| {
+            first.notify_one();
+            if prompt.output.body.ends_with("같은 답") {
+                later.notify_one();
+            }
+            if prompt.terminal.is_some() {
+                replies.push((
+                    prompt.output.body.clone(),
+                    prompt.screen_pending.clone(),
+                    prompt.completed(),
+                ));
+            }
+        });
         let send = prompt_on(
             (&launch, Some(&screen)),
             request,
@@ -1096,12 +1116,21 @@ mod screen_turns {
         );
         let offer = async {
             first.notified().await;
-            if let Some(seat) = active(41) {
+            let seat = active(key.destination.get()).unwrap();
+            let mut cadence = tokio::time::interval(std::time::Duration::from_millis(47));
+            for (message, text) in [
+                (20, "구리여우"),
+                (21, "연두그늘"),
+                (22, "추가 요청\t두  칸\n둘째 줄\t표식 여름비파"),
+                (23, "같은 글"),
+                (24, "같은 글"),
+            ] {
+                cadence.tick().await;
                 seat.offer(
                     &pool,
                     &owner.discord_token_hash,
-                    20,
-                    "follow up".into(),
+                    message,
+                    text.into(),
                     |act| {
                         act();
                         true
@@ -1111,23 +1140,37 @@ mod screen_turns {
                 .await;
             }
             terminal.write(&[
-                (3, "PLANNER_RESPONSE", "first answer", 0),
-                (4, "USER_INPUT", "<USER_REQUEST>follow up</USER_REQUEST>", 0),
-                (5, "PLANNER_RESPONSE", "second answer", 0),
+                (4, "GENERIC", "", 0),
+                (5, "USER_INPUT", "<USER_REQUEST>연두그늘</USER_REQUEST>", 0),
+                (6, "PLANNER_RESPONSE", "연두그늘 답", 0),
+                (
+                    9,
+                    "USER_INPUT",
+                    "<USER_REQUEST>추가 요청    두 칸\n둘째 줄  표식 여름비파</USER_REQUEST>",
+                    0,
+                ),
+                (10, "PLANNER_RESPONSE", "여름비파 답", 0),
+                (11, "USER_INPUT", "<USER_REQUEST>같은 글</USER_REQUEST>", 0),
+                (12, "PLANNER_RESPONSE", "같은 답", 0),
+                (13, "USER_INPUT", "<USER_REQUEST>같은 글</USER_REQUEST>", 0),
+                (14, "PLANNER_RESPONSE", "같은 답", 0),
             ]);
             *terminal.state.lock().unwrap() = "done";
+            later.notified().await;
+            tokio::time::pause();
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            tokio::time::resume();
+            terminal.write(&[
+                (15, "USER_INPUT", "<USER_REQUEST>구리여우</USER_REQUEST>", 0),
+                (16, "PLANNER_RESPONSE", "구리여우 답", 0),
+            ]);
         };
         let (sent, ()) =
             crate::test_support::wait::await_within(async { tokio::join!(send, offer) }, WAIT_CAP)
                 .await;
-        let typed = terminal.sent.lock().unwrap().clone();
-        assert_eq!(
-            (sent.is_ok(), typed, seen.terminal.as_deref()),
-            (
-                true,
-                vec!["queued".to_owned(), "follow up".to_owned()],
-                Some("first answer\n\nsecond answer")
-            )
-        );
+        sent.unwrap();
+        let expected =
+            "first answer\n\n연두그늘 답\n\n여름비파 답\n\n같은 답\n\n같은 답\n\n구리여우 답";
+        assert_eq!(replies, [(expected.to_owned(), Some(vec![]), true)]);
     }
 }

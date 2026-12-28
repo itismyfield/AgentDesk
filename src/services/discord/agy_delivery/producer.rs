@@ -217,14 +217,6 @@ async fn chosen(
     })
 }
 
-fn interrupted(core: &registry::CoreExecution) -> Result<(), String> {
-    use InterruptOutcome::{Exited, SentUnverified, Stopped};
-    match core.interrupt().map_err(problem)? {
-        Stopped | Exited | SentUnverified => Ok(()),
-        kept => Err(format!("{kept:?}")),
-    }
-}
-
 pub(super) async fn screen_at_rest(record: &HostedExecution) -> bool {
     let expected = record.clone();
     let rests = move || {
@@ -276,9 +268,12 @@ pub async fn stop_screen(
     if record.is_recorded() || record.execution_nonce != execution.simple().to_string() {
         return None;
     }
-    let stop = move || registry::CoreExecution::of(&record).map(|core| interrupted(&core));
+    let stop = move || registry::CoreExecution::of(&record)?.interrupt().ok();
     let stopped = tokio::task::spawn_blocking(stop).await;
-    Some(matches!(stopped, Ok(Some(Ok(())))))
+    Some(matches!(
+        stopped,
+        Ok(Some(InterruptOutcome::Stopped | InterruptOutcome::Exited))
+    ))
 }
 
 pub(super) type PendingAdmission<'a> = (unplaced::BorrowedLease<'a>, (&'a Arc<OwnershipGate>, u64));
@@ -1129,11 +1124,14 @@ impl ScreenHost for Hosted {
         let _ = self.0.press(&[HostKey::AltM]);
     }
 
-    fn stop(&self, end: bool) -> Result<(), String> {
-        match end {
-            true => self.0.close().map_err(problem),
-            false => interrupted(&self.0),
-        }
+    fn interrupt(&self) -> InterruptOutcome {
+        self.0
+            .interrupt()
+            .unwrap_or_else(|error| InterruptOutcome::Indeterminate(problem(error)))
+    }
+
+    fn close(&self) -> Result<(), String> {
+        self.0.close().map_err(problem)
     }
 }
 
