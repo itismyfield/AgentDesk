@@ -1,4 +1,4 @@
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use crate::services::turn_orchestrator::native_settlement::{

@@ -1,3 +1,4 @@
+use crate::services::discord::id_bridge;
 use adk_discord::services::discord::a2ui::{CATALOG, DiscordMessage, Surface};
 use adk_runtime::services::discord_http::admitted;
 use discord::http::{LightMethod, Request, Route};
@@ -7,11 +8,12 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::runtime::DecisionRuntime;
 use crate::db::decisions::discussion;
 use crate::db::decisions::requests::{self, Lifecycle, PublicationOutcome, RequestRow};
+use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::decision_forums::resolve_or_create;
 use crate::services::discord::http::ArchivedPublicPage;
+use crate::services::discord::outbound::bot_http::BotHandles;
 use crate::services::discord::outbound::o_writer_repost_io::{send_limited, wire_client};
 use crate::services::discord::{DiscordBotSettings, Error, SharedData, decision_forums};
 use crate::services::tui_o::repost::send::AttemptGuard;
@@ -89,9 +91,14 @@ pub(super) fn mention(user: Option<UserId>) -> String {
     user.map_or_else(String::new, |id| format!("<@{id}> "))
 }
 
+pub(super) fn command(bots: &BotHandles) -> Result<std::sync::Arc<Http>, Error> {
+    bots.resolve_utility_bot_http(UtilityBotRole::Command)
+        .map_err(|(_, error)| error.into())
+}
+
 pub(super) async fn publish(
     pool: &PgPool,
-    registry: &dyn DecisionRuntime,
+    bots: &BotHandles,
     ctx: &discord::Context,
     request: &RequestRow,
     recipient: discord::UserId,
@@ -103,7 +110,7 @@ pub(super) async fn publish(
         .ok_or("decision bot unavailable")?;
     let (guild, category) = target(&ctx.http, request).await?;
     let config = config();
-    let command = registry.command().await?;
+    let command = command(bots)?;
     let forum =
         resolve_or_create(pool, &command, &config, guild, category, FORUM_NAME, None).await?;
     super::ingress::remember(forum.id);
@@ -229,8 +236,12 @@ pub(super) async fn reconcile(
             continue;
         }
         let starter = thread.id.get().into();
-        let Ok(starter) =
-            crate::services::discord::http::channel_message_value(http, thread.id, starter).await
+        let Ok(starter) = crate::services::discord::http::channel_message_value(
+            http,
+            id_bridge::channel_id(thread.id),
+            starter,
+        )
+        .await
         else {
             all_read &= thread.id.created_at().unix_timestamp() < since;
             continue;
@@ -273,13 +284,13 @@ pub(super) async fn read_thread(
 }
 
 pub(super) async fn open_thread(
-    registry: &dyn DecisionRuntime,
+    bots: &BotHandles,
     current: discord::GuildChannel,
 ) -> Result<discord::ChannelId, Error> {
     let thread = current.id;
     if (current.thread_metadata).is_some_and(|thread| thread.archived || thread.locked) {
         let open = discord::EditThread::new().archived(false).locked(false);
-        let http = registry.command().await?;
+        let http = command(bots)?;
         admitted(thread.edit_thread(&*http, open)).await?;
     }
     Ok(thread)
@@ -287,7 +298,7 @@ pub(super) async fn open_thread(
 
 pub(super) async fn project(
     pool: &PgPool,
-    registry: &dyn DecisionRuntime,
+    bots: &BotHandles,
     http: &discord::Http,
     request: &RequestRow,
     recipient: discord::UserId,
@@ -296,11 +307,11 @@ pub(super) async fn project(
     if !request.moderation_due || (closed && request.moderated_at.is_some()) {
         return Ok(());
     }
-    let projected = render(pool, registry, http, request, recipient).await;
+    let projected = render(pool, bots, http, request, recipient).await;
     let projected = match projected {
         Ok(thread) if closed => {
             let end = discord::EditThread::new().archived(true).locked(true);
-            match registry.command().await {
+            match command(bots) {
                 Ok(command) => (thread.edit_thread(&*command, end).await)
                     .map(drop)
                     .map_err(Error::from),
@@ -332,7 +343,7 @@ pub(super) async fn project(
 
 async fn render(
     pool: &PgPool,
-    registry: &dyn DecisionRuntime,
+    bots: &BotHandles,
     http: &discord::Http,
     request: &RequestRow,
     recipient: discord::UserId,
@@ -347,14 +358,20 @@ async fn render(
     if can_ping(http, request).await {
         sections[0].insert_str(0, &prefix);
     }
-    let thread = open_thread(registry, read_thread(http, request).await?).await?;
+    let thread = open_thread(bots, read_thread(http, request).await?).await?;
     let disabled = request.lifecycle != Lifecycle::Open;
     let starter = parsed(&request.publication.forum_message_id)?;
     let mentions = discord::CreateAllowedMentions::new();
     let controls = (request.button_handles.as_slice(), disabled);
     let mut message = json!(layout(request, &sections, controls, mentions)?);
     message["content"] = Value::Null;
-    crate::services::discord::http::dispatch_channel_edit(http, thread, starter, message).await?;
+    crate::services::discord::http::dispatch_channel_edit(
+        http,
+        id_bridge::channel_id(thread),
+        starter,
+        message,
+    )
+    .await?;
     discussion::rendered(pool, request.request_id, &sections.join("\n")).await?;
     Ok(thread)
 }

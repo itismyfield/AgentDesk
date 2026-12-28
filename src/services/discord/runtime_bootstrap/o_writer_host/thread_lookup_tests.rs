@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::ids::MessageId;
 
 fn shared() -> Arc<SharedData> {
     run_bot_build_shared_data(
@@ -105,7 +106,7 @@ async fn i10742_many_thread_boot_stays_under_one_discord_request_cap() {
     use crate::services::tui_o::writer::DiscordPort;
 
     const THREADS: u64 = 60;
-    let first = serenity::MessageId::new(1);
+    let first = MessageId::new(1);
     let (http, load) = slow_discord().await;
     let _rest = test_rest::install(Arc::clone(&http));
     let shared = shared();
@@ -152,7 +153,9 @@ async fn i10742_late_wakeup_keeps_discord_request_starts_spaced() {
         let http = &http;
         admitted(async move {
             let started = std::time::Instant::now();
-            http.get_channel(ChannelId::new(channel)).await.unwrap();
+            http.get_channel(serenity::ChannelId::new(channel))
+                .await
+                .unwrap();
             started
         })
     });

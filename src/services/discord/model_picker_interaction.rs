@@ -1,3 +1,5 @@
+use crate::domain::ids::ChannelId;
+use crate::services::discord::id_bridge;
 use crate::services::discord::text_reply;
 
 use std::time::{Duration, Instant};
@@ -33,7 +35,7 @@ fn model_picker_save_result_response(
 pub(super) async fn persist_model_picker_notice(
     shared: &std::sync::Arc<super::SharedData>,
     token: &str,
-    channel: serenity::ChannelId,
+    channel: ChannelId,
     provider: &crate::services::provider::ProviderKind,
     next: Option<Option<String>>,
 ) -> std::io::Result<String> {
@@ -81,7 +83,7 @@ fn validated_model(
 async fn save_model(
     shared: &std::sync::Arc<super::SharedData>,
     token: &str,
-    channel: serenity::ChannelId,
+    channel: ChannelId,
     provider: &ProviderKind,
     next: Option<Option<String>>,
 ) -> Result<SettingResult, (SettingOutcome, std::io::Error)> {
@@ -187,8 +189,8 @@ pub(super) async fn handle_model_picker_interaction(
     const EXPIRED: &str = "This model picker has expired. Run `/model` again.";
 
     let ts = chrono::Local::now().format("%H:%M:%S");
-    let display_channel_id = component.channel_id;
-    let user_id = component.user.id;
+    let display_channel_id = id_bridge::channel_id(component.channel_id);
+    let user_id = id_bridge::user_id(component.user.id);
     let user_name = &component.user.name;
     tracing::info!(
         "  [{ts}] ◀ [{}] model picker {}",
@@ -216,7 +218,7 @@ pub(super) async fn handle_model_picker_interaction(
         return ephemeral_reply(ctx, component, UNSUPPORTED).await;
     };
 
-    let message_id = component.message.id;
+    let message_id = id_bridge::message_id(component.message.id);
     let Some(state_snapshot) = data
         .shared
         .overrides
@@ -376,7 +378,7 @@ mod truthful_tests {
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let discord = Recorder::start().await;
         let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel = serenity::ChannelId::new(648615);
+        let channel = ChannelId::new(648615);
         let provider = ProviderKind::Claude;
         let local =
             crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
@@ -473,7 +475,7 @@ mod truthful_tests {
         );
         std::fs::create_dir_all(root.path().join("config/bot_settings.json")).unwrap();
         let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel = serenity::ChannelId::new(64869);
+        let channel = ChannelId::new(64869);
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

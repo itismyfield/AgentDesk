@@ -39,7 +39,6 @@ futures = "0.3"
 hex = "0.4"
 libc = "0.2"
 notify = "7"
-poise = { version = "0.7", default-features = false, features = ["cache", "chrono", "handle_panics"] }
 rand = "0.8"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "form", "query"] }
@@ -48,7 +47,6 @@ same-file = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
-serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "model", "cache", "native_tls_backend"] }
 sha2 = "0.10"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "migrate", "macros", "chrono", "json", "uuid"] }
 tempfile = "3"

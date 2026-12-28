@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::OnceLock;
 
+pub mod choice;
 pub(crate) mod claude_record;
 mod handoff_kind;
 pub use handoff_kind::RuntimeHandoffKind;

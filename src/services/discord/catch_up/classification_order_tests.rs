@@ -15,6 +15,7 @@ use super::{
     classify_catch_up_message, run_catch_up_sweep,
 };
 use crate::services::discord::health::UtilityBotUserIdResolution;
+use crate::services::discord::id_bridge;
 use crate::services::turn_orchestrator::{
     Intervention, MAX_INTERVENTIONS_PER_CHANNEL, retry_prompt_codec::RetryPromptContext,
 };
@@ -201,11 +202,11 @@ pub(super) fn discord_message(
     author.bot = author_is_bot;
 
     let mut message = serenity::Message::default();
-    message.id = message_id;
-    message.channel_id = channel_id;
+    message.id = id_bridge::sdk_message(message_id);
+    message.channel_id = id_bridge::sdk_channel(channel_id);
     message.author = author;
     message.content = text.to_string();
-    message.timestamp = message_id.created_at();
+    message.timestamp = message.id.created_at();
     message
 }
 
@@ -360,7 +361,7 @@ impl CatchUpDiscordApi for TestCatchUpApi {
                     .messages
                     .iter()
                     .filter(|msg| {
-                        msg.channel_id == channel_id
+                        id_bridge::channel_id(msg.channel_id) == channel_id
                             && match request.cursor {
                                 Some(CatchUpFetchCursor::Before(id)) => msg.id.get() < id,
                                 Some(CatchUpFetchCursor::After(id)) => msg.id.get() > id,
@@ -397,10 +398,11 @@ impl CatchUpDiscordApi for TestCatchUpApi {
         notice: String,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            self.expired
-                .lock()
-                .unwrap()
-                .push((original.channel_id, original.id.get(), notice))
+            self.expired.lock().unwrap().push((
+                id_bridge::channel_id(original.channel_id),
+                original.id.get(),
+                notice,
+            ))
         })
     }
 
@@ -855,7 +857,13 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
         );
         message.kind = serenity::model::channel::MessageType::InlineReply;
         let deleted = MessageId::new(bot_anchor.get() - 1);
-        message.message_reference = (id == bot_mention_id).then(|| (channel, deleted).into());
+        message.message_reference = (id == bot_mention_id).then(|| {
+            (
+                id_bridge::sdk_channel(channel),
+                id_bridge::sdk_message(deleted),
+            )
+                .into()
+        });
         message.mentions.push(bot);
         message
     };
@@ -1315,7 +1323,7 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
             .borrow_mut()
             .insert(msg.attachments[0].url.clone(), b"attachment".to_vec());
     });
-    let mid = msg.id;
+    let mid = id_bridge::message_id(msg.id);
     let old = message_id_with_age(3, Duration::from_secs(4000));
     let mut messages = (1..=50)
         .map(|n| {
@@ -1381,7 +1389,7 @@ pub(in crate::services::discord) fn forwarded_inputs(
     .enumerate()
     .map(|(i, (text, files))| {
         let mut msg = base.clone();
-        msg.id = MessageId::new(base.id.get() + i as u64);
+        msg.id = serenity::MessageId::new(base.id.get() + i as u64);
         if i != 2 {
             msg.message_snapshots.push(
                 serde_json::from_value(json!({
@@ -1464,7 +1472,7 @@ async fn catch_up_requires_direct_mention_in_channel_and_thread() {
                 .await;
                 assert_eq!(
                     queued_sources(&shared, channel).await,
-                    [direct.id],
+                    [id_bridge::message_id(direct.id)],
                     "{provider:?} {channel} phase2={phase2}"
                 );
                 pending.clear();
@@ -1514,8 +1522,8 @@ async fn forwarded_inputs_recovered_once_pg() {
     db.drop().await;
     assert_eq!(rows.len(), 3);
     for (row, msg) in rows.iter().zip(messages) {
-        assert_eq!(row.message_id, msg.id);
-        assert_eq!(row.author_id, msg.author.id);
+        assert_eq!(row.message_id.get(), msg.id.get());
+        assert_eq!(row.author_id.get(), msg.author.id.get());
         assert!(row.text.contains("전달한 글"));
     }
     assert!(rows[0].text.contains("> /clear\n> !stop <@9001>"));

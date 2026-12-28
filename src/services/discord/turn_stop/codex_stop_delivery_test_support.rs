@@ -6,6 +6,7 @@ use super::stop_host::tests::{Mark, mark};
 use crate::db::dispatched_sessions::hosted_execution::{
     HOSTED_EXECUTION_SCHEMA, HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
 };
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::services::discord::SharedData;
 use crate::services::provider::cancel_token_claude_interrupt::{
     HOSTED_CANCEL_OVERRIDE, HostedSubmission, HostedTurnStart,
@@ -15,7 +16,6 @@ use crate::services::session_host::session_fixture_tests::{
     KEY, NODE, PANE, SESSION, SessionFixture,
 };
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events as events};
-use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use serde_json::json;
 use std::io::Write;
 use std::path::{Path, PathBuf};

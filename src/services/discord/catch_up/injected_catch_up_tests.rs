@@ -1,6 +1,7 @@
 use super::super::{RestartWork, tenure_gate};
 use super::*;
 use crate::services::discord;
+use crate::services::discord::id_bridge;
 use crate::services::discord::runtime_store::dispatched;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -201,7 +202,10 @@ async fn both_phases_refresh_custody_without_replaying_an_answered_command() {
     reply
         .embeds
         .push(serde_json::from_value(serde_json::json!({"type":"rich","title":"Status"})).unwrap());
-    reply.message_reference = Some(serenity::MessageReference::from((channel, command)));
+    reply.message_reference = Some(serenity::MessageReference::from((
+        id_bridge::sdk_channel(channel),
+        id_bridge::sdk_message(command),
+    )));
     let mut history = vec![
         reply,
         human(command, "!status"),
@@ -290,7 +294,10 @@ pub(in crate::services::discord) async fn assert_bot_recovery(
     message: &serenity::Message,
     with_followup: bool,
 ) {
-    let (channel, id) = (message.channel_id, message.id);
+    let (channel, id) = (
+        discord::id_bridge::channel_id(message.channel_id),
+        message.id,
+    );
     let provider = ProviderKind::Antigravity;
     let root = crate::config::runtime_root().unwrap();
     let clock = SweepAt {
@@ -312,7 +319,7 @@ pub(in crate::services::discord) async fn assert_bot_recovery(
     let mut expected = Vec::new();
     if with_followup {
         let mut fresh = message.clone();
-        fresh.id = MessageId::new(id.get() + 1);
+        fresh.id = serenity::MessageId::new(id.get() + 1);
         fresh.content = "next bot update".into();
         expected.push(fresh.id.get());
         history.insert(0, fresh);

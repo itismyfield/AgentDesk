@@ -1,3 +1,4 @@
+use crate::services::discord::outbound::bot_http::RuntimeHttpCache;
 #[cfg(any(test, feature = "test-support"))]
 pub(super) mod test_fixture;
 
@@ -6,8 +7,8 @@ use super::shared_state::catch_up_retry::CatchUpRetryState;
 use super::shared_state::health_ports::{RuntimeHealth, WeakRuntimeHealth};
 use super::{
     Arc, CHANNEL_ROSTER_MAX_USERS, ChannelId, ChannelMailboxHandle, DiscordBotSettings,
-    DispatchRoutingState, EngineRuntime, RestartLifecycle, RuntimeHttpCache, SessionOverrideState,
-    UserId, UserRecord, shared_state, turn_completion_events, turn_view_reconciler,
+    DispatchRoutingState, EngineRuntime, RestartLifecycle, SessionOverrideState, UserId,
+    UserRecord, shared_state, turn_completion_events, turn_view_reconciler,
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{ChannelMailboxRegistry, CoreState, ProviderKind};

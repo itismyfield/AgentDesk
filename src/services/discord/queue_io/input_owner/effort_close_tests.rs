@@ -1,11 +1,11 @@
 #![cfg(unix)]
 use super::*;
 use crate::config::TestRuntimeRootGuard;
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxRegistry, PendingQueueItem, QueuePersistenceContext,
 };
-use poise::serenity_prelude::{ChannelId, MessageId};
 use serde_json::{Value, json};
 
 const PROMPT: &str = "effort 변경 처리를 위해 세션을 다시 시작했으니 중단된 작업을 이어서 진행하라";
@@ -213,7 +213,7 @@ async fn an_attempted_continuation_survives_clear() {
             handle
                 .restore_active_turn(
                     std::sync::Arc::new(crate::services::provider::CancelToken::new()),
-                    poise::serenity_prelude::UserId::new(7),
+                    crate::domain::ids::UserId::new(7),
                     MessageId::new(c.message_id),
                 )
                 .await;

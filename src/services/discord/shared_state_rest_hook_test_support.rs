@@ -1,4 +1,4 @@
-use super::serenity;
+use poise::serenity_prelude as serenity;
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -6,7 +6,7 @@ thread_local! {
     static HTTP: RefCell<Option<Arc<serenity::http::Http>>> = const { RefCell::new(None) };
 }
 
-pub(super) fn current() -> Option<Arc<serenity::http::Http>> {
+pub(in crate::services::discord) fn current() -> Option<Arc<serenity::http::Http>> {
     HTTP.with(|cell| cell.borrow().clone())
 }
 

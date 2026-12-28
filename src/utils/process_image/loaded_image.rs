@@ -1,5 +1,5 @@
-use super::super::super::provenance::{PeerToken, ProcessStart};
 use super::super::Unverified;
+use super::super::provenance::{PeerToken, ProcessStart};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LoadedImage {
@@ -82,8 +82,7 @@ pub(super) fn for_current_release() -> Result<LoadedImage, Unverified> {
     {
         return Err(Unverified::Identity);
     }
-    let start =
-        super::super::super::provenance::process_start(pid).map_err(|_| Unverified::Peer)?;
+    let start = super::super::provenance::process_start(pid).map_err(|_| Unverified::Peer)?;
     predates_start(stat.ctime, stat.ctimensec, &start)?;
     Ok(LoadedImage {
         dev: stat.dev as i32 as u64,
@@ -214,8 +213,7 @@ fn predates_start(
     nanos_changed: i64,
     start: &ProcessStart,
 ) -> Result<(), Unverified> {
-    let super::super::super::provenance::StartIdentity::Darwin { seconds, micros } = start.identity
-    else {
+    let super::super::provenance::StartIdentity::Darwin { seconds, micros } = start.identity else {
         return Err(Unverified::Identity);
     };
     if !(0..1_000_000_000).contains(&nanos_changed) {

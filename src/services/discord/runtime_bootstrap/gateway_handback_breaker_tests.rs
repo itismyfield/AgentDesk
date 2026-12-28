@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::ids::{ChannelId, MessageId};
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::{
     Arc,
@@ -260,10 +261,7 @@ async fn preferred_restart_crossing_heartbeat_ttl_leaves_no_catch_up_residue_pg(
     let pool = fixture.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let (provider, channel) = (
-        ProviderKind::Antigravity,
-        serenity::ChannelId::new(8_518_101),
-    );
+    let (provider, channel) = (ProviderKind::Antigravity, ChannelId::new(8_518_101));
     set_preferred(&pool, "offline", 45, &[]).await;
     armed_tenure(&shared, &provider);
     let (message, queued) =
@@ -294,12 +292,12 @@ async fn brief_tenure_self_fence_persists_no_catch_up_item_pg() {
     let pool = fixture.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let (provider, channel) = (ProviderKind::Codex, serenity::ChannelId::new(8_518_111));
+    let (provider, channel) = (ProviderKind::Codex, ChannelId::new(8_518_111));
     set_preferred(&pool, "online", 5, &[]).await;
     armed_tenure(&shared, &provider);
     let (message, _) =
         sweep::history_sweep_for_tests(root.path(), &shared, &provider, channel).await;
-    let live = serenity::MessageId::new(message.get() + 7);
+    let live = MessageId::new(message.get() + 7);
     let intervention = sweep::live_intervention_for_tests(live);
     crate::services::discord::mailbox_enqueue_intervention(
         &shared,

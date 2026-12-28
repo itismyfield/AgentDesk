@@ -21,7 +21,7 @@ pub(super) async fn start_primary(f: &Fixture) -> Arc<CancelToken> {
     f.mailbox()
         .restore_active_turn(
             actor.clone(),
-            poise::serenity_prelude::UserId::new(7),
+            crate::domain::ids::UserId::new(7),
             episode.user_message_id.into(),
         )
         .await;

@@ -37,6 +37,7 @@ pub(super) const ENGINE: Registered = Registered {
     list_args: &["--autostart=false", "ls"],
     #[cfg(unix)]
     list_env: None,
+    pane_ids: |id| id.splitn(2, '|').collect(),
     attach: None,
     #[cfg(unix)]
     target: |cmd, path| cmd.args(["-S", &format!("unix://{}", path.display())]),

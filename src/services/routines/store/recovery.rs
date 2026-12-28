@@ -130,19 +130,19 @@ impl RoutineStore {
                 .await?
                 .is_some();
         let consumed_due = run.scheduled_start
-            && run_status == "succeeded"
+            && (close.consume_failed_due || (run_status == "succeeded" && !run.current_one_shot))
             && run.schedule.is_none()
-            && !run.current_one_shot
             && run.next_due_at.is_some_and(|due| due <= run.started_at)
             && close.next_due_at.is_none();
         let keep_manual = run.pause_reason.as_deref() == Some(PAUSE_REASON_MANUAL)
-            && close.pause_reason == Some(PAUSE_REASON_FAILURE);
+            && (close.consume_failed_due || close.pause_reason == Some(PAUSE_REASON_FAILURE));
         let should_update_next_due_at = terminal.is_some()
             || answered_once
-            || consumed_due
             || (!keep_manual
                 && !run.from_hook
-                && (close.next_due_at.is_some() || scheduled_next_due_at.is_some()));
+                && (consumed_due
+                    || close.next_due_at.is_some()
+                    || scheduled_next_due_at.is_some()));
         let checkpoint = if expired {
             None
         } else {
@@ -323,7 +323,8 @@ mod tests {
                     "expired before admission",
                     None,
                     false,
-                    Some(true)
+                    Some(true),
+                    None,
                 )
                 .await
                 .unwrap(),

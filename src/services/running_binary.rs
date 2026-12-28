@@ -67,7 +67,7 @@ fn running_source(path: &Path) -> Option<SourceRecord> {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn current_image_digest(path: &Path) -> Option<String> {
-    use super::session_host::policy::{file, peer};
+    use crate::utils::process_image::{file, peer};
 
     let image = file::image(path).ok()?;
     #[cfg(target_os = "linux")]

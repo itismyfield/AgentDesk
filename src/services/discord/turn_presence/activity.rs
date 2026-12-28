@@ -300,7 +300,7 @@ impl Reading {
         }
         #[cfg(unix)]
         if let Some(host) = &stamp.osc {
-            choice_window::note(stamp.key.channel, host);
+            choice_window::note(stamp.key.channel, host, guard.facts());
         }
         Some(publish())
     }
@@ -519,7 +519,7 @@ async fn read_now(
                     tokio::task::spawn_blocking(move || HostReading::read(pending)).await
                     && reattach_route(channel.get()).as_ref() == Some(&read.route)
                 {
-                    choice_window::note(channel.get(), &read);
+                    choice_window::note(channel.get(), &read, None);
                 }
             } else if run.is_none() {
                 choice_window::forget(channel.get(), &shared.token_hash, provider.as_str());
@@ -712,7 +712,9 @@ impl HostReading {
         }
         if matches!(answer.0.reason, "closed" | "osc_idle" | "osc_done")
             && next.liveness != SessionLiveness::Missing
-            && guard.facts().is_some_and(|facts| facts.question_pending)
+            && guard
+                .facts()
+                .is_some_and(|facts| facts.question_pending.is_some())
         {
             answer.0.reason = "osc_question";
             stamp.notice.reason = answer.0.reason;

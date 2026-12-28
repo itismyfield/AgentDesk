@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use serenity::model::id::ChannelId;
+use crate::domain::ids::ChannelId;
 use tokio::sync::Notify;
 
 #[derive(Default)]

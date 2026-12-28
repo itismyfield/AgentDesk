@@ -19,7 +19,7 @@ impl RoutineDiscordLogger {
         attention: AttentionTarget,
     ) -> Result<RoutineLogSubject<'a>, String> {
         let mut subject = RoutineLogSubject::new(store, routine, attention);
-        if attention != AttentionTarget::Thread {
+        if attention != AttentionTarget::Thread || routine.requester_thread_id.is_some() {
             return Ok(subject);
         }
         let thread_failed: bool = sqlx::query_scalar(
@@ -46,8 +46,9 @@ impl RoutineDiscordLogger {
         let run_id = &outcome.run_id;
         let routine =
             &load_logged_routine(store, &outcome.routine_id, &format!("run {run_id}")).await?;
-        let (status, mode): (String, Option<String>) = sqlx::query_as(
-            "SELECT status, run_spec ->> 'execution_mode'
+        let (status, mode, retry): (String, Option<String>, Option<bool>) = sqlx::query_as(
+            "SELECT status, run_spec ->> 'execution_mode',
+                    action = 'agent' AND result_json -> 'thread_lookup_retry' = 'true'::jsonb
              FROM routine_runs WHERE id = $1 AND routine_id = $2",
         )
         .bind(run_id)
@@ -55,7 +56,7 @@ impl RoutineDiscordLogger {
         .fetch_one(&*self.pool)
         .await
         .map_err(|error| error.to_string())?;
-        let attention = attention_target(mode.as_deref());
+        let attention = attention_target(mode.as_deref(), routine.requester_thread_id.is_some());
         if attention == AttentionTarget::None {
             return Ok(false);
         }
@@ -63,6 +64,7 @@ impl RoutineDiscordLogger {
         let failure_paused = routine.status == "paused"
             && (thread || routine.pause_reason.as_deref() == Some(PAUSE_REASON_FAILURE));
         let summary = match status.as_str() {
+            "failed" if retry == Some(true) => return Ok(false),
             "failed" if failure_paused => "실행 실패 · 일시정지됨",
             "failed" if thread => "실행 실패 · 점검이 필요합니다",
             "paused" => "일시정지됨 · 실행 이력을 확인해 주세요",
@@ -77,20 +79,5 @@ impl RoutineDiscordLogger {
             LogDedupe::Persistent,
         )
         .await
-    }
-
-    pub(super) async fn routine_attention_target(
-        &self,
-        store: &RoutineStore,
-        routine: &RoutineRecord,
-    ) -> Result<AttentionTarget, String> {
-        let definitions = store
-            .load_execution_definitions(std::slice::from_ref(&routine.id))
-            .await
-            .map_err(|error| error.to_string())?;
-        let mode = definitions.get(&routine.id);
-        Ok(attention_target(
-            mode.and_then(|row| row.execution_mode.as_deref()),
-        ))
     }
 }

@@ -8,8 +8,8 @@ use sqlx::PgPool;
 use super::host_action_gate::{
     CORE_MUTATION_WAIT, Mutation, MutationPermit, PermitResult, admit_recorded, close_recorded,
 };
+use super::hosted::observe::process_stamp;
 use super::hosted::pane_probe::{HostOs, ProcessOs, RecordedProcess, recorded_process};
-use super::hosted::provenance::process_stamp;
 use super::model::{
     HostError, HostKey, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
     HostSessionRef, HostStatusObservation, InterruptOutcome, SubmitAck, TerminateOutcome,
@@ -51,6 +51,7 @@ pub(super) struct Registered {
     #[cfg(unix)]
     pub(super) list_env: Option<&'static str>,
     pub(super) attach: Option<fn(&str) -> Option<String>>,
+    pub(super) pane_ids: fn(&str) -> Vec<&str>,
     #[cfg(unix)]
     pub(super) target: for<'a> fn(&'a mut Command, &Path) -> &'a mut Command,
     #[cfg(unix)]
@@ -240,6 +241,11 @@ fn run_install(script: &str, timeout: Duration) -> Result<(), String> {
 #[cfg(not(unix))]
 fn run_install(_: &str, _: Duration) -> Result<(), String> {
     Err("engine install is not supported on this platform".into())
+}
+
+pub fn pane_ids(at: &HostedLocation) -> Option<Vec<&str>> {
+    let host = registered(HostKind::from_persisted(&at.host)?)?;
+    Some((host.pane_ids)(&at.pane_id))
 }
 
 pub fn attach_command(at: &HostedLocation) -> Option<String> {
@@ -509,7 +515,8 @@ impl CoreExecution {
     pub fn press_in(
         &self,
         window: super::model::Osc7501Record,
-        key: HostKey,
+        keys: &[HostKey],
+        text: Option<&str>,
         current: impl FnOnce() -> bool,
     ) -> Option<Result<HostMutation, HostError>> {
         use super::model::HostStatusObservation::{Exited, Reported};
@@ -519,14 +526,26 @@ impl CoreExecution {
                 return None;
             }
             match self.host.observe_status(self.session()) {
-                Reported(seen) if seen == window => {
-                    Some(self.host.send_keys(self.session(), &[key]))
-                }
+                Reported(seen) if seen == window => Some(match text {
+                    Some(label) => self
+                        .host
+                        .submit_input(self.session(), label)
+                        .map(|ack| ack.mutation),
+                    None => self.host.send_keys(self.session(), keys),
+                }),
                 Reported(_) | Exited => None,
                 other => refused(HostRefusal::NotReady(format!("{other:?}"))),
             }
         };
-        self.admitted(self.permit(Mutation::Input), send)
+        let owned = || match text {
+            None => send(),
+            Some(label) if label.trim_start().starts_with(['/', '!']) => None,
+            Some(_) => {
+                writer_lease::content(self.host.kind().as_str(), &self.writer(), || Ok(send()))
+                    .unwrap_or_else(|why| refused(HostRefusal::Precondition(why)))
+            }
+        };
+        self.admitted(self.permit(Mutation::Input), owned)
             .unwrap_or_else(refused)
     }
 

@@ -8,7 +8,7 @@ use crate::services::discord::outbound::reaction_control::ensure_queue_reaction_
 
 async fn queued_interventions(
     shared: &SharedData,
-    channel: serenity::ChannelId,
+    channel: ChannelId,
 ) -> Result<Vec<Intervention>, String> {
     let mailbox = shared
         .mailbox_peek(channel)
@@ -43,8 +43,8 @@ async fn queued_interventions(
 
 pub(in crate::services::discord::router) async fn original_still_queued(
     shared: &SharedData,
-    channel: serenity::ChannelId,
-    message: serenity::MessageId,
+    channel: ChannelId,
+    message: MessageId,
 ) -> bool {
     queued_interventions(shared, channel)
         .await
@@ -63,8 +63,8 @@ pub(super) struct IntakeGateQueueEffects<'a> {
 
 async fn notify_pending_reaction_failure_http(
     shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-    message_id: serenity::MessageId,
+    channel_id: ChannelId,
+    message_id: MessageId,
 ) {
     ensure_queue_reaction_or_fallback_http(channel_id, shared, message_id, false).await;
 }
@@ -93,8 +93,8 @@ impl IntakeQueueCommitEffects for IntakeGateQueueEffects<'_> {
 
     fn repair_queued_source_pending_reaction(
         &mut self,
-        channel_id: serenity::ChannelId,
-        message_id: serenity::MessageId,
+        channel_id: ChannelId,
+        message_id: MessageId,
         policy: super::super::intake_queue_transaction::IntakeQueuePendingReactionPolicy,
     ) -> BoxFuture<'_, Option<PendingReactionRepair>> {
         Box::pin(async move {
@@ -110,19 +110,15 @@ impl IntakeQueueCommitEffects for IntakeGateQueueEffects<'_> {
 
     fn notify_pending_reaction_failure(
         &mut self,
-        channel_id: serenity::ChannelId,
-        message_id: serenity::MessageId,
+        channel_id: ChannelId,
+        message_id: MessageId,
     ) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             notify_pending_reaction_failure_http(&self.data.shared, channel_id, message_id).await;
         })
     }
 
-    fn advance_checkpoint(
-        &mut self,
-        channel_id: serenity::ChannelId,
-        message_id: serenity::MessageId,
-    ) -> u64 {
+    fn advance_checkpoint(&mut self, channel_id: ChannelId, message_id: MessageId) -> u64 {
         crate::services::discord::advance_last_message_checkpoint(
             &self.data.shared,
             &self.data.provider,
@@ -134,8 +130,8 @@ impl IntakeQueueCommitEffects for IntakeGateQueueEffects<'_> {
 
 async fn repair_queued_source_pending_reaction_from_mailbox(
     shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-    message_id: serenity::MessageId,
+    channel_id: ChannelId,
+    message_id: MessageId,
     policy: super::super::intake_queue_transaction::IntakeQueuePendingReactionPolicy,
 ) -> Option<PendingReactionRepair> {
     let queue = queued_interventions(shared, channel_id).await.ok()?;
@@ -197,8 +193,8 @@ mod duplicate_repair_interleaving_tests {
     use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
 
     fn queued_intervention(
-        message_id: serenity::MessageId,
-        source_message_ids: Vec<serenity::MessageId>,
+        message_id: MessageId,
+        source_message_ids: Vec<MessageId>,
         generation: u64,
     ) -> Intervention {
         let source_message_queued_generations = source_message_ids
@@ -207,7 +203,7 @@ mod duplicate_repair_interleaving_tests {
             .map(|source_id| SourceMessageQueuedGeneration::user_instruction(source_id, generation))
             .collect();
         Intervention {
-            author_id: serenity::UserId::new(455_400_000_000_210),
+            author_id: UserId::new(455_400_000_000_210),
             author_is_bot: false,
             message_id,
             queued_generation: generation,
@@ -224,11 +220,7 @@ mod duplicate_repair_interleaving_tests {
         }
     }
 
-    fn reaction_is_present(
-        shared: &SharedData,
-        message_id: serenity::MessageId,
-        emoji: char,
-    ) -> bool {
+    fn reaction_is_present(shared: &SharedData, message_id: MessageId, emoji: char) -> bool {
         shared
             .turn_view_reconciler
             .ops()
@@ -248,9 +240,9 @@ mod duplicate_repair_interleaving_tests {
             .restart
             .current_generation = RESTARTED_GENERATION;
         let provider = ProviderKind::Claude;
-        let channel_id = serenity::ChannelId::new(455_400_000_000_211);
-        let message_id = serenity::MessageId::new(455_400_000_000_212);
-        let merged_head_id = serenity::MessageId::new(455_400_000_000_213);
+        let channel_id = ChannelId::new(455_400_000_000_211);
+        let message_id = MessageId::new(455_400_000_000_212);
+        let merged_head_id = MessageId::new(455_400_000_000_213);
         let source_generations = vec![
             SourceMessageQueuedGeneration::user_instruction(message_id, QUEUED_GENERATION),
             SourceMessageQueuedGeneration::user_instruction(merged_head_id, QUEUED_GENERATION),

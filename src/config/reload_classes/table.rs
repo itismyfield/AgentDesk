@@ -124,7 +124,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("onboarding.guild_id", Restart, "`src/server/routes/agents.rs` agent_dispatched_sessions (effective_guild_id)"),
     row("onboarding.default_categories", Live, "`src/services/onboarding/channel.rs` apply_runtime_config_defaults (current() -> OnboardingConfig::resolve_category)"),
     row("onboarding.provider_suffix_map", Live, "`src/services/provider/runtime.rs` ProviderRuntimeExt::from_channel_suffix (current())"),
-    row("onboarding.default_provider", Live, "`src/services/provider/runtime.rs` ProviderRuntimeExt::default_channel_provider (current())"),
+    row("onboarding.default_provider", Live, "`src/config_live_reload.rs` default_channel_provider (current())"),
     row("memory.backend", Live, "`src/runtime_layout/mod.rs` load_memory_backend (validated snapshot for the runtime root; disk only before publication or for another root) via services/discord/settings/memory.rs:configured_memory_backend_name"),
     row("memory.file.sak_path", Live, "`src/runtime_layout/mod.rs` load_memory_backend (validated snapshot for the runtime root; disk only before publication or for another root) via runtime_layout/mod.rs:shared_agent_knowledge_path"),
     row("memory.file.ltm_root", Live, "`src/runtime_layout/mod.rs` ensure_layout_dirs (load_memory_backend reads the validated snapshot for the runtime root; disk only before publication or for another root)"),

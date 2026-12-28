@@ -1,6 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::super::id_bridge::sdk_channel;
+use crate::domain::ids::ChannelId;
 use adk_runtime::services::discord_http::{
     GuildChannelAccess, admitted, build_discord_reqwest_client, discord_proxy,
     discord_proxy_origin, rest_admission::admitted as admitted_as,
@@ -8,10 +10,7 @@ use adk_runtime::services::discord_http::{
 use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
 use reqwest::StatusCode;
-use serenity::{
-    ChannelId,
-    http::{ErrorResponse, HttpError, LightMethod, Ratelimit, Request, Route},
-};
+use serenity::http::{ErrorResponse, HttpError, LightMethod, Ratelimit, Request, Route};
 use tokio::sync::Mutex;
 
 pub fn discord_request<'a>(
@@ -47,12 +46,22 @@ pub fn channel<'a>(
     channel_id: ChannelId,
     kind: &'static str,
 ) -> BoxFuture<'a, serenity::Result<serenity::Channel>> {
-    let request = Request::new(Route::Channel { channel_id }, LightMethod::Get);
+    let request = Request::new(
+        Route::Channel {
+            channel_id: sdk_channel(channel_id),
+        },
+        LightMethod::Get,
+    );
     discord_json(http, request, kind)
 }
 
 pub async fn typing(http: &serenity::Http, channel_id: ChannelId) -> Result<(), String> {
-    let request = Request::new(Route::ChannelTyping { channel_id }, LightMethod::Post);
+    let request = Request::new(
+        Route::ChannelTyping {
+            channel_id: sdk_channel(channel_id),
+        },
+        LightMethod::Post,
+    );
     discord_request(http, request, "typing")
         .await
         .map(drop)
@@ -125,7 +134,7 @@ async fn read_guild_channels(
         .map(|channel| GuildChannelAccess {
             id: channel.id.get(),
             name: channel.name.clone(),
-            parent_id: channel.parent_id.map(ChannelId::get),
+            parent_id: channel.parent_id.map(serenity::ChannelId::get),
             text: channel.kind == ChannelType::Text,
             category: channel.kind == ChannelType::Category,
             use_allowed: permitted(Some(channel), false),

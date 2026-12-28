@@ -1,7 +1,7 @@
 #[cfg(unix)]
 use crate::services::discord::commands::{effort_restart::resume_owed, hosted_seed_permit};
 use crate::services::discord::{
-    commands::reset_provider_session_if_pending, shared_state::RouterPorts,
+    commands::reset_provider_session_if_pending, id_bridge, shared_state::RouterPorts,
 };
 
 pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
@@ -14,7 +14,7 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
                 channel,
                 "/compact",
                 &author.name,
-                author.id,
+                id_bridge::user_id(author.id),
                 shared,
                 token,
                 None,
@@ -33,7 +33,7 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
             channel,
             "",
             &author.name,
-            author.id,
+            id_bridge::user_id(author.id),
             shared,
             token,
             None,

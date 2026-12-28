@@ -3,9 +3,10 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
+use crate::domain::ids::{ChannelId, MessageId};
 use dashmap::DashMap;
 use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, MessageId, MessageReferenceKind};
+use serenity::MessageReferenceKind;
 
 use super::super::{MailboxEnqueueOutcome, runtime_store};
 use super::handled_command::TextCommandEvidence;
@@ -110,7 +111,10 @@ impl ConsumedCommands {
             reply.author.id.get() == bot_user_id
                 && reply.message_reference.as_ref().is_some_and(|reference| {
                     reference.kind == MessageReferenceKind::Default
-                        && reference.message_id == Some(message_id)
+                        && reference
+                            .message_id
+                            .map(crate::services::discord::id_bridge::message_id)
+                            == Some(message_id)
                 })
         });
         if replied {
@@ -152,7 +156,7 @@ impl ConsumedCommands {
 pub(in crate::services::discord) mod test_gate {
     use std::sync::{Arc, Mutex};
 
-    use poise::serenity_prelude::MessageId;
+    use crate::domain::ids::MessageId;
     use tokio::sync::Notify;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

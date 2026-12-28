@@ -4,6 +4,7 @@ use poise::{CreateReply, serenity_prelude as discord};
 
 use crate::services::discord::bot_runtime::Context;
 use crate::services::discord::http::dispatch_channel_message;
+use crate::services::discord::id_bridge::channel_id;
 
 pub fn response() -> discord::CreateInteractionResponseMessage {
     discord::CreateInteractionResponseMessage::new()
@@ -45,7 +46,8 @@ pub async fn send(ctx: Context<'_>, reply: CreateReply) -> discord::Result<Sent<
     match ctx {
         poise::Context::Prefix(prefix) => {
             let builder = reply.to_prefix(prefix.msg.into());
-            let sent = dispatch_channel_message(http, prefix.msg.channel_id, builder).await?;
+            let sent =
+                dispatch_channel_message(http, channel_id(prefix.msg.channel_id), builder).await?;
             Ok(Sent::Posted(sent.id))
         }
         poise::Context::Application(app)

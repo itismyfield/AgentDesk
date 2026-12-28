@@ -1,7 +1,7 @@
 use super::observe::RestoreUnverified;
-use super::provenance::{self, ProcessStart, start_text};
 use crate::db::dispatched_sessions::hosted_execution::ProcessStamp;
 use crate::services::codex_tui::rollout_index::read_rollout_session_meta;
+use crate::utils::process_image::provenance::{self, ProcessStart, start_text};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

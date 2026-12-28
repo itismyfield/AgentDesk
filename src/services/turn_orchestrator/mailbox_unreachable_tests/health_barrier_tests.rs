@@ -2,9 +2,9 @@ use std::sync::Arc;
 #[cfg(unix)]
 use std::time::Duration;
 
+use crate::domain::ids::ChannelId;
 #[cfg(unix)]
 use dashmap::DashMap;
-use poise::serenity_prelude::ChannelId;
 use tokio::sync::mpsc;
 #[cfg(unix)]
 use tokio::sync::oneshot;

@@ -1,8 +1,10 @@
 use chrono::NaiveDate;
 use serde::Deserialize;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ListRoutinesQuery {
+    pub caller_channel_id: Option<u64>,
     pub agent_id: Option<String>,
     pub status: Option<String>,
 }

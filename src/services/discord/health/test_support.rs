@@ -1,7 +1,7 @@
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::Intervention;
-use poise::serenity_prelude::{ChannelId, MessageId};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -131,7 +131,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogSink {
     }
 }
 
-pub(super) struct WakeHook(pub(super) poise::serenity_prelude::ChannelId);
+pub(super) struct WakeHook(pub(super) ChannelId);
 
 impl Drop for WakeHook {
     fn drop(&mut self) {

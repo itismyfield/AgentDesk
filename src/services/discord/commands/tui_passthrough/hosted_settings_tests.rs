@@ -4,7 +4,7 @@ use crate::services::session_host::{self, HostKind, registry::session_core_rig_t
 use std::sync::Arc;
 use std::time::Duration;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use serde_json::json;
 
 use super::*;

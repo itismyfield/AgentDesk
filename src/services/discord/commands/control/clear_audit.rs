@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use poise::serenity_prelude::{ChannelId, Http};
+use crate::domain::ids::ChannelId;
+use poise::serenity_prelude::Http;
 use sqlx::PgPool;
 
 use super::super::session_owner::remote_clear_owner;

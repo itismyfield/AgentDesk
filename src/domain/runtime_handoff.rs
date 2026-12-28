@@ -1,3 +1,5 @@
+use super::{host_observation::HostKindMarker, provider::ProviderKind};
+
 enum_labels!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
     #[serde(rename_all = "snake_case")]
@@ -11,19 +13,42 @@ enum_labels!(
 
 impl RuntimeHandoffKind {
     pub fn from_label(value: &str) -> Option<Self> {
-        match value.trim() {
-            "legacy_tmux_wrapper" => Some(Self::LegacyTmuxWrapper),
-            "claude_tui" => Some(Self::ClaudeTui),
-            "codex_tui" => Some(Self::CodexTui),
-            _ => None,
-        }
+        [Self::LegacyTmuxWrapper, Self::ClaudeTui, Self::CodexTui]
+            .into_iter()
+            .find(|kind| kind.as_str() == value.trim())
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn permits(self, provider: &ProviderKind) -> bool {
         match self {
-            Self::LegacyTmuxWrapper => "legacy tmux wrapper",
-            Self::ClaudeTui => "Claude TUI",
-            Self::CodexTui => "Codex TUI",
+            Self::LegacyTmuxWrapper => true,
+            Self::ClaudeTui => *provider == ProviderKind::Claude,
+            Self::CodexTui => *provider == ProviderKind::Codex,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalTrace {
+    pub marker: HostKindMarker,
+    pub runtime: Result<Option<RuntimeHandoffKind>, String>,
+}
+
+impl LocalTrace {
+    pub fn from_markers(
+        marker: HostKindMarker,
+        runtime: Result<Option<RuntimeHandoffKind>, String>,
+    ) -> Self {
+        match marker {
+            HostKindMarker::Unrecognized(raw) if raw.trim() == "tmux" => Self {
+                marker: HostKindMarker::Absent,
+                runtime,
+            },
+            marker if marker.is_retired() => Self {
+                marker: HostKindMarker::Absent,
+                runtime: runtime
+                    .map(|kind| kind.filter(|k| *k == RuntimeHandoffKind::LegacyTmuxWrapper)),
+            },
+            marker => Self { marker, runtime },
         }
     }
 }

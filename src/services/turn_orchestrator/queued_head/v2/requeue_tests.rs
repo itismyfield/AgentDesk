@@ -2,11 +2,11 @@
 
 use super::source_admission::TurnBind;
 use super::*;
+use crate::domain::ids::ChannelId;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxRegistry, QueuePersistenceContext,
 };
-use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 
 fn item(channel: u64, id: u64) -> PendingQueueItem {

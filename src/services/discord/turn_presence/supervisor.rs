@@ -208,10 +208,6 @@ fn query<T>(channel: u64, read: impl FnOnce(&Presence) -> T) -> Option<T> {
         output::{RecordedTerminal::Stop, StopReason},
     };
     let turn = recorded_state(channel)?;
-    if adk_runtime::services::session_host::execution_closing(&turn.execution.simple().to_string())
-    {
-        return None;
-    }
     let observed = match turn.terminal {
         None if turn.permission_pending => observed(Activity::Busy, "permission_pending"),
         None => observed(Activity::Busy, "working"),

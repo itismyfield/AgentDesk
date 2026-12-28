@@ -1,8 +1,8 @@
 use std::ffi::OsString;
 use std::sync::Arc;
 
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, MessageId, UserId};
 
 use super::{IntakeAdmission, IntakeOrigin, IntakeSubmission};
 use crate::db::test_postgres_db::TestPostgresDb;

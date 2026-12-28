@@ -151,9 +151,9 @@ async fn poll(capture: &mut SupplyCapture, port: &NativePort) {
 
 #[tokio::test(start_paused = true)]
 async fn idle_native_retries_skip_the_mailbox_observation_without_custody() {
+    use crate::domain::ids::ChannelId;
     use crate::services::tui_o::{shadow::ShadowProvider, writer::binding::ChannelBindingLog};
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
-    use poise::serenity_prelude::ChannelId;
 
     let root = super::process_root();
     let (singleton, shared) = activate(&root, None);

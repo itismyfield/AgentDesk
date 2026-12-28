@@ -474,7 +474,12 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
         }
 
         let running = claim().await.run_id;
-        assert!(store.pause_routine(&routine.id).await.unwrap());
+        assert!(
+            store
+                .pause_routine(&routine.id, Default::default())
+                .await
+                .unwrap()
+        );
         for (event, status) in [
             (RoutineLifecycleEvent::Attached, "skipped"),
             (RoutineLifecycleEvent::Resumed, "skipped"),

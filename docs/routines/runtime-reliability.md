@@ -5,7 +5,7 @@
 | Key | Default | Meaning |
 |---|---|---|
 | `startup_grace_secs` | `120` | For this many seconds after the routine runtime boots, due routines are not claimed. Expired-lease run recovery keeps going. A slot missed during the grace stays due (`next_due_at` in the past) and is claimed **once** when the grace ends; missed slots never queue up because a routine holds at most one in-flight run. `0` disables the grace. |
-| `max_consecutive_failures` | `3` | When a routine's consecutive `failed` runs reach exactly this count, one actionable alert (`routine-runtime` / `routine_consecutive_failures`) goes to the routine's log thread, or the agent's primary channel when it has no thread. In channel mode, only consecutive pre-delivery failures (no stored `result_json.delivery`) count, and the alert goes to the routine's selected input channel without creating a thread. Further failures in the same streak stay quiet; any non-failed terminal run (`succeeded`, `skipped`, `paused`) resets the streak. `interrupted` runs (restart recovery) neither extend nor reset it. `0` disables the alert. |
+| `max_consecutive_failures` | `3` | At exactly this many consecutive failures, one actionable alert (`routine-runtime` / `routine_consecutive_failures`) goes to the **requesting thread** when the routine was registered in a thread, even if the reminder goes elsewhere. For other channel-mode routines only pre-delivery failures (no stored `result_json.delivery`) count, and the selected input channel receives the alert. Other thread-mode routines use their log thread or the agent’s primary channel. Further failures in the same streak stay quiet. A `succeeded`, `skipped` or `paused` run resets the streak. An `interrupted` run leaves it unchanged. `0` disables the alert. |
 
 `startup_grace_secs` is hot-reloadable, whereas `max_consecutive_failures` requires a restart for consistent behavior because manual and hook runs read boot configuration. The alert is independent of the pause knobs:
 `failure_pause_auto_resume_secs: 0` only means "do not auto-pause on terminal failure", and
@@ -13,6 +13,12 @@
 consecutive-failure alert.
 
 ## Agent input
+
+The execution loop wakes for the next due time while capacity remains. Each scheduled claim uses one place in the `max_due_per_tick` budget for `tick_interval_secs`. A failed reminder that is still due must wait that interval before this worker tries it again. Other reminders can use the remaining capacity.
+
+In channel mode, the reminder goes to the currently registered channel if Discord returns 404 or confirms that the target has a different parent or no thread parent. A one-shot reminder completes when that input is accepted. Registration, pause, resume, removal and failure logs keep their original target.
+
+Other lookup errors never redirect the reminder. A 4xx response such as 403 ends the attempt and follows the normal failure pause policy. With automatic pausing disabled, recurring reminders advance to the next occurrence and a scheduled reminder with no recurrence clears the missed due time. Timeouts and 5xx responses keep the original due time. Each retry leaves a failed run in history, but only the consecutive-failure alert can post to Discord during that streak.
 
 An agent action enqueues one Announce input to the agent's primary channel (`channel`)
 or to a new public thread for that run (`thread` or an omitted mode). The target uses

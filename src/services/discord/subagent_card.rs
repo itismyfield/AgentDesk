@@ -5,11 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::SystemTime;
 
+use super::id_bridge;
+use crate::domain::ids::{ChannelId, MessageId};
 use chrono::{DateTime, Utc};
 use dashmap::DashMap;
 use poise::serenity_prelude as serenity;
 use serde_json::{Value, json};
-use serenity::{ChannelId, ChannelType, MessageId};
+use serenity::ChannelType;
 use tokio::sync::Mutex;
 
 use super::session_runtime::timed_channel_read;
@@ -130,7 +132,10 @@ impl Relay {
                         .await?;
                         self.sent += 1;
                         if let (Some(tool), Some(line)) = (tool, chunk.strip_suffix('·')) {
-                            self.tools.insert(tool.clone(), (sent.id, line.to_owned()));
+                            self.tools.insert(
+                                tool.clone(),
+                                (id_bridge::message_id(sent.id), line.to_owned()),
+                            );
                         }
                     }
                     Output::Done(tool, failed) => {
@@ -729,7 +734,7 @@ impl Agent {
                 target = candidate;
             }
         }
-        let host = target.id();
+        let host = id_bridge::channel_id(target.id());
         let can_connect = matches!(target, serenity::Channel::Guild(c) if matches!(c.kind, ChannelType::Text | ChannelType::News));
         let title = [self.description.as_str(), LABEL][usize::from(self.description.is_empty())];
         let view = View {
@@ -741,12 +746,13 @@ impl Agent {
             connected: can_connect.then_some(false),
         };
         let msg = super::http::dispatch_channel_card(http, source, &view.message()).await?;
+        let message_id = id_bridge::message_id(msg.id);
         let view = Arc::new(Mutex::new(view));
         if can_connect {
-            let id = (source, msg.id);
-            CARDS.insert(msg.id, (id, self.thread.clone(), view.clone()));
+            let id = (source, message_id);
+            CARDS.insert(message_id, (id, self.thread.clone(), view.clone()));
         }
-        Ok((source, msg.id, view))
+        Ok((source, message_id, view))
     }
 }
 
@@ -764,7 +770,7 @@ fn connect_row(id: impl Into<String>, connected: bool) -> Value {
 async fn join(http: &serenity::Http, id: CardId, thread: ChannelId, user: serenity::UserId) {
     let entry = CARDS.get(&id.1).map(|entry| (entry.0, entry.2.clone()));
     let joined = async {
-        admitted(thread.add_thread_member(http, user)).await?;
+        admitted(id_bridge::sdk_channel(thread).add_thread_member(http, user)).await?;
         if let Some((card, view)) = entry {
             let mut view = view.lock().await;
             view.connected = Some(true);
@@ -810,7 +816,14 @@ pub(super) async fn connect(
     {
         return "스레드를 연결할 권한이 없습니다.".into();
     }
-    match connect_card(&ctx.http, channel, message.id, component.user.id).await {
+    match connect_card(
+        &ctx.http,
+        id_bridge::channel_id(channel),
+        id_bridge::message_id(message.id),
+        component.user.id,
+    )
+    .await
+    {
         Ok(thread) => format!("<#{thread}>"),
         Err(error) => {
             tracing::warn!(%channel, %error, "background subagent thread creation failed");
@@ -824,11 +837,12 @@ async fn existing_thread(
     parent: ChannelId,
     message: MessageId,
 ) -> Option<ChannelId> {
-    let thread = admitted(http.get_channel(ChannelId::new(message.get())))
+    let thread = admitted(http.get_channel(serenity::ChannelId::new(message.get())))
         .await
         .ok()?
         .guild()?;
-    (super::thread_api::card_parent(&thread) == Some(parent)).then_some(thread.id)
+    (super::thread_api::card_parent(&thread) == Some(parent))
+        .then_some(id_bridge::channel_id(thread.id))
 }
 
 pub(super) async fn connect_card(
@@ -863,15 +877,22 @@ pub(super) async fn connect_card(
         Some(starter) => starter,
         None => {
             let sent = super::http::dispatch_channel_card(http, host, &opening).await?;
-            CARDS.insert(sent.id, ((channel, message), binding, view));
-            *bound.starter.insert(sent.id)
+            let starter = id_bridge::message_id(sent.id);
+            CARDS.insert(starter, ((channel, message), binding, view));
+            *bound.starter.insert(starter)
         }
     };
     let name: String = name.chars().take(100).collect();
     let builder = serenity::CreateThread::new(name)
         .auto_archive_duration(serenity::AutoArchiveDuration::OneHour);
-    let thread = match admitted(host.create_thread_from_message(http, starter, builder)).await {
-        Ok(thread) => thread.id,
+    let thread = match admitted(id_bridge::sdk_channel(host).create_thread_from_message(
+        http,
+        id_bridge::sdk_message(starter),
+        builder,
+    ))
+    .await
+    {
+        Ok(thread) => id_bridge::channel_id(thread.id),
         Err(error) => existing_thread(http, host, starter).await.ok_or(error)?,
     };
     remember_thread_parent(thread, host);

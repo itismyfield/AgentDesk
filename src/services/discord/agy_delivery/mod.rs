@@ -2,6 +2,8 @@ pub mod autonomous;
 pub mod boot_recovery;
 mod live;
 pub(crate) mod plan;
+pub mod projection;
+pub mod recovery_ports;
 mod translate;
 
 pub use live::{LatePort, LiveReplay, LiveTransport};

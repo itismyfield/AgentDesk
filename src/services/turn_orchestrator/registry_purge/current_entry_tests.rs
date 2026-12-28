@@ -2,8 +2,8 @@ use super::super::{
     ChannelMailboxHandle, ChannelMailboxRegistry, ChannelMailboxSnapshot, ClaimObservation,
 };
 use super::MailboxPurgeOutcome;
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::services::provider::CancelToken;
-use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use std::sync::Arc;
 
 fn assert_registered(

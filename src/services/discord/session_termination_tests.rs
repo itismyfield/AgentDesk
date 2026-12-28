@@ -1,6 +1,6 @@
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::test_support as fixture;
-use serenity::model::id::{MessageId, UserId};
+use crate::domain::ids::{MessageId, UserId};
 use std::sync::atomic::Ordering;
 
 #[test]
@@ -696,13 +696,13 @@ mod external_adoption {
 
     #[tokio::test]
     async fn unbind_during_answer_survives_restart_and_blocks_old_thread_pg() {
+        use crate::domain::ids::{MessageId, UserId};
         use crate::services::cluster::intake_router_hook::owner_record::{
             self, AcquireOutcome, OwnerIdentity,
         };
         use crate::services::discord::runtime_store::channel_prefs::{
             TerminalMove, begin_terminal_move, terminal_moves,
         };
-        use poise::serenity_prelude::{MessageId, UserId};
         let mut f = Fixture::new().await;
         let provider = ProviderKind::Claude;
         f.commit().await.unwrap();
