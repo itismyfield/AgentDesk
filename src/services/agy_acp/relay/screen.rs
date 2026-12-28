@@ -122,7 +122,7 @@ impl Step {
             .find_map(|s| s.strip_prefix("sender="))?;
         let result = text.strip_prefix(sender)?.strip_prefix("\" ")?;
         let (notice, _) = result.split_once("\n</SYSTEM_MESSAGE>")?;
-        let (_, code) = notice.rsplit_once("Command exited with code ")?;
+        let (_, code) = notice.split_once("Command exited with code ")?;
         let code = code.lines().next()?.strip_suffix('.')?.parse().ok()?;
         Some((sender, code))
     }
