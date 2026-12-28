@@ -52,13 +52,13 @@ const routes: Partial<Record<Intent, Classified['route']>> = { chat: 'conversati
 const minimum: Record<Choice, number> = { status: 0.7, chat: 0, repeat: 0, not_for_me: 0.9, side_talk: 0.7, backchannel: 0.7,
   stop_speaking: 0.5, research: 0.7, work: 0.8, approval: 0.9, stop: 0.9 }
 
-export async function classify(scope: VoiceScope, u: Utterance, io: VoiceTransport, scene?: Scene): Promise<Classified | undefined> {
-  if (!scope.accepts(u)) return
+export async function classify(scope: VoiceScope, u: Utterance, io: VoiceTransport, scene?: Scene, discarded?: AbortSignal): Promise<Classified | undefined> {
+  if (!scope.accepts(u) || discarded?.aborted) return
   const fallback = (uncertain: Classified['uncertain'] = 'unknown'): Classified | undefined =>
-    scope.accepts(u) ? { intent: 'chat', route: 'conversation', uncertain } : undefined
+    scope.accepts(u) && !discarded?.aborted ? { intent: 'chat', route: 'conversation', uncertain } : undefined
   try {
     const request = { format: 'choice', question: 'utterance의 의도 분류. recent는 앞말이다. assistant_asked가 참이면 짧은 대답도 대화로 보고, 앞말의 정정과 되묻기는 대화로 이어 간다.', options, state: { ...scene, utterance: u.text } }
-    const { signal, settle } = scope.begin(u, 'gemini-decision-2', request, AbortSignal.timeout(3000))
+    const { signal, settle } = scope.begin(u, 'gemini-decision-2', request, AbortSignal.any([AbortSignal.timeout(3000), ...(discarded ? [discarded] : [])]))
     const response = await io.decision('/api/decision', request, signal)
     settle(undefined, response.status)
     if (signal.aborted || !scope.accepts(u)) return fallback()
