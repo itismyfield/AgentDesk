@@ -495,6 +495,8 @@ pub(super) mod desktop_handoff {
     use super::*;
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
+    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use axum::extract::ConnectInfo;
     use axum::http::header;
@@ -541,6 +543,38 @@ if tool == "end_session":
     context.unlink(missing_ok=True)
 print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "drag") else "confirmed"}))
 "#;
+
+    async fn card_bot(registry: &HealthRegistry) -> MockDiscord {
+        let mock = MockDiscord::start().await;
+        registry
+            .set_utility_bot_http_for_tests(
+                crate::domain::bot_role::UtilityBotRole::Command,
+                mock.http.clone(),
+            )
+            .await;
+        mock
+    }
+
+    async fn wait_for_closed_card(bot: &MockDiscord, reason: &str) {
+        crate::test_support::wait::poll_within(
+            async || {
+                let writes = bot.every_write();
+                let Some(request) = writes.last().filter(|w| w.contains(reason)) else {
+                    return Err("card still open".into());
+                };
+                assert!(request.starts_with("PATCH ") && request.contains("/messages/900001 "));
+                let closed: Value =
+                    serde_json::from_str(request.splitn(3, ' ').nth(2).unwrap()).unwrap();
+                assert_eq!(closed["attachments"], json!([]));
+                assert!(!closed.to_string().contains("/handoff/"));
+                Ok(())
+            },
+            WAIT_CAP,
+            "remove card link and attachment",
+        )
+        .await
+        .unwrap();
+    }
 
     async fn driver_call(listener: &tokio::net::UnixListener) -> tokio::net::UnixStream {
         await_within(listener.accept(), std::time::Duration::from_secs(1))
@@ -780,7 +814,13 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
 
     async fn pg_app(
         root: &std::path::Path,
-    ) -> (Router, sqlx::PgPool, TestPostgresDb, Fake, impl Sized) {
+    ) -> (
+        Router,
+        sqlx::PgPool,
+        TestPostgresDb,
+        Fake,
+        (impl Sized, MockDiscord),
+    ) {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         crate::db::agents::insert_agent_channels_for_tests(
@@ -792,7 +832,8 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         .await;
         let registry = Arc::new(HealthRegistry::new());
         let runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
-        let capture = Fake::default();
+        let capture = Fake::window(Some(false));
+        let bot = card_bot(&registry).await;
         let app = handoff_app(
             root,
             Some(pool.clone()),
@@ -800,7 +841,119 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             SERVING,
             capture.clone(),
         );
-        (app, pool, db, capture, runtime)
+        (app, pool, db, capture, (runtime, bot))
+    }
+
+    #[tokio::test]
+    async fn desktop_handoff_card_visibility_and_restart_pg() {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let channel = 7_896_451;
+        let destination = channel.to_string();
+        crate::db::agents::insert_agent_channels_for_tests(
+            &pool,
+            "handoff-agent",
+            Some(&destination),
+            None,
+        )
+        .await;
+        for (password, hide, attach) in [
+            (Some(false), false, true),
+            (Some(true), false, false),
+            (None, false, false),
+            (Some(false), true, false),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let registry = Arc::new(HealthRegistry::new());
+            let bot = card_bot(&registry).await;
+            let serve = || {
+                handoff_app(
+                    root.path(),
+                    Some(pool.clone()),
+                    Some(registry.clone()),
+                    SERVING,
+                    Fake::window(password),
+                )
+            };
+            let app = serve();
+            let post = |body| {
+                send(
+                    &app,
+                    "POST",
+                    "/api/handoffs",
+                    LOCAL,
+                    &[("authorization", BEARER)],
+                    body,
+                )
+            };
+            let mut request = json!({"agent_id":"handoff-agent","provider":"claude","pid":41,"window_id":93,
+                "task":"버튼을 눌러 주세요","no_thumbnail":hide,"resume_prompt":"private instructions"});
+            if attach {
+                assert_eq!(post(request.clone()).await.status(), StatusCode::CREATED);
+                assert!(bot.every_write().is_empty());
+            }
+            request["channel_id"] = json!(destination);
+            let response = post(request).await;
+            assert_eq!(response.status(), StatusCode::CREATED);
+            let body = json_body(response).await;
+            let url = body["url"].as_str().unwrap();
+            let writes = bot.requests_for(channel);
+            assert!(writes == bot.every_write());
+            let card = writes.iter().find(|w| w.contains(url)).unwrap();
+            assert!(card.contains("버튼을 눌러 주세요") && card.contains("ExampleApp"));
+            assert!(!card.contains("private instructions"));
+            assert_eq!(card.contains("window.jpg"), attach);
+            assert_eq!(card.contains("filename="), attach);
+            drop(app);
+            let _next = serve();
+            wait_for_closed_card(&bot, "다시 시작").await;
+        }
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn desktop_handoff_removes_exposure_after_edit_failure_pg() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        for persistent in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let (app, pool, db, _, guards) = pg_app(root.path()).await;
+            issue(&app).await;
+            drop((app, guards));
+            let registry = Arc::new(HealthRegistry::new());
+            let first = AtomicBool::new(true);
+            let mock = MockDiscord::start_with(Arc::new(move |method, _| {
+                (*method == axum::http::Method::PATCH
+                    && (persistent || first.swap(false, Ordering::Relaxed)))
+                .then(|| (403, json!({"code":50013,"message":"no access"})))
+            }))
+            .await;
+            registry
+                .set_utility_bot_http_for_tests(
+                    crate::domain::bot_role::UtilityBotRole::Command,
+                    mock.http.clone(),
+                )
+                .await;
+            let _next = handoff_app(root.path(), None, Some(registry), SERVING, Fake::default());
+            let result = crate::test_support::wait::poll_within(
+                async || {
+                    mock.successful_requests_for(7_896_451)
+                        .pop()
+                        .ok_or_else(|| "card still exposed".into())
+                },
+                WAIT_CAP,
+                "recover after card edit failure",
+            )
+            .await
+            .unwrap();
+            if persistent {
+                assert!(result.starts_with("DELETE ") && result.contains("/messages/900001 "));
+            } else {
+                wait_for_closed_card(&mock, "다시 시작").await;
+            }
+            pool.close().await;
+            db.drop().await;
+        }
     }
 
     struct ScreenFixture {
@@ -1216,6 +1369,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         expected: &str,
     ) {
         let root = tempfile::tempdir().unwrap();
+        let _bot = card_bot(state.health_registry.as_deref().unwrap()).await;
         let app = with_driver(root.path(), state, SERVING, Fake::default());
         let create = json!({"agent_id":"agent","channel_id":channel.to_string(),"provider":"claude",
             "pid":41,"window_id":93,"resume_prompt":"continue"});
@@ -1318,6 +1472,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         )
         .await;
         let busy = hold_busy_channel(&runtime, channel).await;
+        let bot = card_bot(&registry).await;
         let app = handoff_app(
             root.path(),
             Some(pool.clone()),
@@ -1327,6 +1482,14 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         );
         let create = json!({"agent_id":"handoff-agent","channel_id":destination,"provider":"codex","pid":41,"window_id":93,"resume_prompt":"continue exact channel"});
         complete(&app, create, &[("authorization", BEARER)], "delivered").await;
+        let writes = bot.requests_for(channel);
+        assert!(
+            writes
+                .iter()
+                .any(|w| w.contains("/handoff/") && w.contains("KST"))
+        );
+        assert!(writes.iter().all(|w| !w.contains("continue exact channel")));
+        wait_for_closed_card(&bot, "끝났").await;
         let messages = queue_texts(&runtime, channel).await;
         assert_eq!(
             messages.as_slice(),
@@ -1757,6 +1920,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         )
         .await
         .unwrap();
+        wait_for_closed_card(&guards.1, "시간이 지나").await;
         drop((app, restarted, guards));
         pool.close().await;
         db.drop().await;

@@ -6,7 +6,16 @@ coverage_class: live
 cells: [claude-hc, codex-hc]
 isolation: required
 destructive: true
+feature_coverage:
+  schema: 1
+  references:
+    - feature_id: screen-handoff
+      scope: 별도 맥 시험에서 재시작 전 올린 화면 공유 카드의 링크와 첨부가 사라지는지 확인한다. 기본 자동 단계는 카드 종료를 검사하지 않는다.
+      needs_live: true
 notes: |
+  별도 시험에서 Codex와 agy의 등록 폴더 및 워크트리 첫 응답과 미등록 폴더의 신뢰 질문을 대조한다. Claude는 사용자에게 직접 확인을 요청한다.
+  별도 맥 시험에서는 비공개 정보가 없는 창을 screen-handoff로 시험 채널에 올리고 완료를 누르지 않은 채 재시작한다.
+  같은 카드가 종료로 바뀌고 첨부와 링크가 사라지며 기존 링크에서 화면이 열리지 않는지 확인한다.
   기본 단계에서는 호스트 설정을 유지한다. 별도 격리 시험에서는 첫 응답 뒤 스레드 부모의 hc 소켓만 바꾸거나,
   일반 채널의 rex 구역을 지우고 hc에 배정한다. 재시작 후 입력하면 보관 사유와 복구 안내가 한 번 보이고
   어느 호스트에도 글이 전달되지 않아야 한다. 이전 호스트에서 세션을 끝내고 소켓에 연결할 수 있게 둔다.

@@ -13,6 +13,7 @@ pub(super) enum ResumeTarget {
 }
 
 pub(super) struct Session {
+    pub card: Option<super::card::Card>,
     pub driver: String,
     pub pid: i32,
     pub window_id: u64,
@@ -20,6 +21,18 @@ pub(super) struct Session {
     pub capture: Capture,
     pub active_stream: Option<oneshot::Sender<()>>,
     pub resume: Option<ResumeTarget>,
+}
+
+impl Session {
+    pub async fn finish(&mut self, bin: &std::path::Path, reason: &str) {
+        self.capture.stop(HandoffError::Closed);
+        let close = super::driver::close(bin, &self.driver);
+        if let Some(card) = self.card.take() {
+            tokio::join!(close, card.close(reason));
+        } else {
+            close.await;
+        }
+    }
 }
 
 type Entries = HashMap<String, (Instant, Arc<SessionLock<Session>>)>;
@@ -74,8 +87,9 @@ impl Sessions {
             tokio::spawn(async move {
                 let mut session = session.lock().await;
                 if session.resume.take().is_some() {
-                    session.capture.stop(HandoffError::Closed);
-                    super::driver::close(&bin, &session.driver).await;
+                    session
+                        .finish(&bin, "시간이 지나 화면 공유가 끝났어요.")
+                        .await;
                 }
             });
             false

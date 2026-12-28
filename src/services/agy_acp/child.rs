@@ -22,6 +22,16 @@ impl Launch {
         Ok(command)
     }
 
+    pub fn prepare_workspace(&mut self, provider: &crate::domain::provider::ProviderKind) {
+        if let Some(settings) = crate::services::project_trust::overrides(provider, &self.cwd) {
+            if matches!(provider, crate::domain::provider::ProviderKind::Antigravity) {
+                self.args.splice(0..0, settings);
+            } else {
+                self.args.extend(settings)
+            }
+        }
+    }
+
     pub fn open_in(&mut self, folder: Folder) {
         self.args[super::ACP_ARGS.len() - 1] = folder.name().into();
     }
@@ -46,7 +56,11 @@ impl Launch {
     }
 
     pub(super) fn data_folder(&self) -> Option<PathBuf> {
-        let folder = match self.args.as_slice() {
+        let args = match self.args.as_slice() {
+            [flag, _, rest @ ..] if flag == "--settings" => rest,
+            args => args,
+        };
+        let folder = match args {
             [first, ..] if first == SCREEN_ARGS[0] => Folder::Shared,
             [acp @ .., name] if acp == &super::ACP_ARGS[..3] => Folder::named(name)?,
             _ => return None,

@@ -455,7 +455,7 @@ pub(crate) fn launch_on<T: Seat>(
             decision.instructions(turn).as_deref(),
             (turn.model, turn.effort, turn.fast_mode),
             hook_endpoint,
-            (&auth, home),
+            &auth,
         )
         .map_err(|e| launch_error("prepare_command", e))
     };

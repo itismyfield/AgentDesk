@@ -1,0 +1,153 @@
+use super::error::HandoffError;
+use crate::domain::bot_role::UtilityBotRole;
+use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::{http, outbound::ports::discard_post};
+use adk_runtime::services::discord_http::rest_admission::admitted;
+use chrono::{DateTime, Utc};
+use poise::serenity_prelude::{
+    Builder, ChannelId, CreateAllowedMentions, CreateAttachment, EditMessage, Http, MessageId,
+};
+use serde_json::json;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub(super) struct Request {
+    pub channel: u64,
+    pub task: String,
+    pub no_thumbnail: bool,
+}
+
+pub(super) struct Card {
+    http: Arc<Http>,
+    channel: ChannelId,
+    message: MessageId,
+    path: PathBuf,
+    _lock: File,
+}
+
+fn bot(registry: Option<&HealthRegistry>) -> Option<Arc<Http>> {
+    registry?
+        .bots
+        .resolve_utility_bot_http(UtilityBotRole::Command)
+        .ok()
+}
+
+fn directory(root: &Path) -> PathBuf {
+    root.join("runtime/handoff-cards")
+}
+
+impl Request {
+    pub async fn reserve(
+        &self,
+        registry: Option<&HealthRegistry>,
+        root: Option<&Path>,
+    ) -> Result<Card, HandoffError> {
+        let unavailable = HandoffError::Unavailable;
+        let http = bot(registry).ok_or(unavailable)?;
+        let channel = ChannelId::new(self.channel);
+        let dir = directory(root.ok_or(unavailable)?);
+        fs::create_dir_all(&dir).map_err(|_| unavailable)?;
+        let marker = tempfile::NamedTempFile::new_in(&dir).map_err(|_| unavailable)?;
+        marker.as_file().try_lock().map_err(|_| unavailable)?;
+        let posted =
+            http::dispatch_untrusted_channel_text(&http, channel, "화면을 준비하고 있어요.".into())
+                .await
+                .map_err(|_| unavailable)?;
+        let message = posted.id;
+        let path = dir.join(format!("{channel}-{message}"));
+        let Ok(lock) = marker.persist_noclobber(&path) else {
+            discard_post(http, channel, message).await;
+            return Err(unavailable);
+        };
+        Ok(Card {
+            http,
+            channel,
+            message,
+            path,
+            _lock: lock,
+        })
+    }
+}
+
+impl Card {
+    pub async fn publish(
+        &self,
+        task: &str,
+        url: &str,
+        expires: DateTime<Utc>,
+        (app, preview): (String, Option<Vec<u8>>),
+    ) -> Result<(), HandoffError> {
+        let time = expires
+            .with_timezone(&chrono_tz::Asia::Seoul)
+            .format("%H:%M:%S")
+            .to_string();
+        let content = format!("{task}\n{app} · {time} KST까지\n<{url}>");
+        let mut edit = EditMessage::new()
+            .content(content)
+            .allowed_mentions(CreateAllowedMentions::new());
+        if let Some(bytes) = preview {
+            edit = edit.new_attachment(CreateAttachment::bytes(bytes, "window.jpg"));
+        }
+        admitted(
+            "post",
+            edit.execute(self.http.as_ref(), (self.channel, self.message, None)),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|_| HandoffError::Unavailable)
+    }
+
+    pub async fn close(self, reason: &str) {
+        let edit = json!({"content":reason,"attachments":[],"embeds":[]});
+        for _ in 0..2 {
+            match http::dispatch_channel_edit(&self.http, self.channel, self.message, &edit).await {
+                Ok(message) if message.attachments.is_empty() => return self.forget(),
+                Err(error) if http::is_unknown_message(&error) => return self.forget(),
+                _ => {}
+            }
+        }
+        if discard_post(self.http.clone(), self.channel, self.message).await {
+            self.forget();
+        } else {
+            tracing::warn!("handoff card cleanup pending");
+        }
+    }
+
+    fn forget(self) {
+        if crate::runtime_layout::remove_file_if_present(&self.path).is_err() {
+            tracing::warn!("could not retire handoff card receipt");
+        }
+    }
+
+    fn recover(http: Arc<Http>, path: PathBuf) -> Option<Self> {
+        let (channel, message) = path.file_name()?.to_str()?.split_once('-')?;
+        let channel = ChannelId::new(channel.parse().ok().filter(|id| *id != 0)?);
+        let message = MessageId::new(message.parse().ok().filter(|id| *id != 0)?);
+        let lock = File::options().read(true).write(true).open(&path).ok()?;
+        lock.try_lock().ok()?;
+        Some(Self {
+            http,
+            channel,
+            message,
+            path,
+            _lock: lock,
+        })
+    }
+}
+
+pub(super) fn recover(registry: Option<&HealthRegistry>, root: Option<&Path>) {
+    let (Some(http), Some(root)) = (bot(registry), root) else {
+        return;
+    };
+    let Ok(files) = fs::read_dir(directory(root)) else {
+        return;
+    };
+    for entry in files.flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_file())
+            && let Some(card) = Card::recover(http.clone(), entry.path())
+        {
+            tokio::spawn(card.close("서버가 다시 시작되어 화면 공유가 끝났어요."));
+        }
+    }
+}
