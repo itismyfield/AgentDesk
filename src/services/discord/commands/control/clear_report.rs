@@ -26,8 +26,16 @@ pub(super) enum ExecutionCleanup {
     Superseded,
 }
 
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+pub(super) struct RemoteClear {
+    pub(super) cleared: bool,
+    pub(super) refused: bool,
+    notice: String,
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(in crate::services::discord) struct ClearReport {
+    pub(super) remote: Option<RemoteClear>,
     pub(super) channel_id: u64,
     pub(super) execution: Option<ExecutionCleanup>,
     pub(super) conversation_reset: bool,
@@ -78,6 +86,9 @@ impl ClearReport {
     }
 
     pub(in crate::services::discord) fn confirmed(&self) -> bool {
+        if let Some(remote) = &self.remote {
+            return remote.cleared;
+        }
         self.native_completion != Some(false)
             && !self.previous_session_unconfirmed
             && self.failed.is_empty()
@@ -129,6 +140,9 @@ impl ClearReport {
     }
 
     pub(in crate::services::discord) fn reply(&self) -> String {
+        if let Some(remote) = &self.remote {
+            return remote.notice.clone();
+        }
         if self.failed.contains(&"queue_read_only") {
             return self.warning().unwrap_or_default();
         }
