@@ -88,6 +88,7 @@ pub struct Gate {
 
 impl Gate {
     pub fn begin(shared: &Arc<SharedData>, channel: ChannelId, mode: bool) -> Result<Self, String> {
+        let _grant = mode.then(|| shared.restart.input_grants.lock_grants());
         let key = (
             format!("{}/{}", shared.provider.as_str(), shared.token_hash),
             channel.get(),

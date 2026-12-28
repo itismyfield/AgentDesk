@@ -10,13 +10,23 @@ macro_rules! display_name {
     };
 }
 
+macro_rules! requester_scope {
+    () => {
+        " ($1::text IS NULL OR (requester_channel_id=$1 AND requester_agent_id=$2 AND agent_id=$2
+                               AND requester_user_id IS NOT DISTINCT FROM $3)) "
+    };
+}
+
 macro_rules! routine_select {
     () => {
         concat!(
             "SELECT id, agent_id, script_ref, ", display_name!(),
             " AS name, d.value::jsonb->>'description' AS description,
              COALESCE(d.value::jsonb->'is_test' = 'true'::jsonb, false) AS is_test,
-             status, execution_strategy, schedule, next_due_at,
+             status, execution_strategy, execution_mode, schedule, next_due_at,
+             CASE WHEN requester_channel_id = runner #>> '{$adk,input_thread_id}'
+                       OR runner #>> '{$adk,requested_in_thread}' = 'true'
+                  THEN requester_channel_id END AS requester_thread_id,
              last_run_at, last_result, checkpoint, discord_thread_id, timeout_secs, fallback_agent_id,
              max_retries, in_flight_run_id, pause_reason, post_prompt, wake_on_check, one_shot,
              r.expires_at, created_at, updated_at, source_message_url FROM routines r",
@@ -93,10 +103,6 @@ pub(super) const ROUTINE_HISTORY_GUIDANCE: &str =
 pub const PAUSE_REASON_FAILURE: &str = "failure";
 pub const PAUSE_REASON_MANUAL: &str = "manual";
 pub const PAUSE_REASON_DECISION: &str = "decision";
-
-pub(crate) fn terminal_failure_should_pause(pause_on_terminal_failure: bool) -> bool {
-    pause_on_terminal_failure
-}
 
 #[derive(Debug, thiserror::Error)]
 #[error("next_due_at required to resume schedule-less routine")]
@@ -443,6 +449,7 @@ struct CloseRun<'a> {
     last_result: Option<&'a str>,
     next_due_at: Option<Option<DateTime<Utc>>>,
     preserve_due: bool,
+    consume_failed_due: bool,
     pause_routine: bool,
     pause_reason: Option<&'a str>,
     decision: Option<&'a NewRequest<'a>>,

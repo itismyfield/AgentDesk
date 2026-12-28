@@ -1222,7 +1222,12 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         );
         assert_eq!(fx.done(&done, "").await.status(), StatusCode::GONE);
         assert!(!fx.store.resume_routine(&fx.id, None).await.unwrap());
-        assert!(!fx.store.pause_routine(&fx.id).await.unwrap());
+        assert!(
+            !fx.store
+                .pause_routine(&fx.id, Default::default())
+                .await
+                .unwrap()
+        );
         let (a, b) = tokio::join!(fx.done(&done, &cookie), fx.done(&done, &cookie));
         let (ok, duplicate) = if a.status() == StatusCode::OK {
             (a, b)
