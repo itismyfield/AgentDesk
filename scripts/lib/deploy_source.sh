@@ -273,6 +273,11 @@ _check_repo_source_identity() {
     if _remote_freshness_required; then
         _fetch_deploy_source_sha origin main
         main_ref="$DEPLOY_FETCHED_SHA"
+    elif [ "${DEPLOY_PEER_INVOCATION:-0}" = 1 ] && [ "${AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS:-0}" = 1 ]; then
+        main_ref="$(git -C "$REPO" rev-parse --verify 'refs/agentdesk-deploy/peer-sync^{commit}' 2>/dev/null)" || {
+            echo "✗ Could not verify peer pre-sync source; refusing release deploy from unverifiable source"
+            exit 1
+        }
     fi
     [ -z "${DEPLOY_TARGET_SHA:-}" ] || _verify_deploy_target_sha "$main_ref"
     [ "${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}" != "1" ] || return 0
