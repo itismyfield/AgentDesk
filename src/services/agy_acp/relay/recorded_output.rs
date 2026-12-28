@@ -749,16 +749,17 @@ impl Fold {
                     }
                     _ => false,
                 };
+                let dialect = self.session.turn.dialect;
                 if let Some(Inbound::Response {
                     id: response_id,
                     outcome,
                 }) = inbound
                     && (response_id == id || self.members.contains_key(&response_id))
-                    && (self.session.turn.dialect.streams() && response_id != id
+                    && (dialect.streams() && response_id != id
                         || serde_json::from_slice(raw)
                             .is_ok_and(|frame| rpc::exact_prompt_terminal(&frame)))
                 {
-                    prompt.terminal_at = *terminal_at;
+                    prompt.terminal_at = terminal_at.or(prompt.terminal_at);
                     if response_id == id {
                         let stop = match outcome {
                             Ok(result) => RecordedTerminal::Stop(wire::parse_stop_reason(&result)),
@@ -776,14 +777,13 @@ impl Fold {
                             return Err(invalid("duplicate agy prompt response"));
                         }
                     } else if let Some(member) = self.members.get_mut(&response_id) {
-                        if !self.session.turn.dialect.streams()
+                        if !dialect.streams()
                             && let Ok(reply) = &outcome
                             && wire::parse_stop_reason(reply) == StopReason::Cancelled
                             && let Some((_, RecordedTerminal::Stop(stop))) = &mut self.foreground
                         {
                             *stop = StopReason::Cancelled;
                         }
-                        let dialect = self.session.turn.dialect;
                         let answer = match &outcome {
                             _ if dialect.streams() => steered(&outcome),
                             Ok(reply) if wire::parse_stop_reason(reply).completed() => {
