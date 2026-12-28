@@ -2,6 +2,7 @@ use super::{
     SOURCE_PROVIDER_DEFAULT, SOURCE_ROLE_MAP, SOURCE_RUNTIME_OVERRIDE, effort::LEVELS,
     effort_capability::for_model, is_default_picker_value,
 };
+use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::config_projection::inherited_settings_parent;
 use crate::services::discord::{
@@ -9,7 +10,6 @@ use crate::services::discord::{
     e2e_channels::is_e2e_channel,
     settings::{RoleBinding, SettingsChannel, resolve_role_binding},
 };
-use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 
 pub fn same_model_override(current: Option<&str>, next: Option<&str>) -> bool {

@@ -1,8 +1,6 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use poise::serenity_prelude as serenity;
-
 use super::SharedData;
 use crate::services::observability::turn_lifecycle::provider_session_fingerprint;
 use crate::services::provider::{ProviderKind, ProviderRuntimeExt};
@@ -15,7 +13,7 @@ pub fn parse_thread_channel_id_from_name(channel_name: &str) -> Option<u64> {
 
 pub async fn build_adk_session_key(
     shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
     provider: &ProviderKind,
     session_basis_override: Option<&str>,
 ) -> Option<String> {
@@ -43,7 +41,7 @@ pub async fn build_adk_session_key(
 
 pub async fn turn_session_key(
     shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
     provider: &ProviderKind,
 ) -> Option<String> {
     build_adk_session_key(shared, channel_id, provider, None).await
@@ -57,7 +55,7 @@ pub(in crate::services::discord) fn resolve_session_key_basis(
 }
 
 pub fn registered_channel_fallback_name(
-    channel_id: serenity::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
     provider: &ProviderKind,
 ) -> Option<String> {
     super::settings::list_registered_channel_bindings()
@@ -128,7 +126,7 @@ pub async fn record_turn_start_origin(
     shared: &SharedData,
     session_key: Option<&str>,
     provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
     turn_nonce: Option<&str>,
 ) {
     let (Some(session_key), Some(turn_nonce)) =

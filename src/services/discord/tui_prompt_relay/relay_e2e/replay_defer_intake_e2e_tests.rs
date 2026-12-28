@@ -1,8 +1,8 @@
 use super::{CHANNEL_ID, RelayE2eHarness};
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::discord::router::replay_admission;
 use crate::services::discord::runtime_store;
-use poise::serenity_prelude::{ChannelId, MessageId};
 
 const MESSAGE_ID: u64 = 940_487_400_006_002;
 

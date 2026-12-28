@@ -2,10 +2,8 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use crate::domain::ids::ChannelId;
 use adk_runtime::credential::resolved_config_bot_name;
-use serenity::ChannelId;
-
-use poise::serenity_prelude as serenity;
 
 use crate::domain::provider::ProviderKind;
 #[cfg(test)]

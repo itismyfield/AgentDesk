@@ -2,12 +2,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use crate::domain::ids::{ChannelId, MessageId};
 use adk_discord::services::discord::a2ui::{OPENUI, Phase, Surface};
 use adk_discord::services::discord::turn_presence::activity::choice_window::{
     CHOICE_WINDOWS, ChoiceWindow, TRUST, admitted_execution, trust_window_text,
 };
 use adk_runtime::services::agy_acp::relay::launch::{recorded_channels, recorded_state};
-use poise::serenity_prelude::{ChannelId, ComponentInteraction, Context, Http, MessageId};
+use poise::serenity_prelude::{ComponentInteraction, Context, Http};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -408,7 +409,7 @@ pub(super) async fn click(
         && card.message == i.message.id.get()
         && card.provider == provider.as_str()
         && index < card.prompt.choices.len();
-    if !current || !enabled(http, i.channel_id).await? {
+    if !current || !enabled(http, super::id_bridge::channel_id(i.channel_id)).await? {
         return Ok(false);
     }
     row.change(pool, |card| {

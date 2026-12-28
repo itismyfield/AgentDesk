@@ -1,3 +1,4 @@
+use crate::domain::ids::ChannelId;
 use crate::services::discord::queue_io::input_owner::drive::{
     Drive, Front, FrontClaim, Handoff, Settled as Owed, claim_turn,
 };
@@ -788,7 +789,6 @@ impl OwnerTurn {
 }
 
 type Shared = std::sync::Arc<crate::services::discord::SharedData>;
-type ChannelId = poise::serenity_prelude::ChannelId;
 
 fn drive(shared: &Shared, channel: ChannelId) -> std::sync::Arc<Drive> {
     let starts = std::sync::Arc::clone(shared);

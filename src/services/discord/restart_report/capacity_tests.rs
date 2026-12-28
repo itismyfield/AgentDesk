@@ -7,6 +7,7 @@ mod tests {
         extract::Path as RoutePath,
         routing::{get, post},
     };
+    use poise::serenity_prelude as serenity;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     async fn mock_discord() -> (Arc<serenity::Http>, Arc<AtomicUsize>) {

@@ -378,7 +378,7 @@ async fn a_provider_change_moves_the_only_channel_and_keeps_several_pg() {
     }
     let config = agents.config();
     let role = |channel: &str| {
-        let channel = poise::serenity_prelude::ChannelId::new(channel.parse().unwrap());
+        let channel = crate::domain::ids::ChannelId::new(channel.parse().unwrap());
         let (agent, key, channel) = find_channel_binding(&config, channel, None).unwrap();
         let role = role_projection_from_channel(agent, key, channel);
         (role.provider.unwrap(), role.model, channel.workspace())

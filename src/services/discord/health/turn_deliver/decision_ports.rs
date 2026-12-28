@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
+use crate::domain::ids::ChannelId;
 use futures::future::BoxFuture;
-use poise::serenity_prelude as discord;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -9,35 +9,19 @@ use super::super::ThreadTurnRuntime;
 use super::decision_target::{FirstAttempt, first_attempt, request_of};
 use super::{HealthRegistry, ProviderKind, SharedData};
 use crate::db::decisions::DecisionProvenance;
-use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::Error;
 use crate::services::discord::decisions::runtime::{DecisionRuntime, Post};
 
 impl DecisionRuntime for HealthRegistry {
     fn bound<'a>(
         &'a self,
-        logical: discord::ChannelId,
+        logical: ChannelId,
         provider: &'a ProviderKind,
     ) -> BoxFuture<'a, Result<Arc<SharedData>, Error>> {
         Box::pin(async move {
             let shared = self.shared_for_provider_on_channel(provider, logical).await;
             shared.ok_or_else(|| "decision bot unavailable".into())
         })
-    }
-
-    fn command(&self) -> BoxFuture<'_, Result<Arc<discord::Http>, Error>> {
-        Box::pin(async move {
-            self.bots
-                .resolve_utility_bot_http(UtilityBotRole::Command)
-                .map_err(|(_, error)| error.into())
-        })
-    }
-
-    fn notice_target(
-        &self,
-        http: Arc<discord::Http>,
-    ) -> crate::services::routines::discord_port::RoutineInputTarget {
-        super::super::routine_delivery::thread_target(http, false)
     }
 
     fn remind(
@@ -67,7 +51,7 @@ impl DecisionRuntime for HealthRegistry {
     fn deliver<'a>(
         &'a self,
         pool: &'a PgPool,
-        (logical, target): (discord::ChannelId, discord::ChannelId),
+        (logical, target): (ChannelId, ChannelId),
         provider: &'a ProviderKind,
         pending: Vec<(Uuid, String)>,
     ) -> BoxFuture<'a, Result<(), Error>> {

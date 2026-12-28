@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::discord;
+use crate::services::discord::id_bridge;
 
 const DISPATCH: &str = "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000";
 
@@ -15,7 +16,10 @@ fn reply_from(
     text: &str,
 ) -> serenity::Message {
     let mut reply = discord_message(channel_id, id, author_id, true, text);
-    reply.message_reference = Some(serenity::MessageReference::from((channel_id, to)));
+    reply.message_reference = Some(serenity::MessageReference::from((
+        id_bridge::sdk_channel(channel_id),
+        id_bridge::sdk_message(to),
+    )));
     reply
 }
 

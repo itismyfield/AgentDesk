@@ -1,11 +1,13 @@
 use super::error::HandoffError;
 use crate::domain::bot_role::UtilityBotRole;
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::id_bridge::{message_id, sdk_channel, sdk_message};
 use crate::services::discord::{http, outbound::ports::discard_post};
 use adk_runtime::services::discord_http::rest_admission::admitted;
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude::{
-    Builder, ChannelId, CreateAllowedMentions, CreateAttachment, EditMessage, Http, MessageId,
+    Builder, CreateAllowedMentions, CreateAttachment, EditMessage, Http,
 };
 use serde_json::json;
 use std::fs::{self, File};
@@ -54,7 +56,7 @@ impl Request {
             http::dispatch_untrusted_channel_text(&http, channel, "화면을 준비하고 있어요.".into())
                 .await
                 .map_err(|_| unavailable)?;
-        let message = posted.id;
+        let message = message_id(posted.id);
         let path = dir.join(format!("{channel}-{message}"));
         let Ok(lock) = marker.persist_noclobber(&path) else {
             discard_post(http, channel, message).await;
@@ -89,13 +91,11 @@ impl Card {
         if let Some(bytes) = preview {
             edit = edit.new_attachment(CreateAttachment::bytes(bytes, "window.jpg"));
         }
-        admitted(
-            "post",
-            edit.execute(self.http.as_ref(), (self.channel, self.message, None)),
-        )
-        .await
-        .map(|_| ())
-        .map_err(|_| HandoffError::Unavailable)
+        let target = (sdk_channel(self.channel), sdk_message(self.message), None);
+        admitted("post", edit.execute(self.http.as_ref(), target))
+            .await
+            .map(|_| ())
+            .map_err(|_| HandoffError::Unavailable)
     }
 
     pub async fn close(self, reason: &str) {
@@ -122,8 +122,8 @@ impl Card {
 
     fn recover(http: Arc<Http>, path: PathBuf) -> Option<Self> {
         let (channel, message) = path.file_name()?.to_str()?.split_once('-')?;
-        let channel = ChannelId::new(channel.parse().ok().filter(|id| *id != 0)?);
-        let message = MessageId::new(message.parse().ok().filter(|id| *id != 0)?);
+        let channel = channel.parse().ok()?;
+        let message = message.parse().ok()?;
         let lock = File::options().read(true).write(true).open(&path).ok()?;
         lock.try_lock().ok()?;
         Some(Self {

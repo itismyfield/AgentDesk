@@ -4,7 +4,7 @@ mod templates;
 use std::cell::OnceCell;
 use std::sync::LazyLock;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use regex::{Captures, Regex};
 
 use super::SharedPromptProfile;

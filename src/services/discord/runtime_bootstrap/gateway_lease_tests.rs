@@ -1,5 +1,6 @@
 use super::*;
 use super::{SelfFenceReason, create_gateway_self_fence_restart_request};
+use crate::domain::ids::ChannelId;
 use crate::services::cluster::readiness::ScopedExecutionProbe;
 use crate::services::provider::ProviderKind;
 use serde_json::json;
@@ -495,7 +496,7 @@ async fn gateway_self_fence_keeps_the_execution_owner_and_native_session_pg() {
 
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let channel_id = serenity::ChannelId::new(channel);
+    let channel_id = ChannelId::new(channel);
     let session = crate::services::discord::DiscordSession {
         session_id: Some("native-session".into()),
         memento_context_loaded: false,

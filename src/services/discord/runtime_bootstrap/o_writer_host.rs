@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use crate::db::o_channel_activation::{IntakeFence, fenced_activation_rows};
 use crate::services::channel_roles::config_projection::remember_channel_identity;
-use crate::services::discord::outbound::o_writer_io::{ChannelLeases, GatewayPort};
+use crate::services::discord::agy_delivery::recovery_ports::ChannelLeases;
+use crate::services::discord::outbound::o_writer_io::GatewayPort;
 use crate::services::tui_o::alarm::AlarmRouter;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::shadow::tap::TuiOConfig;
@@ -392,7 +393,7 @@ impl HostIo for GatewayHost {
         super::super::queue_io::schedule_writer_ready_queue_kick(
             self.shared.clone(),
             provider,
-            serenity::ChannelId::new(channel),
+            ChannelId::new(channel),
         );
     }
 

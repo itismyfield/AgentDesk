@@ -4431,6 +4431,7 @@ mod pending {
         HostedExecution, HostedLookup, HostedOwner, HostedRecord, HostedState,
         load_hosted_execution_pg, test_support,
     };
+    use crate::domain::ids::ChannelId;
     use crate::services::agy_acp::{self, plan::RecordedStdio, relay::launch::RelayLaunch};
     use crate::services::discord::session_transition::{
         SessionTransitionHost, SessionTransitionLocks, UnplacedLease,
@@ -4446,7 +4447,6 @@ mod pending {
         thread_host::{RecordedSeat, recorded_seat},
     };
     use crate::services::tui_o::ownership::OwnershipGate;
-    use poise::serenity_prelude::ChannelId;
     use std::path::Path;
     use std::sync::Arc;
     use std::time::Duration;

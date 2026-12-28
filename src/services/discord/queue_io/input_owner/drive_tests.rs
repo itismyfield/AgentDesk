@@ -54,7 +54,7 @@ async fn owner(
         .unwrap()
         .join("claude/input-owner-drive");
     std::fs::create_dir_all(&dir).unwrap();
-    let handle = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
+    let handle = registry.handle(crate::domain::ids::ChannelId::new(channel));
     let path = dir.join(format!("{channel}.json"));
     handle.v2_adopt(path, "input-owner".into()).await.unwrap();
     for n in 0..count {
@@ -283,12 +283,12 @@ async fn cancelling_the_last_held_front_stops_its_watch_during_settlement() {
 }
 
 async fn check_cancelled_hold_watch(block_settlement: bool) {
+    use crate::domain::ids::MessageId;
     use crate::services::claude_tui::busy_inject::Screen;
     use crate::services::discord::queue_io::input_owner::held_watch;
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
-    use poise::serenity_prelude::MessageId;
 
     let _root = TestRuntimeRootGuard::with_isolated_config();
     let registry = ChannelMailboxRegistry::default();
@@ -473,7 +473,7 @@ async fn a_new_hold_outlives_the_watch_of_the_front_it_replaced() {
         "drive",
         None,
     );
-    let first = poise::serenity_prelude::MessageId::new(original(channel, 0).message_id);
+    let first = crate::domain::ids::MessageId::new(original(channel, 0).message_id);
     tokio::time::resume();
     crate::test_support::wait::poll_within(
         async || {
@@ -883,9 +883,9 @@ async fn an_external_wake_rechecks_a_held_front_before_the_timer() {
 #[tokio::test(start_paused = true)]
 async fn a_next_turn_front_waits_out_the_running_turn_while_a_person_goes_ahead() {
     use crate::domain::agent_handoff::InterruptPolicy;
+    use crate::domain::ids::{MessageId, UserId};
     use crate::services::provider::CancelToken;
     use crate::test_support::wait::{WAIT_CAP, await_within};
-    use poise::serenity_prelude::{MessageId, UserId};
 
     let registry = ChannelMailboxRegistry::default();
     for (channel, policy, waits) in [
@@ -1090,7 +1090,7 @@ async fn a_requeue_beside_a_live_head_keeps_every_ticket_through_its_hold() {
     let file = dir.join(format!("claude/input-owner-drive/{channel}.json"));
     let adopt = || async {
         let registry = ChannelMailboxRegistry::default();
-        let handle = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
+        let handle = registry.handle(crate::domain::ids::ChannelId::new(channel));
         handle
             .v2_adopt(file.clone(), "input-owner".into())
             .await
@@ -1178,7 +1178,7 @@ async fn equal_copy(channel: u64, told: bool) -> (ChannelMailboxRegistry, Channe
     let file = dir.join(format!("claude/input-owner-drive/{channel}.json"));
     let adopt = |file: std::path::PathBuf| async move {
         let registry = ChannelMailboxRegistry::default();
-        let handle = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
+        let handle = registry.handle(crate::domain::ids::ChannelId::new(channel));
         handle.v2_adopt(file, "input-owner".into()).await.unwrap();
         (registry, handle)
     };

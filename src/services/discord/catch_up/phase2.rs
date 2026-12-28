@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::turn_orchestrator::EnqueueRefusalReason;
-use poise::serenity_prelude::{ChannelId, Message, MessageId};
+use poise::serenity_prelude::Message;
 
 use super::super::MailboxEnqueueOutcome;
 use super::restart_notice::is_restart_gap_notice;

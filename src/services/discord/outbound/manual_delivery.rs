@@ -1,8 +1,9 @@
 use std::ops::ControlFlow::{self, Break, Continue};
 use std::sync::Arc;
 
+use crate::domain::ids::ChannelId;
 use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, CreateMessage};
+use serenity::CreateMessage;
 use sqlx::PgPool;
 
 use super::transport::parse_channel_id;

@@ -1,3 +1,5 @@
+use crate::domain::ids::{ChannelId, MessageId, UserId};
+use crate::services::discord::id_bridge;
 use crate::services::discord::text_reply;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,7 +35,7 @@ pub(in crate::services::discord) enum ModelPickerAction {
 
 pub(super) async fn feature_target(ctx: Context<'_>) -> (ProviderKind, Option<String>) {
     let mut name = super::autocomplete::routed_name(ctx).await;
-    let (data, channel) = (ctx.data(), ctx.channel_id());
+    let (data, channel) = (ctx.data(), id_bridge::channel_id(ctx.channel_id()));
     if name.is_none() {
         let http = data.shared.provider_http(ctx.serenity_context());
         name = super::super::session_runtime::fallback_channel_name(&http, channel).await;
@@ -79,9 +81,9 @@ fn prune_model_picker_pending(shared: &Arc<SharedData>) {
 
 pub(in crate::services::discord) fn remember_model_picker_pending(
     shared: &Arc<SharedData>,
-    message_id: serenity::MessageId,
-    owner_user_id: serenity::UserId,
-    target_channel_id: serenity::ChannelId,
+    message_id: MessageId,
+    owner_user_id: UserId,
+    target_channel_id: ChannelId,
     pending_model: Option<String>,
 ) {
     prune_model_picker_pending(shared);
@@ -98,7 +100,7 @@ pub(in crate::services::discord) fn remember_model_picker_pending(
 
 pub(in crate::services::discord) fn clear_model_picker_pending(
     shared: &Arc<SharedData>,
-    message_id: serenity::MessageId,
+    message_id: MessageId,
 ) {
     shared.overrides.model_picker_pending.remove(&message_id);
 }
@@ -113,15 +115,15 @@ impl ModelPickerAction {
         }
     }
 
-    fn custom_id(self, target: serenity::ChannelId) -> String {
+    fn custom_id(self, target: ChannelId) -> String {
         format!("{}:{}", self.prefix(), target.get())
     }
 }
 
 pub(in crate::services::discord) fn parse_model_picker_custom_id(
     custom_id: &str,
-    fallback_channel_id: serenity::ChannelId,
-) -> Option<(ModelPickerAction, serenity::ChannelId)> {
+    fallback_channel_id: ChannelId,
+) -> Option<(ModelPickerAction, ChannelId)> {
     use ModelPickerAction::*;
     [Select, Submit, Reset, Cancel]
         .into_iter()
@@ -130,7 +132,7 @@ pub(in crate::services::discord) fn parse_model_picker_custom_id(
             let target = if suffix.is_empty() {
                 fallback_channel_id
             } else {
-                serenity::ChannelId::new(
+                ChannelId::new(
                     suffix
                         .strip_prefix(':')?
                         .parse::<std::num::NonZeroU64>()
@@ -164,7 +166,7 @@ pub(in crate::services::discord) fn build_model_picker_embed_from_snapshot(
 }
 
 fn build_model_picker_action_rows(
-    target_channel_id: serenity::ChannelId,
+    target_channel_id: ChannelId,
     provider: &ProviderKind,
     pending_model: Option<&str>,
     snapshot: &EffectiveModelSnapshot,
@@ -214,7 +216,7 @@ fn build_model_picker_action_rows(
 
 pub(in crate::services::discord) async fn build_model_picker_components_from_snapshot(
     snapshot: EffectiveModelSnapshot,
-    target_channel_id: serenity::ChannelId,
+    target_channel_id: ChannelId,
     provider: ProviderKind,
     pending_model: Option<String>,
 ) -> Result<Vec<serenity::CreateActionRow>, tokio::task::JoinError> {
@@ -245,7 +247,7 @@ pub(in crate::services::discord) async fn cmd_allowall(
     ctx: Context<'_>,
     #[description = "on, off, or status (show the current setting)"] action: AllowAllAction,
 ) -> Result<(), Error> {
-    let author_id = ctx.author().id;
+    let author_id = id_bridge::user_id(ctx.author().id);
     let author_name = &ctx.author().name;
     if !check_auth(
         author_id,
@@ -365,7 +367,7 @@ mod session_override_cluster_characterization_tests {
         let _hosts =
             crate::config::session_hosts::force_for_test(Some("local"), &[(6487, "remote")]);
         let shared = make_shared_data_for_tests();
-        let channel = serenity::ChannelId::new(6487);
+        let channel = ChannelId::new(6487);
         let rt = test_rt();
         let result = rt.block_on(update_channel_fast_mode(
             &shared,

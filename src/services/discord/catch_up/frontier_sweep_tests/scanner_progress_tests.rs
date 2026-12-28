@@ -400,10 +400,10 @@ fn live_request(input: &serenity::Message) -> discord::router::IntakeRequest {
 
     router::IntakeRequest {
         intake_outbox_id: None,
-        channel_id: input.channel_id,
-        user_msg_id: input.id,
+        channel_id: id_bridge::channel_id(input.channel_id),
+        user_msg_id: id_bridge::message_id(input.id),
         source_message_ids: Vec::new(),
-        request_owner: input.author.id,
+        request_owner: id_bridge::user_id(input.author.id),
         request_owner_name: "requester".into(),
         user_text: input.content.clone(),
         reply_to_user_message: false,
@@ -759,13 +759,14 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
     };
     let mut api = StrictApi::new(&fx.shared);
     for input in history {
-        if input.channel_id == unbound {
+        let channel = id_bridge::channel_id(input.channel_id);
+        if channel == unbound {
             let request = live_request(&input);
             boot_probe::dispatch_boot_payload_for_tests(&deps, request, Vec::new(), || {})
                 .await
                 .unwrap();
         }
-        api = api.with_history(input.channel_id, vec![input]);
+        api = api.with_history(channel, vec![input]);
     }
     fx.sweep(&api).await;
 

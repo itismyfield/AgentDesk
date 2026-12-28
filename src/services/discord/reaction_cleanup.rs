@@ -3,13 +3,16 @@ use std::sync::Arc;
 use poise::serenity_prelude as serenity;
 
 use super::reaction_lifecycle::own_reactions;
-use super::{SharedData, turn_view_reconciler};
+use super::{SharedData, id_bridge, turn_view_reconciler};
 
 pub(in crate::services::discord) fn cleanup_recovered_catch_up_hourglass(
     shared: &Arc<SharedData>,
     msg: &serenity::Message,
 ) -> Option<tokio::task::JoinHandle<()>> {
-    let target = turn_view_reconciler::TurnViewTarget::intake_user_message(msg.channel_id, msg.id);
+    let target = turn_view_reconciler::TurnViewTarget::intake_user_message(
+        id_bridge::channel_id(msg.channel_id),
+        id_bridge::message_id(msg.id),
+    );
     let own = own_reactions(msg);
     let cleanup = turn_view_reconciler::recovered_reaction_cleanup(shared, target, &own)?;
     Some(super::task_supervisor::spawn_observed(
@@ -44,9 +47,10 @@ mod tests {
             reaction("👀", true),
         ];
         assert!(cleanup_recovered_catch_up_hourglass(&shared, &msg).is_none());
-        let target =
-            turn_view_reconciler::TurnViewTarget::intake_user_message(msg.channel_id, msg.id);
-        let prior = turn_view_reconciler::TurnViewOwner::for_message(msg.channel_id, msg.id, 1);
+        let channel = id_bridge::channel_id(msg.channel_id);
+        let message = id_bridge::message_id(msg.id);
+        let target = turn_view_reconciler::TurnViewTarget::intake_user_message(channel, message);
+        let prior = turn_view_reconciler::TurnViewOwner::for_message(channel, message, 1);
         assert!(
             shared
                 .turn_view_reconciler
@@ -81,8 +85,8 @@ mod tests {
         assert_eq!(writes(), [('⏳', false)]);
         let start = turn_view_reconciler::note_intake_turn_started_current_with_attempt(
             &shared,
-            msg.channel_id,
-            msg.id,
+            channel,
+            message,
             "new_start",
         )
         .await;

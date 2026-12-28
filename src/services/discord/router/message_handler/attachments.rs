@@ -53,7 +53,7 @@ fn persist_attachment(
 
 async fn post_status(
     http: &Arc<serenity::http::Http>,
-    channel_id: serenity::ChannelId,
+    channel_id: ChannelId,
     shared: &Arc<SharedData>,
     text: String,
 ) {
@@ -68,7 +68,7 @@ async fn post_status(
 
 pub(in crate::services::discord::router) async fn prepare_admitted_local_attachment(
     http: &Arc<serenity::http::Http>,
-    channel_id: serenity::ChannelId,
+    channel_id: ChannelId,
     attachments: &[AttachmentDescriptor],
     shared: &Arc<SharedData>,
     _permit: &LocalAttachmentPreparationPermit,
@@ -116,7 +116,7 @@ mod attachment_tests {
         use crate::services::discord::admin_host_guard::tests::Recorder;
         let api = Recorder::start().await;
         let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        let channel = poise::serenity_prelude::ChannelId::new(74_190_100 + scenario);
+        let channel = crate::domain::ids::ChannelId::new(74_190_100 + scenario);
         let directory = crate::services::discord::settings::channel_upload_dir(channel).unwrap();
         if scenario == 1 {
             std::fs::create_dir_all(directory.parent().unwrap()).unwrap();

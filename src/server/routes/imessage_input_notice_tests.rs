@@ -55,7 +55,7 @@ impl Fixture {
         if hosted.is_some() {
             crate::services::discord::host_defer_gate::tests::map_channel(
                 &fixture.shared,
-                poise::serenity_prelude::ChannelId::new(channel),
+                crate::domain::ids::ChannelId::new(channel),
                 &format!("inject-{channel}"),
             )
             .await;

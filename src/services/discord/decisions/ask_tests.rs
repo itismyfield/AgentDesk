@@ -623,9 +623,14 @@ mod forum {
             .execute(&self.pool)
             .await
             .unwrap();
-            worker::sweep(&self.pool, &*self.registry, &self.shared)
-                .await
-                .unwrap();
+            worker::sweep(
+                &self.pool,
+                &*self.registry,
+                &self.registry.bots,
+                &self.shared,
+            )
+            .await
+            .unwrap();
         }
 
         async fn read(&self, id: Uuid) -> RequestRow {
@@ -695,7 +700,9 @@ mod forum {
             .unwrap();
             let mut sent = Vec::new();
             for (id, body) in rows {
-                sent.push(followup::send(courier, &self.pool, id, &body).await);
+                sent.push(
+                    followup::send(courier, &self.registry.bots, &self.pool, id, &body).await,
+                );
                 sqlx::query("UPDATE message_outbox SET status = 'sent' WHERE id = $1")
                     .bind(id)
                     .execute(&self.pool)
@@ -887,7 +894,7 @@ mod forum {
         assert_eq!(initial["created"], true);
         let id: Uuid = initial["request_id"].as_str().unwrap().parse().unwrap();
         await_within(scorer.retry.notified(), WAIT_CAP).await;
-        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+        worker::sweep(&rig.pool, &*rig.registry, &rig.registry.bots, &rig.shared)
             .await
             .unwrap();
         let open = rig.read(id).await;
@@ -903,7 +910,7 @@ mod forum {
             discussion::select(&chosen, &rig.shared).await.unwrap(),
             discussion::Selection::Recorded
         );
-        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+        worker::sweep(&rig.pool, &*rig.registry, &rig.registry.bots, &rig.shared)
             .await
             .unwrap();
         let closed = rig.read(id).await;
@@ -949,7 +956,7 @@ mod forum {
         let ctx = rig.shared.http.cached_serenity_ctx.get().unwrap();
         super::super::publication::project(
             &rig.pool,
-            &*rig.registry,
+            &rig.registry.bots,
             &ctx.http,
             &finishing,
             serenity::UserId::new(OWNER),
@@ -958,7 +965,7 @@ mod forum {
         .unwrap();
         assert!(rig.read(id).await.moderated_at.is_none());
 
-        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+        worker::sweep(&rig.pool, &*rig.registry, &rig.registry.bots, &rig.shared)
             .await
             .unwrap();
         let (text, disabled) = rig.starter();
@@ -1006,7 +1013,7 @@ mod forum {
     async fn decision_record_only_image_closes_with_gallery_and_releases_upload_pg() {
         let rig = Rig::new().await;
         let id = rig.ask_with(json!({"record_only":true, "images":[{"file":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]})).await;
-        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+        worker::sweep(&rig.pool, &*rig.registry, &rig.registry.bots, &rig.shared)
             .await
             .unwrap();
         let open = rig.read(id).await;
@@ -1015,7 +1022,7 @@ mod forum {
             discussion::select(&chosen, &rig.shared).await.unwrap(),
             discussion::Selection::Recorded
         );
-        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+        worker::sweep(&rig.pool, &*rig.registry, &rig.registry.bots, &rig.shared)
             .await
             .unwrap();
         let closed = rig.read(id).await;
@@ -1077,7 +1084,7 @@ mod forum {
         }
         let mut seen = Vec::new();
         for _ in 0..5 {
-            worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+            worker::sweep(&rig.pool, &*rig.registry, &rig.registry.bots, &rig.shared)
                 .await
                 .unwrap();
             seen.push({
@@ -1130,10 +1137,10 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let id = rig.ask_with(body).await;
         assert_eq!(rig.read(id).await.uploads.len(), 2);
         rig.mock.lock().unwrap().lose_post = true;
-        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+        worker::sweep(&rig.pool, &*rig.registry, &rig.registry.bots, &rig.shared)
             .await
             .unwrap();
-        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+        worker::sweep(&rig.pool, &*rig.registry, &rig.registry.bots, &rig.shared)
             .await
             .unwrap();
         let open = rig.read(id).await;
@@ -1211,12 +1218,10 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn decision_posts_to_registered_custom_forum_pg() {
-        use super::super::runtime::DecisionRuntime;
-
         let rig = Rig::new().await;
         let name = "게임-결정";
         rig.mock.lock().unwrap().name = Some(name);
-        let http = rig.registry.command().await.unwrap();
+        let http = super::super::publication::command(&rig.registry.bots).unwrap();
         discord::decision_forums::resolve_or_create(
             &rig.pool,
             &http,
@@ -1230,7 +1235,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         .unwrap();
 
         let id = rig.ask().await;
-        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+        worker::sweep(&rig.pool, &*rig.registry, &rig.registry.bots, &rig.shared)
             .await
             .unwrap();
         let receipt = rig.read(id).await.publication;
@@ -1780,9 +1785,14 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
     async fn an_overdue_selection_before_the_first_sweep_only_gets_its_result_pg() {
         let rig = Rig::new().await;
         let id = rig.ask().await;
-        worker::publish_now(&rig.pool, rig.registry.clone(), id)
-            .await
-            .unwrap();
+        worker::publish_now(
+            &rig.pool,
+            rig.registry.clone(),
+            rig.registry.bots.clone(),
+            id,
+        )
+        .await
+        .unwrap();
         rig.select_and_settle(id, AttemptState::Delivered).await;
         rig.age_selection(id).await;
         rig.sweep().await;
@@ -1894,7 +1904,8 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let (outbox, body): (i64, String) = sqlx::query_as(
             "SELECT id, content FROM message_outbox WHERE source='decision_followup' AND status='pending'"
         ).fetch_one(&rig.pool).await.unwrap();
-        let refused = followup::send(&*rig.registry, &rig.pool, outbox, &body).await;
+        let refused =
+            followup::send(&*rig.registry, &rig.registry.bots, &rig.pool, outbox, &body).await;
         assert_eq!(refused.0, "409 Conflict", "{refused:?}");
         rig.mock.lock().unwrap().child_archived = true;
         let sent = rig.deliver_with(&courier).await;
@@ -1910,7 +1921,9 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let origin = serde_json::from_str::<Value>(&sent[0].1).unwrap()["turn_id"].clone();
         let mut context = json!({"source": crate::services::routines::discord_port::RoutineTurnStartRequest::SOURCE,
             "metadata":{"human_input":{"origin_id":origin}}});
-        let mailbox = rig.shared.mailbox(serenity::ChannelId::new(CHILD));
+        let mailbox = rig
+            .shared
+            .mailbox(crate::domain::ids::ChannelId::new(CHILD));
         let root = discord::runtime_store::discord_pending_queue_root().unwrap();
         let file = root.join("claude/decision").join(format!("{CHILD}.json"));
         mailbox.v2_adopt(file, "decision".into()).await.unwrap();
@@ -2171,21 +2184,10 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
     impl DecisionRuntime for Courier {
         fn bound<'a>(
             &'a self,
-            logical: serenity::ChannelId,
+            logical: crate::domain::ids::ChannelId,
             provider: &'a ProviderKind,
         ) -> BoxFuture<'a, Result<Arc<SharedData>, discord::Error>> {
             self.registry.bound(logical, provider)
-        }
-
-        fn command(&self) -> BoxFuture<'_, Result<Arc<serenity::Http>, discord::Error>> {
-            self.registry.command()
-        }
-
-        fn notice_target(
-            &self,
-            http: Arc<serenity::Http>,
-        ) -> crate::services::routines::discord_port::RoutineInputTarget {
-            self.registry.notice_target(http)
         }
 
         fn remind(
@@ -2205,7 +2207,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         fn deliver<'a>(
             &'a self,
             pool: &'a PgPool,
-            _: (serenity::ChannelId, serenity::ChannelId),
+            _: (crate::domain::ids::ChannelId, crate::domain::ids::ChannelId),
             _: &'a ProviderKind,
             pending: Vec<(Uuid, String)>,
         ) -> BoxFuture<'a, Result<(), discord::Error>> {
@@ -2228,7 +2230,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             delivered: Mutex::default(),
         });
         let id = rig.ask().await;
-        worker::sweep(&rig.pool, courier.as_ref(), &rig.shared)
+        worker::sweep(&rig.pool, courier.as_ref(), &rig.registry.bots, &rig.shared)
             .await
             .unwrap();
         rig.shared.restart.input_grants.set_stopped(true);
@@ -2236,7 +2238,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let chosen = click(&open, OWNER, &open.button_handles[1], 800);
         let answer = discussion::select(&chosen, &rig.shared).await.unwrap();
         assert_eq!(answer, discussion::Selection::Recorded);
-        worker::spawn(&rig.shared, courier.clone());
+        worker::spawn(&rig.shared, courier.clone(), rig.registry.bots.clone());
         let pending = async || {
             rig.starter()
                 .0
@@ -2264,7 +2266,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         )
         .await
         .unwrap();
-        worker::sweep(&rig.pool, courier.as_ref(), &rig.shared)
+        worker::sweep(&rig.pool, courier.as_ref(), &rig.registry.bots, &rig.shared)
             .await
             .unwrap();
         assert_eq!(*courier.delivered.lock().unwrap(), [stored[0].1.clone()]);
@@ -2522,7 +2524,12 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         #[cfg(unix)]
         let ready = {
             use crate::services::discord::host_defer_gate::tests::map_channel;
-            map_channel(&rig.shared, serenity::ChannelId::new(CHANNEL), "asker").await;
+            map_channel(
+                &rig.shared,
+                crate::domain::ids::ChannelId::new(CHANNEL),
+                "asker",
+            )
+            .await;
             crate::services::discord::health::HostedReadyChannel::claude(CHANNEL)
         };
         rig.allow(&[RECIPIENT, LISTED]).await;
@@ -2611,7 +2618,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             delivered: Mutex::default(),
         };
         for _ in 0..2 {
-            worker::sweep(&rig.pool, &courier, &rig.shared)
+            worker::sweep(&rig.pool, &courier, &rig.registry.bots, &rig.shared)
                 .await
                 .unwrap();
         }

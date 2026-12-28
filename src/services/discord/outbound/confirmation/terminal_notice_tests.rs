@@ -115,6 +115,7 @@ mod manual_delivery_api_contract_tests {
 }
 
 mod send_gate_host_tests {
+    use crate::domain::ids::ChannelId;
     use crate::services::discord::outbound::send_gate;
     use crate::services::provider::ProviderKind;
     #[tokio::test]
@@ -150,33 +151,24 @@ mod send_gate_host_tests {
             channel_owner_provider: Some(ProviderKind::Claude),
             ..Default::default()
         };
-        let http = send_gate::resolve_manual_bot_http(
-            &registry,
-            "claude",
-            poise::serenity_prelude::ChannelId::new(42),
-            &options,
-        )
-        .await
-        .unwrap();
+        let http =
+            send_gate::resolve_manual_bot_http(&registry, "claude", ChannelId::new(42), &options)
+                .await
+                .unwrap();
         assert!(http.token().ends_with("owner-token"));
         first.settings.write().await.allowed_channel_ids.push(42);
         assert_eq!(
-            send_gate::resolve_manual_bot_http(
-                &registry,
-                "claude",
-                poise::serenity_prelude::ChannelId::new(42),
-                &options
-            )
-            .await
-            .unwrap_err()
-            .0,
+            send_gate::resolve_manual_bot_http(&registry, "claude", ChannelId::new(42), &options)
+                .await
+                .unwrap_err()
+                .0,
             "503 Service Unavailable"
         );
         assert!(
             send_gate::resolve_manual_bot_http(
                 &HealthRegistry::new(),
                 "claude",
-                poise::serenity_prelude::ChannelId::new(42),
+                ChannelId::new(42),
                 &options
             )
             .await

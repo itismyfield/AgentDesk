@@ -205,7 +205,7 @@ fn collect_provider_skill_roots<'a>(
 #[cfg(unix)]
 mod active_skill_cache_tests {
     use super::*;
-    use poise::serenity_prelude::ChannelId;
+    use crate::domain::ids::ChannelId;
     use std::io::Write;
     use std::time::{Duration, UNIX_EPOCH};
 

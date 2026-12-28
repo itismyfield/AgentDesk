@@ -1,7 +1,5 @@
 use std::sync::atomic::Ordering;
 
-use poise::serenity_prelude as serenity;
-
 use super::inline_contract_test_support::{
     CHANNEL, Transport, WireCall, assert_inline, clients, database, deliver, snapshot,
 };
@@ -136,10 +134,7 @@ async fn monitor_without_source_replays_once_after_pool_restart_pg() {
 #[tokio::test]
 async fn unavailable_provider_never_falls_back_to_notify_pg() {
     let (database, pool) = database("provider-required task delivery").await;
-    let clients = CardDeliveryClients::new([CardBot::new(
-        "notify",
-        std::sync::Arc::new(serenity::Http::new("offline-notify")),
-    )]);
+    let clients = CardDeliveryClients::new([CardBot::new("notify")]);
     let transport = Transport::default();
     let result = ensure_card(
         Some(&pool),

@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::ids::ChannelId;
 use crate::services::tui_o::channel_policy::Adoption;
 use crate::services::tui_o::shadow::{
     CaptureOutcome, CaptureSource, SourceId, capture::SourceCapture,
@@ -152,7 +153,7 @@ async fn scenario(cleanup_first: bool) {
     let (_registry, shared) = runtime(&pool, ProviderKind::Claude, channel, "gateway").await;
     crate::services::discord::host_defer_gate::tests::map_channel(
         &shared,
-        serenity::ChannelId::new(channel),
+        ChannelId::new(channel),
         &name,
     )
     .await;
