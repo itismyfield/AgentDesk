@@ -66,10 +66,8 @@ async fn early_hourglass_retired_clear_discard_removes_hourglass() {
                     Some(ingress::Intake::Accepted),
                 );
                 if started {
-                    let http = Arc::new(poise::serenity_prelude::Http::new("test-token"));
                     assert!(
-                        note_intake_turn_started_current(&shared, &http, channel, message, "test")
-                            .await
+                        note_intake_turn_started_current(&shared, channel, message, "test").await
                     );
                 }
                 if hosted {

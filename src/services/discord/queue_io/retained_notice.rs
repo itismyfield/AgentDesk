@@ -1,8 +1,8 @@
+use crate::domain::ids::{ChannelId, MessageId};
+use crate::services::discord::SharedData;
 use crate::services::message_outbox::{
     OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
 };
-use adk_runtime::services::discord_http::admitted;
-use poise::serenity_prelude::{Channel, ChannelId, Http, MessageId};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, timeout_at};
@@ -33,12 +33,12 @@ async fn enqueue_notice(
     .map_err(|error| error.to_string())
 }
 
-type Lookup<'a> = Option<(&'a Http, Instant)>;
+type Lookup<'a> = Option<(&'a SharedData, Instant)>;
 
 async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Option<String> {
     use crate::services::discord::{session_notice::preview, tui_task_card::truncate_chars_ascii};
     use crate::services::tui_input::input_key::is_real_discord_message_id_value;
-    let (http, until) = lookup?;
+    let (shared, until) = lookup?;
     let original = &input["original"];
     let id = input["identity"]["primary"]
         .as_u64()
@@ -52,14 +52,15 @@ async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Opti
         return None;
     }
     let channel = ChannelId::new(target);
-    let read = admitted(channel.message(http, MessageId::new(id)));
+    let (ports, http) = (&shared.runtime_ports, &shared.http);
+    let read = (ports.message)(http, (channel, MessageId::new(id)));
     let msg = timeout_at(until, read).await.ok()?.ok()?;
     if msg.channel_id != channel
         || msg.id.get() != id
-        || msg.author.bot
+        || msg.author_is_bot
         || original["author_id"]
             .as_u64()
-            .is_some_and(|a| a != msg.author.id.get())
+            .is_some_and(|a| a != msg.author_id.get())
     {
         return None;
     }
@@ -73,13 +74,16 @@ async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Opti
     }
     let guild = match msg.guild_id {
         Some(guild) => Some(guild),
-        None => match timeout_at(until, admitted(channel.to_channel(http))).await {
-            Ok(Ok(Channel::Guild(c))) if c.id == channel => Some(c.guild_id),
-            Ok(Ok(Channel::Private(c))) if c.id == channel => None,
+        None => match timeout_at(until, (ports.channel)(http, channel)).await {
+            Ok(Ok(Some(info))) if info.id == channel => Some(info.guild_id),
+            Ok(Ok(None)) => None,
             _ => return Some(detail),
         },
     };
-    detail.push_str(&format!("\n원본 메시지: <{}>", msg.id.link(channel, guild)));
+    let guild = guild.map_or_else(|| "@me".to_owned(), |guild| guild.to_string());
+    detail.push_str(&format!(
+        "\n원본 메시지: <https://discord.com/channels/{guild}/{target}/{id}>"
+    ));
     Some(detail)
 }
 

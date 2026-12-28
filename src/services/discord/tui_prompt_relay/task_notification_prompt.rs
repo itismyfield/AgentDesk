@@ -84,7 +84,7 @@ pub(super) async fn deliver_card(
     let registry = shared.health_registry();
     let notify_role = crate::domain::bot_role::UtilityBotRole::Notify;
     let notify_http = if let Some(registry) = registry.as_ref() {
-        match super::super::health::resolve_utility_bot_http(registry.as_ref(), notify_role).await {
+        match registry.bots().resolve_utility_bot_http(notify_role) {
             Ok(http) => Some(http),
             Err((status, body)) => {
                 tracing::warn!(
@@ -157,7 +157,7 @@ pub(super) async fn channel_provider_http(
     let registry = crate::services::discord::health::registry_for(shared)?;
     let provider = ProviderKind::from_str_or_unsupported(provider);
     Some(
-        super::super::outbound::bot_http::provider_http(registry.as_ref(), &provider, channel_id)
+        super::super::outbound::send_gate::provider_http(registry.as_ref(), &provider, channel_id)
             .await,
     )
 }

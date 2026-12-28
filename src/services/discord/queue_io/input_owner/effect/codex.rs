@@ -62,7 +62,7 @@ impl CodexInput {
             session: &self.session,
             nonce: &self.nonce,
             target_turn: &self.target_turn,
-            message: self.message.map(poise::serenity_prelude::MessageId::new),
+            message: self.message.map(crate::domain::ids::MessageId::new),
         };
         let inject = || {
             crate::services::codex::hosted_turn::busy::inject(target.as_ref(), &request, &ledger)

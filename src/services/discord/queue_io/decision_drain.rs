@@ -430,7 +430,7 @@ pub fn spawn_boot_recovery(pool: Option<PgPool>) {
 }
 
 fn global_mailbox(channel: u64) -> Option<ChannelMailboxHandle> {
-    let channel = poise::serenity_prelude::ChannelId::new(channel.max(1));
+    let channel = crate::domain::ids::ChannelId::new(channel.max(1));
     ChannelMailboxRegistry::global_handle(channel)
 }
 

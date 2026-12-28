@@ -18,6 +18,7 @@ use super::shared_state::catch_up_retry::{
     CATCH_UP_RETRY_DEFERRED_REARM_LIMIT, CATCH_UP_RETRY_FETCH_FAILURE_LIMIT, CatchUpRetryState,
 };
 use super::shared_state::{RestartWork, RuntimePorts};
+use super::turn_presence::typing_indicator::start_launched_turn;
 use super::*;
 
 fn catch_up_intervention_text(text: &str) -> String {
@@ -42,7 +43,7 @@ mod phase2_sweep;
 mod recovery;
 mod restart_notice;
 pub(in crate::services::discord) mod retry_state;
-mod scan_progress;
+pub(super) mod scan_progress;
 use crate::services::maintenance::checkpoint_retention::prune_stale_checkpoint_files;
 mod settled_frontier;
 mod settled_ledger_consult;
@@ -444,7 +445,17 @@ async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
 }
 
 pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
+    outbound: ports::outbound,
+    channel: ports::channel,
+    message: ports::message,
+    marked_message: ports::marked_message,
+    thread_starter: super::router::thread_starter,
+    user_name: ports::user_name,
+    safety_refused: ports::safety_refused,
+    archive_threads: ports::archive_threads,
+    safety_reset: ports::safety_reset,
     typing: ports::typing,
+    turn_typing: start_launched_turn,
     open_thread: ports::open_thread,
     close_thread: ports::close_thread,
     catch_up_retry_sweep: |http, shared, provider, retry_checkpoints| {

@@ -137,7 +137,7 @@ impl TurnViewReconciler {
         target: TurnViewTarget,
         identity: TurnViewIdentity,
     ) {
-        if !reaction_lifecycle::is_real_discord_message_id(target.message_id) {
+        if !crate::domain::human_input::is_real_discord_message_id_value(target.message_id.get()) {
             return;
         }
         retry_delivery(|| {

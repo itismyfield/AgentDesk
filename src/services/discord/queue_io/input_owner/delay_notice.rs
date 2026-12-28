@@ -2,7 +2,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use poise::serenity_prelude::{ChannelId, MessageId};
+use crate::domain::ids::{ChannelId, MessageId};
+use crate::domain::outbound::{DeliveryResult, OutboundMessageId, OutboundOperationKey};
 
 use super::drive::{Drive, arm_deadline};
 use crate::services::discord::SharedData;
@@ -63,8 +64,6 @@ async fn discord(
     shared: Arc<SharedData>,
     request: Request,
 ) -> Result<Option<MessageId>, SendFailure> {
-    use crate::services::discord::outbound::serenity_reference as notice;
-    let http = (shared.serenity_http_or_token_fallback()).ok_or(SendFailure::Other)?;
     match request {
         Request::Post {
             channel,
@@ -73,52 +72,28 @@ async fn discord(
             correlation_id,
             semantic_id,
         } => {
+            let reply_to = reply_to.filter(|id| *id != 0).map(MessageId::new);
             let channel = ChannelId::new(channel);
-            match reply_to.filter(|id| *id != 0).map(MessageId::new) {
-                Some(reply) => {
-                    let sent = notice::send_referenced_lifecycle_notice(
-                        http,
-                        shared,
-                        channel,
-                        reply,
-                        &content,
-                        correlation_id,
-                        semantic_id,
-                    );
-                    sent.await.map_err(|_| SendFailure::Other)
-                }
-                None => {
-                    let sent = notice::send_unreferenced_lifecycle_notice(
-                        http,
-                        shared,
-                        channel,
-                        &content,
-                        correlation_id,
-                        semantic_id,
-                    );
-                    sent.await.map_err(|_| SendFailure::Other)
-                }
-            }
+            let sent =
+                shared.lifecycle_notice(channel, reply_to, &content, correlation_id, semantic_id);
+            sent.await.map_err(|_| SendFailure::Other)
         }
         Request::Patch {
             channel,
             message,
             content,
         } => {
-            let edit = crate::services::discord::http::edit_channel_message;
-            let edited = edit(
-                &http,
-                ChannelId::new(channel),
-                MessageId::new(message),
-                &content,
-            );
-            edited.await.map(|edited| Some(edited.id)).map_err(|error| {
-                if crate::services::discord::http::is_unknown_message(&error) {
-                    SendFailure::ConfirmedMissing
-                } else {
-                    SendFailure::Other
-                }
-            })
+            use crate::domain::outbound::intent::direct_intent;
+            use crate::domain::outbound::result::delivery_message_id;
+            let edit = OutboundOperationKey::Edit {
+                message_id: OutboundMessageId::new(message),
+            };
+            let intent = direct_intent(ChannelId::new(channel), &content, false);
+            let outbound = shared.outbound().map_err(|_| SendFailure::Other)?;
+            match outbound.deliver(intent.with_operation(edit)).await {
+                DeliveryResult::ConfirmedMissing { .. } => Err(SendFailure::ConfirmedMissing),
+                edited => delivery_message_id(edited).map_err(|_| SendFailure::Other),
+            }
         }
     }
 }

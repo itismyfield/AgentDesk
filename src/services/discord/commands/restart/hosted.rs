@@ -1,10 +1,10 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use crate::domain::ids::ChannelId;
 use futures::FutureExt;
 #[cfg(test)]
 use futures::future::BoxFuture;
-use poise::serenity_prelude::ChannelId;
 
 use super::super::super::SharedData;
 use crate::db::dispatched_sessions::hosted_execution::{

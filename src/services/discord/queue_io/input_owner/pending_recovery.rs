@@ -1,7 +1,7 @@
 #![cfg(unix)]
 use std::sync::Arc;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use sqlx::PgPool;
 
 use super::drive::{Front, FrontClaim};

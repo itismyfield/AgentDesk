@@ -27,8 +27,8 @@ impl DecisionRuntime for HealthRegistry {
 
     fn command(&self) -> BoxFuture<'_, Result<Arc<discord::Http>, Error>> {
         Box::pin(async move {
-            super::super::resolve_utility_bot_http(self, UtilityBotRole::Command)
-                .await
+            self.bots
+                .resolve_utility_bot_http(UtilityBotRole::Command)
                 .map_err(|(_, error)| error.into())
         })
     }

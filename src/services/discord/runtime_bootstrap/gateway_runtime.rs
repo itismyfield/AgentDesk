@@ -226,7 +226,15 @@ impl CommandBot {
     }
 
     pub(super) async fn start(self) {
-        let Some(http) = self.registry.command_http_clone().await else {
+        let command = crate::domain::bot_role::UtilityBotRole::Command;
+        let Some(http) = self
+            .registry
+            .bots
+            .utility_bot(command)
+            .client()
+            .http
+            .clone()
+        else {
             tracing::error!("Command bot credentials unavailable");
             return;
         };

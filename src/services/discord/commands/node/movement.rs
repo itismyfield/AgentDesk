@@ -53,7 +53,7 @@ async fn family(
             Some(ours) => ours,
             None => match read_thread_parent(runtime.0, id.into()).await {
                 Err(error) if is_missing_message_or_channel(&error) => false,
-                found => found?.context(UNRESOLVED)? == serenity::ChannelId::new(parent),
+                found => found?.context(UNRESOLVED)? == crate::domain::ids::ChannelId::new(parent),
             },
         };
         children.insert(id, ours);
@@ -140,7 +140,7 @@ async fn check_idle(
     ensure!(!external, blocked(ATTACHED_SESSION));
     ensure!(!queued, blocked(QUEUED));
     ensure!(!busy, blocked(UNCLEAR));
-    let channel = serenity::ChannelId::new(channel);
+    let channel = crate::domain::ids::ChannelId::new(channel);
     let mailbox = shared.mailbox(channel);
     mailbox
         .v2_ensure_channel(&persistence, channel)
@@ -210,7 +210,7 @@ async fn clear(
     runtime: IdleClear<'_>,
     old: &str,
     targets: &IdleTargets,
-    actor: serenity::UserId,
+    actor: crate::domain::ids::UserId,
 ) -> IdleResult {
     let shared = runtime.1;
     let state = ForwardCallerContext::from_live_globals(shared.pg_pool.clone());

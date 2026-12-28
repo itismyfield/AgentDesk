@@ -84,11 +84,11 @@ pub async fn kickoff_idle_queues(shared: &Arc<SharedData>, provider: &ProviderKi
     }
 }
 
-pub async fn queued_owner_name(http: &serenity::Http, author: UserId) -> String {
+pub async fn queued_owner_name(shared: &SharedData, author: UserId) -> String {
     match author.get() {
         0 | 1 => "system".to_string(),
-        id => adk_runtime::services::discord_http::admitted(author.to_user(http))
+        id => (shared.runtime_ports.user_name)(&shared.http, author)
             .await
-            .map_or_else(|_| format!("user-{id}"), |u| u.name),
+            .unwrap_or_else(|| format!("user-{id}")),
     }
 }

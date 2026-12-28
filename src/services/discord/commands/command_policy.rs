@@ -5,86 +5,6 @@ pub(in crate::services::discord) enum CommandRisk {
     CredentialSystem,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum TextCommand {
-    Clear,
-    Restart,
-    Stop,
-}
-
-pub(super) const TEXT_COMMANDS: [(&str, TextCommand, &str); 3] = [
-    (
-        "!clear",
-        TextCommand::Clear,
-        "`!clear` — Clear AI conversation history",
-    ),
-    (
-        "!restart",
-        TextCommand::Restart,
-        "`!restart` — Restart the provider session",
-    ),
-    (
-        "!stop",
-        TextCommand::Stop,
-        "`!stop` — Stop current AI request",
-    ),
-];
-
-const RETIRED_TEXT_COMMANDS: &[(&str, Option<&str>)] = &[
-    ("!help", Some("/help")),
-    ("!pwd", None),
-    ("!health", Some("/health")),
-    ("!status", Some("/status")),
-    ("!queue", Some("/queue")),
-    ("!usage", Some("/usage")),
-    ("!receipt", Some("/usage")),
-    ("!skill", Some("/skill")),
-    ("!cc", Some("/skill")),
-    ("!model", Some("/model")),
-    ("!fast", Some("/fast")),
-    ("!allowall", Some("/allowall")),
-    ("!vc", None),
-    ("!metrics", None),
-    ("!allowedtools", None),
-    ("!sessions", None),
-    ("!start", None),
-    ("!down", None),
-    ("!meeting", None),
-    ("!deletesession", None),
-    ("!debug", None),
-    ("!shell", None),
-    ("!allowed", None),
-    ("!deadlock-recover", None),
-    ("!machine-flip", None),
-    ("!stuck-pr-rebase", None),
-    ("!adduser", None),
-    ("!removeuser", None),
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum TextCommandMatch {
-    Kept(TextCommand),
-    Retired(&'static str, Option<&'static str>),
-}
-
-pub(in crate::services::discord) fn match_text_command(text: &str) -> Option<TextCommandMatch> {
-    let mut words = text.split_whitespace();
-    let first = words.next()?;
-    if let Some((_, command, _)) = TEXT_COMMANDS.iter().find(|(name, ..)| *name == first) {
-        if *command == TextCommand::Clear && words.next().is_some() {
-            return None;
-        }
-        return Some(TextCommandMatch::Kept(*command));
-    }
-    if let Some((name, replacement)) = RETIRED_TEXT_COMMANDS
-        .iter()
-        .find(|(name, _)| *name == first)
-    {
-        return Some(TextCommandMatch::Retired(name, *replacement));
-    }
-    None
-}
-
 pub(super) const SLASH_COMMAND_RISKS: &[(&str, CommandRisk)] = {
     use CommandRisk::*;
     &[
@@ -143,11 +63,11 @@ pub(in crate::services::discord) fn risk_tier_summary_for_help() -> String {
 
 #[cfg(test)]
 mod command_policy_tests {
-    use super::*;
-
     #[test]
     fn only_exact_command_words_are_text_commands() {
-        use TextCommandMatch::*;
+        use super::super::text_command_match::{
+            TextCommand, TextCommandMatch::*, match_text_command,
+        };
         let cases = [
             ("!clear", Some(Kept(TextCommand::Clear))),
             ("  !clear  ", Some(Kept(TextCommand::Clear))),
@@ -175,10 +95,8 @@ mod command_policy_tests {
         for (text, expected) in cases {
             assert_eq!(match_text_command(text), expected, "{text:?}");
         }
-        assert!(
-            !crate::services::discord::catch_up::handled_command::is_text_command(
-                "<@1> !hosted consent return"
-            )
-        );
+        assert!(!crate::services::discord::commands::is_text_command(
+            "<@1> !hosted consent return"
+        ));
     }
 }

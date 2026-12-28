@@ -1,5 +1,3 @@
-use super::*;
-
 use crate::domain::tool_text::redact_sensitive_for_placeholder;
 use crate::utils::redact::{is_secret_key_name, serialize_redacted_json};
 
@@ -105,7 +103,7 @@ pub fn truncate_str(s: &str, max_len: usize) -> String {
     if s.len() <= max_len {
         return s.to_string();
     }
-    let safe_end = floor_char_boundary(s, max_len);
+    let safe_end = s.floor_char_boundary(max_len);
     let truncated = &s[..safe_end];
     if let Some(pos) = truncated.rfind('\n') {
         truncated[..pos].to_string()

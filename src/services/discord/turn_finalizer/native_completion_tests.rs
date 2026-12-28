@@ -84,16 +84,8 @@ mod work_dispatch {
         let queued = f.ticket.key.queued_generation().unwrap();
         let target = if reboot {
             let message = MessageId::new(key.user_msg_id);
-            let http = Arc::new(poise::serenity_prelude::Http::new("test-token"));
             assert!(
-                note_intake_turn_started_current(
-                    &shared,
-                    &http,
-                    key.channel_id,
-                    message,
-                    "fixture"
-                )
-                .await
+                note_intake_turn_started_current(&shared, key.channel_id, message, "fixture").await
             );
             TurnViewTarget::intake_user_message(key.channel_id, message)
         } else {
@@ -251,11 +243,9 @@ mod work_dispatch {
                 .await
                 .unwrap();
             if case != "reboot" {
-                let http = Arc::new(poise::serenity_prelude::Http::new("test-token"));
                 assert!(
                     note_intake_turn_started_current(
                         &after,
-                        &http,
                         key.channel_id,
                         MessageId::new(key.user_msg_id),
                         "successor"
@@ -931,11 +921,9 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
     let generation = shared.restart.current_generation;
     let _owned = force_channels(&[(run.channel_id, ClaudeTui)]);
     let target = queued_view(&shared, run.channel_id, run.user_msg_id, generation).await;
-    let http = Arc::new(poise::serenity_prelude::Http::new("test-token"));
     assert!(
         crate::services::discord::turn_view_reconciler::note_intake_turn_started_current(
             &shared,
-            &http,
             target.channel_id,
             target.message_id,
             "fixture",
@@ -969,7 +957,6 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
             await_within(
                 note_intake_turn_completed(
                     &shared,
-                    &http,
                     target.channel_id,
                     target.message_id,
                     generation,
@@ -984,7 +971,6 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
         await_within(
             note_intake_turn_cleared(
                 &shared,
-                &http,
                 target.channel_id,
                 target.message_id,
                 generation,

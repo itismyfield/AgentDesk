@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::claude_tui::source_verify::{
     Observation as FileObservation, PinJudgment, is_top_level_transcript, judge_pin,
@@ -21,7 +22,6 @@ use crate::services::{
     session_host,
     tui_input::human_frame::history::v2::{Expected, Source},
 };
-use serenity::model::id::ChannelId;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
 

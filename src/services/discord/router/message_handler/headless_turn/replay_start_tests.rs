@@ -110,6 +110,7 @@ impl Host {
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
         let registry = Arc::new(health::HealthRegistry::new());
         registry
+            .bots
             .register_http(provider.as_str().into(), ctx.http.clone())
             .await;
         registry

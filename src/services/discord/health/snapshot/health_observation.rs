@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use crate::domain::ids::ChannelId;
 use futures::future::join_all;
-use poise::serenity_prelude::ChannelId;
 use serde::Serialize;
 use tokio::time::Instant;
 

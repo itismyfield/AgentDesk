@@ -404,7 +404,7 @@ mod herdr {
             native: String,
         ) -> Result<String, String> {
             let shared = self.shared.ok_or("no Codex restart owner")?;
-            let channel = poise::serenity_prelude::ChannelId::new(self.channel_id);
+            let channel = crate::domain::ids::ChannelId::new(self.channel_id);
             Handle::current().block_on(resume_intent::record_hosted(
                 shared, channel, record, native, None,
             ))
@@ -412,7 +412,7 @@ mod herdr {
 
         fn cancel_settings_resume(&self, operation: String) -> Result<(), String> {
             let shared = self.shared.ok_or("no Codex restart owner")?;
-            let channel = poise::serenity_prelude::ChannelId::new(self.channel_id);
+            let channel = crate::domain::ids::ChannelId::new(self.channel_id);
             Handle::current()
                 .block_on(resume_intent::cancel(shared, channel, operation))
                 .map(drop)
@@ -422,7 +422,7 @@ mod herdr {
             let Some(shared) = self.shared else {
                 return Ok(None);
             };
-            let channel = poise::serenity_prelude::ChannelId::new(self.channel_id);
+            let channel = crate::domain::ids::ChannelId::new(self.channel_id);
             Handle::current().block_on(resume_intent::hosted_resume(shared, channel))
         }
 

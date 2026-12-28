@@ -10,6 +10,7 @@ use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
 use crate::services::discord::queue_io::input_owner::refusal::{
     Attempt, Cause, Failure as EffectFailure, NoKey, Refusal,
 };
+use crate::services::message_outbox::recovery_refusal;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem, RetryWaitCause};
 
 pub(in crate::services::discord) use crate::services::turn_orchestrator::queued_head::v2_types::StartFailureKind as Kind;
@@ -31,7 +32,7 @@ type Shared = Arc<crate::services::discord::SharedData>;
 pub(super) async fn confirmed_front(
     refusal: &HostedRefusal,
     shared: &Shared,
-    channel: poise::serenity_prelude::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     origin: InputOrigin,
 ) -> Option<Kind> {
     use crate::services::discord::session_locator::current_row;
@@ -100,7 +101,7 @@ impl Failure {
     pub(super) async fn greeting_permit(
         &self,
         shared: &Shared,
-        channel: poise::serenity_prelude::ChannelId,
+        channel: crate::domain::ids::ChannelId,
         context: &serde_json::Value,
     ) -> Attempt {
         use crate::services::discord::shared_state::SeedBlocked;
@@ -125,7 +126,7 @@ impl Failure {
     pub(super) async fn discard_recovered(
         &self,
         shared: &Shared,
-        channel: poise::serenity_prelude::ChannelId,
+        channel: crate::domain::ids::ChannelId,
         started: &Attempt,
     ) -> Result<bool, String> {
         if self.recovery.repaired()
@@ -142,7 +143,7 @@ impl Failure {
     pub(super) async fn discard(
         self,
         shared: Option<Shared>,
-        channel: poise::serenity_prelude::ChannelId,
+        channel: crate::domain::ids::ChannelId,
         detail: String,
     ) -> Result<Option<bool>, String> {
         self.dispose(shared, channel, detail, TerminalOutcome::Completed)
@@ -152,7 +153,7 @@ impl Failure {
     pub(super) async fn fail(
         self,
         shared: Option<Shared>,
-        channel: poise::serenity_prelude::ChannelId,
+        channel: crate::domain::ids::ChannelId,
         detail: String,
     ) -> Result<Option<bool>, String> {
         self.dispose(shared, channel, detail, TerminalOutcome::Failed)
@@ -162,13 +163,13 @@ impl Failure {
     async fn dispose(
         self,
         shared: Option<Shared>,
-        channel: poise::serenity_prelude::ChannelId,
+        channel: crate::domain::ids::ChannelId,
         detail: String,
         outcome: TerminalOutcome,
     ) -> Result<Option<bool>, String> {
         let notice = self.notice.clone();
         let mut notice = notice.lock().await;
-        let anchor = poise::serenity_prelude::MessageId::new(self.front.1.message_id);
+        let anchor = crate::domain::ids::MessageId::new(self.front.1.message_id);
         let number = self.number;
         let done = self
             .mailbox
@@ -195,19 +196,17 @@ impl Failure {
                 "⚠️",
                 &format!("실행을 복구하지 못해 이 입력을 폐기했습니다. 사유: {detail}"),
             );
-            let delivered = match shared.serenity_http_or_token_fallback() {
-                Some(http) => crate::services::discord::outbound::serenity_reference::send_referenced_lifecycle_notice(
-                    http, shared.clone(), channel, anchor, &message,
-                    "hosted-recovery-refusal".into(), format!("claim-{number}"),
-                ).await.is_ok_and(|message| message.is_some()),
-                None => false,
-            };
-            if !delivered {
+            let correlation = recovery_refusal::CORRELATION.into();
+            let event = format!("claim-{number}");
+            let sent = shared
+                .lifecycle_notice(channel, Some(anchor), &message, correlation, event)
+                .await;
+            if !sent.is_ok_and(|message| message.is_some()) {
                 let pool = shared
                     .pg_pool
                     .as_ref()
                     .ok_or("recovery refusal notice outbox unavailable")?;
-                let id = crate::services::discord::outbound::recovery_notice::enqueue(
+                let id = recovery_refusal::enqueue(
                     pool,
                     shared.provider.as_str(),
                     channel,
@@ -253,7 +252,7 @@ impl Failure {
         kind: Kind,
         detail: String,
         shared: Option<Shared>,
-        channel: poise::serenity_prelude::ChannelId,
+        channel: crate::domain::ids::ChannelId,
         token: Option<Arc<CancelToken>>,
     ) -> Result<Option<bool>, String> {
         if self.recovery.repaired() {
@@ -342,7 +341,7 @@ impl Failure {
             return Err(error);
         }
         if pre_key_hold && unsent && !stopped && proof == Refusal::BeforeKey(Cause::InvalidPrompt) {
-            let channel = poise::serenity_prelude::ChannelId::new(turn.channel_id);
+            let channel = crate::domain::ids::ChannelId::new(turn.channel_id);
             let result = tokio::runtime::Handle::current().block_on(self.fail(
                 turn.shared.cloned(),
                 channel,
@@ -382,7 +381,7 @@ impl Failure {
             kind,
             error.as_str().to_owned(),
             shared,
-            poise::serenity_prelude::ChannelId::new(turn.channel_id),
+            crate::domain::ids::ChannelId::new(turn.channel_id),
             Some(turn.cancel.clone()),
         )) {
             Ok(None) => Err(error),

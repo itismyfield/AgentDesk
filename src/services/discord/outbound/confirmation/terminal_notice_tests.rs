@@ -170,6 +170,7 @@ mod send_gate_host_tests {
         registry.register("claude".into(), Arc::clone(&first)).await;
         registry.register("claude".into(), Arc::clone(&owner)).await;
         registry
+            .bots
             .register_http(
                 "claude".into(),
                 first.serenity_http_or_token_fallback().unwrap(),

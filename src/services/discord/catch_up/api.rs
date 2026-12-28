@@ -110,9 +110,9 @@ pub(super) trait CatchUpDiscordApi: Sync {
         shared: &Arc<SharedData>,
         msg: &serenity::Message,
     ) {
-        if let Some(http) = self.discord_http() {
+        if self.discord_http().is_some() {
             drop(reaction_cleanup::cleanup_recovered_catch_up_hourglass(
-                http, shared, msg,
+                shared, msg,
             ));
         }
     }
