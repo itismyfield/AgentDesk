@@ -265,12 +265,22 @@ impl DiscordPort for GatewayPort {
         let nonce = self.nonce.clone();
         let (bot_id, reply_to) = (self.bot_id, self.reply_to);
         let source = self.preview_source;
+        use crate::services::turn_summary_line::{CLAUDE_MODEL_NOTICE, FAILED_MARK};
+        let resume = source.is_none()
+            && content.starts_with(FAILED_MARK)
+            && content.lines().nth(1) == Some(CLAUDE_MODEL_NOTICE)
+            && self.owner.as_ref().is_none_or(|s| s.provider == "claude");
         let (client, base) = (self.wire_client(), self.wire_base());
         let deadline = agy.is_none().then(|| Instant::now() + UNSENT_LIMIT);
         async move {
             let message = crate::services::discord::http::text_message(source)
                 .content(content)
                 .allowed_mentions(crate::services::discord::http::relay_allowed_mentions());
+            let message = if resume {
+                message.button(serenity::CreateButton::new("a2c:continue").label("이어서 하기"))
+            } else {
+                message
+            };
             let message = match reply_to {
                 Some(id) => message.reference_message(
                     serenity::MessageReference::from((
