@@ -32,7 +32,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   const state = {
     allowed: true, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
     decision: {} as Record<string, unknown>, failedSend: '', pending: false, approvals: 0, daily: false, watcherWait: Promise.resolve(),
-    reply: '테스트 대답.', replyWait: Promise.resolve(), exhaustAfter: '', voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; tasks: Task[]; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
+    reply: '테스트 대답.', replyWait: Promise.resolve(), exhaustAfter: '', voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; tasks: Task[]; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', classificationWait: Promise.resolve(), asrMs: 0, classifyMs: 0, scenes: [] as { recent: { role: string; text: string }[] }[], classificationSignals: [] as (AbortSignal | null | undefined)[], askedAt: [] as number[], results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
   let key = '', playing: number | undefined
   async function api(path: string, init: RequestInit) {
@@ -40,9 +40,14 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     const url = new URL(path, 'http://localhost')
     if (url.pathname === '/api/decision') {
       classified.push(body.state.utterance)
+      state.scenes.push(body.state)
+      state.classificationSignals.push(init.signal)
+      const result = { answer: state.answer, confidence: state.confidence }
+      await state.classificationWait
+      if (state.classifyMs) await new Promise<void>(resolve => setTimeout(resolve, state.classifyMs))
       if (state.decisionFailure) throw new Error()
       if (state.changeDuringClassification) state.active = state.changeDuringClassification
-      return Response.json({ answer: state.answer, confidence: state.confidence })
+      return Response.json(result)
     }
     if (path === '/api/discord/send') {
       posts.push(body)
@@ -100,6 +105,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
           const context = JSON.parse(body.input)
           state.contexts.push(context)
           state.asked.push(context.request)
+          state.askedAt.push(Date.now())
           await state.replyWait
           yield { type: 'text', text: state.reply }
         } else {
@@ -122,7 +128,11 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
       models: () => ({
         async detect(pcm: Buffer): Promise<[number, Buffer][]> { return [[1, pcm]] },
         async end() { return state.ended },
-        async transcribe() { return { text: state.text, confidence: state.asr } },
+        async transcribe() {
+          const result = { text: state.text, confidence: state.asr }
+          if (state.asrMs) await new Promise<void>(resolve => setTimeout(resolve, state.asrMs))
+          return result
+        },
         close() {},
       }),
     })
@@ -895,6 +905,68 @@ test('the answer model knows which investigation was handed off and which is run
   assert.deepEqual(task(), [])
 })
 
+test('voice_speculative_classification_cannot_dispatch_after_continuation_or_lost_authority', async t => {
+  const f = await room(t), first = Promise.withResolvers<void>()
+  await f.drain()
+  const step = async (ms: number) => { t.mock.timers.tick(ms); await setImmediate() }
+  Object.assign(f.state, { answer: 'chat', asrMs: 310, classifyMs: 350 })
+  const start = Date.now()
+  await f.begin('지연 요청')
+  await step(300); await step(310); await step(350)
+  const early = [f.state.asked.length, f.posts.length, f.state.approvals, f.classified.length]
+  await step(40); await step(310); await step(350)
+  assert.deepEqual({ early, asked: f.state.askedAt.map(at => at - start) }, { early: [0, 0, 0, 1], asked: [1000] })
+  await f.drain()
+  const cost = () => Number(f.db.prepare("SELECT coalesce(sum(micros),0) AS total FROM voice_usage WHERE model='gemini-decision-2'").get()!.total)
+  Object.assign(f.state, { answer: 'work', asrMs: 0, classifyMs: 0, classificationWait: first.promise })
+  const before = cost()
+  await f.begin('처음 일부분')
+  await step(300)
+  assert.deepEqual(f.classified, ['지연 요청', '처음 일부분'])
+  const charged = cost()
+  assert.ok(charged > before)
+  assert.deepEqual([f.posts, f.cancels, f.state.approvals, f.state.asked], [[], [], 0, ['지연 요청']])
+  f.state.classificationWait = Promise.resolve()
+  f.state.answer = 'chat'
+  const next = Date.now()
+  await f.begin('이어 말한 최종 요청')
+  assert.equal(f.state.classificationSignals.at(-1)?.aborted, true)
+  await step(300); await step(700)
+  assert.deepEqual(f.state.askedAt.slice(1).map(at => at - next), [1000])
+  first.resolve()
+  await setImmediate()
+  assert.ok(cost() > charged)
+  assert.deepEqual([f.state.asked, f.posts, f.cancels, f.state.approvals], [['지연 요청', '이어 말한 최종 요청'], [], [], 0])
+  await f.drain()
+
+  const earlier = Promise.withResolvers<void>()
+  f.state.classificationWait = earlier.promise
+  await f.begin('앞 질문')
+  await step(1000)
+  f.state.classificationWait = Promise.resolve()
+  Object.assign(f.state, { answer: 'work', active: message })
+  await f.begin('뒤 질문')
+  await step(300)
+  assert.equal(f.classified.at(-1), '뒤 질문')
+  assert.ok(!f.state.scenes.at(-1)!.recent.some(s => s.text === '앞 질문'))
+  earlier.resolve()
+  await setImmediate()
+  Object.assign(f.state, { answer: 'chat', active: snow(20) })
+  await step(700)
+  assert.deepEqual(f.classified.slice(-3), ['앞 질문', '뒤 질문', '뒤 질문'])
+  assert.ok(f.state.scenes.at(-1)!.recent.some(s => s.text === '앞 질문'))
+  assert.deepEqual([f.posts, f.cancels, f.state.approvals], [[], [], 0])
+  await f.drain()
+
+  f.state.answer = 'work'
+  await f.begin('권한 변경 전 발화')
+  await step(300)
+  f.state.allowed = false
+  const answered = f.state.asked.length
+  await step(700)
+  assert.deepEqual([f.posts, f.cancels, f.state.approvals, f.state.asked.length], [[], [], 0, answered])
+})
+
 test('voice_reply_survives_a_murmur_a_cough_and_side_talk_and_resumes_where_it_paused', async () => {
   const long = '간식은 사과로 정했고 같이 먹을 우유와 물도 챙겨 두면 좋겠어.'
   for (const [text, intent, limit] of [['알았어.', 'not_for_me', 1300], ['', 'not_for_me', 1300], ['민수야, 너는 남문에서 기다릴래?', 'not_for_me', 1600]] as const) {
@@ -903,7 +975,7 @@ test('voice_reply_survives_a_murmur_a_cough_and_side_talk_and_resumes_where_it_p
       assert.deepEqual(said(r), [long], `${text} at ${at}`)
       const parts = r.sounds.filter(s => s.text === long)
       assert.equal(parts.reduce((ms, s) => ms + s.to - s.from + 20, 0), long.length * 100)
-      if (at === 9) assert.ok(parts.length === 2 && parts[1].from - 9400 <= limit, `resumed after ${parts[1]?.from - 9400}ms`)
+      if (at === 9) assert.ok(parts.length === 2 && parts[1].from >= 10380 && parts[1].from - 9400 <= limit, `resumed after ${parts[1]?.from - 9400}ms`)
       assert.deepEqual([r.posts, r.cancels, r.decisions], [[], [], []])
     }
   }

@@ -69,7 +69,6 @@ export function connectVoice(input: Binding, ports: Ports) {
   let pending: Pending | undefined, timer: NodeJS.Timeout | undefined
   let joined = false, left = false, polling = false
   let speech = Promise.resolve(), noticeAudio: Buffer | undefined
-  let deciding: Promise<unknown> = speech
   const talk: Said[] = []
   let composing: { asked: Said[]; uncertain?: string; signal: AbortSignal; cut(): void } | undefined
   const timed = db.prepare('INSERT OR IGNORE INTO voice_answers(ref,first_text_ms,first_clip_ms,requests,rejected,audio) VALUES(?,?,?,?,?,?)')
@@ -276,15 +275,21 @@ export function connectVoice(input: Binding, ports: Ports) {
       throw error
     }
   }
-  async function decide(turn: Turn, settle: Settle): Promise<Instruction | 'clarify' | undefined> {
-    if (!valid()) return
+  const allowed = () => valid() && ports.phrasesAuthorized?.() !== false
+  function context() {
     const speaking = player.playing(), last = talk.at(-1)
     const asked = /[?？]\s*$/.test(speaking) || (last?.role === 'assistant' && /[?？]\s*$/.test(last.text))
-    if (murmur.test(turn.text) && !asked && (speaking || !pending)) return void settle()
-    if (turn.confidence !== null && turn.confidence < 0.9) return 'clarify'
-    const foreground = work.watcher().catch(() => undefined)
-    const result = await classify(scope, turn, io, { recent: talk.slice(-6), speaking: !!speaking, assistant_asked: asked, waiting_decision: !!pending })
-    return result && { ...result, foreground }
+    const scene = { recent: talk.slice(-6), speaking: !!speaking, assistant_asked: asked, waiting_decision: !!pending }
+    return { scene, key: JSON.stringify([scene, speaking, pending?.ref, pending?.id]) }
+  }
+  async function decide(turn: Turn, signal: AbortSignal, observed?: ReturnType<typeof work.snapshot>) {
+    const { scene, key } = context()
+    if (!allowed() || signal.aborted) return { key: '' }
+    if (murmur.test(turn.text) && !scene.assistant_asked && (scene.speaking || !pending)) return { key }
+    if (turn.confidence !== null && turn.confidence < 0.9) return { key, result: 'clarify' as const }
+    const foreground = observed ?? work.snapshot().catch(() => () => undefined)
+    const result = await classify(scope, turn, io, scene, signal)
+    return { key, result, foreground }
   }
   const reference = (turn: Turn) => `voice-${callId}-${generation}-${turn.utterance}`
   const receiveAudio = listen(ownerId, {
@@ -297,13 +302,17 @@ export function connectVoice(input: Binding, ports: Ports) {
     record(turn) {
       log.run(reference(turn), turn.userId, turn.text, turn.confidence)
     },
-    async classify(_, turn, settle) {
-      const previous = deciding, result = decide(turn, settle)
-      deciding = Promise.allSettled([previous, result]).then(() => {})
-      await previous
-      return result
+    classify: (_, turn, signal) => decide(turn, signal),
+    async accept(turn, guess, settle, signal) {
+      if (!allowed() || signal.aborted) return settle('stop')
+      if (guess.key !== context().key) guess = await decide(turn, signal, guess.foreground)
+      if (!allowed() || signal.aborted) return settle('stop')
+      if (guess.key !== context().key) { settle(); return failed() }
+      const result = guess.result
+      const foreground = guess.foreground?.then(observe => allowed() ? observe() : undefined)
+      void accept(turn, result && result !== 'clarify'
+        ? { ...result, foreground: foreground ?? Promise.resolve(undefined) } : result, settle).catch(failed)
     },
-    accept(turn, result, settle) { void accept(turn, result, settle).catch(failed) },
   }, ports.models)
 
   async function poll() {
