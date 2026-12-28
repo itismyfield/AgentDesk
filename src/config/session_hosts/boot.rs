@@ -163,9 +163,12 @@ pub fn core_endpoint(channel: u64) -> Option<ChannelEndpoint> {
     with_boot(|boot| boot?.core_endpoint(channel).cloned())
 }
 
-pub(crate) fn has_core_assignment(channel: u64, parent: Option<u64>) -> bool {
+pub(crate) fn has_core_assignment(channel: u64, parent: Option<u64>, node: Option<&str>) -> bool {
     with_boot(|boot| {
-        let assigned = |id| boot.is_some_and(|boot| boot.core_endpoint(id).is_some());
+        let assigned = |id| {
+            let core = boot.and_then(|boot| boot.core_endpoint(id));
+            core.is_some_and(|core| node.is_none_or(|node| core.on_node(node).is_some()))
+        };
         assigned(channel) || parent.is_some_and(assigned)
     })
 }

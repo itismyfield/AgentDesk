@@ -9,19 +9,8 @@ pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
     let relation = relation(channel);
     let unset = |parent| match provider {
         ProviderKind::Antigravity => Mode::Stream,
-        _ if cfg!(windows) && !has_core_assignment(channel, parent) => Mode::Stream,
+        _ if cfg!(windows) && !has_core_assignment(channel, parent, None) => Mode::Stream,
         _ => Mode::default(),
-    };
-    use super::thread_host::{PolicyHost, configured_policy, selected_home};
-    let direct = match relation {
-        Relation::Child { parent } => {
-            selected_home(parent).is_some_and(|node| match configured_policy(parent) {
-                PolicyHost::Hosted { endpoint, .. } => endpoint.on_node(&node).is_none(),
-                PolicyHost::Unconfigured => true,
-                PolicyHost::Unknown(_) => false,
-            })
-        }
-        _ => false,
     };
     let choices = choices();
     if let Some(error) = &choices.unread {
@@ -29,7 +18,14 @@ pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
     }
     let saved = |channel| choices.modes.get(&channel).cloned().unwrap_or(Ok(None));
     let moving = |channel| choices.switching.get(&channel)?.mode;
-    let own = saved(channel)?.filter(|mode| *mode != Mode::Tui || !direct);
+    let mut own = saved(channel)?;
+    if own == Some(Mode::Tui)
+        && let Relation::Child { parent } = relation
+        && let Some((_, Some(node))) = choices.homes.get(&parent)
+        && !has_core_assignment(channel, Some(parent), Some(node))
+    {
+        own = None;
+    }
     let live = choices.live.get(&channel).map(|(_, mode)| *mode);
     match (moving(channel).or(live).or(own), relation) {
         (Some(mode), _) => Ok(mode),
