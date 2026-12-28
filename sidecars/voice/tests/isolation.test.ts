@@ -42,7 +42,7 @@ test('voice_startup_isolated and voice_external_opt_out', async () => {
 
 test('voice_limits_end_the_call', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
-  for (const options of [{ VOICE_MONTHLY_MICROS: '1' }, { VOICE_CALL_MINUTES: '0.01' }]) for (const frames of [0, 1, 300]) {
+  for (const options of [{ VOICE_MONTHLY_MICROS: '1' }, { VOICE_CALL_MINUTES: '0.01' }]) for (const [frames, departure] of [[0, false], [1, false], [300, false], [300, true]] as const) {
     using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
     if (frames) {
       using db = openVoiceDb(dir.path)
@@ -59,6 +59,7 @@ test('voice_limits_end_the_call', async t => {
         if (!sent) requestsAtPlayback = countRequests()
         assert.equal(f.closed(), false)
         sent++
+        if (departure && sent === 1) f.depart()
         return link.send(packet)
       } }
     }
@@ -71,7 +72,8 @@ test('voice_limits_end_the_call', async t => {
     }
     assert.equal(f.closed(), true)
     const report = await voice!.finished
-    if (frames <= 1) assert.equal(sent, frames ? 6 : 0)
+    if (departure) assert.equal(sent, 1)
+    else if (frames <= 1) assert.equal(sent, frames ? 6 : 0)
     else assert.ok(sent > 0 && sent <= 250)
     if (frames) assert.equal(countRequests(), requestsAtPlayback)
     assert.equal(f.notices.filter(text => /한도/.test(text)).length, 1)
