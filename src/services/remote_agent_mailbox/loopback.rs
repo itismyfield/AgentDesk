@@ -16,6 +16,15 @@ const BIND_RETRY: Duration = Duration::from_secs(3);
 const DUE_RETRY: Duration = Duration::from_millis(500);
 const ERROR_RETRY: Duration = Duration::from_secs(5);
 
+#[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Callback {
+    Reply(Reply),
+    Publish { publication_id: Uuid, text: String },
+    Work(work::Work),
+    Capabilities {},
+}
+
 async fn receive(
     State((pool, mailbox)): State<(PgPool, Mailbox)>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -30,10 +39,9 @@ async fn receive(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let publication = || {
-        let target = remote_agents::publication()?;
-        let path = crate::runtime_layout::credential_dir(&crate::config::runtime_root()?)
-            .join("mailbox_publish_token");
+    let authorized = |file: &str| {
+        let path =
+            crate::runtime_layout::credential_dir(&crate::config::runtime_root()?).join(file);
         let token = crate::credential::read_trimmed_token(&path)?;
         let supplied = headers
             .get(header::AUTHORIZATION)?
@@ -41,9 +49,20 @@ async fn receive(
             .ok()?
             .strip_prefix("Bearer ")?;
         (token.len() >= 32 && crate::utils::auth::constant_time_token_eq(&token, supplied))
-            .then_some(target)
+            .then_some(())
     };
+    let publication =
+        || remote_agents::publication().filter(|_| authorized("mailbox_publish_token").is_some());
     let result = match (path.as_str(), body) {
+        ("/work", Callback::Work(job))
+            if authorized("mailbox_work_token").is_some()
+                && authorized("mailbox_publish_token").is_none() =>
+        {
+            match work::handle(&pool, job).await {
+                Ok(result) => return Json(result).into_response(),
+                Err(error) => Err(error),
+            }
+        }
         ("/replies", Callback::Reply(reply)) => store::receive(&pool, &mailbox, reply).await,
         ("/capabilities", Callback::Capabilities {}) => {
             return Json(serde_json::json!({"max_utf16":8000,"publish":publication().is_some()}))
@@ -84,6 +103,7 @@ pub(super) async fn serve(
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
     let app = Router::new()
+        .route("/work", post(receive))
         .route("/replies", post(receive))
         .route("/capabilities", post(receive))
         .route("/publish", post(receive))

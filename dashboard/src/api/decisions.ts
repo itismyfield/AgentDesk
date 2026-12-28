@@ -17,6 +17,7 @@ const decisionSchema = z.object({
   created_at: z.string(),
   lifecycle: z.enum(["open", "selecting", "closed"]),
   selectable: z.boolean(),
+  not_selectable_reason: z.string().nullish(),
   multiple: z.boolean(),
   options: z.array(z.object({
     ordinal: z.number(),

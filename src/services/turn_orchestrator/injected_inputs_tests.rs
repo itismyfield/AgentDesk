@@ -1,6 +1,6 @@
 use super::super::queued_head::v2::source_admission::{AdmitError, Admitted};
 use super::super::*;
-use crate::services::discord::runtime_store::dispatched;
+use crate::services::runtime_store::dispatched;
 
 fn item(id: u64) -> Intervention {
     use crate::services::turn_orchestrator::test_support::queue_input;

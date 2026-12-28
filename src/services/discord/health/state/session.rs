@@ -51,7 +51,7 @@ impl EngineSession {
             category_name: None,
             last_active: tokio::time::Instant::now(),
             worktree: None,
-            born_generation: crate::services::discord::runtime_store::process_generation(),
+            born_generation: crate::services::runtime_store::process_generation(),
         }
     }
 

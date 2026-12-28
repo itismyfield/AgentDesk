@@ -19,15 +19,14 @@ if ! "$interpreter" -c 'import sys; raise SystemExit(sys.version_info < (3, 11))
 fi
 readonly interpreter
 status=0
-readonly runtime_store="src/services/discord/runtime_store.rs"
-# adk-runtime declares `services::discord` inline, so its gate is the `mod runtime_store;` line itself.
+readonly runtime_store="src/services/runtime_store.rs"
 "$interpreter" "$engine" run --repo-root "$root" --platform windows \
   --pass-prefix DIR_FSYNC_WINDOWS_TARGET --package adk-runtime src/adk_runtime_lib.rs \
-  --gate discord src/adk_runtime_lib.rs runtime_store "$runtime_store" required \
-  --owner runtime_store discord src/adk_runtime_lib.rs runtime_store "$runtime_store" \
-    services::discord::runtime_store::windows_contract::tests required \
+  --gate services src/adk_runtime_lib.rs runtime_store "$runtime_store" required \
+  --owner runtime_store services src/adk_runtime_lib.rs runtime_store "$runtime_store" \
+    services::runtime_store::windows_contract::tests required \
   --owner-id runtime_store \
-    services::discord::runtime_store::windows_contract::tests::windows_parent_dir_sync_succeeds_without_flushing \
+    services::runtime_store::windows_contract::tests::windows_parent_dir_sync_succeeds_without_flushing \
   || status=$?
 # The CLI parse test pins the Windows 1 MiB default main-thread stack contract on Windows debug.
 cargo nextest run --workspace --lib --profile ci --no-tests fail \

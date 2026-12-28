@@ -92,6 +92,28 @@ pub(super) async fn select(
     let Some(index) = index.filter(|_| starter) else {
         return Ok(Selection::Refused);
     };
+    let source = if let Some(digest) = &request.work_digest {
+        let Some(ctx) = shared.http.cached_serenity_ctx.get() else {
+            return Ok(Selection::Refused);
+        };
+        if index > 1
+            || !matches!(
+                click.data.kind,
+                discord::ComponentInteractionDataKind::Button
+            )
+            || shared.settings.read().await.owner_user_id != Some(click.user.id.get())
+            || !click
+                .data
+                .custom_id
+                .starts_with(&format!("{}{digest}:", publication::BUTTON))
+            || !publication::verified_card(&ctx.http, click.user.id, &request, index).await?
+        {
+            return Ok(Selection::Refused);
+        }
+        Source::Button(click.id.get())
+    } else {
+        Source::Discord(click.id.get())
+    };
     let open = request.lifecycle == Lifecycle::Open;
     let picks = match (&click.data.kind, index) {
         _ if !request.multiple => vec![index as i16 + 1],
@@ -110,7 +132,7 @@ pub(super) async fn select(
         (_, 3) => Vec::new(),
         _ => return Ok(Selection::Refused),
     };
-    let input = (by(&click.user), Source::Discord(click.id.get()));
+    let input = (by(&click.user), source);
     let admission = admit(pool, &request, input, Some(&picks), "").await?;
     Ok(match admission {
         Admission::Recorded(_) => Selection::Recorded,
@@ -228,6 +250,9 @@ pub(crate) async fn admit(
     picks: Option<&[i16]>,
     said: &str,
 ) -> Result<Admission, Error> {
+    if request.work_digest.is_some() && !matches!(source, Source::Button(_)) {
+        return Ok(Admission::Closed);
+    }
     let title = &request.title;
     let asked = format!(
         "ref={} · {} (ID: {actor})",
@@ -235,6 +260,9 @@ pub(crate) async fn admit(
         author_name(name, actor)
     );
     let text = match picks {
+        Some([1]) if request.work_digest.is_some() => {
+            adk_runtime::services::remote_agent_mailbox::work::input(&request.context)
+        }
         Some(picks) if request.multiple => {
             let names = publication::names(request, picks);
             format!("[사용자 결정 {asked}] {title} → 선택: {names}")

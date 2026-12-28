@@ -58,7 +58,7 @@ impl Owner {
             });
         if let Some(provider) = provider
             && wanted.sources.iter().any(|source| {
-                crate::services::discord::runtime_store::dispatched::joined(
+                crate::services::runtime_store::dispatched::joined(
                     &provider,
                     crate::domain::ids::MessageId::new(source.message_id),
                 )

@@ -95,9 +95,7 @@ struct State {
 
 fn capture_images(root: &Path, channel: u64, update: &Value) -> Value {
     use super::protocol::ToolCall;
-    use crate::services::discord::outbound::image_format::{
-        MAX_IMAGE_BYTES, check_bytes, is_user_upload,
-    };
+    use crate::services::image_format::{MAX_IMAGE_BYTES, check_bytes, is_user_upload};
     use base64::{Engine, engine::general_purpose::STANDARD};
     use serde_json::json;
     use std::io::Read;

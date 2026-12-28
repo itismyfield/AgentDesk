@@ -713,7 +713,7 @@ impl ChannelMailboxState {
         let provider = persistence
             .or(self.last_persistence.as_ref())
             .map(|context| &context.provider);
-        let joined = crate::services::discord::runtime_store::dispatched::joined;
+        let joined = crate::services::runtime_store::dispatched::joined;
         match provider {
             Some(provider) => joined(provider, message),
             None => crate::domain::provider::provider_catalog()

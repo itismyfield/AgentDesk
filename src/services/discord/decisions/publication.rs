@@ -117,7 +117,13 @@ pub(super) async fn publish(
     let options = request.options.len();
     let controls = if request.multiple { 4 } else { options };
     let handles: Vec<String> = (0..controls)
-        .map(|_| format!("{BUTTON}{}", Uuid::new_v4().simple()))
+        .map(|_| {
+            let nonce = Uuid::new_v4().simple().to_string();
+            match &request.work_digest {
+                Some(digest) => format!("{BUTTON}{digest}:{}", &nonce[..20]),
+                None => format!("{BUTTON}{nonce}"),
+            }
+        })
         .collect();
     let bot = ctx.cache.current_user().id.get();
     if !requests::begin_publication(pool, id, forum.id, bot, app.get(), &handles).await? {
@@ -350,8 +356,14 @@ async fn render(
 ) -> Result<discord::ChannelId, Error> {
     let mut sections = sections(request, None, &status(request));
     let prefix = mention(Some(recipient));
+    let revision = request.work_digest.as_ref().map(|_| {
+        blake3::hash(sections.join("\n").as_bytes())
+            .to_hex()
+            .to_string()
+    });
     if let Some(previous) = request.rendered.as_deref()
-        && previous.strip_prefix(&prefix).unwrap_or(previous) == sections.join("\n")
+        && previous.strip_prefix(&prefix).unwrap_or(previous)
+            == revision.clone().unwrap_or_else(|| sections.join("\n"))
     {
         return parsed(&request.publication.forum_thread_id);
     }
@@ -372,7 +384,12 @@ async fn render(
         message,
     )
     .await?;
-    discussion::rendered(pool, request.request_id, &sections.join("\n")).await?;
+    discussion::rendered(
+        pool,
+        request.request_id,
+        &revision.unwrap_or_else(|| sections.join("\n")),
+    )
+    .await?;
     Ok(thread)
 }
 
@@ -431,9 +448,15 @@ pub(super) fn recommendation(percent: Option<i16>) -> String {
 
 fn sections(request: &RequestRow, recipient: Option<UserId>, status: &str) -> Vec<String> {
     let prefix = mention(recipient);
-    let context = format!("{prefix}**{}**\n{}", request.title, request.context);
+    let context = if request.work_digest.is_some() {
+        adk_runtime::services::remote_agent_mailbox::work::display(&request.context)
+    } else {
+        request.context.clone()
+    };
+    let context = format!("{prefix}**{}**\n{context}", request.title);
     let options = request.options.iter().enumerate().map(|(index, option)| {
         let chance = match (request.multiple, option.recommended) {
+            (false, _) if request.work_digest.is_some() => String::new(),
             (false, _) => format!(" · {}", recommendation(option.recommendation_percent)),
             (true, true) => " · 추천".into(),
             (true, false) => String::new(),
@@ -540,4 +563,30 @@ fn buttons(request: &RequestRow, ids: &[String], disabled: bool) -> Vec<discord:
                 .disabled(disabled)
         })
         .collect()
+}
+
+pub(super) async fn verified_card(
+    http: &Http,
+    owner: UserId,
+    request: &RequestRow,
+    index: usize,
+) -> Result<bool, Error> {
+    let thread = parsed(&request.publication.forum_thread_id)?;
+    let starter = parsed(&request.publication.forum_message_id)?;
+    let message =
+        crate::services::discord::http::channel_message_value(http, thread, starter).await?;
+    let parts = &message["components"][0]["components"];
+    let Some(raw) = parts[0]["content"].as_str() else {
+        return Ok(false);
+    };
+    let prefix = mention(Some(owner));
+    let expected = sections(request, None, "");
+    let button = &parts[2 + index * 2]["accessory"];
+    Ok(parts.as_array().is_some_and(|a| a.len() == 7)
+        && parts[2]["components"][0]["content"] == expected[1]
+        && parts[4]["components"][0]["content"] == expected[2]
+        && raw.strip_prefix(&prefix).unwrap_or(raw) == expected[0]
+        && button["custom_id"] == request.button_handles[index]
+        && button["disabled"] != true
+        && button["label"] == ["1. 시작", "2. 거절"][index])
 }

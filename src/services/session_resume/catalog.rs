@@ -110,7 +110,7 @@ pub fn predicted_launch(
 ) -> Result<Option<PathBuf>, String> {
     match others.is_empty() {
         true => Ok(None),
-        false => crate::services::discord::org_schema::predicted_launch_home(
+        false => crate::services::org_schema::predicted_launch_home(
             crate::services::provider::ProviderKind::Claude,
             channel_id,
             tmux_name,
@@ -198,7 +198,7 @@ pub async fn provider_choices(
             })
         }
         Ok(SessionFile::Rollouts) => tokio::task::spawn_blocking(move || {
-            let homes = crate::services::discord::org_schema::launch_homes(
+            let homes = crate::services::org_schema::launch_homes(
                 crate::services::provider::ProviderKind::Codex,
                 Some(channel),
                 "",

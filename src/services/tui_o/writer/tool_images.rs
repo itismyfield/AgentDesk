@@ -3,7 +3,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::domain::tool_summary::code_mode::{ShownUploads, shown_uploads};
-use crate::services::discord::outbound::image_format::{self, Rejected};
+use crate::services::image_format::{self, Rejected};
 use crate::services::tui_o::shadow::ShadowProvider;
 
 enum_labels!(
