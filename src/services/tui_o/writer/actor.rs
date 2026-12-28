@@ -41,6 +41,7 @@ pub type Unsettled = watch::Sender<Option<usize>>;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Undelivered {
     pub unresolved: usize,
+    pub cleared_rejection: bool,
     pub owed: usize,
     pub notice_owed: usize,
     pub prepared: usize,
@@ -645,6 +646,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         });
         Some(Undelivered {
             unresolved: store.ledger().unresolved_count(),
+            cleared_rejection: store.ledger().has_cleared_rejection(),
             owed,
             notice_owed,
             prepared,

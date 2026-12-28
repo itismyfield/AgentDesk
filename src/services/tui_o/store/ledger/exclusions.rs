@@ -112,6 +112,12 @@ impl Exclusions {
 }
 
 impl LedgerState {
+    pub(in crate::services::tui_o) fn has_cleared_rejection(&self) -> bool {
+        self.excluded
+            .iter()
+            .any(|(_, reason)| reason == super::CLEAR_REJECTED)
+    }
+
     pub(in crate::services::tui_o) fn committed_tool_results(
         &self,
         channel: u64,

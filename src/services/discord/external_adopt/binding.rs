@@ -201,6 +201,11 @@ pub async fn settle_ended(shared: &Arc<SharedData>, pool: &PgPool, provider: &Pr
         let Ok(_transition) = tokio::time::timeout(LOCK_WAIT, transition).await else {
             continue;
         };
+        let recovery = tokio::time::timeout(LOCK_WAIT, process_readiness().clear_blocked(id)).await;
+        if !matches!(recovery, Ok(Ok(()))) {
+            tracing::warn!(id, ?recovery, "binding release waiting for blocked writer");
+            continue;
+        }
         if mailbox_probe::mailbox_has_active_turn_or_unreachable(shared, channel).await
             || mailbox_probe::settlement_holds_turn_or_unreadable(shared, channel).await
         {
@@ -253,7 +258,7 @@ async fn finish(
         HostedRecord::Unknown(_) => return Err("execution unreadable".into()),
         _ => ClosingInput(None),
     };
-    let release = async |missing: usize| {
+    let release = async |missing: Option<usize>| {
         if let HostedRecord::Known(r) = record {
             owners
                 .ok_or("native channel owner inactive")?
@@ -261,15 +266,20 @@ async fn finish(
                 .await?;
         }
         let text = match missing {
-            0 => notice.to_owned(),
-            _ => format!("{notice} 이 스레드에서 게시하지 못한 조각 {missing}개."),
+            Some(0) => notice.to_owned(),
+            Some(count) => {
+                format!("{notice} 이 스레드에서 게시하지 못한 조각 {count}개.")
+            }
+            None => {
+                format!("{notice} 이 스레드에 일부 내용을 게시하지 못했습니다.")
+            }
         };
         plan::release_thread(pool, owner, &text)
             .await
             .map(|done| !done)
     };
     if process_readiness().undelivered(id).is_some() {
-        let missing = drained(id, DRAIN_WAIT).await?;
+        let missing = drain_for_release(id, DRAIN_WAIT).await?;
         let pinned = ChildStores.pin(id).ok_or("writer not pinned")?;
         if let Err(error) = ChildStores.retire(pinned, Box::pin(release(missing))).await
             && !matches!(state(pool, id).await, Ok(Some(now)) if now == "released")
@@ -277,7 +287,7 @@ async fn finish(
             return Err(error);
         }
     } else if !(matches!(record, HostedRecord::Legacy) || cutover::child_dormant(id))
-        || release(0).await?
+        || release(Some(0)).await?
     {
         return Err("awaiting writer".into());
     }

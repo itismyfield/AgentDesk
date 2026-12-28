@@ -1361,31 +1361,44 @@ fn write_answer(
     }
 }
 
-pub(in crate::services::discord) async fn bound_thread_exchange(
+pub(in crate::services::discord) async fn reserve_bound_input(
     shared: &Arc<SharedData>,
     channel: u64,
     (logical, nonce): &(String, String),
-    session: &str,
-    path: &Path,
-) {
-    let pin = crate::services::session_host::adopted::pin_transcript(session, path).unwrap();
+    pin: &crate::db::dispatched_sessions::hosted_execution::record::AdoptedSource,
+    input: &str,
+) -> (Fixture, AttemptId) {
     let runtime = crate::config::runtime_root().unwrap();
     let root = runtime.as_path();
+    let path = Path::new(&pin.path);
     let source = crate::domain::human_input::native_source::Source {
         target: target(root, logical, nonce),
         provider: shared.provider.as_str().into(),
-        session_id: session.into(),
+        session_id: pin.session_id.clone(),
         transcript: path.into(),
         file: [pin.file.0, pin.file.1],
         offset: pin.delivery_start,
         binding_watermark: None,
     };
-    let input = format!("input {channel}");
-    let reply = format!("answer {channel}");
-    let (id, key) = reserve_receipt(shared, channel, channel + 1, &source, &input, true).await;
+    let (id, key) = reserve_receipt(shared, channel, channel + 1, &source, input, true).await;
     r3_keyed(shared, channel, &id, &key).await;
     let owner = active_owner(shared, channel).await;
     let fixture = receipt_fixture(&owner, &id, &path.with_extension("json")).await;
+    (fixture, id)
+}
+
+pub(in crate::services::discord) async fn bound_thread_exchange(
+    shared: &Arc<SharedData>,
+    channel: u64,
+    execution: &(String, String),
+    session: &str,
+    path: &Path,
+) {
+    let pin = crate::services::session_host::adopted::pin_transcript(session, path).unwrap();
+    let root = crate::config::runtime_root().unwrap();
+    let input = format!("input {channel}");
+    let reply = format!("answer {channel}");
+    let (fixture, _) = reserve_bound_input(shared, channel, execution, &pin, &input).await;
     let (turn, _actor) = b2b_active(&fixture, shared).await;
     let mut capture = SupplyCapture::resume_at(
         &fixture,
