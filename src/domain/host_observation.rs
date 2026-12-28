@@ -1,3 +1,5 @@
+pub const RETIRED_HOST: &str = "herdr";
+
 #[macro_export]
 macro_rules! session_host_engines {
     ($define:ident) => {
@@ -19,14 +21,14 @@ macro_rules! define_host_kinds {
         impl HostKind {
             pub fn as_str(self) -> &'static str {
                 match self {
-                    Self::Retired => "herdr",
+                    Self::Retired => RETIRED_HOST,
                     $(Self::$kind => stringify!($storage),)+
                 }
             }
 
             pub fn label(self) -> &'static str {
                 match self {
-                    Self::Retired => "herdr",
+                    Self::Retired => RETIRED_HOST,
                     $(Self::$kind => stringify!($module),)+
                 }
             }
