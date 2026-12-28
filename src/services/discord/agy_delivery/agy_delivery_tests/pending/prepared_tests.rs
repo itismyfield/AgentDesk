@@ -1372,15 +1372,26 @@ fn unbinding_an_official_agy_relay_frees_the_conversation_for_another_thread_pg(
 
 #[test]
 fn agy_typed_screen_resumes_an_input_with_a_split_reply_once_pg() {
-    typed_screen(true);
+    typed_screen(TypedCase::Restart);
 }
 
 #[test]
 fn agy_typed_screen_excludes_the_discord_exchange_pg() {
-    typed_screen(false);
+    typed_screen(TypedCase::Discord);
 }
 
-fn typed_screen(restart: bool) {
+#[test]
+fn agy_typed_screen_allows_the_next_prompt_after_exit_pg() {
+    typed_screen(TypedCase::Exit);
+}
+
+enum TypedCase {
+    Restart,
+    Discord,
+    Exit,
+}
+
+fn typed_screen(case: TypedCase) {
     use crate::services::discord::shared_state::ChannelOwners;
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
     use std::io::Write;
@@ -1439,13 +1450,40 @@ fn typed_screen(restart: bool) {
         let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
         let input = serde_json::json!({"type":"USER_INPUT","step_index":2,"status":"DONE","content":"<USER_REQUEST>\nfrom terminal\n</USER_REQUEST>"});
         let answer = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":3,"status":"DONE","content":"terminal answer"}).to_string();
-        write!(file, "{input}\n{}", &answer[..20]).unwrap();
+        writeln!(file, "{input}").unwrap();
         let expect = async |text: &str| {
             tokio::time::timeout(Duration::from_secs(5), rig.posted(text))
                 .await
                 .unwrap_or_else(|_| panic!("missing {text}: {:?}", contents(&rig.wire)));
         };
-        if restart {
+        if matches!(case, TypedCase::Exit) {
+            use crate::services::discord::external_adopt::binding::agy_notice;
+            use crate::test_support::wait::poll_within;
+            expect("from terminal").await;
+            rig.world
+                .lock()
+                .unwrap()
+                .sessions
+                .last_mut()
+                .unwrap()
+                .end(None);
+            gate.lost();
+            resume().await;
+            let missing = poll_within(
+                async || agy_notice(&rig.pool, CHANNEL).await,
+                Duration::from_secs(5),
+                "direct turn after window exit",
+            )
+            .await
+            .unwrap();
+            assert!(!missing);
+            assert_eq!(posts_of(rig, "from terminal"), 1);
+            rig.prepare(&rig.request("next")).await.unwrap();
+            gate.lost();
+            return;
+        }
+        write!(file, "{}", &answer[..20]).unwrap();
+        if matches!(case, TypedCase::Restart) {
             expect("from terminal").await;
             gate.lost();
             resume().await;

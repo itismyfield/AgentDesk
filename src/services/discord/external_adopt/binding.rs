@@ -33,6 +33,7 @@ pub(in crate::services::discord) async fn state(
 pub(crate) struct Window {
     pub(crate) path: PathBuf,
     pub(crate) edges: Vec<u64>,
+    pub(crate) start: Option<u64>,
 }
 
 fn problem(error: impl std::fmt::Debug) -> String {
@@ -46,10 +47,12 @@ impl Window {
             .fetch_optional(pool)
             .await
             .map_err(problem)?;
-        value
-            .map(|v| serde_json::from_str(&v))
-            .transpose()
-            .map_err(problem)
+        let Some(value) = value else { return Ok(None) };
+        let mut window: Self = serde_json::from_str(&value).map_err(problem)?;
+        if window.start.is_none() {
+            window = window.mark(pool, id).await?;
+        }
+        Ok(Some(window))
     }
 
     async fn mark(mut self, db: impl sqlx::PgExecutor<'_>, id: u64) -> Result<Self, String> {
@@ -60,7 +63,9 @@ impl Window {
             Ok(meta) => checkpoint::at(&self.path, meta.len()).map_err(problem)?,
             Err(e) => return Err(problem(e)),
         };
-        self.edges.push(end);
+        if self.start.replace(end).is_some() {
+            self.edges.push(end);
+        }
         let value = serde_json::to_string(&self).map_err(problem)?;
         let key = plan::agy_window_key(&id.to_string());
         put_kv_meta(db, &key, &value).await.map_err(problem)?;
@@ -76,22 +81,19 @@ pub(crate) async fn remember_window(
     Window {
         path: transcript.with_file_name("transcript_full.jsonl"),
         edges: Vec::new(),
+        start: Some(0),
     }
     .mark(db, id)
     .await
 }
 
-pub(crate) async fn screen_window(
-    pool: &PgPool,
-    id: u64,
-    conversation: &str,
-) -> Result<Window, String> {
+pub(crate) async fn screen_window(pool: &PgPool, id: u64, raw: &str) -> Result<Window, String> {
     use crate::services::agy_acp::session_files::Folder;
     use adk_engine::services::session_selector_validity::agy_profile;
     let folder = agy_profile()
         .ok_or("agy profile unavailable")?
         .join(Folder::Shared.name());
-    let path = Screen::transcript(&folder, conversation).ok_or("invalid agy conversation")?;
+    let path = Screen::transcript(&folder, raw).ok_or("invalid agy conversation")?;
     if let Some(window) = Window::load(pool, id).await?
         && window.path == path
     {
@@ -309,6 +311,9 @@ pub async fn settle_ended(shared: &Arc<SharedData>, pool: &PgPool, provider: &Pr
         let moved = external_probe::original_matches(id, provider.as_str()) == Some(false);
         if !requested && !(moved && matches!(request(pool, &thread).await, Some(Ok(_)))) {
             continue;
+        }
+        if *provider == ProviderKind::Antigravity {
+            crate::services::discord::agy_delivery::autonomous::signal_screen(id, true);
         }
         let channel = ChannelId::new(id);
         let transition = shared.session_transition_locks.lock(channel).lock_owned();

@@ -16,7 +16,12 @@ notes: |
   direct-input notice, reply and footer each arrive once, in order. During that reply
   send a Discord prompt and check that it follows without a direct-input notice.
   Repeat on a freshly bound external window before sending the first Discord message.
+  Let the original window work silently for over 30 seconds before the reply.
   Unbind and verify that the delivered exchange causes no missing-input warning.
+  Close the managed window during a direct turn and send the next Discord prompt
+  immediately. Repeat with a restart before sending it. Check that neither needs a clear.
+  Check that a provisional answer during work does not suppress the final one,
+  and that a pending permission or question explains the wait in Discord.
   Send two follow-ups 47 ms apart, then one with tabs, repeated spaces and a newline.
   Check that one combined answer covers both inputs once with no unhandled input notice.
   Repeat with identical inputs, then with three inputs including an internal blank line.

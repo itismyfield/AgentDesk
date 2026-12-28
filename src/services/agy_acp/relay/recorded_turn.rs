@@ -897,10 +897,8 @@ impl Screen {
         for pair in edges.chunks(2) {
             let mut log = Log::at(path.into(), pair[0]);
             let steps = log.take(pair.get(1).copied().unwrap_or(u64::MAX))?;
-            if steps
-                .iter()
-                .any(|s| s.kind == "USER_INPUT" && !sent.contains(&s.step_index))
-            {
+            let mut inputs = steps.iter().filter(|s| s.kind == "USER_INPUT");
+            if inputs.any(|s| !sent.contains(&s.step_index)) {
                 return Ok(true);
             }
         }
@@ -911,6 +909,7 @@ impl Screen {
         (path, read): (std::path::PathBuf, u64),
         (channel, execution, conversation): (std::num::NonZeroU64, uuid::Uuid, uuid::Uuid),
         sent: &std::collections::HashSet<u64>,
+        (rest, expired, gone): (bool, bool, bool),
     ) -> Result<(u64, bool, Vec<output::RecordedPrompt>), String> {
         use crate::services::session_notice::input_notice::input_notice_line;
         use output::{RecordedPrompt, RecordedTerminal, StopReason};
@@ -937,7 +936,8 @@ impl Screen {
             while let Some(row) = steps.next_if(|s| s.kind != "USER_INPUT") {
                 turn.apply(row, &mut prompt.output, &mut prompt.steered);
             }
-            if turn.answered || steps.peek().is_some() {
+            if steps.peek().is_some() || gone || rest && !log.partial && (turn.answered || expired)
+            {
                 let end = if turn.answered {
                     RecordedTerminal::Stop(StopReason::EndTurn)
                 } else {

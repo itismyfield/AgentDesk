@@ -645,13 +645,14 @@ pub async fn prepare_recorded(
         }
         _ => None,
     };
-    if let Some(id) = screen
-        && super::unfinished_all(root, channel)
-            .map_err(problem)?
-            .into_iter()
+    if let Some(id) = screen {
+        let turns = super::unfinished_all(root, channel).map_err(problem)?;
+        if turns
+            .iter()
             .any(|t| t.execution == id && t.lease.key.is_autonomous(id))
-    {
-        return Err(ProduceFailure::TimerWoken);
+        {
+            return Err(ProduceFailure::TimerWoken);
+        }
     }
     if let Some(record) = &known {
         let initial = &record.source_ref.initial_source;

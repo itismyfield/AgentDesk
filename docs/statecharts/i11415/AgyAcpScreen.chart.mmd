@@ -8,8 +8,12 @@ stateDiagram-v2
   Idle --> Typed: 연결 이후 완성된 직접 입력을 발견
   Typed --> Awaiting: 입력 표시를 한 번 게시
   Typed --> Typed: 재시작 후 같은 턴의 영수증 대조
-  Awaiting --> Awaiting: 재시작 또는 다음 완성 줄 도착
-  Awaiting --> Settled: 답과 도구 게시 또는 무응답 종료 정산
+  Awaiting --> Awaiting: 재시작, 작업 중 응답, 권한 확인 또는 외부 창의 무변경
+  Awaiting --> Ready: 관리 화면 휴지와 답 완료, 휴지 만료, 외부 답 완료 또는 다음 입력
+  Awaiting --> Ended: 창 종료 또는 외부 연결 해제
+  Ended --> Ended: 재시작 후 미완 턴 복구
+  Ready --> Settled: 답과 도구 정산
+  Ended --> Settled: 마지막 완성 줄을 반영하고 무응답도 정산
   Settled --> Following: 대기하던 Discord 글 접수
   Settled --> Idle: 다음 입력 대기
   [*] --> Following

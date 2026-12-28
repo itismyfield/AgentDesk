@@ -72,15 +72,26 @@ PostInput == /\ phase = "typed" /\ phase' = "awaiting"
              /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
 Restart == /\ phase \in {"typed","awaiting"} /\ ~recovered /\ recovered' = TRUE
            /\ UNCHANGED <<phase,pending,taken,tool,ack,fresh,quiet,exited,owned>>
-FinishTyped == /\ phase = "awaiting" /\ phase' = "settled"
+TypedExit == /\ phase = "awaiting" /\ ~exited /\ exited' = TRUE
+             /\ UNCHANGED <<phase,pending,taken,tool,ack,fresh,quiet,recovered,owned>>
+Provisional == /\ phase = "awaiting" /\ ~quiet /\ ~exited /\ fresh' = TRUE
+               /\ UNCHANGED <<phase,pending,taken,tool,ack,quiet,recovered,exited,owned>>
+TypedReady == /\ phase = "awaiting" /\ ~quiet /\ ~exited /\ quiet' = TRUE
+              /\ UNCHANGED <<phase,pending,taken,tool,ack,fresh,recovered,exited,owned>>
+FinishTyped == /\ phase = "awaiting" /\ (quiet \/ exited) /\ phase' = "settled"
                /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
 Admit == /\ phase \in {"idle","settled"} /\ phase' = "active"
-         /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
-IdleAgain == /\ phase = "settled" /\ phase' = "idle"
-             /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
+         /\ fresh' = FALSE /\ quiet' = FALSE /\ exited' = FALSE
+         /\ UNCHANGED <<pending,taken,tool,ack,recovered,owned>>
+IdleAgain == /\ phase = "settled" /\ ~exited /\ phase' = "idle"
+             /\ fresh' = FALSE /\ quiet' = FALSE
+             /\ UNCHANGED <<pending,taken,tool,ack,recovered,exited,owned>>
 DirectOwned == phase \in {"typed","awaiting","settled"} => owned /\ pending = Ids
 DirectOrder == [][(phase \in {"typed","awaiting"}) => phase' # "active"]_vars
-Next == Seal \/ Discover \/ PostInput \/ Restart \/ FinishTyped \/ Admit \/ IdleAgain \/ UNCHANGED vars
+DirectEvidence == [][(phase = "awaiting" /\ phase' = "settled") => (quiet \/ exited)]_vars
+ExitSettles == (phase = "awaiting" /\ exited) ~> (phase = "settled")
+Next == TypedExit \/ Provisional \/ TypedReady
+        \/ Seal \/ Discover \/ PostInput \/ Restart \/ FinishTyped \/ Admit \/ IdleAgain \/ UNCHANGED vars
         \/ ((Version # "fixed" \/ ~BackgroundReady)
             /\ (Consume \/ Stop \/ Observe \/ Close \/ (Version = "fixed" /\ (Boundary \/ Retry))))
 KnownRequest == /\ phase # "wrongCut"
@@ -92,7 +103,7 @@ Accounting == /\ pending \cup {taken[i] : i \in DOMAIN taken} = Ids
 ToolEnded == phase = "cancelled" => exited \/ tool = {} \/ (quiet /\ tool = {"job/1"})
 SafeStop == phase = "cancelled" => exited \/ ack # "failed"
 Evidence == [][(phase' = "cancelled" /\ phase # "cancelled") => Proof]_vars
-Spec == Init /\ [][Next]_vars /\ WF_vars(Seal) /\ WF_vars(PostInput) /\ WF_vars(FinishTyped)
+Spec == Init /\ [][Next]_vars /\ WF_vars(Seal) /\ WF_vars(PostInput) /\ WF_vars(TypedReady) /\ WF_vars(FinishTyped)
 TypedFinishes == (phase = "typed") ~> (phase = "settled")
 RecoveredFinishes == /\ (recovered /\ phase \in {"stopping","boundary"} /\ quiet /\ fresh /\ tool = {})
                         ~> (phase \in {"cancelled","refused"})

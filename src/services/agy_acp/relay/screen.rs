@@ -58,7 +58,7 @@ impl Screen {
             .map_err(|error| error.to_string())
     }
 
-    pub(super) async fn status(&self) -> Result<HostStatusObservation, String> {
+    pub async fn status(&self) -> Result<HostStatusObservation, String> {
         self.run(|host| host.status()).await
     }
 

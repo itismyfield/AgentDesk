@@ -53,13 +53,8 @@ impl Drop for Watch {
 }
 
 pub(crate) fn signal_screen(channel: u64, keep: bool) {
-    let mut all = watches();
-    if let Some((_, tx)) = all.get(&channel).and_then(|w| w.typed.as_ref()) {
-        if keep {
-            tx.send_if_modified(|open| *open);
-        } else {
-            all.remove(&channel);
-        }
+    if let Some((_, tx)) = watches().get(&channel).and_then(|w| w.typed.as_ref()) {
+        tx.send_if_modified(|open| *open && std::mem::replace(open, keep));
     }
 }
 

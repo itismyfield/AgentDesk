@@ -129,12 +129,8 @@ pub async fn recover_channels<P: LatePort>(
         provider: &shared.provider,
         token_hash: &shared.token_hash,
     };
-    let ports = || {
-        (
-            ChannelLeases::from_shared(shared.clone()),
-            AgyProjection(shared.clone()),
-        )
-    };
+    let leases = || ChannelLeases::from_shared(shared.clone());
+    let ports = || (leases(), AgyProjection(shared.clone()));
     #[cfg(unix)]
     let connect = {
         use futures::FutureExt;

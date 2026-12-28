@@ -58,11 +58,7 @@ pub(crate) fn watch_directory(
         let valid = event.is_ok_and(|e| {
             !e.need_rescan() && !(e.paths.contains(&directory) && !directory.is_dir())
         });
-        changed.send_if_modified(|open| {
-            let was = *open;
-            *open &= valid;
-            was
-        });
+        changed.send_if_modified(|open| *open && std::mem::replace(open, valid));
     })?;
     watcher.watch(parent, RecursiveMode::NonRecursive)?;
     Ok(watcher)
