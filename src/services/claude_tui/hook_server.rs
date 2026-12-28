@@ -171,11 +171,6 @@ pub fn subscribe_hook_events() -> broadcast::Receiver<HookEvent> {
     HOOK_SERVER_STATE.subscribe()
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn publish_hook_event_for_tests(event: HookEvent) {
-    let _ = HOOK_SERVER_STATE.event_tx.send(event);
-}
-
 pub fn hook_receiver_router() -> Router {
     observation_ingress::note_receiver_start();
     hook_receiver_router_with_state(HOOK_SERVER_STATE.clone())

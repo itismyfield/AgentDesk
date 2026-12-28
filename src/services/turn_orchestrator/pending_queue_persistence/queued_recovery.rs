@@ -27,16 +27,11 @@ pub fn boot_queue_channels(
     let catalog = read_catalog(provider, token_hash);
     let mut queues = (Vec::new(), Vec::new());
     for (channel, snapshot) in catalog.snapshots {
-        #[cfg(unix)]
         if snapshot.holds_input()
             || snapshot.v2_owes_delay_notice()
             || (*provider == ProviderKind::Claude && snapshot.v2_owes_source_ack())
         {
             queues.1.push(channel);
-        }
-        #[cfg(windows)]
-        if snapshot.holds_input() {
-            queues.0.push(channel);
         }
     }
     queues

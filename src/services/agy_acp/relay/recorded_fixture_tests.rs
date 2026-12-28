@@ -1,7 +1,7 @@
 use super::{RecordedObserver, RecordedRequest, RelayLaunch};
 use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
 use crate::db::dispatched_sessions::hosted_execution::{HostedOwner, test_support::owner};
-use crate::services::agy_acp::plan::RecordedStdio;
+use crate::services::agy_acp::plan::{RecordedStdio, RelayCore};
 use crate::services::agy_acp::relay::{Header, Relay};
 use crate::services::agy_acp::relay::{Prefix, Record, output};
 use crate::services::hosted_launch::HostedLaunchEndpoint;
@@ -76,19 +76,21 @@ impl TestRelay {
     pub fn plan() -> RecordedStdio {
         RecordedStdio {
             logical_channel: 41,
-            endpoint: HostedLaunchEndpoint {
-                execution_node: "test".into(),
-                config_key: "fixture".into(),
-                socket_addr: "/tmp/hosted-test.sock".into(),
-                session_name: "fixture".into(),
-            },
+            core: Some(RelayCore {
+                endpoint: HostedLaunchEndpoint {
+                    execution_node: "test".into(),
+                    config_key: "fixture".into(),
+                    socket_addr: "/tmp/hosted-test.sock".into(),
+                    session_name: "fixture".into(),
+                },
+                witness: ServerWitness::for_test(1),
+            }),
             owner: HostedOwner {
                 provider: "antigravity".into(),
                 ..owner("41")
             },
             identity: SessionIdentityKind::DiscordChannel,
             execution_nonce: Uuid::new_v4(),
-            witness: ServerWitness::for_test(1),
         }
     }
 

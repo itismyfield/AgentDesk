@@ -5,6 +5,11 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::agy_acp::dialect::Dialect;
 use crate::services::provider::ProviderKind;
+use crate::services::session_host::{
+    HostLiveness, HostRecovery, registry,
+    thread_host::{RecordedSeat, recorded_seat},
+    thread_launch::placed_elsewhere,
+};
 use crate::services::tui_o::channel_policy::BootChannels;
 use crate::services::tui_o::cutover::{self, intake_route::relay_gate};
 use crate::services::tui_o::ownership::OwnershipGate;
@@ -81,13 +86,31 @@ fn relay_source(record: &HostedExecution) -> Option<(u64, uuid::Uuid, PathBuf)> 
     ))
 }
 
+type HostRead = Box<dyn FnOnce(&HostedExecution) -> Option<HostRecovery> + Send>;
+
+fn host_read(record: &HostedExecution) -> HostRead {
+    if record.direct {
+        return Box::new(|record| match registry::recorded_liveness(record) {
+            HostLiveness::Live => Some(HostRecovery::SameExecution),
+            HostLiveness::DeadOrAbsent => Some(HostRecovery::Gone),
+            HostLiveness::ProbeError => None,
+        });
+    }
+    #[cfg(unix)]
+    {
+        let reader = registry::reader_of(record);
+        Box::new(move |record| {
+            reader.map(|reader| crate::services::session_host::recover(record, reader.as_ref()))
+        })
+    }
+    #[cfg(windows)]
+    Box::new(|_| None)
+}
+
 fn moved(snapshot: &BootChannels, channel: u64, record: &HostedExecution) -> bool {
-    use crate::services::session_host::{
-        thread_host::recorded_channel_endpoint, thread_launch::placed_elsewhere,
-    };
     snapshot.relay_target(channel).is_some_and(|target| {
-        let endpoint = recorded_channel_endpoint(channel, target.logical_channel());
-        placed_elsewhere(record, endpoint.as_ref())
+        let seat = recorded_seat(channel, target.logical_channel());
+        placed_elsewhere(record, seat.as_ref().and_then(RecordedSeat::core))
     })
 }
 
@@ -187,7 +210,6 @@ where
 {
     use super::{finish_recorded, recover_custody, recovery::sealed_plans};
     use crate::services::agy_acp::relay::output::pending_timer;
-    use crate::services::session_host::{HostRecovery, recover, registry};
     use crate::services::tui_o::store::agy_delivery::journal_channels;
 
     let RecoveryScope {
@@ -243,7 +265,7 @@ where
             continue;
         }
         let moved = moved(&snapshot, channel, &record);
-        let reader = registry::reader_of(&record);
+        let read_host = host_read(&record);
         let scope_root = root.to_owned();
         let candidate = tokio::task::spawn_blocking(move || {
             let within = dir
@@ -267,7 +289,7 @@ where
             } else {
                 None
             };
-            let host = reader.map(|reader| recover(&record, reader.as_ref()));
+            let host = read_host(&record);
             Some((dir, header, host, record, timer))
         })
         .await

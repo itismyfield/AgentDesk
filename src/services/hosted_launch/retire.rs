@@ -3,6 +3,7 @@ use sqlx::PgPool;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedCasOutcome, HostedExecution, HostedObservation, HostedOwner, HostedState, retire_pg,
 };
+#[cfg(unix)]
 use crate::services::claude::hosted_turn::{HoldRelease, release_hold};
 use crate::services::session_host::{PaneProvider, PaneReading};
 
@@ -25,6 +26,7 @@ pub enum RetireRefusal {
 pub struct Retired {
     pub nonce: String,
     pub now: bool,
+    #[cfg(unix)]
     pub hold: HoldRelease,
 }
 
@@ -62,6 +64,7 @@ pub async fn on_reading(
             Ok(Retired {
                 nonce: nonce.clone(),
                 now: true,
+                #[cfg(unix)]
                 hold: release_hold(nonce),
             })
         }

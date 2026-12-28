@@ -10,17 +10,22 @@ use super::live::{LiveReplay, LiveTransport};
 use super::plan::Plan;
 use super::replay::{Entry, Error, Progress, Projection, guarded};
 use super::translate::Translations;
+#[cfg(unix)]
 use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
 use crate::db::dispatched_sessions::conversation_folder_pg;
+#[cfg(unix)]
+use crate::db::dispatched_sessions::hosted_execution::HostedLocation;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedObservation,
     HostedOwner, HostedRecord, HostedState, bind_pg, load_hosted_execution_pg,
 };
 use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::ProviderTurnRequest;
+#[cfg(unix)]
+use crate::services::agy_acp::plan::RelayCore;
 pub use crate::services::agy_acp::relay::launch::PromptFailure as ProduceFailure;
 use crate::services::agy_acp::{
     self, Settings,
@@ -37,20 +42,21 @@ use crate::services::agy_acp::{
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::discord::runtime_store::usage_footer;
+#[cfg(unix)]
 use crate::services::hosted_launch::{
-    HostedLaunchCommand, HostedLaunchOutcome, HostedLaunchRequest, relay_spec, retire::Scope,
-    unplaced,
+    HostedLaunchCommand, HostedLaunchOutcome, HostedLaunchRequest,
 };
+use crate::services::hosted_launch::{direct, relay_spec, retire::Scope, unplaced};
 use crate::services::provider::ProviderKind;
+#[cfg(unix)]
+use crate::services::session_host::{hosted_turn_launch::Place, terminal_switch::forget_conversation};
 use crate::services::session_host::{
     HostLiveness, HostMutation, HostStatusObservation,
-    hosted_turn_launch::Place,
     model::InterruptOutcome,
     registry,
     surface_policy::current_mode,
     terminal_choice::{Mode, switch_mode, switch_resume},
-    terminal_switch::forget_conversation,
-    thread_host::recorded_channel_endpoint,
+    thread_host::{RecordedSeat, recorded_seat},
     thread_launch::placed_elsewhere,
 };
 use crate::services::tui_o::store::agy_delivery::{Journal, TranscriptSource, TurnKey, TurnLease};
@@ -186,7 +192,7 @@ async fn chosen(
     let selector = selector.filter(|_| home.is_some() || record.is_some_and(|r| r.is_recorded()));
     let shared = home == Some(Folder::Shared);
     let old = selector.is_some() && !shared;
-    let screen = current_mode(provider, channel, old) == Ok(Mode::Tui);
+    let screen = cfg!(unix) && current_mode(provider, channel, old) == Ok(Mode::Tui);
     Ok(Choice {
         selector: selector.filter(|_| shared || !screen),
         folder: match screen || shared {
@@ -285,7 +291,7 @@ pub(super) type PendingAdmission<'a> = (unplaced::BorrowedLease<'a>, (&'a Arc<Ow
 pub(super) async fn available(
     pool: &PgPool,
     owner: &HostedOwner,
-    endpoint: Option<&ChannelEndpoint>,
+    seat: Option<&RecordedSeat>,
     (transition, (gate, epoch)): PendingAdmission<'_>,
     expected: Option<&HostedExecution>,
 ) -> Result<HostedObservation, String> {
@@ -305,7 +311,8 @@ pub(super) async fn available(
         if record.owner != *owner || !transition.covers(owner) {
             return Err("agy recorded execution still holds its channel".into());
         }
-        let moved = expected.is_some() && placed_elsewhere(record, endpoint);
+        let moved =
+            expected.is_some() && placed_elsewhere(record, seat.and_then(RecordedSeat::core));
         if !moved && record.state != HostedState::Pending {
             return Ok(current);
         }
@@ -321,7 +328,7 @@ pub(super) async fn available(
             }
             return Ok(current);
         }
-        let endpoint = endpoint.ok_or("agy Pending endpoint is not local")?;
+        let seat = seat.ok_or("agy Pending endpoint is not local")?;
         let nonce = &record.execution_nonce;
         let quiet = if record.location.is_none() {
             let context = crate::services::tui_prompt_dedupe::binding_context::execution_context(
@@ -332,36 +339,61 @@ pub(super) async fn available(
         } else {
             Ok(())
         };
-        let (db, pending, endpoint, gate) =
-            (pool.clone(), record.clone(), endpoint.clone(), gate.clone());
-        let state = tokio::task::spawn_blocking(move || {
-            let channel = pending.owner.channel_id.parse().map_err(problem)?;
-            let kind = endpoint.host;
-            let endpoint = turn_host::launch_endpoint(endpoint);
-            let place = Place::recorded(
-                &db,
-                (channel, &pending.owner),
-                (kind, &endpoint),
-                None,
-                (&gate, epoch),
-            )?;
-            place.settle_pending(&pending, quiet)
-        })
-        .await
-        .map_err(problem)??;
+        let state = match seat {
+            _ if record.direct => direct::settle(pool, record, quiet).await?,
+            #[cfg(unix)]
+            RecordedSeat::Core(endpoint) => {
+                settle_in_core(pool, record, endpoint, (gate, epoch), quiet).await?
+            }
+            _ => return Err("agy pending launch belongs to a session host".into()),
+        };
         if state == HostedState::Pending {
-            let identity = (owner, SessionIdentityKind::DiscordChannel);
-            bind_placed(pool, identity, nonce, |now| {
-                now.location.is_some() && now.source_ref == record.source_ref
-            })
-            .await?;
-            return settled_row(pool, record, HostedState::Bound).await;
+            return bind_settled(pool, record).await;
         }
         settled_row(pool, record, state).await
     };
     guarded(gate, epoch, resolve, || Ok(()))
         .await
         .map_err(problem)?
+}
+
+#[cfg(unix)]
+async fn settle_in_core(
+    pool: &PgPool,
+    record: &HostedExecution,
+    endpoint: &ChannelEndpoint,
+    (gate, epoch): (&Arc<OwnershipGate>, u64),
+    quiet: Result<(), String>,
+) -> Result<HostedState, String> {
+    let (db, pending, endpoint, gate) =
+        (pool.clone(), record.clone(), endpoint.clone(), gate.clone());
+    tokio::task::spawn_blocking(move || {
+        let channel = pending.owner.channel_id.parse().map_err(problem)?;
+        let kind = endpoint.host;
+        let endpoint = turn_host::launch_endpoint(endpoint);
+        let place = Place::recorded(
+            &db,
+            (channel, &pending.owner),
+            (kind, &endpoint),
+            None,
+            (&gate, epoch),
+        )?;
+        place.settle_pending(&pending, quiet)
+    })
+    .await
+    .map_err(problem)?
+}
+
+async fn bind_settled(
+    pool: &PgPool,
+    record: &HostedExecution,
+) -> Result<HostedObservation, String> {
+    let identity = (&record.owner, SessionIdentityKind::DiscordChannel);
+    bind_placed(pool, identity, &record.execution_nonce, |now| {
+        now.expected.is_some() && now.source_ref == record.source_ref
+    })
+    .await?;
+    settled_row(pool, record, HostedState::Bound).await
 }
 
 pub(super) type BootHost = unplaced::OwnedLease;
@@ -380,11 +412,14 @@ pub(super) async fn recover_execution(
     let target = crate::services::tui_o::cutover::boot_snapshot()
         .and_then(|boot| boot.relay_target(channel))
         .ok_or("agy recorded destination is not authorized")?;
-    let endpoint = recorded_channel_endpoint(channel, target.logical_channel());
+    let seat = match record.direct {
+        true => Some(RecordedSeat::Direct),
+        false => recorded_seat(channel, target.logical_channel()),
+    };
     let resolved = available(
         pool,
         &record.owner,
-        endpoint.as_ref(),
+        seat.as_ref(),
         (&transition, (gate, epoch)),
         Some(&record),
     )
@@ -423,13 +458,27 @@ async fn retire(
     record: &HostedExecution,
     scope: Scope,
 ) -> Result<HostedObservation, String> {
+    retire_recorded(pool, current, record, scope).await?;
+    settled_row(pool, record, HostedState::Retired).await
+}
+
+pub async fn retire_recorded(
+    pool: &PgPool,
+    current: &HostedObservation,
+    record: &HostedExecution,
+    scope: Scope,
+) -> Result<(), String> {
     if record.is_recorded() && !agy_acp::close_relay(record).await.map_err(problem)? {
         return Err("recorded execution left its tools running".into());
     }
+    if record.direct {
+        let exit = std::time::Duration::from_secs(6);
+        let _ = tokio::time::timeout(exit, registry::wait_ended(record)).await;
+    }
     registry::retire(pool, current, scope)
         .await
-        .map_err(problem)?;
-    settled_row(pool, record, HostedState::Retired).await
+        .map(drop)
+        .map_err(problem)
 }
 
 async fn settled_row(
@@ -534,6 +583,16 @@ pub async fn replace_quiet(
     Ok(retire(pool, current, record, Scope::Ended).await?)
 }
 
+#[cfg(unix)]
+fn relay_core(target: ChannelEndpoint) -> Result<RelayCore, String> {
+    let core =
+        registry::core_host(target.host, &target.socket_path)?.ok_or("no local session core")?;
+    core.answers().map_err(problem)?;
+    let witness = core.server_witness().map_err(problem)?;
+    let endpoint = turn_host::launch_endpoint(target);
+    Ok(RelayCore { endpoint, witness })
+}
+
 pub async fn prepare_recorded(
     root: &Path,
     pool: &PgPool,
@@ -551,10 +610,10 @@ pub async fn prepare_recorded(
             owner.discord_token_hash == token_hash && Path::new(&owner.runtime_root) == root
         })
         .ok_or("agy recorded owner is unavailable")?;
-    let endpoint = recorded_channel_endpoint(channel, logical_channel)
-        .ok_or("agy recorded endpoint is not local")?;
+    let seat =
+        recorded_seat(channel, logical_channel).ok_or("agy recorded endpoint is not local")?;
     let identity = SessionIdentityKind::DiscordChannel;
-    let mut current = available(pool, &owner, Some(&endpoint), admission, None).await?;
+    let mut current = available(pool, &owner, Some(&seat), admission, None).await?;
     let mut execution_nonce = Uuid::new_v4();
     let mut source = None;
     let mut selector = None;
@@ -583,24 +642,28 @@ pub async fn prepare_recorded(
         if record.state == HostedState::Bound {
             let nonce = Uuid::parse_str(&record.execution_nonce).map_err(problem)?;
             let unsettled = "agy recorded execution is still unsettled";
-            record
-                .location
-                .as_ref()
-                .filter(|at| at.is_at(endpoint.location_fields(), &endpoint.session_name))
-                .ok_or(unsettled)?;
-            let expected = record.clone();
-            let live = match tokio::task::spawn_blocking(move || {
-                registry::CoreExecution::of(&expected).map(|core| core.liveness())
-            })
-            .await
-            .map_err(problem)?
-            {
-                Some(HostLiveness::Live) => true,
-                Some(HostLiveness::DeadOrAbsent) => false,
-                Some(HostLiveness::ProbeError) | None => {
-                    return Err("agy recorded server or process is unverified".into());
+            let seated = match (&seat, &record.location) {
+                (RecordedSeat::Core(core), Some(at)) => {
+                    at.is_at(core.location_fields(), &core.session_name)
                 }
+                (RecordedSeat::Direct, None) => record.direct,
+                _ => false,
             };
+            if !seated {
+                return Err(unsettled.into());
+            }
+            let expected = record.clone();
+            let live =
+                match tokio::task::spawn_blocking(move || registry::recorded_liveness(&expected))
+                    .await
+                    .map_err(problem)?
+                {
+                    HostLiveness::Live => true,
+                    HostLiveness::DeadOrAbsent => false,
+                    HostLiveness::ProbeError => {
+                        return Err("agy recorded server or process is unverified".into());
+                    }
+                };
             if !can_reattach(root, channel, nonce, live && !known, record) {
                 return Err(unsettled.into());
             }
@@ -635,15 +698,16 @@ pub async fn prepare_recorded(
         return Err("agy recorded resume selector is invalid".into());
     }
 
-    let target = endpoint.clone();
-    let witness = tokio::task::spawn_blocking(move || {
-        let core = registry::core_host(target.host, &target.socket_path)?
-            .ok_or("no local session core")?;
-        core.answers().map_err(problem)?;
-        core.server_witness().map_err(problem)
-    })
-    .await
-    .map_err(problem)??;
+    let core = match seat {
+        RecordedSeat::Direct => None,
+        #[cfg(unix)]
+        RecordedSeat::Core(target) => {
+            let core = tokio::task::spawn_blocking(move || relay_core(target)).await;
+            Some(core.map_err(problem)??)
+        }
+        #[cfg(windows)]
+        RecordedSeat::Core(_) => return Err("no local session core".into()),
+    };
     let root = root.join("ar");
     let (launch_request, launch_context) = (request.clone(), context.clone());
     let mut provider_launch = tokio::task::spawn_blocking(move || {
@@ -668,11 +732,10 @@ pub async fn prepare_recorded(
     }
     let mut place = RecordedStdio {
         logical_channel,
-        endpoint: turn_host::launch_endpoint(endpoint),
+        core,
         owner,
         identity,
         execution_nonce,
-        witness,
     };
     let mut resident_launch = None;
     if resident_screen {
@@ -707,7 +770,15 @@ pub async fn prepare_recorded(
         Some(session_key),
     )
     .await;
-    if !matches!(&approved, TurnHost::Hosted(plan) if plan.row.as_ref() == Some(&current)) {
+    let unchanged = match &approved {
+        TurnHost::Hosted(plan) => plan.row.as_ref() == Some(&current),
+        TurnHost::NonTerminal => {
+            let row = turn_host::read_row(Some(pool), Some(session_key)).await?;
+            place.core.is_none() && row.as_ref() == Some(&current)
+        }
+        TurnHost::Refused(_) => false,
+    };
+    if !unchanged {
         return Err("agy recorded placement changed before approval".into());
     }
     let reattach = resident_launch.is_some();
@@ -725,7 +796,10 @@ pub async fn prepare_recorded(
                 })
                 .map_err(ProduceFailure::Refused)?;
                 let entry = std::env::current_exe().map_err(problem)?;
-                let config_id = place.endpoint.config_key.clone();
+                let config_id = place
+                    .endpoint()
+                    .map_or("direct", |at| at.config_key.as_str())
+                    .to_owned();
                 RelayLaunch::prepare(&root, place, &provider_launch, config_id, &entry)
                     .map_err(|error| ProduceFailure::from(problem(error)))
             })
@@ -875,6 +949,41 @@ pub async fn produce_recorded<'a>(
     Ok((plan, live))
 }
 
+#[cfg(unix)]
+fn launch_in_core(
+    db: &PgPool,
+    channel: u64,
+    relay: &Arc<RelayLaunch>,
+    endpoint: ChannelEndpoint,
+    gate: (&OwnershipGate, u64),
+) -> Result<HostedLocation, String> {
+    let owner = &relay.plan().owner;
+    let kind = endpoint.host;
+    let endpoint = turn_host::launch_endpoint(endpoint);
+    let place = Place::recorded(
+        db,
+        (channel, owner),
+        (kind, &endpoint),
+        Some(relay.clone()),
+        gate,
+    )?;
+    let (model, effort) = relay.settings();
+    let start = place.starter(model.as_deref(), effort.as_deref())?;
+    let command = HostedLaunchCommand::relay(relay);
+    let launched = start(
+        HostedLaunchRequest::recorded(owner, Some(endpoint.clone())),
+        Box::new(|_, _| Ok(command)),
+        None,
+    );
+    match launched.map_err(problem)? {
+        HostedLaunchOutcome::Launched {
+            execution_nonce,
+            location,
+        } if execution_nonce == relay.plan().nonce() => Ok(location),
+        _ => Err("agy launch is not bound to its approved execution".to_owned()),
+    }
+}
+
 pub(super) async fn launch_bound(
     pool: &PgPool,
     channel: u64,
@@ -885,60 +994,26 @@ pub(super) async fn launch_bound(
     let plan = relay.plan();
     let owner = &plan.owner;
     let create = async {
-        let endpoint = recorded_channel_endpoint(channel, plan.logical_channel)
+        let seat = recorded_seat(channel, plan.logical_channel)
             .ok_or("agy recorded endpoint is not local")?;
         let (db, relay, gate) = (pool.clone(), relay.clone(), gate.clone());
-        tokio::task::spawn_blocking(move || {
-            let plan = relay.plan();
-            let owner = &plan.owner;
-            let kind = endpoint.host;
-            let endpoint = turn_host::launch_endpoint(endpoint);
-            let place = Place::recorded(
-                &db,
-                (channel, owner),
-                (kind, &endpoint),
-                Some(relay.clone()),
-                (&gate, epoch),
-            )?;
-            let (model, effort) = relay.settings();
-            let start = place.starter(model.as_deref(), effort.as_deref())?;
-            start(
-                HostedLaunchRequest {
-                    child: None,
-                    endpoint: Some(endpoint.clone()),
-                    owner: owner.clone(),
-                    channel_id: Some(channel),
-                    expected_native_session_id: None,
-                    resume: false,
-                    resume_start: None,
-                    provider_root: None,
-                },
-                Box::new(|_, _| {
-                    Ok(HostedLaunchCommand {
-                        cwd: relay.cwd().to_owned(),
-                        command: relay.command().to_owned(),
-                    })
-                }),
-                None,
-            )
-            .map_err(problem)
+        tokio::task::spawn_blocking(move || match seat {
+            RecordedSeat::Direct => direct::launch(&db, relay, (&gate, epoch)).map(|()| None),
+            #[cfg(unix)]
+            RecordedSeat::Core(endpoint) => {
+                launch_in_core(&db, channel, &relay, endpoint, (&gate, epoch)).map(Some)
+            }
+            #[cfg(windows)]
+            RecordedSeat::Core(_) => Err("no local session core".to_owned()),
         })
         .await
         .map_err(problem)?
     };
     let bind = async {
-        let HostedLaunchOutcome::Launched {
-            execution_nonce,
-            location,
-        } = create.await?
-        else {
-            return Err("agy launch is not bound to its approved execution".to_owned());
-        };
         let nonce = plan.nonce();
+        let location = create.await?;
         bind_placed(pool, (owner, plan.identity), &nonce, |record| {
-            execution_nonce == nonce
-                && record.location.as_ref() == Some(&location)
-                && record.source_ref.initial_source == relay.cancel_source()
+            record.location == location && record.source_ref.initial_source == relay.cancel_source()
         })
         .await
     };
@@ -1000,7 +1075,9 @@ pub async fn number_conversation(
         return Err("agy recorded execution binding disappeared".into());
     };
     replace_quiet(at.0, &row).await?;
-    Ok(forget_conversation(at.0, turn.0.destination.get()).await?)
+    #[cfg(unix)]
+    forget_conversation(at.0, turn.0.destination.get()).await?;
+    Ok(())
 }
 
 fn screen_of(

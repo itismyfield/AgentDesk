@@ -92,11 +92,7 @@ fn a_program_that_exited_before_its_host_noticed_is_gone() {
             .unwrap();
         core.world().pid = Some(program.id());
         let mut record = record.clone();
-        let start = HostOs.start(program.id()).unwrap();
-        record.expected.as_mut().unwrap().root = ProcessStamp {
-            pid: program.id(),
-            start: start_text(start.identity),
-        };
+        record.expected.as_mut().unwrap().root = process_stamp(program.id()).unwrap();
         let running = CoreExecution::of(&record).unwrap();
         assert_eq!(running.liveness(), HostLiveness::Live);
         drop(program.stdin.take());

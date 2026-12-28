@@ -30,6 +30,7 @@ fn record(rig: &SessionFixture) -> HostedExecution {
     };
     HostedExecution {
         ownership: Default::default(),
+        direct: false,
         launch: None,
         schema: 1,
         state: HostedState::Bound,

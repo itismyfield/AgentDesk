@@ -2,17 +2,22 @@ use std::path::{Path, PathBuf};
 
 use sqlx::PgPool;
 
-use super::runtime_store::channel_prefs::{change_surface, settle_move};
+use super::runtime_store::channel_prefs::change_surface;
+#[cfg(unix)]
+use super::runtime_store::channel_prefs::settle_move;
+#[cfg(unix)]
 use super::session_termination::restart_recovery::{Selected, Target};
 use crate::services::claude_tui::transcript_tail::claude_transcript_path;
 use crate::services::codex_tui::rollout_tail::{
     default_codex_home, find_rollout_by_session_id_under,
 };
-use crate::services::discord::agy_delivery::{Entry, replace_quiet};
+use crate::services::discord::agy_delivery::Entry;
+#[cfg(unix)]
+use crate::services::discord::agy_delivery::replace_quiet;
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::terminal_choice::{
-    Mode, Range, open_ranges, switch_mode, switch_resume,
-};
+use crate::services::session_host::terminal_choice::{Mode, Range, open_ranges};
+#[cfg(unix)]
+use crate::services::session_host::terminal_choice::{switch_mode, switch_resume};
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 
 type Extent = Option<(PathBuf, u64)>;
@@ -137,6 +142,7 @@ pub async fn enter(
     .await
 }
 
+#[cfg(unix)]
 pub async fn leave(
     pool: &PgPool,
     (provider, channel): (&ProviderKind, u64),
@@ -164,6 +170,7 @@ pub async fn leave(
     .await
 }
 
+#[cfg(unix)]
 pub async fn conversation(selected: Selected, channel: u64) -> Option<String> {
     match selected {
         Selected::Target(target) => bound_conversation(&target, channel).await,
@@ -171,6 +178,7 @@ pub async fn conversation(selected: Selected, channel: u64) -> Option<String> {
     }
 }
 
+#[cfg(unix)]
 pub async fn bound_conversation(target: &Target, channel: u64) -> Option<String> {
     let moved = switch_resume(channel).map(|moved| moved.native_session);
     let agy = target.record.owner.provider == ProviderKind::Antigravity.as_str();
@@ -191,6 +199,7 @@ pub async fn bound_conversation(target: &Target, channel: u64) -> Option<String>
     ids.raw_provider_session_id
 }
 
+#[cfg(unix)]
 pub async fn abandon(pool: &PgPool, selected: Selected, channel: u64) {
     if switch_mode(channel) != Some(Mode::Stream) {
         return;
