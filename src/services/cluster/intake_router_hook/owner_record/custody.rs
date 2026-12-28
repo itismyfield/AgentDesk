@@ -338,6 +338,7 @@ async fn retire_open_on_tx(
                         channel_id: old.channel_id.clone(),
                         user_msg_id: old.user_msg_id.clone(),
                         replay_source_message_ids: Some(sources.clone()),
+                        verified_human: old.verified_human,
                         request_owner_id: old.request_owner_id.clone(),
                         request_owner_name: old.request_owner_name.clone(),
                         user_text: old.user_text.clone(),
