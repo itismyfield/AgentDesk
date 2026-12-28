@@ -201,9 +201,12 @@ mod selector_cleanup_tests {
         claude_session_id: Option<&str>,
         raw_provider_session_id: Option<&str>,
     ) {
-        use super::{HookSessionUpsert, upsert_hook_session_pg};
+        use super::HookSessionUpsert;
+        use crate::db::dispatched_session_canonical_identity::{
+            CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
+        };
 
-        upsert_hook_session_pg(
+        upsert_hook_session_with_identity_pg(
             pool,
             HookSessionUpsert {
                 session_key,
@@ -216,12 +219,17 @@ mod selector_cleanup_tests {
                 tokens: None,
                 cwd: None,
                 thread_channel_id: None,
-                channel_id: None,
+                channel_id: Some("1"),
                 claude_session_id,
                 raw_provider_session_id,
                 turn_start_nonce: None,
                 dispatched_origin: false,
             },
+            Some(CanonicalSessionIdentity {
+                kind: SessionIdentityKind::DiscordChannel,
+                discord_token_hash: "discord_0123456789abcdef",
+                channel_id: "1",
+            }),
         )
         .await
         .expect("upsert selector session"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
@@ -511,44 +519,6 @@ pub async fn session_last_seen_unix_nanos_pg(pool: &PgPool, session_key: &str) -
     last_seen.map(|value| value.timestamp_nanos_opt().unwrap_or(0))
 }
 
-pub async fn load_session_by_id_pg(
-    pool: &PgPool,
-    id: i64,
-) -> Result<
-    Option<(
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    )>,
-    String,
-> {
-    let row = sqlx::query_as::<
-        _,
-        (
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        ),
-    >(
-        "SELECT session_key, agent_id, provider, status, instance_id
-         FROM sessions
-         WHERE id = $1",
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("load postgres session #{id}: {error}"))?;
-    Ok(
-        row.and_then(|(session_key, agent_id, provider, status, instance_id)| {
-            Some((session_key?, agent_id, provider, status, instance_id))
-        }),
-    )
-}
-
 pub struct HookSessionUpsert<'a> {
     pub session_key: &'a str,
     pub instance_id: Option<&'a str>,
@@ -570,16 +540,6 @@ pub struct HookSessionUpsert<'a> {
 pub struct DeleteSessionResult {
     pub session_id: Option<i64>,
     pub deleted: u64,
-}
-
-pub async fn upsert_hook_session_pg(
-    pool: &PgPool,
-    params: HookSessionUpsert<'_>,
-) -> Result<bool, String> {
-    crate::db::dispatched_session_canonical_identity::upsert_legacy_hook_session_pg(pool, params)
-        .await
-        .map(|outcome| outcome.inserted)
-        .map_err(|error| format!("upsert postgres session: {error:?}"))
 }
 
 pub async fn apply_session_delete_pg(

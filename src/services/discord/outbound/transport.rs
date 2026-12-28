@@ -4,35 +4,119 @@ use std::time::Duration;
 
 use crate::services::discord::http::{dispatch_channel_edit, link_preview_flags, post_message};
 use adk_runtime::services::discord_http::{Edit, HttpOutbound};
+use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, MessageId};
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
-use crate::domain::conversation::{ConversationId, MessageRef};
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::intent::OutboundIntent;
 use crate::domain::outbound::port::{
-    DiscordOutboundClient, DispatchMessagePostError, DispatchMessagePostErrorKind,
+    DispatchMessagePostError, DispatchMessagePostErrorKind, OutboundDelivery,
 };
 use crate::domain::outbound::result::DeliveryResult;
 use crate::services::discord::SharedData;
 use crate::services::discord::http::classify_discord_post_error;
-use crate::services::discord::id_bridge::{
-    conversation_from_discord, discord_channel_from_conversation, discord_message_from_ref,
-};
+use crate::services::discord::id_bridge::{channel_from_raw, message_from_raw};
+use crate::services::message_outbox::OutboxAttachment;
+
+fn refused(detail: String) -> DispatchMessagePostError {
+    DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, detail).with_unsent(true)
+}
+
+fn unsupported(what: String) -> DispatchMessagePostError {
+    refused(format!("outbound client does not support {what}"))
+}
+
+#[allow(async_fn_in_trait)]
+pub(in crate::services::discord) trait DiscordOutboundClient:
+    Send + Sync
+{
+    async fn post_message(
+        &self,
+        target_channel: &str,
+        content: &str,
+    ) -> Result<String, DispatchMessagePostError>;
+
+    async fn post_message_with_reference(
+        &self,
+        target_channel: &str,
+        content: &str,
+        _reference_channel: &str,
+        _reference_message: &str,
+    ) -> Result<String, DispatchMessagePostError> {
+        self.post_message(target_channel, content).await
+    }
+
+    async fn post_message_with_nonce(
+        &self,
+        target_channel: &str,
+        content: &str,
+        _nonce: &str,
+    ) -> Result<String, DispatchMessagePostError> {
+        self.post_message(target_channel, content).await
+    }
+
+    async fn post_message_with_reference_and_nonce(
+        &self,
+        target_channel: &str,
+        content: &str,
+        reference_channel: &str,
+        reference_message: &str,
+        _nonce: &str,
+    ) -> Result<String, DispatchMessagePostError> {
+        self.post_message_with_reference(
+            target_channel,
+            content,
+            reference_channel,
+            reference_message,
+        )
+        .await
+    }
+
+    async fn edit_message(
+        &self,
+        target_channel: &str,
+        message_id: &str,
+        _content: &str,
+    ) -> Result<String, DispatchMessagePostError> {
+        Err(unsupported(format!(
+            "edit for channel {target_channel} message {message_id}"
+        )))
+    }
+
+    async fn post_binary_attachment(
+        &self,
+        target_channel: &str,
+        _content: &str,
+        _attachment: OutboxAttachment<'_>,
+        _nonce: &str,
+    ) -> Result<String, DispatchMessagePostError> {
+        Err(unsupported(format!(
+            "image attachments for channel {target_channel}"
+        )))
+    }
+
+    async fn post_text_attachment(
+        &self,
+        target_channel: &str,
+        _content: &str,
+        _summary: Option<&str>,
+        _nonce: Option<&str>,
+    ) -> Result<String, DispatchMessagePostError> {
+        Err(unsupported(format!(
+            "text attachments for channel {target_channel}"
+        )))
+    }
+}
 
 pub(in crate::services::discord) fn parse_channel_id(
     raw: &str,
 ) -> Result<ChannelId, DispatchMessagePostError> {
-    let key = raw.parse::<u64>().map_err(|error| {
-        DispatchMessagePostError::new(
-            DispatchMessagePostErrorKind::Other,
-            format!("invalid Discord channel id {raw}: {error}"),
-        )
-    })?;
-    discord_channel_from_conversation(ConversationId::new(key)).map_err(|error| {
-        DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error.to_string())
-    })
+    let key = raw
+        .parse::<u64>()
+        .map_err(|error| refused(format!("invalid Discord channel id {raw}: {error}")))?;
+    channel_from_raw(key).map_err(|error| refused(error.to_string()))
 }
 
 pub(in crate::services::discord) struct SerenityOutboundClient {
@@ -61,7 +145,7 @@ impl SerenityOutboundClient {
             .transpose()?;
         let mut message = crate::services::discord::http::text_message(None)
             .content(content)
-            .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions());
+            .allowed_mentions(crate::services::discord::http::relay_allowed_mentions());
         if let Some(nonce) = nonce {
             message = message
                 .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
@@ -139,14 +223,12 @@ impl DiscordOutboundClient for SerenityOutboundClient {
         content: &str,
     ) -> Result<String, DispatchMessagePostError> {
         let channel_id = parse_channel_id(target_channel)?;
-        let message_id = parse_message_id(message_id).map_err(|error| {
-            DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error)
-        })?;
+        let message_id = parse_message_id(message_id).map_err(refused)?;
         crate::services::discord::rate_limit_wait(&self.shared, channel_id).await;
         let edit = serenity::EditMessage::new()
             .suppress_embeds(true)
             .content(content)
-            .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions());
+            .allowed_mentions(crate::services::discord::http::relay_allowed_mentions());
         dispatch_channel_edit(&self.http, channel_id, message_id, edit)
             .await
             .map(|message| message.id.get().to_string())
@@ -154,17 +236,23 @@ impl DiscordOutboundClient for SerenityOutboundClient {
     }
 }
 
+impl OutboundDelivery for SerenityOutboundClient {
+    fn deliver(&self, intent: OutboundIntent) -> BoxFuture<'_, DeliveryResult> {
+        Box::pin(super::delivery::deliver_outbound(
+            self,
+            super::shared_outbound_deduper(),
+            intent.into(),
+        ))
+    }
+}
+
 fn parse_reference(
     raw_channel: &str,
     raw_message: &str,
 ) -> Result<(ChannelId, MessageId), DispatchMessagePostError> {
-    let reference = MessageRef {
-        conversation: conversation_from_discord(parse_channel_id(raw_channel)?),
-        raw: raw_message.to_owned(),
-    };
-    discord_message_from_ref(&reference).map_err(|error| {
-        DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error.to_string())
-    })
+    let channel = parse_channel_id(raw_channel)?;
+    let message = message_from_raw(raw_message).map_err(|error| refused(error.to_string()))?;
+    Ok((channel, message))
 }
 
 pub(in crate::services::discord) fn parse_message_id(raw: &str) -> Result<MessageId, String> {
@@ -336,8 +424,14 @@ impl HttpOutboundClient {
 pub(super) fn engine_http_deliver(
     conn: HttpOutbound,
     intent: OutboundIntent,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = DeliveryResult> + Send>> {
+) -> BoxFuture<'static, DeliveryResult> {
     Box::pin(async move {
+        if intent.reference.is_some() || intent.nonce.is_some() {
+            return DeliveryResult::PermanentFailure {
+                reason: "token outbound cannot carry a reply target or nonce".into(),
+                unsent: true,
+            };
+        }
         let client = HttpOutboundClient::new(conn.client, conn.token, conn.discord_api_base);
         super::delivery::deliver_outbound(&client, super::shared_outbound_deduper(), intent.into())
             .await
@@ -358,7 +452,7 @@ impl DiscordOutboundClient for HttpOutboundClient {
         target_channel: &str,
         content: &str,
     ) -> Result<String, DispatchMessagePostError> {
-        adk_runtime::services::discord_http::raw_message::post_raw_message_once(
+        super::raw_message::post_raw_message_once(
             &self.client,
             &self.token,
             &self.discord_api_base,
@@ -375,7 +469,7 @@ impl DiscordOutboundClient for HttpOutboundClient {
         message_id: &str,
         content: &str,
     ) -> Result<String, DispatchMessagePostError> {
-        adk_runtime::services::discord_http::raw_message::edit_raw_message_once(
+        super::raw_message::edit_raw_message_once(
             &self.client,
             &self.token,
             &self.discord_api_base,

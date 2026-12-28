@@ -92,9 +92,7 @@ async fn new_thread_replies_once_after_parent_node_override_returns_pg() {
         let _selected = test_override::force_channels(&[(parent, kind)]);
         for fresh in [false, true] {
             let channel = parent + 1 + u64::from(fresh);
-            let thread = serde_json::from_value(serde_json::json!({
-                "id": channel.to_string(), "parent_id": parent.to_string(), "type": 11, "name": "thread"
-            })).unwrap();
+            let thread = crate::domain::channel::ChannelInfo::thread_for_test(channel, parent);
             assert!(cutover::record_thread_child(&thread, fresh));
             let owned = || {
                 cutover::boot_ownership()

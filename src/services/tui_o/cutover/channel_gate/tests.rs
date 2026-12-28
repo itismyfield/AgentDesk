@@ -1,5 +1,8 @@
 use super::*;
-use crate::services::tui_o::{channel_policy, cutover::test_override};
+use crate::services::tui_o::{
+    channel_policy,
+    cutover::{test_override, with_boot_channels},
+};
 
 #[test]
 fn cleanup_reach_leaves_undecided_channels_unknown_and_released_ones_legacy() {
@@ -31,7 +34,7 @@ fn cleanup_reach_leaves_undecided_channels_unknown_and_released_ones_legacy() {
         (8_480_022, ClaudeTui),
         (8_480_023, ClaudeTui),
     ]);
-    let candidate = |c| test_override::with_channels(|boot| boot?.candidate(c).cloned()).unwrap();
+    let candidate = |c| with_boot_channels(|boot| boot?.candidate(c).cloned()).unwrap();
     candidate(8_480_021).release_for_test(8_480_021);
     assert!(candidate(8_480_022).defer_for_test(8_480_022));
     for channel in [8_480_021, 8_480_022, 8_480_023] {
@@ -42,7 +45,7 @@ fn cleanup_reach_leaves_undecided_channels_unknown_and_released_ones_legacy() {
         Adoption::Pending,
         "a peek keeps it pending"
     );
-    test_override::with_channels(|boot| {
+    with_boot_channels(|boot| {
         boot.unwrap()
             .record_child_fixture(&crate::services::tui_o::store::Initialized {
                 initial_binding_seq: None,
@@ -72,14 +75,11 @@ fn policy_log() -> (tempfile::NamedTempFile, tracing::subscriber::DefaultGuard) 
 }
 
 fn pending_thread(channel: u64, parent: u64) -> channel_policy::Candidate {
-    let thread = serde_json::from_value(serde_json::json!({
-        "id":channel.to_string(), "parent_id":parent.to_string(), "type":11, "name":"fixture"
-    }))
-    .unwrap();
+    let thread = crate::domain::channel::ChannelInfo::thread_for_test(channel, parent);
     assert!(crate::services::tui_o::cutover::record_thread_child(
         &thread, true
     ));
-    test_override::with_channels(|boot| {
+    with_boot_channels(|boot| {
         let boot = boot.unwrap();
         boot.child(channel).unwrap().unwrap().candidate
     })

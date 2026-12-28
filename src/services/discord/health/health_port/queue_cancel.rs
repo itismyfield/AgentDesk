@@ -1,5 +1,5 @@
+use crate::domain::ids::ChannelId;
 use futures::future::BoxFuture;
-use poise::serenity_prelude::ChannelId;
 
 use crate::domain::provider::ProviderKind;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;

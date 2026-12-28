@@ -111,6 +111,12 @@ impl Watch {
             _ => None,
         }
     }
+
+    pub fn compact_ends(&self) -> Vec<(u64, chrono::DateTime<chrono::Utc>, &'static str)> {
+        self.facts()
+            .map(|facts| facts.compact_ends.clone())
+            .unwrap_or_default()
+    }
 }
 
 impl Default for Watch {
@@ -272,7 +278,7 @@ impl Reading {
         };
         #[cfg(unix)]
         if let Some(host) = &stamp.osc
-            && !host.current(stamp)
+            && !host.current(&stamp.key, &stamp.notice)
         {
             return None;
         }
@@ -599,38 +605,33 @@ struct HostReading {
     working_from: Option<(u64, u64)>,
     owner: crate::db::dispatched_sessions::hosted_execution::HostedOwner,
     status: Option<Osc7501Record>,
-    unread: bool,
-    ended: bool,
+    liveness: SessionLiveness,
 }
 
 #[cfg(unix)]
 impl HostReading {
-    fn current(&self, stamp: &Stamp) -> bool {
-        let key = &stamp.key;
+    fn current(&self, key: &Key, notice: &NoticeObservation) -> bool {
         reattach_route(key.channel).as_ref() == Some(&self.route)
-            && !matches!(&stamp.notice.identity, notice_identity::ExecutionIdentity::Nonce(n) if n != &self.nonce)
+            && !matches!(&notice.identity, notice_identity::ExecutionIdentity::Nonce(n) if n != &self.nonce)
             && crate::services::tui_prompt_dedupe::hosted_listing(&key.session)
                 .is_some_and(|(nonce, admitted)| admitted && nonce == self.nonce)
             && !crate::services::session_host::execution_closing(&self.nonce)
     }
 
     fn read(unbound::hosted_bound::View { record, route }: unbound::hosted_bound::View) -> Self {
-        let (mut unread, mut ended) = (false, false);
-        let status = CoreExecution::of(&record).and_then(|core| {
-            match core.host().observe_status(core.session()) {
-                HostStatusObservation::Reported(status) => {
-                    let live = core.liveness();
-                    unread = live == HostLiveness::ProbeError;
-                    ended = live == HostLiveness::DeadOrAbsent;
-                    (live == HostLiveness::Live).then_some(status)
-                }
-                seen => {
-                    unread = matches!(seen, HostStatusObservation::Unavailable(_));
-                    ended = seen == HostStatusObservation::Exited;
-                    None
-                }
-            }
-        });
+        use HostStatusObservation::*;
+        use SessionLiveness::*;
+        let read = |core: CoreExecution| match core.host().observe_status(core.session()) {
+            Reported(status) => match core.liveness() {
+                HostLiveness::Live => (Some(status), Alive),
+                HostLiveness::DeadOrAbsent => (None, Missing),
+                HostLiveness::ProbeError => (None, ProbeFailed),
+            },
+            Exited => (None, Missing),
+            Unavailable(_) => (None, ProbeFailed),
+            Silent | Unsupported => (None, Unknown),
+        };
+        let (status, liveness) = CoreExecution::of(&record).map_or((None, Unknown), read);
         Self {
             nonce: record.execution_nonce,
             route,
@@ -638,8 +639,7 @@ impl HostReading {
             working_from: None,
             owner: record.owner,
             status,
-            unread,
-            ended,
+            liveness,
         }
     }
 
@@ -648,6 +648,7 @@ impl HostReading {
         run: Option<unbound::hosted_bound::View>,
         mut answer: Answer,
     ) -> Answer {
+        use BlockedKind::{Auth, Permission, Question};
         use Osc7501State::*;
         let (Some(run), Some(stamp)) = (run, &mut answer.1) else {
             return answer;
@@ -657,23 +658,22 @@ impl HostReading {
         let previous = guard.osc.as_ref().filter(|last| last.nonce == next.nonce);
         let last = previous.and_then(|last| last.turn);
         next.turn = next.turn.or(last);
+        let same_work = last == next.turn
+            || next.status.as_ref().is_some_and(|s| s.state == Blocked)
+                && last.and_then(|turn| turn.checked_add(1)) == next.turn;
         let baseline = previous
-            .filter(|prior| prior.turn == next.turn)
             .and_then(|prior| prior.working_from)
-            .filter(|(generation, _)| *generation == guard.generation);
+            .filter(|(generation, _)| same_work && *generation == guard.generation);
         let known = answer.0.activity != Activity::Unknown;
         next.working_from = match next.status.as_ref() {
-            None => baseline,
             Some(status) if status.rests() => known.then_some((guard.generation, guard.through)),
-            Some(_) if baseline.is_some() || !known => baseline,
-            Some(_) => guard.facts().map(|facts| {
-                let began = previous.is_some_and(|prior| {
-                    let status = prior.status.as_ref();
-                    status.is_some_and(|s| s.rests() || prior.turn != next.turn)
-                });
+            Some(_) if known && baseline.is_none() => guard.facts().map(|facts| {
+                let prior = previous.and_then(|p| p.status.as_ref());
+                let began = prior.is_some_and(|s| s.rests() || !same_work);
                 let closed = facts.last_closed_range().filter(|_| began);
                 (guard.generation, closed.map_or(0, |(_, end)| end))
             }),
+            _ => baseline,
         };
         let next = Arc::new(next);
         let status = next.status.as_ref();
@@ -698,11 +698,9 @@ impl HostReading {
             answer.0 = match (status.state, status.kind) {
                 (Working, _) if finished => answer.0,
                 (Working, _) => observed(Activity::Busy, "osc_working"),
-                (Blocked, Some(BlockedKind::Permission)) => {
-                    observed(Activity::Busy, "osc_permission")
-                }
-                (Blocked, Some(BlockedKind::Question)) => observed(Activity::Busy, "osc_question"),
-                (Blocked, Some(BlockedKind::Auth)) => observed(Activity::Busy, "osc_auth"),
+                (Blocked, Some(Permission)) => observed(Activity::Busy, "osc_permission"),
+                (Blocked, Some(Question)) => observed(Activity::Busy, "osc_question"),
+                (Blocked, Some(Auth)) => observed(Activity::Busy, "osc_auth"),
                 (Blocked, None) => observed(Activity::Busy, "osc_blocked"),
                 (Idle, _) => observed(Activity::Idle, "osc_idle"),
                 (Done, _) => observed(Activity::Idle, "osc_done"),
@@ -711,7 +709,7 @@ impl HostReading {
             stamp.notice.reason = answer.0.reason;
         }
         if matches!(answer.0.reason, "closed" | "osc_idle" | "osc_done")
-            && !next.ended
+            && next.liveness != SessionLiveness::Missing
             && guard.facts().is_some_and(|facts| facts.question_pending)
         {
             answer.0.reason = "osc_question";
@@ -1133,12 +1131,22 @@ fn read_from(
     (Outcome::Source { facts, from_start }, grown)
 }
 
+#[derive(Default)]
 pub struct LivePorts {
     #[cfg(any(test, feature = "test-support"))]
     pub root: Option<std::path::PathBuf>,
 }
 
 mod binding_scope;
+
+pub fn observed_alive(provider: &str, channel: u64, session: &str) -> Option<bool> {
+    let provider = ShadowProvider::parse(provider)?;
+    match LivePorts::default().liveness(provider, channel, session) {
+        SessionLiveness::Alive => Some(true),
+        SessionLiveness::Missing => Some(false),
+        SessionLiveness::Unknown | SessionLiveness::ProbeFailed => None,
+    }
+}
 
 impl Ports for LivePorts {
     fn restart_version(&self, channel: u64) -> u64 {
@@ -1150,7 +1158,19 @@ impl Ports for LivePorts {
     ) -> Result<Vec<crate::services::tui_o::store::restart_end::RestartEnd>, String> {
         self.scoped(|| effort_restart::read(self, channel))
     }
-    fn liveness(&self, _: ShadowProvider, _: u64, _: &str) -> SessionLiveness {
+    fn liveness(&self, _provider: ShadowProvider, _id: u64, _name: &str) -> SessionLiveness {
+        #[cfg(unix)]
+        let watch = lock(&WATCHES).get(&_id).cloned();
+        #[cfg(unix)]
+        if let Some(watch) = watch
+            && let Ok(guard) = watch.try_lock()
+            && let (Some(key), Some(host)) = (&guard.key, &guard.osc)
+            && key.provider == _provider
+            && key.session == _name
+            && host.current(key, &guard.notice)
+        {
+            return host.liveness;
+        }
         SessionLiveness::Unknown
     }
     fn binding_seq(&self, channel: u64) -> Result<u64, String> {

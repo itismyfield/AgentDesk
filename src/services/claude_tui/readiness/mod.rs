@@ -171,15 +171,11 @@ impl Proof {
     }
 }
 pub fn observe(session: &str, path: Option<&Path>) -> Option<Proof> {
-    evidence(session, path, None, false)
+    evidence(session, path, None)
 }
 
-#[cfg(unix)]
-pub fn observe_terminal_completion(session: &str, path: &Path) -> bool {
-    evidence(session, Some(path), None, true).is_some()
-}
 pub fn observe_restored(session: &str, path: Option<&Path>) -> Option<Proof> {
-    evidence(session, path, Some(ProofOrigin::RestoredHard), false)
+    evidence(session, path, Some(ProofOrigin::RestoredHard))
         .or_else(|| observe_restored_reply(session, path))
 }
 pub fn control_ready(session: &str, nonce: Option<&str>) -> bool {
@@ -189,7 +185,7 @@ pub fn control_ready(session: &str, nonce: Option<&str>) -> bool {
         })
 }
 pub fn observe_restored_reply(session: &str, path: Option<&Path>) -> Option<Proof> {
-    evidence(session, path, Some(ProofOrigin::RestoredReply), false)
+    evidence(session, path, Some(ProofOrigin::RestoredReply))
         .filter(|proof| proof.origin == ProofOrigin::RestoredReply)
 }
 fn idle_reading(path: &Path, tail: &evidence::Tail) -> bool {
@@ -224,16 +220,11 @@ fn recorded_failure(source: &Source, tail: &evidence::Tail) -> Option<()> {
     )?;
     evidence::turn_failed(&source.path, opener, tail.terminal, &source.native)?.then_some(())
 }
-fn evidence(
-    session: &str,
-    path: Option<&Path>,
-    origin: Option<ProofOrigin>,
-    terminal_only: bool,
-) -> Option<Proof> {
+fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> Option<Proof> {
     let restart_ok = origin == Some(ProofOrigin::RestoredHard);
     let source = Source::current(session, path)?;
     let clear = clear::current(&source)?;
-    if !terminal_only && compact_open(&source) {
+    if compact_open(&source) {
         return None;
     }
     let mut tail = evidence::read(&source.path);
@@ -393,11 +384,10 @@ fn evidence(
                         || (tail.end == End::Summary
                             && final_stop.is_some_and(|floor| tail.activity <= floor));
                     (terminal && after_clear && recovered && after_pending && after_continuation)
-                        || (!terminal_only && entry.start_open() && tail.empty && blocked.is_none())
+                        || (entry.start_open() && tail.empty && blocked.is_none())
                 }
                 None => {
-                    !terminal_only
-                        && entry.start_open()
+                    entry.start_open()
                         && entry.file.is_none()
                         && matches!(source.path.try_exists(), Ok(false))
                 }
@@ -405,9 +395,6 @@ fn evidence(
             && entry
                 .resumed
                 .is_none_or(|(floor, _)| tail.as_ref().is_none_or(|tail| tail.activity > floor));
-    if terminal_only && !settled {
-        return None;
-    }
     let resumed = !settled
         && blocked.is_none()
         && tail.as_ref().is_some_and(|tail| entry.resumed_quiet(tail));
@@ -492,7 +479,6 @@ pub fn reserve(proof: Proof) -> Option<Reservation> {
         &proof.source.session,
         Some(&proof.source.path),
         Some(proof.origin),
-        false,
     )?;
     if current.source != proof.source
         || current.origin != proof.origin

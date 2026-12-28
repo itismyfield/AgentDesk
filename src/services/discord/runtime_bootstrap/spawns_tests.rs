@@ -496,14 +496,14 @@ async fn intake_worker_processes_waiting_input_after_a_cancelled_restart_pg() {
     use crate::test_support::wait::{WAIT_CAP, poll_within};
 
     fn execute<'a>(
-        http: &'a Arc<serenity::http::Http>,
         shared: &'a Arc<SharedData>,
         token: &'a str,
         turn: WorkerTurn,
         uploads: PendingUploads,
     ) -> IntakeTurnFuture<'a> {
         Box::pin(async move {
-            execute_intake_turn_core(http, shared, token, turn.into_request()?, uploads).await
+            let http = shared.serenity_http_or_token_fallback().unwrap();
+            execute_intake_turn_core(&http, shared, token, turn.into_request()?, uploads).await
         })
     }
 

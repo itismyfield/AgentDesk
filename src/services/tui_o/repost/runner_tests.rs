@@ -11,11 +11,9 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::repost::dispatch::{Admission, DispatchPermit, RepostWriter};
 use crate::services::tui_o::repost::identity::PieceKey;
-use crate::services::tui_o::repost::io::probe::evidence::{
-    EvidenceScope, NotFoundEvidence, RunScope,
-};
 use crate::services::tui_o::repost::o_piece_attempts::{AttemptResult, attempts};
 use crate::services::tui_o::repost::o_piece_delivery::load;
+use crate::services::tui_o::repost::probe::evidence::{EvidenceScope, NotFoundEvidence, RunScope};
 use crate::services::tui_o::repost::runner::{DispatchIntent, Runner};
 use crate::services::tui_o::repost::send::DispatchReport;
 
@@ -158,7 +156,7 @@ async fn f5_t01_lost_commit_reply_never_recreates_a_permit_pg() {
 async fn i9743_probe_recovers_unique_trimmed_echo_and_leaves_rivals_unclaimed_pg() {
     use super::admission_tests::CHANNEL;
     use super::repost_probe_support::{Fake, message};
-    use crate::services::tui_o::repost::io::probe::evidence::FIRST_PASS_AFTER;
+    use crate::services::tui_o::repost::probe::evidence::FIRST_PASS_AFTER;
     use crate::services::tui_o::repost::runner::Tick;
 
     let db = TestPostgresDb::create().await;

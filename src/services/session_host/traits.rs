@@ -3,15 +3,13 @@ use std::time::{Duration, Instant};
 
 use super::model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
-    HostLiveness, HostMutation, HostOscEvent, HostPresence, HostRefusal, HostResumeObservation,
-    HostSessionRef, HostStatusObservation, InterruptOutcome, SubmitAck, TerminateOutcome,
+    HostLiveness, HostMutation, HostOscEvent, HostRefusal, HostResumeObservation, HostSessionRef,
+    HostStatusObservation, InterruptOutcome, SubmitAck, TerminateOutcome,
 };
 
 pub trait HostOscEventStream: Send {
     fn next_event(&mut self, deadline: Instant) -> Result<Option<HostOscEvent>, HostError>;
 }
-
-pub(super) type Captured = (&'static str, Result<String, HostError>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionProcesses {
@@ -45,10 +43,6 @@ pub struct ServerProbe<'a>(pub HostKind, pub Option<&'a std::path::Path>);
 pub trait InteractiveSessionHost: Send + Sync {
     fn kind(&self) -> HostKind;
     fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness;
-
-    fn presence(&self, session: HostSessionRef<'_>) -> HostPresence {
-        self.liveness(session).into()
-    }
 
     fn capabilities(&self) -> HostCapabilities {
         HostCapabilities::default()
@@ -164,23 +158,11 @@ pub trait InteractiveSessionHost: Send + Sync {
         Err(HostError::Unsupported(self.kind(), "subscribe_osc_events"))
     }
 
-    fn capture_screen(
-        &self,
-        _session: HostSessionRef<'_>,
-        _history_lines: u32,
-    ) -> Result<String, HostError> {
-        Err(HostError::Unsupported(self.kind(), "capture_screen"))
-    }
-
     fn current_working_dir(
         &self,
         _session: HostSessionRef<'_>,
     ) -> Result<Option<PathBuf>, HostError> {
         Err(HostError::Unsupported(self.kind(), "current_working_dir"))
-    }
-
-    fn sessions(&self) -> Result<Vec<String>, HostError> {
-        Err(HostError::Unsupported(self.kind(), "sessions"))
     }
 
     fn processes(

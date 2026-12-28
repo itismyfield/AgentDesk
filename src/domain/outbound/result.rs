@@ -63,9 +63,11 @@ pub enum DeliveryResult {
     },
     TransientFailure {
         reason: String,
+        unsent: bool,
     },
     PermanentFailure {
         reason: String,
+        unsent: bool,
     },
 }
 

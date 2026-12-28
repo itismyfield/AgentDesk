@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use super::runtime_store::org_schema_path;
 use crate::domain::provider_auth_profile::FallbackPolicy;

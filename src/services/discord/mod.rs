@@ -2,7 +2,6 @@ use crate::services::discord::health::state::EngineRuntime;
 use adk_discord::services::discord::adk_session;
 pub(crate) mod admin_host_guard;
 pub(crate) mod agent_handoff;
-pub(crate) use adk_discord::services::discord::agentdesk_config;
 pub(crate) use adk_discord::services::discord::command_audit;
 #[cfg(unix)]
 pub(crate) use adk_discord::services::discord::external_adopt;
@@ -10,6 +9,7 @@ use adk_discord::services::discord::previous_provider_session;
 pub(crate) use adk_discord::services::discord::session_locator;
 #[cfg(unix)]
 pub(crate) use adk_discord::services::discord::session_termination;
+pub(crate) use adk_discord::services::discord::{agentdesk_config, agy_delivery};
 mod catch_up;
 #[cfg(all(test, unix))]
 pub(crate) mod session_locator_fixture_test_support;
@@ -84,7 +84,6 @@ mod session_choice;
 pub(crate) mod session_identity;
 use adk_discord::services::discord::session_idle_cleanup;
 use adk_discord::services::discord::session_runtime;
-use adk_discord::services::discord::session_status_hook;
 pub(crate) use adk_discord::services::discord::settings;
 pub(super) use adk_runtime::services::discord::session_transition;
 pub(crate) mod shared_memory;
@@ -211,7 +210,6 @@ use prompt_builder::build_system_prompt_with_manifest;
 pub(in crate::services::discord) use prompt_builder::load_channel_recent_context;
 pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;
 use serenity::{ChannelId, MessageId, UserId};
-use session_status_hook::post_channel_turn as post_adk_session_status_for_channel;
 use settings::{channel_upload_dir, cleanup_old_uploads, direct_role_binding, load_bot_settings};
 pub(super) use skills_scan::scan_skills;
 

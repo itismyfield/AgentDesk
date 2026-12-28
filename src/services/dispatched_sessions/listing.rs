@@ -7,6 +7,7 @@ use axum::{
 use crate::app_state::AppState;
 use crate::db::dispatched_sessions as dispatched_sessions_db;
 use crate::db::dispatched_sessions::SessionListingMode;
+use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 use crate::db::session_agent_resolution::{
     normalize_thread_channel_id, parse_thread_channel_id_from_session_key,
 };
@@ -34,6 +35,9 @@ pub struct DispatchedSessionListResponse {
 struct DashboardDispatchedSession {
     agent_id: Option<String>,
     avatar_emoji: String,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backend: Option<String>,
     connected_at: Option<i64>,
     cwd: Option<String>,
     id: String,
@@ -156,9 +160,17 @@ async fn list_dispatched_sessions_with_mode_pg(
             continue;
         }
 
+        let backend = match HostedRecord::decode(row.hosted_execution.as_ref()) {
+            HostedRecord::Known(run) if run.state != HostedState::Retired => {
+                run.location.map(|at| at.host)
+            }
+            _ => None,
+        };
+
         sessions.push(DashboardDispatchedSession {
             agent_id: row.agent_id.clone(),
             avatar_emoji: row.avatar_emoji.unwrap_or_else(|| "\u{1F916}".to_string()),
+            backend,
             connected_at: None,
             cwd: row.cwd,
             id: row.id.to_string(),

@@ -1,3 +1,4 @@
+use crate::domain::ids::ChannelId;
 use adk_discord::services::discord::session_runtime::known_thread_parent;
 use adk_runtime::services::transcript_view::{
     LiveTranscriptView, TranscriptChannelSummary, TranscriptCursor, TranscriptEventsMode,
@@ -10,7 +11,6 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use poise::serenity_prelude::ChannelId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, time::Duration};

@@ -24,12 +24,11 @@ BLOCKS = {
 FEATURE_MAP = "docs/user-feature-map.md"
 FEATURE_MAP_COMMAND = ("scripts/generate_user_feature_map.py", "--write", "--base-ref", "HEAD")
 MERGED_BASELINES = ("scripts/dead_code_allow_occurrences.json",
-                    "scripts/dead_code_inner_allow_occurrences.json", "scripts/error_string_baseline.json")
-MERGED_PRUNES = (("scripts/check_dead_code_allow_ratchet.py", "--prune"),
-                 ("scripts/check_error_string_ratchet.py", "--prune"))
+                    "scripts/dead_code_inner_allow_occurrences.json")
+MERGED_PRUNES = (("scripts/check_dead_code_allow_ratchet.py", "--prune"),)
 WHOLE_FILES = ("docs/generated/route-inventory.md", "docs/generated/worker-inventory.md",
                "docs/generated/env-reference.md", "docs/generated/cli-reference.md", FEATURE_MAP,
-               "scripts/crate_cfg_test_baseline.txt", "scripts/cfg_not_test_baseline.json", *MERGED_BASELINES)
+               "scripts/crate_cfg_test_baseline.txt", *MERGED_BASELINES)
 MIXED_JSON = {"docs/e2e-continuous/bundles.schema1.json": ("scenario_catalog",)}
 OUTPUTS = (*BLOCKS, *WHOLE_FILES, *MIXED_JSON)
 COMMANDS = (
@@ -39,7 +38,6 @@ COMMANDS = (
     ("scripts/e2e/generate_continuous_catalog.py", "--write"),
     FEATURE_MAP_COMMAND,
     ("scripts/check_crate_cfg_test.py", "--prune"),
-    ("scripts/check_cfg_not_test_ratchet.py", "--prune"),
     *MERGED_PRUNES,
 )
 CONFLICT = re.compile(rb"^(?:<{7,}|={7}|>{7,}|\|{7,})(?: |\r?$)", re.MULTILINE)

@@ -236,9 +236,9 @@ async fn start_rowless(
 }
 
 fn reserve_agy(root: &std::path::Path, channel: ChannelId, id: u64, nonce: uuid::Uuid) {
+    use crate::services::discord::agy_delivery::{LiveReplay, TurnLease};
     use crate::services::tui_o::ownership::OwnershipGate;
     use crate::services::tui_o::store::agy_delivery::TurnKey;
-    use crate::services::tui_o::writer::agy_delivery::{LiveReplay, TurnLease};
     use std::num::NonZeroU64;
 
     let gate = OwnershipGate::default();
@@ -584,6 +584,7 @@ mod external_adoption {
 
     use crate::db::dispatched_sessions::hosted_execution::external;
     use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::domain::ids::ChannelId;
     use crate::services::discord::external_adopt::{self, Place, binding};
     use crate::services::provider::ProviderKind;
     use crate::services::tui_prompt_dedupe::binding_events;
@@ -638,7 +639,8 @@ mod external_adoption {
                 shared: crate::services::discord::make_shared_data_for_tests(),
                 http,
                 parent: serde_json::from_value(parent).unwrap(),
-                thread: serde_json::from_value(thread(11, false)).unwrap(),
+                thread: ChannelId::new(THREAD),
+                checked: None,
             };
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate_with_max_connections(4).await;
@@ -653,7 +655,7 @@ mod external_adoption {
             }
         }
 
-        async fn commit(&self) -> Result<(), external::AdoptRefusal> {
+        async fn commit(&mut self) -> Result<(), external::AdoptRefusal> {
             let (key, owner) =
                 external_adopt::destination(&self.place, &ProviderKind::Claude).unwrap();
             let mut tx = self.pool.begin().await.unwrap();
@@ -679,7 +681,7 @@ mod external_adoption {
 
     #[tokio::test]
     async fn a_thread_closed_before_the_claim_is_not_adopted_pg() {
-        let fixture = Fixture::new().await;
+        let mut fixture = Fixture::new().await;
         for (now, code) in [
             (thread(11, true), "thread_closed"),
             (thread(10, false), "not_a_thread"),
@@ -701,11 +703,11 @@ mod external_adoption {
             TerminalMove, begin_terminal_move, terminal_moves,
         };
         use poise::serenity_prelude::{MessageId, UserId};
-        let f = Fixture::new().await;
+        let mut f = Fixture::new().await;
         let provider = ProviderKind::Claude;
         f.commit().await.unwrap();
         let shared = &f.place.shared;
-        let mailbox = shared.mailbox(f.place.thread.id);
+        let mailbox = shared.mailbox(f.place.thread);
         assert!(
             mailbox
                 .try_start_turn(

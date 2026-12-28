@@ -147,6 +147,7 @@ pub mod services {
     pub(crate) use adk_runtime::services::tui_prompt_dedupe;
     pub(crate) use adk_runtime::services::tui_turn_state;
     pub(crate) use adk_runtime::services::turn_host;
+    pub(crate) use adk_runtime::services::turn_summary_line;
 
     pub mod discord {
         pub(crate) use adk_engine::services::discord::health;
@@ -169,6 +170,7 @@ pub mod services {
         pub mod a2ui;
         pub mod adk_session;
         pub mod agentdesk_config;
+        pub mod agy_delivery;
         pub mod bot_runtime;
         pub mod bot_settings_state;
         pub mod command_audit;
@@ -325,6 +327,7 @@ pub mod services {
         #[cfg(any(unix, test, feature = "test-support"))]
         pub(crate) use session_owner_port::SESSION_OWNER_PORT;
 
+        use crate::domain::ids::{ChannelId, MessageId, UserId};
         use poise::serenity_prelude as serenity;
         pub(crate) use prompt_builder::DispatchProfile;
         pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;
@@ -339,7 +342,6 @@ pub mod services {
             schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
         };
         pub(crate) use receipt_settle::settle_v2_drops;
-        use serenity::{ChannelId, MessageId, UserId};
         #[cfg(any(test, feature = "test-support"))]
         pub use session_notice::input_notice::input_notice_content;
         use session_runtime::DiscordSession;

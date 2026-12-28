@@ -124,11 +124,6 @@ pub fn install(config: &crate::config::Config, has_work: bool, postgres: bool) {
     remote_agents::install(&config.remote_agents, node, has_work, postgres);
 }
 
-pub fn candidate_message_id(message: &serenity::all::Message) -> Option<u64> {
-    (message.webhook_id.is_none() && message.message_reference.is_none())
-        .then_some(message.id.get())
-}
-
 pub async fn historical_messages(
     pool: Option<&PgPool>,
     mut ids: Vec<u64>,

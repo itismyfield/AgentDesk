@@ -60,7 +60,7 @@ impl Owner {
             && wanted.sources.iter().any(|source| {
                 crate::services::discord::runtime_store::dispatched::joined(
                     &provider,
-                    poise::serenity_prelude::MessageId::new(source.message_id),
+                    crate::domain::ids::MessageId::new(source.message_id),
                 )
             })
         {

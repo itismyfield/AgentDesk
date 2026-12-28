@@ -29,6 +29,7 @@ export type MeteredModel = ModelConfig['model'] | ModelConfig['tts'] | 'gemini-d
 
 export const answerOutputLimit = 8192
 export const ttsSampleRate = 24000
+export const ttsPerMinute = 10
 export const ttsFrameBytes = ttsSampleRate * 2 / 50
 
 export function price(model: MeteredModel, now: number): { input: number; output: number; maxOutput: number } {
@@ -69,7 +70,7 @@ export type InteractionEvent =
   | { type: 'text'; text: string }
   | { type: 'audio'; pcm16: Buffer }
   | { type: 'complete'; usage: unknown }
-  | { type: 'error'; status: number; rejected?: boolean; dailyMs?: number }
+  | { type: 'error'; status: number; rejected?: boolean }
 export interface VoiceTransport {
   decision(path: '/api/decision', body: unknown, signal: AbortSignal): Promise<{ status: number; body: unknown }>
   interaction(path: '/v1beta/interactions', body: InteractionRequest, signal: AbortSignal): AsyncIterable<InteractionEvent>

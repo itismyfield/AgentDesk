@@ -106,10 +106,10 @@ pub enum ClassifiedOutboundPostError {
 
 fn classify_terminal_post_result(result: &DeliveryResult) -> Option<ClassifiedOutboundPostError> {
     match result {
-        DeliveryResult::TransientFailure { reason } | DeliveryResult::Skip { reason } => {
+        DeliveryResult::TransientFailure { reason, .. } | DeliveryResult::Skip { reason } => {
             Some(ClassifiedOutboundPostError::Transient(reason.clone()))
         }
-        DeliveryResult::PermanentFailure { reason }
+        DeliveryResult::PermanentFailure { reason, .. }
         | DeliveryResult::ConfirmedMissing { reason } => {
             Some(ClassifiedOutboundPostError::Permanent(reason.clone()))
         }
@@ -142,10 +142,8 @@ pub async fn send_outbound_message_with_nonce_classified(
 #[cfg(test)]
 mod classified_post_tests {
     use super::*;
-    use crate::domain::outbound::port::{
-        DiscordOutboundClient, DispatchMessagePostError, DispatchMessagePostErrorKind,
-    };
-    use crate::services::discord::outbound::OutboundDeduper;
+    use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
+    use crate::services::discord::outbound::{DiscordOutboundClient, OutboundDeduper};
 
     #[tokio::test]
     async fn zero_channel_nonce_post_returns_error_before_http() {
@@ -228,6 +226,7 @@ mod classified_post_tests {
     fn authoritative_card_post_rejection_stays_permanent() {
         let result = DeliveryResult::PermanentFailure {
             reason: "Discord rejected task card POST with 403".to_string(),
+            unsent: true,
         };
         assert_eq!(
             classify_terminal_post_result(&result),
@@ -263,8 +262,8 @@ fn classify_outbound_edit_result(
             Err(ClassifiedOutboundEditError::ConfirmedMissing(reason))
         }
         DeliveryResult::Skip { reason }
-        | DeliveryResult::TransientFailure { reason }
-        | DeliveryResult::PermanentFailure { reason } => {
+        | DeliveryResult::TransientFailure { reason, .. }
+        | DeliveryResult::PermanentFailure { reason, .. } => {
             Err(ClassifiedOutboundEditError::Other(reason))
         }
     }
@@ -286,8 +285,10 @@ pub async fn edit_outbound_message_classified(
     content: &str,
 ) -> Result<(), ClassifiedOutboundEditError> {
     let client = SerenityOutboundClient::new(http, shared);
-    let msg = gateway_outbound_message(channel_id, content)
-        .with_operation(OutboundOperation::Edit { message_id });
+    let msg =
+        gateway_outbound_message(channel_id, content).with_operation(OutboundOperationKey::Edit {
+            message_id: outbound_message_id(message_id),
+        });
     classify_outbound_edit_result(deliver_outbound(&client, shared_outbound_deduper(), msg).await)
 }
 
@@ -306,18 +307,23 @@ mod classified_edit_tests {
         for result in [
             DeliveryResult::TransientFailure {
                 reason: "429 rate limited".to_string(),
+                unsent: true,
             },
             DeliveryResult::TransientFailure {
                 reason: "500 server error".to_string(),
+                unsent: false,
             },
             DeliveryResult::TransientFailure {
                 reason: "503 unavailable".to_string(),
+                unsent: false,
             },
             DeliveryResult::TransientFailure {
                 reason: "network timeout".to_string(),
+                unsent: false,
             },
             DeliveryResult::PermanentFailure {
                 reason: "403 forbidden".to_string(),
+                unsent: true,
             },
         ] {
             assert!(matches!(

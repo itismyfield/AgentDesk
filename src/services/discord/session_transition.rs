@@ -1,4 +1,4 @@
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use std::sync::Arc;
 
 pub const SESSION_TRANSITION_LOCK_WAIT_TIMEOUT: std::time::Duration =
@@ -106,7 +106,7 @@ impl UnplacedLease {
         }
     }
 
-    pub(crate) fn covers(
+    pub fn covers(
         &self,
         owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
     ) -> bool {

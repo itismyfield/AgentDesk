@@ -12,7 +12,7 @@ use crate::services::agy_acp::{
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 
 #[derive(Serialize, Deserialize)]
-pub(crate) struct SteerRequest {
+pub struct SteerRequest {
     pub header: Header,
     pub epoch: u64,
     pub key: TurnKey,
@@ -32,7 +32,7 @@ pub(super) fn action_key(key: TurnKey, message: u64) -> String {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Steered {
+pub enum Steered {
     Absent,
     Silent,
     Joined,
@@ -50,7 +50,7 @@ pub(super) fn steered(outcome: &Result<Value, RpcError>) -> Steered {
     }
 }
 
-pub(crate) async fn steering_outcome(
+pub async fn steering_outcome(
     (dir, header, key): (&std::path::Path, &Header, TurnKey),
     message: u64,
     wait: std::time::Duration,

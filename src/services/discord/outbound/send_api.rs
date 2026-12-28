@@ -1,11 +1,9 @@
 use sqlx::PgPool;
 
-use super::send_gate::{
-    ManualOutboundOptions, send_message_with_backends_and_delivery_options_for_caller,
-};
+use super::bot_http::ChannelRuntimeHttp;
+use super::send_gate::{ManualOutboundOptions, send_manual_message};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
-use crate::services::discord::session_notice::ChannelRuntimeHttp;
 use crate::services::discord::shared_state::health_ports::RuntimeHealth;
 use crate::services::message_outbox::source_registry::SendCallerClass;
 
@@ -64,20 +62,16 @@ pub async fn handle_send_with_caller<'a>(
     .unwrap_or_default();
     let transcript_options = parse_transcript_options(&json);
 
-    send_message_with_backends_and_delivery_options_for_caller(
+    send_manual_message(
         registry,
         pg_pool,
-        &target,
-        content,
-        source,
-        bot,
-        summary,
-        delivery_id,
+        (&target, content, source, bot),
+        (summary, delivery_id),
         transcript_options,
         caller_class,
     )
     .await
-    .unwrap_or_else(std::convert::identity)
+    .reply()
 }
 
 fn parse_transcript_options(json: &serde_json::Value) -> ManualOutboundOptions {

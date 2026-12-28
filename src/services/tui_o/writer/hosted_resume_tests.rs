@@ -23,7 +23,7 @@ async fn a_released_boot_holds_the_hosted_store_and_the_next_adoption_posts_its_
     let written = std::fs::read(init_path(&harness, CHANNEL)).unwrap();
 
     let released = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
-    test_override::with_channels(|boot| {
+    cutover::with_boot_channels(|boot| {
         let candidate = boot.unwrap().candidate(CHANNEL).unwrap();
         candidate.release_for_test(CHANNEL);
     });

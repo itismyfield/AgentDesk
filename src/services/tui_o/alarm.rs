@@ -258,11 +258,11 @@ fn stalls_output(alarm: &WriterAlarm) -> bool {
 const AGY_POST: &str = "agy_delivery_unconfirmed_post";
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct UnconfirmedPost {
-    pub(crate) serial: u64,
-    pub(crate) is_card: bool,
-    pub(crate) ambiguous: bool,
-    pub(crate) reason: &'static str,
+pub struct UnconfirmedPost {
+    pub serial: u64,
+    pub is_card: bool,
+    pub ambiguous: bool,
+    pub reason: &'static str,
 }
 
 const NOT_FOUND_FREQUENT: &str = "not_found_frequent";

@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use poise::serenity_prelude::{MessageId, UserId};
+use crate::domain::ids::{MessageId, UserId};
 
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 

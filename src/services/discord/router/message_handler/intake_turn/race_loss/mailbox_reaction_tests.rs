@@ -1,34 +1,5 @@
 use super::*;
 
-struct ScopedRuntimeRoot {
-    _lock: std::sync::MutexGuard<'static, ()>,
-    _temp: tempfile::TempDir,
-    previous: Option<std::ffi::OsString>,
-}
-
-impl Drop for ScopedRuntimeRoot {
-    fn drop(&mut self) {
-        match self.previous.take() {
-            Some(value) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", value) },
-            None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
-        }
-    }
-}
-
-fn scoped_runtime_root() -> ScopedRuntimeRoot {
-    let lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let previous = std::env::var_os("AGENTDESK_ROOT_DIR");
-    let temp = tempfile::tempdir().expect("temp runtime root");
-    unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", temp.path()) };
-    ScopedRuntimeRoot {
-        _lock: lock,
-        _temp: temp,
-        previous,
-    }
-}
-
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn busy_result_warns_without_claiming_queue_reaction() {
@@ -36,7 +7,6 @@ async fn busy_result_warns_without_claiming_queue_reaction() {
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use tracing::instrument::WithSubscriber;
 
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let channel = ChannelId::new(455_400_000_000_084);
     let message = MessageId::new(455_400_000_000_085);

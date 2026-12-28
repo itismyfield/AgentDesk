@@ -5,6 +5,7 @@ use axum::{Json, http::HeaderMap};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
+use crate::domain::ids::ChannelId;
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCode};
 use crate::services::agents::delegation::StopFence;
@@ -20,7 +21,6 @@ use crate::services::turn_lifecycle::{
     stop_turn_preserving_queue_without_cancel_event,
 };
 use crate::services::turn_orchestrator::fenced_execution;
-use poise::serenity_prelude::ChannelId;
 
 pub mod cancel_effects;
 #[cfg(unix)]
@@ -63,7 +63,7 @@ async fn cancel_fenced_acp_mailbox(
     channel: std::num::NonZeroU64,
     turn_nonce: uuid::Uuid,
     allow_current_token: bool,
-    fenced: Option<poise::serenity_prelude::MessageId>,
+    fenced: Option<crate::domain::ids::MessageId>,
 ) -> LiveMailboxCancel {
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 
@@ -464,20 +464,10 @@ impl QueueService {
         pool: &PgPool,
         channel_id: &str,
     ) -> ServiceResult<Option<(String, Option<String>)>> {
-        sqlx::query_as(
-            "SELECT id,
-                    CASE
-                      WHEN discord_channel_cc = $1 OR discord_channel_id = $1 THEN 'claude'
-                      WHEN discord_channel_cdx = $1 OR discord_channel_alt = $1 THEN 'codex'
-                      ELSE NULL
-                    END AS requested_provider
-             FROM agents
-             WHERE discord_channel_id = $1
-                OR discord_channel_alt = $1
-                OR discord_channel_cc = $1
-                OR discord_channel_cdx = $1
-             LIMIT 1",
-        )
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT id, channel_provider FROM {} LIMIT 1",
+            crate::db::agents::CHANNEL_AGENTS_SQL
+        )))
         .bind(channel_id)
         .fetch_optional(pool)
         .await

@@ -1,10 +1,10 @@
+use crate::domain::ids::{ChannelId, MessageId};
 use axum::{
     Json,
     body::Bytes,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
 };
-use poise::serenity_prelude::{ChannelId, MessageId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -187,12 +187,12 @@ mod cancel_queue_preserve_pg_tests {
 
     use std::sync::Arc;
 
+    use crate::domain::ids::ChannelId;
     use axum::{
         Router,
         body::{Body, to_bytes},
         http::{Method, Request, StatusCode, header},
     };
-    use poise::serenity_prelude::ChannelId;
     use serde_json::Value;
     use tower::ServiceExt;
 
@@ -610,6 +610,48 @@ mod cancel_queue_preserve_pg_tests {
         assert_eq!(depth, Some(&body["queued_remaining"]), "{detail}");
         pool.close().await;
         pg_db.drop().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_sessionless_cancel_reaches_an_agy_queue_bound_only_by_provider_channels_pg() {
+        let temp = tempfile::tempdir().expect("runtime root");
+        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+        let pg_db = TestPostgresDb::create().await;
+        let pool = pg_db.connect_and_migrate().await;
+        let agy = ProviderKind::Antigravity;
+        let channel = ChannelId::new(9_307_202);
+        sqlx::query(
+            "INSERT INTO agents (id, name, provider, discord_channel_cc, provider_channels)
+             VALUES ('two-ai', 'two-ai', 'claude', '9307201', $1)",
+        )
+        .bind(serde_json::json!({"claude": "9307201", "antigravity": channel.to_string()}))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let shared = crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool);
+        let mut shared = shared.await;
+        Arc::get_mut(&mut shared).unwrap().provider = agy.clone();
+        shared.settings.write().await.provider = agy.clone();
+        let (mailboxes, token) = shared.queue_fixture_parts();
+        let handle = mailboxes.handle(channel);
+        let owned = QueuePersistenceContext::new(&agy, token, None);
+        handle.v2_ensure_channel(&owned, channel).await.unwrap();
+        handle
+            .v2_admit_ticket(queued_user_message(9_761, channel), "t-9761".into())
+            .await
+            .unwrap();
+        let registry = crate::services::discord::health::HealthRegistry::new();
+        registry.register(agy.as_str().into(), shared.clone()).await;
+        let mut state = pg_route_state(pool.clone(), Some(AUTH_TOKEN));
+        state.health_registry = Some(Arc::new(registry));
+        let app = domains::runtime::router(state.clone()).with_state(state);
+
+        let (status, body) = post_cancel(&app, channel.get(), true).await;
+        pool.close().await;
+        pg_db.drop().await;
+        assert_eq!(status, StatusCode::OK, "cancel response: {body}");
+        assert_eq!(body["queue_purged"], 1, "{body}");
+        assert_eq!(body["queued_remaining"], 0, "{body}");
     }
 }
 

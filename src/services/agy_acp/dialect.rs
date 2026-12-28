@@ -151,6 +151,7 @@ impl Dialect {
         if self == Self::Claude {
             initialize["clientCapabilities"]["_meta"] =
                 json!({"jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks"]}}});
+            initialize["clientCapabilities"]["session"] = json!({"notices": {}});
         }
         initialize
     }
@@ -213,10 +214,7 @@ impl Dialect {
     }
 
     pub const fn idle_limit(self) -> Duration {
-        match self {
-            Self::Agy => LONG_IDLE,
-            Self::Claude | Self::Codex => HALF_HOUR,
-        }
+        HALF_HOUR
     }
 
     pub(super) fn wake(self, update: &Value, now: DateTime<Local>) -> Option<Wake> {

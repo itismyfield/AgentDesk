@@ -4,7 +4,9 @@ pub use crate::services::channel_roles::config_projection::known_thread_parent;
 use crate::services::channel_roles::config_projection::{
     remember_channel_identity, remember_thread_parent,
 };
-use adk_runtime::services::discord_http::{REQUEST_LIMIT, channel as fetch_channel};
+use crate::services::discord::id_bridge::{channel_info, checked_read};
+use crate::services::discord::outbound::rest::channel as fetch_channel;
+use adk_runtime::services::discord_http::REQUEST_LIMIT;
 use tokio::time::Instant;
 
 type ChannelReads = std::cell::RefCell<Vec<(Arc<serenity::Http>, serenity::Channel)>>;
@@ -96,7 +98,7 @@ pub async fn timed_channel_read(
         && value.id() == channel
     {
         if let serenity::Channel::Guild(channel) = value {
-            remember_channel_identity(channel);
+            remember_channel_identity(&channel_info(channel));
         }
         let _ = INTAKE_READS.try_with(|reads| {
             if let Some(reads) = reads {
@@ -564,9 +566,10 @@ fn record_thread_parent_read(
     channel_id: serenity::ChannelId,
     checked: Result<&serenity::Channel, String>,
 ) {
-    if let Err(detail) =
-        crate::services::tui_o::cutover::record_discord_channel_read(channel_id.get(), checked)
-    {
+    if let Err(detail) = crate::services::tui_o::cutover::record_discord_channel_read(
+        channel_id.get(),
+        checked_read(channel_id, checked),
+    ) {
         tracing::debug!(
             channel_id = channel_id.get(),
             detail,
@@ -648,8 +651,9 @@ pub async fn read_thread_parent(
     use adk_runtime::services::session_host::surface_policy::VerifiedSurface;
     match adk_runtime::services::discord_http::admitted(thread.to_channel(http)).await? {
         serenity::Channel::Guild(channel) if channel.id == thread => {
-            remember_channel_identity(&channel);
-            Ok(VerifiedSurface::checked_parent(&channel).map(ChannelId::new))
+            let info = channel_info(&channel);
+            remember_channel_identity(&info);
+            Ok(VerifiedSurface::checked_parent(&info).map(ChannelId::new))
         }
         _ => Ok(None),
     }

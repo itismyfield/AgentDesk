@@ -103,7 +103,7 @@ it("opens only the selected stage and reads its commit and public events without
   expect(calls).toEqual(["GET /api/projects/p1/items/make"]);
   await expand();
   expect(container.textContent).toContain(commit);
-  expect(container.textContent).toContain("역할심사");
+  expect(container.textContent).toContain("역할리뷰");
   expect(container.textContent).toContain("exit turn=1 code=0");
   expect(container.textContent).toContain("쓴 모델확인 불가");
   expect(container.textContent).not.toContain("private");
@@ -232,7 +232,7 @@ it("omits pending and optional facts and uses only observed thread data after se
   await show("running");
   await expand();
   const facts = () => container.querySelector("li dl")!.textContent;
-  expect(facts()).toContain("역할심사");
+  expect(facts()).toContain("역할리뷰");
   expect(facts()).not.toMatch(/started|reviewer|결과|컴퓨터|쓴 모델|판정 이유|산출물|검증|실행 로그|확인 불가|private/);
   respond = (id) => ({ ...run(id), executor: agent, handle: null, outcome: "errored", evidence: {
     session: { host: "mac-book-release", model: agent.model },

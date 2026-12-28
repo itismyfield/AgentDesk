@@ -129,30 +129,16 @@ Private same-host Tailscale Serve must preserve the known `.ts.net` Host.
 Forwarded header values do not establish trust. Public exposure requires
 authentication and must not share the tokenless trusted listener.
 
-## Backend-neutral output and cancellation
+## Session control
 
 The Ops page polls node and shared session-owner data every five seconds. It
 disables control when node data is stale, the peer is offline, or forwarding
-verification is unavailable. The last displayed output remains visibly a
-previous capture when a refresh fails. Browser credentials use the common
+verification is unavailable. Browser credentials use the common
 dashboard authentication and cache invalidation path.
 
-`GET /api/sessions/{numeric_id}/output?lines=100` resolves the authoritative
-session owner and uses the existing forwarding/fencing path. Responses include `backend`,
-`output_format`, `available`, `alive`, `unavailable_reason`, `captured_at_ms` and
-`truncated`, alongside the existing session metadata and `recent_output`.
-
-- Native process output is JSONL read from the file handle bound when the
-  provider wrapper was created. The API accepts no file path and never reopens
-  a replacement path. Captures are limited to 256 KiB and 2,000 lines.
-- Unix tmux output uses the existing pane capture adapter and reports terminal
-  text. Native process sessions are checked first on every OS.
-- An unattached process after restart reports `session_output_not_attached`.
-  Provider-native conversation resume and reattaching a live child process are
-  separate capabilities. An empty tmux response is not fabricated on Windows.
-- Stop uses the existing owner-fenced `POST /api/sessions/{session_key}/force-kill`
-  with `retry:false` after an inline confirmation. An output read cannot cancel
-  or transfer ownership.
+Stop uses the owner-fenced `POST /api/sessions/{session_key}/force-kill` with
+`retry:false` after an inline confirmation. AgentDesk does not read terminal
+screens, so no API returns session output.
 
 The node panel labels `active_dispatch_count` as dispatch deliveries in progress.
 It does not present that counter as the number of executing provider turns.
