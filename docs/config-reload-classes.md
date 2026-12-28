@@ -5,7 +5,7 @@
 
 When an edit to `agentdesk.yaml` takes effect. Config hot reload stores every
 valid edit in the live snapshot, but only `live` fields act on it. A change to a
-`restart` or `seeded-at-boot` field logs one WARN line naming the field.
+`restart` or `seeded-at-boot` field logs one DEBUG line naming the field.
 
 Daemon snapshot readers retain the last validated boot/reload value when hot reload
 is disabled or its watcher cannot start. The bot or standalone server owns the watcher;
@@ -36,7 +36,7 @@ seconds with content comparison, independently of native filesystem notification
 | `discord.bots.*.auth` | restart | `src/services/discord/settings/read.rs` load_bot_settings (SharedData.settings at run_bot) |
 | `discord.guild_id` | restart | `src/server/routes/agents.rs` agent_dispatched_sessions and `src/cli/direct.rs` resolve_guild_id (effective_guild_id with onboarding override) |
 | `discord.decisions` | live | `src/cli/discord_channel_create.rs` create_forum (config loaded per CLI run) |
-| `discord.dm_default_agent` | live | `src/config/discord.rs` ignore_retired_dm_agent (retired; warns once and ignores the value) |
+| `discord.dm_default_agent` | live | `src/config/discord.rs` ignore_retired_dm_agent (retired, value ignored) |
 | `discord.message_read_channel_ids` | live | `src/server/routes/discord.rs` channel_messages (validated snapshot per request) |
 | `discord.owner_id` | restart | `src/services/discord/settings/read.rs` load_bot_settings (owner_user_id into SharedData.settings) |
 | `discord.secretary_channels` | live | `src/config/agent_memory.rs` secretary_scope (live snapshot; exact posted channel only) |
