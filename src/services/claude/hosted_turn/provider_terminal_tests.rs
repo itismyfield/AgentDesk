@@ -63,6 +63,15 @@ fn record_end(lines: &[&str]) -> u64 {
 fn a_hosted_claude_turn_ends_only_on_its_own_transcript_terminal() {
     let dir = tempfile::tempdir().unwrap();
     let token = hosted_token();
+    let missing = Arc::new(CancelToken::new());
+    let path = dir.path().join("unowned.jsonl");
+    std::fs::write(&path, format!("{PROMPT}\n{ASSISTANT}\n{RESULT}\n")).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let rejected = read_to_provider_terminal(path.to_str().unwrap(), 0, &tx, &missing, |_| {
+        panic!("an unowned reader must not consult provider output")
+    });
+    assert_eq!(rejected, Err(NO_SETTLEMENT_STATE.into()));
+    assert!(rx.try_iter().next().is_none());
     let path = dir.path().join("interrupted.jsonl");
     let next = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"next turn"}]}}"#;
     let turn = [PROMPT, ASSISTANT, INTERRUPT];
@@ -416,4 +425,141 @@ fn native_reader_never_replays_previous_terminal_or_text_on_fresh_or_reused_sour
         assert!(!frames.iter().any(|frame| matches!(frame,
             StreamMessage::Text { content } if content.contains("previous-content"))));
     }
+}
+
+#[test]
+fn read_output_file_until_result_buffers_split_jsonl_line() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("split.jsonl");
+    let token = hosted_token();
+    let assistant =
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hello world"}]}}"#;
+    let split = assistant.find("lo world").unwrap();
+    let prefix = format!("\n{PROMPT}\n{}", &assistant[..split]);
+    let suffix = format!("{}\n{RESULT}\n", &assistant[split..]);
+    std::fs::write(&path, &prefix).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader_path = path.clone();
+    let reader = std::thread::spawn(move || {
+        read_to_provider_terminal(reader_path.to_str().unwrap(), 1, &tx, &token, |_| None)
+    });
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_millis(50)),
+        Ok(StreamMessage::OutputOffset { offset: 1 })
+    ));
+    assert!(rx.try_recv().is_err());
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(suffix.as_bytes())
+        .unwrap();
+    let terminal = reader
+        .join()
+        .unwrap()
+        .unwrap()
+        .expect("the completed line ends this turn");
+    assert_eq!(terminal.end, (prefix.len() + suffix.len()) as u64);
+    assert_eq!(terminal.kind, NativeTerminalKind::Completed);
+    assert_eq!(terminal.result, "answer");
+    let frames: Vec<_> = rx.try_iter().collect();
+    let texts: Vec<_> = frames
+        .iter()
+        .filter_map(|frame| match frame {
+            StreamMessage::Text { content } => Some(content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["hello world"]);
+}
+
+#[test]
+fn incident_shape_transcript_harvests_text_and_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("incident.jsonl");
+    let turn = [
+        r#"{"type":"user","timestamp":"2026-06-10T01:34:29.797Z","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}"#,
+        r#"{"type":"attachment","attachment":{"kind":"queued-prompt"}}"#,
+        r#"{"type":"assistant","timestamp":"2026-06-10T01:34:35.000Z","message":{"content":[{"type":"thinking","thinking":"considering"}]}}"#,
+        r#"{"type":"assistant","timestamp":"2026-06-10T01:34:39.943Z","message":{"model":"claude-x","content":[{"type":"text","text":"Hello! How can I help you today?"}],"usage":{"input_tokens":10,"output_tokens":9}}}"#,
+        r#"{"type":"attachment","attachment":{"kind":"hook_success"}}"#,
+        r#"{"type":"system","subtype":"stop_hook_summary","timestamp":"2026-06-10T01:34:40.095Z","session_id":"297e6f2f-test"}"#,
+    ];
+    let trailing = [
+        r#"{"type":"system","subtype":"turn_duration","durationMs":10298}"#,
+        r#"{"type":"last-prompt","prompt":"hi"}"#,
+        r#"{"type":"ai-title","title":"greeting"}"#,
+        r#"{"type":"mode","mode":"default"}"#,
+        r#"{"type":"permission-mode","mode":"default"}"#,
+    ];
+    let (frames, terminal) = read(&path, &[&turn[..], &trailing].concat(), &hosted_token());
+    let terminal = terminal.expect("stop_hook_summary completes the exact submitted turn");
+    assert_eq!(terminal.kind, NativeTerminalKind::Completed);
+    assert_eq!(terminal.end, record_end(&turn));
+    assert_eq!(terminal.session_id.as_deref(), Some("297e6f2f-test"));
+    let bodies: Vec<_> = frames
+        .iter()
+        .filter_map(|frame| match frame {
+            StreamMessage::Text { content } => Some(content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bodies.last(), Some(&"Hello! How can I help you today?"));
+    assert!(frames.iter().all(|frame| !matches!(
+        frame,
+        StreamMessage::Done { .. } | StreamMessage::ClaudeTuiTerminalDone { .. }
+    )));
+}
+
+#[test]
+fn tool_use_only_turn_forwards_messages_without_text_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tool-only.jsonl");
+    let turn = [
+        PROMPT,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-1","name":"Read","input":{}}]}}"#,
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1","content":"ok"}]}}"#,
+        r#"{"type":"result","subtype":"success","result":"","session_id":"sess-tool"}"#,
+    ];
+    let (frames, terminal) = read(&path, &turn, &hosted_token());
+    let terminal = terminal.expect("the own tool-only turn completes");
+    assert_eq!(terminal.kind, NativeTerminalKind::Completed);
+    assert_eq!(terminal.end, record_end(&turn));
+    assert_eq!(terminal.session_id.as_deref(), Some("sess-tool"));
+    assert!(frames.iter().any(|frame| matches!(frame, StreamMessage::ToolUse { tool_use_id, .. } if tool_use_id.as_deref() == Some("tu-1"))));
+    assert!(frames.iter().any(|frame| matches!(frame, StreamMessage::ToolResult { tool_use_id, .. } if tool_use_id.as_deref() == Some("tu-1"))));
+    assert!(
+        frames
+            .iter()
+            .all(|frame| !matches!(frame, StreamMessage::Text { .. }))
+    );
+}
+
+#[test]
+fn done_only_window_never_settles_without_a_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("done-only.jsonl");
+    let marker = r#"{"type":"system","subtype":"stop_hook_summary","session_id":"sess-done"}"#;
+    let (frames, terminal) = read(&path, &[marker], &hosted_token());
+    assert!(
+        terminal.is_none(),
+        "an unowned marker cannot complete a turn"
+    );
+    assert!(frames.iter().all(|frame| !matches!(
+        frame,
+        StreamMessage::Text { .. }
+            | StreamMessage::Done { .. }
+            | StreamMessage::ClaudeTuiTerminalDone { .. }
+    )));
+    let turn = [PROMPT, marker];
+    let (frames, terminal) = read(&path, &turn, &hosted_token());
+    let terminal = terminal.expect("an own prompt may end without assistant text");
+    assert_eq!(terminal.kind, NativeTerminalKind::Completed);
+    assert_eq!(terminal.end, record_end(&turn));
+    assert_eq!(terminal.session_id.as_deref(), Some("sess-done"));
+    assert!(frames.iter().all(|frame| !matches!(
+        frame,
+        StreamMessage::Text { .. } | StreamMessage::Done { .. }
+    )));
 }
