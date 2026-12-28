@@ -200,6 +200,9 @@ impl Case {
     }
 
     pub(super) fn stale(&self, board: &Board, run: &Run) -> bool {
+        if run.evidence["hold_review"].is_object() {
+            return false;
+        }
         if run.stage_id == BUDGET_STAGE {
             return self.budget(board).is_none();
         }
@@ -393,10 +396,13 @@ impl Case {
     }
 
     fn unanswered(&self, stage: &Stage, key: &str, slot: &Slot) -> Option<&Run> {
-        let asks = |run: &Run| run.kind == Kind::Ask || run.ended(Outcome::NeedsDecision);
+        let asks = |run: &Run| {
+            run.kind == Kind::Ask && run.evidence["hold_review"].is_null()
+                || run.ended(Outcome::NeedsDecision)
+        };
         let mut runs = self.runs.iter().rev().filter(|run| run.at(&stage.id, key));
         let asked = runs.find(|run| run.fits(&slot.digest) && asks(run));
-        asked.filter(|run| !run.ended(Outcome::Granted))
+        asked.filter(|run| !run.answered())
     }
 
     fn asks_again(&self, board: &Board, run: &Run) -> bool {
@@ -406,6 +412,22 @@ impl Case {
             let asked = self.unanswered(stage, key, slot);
             self.vacant(board, stage, key, slot) && asked.is_some_and(|by| by.id == run.id)
         })
+    }
+
+    fn retry_at(&self, last: &Run, streak: usize) -> Option<DateTime<Utc>> {
+        let delay = RETRY_MINUTES
+            .get(streak.checked_sub(1)?)
+            .unwrap_or(&REPOST_MINUTES);
+        let at = last.settled_at? + Duration::minutes(*delay);
+        (at > self.now).then_some(at)
+    }
+
+    pub fn review_due(&self, last: &Run) -> bool {
+        let same =
+            |r: &&Run| r.evidence["hold_review"]["since"] == last.evidence["hold_review"]["since"];
+        let attempts = self.runs.iter().rev().filter(same);
+        let streak = attempts.take_while(|r| r.ended(Outcome::Errored)).count();
+        self.retry_at(last, streak).is_none()
     }
 
     fn pace(
@@ -432,14 +454,9 @@ impl Case {
             Some(_) => (Kind::Triage, triages),
             None => (kind, errors.len()),
         };
-        let last = errors.first().filter(|_| streak > 0);
-        if let Some(at) = last.and_then(|run| run.settled_at) {
-            let minutes = RETRY_MINUTES.get(streak - 1).unwrap_or(&REPOST_MINUTES);
-            let until = at + Duration::minutes(*minutes);
-            if self.now < until {
-                plan.wait(place, "retry_after", Some(until));
-                return None;
-            }
+        if let Some(until) = errors.first().and_then(|run| self.retry_at(run, streak)) {
+            plan.wait(place, "retry_after", Some(until));
+            return None;
         }
         Some(Step {
             kind,

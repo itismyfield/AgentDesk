@@ -120,6 +120,8 @@ pub struct ItemInput {
     pub roi: Option<i16>,
     pub level: Option<String>,
     pub depends_on: Vec<String>,
+    #[serde(default)]
+    pub required_results: Map<String, Value>,
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -183,6 +185,8 @@ pub struct Move {
     pub with: Vec<String>,
     #[serde(default)]
     pub depends_on: Vec<String>,
+    #[serde(default)]
+    pub required_results: Map<String, Value>,
     pub expected_revision: Option<i64>,
     #[serde(default)]
     pub reason: String,
@@ -206,6 +210,7 @@ pub enum AutomaticWait {
     Retry,
     Quota,
     Scheduled,
+    UserTime,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -215,10 +220,18 @@ pub enum Condition {
         at: DateTime<Utc>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         automatic: Option<AutomaticWait>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        earlier: Option<Box<Condition>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pending: Option<bool>,
     },
     OwnerDevice {},
     ItemReleased {
         uid: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required_result: Option<String>,
     },
     Deployment {
         run_id: Uuid,

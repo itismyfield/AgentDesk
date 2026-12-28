@@ -17,7 +17,7 @@ use crate::db::projects::{self, Control, Project, evals};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
 use crate::domain::pipeline::{
-    Candidate, Executor, Outcome, Priority, Run, Stage, State, StopMode,
+    Candidate, Executor, ItemStatus, Outcome, Priority, Run, Stage, State, StopMode,
 };
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
@@ -217,20 +217,31 @@ impl Engine {
         let (offline, online) = self.nodes(config).await?;
         decision::close_ended(&self.pool).await?;
         let mut room = self.room(config, &opened, online).await?;
-        let busy =
-            |run: &&Run| run.state != State::Reserved && room.active(run) && run.agent().is_some();
-        let busy = room.open.iter().filter(busy).count();
-        room.slots = (config.projects.max_agent_runs as usize).saturating_sub(busy + room.reviews);
-        for open in &opened {
-            for run in open.case.runs.iter().filter(|run| run.open()) {
-                let tended = self.tend(config, open, run, &offline, &mut room);
-                let tended = tokio::time::timeout(TEND_LIMIT, tended).await;
-                if let Err(error) = tended.map_err(Error::from).flatten() {
-                    tracing::warn!(run = %run.id, %error, "project run not advanced");
+        let mut next = None;
+        for reviews in [false, true] {
+            if reviews {
+                next = self.plan(config, &opened, &mut room).await;
+            }
+            let busy = |r: &&Run| {
+                (reviews || r.state != State::Reserved) && room.active(r) && r.agent().is_some()
+            };
+            let used = room.open.iter().filter(busy).count() + room.reviews;
+            room.slots = (config.projects.max_agent_runs as usize).saturating_sub(used);
+            for open in &opened {
+                for run in open.case.runs.iter().filter(|run| run.open()) {
+                    let deferred =
+                        run.evidence["hold_review"].is_object() && !decision::owner_review(run);
+                    if deferred != reviews {
+                        continue;
+                    }
+                    let tended = self.tend(config, open, run, &offline, &mut room);
+                    let tended = tokio::time::timeout(TEND_LIMIT, tended).await;
+                    if let Err(error) = tended.map_err(Error::from).flatten() {
+                        tracing::warn!(run = %run.id, %error, "project run not advanced");
+                    }
                 }
             }
         }
-        let next = self.plan(config, &opened, &mut room).await;
         evals::conclude(&self.pool, &opened).await?;
         let projects = crate::db::projects::list(&self.pool).await?;
         for project in &projects {
@@ -393,7 +404,12 @@ impl Engine {
                 .await;
         }
         for queue in queues.values_mut() {
-            queue.sort_by_key(|open| open.item.pipeline_revision_id.is_none());
+            queue.sort_by_key(|open| {
+                (
+                    open.item.status == ItemStatus::Waiting || open.item.hold_condition.is_some(),
+                    open.item.pipeline_revision_id.is_none(),
+                )
+            });
             queue.reverse();
         }
         loop {

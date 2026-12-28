@@ -155,6 +155,9 @@ pub async fn transfer(
         needs.retain(|need| moved.contains(&**need));
         needs.extend(wanted.depends_on.iter().cloned());
         items::depend(&mut tx, &lead, true, &needs).await?;
+        let change =
+            json!({"changes":{"depends_on":needs,"required_results":wanted.required_results}});
+        record(&mut tx, lead.at(), "item_changed", actor, change).await?;
     }
     items::refresh(&mut tx, &uids, actor).await?;
     let moved: Vec<_> = moved.into_iter().map(str::to_owned).collect();
