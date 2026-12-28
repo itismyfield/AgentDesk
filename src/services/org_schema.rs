@@ -306,14 +306,27 @@ pub fn overlay_from_tmux_session(
             parse_provider_and_channel_from_tmux_name(session_name)
                 .and_then(|(_, channel)| channel.parse().ok())
         });
+    use crate::config::test_instance::environment;
     use crate::services::provider_auth_profile::{overlay_for_home, resolve};
     use crate::services::session_host::terminal_choice::registration;
     if let Some(at) = channel_id.and_then(registration).and_then(|m| m.original) {
-        return match at.home {
-            Some(home) => Ok(overlay_for_home(provider, "default", &home)),
-            None => resolve(provider, None, None, &Default::default())
-                .map_err(|error| error.to_string()),
+        let Some(home) = at.home else {
+            return resolve(provider, None, None, &Default::default())
+                .map_err(|error| error.to_string());
         };
+        let name = provider.as_str();
+        if matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
+            && environment::provider_home(name)?.as_ref() == Some(&home)
+        {
+            let profile = format!("test-{name}");
+            if let Some(overlay) = environment::resolve_profile(name, Some(&profile))? {
+                return Ok(overlay);
+            }
+            if provider == ProviderKind::Codex {
+                return Ok(overlay_for_home(provider, &profile, &home));
+            }
+        }
+        return Ok(overlay_for_home(provider, "default", &home));
     }
     spawn_auth_overlay_for_context(
         provider,
