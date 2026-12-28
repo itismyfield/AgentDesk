@@ -13,10 +13,6 @@ pub(in crate::server) struct PendingMessageOutboxRow {
     pub(in crate::server) reason_code: Option<String>,
     pub(in crate::server) session_key: Option<String>,
     pub(in crate::server) retry_count: i64,
-    pub(in crate::server) attachment: Result<
-        Option<std::sync::Arc<crate::services::message_outbox::StoredOutboxAttachment>>,
-        &'static str,
-    >,
     pub(in crate::server) claim_owner: String,
     pub(in crate::server) claimed_at: chrono::DateTime<chrono::Utc>,
 }
