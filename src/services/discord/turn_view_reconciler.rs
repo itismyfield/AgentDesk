@@ -538,14 +538,17 @@ impl TurnViewReconciler {
                     target_lock.lock(),
                 )
                 .await;
-                if injection.is_some_and(|(generation, _)| {
+                if let Some((generation, _)) = injection {
                     let current = self.current_view(shared, target, source);
-                    self.injection_finished(target, generation, current.as_ref())
-                }) {
-                    drop(target_guard);
-                    drop(target_lock);
-                    self.prune_target_lock_if_idle(target);
-                    return TurnViewDelivery::Delivered;
+                    if self.injection_finished(target, generation, current.as_ref()) {
+                        if let Some(current) = current.as_ref() {
+                            self.finalize_target_locked(target, current, source, &target_lock);
+                        }
+                        drop(target_guard);
+                        drop(target_lock);
+                        self.prune_target_lock_if_idle(target);
+                        return TurnViewDelivery::Delivered;
+                    }
                 }
                 let delivery =
                     match self.resolve_identity(shared, target.kind, identity.clone(), source) {
@@ -650,6 +653,9 @@ impl TurnViewReconciler {
         if confirmed_injection
             && self.injection_finished(target, owner.generation, current.as_ref())
         {
+            if let Some(current) = current.as_ref() {
+                self.finalize_target_locked(target, current, source, &target_lock);
+            }
             drop(target_guard);
             drop(target_lock);
             self.prune_target_lock_if_idle(target);

@@ -348,7 +348,7 @@ impl TurnViewReconciler {
             ))
             .await;
         }
-        if self.injection_finished(target, owner.generation, current.as_ref()) {
+        if !tracked && self.injection_finished(target, owner.generation, None) {
             return TurnViewDelivery::Delivered;
         }
         for emoji in queue_reactions::QUEUE_PENDING_REACTION_EMOJIS
