@@ -75,7 +75,7 @@ async fn standby_probes_trusted_peer_without_registry_reads_pg() {
         );
         axum::serve(listener, app).await.unwrap();
     });
-    let targets = ["worker_nodes", "dispatch_outbox"];
+    let targets = ["worker_nodes"];
     let before = relation_scans(&pool, targets).await;
     let idle = super::ForwardCallerContext {
         pg_pool: Some(pool.clone()),

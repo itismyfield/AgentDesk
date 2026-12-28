@@ -20,7 +20,7 @@ const nodeSchema = z.object({
   role: z.string().nullish(), process_id: z.number().int().nullish(),
   labels: z.array(z.string()).nullish(), api_base_url: z.string().nullish(),
   last_heartbeat_at: z.string().nullish(), started_at: z.string().nullish(),
-  active_session_count: z.number().nullish(), active_dispatch_count: z.number().nullish(),
+  active_session_count: z.number().nullish(),
   capabilities: z.object({
     running_build: z.object({ boot_id: z.string().nullish() }).passthrough().nullish().catch(null),
     machine_resources: machineResourcesSchema.nullish().catch(null),

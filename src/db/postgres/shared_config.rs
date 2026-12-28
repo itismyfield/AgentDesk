@@ -405,32 +405,6 @@ pub(crate) async fn delete_waiting_rotations(
         .map(drop)
 }
 
-pub async fn delete_fresh_deadlock_checks(pool: &PgPool, minutes: i32) -> sqlx::Result<()> {
-    let query = sqlx::query(
-        "DELETE FROM kv_meta WHERE starts_with(key, 'deadlock_check:') AND substr(key, length('deadlock_check:') + 1) IN (
-            SELECT session_key FROM sessions WHERE status IN ('turn_active','working')
-            AND last_heartbeat >= NOW() - ($1::int * INTERVAL '1 minute'))",
-    );
-    query.bind(minutes).execute(pool).await.map(drop)
-}
-
-pub async fn delete_inactive_deadlock_checks(pool: &PgPool) -> sqlx::Result<()> {
-    let query = sqlx::query(
-        "DELETE FROM kv_meta WHERE key LIKE 'deadlock_check:%' AND REPLACE(key, 'deadlock_check:', '') NOT IN (
-            SELECT session_key FROM sessions WHERE status IN ('turn_active','working'))",
-    );
-    query.execute(pool).await.map(drop)
-}
-
-pub async fn delete_deadlock_history_before(pool: &PgPool, cutoff_ms: i64) -> sqlx::Result<()> {
-    let query = sqlx::query(
-        "DELETE FROM kv_meta WHERE key LIKE 'deadlock_history:%'
-           AND regexp_replace(key, '^.*:', '') ~ '^[0-9]+$'
-           AND regexp_replace(key, '^.*:', '')::bigint < $1",
-    );
-    query.bind(cutoff_ms).execute(pool).await.map(drop)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
