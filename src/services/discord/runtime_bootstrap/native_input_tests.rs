@@ -1,9 +1,9 @@
 use super::{NativeBoot, await_native_boot};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::health::boot_hold;
 use crate::services::discord::runtime_bootstrap::ReconcileBarrier;
 use crate::services::discord::startup_doctor::StartupDoctorEffects;
-use crate::services::provider::ProviderKind;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;

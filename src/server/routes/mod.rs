@@ -89,7 +89,7 @@ pub type AppState = crate::app_state::AppState<HealthRegistry>;
 impl agents::LiveTurns for HealthRegistry {
     async fn live_turns(
         &self,
-        provider: &crate::services::provider::ProviderKind,
+        provider: &crate::domain::provider::ProviderKind,
         channel: u64,
         after: Option<u64>,
     ) -> (Vec<LiveTranscriptView>, Option<String>) {

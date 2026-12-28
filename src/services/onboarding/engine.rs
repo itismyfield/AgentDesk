@@ -191,7 +191,7 @@ mod tests {
             let row = program(name).unwrap();
             assert!(!row.required && !row.note.is_empty());
         }
-        for provider in crate::services::provider::provider_registry() {
+        for provider in crate::services::provider::registry::provider_registry() {
             assert!(super::super::dependencies::catalog_entry(provider.id).is_some());
         }
         for host in registry::hosted_kinds() {

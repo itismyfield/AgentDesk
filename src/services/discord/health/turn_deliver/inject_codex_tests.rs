@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
     Intervention, InterventionMode, QueuePersistenceContext, SourceMessageQueuedGeneration,
 };

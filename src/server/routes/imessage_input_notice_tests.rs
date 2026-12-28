@@ -2,10 +2,10 @@ use super::agents_turn_deliver::{
     ADMISSION_ENABLED_FOR_TEST, DELIVERY_PROBE_FOR_TEST, DeliveryProbe,
 };
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::health::{
     HealthRegistry, HostedReadyChannel, claim_kinded, register_inject_runtime,
 };
-use crate::services::provider::ProviderKind;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 use axum::{
     Router,

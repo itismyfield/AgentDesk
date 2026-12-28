@@ -4,8 +4,9 @@ use axum::{Json, http::StatusCode};
 use serde::{Deserialize, Serialize};
 
 use super::dependencies::{ProgramState, program};
+use crate::domain::provider::ProviderKind;
 use crate::services::platform::BinaryResolution;
-use crate::services::provider::{ProviderKind, supported_provider_ids};
+use crate::services::provider::registry::supported_provider_ids;
 use crate::services::provider_exec;
 use crate::services::session_host::registry::EngineInstall;
 

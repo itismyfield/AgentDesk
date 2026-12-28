@@ -123,7 +123,7 @@ async fn late_claude_first_output_after_failed_first_session() {
     )) {
         return;
     }
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
     use crate::services::tmux_common as tc;
     use crate::services::tui_o::store::clear_end::{self, Appended, ClearEnd};
     use crate::services::tui_prompt_dedupe::binding_context::{

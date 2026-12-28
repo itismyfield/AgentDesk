@@ -3,8 +3,8 @@ use std::sync::atomic::Ordering;
 
 use crate::domain::ids::ChannelId;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
-use crate::services::provider::ProviderKind;
 
 use super::HealthRegistry;
 pub mod self_watchdog;
@@ -105,7 +105,7 @@ mod hard_stop_completion_event_tests {
 
     use super::super::HealthRegistry;
     use crate::services::discord::SharedData;
-    use crate::services::provider::{CancelToken, ProviderKind};
+    use crate::{domain::provider::ProviderKind, services::provider::CancelToken};
 
     #[derive(Clone)]
     struct CapturingWriter {
@@ -271,7 +271,7 @@ mod hard_stop_completion_event_tests {
 mod owning_runtime_http_tests {
     use super::super::HealthRegistry;
     use crate::domain::ids::ChannelId;
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
 }
 
 #[cfg(test)]

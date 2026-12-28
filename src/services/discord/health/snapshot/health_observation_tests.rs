@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use crate::domain::ids::ChannelId;
 use serde_json::Value;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::health::test_support::observation::{
     Driver, mailbox, parked_runtime, parked_turn, read_failures, reasons, runtime as main_runtime,
 };
@@ -12,7 +13,6 @@ use crate::services::discord::health::{
 };
 use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
 use crate::services::discord::{self, SharedData};
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, Frame, FrameHash, SettlementEvent, Ticket,

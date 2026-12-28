@@ -5,7 +5,8 @@ use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind, resolve_session_row_pg,
 };
-use crate::services::{provider::ProviderKind, turn_host};
+use crate::domain::provider::ProviderKind;
+use crate::services::turn_host;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HoldReason {
@@ -82,7 +83,7 @@ fn provider_of_key(session_key: &str) -> Option<ProviderKind> {
     {
         return Some(provider);
     }
-    let parsed = crate::services::provider::parse_provider_and_channel_from_tmux_name;
+    let parsed = crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
     parsed(&identity.tmux_name).map(|(provider, _)| provider)
 }
 

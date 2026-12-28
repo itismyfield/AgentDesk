@@ -60,7 +60,7 @@ mod tests {
 
     fn request() -> ProviderTurnRequest {
         ProviderTurnRequest {
-            provider: crate::services::provider::ProviderKind::Antigravity,
+            provider: crate::domain::provider::ProviderKind::Antigravity,
             prompt: "hello".into(),
             system_prompt: Some("sys".into()),
             tool_policy: ToolPolicy::default(),
@@ -73,7 +73,7 @@ mod tests {
             working_directory: PathBuf::from("/tmp"),
             timeout: Duration::from_secs(120),
             auth_overlay: crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
-                crate::services::provider::ProviderKind::Antigravity,
+                crate::domain::provider::ProviderKind::Antigravity,
             ),
         }
     }

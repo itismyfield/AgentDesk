@@ -694,7 +694,7 @@ fn project_first_input_survives_blocked_retry_cap_and_restart_pg() {
                 if n == 4 {
                     let drained = registry
                         .restart_drain_all(
-                            &crate::services::provider::ProviderKind::Claude,
+                            &crate::domain::provider::ProviderKind::Claude,
                             &desk.rig.shared.token_hash,
                         )
                         .await;

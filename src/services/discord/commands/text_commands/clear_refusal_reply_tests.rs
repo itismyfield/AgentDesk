@@ -8,6 +8,7 @@ use poise::serenity_prelude as serenity;
 use serde_json::Value;
 
 use crate::db::session_transcripts::{ChannelClearFence, capture_channel_clear_fence_for_test};
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::discord::admin_host_guard::tests::{LiveCore, Recorder, live_core};
 use crate::services::discord::commands::SESSION_CLEARED_RESPONSE;
@@ -16,7 +17,6 @@ use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, Error, SharedData};
-use crate::services::provider::ProviderKind;
 use crate::services::provider_hosting::ForcedHosting;
 use crate::services::turn_orchestrator::{Intervention, QueuePersistenceContext};
 

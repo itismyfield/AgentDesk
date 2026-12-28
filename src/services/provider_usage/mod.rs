@@ -8,7 +8,7 @@ mod tests {
     use super::{auth_profiles::profile_deferred, policy::*, pressure::*, snapshots::*};
     use crate::config::test_env_lock::acquire_shared_test_env_lock;
     use crate::config_live_reload::{TestLiveGuard, test_live_guard};
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
     use crate::services::settings::SettingSource;
     use serde_json::{Value, json};
 

@@ -4,7 +4,7 @@ use super::snapshots::with_pressure;
 use crate::services::settings;
 
 pub(crate) fn profile_deferred(
-    provider: &crate::services::provider::ProviderKind,
+    provider: &crate::domain::provider::ProviderKind,
     profile: &str,
 ) -> bool {
     let danger = if live_setting(&settings::DISPATCH_GATE_ENABLED, None).value {

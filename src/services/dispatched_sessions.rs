@@ -5,13 +5,14 @@ use crate::db::session_agent_resolution::{
     parse_thread_channel_name, resolve_session_agent_pg,
 };
 use crate::db::session_status::normalize_incoming_session_status;
+use crate::domain::provider::ProviderKind;
 use crate::error::{AppError, AppResult};
 use crate::services::session_forwarding::{self, ForwardCallerContext, ForwardResolution};
+use crate::services::session_host;
 use crate::services::session_selector_validity::{
     claude_selector_file_activity_sample, provider_is_claude, raw_provider_resume_selector,
     selected_provider_session,
 };
-use crate::services::{provider::ProviderKind, session_host};
 use axum::{
     Json,
     extract::{Path, Query, State},
