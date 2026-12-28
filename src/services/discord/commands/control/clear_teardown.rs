@@ -349,6 +349,7 @@ pub(super) async fn end_hosted(
     };
     if parent.is_none() && (record.direct || record.state == HostedState::Retired) {
         use crate::services::discord::agy_delivery;
+        use crate::services::hosted_launch::retire::Scope;
         use crate::services::turn_host::expected_owner;
         if record.direct
             && expected_owner(provider, channel, Some(key)).as_ref() != Some(&record.owner)
@@ -357,7 +358,9 @@ pub(super) async fn end_hosted(
         }
         if record.state != HostedState::Retired {
             agy_delivery::autonomous::stop(channel).await;
-            if let Err(error) = agy_delivery::retire_recorded(pool, &row, record).await {
+            if let Err(error) =
+                agy_delivery::retire_recorded(pool, &row, record, Scope::Ended).await
+            {
                 report.fail("agy_relay_end", &error);
                 return unconfirmed(report);
             }

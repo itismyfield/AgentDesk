@@ -91,6 +91,15 @@ pub enum RecordedSeat {
     Direct,
 }
 
+impl RecordedSeat {
+    pub fn core(&self) -> Option<&ChannelEndpoint> {
+        match self {
+            Self::Core(endpoint) => Some(endpoint),
+            Self::Direct => None,
+        }
+    }
+}
+
 pub fn recorded_seat(channel: u64, logical: u64) -> Option<RecordedSeat> {
     let policy = policy_for(channel, || {
         if channel == logical {

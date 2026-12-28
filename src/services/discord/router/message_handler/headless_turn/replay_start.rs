@@ -153,6 +153,7 @@ impl Request<'_> {
             && match &refusal {
                 None | Some(HostedRefusal::ProviderUnsupported { .. }) => true,
                 Some(HostedRefusal::HostedRowUnreadable { .. }) => false,
+                Some(HostedRefusal::HostedUnconfigured { state: Some(_) }) => false,
                 _ => !self.reservation.http_input,
             }
             && super::super::agy_recorded::expects_recorded_writer(

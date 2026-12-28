@@ -457,6 +457,21 @@ mod tests {
     }
 }
 
+pub const CHANNEL_AGENTS_SQL: &str = "(SELECT agents.*, mapped.provider AS mapped_provider,
+            COALESCE(mapped.provider,
+                     CASE WHEN $1 IN (discord_channel_cc, discord_channel_id) THEN 'claude'
+                          WHEN $1 IN (discord_channel_cdx, discord_channel_alt) THEN 'codex'
+                     END) AS channel_provider
+       FROM agents
+      CROSS JOIN LATERAL (
+            SELECT count(*) > 0 AS bound, CASE WHEN count(*) = 1 THEN min(key) END AS provider
+              FROM jsonb_each_text(CASE jsonb_typeof(provider_channels) WHEN 'object' THEN provider_channels END)
+             WHERE btrim(value) = $1
+            ) mapped
+      WHERE mapped.bound
+         OR $1 IN (discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx)
+     ) channel_agents";
+
 pub async fn load_agent_channel_bindings_pg(
     pool: &PgPool,
     agent_id: &str,
