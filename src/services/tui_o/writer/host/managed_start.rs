@@ -183,6 +183,7 @@ pub fn start_managed<I: HostIo>(
         let settled = Arc::clone(&claim.settled);
         let (stop, stopping) = locked(&readiness.hosted)[&channel].stop.clone();
         let retired_stop = stop.clone();
+        let intake = Arc::clone(&io);
         let io = Arc::clone(&io);
         let wake = claim.prioritize_boot(provider, stopping.clone());
         let host = tokio::spawn(BOOT_PRIORITY.scope(wake, async move {
@@ -213,6 +214,10 @@ pub fn start_managed<I: HostIo>(
         tasks.push(ManagedWriterHandle {
             channel,
             generation,
+            intake_busy: Box::new(move || {
+                let io = Arc::clone(&intake);
+                Box::pin(async move { io.intake_busy(channel).await })
+            }),
             settled,
             stop: StopOnDrop {
                 signal: stop,
