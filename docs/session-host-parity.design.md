@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/dispatched_sessions/output.rs -->
 <!-- doc-path-refs: removed src/services/stream_json_cli/runner.rs -->
 <!-- doc-path-refs: removed src/services/provider_cli/session_guard.rs -->
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/router/herdr_consent/admission_tests.rs src/services/discord/router/herdr_consent/worker_handoff.rs src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs src/services/scheduled_messages.rs -->
@@ -847,7 +848,7 @@ hc·rex 칸은 모두 통과다. Herdr 칸은 통과라고 적은 것 말고는 
 | O3 작업 폴더 | `src/services/discord/session_runtime/restore_cwd.rs:352`, `src/services/discord/commands/tui_passthrough/herdr_settings.rs:199`, 정리 보호 `src/services/maintenance/jobs/worktree_orphan_sweep/live_owners.rs:23` | `src/services/session_host/registry.rs:740` | 같은 함수의 trait 구현(통과). 서버 전체 목록만 우회 `src/services/maintenance/jobs/worktree_orphan_sweep/live_owners.rs:56` | 〃 / `RecordedExecution` |
 | O4 재시작 뒤 다시 붙기 | `src/services/discord/recovery_engine/herdr_reader.rs:729` | `src/services/session_host/registry.rs:929` | `src/services/session_host/recover.rs:103` | 〃 / 비교 함수 `src/services/session_host/recover.rs:194` |
 | O5 끝났나 | 다음 글 `src/services/discord/router/message_handler/intake_turn/owned_busy/dead_bound.rs:79`, 대기 중 화면 `src/services/discord/router/message_handler/intake_turn/owned_busy/missing_watch.rs:30`, 답 도중 종료 `src/services/discord/turn_finalizer/active_supply.rs:1068`, 명령 전 확인 `src/services/discord/herdr_terminate.rs:339` | `src/services/session_host/registry.rs:835`, `src/services/discord/herdr_terminate.rs:328` | `src/services/session_host/registry.rs:845`, `src/services/discord/herdr_terminate.rs:285` | 〃 / `registry::prove`, `registry::retire` |
-| O6 운영자가 보는 화면과 상태 | `/status` `src/services/discord/admin_host_guard.rs:9`, API `src/services/dispatched_sessions/output.rs:164`, `agentdesk herdr status` `src/cli/herdr.rs:260` | `src/services/session_host/registry.rs:809`. 화면은 두 호스트 모두 없다고 답한다 | 같은 함수(통과), CLI만 우회 | CLI는 Herdr 행이 없어진 뒤 / `capture_execution` |
+| O6 운영자가 보는 화면과 상태 | `/status` `src/services/discord/admin_host_guard.rs:9`, `agentdesk herdr status` `src/cli/herdr.rs:260` | `src/services/session_host/registry.rs:809`. 화면은 두 호스트 모두 없다고 답한다 | 같은 함수(통과), CLI만 우회 | CLI는 Herdr 행이 없어진 뒤. 화면 API는 #7583에서 지웠다 |
 | O7 주인 없는 활동 판정 | `src/services/discord/turn_presence/activity/unbound/live.rs:99` | 저장된 표식과 행만 본다 | 위 두 가지에 더해 떠 있는 Herdr 서버에 못 적은 실행이 있는지 본다 `src/services/discord/turn_presence/activity/unbound/live.rs:301` | C6과 함께 / 판정표 `src/services/discord/turn_presence/activity/unbound/live_scope.rs:115` |
 
 #### 중단
@@ -1036,19 +1037,21 @@ agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 
 ### 6. 등록부 밖에서 새 엔진을 알려야 하는 곳
 
-새 엔진을 하나 더하면 등록부(`src/services/session_host/registry.rs:69`)의 한 행과 어댑터 모듈 말고 아래도 고쳐야 한다. 7곳이다.
+**새 엔진을 등록 한 줄로 넣게 만드는 일은 하지 않는다(메인 결정, 2026-12-28).** 엔진이 hc와 rex 둘로 굳었다. 새 엔진을 넣게 되면 등록부(`src/services/session_host/registry.rs`의 `HOSTS`)의 한 행과 어댑터 모듈 말고 아래도 고친다.
 
 | 곳 | 고치는 것 |
 |---|---|
-| `src/domain/host_observation.rs:3` | 저장하는 이름 |
-| `src/domain/host_observation.rs:12` | 저장된 이름을 읽는 배열. 빠뜨려도 컴파일된다 |
-| `src/config/session_hosts/boot.rs:60` | 설정 칸 읽기 |
-| `src/config/session_hosts/boot.rs:67` | 설정 칸 쓰기 |
-| `src/config/session_hosts/projection.rs:16` | 채널별 엔진 고르기 |
-| `src/services/discord/commands/restart.rs:379` | `/terminal`의 선택지 |
-| `src/services/session_host.rs:34` | 모듈 등록 |
+| `src/domain/host_observation.rs`의 `HostKind` | 저장하는 이름 |
+| `src/domain/host_observation.rs`의 `ENGINES` | 저장된 이름을 읽는 배열과 환경 변수 이름. 빠뜨려도 컴파일된다 |
+| `src/domain/host_observation.rs`의 `label` | 보이는 이름이 저장하는 이름과 다를 때만 |
+| `src/config/session_hosts/boot.rs`의 `SessionHostsConfig` | 설정 칸 |
+| `src/config/session_hosts/boot.rs`의 `cores`와 `core_mut` | 설정 칸 읽기와 쓰기 |
+| `src/config/session_hosts/projection.rs`의 `Projection::of` | 채널별 엔진 고르기 |
+| `src/config/session_hosts.rs`의 기본 엔진 안내 문구 | 설정 칸 이름 |
+| `src/services/session_host.rs` | 모듈 등록 |
+| `agentdesk.example.yaml`의 `session_hosts` | 설정 예시 |
 
-등록부의 갯수가 어긋나면 드러나는 시험은 `HOSTS`를 도는 것뿐이라, `from_persisted`와 설정 칸은 눈으로 맞춰야 한다. 설정 예시 `agentdesk.example.yaml`도 함께 고친다.
+`/terminal`의 선택지는 `hosted_kinds()`에서 나오므로 따로 고치지 않는다.
 
 ### 7. 11월 28일 댓글의 일곱 항목
 

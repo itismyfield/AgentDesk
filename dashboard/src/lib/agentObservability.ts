@@ -543,28 +543,6 @@ export function classifyTranscriptStop(
   return null;
 }
 
-export function classifyRawOutputStop(
-  recentOutput: string | null | undefined,
-  tr: ObsTranslator,
-  nowMs = Date.now(),
-): TurnStopDiagnosis | null {
-  if (!recentOutput?.trim()) return null;
-  const tailLines = recentOutput
-    .trim()
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .slice(-6);
-  for (let i = tailLines.length - 1; i >= 0; i -= 1) {
-    const candidate = tailLines.slice(i).join(" ");
-    const hit = detectQuotaNotice(candidate, "error", nowMs, tr);
-    if (hit && (LIMIT_IN_ERROR.some((re) => re.test(tailLines[i]!)) || /You['’]ve hit your|limit reached|insufficient_quota|429\b.*resets/i.test(candidate))) {
-      return hit;
-    }
-  }
-  return null;
-}
-
 export function formatStopBadgeLabel(stop: TurnStopDiagnosis, tr: ObsTranslator): string {
   if (stop.kind === "quota") {
     return stop.resetKstLabel
@@ -700,28 +678,20 @@ export type PromptCachePhase = "warm" | "expiring" | "cold";
 export interface PromptCacheStatus {
   phase: PromptCachePhase;
   remainingMs: number;
-  coldReason: "expired" | "compacted" | null;
 }
-
-const COMPACTION_SIGNAL = /\bcompact_boundary\b|conversation compacted|context compacted|^\s*\/compact\b/im;
 
 export function computePromptCacheStatus({
   provider,
   lastActivityMs,
   isWorking,
-  recentOutput,
   nowMs = Date.now(),
 }: {
   provider: string | null | undefined;
   lastActivityMs: number | null | undefined;
   isWorking?: boolean;
-  recentOutput?: string | null;
   nowMs?: number;
 }): PromptCacheStatus | null {
   if ((provider ?? "").trim().toLowerCase() !== "claude") return null;
-  if (recentOutput && COMPACTION_SIGNAL.test(recentOutput)) {
-    return { phase: "cold", remainingMs: 0, coldReason: "compacted" };
-  }
   if (lastActivityMs == null || !Number.isFinite(lastActivityMs) || lastActivityMs <= 0) return null;
   const elapsed = Math.max(0, nowMs - lastActivityMs);
   if (elapsed > CLAUDE_CACHE_RECENT_WINDOW_MS && !isWorking) return null;
@@ -730,25 +700,21 @@ export function computePromptCacheStatus({
     return {
       phase: rem <= CLAUDE_CACHE_EXPIRING_MS ? "expiring" : "warm",
       remainingMs: rem,
-      coldReason: null,
     };
   }
   const remaining = CLAUDE_CACHE_TTL_MS - elapsed;
   if (remaining <= 0) {
-    return { phase: "cold", remainingMs: 0, coldReason: "expired" };
+    return { phase: "cold", remainingMs: 0 };
   }
   return {
     phase: remaining <= CLAUDE_CACHE_EXPIRING_MS ? "expiring" : "warm",
     remainingMs: remaining,
-    coldReason: null,
   };
 }
 
 export function formatPromptCacheLabel(status: PromptCacheStatus, tr: ObsTranslator): string {
   if (status.phase === "cold") {
-    return status.coldReason === "compacted"
-      ? tr("캐시 식음 (압축됨)", "Cache cold (compacted)")
-      : tr("캐시 식음", "Cache cold");
+    return tr("캐시 식음", "Cache cold");
   }
   if (status.phase === "expiring") {
     const secs = Math.max(1, Math.ceil(status.remainingMs / 1_000));

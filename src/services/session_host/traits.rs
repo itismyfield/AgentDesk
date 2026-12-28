@@ -11,8 +11,6 @@ pub trait HostOscEventStream: Send {
     fn next_event(&mut self, deadline: Instant) -> Result<Option<HostOscEvent>, HostError>;
 }
 
-pub(super) type Captured = (&'static str, Result<String, HostError>);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionProcesses {
     pub root: u32,
@@ -158,14 +156,6 @@ pub trait InteractiveSessionHost: Send + Sync {
         _session: HostSessionRef<'_>,
     ) -> Result<Box<dyn HostOscEventStream>, HostError> {
         Err(HostError::Unsupported(self.kind(), "subscribe_osc_events"))
-    }
-
-    fn capture_screen(
-        &self,
-        _session: HostSessionRef<'_>,
-        _history_lines: u32,
-    ) -> Result<String, HostError> {
-        Err(HostError::Unsupported(self.kind(), "capture_screen"))
     }
 
     fn current_working_dir(

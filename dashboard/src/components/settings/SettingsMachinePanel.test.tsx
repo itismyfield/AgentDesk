@@ -98,6 +98,17 @@ it("lists machines on one line and reads sessions only after one is opened", asy
   await until(() => reads.some((url) => !url.endsWith("/nodes")));
 });
 
+it("shows which engine each session runs on", async () => {
+  await click(card(0).querySelector("button")!);
+  await until(() => client.getQueryState(["cluster-node-sessions"])?.status === "success");
+  const session = { instance_id: runner.instance_id, provider: "claude", status: "idle" };
+  await act(async () => { client.setQueryData(["cluster-node-sessions"], { sessions: [
+    { ...session, id: "1", session_key: "job-a", backend: "rex" }, { ...session, id: "2", session_key: "job-b", backend: "herdr_core" },
+  ] }); });
+  await until(() => text(0).includes("job-b"));
+  expect(text(0)).toMatch(/job-a[^]*rex[^]*job-b[^]*herdr_core/);
+});
+
 it("builds the join command only from a verified hub and a valid origin", async () => {
   const joinReads = () => reads.filter((url) => url.endsWith("/cluster/join-instructions")).length;
   expect(joinReads()).toBe(0);
