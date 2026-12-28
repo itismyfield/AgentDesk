@@ -38,7 +38,4 @@ above, so the PR workflow adds one exact proof lane on the floor version:
   `src/services/routines/`, `src/services/tui_o/` and `src/server/`.
   The Rust SQL inventory distinguishes those
   literals from dynamic SQL, batches and utility statements.
-- Its `needs` and `if` match `test_fast` (`pg_db` or the full-run kill switch),
-  and the required `Fast targeted tests (ubuntu-latest)` context mirrors its
-  result with the same `pg_db` filter. Branch protection is unchanged.
-- The listed ids also stay in the canonical PostgreSQL shards.
+- See the [release gates](release-gates.md#pg15-exact-owner-proof와-ci-구조-핀-5185) for when the PR requires this proof. The same tests also run in the regular PostgreSQL sweep.

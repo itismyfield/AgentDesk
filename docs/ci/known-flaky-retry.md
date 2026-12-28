@@ -38,7 +38,7 @@ Required-context mirror failures are eligible only when the exact trusted
 job and failing step report the expected upstream-failure diagnostic, their
 upstream job already passed the named-test classification, and Changed paths
 succeeded. Independent mirror failures, failed pins, and mismatched upstreams
-block retry. A workflow-contract test keeps these explicit mappings in sync.
+block retry. See [the retry classifier](../../scripts/ci/known-flaky-rerun.py) for the mappings.
 Both classifiers check the current open PR head against the failed run's SHA
 immediately before requesting a retry. Missing PR evidence or an advanced head
 blocks the request. The PostgreSQL classifier repeats this check for each shard.
