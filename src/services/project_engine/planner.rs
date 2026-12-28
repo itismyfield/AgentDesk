@@ -217,20 +217,31 @@ impl Engine {
         let (offline, online) = self.nodes(config).await?;
         decision::close_ended(&self.pool).await?;
         let mut room = self.room(config, &opened, online).await?;
-        let busy =
-            |run: &&Run| run.state != State::Reserved && room.active(run) && run.agent().is_some();
-        let busy = room.open.iter().filter(busy).count();
-        room.slots = (config.projects.max_agent_runs as usize).saturating_sub(busy + room.reviews);
-        for open in &opened {
-            for run in open.case.runs.iter().filter(|run| run.open()) {
-                let tended = self.tend(config, open, run, &offline, &mut room);
-                let tended = tokio::time::timeout(TEND_LIMIT, tended).await;
-                if let Err(error) = tended.map_err(Error::from).flatten() {
-                    tracing::warn!(run = %run.id, %error, "project run not advanced");
+        let mut next = None;
+        for reviews in [false, true] {
+            if reviews {
+                next = self.plan(config, &opened, &mut room).await;
+            }
+            let busy = |r: &&Run| {
+                (reviews || r.state != State::Reserved) && room.active(r) && r.agent().is_some()
+            };
+            let used = room.open.iter().filter(busy).count() + room.reviews;
+            room.slots = (config.projects.max_agent_runs as usize).saturating_sub(used);
+            for open in &opened {
+                for run in open.case.runs.iter().filter(|run| run.open()) {
+                    let deferred =
+                        run.evidence["hold_review"].is_object() && !decision::owner_review(run);
+                    if deferred != reviews {
+                        continue;
+                    }
+                    let tended = self.tend(config, open, run, &offline, &mut room);
+                    let tended = tokio::time::timeout(TEND_LIMIT, tended).await;
+                    if let Err(error) = tended.map_err(Error::from).flatten() {
+                        tracing::warn!(run = %run.id, %error, "project run not advanced");
+                    }
                 }
             }
         }
-        let next = self.plan(config, &opened, &mut room).await;
         evals::conclude(&self.pool, &opened).await?;
         let projects = crate::db::projects::list(&self.pool).await?;
         for project in &projects {

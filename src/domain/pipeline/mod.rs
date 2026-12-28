@@ -224,6 +224,8 @@ pub enum Condition {
         why: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         earlier: Option<Box<Condition>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pending: Option<bool>,
     },
     OwnerDevice {},
     ItemReleased {

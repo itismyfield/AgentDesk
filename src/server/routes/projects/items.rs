@@ -13,9 +13,9 @@ use super::{
 };
 use crate::db::projects::board::{self, ProjectItemCard, Sources};
 use crate::db::projects::control;
-use crate::db::projects::items;
 use crate::db::projects::moving;
 use crate::db::projects::runs::{self, Asked};
+use crate::db::projects::{invalid, items};
 use crate::domain::pipeline::{Action, Hold, ItemInput, ItemVersion, Move, Moved, Run};
 use crate::error::AppResult;
 
@@ -144,21 +144,14 @@ pub async fn hold(
 }
 
 fn dependencies(agent: bool, input: &Value) -> AppResult<()> {
-    let needs = input["depends_on"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str);
-    for id in needs.filter(|_| agent) {
+    let ids = input["depends_on"].as_array().filter(|_| agent);
+    for id in ids.into_iter().flatten().filter_map(Value::as_str) {
         if input["required_results"][id]
             .as_str()
             .is_none_or(|s| s.trim().is_empty())
         {
             let why = format!("먼저 받아야 하는 결과를 required_results.{id}에 적으세요.");
-            return Err(error(crate::db::projects::invalid(
-                "dependency_result_required",
-                why,
-            )));
+            return Err(error(invalid("dependency_result_required", why)));
         }
     }
     Ok(())

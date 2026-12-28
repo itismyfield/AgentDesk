@@ -296,7 +296,9 @@ impl Open {
     fn replan_with_files(&mut self, seat: Seat<'_>, files_available: bool) -> Plan {
         if let Some(condition) = &self.item.hold_condition {
             let until = match condition {
-                Condition::After { at, .. } => Some(*at),
+                Condition::After {
+                    at, pending: None, ..
+                } => Some(*at),
                 Condition::Decision { after, .. } => (*after).filter(|at| *at > self.case.now),
                 _ => None,
             };
@@ -681,7 +683,8 @@ pub async fn change_open<T>(
             open.item.status = ItemStatus::Failed;
         } else if run.ended(Outcome::Granted) {
             let edges = (&mut open.needs, &mut open.blocked);
-            waiting::apply(conn, &open.project, &mut open.item, edges, run, actor).await?;
+            open.project.editable()?;
+            waiting::apply(conn, &mut open.item, edges, run, actor).await?;
         }
     }
     if stopping || open.item.over() {

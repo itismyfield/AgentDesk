@@ -176,49 +176,15 @@ impl Engine {
         let known = &run.evidence["limit_review"];
         let assigned = known["recipient"] == recipient;
         let hold = &run.evidence["hold_review"];
-        if hold.is_object() && (known["origin"].is_string() || hold["escalate"] == true) {
-            let since = known["asked_at"]
-                .as_str()
-                .and_then(|at| at.parse().ok())
-                .unwrap_or(run.reserved_at);
-            let expired = open.case.now >= since + chrono::Duration::minutes(super::IDLE_MINUTES);
-            if assigned && !expired {
-                let Some(thread) = review_thread(run) else {
-                    return Ok(());
-                };
-                let origin = known["origin"].as_str().context("origin")?;
-                if find_origin_receipt(pool, origin, who, &[thread.into()])
-                    .await?
-                    .is_none()
-                {
-                    return Ok(());
-                }
-            }
-            let mut tx = pool.begin().await?;
-            let mut fresh = runs::open(&mut tx, run.item_uid, true, spaces).await?;
-            if !fresh.admits(run) || asker(config, &fresh.project) != who {
-                return Ok(());
-            }
-            let Some(current) = fresh.case.runs.iter_mut().find(|r| *r == run) else {
-                return Ok(());
-            };
-            current.evidence["limit_review"]["token"] = Value::Null;
-            current.evidence["limit_review"]["escalation"] = json!(true);
-            runs::change_open(&mut tx, &mut fresh, ACTOR, |_| Ok(())).await?;
-            let ask = run.input.ask.clone().context("question")?;
-            return (self.close_decision)(
-                tx,
-                id,
-                DecisionConclusion::Hold(who.into(), route.1, ask),
-            )
-            .await;
-        }
         if assigned && no_choice && known["thread"].is_string() && known["token"].is_null() {
             return Ok(());
         }
         if assigned && let Some(thread) = review_thread(run) {
             let origin = known["origin"].as_str().context("origin")?;
-            if let Some(turn) = find_origin_receipt(pool, origin, who, &[thread.into()]).await? {
+            let Some(turn) = find_origin_receipt(pool, origin, who, &[thread.into()]).await? else {
+                return Ok(());
+            };
+            if !hold.is_object() {
                 let done = |fresh: &mut Open| {
                     let Some(current) = fresh.case.runs.iter_mut().find(|by| *by == run) else {
                         return Ok(());
@@ -232,8 +198,32 @@ impl Engine {
                     Ok(())
                 };
                 runs::change(pool, spaces, run.item_uid, false, ACTOR, done).await?;
+                return Ok(());
             }
-            return Ok(());
+        } else if assigned && hold.is_object() {
+            let since = known["asked_at"]
+                .as_str()
+                .and_then(|at| at.parse().ok())
+                .unwrap_or(run.reserved_at);
+            if open.case.now < since + chrono::Duration::minutes(super::IDLE_MINUTES) {
+                return Ok(());
+            }
+        }
+        if hold.is_object() && (known["origin"].is_string() || hold["escalate"] == true) {
+            let mut tx = pool.begin().await?;
+            let mut fresh = runs::open(&mut tx, run.item_uid, true, spaces).await?;
+            if !fresh.admits(run) || asker(config, &fresh.project) != who {
+                return Ok(());
+            }
+            let Some(current) = fresh.case.runs.iter_mut().find(|r| *r == run) else {
+                return Ok(());
+            };
+            current.evidence["limit_review"]["token"] = Value::Null;
+            current.evidence["limit_review"]["escalation"] = json!(true);
+            runs::change_open(&mut tx, &mut fresh, ACTOR, |_| Ok(())).await?;
+            let ask = run.input.ask.clone().context("question")?;
+            let conclusion = DecisionConclusion::Hold(who.into(), route.1, ask);
+            return (self.close_decision)(tx, id, conclusion).await;
         }
         if !open.admits(run) || !admit(&route.0) {
             return Ok(());
@@ -317,6 +307,9 @@ impl Engine {
                     .await;
             }
             Some(Ending::PostFailed) => (Outcome::Errored, "결정 글을 올리지 못했어요."),
+            Some(_) if run.evidence["hold_review"].is_object() => {
+                (Outcome::Errored, "보류 결정을 받지 못했어요.")
+            }
             Some(Ending::Expired) => (Outcome::Stopped, "결정 기한이 지났어요."),
             Some(Ending::Closed) => (Outcome::Stopped, "고르지 않고 닫았어요."),
         };

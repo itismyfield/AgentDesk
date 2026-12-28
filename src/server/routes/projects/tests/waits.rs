@@ -2757,7 +2757,7 @@ async fn idle_guard_deadline_requires_owner_and_releases_early_pg() {
         .site
         .done("PUT", &waiting, proposal("공개 대기", approved))
         .await;
-    assert!(proposed["item"]["waiting"].is_null());
+    assert_eq!(proposed["item"]["waiting"]["condition"]["pending"], true);
     let engine = tick_engine(&world, Some(world.bots()));
     engine.tick(&world.site.config).await.unwrap();
     let owner = world.turn().await;
@@ -2773,6 +2773,7 @@ async fn idle_guard_deadline_requires_owner_and_releases_early_pg() {
         at
     );
     assert!(card["text"].as_str().unwrap().contains("정규 공개"));
+    assert!(card["condition"]["pending"].is_null());
     let server = world.serve(SOON);
     let done = world.status("code", "next", "done").await;
     assert!(done["waiting"].is_null());
@@ -2801,20 +2802,14 @@ async fn idle_guard_checks_spare_seats_once_across_restart_pg() {
         .refused(422, "dependency_result_required");
     work["required_results"] = json!({"remote":"원격 확인 보고서"});
     world.site.done("POST", items, work).await;
-    let tick = async |world: &World| {
-        tick_engine(world, Some(world.bots()))
-            .tick(&world.site.config)
-            .await
-            .unwrap()
-    };
-    tick(&world).await;
-    tick(&world).await;
+    idle_tick(&world).await;
+    idle_tick(&world).await;
     let first = world.turn().await;
     assert!(first.prompt.contains("원격 확인 보고서"));
-    tick(&world).await;
+    idle_tick(&world).await;
     assert!(world.quiet());
     review_reply(&world, &first, "go").await;
-    tick(&world).await;
+    idle_tick(&world).await;
     let make = world.site.get(&format!("{items}/make")).await;
     assert_eq!(make["item"]["depends_on"], json!([]));
     assert!(
@@ -2837,16 +2832,139 @@ async fn idle_guard_checks_spare_seats_once_across_restart_pg() {
         "uid":before["item"]["uid"],"required_result":"시험 결과"}}}),
         )
         .await;
-    tick(&world).await;
-    tick(&world).await;
+    idle_tick(&world).await;
+    idle_tick(&world).await;
     let second = world.turn().await;
     world.leave(&second).await;
-    tick(&world).await;
-    tick(&world).await;
+    idle_tick(&world).await;
+    idle_tick(&world).await;
     assert!(world.quiet());
     let asked = world.site.get(&check).await;
     assert!(asked["item"]["waiting"]["decision_request_id"].is_string());
     let run = world.site.get(&second.run()).await;
     world.request(&run["run"]).await;
+    world.site.close().await;
+}
+
+async fn idle_tick(world: &World) {
+    tick_engine(world, Some(world.bots()))
+        .tick(&world.site.config)
+        .await
+        .unwrap();
+}
+
+async fn restart_project(world: &World) {
+    let stop = json!({"mode":"finish","reason":"점검"});
+    world.site.done("POST", "/projects/code/stop", stop).await;
+    world
+        .until("/projects/code", "project", |p| p["control"] == "stopped")
+        .await;
+    world
+        .site
+        .done("POST", "/projects/code/resume", json!({"reason":"계속"}))
+        .await;
+    idle_tick(world).await;
+    idle_tick(world).await;
+}
+
+#[tokio::test]
+async fn idle_guard_pending_deadline_survives_stop_and_resume_pg() {
+    let mut world = manual_limits().await;
+    world.shaped("code", headless(), observes).await;
+    world.add("code", "next", "초안").await;
+    let path = "/projects/code/items/next";
+    let item = world.site.get(path).await["item"].take();
+    let at = Utc::now() + TimeDelta::days(1);
+    let body = json!({"expected_item_revision":item["revision"],"waiting":{"reason":"blocked","text":"공개 대기",
+        "condition":{"kind":"after","at":at,"automatic":"scheduled","why":"내일 정규 공개 때만 확인할 수 있음"}}});
+    world
+        .site
+        .done("PUT", &format!("{path}/waiting"), body)
+        .await;
+    idle_tick(&world).await;
+    let first = world.turn().await;
+    restart_project(&world).await;
+    assert!(world.runs(&item).await.iter().all(|r| r["kind"] != "work"));
+    let again = world.turn().await;
+    assert_ne!(first.origin, again.origin);
+    assert!(world.quiet());
+    world.leave(&again).await;
+    idle_tick(&world).await;
+    let run = world.site.get(&again.run()).await["run"].take();
+    let request = world.request(&run).await;
+    assert!(request.context.contains("정규 공개") && !request.context.contains("since"));
+    world.decide(&run, Some("stop")).await;
+    idle_tick(&world).await;
+    world
+        .site
+        .done(
+            "POST",
+            &format!("{path}/actions"),
+            json!({"action":"reopen","reason":"다시 확인"}),
+        )
+        .await;
+    idle_tick(&world).await;
+    idle_tick(&world).await;
+    let reopened = world.turn().await;
+    world.leave(&reopened).await;
+    idle_tick(&world).await;
+    let ask = world.site.get(&reopened.run()).await;
+    world.decide(&ask["run"], Some("wait")).await;
+    idle_tick(&world).await;
+    let approved = world.site.get(path).await["item"].take();
+    let held = &approved["waiting"];
+    assert_eq!(held["condition"]["at"], json!(at));
+    assert!(held["condition"]["pending"].is_null());
+    assert!(world.quiet());
+    let waiting = format!("{path}/waiting");
+    let changed = json!({"expected_item_revision":approved["revision"],
+        "waiting":{"reason":"blocked","text":"한도 대기","condition":{"kind":"after",
+        "at":Utc::now()-TimeDelta::minutes(1),"automatic":"quota","why":"지정된 시각에 한도 초기화"}}});
+    let proposed = world.site.done("PUT", &waiting, changed).await;
+    idle_tick(&world).await;
+    idle_tick(&world).await;
+    assert!(world.runs(&item).await.iter().all(|r| r["kind"] != "work"));
+    let clear = json!({"expected_item_revision":proposed["item"]["revision"],"waiting":null});
+    world.site.done("PUT", &waiting, clear).await;
+    idle_tick(&world).await;
+    assert!(world.runs(&item).await.iter().any(|r| r["kind"] == "work"));
+    world.site.close().await;
+}
+
+#[tokio::test]
+async fn idle_guard_unanswered_dependency_is_asked_again_after_resume_pg() {
+    let mut world = manual_limits().await;
+    world.shaped("code", headless(), observes).await;
+    let items = "/projects/code/items";
+    world
+        .site
+        .done(
+            "POST",
+            items,
+            json!({"id":"remote","title":"다른 컴퓨터에서 확인"}),
+        )
+        .await;
+    world
+        .site
+        .done(
+            "POST",
+            items,
+            json!({"id":"make","title":"초안","priority":"1",
+        "acceptance":[{"id":"one","text":"구현"}],"depends_on":["remote"],
+        "required_results":{"remote":"원격 확인 보고서"}}),
+        )
+        .await;
+    idle_tick(&world).await;
+    idle_tick(&world).await;
+    let unanswered = world.turn().await;
+    restart_project(&world).await;
+    let again = world.turn().await;
+    assert_ne!(again.origin, unanswered.origin);
+    assert!(again.prompt.contains("원격 확인 보고서"));
+    idle_tick(&world).await;
+    assert!(world.quiet());
+    review_reply(&world, &again, "go").await;
+    let item = world.site.get(&format!("{items}/make")).await;
+    assert_eq!(item["item"]["depends_on"], json!([]));
     world.site.close().await;
 }

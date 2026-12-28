@@ -3,12 +3,12 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::error::Result;
-use super::events::{Place, record};
+use super::events::record;
 use super::{
-    Project, invalid,
+    invalid,
     items::{self, Item},
 };
-use crate::domain::pipeline::{AutomaticWait, Case, Condition, Hold, ItemStatus, Outcome, Run};
+use crate::domain::pipeline::{AutomaticWait, Case, Condition, ItemStatus, Outcome, Run};
 
 enum Progress {
     Pending,
@@ -27,6 +27,7 @@ async fn progress(
             let ready = crate::db::user_sessions::owner_device_connected(conn).await?;
             return Ok(if ready { Progress::Satisfied } else { Progress::Pending });
         }
+        Condition::After { pending: Some(true), .. } => return Ok(Progress::Pending),
         Condition::After { at, earlier, .. } => {
             if let Some(event) = earlier
                 && matches!(Box::pin(progress(conn,project,uid,event)).await?, Progress::Satisfied) {
@@ -132,6 +133,12 @@ pub(super) async fn validate(
             "같은 프로젝트의 풀릴 조건을 다시 확인하세요.",
         ));
     }
+    let human = || {
+        invalid(
+            "waiting_decision_required",
+            "게시된 결정 글의 request_id와 option을 넣으세요.",
+        )
+    };
     match condition {
         Condition::Decision {
             request_id, option, ..
@@ -154,46 +161,25 @@ pub(super) async fn validate(
             .fetch_one(&mut *conn)
             .await?;
             if !posted {
-                return Err(invalid(
-                    "waiting_decision_required",
-                    "게시된 결정 글의 request_id와 option을 넣으세요.",
-                ));
+                return Err(human());
             }
         }
-        Condition::After { .. } | Condition::OwnerDevice {}
-            if matches!(condition, Condition::OwnerDevice {})
-                || person_wait(conn, text).await? =>
-        {
-            return Err(invalid(
-                "waiting_decision_required",
-                "게시된 decision의 request_id와 option을 넣고 시각과 기기 조건은 after, owner_device로 더하세요.",
-            ));
-        }
+        Condition::OwnerDevice {} => return Err(human()),
         Condition::After {
             automatic,
             why,
             earlier,
             ..
         } => {
-            if !matches!(
-                automatic,
-                Some(AutomaticWait::Quota | AutomaticWait::Scheduled | AutomaticWait::UserTime)
-            ) || why
-                .as_deref()
-                .is_none_or(|why| !(1..=300).contains(&why.trim().chars().count()))
-            {
-                return Err(invalid(
-                    "schedule_reason_required",
-                    "한도 초기화, 지정 시각에만 가능한 일, 사용자 지정 시각만 가능합니다. 이벤트나 앞 작업으로 대신할 수 없는 이유를 why에 적으세요.",
-                ));
+            let why = why.as_deref().unwrap_or_default().trim();
+            if person_wait(conn, text).await? || person_wait(conn, why).await? {
+                return Err(human());
             }
-            if let Some(why) = why
-                && person_wait(conn, why).await?
-            {
-                return Err(invalid(
-                    "waiting_decision_required",
-                    "사람의 답변은 게시된 결정 글에 연결하세요.",
-                ));
+            use AutomaticWait::{Quota, Scheduled, UserTime};
+            let allowed = matches!(automatic, Some(Quota | Scheduled | UserTime));
+            if !allowed || !(1..=300).contains(&why.chars().count()) {
+                let reason = "한도 초기화, 지정 시각에만 가능한 일, 사용자 지정 시각만 가능합니다. 이벤트나 앞 작업으로 대신할 수 없는 이유를 why에 적으세요.";
+                return Err(invalid("schedule_reason_required", reason));
             }
             if let Some(event) = earlier {
                 if !matches!(
@@ -225,16 +211,27 @@ pub(super) async fn validate(
 }
 
 async fn dependency(conn: &mut PgConnection, item: &Item, blocked: bool) -> Result<Value> {
-    let held = matches!(item.hold_condition, Some(Condition::ItemReleased { .. })) && !blocked;
-    if !held && (!blocked || item.hold_condition.is_some()) {
-        return Ok(Value::Null);
-    }
+    let held = match &item.hold_condition {
+        Some(Condition::After { pending, .. }) if *pending == Some(true) => true,
+        Some(Condition::ItemReleased { .. }) if !blocked => true,
+        None if blocked => false,
+        _ => return Ok(Value::Null),
+    };
     let review: Value = sqlx::query_scalar(
-        "SELECT jsonb_build_object('since', coalesce(e.seq,0), 'condition', i.hold_condition,
-           'results',coalesce(e.payload->'changes', e.payload)->'required_results',
-           'needs', (SELECT jsonb_object_agg(d.id,d.status) FROM project_items d WHERE d.released_at IS NULL
-              AND CASE WHEN $2 THEN d.uid=(i.hold_condition->>'uid')::uuid AND d.project_id=i.project_id
-                 ELSE d.uid IN (SELECT depends_on_uid FROM project_item_deps WHERE item_uid=i.uid) END))
+        "SELECT jsonb_build_object('since', coalesce(e.seq,0), 'hold', CASE WHEN $2 THEN e.payload->'to' END) ||
+         CASE WHEN i.hold_condition->>'kind'='after' THEN jsonb_build_object('summary',
+            concat_ws(' · ', to_char((i.hold_condition->>'at')::timestamptz AT TIME ZONE 'Asia/Seoul',
+                'YYYY-MM-DD HH24:MI \"KST\"'), i.hold_text, i.hold_condition->>'why'))
+         ELSE (
+           SELECT jsonb_build_object('needs',jsonb_object_agg(d.id,d.status),
+             'failed',bool_or(d.status IN ('failed','cancelled')),
+             'summary',string_agg(concat_ws(' · ', d.title, CASE WHEN $2
+               THEN i.hold_condition->>'required_result'
+               ELSE coalesce(e.payload->'changes',e.payload)->'required_results'->>d.id END,
+               CASE d.status WHEN 'failed' THEN '실패' WHEN 'cancelled' THEN '취소' END), ', ' ORDER BY d.id))
+           FROM project_items d WHERE d.released_at IS NULL
+             AND CASE WHEN $2 THEN d.uid=(i.hold_condition->>'uid')::uuid AND d.project_id=i.project_id
+               ELSE d.uid IN (SELECT depends_on_uid FROM project_item_deps WHERE item_uid=i.uid) END) END
          FROM project_items i LEFT JOIN LATERAL (
            SELECT seq, payload FROM project_events WHERE item_uid=i.uid AND
              CASE WHEN $2 THEN kind='item_waiting' ELSE kind='item_created'
@@ -246,12 +243,6 @@ async fn dependency(conn: &mut PgConnection, item: &Item, blocked: bool) -> Resu
     .fetch_one(conn)
     .await?;
     Ok(review)
-}
-
-fn failed(review: &Value) -> bool {
-    review["needs"]
-        .as_object()
-        .is_some_and(|needs| needs.values().any(|s| s == "failed" || s == "cancelled"))
 }
 
 pub(super) async fn release_hold(
@@ -274,20 +265,21 @@ pub(super) async fn release_hold(
             }
             if matches!(condition, Condition::ItemReleased { .. }) {
                 let current = dependency(conn, item, false).await?;
-                let seen = |r: &Run| r.evidence["hold_review"]["since"] == current["since"];
-                if case.runs.iter().any(seen) {
+                if case.runs.iter().any(|r| {
+                    r.evidence["hold_review"]["since"] == current["since"]
+                        && (r.open() || r.answered() || !case.review_due(r))
+                }) {
                     return Ok(());
                 }
             }
-            let question = question(conn, item.uid, &why).await?;
-            let mut next = case.clone();
-            if next.review_wait(question, Value::Null).is_err() {
+            let why: String = why.chars().take(240).collect();
+            let question = format!("{}\n{why}", item.hold_text.as_deref().unwrap_or_default());
+            if case.review_wait(question, Value::Null).is_err() {
                 return Ok(());
             }
-            *case = next;
         }
     }
-    release(conn, &item.project_id, item.uid, condition, actor).await?;
+    write_hold(conn, item, json!({"condition":condition,"to":null}), actor).await?;
     item.hold_condition = None;
     item.revision += 1;
     Ok(())
@@ -301,33 +293,24 @@ pub(super) async fn reconsider(
     seat: bool,
 ) -> Result<()> {
     let mut review = dependency(conn, item, blocked).await?;
-    let mut escalate = false;
-    let since = &review["since"];
-    for run in &case.runs {
-        let previous = &run.evidence["hold_review"];
-        if run.open() && previous["schedule"].is_object() {
-            let condition = serde_json::from_value(previous["schedule"]["condition"].clone())
-                .map_err(|e| invalid("waiting_condition_invalid", e.to_string()))?;
-            let status = progress(conn, &item.project_id, item.uid, &condition).await?;
-            if matches!(status, Progress::Satisfied) {
-                case.end(run.id, Outcome::Superseded, "이미 풀린 시각 대기입니다.")?;
-            }
-            return Ok(());
-        }
-        let asked = &previous["since"];
-        if !asked.is_null() && asked == since {
-            if run.chose("wait") && failed(&review) {
-                escalate = true;
-                continue;
-            }
-            return Ok(());
-        }
-        if run.open() && !asked.is_null() {
+    let failed = review["failed"] == true;
+    let previous = case
+        .runs
+        .iter()
+        .rev()
+        .find(|r| !r.evidence["hold_review"]["since"].is_null());
+    if let Some(run) = previous {
+        let old = &run.evidence["hold_review"];
+        if old["since"] != review["since"] {
             case.end(run.id, Outcome::Superseded, "앞 작업 대기가 풀렸습니다.")?;
-            break;
+        } else if run.open() || !case.review_due(run) {
+            return Ok(());
+        } else if failed && (run.chose("wait") || old["escalate"] == true) {
+            review["escalate"] = json!(true);
+        } else if run.answered() {
+            return Ok(());
         }
     }
-    let failed = failed(&review);
     if review.is_null()
         || !seat && !failed
         || case.runs.iter().any(Run::open)
@@ -338,15 +321,13 @@ pub(super) async fn reconsider(
     {
         return Ok(());
     }
-    let question =
-        format!("앞 작업 결과가 꼭 필요한가요? 진행을 고르면 이 대기를 풉니다. {review}");
-    review["escalate"] = json!(escalate);
+    let needs = review["summary"].as_str().unwrap_or("앞 작업");
+    let question = format!("{needs} — 기다려야 할까요? 진행을 고르면 이 대기를 풉니다.");
     Ok(case.review_wait(question, review)?)
 }
 
 pub(super) async fn apply(
     conn: &mut PgConnection,
-    project: &Project,
     item: &mut Item,
     (needs, blocked): (&mut Vec<String>, &mut bool),
     run: Run,
@@ -355,36 +336,38 @@ pub(super) async fn apply(
     let review = &run.evidence["hold_review"];
     let keep = run.chose("wait");
     let (id, uid) = (&item.project_id, item.uid);
-    if !review["schedule"].is_null() {
-        if keep {
-            let expected = review["revision"].as_i64().unwrap_or_default();
-            super::fresh("item", expected, item.revision)?;
-            let hold: Hold = serde_json::from_value(review["schedule"].clone())
-                .map_err(|e| invalid("invalid_body", e.to_string()))?;
-            if let Some(condition) = &hold.condition {
-                validate(conn, id, uid, condition, &hold.text).await?;
-            }
-            item.hold_condition.clone_from(&hold.condition);
-            item.revision += 1;
-            write_hold(conn, id, uid, json!({"from":null,"to":hold}), actor).await?;
+    let current = dependency(conn, item, *blocked).await?;
+    if current["since"] != review["since"] {
+        return Ok(());
+    }
+    if keep
+        && let Some(Condition::After {
+            pending, earlier, ..
+        }) = &mut item.hold_condition
+    {
+        *pending = None;
+        if let Some(event) = earlier.as_deref()
+            && matches!(
+                progress(conn, id, uid, event).await?,
+                Progress::Impossible(_)
+            )
+        {
+            *earlier = None;
         }
-    } else if keep {
-        let current = dependency(conn, item, *blocked).await?;
-        if failed(&current) {
-            return Err(invalid(
-                "waiting_condition_invalid",
-                "앞 작업이 실패하거나 취소되었습니다. 대기를 풀거나 사용자에게 물으세요.",
-            ));
-        }
-    } else if dependency(conn, item, *blocked).await?["since"] == review["since"] {
+        let mut hold = current["hold"].clone();
+        hold["condition"] = json!(item.hold_condition);
+        let change = json!({"from":current["hold"],"to":hold,"review":run.id});
+        write_hold(conn, item, change, actor).await?;
+        item.revision += 1;
+    } else if !keep {
         if let Some(condition) = item.hold_condition.take() {
-            release(conn, &item.project_id, uid, &condition, actor).await?;
+            write_hold(conn, item, json!({"condition":condition,"to":null}), actor).await?;
         } else {
-            project
-                .edit_at(conn, item.pipeline_revision_id.is_some())
-                .await?;
             needs.retain(|id| review["needs"].get(id).is_none());
             items::depend(conn, item, true, needs).await?;
+            let change =
+                json!({"changes":{"depends_on":needs},"removed":review["needs"],"review":run.id});
+            record(conn, item.at(), "item_changed", actor, change).await?;
             *blocked = false;
             if item.status == ItemStatus::Waiting {
                 item.status = ItemStatus::Ready;
@@ -417,31 +400,9 @@ pub(super) async fn person_wait(conn: &mut PgConnection, text: &str) -> Result<b
     .await?)
 }
 
-async fn question(conn: &mut PgConnection, uid: Uuid, why: &str) -> Result<String> {
-    let text: Option<String> =
-        sqlx::query_scalar("SELECT hold_text FROM project_items WHERE uid=$1")
-            .bind(uid)
-            .fetch_one(conn)
-            .await?;
-    let why: String = why.chars().take(240).collect();
-    Ok(format!("{}\n{why}", text.unwrap_or_default()))
-}
-
-async fn release(
-    conn: &mut PgConnection,
-    project: &str,
-    uid: Uuid,
-    condition: &Condition,
-    actor: &str,
-) -> Result<()> {
-    let change = json!({"condition":condition,"to":null});
-    write_hold(conn, project, uid, change, actor).await
-}
-
 pub(super) async fn write_hold(
     conn: &mut PgConnection,
-    project: &str,
-    uid: Uuid,
+    item: &Item,
     change: Value,
     actor: &str,
 ) -> Result<()> {
@@ -451,14 +412,9 @@ pub(super) async fn write_hold(
                THEN NOW() ELSE stage_entered_at END,
            revision = revision + 1 WHERE uid = $1",
     )
-    .bind(uid)
+    .bind(item.uid)
     .bind(&change["to"])
     .execute(&mut *conn)
     .await?;
-    let at = Place {
-        project,
-        item: Some(uid),
-        run: None,
-    };
-    record(conn, at, "item_waiting", actor, change).await
+    record(conn, item.at(), "item_waiting", actor, change).await
 }

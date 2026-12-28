@@ -7934,7 +7934,7 @@
         "type": "integer"
       },
       "waiting": {
-        "description": "`{reason: blocked|failed, text: 1-300 characters, condition}` or null. `condition` is `{kind: after, at, automatic: quota|scheduled|user_time, why, earlier?}`, `{kind: item_released, uid, required_result}`, `{kind: deployment, run_id}`, or `{kind: decision, request_id, option, after?, owner_device?}`. Human waits require a published decision and may add after and owner_device. A new timed hold proposes a quota reset, time-only task or user-specified time for owner review. Explain in `why` why an event alone cannot replace the time. An optional earlier item release or deployment also releases the hold. Stored holds keep their original conditions. IDs belong to other items of the same project.",
+        "description": "`{reason: blocked|failed, text: 1-300 characters, condition}` or null. `condition` is `{kind: after, at, automatic: quota|scheduled|user_time, why, earlier?}`, `{kind: item_released, uid, required_result}`, `{kind: deployment, run_id}`, or `{kind: decision, request_id, option, after?, owner_device?}`. Human waits require a published decision and may add after and owner_device. A new timed hold proposes a quota reset, time-only task or user-specified time for owner review. Explain in `why` why an event alone cannot replace the time. Pending proposals block work through restarts. Only after approval can the time or an earlier item release or deployment release the hold. The server sets pending while awaiting a decision. Stored holds keep their original conditions. IDs belong to other items of the same project.",
         "location": "body",
         "required": true,
         "type": "object"

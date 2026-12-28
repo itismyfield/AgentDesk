@@ -152,14 +152,7 @@ impl Case {
         if !run.open() {
             return Ok(false);
         }
-        let mut ask = run.input.ask.clone().unwrap_or_default();
-        if choice == "wait" && run.evidence["hold_review"].is_object() {
-            ask.options.push(option(
-                "wait",
-                "대기 유지",
-                "필요한 결과나 시각을 기다려요.",
-            ));
-        }
+        let ask = run.input.ask.clone().unwrap_or_default();
         let mut options = ask.options.iter();
         let named = |key: &Option<String>| key.as_deref() == Some(choice);
         let option = options.find(|option| option.label == choice || named(&option.key));
@@ -306,6 +299,13 @@ impl Case {
         let id = self.ask_next(question)?;
         let i = self.index(id)?;
         let run = &mut self.runs[i];
+        if review.is_object()
+            && review["failed"] != true
+            && let Some(ask) = &mut run.input.ask
+        {
+            ask.options
+                .push(option("wait", "기다리기", "필요한 결과나 시각을 기다려요."));
+        }
         run.evidence = json!({"waiting_condition":true,"hold_review":review});
         Ok(())
     }
