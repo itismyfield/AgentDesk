@@ -36,6 +36,7 @@ pub(crate) struct LiveInput {
     pub(crate) kind: LiveInputKind,
     pub(crate) provider: String,
     pub(crate) channel_id: u64,
+    pub(crate) parent_channel_id: Option<u64>,
     pub(crate) message_id: u64,
     pub(crate) user_id: Option<String>,
     pub(crate) origins: Vec<String>,
@@ -275,21 +276,31 @@ impl Automations {
         &self,
         agent: &str,
         channel: &str,
+        require_turn: bool,
     ) -> AppResult<RoutineRequester> {
         let bindings = load_agent_channel_bindings_pg(self.store.pool(), agent).await;
         let bindings = bindings.map_err(|error| AppError::database(error.to_string()))?;
         let owned: Vec<u64> = (bindings.iter().flat_map(AgentChannelBindings::all_channels))
             .filter_map(|channel| resolved(&channel))
             .collect();
-        let channel = resolved(channel).filter(|id| *id != 0);
-        let registered = channel.and_then(|id| {
-            let own = [Some(id), (self.thread_parent)(id)];
-            own.into_iter().flatten().find(|id| owned.contains(id))
-        });
-        let (channel, registered) =
-            (channel.zip(registered)).ok_or_else(|| forbidden("requester_channel_not_of_agent"))?;
+        let failed = |error: anyhow::Error| AppError::database(error.to_string());
+        let unowned = || forbidden("requester_channel_not_of_agent");
+        let channel = resolved(channel)
+            .filter(|id| *id != 0)
+            .ok_or_else(unowned)?;
+        let turn = self.channel_turn(channel).await.map_err(failed)?;
+        if require_turn && turn.is_none() {
+            return Err(forbidden("routine_turn_required"));
+        }
+        let parent = (self.thread_parent)(channel).or_else(|| turn.as_ref()?.parent_channel_id);
+        let registered = [Some(channel), parent]
+            .into_iter()
+            .flatten()
+            .find(|id| owned.contains(id))
+            .ok_or_else(unowned)?;
+        let user_id = self.turn_user(turn.as_ref()).await.map_err(failed)?;
         Ok(RoutineRequester {
-            user_id: self.channel_user(channel).await,
+            user_id,
             agent_id: Some(agent.to_string()),
             channel_id: Some(channel.to_string()),
             registered_channel: Some(registered),

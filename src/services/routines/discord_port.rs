@@ -10,7 +10,7 @@ use crate::domain::bot_role::UtilityBotRole;
 pub type RoutineBotHttpResult = Result<RoutineInputTarget, (&'static str, String)>;
 type OpenThread = dyn Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64>> + Send + Sync;
 type ReadParent =
-    dyn Fn(u64) -> BoxFuture<'static, Result<Option<u64>, (bool, String)>> + Send + Sync;
+    dyn Fn(u64) -> BoxFuture<'static, Result<Option<u64>, (u16, String)>> + Send + Sync;
 type ChannelCheck = dyn Fn(u64) -> BoxFuture<'static, Result<bool>> + Send + Sync;
 type PostNotice = dyn Fn(u64, RoutineNotice) -> BoxFuture<'static, Result<u64>> + Send + Sync;
 
@@ -30,7 +30,7 @@ impl RoutineInputTarget {
         + Send
         + Sync
         + 'static,
-        parent: impl Fn(u64) -> BoxFuture<'static, Result<Option<u64>, (bool, String)>>
+        parent: impl Fn(u64) -> BoxFuture<'static, Result<Option<u64>, (u16, String)>>
         + Send
         + Sync
         + 'static,
@@ -76,7 +76,7 @@ impl RoutineInputTarget {
         (self.open)(parent, name.to_owned(), false, false).await
     }
 
-    pub(super) async fn read_parent(&self, thread: u64) -> Result<Option<u64>, (bool, String)> {
+    pub(super) async fn read_parent(&self, thread: u64) -> Result<Option<u64>, (u16, String)> {
         (self.parent)(thread).await
     }
 }
