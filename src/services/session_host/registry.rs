@@ -749,6 +749,15 @@ pub async fn prove(row: &HostedObservation) -> Result<Proof, RetireRefusal> {
     }))
 }
 
+#[cfg(unix)]
+pub async fn end_left(record: &HostedExecution) -> Result<(), NotEnded> {
+    let Some(core) = CoreExecution::of(record).filter(|core| !core.external) else {
+        return Ok(());
+    };
+    let ended = tokio::task::spawn_blocking(move || core.end_left()).await;
+    ended.unwrap_or(Err(NotEnded::Unanswered))
+}
+
 pub async fn retire_proven(
     pool: &PgPool,
     row: &HostedObservation,
@@ -756,9 +765,8 @@ pub async fn retire_proven(
     proof: &Proof,
 ) -> Result<Retired, RetireRefusal> {
     #[cfg(unix)]
-    if let Some(core) = CoreExecution::of(record).filter(|core| !core.external && proof.ended) {
-        let ended = tokio::task::spawn_blocking(move || core.end_left()).await;
-        let ended = ended.unwrap_or(Err(NotEnded::Unanswered));
+    if proof.ended {
+        let ended = end_left(record).await;
         ended.map_err(|why| RetireRefusal::Changed(format!("{why:?}")))?;
     }
     retire::on_reading(pool, row, record, &proof.reading, proof.ended).await
