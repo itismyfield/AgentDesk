@@ -12,3 +12,5 @@ pub fn withdrawal_notice_expired(message_id: u64, now_ms: i64) -> bool {
 #[cfg(unix)]
 #[path = "native_supply.rs"]
 pub mod native_supply;
+#[path = "writer_completion.rs"]
+pub mod writer_completion;

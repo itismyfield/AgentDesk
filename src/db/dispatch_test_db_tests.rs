@@ -1,3 +1,18 @@
+pub async fn record_turn_receipt(
+    pool: &sqlx::PgPool,
+    receipt: &crate::db::turns::TurnReceipt<'_>,
+) -> anyhow::Result<()> {
+    let mut conn = pool.acquire().await?;
+    record_turn_receipt_pg(&mut conn, receipt).await
+}
+
+async fn record_turn_receipt_pg(
+    conn: &mut sqlx::PgConnection,
+    receipt: &crate::db::turns::TurnReceipt<'_>,
+) -> anyhow::Result<()> {
+    crate::db::turns::record_turn_receipt_checked(conn, receipt, false, None, None).await
+}
+
 pub struct DispatchPostgresTestDb {
     _lock: crate::db::postgres::PostgresTestLifecycleGuard,
     admin_url: String,

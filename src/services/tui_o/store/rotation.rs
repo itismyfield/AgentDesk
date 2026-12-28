@@ -29,11 +29,6 @@ pub(crate) struct FreshSelection {
 }
 
 impl ChannelStore {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn fresh_selection_nonce_for_test(&self) -> Result<Option<String>, StoreError> {
-        Ok(self.fresh_selection()?.map(|selection| selection.nonce))
-    }
-
     pub(crate) fn fresh_selection(&self) -> Result<Option<FreshSelection>, StoreError> {
         let read: Option<FreshSelection> =
             durable::read_json(&self.dir.join(FRESH_SELECTION_FILE))?;

@@ -90,11 +90,6 @@ impl Candidate {
         self.child.get().copied()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn reserved_late_for_test() -> Self {
-        Self::reserved_late()
-    }
-
     pub(crate) fn reserved_late() -> Self {
         Self {
             late_origin: true,

@@ -52,7 +52,6 @@ pub fn quiet_since(nonce: &str, created: SystemTime, quiet: Duration) -> Result<
 }
 
 pub type BorrowedLease<'a> = &'a UnplacedLease;
-#[cfg(unix)]
 pub type OwnedLease = UnplacedLease;
 
 pub fn quiet() -> Duration {
