@@ -117,6 +117,11 @@ impl Case {
         let wait = Duration::seconds(wait.unwrap_or(CHECK_S).into());
         run.check_after = Some(self.now + wait);
         if report.started == Some(false) {
+            let unstarted = run.started_at.is_none() && run.handle.is_none();
+            let consumed_tool = run.state == State::Consumed && run.executor.tool().is_some();
+            if !stopping && !run.flagged() && unstarted && consumed_tool {
+                run.deadline_at = None;
+            }
             run.resource_held = false;
             run.batch_id = None;
             let idle = run.started_at.is_none() && run.evidence["released"] == true;
