@@ -9,7 +9,7 @@ pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
     let relation = relation(channel);
     let unset = |parent| match provider {
         ProviderKind::Antigravity => Mode::Stream,
-        _ if cfg!(windows) && !has_core_assignment(channel, parent) => Mode::Stream,
+        _ if cfg!(windows) && !has_core_assignment(channel, parent, None) => Mode::Stream,
         _ => Mode::default(),
     };
     let choices = choices();
@@ -18,7 +18,14 @@ pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
     }
     let saved = |channel| choices.modes.get(&channel).cloned().unwrap_or(Ok(None));
     let moving = |channel| choices.switching.get(&channel)?.mode;
-    let own = saved(channel)?;
+    let mut own = saved(channel)?;
+    if own == Some(Mode::Tui)
+        && let Relation::Child { parent } = relation
+        && let Some((_, Some(node))) = choices.homes.get(&parent)
+        && !has_core_assignment(channel, Some(parent), Some(node))
+    {
+        own = None;
+    }
     let live = choices.live.get(&channel).map(|(_, mode)| *mode);
     match (moving(channel).or(live).or(own), relation) {
         (Some(mode), _) => Ok(mode),
