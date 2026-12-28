@@ -99,15 +99,20 @@ impl ModelOptions {
         })
     }
 
-    pub(super) fn selected(&self, requested: Option<&str>) -> Option<SelectedModel> {
+    pub(super) fn selected(&self, config: &str, requested: Option<&str>) -> Option<SelectedModel> {
         let id = self.current().filter(|s| !s.is_empty())?;
         let name = self
             .resolve(id)
             .and_then(|listed| self.choices(MODEL_CONFIG).find(|o| o["value"] == listed))
             .and_then(|o| o["name"].as_str());
-        let effort = current(&self.advertised, EFFORT_CONFIG)
-            .or_else(|| effort_suffix(id))
-            .or_else(|| effort_suffix(requested.filter(|model| self.applied(model))?));
+        let reported = current(&self.advertised, config);
+        let effort = if config == EFFORT_CONFIG {
+            reported
+                .or_else(|| effort_suffix(id))
+                .or_else(|| effort_suffix(requested.filter(|model| self.applied(model))?))
+        } else {
+            reported.filter(|level| self.choices(config).any(|o| o["value"] == *level))
+        };
         Some(SelectedModel {
             id: id.into(),
             name: name.map(str::to_owned),
