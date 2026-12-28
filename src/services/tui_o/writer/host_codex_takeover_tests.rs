@@ -283,7 +283,7 @@ async fn fresh_codex_thread_prelaunch_commits_empty_o_init_before_first_key_and_
  {
     use crate::services::session_host::surface_policy::VerifiedSurface;
     use crate::test_support::wait::{WAIT_CAP, poll_within};
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for (channel, saved) in [(8118531u64, true), (8118532, false)] {

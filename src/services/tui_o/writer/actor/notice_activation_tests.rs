@@ -143,7 +143,7 @@ async fn capture_and_deliver(actor: &mut Host) {
 #[tokio::test(start_paused = true)]
 async fn absorbed_human_command_posts_one_writer_notice_across_restart() {
     let _turns = TURNS.lock().await;
-    let guard = crate::config::TestRuntimeRootGuard::new();
+    let guard = crate::config::TestRuntimeRootGuard::with_env_lock();
     let runtime = guard.path();
     let path = runtime.join("native.jsonl");
     std::fs::write(&path, b"").unwrap();
@@ -195,7 +195,7 @@ async fn absorbed_human_command_posts_one_writer_notice_across_restart() {
 #[tokio::test(start_paused = true)]
 async fn first_activation_freezes_the_gap_before_resume_and_notices_each_new_input_once() {
     let _turns = TURNS.lock().await;
-    let _guard = crate::config::TestRuntimeRootGuard::new();
+    let _guard = crate::config::TestRuntimeRootGuard::with_env_lock();
     let runtime = tempfile::tempdir().unwrap();
     let path = runtime.path().join("native.jsonl");
     let old = [row("old", "old input"), body("old-body", "old answer")].concat();
@@ -261,7 +261,7 @@ async fn first_activation_freezes_the_gap_before_resume_and_notices_each_new_inp
 #[tokio::test(start_paused = true)]
 async fn an_unreadable_binding_log_holds_the_first_freeze_and_resume_without_halting() {
     let _turns = TURNS.lock().await;
-    let _guard = crate::config::TestRuntimeRootGuard::new();
+    let _guard = crate::config::TestRuntimeRootGuard::with_env_lock();
     let runtime = tempfile::tempdir().unwrap();
     let path = runtime.path().join("native.jsonl");
     std::fs::write(
@@ -368,7 +368,7 @@ enum Return {
 
 async fn retired_before_the_deploy(released: bool, back: Return) {
     let _turns = TURNS.lock().await;
-    let _guard = crate::config::TestRuntimeRootGuard::new();
+    let _guard = crate::config::TestRuntimeRootGuard::with_env_lock();
     let runtime = tempfile::tempdir().unwrap();
     let path = runtime.path().join("native.jsonl");
     let old = [
@@ -589,7 +589,7 @@ async fn left_behind_with(
     days: u64,
     expected: usize,
 ) -> (Vec<String>, Option<String>, [usize; 2]) {
-    let guard = crate::config::TestRuntimeRootGuard::new();
+    let guard = crate::config::TestRuntimeRootGuard::with_env_lock();
     let runtime = guard.path();
     let (path, next) = (runtime.join("native.jsonl"), runtime.join("next.jsonl"));
     std::fs::write(&path, b"").unwrap();
@@ -676,7 +676,7 @@ async fn announced(
     ids: [&str; 4],
     expected: usize,
 ) -> (Vec<String>, [Option<String>; 4]) {
-    let guard = crate::config::TestRuntimeRootGuard::new();
+    let guard = crate::config::TestRuntimeRootGuard::with_env_lock();
     let runtime = guard.path();
     let path = runtime.join("native.jsonl");
     std::fs::write(&path, rows.concat()).unwrap();
@@ -798,7 +798,7 @@ async fn a_row_typed_before_its_resume_resolved_is_judged_by_the_resumed_executi
 #[tokio::test(start_paused = true)]
 async fn an_input_typed_over_seven_days_ago_never_posts_even_from_the_latest_source() {
     let _turns = TURNS.lock().await;
-    let guard = crate::config::TestRuntimeRootGuard::new();
+    let guard = crate::config::TestRuntimeRootGuard::with_env_lock();
     let runtime = guard.path();
     let path = runtime.join("native.jsonl");
     let now = chrono::Utc::now();

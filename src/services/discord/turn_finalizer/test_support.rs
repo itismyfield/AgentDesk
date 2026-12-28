@@ -6,12 +6,7 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let tmp = tempfile::tempdir().expect("create temp runtime dir for turn finalizer test");
-    let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        tmp.path(),
-    );
+    let _root = crate::config::TestRuntimeRootGuard::new();
     f().await;
 }
 

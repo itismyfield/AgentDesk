@@ -817,6 +817,32 @@ pub use test_env::{shared_test_env_lock, test_env_lock};
 #[cfg(test)]
 mod shared_test_env_lock_tests {
     #[test]
+    fn isolated_runtime_root_does_not_hold_the_shared_env_lock_and_restores_root() {
+        if !super::test_env::runtime_root_process_isolated() {
+            let _lock = super::test_env_lock::acquire_shared_test_env_lock();
+            let thread = std::thread::current();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([thread.name().unwrap(), "--exact", "--test-threads=1"])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
+            return;
+        }
+
+        let previous = std::env::var_os("AGENTDESK_ROOT_DIR");
+        {
+            let root = super::TestRuntimeRootGuard::new();
+            assert_eq!(
+                std::env::var_os("AGENTDESK_ROOT_DIR").as_deref(),
+                Some(root.path().as_os_str())
+            );
+            let _lock = super::test_env_lock::acquire_shared_test_env_lock();
+        }
+        assert_eq!(std::env::var_os("AGENTDESK_ROOT_DIR"), previous);
+    }
+
+    #[test]
     fn acquire_shared_test_env_lock_panics_on_same_thread_reentry_before_deadlock() {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (start_tx, start_rx) = std::sync::mpsc::channel();

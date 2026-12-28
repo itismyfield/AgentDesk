@@ -79,7 +79,7 @@ async fn new_thread_replies_once_after_parent_node_override_returns_pg() {
     use crate::services::tui_o::writer::host::{start_managed, test_io::TestHost};
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut replies = Vec::new();

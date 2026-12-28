@@ -22,7 +22,7 @@ struct Env {
 }
 
 fn env() -> Env {
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let config = crate::runtime_layout::config_file_path(root.path());
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
     std::fs::write(&config, "server: {}\ndata: {dir: data}\n").unwrap();
