@@ -11,6 +11,7 @@ use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::discord::queue_io::{resume_intent, retained_notice};
 use crate::services::discord::session_termination::{ended_as, retire_confirmed};
 use crate::services::discord::session_transition::SessionTransitionLease;
+use crate::services::session_host::registry::end_left;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, OriginalGroup,
 };
@@ -100,6 +101,9 @@ impl Exited<'_> {
             retained_notice::provider_exit(pool, provider, channel.get(), nonce).await?;
         }
         if let Some((row, record)) = live {
+            end_left(record)
+                .await
+                .map_err(|error| format!("{error:?}"))?;
             retire_confirmed(pool, row, record)
                 .await
                 .map_err(|error| format!("{error:?}"))?;

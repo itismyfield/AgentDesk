@@ -109,6 +109,8 @@ pub async fn recover_ended_with_transition(
         {
             return Err(Refused("restart row changed after end proof".into()));
         }
+        let ended = registry::end_left(record).await;
+        ended.map_err(|why| Refused(format!("{why:?}")))?;
         unsent.disarm();
         retire_confirmed(pool, &row, record).await?;
     }
