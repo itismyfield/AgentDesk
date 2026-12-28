@@ -5,7 +5,6 @@ pub mod channel;
 pub mod completed_turn_ledger;
 pub mod confirmation;
 pub mod delivery;
-pub use adk_runtime::services::discord::outbound::image_format;
 #[cfg(test)]
 mod image_format_tests;
 pub(crate) mod manual_delivery;

@@ -94,7 +94,7 @@ fn stamp_session_generation_marker_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     tmux_session_name: &str,
 ) -> Option<i64> {
-    let generation = crate::services::discord::runtime_store::process_generation();
+    let generation = crate::services::runtime_store::process_generation();
     let path = session_temp_path(tmux_session_name, "generation");
     let tmp_path = format!(
         "{path}.tmp.{}.{}",

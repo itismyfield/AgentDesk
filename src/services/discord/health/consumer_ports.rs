@@ -10,9 +10,6 @@ use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::commands::stop;
-use crate::services::discord::health::health_port::{
-    FinishCancelledMailboxResult, QueueCancelPort, ResumePorts, ResumeRuntimePort,
-};
 use crate::services::discord::router::SessionTransitionCompletion;
 #[cfg(unix)]
 use crate::services::discord::session_termination::{
@@ -22,6 +19,9 @@ use crate::services::discord::session_termination::{
 };
 use crate::services::discord::shared_state::health_ports::{
     ChannelRuntimeLookup, RuntimeHealth, UnboundRuntimeSnapshot,
+};
+use crate::services::runtime_ports::{
+    FinishCancelledMailboxResult, QueueCancelPort, ResumePorts, ResumeRuntimePort,
 };
 use crate::services::session_host::idle_cleanup::{HostedIdleGuard, HostedIdlePort};
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
@@ -278,9 +278,9 @@ impl ResumeRuntimePort for HealthRegistry {
     #[cfg(unix)]
     fn resume_hosted(
         shared: &Arc<SharedData>,
-        request: super::health_port::HostedResumeRequest,
+        request: crate::services::runtime_ports::HostedResumeRequest,
         transition: tokio::sync::OwnedMutexGuard<()>,
-    ) -> super::health_port::HostedResumeFuture<'_> {
+    ) -> crate::services::runtime_ports::HostedResumeFuture<'_> {
         Box::pin(crate::services::discord::commands::resume_hosted(
             shared.clone(),
             request,

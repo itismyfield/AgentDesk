@@ -20,9 +20,7 @@ use fixtures::{NS, Root, native as open_native, owned_root, reserve_sources};
 pub(super) mod fixtures {
     use super::super::*;
     use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
-    use crate::services::discord::runtime_store::durable_publish::flush_probe::{
-        Gate, Plan, Watch,
-    };
+    use crate::services::runtime_store::durable_publish::flush_probe::{Gate, Plan, Watch};
     use adk_test_support::test_support::wait::WAIT_CAP;
     use std::sync::Arc;
 

@@ -212,15 +212,21 @@ def file_findings(path: str, source: str):
         yield Finding(path, line, kind, signature, line in allowances, digest)
 
 
-def scan(root: Path) -> dict[str, Finding]:
+def site_keys(path: str, source: str):
     counts = Counter()
-    found = {}
-    for path in sorted(crate_sources(root)):
-        for site in file_findings(path.relative_to(root).as_posix(), path.read_bytes().decode("utf-8")):
-            identity = (site.path, site.kind, site.signature, "allow" if site.allowed else "site")
-            counts[identity] += 1
-            found[json.dumps((*identity, counts[identity]), ensure_ascii=False)] = site
-    return found
+    for site in file_findings(path, source):
+        identity = (site.kind, site.signature, "allow" if site.allowed else "site")
+        counts[identity] += 1
+        yield (*identity, counts[identity]), site
+
+
+def row_key(path: str, key: tuple) -> str:
+    return json.dumps((path, *key), ensure_ascii=False)
+
+
+def scan(root: Path) -> dict[str, Finding]:
+    return {row_key(site.path, key): site for path in sorted(crate_sources(root))
+            for key, site in site_keys(path.relative_to(root).as_posix(), path.read_bytes().decode("utf-8"))}
 
 
 def git(root: Path, *args: str) -> str:
@@ -236,6 +242,21 @@ def baseline_rows(text: str) -> set[str]:
     return set(rows)
 
 
+def moved_rows(root, base, removed, added, found):
+    targets = {found[row].path for row in added & found.keys()}
+    if not targets or not removed:
+        return
+    fields = git(root, "diff", "--find-renames", "--diff-filter=R", "--name-status", "-z",
+                 base, "--", "*.rs").split("\0")[:-1]
+    for old, new in zip(fields[1::3], fields[2::3], strict=True):
+        if new not in targets:
+            continue
+        for key, site in site_keys(old, git(root, "show", f"{base}:{old}")):
+            row = row_key(new, key)
+            if row_key(old, key) in removed and row in found and site.digest == found[row].digest:
+                yield row
+
+
 def check(root: Path, found: dict[str, Finding], base_ref: str, *, prune: bool = False) -> int:
     baseline_path = root / BASELINE
     baseline_text = baseline_path.read_bytes().decode("utf-8")
@@ -245,7 +266,9 @@ def check(root: Path, found: dict[str, Finding], base_ref: str, *, prune: bool =
     base_paths = {path for path in tree.split("\0") if path}
     growth = set()
     if BASELINE in base_paths:
-        growth = baseline - baseline_rows(git(root, "show", f"{base}:{BASELINE}"))
+        previous = baseline_rows(git(root, "show", f"{base}:{BASELINE}"))
+        growth = baseline - previous
+        growth.difference_update(moved_rows(root, base, previous - baseline, growth, found))
     else:
         digest = sha256("".join(row + "\n" for row in sorted(baseline)).encode("utf-8")).hexdigest()
         if digest != INITIAL_BASELINE_SHA256:

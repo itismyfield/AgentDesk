@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 
 use super::{AppState, respond};
 use crate::config::Config;
+use crate::config::config_path::load_agent_setup_config;
 use crate::db::agents;
 use crate::services::discord::agentdesk_config::{
     AgentDisplay, AgentSetupConfigInput, AgentSetupConfigMutation, ensure_agent_setup_config,
-    load_agent_setup_config,
 };
 use crate::services::provider::ProviderKind;
 use crate::utils::input_validation::{

@@ -36,7 +36,7 @@ pub(super) async fn deliver_notification(
 ) {
     let footer_only = matches!(injected_class, InjectedPromptClass::TaskNotificationEvent)
         && event.supports_footer_deferral()
-        && adk_runtime::services::discord::tui_task_card::parse_task_notification(&prompt.prompt)
+        && adk_runtime::services::tui_task_card::parse_task_notification(&prompt.prompt)
             .is_background_status();
     if footer_only {
         let event = &event.named();

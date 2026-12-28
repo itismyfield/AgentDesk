@@ -139,6 +139,10 @@ fn init_dcserver_tracing_once() -> Result<()> {
         )
         .with(intake_timing::layer())
         .with(pg_census::layer())
+        .with(
+            crate::services::observability::ops_alerts::error_layer()
+                .with_filter(tracing_subscriber::filter::LevelFilter::ERROR),
+        )
         .try_init()
         .map_err(|error| {
             anyhow::anyhow!("Failed to initialize dcserver tracing subscriber: {error}")

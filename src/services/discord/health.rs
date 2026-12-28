@@ -19,7 +19,7 @@ pub(crate) use super::outbound::bot_http::UtilityBotUserIdResolution;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::provider::ProviderKind;
 
-pub(crate) use adk_engine::services::discord::health::{health_port, state};
+pub(crate) use adk_engine::services::discord::health::state;
 
 pub(in crate::services::discord) mod boot_hold;
 mod channel_clear;
