@@ -3,9 +3,8 @@
 <!-- doc-path-refs: removed v2/claude_handoff.rs -->
 
 설계 기준: `origin/main` fdd44b59c7. 코드 좌표는 이 커밋 기준이다. 같은 판정 파일을 바꾸는 #8214 리뷰 head 462046ed0b를 함께 읽었고, 그 위에서 성립하는지는 §7.4에 적었다.
-구현 뒤: `Watched`와 예산 끝 판정(이 문서의 `readiness/mod.rs:353-421`)은 `src/services/claude_tui/readiness/watched.rs`로 옮겨졌다. 그 범위와 그 뒤 줄의 좌표는 옮기기 전 기준이며, 구현 좌표는 상태 차트 보고서에 있다.
+구현 뒤: `Watched`와 예산 끝 판정(이 문서의 `readiness/mod.rs:353-421`)은 `src/services/claude_tui/readiness/watched.rs`로 옮겨졌다. 그 범위와 그 뒤 줄의 좌표는 옮기기 전 기준이다.
 범위: Claude tmux(claude-tui)와 Herdr 두 경로의 준비 대기 종료 판정. 설계 레그에서는 코드를 바꾸지 않았다.
-상태 차트: [readiness-requiet.report.md](../statecharts/input-single-path/readiness-requiet.report.md).
 
 ## #8081 적용 기준 (2026-12-24)
 
@@ -220,7 +219,7 @@ Herdr에서 재시작 증명(`readiness/mod.rs:315-333`)이 서는 pane은 `ai-t
 
 ## 6. 상태 차트
 
-`ReadinessRequiet.tla` 23 cfg, 전부 `expected.tsv`와 일치(35.3초). 자세한 표는 보고서에 있다.
+설계 당시 `ReadinessRequiet`의 23개 구성에서 모두 예상한 결과를 얻었다.
 
 | 규칙 | 수정 전 | 수정 후 |
 |---|---|---|
@@ -233,7 +232,7 @@ Herdr에서 재시작 증명(`readiness/mod.rs:315-333`)이 서는 pane은 `ai-t
 
 수정 전 반례(대기 시작 → 메타 한 줄 → 예산 끝 → 깨움 없는 보류)는 §1의 코드 경로와 단계별로 대조했다.
 
-정산 뒤 처분은 `RefusedDisposition.tla` 5 cfg가 다룬다([보고서](../statecharts/input-single-path/refused-disposition.report.md)).
+정산 뒤 처분은 `RefusedDisposition`의 5개 구성으로 확인했다.
 
 | 규칙 | 보관·재큐(`Before`) | 최종 거절(`Fixed`) |
 |---|---|---|

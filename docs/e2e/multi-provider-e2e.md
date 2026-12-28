@@ -1,85 +1,12 @@
 # Multi-Provider Discord E2E
 
-The cell-based E2E harness exercises every (provider, runtime) cell against a
-dedicated Discord channel. The legacy single-pair smoke against
-`adk-dashboard-e2e` is being archived in favour of this matrix.
+Run live scenarios from outside the dedicated E2E worker channels. Start with
+the [scenario execution contract](../../tests/e2e/tui_relay/scenarios/README.md)
+for prerequisites, single-cell and matrix commands, coverage classes and the
+automatic deployment subset. Use the selected scenario’s `cells` list to choose
+a supported worker. A dry run or fixture cannot establish live coverage.
 
-**Live scenarios are manual execution specifications, not CI-executed coverage.**
-The [scenario execution contract](../../tests/e2e/tui_relay/scenarios/README.md)
-defines the live prerequisites, manual commands, fixture/known-gap meanings and
-the conditional automatic post-deploy subset (`E-1`, `E-50`, `E-51`, `E-65`).
-CI inventories live rows; Python fixture replay is retired.
-
-## Cells
-
-| Cell | Provider | Runtime |
-| --- | --- | --- |
-| `claude-hc` | Claude | hc (deployment E-1, E-50) |
-| `codex-hc` | Codex | hc (deployment E-51) |
-| `antigravity-acp` | Antigravity | ACP (E-65 when quota permits) |
-| `claude-herdr` | Claude | Herdr (manual) |
-| `codex-herdr` | Codex | Herdr (manual) |
-
-Deployment uses the same two configured TUI channels. Both channels must
-currently select hc. E-50 and E-51 check three single deliveries and the
-native session ID across the warm follow-up and `!clear`.
-
-The active Herdr cells use dedicated, configured E2E worker channels. Resolve
-the channel, endpoint and matching CLI from the test or release target rather
-than supplying an arbitrary channel ID. Historical tmux case files in
-[`retired/`](../../tests/e2e/tui_relay/scenarios/retired/README.md) are excluded
-from active selection and are not evidence for Herdr.
-
-## Scenario schema
-
-`tests/e2e/tui_relay/scenarios/E-*.yaml` files carry a `cells:` list naming the
-cells they apply to. The driver runs a scenario only when the requested cell
-is in that list.
-
-```yaml
-id: E-1
-agent_mode: real_live
-coverage_class: live
-# Manual execution specification; not run in CI.
-cells: [claude-hc, codex-hc, claude-herdr, codex-herdr]
-steps:
-  - send_prompt: ...
-assertions:
-  - ...
-```
-
-Every scenario must declare `agent_mode`:
-
-| `agent_mode` | Use when | Relay example |
-| --- | --- | --- |
-| `none` | No AgentDesk agent/provider is contacted; the harness checks local state-machine or replay fixtures only. | Historical local fixture evidence cannot satisfy live relay gates. |
-| `controlled` | A deterministic test agent, fake provider, scripted responder, or controlled runtime hook owns completion. | Future fake-provider / production-parser injection. A deterministic forced quiescence timeout would also land here once a runtime hook exists. |
-| `real_live` | The scenario sends work through a real provider/cell and live Discord/runtime boundary. | Normal relay matrix prompts, cross-channel `E-11`, restart-guard `E-17`, and post-deploy relay continuity smoke. |
-
-Every scenario must also declare `coverage_class`:
-
-| `coverage_class` | Use when | Gate behavior |
-| --- | --- | --- |
-| `live` | The row exercises the live Discord/runtime/provider path, or a controlled production-parser/hook path that is allowed to count as live coverage while `agent_mode` records whether a real provider was contacted. | Can satisfy `--required-coverage-class live` if its actual class remains live. |
-| `fixture` | The row replays deterministic local data without Discord, dcserver, or provider contact. | Useful parser/finalization coverage, but fails `--required-coverage-class live`. |
-| `unsupported-known-gap` | The row is a machine-readable gap placeholder with `skip_reason` and acceptance criteria. | Excluded from green live-gate claims and fails `--required-coverage-class live`. |
-
-`agent_mode` and `coverage_class` are independent axes. A future safe
-production-parser injection can be `agent_mode: controlled` and
-`coverage_class: live`; a local replay remains `agent_mode: none` and
-`coverage_class: fixture`. Gate runners can pass `--required-coverage-class live`
-to make selected fixture or known-gap rows fail instead of being counted as live
-confidence.
-
-The driver validates metadata against the scenario shape. A scenario that
-declares `none` but sends a prompt, or declares `real_live` while switching to a
-fixture execution lane, fails before it can produce a misleading green report.
-Gate runners can also pass `--required-agent-mode controlled` or
-`--required-agent-mode real_live`; selected scenarios below that lane fail
-instead of silently downgrading. Machine-readable reports include
-`agent_mode`, `agent_mode_actual`, `provider_identity`, `real_provider_contacted`,
-`coverage_class`, `coverage_class_actual`, `run_id`, and `failure_attribution`
-on each scenario.
+## Scenario evidence
 
 A `wait_for_discord_text` step (or an `E-36` request) with `relay_author: provider`
 matches only bodies posted by the cell's provider bot, and `provider_text_present`
@@ -87,180 +14,38 @@ applies the same author check to the final presence assertion. Notify and
 command bot posts that quote a marker therefore never count as delivery.
 `E-1`, `E-2`, `E-36`, `E-50` and `E-51` scope every turn marker.
 
-E-8/E-9/E-19 use the Herdr status row and detail health before and after a
-guarded dcserver restart. A green run needs the same pane ID and execution
-nonce, a changed boot incarnation, published reconnect evidence, surviving
-messages and a drained target mailbox. E-19 additionally requires the provider
-to recall pre-restart context without prompting it with that context again.
-
-E-20 sends two requests to the same Herdr channel/provider concurrently through
+E-20 sends two requests to the same channel and provider concurrently through
 the configured turn/start handoff. Both responses must come from that provider,
 each marker must be posted exactly once, and the mailbox must drain. E-23 adds
 a real Claude tool gap and requires one standalone completion summary after the
 complete body. E-52 requires all three provider-authored replies in order and
 one completion summary per turn.
 
-E-11 (cross-cell concurrency) and E-17 (foreign-active restart refusal) have
-`cells: []`; their orchestration is separate from a single-cell Herdr result.
-E-22 and E-35/E-36 report missing Herdr-specific durable witnesses as partial,
-not live success. E-27/E-28 stay explicit Codex Herdr known gaps for the current
-production-parser and tool-command witnesses. Archived E-25's modern Codex
-mirror/superset/divergent body replay is covered by the Codex Herdr terminal
-parser unit tests; that does not prove first follow-up readiness on a live node.
+Use the matrix runner for cross-cell concurrency (E-11) and foreign-active
+restart refusal (E-17). Neither can be proved by a single-cell result.
 
-`E-35` preserves the headless `E-1` and adds one normal Discord short-response
-turn. It passes only when the newly observed outbound Discord response ID has
-exactly one authoritative receipt and that receipt has a same-generation
-covering frontier in the local atomic sidecar record. Inbound prompt IDs, old
-frontiers, completed-turn ledgers, leases, and in-memory offsets cannot pass it.
-For production-written records, that receipt also binds the provider, owner
-filename, source and delivery channels, and range; requires nonempty tmux session
-and turn nonce identities; and was current-generation at writer-lock time. On
-this probed short terminal path, reaching the writer follows that turn's
-successful lease commit. E-35 therefore detects both a frontier-only partial
-write and a normal-to-headless `send_prompt` regression that omits the receipt.
-The post-deploy invocation disables reset/force-cancel and rechecks standby,
-target-idle/queue state, and its cell lease before setup and immediately before
-the normal prompt. Busy or dirty residue becomes `unevaluable` without cleanup.
-The prompt-time recheck narrows the nominal gate-return-to-prompt window from
-368 seconds to 0 seconds, and the last-mailbox-snapshot-to-prompt window from
-373 seconds to 5 seconds. It does not close the TOCTOU: local filesystem and
-scheduling have no hard bound, and a turn can start after the recheck and before
-send.
-
-The component timeouts total **1,422 seconds**: two safety gates contribute
-`2 × (5 + 5 + 5) = 30`; setup POST/sleep and pre-send fetch contribute
-`180 + 8 + 180`; prompt POST/sleep, response wait, and durable poll contribute
-`180 + 3 + 240 + 15`; two final refetches plus settle contribute
-`2 × 180 + 1 = 361`; post-scenario idle and teardown contribute `45 + 180`.
-The single **900-second operational cutoff** covers the gate, lease,
-setup/send/fetch HTTP, response wait, record poll, final refetch, idle check, and
-teardown, but it is deliberately not the component sum. Expiry is a fail-open
-finding after `DEPLOY_OK`.
-
-`claude-pipe` is allowed as `partial coverage`, but is not S8 TUI-surface
-evidence. The minimum positive claim is: 이 노드의 이번 배포 세대에서 E-35의
-한 short-response normal Discord turn이 confirmed durable record funnel을
-통과해, 그 새 Discord response에 결속된 exact receipt와 covering frontier를
-atomic sidecar record에 남겼다. Here “이번 배포 세대” means the local
-post-`DEPLOY_OK` probe transaction; it does not bind a peer, deployed commit SHA,
-or poll-time-current tmux generation. The proof also does not cover power-loss
-durability, every provider/call site, long/fallback/recovery/headless paths,
-completed-ledger persistence, lease acquisition/clear/restart reconciliation,
-continuous health, or S8 rollout. E-35 PASS does not distinguish the spawn writer
-from the `restore.rs` (removed) old-generation adoption writer because the durable record
-does not encode which writer produced it.
-
-> **Record writer removed (#7651).** The legacy record described in this section was
-> written only by the old relay, so nothing writes a new one. A channel with a writer
-> store is judged by the writer's ledger instead
-> (`scripts/e2e/tui_relay/durable_delivery.py`). The four stages below are history.
-
-The durable funnel depended on exactly **five symbols** arranged as **four
-independent enforcement stages**:
-
-1. `shadow_mirror_delivered_frontier_inner` rejects a zero generation and an
-   empty or invalid source range.
-2. `exact_receipt_from_inflight` binds the current inflight/source identity to
-   the receipt and current generation.
-3. `write_confirmed_delivery_at_with_lock_authority` enforces the receipt/frontier
-   coupling. Inside this delivery-writer stage it calls the fifth symbol,
-   `ExactJsonlSourceIdentity::is_authoritative`, as a subordinate predicate that
-   rejects zero or incomplete source identity; that predicate is not a fifth
-   independent enforcement stage.
-4. `write_confirmed_frontier_guarded_at_with_lock_authority` holds writer-lock
-   authority and rereads the current generation to reject a stale writer.
-
-When `.generation` remains absent, ledger-only state cannot satisfy the
-receipt/frontier conjunct. Adoption can create the marker first and allow the
-redundant current-generation defenses to pass together. An E-35 PASS also includes
-post-scenario mailbox/queue idle evidence. The safety gate depends directly on
-private `lease._read_lease` because no public read API exists; an underscore-
-function refactor can leave E-35 fail-closed and `unevaluable` until the coupling
-is updated.
-
-E-35 alone supplies the durable-record provenance above. The full post-deploy
-E-1 + E-35 sequence additionally checks that the existing headless relay
-round-trip still works; it does not turn the headless E-1 response into S8 TUI
-durability evidence or broaden E-35 to the excluded paths.
-
-## #2943 Scenario Coverage And Gaps
-
-Covered P0/P1 backlog items:
-
-- `tool_use->text completeness`: `E-22`, the Claude pipe and Herdr cells.
-- `stop-mid-turn`: `E-18`, the pipe and Herdr cells, destructive-gated.
-- `cron self-prompt relay`: `E-13` covers the available Claude Code
-  `ScheduleWakeup`/monitor self-prompt path on `claude-pipe`; local Python replay has retired.
-- Restart context continuity: E-19, same verified Herdr pane and nonce plus
-  recalled pre-restart context.
-- Premature completion: E-23, Claude Herdr with real tool execution.
-- Same-session pressure: E-20, both Herdr cells, two concurrent turn/start calls.
-- Multi-unit character boundaries: E-15, both Herdr cells; each post stays
-  within 2000 UTF-16 units without invalid characters and the emoji payload
-  spans multiple bodies.
-
-E-26/E-27/E-28 are explicit unsupported gaps. An offline fixture, an archived
-case or a reported partial result cannot satisfy the corresponding live gate.
+The single-cell driver can select [E-35](../../tests/e2e/tui_relay/scenarios/E-35-durable-delivery-record.yaml)
+on either hc cell. [Automatic deployment smoke](../../scripts/e2e/post_deploy_smoke.sh)
+marks this check inapplicable on hc. A successful E-1 round trip does not
+establish durable delivery. For a manual E-35 run, the [delivery probe](../../scripts/e2e/tui_relay/durable_delivery.py)
+checks the posted message in the O ledger when O owns the channel. Otherwise
+it checks the legacy receipt and covering frontier.
 
 ## User-feature coverage metadata
 
 The handwritten [feature rows](../user-feature-map.rows.yaml) define user-visible
 contracts and explicit applicable combinations. The generator combines them
 with scenario claims to produce the [feature map](../user-feature-map.md).
-Download the full coverage JSON and change summary from the `user-feature-map-*`
-artifact in PR and main contracts runs. Counts describe supported live specifications.
-Execution results and freshness are recorded in E2E reports.
-
-```yaml
-feature_coverage:
-  schema: 1
-  claims:
-    - feature_id: message-delivery
-      host: herdr
-      provider: claude
-      surface: channel
-      state: idle
-      qualifiers: {turn_origin: managed, output_path: unspecified, input_source: legacy_automation}
-      assertion_ids: [provider_text_present, no_duplicate_marker, no_duplicate_content]
-  references:
-    - feature_id: reset-clear
-      scope: Clear acknowledgement wait and post-clear delivery marker; fresh session identity is not asserted.
-      needs_live: true
-```
-
-The rows file uses `schema: 1`, a nonempty `features` list and top-level
-`removal_reasons: [{key, reason}]`. Each feature supplies `feature_id`, `title`,
-`visible_contract`, `verification`, `owner`, `chart` and a nonempty `applicable`
-list. This excerpt shows the nested requirement and source-rule shape:
-
-```yaml
-features:
-  - feature_id: message-delivery
-    # title, visible_contract, verification, owner and chart accompany this excerpt.
-    needs_live: true
-    test_names: []
-    applicable:
-      - host: herdr
-        provider: claude
-        surface: channel
-        state: idle
-        qualifiers: {turn_origin: managed, output_path: unspecified, input_source: legacy_automation}
-        required_assertion_ids: [provider_text_present, no_duplicate_marker, no_duplicate_content]
-    assertion_sources:
-      provider_text_present: [human, allowed_bot, legacy_automation]
-    pending_assertions: []
-```
+The counts describe supported specifications. Check E2E reports for actual runs
+and their dates. The [E-50 specification](../../tests/e2e/tui_relay/scenarios/E-50-claude-clear-and-turns.yaml)
+shows how a scenario can claim delivery while documenting partial reset coverage.
 
 Each feature may declare `needs_live` (a boolean, default `true`) and
 `test_names` (a list of distinct source test names, default `[]`). A test name
 uses a relative Python file and `::Class.test_name`, or a relative Rust file and `::test_fn`.
 The generator checks that each named test definition exists in its source.
 The full bytes of each named source file also contribute to `source_hash`.
-Changing an existing test body therefore requires the official `--write`
-regeneration even when its declared name stays the same. Python and Rust source
-changes select both feature-map checks through the CI input bundle.
-These names connect existing tests to a feature; they do not report that the
+These names connect existing tests to a feature. They do not report that the
 tests ran or passed, and they do not satisfy a live assertion. Setting
 `needs_live: false` does not turn test-name references into covered live cells
 or remove the row's applicable requirements. The JSON `by_feature` entries
@@ -273,14 +58,6 @@ partial scope to a known feature. Each entry supplies `feature_id`, a nonempty
 provider support, or contribute to `applicable`, `covered`, `missing` or
 `unsupported` counts. This allows existing scenarios to document the portion
 of a feature they exercise while its full contract remains missing.
-
-The partial references on `E-18`, `E-19`, `E-37`, `E-50`, `E-51` and
-`E-54` do not establish the missing busy-state, reaction-history, fresh-thread,
-actual host/output-binding or fresh-session witnesses. In particular,
-`busy-input`, `reaction-display` and `threads` retain zero full covered cells.
-The existing `E-50`/`E-51` common-delivery claims remain their own limited
-coverage. Declared test names and partial scenario references add no execution
-PASS or freshness evidence.
 
 `assertion_sources` maps required operation names to their allowed input-source
 lists. A missing operation is described in `pending_assertions` as
@@ -299,9 +76,7 @@ also be actual action keys in that scenario's `assertions`. They are not
 invocation IDs, and assertion entries still accept only `requires_feature`
 as sibling metadata. `wait_for_*` steps do not count as assertion operations.
 
-Supported claim cell mappings are `claude-herdr` → `herdr/claude` and
-`codex-herdr` → `herdr/codex`. Pipe and empty orchestration cell lists do not
-establish a TUI combination. A claim must include every matching row's
+The [generator’s `CELLS` mapping](../../scripts/generate_user_feature_map.py) defines the host and provider for each supported TUI claim. A claim must include every matching row's
 `required_assertion_ids`; thread and busy combinations also automatically need
 `surface_thread_observed` and `state_busy_observed`, respectively. Unimplemented
 operations belong in row `pending_assertions` with issue/reason/source
@@ -330,49 +105,17 @@ reason cannot authorize a later reduction. An unresolved base
 is an error. Only a valid base without the rows file is initial bootstrap, and
 the current feature/applicable inventory must still be nonempty.
 
-Validate inputs or render local review outputs with Python 3.11+ and PyYAML.
-
-```bash
-python3 scripts/generate_user_feature_map.py --validate --base-ref origin/main
-python3 scripts/generate_user_feature_map.py --output-dir target/user-feature-map --base-ref origin/main
-```
-
-The local JSON is `target/user-feature-map/user-feature-coverage.json`.
-CI uses `TEST_LANE_BASELINE_REF` or `GFP_BASE_SHA` for deletion approvals. Reports
-compare the PR merge base or the previous main push SHA with the candidate.
-Landing refreshes the committed Markdown with `--write` and checks its bytes
-with `--check`.
+Use the [validation and rendering commands](../../tests/e2e/tui_relay/scenarios/README.md#user-feature-claims) to review the coverage JSON before landing.
 
 ## Driver
 
-Full matrix baseline:
-
-```bash
-scripts/e2e/run_multi_provider_matrix.py --twice --herdr-endpoint "$E2E_HERDR_ENDPOINT"
-```
-
-The matrix runner looks up channel ids from
-`~/.adk/release/config/agentdesk.yaml`, runs all cells sequentially, and writes
-`matrix.json` plus one `report.<cell>.json` per pass/cell under
-`out/e2e/tui_relay/matrix-<run-id>/`.
-
-Single cell:
-
-```bash
-scripts/e2e/run_tui_relay.py \
-    --cell claude-herdr --herdr-endpoint "$E2E_HERDR_ENDPOINT" \
-    --channel-id <id of adk-claude-tui-e2e> \
-    [--base-url http://127.0.0.1:8791] \
-    [--scenarios tests/e2e/tui_relay/scenarios] \
-    [--filter E-1,E-5] \
-    [--output out/e2e/tui_relay/<run-id>] \
-    [--required-coverage-class live] \
-    [--dry-run]
-```
+Check `python3 scripts/e2e/run_tui_relay.py --help` for single-cell options
+and `python3 scripts/e2e/run_multi_provider_matrix.py --help` for matrix options.
+The matrix writes `matrix.json` and one report per pass and cell.
 
 The driver writes `report.<cell>.json` so both cells can share one `--output` directory without overwriting each other’s reports. Per-cell lease
 files (`/tmp/agentdesk-e2e-relay.<cell>.lease`) let cells run in parallel from
-separate operator sessions. The top-level report includes `agent_mode_totals`
+separate operator sessions. The top-level report includes `agent_mode_totals`,
 `coverage_class_totals`, `coverage_class_violations`, and
 `real_provider_contacted`; individual scenario rows include the provider,
 runtime, worker agent, channel id, run id, raw failure attribution,
@@ -381,17 +124,15 @@ runtime, worker agent, channel id, run id, raw failure attribution,
 Cell report schema version 2 adds feature accounting while retaining the existing
 `pass`/`fail`/`skipped` scenario totals. Consumers must ignore unknown fields and
 must not sum every value in `totals`: the additional counts describe coverage.
-For the pipe cells, `AGENTDESK_E2E_FEATURES` is an explicit operator attestation
+For feature-gated scenarios, `AGENTDESK_E2E_FEATURES` is an explicit operator attestation
 of the target's enabled features. Set it to an empty string to attest that all
 gated features are disabled, or to a comma-separated list such as
 `two_message_panel,e2e_discord_control`. An unset, unreadable or malformed list
 is unevaluable when a selected scenario needs feature evidence; it fails before
 scenario actions and stops the phase. This declaration is not a runtime flag probe.
 
-Disabled E32–34 remain `status: skipped` for older consumers and also report
-`execution_status: dormant`, `dormant_reason`, `required_features` and
-`disabled_features`. Required observed coverage still fails for dormant scenarios.
-Each skipped E9/E15 assertion reports `status: skipped`, `passed: null`, its
+Dormant scenarios report `execution_status: dormant`, `dormant_reason` and
+their feature requirements. Each skipped assertion reports `status: skipped`, `passed: null`, its
 `required_feature` and reason. Executed assertions alone contribute to the
 per-scenario `assertion_totals.pass`/`fail` counts; `skipped`, `unevaluable` and
 `not_applicable` are separate. Legacy assertion rows containing only `passed`
@@ -409,39 +150,14 @@ scenarios or skipped assertions remain, even if all executed scenarios passed.
 Every prompt send appends a `prompt_sends` row (`send_state: attempted`) before it
 leaves and fills `message_id` with `send_state: acknowledged` when the response
 returns; provider contact is claimed only after that acknowledgement. When the
-phase deadline expires, including inside a failure handler's teardown or inside
-one of E-18's Herdr text-stop subcases, the report row still carries those rows
-and the contact fact.
+phase deadline expires the report retains the sends and contact evidence.
 
-Post-deploy relay continuity uses a narrower operational wrapper around the
-same driver with target-channel readiness.
-[Relay continuity runbook](../runbooks/post-deploy-relay-continuity-smoke.md#live-smoke)
+Follow the [relay continuity runbook](../runbooks/post-deploy-relay-continuity-smoke.md) for the separate post-deploy restart check.
 
-```bash
-python3 scripts/e2e/post_deploy_relay_continuity.py --self-check
-python3 scripts/e2e/post_deploy_relay_continuity.py --fixture pass
-python3 scripts/e2e/post_deploy_relay_continuity.py \
-    --cell claude-herdr \
-    --dry-run \
-    --deploy-command 'AGENTDESK_DEPLOY_ALLOW_NON_MAIN=1 scripts/deploy-release.sh'
-```
-
-The live form adds `--confirm-live`, `--herdr-endpoint` and
-`--herdr-isolated-server`, and runs only `claude-herdr` or `codex-herdr` through
-`E-9,E-19` with the release deploy command as the restart boundary. See
-[`docs/runbooks/post-deploy-relay-continuity-smoke.md`](../runbooks/post-deploy-relay-continuity-smoke.md)
-for the full runbook and pass/fail evidence.
-
-Auto-queue harnesses use the same lane vocabulary. The sandbox
-auto-queue preflight defaults to `agent_mode=none` or a controlled finalizer
-because it validates generate/dispatch/slot/entry/run truth, not LLM behavior.
-
-Destructive steps (`restart_dcserver`, `cancel_turn`) are gated by both
-`--allow-destructive` and `AGENTDESK_E2E_ALLOW_DESTRUCTIVE=1`.
-Before a destructive restart, the driver now fails closed if
+Before a destructive restart, the driver refuses to proceed if
 `/api/health/detail.mailboxes` shows any foreign channel/provider with active
 mailbox state, cancel token, queue depth, recovery/finalizing state,
- pending Discord callback, stale thread proof, or relay stall state.
+pending Discord callback, stale thread proof, or relay stall state.
 
 Health waits require HTTP 200 and typed evidence from the resolved channel and
 provider mailbox in `/api/health/detail`. Final health assertions require idle
@@ -457,8 +173,7 @@ last error.
 process (the public body does not carry it). A restart step reads it before the
 kickstart and passes only when health returns with a different value; an
 unchanged value fails the step as `restart not observed`, and a missing value is
-unevaluable before any kickstart. Herdr restarts and the observe-only `verify`
-require the same comparison.
+unevaluable before any kickstart.
 
 After every executed scenario, the driver also asserts the tested cell's
 mailbox is idle via `/api/health/detail`: `agent_turn_status=idle`,
@@ -487,61 +202,38 @@ window updates messages by Discord id during final re-fetches, so assertions see
 the final edited body rather than only the first placeholder/chrome body.
 `completion_chrome_after_body` checks ordering by default and can set
 `required: true` when a scenario wants to fail on missing completion chrome.
-It judges ordering on the channel's final state: completion chrome that a later
-re-fetch no longer returns (a panel moved below the body and deleted) is ignored,
-and while surviving chrome is still above the body the runner re-fetches for up
-to 35s after the body was first seen, covering the O-channel panel move window.
-Latency budgets use the first prompt timestamp to make
-`relay_latency_within` meaningful even for one-response scenarios. If a prompt
-timestamp exists but no later timestamped relay body is observed, the assertion
-fails instead of silently no-oping. Current baselines are deliberately loose:
-simple/turn-separation cases use 240s, restart/compact/long-response cases use
-300s, scheduled wakeup uses 360s, and the cancel guard uses 180s to
-bound the prompt-to-first-relay phase before the destructive step. Raw-message
+The runner re-fetches messages to allow the panel to move. Only surviving
+completion messages count towards the final order. `relay_latency_within`
+measures from the first prompt and fails if no later relay body has a timestamp.
+Check each [scenario](../../tests/e2e/tui_relay/scenarios/) for its budget. Raw-message
 budgets count status chrome but exclude harness-sent control/prompt messages
 unless a scenario opts into `include_our_send`.
 
-Reaction and session-host assertions live in `scripts/e2e/tui_relay/surface_assertions.py`.
-`reaction_history: {send, final, forbid, max_gap_s}` and
-`busy_injection_within: {send, max_seconds, before_marker}` name a 1-based
-`send_discord_prompt` send. From its acknowledgement the runner reads that one
-message (`after=<id-1>&limit=1` on `/api/discord/channels/{id}/messages`) every
-0.5 s until a `final`/`➕` mark shows, then every 5 s until the steps end, plus
-one read after them (at most 1800 s). `reaction_history` passes when the last
-read carries exactly one lifecycle mark from `final` and no read showed a
-`forbid` mark; `forbid` absence also needs reads no further than `max_gap_s`
-(default 2 s) apart until the final mark first showed. `busy_injection_within`
-passes when `➕` showed within `max_seconds` (default 30 s; healthy injection
-takes about 1 s, the Herdr hold regression about 240 s) and before the turn
-ended: for that send each read takes `limit=100` from the scenario window's
-first-prompt cursor, so an older reply edited to carry `before_marker` is seen,
-and also records whether such a relay body is present; a read showing `➕` with
-the marker absent passes and a read showing the marker before any `➕` fails.
+`reaction_history` and `busy_injection_within` refer to an acknowledged
+`send_discord_prompt` by its position, starting at one. Inspect `reaction_watch`
+for the observed marks and timing. The final read must contain exactly one
+allowed lifecycle mark. A forbidden mark fails the history check, and gaps
+larger than `max_gap_s` leave its absence unproven. Busy injection needs `➕`
+within `max_seconds` while the turn is still active. The runner reads from
+the first prompt cursor to catch earlier replies edited to include `before_marker`.
 A failed last read, a missing acknowledgement, a sparse read window, a full
 page or a read without that cursor (marker absence unproven) or a bound that
-falls inside one read gap is unevaluable, never a pass. The final JSON report keeps every read
-(`reaction_watch`: message id, ack, each read's `t0`/`t`, reactions or error).
-`thread_session_started: true` needs the first input to be an acknowledged
-`send_discord_prompt` (the direct turn API does not exercise Discord intake);
-it probes hosts before that send and right after the first awaited answer: no
-session before and one after passes; a session already present is
-`not_applicable` (use a fresh thread).
-`session_host: {expect: configured|tmux|herdr}` requires the session on exactly
-the expected host; `configured` means Herdr when `/api/health/detail` lists the
-channel (for a thread, its parent) under `herdr.configured_channels`. Hosts are
-read from `tmux has-session -t AgentDesk-<provider>-<agent>[-t<thread>]` (absent
-only on a clean "can't find session"/"no server running") and the target's
-non-retired row in `agentdesk herdr status` (present only when bound, same
-provider, `pane: provider_running` and `launch_evidence: recorded`; absent only
-with no row or a pane reported missing/exited/replaced). Any other tmux error,
-an unreadable or duplicate row, or an unverified pane is unevaluable. The Herdr
-runner wires the reaction assertions but not the host probes. Historical E-14 used these checks for its old tmux thread; it is not fresh-thread Herdr evidence.
+falls inside one read gap makes the result unevaluable.
+
+Use a fresh thread for `thread_session_started`. The runner probes before
+the first Discord send and after the first answer. It needs an acknowledged
+message and a new session. A pre-existing session yields `not_applicable`.
+
+`session_host` requires exactly the expected host. The [surface probe](../../scripts/e2e/tui_relay/surface_assertions.py)
+checks tmux with `has-session`. For `expect: configured`, a matching parent
+writer row selects hc and requires a reachable local endpoint. Without such a
+row the expectation is tmux. For hc the probe reads the target channel’s
+`/api/channels/{id}/watcher-state` and checks the provider and `bound_session_id`.
+For a thread, the writer lookup uses the parent and the watcher lookup uses the thread.
 
 ## Running the matrix
 
-Run the matrix from outside the two worker channels. Workers must
-not run `run_tui_relay.py` against their own channel; doing so makes their
-mailbox busy and can recursively start nested E2E runs.
+Running the driver against its own worker channel occupies that mailbox and can trigger nested runs.
 
 ### Releasing a verification cell
 
@@ -611,16 +303,9 @@ release.
    ```bash
    agentdesk restart-dcserver
    ```
-6. Smoke a single cell against its newly bound channel:
-
-   ```bash
-   scripts/e2e/run_tui_relay.py \
-       --cell claude-herdr --herdr-endpoint "$E2E_HERDR_ENDPOINT" \
-       --channel-id <id from step 4>
-   ```
-
-   Expect `report.claude-herdr.json` under `out/e2e/tui_relay/claude-herdr/<run-id>/`
-   with no failed scenarios.
+6. Use the [single-cell E-1 procedure](../../tests/e2e/tui_relay/scenarios/README.md#manual-execution)
+   with the newly bound channel and its runtime root. Confirm the scenario ran
+   and passed in `report.claude-hc.json`.
 
 ## Channel id lookup
 
@@ -632,7 +317,7 @@ yq '.agents[] | select(.id == "adk-claude-tui-e2e") | .channels.claude.id' \
     ~/.adk/release/config/agentdesk.yaml
 ```
 
-Use the matching `adk-<provider>-tui-e2e` worker and provider binding for each Herdr cell.
+Use the matching `adk-<provider>-tui-e2e` worker and provider binding for each hc cell.
 
 ## Health check after restart
 
@@ -654,11 +339,3 @@ since the restart. An unknown parent keeps the alarm in operational health.
 
 Use the `agentdesk-relay-e2e` skill for E2E debugging requests. It documents
 the cell-based command shapes and the diagnostics paths to consult first.
-
-## Legacy
-
-The legacy `adk-dashboard-e2e` single-pair smoke was archived alongside this
-rollout. The two shell wrappers it depended on were removed in the
-multi-provider-e2e migration's final PR; consult `git log` if you need the
-historical surface. New work uses the per-cell driver and the orchestrator
-described above.
