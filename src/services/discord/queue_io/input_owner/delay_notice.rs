@@ -99,15 +99,14 @@ async fn discord(
 }
 
 pub(crate) fn text(stage: u8) -> String {
-    let body = match stage {
-        1 => {
-            "⏳ 세션이 아직 준비되지 않아 이 입력을 전달하지 못하고 있습니다. 기다리는 동안 준비되면 자동으로 전달하니 다시 보내지 않으셔도 됩니다. 대기 시간이 지나면 알려 드릴게요."
-        }
-        _ => {
-            "⏳ 세션이 2분째 준비되지 않아 이 입력을 전달하지 못하고 있습니다. 기다리는 동안 준비되면 자동으로 전달합니다. 대기 시간이 지나면 알려 드릴게요. 기다리지 않으려면 이 입력을 취소할 수 있습니다."
-        }
+    let (delay, hint) = match stage {
+        1 => ("아직", "다시 보내지 않으셔도 됩니다."),
+        _ => ("2분째", "기다리지 않으려면 이 입력을 취소할 수 있습니다."),
     };
-    crate::domain::outbound::alert_origin::prepend_operational_alert_origin(body)
+    let body = format!(
+        "⏳ 세션이 {delay} 준비되지 않아 이 입력을 전달하지 못하고 있습니다. 기다리는 동안 준비되면 자동으로 전달합니다. 대기 시간이 지나면 알려 드릴게요. {hint}"
+    );
+    crate::domain::outbound::alert_origin::prepend_operational_alert_origin(&body)
 }
 
 async fn send_notice(
