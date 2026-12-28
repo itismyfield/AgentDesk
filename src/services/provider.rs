@@ -398,8 +398,7 @@ fn codex_context_window_from_cache(data: &str, model: &str) -> Option<u64> {
 #[cfg(test)]
 mod codex_context_window_tests {
     use super::{codex_context_window_from_cache, runtime};
-    use crate::domain::provider::CODEX_FALLBACK_CONTEXT_WINDOW;
-    use crate::domain::provider::ProviderKind;
+    use crate::domain::provider::{CODEX_FALLBACK_CONTEXT_WINDOW, ProviderKind};
     use crate::services::provider::runtime::ProviderRuntimeExt;
 
     const CACHE: &str = r#"{
