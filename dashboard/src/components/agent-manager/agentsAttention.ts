@@ -1,6 +1,6 @@
 import type { Agent } from "../../types";
 import { detectTurnLoop, formatLoopSummary, stepsFromLiveTurnEvents } from "../../lib/agentObservability";
-import type { HomeTone, HomeTurn, Tr } from "../home/homeModel";
+import { isStuckSuspect, type HomeTone, type HomeTurn, type Tr } from "../home/homeModel";
 
 export interface AttentionReason {
   key: string;
@@ -35,7 +35,7 @@ export function buildAttention({ agents, turns, tr }: {
       });
       continue;
     }
-    if ((agent as Agent & { visual_status_code?: string }).visual_status_code !== "stuck-suspect") continue;
+    if (!isStuckSuspect(agent)) continue;
     add(agent.id, {
       key: `stuck:${agent.id}`,
       tone: "warn",

@@ -6,29 +6,47 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::host_observation::HostKind;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct SessionHostsConfig {
-    #[serde(
-        rename = "herdr",
-        default,
-        skip_serializing,
-        deserialize_with = "crate::config::ignore_retired"
-    )]
-    pub retired: (),
-    #[serde(
-        default,
-        skip_serializing,
-        deserialize_with = "crate::config::ignore_retired"
-    )]
-    pub default_endpoint: (),
-    #[serde(default, skip_serializing_if = "crate::config::is_default")]
-    pub herdr_core: CoreSection,
-    #[serde(default, skip_serializing_if = "crate::config::is_default")]
-    pub rex: CoreSection,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tmux_channels: Vec<String>,
+macro_rules! define_session_hosts_config {
+    ($(($kind:ident, $storage:ident, $($rest:tt)*)),+ $(,)?) => {
+        #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct SessionHostsConfig {
+            #[serde(
+                rename = "herdr",
+                default,
+                skip_serializing,
+                deserialize_with = "crate::config::ignore_retired"
+            )]
+            pub retired: (),
+            #[serde(
+                default,
+                skip_serializing,
+                deserialize_with = "crate::config::ignore_retired"
+            )]
+            pub default_endpoint: (),
+            $(
+                #[serde(default, skip_serializing_if = "crate::config::is_default")]
+                pub $storage: CoreSection,
+            )+
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            pub tmux_channels: Vec<String>,
+        }
+
+        impl SessionHostsConfig {
+            pub(super) fn cores(&self) -> [(HostKind, &CoreSection); [$(stringify!($kind)),+].len()] {
+                [$((HostKind::$kind, &self.$storage)),+]
+            }
+
+            pub(super) fn core_mut(&mut self, kind: HostKind) -> Option<&mut CoreSection> {
+                [$((HostKind::$kind, &mut self.$storage)),+]
+                    .into_iter()
+                    .find_map(|(host, section)| (host == kind).then_some(section))
+            }
+        }
+    };
 }
+
+adk_base::session_host_engines!(define_session_hosts_config);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -49,22 +67,6 @@ pub struct CoreConfig {
 }
 
 impl SessionHostsConfig {
-    pub(super) fn cores(&self) -> [(HostKind, &CoreSection); 2] {
-        [
-            (HostKind::HerdrCore, &self.herdr_core),
-            (HostKind::Rex, &self.rex),
-        ]
-    }
-
-    pub(super) fn core_mut(&mut self, kind: HostKind) -> Option<&mut CoreSection> {
-        [
-            (HostKind::HerdrCore, &mut self.herdr_core),
-            (HostKind::Rex, &mut self.rex),
-        ]
-        .into_iter()
-        .find_map(|(host, section)| (host == kind).then_some(section))
-    }
-
     pub(super) fn core_endpoints(&self) -> impl Iterator<Item = ChannelEndpoint> {
         self.cores().into_iter().flat_map(|(host, section)| {
             let endpoints = section.endpoints.iter();

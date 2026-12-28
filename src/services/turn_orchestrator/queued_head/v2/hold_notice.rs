@@ -17,7 +17,6 @@ pub struct HoldNoticeRequest {
     pub stage: u8,
     pub edit: Option<u64>,
     pub reply_to: Option<u64>,
-    pub cause: String,
     pub delivered: bool,
 }
 
@@ -57,7 +56,6 @@ fn backoff(tries: u8) -> u64 {
 struct Target {
     member: RefusedMember,
     started: u64,
-    cause: String,
     grace: u64,
     reply_to: Option<u64>,
 }
@@ -99,14 +97,12 @@ impl Owner {
             .hold_notice(&member)
             .and_then(|notice| notice.started_at_ms)
             .unwrap_or(active);
-        let cause = hold.map_or(readiness_hold::FIRST_ATTEMPT, |hold| hold.cause.as_str());
         let discord = person
             .flatten()
             .all(|c| c["origin"] != "imessage" && c["origin"] != "headless");
         Some(Target {
             member,
             started,
-            cause: cause.into(),
             grace: if self.warm { 0 } else { COLD_GRACE_MS },
             reply_to: discord.then_some(original.message_id),
         })
@@ -172,7 +168,6 @@ impl Owner {
             stage: notice.stage,
             edit: notice.message_id,
             reply_to: notice.reply_to,
-            cause: String::new(),
             delivered: true,
         };
         self.commit(next)?;
@@ -222,7 +217,6 @@ impl Owner {
             stage,
             edit: notice.message_id,
             reply_to: target.reply_to,
-            cause: target.cause,
             delivered: false,
         };
         match at {
