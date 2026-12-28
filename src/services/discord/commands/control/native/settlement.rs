@@ -109,8 +109,7 @@ pub(in super::super) async fn route_clear(
         Ok(ready) => ready,
         Err(error) => return Some(Err(error.into_owned())),
     };
-    let pending = settle(shared, channel, ready, audit, apply_memory);
-    Some(Box::pin(pending).await)
+    Some(Box::pin(settle(ready, audit, apply_memory)).await)
 }
 
 fn progress(store: &ChannelStore, request: uuid::Uuid) -> Result<&ClearProgress, String> {
@@ -299,6 +298,8 @@ fn exact_audit_target(fence: &ClearFence) -> Result<Option<(i64, Option<&str>)>,
 }
 
 pub(in super::super) struct Prepared<'a> {
+    shared: &'a Arc<SharedData>,
+    channel: ChannelId,
     owner: &'a ChannelOwner,
     existing_only: bool,
     pool: &'a sqlx::PgPool,
@@ -578,6 +579,8 @@ pub(in super::super) async fn prepare<'a>(
         None
     };
     Ok(Prepared {
+        shared,
+        channel,
         owner,
         existing_only,
         pool,
@@ -589,16 +592,13 @@ pub(in super::super) async fn prepare<'a>(
 }
 
 pub(in super::super) async fn settle(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
     prepared: Prepared<'_>,
     mut audit: Option<&mut dyn Checkpoint>,
     apply_memory: ApplyMemory,
 ) -> Result<ClearProgress, String> {
-    let owner = prepared.owner;
-    let pool = prepared.pool;
+    let (shared, channel) = (prepared.shared, prepared.channel);
+    let (owner, pool) = (prepared.owner, prepared.pool);
     let mut state = prepared.state;
-    let transition = prepared.transition;
     if let Some(fence) = prepared.fence {
         let target = exact_audit_target(&fence)?;
         if let Some(audit) = audit.take() {
@@ -631,7 +631,7 @@ pub(in super::super) async fn settle(
     let transition = if let Some(episode) = &fence.episode
         && effects_pending
     {
-        drop(transition);
+        drop(prepared.transition);
         NativeEffectPorts::new(shared)
             .drive_execution(owner, &episode.attempt, retired)
             .await?;
@@ -641,7 +641,7 @@ pub(in super::super) async fn settle(
             .await
             .map_err(|_| "native clear transition busy after effects")?
     } else {
-        transition
+        prepared.transition
     };
     let mut state = owner.lock().await;
     let current = progress(&state, fence.request)?;

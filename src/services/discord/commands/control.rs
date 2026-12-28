@@ -371,7 +371,7 @@ async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> 
         let partial = !ended.is_empty();
         let (_order, _driver, ready) = held.remove(&id).ok_or(partial)?;
         let mut audit = ClearAudit::new(pool, channel, actor, "/node");
-        let clear = settle(shared, channel, ready, Some(&mut audit), native::APPLY);
+        let clear = settle(ready, Some(&mut audit), native::APPLY);
         let progress = Box::pin(clear).await.map_err(|_| {
             tracing::warn!(channel_id = id, reason = "settlement", "idle clear failed");
             partial
