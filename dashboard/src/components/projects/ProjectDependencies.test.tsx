@@ -6,14 +6,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ProjectTaskList from "./ProjectTaskList";
 import { projectFixture, projectItemFixture } from "./projectFixtures";
-import { itemKey } from "./projectQueries";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 vi.mock("../../contexts/WorkspaceContext", () => ({ useWorkspaceAgents: () => [] }));
 
 const task = (id: string, depends_on: string[] = []) => ({
   ...projectItemFixture({ id, title: id, board_stage: depends_on.length ? "review" : "build" }),
-  depends_on, body: "", acceptance: [],
+  depends_on, number: null, retryable: false, run_state: null, ready_after: null,
   stages: [{ id: "build", key: id, attempt: 1, run_id: id, state: { evidence: ["check"], dispatch_id: id }, thread: null }],
 });
 const fixture = () => [task("A"), task("B"), task("C", ["A"]), task("D", ["B"])];
@@ -52,8 +51,10 @@ const select = async (edge: string) => {
   expect(input, `연결 목록에서 ${edge} 선택`).toBeTruthy();
   await act(async () => input!.click());
 };
-const show = async (cursor: string | null = null, selectedId: string | null = null, control: "running" | "stopped" = "running") => {
-  project = projectFixture({ control, counts: { total: items.length, active: items.length, done: 0, todo: 0, waiting: 0, pending: 0 } });
+const show = async (cursor: string | null = null, selectedId: string | null = null, control: "running" | "stopped" = "running", tasks = items) => {
+  project = projectFixture({ control, counts: { total: items.length, active: items.length, done: 0, todo: 0, waiting: 0, pending: 0 },
+    controls: { event_seq: 1, sessions: 0, unknown: 0, external: 0, unsettled: 0, edit_denied: null, graph_denied: null,
+      can_resume: false, can_start: false, stop_modes: [], tasks } });
   const cards = items.map(({ depends_on, stages, ...card }) => card);
   await act(async () => root.render(<QueryClientProvider client={client}>
     <ProjectTaskList project={project} board={{ items: cards, finishedCursor: cursor, finishedPages: 1 }}
@@ -70,8 +71,7 @@ beforeEach(() => {
   more.mockClear();
   vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
     calls.push(`${init.method ?? "GET"} ${path}`);
-    const item = items.find((row) => path.endsWith("/" + row.id));
-    return new Response(JSON.stringify(item ? { item } : { users: [] }), { status: 200 });
+    return new Response(JSON.stringify({ users: [] }), { status: 200 });
   });
   container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
@@ -90,7 +90,6 @@ it("ties A→C and B→D without crossing identities or writing to the running p
   await show();
   expect(calls).toEqual([]);
   await open();
-  const reads = [...calls];
   const revision = project.pipeline_revision;
   await tie();
   const before = path("A → C");
@@ -109,9 +108,8 @@ it("ties A→C and B→D without crossing identities or writing to the running p
   await click("초기화");
   expect(button("타이 1")).toBeUndefined();
   await settle(300_000);
-  expect(calls).toEqual(reads);
+  expect(calls).toEqual([]);
   expect(project.pipeline_revision).toBe(revision);
-  expect(calls.every((call) => call.startsWith("GET /api/projects/p1/items/"))).toBe(true);
 });
 
 it("keeps two of three stage links tied through regrouping, hidden rows and a neighborhood", async () => {
@@ -159,15 +157,14 @@ it("retains unreceived pages, pruning only on complete current details without r
   await open();
   await click("타이 1");
   expect(container.textContent).toContain("전체 2 · 보임 1 · 숨김 1");
+  const previous = [...items, d];
   items.push({ ...d, revision: 2, depends_on: [] });
-  await show();
+  await show(null, null, "running", previous);
   expect(container.textContent).toContain("미확인");
-  await act(async () => { client.setQueryData(itemKey("p1", "D"), items.at(-1)); });
-  await settle();
+  await show();
   expect(edges()).toEqual(["A → C"]);
   await click("왼쪽");
   items[3] = { ...d, revision: 3 };
-  await act(async () => { client.setQueryData(itemKey("p1", "D"), items[3]); });
   await show();
   await click("되돌리기");
   await click("타이 1");
@@ -181,7 +178,7 @@ it("sweeps, previews, cancels and drags in graph coordinates across themes witho
   await show(null, null, "stopped");
   await open();
   const snapshot = () => structuredClone({
-    project, details: items.map((item) => client.getQueryData(itemKey("p1", item.id))),
+    project, items,
     dispatches: items.flatMap(({ stages }) => stages.map(({ state }) => state.dispatch_id)),
   });
   const original = snapshot();
