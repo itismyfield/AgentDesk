@@ -7,8 +7,8 @@ use crate::domain::ids::ChannelId;
 use super::ChannelMailboxHandle;
 use crate::db::dispatched_sessions::hosted_execution::http_force::disconnect_retired_pg;
 use crate::db::dispatched_sessions::hosted_execution::{HostedObservation, HostedRecord};
+use crate::domain::provider::ProviderKind;
 use crate::services::provider::CancelToken;
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::TerminationFence;
 
 pub struct RetiredExclusion {

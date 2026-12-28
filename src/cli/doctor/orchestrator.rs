@@ -1,4 +1,4 @@
-use crate::services::provider::ProviderRuntimeExt;
+use crate::services::provider::runtime::{ProviderRuntimeExt, ProviderRuntimeProbe};
 #[cfg(target_os = "macos")]
 mod fd_headroom;
 #[cfg(target_os = "macos")]
@@ -32,7 +32,7 @@ mod configuration_audit;
 mod optional_connector_checks;
 use crate::cli::dcserver;
 use crate::config;
-use crate::services::provider::{ProviderKind, ProviderRuntimeProbe};
+use crate::domain::provider::ProviderKind;
 use optional_connector_checks::build_optional_connector_checks;
 use serde::Serialize;
 use serde_json::{Value, json};

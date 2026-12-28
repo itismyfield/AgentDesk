@@ -80,7 +80,7 @@ async fn stale_mailbox_repair_refuses_live_actor_without_execution_end_proof_pg(
 
 #[tokio::test(flavor = "current_thread")]
 async fn stale_mailbox_repair_refuses_while_the_owner_queue_holds_input_pg() {
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
     use crate::services::turn_orchestrator::PendingQueueItem;
     use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_queue};
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;

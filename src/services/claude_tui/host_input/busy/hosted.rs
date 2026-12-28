@@ -1,6 +1,7 @@
 mod observation;
 
 use super::{BusyObservation, BusyOutcome, BusyRefusal, BusyReport, BusyState, HeldReason};
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::busy_inject::{self, Request, Veto};
 use crate::services::claude_tui::host_input::{HostedPane, InputRun};
@@ -8,7 +9,6 @@ use crate::services::claude_tui::owner_input;
 use crate::services::claude_tui::source_verify::{
     self, Observation as SourceObservation, PinJudgment,
 };
-use crate::services::provider::ProviderKind;
 use crate::services::session_host;
 use crate::services::tui_input::human_frame::history;
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;

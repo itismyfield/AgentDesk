@@ -5,9 +5,10 @@ use std::sync::Arc;
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 use futures::FutureExt;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::health::test_support::FollowUp;
 use crate::services::discord::{self as discord, SharedData};
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::registry_purge::MailboxPurgeOutcome;
 use crate::services::turn_orchestrator::{PendingQueueItem, RecoveryDoneSignal};
 

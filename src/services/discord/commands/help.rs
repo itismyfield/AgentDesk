@@ -1,7 +1,7 @@
 use super::super::{Context, Data, Error};
 use super::text_command_match::TEXT_COMMANDS;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::text_reply;
-use crate::services::provider::ProviderKind;
 
 const HELP_MESSAGE_CHAR_BUDGET: usize = 1900;
 const HELP_DESCRIPTION_CHAR_LIMIT: usize = 100;

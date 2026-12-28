@@ -15,7 +15,7 @@ use super::SharedData;
 use super::outbound::bot_http::UtilityBotClient;
 pub use super::outbound::bot_http::UtilityBotUserIdResolution;
 use crate::domain::bot_role::UtilityBotRole;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 pub(in crate::services::discord) use adk_engine::services::discord::health::relay_state;
 pub use adk_engine::services::discord::health::state;

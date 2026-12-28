@@ -21,6 +21,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedState, HostedTransitionError, bind_published_source_pg, load_hosted_execution_pg,
 };
 use crate::domain::host_observation::EffortResume;
+use crate::domain::provider::ProviderKind;
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
 use crate::services::agent_protocol::claude_record::{ClaudeKind, ClaudeRecord};
 use crate::services::agent_protocol::{
@@ -39,10 +40,10 @@ use crate::services::provider::cancel_token_claude_interrupt::HostedTurnStart;
 use crate::services::provider::hosted_before_start::{
     self as before_start, InputRun as HostedInputRun, claude_observed_input as observed_input,
 };
-use crate::services::provider::{
-    CancelToken, ProviderKind, ReadOutputResult, cancel_requested, hosted_provider_terminal_only,
-    poll_output_file_until_result,
+use crate::services::provider::output_reader::{
+    hosted_provider_terminal_only, poll_output_file_until_result,
 };
+use crate::services::provider::{CancelToken, ReadOutputResult, cancel_requested};
 use crate::services::session_backend::{StreamLineState, process_claude_transcript_line};
 
 use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;

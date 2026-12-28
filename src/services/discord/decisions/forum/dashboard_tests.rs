@@ -5,8 +5,8 @@ use axum::http::{HeaderMap, Request, header};
 use tower::ServiceExt;
 
 use super::*;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::{Data, router, user_pairing};
-use crate::services::provider::ProviderKind;
 use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 
 const PAIRINGS: &str = "/user-session/pairings";

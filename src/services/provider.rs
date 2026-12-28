@@ -8,28 +8,15 @@ mod cancel_watchdog;
 pub(crate) mod channel_rules;
 pub mod hosted_before_start;
 pub mod native_stop;
-mod output_reader;
-mod registry;
+pub mod output_reader;
+#[cfg(any(test, feature = "test-support"))]
+pub mod read_fault;
+pub mod registry;
 pub mod restart_report_env;
-mod runtime;
+pub mod runtime;
 pub mod session_probe;
 pub mod session_prompt;
 pub mod session_source;
-pub use output_reader::hosted_provider_terminal_only;
-pub use output_reader::poll_output_file_until_result;
-#[cfg(any(test, feature = "test-support"))]
-pub mod read_fault;
-pub use registry::{
-    ProviderCatalogEntry, ProviderExecutionAdapter, ProviderReadinessAdapter,
-    ProviderRegistryEntry, StreamJsonDialectId, intern_provider_id, provider_registry,
-    public_provider_catalog, supported_provider_ids,
-};
-
-pub use crate::domain::provider::naming::parse_thread_channel_name;
-pub use crate::domain::provider::{ProviderCapabilities, ProviderDefaultBehavior, ProviderKind};
-pub use runtime::{ProviderRuntimeExt, ProviderRuntimeProbe};
-
-pub use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
 
 pub fn is_readonly_tool_policy(allowed_tools: Option<&[String]>) -> bool {
     let Some(allowed_tools) = allowed_tools.filter(|tools| !tools.is_empty()) else {
@@ -410,8 +397,9 @@ fn codex_context_window_from_cache(data: &str, model: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod codex_context_window_tests {
-    use super::{ProviderKind, ProviderRuntimeExt, codex_context_window_from_cache, runtime};
-    use crate::domain::provider::CODEX_FALLBACK_CONTEXT_WINDOW;
+    use super::{codex_context_window_from_cache, runtime};
+    use crate::domain::provider::{CODEX_FALLBACK_CONTEXT_WINDOW, ProviderKind};
+    use crate::services::provider::runtime::ProviderRuntimeExt;
 
     const CACHE: &str = r#"{
         "models": [

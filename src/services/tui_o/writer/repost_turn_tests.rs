@@ -215,7 +215,7 @@ async fn evidence(pool: &PgPool, key: &PieceKey) -> DispatchIntent<'static> {
 
 #[tokio::test(flavor = "current_thread")]
 async fn residual_home_row_does_not_change_writer_or_turn_host_pg() {
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
     use crate::services::turn_host::{self, ExecutionMode, HostedRefusal, TurnHost};
 
     let db = TestPostgresDb::create().await;

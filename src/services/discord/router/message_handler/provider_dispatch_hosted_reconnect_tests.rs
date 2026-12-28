@@ -1,9 +1,9 @@
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::recovery_engine::session_reader::{
     reconnect_counts, reconnect_restarted_sessions_with_shared,
 };
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::{HostKind, hosted_turn_launch::tests::Rig};
 use crate::services::tui_prompt_dedupe as dedupe;
 use std::sync::Arc;

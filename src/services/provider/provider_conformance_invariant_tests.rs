@@ -1,10 +1,10 @@
 use crate::domain::provider::ProviderCompactionAdapter;
-use crate::services::provider::ProviderRuntimeExt;
+use crate::services::provider::runtime::ProviderRuntimeExt;
 use std::collections::HashSet;
 
-use super::{
-    ProviderKind, intern_provider_id, provider_registry, public_provider_catalog,
-    supported_provider_ids,
+use crate::domain::provider::{ProviderKind, public_provider_catalog};
+use crate::services::provider::registry::{
+    intern_provider_id, provider_registry, supported_provider_ids,
 };
 
 #[test]

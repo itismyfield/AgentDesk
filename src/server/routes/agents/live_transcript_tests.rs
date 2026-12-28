@@ -9,7 +9,7 @@ use tower::ServiceExt;
 use super::super::queue_api::forwarding_tests::app_with;
 use super::{LiveTurns, agent_live_transcripts};
 use crate::app_state::AppState;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 use adk_runtime::services::transcript_view::{LiveTranscriptView, TranscriptView};

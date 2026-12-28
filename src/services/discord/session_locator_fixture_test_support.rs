@@ -1,6 +1,6 @@
 use super::{ChannelId, SharedData, adk_session};
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use sqlx::PgPool;
 use std::sync::Arc;
 

@@ -1,8 +1,9 @@
 use crate::domain::ids::ChannelId;
 
 use crate::config::Config;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::{SharedData, mailbox_snapshot};
-use crate::services::provider::{ProviderKind, session_prompt};
+use crate::services::provider::session_prompt;
 use crate::utils::{format::expand_tilde_path, input_validation::validate_agent_id};
 
 use super::super::agentdesk_config::shared_prompt_fallback_path;

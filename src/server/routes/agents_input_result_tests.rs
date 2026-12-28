@@ -115,7 +115,7 @@ fn queued_input(channel: u64, id: u64) -> crate::services::turn_orchestrator::Pe
 
 #[cfg(unix)]
 async fn hold_inputs(
-    provider: crate::services::provider::ProviderKind,
+    provider: crate::domain::provider::ProviderKind,
     channel: u64,
     inputs: &[(u64, &str)],
 ) -> (
@@ -214,7 +214,7 @@ async fn owner_records_alone_answer_for_every_bound_channel_pg() {
     let app = router_with(crate::config::Config::default(), Some(pool.clone()));
     let ask = |origin: &str| format!("/agents/origin-agent/input-result?origin_id={origin}");
 
-    use crate::services::provider::ProviderKind::{Claude, Codex};
+    use crate::domain::provider::ProviderKind::{Claude, Codex};
     let (queue, claude) = hold_inputs(Claude, primary, &[(55, "G-primary")]).await;
     let held = [(66, "G-counter"), (67, "G-both")];
     let (_, codex) = hold_inputs(Codex, counterpart, &held).await;
@@ -355,7 +355,7 @@ async fn a_queued_origin_reads_accepted_then_its_owed_receipt_pg() {
     let uri = "/agents/owed-agent/input-result?origin_id=G-owed";
 
     let persistence =
-        QueuePersistenceContext::new(&crate::services::provider::ProviderKind::Claude, "", None);
+        QueuePersistenceContext::new(&crate::domain::provider::ProviderKind::Claude, "", None);
     let (path, namespace) =
         crate::services::turn_orchestrator::v2_queue(&persistence, ChannelId::new(channel))
             .unwrap();
@@ -1527,10 +1527,10 @@ pub(in crate::server::routes) async fn assert_intake_routing_audit(
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn thread_worker_live_origin_lookup_and_stop_pg() {
+    use crate::domain::provider::ProviderKind::{Claude, Codex};
     use crate::services::agents::delegation::{
         DelegationTerms, handoff_origin, record_target, require_superseded_stopped,
     };
-    use crate::services::provider::ProviderKind::{Claude, Codex};
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (bound, thread) = (7_340_921_u64, 7_340_922_u64);

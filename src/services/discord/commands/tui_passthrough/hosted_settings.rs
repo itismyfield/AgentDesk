@@ -10,8 +10,8 @@ use super::SharedData;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedRecord, HostedState,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::previous_provider_session::canonical_lookup;
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::{
     HostPresence, LiveSetting, SettingApplied, SettingError, SettingRequest, hosted_run, registry,
 };
@@ -95,7 +95,7 @@ async fn identity(
     let HostedRecord::Known(record) = row.record else {
         return Err("pane 실행 기록 미확인".into());
     };
-    let parse = crate::services::provider::parse_provider_and_channel_from_tmux_name;
+    let parse = crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
     let (_, name) = parse(&record.owner.logical_key).ok_or("pane logical key 없음")?;
     Ok((None, None, name))
 }

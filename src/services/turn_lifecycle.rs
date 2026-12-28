@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use crate::domain::ids::ChannelId;
 
+use crate::domain::provider::ProviderKind;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
-use crate::services::provider::ProviderKind;
 use crate::services::runtime_ports::{
     FINISH_UNOBSERVED_PATH, PendingQueueView, TOKEN_SUPERSEDED_PATH, TurnStopJudgement,
     TurnStopPort,

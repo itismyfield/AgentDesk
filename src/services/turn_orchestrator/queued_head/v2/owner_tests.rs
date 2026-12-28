@@ -1,5 +1,5 @@
 use crate::domain::ids::ChannelId;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::turn_orchestrator::queued_head::{HeadPhase, v2::Owner, v2_types::*};
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxRegistry, PendingQueueItem, QueuePersistenceContext,

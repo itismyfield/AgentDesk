@@ -1,8 +1,8 @@
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::adk_session;
 use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::turn_presence::activity::{Activity, reading_now};
-use crate::services::provider::ProviderKind;
 
 pub(super) struct LegacyFixture {
     pub(super) rig: Rig,

@@ -16,7 +16,7 @@ use crate::services::discord::turn_presence::activity::{
     Activity, Observed, Watch, lock, observed,
 };
 use crate::services::discord::adk_session;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::tmux_common;
 use crate::services::session_host::{self, HostKindMarker};
 use crate::domain::ids::ChannelId;

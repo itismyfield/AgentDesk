@@ -93,7 +93,7 @@ fn expired_live_hosted_cannot_close_or_retire_without_terminate_opt_in() {
 async fn expiry_preparation_expires_only_old_native_sessions() {
     use super::{EXPIRED, ExpiryTarget, expire_before_resume};
     use crate::domain::ids::ChannelId;
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
     use std::fs::{self, File};
     use std::time::{Duration, SystemTime};
 
@@ -340,8 +340,8 @@ fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
         HostedState,
         test_support::{location, owner, record},
     };
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord::turn_presence::activity::tests::BindingRoot;
-    use crate::services::provider::ProviderKind;
     use crate::services::session_host::session_fixture_tests::{
         KEY, NODE, PANE, SESSION, SessionFixture,
     };
@@ -625,9 +625,9 @@ async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow
     use super::{EXPIRED, ExpiryTarget, Selection, expire_before_resume, for_channel};
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
     use crate::domain::ids::ChannelId;
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord::agy_delivery::recorded_resume_selector;
     use crate::services::discord::{adk_session, make_shared_data_for_tests_with_storage};
-    use crate::services::provider::ProviderKind;
     use crate::services::tui_input::human_frame::history::v2::transcript_evidence::MAX_IDLE;
     use std::time::{Duration, SystemTime};
 
@@ -777,9 +777,9 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
     use super::{ExpiryTarget, expire_before_resume};
     use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
     use crate::domain::ids::ChannelId;
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord::prompt_builder::{DispatchProfile, load_channel_recent_context};
     use crate::services::discord::{adk_session, make_shared_data_for_tests_with_storage};
-    use crate::services::provider::ProviderKind;
     use std::time::{Duration, SystemTime};
 
     let homes = crate::config::pin_runtime_host_for_test();

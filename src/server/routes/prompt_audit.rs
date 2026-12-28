@@ -11,10 +11,9 @@ use crate::db::{
     prompt_manifests, provider_session_prompts, provider_session_prompts::SessionPrompt,
 };
 use crate::domain::memory::AnchorRecord;
+use crate::domain::provider::ProviderKind;
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::services::{
-    discord::prompt_builder::audit, memory::backend_state, provider::ProviderKind,
-};
+use crate::services::{discord::prompt_builder::audit, memory::backend_state};
 
 use super::respond::require_config_pool;
 use super::{AppState, agents_turn_target::resolve_agent_turn_target};
