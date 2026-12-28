@@ -5,17 +5,46 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::services::agy_acp::session_files::log_path;
-use crate::services::session_host::model::HostStatusObservation;
+use crate::services::session_host::model::{HostMutation, HostStatusObservation, Osc7501State};
 
 pub trait ScreenHost: Send + Sync {
     fn status(&self) -> HostStatusObservation;
-    fn submit(&self, text: &str, epoch: u64) -> bool;
+    fn submit(&self, text: &str) -> HostMutation;
+    fn start(&self, text: &str, _: u64) -> bool {
+        !matches!(self.submit(text), HostMutation::Refused(_))
+    }
+    fn merge(&self);
     fn stop(&self, end: bool) -> Result<(), String>;
 }
 
+#[derive(Clone)]
 pub struct Screen(pub Arc<dyn ScreenHost>);
 
 impl Screen {
+    pub fn is_notice(text: &str) -> bool {
+        text == UNREAD || crate::services::session_host::model::is_agy_question(text)
+    }
+
+    pub(crate) fn steer(&self, text: &str, tool: Option<&(PathBuf, u64)>) -> Option<bool> {
+        let working = || matches!(self.0.status(), HostStatusObservation::Reported(now) if now.state == Osc7501State::Working);
+        if is_command(text) || squash(text).is_empty() || !working() {
+            return None;
+        }
+        match self.0.submit(text) {
+            HostMutation::Refused(_) => None,
+            HostMutation::Indeterminate(_) => Some(false),
+            HostMutation::Confirmed => {
+                if let Some((path, end)) = tool
+                    && working()
+                    && path.metadata().is_ok_and(|file| file.len() == *end)
+                {
+                    self.0.merge();
+                }
+                Some(true)
+            }
+        }
+    }
+
     pub(super) async fn run<T: Send + 'static>(
         &self,
         act: impl FnOnce(&dyn ScreenHost) -> T + Send + 'static,
@@ -28,6 +57,14 @@ impl Screen {
 
     pub(super) async fn status(&self) -> Result<HostStatusObservation, String> {
         self.run(|host| host.status()).await
+    }
+
+    pub async fn at_rest(&self) -> bool {
+        match self.status().await {
+            Ok(HostStatusObservation::Reported(now)) => now.rests(),
+            Ok(HostStatusObservation::Exited) => true,
+            _ => false,
+        }
     }
 
     pub(super) async fn stop(&self, end: bool) -> Result<bool, String> {
@@ -54,31 +91,59 @@ pub(super) struct Step {
     pub(super) kind: String,
     pub(super) status: String,
     pub(super) content: String,
-    pub(super) tool_calls: Vec<serde::de::IgnoredAny>,
+    pub(super) tool_calls: Vec<serde_json::Value>,
+    pub(super) thinking: Option<String>,
+    pub(super) created_at: serde_json::Value,
+    pub(super) exit_code: Option<i64>,
     pub(super) model: Option<String>,
 }
 
+impl Step {
+    pub(super) fn timestamp(&self) -> Option<i64> {
+        self.created_at.as_i64().or_else(|| {
+            let date = chrono::DateTime::parse_from_rfc3339(self.created_at.as_str()?).ok()?;
+            Some(date.timestamp())
+        })
+    }
+}
+
+#[derive(Clone)]
 pub(super) struct Log {
     path: PathBuf,
     read: u64,
+    pub(super) partial: bool,
 }
 
 impl Log {
     pub(super) fn of(folder: &Path, conversation: &str) -> Option<Self> {
         let path = log_path(folder, conversation, "transcript_full.jsonl")?;
-        Some(Self { path, read: 0 })
+        Some(Self {
+            path,
+            read: 0,
+            partial: false,
+        })
+    }
+
+    pub(super) fn position(&self) -> (PathBuf, u64) {
+        (self.path.clone(), self.read)
     }
 
     fn take(&mut self) -> io::Result<Vec<Step>> {
         let mut file = match std::fs::File::open(&self.path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) if self.read == 0 && error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Vec::new());
+            }
             file => file?,
         };
+        if file.metadata()?.len() < self.read {
+            return Err(io::Error::other("agy transcript truncated"));
+        }
         file.seek(SeekFrom::Start(self.read))?;
         let mut text = Vec::new();
         file.read_to_end(&mut text)?;
         let whole = text.iter().rposition(|byte| *byte == b'\n');
         let whole = whole.map_or(0, |at| at + 1);
+        self.partial = whole < text.len();
         self.read += whole as u64;
         let lines = text[..whole].split(|byte| *byte == b'\n');
         let steps = lines.filter(|line| !line.is_empty());
