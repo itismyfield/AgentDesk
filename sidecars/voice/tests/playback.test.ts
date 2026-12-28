@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { voicePlayer } from '../src/player.ts'
-import { fillerCache, fillerCycle } from '../src/fillers.ts'
-import { ttsFrameBytes } from '../src/model_config.ts'
+import { fillerCycle, preparePhrases, phraseClips, phraseList } from '../src/fillers.ts'
+import { openVoiceDb, VoiceBudget } from '../src/budget.ts'
+import { mkdtempDisposableSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { modelConfig, ttsFrameBytes, ttsModels, type VoiceTransport } from '../src/model_config.ts'
 import type { VoiceFrame } from '../src/events.ts'
 
 function fixture(t: TestContext) {
@@ -19,8 +23,8 @@ function fixture(t: TestContext) {
   const progress = (acceptedBytes: number) => player.observe({ type: 'playbackProgress', generation: 1, userId: 'one', acceptedBytes })
   const ended = () => player.observe({ type: 'playbackStopped', generation: 1, userId: 'one', reason: 'finished' })
   const finish = () => { progress(played.at(-1)!.pcm16.length); ended() }
-  const start = () => player.classified('check', 1, 'one')!
-  const answer = (id: number, text: string) => player.answer(clip(text), 1, 'one', id)
+  const start = () => player.stream(1, 'one', undefined, 'check')
+  const answer = (play: ReturnType<typeof start>, text: string) => play(clip(text))
   return { player, played, phrases, start, observe, progress, finish, answer, stops: () => stops }
 }
 
@@ -54,13 +58,14 @@ test('answer waits for the filler to finish; stop emits no filler', t => {
   const f = fixture(t)
   const id = f.start()
   f.answer(id, '답변')
+  id.close()
   assert.equal(f.played.length, 1)
   f.finish()
   assert.equal(f.played.length, 2)
   f.finish()
   assert.equal(f.player.history(), '답변')
   t.mock.timers.tick(60000)
-  f.player.classified('stop', 1, 'one')
+  f.player.speechDecision(1, f.observe('speechStart')!, 'stop')
   assert.equal(f.played.length, 2)
 })
 
@@ -103,17 +108,40 @@ test('reconnect and leave discard voice queue and history does not accept stale 
 })
 
 test('filler cache refreshes on model or voice change and refuses unverified clips', async () => {
-  const cache = fillerCache()
-  let made = 0
-  const make = async (_text: string) => { made++; return Buffer.alloc(640) }
-  assert.equal(await cache.prepare('model', 'voice', make, async () => true), true)
-  assert.equal(made, 30)
-  assert.equal(await cache.prepare('model', 'voice', make, async () => true), true)
-  assert.equal(made, 30)
-  assert.equal(await cache.prepare('model', 'new', make, async () => false), false)
-  assert.equal(cache.read('응, 잠깐 확인해볼게.'), undefined)
-  assert.equal(await cache.prepare('model', 'new', make, async () => true), true)
-  assert.equal(made, 61)
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-phrases-'))
+  using db = openVoiceDb(dir.path)
+  let now = Date.UTC(2026, 11, 10), text = '', mismatch = false
+  const budget = () => new VoiceBudget(db, {}, () => now)
+  const io: VoiceTransport = {
+    async decision() { throw new Error('unexpected decision') },
+    async *interaction(_, request) {
+      text = request.input; now += 61_000
+      yield { type: 'audio', pcm16: Buffer.alloc(4800, 1) }
+      yield { type: 'complete', usage: { total_input_tokens: 1, total_output_tokens: 1, total_tokens: 2 } }
+    },
+  }
+  const transcribe = async (pcm: Buffer) => {
+    assert.equal(pcm.length, 3200)
+    return { text: mismatch && text === phraseList[0] ? '다른 문장' : text.replace(/[,. ]/g, ''), confidence: null }
+  }
+  const original = modelConfig(), changed = modelConfig({ voice: 'Puck' })
+  assert.deepEqual(await preparePhrases(budget(), original, io, transcribe), { made: 31, skipped: 0, mismatched: 0, remaining: 0 })
+  assert.deepEqual(await preparePhrases(budget(), original, io, transcribe), { made: 0, skipped: 31, mismatched: 0, remaining: 0 })
+  assert.ok(phraseClips(budget(), original).read(phraseList[0]))
+  assert.equal(phraseClips(budget(), changed).read(phraseList[0]), undefined)
+  assert.equal(phraseClips(budget(), modelConfig({ tts: ttsModels[1] })).read(phraseList[0]), undefined)
+  mismatch = true
+  assert.deepEqual(await preparePhrases(budget(), changed, io, transcribe), { made: 30, skipped: 0, mismatched: 2, remaining: 1 })
+  assert.equal(phraseClips(budget(), changed).read(phraseList[0]), undefined)
+  mismatch = false
+  assert.deepEqual(await preparePhrases(budget(), changed, io, transcribe), { made: 1, skipped: 30, mismatched: 0, remaining: 0 })
+  assert.ok(phraseClips(budget(), changed).read(phraseList[0]))
+  const alternate = modelConfig({ tts: ttsModels[1] }), limited = budget()
+  const refused: VoiceTransport = { ...io, async *interaction() { yield { type: 'error', status: 429, rejected: true, daily: true } } }
+  assert.deepEqual(await preparePhrases(limited, alternate, refused, transcribe), { made: 0, skipped: 0, mismatched: 0, remaining: 31 })
+  assert.equal(limited.usage()[0]?.limited, 1)
+  assert.equal(limited.usage().length, 1)
+  assert.deepEqual(await preparePhrases(budget(), alternate, io, transcribe), { made: 0, skipped: 0, mismatched: 0, remaining: 31 })
 })
 
 test('possible playback echo is only marked while a matching clip is active or paused', t => {
@@ -124,6 +152,7 @@ test('possible playback echo is only marked while a matching clip is active or p
   assert.equal(f.player.echoCandidate('지금 상태를 차근차근 확인해볼게'), true)
   assert.equal(f.player.echoCandidate('멈춰'), false)
   assert.equal(f.player.echoCandidate('새 요청을 적어줘'), false)
+  f.progress(2)
   const speech = f.observe('speechStart')!
   assert.equal(f.player.echoCandidate('지금 상태를 차근차근 확인해볼게'), true)
   f.player.speechDecision(1, speech, 'continued')
@@ -190,13 +219,13 @@ test('a sentence waiting for its next chunk stays current and releases the call 
   failed.close()
   assert.equal(f.player.playing(), '')
   assert.ok(f.stops() > 0)
-  for (const cut of [() => f.observe('speechStart'), () => f.player.classified('stop', 1, 'one')]) {
+  for (const decision of ['continued', 'stop'] as const) {
     f.player.stream(1, 'one')(chunk)
     f.finish()
     const before = f.stops()
-    const id = cut() ?? f.observe('speechStart')!
+    const id = f.observe('speechStart')!
     assert.ok(f.stops() > before)
-    f.player.speechDecision(1, id, 'continued')
+    f.player.speechDecision(1, id, decision)
     assert.equal(f.player.playing(), '')
   }
 })
