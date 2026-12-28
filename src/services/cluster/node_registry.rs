@@ -135,24 +135,8 @@ pub async fn restore_standalone_sessions(
         && let Some(node) = cluster.node_name().filter(|name| name != previous)
         && let Some(root) = crate::config::runtime_root()
     {
-        sqlx::query(
-            "UPDATE sessions SET instance_id = $1
-             WHERE instance_id = $2 AND NOT replay_session_held(current_replay_receipt_id, active_dispatch_id)
-               AND hosted_execution->'schema' = '1'::jsonb
-               AND hosted_execution->'owner'->>'owner_node' = $1
-               AND hosted_execution->'owner'->>'provider' = provider
-               AND hosted_execution->'owner'->>'channel_id' = channel_id
-               AND hosted_execution->'owner'->>'discord_token_hash' = discord_token_hash
-               AND hosted_execution->'owner'->>'runtime_root' = $3
-               AND hosted_execution->'source_ref'->>'runtime_root' = $3
-               AND (hosted_execution->'location' = 'null'::jsonb
-                    OR hosted_execution->'location'->>'execution_node' = $1)",
-        )
-        .bind(node)
-        .bind(previous)
-        .bind(root.display().to_string())
-        .execute(pool)
-        .await?;
+        use crate::db::dispatched_sessions::hosted_execution::restore_standalone_sessions_pg;
+        restore_standalone_sessions_pg(pool, previous, &node, &root.display().to_string()).await?;
     }
     Ok(())
 }
