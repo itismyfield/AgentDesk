@@ -21,10 +21,6 @@ async fn configuration_snapshot(pool: &PgPool) -> BTreeMap<&'static str, serde_j
             "github_repos",
             "SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text), '[]'::jsonb) FROM github_repos t",
         ),
-        (
-            "pipeline_stages",
-            "SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text), '[]'::jsonb) FROM pipeline_stages t",
-        ),
     ] {
         let rows = sqlx::query_scalar(query)
             .fetch_one(pool)

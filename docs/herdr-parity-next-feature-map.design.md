@@ -6,8 +6,8 @@
 
 | 판정 | hc | rex |
 |---|---:|---:|
-| 같음(실측) | 22 | 17 |
-| 같음(시험) | 16 | 18 |
+| 같음(실측) | 23 | 19 |
+| 같음(시험) | 15 | 16 |
 | 같음(코드) | 31 | 31 |
 | 다름(시험) | 2 | 2 |
 | 충족(사용자 확인) | 1 | 1 |
@@ -58,6 +58,10 @@
 | [M28](https://github.com/itismyfield/AgentDesk/issues/7583#issuecomment-8160544724) | 12-29 KST, rex 1.0.1에서 Codex `!restart`와 바로 뒤의 글 연속 5회, Claude·Codex 연속 두 턴과 `!clear` 뒤 첫 글(입력 → 답) | 재시작 5번 중 5번, 제외 0번, 인사 뒤 답 각 1회, 마지막에 처음 낱말 일치<br>03:18:58 → 03:19:19, 03:19:22 → 03:19:41, 03:19:45 → 03:20:09, 03:20:18 → 03:20:40, 03:20:50 → 03:21:08<br>두 턴과 비우기 각 1번 중 1번, 답 각 1회, 비운 뒤 새 세션<br>비운 뒤 Claude 03:19:44 → 03:19:58, Codex 03:19:44 → 03:20:00 |
 | [M29](https://github.com/itismyfield/AgentDesk/issues/7583#issuecomment-8160544724) | 12-29 KST, rex 1.0.1 창에 직접 친 턴이 도는 동안 Discord 글 하나(입력 → 답) | Claude·Codex 각 2번 중 2번, 제외 0번, 그 턴에 한 번 합류하고 ➕ 한 번, 답 1회<br>Claude 03:23:32 → 03:23:44, 03:39:06 → 03:39:17<br>Codex 03:23:33 → 03:23:42, 03:39:06 → 03:39:18 |
 | [M30](https://github.com/itismyfield/AgentDesk/issues/7583#issuecomment-8160544724) | 12-29 KST, rex 1.0.1에서 답 도중 끊긴 Claude의 다음 답이 답장한 글(입력 → 답) | 고치기 전 5번 중 5번 끊긴 앞 글. 고친 뒤 3번 중 3번 그 답을 부른 글, 제외 0번<br>03:39:42 → 03:39:52, 03:39:42 → 03:39:53, 03:39:43 → 03:39:55 |
+| [M31](https://github.com/itismyfield/AgentDesk/issues/7583#issuecomment-8167123682) | 12-29 KST, 도구 카드와 본문이 나온 뒤 Claude를 끝내고 30초 넘게 지나 보낸 글의 푸터 시간(입력 → 답) | 끊긴 턴부터 세지 않은 것이 rex 1.0.1 3번 중 3번, hc 0.1.23 2번 중 2번, 제외 0번. 푸터 1~2초, 프로그램 기록의 입력→답 1.4~1.7초<br>rex 06:24:32 → 06:24:41, 06:24:33 → 06:24:43, 06:24:33 → 06:24:46<br>hc 06:46:26 → 06:46:38, 06:46:27 → 06:46:38<br>답이 끝나기 전 AgentDesk만 재시작(rex) 1번 중 1번, 답 1회. 06:25:23 → 06:26:01, 푸터 28초, 기록 28.6초<br>푸터는 글이 프로그램에 들어간 때부터 센다. Discord 입력→답보다 7~11초 짧고, 끊기지 않은 턴도 같은 방식으로 짧다 |
+| [M32](https://github.com/itismyfield/AgentDesk/issues/7583#issuecomment-8167123682) | 12-29 KST, 턴이 도는 중에 보낸 Discord 글과 rex 창에 직접 친 글의 `tui direct input` 안내 수 | Discord 글(입력 → 답)은 hc·rex, Claude·Codex 각 1번 중 1번 안내 0건, 제외 0번, 부모 0건<br>hc Claude 07:47:12 → 07:47:20, Codex 07:47:12 → 07:47:19<br>rex Claude 07:56:25 → 07:56:49, Codex 07:56:26 → 07:56:35<br>rex에 직접 친 글의 안내 1건은 Claude가 고치기 전 2번 중 2번, 고친 뒤 2번 중 2번. Codex는 고치기 전 4번 중 0번, 고친 뒤 5번 중 5번이며 AgentDesk 재시작 뒤와 창에서 `/clear`를 친 뒤를 포함한다 |
+| [M33](https://github.com/itismyfield/AgentDesk/issues/7583#issuecomment-8167123682) | 12-29 KST, 한글 이름 스레드에서 `!clear` 전후의 이름(비운 뒤 첫 글 입력 → 답) | Claude·Codex 각 1번 중 1번, 제외 0번. hc WHERE와 rex 세션 이름은 비우기 전후 모두 스레드 이름<br>hc Claude 07:48:14 → 07:48:21, Codex 07:48:15 → 07:48:24<br>rex Claude 07:59:17 → 07:59:25, Codex 07:59:17 → 07:59:28<br>rex 창 이름은 전후 모두 `Claude`·`Codex`. 프로그램이 낸 제목은 Claude가 대화 요약, Codex가 `codex` |
+| [M34](https://github.com/itismyfield/AgentDesk/issues/7583#issuecomment-8167123682) | 12-29 KST, rex 1.0.1 서버만 다시 띄운 뒤 남은 빈 셸 하나에서 `sleep 600`을 돌리고 글을 보냄(입력 → 답) | Claude·Codex 각 1번 중 1번, 제외 0번. `sleep`이 도는 셸과 프로세스는 남고 대조로 둔 빈 셸은 없어짐, 답 각 1회<br>`sleep` 쪽 Claude 06:42:05 → 06:42:26, Codex 06:42:06 → 06:42:30<br>대조 쪽 Claude 06:42:07 → 06:42:28, Codex 06:42:07 → 06:42:30 |
 
 M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 결과로 세지 않는다. M15–M18은 PR #12380의 CI 빌드(`cbd0fa7eff`와 같은 트리)와 전용 소켓의 hc 0.1.23·rex 1.0.1에서 관측했다. M15·M16은 AgentDesk를 계속 실행하고 터미널 서버만 다시 띄운 경우다.
 
@@ -91,7 +95,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 14 | tmux→Herdr 넘김 | tmux 호스트가 은퇴했다 | 해당 없음 | 해당 없음 | #10482 `9b3828bab0`, `tmux_session_assignments_reject_nonempty_legacy_config`. 현행 전환은 50–53번 |
 | 15 | 터미널 배치 | 채널마다 작업 공간·탭·칸을 나눴다 | 충족(사용자 확인) · 채널마다 hc 세션 | 충족(사용자 확인) · 채널마다 rex 세션 | `contract_create_naming_and_korean_channel`. 창 배치에 대한 사용자 확인은 4절에 있다 |
 | 16 | 첫 글과 유휴 후속 글 | 첫 글에 세션을 열고 뒤의 글은 같은 세션에 한 번씩 넣는다 | 같음(실측) · M1–3·M22 | 같음(실측) · M1·M5·M23 | `the_queue_owner_submits_the_first_prompt_of_the_session_its_turn_created`. 오래 쉰 기록은 M21, 진행 중 합류는 1번 |
-| 17 | 답 본문 게시 | 공통 작성기가 기록에서 최종 답을 한 번 게시한다 | 같음(실측) · M4 | 같음(실측) · M4 | M4는 최종 답 1회. 카드·푸터의 모양은 따로 비교하지 않았다. 재시작 중 게시는 `a_restarted_writer_recovers_the_newest_post_from_its_ledger` |
+| 17 | 답 본문 게시 | 공통 작성기가 기록에서 최종 답을 한 번 게시한다 | 같음(실측) · M4 | 같음(실측) · M4 | M4는 최종 답 1회. 답 도중 끊긴 Claude의 다음 답 푸터 시간은 M31에서 두 엔진 모두 확인했다. 카드·푸터의 모양은 따로 비교하지 않았다. 재시작 중 게시는 `a_restarted_writer_recovers_the_newest_post_from_its_ledger` |
 | 18 | API `turn/start`·`turn/deliver` | 접수 후 시작하거나 대기시킨다 | 같음(코드) | 같음(코드) | `turn_start_refusals_and_new_session_contract_pg`, `owner_channel_deliver_is_admitted_pg` |
 | 19 | API 유휴 입력의 발신 기록 | 대기 중에도 원본과 발신 경로를 보존한다 | 같음(코드) | 같음(코드) | `origin_retry_audits_the_already_delivered_input_once_pg`, `different_origin_ids_accept_equal_text_inside_the_dedup_window_pg` |
 | 20 | iMessage 답장 대상 | 원래 보낸 대화로 답장을 돌려보낸다 | 미확인 | 미확인 | `the_v1_contract_names_the_guid_and_both_reply_commands`는 원문 식별자와 회신 명령만 확인한다. 외부 전송 뒤 수신처 미측정 |
@@ -104,7 +108,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 27 | `/resume`·API resume-previous | 현재 실행을 끝내고 확인한 이전 대화로 다시 연다 | 같음(코드) | 같음(코드) | `src/services/discord/commands/restart/hosted.rs:379`, `resume_refuses_a_session_whose_runtime_runs_another_session_pg` |
 | 28 | 강제 recovery·doctor | 확인하지 못한 세션은 거절한다. 자동 큐 reset과 루틴 전용 reset은 폐지됐다 | 같음(코드) | 같음(코드) | `src/services/discord/health/recovery.rs:61`, `unconfirmed_restart_recovery_keeps_row_and_sends_nothing_pg`는 종료 확인 경계 |
 | 29 | AgentDesk 재시작 뒤 실행 복원 | 떠 있는 세션에 다시 붙고 끝난 세션은 정리한다 | 같음(실측) · M4 | 같음(실측) · M4 | `a_restart_reconnects_a_running_core_session_and_retires_an_ended_one_pg`. 외부 등록은 72번 |
-| 30 | 터미널 서버 재시작 뒤 빈 셸 | 실제 프로그램과 남은 셸을 가려 정리한다 | 같음(실측) · 재기동 3/3 M26 | 같음(실측) · 재기동 3/3 M26, 프로그램 종료 뒤 정리 M27. 수정 전 누적 M9·M10 | `an_idle_shell_a_restarted_server_left_ends_with_its_row`는 rex 정리 시험. `a_program_that_ended_in_a_block_rex_left_open_is_gone`은 종료 판정만 본다. 답 도중 끝난 프로그램과 이미 끝난 실행의 `!restart`가 남기던 블록 없는 rex 세션은 `a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg`, `a_restart_retires_a_core_session_unasked_only_once_it_ended_pg`가 본다 |
+| 30 | 터미널 서버 재시작 뒤 빈 셸 | 실제 프로그램과 남은 셸을 가려 정리한다 | 같음(실측) · 재기동 3/3 M26 | 같음(실측) · 재기동 3/3 M26, 프로그램 종료 뒤 정리 M27, 셸에서 다른 프로그램이 돌면 유지 2/2 M34. 수정 전 누적 M9·M10 | `an_idle_shell_a_restarted_server_left_ends_with_its_row`는 rex 정리 시험. `a_program_that_ended_in_a_block_rex_left_open_is_gone`은 종료 판정만 본다. 답 도중 끝난 프로그램과 이미 끝난 실행의 `!restart`가 남기던 블록 없는 rex 세션은 `a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg`, `a_restart_retires_a_core_session_unasked_only_once_it_ended_pg`가 본다 |
 | 31 | 주기적 유휴 정리 | 지정 시간이 지난 실행만 끝내고 대화 선택자를 보존한다 | 같음(시험) | 같음(시험) | `hosted_idle_six_hour_scan_rechecks_occupancy_before_disconnect_pg`, `hc_idle_ordinary_thread_pg`, `rex_idle_ordinary_thread_pg` |
 | 32 | 배포 직후 초기화 점검 | 시험 채널에서 연속 두 턴과 비운 뒤의 답을 확인한다 | 같음(시험) | 같음(실측) · Claude·Codex 각 1/1 M28. 자동 점검 대상 밖 | `test_clean_codex_run_passes_with_expected_session_lineage`, `test_claude_body_withheld_after_clear_fails_with_zero_deliveries`. 시험 스레드의 restart는 대체 근거가 아니다 |
 | 33 | 예약·채널·새 스레드 입력과 후속 답장 | 루틴 글로 채널이나 스레드의 턴을 연다 | 같음(코드) | 같음(코드) | `routine_source_message_is_pinned_for_channel_and_thread_input_pg` |
@@ -128,7 +132,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 51 | 유휴 Codex `/terminal` | 50번과 같다 | 같음(실측) · hc→rex M5 | 같음(시험) · rex→hc | 50번 및 `a_moved_conversation_goes_on_whichever_input_opens_the_new_session`. M21은 오래 쉰 채널에서의 전달 |
 | 52 | Claude 응답 중 두 글을 보내고 전환 | 진행 턴을 멈추고 새 엔진에서 두 글에 순서대로 한 번씩 답한다 | 같음(실측) · hc→rex M6 | 부분(시험) · rex에서 떠나는 중 종료·정산만 확인 | M11, `switch_interrupts_answer_and_keeps_two_waiting_inputs`, `terminal_returns_older_input_before_a_new_arrival_pg`, `terminal_leaves_rex_while_its_ended_turn_still_settles_pg` |
 | 53 | Codex 응답 중 두 글을 보내고 전환 | 52번과 같다 | 부분(시험) · 방향 미상 | 부분(시험) · 방향 미상 | M11은 답 각 1회·순서 확인, 방향 미상. M15–M18을 잰 시험 서버는 슬래시 명령을 등록하지 않아 시험 봇의 일반 메시지로는 `/terminal`을 실행할 수 없었다. 양방향 모두 전환 전후 목록과 두 답을 함께 확인해야 한다. `a_switch_tells_a_joined_input_only_when_its_turn_ended_without_an_answer_pg`는 미응답 판정이며 두 글의 전체 경로는 아니다 |
-| 54 | 합류한 Discord 입력을 다시 안내하지 않기 | 직접 친 글만 `tui direct input`으로 알린다 | 같음(시험) · 수정 전 1/1 중복 | 같음(시험) · 수정 전 5/5 중복 | M8, `busy_discord_paste_and_direct_input_have_distinct_notices_pg`. 수정 뒤 실물 미측정 |
+| 54 | 합류한 Discord 입력을 다시 안내하지 않기 | 직접 친 글만 `tui direct input`으로 알린다 | 같음(실측) · Discord 글 안내 0건 2/2 M32. 수정 전 1/1 중복 M8 | 같음(실측) · Discord 글 안내 0건 2/2, 직접 친 글 안내 1건 7/7 M32. 수정 전 5/5 중복 M8 | `busy_discord_paste_and_direct_input_have_distinct_notices_pg`. hc 창에 직접 친 글은 보지 않았다. 새로 띄운 Codex의 안내가 빠지던 결함은 `codex_restart_resolves_a_late_rollout_on_the_source_tick_pg`가 본다 |
 | 55 | Codex 모델·`/fast` | 다음 턴부터 같은 대화를 새 설정으로 연다 | 같음(실측) · fast는 수정 전 관측 | 같음(실측) · 수정 뒤 fast 2/2 | M12, `a_codex_model_changed_on_a_live_session_applies_to_the_next_turn_of_the_conversation`, `codex_fast_turned_on_after_an_off_launch_or_a_refusal_still_answers_the_prompt_pg` |
 | 56 | Claude `/effort ultra` | 저장하고 다음 새 세션부터 썼다 | 다름(시험) · 유휴 시 같은 대화를 ultra로 다시 연다 | 다름(시험) · hc와 동일 | U4, `a_claude_ultra_effort_chosen_on_a_resting_session_restarts_its_conversation` |
 | 57 | API·CLI 모델·effort | 채널 소유 노드에서 저장하고 동일 설정을 적용한다 | 같음(코드) | 같음(코드) | `remote_channel_settings_route_keeps_thread_and_owner_boundaries`, 10·11·13·55·56번. CLI 실측은 없다 |
@@ -137,7 +141,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 60 | 유휴 중 자발적 종료 | 종료를 확인한다. 다음 글에서 Claude는 이어 열고 Codex는 새로 연다 | 같음(시험) | 같음(시험) | `a_session_that_ended_by_itself_is_retired_and_only_claude_resumes_it_unasked` |
 | 61 | 응답 도중 프로그램 종료 | 종료 안내를 한 번 보내고 Codex는 다음 글에서 같은 대화를 이어 간다 | 같음(실측) · M13, M17의 Codex 기억 확인 | 같음(실측) · M17 Claude·Codex 각 1회, Codex 기억 확인. 답장 대상 M30 | #11572, `a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg`, `a_codex_exit_mid_turn_resumes_its_thread_for_the_next_message_pg`. Claude의 다음 답이 끊긴 앞 글에 답장하던 것은 고쳤다. `an_answer_after_a_mid_turn_exit_replies_to_its_own_input` |
 | 62 | 터미널 서버 재기동 뒤 대화 | 세션이 없어진 것을 확인하고 같은 대화를 다시 연다 | 같음(실측) · Claude·Codex 2/2, 중단 중 Claude 1/1 | 같음(실측) · Claude·Codex 2/2, 중단 중 Codex 1/1 | M15·M16. 재기동 뒤 앞 낱말을 한 번씩 답하고 스레드마다 세션 하나를 확인했다. 부모 답 0건. `a_restart_holds_input_until_the_same_core_is_readable_then_prompts_once_pg`는 연결 복구다. 터미널 서버 교체와 구별한다 |
-| 63 | 터미널에서 채널·스레드 이름 식별 | 창 이름으로 어느 채널인지 식별할 수 있다 | 부분(실측) · 새 스레드 한글 WHERE 4/4, 창 제목 변경은 보류 | 같음(시험) · 세션 이름과 창 제목을 구분한다 | M18·U7, `contract_create_naming_and_korean_channel`, `korean_thread_and_agy_title_reach_the_host`. hc 창 제목은 Claude에서 `Code word bd64b13cde`·`AgentDesk dispatch code word`, Codex에서 `codex`였다. 제어 문자가 있으면 WHERE를 생략하고 이미 떠 있는 세션은 유지한다 |
+| 63 | 터미널에서 채널·스레드 이름 식별 | 창 이름으로 어느 채널인지 식별할 수 있다 | 부분(실측) · 새 스레드 한글 WHERE 4/4 M18, 비운 뒤 2/2 M33, 창 제목 변경은 보류 | 같음(실측) · 세션 이름은 스레드 이름 2/2, 창 이름은 제공자 이름 M33 | M18·M33·U7, `contract_create_naming_and_korean_channel`, `korean_thread_and_agy_title_reach_the_host`. hc 창 제목은 Claude에서 `Code word bd64b13cde`·`AgentDesk dispatch code word`, Codex에서 `codex`였다. 제어 문자가 있으면 WHERE를 생략하고 이미 떠 있는 세션은 유지한다 |
 | 64 | 같은 노드에서 직접 시작한 Claude 묶기 | 같은 대화를 확인해 새 스레드에 붙인다. 관리 중이거나 이미 묶인 세션은 거절한다 | 같음(실측) · 다시 붙이기 1/1 M14 | 같음(실측) · rex 창→hc M14 | M20은 일반 창. `a_thread_closed_before_the_claim_is_not_adopted_pg`, `ordinary_claude_resumes_after_exit`. 등록 전 거절과 등록 후 재개를 구별한다 |
 | 65 | 같은 노드의 첫 두 글 | 순서대로 한 번씩 들어간다 | 같음(실측) · 2/2, 간격 3.239초 | 같음(실측) · M14 | M25, M14. M14의 rex는 시작한 창이다. `ordinary_claude_resumes_after_exit`는 첫 입력 하나만 확인한다 |
 | 66 | 같은 노드의 스레드 답 | 묶은 스레드에 글마다 답이 한 번 온다 | 같음(실측) · 두 글에 각 1회 | 같음(실측) · 두 글에 각 1회 | M25, M14, `a_new_claude_thread_accepts_its_first_input_before_any_binding_and_posts_once_pg`는 일반 스레드다. 이어 연 쪽이 rex인 실물은 미확인 |
@@ -176,10 +180,10 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 번호 | 남은 일 |
 |---|---|
 | 20 | iMessage는 외부 스킬이 있는 환경에서 회신처를 본다 |
-| 17·31·34·39·45 | 임시 표시·도구 카드·푸터 모양, 일반·루틴 스레드의 유휴 기준별 정리와 대화 보존을 확인한다. M22·M23은 Claude 한 번씩이다. 답 도중 끝난 rex Claude의 다음 답 푸터 시간(M30)은 새 실행 번호가 확인된 글에서 새로 세도록 고침, 실물 재확인 남음. `an_answer_after_a_mid_turn_exit_counts_time_from_its_own_input` |
-| 30·73 | 터미널 서버를 다시 띄웠을 때 외부 프로그램의 생존·종료에 따라 등록이 유지·정리되는지를 본다. rex에서 사람이 셸을 다른 프로그램으로 바꾼 경우와 정리 거절 뒤 재시도를 확인한다 |
-| 51–54 | 유휴 Codex rex→hc 대화 기억, Claude가 rex에서 답하거나 뒤에서 명령을 실행할 때 전환, Codex 두 글 전환의 방향별 결과를 본다. M11에서 답 종료 뒤 게시 전 전환은 둘 다, 뒤에서 명령이 도는 전환은 Codex만 성공했다. M8 수리 뒤 Discord 입력의 중복 안내 0건과 직접 친 글의 안내 1건은 미실측이다 |
-| 59·63 | rex의 270MB 안팎 기록이 37초 안에 열리지 않은 원인은 불명이다. 낮은 부하에서 작은 기록과 비교한다. hc는 비운 뒤 세션의 한글 WHERE, rex는 실제 창 제목을 본다. 새 hc 스레드의 WHERE와 현재 창 제목은 M18에서 확인했다 |
+| 17·31·34·39·45 | 임시 표시·도구 카드·푸터 모양, 일반·루틴 스레드의 유휴 기준별 정리와 대화 보존을 확인한다. M22·M23은 Claude 한 번씩이다 |
+| 30·73 | 터미널 서버를 다시 띄웠을 때 외부 프로그램의 생존·종료에 따라 등록이 유지·정리되는지를 본다. 정리 거절 뒤 재시도를 실물에서 확인한다. rex 셸에서 다른 프로그램이 도는 경우는 M34에서 확인했다 |
+| 51–53 | 유휴 Codex rex→hc 대화 기억, Claude가 rex에서 답하거나 뒤에서 명령을 실행할 때 전환, Codex 두 글 전환의 방향별 결과를 본다. M11에서 답 종료 뒤 게시 전 전환은 둘 다, 뒤에서 명령이 도는 전환은 Codex만 성공했다. |
+| 59·63 | rex의 270MB 안팎 기록이 37초 안에 열리지 않은 원인은 불명이다. 낮은 부하에서 작은 기록과 비교한다. hc 창 제목 변경은 보류다(U7) |
 | 64–71 | 같은 노드의 rex 원본에서 이어 연 엔진도 rex인 경우를 본다. 다른 노드 rex에서 창을 닫고 두 글을 보내 순서·원문별 답·부모 0건을 확인한다 |
 | 72·80 | [#12375](https://github.com/itismyfield/AgentDesk/pull/12375)에서 M19의 배포 중 입력 정체와 원격 clear 거절을 수리했다. 같은 노드의 hc는 M25에서 확인했다. 다른 노드의 hc와 rex에서 등록 직후 배포 및 두 답이 끝난 뒤의 재시작을 분리해 다음 글, 취소·중복 여부와 원격 clear 결과를 재측정한다 |
 | 74–76·79·82·83 | [#11414](https://github.com/itismyfield/AgentDesk/issues/11414)의 Codex 답 누락과 질문 단추, 외부 agy 지원은 남았다. M24의 재개·해제는 엔진 미지정이다. moshi-hook 없는 환경은 M20의 붙이기·떼기까지만 확인했다. 관리 채널 agy 화면 모드와 외부 agy 등록은 별개다 |

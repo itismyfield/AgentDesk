@@ -175,6 +175,9 @@ impl Projection for AgyProjection {
         let channel = channel.map_err(|error| error.to_string())?;
         let here = record.location.as_ref().map(|at| at.host.as_str());
         let recorded = self.0.provider != ProviderKind::Antigravity || record.is_recorded();
+        if !recorded && let Some(io) = self.0.turn_io() {
+            (io.replay.wake)(&self.0, channel);
+        }
         let arrived = switching_to(channel, Mode::running(recorded));
         match (arrived, self.0.pg_pool.as_ref()) {
             (Some(host), Some(pool)) if here == Some(host.as_str()) => {
@@ -514,6 +517,9 @@ impl Projection for AgyProjection {
         let shared = &self.0;
         let provider = &shared.provider;
         let channel = ChannelId::from(lease.key.destination);
+        if lease.key.discord_message().is_some() {
+            super::autonomous::signal_screen(channel.get(), true);
+        }
         let (mailbox, adopted) =
             crate::services::discord::queue_io::waiting_inputs::adopt_waiting_queue(
                 shared, provider, channel,

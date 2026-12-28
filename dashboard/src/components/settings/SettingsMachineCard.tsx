@@ -64,7 +64,6 @@ function MachineDetail({ node, localId, leaseTtlSeconds, heartbeatSeconds, stale
       <DetailSection title={tr("작업량", "Workload")}>
         <DetailList>
           <DetailItem label={tr("활성 세션", "Active sessions")}>{sessionCountsUnavailable ? unknown : node.active_session_count ?? unknown}</DetailItem>
-          <DetailItem label={tr("전달 중인 작업", "Dispatches in transit")}>{node.active_dispatch_count ?? unknown}</DetailItem>
         </DetailList>
       </DetailSection>
       <DetailSection title={tr("컴퓨터 정보", "Device details")}>

@@ -80,10 +80,7 @@ pub(crate) async fn check_ops_alerts(
             .find(|(_, space)| space.ops_alerts)
             .ok_or_else(|| anyhow::anyhow!("ops alerts disabled"))?;
         let agent = &workspace.decision_agent;
-        let key = format!(
-            "workspace_ops:input:{}",
-            crate::domain::pipeline::digest(&(name, agent))
-        );
+        let scope = crate::domain::pipeline::digest(&(name, agent));
         let route = parent_of(pool, agent, None).await;
         let recipient = route.as_ref().map_or(0, |(_, id)| *id);
         let sample = match runtime {
@@ -122,7 +119,7 @@ pub(crate) async fn check_ops_alerts(
             pool,
             cluster.instance_id(),
             || cluster.leader_epoch(),
-            (&config, &key, recipient, target.is_some()),
+            (&config, &scope, recipient, target.is_some()),
             activation,
             sample,
             clock(),
@@ -169,7 +166,7 @@ pub(crate) async fn check_ops_alerts(
             },
         )
         .await?;
-        input.accepted(pool, &key).await
+        input.accepted(pool, &scope).await
     })
     .await
 }
@@ -389,8 +386,8 @@ impl MaintenanceJobStore for PgPool {
     fn load(&self) -> BoxFuture<'_, Result<HashMap<String, String>, String>> {
         Box::pin(async move {
             sqlx::query_as(
-                "SELECT key, value FROM kv_meta
-                 WHERE starts_with(key, 'maintenance_job:') AND value IS NOT NULL",
+                "SELECT scope_key, value FROM kv_meta
+                 WHERE setting_name='maintenance_job' AND value IS NOT NULL",
             )
             .fetch_all(self)
             .await
@@ -606,7 +603,7 @@ fn datetime_from_millis(value: i64) -> Option<DateTime<Utc>> {
 }
 
 fn kv_key(record: &str, field: &str) -> String {
-    format!("maintenance_job:{record}:{field}")
+    format!("{record}:{field}")
 }
 
 fn record_name(job: &MaintenanceJob, node: &str) -> String {
@@ -710,11 +707,8 @@ mod registry_membership_tests {
         for (scope, runs) in [(WorkerLocal, 1), (LeaderOnly, 0)] {
             let store = MemoryStore::default();
             let last_run = millis(Utc::now());
-            let key = "maintenance_job:probe:last_run_ms";
-            store
-                .upsert(&[(key.to_owned(), last_run)].into())
-                .await
-                .unwrap();
+            let key = kv_key("probe", "last_run_ms");
+            store.upsert(&[(key, last_run)].into()).await.unwrap();
             let job = probe(scope);
             assert_eq!(boot(&job, scope, "node-a", &store).await, runs, "{scope:?}");
         }
