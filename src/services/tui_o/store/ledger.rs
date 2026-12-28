@@ -4,6 +4,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -19,7 +20,6 @@ mod byte_estimates;
 pub(in crate::services::tui_o) use byte_estimates::LedgerBytes;
 pub(in crate::services::tui_o) mod exclusion_reason;
 mod exclusions;
-pub(in crate::services::tui_o) use exclusions::NativeExclusions;
 pub mod input_notices;
 mod piece;
 pub use piece::PieceRecord;
@@ -218,6 +218,14 @@ pub enum PieceDisposition {
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     pub static PIECE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+type ExclusionReasons = HashMap<Box<str>, exclusion_reason::ExclusionReason>;
+
+#[derive(Clone, Debug, Default, Eq)]
+pub(in crate::services::tui_o) struct NativeExclusions {
+    initial: Arc<ExclusionReasons>,
+    updates: ExclusionReasons,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

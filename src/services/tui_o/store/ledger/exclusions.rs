@@ -2,18 +2,11 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::exclusion_reason::{ExclusionReason, IMAGE_ATTEMPTED, TOOL_CALL_CARD};
-use super::{LedgerState, PieceOutcome};
+use super::{LedgerState, NativeExclusions, PieceOutcome};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKind};
 use crate::services::tui_o::size_estimate::map_bytes;
 
 type Prefix = (u64, ShadowProvider, UnitKind);
-type Reasons = HashMap<Box<str>, ExclusionReason>;
-
-#[derive(Clone, Debug, Default, Eq)]
-pub(in crate::services::tui_o) struct NativeExclusions {
-    initial: Arc<Reasons>,
-    updates: Reasons,
-}
 
 impl PartialEq for NativeExclusions {
     fn eq(&self, other: &Self) -> bool {
