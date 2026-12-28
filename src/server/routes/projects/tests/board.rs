@@ -371,6 +371,10 @@ async fn pending_report_cannot_create_a_person_wait_without_a_decision_pg() {
     }
     site.settle(
         &run["id"],
+        json!({"status":"pending","check_after_s":600,"reason":"PR CI 대기 중, 사용자 확인은 필요 없음"}),
+    ).await;
+    site.settle(
+        &run["id"],
         json!({"status":"pending","check_after_s":600,"reason":"한도 풀림"}),
     )
     .await;
@@ -860,7 +864,7 @@ async fn impossible_holds_ask_once_before_any_work_can_begin_pg() {
             "PUT",
             &format!("/projects/code/items/{id}/waiting"),
             json!({
-                "waiting":{"reason":"blocked","text":"원래 이유","condition":condition},
+                "waiting":{"reason":"blocked","text":"원래 이유 · 사용자 입력 화면 일감이 끝날 때까지","condition":condition},
                 "expected_item_revision":item["revision"]
             }),
         )

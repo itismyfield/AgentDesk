@@ -447,7 +447,7 @@ features:
     - human
 - feature_id: project-decisions
   title: 프로젝트 물음과 처리 결과
-  visible_contract: 사람을 기다리는 물음 글을 project status로 찾고, 고른 글에 처리 결과를 적는다. 하루 동안 결과가 없으면 요청한 세션에 한 번 알린다.
+  visible_contract: 사람을 기다리는 물음 글을 project status로 찾고, 고른 글에 처리 결과를 적는다. 처음 점검할 때 이미 하루가 지난 선택은 건너뛴다. 이후 하루 동안 결과가 없으면 요청한 세션이나 부모 채널에 한 번 알린다.
   verification: 프로젝트 상태와 결과 API 시험을 실행하고 실제 세션에서 결과 안내와 글 닫힘을 확인한다.
   owner: src/services/discord/decisions
   chart: 해당 없음. 기존 대기와 닫힘 상태의 진입 조건을 검사한다.
@@ -456,6 +456,9 @@ features:
   - src/server/routes/projects/tests/board.rs::pending_report_cannot_create_a_person_wait_without_a_decision_pg
   - src/server/routes/projects/tests/world/cli.rs::project_status_reads_one_board_with_waiting_links_and_elapsed_time_pg
   - src/services/discord/decisions/ask_tests.rs::selected_decision_gets_one_overdue_notice_and_one_result_without_ping_pg
+  - src/services/discord/decisions/ask_tests.rs::an_overdue_selection_before_the_first_sweep_only_gets_its_result_pg
+  - src/services/discord/decisions/ask_tests.rs::a_selection_whose_delivery_ended_still_takes_its_result_pg
+  - src/services/discord/decisions/ask_tests.rs::confirmed_empty_selection_waits_for_resume_and_takes_a_result_pg
   applicable:
   - host: hc
     provider: claude

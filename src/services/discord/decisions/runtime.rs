@@ -18,6 +18,20 @@ pub(super) fn wake() {
     WAKE.notify_waiters();
 }
 
+pub(crate) enum Post {
+    Deleted,
+    NotSent(Error),
+    Answered,
+    Replied(discord::Error),
+    Unconfirmed(Error),
+}
+
+impl<E: Into<Error>> From<E> for Post {
+    fn from(error: E) -> Self {
+        Self::NotSent(error.into())
+    }
+}
+
 pub(crate) trait DecisionRuntime: Send + Sync {
     fn bound<'a>(
         &'a self,
@@ -27,10 +41,15 @@ pub(crate) trait DecisionRuntime: Send + Sync {
 
     fn command(&self) -> BoxFuture<'_, Result<Arc<discord::Http>, Error>>;
 
+    fn notice_target(
+        &self,
+        http: Arc<discord::Http>,
+    ) -> crate::services::routines::discord_port::RoutineInputTarget;
+
     fn remind(
         &self,
         request: crate::services::routines::discord_port::RoutineTurnStartRequest,
-    ) -> BoxFuture<'_, Result<String, Error>>;
+    ) -> BoxFuture<'_, Result<String, Post>>;
 
     fn deliver<'a>(
         &'a self,

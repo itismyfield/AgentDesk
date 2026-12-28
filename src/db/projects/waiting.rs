@@ -152,7 +152,10 @@ pub(super) async fn validate(
                 ));
             }
         }
-        _ if matches!(condition, Condition::OwnerDevice {}) || person_wait(conn, text).await? => {
+        Condition::After { .. } | Condition::OwnerDevice {}
+            if matches!(condition, Condition::OwnerDevice {})
+                || person_wait(conn, text).await? =>
+        {
             return Err(invalid(
                 "waiting_decision_required",
                 "게시된 decision의 request_id와 option을 넣고 시각과 기기 조건은 after, owner_device로 더하세요.",

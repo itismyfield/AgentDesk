@@ -1,4 +1,4 @@
-use poise::serenity_prelude::ChannelId;
+use poise::serenity_prelude::{self as discord, ChannelId};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
@@ -61,24 +61,31 @@ pub(super) async fn route(pool: &PgPool, request: &RequestRow) -> Result<Route, 
 }
 
 impl Route {
-    pub async fn notice<F>(
+    pub async fn notice(
         &self,
         pool: &PgPool,
-        read: impl Fn(u64) -> F,
+        (http, registry): (
+            &std::sync::Arc<discord::Http>,
+            &dyn runtime::DecisionRuntime,
+        ),
         bot: &str,
         guild: u64,
         id: uuid::Uuid,
         body: &str,
-    ) -> Result<Option<RoutineTurnStartRequest>, Error>
-    where
-        F: Future<Output = Result<Option<crate::domain::channel::ChannelInfo>, String>>,
-    {
+    ) -> Result<Option<RoutineTurnStartRequest>, Error> {
         use crate::domain::channel::ChannelKind;
+        use crate::services::discord::agentdesk_config::thread_inheritance_enabled;
+        use crate::services::discord::session_runtime::timed_channel_read;
         use crate::services::session_host::surface_policy::VerifiedSurface;
         use crate::services::tui_o::cutover::writer_policy_channel;
+        use adk_discord::services::discord::id_bridge::channel_info;
 
         let parent = self.parent.get();
-        let info = read(parent).await?.ok_or("decision parent unavailable")?;
+        let read = |id| timed_channel_read(http, id, "decision_target");
+        let discord::Channel::Guild(info) = read(self.parent).await? else {
+            return Err("decision parent unavailable".into());
+        };
+        let info = channel_info(&info);
         if info.id.get() != parent
             || info.kind != ChannelKind::Other
             || info.guild_id != guild
@@ -97,9 +104,20 @@ impl Route {
             return Ok(None);
         };
         if channel != parent {
-            let Some(thread) = read(channel).await? else {
+            if !thread_inheritance_enabled(self.parent, Some(&info.name)) {
                 return Ok(None);
+            }
+            let current = match read(ChannelId::new(channel)).await {
+                Ok(discord::Channel::Guild(thread)) => thread,
+                Err(discord::Error::Http(error))
+                    if error.status_code() == Some(discord::StatusCode::NOT_FOUND) =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error.into()),
+                _ => return Err("decision thread unavailable".into()),
             };
+            let thread = channel_info(&current);
             let policy = writer_policy_channel(channel);
             if thread.id.get() != channel
                 || thread.guild_id != guild
@@ -108,7 +126,18 @@ impl Route {
             {
                 return Err("decision thread changed".into());
             }
-            if thread.private || thread.closed {
+            let meta = current
+                .thread_metadata
+                .ok_or("decision thread metadata missing")?;
+            if thread.private || meta.locked {
+                return Ok(None);
+            }
+            if meta.archived
+                && !registry
+                    .notice_target(http.clone())
+                    .reopen_thread(channel)
+                    .await?
+            {
                 return Ok(None);
             }
         }
@@ -130,7 +159,7 @@ impl Route {
             prompt: format!(
                 "{body} 처리 내용을 확인한 뒤 agentdesk decision result {id} \"처리 결과\"로 기록해 주세요."
             ),
-            origin_id: format!("decision-result:{id}"),
+            origin_id: format!("{}{id}", discussion::RESULT_ORIGIN),
         }))
     }
 }

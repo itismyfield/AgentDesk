@@ -4,17 +4,48 @@ use uuid::Uuid;
 
 use super::requests::RequestRow;
 
-macro_rules! result_due {
-    () => {
-        "r.closed_at IS NULL AND r.forum_deleted_at IS NULL
-         AND p.state = 'disabled'
-         AND EXISTS (
+pub const RESULT_ORIGIN: &str = "decision-result:";
+
+macro_rules! settled_selection {
+    ($when:literal) => {
+        concat!("EXISTS (
              SELECT 1 FROM decision_input_events e
              WHERE e.request_id = r.request_id AND e.kind = 'selection'
-               AND e.requester_agent_id=r.requester_agent_id AND e.logical_channel_id=r.target_channel_id
-               AND cardinality(e.option_ordinals)>0
-               AND e.created_at <= NOW() - INTERVAL '24 hours'
-         )"
+               AND e.requester_agent_id=r.requester_agent_id AND e.logical_channel_id=r.target_channel_id ",
+               $when,
+        ") AND NOT EXISTS (
+             SELECT 1 FROM decision_input_events i LEFT JOIN decision_delivery_attempts a USING (event_id)
+             WHERE i.request_id = r.request_id
+               AND (a.state NOT IN ('delivered', 'failed', 'unknown_closed')
+                    OR a.state IS NULL AND NOT r.record_only)
+         )")
+    };
+}
+
+pub async fn result_ready(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(concat!(
+        "SELECT ",
+        settled_selection!(""),
+        " FROM decision_requests r WHERE r.request_id=$1"
+    ))
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+macro_rules! result_due {
+    () => {
+        concat!(
+            "r.closed_at IS NULL AND r.forum_deleted_at IS NULL AND p.state = 'disabled' AND ",
+            settled_selection!(
+                "AND e.created_at <= NOW() - INTERVAL '24 hours'
+                  AND e.created_at > (SELECT value::timestamptz FROM kv_meta
+                                      WHERE key='decision_result_notices_since')"
+            )
+        )
     };
 }
 
@@ -77,6 +108,10 @@ pub async fn lock_result_due(
     id: Uuid,
 ) -> Result<bool, sqlx::Error> {
     lock_request(tx, id).await?;
+    result_due(&mut **tx, id).await
+}
+
+pub async fn result_due<'e>(db: impl sqlx::PgExecutor<'e>, id: Uuid) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(concat!(
         "SELECT EXISTS (SELECT 1 FROM decision_requests r
          JOIN decision_publications p USING (request_id) WHERE r.request_id = $1 AND ",
@@ -84,11 +119,22 @@ pub async fn lock_result_due(
         ")"
     ))
     .bind(id)
-    .fetch_one(&mut **tx)
+    .fetch_one(db)
     .await
 }
 
 pub async fn live_requests(pool: &PgPool, bot: u64, app: u64) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value)
+         SELECT 'decision_result_notices_since', COALESCE((
+             SELECT MAX(created_at)::text FROM decision_input_events
+             WHERE kind='selection' AND created_at <= NOW() - INTERVAL '24 hours'
+         ), '-infinity')
+         WHERE NOT EXISTS (SELECT 1 FROM kv_meta WHERE key='decision_result_notices_since')
+         ON CONFLICT (key) DO NOTHING",
+    )
+    .execute(pool)
+    .await?;
     sqlx::query_scalar(concat!(
         "SELECT r.request_id FROM decision_requests r
          LEFT JOIN decision_publications p USING (request_id)

@@ -4,9 +4,10 @@ use uuid::Uuid;
 
 macro_rules! person_wait_pattern {
     () => {
-        "('(사용자|사람|소유자|담당자|운영자|관리자)(님)?(의|가|에게|로부터)?[[:space:]]*'
+        "('((사용자|사람|소유자|담당자|운영자|관리자)(님)?(의|가|에게|로부터)?[[:space:]]*'
          || '(답변|답장|답|응답|회신|승인|동의|확인|입력|선택|결정|버튼|단추|기기[[:space:]]*연결)'
-         || '|(답변|답장|승인|동의|버튼|단추|기기[[:space:]]*연결)(을|를|이|이 올 때까지|할 때까지)?[[:space:]]*(대기|기다|필요|요청|부탁)'
+         || '|답변|답장|승인|동의|버튼|단추|기기[[:space:]]*연결)'
+         || '(을|를|이|이 올 때까지|할 때까지)?[[:space:]]*(대기|기다|필요(?![[:space:]]*(없|하지[[:space:]]*않))|부탁|요청[[:space:]]*$)'
          || '|(waiting for|awaiting) (the )?(user|owner|operator|human)(''s)? (answer|reply|response|input|confirmation|approval|device|button)'
          || '|(waiting for|awaiting) (a )?(reply|response|input|approval) from (the )?(user|owner|operator|human)')"
     };

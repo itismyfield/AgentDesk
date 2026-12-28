@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::runtime::{self, DecisionRuntime};
+use super::runtime::{self, DecisionRuntime, Post};
 use super::{publication, requester};
 use crate::db::decisions::{discussion, requests};
 use crate::db::postgres::PooledAdvisoryLock;
@@ -185,26 +185,7 @@ pub(crate) async fn result(
         return Err(Refused::Invalid("decision_result_one_line"));
     }
     let body = checked(body)?;
-    let selected: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM decision_requests r JOIN decision_input_events e USING (request_id)
-             LEFT JOIN decision_delivery_attempts a USING (event_id)
-             WHERE r.request_id = $1 AND e.kind = 'selection'
-               AND e.requester_agent_id=r.requester_agent_id AND e.logical_channel_id=r.target_channel_id
-               AND cardinality(e.option_ordinals)>0
-               AND (r.record_only OR a.state = 'delivered')
-         ) AND NOT EXISTS (
-             SELECT 1 FROM decision_input_events e JOIN decision_requests r USING (request_id)
-             LEFT JOIN decision_delivery_attempts a USING (event_id)
-             WHERE e.request_id = $1
-               AND (a.state NOT IN ('delivered', 'failed', 'unknown_closed')
-                    OR a.state IS NULL AND NOT r.record_only)
-         )",
-    )
-    .bind(id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if !selected {
+    if !discussion::result_ready(&mut tx, id).await? {
         return Err(Refused::Conflict("decision_selection_unsettled"));
     }
     let line = format!("이렇게 처리했어요: {body}");
@@ -470,20 +451,6 @@ pub(crate) async fn send(
     }
 }
 
-enum Post {
-    Deleted,
-    NotSent(Error),
-    Answered,
-    Replied(discord::Error),
-    Unconfirmed(Error),
-}
-
-impl<E: Into<Error>> From<E> for Post {
-    fn from(error: E) -> Self {
-        Self::NotSent(error.into())
-    }
-}
-
 async fn post(
     registry: &dyn DecisionRuntime,
     pool: &PgPool,
@@ -546,23 +513,22 @@ async fn post(
             return Err(Post::NotSent("decision input stopped".into()));
         }
         let id = request.request_id;
-        let read = |id| (shared.runtime_ports.channel)(&shared.http, discord::ChannelId::new(id));
+        let mut reservation = pool.begin().await?;
+        if !discussion::lock_result_due(&mut reservation, id).await? {
+            return Err(Post::Answered);
+        }
         let notice = route
             .notice(
                 pool,
-                read,
+                (&ctx.http, registry),
                 &shared.token_hash,
                 current.guild_id.get(),
                 id,
                 body,
             )
             .await?;
-        let mut reservation = pool.begin().await?;
-        if !discussion::lock_result_due(&mut reservation, id).await? {
-            return Err(Post::Answered);
-        }
         if let Some(turn) = notice {
-            let turn_id = registry.remind(turn).await.map_err(Post::Unconfirmed)?;
+            let turn_id = registry.remind(turn).await?;
             return Ok(serde_json::json!({"ok":true,"turn_id":turn_id}));
         }
         let text = format!("{body}\n{}", footer(followup));
