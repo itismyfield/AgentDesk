@@ -111,7 +111,9 @@ pub struct BootSessionHosts {
 
 impl BootSessionHosts {
     pub fn core_endpoint(&self, channel: u64) -> Option<&ChannelEndpoint> {
-        self.cores.get(&channel)
+        self.cores
+            .get(&channel)
+            .filter(|_| !self.held.contains_key(&channel))
     }
 
     pub fn local_node(&self) -> Option<&str> {
@@ -158,8 +160,14 @@ pub(crate) fn assignment_held(channel: u64) -> bool {
 }
 
 pub fn core_endpoint(channel: u64) -> Option<ChannelEndpoint> {
-    with_boot(|boot| boot.and_then(|boot| boot.core_endpoint(channel)).cloned())
-        .filter(|_| !assignment_held(channel))
+    with_boot(|boot| boot?.core_endpoint(channel).cloned())
+}
+
+pub(crate) fn has_core_assignment(channel: u64, parent: Option<u64>) -> bool {
+    with_boot(|boot| {
+        let assigned = |id| boot.is_some_and(|boot| boot.core_endpoint(id).is_some());
+        assigned(channel) || parent.is_some_and(assigned)
+    })
 }
 
 pub fn local_cores() -> Vec<ChannelEndpoint> {

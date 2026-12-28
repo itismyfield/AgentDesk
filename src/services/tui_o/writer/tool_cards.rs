@@ -41,7 +41,7 @@ pub(super) struct ToolCardRun {
     observed_at: Option<DateTime<Utc>>,
     first_at: Option<DateTime<Utc>>,
     deadline: Option<Instant>,
-    recorded: HashMap<UnitKey, bool>,
+    recorded: HashMap<Arc<UnitKey>, bool>,
     unpublished: HashMap<UnitKey, (String, Vec<String>)>,
     repl_calls: ReplCalls,
     scripts: Scripts,
@@ -72,14 +72,10 @@ impl ToolCardRun {
         usize::from(!self.rows.is_empty()) + self.entries.len() + self.edits.dirty()
     }
 
-    fn record_member(&mut self, member: &UnitKey, unpublished: bool) {
-        let key = self
-            .inputs
-            .recorded_cards
-            .take(member)
-            .or(self.inputs.known.take(member))
-            .unwrap_or_else(|| member.clone());
-        self.recorded.insert(key, unpublished);
+    fn record_member(&mut self, member: Arc<UnitKey>, unpublished: bool) {
+        self.inputs.recorded_cards.remove(member.as_ref());
+        self.inputs.known.remove(member.as_ref());
+        self.recorded.insert(member, unpublished);
     }
 
     pub(super) fn restore(&mut self, ledger: &LedgerState) {
@@ -87,19 +83,27 @@ impl ToolCardRun {
             let posted = ledger.tool_card_message(key).is_some();
             let unpublished = !posted && ledger.excluded(key).is_none();
             for member in &card.members {
-                self.record_member(member, unpublished);
+                self.record_member(Arc::clone(member), unpublished);
             }
+            let state = card.state.as_deref();
             if unpublished {
                 let content = ledger.latest_piece(key, 0).map_or_else(
-                    || payload(&card.original, false),
+                    || state.map_or_else(String::new, |card| payload(&card.original, false)),
                     |(_, piece)| piece.payload.clone(),
                 );
                 let members = card.members.iter().map(|member| member.native_key.clone());
                 self.unpublished
                     .insert(key.clone(), (content, members.collect()));
             }
-            self.edits.track(key.clone(), &card.original, Some(card));
+            if let Some(state) = state {
+                self.edits.track(key.clone(), &state.original, Some(state));
+            }
         }
+        self.inputs.recorded_cards.extend(
+            ledger
+                .card_tools()
+                .filter(|key| !self.recorded.contains_key(key)),
+        );
     }
 
     pub(super) fn post_deadline(&self) -> Option<Instant> {
@@ -393,7 +397,7 @@ impl ToolCardRun {
         let key = card_key(&last.key);
         let rows = std::mem::take(&mut self.rows);
         for row in &rows {
-            self.record_member(&row.key, false);
+            self.record_member(Arc::new(row.key.clone()), false);
         }
         let members = rows.iter().map(|row| row.key.native_key.clone()).collect();
         let piece = piece(key.clone(), payload(&rows, false), members);

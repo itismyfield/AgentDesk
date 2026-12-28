@@ -227,22 +227,24 @@ def inject_wake(manifest, provider, thread, marker, deadline):
         conn.close()
 
 
-def handoffs(manifest, thread, ids, start, *, direct=False):
+def handoffs(manifest, thread, ids, start, *, direct=None):
     log = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', instance_log(manifest, start=start).decode(errors='replace'))
-    observed = {}
+    observed, tried = {}, {}
     for line in log.splitlines():
         if not re.search(rf'\bchannel_id={thread}\b', line):
             continue
-        if direct and 'owner front held' in line:
+        if direct and 'owner front held' in line and re.search(rf'\bmessage_id={direct}\b', line):
             raise InstanceError('owner held input')
         if 'owner front handoff' not in line:
             continue
         fields = dict(re.findall(r'(\w+)=(\w+)', line))
-        if (mid := fields.get('message_id')) in ids and (direct or fields.get('delivered') == 'true'):
-            if direct and (mid in observed or fields.get('held') != 'false' or fields.get('delivered') != 'true'):
+        if (mid := fields.get('message_id')) in ids:
+            tried.setdefault(mid, int(fields['at_ms']))
+            if mid == direct and (mid in observed or fields.get('held') != 'false' or fields.get('delivered') != 'true'):
                 raise InstanceError('owner did not deliver directly')
-            observed[mid] = int(fields['at_ms'])
-    return observed
+            if fields.get('delivered') == 'true':
+                observed[mid] = int(fields['at_ms'])
+    return (observed, {mid: at - tried[mid] for mid, at in observed.items()}) if direct else observed
 
 
 def hc_session(manifest, provider, target, parent, session_key, deadline):
@@ -463,7 +465,7 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
             marker = 'ADK_INSTANCE_'+uuid.uuid4().hex
             prompt = reply_prompt(marker, instance_id)
             if busy_wake:
-                prompt = f'DISPATCH:{instance_id}\nPost {marker} as a progress update, then run a 20 second timer with a tool before finishing.'
+                prompt = f'DISPATCH:{instance_id}\nWrite {marker} as plain reply text before any tool call, then run a 20 second timer with a tool before finishing.'
                 second = 'ADK_WAKE_'+uuid.uuid4().hex
             offset = log_end(manifest)
             summary['transmission_attempts'] += 1
@@ -515,14 +517,14 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
                             summary.update(transmission_attempts=3, api_started_ms=time.time_ns()//1000000)
                             wake = inject_wake(manifest, provider, target, second, deadline)
                             summary.update(transmissions=3, api_input_id=wake)
-                        times = handoffs(manifest, target, {message, wake}, offset, direct=True)
+                        times, waits = handoffs(manifest, target, {message, wake}, offset, direct=wake)
                         if 'handoffs_ms' not in summary:
                             if not active_request(witness, marker):
                                 return summary
                             if len(times) == 2:
                                 if times[wake] < summary['api_started_ms']:
                                     return summary
-                                summary.update(handoffs_ms=times, owner_front_held=0)
+                                summary.update(handoffs_ms=times, owner_front_held=0, first_wait_ms=waits[message])
                         if ('handoffs_ms' in summary and settled
                                 and response_ids(assertions, window.messages, bots[provider], target, message, second)):
                             summary.update(status='OBSERVED', admission=witness, response_ids=responses,
