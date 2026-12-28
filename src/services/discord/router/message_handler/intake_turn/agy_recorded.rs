@@ -2996,7 +2996,7 @@ mod tests {
             .unwrap();
         let (_registry, shared) = owner_runtime_for_tests::registered(&payload.provider).await;
         let mut port = crate::krx_services_tests::intake_worker_executor_tests::PORT;
-        port.execute = |_http, shared, _, request, uploads| {
+        port.execute = |shared, _, request, uploads| {
             Box::pin(async move {
                 let channel = request.channel_id;
                 use crate::services::discord::queue_io::input_owner::{
