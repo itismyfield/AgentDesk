@@ -41,7 +41,10 @@ impl AlarmRouter {
                     source_event_id: Some(turn_id),
                     correlation_id: Some(incident.clone()),
                     agent_id: None,
-                    provider: Some("antigravity".into()),
+                    provider: self
+                        .provider
+                        .as_ref()
+                        .map(|provider| provider.as_str().to_owned()),
                     channel_id: Some(channel.to_string()),
                     card_id: None,
                     event_type: AGY_POST.into(),
@@ -59,16 +62,35 @@ impl AlarmRouter {
             return;
         }
         if let Some(attempt) = NotificationAttempt::begin(self.health.clone(), incident.clone()) {
+            let provider = self
+                .provider
+                .as_ref()
+                .map_or("공급자 미확인", |provider| provider.display_name());
+            let input = self
+                .verified_input
+                .filter(|&(source_channel, message)| {
+                    source_channel == channel
+                        && message == key.id.get()
+                        && crate::domain::human_input::is_real_discord_message_id_value(message)
+                })
+                .map_or_else(String::new, |(_, message)| {
+                    format!(" (사용자 글 번호 {message})")
+                });
             let kind = if post.is_card {
-                "tool card"
+                "도구 카드·생각 표시"
             } else {
-                "body/footer"
+                "답변 본문·마무리"
+            };
+            let retained = if self.retained_post_source {
+                " 게시하려던 원문은 서버에 남아 있습니다."
+            } else {
+                " 서버 원문 보존 여부는 확인하지 못했습니다."
             };
             notifier.notify(alert_channel, AlarmNotification {
                 channel,
                 kind: AGY_POST,
                 incident: Some(incident.clone()),
-                text: format!("[tui_o] agy {kind} delivery on channel {channel} needs operator confirmation ({incident}, {}): {alarm:?}. The original POST will not be resent.", post.reason),
+                text: format!("<#{channel}> {provider}{input} {kind}의 게시 여부를 확인하지 못했습니다. 확인되지 않은 동안 자동으로 다시 올리지 않습니다.{retained}"),
             }, attempt);
         }
     }
