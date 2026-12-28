@@ -22,7 +22,7 @@ use crate::services::tui_o::shadow::{
     CapturedRecord, IDENTITY_VERSION, SAFETY_REFUSAL_VERSION, ShadowProvider, SourceId,
     THINKING_LABEL_VERSION, UnitKey, UnitKind,
 };
-use crate::services::tui_o::store::ledger::SettledCoord;
+use crate::services::tui_o::store::ledger::{NativeExclusions, SettledCoord};
 use crate::utils::format::is_no_reply_only;
 
 use crate::services::tui_o::store::ledger::exclusion_reason::THINKING_OFF;
@@ -80,7 +80,7 @@ pub struct UnitDeriver {
     seals: SealRegistry,
     pub(super) cards: Option<ToolCardRun>,
     pub(super) summary: Option<TurnSummaryRun>,
-    committed_tool_results: Option<HashSet<String>>,
+    committed_tool_results: Option<NativeExclusions>,
     image_summaries: HashMap<String, String>,
     notices: super::input_notices::Projection,
     restart: super::restart_end::Projection,
@@ -178,7 +178,7 @@ impl UnitDeriver {
         self
     }
 
-    pub(super) fn with_tool_images(mut self, committed: HashSet<String>) -> Self {
+    pub(super) fn with_tool_images(mut self, committed: NativeExclusions) -> Self {
         self.committed_tool_results = Some(committed);
         self
     }

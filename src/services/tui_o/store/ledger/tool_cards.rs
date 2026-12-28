@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -122,35 +123,34 @@ impl From<CardEntry> for LedgerEntry {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CardState {
-    pub(crate) members: Vec<UnitKey>,
     pub(crate) original: Vec<Row>,
     pub(crate) edited: Vec<char>,
     pub(crate) changes: Vec<(usize, ReplChange)>,
     pub(crate) dirty: bool,
 }
 
-impl CardState {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CardGroup {
+    pub(crate) members: Box<[Arc<UnitKey>]>,
+    pub(crate) state: Option<Box<CardState>>,
+}
+
+impl CardGroup {
     fn release_finished(&mut self) {
-        if !self.dirty
-            && self.original.iter().enumerate().all(|(at, row)| {
-                self.edited.get(at).copied().unwrap_or(row.status) != '?' && !row.accepts_inner()
+        if let Some(card) = self.state.as_ref()
+            && !card.dirty
+            && card.original.iter().enumerate().all(|(at, row)| {
+                card.edited.get(at).copied().unwrap_or(row.status) != '?' && !row.accepts_inner()
             })
         {
-            self.release_rows();
+            self.state = None;
         }
-    }
-
-    fn release_rows(&mut self) {
-        *self = Self {
-            members: std::mem::take(&mut self.members),
-            ..Self::default()
-        };
     }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Cards {
-    groups: BTreeMap<UnitKey, CardState>,
+    groups: BTreeMap<UnitKey, CardGroup>,
     members: Vec<UnitKey>,
 }
 
@@ -170,18 +170,19 @@ impl Cards {
             return;
         };
         if let Some(card) = self.groups.get(key) {
-            self.members.retain(|member| !card.members.contains(member));
+            self.members
+                .retain(|member| !card.members.iter().any(|key| key.as_ref() == member));
         } else if let Some(index) = self.members.iter().position(|member| {
             member.native_key == last
                 && member.provider == key.provider
                 && member.channel_id == key.channel_id
         }) {
-            let members = self.members.drain(..=index).collect();
+            let members = self.members.drain(..=index).map(Arc::new).collect();
             self.groups.insert(
                 key.clone(),
-                CardState {
+                CardGroup {
                     members,
-                    ..CardState::default()
+                    state: None,
                 },
             );
         }
@@ -189,13 +190,13 @@ impl Cards {
 }
 
 impl LedgerState {
-    pub(crate) fn tool_cards(&self) -> impl Iterator<Item = (&UnitKey, &CardState)> {
+    pub(crate) fn tool_cards(&self) -> impl Iterator<Item = (&UnitKey, &CardGroup)> {
         self.tool_cards.groups.iter()
     }
 
     pub(crate) fn tool_card_released(&self, key: &UnitKey) -> bool {
         let card = self.tool_cards.groups.get(key);
-        card.is_some_and(|card| card.original.is_empty())
+        card.is_some_and(|card| card.state.is_none())
     }
 
     pub(crate) fn tool_card_message(&self, key: &UnitKey) -> Option<(u64, u64)> {
@@ -214,17 +215,19 @@ pub(super) fn apply(state: &mut LedgerState, entry: CardEntry) {
                 return state.violate("empty tool card membership".into());
             };
             let key = card_key(&last.key);
-            let members = rows.iter().map(|row| row.key.clone()).collect();
             if state.tool_cards.groups.contains_key(&key) {
                 state.violate("tool card membership closed twice".into());
                 return;
             }
+            let members = rows.iter().map(|row| Arc::new(row.key.clone())).collect();
             state.tool_cards.groups.insert(
                 key,
-                CardState {
+                CardGroup {
                     members,
-                    original: rows,
-                    ..CardState::default()
+                    state: Some(Box::new(CardState {
+                        original: rows,
+                        ..CardState::default()
+                    })),
                 },
             );
         }
@@ -232,18 +235,19 @@ pub(super) fn apply(state: &mut LedgerState, entry: CardEntry) {
             key, at, change, ..
         } => {
             let posted = state.tool_card_message(&key).is_some();
-            let Some(card) = state.tool_cards.groups.get_mut(&key) else {
+            let Some(group) = state.tool_cards.groups.get_mut(&key) else {
                 return state.violate("REPL update missing card".into());
             };
-            let Some(row) = card.original.get_mut(at) else {
+            let Some(card) = group.state.as_mut().filter(|card| at < card.original.len()) else {
                 return state.violate("REPL update missing parent".into());
             };
+            let row = &mut card.original[at];
             if let ReplChange::Error(error) = change {
                 row.meta.repl_error = Some(error);
             } else if let ReplChange::Dispatch(eval) = change {
                 row.meta.repl_eval = eval;
                 if posted {
-                    card.release_finished();
+                    group.release_finished();
                 }
             } else {
                 card.changes.push((at, change));
@@ -254,15 +258,19 @@ pub(super) fn apply(state: &mut LedgerState, entry: CardEntry) {
             if state.tool_card_message(&key).is_none() {
                 return state.violate("tool card edited without a post".into());
             }
-            let Some(card) = state.tool_cards.groups.get_mut(&key) else {
+            let Some(group) = state.tool_cards.groups.get_mut(&key) else {
                 return state.violate("tool card edit missing membership".into());
             };
-            if statuses.len() != card.original.len() || statuses.is_empty() {
+            let Some(card) = group
+                .state
+                .as_mut()
+                .filter(|card| statuses.len() == card.original.len())
+            else {
                 return state.violate("tool card edit changed membership".into());
-            }
+            };
             card.dirty = false;
             card.edited = statuses;
-            card.release_finished();
+            group.release_finished();
         }
     }
 }
@@ -272,14 +280,14 @@ pub(super) fn posted(state: &mut LedgerState, serial: u64) {
         return;
     };
     if piece.unit_key.kind == UnitKind::Tool
-        && let Some(card) = state.tool_cards.groups.get_mut(&piece.unit_key)
+        && let Some(group) = state.tool_cards.groups.get_mut(&piece.unit_key)
     {
-        card.release_finished();
+        group.release_finished();
     }
 }
 
 pub(super) fn excluded(state: &mut LedgerState, key: &UnitKey) {
     if let Some(card) = state.tool_cards.groups.get_mut(key) {
-        card.release_rows();
+        card.state = None;
     }
 }

@@ -19,6 +19,7 @@ mod byte_estimates;
 pub(in crate::services::tui_o) use byte_estimates::LedgerBytes;
 pub(in crate::services::tui_o) mod exclusion_reason;
 mod exclusions;
+pub(in crate::services::tui_o) use exclusions::NativeExclusions;
 pub mod input_notices;
 mod piece;
 pub use piece::PieceRecord;
@@ -725,6 +726,7 @@ impl LedgerState {
             piece.posted_payload_nonblank = piece.has_nonblank_payload();
             piece.posted_payload_thinking = piece.has_thinking_label();
             piece.payload = String::new();
+            piece.tool_card_members = Vec::new();
             piece.nonce = None;
         }
         piece.outcome = Some(outcome);
