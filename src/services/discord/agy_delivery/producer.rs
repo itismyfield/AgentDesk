@@ -179,7 +179,12 @@ impl Choice {
         self.opens() && same
     }
 
-    async fn settings(&self, at: (PathBuf, u64), asked: Settings) -> Result<Settings, String> {
+    async fn settings(
+        &self,
+        at: (PathBuf, u64),
+        asked: Settings,
+        specified: bool,
+    ) -> Result<Settings, String> {
         if !self.opens() || asked == Settings::default() {
             return Ok(Settings::default());
         }
@@ -187,6 +192,7 @@ impl Choice {
             last_model_options(&at.0, Some(at.1))
                 .or_else(|| last_model_options(&at.0, None))
                 .map(|models| models.screen(asked.0.as_deref(), asked.1.as_deref()))
+                .or_else(|| specified.then_some(asked))
         });
         Ok(read.await.map_err(problem)?.unwrap_or_default())
     }
@@ -692,7 +698,13 @@ pub async fn prepare_recorded(
     while !dialect.streams() && choice.is_none() {
         let found = chosen(pool, channel, known.as_deref(), selector.clone()).await?;
         let asked = (request.model.clone(), request.effort.clone());
-        settings = found.settings((root.into(), channel), asked).await?;
+        settings = found
+            .settings(
+                (root.into(), channel),
+                asked,
+                context.project_model_specified,
+            )
+            .await?;
         match known.as_deref().filter(|_| running) {
             Some(record) if !found.fits(record, &settings) => {
                 current = match record.is_recorded() {
