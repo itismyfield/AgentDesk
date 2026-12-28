@@ -650,6 +650,13 @@ fn review_builder_purposes_and_metadata_admission() {
         }
         if mode.starts_with("opt-in") {
             use std::os::unix::fs::PermissionsExt;
+            let agents = |dir: &std::path::Path| {
+                let mut builder = B::for_agents(&binary, &resolution);
+                builder.command_mut().env("CLAUDE_CONFIG_DIR", dir);
+                builder.into_command()
+            };
+            assert!(agents(&root.join("home/.adk/profiles/claude/test-claude")).is_ok());
+            assert!(agents(&home.join(".claude")).is_err());
             for (body, present) in [
                 ("#!/bin/sh\nexit 0\n", true),
                 ("#!/bin/sh\nexit 1\n", false),

@@ -10,6 +10,9 @@ mod config {
             pub fn claude_login_enabled_checked() -> Result<bool, String> {
                 Ok(false)
             }
+            pub fn provider_home(_: &str) -> Result<Option<std::path::PathBuf>, String> {
+                Ok(None)
+            }
         }
     }
 }
