@@ -1,6 +1,6 @@
 macro_rules! display_join {
     () => {
-        " LEFT JOIN kv_meta d ON d.key = 'routine-display:' || r.id "
+        " LEFT JOIN kv_meta d ON d.scope_key = r.id AND d.setting_name = 'routine-display' "
     };
 }
 

@@ -51,7 +51,7 @@ async fn normal_and_busy_preparation_preserve_attachment_bytes_and_retention_pg(
     assert_eq!(
         crate::services::discord::router::response_format::retry_prompt_context::store::peek(
             Some(&pool),
-            &turn_end_wip_warning::stash_key(&ProviderKind::Claude, 727373),
+            &turn_end_wip_warning::stash_scope(&ProviderKind::Claude, 727373),
             None,
         )
         .await

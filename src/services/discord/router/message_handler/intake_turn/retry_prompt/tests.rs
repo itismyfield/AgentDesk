@@ -105,7 +105,7 @@ async fn a_borrowed_reminder_survives_six_requeues_and_a_disk_restart_pg() {
         assert_eq!(
             store::peek(
                 Some(&pool),
-                &turn_end_wip_warning::stash_key(&provider, channel.get()),
+                &turn_end_wip_warning::stash_scope(&provider, channel.get()),
                 None,
             )
             .await
@@ -158,7 +158,7 @@ async fn a_borrowed_reminder_survives_six_requeues_and_a_disk_restart_pg() {
     assert_eq!(
         store::peek(
             Some(&pool),
-            &turn_end_wip_warning::stash_key(&provider, channel.get()),
+            &turn_end_wip_warning::stash_scope(&provider, channel.get()),
             None,
         )
         .await,
