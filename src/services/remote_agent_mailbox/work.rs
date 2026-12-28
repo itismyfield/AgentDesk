@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 
+const WORK_TITLE: &str = "외부 요청 · Gemini";
+
 fn digest(text: &str) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))
 }
@@ -127,7 +129,6 @@ pub async fn handle(pool: &PgPool, Work { principal, action }: Work) -> Result<V
         return Err(Error::Denied);
     }
     let (channel, provider) = target(&mut tx, &agent).await?;
-    let title = "외부 요청 · Claude 웹";
     let key = id.to_string();
     let options = ["시작", "거절"].map(|label| OptionRow {
         label: label.into(),
@@ -144,7 +145,7 @@ pub async fn handle(pool: &PgPool, Work { principal, action }: Work) -> Result<V
         || text.trim() != text
         || text.len() > 8192
         || hidden.is_match(&text.replace('\n', ""))
-        || !fits([title, &agent, &key, &display], &options)
+        || !fits([WORK_TITLE, &agent, &key, &display], &options)
         || crate::utils::redact::redact_known_secrets(&text) != text
     {
         return Err(Error::InvalidInput);
@@ -167,7 +168,7 @@ pub async fn handle(pool: &PgPool, Work { principal, action }: Work) -> Result<V
         idempotency_key: &key,
         payload_sha256: &digest,
         capability_sha256: "",
-        title,
+        title: WORK_TITLE,
         context: "",
         images: &[],
         uploads: &[],
@@ -184,7 +185,7 @@ pub async fn handle(pool: &PgPool, Work { principal, action }: Work) -> Result<V
         .ok_or(Error::Conflict)?;
     sqlx::query("INSERT INTO remote_agent_requests
         (request_id,service,home_node,mailbox,request_text,input_digest,accepted_at,deadline_at,work_owner,work_decision,work_provider)
-        VALUES ($1,'claude-web',$2,$3,$4,$5,clock_timestamp(),$6,$7,$8,$9)")
+        VALUES ($1,'gemini',$2,$3,$4,$5,clock_timestamp(),$6,$7,$8,$9)")
         .bind(id).bind(&mailbox.home_node).bind(store::endpoint(mailbox)).bind(text).bind(digest)
         .bind(due).bind(principal).bind(decision).bind(provider).execute(&mut *tx).await?;
     tx.commit().await?;
@@ -200,8 +201,7 @@ pub async fn announce(pool: &PgPool, request: &RequestRow) -> Result<(), Error> 
          WHERE w.work_decision=$1 AND w.work_link IS NULL AND p.state='disabled' FOR UPDATE OF w")
         .bind(id).fetch_optional(&mut *tx).await?;
     if let Some((guild, thread, bot)) = row {
-        let link =
-            format!("외부 요청 · Claude 웹 · <https://discord.com/channels/{guild}/{thread}>");
+        let link = format!("{WORK_TITLE} · <https://discord.com/channels/{guild}/{thread}>");
         let outbox = store::queue(
             &mut tx,
             (&request.logical_channel_id, &bot),
@@ -225,7 +225,7 @@ pub fn display(text: &str) -> String {
 }
 
 pub fn input(text: &str) -> String {
-    format!("[외부 요청 · Claude 웹]\n{text}")
+    format!("[{WORK_TITLE}]\n{text}")
 }
 
 pub async fn choose(
