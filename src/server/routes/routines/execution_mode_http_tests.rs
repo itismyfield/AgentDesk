@@ -604,6 +604,7 @@ async fn prompt_provider_channel_is_verified_and_thread_uses_that_parent_pg() {
 async fn prompt_asked_in_a_thread_answers_there_until_the_thread_is_gone_pg() {
     use crate::services::channel_roles::config_projection::remember_thread_parent;
     use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    use crate::services::routines::execute_claimed_script_run;
     use std::sync::atomic::{AtomicBool, Ordering};
     let dir = tempfile::tempdir().unwrap();
     let db = TestPostgresDb::create().await;
@@ -634,17 +635,8 @@ async fn prompt_asked_in_a_thread_answers_there_until_the_thread_is_gone_pg() {
     for (deleted, channel) in [(false, PROMPT_THREAD), (true, PROMPT_CLAUDE)] {
         gone.store(deleted, Ordering::SeqCst);
         let claimed = store.claim_run_now(id).await.unwrap().unwrap();
-        let outcome = crate::services::routines::execute_claimed_script_run(
-            &store,
-            &loader,
-            Some(&port),
-            claimed,
-            false,
-            None,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let run = execute_claimed_script_run(&store, &loader, Some(&port), claimed, false, None);
+        let outcome = run.await.unwrap().unwrap();
         assert_eq!(outcome.status, "succeeded", "{:?}", outcome.error);
         let input = port.starts.lock().unwrap().pop().unwrap();
         assert_eq!(
