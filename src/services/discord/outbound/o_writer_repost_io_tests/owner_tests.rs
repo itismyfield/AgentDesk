@@ -125,6 +125,26 @@ async fn agy_post_checks_current_db_owner_pg() {
         provider: provider.into(),
         execution: None,
     });
+    use crate::services::tui_o::{alarm::UnconfirmedPost, store::agy_delivery::TurnKey};
+    for (provider, expected) in [("claude", Some("claude")), ("codex", Some("codex")), ("antigravity", Some("antigravity")), ("unknown", None)] {
+        let router = unscoped.clone().with_owner_scope(output::Scope {
+            pool: pool.clone(), provider: provider.into(), execution: None,
+        }).alarm_router().unwrap();
+        let nonce = uuid::Uuid::new_v4();
+        let key = TurnKey::autonomous(std::num::NonZeroU64::new(CHANNEL).unwrap(), nonce, 0);
+        let incident = format!("agy:{}:0", crate::db::turns::discord_turn_id(CHANNEL, key.id.get()));
+        router.agy_post(key, &UnconfirmedPost {
+            serial: 0, is_card: false, ambiguous: false, reason: "post_acknowledgment_missing",
+        });
+        let event = crate::services::observability::events::recent(512).into_iter()
+            .find(|event| event.payload["correlation_id"] == incident
+                    && event.payload["quality_event_type"] == "agy_delivery_unconfirmed_post")
+            .unwrap();
+        assert_eq!(event.channel_id, Some(CHANNEL));
+        assert_eq!(event.provider.as_deref(), expected);
+        router.clear_agy_post(key, None);
+    }
+    assert!(mock.requests().is_empty());
     assert!(matches!(port.post(CHANNEL, &piece).await, Post::Created(id) if id.get() == 9001));
     let requests = mock.requests();
     assert_eq!(requests.len(), 1);

@@ -39,9 +39,10 @@ pub(super) fn post_held(
     epoch: u64,
     key: TurnKey,
     incident: UnconfirmedPost,
+    retained: bool,
 ) -> Result<Progress, Error> {
     if let Some(router) = port.alarm_router() {
-        gate.admit(|current| (current == epoch).then(|| router.agy_post(key, &incident)))
+        gate.admit(|current| (current == epoch).then(|| router.with_retained_post_source(retained).agy_post(key, &incident)))
             .flatten()
             .ok_or(Error::Authority)?;
     }
@@ -358,6 +359,7 @@ impl<'a> Replay<'a> {
                             "receipt_bot_changed"
                         },
                     },
+                    self.journal.retained_post_source(None),
                 );
             }
             return Ok(Progress::Held(
@@ -537,6 +539,7 @@ pub(super) async fn post_recorded(
 ) -> Result<Result<NonZeroU64, Progress>, Error> {
     let key = journal.lease().key;
     let channel = key.destination.get();
+    let retained = journal.retained_post_source(card);
     let held = |ambiguous, reason| {
         let incident = UnconfirmedPost {
             serial,
@@ -544,7 +547,7 @@ pub(super) async fn post_recorded(
             ambiguous,
             reason,
         };
-        post_held(port, gate, epoch, key, incident).map(Err)
+        post_held(port, gate, epoch, key, incident, retained).map(Err)
     };
     if attempt == Attempt::Prepared {
         let floor = if card.is_some() || journal.state().receipts.is_empty() {

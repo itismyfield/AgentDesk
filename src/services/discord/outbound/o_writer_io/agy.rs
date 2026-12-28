@@ -89,10 +89,12 @@ impl Transport for GatewayPort {
         use crate::services::tui_o::{alarm::AlarmRouter, channel_policy::tui_o_of};
         let scope = self.owner.as_ref()?;
         let config = crate::config_live_reload::current();
+        let provider = crate::domain::provider::ProviderKind::from_str(&scope.provider)
+            .filter(|provider| provider.as_str() == scope.provider);
         Some(AlarmRouter::for_process(
             config.as_ref().map(|config| tui_o_of(config)),
             Some(scope.pool.clone()),
-        ))
+        ).with_provider(provider).with_verified_input(self.verified_alarm_input))
     }
 
     fn bot(&self) -> Option<NonZeroU64> {

@@ -4,6 +4,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
+use crate::domain::provider::ProviderKind;
 
 use super::shadow::{source_key, tap::TuiOConfig};
 #[cfg(test)]
@@ -271,6 +272,9 @@ pub struct AlarmRouter {
     alert_channel: Option<u64>,
     notifier: Option<Arc<dyn AlarmNotifier>>,
     health: Arc<AlarmHealth>,
+    provider: Option<ProviderKind>,
+    verified_input: Option<(u64, u64)>,
+    retained_post_source: bool,
 }
 
 impl AlarmRouter {
@@ -283,7 +287,25 @@ impl AlarmRouter {
             alert_channel,
             notifier,
             health,
+            provider: None,
+            verified_input: None,
+            retained_post_source: false,
         }
+    }
+
+    pub fn with_provider(mut self, provider: Option<ProviderKind>) -> Self {
+        self.provider = provider.filter(ProviderKind::is_supported);
+        self
+    }
+
+    pub fn with_verified_input(mut self, input: Option<(u64, u64)>) -> Self {
+        self.verified_input = input;
+        self
+    }
+
+    pub fn with_retained_post_source(mut self, retained: bool) -> Self {
+        self.retained_post_source = retained;
+        self
     }
 
     pub fn for_process(config: Option<&TuiOConfig>, pool: Option<PgPool>) -> Self {
@@ -683,10 +705,11 @@ pub(super) mod tests {
         let (router, recorder, health) = router(Some(ALERT));
         let key = TurnKey {
             destination: std::num::NonZeroU64::new(FAILING).unwrap(),
-            id: std::num::NonZeroU64::new(700).unwrap(),
+            id: std::num::NonZeroU64::new(100_000_000_000_700).unwrap(),
             nonce: uuid::Uuid::new_v4(),
         };
-        let incident = format!("agy:discord:{FAILING}:700:0");
+        let router = router.with_provider(Some(ProviderKind::Claude)).with_verified_input(Some((FAILING, key.id.get()))).with_retained_post_source(true);
+        let incident = format!("agy:discord:{FAILING}:{}:0", key.id);
         let mut post = UnconfirmedPost {
             serial: 0,
             is_card: false,
@@ -711,7 +734,9 @@ pub(super) mod tests {
         let notices = sent(&recorder);
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].0, ALERT);
-        assert!(notices[0].1.contains(&incident));
+        assert_eq!(notices[0].1, format!("<#{FAILING}> Claude (사용자 글 번호 {}) 답변 본문·마무리의 게시 여부를 확인하지 못했습니다. 확인되지 않은 동안 자동으로 다시 올리지 않습니다. 게시하려던 원문은 서버에 남아 있습니다.", key.id));
+        assert!(!notices[0].1.contains(&incident));
+        assert!(!notices[0].1.contains(post.reason));
         let successor = TurnKey {
             id: std::num::NonZeroU64::new(701).unwrap(),
             nonce: uuid::Uuid::new_v4(),
@@ -731,6 +756,30 @@ pub(super) mod tests {
         router.clear_agy_post(successor, Some(post.serial - 1));
         assert_eq!(health.current_at(Instant::now()).len(), 1);
         router.clear_agy_post(successor, Some(post.serial));
+        assert!(health.current_at(Instant::now()).is_empty());
+
+        let autonomous = TurnKey::autonomous(key.destination, uuid::Uuid::new_v4(), 42);
+        post.is_card = true;
+        let real = key.id.get();
+        let next = |id| TurnKey { id: std::num::NonZeroU64::new(id).unwrap(), nonce: uuid::Uuid::new_v4(), ..key };
+        for (key, proof) in [
+            (next(real + 1), None),
+            (next(real + 2), Some((FAILING + 1, real + 2))),
+            (next(real + 3), Some((FAILING, real + 4))),
+            (autonomous, Some((FAILING, autonomous.id.get()))),
+        ] {
+            let before = sent(&recorder).len();
+            let recovered = proof.is_none();
+            let provider = recovered.then_some(ProviderKind::Codex);
+            router.clone().with_provider(provider).with_verified_input(proof).with_retained_post_source(recovered).agy_post(key, &post);
+            let notices = sent(&recorder);
+            assert_eq!(notices.len(), before + 1);
+            let notice = &notices[before].1;
+            let (name, preserved) = if recovered { ("Codex", "게시하려던 원문은 서버에 남아 있습니다.") } else { ("공급자 미확인", "서버 원문 보존 여부는 확인하지 못했습니다.") };
+            assert_eq!(notice, &format!("<#{FAILING}> {name} 도구 카드·생각 표시의 게시 여부를 확인하지 못했습니다. 확인되지 않은 동안 자동으로 다시 올리지 않습니다. {preserved}"));
+            assert!(!notice.contains(&key.id.to_string()));
+            router.clear_agy_post(key, None);
+        }
         assert!(health.current_at(Instant::now()).is_empty());
     }
 

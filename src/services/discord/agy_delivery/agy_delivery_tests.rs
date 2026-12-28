@@ -1242,6 +1242,9 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         live.advance(0, &port, &Delivery).await.unwrap(),
         Progress::UnconfirmedPost(UnconfirmedPost { serial, is_card: true, .. }) if serial == 1 << 62
     ));
+    let states = crate::services::tui_o::store::agy_delivery::survey(root, lease.key.destination.get()).unwrap();
+    let held = states.iter().find(|state| state.lease() == lease).unwrap();
+    assert_eq!(held.live.as_ref().unwrap().cards[0].pending.as_ref().unwrap().payload, "thinking");
     assert_eq!(
         live.queue(revision("final card\n"), true, None).unwrap(),
         Progress::More
@@ -3308,7 +3311,7 @@ async fn contended_journals_stay_pending_while_unlocked_turns_settle_once() {
 #[tokio::test]
 async fn recorded_post_alarm_stays_until_exact_evidence_without_any_repost() {
     use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};
-    let (root, lease, _, plan) = recorded_twenty_chunk_turn();
+    let (root, lease, body, plan) = recorded_twenty_chunk_turn();
     let gate = OwnershipGate::default();
     let epoch = gate.acquired();
     let health = Arc::new(AlarmHealth::default());
@@ -3320,10 +3323,19 @@ async fn recorded_post_alarm_stays_until_exact_evidence_without_any_repost() {
     effects.session.set(Some(lease));
     effects.active.set(Some(lease));
     effects.queued.set(true);
-    let finish = || finish_recorded(root.path(), &gate, epoch, &plan, &wire, &Delivery, &effects);
     *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
-    assert!(!finish().await.unwrap());
+    assert!(!finish_recorded(root.path(), &gate, epoch, &plan, &wire, &Delivery, &effects).await.unwrap());
+    drop(plan);
     let saved = wire.messages.lock().unwrap().pop().unwrap();
+    let state = crate::services::tui_o::store::agy_delivery::survey(root.path(), lease.key.destination.get())
+        .unwrap().into_iter().find(|state| state.lease() == lease).unwrap();
+    assert!(matches!(state.recorded_source().unwrap().0.terminal, Terminal::Done { body: kept, .. } if kept == body));
+    let plan = Plan::restore(&state).unwrap();
+    let reopened = Replay::recover_recorded(root.path(), &gate, epoch, &plan).unwrap();
+    assert!(reopened.journal.retained_post_source(None));
+    drop(reopened);
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+    let finish = || finish_recorded(root.path(), &gate, epoch, &plan, &wire, &Delivery, &effects);
     assert!(!finish().await.unwrap());
     assert!(!finish().await.unwrap());
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
@@ -3335,7 +3347,10 @@ async fn recorded_post_alarm_stays_until_exact_evidence_without_any_repost() {
     wire.messages.lock().unwrap().push(saved);
     assert!(finish().await.unwrap());
     assert_eq!(wire.calls.load(Ordering::Relaxed), 21);
-    assert_eq!(wire.messages.lock().unwrap().len(), 21);
+    let messages = wire.messages.lock().unwrap();
+    assert_eq!(messages.len(), 21);
+    assert_eq!(messages[..20].iter().map(|message| message.content.as_str()).collect::<String>(), body);
+    assert_eq!(messages[20].content, DONE_FOOTER);
     assert!(health.current_at(std::time::Instant::now()).is_empty());
     assert_eq!(effects.releases.get(), 1);
 }
