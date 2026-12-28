@@ -600,53 +600,65 @@ async fn prompt_provider_channel_is_verified_and_thread_uses_that_parent_pg() {
     db.drop().await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn prompt_asked_in_a_thread_answers_there_until_the_thread_is_gone_pg() {
+async fn thread_prompt_lands(
+    route: (&'static str, u64, bool),
+    parent: u64,
+    chosen: Option<u64>,
+    thread_answer: u16,
+) -> [u64; 3] {
     use crate::services::channel_roles::config_projection::remember_thread_parent;
     use crate::services::discord::test_fixtures::discord_http::MockDiscord;
     use crate::services::routines::execute_claimed_script_run;
-    use std::sync::atomic::{AtomicBool, Ordering};
     let dir = tempfile::tempdir().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     prompt_agent(&pool).await;
-    remember_thread_parent(PROMPT_THREAD.into(), PROMPT_CLAUDE.into());
+    remember_thread_parent(PROMPT_THREAD.into(), parent.into());
     let state = conditional_state(pool.clone(), dir.path());
     let store = super::helpers::routine_store(&state).unwrap();
     let app = conditional_router(state);
-    let body = json!({"agent_id":"prompt-agent","requester_channel_id":PROMPT_THREAD.to_string(),"prompt":"Check the weather","schedule":"@every 10m"});
+    let mut body = json!({"agent_id":"prompt-agent","requester_channel_id":PROMPT_THREAD.to_string(),"source_message_url":format!("https://discord.com/channels/1234/{PROMPT_THREAD}/17"),"prompt":"Check the weather","schedule":"@every 10m"});
+    if let Some(chosen) = chosen {
+        body["delivery_channel_id"] = json!(chosen.to_string());
+    }
     let (status, created) = prompt_request(&app, &body).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
-    let id = created["routine"]["id"].as_str().unwrap();
-    let gone = Arc::new(AtomicBool::new(false));
-    let deleted = gone.clone();
     let mock = MockDiscord::start_with(Arc::new(move |_, path| {
-        (path == format!("/api/v10/channels/{PROMPT_THREAD}")).then(|| {
-            if deleted.load(Ordering::SeqCst) {
-                (404, json!({"message":"Unknown Channel","code":10003}))
-            } else {
-                (200, json!({"id":PROMPT_THREAD.to_string(),"type":11,"name":"Weather","guild_id":"1234","parent_id":PROMPT_CLAUDE.to_string()}))
-            }
-        })
+        (path == format!("/api/v10/channels/{PROMPT_THREAD}")).then(|| (thread_answer, json!({"id":PROMPT_THREAD.to_string(),"type":11,"name":"Weather","guild_id":"1234","parent_id":parent.to_string(),"message":"Unknown Channel","code":10003})))
     }))
     .await;
-    let port = PromptInputProbe::new(mock.http.clone(), ("claude", PROMPT_CLAUDE, false));
+    let port = PromptInputProbe::new(mock.http.clone(), route);
     let loader = RoutineScriptLoader::new().unwrap();
-    for (deleted, channel) in [(false, PROMPT_THREAD), (true, PROMPT_CLAUDE)] {
-        gone.store(deleted, Ordering::SeqCst);
-        let claimed = store.claim_run_now(id).await.unwrap().unwrap();
-        let run = execute_claimed_script_run(&store, &loader, Some(&port), claimed, false, None);
-        let outcome = run.await.unwrap().unwrap();
-        assert_eq!(outcome.status, "succeeded", "{:?}", outcome.error);
-        let input = port.starts.lock().unwrap().pop().unwrap();
-        assert_eq!(
-            (input.parent_channel_id, input.channel_id),
-            (PROMPT_CLAUDE, channel)
-        );
-        assert_eq!(port.notices.lock().unwrap().pop(), Some(channel));
-    }
+    let id = created["routine"]["id"].as_str().unwrap();
+    let claimed = store.claim_run_now(id).await.unwrap().unwrap();
+    let run = execute_claimed_script_run(&store, &loader, Some(&port), claimed, false, None);
+    let outcome = run.await.unwrap().unwrap();
+    assert_eq!(outcome.status, "succeeded", "{:?}", outcome.error);
+    let input = port.starts.lock().unwrap().pop().unwrap();
+    let notice = port.notices.lock().unwrap().pop().unwrap();
     pool.close().await;
     db.drop().await;
+    [input.parent_channel_id, input.channel_id, notice]
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn prompt_asked_in_a_thread_answers_there_until_the_thread_is_gone_pg() {
+    let (claude, agy) = (PROMPT_CLAUDE, PROMPT_AGY);
+    for (route, answer, channel) in [
+        (("claude", claude, false), 200, PROMPT_THREAD),
+        (("claude", claude, false), 404, claude),
+        (("antigravity", agy, false), 200, PROMPT_THREAD),
+    ] {
+        let landed = thread_prompt_lands(route, route.1, None, answer).await;
+        assert_eq!(landed, [route.1, channel, channel]);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn prompt_asked_in_a_thread_goes_to_the_chosen_channel_pg() {
+    let route = ("claude", PROMPT_CLAUDE, false);
+    let landed = thread_prompt_lands(route, PROMPT_CLAUDE, Some(PROMPT_CLAUDE), 200).await;
+    assert_eq!(landed, [PROMPT_CLAUDE; 3]);
 }
 
 #[tokio::test(flavor = "current_thread")]
