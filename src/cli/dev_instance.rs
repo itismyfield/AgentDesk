@@ -38,8 +38,8 @@ pub(crate) fn execute(args: DevInstanceArgs) -> Result<(), String> {
     }
 }
 
-pub(crate) fn reject_argument_error() {
-    if std::env::args()
+pub(crate) fn reject_argument_error(args: impl Iterator<Item = String>) {
+    if args
         .skip(1)
         .find(|argument| !argument.starts_with('-'))
         .as_deref()
