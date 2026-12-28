@@ -107,7 +107,7 @@ async fn a_batch_over_a_submitted_source_asks_only_for_its_new_part_pg() {
     let mut known = retained[0].clone();
     known["disposition"] = json!("known_not_sent");
     let until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-    let lookup = Some((&shared, until));
+    let lookup = Some((shared.as_ref(), until));
     super::enqueue(&pool, "claude", CHANNEL + 1, "opaque", &known, lookup)
         .await
         .unwrap();

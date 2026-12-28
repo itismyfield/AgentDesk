@@ -102,7 +102,9 @@ pub(super) fn check_config_file() -> Check {
             .map_err(|error| anyhow::anyhow!("Invalid config {}: {error:#}", path.display()))?;
         let root =
             config::runtime_root().ok_or_else(|| anyhow::anyhow!("runtime root unavailable"))?;
-        let runtime = super::runtime_checks::build_check_runtime()?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
         Ok(runtime.block_on(
             crate::services::discord_config_audit::audit_config_for_doctor(
                 &root,
@@ -117,8 +119,13 @@ pub(super) fn check_config_file() -> Check {
             "Fix the configuration file and run agentdesk doctor again.",
         ),
         Ok(report) => {
-            let (detail, evidence, _) = config_audit_summary(&json!(&report));
-            let base = base.with_evidence(evidence);
+            let detail = format!(
+                "status={} warnings={} actions={}",
+                report.status,
+                report.warnings_count,
+                report.actions.len()
+            );
+            let base = base.with_evidence(config_audit_evidence(&json!(&report)));
             if report.warnings.is_empty() {
                 base.ok(detail)
             } else {
@@ -155,7 +162,14 @@ fn check_config_audit(snapshot: &HealthSnapshot) -> Check {
             )
             .with_expected_actual("config_audit report present", "missing");
     };
-    let (detail, evidence, healthy) = config_audit_summary(report);
+    let evidence = config_audit_evidence(report);
+    let healthy = evidence["status"] == "ok" && evidence["warnings_count"] == 0;
+    let detail = format!(
+        "status={} warnings={} actions={}",
+        evidence["status"].as_str().unwrap_or("unknown"),
+        evidence["warnings_count"],
+        evidence["actions_count"]
+    );
     let tmpl = with_path
         .with_evidence(evidence)
         .with_security_exposure(SecurityExposure::OperationalMetadata);
@@ -172,7 +186,7 @@ fn check_config_audit(snapshot: &HealthSnapshot) -> Check {
     }
 }
 
-fn config_audit_summary(report: &Value) -> (String, Value, bool) {
+fn config_audit_evidence(report: &Value) -> Value {
     let status = report
         .get("status")
         .and_then(Value::as_str)
@@ -187,8 +201,7 @@ fn config_audit_summary(report: &Value) -> (String, Value, bool) {
         .map(Vec::len)
         .unwrap_or(0);
     let db = report.get("db").cloned().unwrap_or_else(|| json!({}));
-    let detail = format!("status={status} warnings={warnings_count} actions={actions_count}");
-    let evidence = json!({
+    json!({
         "status": status,
         "warnings_count": warnings_count,
         "actions_count": actions_count,
@@ -198,8 +211,7 @@ fn config_audit_summary(report: &Value) -> (String, Value, bool) {
             "mismatched_agents": db.get("mismatched_agents").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
             "synced_agents": db.get("synced_agents").cloned().unwrap_or(Value::Null)
         }
-    });
-    (detail, evidence, status == "ok" && warnings_count == 0)
+    })
 }
 
 #[cfg(test)]
