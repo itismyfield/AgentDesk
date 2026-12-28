@@ -14,7 +14,7 @@ import multiprocessing
 import pickle
 import traceback
 from concurrent.futures import ProcessPoolExecutor
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
@@ -68,11 +68,16 @@ def plan(specs: Sequence[CheckSpec]) -> list[list[CheckSpec]]:
     return tasks
 
 
-def run_task(entries: list[tuple[str, str, set[str]]]) -> list[CheckOutcome]:
+def run_task(entries: list[tuple[str, str, set[str]]], source_jobs: int = 0) -> list[CheckOutcome]:
     """Worker body: run checks in order, stopping at the first failure like the serial loop."""
 
     outcomes = []
-    with common.run_cache():
+    with common.run_cache(), ExitStack() as resources:
+        if source_jobs > 1:
+            from ci.rust_test_sources import PRODUCTION_POOL
+            pool = resources.enter_context(ProcessPoolExecutor(
+                max_workers=source_jobs, mp_context=multiprocessing.get_context("spawn")))
+            resources.callback(PRODUCTION_POOL.reset, PRODUCTION_POOL.set(pool))
         for module_name, key, allowlist in entries:
             spec = importlib.import_module(module_name).CHECK
             if spec.key != key:
@@ -102,11 +107,13 @@ def collect(
 ) -> dict[str, CheckOutcome]:
     tasks = plan(specs)
     context = multiprocessing.get_context("spawn")
+    source_jobs = min(4, max(0, jobs - len(tasks)) // 2)
     outcomes: dict[str, CheckOutcome] = {}
     with ProcessPoolExecutor(max_workers=min(jobs, len(tasks)), mp_context=context) as pool:
         futures = [
             pool.submit(run_task, [(spec.runner.__module__, spec.key, runner_allowlists[spec.key])
-                                   for spec in task])
+                                   for spec in task],
+                        source_jobs if task[0].key in {"module_layers", "low_level_accessors"} else 0)
             for task in tasks
         ]
         for future in futures:

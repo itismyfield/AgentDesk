@@ -14,6 +14,7 @@ Nothing here runs cargo.
 
 import argparse
 from bisect import bisect_right
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
@@ -28,7 +29,7 @@ RAW_STRING = re.compile(r'b?r(#{0,255})"')
 CHAR_LITERAL = re.compile(r"'(?:\\u\{[0-9A-Fa-f_]{1,6}\}|\\x[0-9A-Fa-f]{2}|\\.|[^\\'\n])'")
 QUOTED_END = re.compile(r'\\.|"', re.S)
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-PLAIN_TOKEN = re.compile(r'(?!b?r#{0,255}"|b"|r#)[A-Za-z_][A-Za-z0-9_]*|[#!\[\]{}();=:]')
+PLAIN_IDENT = re.compile(r'(?!b?r#{0,255}"|b"|r#)[A-Za-z_][A-Za-z0-9_]*')
 TRIVIA = re.compile(r"(?:\s+|//[^\n]*|[0-9&|+\-?@%^~`\\,*$<>.]+)+")
 EXTENDED_TRIVIA = re.compile(r"(?:\s+|//[^\n]*|[0-9&|+\-?@%^~`\\]+)+")
 WALK_TOKENS = {"#", "{", "}", ";", "fn", "mod", "include"}
@@ -39,6 +40,7 @@ MANIFEST_DIR_INCLUDE = ("concat", "!", "(", "env", "!", "(", "CARGO_MANIFEST_DIR
 REPO_ROOT_INCLUDE = ("concat", "!", "(", "env", "!", "(", "ADK_REPO_ROOT", ")")
 # Macros whose tokens are never compiled or run, so an attribute or call inside them gates nothing.
 INERT_MACROS = {"stringify"}
+PRODUCTION_POOL = ContextVar("production_pool", default=None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +51,9 @@ class RustToken:
     # Source offset of the token; metadata only, so it takes no part in equality.
     start: int = field(default=-1, compare=False)
 
+    def __reduce__(self):
+        return RustToken, (self.value, self.line, self.kind, self.start)
+
 
 def quoted_end(text, start):
     return next((m.start() for m in QUOTED_END.finditer(text, start) if m[0] == '"'), len(text))
@@ -57,15 +62,23 @@ def quoted_end(text, start):
 def rust_tokens(text, *, extended=False):
     """Tokenize the Rust subset needed for attributes, items, macros and brace scopes."""
     tokens, index, line, trivia_pattern = [], 0, 1, EXTENDED_TRIVIA if extended else TRIVIA
+    punctuation = "#![]{}();=:,*$<>.'" if extended else "#![]{}();=:"
     while index < len(text):
+        char = text[index]
+        if char == "'" and (literal := CHAR_LITERAL.match(text, index)):
+            index = literal.end()
+            continue
+        if char in punctuation:
+            tokens.append(RustToken(char, line, "punct", index))
+            index += 1
+            continue
         trivia = trivia_pattern.match(text, index)
         if trivia:
             line, index = line + trivia.group().count("\n"), trivia.end()
             continue
-        char = text[index]
-        plain = PLAIN_TOKEN.match(text, index)
+        plain = PLAIN_IDENT.match(text, index)
         if plain:
-            tokens.append(RustToken(plain.group(), line, "ident" if char == "_" or char.isalpha() else "punct", index))
+            tokens.append(RustToken(plain.group(), line, "ident", index))
             index = plain.end()
             continue
         if text.startswith("/*", index):
@@ -96,11 +109,6 @@ def rust_tokens(text, *, extended=False):
             line += text.count("\n", start, end)
             index = end + 1
             continue
-        if char == "'":
-            literal = CHAR_LITERAL.match(text, index)
-            if literal:
-                index = literal.end()
-                continue
         raw_ident = (IDENT.match(text, index + 2)
                      if extended and text.startswith("r#", index) else None)
         ident = raw_ident or IDENT.match(text, index)
@@ -108,8 +116,6 @@ def rust_tokens(text, *, extended=False):
             tokens.append(RustToken(ident.group(), line, "ident", index))
             index = ident.end()
             continue
-        if extended and char in ",*$<>.'":
-            tokens.append(RustToken(char, line, "punct", index))
         index += 1
     return tokens
 
@@ -118,23 +124,25 @@ def production_tokens(path, *, raw=None, unreadable=None, diagnostic_path=None, 
     """Return production tokens, or None when a file-level test gate excludes the file."""
     try:
         from rust_production import _production_text, production_lines
-        from rust_lex import StripState, cfg_item_end, strip_line
+        from rust_lex import RustSource, StripState, cfg_item_end, strip_line
         from rust_cfg import find_test_only_cfg_attributes
         from generate_inventory_docs import scan_balanced
     except ModuleNotFoundError:
         from scripts.rust_production import _production_text, production_lines
-        from scripts.rust_lex import StripState, cfg_item_end, strip_line
+        from scripts.rust_lex import RustSource, StripState, cfg_item_end, strip_line
         from scripts.rust_cfg import find_test_only_cfg_attributes
         from scripts.generate_inventory_docs import scan_balanced
     raw = path.read_text("utf-8") if raw is None else raw
     tokens = rust_tokens(raw, extended=True)
     state = StripState()
-    code = "".join(strip_line(line, state).ljust(len(line)) for line in raw.splitlines(keepends=True))
+    lines = raw.splitlines(keepends=True)
+    stripped = [strip_line(line, state).ljust(len(line)) for line in lines]
+    code = "".join(stripped)
     matches = list(find_test_only_cfg_attributes(code, source=raw))
     gated = {match.start() for match in matches if not match.is_inner}
     inner = {match.start() for match in matches if match.is_inner}
     containers, braces = {}, []
-    for token in tokens:
+    for token in tokens if inner else ():
         if token.start in inner:
             if not braces:
                 if test_ranges is not None:
@@ -146,6 +154,8 @@ def production_tokens(path, *, raw=None, unreadable=None, diagnostic_path=None, 
         elif token.kind == "punct" and token.value == "}" and braces:
             braces.pop()
     for index, token in enumerate(tokens):
+        if token.value != "#":
+            continue
         span = attribute_span(tokens, index)
         if span is not None:
             attr = tokens[span[0] + 1:span[1] - 1]
@@ -153,9 +163,12 @@ def production_tokens(path, *, raw=None, unreadable=None, diagnostic_path=None, 
             names = tuple(t.value for t in attr[:path_end] if t.kind == "ident")
             if names in TEST_ATTRS:
                 gated.add(token.start)
+    if not gated and not inner:
+        return tokens
+    parsed = RustSource(raw, (code, raw), [line[:len(src)] for line, src in zip(stripped, raw.splitlines())])
     parameter_gates, parameter_ranges, same_line = set(), {}, {}
     if gated and "|" in code:
-        list(production_lines(path, parameter_gates=parameter_gates, parameter_ranges=parameter_ranges))
+        list(production_lines(path, parsed=parsed, parameter_gates=parameter_gates, parameter_ranges=parameter_ranges))
     for match in matches:
         line = raw.count("\n", 0, match.attribute_end() - 1)
         same_line.setdefault(line, []).append(match.start())
@@ -164,7 +177,7 @@ def production_tokens(path, *, raw=None, unreadable=None, diagnostic_path=None, 
             continue
         for start in starts:
             queried, ends = set(), {}
-            list(production_lines(path, parameter_gates=queried, parameter_ranges=ends, gate_start=start))
+            list(production_lines(path, parsed=parsed, parameter_gates=queried, parameter_ranges=ends, gate_start=start))
             parameter_gates.discard(start)
             parameter_ranges.pop(start, None)
             parameter_gates.update(queried)
@@ -201,9 +214,9 @@ def production_tokens(path, *, raw=None, unreadable=None, diagnostic_path=None, 
     if test_ranges is not None:
         test_ranges.extend(ranges)
     range_starts = [start for start, _ in ranges]
-    masked = _production_text(path, handled_gates=handled_gates).splitlines() if not exact else ()
+    masked = _production_text(path, parsed=parsed, handled_gates=handled_gates).splitlines() if not exact else ()
     starts, offset = [], 0
-    for line in raw.splitlines(keepends=True):
+    for line in lines:
         starts.append(offset)
         offset += len(line)
     result = []
@@ -309,6 +322,49 @@ def module_directory(source, *, explicit_path=False, crate_root=False):
     return source.parent if owns_dir else source.parent / source.stem
 
 
+def _read_production(source, repo_root):
+    text = source.read_text("utf-8")
+    diagnostics = []
+    tokens = production_tokens(source, raw=text, unreadable=diagnostics,
+                               diagnostic_path=source.relative_to(repo_root).as_posix())
+    return text, tokens, diagnostics
+
+
+def _walk_queue(queue, repo_root, inv, production):
+    pool = PRODUCTION_POOL.get() if production else None
+    pending, ready, seen = {}, [], set()
+    while queue or ready:
+        if queue:
+            batch = []
+            for entry in reversed(queue):
+                source, outer, _, _, file_cfgs, file_texts = entry
+                if production and any(_cfg_requires_test_text(cfg) for cfg in file_texts):
+                    continue
+                resolved = source.resolve()
+                outside = production and not resolved.is_relative_to(repo_root)
+                exists = not outside and source.is_file()
+                if pool is not None and exists and source not in pending and resolved not in inv.source_tokens:
+                    pending[source] = pool.submit(_read_production, source, repo_root)
+                batch.append((entry, resolved, outside, exists))
+            ready.extend(reversed(batch))
+            queue.clear()
+        if not ready:
+            break
+        entry, resolved, outside, exists = ready.pop()
+        source, outer, _, _, file_cfgs, file_texts = entry
+        identity = (resolved, outer, file_cfgs, file_texts)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        if outside:
+            inv.errors.append(f"{source}: source is outside repository root")
+        elif not exists:
+            if production:
+                inv.read_failures.append(f"{source}: source is missing or not a file")
+        else:
+            yield entry, resolved, pending.pop(source, None)
+
+
 def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None, read=None):
     """Add every test the crate root reaches to the inventory, following mod, #[path] and include!."""
     root, repo_root = root.resolve(), repo_root.resolve()
@@ -318,23 +374,8 @@ def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None
                              if directory.is_relative_to(repo_root) and (directory / "Cargo.toml").is_file()), repo_root)
     # (file, module names, children directory, directory its own #[path] resolves against, cfg chain, its source texts)
     queue = [(root, (), module_directory(root, crate_root=True), root.parent, (), ())]
-    seen = set()
-    while queue:
-        source, outer, base_dir, path_dir, file_cfgs, file_texts = queue.pop()
-        resolved = source.resolve()
-        identity = (resolved, outer, file_cfgs, file_texts)
-        if identity in seen:
-            continue
-        seen.add(identity)
-        if production and any(_cfg_requires_test_text(cfg) for cfg in file_texts):
-            continue
-        if production and not resolved.is_relative_to(repo_root):
-            inv.errors.append(f"{source}: source is outside repository root")
-            continue
-        if not source.is_file():
-            if production:
-                inv.read_failures.append(f"{source}: source is missing or not a file")
-            continue
+    for entry, resolved, future in _walk_queue(queue, repo_root, inv, production):
+        source, outer, base_dir, path_dir, file_cfgs, file_texts = entry
         inv.reached.add(resolved)
         inv.file_cfgs.setdefault(resolved, set()).add(file_cfgs)
         inv.file_cfg_texts.setdefault(resolved, set()).add(file_texts)
@@ -343,10 +384,9 @@ def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None
         try:
             if production:
                 if resolved not in inv.source_tokens:
-                    inv.source_texts[resolved] = source.read_text("utf-8")
-                    inv.source_tokens[resolved] = production_tokens(
-                        source, raw=inv.source_texts[resolved], unreadable=inv.unreadable,
-                        diagnostic_path=source.relative_to(repo_root).as_posix())
+                    scanned = future.result() if future is not None else _read_production(source, repo_root)
+                    inv.source_texts[resolved], inv.source_tokens[resolved], diagnostics = scanned
+                    inv.unreadable.extend(diagnostics)
                 text, tokens = inv.source_texts[resolved], inv.source_tokens[resolved]
             else:
                 text = source.read_text("utf-8") if read is None else read(resolved)
