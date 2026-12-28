@@ -33,13 +33,14 @@ pub(super) async fn portable_uploads(
             channel_id: channel_id.to_string(),
             user_msg_id: submission.request.user_msg_id.get().to_string(),
         };
-        prepared_uploads = super::super::message_handler::prepare_portable_attachments(
-            Some(pool),
-            identity,
-            &submission.attachments,
-        )
-        .await
-        .map_err(attachment_failure)?;
+        prepared_uploads =
+            super::super::message_handler::attachments::prepare_portable_attachments(
+                Some(pool),
+                identity,
+                &submission.attachments,
+            )
+            .await
+            .map_err(attachment_failure)?;
     }
     let mut attachment_refs = Vec::new();
     for upload in prepared_uploads.iter().chain(&submission.preloaded_uploads) {
@@ -107,7 +108,7 @@ pub(super) async fn admit_after_remote_check(
         );
         let lookup = crate::logging::intake_stage::Span::start(message, "routed_source_pg");
         let front = submission.owner.as_ref().map(|owner| {
-            let head = &owner.front().1;
+            let head = &owner.claim().front().1;
             let queue = &deps.shared.token_hash;
             serde_json::json!([queue, head.queued_generation, head.created_at_wall_time_ms])
         });
@@ -248,7 +249,7 @@ pub(super) async fn admit_after_remote_check(
             Err(reason) => return dependency_refusal(reason),
         };
     let request_owner_id = request.request_owner.get().to_string();
-    let node_override = match super::super::super::commands::channel_node_override(
+    let node_override = match super::super::super::commands::node::channel_node_override(
         pool,
         &deps.shared.provider,
         request.channel_id,

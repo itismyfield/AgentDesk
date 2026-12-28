@@ -569,8 +569,14 @@ async fn reconnect_row(
             scope: &scope,
             record,
         };
-        let attached =
-            (shared.router_ports.attach_restarted_hosted_source)(pool, row, id, &reader).await;
+        use super::hosted_attach::attach_restarted_hosted_source;
+        #[cfg(any(test, feature = "test-support"))]
+        let attached = match shared.attach_restarted_hosted_source {
+            Some(attach) => attach(pool, row, id, &reader).await,
+            None => attach_restarted_hosted_source(pool, row, id, &reader).await,
+        };
+        #[cfg(not(any(test, feature = "test-support")))]
+        let attached = attach_restarted_hosted_source(pool, row, id, &reader).await;
         if settle_old
             && !record.is_recorded()
             && matches!(

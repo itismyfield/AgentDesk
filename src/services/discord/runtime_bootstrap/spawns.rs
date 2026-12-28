@@ -1,9 +1,10 @@
 use super::*;
 
 use super::deferred_restart::{
-    commit_deferred_restart_sentinel, finish_deferred_restart, handoff_superseded_restart,
-    identity_safe_dispose_restart_marker, prepare_deferred_restart, restart_commit_is_proven,
-    restart_request_is_superseded, restart_request_matches, rollback_deferred_restart,
+    commit_deferred_restart_sentinel, finish_deferred_restart,
+    identity_safe_dispose_restart_marker, prepare_deferred_restart,
+    release_deferred_restart_ownership, restart_commit_is_proven, restart_request_is_superseded,
+    restart_request_matches, rollback_deferred_restart,
 };
 use crate::services::discord::restart_terminal_proof::file_nonce;
 pub(in crate::services::discord) fn run_bot_spawn_execution_runtime_tasks(
@@ -23,7 +24,7 @@ fn orphan_retry_cadence() -> (std::time::Duration, std::time::Duration) {
 }
 
 fn run_bot_spawn_orphan_delete_retry(shared: &Arc<SharedData>, provider: &ProviderKind) {
-    let Some(http) = shared.serenity_http_or_token_fallback() else {
+    let Some(http) = shared.http.bot() else {
         tracing::warn!(
             provider = provider.as_str(),
             "no Discord REST client; recorded subagent cards stay open"
@@ -127,7 +128,7 @@ pub fn run_bot_spawn_deferred_restart_poller(
                         ) {
                             Ok(false) => {
                                 if restart_request_is_superseded(&root, &nonce) {
-                                    handoff_superseded_restart(&shared_for_deferred);
+                                    release_deferred_restart_ownership(&shared_for_deferred);
                                     cancellation_guard.disarm();
                                 }
                                 continue;
@@ -157,7 +158,7 @@ pub fn run_bot_spawn_deferred_restart_poller(
                         }
                         if !restart_request_matches(&root, "restart_pending", &nonce) {
                             if restart_request_is_superseded(&root, &nonce) {
-                                handoff_superseded_restart(&shared_for_deferred);
+                                release_deferred_restart_ownership(&shared_for_deferred);
                             }
                             cancellation_guard.disarm();
                             break;
@@ -237,7 +238,7 @@ pub(super) async fn run_bot_spawn_recorded_recovery(shared: &Arc<SharedData>) {
             || crate::services::tui_o::cutover::boot_snapshot()
                 .is_some_and(|boot| boot.agy_acp_enabled())
     });
-    let Some(http) = shared.serenity_http_or_token_fallback().filter(|_| streams) else {
+    let Some(http) = shared.http.bot().filter(|_| streams) else {
         return;
     };
     recovery::adopt_restarted_turns(shared, Some(&http)).await;

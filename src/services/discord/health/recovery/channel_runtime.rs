@@ -42,24 +42,6 @@ impl ProviderMailboxState {
     }
 }
 
-pub(super) async fn shared_for_provider(
-    registry: &HealthRegistry,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) -> Option<Arc<SharedData>> {
-    registry
-        .shared_for_provider_on_channel(provider, channel_id)
-        .await
-}
-
-pub async fn resume_runtime_for_channel(
-    registry: &HealthRegistry,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) -> Option<Arc<SharedData>> {
-    shared_for_provider(registry, provider, channel_id).await
-}
-
 pub async fn channel_has_active_turn(
     registry: &HealthRegistry,
     provider_name: &str,
@@ -68,7 +50,10 @@ pub async fn channel_has_active_turn(
     let Some(provider) = ProviderKind::from_str(provider_name) else {
         return false;
     };
-    let Some(shared) = shared_for_provider(registry, &provider, channel_id).await else {
+    let Some(shared) = registry
+        .shared_for_provider_on_channel(&provider, channel_id)
+        .await
+    else {
         return false;
     };
     mailbox_has_blocking_active_turn_or_unreachable(&shared, channel_id).await
@@ -81,7 +66,9 @@ pub async fn snapshot_pending_queue_state(
     channel_id: ChannelId,
 ) -> Option<PendingQueueSnapshot> {
     let provider = ProviderKind::from_str(provider_name)?;
-    let shared = shared_for_provider(registry, &provider, channel_id).await?;
+    let shared = registry
+        .shared_for_provider_on_channel(&provider, channel_id)
+        .await?;
     snapshot_pending_queue_state_for_shared(&shared, &provider, channel_id).await
 }
 
@@ -132,7 +119,10 @@ pub async fn schedule_pending_queue_drain_after_cancel(
     let Some(provider) = ProviderKind::from_str(provider_name) else {
         return PostCancelDrainOutcome::skipped();
     };
-    let Some(shared) = shared_for_provider(registry, &provider, channel_id).await else {
+    let Some(shared) = registry
+        .shared_for_provider_on_channel(&provider, channel_id)
+        .await
+    else {
         return PostCancelDrainOutcome::skipped();
     };
     let Some(snapshot) =

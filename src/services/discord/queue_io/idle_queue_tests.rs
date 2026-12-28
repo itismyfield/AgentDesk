@@ -6,7 +6,7 @@ use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem}
 
 fn runtime() -> Arc<SharedData> {
     let mut shared = make_shared_data_for_tests();
-    Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = |_, channel| {
+    Arc::get_mut(&mut shared).unwrap().owner_wake = |_, channel| {
         wakes::record_owner_wake(channel);
     };
     shared

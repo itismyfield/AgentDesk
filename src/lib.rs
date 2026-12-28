@@ -210,20 +210,10 @@ fn dispatch_startup<I: Iterator<Item = String>>(
         use adk_discord::services::discord::outbound::ports::{WINDOWS_RELAY, WindowsRelay};
         WINDOWS_RELAY.get_or_init(|| WindowsRelay {
             ready: |provider| Box::pin(cli::direct::relay_ready(provider)),
-            idle: |shared, channels, actor| {
-                Box::pin(services::discord::commands::control::clear_idle(
-                    shared, channels, actor,
-                ))
-            },
         });
     }
     match cli::args::parse(args) {
-        Some((command, json)) => cli::execute(
-            command,
-            json,
-            #[cfg(unix)]
-            services::discord::commands::control::native::clear_ports,
-        ),
+        Some((command, json)) => cli::execute(command, json),
         None => {
             config::test_instance::environment::refuse_service_management()
                 .map_err(anyhow::Error::msg)?;

@@ -1,11 +1,12 @@
 use super::super::routine_owner::{self, ReceiptRuntime, RoutineEvidence};
 use super::*;
-use crate::services::discord::shared_state::health_ports::{RuntimeHealth, UnboundRuntimeSnapshot};
+use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::shared_state::health_ports::UnboundRuntimeSnapshot;
 use crate::services::session_host::legacy_tmp_session_path;
 
 #[derive(Clone)]
 pub(super) struct Membership {
-    registry: Option<Arc<dyn RuntimeHealth>>,
+    registry: Option<Arc<HealthRegistry>>,
     snapshot: UnboundRuntimeSnapshot,
 }
 
@@ -77,14 +78,7 @@ impl Membership {
 
     fn with_current<R>(&self, publish: impl FnOnce() -> R) -> Result<R, &'static str> {
         match &self.registry {
-            Some(registry) => {
-                let mut publish = Some(publish);
-                let mut result = None;
-                registry.with_unbound_membership(self.snapshot.generation, &mut || {
-                    result = publish.take().map(|publish| publish());
-                })?;
-                result.ok_or("membership")
-            }
+            Some(registry) => registry.with_unbound_membership(self.snapshot.generation, publish),
             None => Ok(publish()),
         }
     }

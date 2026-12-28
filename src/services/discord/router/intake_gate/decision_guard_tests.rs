@@ -259,7 +259,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         registry.set_utility_bot_user_id_for_tests(UtilityBotRole::Command, command).await;
         registry.set_utility_bot_http_for_tests(UtilityBotRole::Notify, ctx.http.clone()).await;
         let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
+        Arc::get_mut(&mut shared).unwrap().health_registry = std::sync::Arc::downgrade(&registry);
         {
             let mut settings = shared.settings.write().await;
             settings.owner_user_id = Some(message.author.id.get());

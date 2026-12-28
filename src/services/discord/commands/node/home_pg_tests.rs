@@ -353,7 +353,7 @@ mod movement_tests {
         let activation = ActivationRoot::activate(&authority, root.path(), &namespace).unwrap();
         let owners = discord::shared_state::ChannelOwners::new(activation)
             .unwrap()
-            .with_clear_ports(discord::commands::control::native::clear_ports());
+            .enable_clear();
         assert!(data.restart.native_channel_owners.set(owners).is_ok());
         (http, shared, root)
     }

@@ -1,5 +1,5 @@
 use super::super::effort_capability::{DEFAULT_EFFORT, for_model};
-use super::provider_settings::{ProviderSettingsExt, session_endpoint};
+use super::provider_settings::session_endpoint;
 use super::*;
 use crate::services::discord::model_catalog::effort::LEVELS as EFFORT_LEVELS;
 #[cfg(any(test, feature = "test-support"))]
