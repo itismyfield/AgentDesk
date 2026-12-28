@@ -293,7 +293,8 @@ class ReleasePackagingTests(unittest.TestCase):
             self.assertIn(name, guide)
             rendered = rendered.replace(name, value)
         self.assertNotIn("{{", rendered)
-        self.assertLessEqual(len("[AgentDesk Runtime Guide]\n" + rendered), 2_000)
+        self.assertLessEqual(len("[AgentDesk Runtime Guide]\n" + rendered), 2_000,
+                             f"guide including header (template {len(guide)}, bound body {len(rendered)})")
 
         text = " ".join(guide.casefold().split())
         self.assertIn("키 비공개", text)
