@@ -34,13 +34,12 @@ pub(in crate::services::discord) async fn cmd_tuimode(
         return Ok(());
     }
     #[cfg(unix)]
-    let reservation = mode.map(|_| Gate::begin(&data.shared, ctx.channel_id(), true));
+    let gate = mode.map(|_| Gate::begin(&data.shared, ctx.channel_id(), true));
     log_command_received!(ctx.channel_id().get(), &user.name, "/tuimode");
     ctx.defer().await?;
     let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };
     #[cfg(unix)]
     {
-        let id = ctx.id().to_string();
         let at = (ctx.serenity_context(), ctx.channel_id(), user);
         let wanted = mode.map(|mode| match mode {
             TuiMode::On | TuiMode::OnNew => native::Mode::Tui,
@@ -54,7 +53,7 @@ pub(in crate::services::discord) async fn cmd_tuimode(
         if old && matches!(mode, Some(TuiMode::On)) {
             return say(STARTS_NEW.into()).await;
         }
-        native::answer(data, at, &id, (wanted.zip(reservation), old), say).await
+        native::answer(data, at, &ctx.id().to_string(), wanted.zip(gate), old, say).await
     }
     #[cfg(not(unix))]
     {
@@ -140,7 +139,8 @@ pub(in crate::services::discord) mod native {
         data: &Data,
         at: (&serenity::Context, serenity::ChannelId, &serenity::User),
         id: &str,
-        (wanted, old): (Option<(Mode, Result<Gate, String>)>, bool),
+        wanted: Option<(Mode, Result<Gate, String>)>,
+        old: bool,
         say: Say,
     ) -> Result<(), Error>
     where
