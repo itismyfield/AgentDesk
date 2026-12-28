@@ -195,7 +195,7 @@ impl Drop for PaneSocket {
             .is_some_and(|folder| check_directory(folder).is_ok())
             && socket_identity(&self.path).ok() == Some(self.identity)
         {
-            let _ = fs::remove_file(&self.path);
+            let _ = crate::runtime_layout::remove_file_if_present(&self.path);
         }
     }
 }
