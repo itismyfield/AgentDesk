@@ -6,7 +6,7 @@ mod store;
 pub(super) mod tests;
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::rejection::JsonRejection;
@@ -37,13 +37,23 @@ const KEYS: [&str; 8] = [
 ];
 
 pub(super) fn router(state: AppState, driver_bin: PathBuf) -> ApiRouter {
-    router_with_capture(state, driver_bin, Arc::new(capture::ScreenCaptureKit))
+    router_with_capture(
+        state,
+        driver_bin,
+        Arc::new(capture::ScreenCaptureKit),
+        crate::config::runtime_root(),
+        std::env::var_os("AGENTDESK_DEPLOY_LOCK_FILE")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from),
+    )
 }
 
 fn router_with_capture(
     state: AppState,
     driver_bin: PathBuf,
     backend: Arc<dyn capture::CaptureBackend>,
+    creation_root: Option<PathBuf>,
+    deploy_lock: Option<PathBuf>,
 ) -> ApiRouter {
     protected_api_domain(
         Router::new().route("/handoffs", post(create).get(active)),
@@ -58,6 +68,8 @@ fn router_with_capture(
     )
     .layer(Extension(Sessions {
         driver_bin: Arc::new(driver_bin),
+        creation_root,
+        deploy_lock,
         backend,
         entries: Arc::default(),
     }))
@@ -127,6 +139,75 @@ async fn open(
     }
 }
 
+fn marker_present(path: &FsPath) -> Result<bool, HandoffError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(HandoffError::Restarting),
+    }
+}
+
+fn deployment_open(
+    root: &FsPath,
+    configured_lock: Option<&FsPath>,
+) -> Result<Option<std::fs::File>, HandoffError> {
+    use crate::services::discord::restart_terminal_proof::{
+        RestartTerminalProof, file_nonce, terminal_proof,
+    };
+    let pending = root.join("restart_pending");
+    if marker_present(&pending)?
+        && !(std::fs::symlink_metadata(&pending)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= 65536)
+            && file_nonce(&pending).is_some_and(|nonce| {
+                terminal_proof(root, &nonce) == RestartTerminalProof::Cancelled
+            }))
+    {
+        return Err(HandoffError::Restarting);
+    }
+    let default_lock = root.join("runtime/deploy-release.lock");
+    let path = configured_lock.unwrap_or(&default_lock);
+    let mut directory = path.as_os_str().to_os_string();
+    directory.push(".d");
+    if marker_present(FsPath::new(&directory))? {
+        return Err(HandoffError::Restarting);
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    match options.open(path) {
+        Ok(file)
+            if file.metadata().is_ok_and(|metadata| metadata.is_file())
+                && file.try_lock_shared().is_ok() =>
+        {
+            Ok(Some(file))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => Err(HandoffError::Restarting),
+    }
+}
+
+async fn permit_creation(
+    state: &AppState,
+    sessions: &Sessions,
+) -> Result<Option<std::fs::File>, HandoffError> {
+    if let Some(registry) = state.health_registry.as_ref()
+        && registry.restart_in_progress().await
+    {
+        return Err(HandoffError::Restarting);
+    }
+    deployment_open(
+        sessions
+            .creation_root
+            .as_deref()
+            .ok_or(HandoffError::Restarting)?,
+        sessions.deploy_lock.as_deref(),
+    )
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Create {
@@ -150,6 +231,7 @@ async fn create(
     body: Result<Json<Create>, JsonRejection>,
 ) -> Result<Response, HandoffError> {
     check_peer(&headers, peer, true)?;
+    drop(permit_creation(&state, &sessions).await?);
     let base = link_origin(&state).ok_or(HandoffError::NodeNotServing)?;
     let Json(body) = body.map_err(|_| HandoffError::BadRequest)?;
     let (id, hash) = new_secret();
@@ -207,6 +289,7 @@ async fn create(
         }
         _ => return Err(HandoffError::BadRequest),
     };
+    drop(permit_creation(&state, &sessions).await?);
     let capture = sessions
         .backend
         .check_window(body.pid, body.window_id)
@@ -229,6 +312,13 @@ async fn create(
             driver::close(&sessions.driver_bin, &session.driver).await;
             return Err(err);
         }
+        let deployment = match permit_creation(&state, &sessions).await {
+            Ok(deployment) => deployment,
+            Err(error) => {
+                driver::close(&sessions.driver_bin, &session.driver).await;
+                return Err(error);
+            }
+        };
         let started = Instant::now();
         let lifetime = async {
             match session.resume.as_ref().ok_or(HandoffError::Closed)? {
@@ -259,6 +349,7 @@ async fn create(
             }
         };
         sessions.insert(hash, session, deadline);
+        drop(deployment);
         Ok(expires)
     })
     .await

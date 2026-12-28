@@ -27,6 +27,8 @@ type Entries = HashMap<String, (Instant, Arc<SessionLock<Session>>)>;
 #[derive(Clone)]
 pub(super) struct Sessions {
     pub driver_bin: Arc<PathBuf>,
+    pub creation_root: Option<PathBuf>,
+    pub deploy_lock: Option<PathBuf>,
     pub backend: Arc<dyn CaptureBackend>,
     pub entries: Arc<Mutex<Entries>>,
 }

@@ -705,6 +705,79 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         }
     }
 
+    #[tokio::test]
+    async fn desktop_handoff_refuses_restart_and_held_deploy_before_capture() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = Arc::new(HealthRegistry::new());
+        let runtime = register_inject_runtime(&registry, &[], None).await;
+        let app = handoff_app(root.path(), None, Some(registry), SERVING, Fake::default());
+        let auth = [("authorization", BEARER)];
+        let request = || send(&app, "POST", "/api/handoffs", LOCAL, &auth, json!({}));
+        let refused = |response: axum::response::Response| async move {
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let body = json_body(response).await;
+            assert_eq!(body["error"], "handoff_restart_pending");
+            assert!(body["message"].as_str().unwrap().contains("다시 요청"));
+            assert!(body.get("url").is_none());
+        };
+        let pending = root.path().join("restart_pending");
+        std::fs::write(&pending, b"nonce=fixture\n").unwrap();
+        refused(request().await).await;
+        std::fs::write(
+            root.path().join("restart_cancelled.fixture"),
+            b"nonce=fixture\n",
+        )
+        .unwrap();
+        assert_eq!(request().await.status(), StatusCode::BAD_REQUEST);
+        std::fs::remove_file(&pending).unwrap();
+
+        use std::sync::atomic::Ordering;
+        runtime
+            .restart
+            .restart_pending
+            .store(true, Ordering::Release);
+        refused(request().await).await;
+        runtime
+            .restart
+            .restart_pending
+            .store(false, Ordering::Release);
+        runtime.restart.shutting_down.store(true, Ordering::Release);
+        refused(request().await).await;
+        runtime
+            .restart
+            .shutting_down
+            .store(false, Ordering::Release);
+
+        let runtime_dir = root.path().join("runtime");
+        std::fs::create_dir(&runtime_dir).unwrap();
+        let file = std::fs::File::create(runtime_dir.join("deploy-release.lock")).unwrap();
+        file.try_lock().unwrap();
+        refused(request().await).await;
+        drop(file);
+        assert_eq!(request().await.status(), StatusCode::BAD_REQUEST);
+        let lock_dir = runtime_dir.join("deploy-release.lock.d");
+        std::fs::create_dir(&lock_dir).unwrap();
+        refused(request().await).await;
+        std::fs::remove_dir(lock_dir).unwrap();
+        assert_eq!(request().await.status(), StatusCode::BAD_REQUEST);
+        assert!(!root.path().join("driver.log").exists());
+        assert_eq!(
+            json_body(
+                send(
+                    &app,
+                    "GET",
+                    "/api/handoffs",
+                    LOCAL,
+                    &[("authorization", BEARER)],
+                    Value::Null
+                )
+                .await
+            )
+            .await["active"],
+            0
+        );
+    }
+
     async fn pg_app(
         root: &std::path::Path,
     ) -> (Router, sqlx::PgPool, TestPostgresDb, Fake, impl Sized) {
@@ -1163,6 +1236,58 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             create,
         )
         .await
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn desktop_handoff_restart_during_capture_never_publishes_link_pg() {
+        let root = tempfile::tempdir().unwrap();
+        let (app, pool, db, _, runtime) = pg_app(root.path()).await;
+        let address = root.path().join("get_window_state.sock");
+        let listener = tokio::net::UnixListener::bind(&address).unwrap();
+        let request = create_link(&app);
+        let restart = async {
+            use tokio::io::AsyncWriteExt;
+            let mut gate = driver_call(&listener).await;
+            std::fs::write(root.path().join("restart_pending"), b"nonce=fixture\n").unwrap();
+            gate.write_all(b"+").await.unwrap();
+        };
+        let (response, ()) = tokio::join!(request, restart);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = json_body(response).await;
+        assert_eq!(body["error"], "handoff_restart_pending");
+        assert!(body.get("url").is_none());
+        let calls: Vec<Value> = std::fs::read_to_string(root.path().join("driver.log"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            calls
+                .iter()
+                .map(|call| call[0].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["get_window_state", "end_session"]
+        );
+        assert_eq!(calls[0][1]["session"], calls[1][1]["session"]);
+        assert_eq!(
+            json_body(
+                send(
+                    &app,
+                    "GET",
+                    "/api/handoffs",
+                    LOCAL,
+                    &[("authorization", BEARER)],
+                    Value::Null
+                )
+                .await
+            )
+            .await["active"],
+            0
+        );
+        drop(app);
+        drop(runtime);
+        pool.close().await;
+        db.drop().await;
     }
 
     #[tokio::test(flavor = "current_thread")]

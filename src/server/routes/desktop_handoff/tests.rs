@@ -126,7 +126,8 @@ pub(in crate::server::routes) mod fixture {
 
     impl Fake {
         pub fn router(&self, state: AppState, driver: PathBuf) -> ApiRouter {
-            router_with_capture(state, driver, Arc::new(self.clone()))
+            let root = driver.parent().map(FsPath::to_path_buf);
+            router_with_capture(state, driver, Arc::new(self.clone()), root, None)
         }
 
         pub fn resize(&self, width: u32) {
