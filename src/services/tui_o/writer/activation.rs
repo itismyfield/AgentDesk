@@ -47,48 +47,41 @@ pub fn activate<B: BindingEvents>(
     channel: u64,
     facts: Result<ActivationFacts, String>,
     bindings: &B,
-    local_custody: impl FnOnce() -> Result<bool, String>,
     candidate: &Candidate,
 ) -> Result<(), String> {
     let sources = || empty_sources(bindings, channel);
-    activate_with(store, channel, facts, local_custody, candidate, sources)
+    activate_with(store, channel, facts, candidate, sources)
 }
 
 pub fn activate_with(
     store: &OStore,
     channel: u64,
     facts: Result<ActivationFacts, String>,
-    local_custody: impl FnOnce() -> Result<bool, String>,
     candidate: &Candidate,
     sources: impl FnOnce() -> Result<Vec<InitSource>, String>,
 ) -> Result<(), String> {
     let origin = InitOrigin::Fresh;
     let plan = || Ok((sources()?, None));
-    activate_as(
-        store,
-        channel,
-        facts,
-        local_custody,
-        candidate,
-        plan,
-        origin,
-    )
+    activate_as(store, channel, facts, candidate, plan, origin)
 }
 
 pub(crate) fn activate_prelaunch(
     store: &OStore,
     channel: u64,
     (facts, queued_bodies): (ActivationFacts, i64),
-    local: impl FnOnce() -> Result<bool, String>,
+    precheck: impl FnOnce() -> Result<(), String>,
     candidate: &Candidate,
     settled: impl FnOnce() -> Result<(Vec<InitSource>, u64), String>,
 ) -> Result<(), String> {
-    let plan = || match queued_bodies {
-        0 => settled().map(|(sources, floor)| (sources, Some(floor))),
-        queued => Err(format!("{queued} queued Legacy bodies")),
+    let plan = || {
+        precheck()?;
+        match queued_bodies {
+            0 => settled().map(|(sources, floor)| (sources, Some(floor))),
+            queued => Err(format!("{queued} queued Legacy bodies")),
+        }
     };
     let origin = InitOrigin::Fresh;
-    activate_as(store, channel, Ok(facts), local, candidate, plan, origin)
+    activate_as(store, channel, Ok(facts), candidate, plan, origin)
 }
 
 type Plan = (Vec<InitSource>, Option<u64>);
@@ -97,7 +90,6 @@ fn activate_as(
     store: &OStore,
     channel: u64,
     facts: Result<ActivationFacts, String>,
-    local_custody: impl FnOnce() -> Result<bool, String>,
     candidate: &Candidate,
     plan: impl FnOnce() -> Result<Plan, String>,
     origin: InitOrigin,
@@ -114,7 +106,6 @@ fn activate_as(
         candidate,
         store,
         (channel, facts),
-        local_custody,
         plan,
         (origin, &mut spent),
     );
@@ -140,7 +131,6 @@ pub fn activate_codex_takeover(
     channel: u64,
     facts: ActivationFacts,
     queued_bodies: i64,
-    local_custody: impl FnOnce() -> Result<bool, String>,
     candidate: &Candidate,
     sources: impl FnOnce() -> Result<Vec<InitSource>, String>,
 ) -> Result<(), String> {
@@ -148,7 +138,6 @@ pub fn activate_codex_takeover(
         store,
         channel,
         (facts, queued_bodies),
-        local_custody,
         candidate,
         sources,
         InitOrigin::LateCodexTakeover,
@@ -159,7 +148,6 @@ pub(crate) fn activate_takeover(
     store: &OStore,
     channel: u64,
     (facts, queued_bodies): (ActivationFacts, i64),
-    local_custody: impl FnOnce() -> Result<bool, String>,
     candidate: &Candidate,
     sources: impl FnOnce() -> Result<Vec<InitSource>, String>,
     origin: InitOrigin,
@@ -172,15 +160,7 @@ pub(crate) fn activate_takeover(
         0 => Ok((sources()?, None)),
         queued => Err(format!("{queued} queued Legacy bodies")),
     };
-    activate_as(
-        store,
-        channel,
-        Ok(facts),
-        local_custody,
-        candidate,
-        plan,
-        origin,
-    )
+    activate_as(store, channel, Ok(facts), candidate, plan, origin)
 }
 
 #[derive(Default)]
@@ -199,7 +179,6 @@ fn adopt(
     candidate: &Candidate,
     store: &OStore,
     (channel, facts): (u64, Result<ActivationFacts, String>),
-    local_custody: impl FnOnce() -> Result<bool, String>,
     plan: impl FnOnce() -> Result<Plan, String>,
     (origin, spent): (InitOrigin, &mut Spent),
 ) -> Result<(), String> {
@@ -212,11 +191,11 @@ fn adopt(
     let at = Instant::now();
     let checked = facts
         .and_then(|facts| facts.transient_blocker().map_or(Ok(()), Err))
-        .and_then(|()| match local_custody()? {
-            true => Err("Legacy retains delivery custody".into()),
-            false => Ok(()),
-        })
-        .and_then(|()| plan());
+        .and_then(|()| {
+            #[cfg(any(test, feature = "test-support"))]
+            test_hook::run(channel, test_hook::Step::BeforePlan)?;
+            plan()
+        });
     spent.check = since(at);
     let plan = checked.inspect_err(|_| {
         if *adoption == Adoption::Pending {
@@ -358,7 +337,7 @@ pub mod test_hook {
         BeforeLock,
         BeforeWrite,
         AfterWrite,
-        CustodyRead,
+        BeforePlan,
     }
 
     type Hook = Box<dyn FnOnce() -> Result<(), String> + Send>;
