@@ -12,7 +12,7 @@ from nextest_removal import PlanError
 
 
 RECEIPT = "base-failed-tests.json"
-BUILD_WORKFLOWS = ("ci-main-build.yml", "ci-main.yml")
+PUSH_WORKFLOW = "ci-main-build.yml"
 
 
 def failed_ids(problems, cases, row):
@@ -70,8 +70,8 @@ def summary(rows):
             for row in rows if (base := row.get("base_rerun")) for test in base["tests"]]
 
 
-def download(repo, sha, temp):
-    for workflow in BUILD_WORKFLOWS:
+def download(repo, sha, temp, *, push_only=False):
+    for workflow in ((PUSH_WORKFLOW,) if push_only else (PUSH_WORKFLOW, "ci-main.yml")):
         endpoint = f"repos/{repo}/actions/workflows/{workflow}/runs?branch=main&head_sha={sha}&per_page=20"
         for run in json.loads(subprocess.check_output(["gh", "api", endpoint], timeout=30))["workflow_runs"]:
             rid = run["id"]
@@ -80,11 +80,25 @@ def download(repo, sha, temp):
                     or (run["repository"] or {}).get("full_name") != repo
                     or (run["head_repository"] or {}).get("full_name") != repo or type(rid) is not int or rid <= 0):
                 continue
+            if push_only and (run["event"] != "push" or run["status"] != "completed" or run["conclusion"] != "success"):
+                continue
             folder = temp / str(rid)
             if subprocess.run(["gh", "run", "download", str(rid), "--repo", repo, "--name", "nextest-plan",
-                               "--dir", str(folder)], timeout=600).returncode == 0:
+                               "--dir", str(folder)], timeout=90 if push_only else 600).returncode == 0:
                 return rid, folder / "plan/plan.json"
     raise PlanError(f"no downloadable CI Main nextest-plan for base {sha}")
+
+
+def verified_archives(ci, plan_path, identity):
+    archives = plan_archives(identity)
+    if (archives[0] != {"file": "lib-tests.tar.zst", "sha256": identity["archive_sha256"]}
+            or len({a["file"] for a in archives}) != len(archives)):
+        raise PlanError("unexpected base archive list")
+    for archive in archives:
+        if (not re.fullmatch(r"lib-tests(?:-[\w.-]+)?\.tar\.zst", archive["file"])
+                or ci._sha256_file(plan_path.parent.parent / archive["file"]) != archive["sha256"]):
+            raise PlanError("base archive digest or name mismatch")
+    return archives
 
 
 def place(commit, env):
@@ -125,14 +139,7 @@ def run(index):
         temp = Path(directory)
         rid, plan_path = download(os.environ["GITHUB_REPOSITORY"], sha, temp)
         identity = base_identity(ci, plan_path, rid, sha, ident, wanted)
-        archives = plan_archives(identity)
-        if (archives[0] != {"file": "lib-tests.tar.zst", "sha256": identity["archive_sha256"]}
-                or len({a["file"] for a in archives}) != len(archives)):
-            raise PlanError("unexpected base archive list")
-        for archive in archives:
-            if (not re.fullmatch(r"lib-tests(?:-[\w.-]+)?\.tar\.zst", archive["file"])
-                    or ci._sha256_file(plan_path.parent.parent / archive["file"]) != archive["sha256"]):
-                raise PlanError("base archive digest or name mismatch")
+        archives = verified_archives(ci, plan_path, identity)
         scripts = temp / "ci"
         shutil.copytree(Path(ci.__file__).parent, scripts)
         env = {k: v for k, v in os.environ.items() if k != "GH_TOKEN"}
