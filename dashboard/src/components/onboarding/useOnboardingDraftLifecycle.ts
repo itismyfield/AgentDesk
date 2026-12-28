@@ -231,7 +231,7 @@ export function useOnboardingDraftLifecycle({
           if (statusData.owner_id) setOwnerId(statusData.owner_id);
           if (statusData.guild_id) setSelectedGuild(statusData.guild_id);
         }
-        if (nextResumeState === "partial_apply") setError(partialApplyMessage);
+        if (nextResumeState === "partial_apply" && !preferredDraft) setError(partialApplyMessage);
       } catch {
       } finally {
         if (!cancelled) setDraftSyncReady(true);

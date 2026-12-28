@@ -135,7 +135,7 @@ async fn start_server(
                 if line.contains("HTTP server error")
                     || line.contains("server.port")
                     || line.contains("onboarding mode unavailable")
-                    || line.contains("continuing in onboarding mode")
+                    || line.contains("아직 봇이 없어 설정 화면만 켰어요.")
                 {
                     return;
                 }

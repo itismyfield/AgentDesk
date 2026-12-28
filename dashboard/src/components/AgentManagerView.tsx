@@ -112,7 +112,6 @@ export default function AgentManagerView({
       openCreateAgent();
     }
     onAutoOpenConsumed?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoOpenCreate]);
 
   const openAgentFromSkills = (agentId: string) => {
