@@ -5,7 +5,7 @@ use std::io;
 use crate::domain::channel::ChannelKind;
 use crate::services::channel_roles::config_projection::known_thread_parent;
 
-use super::super::session_owner::{check_settings_row_owner, reject_foreign_owner};
+use super::super::session_owner::check_settings_row_owner;
 
 pub(in crate::services::discord::commands) fn feature_settings_parent(
     channel: crate::domain::ids::ChannelId,
@@ -159,18 +159,16 @@ impl ProviderSettingsExt for SharedData {
             crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
         use crate::services::session_host::host_decision::{HoldReason, HostDecision};
         let host = super::super::super::admin_host_guard::host_decision_of;
-        match host(self, provider, channel_id.get()).await {
-            HostDecision::Hosted { execution_node, .. } => {
-                reject_foreign_owner(&local, &[execution_node], "설정을 변경하세요")?;
-            }
-            HostDecision::Unconfigured | HostDecision::Hold(HoldReason::RelationUnresolved) => {}
+        let configured_node = match host(self, provider, channel_id.get()).await {
+            HostDecision::Hosted { execution_node, .. } => Some(execution_node),
+            HostDecision::Unconfigured | HostDecision::Hold(HoldReason::RelationUnresolved) => None,
             HostDecision::Hold(reason) => {
                 return Err(io::Error::other(format!(
                     "실행 호스트를 확인하지 못해 설정 변경을 거절합니다({reason})"
                 )));
             }
-        }
-        check_settings_row_owner(self, provider, channel_id, &local).await
+        };
+        check_settings_row_owner(self, provider, channel_id, &local, configured_node).await
     }
 }
 
