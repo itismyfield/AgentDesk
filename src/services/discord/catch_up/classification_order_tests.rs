@@ -1262,14 +1262,15 @@ async fn active_agy_thread(
     parent: u64,
     thread: ChannelId,
 ) -> (Arc<serenity::Http>, tokio::task::JoinHandle<()>) {
-    let (http, server, _) = recording_agy_thread(parent, thread).await;
+    let (http, server, _) = recording_thread(parent, thread, None).await;
     (http, server)
 }
 
 #[cfg(test)]
-async fn recording_agy_thread(
+async fn recording_thread(
     parent: u64,
     thread: ChannelId,
+    standalone_bot: Option<u64>,
 ) -> (
     Arc<serenity::Http>,
     tokio::task::JoinHandle<()>,
@@ -1297,13 +1298,15 @@ async fn recording_agy_thread(
                 "mention_everyone":false,"mentions":[],"mention_roles":[],"attachments":[],
                 "embeds":[],"pinned":false,"type":0
             }))
+        } else if standalone_bot.is_some() && uri.path().ends_with(&format!("/channels/{parent}/messages/{thread}")) {
+            std::future::pending().await
         } else if uri.path().ends_with("/threads/active") {
             axum::Json(threads)
         } else if uri.path().ends_with(&format!("/channels/{parent}")) {
             axum::Json(serde_json::json!({"id":parent.to_string(),"guild_id":"42","name":"home","type":0}))
         } else if uri.path().contains("/channels/") {
             let id = uri.path().rsplit('/').next().unwrap();
-            axum::Json(serde_json::json!({"id":id,"parent_id":parent.to_string(),"guild_id":"42","name":"thread","type":11}))
+            axum::Json(serde_json::json!({"id":id,"parent_id":parent.to_string(),"owner_id":standalone_bot.map(|bot|bot.to_string()),"guild_id":"42","name":"thread","type":11}))
         } else {
             axum::Json(serde_json::json!([guild]))
         }
