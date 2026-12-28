@@ -43,10 +43,7 @@ use crate::services::provider::{
     CancelToken, ProviderKind, ReadOutputResult, cancel_requested, hosted_provider_terminal_only,
     poll_output_file_until_result,
 };
-use crate::services::session_backend::{
-    StreamLineState, process_claude_transcript_line,
-    read_claude_tui_output_file_until_result_with_harvest as read_output_file_until_result_with_harvest,
-};
+use crate::services::session_backend::{StreamLineState, process_claude_transcript_line};
 
 use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
 use crate::services::tui_prompt_dedupe::binding_context::{PreparedIncarnation, execution_context};
@@ -792,7 +789,7 @@ pub mod dispatch;
 mod live_reader;
 mod pending;
 pub mod retry_probe;
-use live_reader::read_to_provider_terminal;
+use live_reader::{NO_SETTLEMENT_STATE, read_to_provider_terminal};
 pub mod start_offset;
 mod terminal_replay;
 pub use terminal_replay::{EndedTurn, ended_turn, replay_hosted_turn};
