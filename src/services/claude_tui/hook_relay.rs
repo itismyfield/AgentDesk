@@ -122,7 +122,7 @@ where
         serde_json::from_str(&stdin).map_err(|error| format!("parse hook stdin JSON: {error}"))?
     };
 
-    let effective_session_id = relay_event_session_id(provider, session_id, &payload);
+    let id = &relay_event_session_id(provider, session_id, &payload);
     let report_failure = |error: &str| {
         let relay_name = if provider.trim().eq_ignore_ascii_case("codex") {
             "codex-hook-relay"
@@ -130,9 +130,7 @@ where
             "claude-hook-relay"
         };
         let _ = writeln!(error_output, "agentdesk {relay_name} warning: {error}");
-        if let Err(marker_error) =
-            failure_recorder(endpoint, provider, event, &effective_session_id, error)
-        {
+        if let Err(marker_error) = failure_recorder(endpoint, provider, event, id, error) {
             let _ = writeln!(
                 error_output,
                 "agentdesk {relay_name} marker warning: {marker_error}"
@@ -141,14 +139,8 @@ where
     };
     let guide = super::hook_bundle::guide_event(provider, event, &payload);
     if guide || should_wait_for_stop_response(provider, event) {
-        let relay_result = relay_response(
-            endpoint,
-            provider,
-            event,
-            &effective_session_id,
-            payload,
-            STOP_RELAY_TIMEOUT,
-        );
+        let relay_result =
+            relay_response(endpoint, provider, event, id, payload, STOP_RELAY_TIMEOUT);
         let rendered_stdout = match &relay_result {
             Ok(response) if guide => response["additionalContext"]
                 .as_str()
@@ -164,12 +156,11 @@ where
         return stdout_result;
     }
 
-    let rendered_stdout =
-        super::memento_writer_hook::observe(provider, event, &effective_session_id, &payload)
-            .unwrap_or_else(|| hook_stdout(provider, event, &payload));
+    let rendered_stdout = super::memento_writer_hook::observe(provider, event, id, &payload)
+        .unwrap_or_else(|| hook_stdout(provider, event, &payload));
     write_hook_stdout(output, &rendered_stdout)?;
     if !provider.trim().eq_ignore_ascii_case("antigravity")
-        && let Err(error) = relay(endpoint, provider, event, &effective_session_id, payload)
+        && let Err(error) = relay(endpoint, provider, event, id, payload)
     {
         report_failure(&error);
     }
@@ -232,11 +223,8 @@ fn hook_stdout(provider: &str, event: &str, payload: &Value) -> String {
         return hook_success_stdout(provider).to_string();
     }
     let search_id = memento_feedback::extract_search_event_id(payload);
-    context_stdout(
-        provider,
-        "PostToolUse",
-        &memento_feedback::immediate_feedback_instruction(search_id),
-    )
+    let text = memento_feedback::immediate_feedback_instruction(search_id);
+    context_stdout(provider, "PostToolUse", &text)
 }
 
 fn context_stdout(provider: &str, event: &str, text: &str) -> String {

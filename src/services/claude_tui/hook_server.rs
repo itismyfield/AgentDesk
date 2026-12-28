@@ -30,6 +30,7 @@ pub use observation_ingress::{
 use relay_receipts::{RelayReceiptBegin, RelayReceiptLedger, RelayReceiptPin, RelayReceiptTicket};
 
 const EVENT_BUFFER_CAPACITY: usize = 256;
+const GUIDE_DELIVERY_RESERVE: chrono::Duration = chrono::Duration::milliseconds(50);
 
 static HOOK_ENDPOINT: LazyLock<RwLock<Option<String>>> = LazyLock::new(|| RwLock::new(None));
 static HOOK_SERVER_STATE: LazyLock<HookServerState> = LazyLock::new(HookServerState::new);
@@ -369,22 +370,24 @@ async fn receive_hook(
             return finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true);
         }
     }
-    if relay_receipts::reply_window_closed(&headers, Utc::now()) {
+    let reply_deadline = relay_receipts::reply_deadline(&headers);
+    if !matches!(
+        hook_kind,
+        HookEventKind::SessionStart | HookEventKind::UserPromptSubmit
+    ) && reply_deadline.is_some_and(|deadline| deadline <= Utc::now())
+    {
         tracing::info!(provider, event, ?ingress, "late hook observed detached");
         let body = json!({ "ok": true, "provider": provider, "event": event, "detached": true,
             "binding_observation": format!("{ingress:?}") });
         return finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true);
     }
-    let command_is_registered = command_session_id.as_deref().is_some_and(|session_id| {
-        crate::services::tui_prompt_dedupe::provider_session_is_registered(&provider, session_id)
-    });
+    let registered = |id: &str| {
+        crate::services::tui_prompt_dedupe::provider_session_is_registered(&provider, id)
+    };
+    let command_is_registered = command_session_id.as_deref().is_some_and(registered);
     let payload_is_registered = observed_payload_session_id
         .as_deref()
-        .is_some_and(|session_id| {
-            crate::services::tui_prompt_dedupe::provider_session_is_registered(
-                &provider, session_id,
-            )
-        });
+        .is_some_and(registered);
     let (session_id, alias_session_id) = hook_routing_session_ids(
         command_session_id,
         observed_payload_session_id,
@@ -483,11 +486,7 @@ async fn receive_hook(
             "unknown tui hook event accepted for provider-scoped telemetry"
         );
     }
-    let relay_published = headers
-        .get(relay_receipts::RELAY_PUBLISHED_AT_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
-        .map(|v| v.to_utc());
+    let relay_published = activity_published_at(&headers);
     super::readiness::note_hook(
         &event.provider,
         &event.kind,
@@ -525,12 +524,12 @@ async fn receive_hook(
             || ctx.created_at.timestamp_millis()
                 < crate::services::process_boot::initialize().started_at_ms)
         && observation_ingress::current_context(&provider, ctx)
-        && let Some(deadline) = headers
-            .get(relay_receipts::RELAY_RESPOND_BY_HEADER)
-            .and_then(|v| v.to_str().ok()?.parse::<DateTime<Utc>>().ok())
+        && let Some(deadline) = reply_deadline
+        && let Some(commit_by) = deadline.checked_sub_signed(GUIDE_DELIVERY_RESERVE)
+        && commit_by > Utc::now()
         && let Ok(remaining) = (deadline - Utc::now()).to_std()
         && let Ok(Some(text)) =
-            tokio::time::timeout(remaining, refresh(channel, &event, deadline)).await
+            tokio::time::timeout(remaining, refresh(channel, &event, commit_by)).await
     {
         body["additionalContext"] = text.into();
     }

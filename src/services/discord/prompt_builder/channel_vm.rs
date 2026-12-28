@@ -5,13 +5,12 @@ use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::config_projection::{
     channel_has_agent_binding, known_thread_parent,
 };
-use crate::services::discord::UserRecord;
 use crate::services::discord::response_sanitizer::PromptSection;
 use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
 
 pub struct ChannelContext {
     direct: bool,
-    name: Option<String>,
+    pub(super) name: Option<String>,
     category: Option<String>,
     provider: Option<String>,
     literal: Option<String>,
@@ -63,15 +62,44 @@ fn session_choices(provider: Option<&str>, channel: ChannelId) -> bool {
 }
 
 impl ChannelContext {
+    pub(super) fn from_base<'a>(
+        base: &'a str,
+        provider: &ProviderKind,
+    ) -> (Self, Vec<String>, &'a str) {
+        let field = |key: &str| base.lines().find_map(|line| line.strip_prefix(key));
+        let context = field("Discord context: ").unwrap_or_default();
+        let name = context
+            .strip_prefix("channel #")
+            .and_then(|s| s.split_once(" (ID: "))
+            .map(|(n, _)| n);
+        let category = context.split_once(") (category: ").and_then(|(_, s)| {
+            s.split_once("), a thread of main channel ")
+                .map(|(category, _)| category)
+                .or_else(|| s.strip_suffix(')'))
+        });
+        let channel = Self::new(name, category, provider, context == "DM");
+        let labels = base
+            .lines()
+            .skip_while(|s| *s != "Channel participants:")
+            .skip(1)
+            .map_while(|line| line.strip_prefix("- "))
+            .filter(|s| *s != "none recorded yet")
+            .map(|s| s.trim_end_matches(" [DM requester]").to_owned())
+            .collect();
+        let path = field("Current working directory: ").unwrap_or_default();
+        (channel, labels, path)
+    }
+
     pub(super) fn render(
         self,
         id: ChannelId,
-        participants: &[UserRecord],
+        participants: impl ExactSizeIterator<Item = String>,
         current_path: &str,
         profile: &str,
         docs: bool,
     ) -> Option<Rendered> {
         let direct = self.direct;
+        let requester = direct && participants.len() == 1;
         let choices = !direct && session_choices(self.provider.as_deref(), id);
         let values = Bindings::default()
             .value("legacy_context", self.literal)
@@ -91,12 +119,7 @@ impl ChannelContext {
             .rows(
                 "participants",
                 ["participant.label", "participant.requester"],
-                participants.iter().map(|user| {
-                    [
-                        Some(user.label()),
-                        (direct && participants.len() == 1).then(|| "true".to_owned()),
-                    ]
-                }),
+                participants.map(|label| [Some(label), requester.then(|| "true".to_owned())]),
             );
         render_section(PromptSection::Base, &values)
     }

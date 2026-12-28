@@ -33,7 +33,7 @@ use memory_guidance::proactive_memory_guidance;
 pub fn session_guide(
     registry: Option<Arc<health::HealthRegistry>>,
 ) -> crate::services::claude_tui::hook_server::SessionGuide {
-    use crate::db::provider_session_prompts::replace_discord_guide;
+    use crate::db::provider_session_prompts::{fetch, replace_discord_guide};
     use settings::{SettingsChannel, resolve_dispatch_profile, resolve_role_binding};
     Arc::new(move |id, event, deadline| {
         let registry = registry.clone();
@@ -45,39 +45,37 @@ pub fn session_guide(
                 .shared_for_provider_on_channel(&provider, channel)
                 .await?;
             let token = shared.http.cached_bot_token.get()?;
-            let (context, settings, cwd) = {
-                let core = shared.core.lock().await;
-                let live = core.sessions.get(&channel);
-                let name = live.and_then(|s| s.channel_name.as_deref());
-                let category = live.and_then(|s| s.category_name.as_deref());
-                (
-                    ChannelContext::new(name, category, &provider, false),
-                    SettingsChannel::of(channel, name),
-                    live.and_then(|s| s.current_path.clone()),
-                )
-            };
-            let path = cwd.as_deref().or_else(|| event.payload["cwd"].as_str())?;
+            let pool = shared.pg_pool.as_ref()?;
+            let row = fetch(pool, provider.as_str(), &id.to_string(), session)
+                .await
+                .ok()??;
+            let (base, runtime) = row
+                .system_prompt
+                .strip_prefix("<adk:base>\n")?
+                .split_once("\n</adk:base>\n\n<adk:runtime-guide>\n")?;
+            if base.contains("</adk:base>") {
+                return None;
+            }
+            let (_, rest) = runtime.split_once("\n</adk:runtime-guide>")?;
+            let (context, roster, path) = ChannelContext::from_base(base, &provider);
+            let settings = SettingsChannel::of(channel, context.name.as_deref());
             let role = resolve_role_binding(&settings);
             let agent = role.as_ref().map(|r| r.role_id.as_str());
             let profile = resolve_dispatch_profile(&settings).unwrap_or(DispatchProfile::Full);
-            let roster = shared
-                .channel_rosters
-                .get(&channel)
-                .map(|v| v.clone())
-                .unwrap_or_default();
             let docs = layer_rendering::workspace_has_agentdesk_docs(path);
             let name = manifest::prompt_manifest_profile(profile);
-            let base = context.render(channel, &roster, path, name, docs)?.text;
+            let base = context
+                .render(channel, roster.into_iter(), path, name, docs)?
+                .text;
             let view = runtime_guide::PromptViewModel::new(channel, agent, token);
             let runtime =
                 runtime_guide::render(SharedPromptProfile::for_dispatch(profile), &view)?.text;
             let guide = format!("{base}\n\n{runtime}");
-            let pool = shared.pg_pool.as_ref()?;
-            let channel = id.to_string();
-            let key = (provider.as_str(), channel.as_str(), session);
-            if !replace_discord_guide(pool, key, &guide, deadline)
-                .await
-                .ok()?
+            let updated = format!("{guide}{rest}");
+            if updated == row.system_prompt
+                || !replace_discord_guide(pool, &row, &updated, deadline)
+                    .await
+                    .ok()?
             {
                 return None;
             }
@@ -311,7 +309,7 @@ pub fn build_system_prompt_with_manifest(
     let profile_name = manifest::prompt_manifest_profile(profile);
     let base = discord_context.into().render(
         channel_id,
-        channel_participants,
+        channel_participants.iter().map(UserRecord::label),
         current_path,
         profile_name,
         docs,
