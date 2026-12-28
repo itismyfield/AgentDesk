@@ -253,7 +253,7 @@ fn codex_fast_requires_advertised_priority_and_launch_requests_the_selected_tier
                     .find(|pair| pair[0] == "-c" && pair[1].starts_with("features.fast_mode="));
                 assert_eq!(
                     feature.map(|pair| pair[1].clone()),
-                    fast.map(|fast| format!("features.fast_mode={fast}"))
+                    (fast == Some(true)).then(|| "features.fast_mode=true".to_string())
                 );
             }
         }
