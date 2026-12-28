@@ -45,10 +45,14 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
       return Response.json({ mailbox_active_user_msg_id: job, relay_health: { channel_id: channel, active_turn: 'foreground' } })
     return new Response(null, { status: 404 })
   }
-  const session = connectVoice({ callId: 'call', ownerId: owner, generation: 1, channelId: channel, guildId: snow(6), agentId: 'agent',
+  const session: ReturnType<typeof connectVoice> = connectVoice({ callId: 'call', ownerId: owner, generation: 1, channelId: channel, guildId: snow(6), agentId: 'agent',
     ownerVerified: true, externalConsent: true }, {
     api, budget: new VoiceBudget(db), authorized: () => true, failed() {},
-    call: { leave() {}, stopPlayback() { playing = undefined }, play(frame) { playing = { frame, sent: 0 }; return true } },
+    call: { leave() {}, stopPlayback() {
+      const previous = playing
+      playing = undefined
+      if (previous) void session.receive({ type: 'playbackStopped', generation: 1, userId: previous.frame.userId, reason: 'interrupted' })
+    }, play(frame) { playing = { frame, sent: 0 }; return true } },
     async *interaction(_, request, signal) {
       if (request.response_format.type === 'text') {
         await later(wait.write)

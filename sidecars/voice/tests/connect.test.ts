@@ -32,7 +32,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     decision: {} as Record<string, unknown>, failedSend: '', pending: false, approvals: 0,
     reply: '테스트 대답.', replyWait: Promise.resolve(), voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
-  let key = '', playing = 0
+  let key = '', playing: number | undefined
   async function api(path: string, init: RequestInit) {
     const body = init.body && JSON.parse(String(init.body))
     const url = new URL(path, 'http://localhost')
@@ -82,11 +82,13 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   const db = openVoiceDb(dir.path)
   t.after(() => db.close())
   async function start() {
-    const session = connectVoice({ callId: randomUUID(), ownerId: owner, generation: 1, channelId: channel,
+    const session: ReturnType<typeof connectVoice> = connectVoice({ callId: randomUUID(), ownerId: owner, generation: 1, channelId: channel,
       parentId: parent, guildId: snow(6), agentId: 'agent', ownerVerified: true, externalConsent: true }, {
       api, config: modelConfig({ voice: state.voice }), budget: new VoiceBudget(db), authorized: () => state.allowed,
       failed() { state.failures++ },
-      call: { leave() {}, stopPlayback() { playing = 0 }, play(frame) { played.push(frame.pcm16.toString('utf16le')); playing = frame.pcm16.length; return true } },
+      call: { leave() {}, stopPlayback() {
+        if (playing !== undefined) { playing = undefined; void session.receive({ type: 'playbackStopped', generation: 1, userId: owner, reason: 'interrupted' }) }
+      }, play(frame) { played.push(frame.pcm16.toString('utf16le')); playing = frame.pcm16.length; return true } },
       async *interaction(path, body, signal) {
         const failure = body.response_format.type === 'text' ? state.answerStatus : state.ttsStatus
         if (failure) return yield* voiceTransport(async () => new Response(null, { status: failure })).interaction(path, body, signal)
@@ -121,14 +123,17 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   let session = await start()
   return {
     db, state, posts, cancels, closed, classified, spoken, played, commands: () => posts.filter(x => x.bot === 'command'),
-    async say(text: string, userId = owner, interrupt = false) {
-      if (!interrupt) await this.drain()
+    async begin(text: string, userId = owner) {
       state.text = text
       await session.receive({ type: 'frame', userId, generation: 1, pcm16: Buffer.alloc(640, 12) })
+    },
+    async say(text: string, userId = owner, interrupt = false) {
+      if (!interrupt) await this.drain()
+      await this.begin(text, userId)
       t.mock.timers.tick(1000)
       await setImmediate()
     },
-    async drain() { while (playing) { await this.progress(playing); await this.finishClip() } },
+    async drain() { while (playing !== undefined) { await this.progress(playing); await this.finishClip() } },
     async poll() { await session.poll(); await setImmediate() },
     async arrival() {
       await session.receive({ type: 'participant', generation: 1, userId: snow(10), present: true })
@@ -137,7 +142,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
       await session.receive({ type: 'playbackProgress', generation: 1, userId: owner, acceptedBytes: bytes })
     },
     async finishClip() {
-      playing = 0
+      playing = undefined
       await session.receive({ type: 'playbackStopped', generation: 1, userId: owner, reason: 'finished' })
     },
     async leave() { await session.receive({ type: 'left', generation: 1 }); await setImmediate() },
@@ -150,13 +155,15 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   }
 }
 
+function seedPhrases(file: string) {
+  using db = openVoiceDb(dirname(file))
+  const clips = db.prepare('INSERT INTO voice_clips(text,settings,pcm) VALUES(?,?,?)')
+  const { tts, voice } = modelConfig()
+  for (const text of Object.values(phrases).flat()) clips.run(text, JSON.stringify([tts, voice]), Buffer.from(text, 'utf16le'))
+}
+
 test('voice_cached_fillers_keep_the_previous_answer_and_never_enter_history', async t => {
-  const f = await room(t, file => {
-    using db = openVoiceDb(dirname(file))
-    const clips = db.prepare('INSERT INTO voice_clips(text,settings,pcm) VALUES(?,?,?)')
-    const { tts, voice } = modelConfig()
-    for (const text of Object.values(phrases).flat()) clips.run(text, JSON.stringify([tts, voice]), Buffer.from(text, 'utf16le'))
-  })
+  const f = await room(t, seedPhrases)
   await f.drain()
   f.played.length = f.spoken.length = 0
   Object.assign(f.state, { answer: 'chat', reply: '앞 답변.' })
@@ -204,6 +211,45 @@ test('voice_cached_fillers_keep_the_previous_answer_and_never_enter_history', as
   const records = f.db.prepare('SELECT transcript FROM voice_log').all()
   assert.ok(!records.some(row => wanted.includes(String(row.transcript))))
   assert.ok(!f.state.contexts.some(context => wanted.some(text => JSON.stringify(context).includes(text))))
+})
+
+test('cutting a late filler keeps the pending decision and the latest answer', async t => {
+  const f = await room(t, seedPhrases)
+  Object.assign(f.state, { answer: 'work', pending: true })
+  await f.say('보고서를 정리해 줘')
+  await f.drain()
+  const old = Promise.withResolvers<void>(), latest = Promise.withResolvers<void>()
+  Object.assign(f.state, { answer: 'chat', replyWait: old.promise })
+  await f.say('오늘 점심 추천해 줘')
+  await f.drain()
+  t.mock.timers.tick(600)
+  await f.begin('저녁 메뉴도 알려 줘')
+  t.mock.timers.tick(900)
+  await setImmediate()
+  f.state.decision.publication = 'disabled'
+  await f.poll()
+  for (const text of phrases.think) f.db.prepare('DELETE FROM voice_clips WHERE text=?').run(text)
+  Object.assign(f.state, { reply: '새 답변.', replyWait: latest.promise })
+  t.mock.timers.tick(100)
+  await setImmediate()
+  await f.drain()
+  assert.ok(f.played.some(text => text.startsWith('방금 말한 일은 네가 골라 줘야 시작해.')))
+  assert.equal(f.played.filter(text => phrases.late.includes(text)).length, 1)
+  const already = f.played.length
+  t.mock.timers.tick(1500)
+  await f.drain()
+  t.mock.timers.tick(8000)
+  await f.drain()
+  const late = f.played.slice(already)
+  assert.equal(late.length, 2)
+  assert.ok(late.every(text => phrases.late.includes(text)))
+  latest.resolve(); old.resolve()
+  await setImmediate()
+  await f.drain()
+  assert.ok(f.played.includes('새 답변.'))
+  t.mock.timers.tick(8000)
+  await f.drain()
+  assert.deepEqual(f.played.slice(already), [...late, '새 답변.'])
 })
 
 test('voice_missing_asr_confidence_allows_owner_request', async t => {
