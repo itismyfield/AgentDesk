@@ -486,9 +486,8 @@ fn marker_is_stale(marker: &HookRelayFailureMarker, now: DateTime<Utc>) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsString;
     use std::io::Cursor;
-    use std::sync::{MutexGuard, mpsc};
+    use std::sync::mpsc;
     #[cfg(unix)]
     use std::time::Instant;
 
@@ -543,36 +542,6 @@ mod tests {
             hanging_since.elapsed()
         });
         (endpoint, request_rx, receiver)
-    }
-
-    struct EnvVarGuard {
-        key: &'static str,
-        previous: Option<OsString>,
-        _lock: MutexGuard<'static, ()>,
-    }
-
-    impl EnvVarGuard {
-        fn set_path(key: &'static str, value: &std::path::Path) -> Self {
-            let lock = crate::config::shared_test_env_lock()
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            let previous = std::env::var_os(key);
-            unsafe { std::env::set_var(key, value) };
-            Self {
-                key,
-                previous,
-                _lock: lock,
-            }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(value) => unsafe { std::env::set_var(self.key, value) },
-                None => unsafe { std::env::remove_var(self.key) },
-            }
-        }
     }
 
     fn marker_dir_under_root(root: &Path, provider: &str) -> PathBuf {
@@ -811,7 +780,7 @@ mod tests {
     #[test]
     fn claude_non_wait_hanging_transport_returns_after_stdout_within_750ms() {
         let temp_dir = tempfile::tempdir().unwrap();
-        let _env = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp_dir.path());
+        let _env = crate::config::set_agentdesk_root_for_test(temp_dir.path());
         let (endpoint, request_rx, receiver) = spawn_hanging_hook_receiver();
         let elapsed_path = temp_dir.path().join("non-wait-parent-elapsed");
         let stdout_path = temp_dir.path().join("non-wait-parent-stdout");

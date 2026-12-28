@@ -10,8 +10,6 @@ use super::{
     TurnAdmissionOrder, UserId, reset_turn_finished_signal,
 };
 
-pub const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
-
 pub(crate) struct SharedEnvLock;
 
 impl SharedEnvLock {
