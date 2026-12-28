@@ -27,7 +27,7 @@ use crate::services::agy_acp::{
     recorded_steering::{SteeringSeat, active},
     relay::{
         idle::{self, Activity, OPENED},
-        journal::LOG,
+        journal::{LOG, exited},
         transport,
     },
     rpc::{self, Inbound},
@@ -162,7 +162,11 @@ pub async fn prompt_on(
         let forward = async {
             if !request.prompt.is_empty() {
                 let source = (launch.dir(), launch.header(), request.key);
-                begin_display(source, authority, Some(&launch.plan().owner));
+                if !begin_display(source, authority, Some(&launch.plan().owner)) {
+                    return Err(PromptFailure::Refused(
+                        "이미 단추로 답한 질문이에요.".into(),
+                    ));
+                }
             }
             match screen {
                 Some(screen) => {
@@ -223,7 +227,7 @@ pub struct TurnDisplay {
     pub permission_pending: bool,
     pub owner: Option<HostedOwner>,
     pub question: Option<(u64, String, ChoiceRequest)>,
-    picked: Arc<std::sync::OnceLock<String>>,
+    picked: Option<String>,
 }
 
 static DISPLAYS: LazyLock<Mutex<BTreeMap<u64, TurnDisplay>>> = LazyLock::new(Default::default);
@@ -247,18 +251,24 @@ fn begin_display(
     (dir, header, key): Source<'_>,
     (gate, epoch): Authority<'_>,
     source: Option<&HostedOwner>,
-) {
+) -> bool {
     let fresh = source.is_some();
     let owner = (key, header.execution_nonce);
     let gateway = gate.subscribe();
     let mut entries = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+    let prior = entries.get(&header.destination);
     if gateway.borrow().epoch() != Some(epoch)
         || !fresh
-            && entries
-                .get(&header.destination)
-                .is_some_and(|old| (old.key, old.execution) != owner || old.epoch == epoch)
+            && prior.is_some_and(|old| (old.key, old.execution) != owner || old.epoch == epoch)
     {
-        return;
+        return true;
+    }
+    if fresh
+        && prior.is_some_and(|old| {
+            old.execution == header.execution_nonce && old.epoch == epoch && old.picked.is_some()
+        })
+    {
+        return false;
     }
     let display = TurnDisplay {
         key,
@@ -277,17 +287,50 @@ fn begin_display(
         permission_pending: false,
         owner: source.filter(|o| o.provider == "codex").cloned(),
         question: None,
-        picked: Default::default(),
+        picked: None,
     };
     let prior = entries.insert(header.destination, display);
     if prior.is_some_and(|old| old.question.is_some()) {
         CHOICE_REQUESTS.send_modify(|n| *n += 1);
     }
+    true
 }
 
 impl TurnDisplay {
-    pub fn pick(&self, label: String) -> bool {
-        self.picked.set(label).is_ok()
+    pub fn relay_running(&self) -> bool {
+        self.log
+            .parent()
+            .is_some_and(|dir| matches!(exited(dir), Ok(false)))
+    }
+
+    pub fn pick(&self, label: String, wake: impl FnOnce()) -> bool {
+        let mut entries = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(turn) = entries.get_mut(&self.key.destination.get()) else {
+            return false;
+        };
+        if (turn.key, turn.execution, turn.epoch) != (self.key, self.execution, self.epoch)
+            || turn.question.is_none()
+            || turn.question != self.question
+            || turn.picked.is_some()
+            || !turn.live_form(true)
+            || turn.gateway.borrow().epoch() != Some(turn.epoch)
+        {
+            return false;
+        }
+        turn.picked = Some(label);
+        let ended = turn.terminal.is_some();
+        drop(entries);
+        if ended {
+            wake();
+        }
+        true
+    }
+
+    fn live_form(&self, asynchronous: bool) -> bool {
+        !self.failed
+            && (self.terminal.is_none()
+                || asynchronous
+                    && matches!(&self.terminal, Some(output::RecordedTerminal::Stop(s)) if s.completed()))
     }
 
     fn form(source: (&Header, u64), cause: u64, p: &Value, active: bool) -> Option<Option<Value>> {
@@ -301,16 +344,14 @@ impl TurnDisplay {
         }
         let meta = &p["_meta"]["codex"];
         let asynchronous = meta["delivery"] == "async";
-        let completed =
-            matches!(&turn.terminal, Some(output::RecordedTerminal::Stop(s)) if s.completed());
-        let live = active && !turn.failed && (turn.terminal.is_none() || asynchronous && completed);
-        if live && turn.question.is_some() && turn.picked.get().is_none() {
+        let live = active && turn.live_form(asynchronous);
+        if live && turn.question.is_some() && turn.picked.is_none() {
             return Some(None);
         }
         if !live || turn.question.is_some() {
             let (_, key, _) = turn.question.take()?;
             CHOICE_REQUESTS.send_modify(|n| *n += 1);
-            let label = turn.picked.get().filter(|_| live)?;
+            let label = turn.picked.take().filter(|_| live)?;
             return Some(Some(json!({"action":"accept","content":{(key):label}})));
         }
         let schema = &p["requestedSchema"];
@@ -333,7 +374,6 @@ impl TurnDisplay {
         let request = ChoiceRequest::question(q, "oneOf", "const")?;
         turn.since.get_or_insert_with(chrono::Utc::now);
         turn.question = Some((cause, key.clone(), request));
-        turn.picked = Default::default();
         CHOICE_REQUESTS.send_modify(|n| *n += 1);
         Some(None)
     }
@@ -2210,15 +2250,24 @@ impl Driver<'_> {
                     *open = false;
                 }
             }
-            self.prompt_reader = Some(reader);
+            if self.dialect != Dialect::Codex {
+                self.prompt_reader = Some(reader);
+                return Ok(self.prompt());
+            }
         } else {
             progress?;
-            let (mut pending, cancelling, after) = reader.commands();
-            self.prompt_reader = Some(reader);
-            self.cancelling |= cancelling;
-            self.reply_pending(Some((relay.1, after)), &mut pending)
-                .await?;
         }
+        let (mut pending, cancelling, after) = reader.commands();
+        if let Some(done) = reader.prompt().filter(|p| p.terminal.is_some()) {
+            pending.retain(|_, (_, method, _)| method == "elicitation/create");
+            if !pending.is_empty() {
+                done.display(self.authority.1);
+            }
+        }
+        self.prompt_reader = Some(reader);
+        self.cancelling |= cancelling;
+        self.reply_pending(Some((relay.1, after)), &mut pending)
+            .await?;
         Ok(self.prompt())
     }
 

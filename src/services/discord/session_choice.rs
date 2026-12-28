@@ -450,6 +450,7 @@ enum Sent {
 }
 
 fn send(
+    shared: &Arc<SharedData>,
     window: &ChoiceWindow,
     card: &Card,
     at: usize,
@@ -467,7 +468,9 @@ fn send(
             && let Some(turn) = recorded_state(card.channel)
             && turn.execution == window.opened
             && turn.question.as_ref() == window.question.as_ref().map(|q| &q.request)
-            && turn.pick(label.clone())
+            && turn.relay_running()
+            && let Some(io) = shared.turn_io()
+            && turn.pick(label.clone(), || (io.replay.wake)(shared, card.channel))
         {
             return accepted(label);
         }
@@ -733,8 +736,9 @@ impl Worker {
         let Some((window, prompt)) = same else {
             if row.card.state != State::Closed {
                 let ours = row.card.boot == self.boot;
+                let recorded = row.card.nonce == row.card.opened.simple().to_string();
                 let seen = ours && CHOICE_WINDOWS.borrow().contains_key(&self.channel);
-                let why = match (ours, seen, row.card.state) {
+                let why = match (ours, recorded || seen, row.card.state) {
                     (false, ..) => RESTARTED,
                     (_, false, _) => "창을 더 확인할 수 없어 닫았어요. 터미널에서 답해 주세요.",
                     (.., State::Clicked) => MOVED,
@@ -795,7 +799,7 @@ impl Worker {
                 let claim = claimed.change(&pool, |card| card.state = State::Sending);
                 runtime.block_on(claim).unwrap_or(false)
             };
-            let sent = send(&window, &card, at, owner, claim);
+            let sent = send(&shared, &window, &card, at, owner, claim);
             (sent, claimed)
         })
         .await?;
