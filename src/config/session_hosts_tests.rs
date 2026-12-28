@@ -261,32 +261,17 @@ fn refused_configuration_does_not_route_to_the_old_approved_endpoint() {
 }
 
 #[test]
-fn a_named_standalone_server_keeps_its_name_when_joining() {
-    use crate::services::cluster::node_registry::resolve_instance_id;
-    let root = tempfile::tempdir().unwrap();
-    let socket = serde_json::to_string(&root.path().join("core.sock")).unwrap();
-    let endpoint = format!("{{here: {{execution_node: mac-mini, socket_path: {socket}}}}}");
-    let hosts =
-        format!("session_hosts: {{rex: {{endpoints: {endpoint}, default_endpoint: here}}}}");
-    let mut config = load(root.path(), &hosts).unwrap();
-    let place = |config: &Config| {
-        let boot = BootSessionHosts::from_config(config).unwrap();
-        assert!(!boot.restart_required(config));
-        assert_eq!(boot.local_cores().len(), 1);
-        let endpoint = boot.core_endpoint(41).unwrap().execution_node.clone();
-        assert_eq!(boot.local_node(), Some(endpoint.as_str()));
-        assert_eq!(resolve_instance_id(&config.cluster), endpoint);
-        endpoint
+fn onboarding_without_an_engine_names_the_node_only_where_relays_run_directly() {
+    let mut config = Config::default();
+    let name = |config: &mut Config| {
+        configure_onboarding_core(config, None, |_, _| None).unwrap();
+        config.cluster.instance_id.clone()
     };
-    assert_eq!(place(&config), "mac-mini");
-    config.cluster.enabled = true;
-    assert_eq!(place(&config), "mac-mini");
-
-    let mut fresh = Config::default();
-    configure_onboarding_core(&mut fresh, None, |_, _| None).unwrap();
-    assert_eq!(fresh.cluster.instance_id, None);
-    let boot = BootSessionHosts::from_config(&fresh).unwrap();
-    assert_eq!(boot.local_node(), Some("single-node"));
+    let named = name(&mut config);
+    assert_eq!(named.as_deref(), cfg!(windows).then_some("single-node"));
+    assert_eq!(config.session_hosts, Default::default());
+    config.cluster.instance_id = Some("kept".into());
+    assert_eq!(name(&mut config).as_deref(), Some("kept"));
 }
 
 #[test]
@@ -294,7 +279,11 @@ fn a_standalone_name_becomes_the_computer_name_in_a_cluster() {
     use crate::services::cluster::node_registry::resolve_instance_id;
     use crate::services::tui_o::channel_policy::BootChannels;
     let root = tempfile::tempdir().unwrap();
-    let mut config = load(root.path(), "").unwrap();
+    let socket = serde_json::to_string(&root.path().join("core.sock")).unwrap();
+    let endpoint = format!("{{here: {{execution_node: single-node, socket_path: {socket}}}}}");
+    let hosts =
+        format!("session_hosts: {{rex: {{endpoints: {endpoint}, default_endpoint: here}}}}");
+    let mut config = load(root.path(), &hosts).unwrap();
     config.cluster.enabled = true;
     config.cluster.instance_id = Some("single-node".into());
     config.cluster.gateway_preferred_instance_id = Some(" single-node ".into());
@@ -302,6 +291,9 @@ fn a_standalone_name_becomes_the_computer_name_in_a_cluster() {
     assert_eq!(resolve_instance_id(&config.cluster), host);
     let boot = BootSessionHosts::from_config(&config).unwrap();
     assert_eq!(boot.local_node(), Some(host.as_str()));
+    assert_eq!(boot.core_endpoint(41).unwrap().execution_node, host);
+    assert_eq!(boot.local_cores().len(), 1);
+    assert!(!boot.restart_required(&config));
     let channels = BootChannels::validate(&config).unwrap();
     assert_eq!(channels.configured_home(41), Some((41, host, false)));
     config.cluster.instance_id = Some("runner".into());

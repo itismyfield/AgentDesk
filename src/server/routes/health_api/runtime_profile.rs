@@ -83,6 +83,7 @@ pub(super) async fn cluster_standby_without_gateway(
 mod tests {
     use serde_json::json;
 
+    use crate::config::session_hosts::force_for_test;
     use crate::services::hosted_admission::{Admission, force_for_test as force_admission};
 
     fn hosts(config: &crate::config::Config) -> serde_json::Value {
@@ -94,7 +95,7 @@ mod tests {
     #[test]
     fn health_publishes_resolved_default_and_explicit_channel_bindings() {
         let empty = crate::config::Config::default();
-        let _empty = crate::config::session_hosts::force_config_for_test(&empty);
+        let _empty = force_for_test(None, &[]);
         assert_eq!(
             hosts(&empty),
             json!({"configured_channels": [], "channel_endpoints": {},

@@ -24,14 +24,23 @@ const RUNNER_PROVIDERS: [&str; 3] = ["claude", "codex", "antigravity"];
 
 impl RunnerJoin {
     pub(crate) fn prepare(&self) -> Result<Config, &'static str> {
-        if !valid_id(&self.hub_id) || !valid_id(&self.runner_id) || self.hub_id == self.runner_id {
+        let mut config = Config::default();
+        config.cluster.enabled = true;
+        config.cluster.instance_id = Some(self.runner_id.clone());
+        config.cluster.instance_id = config.cluster.node_name();
+        let runner_id = config.cluster.instance_id.as_deref().unwrap_or_default();
+        if !valid_id(&self.hub_id)
+            || !valid_id(&self.runner_id)
+            || self.hub_id == self.runner_id
+            || !valid_id(runner_id)
+            || self.hub_id == runner_id
+        {
             return Err("runner requires a valid node ID distinct from the hub");
         }
         let hub = tailnet_origin(&self.hub_origin).ok_or("hub requires a Tailnet origin")?;
         let runner = tailnet_origin(&self.runner_origin)
             .filter(|url| url.starts_with("https://") && *url != hub)
             .ok_or("runner requires its own Tailnet HTTPS origin")?;
-        let mut config = Config::default();
         config.database.enabled = true;
         config.database.host.clone_from(&self.postgres.host);
         config.database.port = self.postgres.port;
@@ -43,9 +52,6 @@ impl RunnerJoin {
             let bot = config.discord.bots.entry(provider.into()).or_default();
             bot.provider = Some(provider.into());
         }
-        config.cluster.enabled = true;
-        config.cluster.instance_id = Some(self.runner_id.clone());
-        config.cluster.instance_id = config.cluster.node_name();
         config.cluster.api_base_url = Some(runner);
         config.cluster.role = ClusterRole::Runner;
         config.cluster.runtime_profile = RuntimeProfile::Runner;
@@ -450,8 +456,15 @@ mod guild_tests {
         assert_eq!((saved.database.port, saved.database.pool_max), (15433, 8));
         let mut standalone = runner_join("hub");
         standalone.runner_id = "single-node".into();
-        let joined = standalone.prepare().unwrap().cluster.instance_id;
-        assert_eq!(joined, Some(crate::services::platform::hostname_short()));
+        crate::services::platform::shell::with_hostname_for_test("desk.example", || {
+            let joined = standalone.prepare().unwrap().cluster.instance_id;
+            assert_eq!(joined.as_deref(), Some("desk"));
+            standalone.hub_id = "desk".into();
+            assert_eq!(
+                standalone.prepare().unwrap_err(),
+                "runner requires a valid node ID distinct from the hub"
+            );
+        });
     }
 
     #[test]

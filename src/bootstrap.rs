@@ -168,8 +168,6 @@ pub(crate) async fn prepare_and_install_boot_snapshots(
     let mailbox_work = prepare_remote_mailbox(config, pool).await?;
     install_boot_snapshots(config)?;
     if let Some(pool) = pool {
-        crate::services::cluster::node_registry::restore_standalone_sessions(pool, &config.cluster)
-            .await?;
         #[cfg(windows)]
         use crate::services::discord::runtime_store::channel_prefs::restore_direct_choices as restore_choices;
         #[cfg(unix)]

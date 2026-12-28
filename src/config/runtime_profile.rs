@@ -117,12 +117,12 @@ impl ClusterConfig {
     pub(crate) const STANDALONE_NODE: &str = "single-node";
 
     pub fn node_name(&self) -> Option<String> {
-        match self.instance_id.as_deref().map(str::trim) {
-            None | Some("") => (!self.enabled).then(|| Self::STANDALONE_NODE.into()),
-            Some(Self::STANDALONE_NODE) if self.enabled => {
+        match self.instance_id.as_deref()?.trim() {
+            "" => None,
+            Self::STANDALONE_NODE if self.enabled => {
                 Some(crate::services::platform::hostname_short())
             }
-            Some(name) => Some(name.to_owned()),
+            name => Some(name.to_owned()),
         }
     }
 

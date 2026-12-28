@@ -2137,7 +2137,7 @@ mod role_map_retirement_tests {
             assert_eq!(endpoint.host, HostKind::HerdrCore);
             assert_eq!(endpoint.socket_path, hc);
             assert_eq!(
-                config.cluster.node_name().as_deref(),
+                config.cluster.instance_id.as_deref(),
                 Some(endpoint.execution_node.as_str())
             );
         }

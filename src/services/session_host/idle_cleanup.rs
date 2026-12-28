@@ -158,13 +158,19 @@ pub async fn eligible_hosted_pg(
            AND s.hosted_execution->'source_ref'->>'initial_source' IS NULL
            AND EXTRACT(EPOCH FROM latest.seen) <= EXTRACT(EPOCH FROM NOW()) - idle.minutes * 60
            AND (NULLIF(BTRIM(s.instance_id), '') IS NULL
-                OR BTRIM(s.instance_id) = s.hosted_execution->'owner'->>'owner_node')",
+                OR BTRIM(s.instance_id) = s.hosted_execution->'owner'->>'owner_node'
+                OR (BTRIM(s.instance_id) = 'single-node' AND $4))",
         idle_cleanup_policy_sql(),
     );
     sqlx::query_as(sqlx::AssertSqlSafe(query))
         .bind((policy.minimum_idle_minutes)().to_string())
         .bind(requested.to_string())
         .bind(ids)
+        .bind(
+            crate::services::platform::SELF_INSTANCE_ID
+                .get()
+                .is_some_and(|id| id == "single-node"),
+        )
         .fetch_all(pool)
         .await
         .unwrap_or_default()

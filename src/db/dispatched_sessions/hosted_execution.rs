@@ -282,34 +282,6 @@ impl HostedLookup {
     }
 }
 
-pub(crate) async fn restore_standalone_sessions_pg(
-    pool: &PgPool,
-    previous: &str,
-    node: &str,
-    root: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE sessions SET instance_id = $1
-         WHERE instance_id = $2 AND NOT replay_session_held(current_replay_receipt_id, active_dispatch_id)
-           AND identity_kind = 'discord_channel' AND hosted_execution->'schema' = to_jsonb($4::bigint)
-           AND hosted_execution->'owner'->>'owner_node' = $1
-           AND hosted_execution->'owner'->>'provider' = provider
-           AND hosted_execution->'owner'->>'channel_id' = channel_id
-           AND hosted_execution->'owner'->>'discord_token_hash' = discord_token_hash
-           AND hosted_execution->'owner'->>'runtime_root' = $3
-           AND hosted_execution->'source_ref'->>'runtime_root' = $3
-           AND (hosted_execution->'location' = 'null'::jsonb
-                OR hosted_execution->'location'->>'execution_node' = $1)",
-    )
-    .bind(node)
-    .bind(previous)
-    .bind(root)
-    .bind(i64::from(HOSTED_EXECUTION_SCHEMA))
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
 pub const LIVE: &[&str] = &["pending", "bound"];
 
 pub async fn list_local_rows_pg(

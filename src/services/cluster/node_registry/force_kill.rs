@@ -305,13 +305,18 @@ impl LegacyPermit {
             };
         }
         let origin = &self.authority;
-        let standalone = !state.config.cluster.enabled
-            && state.config.cluster.node_name().as_deref() == Some(origin.instance.as_str());
         let Some(owner) = execution.owner.as_deref() else {
-            return if standalone { Ok(()) } else { Err(changed()) };
+            return if origin.instance == "single-node" && !state.config.cluster.enabled {
+                Ok(())
+            } else {
+                Err(changed())
+            };
         };
         let issuer = origin.issuer.as_ref().ok_or_else(denied)?;
-        if standalone && owner == origin.instance {
+        if origin.instance == "single-node"
+            && owner == origin.instance
+            && !state.config.cluster.enabled
+        {
             return Ok(());
         }
         let (boot, key) = registered(state, &origin.instance)

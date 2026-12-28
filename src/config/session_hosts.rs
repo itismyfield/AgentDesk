@@ -39,7 +39,7 @@ impl BootSessionHosts {
             tracing::warn!(%error);
         }
         Ok(Self {
-            config: placed_hosts(config),
+            config: placed_hosts(config).into_owned(),
             cores: assigned.cores,
             held: assigned.held,
             local_node: config.cluster.node_name(),
@@ -47,7 +47,7 @@ impl BootSessionHosts {
     }
 
     pub fn restart_required(&self, config: &Config) -> bool {
-        self.config != placed_hosts(config)
+        self.config != *placed_hosts(config)
             || self.local_node != config.cluster.node_name()
             || validate_effective(config).map_or(true, |assigned| {
                 assigned.held != self.held || assigned.cores != self.cores
@@ -55,14 +55,25 @@ impl BootSessionHosts {
     }
 }
 
-fn placed_hosts(config: &Config) -> SessionHostsConfig {
-    let mut hosts = config.session_hosts.clone();
-    let written = config.cluster.instance_id.as_deref().map(str::trim);
-    if let Some(node) = config.cluster.node_name() {
+fn configured_node(config: &Config) -> Option<&str> {
+    config
+        .cluster
+        .instance_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+}
+
+fn placed_hosts(config: &Config) -> std::borrow::Cow<'_, SessionHostsConfig> {
+    let mut hosts = std::borrow::Cow::Borrowed(&config.session_hosts);
+    if config.cluster.enabled
+        && configured_node(config) == Some(super::ClusterConfig::STANDALONE_NODE)
+        && let Some(node) = config.cluster.node_name()
+    {
         for (kind, _) in config.session_hosts.cores() {
-            let endpoints = hosts.core_mut(kind).into_iter();
+            let endpoints = hosts.to_mut().core_mut(kind).into_iter();
             for core in endpoints.flat_map(|section| section.endpoints.values_mut()) {
-                if Some(core.execution_node.trim()) == written {
+                if core.execution_node.trim() == super::ClusterConfig::STANDALONE_NODE {
                     core.execution_node.clone_from(&node);
                 }
             }
@@ -82,6 +93,9 @@ pub fn configure_onboarding_core(
     probe: impl FnOnce(HostKind, &[ChannelEndpoint]) -> Option<PathBuf>,
 ) -> Result<(), String> {
     let Some(choice) = choice else {
+        if cfg!(windows) && !config.cluster.enabled && configured_node(config).is_none() {
+            config.cluster.instance_id = Some("single-node".into());
+        }
         return Ok(());
     };
     let kind = HostKind::from_label(choice).ok_or("unknown terminal engine")?;

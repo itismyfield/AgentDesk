@@ -48,11 +48,11 @@ pub struct ClusterRuntime {
 }
 
 impl ClusterRuntime {
-    fn single_node(instance_id: String) -> Self {
-        let _ = SELF_INSTANCE_ID.set(instance_id.clone());
+    pub(crate) fn single_node() -> Self {
+        let _ = SELF_INSTANCE_ID.set("single-node".to_string());
         Self {
             enabled: false,
-            instance_id,
+            instance_id: "single-node".to_string(),
             configured_role: ClusterRole::Hub,
             effective_role: ClusterRole::Hub,
             leadership: LeaderAuthority::default(),
@@ -126,36 +126,21 @@ fn auto_node_can_attempt_leadership(config: &Config) -> bool {
     })
 }
 
-pub async fn restore_standalone_sessions(
-    pool: &PgPool,
-    cluster: &ClusterConfig,
-) -> Result<(), sqlx::Error> {
-    let previous = ClusterConfig::STANDALONE_NODE;
-    if !cluster.enabled
-        && let Some(node) = cluster.node_name().filter(|name| name != previous)
-        && let Some(root) = crate::config::runtime_root()
-    {
-        use crate::db::dispatched_sessions::hosted_execution::restore_standalone_sessions_pg;
-        restore_standalone_sessions_pg(pool, previous, &node, &root.display().to_string()).await?;
-    }
-    Ok(())
-}
-
 pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRuntime {
-    let instance_id = if !config.cluster.enabled || pg_pool.is_some() {
+    let instance_id = if config.cluster.enabled && pg_pool.is_some() {
         resolve_instance_id(&config.cluster)
     } else {
-        ClusterConfig::STANDALONE_NODE.to_owned()
+        "single-node".to_owned()
     };
     force_kill::initialize(&instance_id, config.cluster.runtime_profile.is_full());
     if !config.cluster.enabled {
         tracing::info!("[cluster] disabled; running in standalone hub mode");
-        return ClusterRuntime::single_node(instance_id);
+        return ClusterRuntime::single_node();
     }
 
     let Some(pool) = pg_pool else {
         tracing::warn!("[cluster] enabled but PostgreSQL pool is unavailable; disabling cluster");
-        return ClusterRuntime::single_node(instance_id);
+        return ClusterRuntime::single_node();
     };
 
     let _ = SELF_INSTANCE_ID.set(instance_id.clone());
