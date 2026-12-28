@@ -4,10 +4,11 @@ pub mod tui_session_launch;
 
 use std::process::{Command, Stdio};
 
+use crate::domain::provider::ProviderKind;
 use crate::services::claude_command::ClaudeCommandBuilder;
 use crate::services::claude_compact_context::apply_auto_compact_window_to_command;
+use crate::services::provider::CancelToken;
 use crate::services::provider::session_prompt;
-use crate::services::provider::{CancelToken, ProviderKind};
 #[cfg(unix)]
 pub mod fresh_notice;
 #[cfg(unix)]

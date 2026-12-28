@@ -5,13 +5,13 @@ use crate::db::dispatched_sessions::HookSessionUpsert;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedOwner, HostedState, test_support::record,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::adk_session;
 use crate::services::discord::turn_presence::activity::tests::{log_turn_source, settled_reason};
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::turn_presence::activity::unbound::live::marker_path;
 use crate::services::discord::turn_presence::activity::{Activity, reading_now};
 use crate::services::discord::turn_presence::supervisor::tests::NoticeProbe;
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::{
     registry::session_core_rig_tests::{FakeCore, boot_config},
     surface_policy::{ForcedRelation, Relation, force_relation_for_test},
@@ -232,7 +232,7 @@ async fn a_verified_parent_recovers_only_the_thread_own_admitted_execution_pg() 
     crate::services::tui_prompt_dedupe::install_hosted_execution(&name, "other-execution");
     admit_hosted_execution(&name, "other-execution");
     assert_eq!(admitted().await, None);
-    thread_host::record_judged(id, &crate::services::provider::ProviderKind::Claude, None);
+    thread_host::record_judged(id, &crate::domain::provider::ProviderKind::Claude, None);
     drop(relation);
     drop(hosts);
 }

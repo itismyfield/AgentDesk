@@ -4,7 +4,8 @@ use std::time::Instant;
 use crate::domain::ids::ChannelId;
 
 use super::{ActiveTurnKind, ChannelMailboxState};
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::domain::provider::ProviderKind;
+use crate::services::provider::CancelToken;
 
 const UNIDENTIFIED_RELEASE_PROVIDER: &str = "unidentified";
 

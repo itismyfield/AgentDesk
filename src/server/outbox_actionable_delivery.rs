@@ -81,7 +81,7 @@ pub(super) fn delivery_options(
             && row.reason_code.as_deref() == Some("lifecycle.background_task_complete")
         {
             Some(
-                crate::services::provider::ProviderKind::from_str(&row.bot)
+                crate::domain::provider::ProviderKind::from_str(&row.bot)
                     .ok_or("background completion requires its provider bot")?,
             )
         } else {
@@ -314,7 +314,7 @@ mod tests {
         let options = super::delivery_options(&row).unwrap();
         assert_eq!(
             options.channel_owner_provider,
-            Some(crate::services::provider::ProviderKind::Claude)
+            Some(crate::domain::provider::ProviderKind::Claude)
         );
         assert!(options.trusted_internal_outbox);
         assert_eq!(

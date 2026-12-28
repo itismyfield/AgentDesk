@@ -17,12 +17,13 @@ use super::replay::{
     guarded, post_recorded,
 };
 use super::translate::{ThoughtPiece, Translations};
+use crate::domain::provider::ProviderKind;
 use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::relay::output::{
     Activity, RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason, TurnOutput,
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::CancelToken;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::{
     Attempt, Card, CardImage, CardWrite, Journal, Receipt, Seal, Stage, State, Terminal,
@@ -736,7 +737,7 @@ impl<'a> LiveReplay<'a> {
     }
 
     pub(super) fn seal_unsent(&mut self, cause: FailureCause) -> Result<Plan, Error> {
-        let provider = crate::services::provider::ProviderKind::Antigravity;
+        let provider = crate::domain::provider::ProviderKind::Antigravity;
         self.seal_refused(&failure_notice(&provider, cause, None))
     }
 

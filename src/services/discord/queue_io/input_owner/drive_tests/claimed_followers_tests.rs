@@ -118,7 +118,7 @@ async fn cancelling_a_late_arrival_preserves_the_claimed_unit() {
     let claim = claim(&mailbox).await;
     arrive(&mailbox, channel, 2).await;
     let persistence = crate::services::turn_orchestrator::QueuePersistenceContext::new(
-        &crate::services::provider::ProviderKind::Claude,
+        &crate::domain::provider::ProviderKind::Claude,
         "drive",
         None,
     );

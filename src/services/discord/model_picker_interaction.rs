@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use poise::serenity_prelude as serenity;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::model_catalog::is_default_picker_value;
-use crate::services::provider::ProviderKind;
 
 use super::commands::ProviderSettingsExt;
 use super::commands::channel_settings::{SettingOutcome, SettingOutcome::*, SettingResult, Target};
@@ -36,7 +36,7 @@ pub(super) async fn persist_model_picker_notice(
     shared: &std::sync::Arc<super::SharedData>,
     token: &str,
     channel: ChannelId,
-    provider: &crate::services::provider::ProviderKind,
+    provider: &crate::domain::provider::ProviderKind,
     next: Option<Option<String>>,
 ) -> std::io::Result<String> {
     save_model(shared, token, channel, provider, next)
@@ -141,7 +141,7 @@ async fn save_model(
 }
 
 fn model_picker_change_notice(
-    (provider, relayed): (&crate::services::provider::ProviderKind, bool),
+    (provider, relayed): (&crate::domain::provider::ProviderKind, bool),
     saved: Option<&str>,
     relaunch: bool,
     reset_pending: bool,
@@ -371,9 +371,9 @@ mod truthful_tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn hosted_saved_model_defers_once_and_keeps_the_current_session() {
+        use crate::domain::provider::ProviderKind;
         use crate::services::discord::admin_host_guard::tests::Recorder;
         use crate::services::discord::commands::reset_provider_session_if_pending;
-        use crate::services::provider::ProviderKind;
 
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let discord = Recorder::start().await;
@@ -484,7 +484,7 @@ mod truthful_tests {
             &shared,
             "test-token",
             channel,
-            &crate::services::provider::ProviderKind::Codex,
+            &crate::domain::provider::ProviderKind::Codex,
             Some(Some("model-a".into())),
         ));
         assert!(result.is_err());

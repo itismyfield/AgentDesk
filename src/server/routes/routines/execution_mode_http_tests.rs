@@ -436,9 +436,10 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
 
 #[tokio::test]
 async fn another_user_cannot_pause_or_detach_a_reminder_in_the_same_thread_pg() {
+    use crate::domain::provider::ProviderKind;
     use crate::services::channel_roles::config_projection::remember_thread_parent;
     use crate::services::discord::{health::HealthRegistry, make_shared_data_for_tests};
-    use crate::services::provider::{CancelToken, ProviderKind};
+    use crate::services::provider::CancelToken;
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     let dir = tempfile::tempdir().unwrap();
     let db = TestPostgresDb::create().await;
@@ -1931,7 +1932,7 @@ mod placement {
             &registry,
             &[8484053],
             None,
-            crate::services::provider::ProviderKind::Antigravity,
+            crate::domain::provider::ProviderKind::Antigravity,
         )
         .await;
         let gateway =
@@ -2005,8 +2006,9 @@ mod placement {
 #[tokio::test(flavor = "multi_thread")]
 async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
     use crate::domain::ids::{ChannelId, MessageId, UserId};
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord::{health::HealthRegistry, make_shared_data_for_tests};
-    use crate::services::provider::{CancelToken, ProviderKind};
+    use crate::services::provider::CancelToken;
     use crate::services::turn_orchestrator::{
         Intervention, InterventionMode, QueuePersistenceContext,
     };
@@ -2321,9 +2323,9 @@ struct StopNode {
 impl StopNode {
     async fn boot(f: &StopFixture, api_opens_late: bool) -> Self {
         use crate::domain::ids::{ChannelId, MessageId, UserId};
+        use crate::domain::provider::ProviderKind;
         use crate::services::discord::health::HealthRegistry;
         use crate::services::discord::internal_api::with_scoped_for_tests;
-        use crate::services::provider::ProviderKind;
         use crate::services::turn_orchestrator::QueuePersistenceContext;
         use crate::services::turn_orchestrator::queued_head::root_test_support::human;
         use adk_discord::services::discord::global_stop::follow;
@@ -2670,8 +2672,8 @@ async fn a_repeated_stop_still_waits_for_an_open_input_admission_pg() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_requester_stop_cancels_an_input_kept_only_on_disk_pg() {
     use crate::domain::ids::{ChannelId, MessageId, UserId};
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord::{health::HealthRegistry, make_shared_data_for_tests};
-    use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{
         ChannelMailboxRegistry, Intervention, InterventionMode, QueuePersistenceContext,
         read_channel_queue,

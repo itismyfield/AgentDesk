@@ -5,8 +5,8 @@ use super::recovery::{Recovery, ScreenRecovery, screen_record, screen_turn};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, HostedState, SourceRef,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::agy_acp::dialect::Dialect;
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::{
     HostLiveness, HostRecovery, registry,
     thread_host::{RecordedSeat, recorded_seat},

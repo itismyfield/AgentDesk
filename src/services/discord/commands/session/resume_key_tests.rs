@@ -1,9 +1,9 @@
 use crate::domain::ids::{ChannelId, UserId};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::commands::cancel_backstop_tests::{
     ActionTransport, invoke_real_slash_action,
 };
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-use crate::services::provider::ProviderKind;
 
 #[test]
 fn resume_without_a_channel_name_does_not_blame_the_workspace() {

@@ -946,10 +946,10 @@ async fn output_after_the_terminal_is_published_once_across_restart() {
 
 #[tokio::test]
 async fn consecutive_autonomous_turns_are_each_published_once_pg() {
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord;
     use crate::services::discord::agy_delivery::projection::AgyProjection;
     use crate::services::discord::shared_state::ChannelOwners;
-    use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
     use crate::test_support::wait::poll_within;
 
@@ -1504,9 +1504,9 @@ async fn recorded_sessions_settle_for_every_provider_pg() {
 async fn recovery_leaves_a_watched_autonomous_journal_alone_pg() {
     use crate::config::session_hosts::force_for_test;
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord::agy_delivery::boot_recovery::{RecoveryScope, recover_pending};
     use crate::services::discord::agy_delivery::record_custody_scan;
-    use crate::services::provider::ProviderKind;
     use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override};
     use std::future::ready;
 

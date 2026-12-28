@@ -1,9 +1,9 @@
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::adk_session;
 use crate::services::discord::session_locator::{
     can_restore, candidates, channel_key, verified_thread_key,
 };
 use crate::services::discord::session_locator_fixture_test_support::PromotionRig;
-use crate::services::provider::ProviderKind;
 
 #[tokio::test]
 async fn key_promotion_created_incarnation_and_candidate_seams_pg() {

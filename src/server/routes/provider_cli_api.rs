@@ -1,7 +1,7 @@
 use axum::Json;
 use serde::Serialize;
 
-use crate::services::provider::{ProviderCatalogEntry, public_provider_catalog};
+use crate::domain::provider::{ProviderCatalogEntry, public_provider_catalog};
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]

@@ -1,10 +1,10 @@
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::commands::control::codex_clear_relaunch_tests::settled_owner_observation;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::turn_presence::activity::{Activity, Watch, lock, observed};
 use crate::services::discord::turn_presence::activity::{Reading, reading_now};
-use crate::services::provider::ProviderKind;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

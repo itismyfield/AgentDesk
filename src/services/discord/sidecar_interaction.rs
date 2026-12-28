@@ -26,7 +26,7 @@ struct SidecarPending {
     allowed_devices: Vec<String>,
     owner: serenity::UserId,
     channel: serenity::ChannelId,
-    provider: crate::services::provider::ProviderKind,
+    provider: crate::domain::provider::ProviderKind,
     updated_at: Instant,
 }
 

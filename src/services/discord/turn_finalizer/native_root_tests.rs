@@ -1,5 +1,6 @@
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
 use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use crate::services::claude_tui::hook_server::observation_ingress::tests::{Ingress, claude, uuid};
 use crate::services::discord;
@@ -13,7 +14,6 @@ use crate::services::discord::turn_finalizer::TurnKey;
 use crate::services::discord::turn_finalizer::active_supply::port;
 use crate::services::discord::turn_finalizer::native_effects::NativeEffectPorts;
 use crate::services::discord::turn_finalizer::test_support::native_turn::{self, *};
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::HostKind;
 use crate::services::session_host::registry::session_core_rig_tests::FakeCore;
 use crate::services::session_host::session_fixture_tests::{KEY, NODE, PANE, SessionFixture};

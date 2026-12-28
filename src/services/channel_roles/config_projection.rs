@@ -5,10 +5,10 @@ use super::{RoleProjection, resolve_agent_memory_settings, resolve_memory_settin
 use crate::config::{AgentChannelConfig, Config};
 use crate::domain::channel::{ChannelInfo, ChannelKind};
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
 use crate::services::org_catalog::{
     AgentDef, ChannelBinding, OrgSchema, configured_auth_profile, provider_primary_profile,
 };
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::surface_policy::{Relation, VerifiedSurface, relation};
 pub use crate::services::session_host::surface_policy::{
     known_thread_parent, remember_thread_parent,
@@ -70,8 +70,9 @@ pub fn find_channel_binding<'a>(
 
     for agent in &config.agents {
         for (provider_key, channel) in agent.channels.iter() {
-            let Some(provider_key) = crate::services::provider::intern_provider_id(provider_key)
-                .or_else(|| crate::domain::provider::retired_provider_id(provider_key))
+            let Some(provider_key) =
+                crate::services::provider::registry::intern_provider_id(provider_key)
+                    .or_else(|| crate::domain::provider::retired_provider_id(provider_key))
             else {
                 continue;
             };

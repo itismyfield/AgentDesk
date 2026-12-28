@@ -2,8 +2,9 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
     load_hosted_execution_pg,
 };
+use crate::domain::provider::ProviderKind;
+use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::{PaneProvider, PaneReading, registry};
-use crate::services::{agent_protocol::RuntimeHandoffKind, provider::ProviderKind};
 
 pub fn bound_execution_probe(record: &HostedExecution) -> Option<Box<dyn Fn() -> bool + Send>> {
     if record.state != HostedState::Bound {

@@ -2,7 +2,7 @@
 use super::SharedData;
 use crate::domain::ids::ChannelId;
 #[cfg(unix)]
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::{domain::provider::ProviderKind, services::provider::CancelToken};
 #[cfg(unix)]
 use std::sync::Arc;
 

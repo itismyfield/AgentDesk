@@ -9,13 +9,13 @@ use crate::db::agents::AgentChannelBindings;
 use crate::domain::agent_handoff::{AgentHandoffChannelKind, HandoffMessageKind, InterruptPolicy};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
+use crate::domain::provider::ProviderKind;
 use crate::services::agents::delegation::DelegationTerms;
 use crate::services::discord::command_audit::CommandActor;
 use crate::services::discord::outbound::send_gate::{
     ManualOutboundOptions, ManualSend, send_manual_message,
 };
 use crate::services::message_outbox::source_registry::SendCallerClass;
-use crate::services::provider::ProviderKind;
 
 mod thread_worker;
 

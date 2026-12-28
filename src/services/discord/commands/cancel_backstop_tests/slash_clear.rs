@@ -1,10 +1,10 @@
 use super::{ActionTransport, invoke_real_slash_action};
 use crate::db::dispatched_sessions::provider_resume_fence;
 use crate::domain::ids::{ChannelId, UserId};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, SharedData};
-use crate::services::provider::ProviderKind;
 use std::sync::Arc;
 
 const TEST_OWNER: u64 = 42;

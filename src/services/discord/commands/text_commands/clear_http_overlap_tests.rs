@@ -9,6 +9,7 @@ use poise::serenity_prelude as serenity;
 use serde_json::{Value, json};
 
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::admin_host_guard::tests::Recorder;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::krx_session_host_test_host::hosted_termination_rig as hosted;
@@ -17,7 +18,6 @@ use crate::services::discord::session_termination::{
 };
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, SharedData, queue_persistence_context};
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
     Intervention, read_channel_queue, test_support::admit_v2_fixture,
 };
@@ -400,7 +400,7 @@ mod channel_clear_api {
         let channel = ChannelId::new(CHANNEL);
         map_channel(&shared, channel, "i8979").await;
         let token = test_turn::start(&shared, channel, 51, "turn-a").await;
-        let provider = crate::services::provider::ProviderKind::Claude;
+        let provider = crate::domain::provider::ProviderKind::Claude;
         let context =
             crate::services::discord::queue_persistence_context(&shared, &provider, channel);
         let waiting = super::input(61, "waiting behind the turn");
@@ -502,7 +502,7 @@ mod channel_clear_api {
         let key = key(
             &shared,
             channel,
-            &crate::services::provider::ProviderKind::Claude,
+            &crate::domain::provider::ProviderKind::Claude,
             None,
         )
         .await

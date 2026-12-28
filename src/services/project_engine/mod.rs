@@ -18,7 +18,7 @@ use crate::config::Config;
 use crate::db::projects::Cause;
 use crate::db::projects::runs::{self, Open};
 use crate::domain::pipeline::{Outcome, Run};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::utils::format::safe_prefix;
 

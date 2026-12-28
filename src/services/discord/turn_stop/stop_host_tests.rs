@@ -3,14 +3,15 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use crate::domain::provider::ProviderKind;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 use crate::services::discord::turn_stop::stop_host::tests::*;
 use crate::services::discord::turn_stop::{stop_active_turn, stop_active_turn_with_outcome};
+use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_cleanup::executor::{
     TmuxCleanupIntent, pid_kill_dispatches_for_test, take_requested_intents_for_test,
     tmux_kill_dispatches_for_test, with_executor_dispatch_seam,
 };
-use crate::services::provider::{CancelToken, ProviderKind};
 
 #[test]
 fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {

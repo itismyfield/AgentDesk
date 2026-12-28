@@ -1,5 +1,5 @@
 use crate::config::runtime_validation_fixtures::{REMOVED, ResetHosting, fixture, write_config};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::provider_hosting;
 
 #[test]

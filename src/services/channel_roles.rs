@@ -7,8 +7,8 @@ use crate::domain::memory::{
     DEFAULT_MEMORY_CAPTURE_TIMEOUT_MS, DEFAULT_MEMORY_RECALL_TIMEOUT_MS, MemoryBackendKind,
     MemoryConfigOverride, ResolvedMemorySettings,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::org_schema;
-use crate::services::provider::ProviderKind;
 
 pub struct RoleProjection {
     pub role_id: String,

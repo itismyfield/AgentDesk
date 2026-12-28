@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
 use crate::services::agy_acp::{relay::output::RecordedPrompt, steering};
 use crate::services::discord::agy_delivery::{
     Effect, Entry, EntryPlace, Projection, QueueEvidence, SteeredInputs, TranscriptMetadata,
@@ -15,7 +16,6 @@ use crate::services::discord::{
     SharedData, mailbox_finish, official_range, previous_provider_session,
     saturating_decrement_global_active, schedule_deferred_idle_queue_kickoff, turn_view_reconciler,
 };
-use crate::services::provider::ProviderKind;
 use crate::services::tui_o::cutover::with_boot_channels;
 use crate::services::turn_orchestrator::QueuePersistenceContext;
 

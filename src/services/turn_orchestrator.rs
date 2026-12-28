@@ -7,8 +7,9 @@ use crate::domain::ids::{ChannelId, MessageId, UserId};
 use chrono::{DateTime, Utc};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::domain::provider::ProviderKind;
+use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_claude_interrupt::StopCancel;
-use crate::services::provider::{CancelToken, ProviderKind};
 
 mod actor_lifetime;
 mod claim_observation;
@@ -2382,7 +2383,7 @@ mod purge_queue_tests {
 
     use crate::domain::ids::{ChannelId, MessageId, UserId};
 
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
     use crate::services::turn_orchestrator::{
         CancelToken, ChannelMailboxRegistry, QueuePersistenceContext,
     };
@@ -2462,7 +2463,7 @@ mod finish_cancelled_turn_tests {
 
     use crate::domain::ids::{ChannelId, MessageId, UserId};
 
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
     use crate::services::turn_orchestrator::{
         CancelToken, ChannelMailboxRegistry, pending_queue_file_path,
     };

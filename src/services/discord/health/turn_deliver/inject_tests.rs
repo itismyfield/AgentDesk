@@ -5,8 +5,8 @@ use crate::domain::ids::{ChannelId, MessageId, UserId};
 pub use super::inject::test_hook as inject_hook;
 use crate::services::discord::SharedData;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::ActiveTurnKind;
+use crate::{domain::provider::ProviderKind, services::provider::CancelToken};
 pub use inject_hook::start_without_gateway;
 
 pub use crate::services::discord::test_fixtures::HostedReadyChannel;

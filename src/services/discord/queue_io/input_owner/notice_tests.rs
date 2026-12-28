@@ -326,7 +326,7 @@ async fn expire_unattempted_start_wait(handle: &ChannelMailboxHandle) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn expired_unattempted_input_leaves_boot_idle_and_the_next_input_delivers_once_pg() {
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
     use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_channels, v2_queue};
 
     let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
@@ -613,7 +613,7 @@ async fn told_retained_inputs_stay_and_an_untold_one_is_handed_on_once_pg() {
         assert_eq!(recovered.await, Ok(0), "boot {boot}: nothing owed");
         if boot == 1 {
             let persistence = crate::services::turn_orchestrator::QueuePersistenceContext::new(
-                &crate::services::provider::ProviderKind::Claude,
+                &crate::domain::provider::ProviderKind::Claude,
                 "",
                 None,
             );

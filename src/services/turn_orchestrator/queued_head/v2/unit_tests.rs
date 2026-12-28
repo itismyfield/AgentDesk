@@ -1,7 +1,7 @@
 use super::source_admission::Custody;
 use super::*;
 use crate::domain::ids::ChannelId;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use serde_json::json;
 
 const BASE: u64 = 1_490_000_000_000_000_000;

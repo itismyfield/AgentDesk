@@ -219,7 +219,7 @@ mod windows_tests {
             let shared = crate::services::discord::make_shared_data_for_tests();
             let booted = &shared.restart.reconcile_done;
             booted.store(false, super::Ordering::Release);
-            let provider = crate::services::provider::ProviderKind::Claude;
+            let provider = crate::domain::provider::ProviderKind::Claude;
             super::prepare_native_boot(&shared, &provider).await;
             return;
         }
