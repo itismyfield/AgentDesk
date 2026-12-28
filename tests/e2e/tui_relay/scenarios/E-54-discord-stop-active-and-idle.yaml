@@ -58,5 +58,6 @@ assertions:
   - chrome_count:
       text: "중지할 활성 턴이 없어요."
       exact: 1
-  - raw_text_absent: "이 세션의 호스트를 확인하지 못해 중지하지 않았어요."
+  - raw_text_absent: "지금 멈출 턴을 찾지 못했어요."
+  - raw_text_absent: "턴은 계속 진행돼요."
   - no_duplicate_content: true
