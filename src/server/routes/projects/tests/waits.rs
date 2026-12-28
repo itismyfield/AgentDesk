@@ -1630,6 +1630,53 @@ async fn a_run_past_its_time_is_questioned_once_and_may_still_finish_pg() {
     world.close(server).await;
 }
 
+#[tokio::test]
+async fn an_agent_past_its_time_is_retried_once_by_the_owner_but_a_tool_is_not_pg() {
+    let mut world = manual_limits().await;
+    let server = world.serve(SOON);
+    let timed = |body: &mut Value| body["pipeline"]["stages"][0]["timeout_min"] = json!(30);
+    let asked = async |pool: &sqlx::PgPool| {
+        let asked = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM decision_requests");
+        asked.fetch_one(pool).await.unwrap()
+    };
+    let refused = async |world: &World, turn: &Turn| {
+        let answer = answer_limit(&world.site.pool, turn, "retry", "lab-agent").await;
+        assert_eq!(answer.unwrap_err().context["reason"], "retry_refused");
+    };
+    let started = |run: &Value| run["state"] == "started";
+    world.shaped("code", thread(), timed).await;
+    world.add("code", "fix", "초안").await;
+    let first = world.turn().await;
+    let run = world.until(&first.run(), "run", started).await;
+    world.sql(OVERDUE, &run).await;
+    let owner = world.turn().await;
+    world.answer_limit(&owner, "retry").await;
+    let second = world.turn().await;
+    assert_ne!(second.run(), first.run());
+    assert_eq!(asked(&world.site.pool).await, 0);
+
+    let run = world.until(&second.run(), "run", started).await;
+    world.sql(OVERDUE, &run).await;
+    let owner = world.turn().await;
+    refused(&world, &owner).await;
+    world.answer_limit(&owner, "escalate").await;
+    let question = world.question("code", "fix").await;
+    assert_eq!(question["target_run_id"], run["id"]);
+    assert_eq!(asked(&world.site.pool).await, 1);
+
+    world.flag("write-tool.hold");
+    world.shaped("tools", headless(), timed).await;
+    world.add("tools", "tool", "초안").await;
+    let call = world.called("write-tool", 1).await;
+    world
+        .sql(OVERDUE, &json!({"id": call[0]["runs"][0]["run_id"]}))
+        .await;
+    let owner = world.turn().await;
+    refused(&world, &owner).await;
+    world.lift("write-tool.hold");
+    world.close(server).await;
+}
+
 fn reviewer(body: &mut Value, by: Value) {
     body["pipeline"]["roles"]["reviewer"] = json!([by]);
     body["pipeline"]["stages"][1] = json!({
