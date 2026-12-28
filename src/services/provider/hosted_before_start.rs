@@ -116,7 +116,7 @@ pub fn finish_execution(token: Option<&CancelToken>) {
 
 #[cfg(unix)]
 pub(crate) fn observed_execution(
-    provider: super::ProviderKind,
+    provider: crate::domain::provider::ProviderKind,
     owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
     cancel: Option<&CancelToken>,
     cancelled: &str,

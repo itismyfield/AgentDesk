@@ -1,5 +1,6 @@
 use super::codex_model_context_window;
-use super::{ProviderCapabilities, ProviderKind, ProviderRegistryEntry, provider_registry};
+use super::registry::{ProviderRegistryEntry, provider_registry};
+use crate::domain::provider::{ProviderCapabilities, ProviderKind};
 use crate::services::platform::BinaryResolution;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
