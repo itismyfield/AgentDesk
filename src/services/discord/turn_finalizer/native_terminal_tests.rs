@@ -112,8 +112,7 @@ async fn foreign_prompt_cancels_unanswered_input(
 
 #[tokio::test]
 async fn native_8148_terminal_raw_eof_waits_for_the_execution_end_pg() {
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -424,8 +423,7 @@ async fn check_file_change(
 async fn native_8148_terminal_raw_eof_rejects_changed_file_and_reobserves_pg() {
     use crate::db::test_postgres_db::TestPostgresDb;
 
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -752,8 +750,7 @@ async fn check_writer_rejection(fault: PollFault) {
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_terminal::read_probe::after_next_read;
 
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -796,7 +793,7 @@ async fn check_writer_rejection(fault: PollFault) {
             (None, Some(guard))
         }
     };
-    let mut capture = SupplyCapture::new(&f, &runtime.path().join("first-store"), true);
+    let mut capture = SupplyCapture::new(&f, &root.join("first-store"), true);
     let (port, calls) = recording_port(&f, &shared, &capture, append_path, false);
     capture.sources.offer_native(&port).await;
     {
@@ -1514,8 +1511,7 @@ fn native_9054_withdrawal_notice_expiry_uses_only_discord_snowflakes() {
 #[tokio::test]
 async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
     use super::native_receipt_tests::{note_accepted, shows_stopped};
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -1681,8 +1677,7 @@ async fn an_ended_input_offers_no_receipt_and_never_holds_the_next_one_pg() {
 #[tokio::test]
 async fn a_stopped_input_seen_twice_never_holds_the_next_one_pg() {
     use serde_json::json;
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
