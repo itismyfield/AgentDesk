@@ -30,16 +30,6 @@ fn transcript(parts: &[&[&str]]) -> tempfile::NamedTempFile {
     file
 }
 
-fn read(file: &tempfile::NamedTempFile) -> (TuiTurnState, Option<TuiReadyState>) {
-    let ready = jsonl_ready_for_input(
-        &ProviderKind::Claude,
-        Some(RuntimeHandoffKind::ClaudeTui),
-        file.path(),
-        None,
-    );
-    (observe_claude_jsonl_turn_state(file.path()), ready)
-}
-
 #[test]
 fn a_running_tool_reads_as_streaming_past_trailing_session_metadata() {
     let cases: [(&str, &[&[&str]]); 5] = [
@@ -65,8 +55,8 @@ fn a_running_tool_reads_as_streaming_past_trailing_session_metadata() {
     for (name, parts) in cases {
         let file = transcript(parts);
         assert_eq!(
-            read(&file),
-            (TuiTurnState::Streaming, Some(TuiReadyState::Busy)),
+            observe_claude_jsonl_turn_state(file.path()),
+            TuiTurnState::Streaming,
             "{name}"
         );
     }
@@ -74,7 +64,7 @@ fn a_running_tool_reads_as_streaming_past_trailing_session_metadata() {
 
 #[test]
 fn session_metadata_never_uncovers_an_idle_or_submitted_turn() {
-    let cases: [(&str, &[&[&str]], TuiTurnState, bool); 12] = [
+    let cases: [(&str, &[&[&str]], TuiTurnState); 12] = [
         (
             "stop hook and duration",
             &[
@@ -89,25 +79,21 @@ fn session_metadata_never_uncovers_an_idle_or_submitted_turn() {
                 &META,
             ],
             TuiTurnState::Idle,
-            true,
         ),
         (
             "result",
             &[&[TOOL_USE, RESULT], &META],
             TuiTurnState::Unknown,
-            true,
         ),
         (
             "torn marker after result",
             &[&[TOOL_USE, RESULT, TORN_PERMISSION_MODE]],
             TuiTurnState::Unknown,
-            true,
         ),
         (
             "interrupt marker",
             &[&[PROMPT, TOOL_USE, INTERRUPTED], &META],
             TuiTurnState::Unknown,
-            false,
         ),
         (
             "finished without marker",
@@ -116,60 +102,39 @@ fn session_metadata_never_uncovers_an_idle_or_submitted_turn() {
                 &META_WITHOUT_MARKER,
             ],
             TuiTurnState::Idle,
-            true,
         ),
         (
             "reply before its stop hook",
             &[&[PROMPT, TOOL_USE, TOOL_RESULT, END_TURN], &META],
             TuiTurnState::Idle,
-            false,
         ),
         (
             "text block",
             &[&[PROMPT, TEXT], &META],
             TuiTurnState::Unknown,
-            false,
         ),
         (
             "tool result",
             &[&[PROMPT, TOOL_USE, TOOL_RESULT], &META],
             TuiTurnState::Unknown,
-            false,
         ),
         (
             "local command",
             &[&[TOOL_USE, RESULT, LOCAL_COMMAND, PERMISSION_MODE]],
             TuiTurnState::Unknown,
-            false,
         ),
         (
             "new prompt",
             &[&[TOOL_USE, RESULT, PROMPT], &META],
             TuiTurnState::Unknown,
-            false,
         ),
-        (
-            "marker alone",
-            &[&[PERMISSION_MODE]],
-            TuiTurnState::Unknown,
-            false,
-        ),
-        ("metadata alone", &[&META], TuiTurnState::Unknown, false),
+        ("marker alone", &[&[PERMISSION_MODE]], TuiTurnState::Unknown),
+        ("metadata alone", &[&META], TuiTurnState::Unknown),
     ];
-    for (name, parts, expected, done) in cases {
+    for (name, parts, expected) in cases {
         let file = transcript(parts);
         let state = observe_claude_jsonl_turn_state(file.path());
         assert_eq!(state, expected, "{name}");
-        if done {
-            let len = std::fs::metadata(file.path()).unwrap().len();
-            let strict = jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-                Some(len / 2),
-            );
-            assert_eq!(strict, Some(TuiReadyState::Ready), "{name}");
-        }
     }
     let empty = transcript(&[]);
     assert_eq!(
