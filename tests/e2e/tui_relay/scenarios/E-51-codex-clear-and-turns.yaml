@@ -8,7 +8,7 @@ isolation: required
 acceptance_criteria:
   - Delivered T1 and T2 replies produce neither a missed-reply notice nor a replay after clear
   - T1·T2 are consecutive turns; T2 is a warm follow-up in the same session and each marker arrives exactly once
-  - "!clear goes through the normal Discord text-command path and is acknowledged"
+  - "!clear goes through the normal Discord text-command path and is acknowledged exactly once"
   - The first turn after !clear (AFTER_CLEAR) arrives exactly once (0 = withheld, 2+ = duplicate)
   - The Codex cell captures distinct native session IDs before and after clear
   - The first post-clear rollout prompt contains AFTER_CLEAR, the restored T1 secret and a reference to the pre-clear session and its existing file
