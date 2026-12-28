@@ -116,7 +116,7 @@ fn admit(instance: &super::TestInstance) -> Result<HeldLease, String> {
 }
 
 #[cfg(unix)]
-use crate::services::session_host::policy::{file, peer};
+use crate::utils::process_image::{file, peer};
 #[cfg(unix)]
 use std::{os::fd::AsRawFd, os::unix::fs::MetadataExt};
 #[cfg(unix)]

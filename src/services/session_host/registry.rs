@@ -8,8 +8,8 @@ use sqlx::PgPool;
 use super::host_action_gate::{
     CORE_MUTATION_WAIT, Mutation, MutationPermit, PermitResult, admit_recorded, close_recorded,
 };
+use super::hosted::observe::process_stamp;
 use super::hosted::pane_probe::{HostOs, ProcessOs, RecordedProcess, recorded_process};
-use super::hosted::provenance::process_stamp;
 use super::model::{
     HostError, HostKey, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
     HostSessionRef, HostStatusObservation, InterruptOutcome, SubmitAck, TerminateOutcome,

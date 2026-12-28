@@ -239,6 +239,7 @@ impl CancelToken {
         });
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn clear_child_pid(&self) {
         *self.child_pid.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }

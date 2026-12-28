@@ -30,10 +30,6 @@ pub(super) fn parse_initialize(result: &Value) -> Result<Agent, String> {
     })
 }
 
-pub(super) fn new_session_params(cwd: &str, system_append: Option<&str>) -> Value {
-    open_params(Dialect::Agy, cwd, system_append)
-}
-
 pub(super) fn open_params(dialect: Dialect, cwd: &str, system_append: Option<&str>) -> Value {
     let mut params = json!({"cwd": cwd, "mcpServers": []});
     dialect.open_session(&mut params, system_append);
