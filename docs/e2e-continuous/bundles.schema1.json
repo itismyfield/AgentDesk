@@ -179,7 +179,7 @@
     },
     "E-19": {
       "path": "tests/e2e/tui_relay/scenarios/E-19-session-continuity-after-restart.yaml",
-      "sha256": "4c1f6f2893fb9300eb5566b906428a8e2cd4d10e7db9a4484e16db607a416fa2",
+      "sha256": "530e7bd92b4761f698fe08632470c946cf046c4cbe3f71c7b9a4a9eb74cc0fde",
       "coverage_class": "live",
       "cells": [
         "claude-hc",
@@ -345,7 +345,7 @@
     },
     "E-8": {
       "path": "tests/e2e/tui_relay/scenarios/E-8-restart-between-turns.yaml",
-      "sha256": "4b9f59de7d9135dc1d368109b8a45910868c9407c13aee4978c7132af4252a3e",
+      "sha256": "5d667625abe5b6d811752ca174147e50a9df718f0689c48f4e9220639be745ca",
       "coverage_class": "live",
       "cells": [
         "claude-hc",
