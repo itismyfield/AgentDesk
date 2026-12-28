@@ -63,8 +63,8 @@ where
             .ok()
             .filter(|_| !thread.starts_with(['0', '+']))
             .and_then(|id| children.pin(id));
-        if (retained && pinned.is_none()) || !row.record_deletable() || !witness(key.clone()).await
-        {
+        let ended = row.record_deletable() || (retained && row.is_legacy());
+        if (retained && pinned.is_none()) || !ended || !witness(key.clone()).await {
             continue;
         }
         if !retained {
