@@ -3339,6 +3339,7 @@ mod tests {
             host_defer_gate::tests::{map_channel, postgres},
             mailbox_try_start_turn,
         };
+        use crate::services::session_host::thread_host::DIRECT_FOR_TEST;
 
         struct Paused<'a> {
             permit: tokio::sync::Semaphore,
@@ -3386,6 +3387,9 @@ mod tests {
             let (db, pool) = postgres().await;
             let channel = ChannelId::new(833_900_001);
             let direct = matches!(overlap, FooterOverlap::Direct);
+            if direct {
+                DIRECT_FOR_TEST.lock().unwrap().insert(channel.get());
+            }
             let hosts = [(channel.get(), "test-node")];
             let _hosts = crate::config::session_hosts::force_for_test(
                 Some("test-node"),
@@ -3630,6 +3634,7 @@ mod tests {
                 held.rollback().await.unwrap();
                 assert!(finish.await.unwrap());
             }
+            DIRECT_FOR_TEST.lock().unwrap().remove(&channel.get());
             pool.close().await;
             db.drop().await;
         }

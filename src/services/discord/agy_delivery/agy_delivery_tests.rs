@@ -4448,6 +4448,26 @@ mod pending {
         }
     }
 
+    struct SessionSettled<'a>(&'a sqlx::PgPool, &'a str);
+
+    impl super::Projection for SessionSettled<'_> {
+        async fn apply(
+            &self,
+            lease: super::TurnLease,
+            effect: super::Effect,
+        ) -> Result<(), String> {
+            let super::Effect::SettleSession(execution, usage) = effect else {
+                return Ok(());
+            };
+            let Self(pool, token) = self;
+            lease.settle_session(pool, token, execution, usage).await
+        }
+
+        async fn wake_queue(&self, _: super::TurnLease) -> Result<super::QueueEvidence, String> {
+            Ok(super::QueueEvidence::CheckedEmpty)
+        }
+    }
+
     async fn recover_channel(
         (root, pool, owner): (&Path, &sqlx::PgPool, &HostedOwner),
         transition: &Transition,
@@ -4465,7 +4485,7 @@ mod pending {
             None,
             std::future::ready(Some(recovery_tests::share(wire))),
             &Delivery,
-            &Settled,
+            &SessionSettled(pool, &owner.discord_token_hash),
             (
                 |channel| {
                     let open = unfinished(root, channel).unwrap().into_iter();
