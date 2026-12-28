@@ -16,7 +16,36 @@ fn origins_of(bind: &AdmissionBind) -> impl Iterator<Item = String> {
     metadata_receipt_origins(metadata)
 }
 
+fn ops_only<'a>(mut binds: impl Iterator<Item = &'a AdmissionBind>) -> bool {
+    let Some(context) = binds.next().and_then(AdmissionBind::execution) else {
+        return false;
+    };
+    binds.next().is_none()
+        && context["origin"] == "headless"
+        && context["source"]
+            == crate::services::routines::discord_port::RoutineTurnStartRequest::SOURCE
+        && context
+            .pointer("/metadata/human_input/origin_id")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(crate::services::observability::ops_alerts::is_origin)
+}
+
 impl SnapshotV2 {
+    pub(super) fn ops_queued(&self, index: usize) -> bool {
+        ops_only(self.queued_binds(index))
+    }
+
+    pub(super) fn ops_attempt(&self, input: &InputAttempt) -> bool {
+        input.members().count() == 1
+            && input.attempt.as_ref().is_some_and(|attempt| {
+                ops_only(
+                    self.admission_binds
+                        .iter()
+                        .filter(|bind| bind.for_attempt(attempt)),
+                )
+            })
+    }
+
     pub(super) fn owe_queued(
         &mut self,
         removed: impl IntoIterator<Item = usize>,

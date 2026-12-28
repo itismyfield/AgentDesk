@@ -2138,6 +2138,7 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
         channel,
         ChannelId::new(4343),
     );
+    remember_channel_name(ChannelId::new(4343), "일감");
     remember_channel_name(channel, "점검 @스레드 API_KEY=private-sample");
     let shared = register_inject_runtime(&registry, &[channel.get()], Some(pool.clone())).await;
     shared.bot_connected.store(true, Ordering::Release);
@@ -2160,6 +2161,15 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     retained_notice::pending_unproven(pool, channel.get(), "held")
         .await
         .unwrap();
+    let cold = ChannelId::new(channel.get() + 2);
+    let unknown = ChannelId::new(channel.get() + 3);
+    let synthetic = ChannelId::new(channel.get() + 4);
+    remember_channel_name(synthetic, &format!("lab-e2e-t{synthetic}"));
+    for id in [cold, unknown, synthetic] {
+        retained_notice::provider_exit(pool, "claude", id.get(), &id.to_string())
+            .await
+            .unwrap();
+    }
     tick(1, false).await;
     assert!(world.quiet());
     tick(2, true).await;
@@ -2177,6 +2187,19 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     assert!(delivered.prompt.contains("대기열") && delivered.prompt.contains("자동"));
     assert!(!delivered.prompt.contains("private") && !delivered.prompt.contains(&test.to_string()));
     assert!(delivered.prompt.contains("dcserver.stdout.log") && delivered.prompt.contains("지시"));
+    assert!(world.quiet());
+
+    assert!(!delivered.prompt.contains("답하는 도중"));
+    world.leave(&delivered).await;
+    adk_discord::services::discord::session_runtime::remember_thread_parent_for_tests(cold, test);
+    remember_channel_name(cold, "스레드");
+    remember_channel_name(unknown, "운영");
+    tick(4, true).await;
+    let resolved = world.turn().await;
+    assert!(resolved.prompt.contains(&unknown.to_string()));
+    assert!(!resolved.prompt.contains(&cold.to_string()));
+    world.leave(&resolved).await;
+    tick(5, true).await;
     assert!(world.quiet());
 
     let mailbox = shared.mailbox(channel);
@@ -2198,6 +2221,7 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     tick(360, false).await;
     tick(420, false).await;
     let first = world.turn().await;
+    world.leave(&first).await;
     assert!(first.prompt.contains("점검 ＠스레드") && !first.prompt.contains("private-sample"));
     assert!(world.quiet());
 
@@ -2207,7 +2231,9 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
         .store(true, Ordering::Release);
     tick(480, false).await;
     tick(540, false).await;
-    assert!(world.turn().await.prompt.contains("restart_pending"));
+    let restart = world.turn().await;
+    assert!(restart.prompt.contains("restart_pending"));
+    world.leave(&restart).await;
     assert!(world.quiet());
 
     crate::logging::test_capture::pin_callsite_interest();
@@ -2223,7 +2249,9 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
         tracing::error!(target: "sample", "private 2 /tmp/second ffffff123456 'two'");
         tick(at, true).await;
     }
-    let errors = world.turn().await.prompt;
+    let turn = world.turn().await;
+    world.leave(&turn).await;
+    let errors = turn.prompt;
     assert!(errors.contains("sample") && errors.contains("2건"));
     assert!(!errors.contains("private") && !errors.contains("outbox"));
     assert!(world.quiet());
@@ -2244,6 +2272,7 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     tick(1080, false).await;
     tick(1100, false).await;
     let second = world.turn().await;
+    world.leave(&second).await;
     assert!(second.prompt.contains("점검 ＠스레드"));
     assert_ne!(first.origin, second.origin);
     assert!(world.quiet());
@@ -2253,7 +2282,9 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
         .execute(pool).await.unwrap();
     tick(1140, true).await;
     tick(1200, true).await;
-    let capped = world.turn().await.prompt;
+    let turn = world.turn().await;
+    world.leave(&turn).await;
+    let capped = turn.prompt;
     assert_eq!(capped.matches("<#4343>").count(), 24);
     assert!(capped.contains("2건") && world.quiet());
 
@@ -2301,6 +2332,12 @@ async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
     use crate::services::provider::ProviderKind;
     use tokio::time;
 
+    for id in [4343, 4344, 4345] {
+        crate::services::channel_roles::config_projection::remember_channel_name(
+            crate::domain::ids::ChannelId::new(id),
+            "일감",
+        );
+    }
     for kind in [ProviderKind::Claude, ProviderKind::Codex] {
         let mut world = World::with(|s| {
             s["workspaces"]["lab"]["ops_alerts"] = json!(true);
@@ -2357,6 +2394,18 @@ async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
         assert!(
             idle.prompt.contains("disconnected") && idle.prompt.contains("reconcile_in_progress")
         );
+        world.leave(&idle).await;
+        provider_exit(pool, provider, 4345, "lost").await.unwrap();
+        tick(&registry).await.unwrap();
+        let lost = world.turn().await;
+        tick(&registry).await.unwrap();
+        assert!(world.quiet());
+        world.finish_turn(&lost, TerminalOutcome::Failed).await;
+        tick(&registry).await.unwrap();
+        let again = world.turn().await;
+        assert_ne!(again.origin, lost.origin);
+        assert!(again.prompt.contains("<#4345>"));
+        world.leave(&again).await;
         let busy = hold_busy_channel(&runtime, 4242).await;
         for id in [4343, 4344] {
             provider_exit(pool, provider, id, &id.to_string())
@@ -2389,6 +2438,167 @@ async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
         }
         reboot().await;
         assert!(world.quiet());
+        world.leave(&next).await;
+        reboot().await;
+        assert!(world.quiet());
         world.site.close().await;
     }
+}
+
+#[tokio::test]
+async fn workspace_ops_alerts_follow_the_new_owner_without_replaying_an_admitted_turn_pg() {
+    use crate::domain::ids::ChannelId;
+    use crate::server::maintenance::check_ops_alerts;
+    use crate::services::channel_roles::config_projection::remember_channel_name;
+    use crate::services::cluster::node_registry::ClusterRuntime;
+    use crate::services::discord::health::HealthRegistry;
+    use crate::services::discord::queue_io::{input_owner, retained_notice};
+    use crate::services::turn_orchestrator::{
+        ChannelMailboxRegistry, QueuePersistenceContext, queued_head::v2_types::StartFailureKind,
+    };
+
+    let mut world = World::with(|s| {
+        s["workspaces"]["lab"]["ops_alerts"] = json!(true);
+        s["workspaces"]["lab"]["decision_agent"] = json!("lab-agent");
+    })
+    .await;
+    let bots = world.bots();
+    let pool = &world.site.pool.clone();
+    let registry = HealthRegistry::new();
+    let tick = async |node: &str| {
+        check_ops_alerts(
+            pool,
+            Some((&registry, bots.as_ref())),
+            &ClusterRuntime::test_node(node, true),
+            Utc::now,
+        )
+        .await
+        .unwrap();
+    };
+    let channel = ChannelId::new(4242);
+    remember_channel_name(channel, "운영");
+    remember_channel_name(ChannelId::new(4346), "일감");
+    retained_notice::pending_unproven(pool, channel.get(), "person")
+        .await
+        .unwrap();
+    world.stalled.send_replace(true);
+    let first = tokio::select! {
+        () = tick("first") => panic!("expected a suspended admission"),
+        turn = world.turn() => turn,
+    };
+    assert!(first.prompt.contains("<#4242>"));
+    world.stalled.send_replace(false);
+    tick("other").await;
+    assert!(world.quiet());
+    retained_notice::provider_exit(pool, "claude", 4346, "waiting")
+        .await
+        .unwrap();
+    check_ops_alerts(
+        pool,
+        None,
+        &ClusterRuntime::test_node("first", true),
+        Utc::now,
+    )
+    .await
+    .unwrap();
+    let mut config = (*world.site.config).clone();
+    let mut space = config.workspaces.remove("lab").unwrap();
+    space.decision_agent = "loose".into();
+    config.workspaces.insert("renamed".into(), space);
+    install(config);
+    tick("other").await;
+    let second = world.turn().await;
+    assert_eq!(second.channel, 4343);
+    assert!(second.prompt.contains("<#4346>") && !second.prompt.contains("<#4242>"));
+    finish_turn(
+        pool,
+        &second,
+        TerminalOutcome::Completed,
+        "loose",
+        Utc::now(),
+    )
+    .await
+    .unwrap();
+    tick("other").await;
+    assert!(world.quiet());
+
+    let mailboxes = ChannelMailboxRegistry::default();
+    let handle = mailboxes.handle(channel);
+    let storage = QueuePersistenceContext::new(
+        &crate::services::provider::ProviderKind::Claude,
+        "ops",
+        None,
+    );
+    handle.v2_ensure_channel(&storage, channel).await.unwrap();
+    let source = "routine-runtime";
+    let (id, ticket) = input_owner::origin::InputOrigin::stable_identity(
+        channel.get(),
+        Some(source),
+        Some(&first.metadata),
+    )
+    .unwrap();
+    let original = serde_json::from_value(json!({
+        "author_id":7,"author_is_bot":true,"channel_id":channel.get(),"message_id":id,
+        "source_message_ids":[id],"text":first.prompt,"queued_generation":1
+    }))
+    .unwrap();
+    let context = json!({"origin":"headless","source":source,"metadata":first.metadata});
+    handle
+        .v2_admit_ticket_with_context(original, ticket, context)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let _ = handle
+            .v2_request(|slot| {
+                let owner = slot.as_mut().ok_or("missing owner")?;
+                let front = owner.front().ok_or("missing front")?;
+                owner.grant_front(&front)?;
+                owner
+                    .claim_turn(front.1.message_id, &front)
+                    .ok_or("unclaimed")?;
+                owner.start_failed(
+                    &front,
+                    owner.claim_number(),
+                    std::slice::from_ref(&front.1),
+                    StartFailureKind::Opaque,
+                    "offline",
+                )
+            })
+            .await
+            .unwrap();
+    }
+    let notices =
+        input_owner::notice::drain_synchronously_for_tests(pool, &handle, "claude", channel.get())
+            .await
+            .unwrap();
+    assert_eq!(notices, 0);
+    tick("other").await;
+    let retry = world.turn().await;
+    assert_ne!(retry.origin, first.origin);
+    assert_eq!(retry.channel, 4343);
+    assert_eq!(retry.prompt, first.prompt);
+    let at = Utc::now();
+    finish_turn(pool, &retry, TerminalOutcome::Failed, "loose", at)
+        .await
+        .unwrap();
+    tick("other").await;
+    assert!(world.quiet());
+    check_ops_alerts(
+        pool,
+        Some((&registry, bots.as_ref())),
+        &ClusterRuntime::test_node("other", true),
+        || at + TimeDelta::minutes(2),
+    )
+    .await
+    .unwrap();
+    let done = world.turn().await;
+    assert_ne!(done.origin, retry.origin);
+    assert_eq!(done.prompt, first.prompt);
+    finish_turn(pool, &done, TerminalOutcome::Completed, "loose", Utc::now())
+        .await
+        .unwrap();
+    install((*world.site.config).clone());
+    tick("first").await;
+    assert!(world.quiet());
+    world.site.close().await;
 }

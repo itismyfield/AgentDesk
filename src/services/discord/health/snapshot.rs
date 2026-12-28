@@ -134,7 +134,7 @@ impl DiscordHealthSnapshot {
                     || mailbox.queue_holds_input == Some(true);
                 continue;
             }
-            if !stalled || is_test_channel(config, ChannelId::new(id)) {
+            if !stalled || is_test_channel(config, ChannelId::new(id)) == Ok(true) {
                 continue;
             }
             let label = channel_name(id).unwrap_or_else(|| format!("<#{id}>"));
@@ -184,6 +184,27 @@ fn authoritative_tmux_session(
 }
 
 impl HealthRegistry {
+    pub(crate) async fn resolve_ops_channels(
+        &self,
+        channels: std::collections::BTreeSet<ChannelId>,
+    ) {
+        let runtimes = self.provider_runtimes().await;
+        for channel in channels {
+            for shared in &runtimes {
+                if shared.http.cached_serenity_ctx.get().is_some()
+                    && let Ok(Some(info)) =
+                        (shared.runtime_ports.channel)(&shared.http, channel).await
+                    && info.id == channel
+                {
+                    crate::services::channel_roles::config_projection::remember_channel_identity(
+                        &info,
+                    );
+                    break;
+                }
+            }
+        }
+    }
+
     pub async fn snapshot_watcher_state(&self, channel_id: u64) -> Option<WatcherStateSnapshot> {
         self.snapshot_watcher_state_filtered(channel_id, None).await
     }

@@ -40,13 +40,14 @@ impl SnapshotV2 {
         } else {
             "unconfirmed"
         };
+        let enqueued = native_notice.unwrap_or_else(|| self.ops_attempt(&input));
         self.retained_inputs.push(RetainedInput {
             input,
             reason: RetainedReason::Unconfirmed,
             disposition: native_notice.map(|_| RetainedDisposition::NativeHeld),
             notice: NoticeIntent {
                 kind: kind.into(),
-                enqueued: native_notice.unwrap_or(false),
+                enqueued,
             },
         });
         Ok(())
@@ -600,6 +601,7 @@ impl Owner {
             next.owe_attempt_with_reason(&input, TerminalOutcome::Failed, now, Some(&reason));
         }
         let members: Vec<PendingQueueItem> = input.members().cloned().collect();
+        let enqueued = permanent && next.ops_attempt(&input);
         next.retained_inputs.push(RetainedInput {
             input,
             reason: RetainedReason::Rejected {
@@ -609,7 +611,7 @@ impl Owner {
             disposition: Some(RetainedDisposition::KnownNotSent),
             notice: NoticeIntent {
                 kind: "retained_retry_required".into(),
-                enqueued: false,
+                enqueued,
             },
         });
         if permanent {
