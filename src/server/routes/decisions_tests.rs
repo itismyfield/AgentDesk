@@ -260,6 +260,95 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
         0,
         "an ask posts nothing"
     );
+
+    let outcome_path = format!("{path}/result");
+    let action = ("POST", outcome_path.as_str());
+    let result = json!({"body": "처리를 완료했어요."});
+    for capability in [None, Some(other.as_str())] {
+        assert_eq!(
+            call(&app, action, capability, &result).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        call(&app, action, Some(&mine), &result).await.0,
+        StatusCode::CONFLICT
+    );
+    use crate::db::decisions::discussion::{self, Admission, Source};
+    let request = crate::db::decisions::requests::load(&pool, request_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let selected = discussion::admit(
+        &pool,
+        &request,
+        (
+            APPROVER,
+            Source::Dashboard {
+                idempotency_key: None,
+            },
+        ),
+        Some(&[1]),
+        "진행",
+    )
+    .await
+    .unwrap();
+    assert!(matches!(selected, Admission::Recorded(_)));
+    assert_eq!(
+        call(&app, action, Some(&mine), &result).await.0,
+        StatusCode::CONFLICT
+    );
+    sqlx::query(
+        "UPDATE decision_delivery_attempts SET state='delivered' WHERE event_id IN
+                 (SELECT event_id FROM decision_input_events WHERE request_id=$1)",
+    )
+    .bind(request_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        call(&app, action, Some(&mine), &json!({"body":"첫 줄\n둘째 줄"}))
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    for (body, expected, created) in [
+        (result.clone(), StatusCode::ACCEPTED, true),
+        (result.clone(), StatusCode::OK, false),
+    ] {
+        let (status, response) = call(&app, action, Some(&mine), &body).await;
+        assert_eq!(status, expected);
+        assert_eq!(response["created"], created);
+    }
+    assert_eq!(
+        call(&app, action, Some(&mine), &json!({"body":"다른 결과"}))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let shown = call(&app, read, Some(&mine), &Value::Null).await.1;
+    assert_eq!(shown["selected_option"], 1);
+    assert_eq!(shown["conclusion"], "처리를 완료했어요.");
+    assert!(shown["closed_at"].is_string());
+    let (_, open) = crate::db::decisions::inbox::page(&pool, Some("open"), None, 20)
+        .await
+        .unwrap();
+    assert!(!open.iter().any(|item| item.request_id == request_id));
+    let detail = crate::db::decisions::inbox::detail(&pool, request_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(json!(detail)["selection"]["ordinals"], json!([1]));
+    assert_eq!(
+        count(&pool, "SELECT COUNT(*) FROM decision_followups").await,
+        1
+    );
+    assert_eq!(count(&pool, "SELECT COUNT(*) FROM message_outbox").await, 1);
+    let body: String = sqlx::query_scalar("SELECT content FROM message_outbox")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(body, "이렇게 처리했어요: 처리를 완료했어요.");
     pool.close().await;
     db.drop().await;
 }

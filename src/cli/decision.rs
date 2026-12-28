@@ -44,6 +44,10 @@ pub(crate) enum DecisionCommand {
         request: String,
         conclusion: String,
     },
+    #[command(
+        about = "Record a one-line result on a selected decision and close it without a mention"
+    )]
+    Result { request: String, body: String },
 }
 
 pub(crate) fn run(args: DecisionArgs) -> Result<(), String> {
@@ -77,6 +81,13 @@ pub(crate) fn run(args: DecisionArgs) -> Result<(), String> {
             let body = serde_json::json!({"body": body, "idempotency_key": key});
             answered(owned(&root, &request, |path, capability| {
                 let (path, owner) = (format!("{path}/reply"), Some((HEADER, capability)));
+                super::client::post_local_with(&base, &path, &body, read, owner).map_err(unanswered)
+            })?)
+        }
+        DecisionCommand::Result { request, body } => {
+            let body = serde_json::json!({"body": body});
+            answered(owned(&root, &request, |path, capability| {
+                let (path, owner) = (format!("{path}/result"), Some((HEADER, capability)));
                 super::client::post_local_with(&base, &path, &body, read, owner).map_err(unanswered)
             })?)
         }

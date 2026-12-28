@@ -237,6 +237,7 @@ mod forum {
         starter: Value,
         initial: Value,
         last_send: Value,
+        last_send_target: Option<u64>,
         wire: Vec<u8>,
         starter_edits: usize,
         history_reads: usize,
@@ -335,7 +336,11 @@ mod forum {
         }
     }
 
-    async fn send(State(mock): State<Mock>, Json(body): Json<Value>) -> Json<Value> {
+    async fn send(
+        State(mock): State<Mock>,
+        Path(target): Path<u64>,
+        Json(body): Json<Value>,
+    ) -> Json<Value> {
         let mut forum = mock.lock().unwrap();
         let id = forum
             .messages
@@ -349,6 +354,7 @@ mod forum {
             forum.references.push((id, reference.to_string()));
         }
         forum.last_send = body;
+        forum.last_send_target = Some(target);
         let sent = message_json(id, discord_mock::BOT_ID, &content);
         forum.messages.push((id, discord_mock::BOT_ID, content));
         Json(sent)
@@ -1705,6 +1711,122 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn selected_decision_gets_one_overdue_notice_and_one_result_without_ping_pg() {
+        let rig = Rig::new().await;
+        let id = rig.ask().await;
+        rig.sweep().await;
+        rig.says(OWNER, "2");
+        rig.sweep().await;
+        rig.settle_as(id, "selection", "delivered").await;
+        rig.sweep().await;
+        assert!(rig.drain().await.is_empty());
+        assert!(!followup::remind_result(&rig.pool, id).await.unwrap());
+
+        sqlx::query(
+            "UPDATE decision_input_events SET created_at=NOW()-INTERVAL '25 hours'
+                     WHERE request_id=$1 AND kind='selection'",
+        )
+        .bind(id)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+        let request = rig.read(id).await;
+        let bot = request.provider_bot_id.as_deref().unwrap().parse().unwrap();
+        let app = request
+            .provider_application_id
+            .as_deref()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let due = store::live_requests(&rig.pool, bot, app).await.unwrap();
+        assert!(due.contains(&id));
+        assert!(followup::remind_result(&rig.pool, id).await.unwrap());
+        rig.sweep().await;
+        assert!(!followup::remind_result(&rig.pool, id).await.unwrap());
+        assert_eq!(rig.drain().await[0].0, "200 OK");
+        {
+            let forum = rig.mock.lock().unwrap();
+            assert_eq!(forum.last_send_target, Some(CHILD));
+            assert!(
+                forum.last_send["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("처리 결과가 아직 없어요.")
+            );
+            assert_eq!(forum.last_send["allowed_mentions"]["users"], json!([]));
+        }
+        assert!(rig.drain().await.is_empty());
+        assert!(
+            followup::result(&rig.pool, (id, CAPABILITY), "끝냈어요.")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !followup::result(&rig.pool, (id, CAPABILITY), "끝냈어요.")
+                .await
+                .unwrap()
+        );
+        assert!(!followup::remind_result(&rig.pool, id).await.unwrap());
+        assert_eq!(rig.drain().await[0].0, "200 OK");
+        rig.sweep().await;
+        let selected = rig.read(id).await;
+        assert_eq!(selected.selected_option, Some(2));
+        assert_eq!(selected.conclusion.as_deref(), Some("끝냈어요."));
+        assert!(selected.closed_at.is_some());
+        {
+            let forum = rig.mock.lock().unwrap();
+            assert_eq!(forum.last_send_target, Some(800));
+            assert!(
+                forum.last_send["content"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("이렇게 처리했어요: 끝냈어요.")
+            );
+            assert_eq!(forum.last_send["allowed_mentions"]["users"], json!([]));
+            assert!(forum.archived && forum.locked);
+        }
+        assert!(rig.drain().await.is_empty());
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_result_recorded_before_the_overdue_notice_suppresses_that_notice_pg() {
+        let rig = Rig::new().await;
+        let id = rig.ask().await;
+        rig.sweep().await;
+        rig.says(OWNER, "2");
+        rig.sweep().await;
+        rig.settle_as(id, "selection", "delivered").await;
+        sqlx::query("UPDATE decision_input_events SET created_at=NOW()-INTERVAL '25 hours' WHERE request_id=$1")
+            .bind(id).execute(&rig.pool).await.unwrap();
+        assert!(followup::remind_result(&rig.pool, id).await.unwrap());
+        assert!(
+            followup::result(&rig.pool, (id, CAPABILITY), "끝났어요.")
+                .await
+                .unwrap()
+        );
+        let sent = rig.drain().await;
+        assert_eq!(
+            (sent[0].0.as_str(), sent[1].0.as_str()),
+            ("422 Unprocessable Entity", "200 OK")
+        );
+        let posts = rig.mock.lock().unwrap().messages.clone();
+        assert!(
+            !posts
+                .iter()
+                .any(|(_, _, text)| text.contains("처리 결과가 아직 없어요."))
+        );
+        assert_eq!(
+            posts
+                .iter()
+                .filter(|(_, _, text)| text.contains("이렇게 처리했어요: 끝났어요."))
+                .count(),
+            1
+        );
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn decision_opinion_settled_after_the_thread_closed_still_gets_its_notice_pg() {
         use AttemptState::{Delivered, MayHaveSent};
         let rig = Rig::new().await;
@@ -1823,6 +1945,20 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             assert_eq!((forum.archived, forum.locked), (true, true));
         }
         assert!(rig.drain().await.is_empty());
+        sqlx::query("UPDATE decision_input_events SET created_at=NOW()-INTERVAL '25 hours' WHERE request_id=$1")
+            .bind(id).execute(&rig.pool).await.unwrap();
+        assert!(!followup::remind_result(&rig.pool, id).await.unwrap());
+        assert!(
+            followup::result(&rig.pool, (id, CAPABILITY), "기록을 마쳤어요.")
+                .await
+                .unwrap()
+        );
+        assert_eq!(rig.drain().await[0].0, "200 OK");
+        let finished = rig.read(id).await;
+        assert_eq!(finished.selected_option, Some(2));
+        assert_eq!(finished.opinions[0]["text"], "의견 하나");
+        assert_eq!(finished.conclusion.as_deref(), Some("기록을 마쳤어요."));
+        assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
         rig.close().await;
     }
 

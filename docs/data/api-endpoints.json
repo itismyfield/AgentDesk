@@ -7215,6 +7215,70 @@
     "path": "/api/decisions/{id}/close"
   },
   {
+    "category": "agents",
+    "description": "Record a single-line result on a published, selected Decision and close it without mentioning the recipient. The existing selection remains; a non-record-only selection must have reached its session, and no admitted input may still be unsettled. 202 created true queues one fenced result; 200 created false for the same recorded result; 409 decision_selection_unsettled, decision_already_closed or decision_not_published; 422 empty, too long or multiline result. Only the original request capability and the existing authenticated caller may write it. Missing or wrong capability is 403 not_request_owner. Requests with uncertain delivery are not replayed.",
+    "error_example": {
+      "request": {
+        "header": {
+          "X-AgentDesk-Decision-Owner": "<64 hex>"
+        },
+        "path": {
+          "id": "00000000-0000-4000-8000-000000000002"
+        },
+        "body": {
+          "body": "처리가 달라졌어요."
+        }
+      },
+      "response": {
+        "error": "decision_already_closed",
+        "ok": false
+      },
+      "scenario": "error",
+      "status": 409
+    },
+    "example": {
+      "request": {
+        "header": {
+          "X-AgentDesk-Decision-Owner": "<64 hex>"
+        },
+        "path": {
+          "id": "00000000-0000-4000-8000-000000000002"
+        },
+        "body": {
+          "body": "처리를 완료했어요."
+        }
+      },
+      "response": {
+        "created": true,
+        "ok": true
+      },
+      "scenario": "happy",
+      "status": 202
+    },
+    "method": "POST",
+    "params": {
+      "X-AgentDesk-Decision-Owner": {
+        "description": "The capability this request was asked under",
+        "location": "header",
+        "required": true,
+        "type": "string"
+      },
+      "body": {
+        "description": "One-line result of processing the selected decision",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "id": {
+        "description": "Request id (UUID) the ask answered",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/decisions/{id}/result"
+  },
+  {
     "category": "ops",
     "description": "Whether this browser is a connected device of the owner or a registered member: {authenticated, user: {id, name, role, color} | null, expires_at | null}. An expired, revoked or former owner's session reads as not authenticated. A session last renewed 24 hours ago or more is extended to 90 days and the same cookie is set again. All /api/user-session responses are Cache-Control: no-store without an ETag.",
     "method": "GET",

@@ -4,8 +4,38 @@ use uuid::Uuid;
 
 use super::requests::RequestRow;
 
+macro_rules! result_due {
+    () => {
+        "r.closed_at IS NULL AND r.forum_deleted_at IS NULL AND NOT r.record_only
+         AND p.state = 'disabled'
+         AND EXISTS (
+             SELECT 1 FROM decision_input_events e JOIN decision_delivery_attempts a USING (event_id)
+             WHERE e.request_id = r.request_id AND e.kind = 'selection'
+               AND e.requester_agent_id=r.requester_agent_id AND e.logical_channel_id=r.target_channel_id
+               AND cardinality(e.option_ordinals)>0
+               AND a.state = 'delivered' AND e.created_at <= NOW() - INTERVAL '1 day'
+         )"
+    };
+}
+
+pub async fn lock_result_due(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    lock_request(tx, id).await?;
+    sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 FROM decision_requests r
+         JOIN decision_publications p USING (request_id) WHERE r.request_id = $1 AND ",
+        result_due!(),
+        ")"
+    ))
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await
+}
+
 pub async fn live_requests(pool: &PgPool, bot: u64, app: u64) -> Result<Vec<Uuid>, sqlx::Error> {
-    sqlx::query_scalar(
+    sqlx::query_scalar(concat!(
         "SELECT r.request_id FROM decision_requests r
          LEFT JOIN decision_publications p USING (request_id)
          WHERE (p.request_id IS NULL AND r.closed_at IS NULL)
@@ -27,9 +57,14 @@ pub async fn live_requests(pool: &PgPool, bot: u64, app: u64) -> Result<Vec<Uuid
                            JOIN message_outbox o ON o.id = f.outbox_id
                            WHERE f.request_id = r.request_id
                              AND r.forum_deleted_at IS NULL AND o.transport_state IN ('posting', 'unknown')
-                             AND f.created_at > NOW() - INTERVAL '1 day')))
+                             AND NOT (f.kind = 'notice' AND f.idempotency_key = 'result-overdue-1')
+                             AND f.created_at > NOW() - INTERVAL '1 day')
+                OR (", result_due!(), "
+                    AND NOT EXISTS (SELECT 1 FROM decision_followups f
+                                    WHERE f.request_id = r.request_id AND f.kind = 'notice'
+                                      AND f.idempotency_key = 'result-overdue-1'))))
          ORDER BY r.created_at",
-    )
+    ))
     .bind(bot.to_string())
     .bind(app.to_string())
     .fetch_all(pool)
