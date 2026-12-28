@@ -20,7 +20,7 @@ type Attempts = Arc<Mutex<Vec<(String, String, String, String, String, Fate)>>>;
 struct Retry {
     _log_root: tempfile::TempDir,
     dir: tempfile::TempDir,
-    _state: HookServerState,
+    state: HookServerState,
     receiver: ReceiverThread,
     endpoint: String,
     attempts: Attempts,
@@ -51,7 +51,7 @@ impl Retry {
         let mut retry = Self {
             _log_root: log_root,
             dir,
-            _state: state,
+            state,
             receiver,
             endpoint,
             attempts,
@@ -224,6 +224,47 @@ fn current_thread() -> tokio::runtime::Runtime {
         .enable_all()
         .build()
         .unwrap()
+}
+
+#[test]
+fn compact_retry_and_late_user_input_reach_observers_in_order() {
+    let _locks = TqLocks::take();
+    current_thread().block_on(async {
+        let rule: Rule = Arc::new(|_, event, attempt| match (event, attempt) {
+            ("SessionStart", 1) => Fate::Drop,
+            _ => Fate::Forward,
+        });
+        let tq = Retry::new(7_546, "compact-retry", rule);
+        let mut observed = tq.state.subscribe();
+        for (event, mut body, window) in [
+            ("SessionStart", json!({"source":"compact"}), LIVENESS),
+            (
+                "UserPromptSubmit",
+                json!({"prompt":"terminal"}),
+                Duration::ZERO,
+            ),
+        ] {
+            body["session_id"] = json!(tq.a);
+            body["transcript_path"] = json!(tq.path(&tq.a));
+            enqueue_ordered_hook_relay_request(
+                &tq.endpoint,
+                "claude",
+                event,
+                &tq.a,
+                body,
+                Some(window),
+            )
+            .unwrap();
+        }
+        for expected in [HookEventKind::SessionStart, HookEventKind::UserPromptSubmit] {
+            let event = tokio::time::timeout(LIVENESS, observed.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(event.kind, expected);
+            assert_eq!(event.session_id, tq.a);
+        }
+    });
 }
 
 #[test]

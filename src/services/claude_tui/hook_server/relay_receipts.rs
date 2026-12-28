@@ -241,10 +241,10 @@ fn validate_freshness(headers: &HeaderMap, now: DateTime<Utc>) -> Result<(), Rel
     Ok(())
 }
 
-pub(crate) fn reply_window_closed(headers: &HeaderMap, now: DateTime<Utc>) -> bool {
-    header_string(headers, RELAY_RESPOND_BY_HEADER)
-        .and_then(|value| DateTime::parse_from_rfc3339(&value).ok())
-        .is_some_and(|respond_by| respond_by <= now)
+pub(crate) fn reply_deadline(headers: &HeaderMap) -> Option<DateTime<Utc>> {
+    header_string(headers, RELAY_RESPOND_BY_HEADER)?
+        .parse()
+        .ok()
 }
 
 fn prune_entries(entries: &mut BTreeMap<String, RelayReceiptEntry>, now: DateTime<Utc>) {
