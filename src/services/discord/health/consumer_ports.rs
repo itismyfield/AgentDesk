@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
+use crate::domain::ids::ChannelId;
+use crate::services::discord::outbound::bot_http::BotHandles;
 use futures::future::BoxFuture;
-use poise::serenity_prelude::{ChannelId, Http};
 use sqlx::PgPool;
 
 use super::{HealthRegistry, ProviderEntry};
@@ -326,20 +327,12 @@ impl RuntimeHealth for HealthRegistry {
         Box::pin(HealthRegistry::all_shared_for_provider(self, provider))
     }
 
-    fn provider_bot_http<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, Option<Arc<Http>>> {
-        Box::pin(HealthRegistry::provider_bot_http(self, bot))
-    }
-
-    fn utility_bot_http_clone(&self, role: UtilityBotRole) -> BoxFuture<'_, Option<Arc<Http>>> {
-        Box::pin(HealthRegistry::utility_bot_http_clone(self, role))
+    fn bots(&self) -> &BotHandles {
+        &self.bots
     }
 
     fn utility_bot_user_id(&self, role: UtilityBotRole) -> BoxFuture<'_, Option<u64>> {
         Box::pin(HealthRegistry::utility_bot_user_id(self, role))
-    }
-
-    fn original_reply_http(&self, user: u64) -> BoxFuture<'_, Option<Arc<Http>>> {
-        Box::pin(HealthRegistry::original_reply_http(self, user))
     }
 
     fn unbound_runtime_snapshot(&self) -> BoxFuture<'_, UnboundRuntimeSnapshot> {

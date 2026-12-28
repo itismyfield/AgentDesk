@@ -1,7 +1,3 @@
-use std::sync::Arc;
-
-use poise::serenity_prelude as serenity;
-
 use crate::services::discord::{MailboxEnqueueOutcome, SharedData};
 use crate::services::turn_orchestrator::EnqueueRefusalReason;
 
@@ -34,9 +30,8 @@ fn verdict(outcome: &MailboxEnqueueOutcome) -> EnqueueVerdict {
 }
 
 pub(in crate::services::discord::router) async fn notify_if_lost(
-    http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
-    (channel_id, message_id): (serenity::ChannelId, serenity::MessageId),
+    shared: &SharedData,
+    (channel_id, message_id): (crate::domain::ids::ChannelId, crate::domain::ids::MessageId),
     outcome: &MailboxEnqueueOutcome,
     site: &'static str,
 ) -> EnqueueVerdict {
@@ -62,14 +57,13 @@ pub(in crate::services::discord::router) async fn notify_if_lost(
         persistence_error = outcome.persistence_error.as_deref(),
         "intake enqueue refused; input lost, asking for a resend"
     );
-    let sent =
-        crate::services::discord::outbound::serenity_reference::send_referenced_lifecycle_notice(
-            http.clone(),
-            shared.clone(),
+    let correlation = format!("enqueue-lost:{}", message_id.get());
+    let sent = shared
+        .lifecycle_notice(
             channel_id,
-            message_id,
+            Some(message_id),
             LOST_NOTICE,
-            format!("enqueue-lost:{}", message_id.get()),
+            correlation,
             "enqueue_lost".into(),
         )
         .await;

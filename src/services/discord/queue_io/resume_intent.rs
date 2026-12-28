@@ -1,4 +1,4 @@
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::domain::host_observation::EffortResume;

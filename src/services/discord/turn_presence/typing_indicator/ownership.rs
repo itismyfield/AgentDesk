@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use poise::serenity_prelude::{ChannelId, Http};
+use poise::serenity_prelude::ChannelId;
 
 use super::spawn_native_typing_indicator;
 use crate::domain::provider::ProviderKind;
@@ -11,7 +11,6 @@ use crate::services::turn_host::TurnHost;
 
 pub fn start_launched_turn(
     shared: &Arc<SharedData>,
-    http: Arc<Http>,
     provider: &ProviderKind,
     turn: &ExecutionContext,
     host: &TurnHost,
@@ -22,16 +21,18 @@ pub fn start_launched_turn(
     let tui = matches!(host, TurnHost::Hosted(_))
         && matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
         && !uses_relay(provider, turn.channel_id);
-    start(shared, http, provider, turn, tui);
+    start(shared, provider, turn, tui);
 }
 
 fn start(
     shared: &Arc<SharedData>,
-    http: Arc<Http>,
     provider: &ProviderKind,
     turn: &ExecutionContext,
     channel_tui: bool,
 ) {
+    let Some(http) = shared.http.bot() else {
+        return;
+    };
     let episode = turn
         .turn_nonce
         .as_deref()

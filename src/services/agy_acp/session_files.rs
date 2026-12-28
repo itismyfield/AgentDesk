@@ -48,17 +48,57 @@ pub fn profile_dir(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     home.is_absolute().then(|| home.join(".gemini"))
 }
 
-pub fn conversations_root(profile: &Path) -> PathBuf {
-    profile.join("antigravity-acp").join("brain")
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Folder {
+    Own,
+    Shared,
+}
+
+impl Folder {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Own => "antigravity-acp",
+            Self::Shared => "antigravity-cli",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        FOLDERS.into_iter().find(|folder| folder.name() == name)
+    }
+}
+
+pub(super) fn log_path(folder: &Path, session: &str, log: &str) -> Option<PathBuf> {
+    let logs = Path::new("brain")
+        .join(session)
+        .join(".system_generated/logs");
+    is_native_session_id(session).then(|| folder.join(logs).join(log))
+}
+
+const FOLDERS: [Folder; 2] = [Folder::Shared, Folder::Own];
+
+fn transcripts(profile: &Path, session: &str) -> impl Iterator<Item = PathBuf> {
+    FOLDERS.into_iter().filter_map(move |folder| {
+        log_path(&profile.join(folder.name()), session, "transcript.jsonl")
+    })
 }
 
 pub fn transcript_path(profile: &Path, session: &str) -> Option<PathBuf> {
-    is_native_session_id(session).then(|| {
-        let logs = Path::new(session).join(".system_generated").join("logs");
-        conversations_root(profile)
-            .join(logs)
-            .join("transcript.jsonl")
-    })
+    let known = transcripts(profile, session).find(|path| path.is_file());
+    known.or_else(|| transcripts(profile, session).last())
+}
+
+pub fn is_transcript(path: &Path, session: &str) -> bool {
+    transcripts(Path::new(""), session).any(|expected| path.ends_with(expected))
+}
+
+pub fn homes(profile: &Path, session: &str) -> Vec<Folder> {
+    let kept = |folder: &Folder| {
+        let folder = profile.join(folder.name());
+        let database = folder.join("conversations").join(format!("{session}.db"));
+        let log = log_path(&folder, session, "transcript.jsonl");
+        log.is_some_and(|log| log.is_file() || database.is_file())
+    };
+    FOLDERS.into_iter().filter(kept).collect()
 }
 
 pub struct Conversation {
@@ -67,8 +107,8 @@ pub struct Conversation {
     pub title: String,
 }
 
-pub fn conversations(profile: &Path) -> rusqlite::Result<Vec<Conversation>> {
-    let summaries = ["antigravity-acp", "conversation_summaries.db"];
+pub fn conversations(profile: &Path, folder: Folder) -> rusqlite::Result<Vec<Conversation>> {
+    let summaries = [folder.name(), "conversation_summaries.db"];
     let Some((path, _)) = managed_path(profile, &summaries, true) else {
         return Ok(Vec::new());
     };

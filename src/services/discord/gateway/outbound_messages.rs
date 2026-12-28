@@ -124,7 +124,7 @@ pub async fn send_outbound_message_with_nonce_classified(
     content: &str,
     nonce: &str,
 ) -> Result<MessageId, ClassifiedOutboundPostError> {
-    let client = SerenityOutboundClient::new(http, shared);
+    let client = SerenityOutboundClient::new(http, shared.api_timestamps.clone());
     let msg = task_card_outbound_message(channel_id, content, nonce);
     let result = deliver_outbound(&client, shared_outbound_deduper(), msg).await;
     if let Some(error) = classify_terminal_post_result(&result) {
@@ -151,10 +151,7 @@ mod classified_post_tests {
         use crate::test_support::wait::{WAIT_CAP, await_within};
 
         let mock = fixture::Mock::start(vec![fixture::message(9001)]).await;
-        let client = SerenityOutboundClient::new(
-            Arc::new(fixture::client(&mock)),
-            crate::services::discord::make_shared_data_for_tests_with_storage(None),
-        );
+        let client = SerenityOutboundClient::new(Arc::new(fixture::client(&mock)), Arc::default());
         let error = await_within(
             client.post_message_with_nonce("0", "body", "nonce"),
             WAIT_CAP,
@@ -284,7 +281,7 @@ pub async fn edit_outbound_message_classified(
     message_id: MessageId,
     content: &str,
 ) -> Result<(), ClassifiedOutboundEditError> {
-    let client = SerenityOutboundClient::new(http, shared);
+    let client = SerenityOutboundClient::new(http, shared.api_timestamps.clone());
     let msg =
         gateway_outbound_message(channel_id, content).with_operation(OutboundOperationKey::Edit {
             message_id: outbound_message_id(message_id),

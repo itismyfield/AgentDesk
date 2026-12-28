@@ -6,17 +6,35 @@ use serenity::http::{LightMethod, Request, Route};
 use crate::logging::intake_stage::{Reaction, defer_reaction};
 use std::time::Instant;
 
-pub use crate::services::tui_input::input_key::is_real_discord_message_id_value;
+use crate::domain::human_input::is_real_discord_message_id_value;
+use crate::domain::outbound::result::DeliveryResult;
 
-pub fn is_real_discord_message_id(message_id: serenity::MessageId) -> bool {
-    is_real_discord_message_id_value(message_id.get())
+pub fn own_reactions(message: &serenity::Message) -> Vec<String> {
+    let own = message.reactions.iter().filter(|reaction| reaction.me);
+    own.filter_map(|reaction| match &reaction.reaction_type {
+        serenity::ReactionType::Unicode(name) => Some(name.clone()),
+        _ => None,
+    })
+    .collect()
+}
+
+pub(in crate::services::discord) fn reaction_failure(
+    status: Option<u16>,
+    reason: String,
+) -> DeliveryResult {
+    let unsent = false;
+    if status.is_some_and(super::placeholder_sweeper::is_permanent_message_gone_status) {
+        DeliveryResult::PermanentFailure { reason, unsent }
+    } else {
+        DeliveryResult::TransientFailure { reason, unsent }
+    }
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::services::discord) struct ReactionRequest {
+pub(in crate::services::discord) struct ReactionRequest<'a> {
     pub emoji: char,
     pub add: bool,
-    pub source: &'static str,
+    pub source: &'a str,
     pub observe: bool,
 }
 
@@ -77,7 +95,7 @@ impl std::fmt::Display for ReactionLifecycleError {
     }
 }
 
-impl ReactionRequest {
+impl ReactionRequest<'_> {
     fn label(self) -> &'static str {
         if self.add { "add" } else { "remove" }
     }
@@ -119,10 +137,10 @@ fn failure_class(error: &ReactionLifecycleError) -> &'static str {
 pub(in crate::services::discord) async fn try_reaction_raw_once_on_channel_detailed(
     http: &serenity::Http,
     at: (ChannelId, ChannelId, serenity::MessageId),
-    request: ReactionRequest,
+    request: ReactionRequest<'_>,
 ) -> Result<(), ReactionLifecycleError> {
     let (_, channel_id, message_id) = at;
-    if !is_real_discord_message_id(message_id) {
+    if !is_real_discord_message_id_value(message_id.get()) {
         tracing::debug!(
             channel_id = channel_id.get(),
             message = message_id.get(),
@@ -187,7 +205,7 @@ pub(in crate::services::discord) async fn try_reaction_raw_on_channel_detailed(
     http: &serenity::Http,
     channel_id: ChannelId,
     message_id: serenity::MessageId,
-    request: ReactionRequest,
+    request: ReactionRequest<'_>,
 ) -> Result<(), ReactionLifecycleError> {
     match try_reaction_raw_once_on_channel_detailed(
         http,
@@ -327,18 +345,12 @@ mod tests {
     #[test]
     fn real_discord_message_id_guard_rejects_synthetic_ranges() {
         assert!(!super::is_real_discord_message_id_value(0));
-        assert!(!super::is_real_discord_message_id(MessageId::new(99)));
-        assert!(!super::is_real_discord_message_id(MessageId::new(
-            99_999_999_999_999
-        )));
-        assert!(!super::is_real_discord_message_id(MessageId::new(
+        assert!(!super::is_real_discord_message_id_value(99));
+        assert!(!super::is_real_discord_message_id_value(99_999_999_999_999));
+        assert!(!super::is_real_discord_message_id_value(
             super::super::INTERNAL_MESSAGE_ID_START
-        )));
-        assert!(super::is_real_discord_message_id(MessageId::new(
-            100_000_000_000_000
-        )));
-        assert!(super::is_real_discord_message_id(MessageId::new(
-            940_000_000_000_108
-        )));
+        ));
+        assert!(super::is_real_discord_message_id_value(100_000_000_000_000));
+        assert!(super::is_real_discord_message_id_value(940_000_000_000_108));
     }
 }

@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::claude::host_poll_probe;
 use crate::services::claude_tui::guarded_outcome::{self, SubmissionError};
 use crate::services::{session_host, tui_o::shadow::capture::file_identity};
 
@@ -301,7 +300,16 @@ pub(super) fn observe<T: Seat>(
     } = submitted;
     let path = attached.transcript.as_path();
     let length = || std::fs::metadata(path).map_or(0, |meta| meta.len());
-    let cancel = turn.cancel.as_deref();
+    let token = turn.cancel.as_ref().ok_or(NO_SETTLEMENT_STATE)?;
+    let Some(state) = token.hosted_interrupt_state() else {
+        if cancel_requested(Some(token)) {
+            return Ok(());
+        }
+        return Err(NO_SETTLEMENT_STATE.into());
+    };
+    if state.owner != turn.owner || hosted_provider_terminal_only(Some(token)).is_none() {
+        return Err(NO_SETTLEMENT_STATE.into());
+    }
     let start = before;
     let logical = turn.owner.logical_key.as_str();
     let launch_start = if attached.bound {
@@ -328,7 +336,7 @@ pub(super) fn observe<T: Seat>(
         let timeout = Duration::from_secs(120);
         let mut interval = Duration::from_millis(10);
         loop {
-            if cancel_requested(cancel) {
+            if cancel_requested(Some(token)) {
                 return Ok(());
             }
             if transcript_ready() {
@@ -380,42 +388,18 @@ pub(super) fn observe<T: Seat>(
                 attached.child.as_deref(),
             ));
     }
-    let (mut terminal, mut unconfirmed) = (None, false);
-    let kind = Some(RuntimeHandoffKind::ClaudeTui);
-    let probe = host_poll_probe(kind, &transcript);
-    let cancel = turn.cancel.clone();
-    if let Some(token) = cancel.as_ref()
-        && hosted_provider_terminal_only(Some(token)).is_some()
-    {
-        let gone = || attached.target.gone();
-        let ended = |at: (u64, SourceFileIdentity)| {
-            terminal_replay::ended_tail(&transcript, at, started_at, gone)
-                .or_else(|| (token.is_completion_cleanup() && length() == at.0).then(String::new))
-        };
-        let read = read_to_provider_terminal(&transcript, start, &sender, token, ended);
-        terminal = read?.map(|terminal| (terminal, token.clone()));
-        unconfirmed = terminal.is_none();
-    } else {
-        read_output_file_until_result_with_harvest(
-            &transcript,
-            start,
-            sender.clone(),
-            cancel,
-            probe,
-        )
-        .map_err(|failure| failure.error)?;
-    }
-    let woken = turn
-        .cancel
-        .as_deref()
-        .is_some_and(CancelToken::is_completion_cleanup);
-    if unconfirmed && woken {
+    let gone = || attached.target.gone();
+    let ended = |at: (u64, SourceFileIdentity)| {
+        terminal_replay::ended_tail(&transcript, at, started_at, gone)
+            .or_else(|| (token.is_completion_cleanup() && length() == at.0).then(String::new))
+    };
+    let terminal = read_to_provider_terminal(&transcript, start, &sender, token, ended)?;
+    if terminal.is_none() && token.is_completion_cleanup() {
         return Ok(());
     }
-    let terminal_end = terminal.as_ref().map(|(read, ..)| read.end);
-    let handoff_end = || terminal_end.unwrap_or_else(length);
+    let handoff_end = terminal.as_ref().map_or_else(length, |read| read.end);
     let live = publishes(logical, &attached.nonce, |authority| {
-        let handoff = binding(handoff_end());
+        let handoff = binding(handoff_end);
         dedupe::register_launched_tmux_runtime_binding_under_source_authority(authority, handoff);
     });
     if live && !bound {
@@ -425,42 +409,40 @@ pub(super) fn observe<T: Seat>(
             attached.child.as_deref(),
         ));
     }
-    if let Some((read, token)) = terminal.take() {
-        if live
-            && read.kind.is_completed()
-            && read.session_id.as_deref() == Some(attached.session_id.as_str())
-            && let Some(model_seen) = model_seen
-            && let Some(selector) = turn.model
-            && let Some(answer) = first_model_answer(
-                path,
-                &attached.session_id,
-                (
-                    read.start,
-                    read.end,
-                    SourceFileIdentity::Unix {
-                        dev: read.file.0,
-                        ino: read.file.1,
-                    },
-                ),
-            )
-        {
-            publishes(logical, &attached.nonce, |_| {
-                if dedupe::hosted_execution_is(logical, &attached.nonce) {
-                    model_seen(selector, &answer);
-                }
-            });
-        }
-
-        let _ = sender.send(read.frame(&transcript, logical, &token));
-    }
-    if unconfirmed {
+    let Some(read) = terminal else {
         return Ok(());
+    };
+    if live
+        && read.kind.is_completed()
+        && read.session_id.as_deref() == Some(attached.session_id.as_str())
+        && let Some(model_seen) = model_seen
+        && let Some(selector) = turn.model
+        && let Some(answer) = first_model_answer(
+            path,
+            &attached.session_id,
+            (
+                read.start,
+                read.end,
+                SourceFileIdentity::Unix {
+                    dev: read.file.0,
+                    ino: read.file.1,
+                },
+            ),
+        )
+    {
+        publishes(logical, &attached.nonce, |_| {
+            if dedupe::hosted_execution_is(logical, &attached.nonce) {
+                model_seen(selector, &answer);
+            }
+        });
     }
+
+    let _ = sender.send(read.frame(&transcript, logical, token));
     let _ = sender.send(StreamMessage::RuntimeReady {
         handoff: RuntimeHandoff::ClaudeTui {
             transcript_path: transcript,
             tmux_session_name: logical.to_owned(),
-            last_offset: handoff_end(),
+            last_offset: handoff_end,
             turn_read: None,
         },
     });
@@ -497,14 +479,29 @@ pub mod regression_tests {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://localhost/unused_c132")
             .unwrap();
-        for cleanup in [false, true] {
+        for (prepared, cancelled, cleanup, missing, wrong_owner) in [
+            (false, true, false, false, false),
+            (false, true, true, false, false),
+            (true, true, false, false, false),
+            (true, true, true, false, false),
+            (false, false, false, true, false),
+            (false, false, false, false, false),
+            (true, false, false, false, true),
+        ] {
             let logical = format!("c132-{}", uuid::Uuid::new_v4());
             let transcript = root.path().join(format!("{logical}.jsonl"));
             let (owner, attached) = regression_attached(&rig, &logical, &transcript);
             let token = Arc::new(CancelToken::new());
+            if prepared {
+                let mut other = owner.clone();
+                if wrong_owner {
+                    other.logical_key.push_str("-other");
+                }
+                token.prepare_hosted_interrupt(ProviderKind::Claude, &other);
+            }
             token
                 .cancelled
-                .store(true, std::sync::atomic::Ordering::Release);
+                .store(cancelled, std::sync::atomic::Ordering::Release);
             if cleanup {
                 token.mark_completion_cleanup();
             }
@@ -528,7 +525,7 @@ pub mod regression_tests {
                 effort: None,
                 fast_mode: None,
                 hook_endpoint: None,
-                cancel: Some(token),
+                cancel: (!missing).then_some(token),
             };
             let submitted = Submitted {
                 attached,
@@ -537,14 +534,21 @@ pub mod regression_tests {
                 started_at: chrono::Utc::now(),
             };
             let (sender, receiver) = std::sync::mpsc::channel();
-            observe(
+            let result = observe(
                 &turn,
                 &runtime.handle(),
                 submitted,
                 sender,
                 None::<fn(&str, &serde_json::Value)>,
-            )
-            .unwrap();
+            );
+            assert_eq!(
+                result,
+                if cancelled {
+                    Ok(())
+                } else {
+                    Err(NO_SETTLEMENT_STATE.into())
+                }
+            );
             let frames: Vec<_> = receiver.try_iter().collect();
             assert!(
                 !frames

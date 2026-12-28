@@ -1294,6 +1294,65 @@ impl Desk<'_> {
 
 #[cfg(unix)]
 #[test]
+fn a_pending_folder_trust_window_notifies_the_channel_without_buttons_pg() {
+    use super::super::turn_presence::activity::choice_window::CHOICE_WINDOWS;
+    use crate::services::session_host::{HostKind, registry::attach_command};
+    for (kind, id) in [
+        (HostKind::HerdrCore, 86_030_048),
+        (HostKind::Rex, 86_030_049),
+    ] {
+        with_desk(kind, (id, None), true, async |desk| {
+            let _socket = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "HC_SOCKET",
+                &desk.core.socket(),
+            );
+            desk.ask("permission", "trust this folder").await;
+            let card = desk.card(Method::POST, 1, "Claude 권한 요청").await;
+            let body = card.to_string();
+            assert!(body.contains("폴더 신뢰 확인에서 멈췄어요."), "{card}");
+            assert!(body.contains("이 폴더를 신뢰할지 확인해 주세요."), "{card}");
+            assert!(
+                body.contains(&desk.rig.name()) && body.contains("test-node"),
+                "{card}"
+            );
+            assert!(!body.contains("버튼이 생겨요"), "{card}");
+            let at = CHOICE_WINDOWS.borrow()[&id]
+                .as_ref()
+                .unwrap()
+                .location
+                .clone()
+                .unwrap();
+            assert!(!body.contains(&at.socket_addr), "{card}");
+            if kind == HostKind::HerdrCore {
+                assert!(
+                    body.contains(&format!("hc attach {}", at.pane_id)),
+                    "{card}"
+                );
+                let mut wrong = at.clone();
+                wrong.pane_id = "t1;echo".into();
+                assert!(attach_command(&wrong).is_none());
+                wrong = at;
+                wrong.socket_addr.push_str(".other");
+                assert!(attach_command(&wrong).is_none());
+            } else {
+                assert!(
+                    body.contains("같은 rex 서버의 터미널 목록")
+                        && !body.contains("hc attach")
+                        && !body.contains("rex focus"),
+                    "{card}"
+                );
+            }
+            assert!(buttons(&card).is_empty());
+            desk.answerable(1).await;
+            desk.tick().await;
+            assert_eq!(desk.posts(), 1);
+            assert!(desk.keys().is_empty());
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_permission_window_is_one_card_that_allows_once_or_refuses_pg() {
     use crate::services::session_host::HostKind;
     for (kind, id, escape) in [

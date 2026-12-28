@@ -2,7 +2,7 @@ use super::*;
 use crate::services::cluster::attachment_transfer::materialize;
 
 pub(in crate::services::discord) async fn prepare_busy_uploads(
-    channel_id: serenity::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
     uploads: &[Upload],
     pool: Option<&sqlx::PgPool>,
 ) -> Result<Vec<String>, String> {

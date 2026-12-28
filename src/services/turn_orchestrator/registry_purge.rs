@@ -212,18 +212,9 @@ mod tests {
 
     use crate::domain::ids::{ChannelId, MessageId, UserId};
 
-    use super::super::test_support::{AGENTDESK_ROOT_DIR_ENV, lock_test_env};
     use super::super::{ChannelMailboxRegistry, Intervention, QueuePersistenceContext};
     use super::MailboxPurgeOutcome;
     use crate::services::provider::{CancelToken, ProviderKind};
-
-    struct EnvGuard;
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            unsafe { std::env::remove_var(AGENTDESK_ROOT_DIR_ENV) };
-        }
-    }
 
     pub(super) fn make_intervention(message_id: u64, text: &str) -> Intervention {
         use crate::services::turn_orchestrator::test_support::queue_input;
@@ -278,10 +269,8 @@ mod tests {
 
     #[test]
     fn enqueue_during_purge_lands_on_the_successor() {
-        let _lock = lock_test_env();
         let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
+        let _root = crate::config::set_agentdesk_root_for_test(tmp.path());
 
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()

@@ -26,7 +26,6 @@ impl ReactionControlReplyReason {
 }
 
 pub async fn ensure_queue_reaction_or_fallback_http(
-    http: &Arc<serenity::http::Http>,
     channel_id: serenity::ChannelId,
     shared: &Arc<SharedData>,
     message_id: serenity::MessageId,
@@ -47,16 +46,15 @@ pub async fn ensure_queue_reaction_or_fallback_http(
     }) {
         return false;
     }
-    if let Err(error) = super::serenity_reference::send_referenced_lifecycle_notice(
-        http.clone(),
-        shared.clone(),
-        channel_id,
-        message_id,
-        "📬 큐에 추가됨 — 리액션 표시는 실패했지만 메시지는 큐잉되었습니다.",
-        correlation_id,
-        semantic_event_id,
-    )
-    .await
+    if let Err(error) = shared
+        .lifecycle_notice(
+            channel_id,
+            Some(message_id),
+            "📬 큐에 추가됨 — 리액션 표시는 실패했지만 메시지는 큐잉되었습니다.",
+            correlation_id,
+            semantic_event_id,
+        )
+        .await
     {
         tracing::warn!(
             channel_id = channel_id.get(),
@@ -96,7 +94,6 @@ pub fn reaction_control_reply_delivery_ids(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
 
     use super::{
         ReactionControlReplyReason, ensure_queue_reaction_or_fallback_http,
@@ -108,13 +105,11 @@ mod tests {
     async fn queue_reaction_delivery_uses_fallback_only_on_failure() {
         assert!(take_test_reply_deliveries().is_empty());
         let shared = crate::services::discord::make_shared_data_for_tests();
-        let http = Arc::new(poise::serenity_prelude::Http::new("Bot test-token"));
         let channel_id = ChannelId::new(455_400_000_000_301);
         let message_id = MessageId::new(455_400_000_000_302);
 
         assert!(
-            ensure_queue_reaction_or_fallback_http(&http, channel_id, &shared, message_id, true,)
-                .await
+            ensure_queue_reaction_or_fallback_http(channel_id, &shared, message_id, true,).await
         );
         assert!(
             take_test_reply_deliveries().is_empty(),
@@ -122,8 +117,7 @@ mod tests {
         );
 
         assert!(
-            !ensure_queue_reaction_or_fallback_http(&http, channel_id, &shared, message_id, false,)
-                .await
+            !ensure_queue_reaction_or_fallback_http(channel_id, &shared, message_id, false,).await
         );
         let replies = super::TEST_REPLY_DELIVERIES.with(std::cell::RefCell::take);
         let [(reason, correlation, event)] = replies.as_slice() else {
@@ -136,8 +130,7 @@ mod tests {
         );
         assert_eq!(event, &format!("{correlation}:queue_reaction_failed"));
         assert!(
-            !ensure_queue_reaction_or_fallback_http(&http, channel_id, &shared, message_id, false)
-                .await
+            !ensure_queue_reaction_or_fallback_http(channel_id, &shared, message_id, false).await
         );
         assert_eq!(
             super::TEST_REPLY_DELIVERIES.with(std::cell::RefCell::take),

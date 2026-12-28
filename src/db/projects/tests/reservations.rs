@@ -299,6 +299,119 @@ async fn a_batch_holds_one_seat_until_its_last_run_ends_pg() {
     lab.close().await;
 }
 
+async fn retake(lab: &Lab, id: Uuid) -> Run {
+    sqlx::query("UPDATE stage_runs SET check_after = clock_timestamp() WHERE id = $1")
+        .bind(id)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    lab.take(id).await.unwrap().remove(0)
+}
+
+#[tokio::test]
+async fn an_agent_that_puts_its_work_off_is_not_overdue_while_it_waits_pg() {
+    let mut lab = Lab::new().await;
+    lab.pipelines["reviewed"]["stages"][1]["timeout_min"] = json!(1);
+    lab.project("code", "reviewed").await;
+    let uid = lab.add("code", "deferred", &[]).await.unwrap().uid;
+    lab.finish(uid, "make", "", made(json!({"doc":1}))).await;
+    let review = lab.start(uid, "review", "").await;
+    let wait = json!({"status":"pending","check_after_s":120});
+    assert!(lab.report(&review, wait.clone()).await.0);
+    let first = get(&lab.pool, review.id).await.unwrap();
+    assert_eq!(first.state, State::Started);
+    assert!(first.deadline_at > first.check_after);
+    assert_eq!(
+        first.deadline_at.unwrap() - review.deadline_at.unwrap(),
+        chrono::Duration::seconds(120)
+    );
+
+    assert!(lab.report(&review, wait.clone()).await.0);
+    let second = get(&lab.pool, review.id).await.unwrap();
+    assert_eq!(
+        second.deadline_at.unwrap() - first.deadline_at.unwrap(),
+        second.check_after.unwrap() - first.check_after.unwrap()
+    );
+
+    let again = retake(&lab, review.id).await;
+    assert_eq!(again.deadline_at, second.deadline_at);
+    sqlx::query("UPDATE stage_runs SET evidence = evidence || '{\"cancel\":true}' WHERE id = $1")
+        .bind(review.id)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    assert!(lab.report(&again, wait).await.0);
+    let stopping = get(&lab.pool, review.id).await.unwrap();
+    assert!(stopping.check_after.is_some());
+    assert_eq!(stopping.deadline_at, second.deadline_at);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn an_unstarted_tool_wait_moves_its_deadline_but_a_begun_tool_keeps_it_pg() {
+    let mut lab = Lab::new().await;
+    lab.pipelines["video"]["stages"][0]["timeout_min"] = json!(1);
+    lab.project("film", "video").await;
+    let uid = lab.add("film", "deferred", &[]).await.unwrap().uid;
+    let first = lab.start(uid, "story", "").await;
+    let deadline = first.deadline_at.unwrap();
+    let moved = Some(deadline + chrono::Duration::seconds(120));
+    let wait = json!({"status":"pending","started":false,"check_after_s":120});
+    let refused = submit(
+        &lab.pool,
+        &lab.workspaces,
+        first.id,
+        None,
+        &wait,
+        ME,
+        clean_review,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reason(&refused), "token_mismatch");
+    assert_eq!(
+        get(&lab.pool, first.id).await.unwrap().deadline_at,
+        Some(deadline)
+    );
+
+    assert!(lab.report(&first, wait.clone()).await.0);
+    let deferred = get(&lab.pool, first.id).await.unwrap();
+    assert_eq!(deferred.state, State::Consumed);
+    assert!(deferred.started_at.is_none());
+    assert!(deferred.check_after.unwrap() > deadline);
+    assert_eq!(deferred.deadline_at, moved);
+    assert!(!deferred.flagged());
+
+    let again = retake(&lab, first.id).await;
+    assert!(again.evidence["token"] == first.evidence["token"]);
+    assert!(again.started_at.is_none() && again.check_after.is_none());
+    assert_eq!(again.deadline_at, moved);
+
+    let pending = json!({"status":"pending","check_after_s":120});
+    assert!(lab.report(&again, pending).await.0);
+    let begun = retake(&lab, first.id).await;
+    assert_eq!(begun.state, State::Started);
+    assert!(begun.started_at.is_some());
+    assert_eq!(begun.deadline_at, moved);
+    assert!(lab.report(&begun, wait.clone()).await.0);
+    let still = get(&lab.pool, first.id).await.unwrap();
+    assert_eq!(still.deadline_at, moved);
+    assert_eq!(still.started_at, begun.started_at);
+
+    let uid = lab.add("film", "handled", &[]).await.unwrap().uid;
+    let handled = lab.start(uid, "story", "").await;
+    let mut with_handle = wait;
+    with_handle["handle"] = json!({"task":1});
+    assert!(lab.report(&handled, with_handle).await.0);
+    assert_eq!(
+        get(&lab.pool, handled.id).await.unwrap().deadline_at,
+        handled
+            .deadline_at
+            .map(|at| at + chrono::Duration::seconds(120))
+    );
+    lab.close().await;
+}
+
 #[tokio::test]
 async fn a_begun_action_is_followed_while_stopping_without_new_work_in_its_batch_pg() {
     let lab = Lab::new().await;

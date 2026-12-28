@@ -15,6 +15,7 @@ use tokio::sync::Mutex;
 use super::session_runtime::timed_channel_read;
 use super::status_panel_orphan_store::{self, SUBAGENT_WAITING, SubagentSource};
 use crate::services::agent_protocol::SubagentSummary;
+use crate::services::channel_roles::config_projection::remember_thread_parent;
 use crate::services::claude_tui::activity::{ChildCompletion, child_description};
 use adk_discord::services::discord::a2ui::DiscordMessage;
 use adk_discord::services::discord::subagent_events::{Batch, Event, read_events, terminal_status};
@@ -35,6 +36,7 @@ enum Output {
 #[derive(Default)]
 struct Relay {
     channel: Option<ChannelId>,
+    starter: Option<MessageId>,
     parent: PathBuf,
     agent: String,
     native: Option<String>,
@@ -94,12 +96,12 @@ impl Relay {
                 tracing::warn!(%error, terminal, "background subagent relay failed");
                 if terminal && let Some(thread) = self.channel.take() {
                     self.tools.clear();
-                    let card = MessageId::new(thread.get());
-                    let entry = CARDS.get(&card).map(|entry| (entry.0, entry.2.clone()));
-                    if let Some((parent, view)) = entry {
+                    let starter = MessageId::new(thread.get());
+                    let entry = CARDS.get(&starter).map(|entry| (entry.0, entry.2.clone()));
+                    if let Some((card, view)) = entry {
                         let mut view = view.lock().await;
                         view.connected = Some(false);
-                        let _ = view.edit(http, (parent, card)).await;
+                        let _ = view.edit(http, card).await;
                     }
                 }
                 !terminal
@@ -181,7 +183,7 @@ impl Relay {
 }
 
 type SharedTail = Arc<Mutex<Tail>>;
-static CARDS: LazyLock<DashMap<MessageId, (ChannelId, ThreadBinding, SharedView)>> =
+static CARDS: LazyLock<DashMap<MessageId, (CardId, ThreadBinding, SharedView)>> =
     LazyLock::new(DashMap::new);
 static TAILS: LazyLock<DashMap<(ChannelId, PathBuf), SharedTail>> = LazyLock::new(DashMap::new);
 static SINCE: OnceLock<DateTime<Utc>> = OnceLock::new();
@@ -325,6 +327,7 @@ struct Agent {
 
 struct View {
     source: ChannelId,
+    host: ChannelId,
     title: String,
     status: &'static str,
     detail: String,
@@ -339,6 +342,12 @@ impl View {
             .connected
             .map(|connected| connect_row(format!("{CONNECT}:{}", self.source), connected));
         status_panel_orphan_store::subagent_message(&text, status, button)
+    }
+
+    fn starter(&self) -> DiscordMessage {
+        let button = connect_row(format!("{CONNECT}:{}", self.source), true);
+        let text = format!("**{}**", self.title);
+        status_panel_orphan_store::subagent_message(&text, "", Some(button))
     }
 
     async fn edit(&self, http: &serenity::Http, id: CardId) -> serenity::Result<bool> {
@@ -720,22 +729,24 @@ impl Agent {
                 target = candidate;
             }
         }
-        let channel = target.id();
+        let host = target.id();
         let can_connect = matches!(target, serenity::Channel::Guild(c) if matches!(c.kind, ChannelType::Text | ChannelType::News));
         let title = [self.description.as_str(), LABEL][usize::from(self.description.is_empty())];
         let view = View {
             source,
+            host,
             title: title.to_owned(),
             status: "진행 중",
             detail: started(launched),
             connected: can_connect.then_some(false),
         };
-        let msg = super::http::dispatch_channel_card(http, channel, &view.message()).await?;
+        let msg = super::http::dispatch_channel_card(http, source, &view.message()).await?;
         let view = Arc::new(Mutex::new(view));
         if can_connect {
-            CARDS.insert(msg.id, (channel, self.thread.clone(), view.clone()));
+            let id = (source, msg.id);
+            CARDS.insert(msg.id, (id, self.thread.clone(), view.clone()));
         }
-        Ok((channel, msg.id, view))
+        Ok((source, msg.id, view))
     }
 }
 
@@ -751,14 +762,13 @@ fn connect_row(id: impl Into<String>, connected: bool) -> Value {
 }
 
 async fn join(http: &serenity::Http, id: CardId, thread: ChannelId, user: serenity::UserId) {
-    crate::services::channel_roles::config_projection::remember_thread_parent(thread, id.0);
-    let view = CARDS.get(&id.1).map(|entry| entry.2.clone());
+    let entry = CARDS.get(&id.1).map(|entry| (entry.0, entry.2.clone()));
     let joined = async {
         admitted(thread.add_thread_member(http, user)).await?;
-        if let Some(view) = view {
+        if let Some((card, view)) = entry {
             let mut view = view.lock().await;
             view.connected = Some(true);
-            return view.edit(http, id).await.map(drop);
+            return view.edit(http, card).await.map(drop);
         }
         let mut old = super::http::channel_message_value(http, id.0, id.1).await?;
         let Some((marker, _)) = super::thread_api::connect_button(&old["components"], id.0) else {
@@ -829,28 +839,42 @@ pub(super) async fn connect_card(
 ) -> serenity::Result<ChannelId> {
     let Some((_, binding, view)) = CARDS
         .get(&message)
-        .filter(|card| card.0 == channel)
+        .filter(|card| card.0 == (channel, message))
         .map(|card| card.clone())
     else {
         let thread = existing_thread(http, channel, message)
             .await
             .ok_or(serenity::Error::Other("subagent thread unavailable"))?;
+        remember_thread_parent(thread, channel);
         join(http, (channel, message), thread, user).await;
         return Ok(thread);
     };
-    let mut bound = binding.lock_owned().await;
+    let mut bound = binding.clone().lock_owned().await;
     if let Some(thread) = bound.channel {
         join(http, (channel, message), thread, user).await;
         return Ok(thread);
     }
-    let name = view.lock().await.title.replace('\\', "");
+    let (host, name, opening) = {
+        let view = view.lock().await;
+        (view.host, view.title.replace('\\', ""), view.starter())
+    };
+    let starter = match bound.starter {
+        _ if host == channel => message,
+        Some(starter) => starter,
+        None => {
+            let sent = super::http::dispatch_channel_card(http, host, &opening).await?;
+            CARDS.insert(sent.id, ((channel, message), binding, view));
+            *bound.starter.insert(sent.id)
+        }
+    };
     let name: String = name.chars().take(100).collect();
     let builder = serenity::CreateThread::new(name)
         .auto_archive_duration(serenity::AutoArchiveDuration::OneHour);
-    let thread = match admitted(channel.create_thread_from_message(http, message, builder)).await {
+    let thread = match admitted(host.create_thread_from_message(http, starter, builder)).await {
         Ok(thread) => thread.id,
-        Err(error) => existing_thread(http, channel, message).await.ok_or(error)?,
+        Err(error) => existing_thread(http, host, starter).await.ok_or(error)?,
     };
+    remember_thread_parent(thread, host);
     join(http, (channel, message), thread, user).await;
     bound.channel = Some(thread);
     let http = http.clone();
@@ -1042,10 +1066,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn subagent_card_from_a_thread_posts_in_its_parent_channel() {
+    async fn subagent_card_from_a_thread_stays_there_and_connects_through_its_parent() {
         const PARENT: u64 = 828_801;
         const THREAD: u64 = 828_802;
+        const CARD: u64 = 828_811;
+        const STARTER: u64 = 828_812;
         let failed_edit = AtomicBool::new(false);
+        let failed_thread = AtomicBool::new(false);
         let mock = await_within(
             MockDiscord::start_with(Arc::new(move |method, path| {
                 let channel = |id, kind, parent: Option<u64>| {
@@ -1054,13 +1081,21 @@ mod tests {
                 match (method.as_str(), path) {
                     ("GET", "/api/v10/channels/828801") => Some(channel(PARENT, 0, None)),
                     ("GET", "/api/v10/channels/828802") => Some(channel(THREAD, 11, Some(PARENT))),
+                    ("GET", "/api/v10/channels/828811" | "/api/v10/channels/828812") =>
+                        Some((404, json!({"code":10003,"message":"Unknown Channel"}))),
                     ("POST", "/api/v10/channels/828801/messages") =>
-                        Some((200, message_json(828_811, PARENT, 44, "", "2026-12-05T14:00:00Z"))),
-                    ("PATCH", "/api/v10/channels/828801/messages/828811")
+                        Some((200, message_json(STARTER, PARENT, 44, "", "2026-12-05T14:00:00Z"))),
+                    ("POST", "/api/v10/channels/828801/messages/828812/threads")
+                        if !failed_thread.swap(true, Ordering::Relaxed) =>
+                        Some((403, json!({"code":50013,"message":"Missing Permissions"}))),
+                    ("POST", "/api/v10/channels/828801/messages/828812/threads") =>
+                        Some(channel(STARTER, 11, Some(PARENT))),
+                    ("PATCH", "/api/v10/channels/828802/messages/828811")
                         if !failed_edit.swap(true, Ordering::Relaxed) =>
                         Some((403, json!({"code":50013,"message":"Missing Permissions"}))),
-                    ("PATCH", "/api/v10/channels/828801/messages/828811") =>
-                        Some((200, message_json(828_811, PARENT, 44, "", "2026-12-05T14:00:00Z"))),
+                    ("POST", "/api/v10/channels/828802/messages")
+                    | ("PATCH", "/api/v10/channels/828802/messages/828811") =>
+                        Some((200, message_json(CARD, THREAD, 44, "", "2026-12-05T14:00:00Z"))),
                     _ => None,
                 }
             })),
@@ -1089,24 +1124,44 @@ mod tests {
             .await
             .unwrap();
         assert!(!tail.has_running());
-        let mut writes = mock.successful_requests_for(PARENT);
-        writes.retain(|call| !call.starts_with("GET "));
-        let [post, edit] = writes.as_slice() else {
-            panic!("expected one parent card and one completion: {writes:?}");
+        let writes = |channel| {
+            let mut calls = mock.successful_requests_for(channel);
+            calls.retain(|call| !call.starts_with("GET "));
+            calls
+        };
+        let shown = writes(THREAD);
+        let [post, edit] = shown.as_slice() else {
+            panic!("expected one card and one completion in the thread: {shown:?}");
         };
         assert!(
-            post.starts_with("POST /api/v10/channels/828801/messages ") && post.contains("진행 중")
+            post.starts_with("POST /api/v10/channels/828802/messages ") && post.contains("진행 중")
         );
         assert!(
-            edit.starts_with("PATCH /api/v10/channels/828801/messages/828811 ")
+            edit.starts_with("PATCH /api/v10/channels/828802/messages/828811 ")
                 && edit.contains("완료")
         );
-        assert!(
-            mock.requests_for(THREAD)
-                .iter()
-                .all(|call| call.starts_with("GET "))
-        );
-        CARDS.remove(&MessageId::new(828_811));
+        assert!(writes(PARENT).is_empty());
+
+        let card = MessageId::new(CARD);
+        let click = || connect_card(&mock.http, channel, card, serenity::UserId::new(7));
+        assert!(await_within(click(), WAIT_CAP).await.is_err());
+        for _ in 0..2 {
+            let thread = await_within(click(), WAIT_CAP).await.unwrap();
+            assert_eq!(thread.get(), STARTER);
+        }
+        assert!(is_output_thread(ChannelId::new(STARTER)));
+        assert!(writes(THREAD).last().unwrap().contains("연결됨"));
+        CARDS.remove(&card);
+        CARDS.remove(&MessageId::new(STARTER));
+        assert!(await_within(click(), WAIT_CAP).await.is_err());
+        let opened = writes(PARENT);
+        let [starter, thread] = opened.as_slice() else {
+            panic!("expected one starter and one thread in the parent: {opened:?}");
+        };
+        assert!(starter.starts_with("POST /api/v10/channels/828801/messages "));
+        assert!(starter.contains(&format!("{CONNECT}:{THREAD}")));
+        assert!(starter.contains(&format!("**{LABEL}**")) && !starter.contains("진행 중"));
+        assert!(thread.starts_with("POST /api/v10/channels/828801/messages/828812/threads "));
     }
 
     #[tokio::test]

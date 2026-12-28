@@ -1,0 +1,95 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::services::discord) enum TextCommand {
+    Clear,
+    Restart,
+    Stop,
+}
+
+pub(super) const TEXT_COMMANDS: [(&str, TextCommand, &str); 3] = [
+    (
+        "!clear",
+        TextCommand::Clear,
+        "`!clear` — Clear AI conversation history",
+    ),
+    (
+        "!restart",
+        TextCommand::Restart,
+        "`!restart` — Restart the provider session",
+    ),
+    (
+        "!stop",
+        TextCommand::Stop,
+        "`!stop` — Stop current AI request",
+    ),
+];
+
+const RETIRED_TEXT_COMMANDS: &[(&str, Option<&str>)] = &[
+    ("!help", Some("/help")),
+    ("!pwd", None),
+    ("!health", Some("/health")),
+    ("!status", Some("/status")),
+    ("!queue", Some("/queue")),
+    ("!usage", Some("/usage")),
+    ("!receipt", Some("/usage")),
+    ("!skill", Some("/skill")),
+    ("!cc", Some("/skill")),
+    ("!model", Some("/model")),
+    ("!fast", Some("/fast")),
+    ("!allowall", Some("/allowall")),
+    ("!vc", None),
+    ("!metrics", None),
+    ("!allowedtools", None),
+    ("!sessions", None),
+    ("!start", None),
+    ("!down", None),
+    ("!meeting", None),
+    ("!deletesession", None),
+    ("!debug", None),
+    ("!shell", None),
+    ("!allowed", None),
+    ("!deadlock-recover", None),
+    ("!machine-flip", None),
+    ("!stuck-pr-rebase", None),
+    ("!adduser", None),
+    ("!removeuser", None),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::services::discord) enum TextCommandMatch {
+    Kept(TextCommand),
+    Retired(&'static str, Option<&'static str>),
+}
+
+pub(in crate::services::discord) fn match_text_command(text: &str) -> Option<TextCommandMatch> {
+    let mut words = text.split_whitespace();
+    let first = words.next()?;
+    if let Some((_, command, _)) = TEXT_COMMANDS.iter().find(|(name, ..)| *name == first) {
+        if *command == TextCommand::Clear && words.next().is_some() {
+            return None;
+        }
+        return Some(TextCommandMatch::Kept(*command));
+    }
+    if let Some((name, replacement)) = RETIRED_TEXT_COMMANDS
+        .iter()
+        .find(|(name, _)| *name == first)
+    {
+        return Some(TextCommandMatch::Retired(name, *replacement));
+    }
+    None
+}
+
+pub(in crate::services::discord) fn is_text_command(text: &str) -> bool {
+    match_text_command(without_leading_mention(text)).is_some()
+}
+
+fn without_leading_mention(text: &str) -> &str {
+    let Some(rest) = text.strip_prefix("<@") else {
+        return text;
+    };
+    let rest = rest.strip_prefix('!').unwrap_or(rest);
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    match rest[digits..].strip_prefix('>') {
+        Some(body) if digits > 0 => body.trim_start(),
+        _ => text,
+    }
+}

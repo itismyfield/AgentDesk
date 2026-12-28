@@ -3,6 +3,7 @@ use sqlx::postgres::PgQueryResult;
 use sqlx::types::Json;
 
 use super::hosted_execution::record::HostedExecution;
+use crate::db::postgres::shared_config::put_permanent_kv_meta;
 use crate::domain::provider::ProviderKind;
 
 #[derive(sqlx::FromRow)]
@@ -149,6 +150,20 @@ impl ProviderSessionIds {
     }
 }
 
+fn conversation_key(conversation: &str) -> String {
+    format!("agy_conversation:{conversation}")
+}
+
+pub async fn conversation_folder_pg(
+    pool: &PgPool,
+    conversation: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT split_part(value, ':', 1) FROM kv_meta WHERE key=$1")
+        .bind(conversation_key(conversation))
+        .fetch_optional(pool)
+        .await
+}
+
 impl HostedExecution {
     pub async fn claim_turn_pg(
         &self,
@@ -209,9 +224,11 @@ impl HostedExecution {
         selector: &str,
         previous: Option<&str>,
         turn_nonce: Option<&str>,
+        folder: Option<&str>,
     ) -> Result<bool, sqlx::Error> {
         let owner = &self.owner;
-        sqlx::query(
+        let mut tx = pool.begin().await?;
+        let bound = sqlx::query(
             "UPDATE sessions SET raw_provider_session_id=$1,
                     status=CASE WHEN $7::text IS NULL THEN 'idle' ELSE 'turn_active' END,
                     active_turn_nonce=$7, last_heartbeat=NOW(), provider_resume_fence=NULL,
@@ -221,7 +238,10 @@ impl HostedExecution {
                WHERE provider=$8 AND identity_kind='discord_channel'
                  AND discord_token_hash=$2 AND channel_id=$3 AND instance_id=$4
                  AND hosted_execution=$5 AND (raw_provider_session_id IS NOT DISTINCT FROM $6 OR raw_provider_session_id=$1)
-                 AND (active_turn_nonce IS NULL OR active_turn_nonce=$7 OR status IN ('idle','disconnected'))",
+                 AND (active_turn_nonce IS NULL OR active_turn_nonce=$7 OR status IN ('idle','disconnected'))
+                 AND ($9::text IS NULL OR raw_provider_session_id=$1 OR NOT EXISTS (
+                      SELECT 1 FROM sessions other WHERE other.id <> sessions.id AND other.provider=$8
+                        AND $1 IN (other.claude_session_id, other.raw_provider_session_id)))",
         )
         .bind(selector)
         .bind(&owner.discord_token_hash)
@@ -231,9 +251,18 @@ impl HostedExecution {
         .bind(previous)
         .bind(turn_nonce)
         .bind(&owner.provider)
-        .execute(pool)
-        .await
-        .map(|result| result.rows_affected() == 1)
+        .bind(folder)
+        .execute(&mut *tx)
+        .await?;
+        if bound.rows_affected() != 1 {
+            return Ok(false);
+        }
+        if let Some(folder) = folder {
+            let place = format!("{folder}:{}", owner.channel_id);
+            put_permanent_kv_meta(&mut *tx, &conversation_key(selector), &place).await?;
+        }
+        tx.commit().await?;
+        Ok(true)
     }
 
     pub async fn heartbeat_turn_pg(

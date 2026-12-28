@@ -2,6 +2,8 @@ use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize};
 
+use crate::domain::ids::{ChannelId, MessageId};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct OutboundChannelId(#[serde(with = "snowflake")] NonZeroU64);
 
@@ -28,6 +30,16 @@ impl OutboundMessageId {
     pub fn get(self) -> u64 {
         self.0.get()
     }
+}
+
+pub fn reply_target(
+    channel: ChannelId,
+    message: MessageId,
+) -> (OutboundChannelId, OutboundMessageId) {
+    (
+        OutboundChannelId::new(channel.get()),
+        OutboundMessageId::new(message.get()),
+    )
 }
 
 mod snowflake {

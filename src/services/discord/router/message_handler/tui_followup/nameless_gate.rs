@@ -4,7 +4,7 @@ use crate::services::turn_host::{ExecutionMode, TurnHost, for_observation_in_mod
 pub(in crate::services::discord) async fn hosted_tui_promote_readiness_blocked(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
 ) -> bool {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(busy) = *HOSTED_TUI_PROMOTE_BUSY_HOOK_FOR_TESTS

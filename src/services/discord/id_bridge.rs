@@ -28,6 +28,7 @@ pub(crate) fn message_from_raw(raw: &str) -> Result<MessageId, IdError> {
 pub fn channel_info(channel: &GuildChannel) -> ChannelInfo {
     ChannelInfo {
         id: channel.id,
+        guild_id: channel.guild_id.get(),
         name: channel.name.clone(),
         parent_id: channel.parent_id,
         kind: match channel.kind {
@@ -37,6 +38,11 @@ pub fn channel_info(channel: &GuildChannel) -> ChannelInfo {
             ChannelType::Unknown(_) => ChannelKind::Unknown,
             _ => ChannelKind::Other,
         },
+        private: channel.kind == ChannelType::PrivateThread,
+        closed: channel
+            .thread_metadata
+            .as_ref()
+            .is_some_and(|meta| meta.archived || meta.locked),
         thread_created: channel
             .thread_metadata
             .as_ref()
@@ -60,7 +66,7 @@ pub fn checked_read(
 }
 
 pub fn prompt_origin(message: &Message) -> IntakePromptOrigin {
-    if crate::services::tui_input::input_key::is_real_discord_message_id_value(message.id.get())
+    if crate::domain::human_input::is_real_discord_message_id_value(message.id.get())
         && !message.author.bot
         && !message.author.system
         && message.webhook_id.is_none()

@@ -1,4 +1,4 @@
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use std::time::Duration;
 
 const PRODUCTION: Duration = Duration::from_secs(30);

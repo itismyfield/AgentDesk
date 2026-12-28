@@ -71,7 +71,6 @@ mod provider_isolation;
 mod tui_followup;
 mod turn_lifecycle;
 mod unverified_thread_resume;
-pub(in crate::services::discord) use crate::services::discord::turn_presence::typing_indicator;
 mod writer_turn;
 
 pub(in crate::services::discord) use self::provider_dispatch::OwnerTurn;
@@ -102,10 +101,10 @@ pub(in crate::services::discord) use self::turn_lifecycle::mailbox_try_start_tur
 
 async fn try_start_intake_turn(
     shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
     cancel_token: Arc<CancelToken>,
-    request_owner: serenity::UserId,
-    user_msg_id: serenity::MessageId,
+    request_owner: crate::domain::ids::UserId,
+    user_msg_id: crate::domain::ids::MessageId,
     session: &mut Selection,
     front: Option<crate::services::turn_orchestrator::OwnerFront>,
 ) -> bool {

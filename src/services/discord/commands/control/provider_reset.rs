@@ -82,12 +82,13 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
             *provider != ProviderKind::Antigravity && uses_relay(provider, channel_id.get());
         if defer_session_settings(shared, provider, channel_id, fast_mode_channel_id).await
             && !applied_now
-            && let Err(error) = crate::services::discord::http::send_channel_message(
-                http,
-                channel_id,
-                "현재 대화는 유지됩니다. 저장한 설정은 다음 세션을 시작할 때 적용됩니다.",
-            )
-            .await
+            && let Err(error) = shared
+                .say(
+                    channel_id,
+                    "현재 대화는 유지됩니다. 저장한 설정은 다음 세션을 시작할 때 적용됩니다.",
+                    false,
+                )
+                .await
         {
             tracing::warn!(channel_id = channel_id.get(), %error, "settings notice failed");
         }

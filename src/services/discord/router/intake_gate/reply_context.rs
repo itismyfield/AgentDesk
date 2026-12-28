@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::discord::shared_state::{PortFuture, RuntimeHttpCache};
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::http::{LightMethod, Request, Route};
 
@@ -27,7 +28,22 @@ pub(in crate::services::discord) async fn build_reply_context(
     message_context(ref_msg, &preceding)
 }
 
-pub(in crate::services::discord::router) async fn thread_starter_context(
+pub(in crate::services::discord) fn thread_starter(
+    cache: &RuntimeHttpCache,
+    (parent, thread, message): (
+        serenity::ChannelId,
+        serenity::ChannelId,
+        serenity::MessageId,
+    ),
+) -> PortFuture<'_, Option<String>> {
+    Box::pin(async move {
+        let http = cache.bot()?;
+        let messages = cache.cached_serenity_ctx.get().map(|ctx| &ctx.cache);
+        thread_starter_context(&http, messages, parent, thread, message).await
+    })
+}
+
+async fn thread_starter_context(
     http: &serenity::Http,
     cache: Option<&Arc<serenity::Cache>>,
     parent: serenity::ChannelId,

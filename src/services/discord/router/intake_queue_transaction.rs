@@ -1,5 +1,4 @@
 use futures::future::BoxFuture;
-use poise::serenity_prelude as serenity;
 
 use super::super::{Intervention, MailboxEnqueueOutcome};
 use crate::services::turn_orchestrator::{
@@ -29,11 +28,11 @@ pub(super) struct PendingReactionRepair {
 
 #[derive(Clone, Debug)]
 pub(super) struct SoftInterventionSpec {
-    pub(super) channel_id: serenity::ChannelId,
-    pub(super) author_id: serenity::UserId,
+    pub(super) channel_id: crate::domain::ids::ChannelId,
+    pub(super) author_id: crate::domain::ids::UserId,
     pub(super) author_is_bot: bool,
     pub(super) verified_human_origin: bool,
-    pub(super) message_id: serenity::MessageId,
+    pub(super) message_id: crate::domain::ids::MessageId,
     pub(super) text: String,
     pub(super) reply_context: Option<String>,
     pub(super) has_reply_boundary: bool,
@@ -68,8 +67,8 @@ pub(super) struct SoftInterventionCommitRequest {
 
 #[derive(Clone, Debug)]
 pub(super) struct IntakeQueueCommitOutcome {
-    pub(super) channel_id: serenity::ChannelId,
-    pub(super) message_id: serenity::MessageId,
+    pub(super) channel_id: crate::domain::ids::ChannelId,
+    pub(super) message_id: crate::domain::ids::MessageId,
     pub(super) mailbox_outcome: MailboxEnqueueOutcome,
     checkpoint_advanced_to: Option<u64>,
 }
@@ -96,21 +95,21 @@ pub(super) trait IntakeQueueCommitEffects {
 
     fn repair_queued_source_pending_reaction(
         &mut self,
-        channel_id: serenity::ChannelId,
-        message_id: serenity::MessageId,
+        channel_id: crate::domain::ids::ChannelId,
+        message_id: crate::domain::ids::MessageId,
         policy: IntakeQueuePendingReactionPolicy,
     ) -> BoxFuture<'_, Option<PendingReactionRepair>>;
 
     fn notify_pending_reaction_failure(
         &mut self,
-        channel_id: serenity::ChannelId,
-        message_id: serenity::MessageId,
+        channel_id: crate::domain::ids::ChannelId,
+        message_id: crate::domain::ids::MessageId,
     ) -> BoxFuture<'_, ()>;
 
     fn advance_checkpoint(
         &mut self,
-        channel_id: serenity::ChannelId,
-        message_id: serenity::MessageId,
+        channel_id: crate::domain::ids::ChannelId,
+        message_id: crate::domain::ids::MessageId,
     ) -> u64;
 }
 
@@ -239,11 +238,15 @@ pub(super) mod tests {
 
     struct FakeEffects {
         enqueue_outcome: MailboxEnqueueOutcome,
-        reactions: Vec<(serenity::ChannelId, serenity::MessageId, char)>,
+        reactions: Vec<(
+            crate::domain::ids::ChannelId,
+            crate::domain::ids::MessageId,
+            char,
+        )>,
         reaction_succeeds: bool,
         repair_reaction: Option<char>,
-        fallback_notices: Vec<(serenity::ChannelId, serenity::MessageId)>,
-        checkpoints: Vec<(serenity::ChannelId, serenity::MessageId)>,
+        fallback_notices: Vec<(crate::domain::ids::ChannelId, crate::domain::ids::MessageId)>,
+        checkpoints: Vec<(crate::domain::ids::ChannelId, crate::domain::ids::MessageId)>,
         operations: Vec<&'static str>,
     }
 
@@ -276,8 +279,8 @@ pub(super) mod tests {
 
         fn repair_queued_source_pending_reaction(
             &mut self,
-            channel_id: serenity::ChannelId,
-            message_id: serenity::MessageId,
+            channel_id: crate::domain::ids::ChannelId,
+            message_id: crate::domain::ids::MessageId,
             policy: IntakeQueuePendingReactionPolicy,
         ) -> BoxFuture<'_, Option<PendingReactionRepair>> {
             Box::pin(async move {
@@ -296,8 +299,8 @@ pub(super) mod tests {
 
         fn notify_pending_reaction_failure(
             &mut self,
-            channel_id: serenity::ChannelId,
-            message_id: serenity::MessageId,
+            channel_id: crate::domain::ids::ChannelId,
+            message_id: crate::domain::ids::MessageId,
         ) -> BoxFuture<'_, ()> {
             Box::pin(async move {
                 self.operations.push("notice");
@@ -307,8 +310,8 @@ pub(super) mod tests {
 
         fn advance_checkpoint(
             &mut self,
-            channel_id: serenity::ChannelId,
-            message_id: serenity::MessageId,
+            channel_id: crate::domain::ids::ChannelId,
+            message_id: crate::domain::ids::MessageId,
         ) -> u64 {
             self.operations.push("checkpoint");
             self.checkpoints.push((channel_id, message_id));
@@ -322,11 +325,11 @@ pub(super) mod tests {
         SoftInterventionCommitRequest {
             source: IntakeQueueCommitSource::DrainMode,
             intervention: SoftInterventionSpec {
-                channel_id: serenity::ChannelId::new(42),
-                author_id: serenity::UserId::new(7),
+                channel_id: crate::domain::ids::ChannelId::new(42),
+                author_id: crate::domain::ids::UserId::new(7),
                 author_is_bot: false,
                 verified_human_origin: false,
-                message_id: serenity::MessageId::new(100),
+                message_id: crate::domain::ids::MessageId::new(100),
                 text: "hello".to_string(),
                 reply_context: None,
                 has_reply_boundary: false,
@@ -341,8 +344,8 @@ pub(super) mod tests {
     async fn accepted_commit_applies_reaction_and_advances_checkpoint() {
         let queue = IntakeQueuePendingReactionPolicy::QueueState;
         let fixed = IntakeQueuePendingReactionPolicy::Static('🔄');
-        let channel = serenity::ChannelId::new(42);
-        let message = serenity::MessageId::new(100);
+        let channel = crate::domain::ids::ChannelId::new(42);
+        let message = crate::domain::ids::MessageId::new(100);
         let queued = (channel, message, '📬');
         let custom = (channel, message, '🔄');
 
@@ -437,8 +440,8 @@ pub(super) mod tests {
             assert_eq!(
                 effects.reactions,
                 [(
-                    serenity::ChannelId::new(42),
-                    serenity::MessageId::new(100),
+                    crate::domain::ids::ChannelId::new(42),
+                    crate::domain::ids::MessageId::new(100),
                     '📬'
                 )]
             );

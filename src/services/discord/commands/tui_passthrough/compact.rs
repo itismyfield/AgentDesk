@@ -1,26 +1,20 @@
 use std::sync::Arc;
 
-use poise::serenity_prelude::ChannelId;
-
 use super::{COMPACT, ProviderKind, SharedData, hosted_settings};
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedState};
+use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderCompactionAdapter as Compact;
 use crate::services::claude_tui::input::compact::Outcome;
 use crate::services::discord::turn_presence::supervisor::expect_compact_end;
 use crate::services::session_host::host_decision::HostDecision;
 use crate::services::session_host::hosted_run;
+use crate::services::turn_orchestrator::{
+    HeadlessTurnStartError, HeadlessTurnStartOutcome, HeadlessTurnStartStatus,
+};
 
-pub(super) async fn relay_notice(ctx: super::Context<'_>) -> String {
-    use crate::services::turn_orchestrator::{HeadlessTurnStartError, HeadlessTurnStartStatus};
-    let data = ctx.data();
-    let result = (data.shared.router_ports.agy_compact)(
-        ctx.serenity_context(),
-        &data.shared,
-        &data.token,
-        ctx.channel_id(),
-        ctx.author(),
-    )
-    .await;
+pub(super) fn relay_notice(
+    result: Result<HeadlessTurnStartOutcome, HeadlessTurnStartError>,
+) -> String {
     match result {
         Ok(turn) if turn.status == HeadlessTurnStartStatus::Started => {
             "대화를 줄이는 중이에요.".into()
