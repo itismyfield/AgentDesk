@@ -46,7 +46,7 @@ async fn configured_o_home_admission_waits_for_matching_execution_writer_pg() {
     };
     use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership::execution};
 
-    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::new("8486001").await;
     let channel = f.channel.parse().unwrap();
     let boot = |local: &str| {
