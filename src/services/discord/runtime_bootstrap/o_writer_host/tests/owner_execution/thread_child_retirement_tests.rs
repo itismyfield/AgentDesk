@@ -522,7 +522,7 @@ async fn retired_routine_thread_is_not_rewatched_on_reboot_and_resumes_its_reply
         module_path!(),
         "::retired_routine_thread_is_not_rewatched_on_reboot_and_resumes_its_reply_once_pg"
     )) {
-        routine_gc_reply(true).await;
+        routine_gc_reply(true, false).await;
     }
 }
 
@@ -532,11 +532,21 @@ async fn retained_thread_without_a_thread_suffix_resumes_its_reply_once_pg() {
         module_path!(),
         "::retained_thread_without_a_thread_suffix_resumes_its_reply_once_pg"
     )) {
-        routine_gc_reply(false).await;
+        routine_gc_reply(false, false).await;
     }
 }
 
-async fn routine_gc_reply(thread_suffix: bool) {
+#[tokio::test]
+async fn thread_moved_to_another_computer_is_unwatched_and_resumes_its_reply_once_pg() {
+    if cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::thread_moved_to_another_computer_is_unwatched_and_resumes_its_reply_once_pg"
+    )) {
+        routine_gc_reply(true, true).await;
+    }
+}
+
+async fn routine_gc_reply(thread_suffix: bool, moved: bool) {
     use crate::db::dispatched_sessions::load_provider_session_ids_pg;
     use crate::services::cluster::intake_router_hook::owner_record::snapshot::tests::Fixture;
     use crate::services::cluster::intake_worker::{
@@ -655,6 +665,22 @@ async fn routine_gc_reply(thread_suffix: bool) {
             .execute(&pool)
             .await
             .unwrap();
+    }
+    if moved {
+        use crate::db::dispatched_sessions::hosted_execution::{self as hosted, http_force};
+        let lookup = hosted::HostedLookupKey::SessionKey(&key);
+        let hosted::HostedLookup::Found(row) =
+            hosted::load_hosted_execution_pg(&pool, lookup).await
+        else {
+            panic!("missing retired row")
+        };
+        let hosted::HostedRecord::Known(record) = &row.record else {
+            panic!("unreadable retired record")
+        };
+        let mut tx = pool.begin().await.unwrap();
+        let detached = http_force::detach_retired(&mut tx, row.session_id(), &key, record).await;
+        assert!(detached.unwrap());
+        tx.commit().await.unwrap();
     }
     assert!(collect().await.is_empty());
     assert!(!ready.is_hosted(child));
