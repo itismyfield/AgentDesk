@@ -14,7 +14,9 @@ When the original process exits, AgentDesk continues the conversation without as
 
 In Claude, run `/bind-agentdesk [channel]`. In Codex, run `$bind-agentdesk [channel]`. Supply a parent channel name or ID if the workspace has no unique match. The reply links to the new thread. These skills call `agentdesk bind [channel]` and `agentdesk unbind` from the running session. An operator can also run `agentdesk bindings` and `agentdesk unbind <thread-id>`.
 
-AgentDesk leaves the original window alone, whether it is a regular terminal or hosted. Thread messages wait in order until the provider exits. Using `/exit` is enough. Keep the conversation closed in other windows while AgentDesk runs it. A request to disconnect during a reply survives a server restart. The thread receives a final notice after delivery settles, including the number of undeliverable pieces. The window remains usable. Use a new thread for a later connection.
+AgentDesk leaves the original window alone, whether it is a regular terminal or hosted. Thread messages wait in order until the provider exits. Using `/exit` is enough. Keep the conversation closed in other windows while AgentDesk runs it. A request to disconnect during a reply survives a server restart. If the thread still exists, AgentDesk sends a final notice after delivery settles, including the number of undeliverable pieces. The window remains usable. Use a new thread for a later connection.
+
+Deleting the bound thread in Discord also requests a disconnect. Once the current reply and its delivery settle, the binding stops blocking `/node` in the parent channel. If you deleted the thread while AgentDesk was offline, run `/unbind-agentdesk` in the conversation's terminal (`$unbind-agentdesk` in Codex).
 
 While the original window is open, answer its permission prompts and questions in that window. Messages sent to the thread still wait in order, but `!stop` in the thread does not reach that window. After you close it and AgentDesk continues the conversation, `!stop` in the thread stops work that is waiting on a prompt.
 
