@@ -476,9 +476,16 @@ impl TurnViewReconciler {
         emoji: char,
         source: &'static str,
     ) -> bool {
-        self.note_queue_marker_removed_delivery(shared, target, owner, identity, emoji, source)
-            .await
-            .delivered()
+        self.note_queue_marker_removed_delivery(
+            shared,
+            target,
+            owner,
+            identity,
+            (emoji, false),
+            source,
+        )
+        .await
+        .delivered()
     }
 
     pub async fn note_untracked_reaction_added(
@@ -489,7 +496,7 @@ impl TurnViewReconciler {
         emoji: char,
         source: &'static str,
     ) -> bool {
-        self.note_untracked_reaction(shared, target, identity, emoji, true, source)
+        self.note_untracked_reaction(shared, target, identity, (emoji, true), None, source)
             .await
             .delivered()
     }
@@ -499,8 +506,8 @@ impl TurnViewReconciler {
         shared: &SharedData,
         target: TurnViewTarget,
         identity: TurnViewIdentity,
-        emoji: char,
-        add: bool,
+        (emoji, add): (char, bool),
+        injection: Option<(u64, bool)>,
         source: &'static str,
     ) -> TurnViewDelivery {
         if !crate::domain::human_input::is_real_discord_message_id_value(target.message_id.get()) {
@@ -531,14 +538,26 @@ impl TurnViewReconciler {
                     target_lock.lock(),
                 )
                 .await;
-                let resolved_identity =
-                    match self.resolve_identity(shared, target.kind, identity, source) {
-                        Some(identity) => identity,
-                        None => return TurnViewDelivery::Failed,
+                if injection.is_some_and(|(generation, _)| {
+                    let current = self.current_view(shared, target, source);
+                    self.injection_finished(target, generation, current.as_ref())
+                }) {
+                    drop(target_guard);
+                    drop(target_lock);
+                    self.prune_target_lock_if_idle(target);
+                    return TurnViewDelivery::Delivered;
+                }
+                let delivery =
+                    match self.resolve_identity(shared, target.kind, identity.clone(), source) {
+                        Some(resolved) => {
+                            self.apply_reaction(shared, target, emoji, add, &resolved, source)
+                                .await
+                        }
+                        None => TurnViewDelivery::Failed,
                     };
-                let delivery = self
-                    .apply_reaction(shared, target, emoji, add, &resolved_identity, source)
-                    .await;
+                if injection.is_some_and(|(_, observed)| observed) {
+                    self.injected.remember(target, identity);
+                }
                 if !delivery.delivered() {
                     return delivery;
                 }
@@ -594,7 +613,7 @@ impl TurnViewReconciler {
         target: TurnViewTarget,
         owner: TurnViewOwner,
         identity: TurnViewIdentity,
-        emoji: char,
+        (emoji, confirmed_injection): (char, bool),
         source: &'static str,
     ) -> TurnViewDelivery {
         let expected_state = TurnViewState::from_queue_marker_emoji(emoji);
@@ -621,13 +640,21 @@ impl TurnViewReconciler {
         }
 
         let target_lock = self.target_lock(target);
-        let _target_guard = target_lock.lock().await;
+        let target_guard = target_lock.lock().await;
 
         let current = self
             .targets
             .get(&target)
             .map(|entry| entry.clone())
             .or_else(|| self.load_persisted_target(target, shared, source));
+        if confirmed_injection
+            && self.injection_finished(target, owner.generation, current.as_ref())
+        {
+            drop(target_guard);
+            drop(target_lock);
+            self.prune_target_lock_if_idle(target);
+            return TurnViewDelivery::Delivered;
+        }
 
         if let Some(current) = current.as_ref()
             && current.owner == owner
