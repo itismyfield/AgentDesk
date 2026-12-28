@@ -381,6 +381,10 @@ async fn queued_states_are_marker_only() {
 
 #[tokio::test]
 async fn intake_reaction_ack_is_the_actual_first_http_success_for_one_original() {
+    use crate::services::session_host::{
+        HostKind,
+        thread_host::{self, Mode},
+    };
     use axum::http::{Method, StatusCode, Uri};
     use axum::response::IntoResponse;
     use std::sync::atomic::AtomicU16;
@@ -563,6 +567,15 @@ async fn intake_reaction_ack_is_the_actual_first_http_success_for_one_original()
             &shared, target, current, TurnViewIdentity::IntakeShared, TurnViewState::Pending, "late_start",
         ).await);
         assert_eq!(effects.load(Ordering::SeqCst), after_done, "late markers must not follow completion");
+
+        drop(lock);
+        let channel = target.channel_id.get();
+        thread_host::note_live(channel, Some((HostKind::HerdrCore, Mode::Stream)));
+        for _ in 0..2 {
+            reconciler.note_confirmed_injection(&shared, &shared.provider, target, TurnViewIdentity::IntakeShared).await;
+        }
+        thread_host::note_live(channel, None);
+        assert_eq!(effects.load(Ordering::SeqCst), after_done, "late stream confirmations must not touch Discord");
     }.with_subscriber(subscriber)).await.expect("local Discord HTTP barrier completed");
     server.abort();
 }
