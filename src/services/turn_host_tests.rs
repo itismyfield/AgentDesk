@@ -25,6 +25,13 @@ async fn seed(pool: &PgPool, raw: Option<Value>) {
     .unwrap();
 }
 
+fn choose_screen(channel: u64) {
+    use crate::domain::host_observation::HostKind;
+    use crate::services::session_host::thread_host::{Mode, begin_move, end_switch};
+    begin_move(channel, HostKind::HerdrCore, None, Some(Mode::Tui));
+    end_switch(channel, true);
+}
+
 fn recorded(state: HostedState) -> Option<Value> {
     let record = record(&owner(&CHANNEL.to_string()), "nonce-1", state);
     Some(serde_json::to_value(record).unwrap())
@@ -70,6 +77,7 @@ async fn configured_turn_refuses_provider_and_remote_endpoint_before_the_row_and
         },
         "a node without cluster.instance_id runs no endpoint"
     );
+    choose_screen(8);
     assert!(matches!(
         for_turn(None, &ProviderKind::Claude, 8, Some(SESSION_KEY)).await,
         TurnHost::Refused(HostedRefusal::HostUnconfigured)
@@ -106,6 +114,7 @@ async fn a_direct_stream_turn_is_not_refused_for_a_missing_terminal_host() {
 #[tokio::test(flavor = "multi_thread")]
 async fn unconfigured_channel_with_a_hosted_row_is_refused_and_a_configured_one_needs_a_readable_row_pg()
  {
+    choose_screen(CHANNEL);
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let judge = || {
@@ -178,6 +187,7 @@ async fn unconfigured_channel_with_a_hosted_row_is_refused_and_a_configured_one_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn unconfigured_tui_refuses_without_refusing_nonterminal_channel_input_pg() {
+    choose_screen(CHANNEL);
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let _local = force_hosts(Some("test-node"), &[]);
@@ -252,6 +262,8 @@ async fn the_first_judgement_distinguishes_nonhosted_parent_from_unknown_relatio
     let _child = force_relation_for_test(child, Relation::Child { parent });
     let _tmux = force_relation_for_test(tmux_child, Relation::Child { parent: 8_118_399 });
     let _held = force_relation_for_test(held, Relation::Unresolved);
+    choose_screen(tmux_child);
+    choose_screen(8_118_304);
     let keys = AtomicUsize::new(0);
     let judged = async |channel: u64| {
         let before = keys.load(Ordering::Relaxed);
@@ -651,6 +663,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cold_dispatch_rechecks_the_selected_row_before_start_pg() {
+    choose_screen(CHANNEL);
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -710,5 +723,35 @@ async fn unnamed_hosted_requests_respect_admission_before_and_after_binding_pg()
                 cause: StopCause::Env
             }
         );
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_windows_channel_without_a_chosen_mode_answers_in_the_official_way() {
+    use crate::services::session_host::surface_policy::Relation;
+    use crate::services::session_host::terminal_choice::Mode;
+    let _hosts = force_hosts(Some("win"), &[]);
+    for (channel, provider) in [
+        (8_118_420, ProviderKind::Claude),
+        (8_118_421, ProviderKind::Codex),
+    ] {
+        assert_eq!(mode(&provider, channel), Ok(Mode::Stream));
+        let key = || async { Some(SESSION_KEY.to_owned()) };
+        let refusal = intake_refusal_before_turn(None, &provider, channel, key).await;
+        assert!(
+            matches!(
+                refusal,
+                None | Some(HostedRefusal::ProviderUnsupported { .. })
+            ),
+            "{refusal:?}"
+        );
+    }
+    let (parent, child) = (8_118_422, 8_118_423);
+    let _child = surface_policy::force_relation_for_test(child, Relation::Child { parent });
+    assert_eq!(mode(&ProviderKind::Claude, child), Ok(Mode::Stream));
+    for (channel, assigned) in [(parent, parent), (child, parent), (child, child)] {
+        let _elsewhere = force_hosts(Some("win"), &[(assigned, "mac")]);
+        assert_eq!(mode(&ProviderKind::Claude, channel), Ok(Mode::Tui));
     }
 }

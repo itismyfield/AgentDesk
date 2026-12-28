@@ -1,3 +1,4 @@
+use crate::config::session_hosts::boot::has_core_assignment;
 use crate::domain::ids::ChannelId;
 
 use super::terminal_choice::{Mode, choices, saved_mode, switch_mode};
@@ -5,11 +6,12 @@ use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
 pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
-    let unset = match provider {
+    let relation = relation(channel);
+    let unset = |parent| match provider {
         ProviderKind::Antigravity => Mode::Stream,
+        _ if cfg!(windows) && !has_core_assignment(channel, parent) => Mode::Stream,
         _ => Mode::default(),
     };
-    let relation = relation(channel);
     let choices = choices();
     if let Some(error) = &choices.unread {
         return Err(error.clone());
@@ -20,10 +22,10 @@ pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
     let live = choices.live.get(&channel).map(|(_, mode)| *mode);
     match (moving(channel).or(live).or(own), relation) {
         (Some(mode), _) => Ok(mode),
-        (None, Relation::NotChild) => Ok(unset),
+        (None, Relation::NotChild) => Ok(unset(None)),
         (None, Relation::Child { parent }) => match (moving(parent), saved(parent)?) {
             (Some(mode), _) | (None, Some(mode)) => Ok(mode),
-            (None, None) => Ok(unset),
+            (None, None) => Ok(unset(Some(parent))),
         },
         (None, Relation::Unresolved) => Err("thread parent unresolved".into()),
     }
