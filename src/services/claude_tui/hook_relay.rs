@@ -139,7 +139,7 @@ where
             );
         }
     };
-    let guide = guide_event(provider, event, &payload);
+    let guide = super::hook_bundle::guide_event(provider, event, &payload);
     if guide || should_wait_for_stop_response(provider, event) {
         let relay_result = relay_response(
             endpoint,
@@ -174,15 +174,6 @@ where
         report_failure(&error);
     }
     Ok(())
-}
-
-pub(super) fn guide_event(provider: &str, event: &str, payload: &Value) -> bool {
-    matches!(provider, "claude" | "codex")
-        && (event == "SessionStart" && payload["source"] == "compact"
-            || event == "UserPromptSubmit")
-        && payload["session_id"].is_string()
-        && !payload["agent_id"].is_string()
-        && !payload["agent_transcript_path"].is_string()
 }
 
 pub(super) fn should_wait_for_stop_response(provider: &str, event: &str) -> bool {

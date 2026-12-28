@@ -517,7 +517,7 @@ async fn receive_hook(
         "binding_observation": format!("{ingress:?}")
     });
     if activity_accepted
-        && super::hook_relay::guide_event(&provider, &raw_event, &event.payload)
+        && super::hook_bundle::guide_event(&provider, &raw_event, &event.payload)
         && let Some(axum::Extension(refresh)) = guide
         && let Some(ctx) = &event.original_context
         && let Some(channel) = ctx.channel_id.filter(|id| *id != 0)

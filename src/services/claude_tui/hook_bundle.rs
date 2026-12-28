@@ -26,6 +26,15 @@ const SHARED_HOOK_EVENTS: &[&str] = &[
     "PostCompact",
 ];
 
+pub(super) fn guide_event(provider: &str, event: &str, payload: &Value) -> bool {
+    matches!(provider, "claude" | "codex")
+        && (event == "SessionStart" && payload["source"] == "compact"
+            || event == "UserPromptSubmit")
+        && payload["session_id"].is_string()
+        && !payload["agent_id"].is_string()
+        && !payload["agent_transcript_path"].is_string()
+}
+
 pub fn render_claude_hook_settings(config: &HookBundleConfig) -> Value {
     let mut hooks = serde_json::Map::new();
     let claude_only = [
