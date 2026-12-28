@@ -171,9 +171,15 @@ pub fn subscribe_hook_events() -> broadcast::Receiver<HookEvent> {
     HOOK_SERVER_STATE.subscribe()
 }
 
-pub fn hook_receiver_router() -> Router {
+pub type SessionGuide = Arc<
+    dyn Fn(u64, &HookEvent, DateTime<Utc>) -> futures::future::BoxFuture<'_, Option<String>>
+        + Send
+        + Sync,
+>;
+
+pub fn hook_receiver_router(guide: SessionGuide) -> Router {
     observation_ingress::note_receiver_start();
-    hook_receiver_router_with_state(HOOK_SERVER_STATE.clone())
+    hook_receiver_router_with_state(HOOK_SERVER_STATE.clone()).layer(axum::Extension(guide))
 }
 
 pub fn hook_receiver_router_with_state(state: HookServerState) -> Router {
@@ -264,6 +270,7 @@ async fn receive_hook(
     Path((provider, event)): Path<(String, String)>,
     Query(query): Query<HookQuery>,
     headers: HeaderMap,
+    guide: Option<axum::Extension<SessionGuide>>,
     Json(payload): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
     let raw_provider = provider.clone();
@@ -502,6 +509,31 @@ async fn receive_hook(
         relay_published,
     );
     observation_ingress::wake_writer(activity_accepted, &event);
+    let mut body = json!({
+        "ok": true,
+        "provider": provider,
+        "event": event_name,
+        "session_id": session_id,
+        "binding_observation": format!("{ingress:?}")
+    });
+    if activity_accepted
+        && super::hook_relay::guide_event(&provider, &raw_event, &event.payload)
+        && let Some(axum::Extension(refresh)) = guide
+        && let Some(ctx) = &event.original_context
+        && let Some(channel) = ctx.channel_id.filter(|id| *id != 0)
+        && (event.kind == HookEventKind::SessionStart
+            || ctx.created_at.timestamp_millis()
+                < crate::services::process_boot::initialize().started_at_ms)
+        && observation_ingress::current_context(&provider, ctx)
+        && let Some(deadline) = headers
+            .get(relay_receipts::RELAY_RESPOND_BY_HEADER)
+            .and_then(|v| v.to_str().ok()?.parse::<DateTime<Utc>>().ok())
+        && let Ok(remaining) = (deadline - Utc::now()).to_std()
+        && let Ok(Some(text)) =
+            tokio::time::timeout(remaining, refresh(channel, &event, deadline)).await
+    {
+        body["additionalContext"] = text.into();
+    }
     let should_drop_broadcast = payload_is_noise
         && !matches!(
             event.kind,
@@ -541,14 +573,6 @@ async fn receive_hook(
             );
         }
     }
-
-    let body = json!({
-        "ok": true,
-        "provider": provider,
-        "event": event_name,
-        "session_id": session_id,
-        "binding_observation": format!("{ingress:?}")
-    });
 
     finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true)
 }

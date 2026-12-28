@@ -32,6 +32,40 @@ pub async fn fetch_latest_session_id(
         .bind(provider).bind(channel).fetch_optional(pool).await
 }
 
+pub async fn replace_discord_guide(
+    pool: &PgPool,
+    (provider, channel, session): (&str, &str, &str),
+    guide: &str,
+    deadline: DateTime<Utc>,
+) -> Result<bool, sqlx::Error> {
+    let Some(row) = fetch(pool, provider, channel, session).await? else {
+        return Ok(false);
+    };
+    let old = &row.system_prompt;
+    let Some((base, runtime)) = old
+        .strip_prefix("<adk:base>\n")
+        .and_then(|s| s.split_once("\n</adk:base>\n\n<adk:runtime-guide>\n"))
+    else {
+        return Ok(false);
+    };
+    let Some((_, rest)) = runtime.split_once("\n</adk:runtime-guide>") else {
+        return Ok(false);
+    };
+    if base.contains("</adk:base>") || old.strip_prefix(guide) == Some(rest) {
+        return Ok(false);
+    }
+    let sql = "UPDATE provider_session_system_prompts SET system_prompt=$4
+        WHERE ctid=(SELECT ctid FROM provider_session_system_prompts
+        WHERE provider=$1 AND channel_id=$2 AND provider_session_id=$3 AND system_prompt=$5
+        FOR UPDATE SKIP LOCKED) AND clock_timestamp() < $6";
+    let target = sqlx::query(sql).bind(provider).bind(channel).bind(session);
+    let update = target
+        .bind(format!("{guide}{rest}"))
+        .bind(old)
+        .bind(deadline);
+    Ok(update.execute(pool).await?.rows_affected() == 1)
+}
+
 pub async fn fetch_latest(
     pool: &PgPool,
     provider: &str,

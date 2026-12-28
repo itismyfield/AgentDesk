@@ -47,15 +47,6 @@ impl From<&str> for ChannelContext {
     }
 }
 
-pub(super) struct ChannelVm<'a> {
-    pub(super) context: ChannelContext,
-    pub(super) participants: &'a [UserRecord],
-    pub(super) current_path: &'a str,
-    pub(super) id: ChannelId,
-    pub(super) profile: &'static str,
-    pub(super) docs: bool,
-}
-
 fn session_choices(provider: Option<&str>, channel: ChannelId) -> bool {
     if provider != Some(ProviderKind::Claude.as_str()) {
         return false;
@@ -71,32 +62,39 @@ fn session_choices(provider: Option<&str>, channel: ChannelId) -> bool {
         && channel_has_agent_binding(via_parent.map_or(channel, ChannelId::new), None)
 }
 
-impl ChannelVm<'_> {
-    pub(super) fn render(&self) -> Option<Rendered> {
-        let direct = self.context.direct;
-        let choices = !direct && session_choices(self.context.provider.as_deref(), self.id);
+impl ChannelContext {
+    pub(super) fn render(
+        self,
+        id: ChannelId,
+        participants: &[UserRecord],
+        current_path: &str,
+        profile: &str,
+        docs: bool,
+    ) -> Option<Rendered> {
+        let direct = self.direct;
+        let choices = !direct && session_choices(self.provider.as_deref(), id);
         let values = Bindings::default()
-            .value("legacy_context", self.context.literal.clone())
-            .value("channel_id", Some(self.id.get().to_string()))
-            .value("channel.name", self.context.name.clone())
-            .value("channel.category", self.context.category.clone())
+            .value("legacy_context", self.literal)
+            .value("channel_id", Some(id.get().to_string()))
+            .value("channel.name", self.name)
+            .value("channel.category", self.category)
             .value(
                 "channel.parent_id",
-                known_thread_parent(self.id).map(|parent| parent.to_string()),
+                known_thread_parent(id).map(|parent| parent.to_string()),
             )
-            .value("current_path", Some(self.current_path.to_owned()))
-            .value("provider", self.context.provider.clone())
-            .value("profile", Some(self.profile.to_owned()))
+            .value("current_path", Some(current_path.to_owned()))
+            .value("provider", self.provider)
+            .value("profile", Some(profile.to_owned()))
             .flag("channel.session_choices", choices)
             .flag("dm", direct)
-            .flag("workspace.docs", self.docs)
+            .flag("workspace.docs", docs)
             .rows(
                 "participants",
                 ["participant.label", "participant.requester"],
-                self.participants.iter().map(|user| {
+                participants.iter().map(|user| {
                     [
                         Some(user.label()),
-                        (direct && self.participants.len() == 1).then(|| "true".to_owned()),
+                        (direct && participants.len() == 1).then(|| "true".to_owned()),
                     ]
                 }),
             );

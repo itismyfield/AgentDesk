@@ -990,6 +990,76 @@ fn installed_runtime_guide_fits_after_binding() {
     });
 }
 
+#[tokio::test]
+async fn compact_replaces_only_changed_discord_guide_once_pg() {
+    use crate::db::provider_session_prompts::{SessionPrompt, fetch, save};
+    use crate::services::claude_tui::hook_server::HookEvent;
+    use chrono::Utc;
+    let root = runtime_with_tool_output_template();
+    let prompts = root.path().join("prompts");
+    std::fs::write(
+        prompts.join("base-discord.md"),
+        "cards {{channel_id}} parent {{channel.parent_id}}",
+    )
+    .unwrap();
+    let runtime = prompts.join("agentdesk-runtime-guide.md");
+    std::fs::write(&runtime, "tools {{channel_id}}").unwrap();
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+        "compact_guide",
+        "compact guide",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    let id = 860_312_290;
+    session_runtime::remember_thread_parent_for_tests(ChannelId::new(id), ChannelId::new(id - 1));
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    shared.http.cached_bot_token.set("fixture".into()).unwrap();
+    let registry = Arc::new(health::HealthRegistry::new());
+    registry.register("claude".into(), shared).await;
+    let refresh = session_guide(Some(registry));
+    let event = HookEvent {
+        provider: "claude".into(),
+        payload: serde_json::json!({"source":"compact","session_id":"native","cwd":root.path()}),
+        ..Default::default()
+    };
+    let deadline = Utc::now() + chrono::Duration::minutes(1);
+    let run = || refresh(id, &event, deadline);
+    assert!(run().await.is_none());
+    let tail = "\n\n<adk:rules>shared</adk:rules>\n\nrole\n\n[ANCHOR MEMORY]\n- private";
+    let old = "<adk:base>\nold\n</adk:base>\n\n<adk:runtime-guide>\nold\n</adk:runtime-guide>";
+    let row = SessionPrompt {
+        provider: "claude".into(),
+        channel_id: id.to_string(),
+        provider_session_id: "native".into(),
+        source_turn_id: "start".into(),
+        started_at: Utc::now(),
+        system_prompt: format!("{old}{tail}"),
+        anchor_count: 1,
+        anchors: None,
+    };
+    save(&pool, &row).await.unwrap();
+    assert!(
+        refresh(id, &event, Utc::now() - chrono::Duration::seconds(1))
+            .await
+            .is_none()
+    );
+    let (first, concurrent) = tokio::join!(run(), run());
+    let guide = "<adk:base>\ncards 860312290 parent 860312289\n</adk:base>\n\n<adk:runtime-guide>\n[AgentDesk Runtime Guide]\ntools 860312290\n</adk:runtime-guide>";
+    let expected = format!("아래가 지금의 안내이고 시작할 때 받은 같은 안내를 대신한다.\n{guide}");
+    assert_eq!(first.xor(concurrent), Some(expected.clone()));
+    let saved = fetch(&pool, "claude", &row.channel_id, "native")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.system_prompt, format!("{guide}{tail}"));
+    assert!(run().await.is_none());
+    std::fs::write(runtime, "updated {{channel_id}}").unwrap();
+    assert_eq!(run().await, Some(expected.replace("tools", "updated")));
+    pool.close().await;
+    assert!(run().await.is_none());
+    db.drop().await;
+}
+
 fn peer_directory_prompt() -> String {
     build_system_prompt(
         "ctx",

@@ -30,6 +30,65 @@ use manifest::{
 };
 use memory_guidance::proactive_memory_guidance;
 
+pub fn session_guide(
+    registry: Option<Arc<health::HealthRegistry>>,
+) -> crate::services::claude_tui::hook_server::SessionGuide {
+    use crate::db::provider_session_prompts::replace_discord_guide;
+    use settings::{SettingsChannel, resolve_dispatch_profile, resolve_role_binding};
+    Arc::new(move |id, event, deadline| {
+        let registry = registry.clone();
+        Box::pin(async move {
+            let provider = ProviderKind::from_str(&event.provider)?;
+            let session = event.payload["session_id"].as_str()?;
+            let channel = ChannelId::new(id);
+            let shared = registry?
+                .shared_for_provider_on_channel(&provider, channel)
+                .await?;
+            let token = shared.http.cached_bot_token.get()?;
+            let (context, settings, cwd) = {
+                let core = shared.core.lock().await;
+                let live = core.sessions.get(&channel);
+                let name = live.and_then(|s| s.channel_name.as_deref());
+                let category = live.and_then(|s| s.category_name.as_deref());
+                (
+                    ChannelContext::new(name, category, &provider, false),
+                    SettingsChannel::of(channel, name),
+                    live.and_then(|s| s.current_path.clone()),
+                )
+            };
+            let path = cwd.as_deref().or_else(|| event.payload["cwd"].as_str())?;
+            let role = resolve_role_binding(&settings);
+            let agent = role.as_ref().map(|r| r.role_id.as_str());
+            let profile = resolve_dispatch_profile(&settings).unwrap_or(DispatchProfile::Full);
+            let roster = shared
+                .channel_rosters
+                .get(&channel)
+                .map(|v| v.clone())
+                .unwrap_or_default();
+            let docs = layer_rendering::workspace_has_agentdesk_docs(path);
+            let name = manifest::prompt_manifest_profile(profile);
+            let base = context.render(channel, &roster, path, name, docs)?.text;
+            let view = runtime_guide::PromptViewModel::new(channel, agent, token);
+            let runtime =
+                runtime_guide::render(SharedPromptProfile::for_dispatch(profile), &view)?.text;
+            let guide = format!("{base}\n\n{runtime}");
+            let pool = shared.pg_pool.as_ref()?;
+            let channel = id.to_string();
+            let key = (provider.as_str(), channel.as_str(), session);
+            if !replace_discord_guide(pool, key, &guide, deadline)
+                .await
+                .ok()?
+            {
+                return None;
+            }
+            tracing::info!(id, session, "refreshed Discord session guide");
+            Some(format!(
+                "아래가 지금의 안내이고 시작할 때 받은 같은 안내를 대신한다.\n{guide}"
+            ))
+        })
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuiltSystemPrompt {
     pub system_prompt: String,
@@ -250,15 +309,13 @@ pub fn build_system_prompt_with_manifest(
     let mut dedupe_tracker = section_dedupe::PromptSectionTracker::new();
     let docs = layer_rendering::workspace_has_agentdesk_docs(current_path);
     let profile_name = manifest::prompt_manifest_profile(profile);
-    let base = channel_vm::ChannelVm {
-        context: discord_context.into(),
-        participants: channel_participants,
+    let base = discord_context.into().render(
+        channel_id,
+        channel_participants,
         current_path,
-        id: channel_id,
-        profile: profile_name,
+        profile_name,
         docs,
-    }
-    .render();
+    );
     let mut system_prompt_owned = String::new();
     if let Some(base) = base.filter(|base| !base.text.is_empty()) {
         let mut layer = prompt_manifest_layer(
@@ -274,12 +331,14 @@ pub fn build_system_prompt_with_manifest(
         prompt_manifest_layers.push(layer);
         system_prompt_owned = base.text;
     }
-    runtime_guide::append(
-        &mut system_prompt_owned,
-        &mut prompt_manifest_layers,
-        shared_prompt_profile,
-        &view_model,
-    );
+    if let Some(guide) = runtime_guide::render(shared_prompt_profile, &view_model) {
+        guide.append_to(
+            &mut system_prompt_owned,
+            &mut prompt_manifest_layers,
+            "agentdesk_runtime_guide",
+            Some(format!("profile={}", shared_prompt_profile.as_str())),
+        );
+    }
     runtime_guide::append_tool_output_efficiency(
         &mut system_prompt_owned,
         &mut prompt_manifest_layers,

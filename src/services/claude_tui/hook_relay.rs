@@ -139,7 +139,8 @@ where
             );
         }
     };
-    if should_wait_for_stop_response(provider, event) {
+    let guide = guide_event(provider, event, &payload);
+    if guide || should_wait_for_stop_response(provider, event) {
         let relay_result = relay_response(
             endpoint,
             provider,
@@ -149,6 +150,10 @@ where
             STOP_RELAY_TIMEOUT,
         );
         let rendered_stdout = match &relay_result {
+            Ok(response) if guide => response["additionalContext"]
+                .as_str()
+                .map(|text| context_stdout(provider, event, text))
+                .unwrap_or_else(|| hook_success_stdout(provider).into()),
             Ok(response) => stop_stdout_from_receiver_response(provider, event, response),
             Err(_) => hook_success_stdout(provider).to_string(),
         };
@@ -171,14 +176,21 @@ where
     Ok(())
 }
 
+pub(super) fn guide_event(provider: &str, event: &str, payload: &Value) -> bool {
+    matches!(provider, "claude" | "codex")
+        && (event == "SessionStart" && payload["source"] == "compact"
+            || event == "UserPromptSubmit")
+        && payload["session_id"].is_string()
+        && !payload["agent_id"].is_string()
+        && !payload["agent_transcript_path"].is_string()
+}
+
 pub(super) fn should_wait_for_stop_response(provider: &str, event: &str) -> bool {
-    if !provider.trim().eq_ignore_ascii_case("claude") {
-        return false;
-    }
-    matches!(
-        event.trim().to_ascii_lowercase().as_str(),
-        "stop" | "subagentstop" | "subagent_stop"
-    )
+    provider.trim().eq_ignore_ascii_case("claude")
+        && matches!(
+            event.trim().to_ascii_lowercase().as_str(),
+            "stop" | "subagentstop" | "subagent_stop"
+        )
 }
 
 fn write_hook_stdout<W: Write>(stdout: &mut W, rendered: &str) -> Result<(), String> {
@@ -193,10 +205,7 @@ pub(super) fn stop_stdout_from_receiver_response(
     event: &str,
     response: &Value,
 ) -> String {
-    if !should_wait_for_stop_response(provider, event) {
-        return hook_success_stdout(provider).to_string();
-    }
-    if response.get("decision").and_then(Value::as_str) == Some("block") {
+    if should_wait_for_stop_response(provider, event) && response["decision"] == "block" {
         return json!({
             "decision": "block",
             "reason": crate::services::claude_tui::hook_output_guard::CLAUDE_HOOK_BLOCK_REASON,
@@ -232,10 +241,15 @@ fn hook_stdout(provider: &str, event: &str, payload: &Value) -> String {
         return hook_success_stdout(provider).to_string();
     }
     let search_id = memento_feedback::extract_search_event_id(payload);
-    let specific = json!({
-        "hookEventName": "PostToolUse",
-        "additionalContext": memento_feedback::immediate_feedback_instruction(search_id),
-    });
+    context_stdout(
+        provider,
+        "PostToolUse",
+        &memento_feedback::immediate_feedback_instruction(search_id),
+    )
+}
+
+fn context_stdout(provider: &str, event: &str, text: &str) -> String {
+    let specific = json!({"hookEventName": event, "additionalContext": text});
     if provider.trim().eq_ignore_ascii_case("codex") {
         json!({ "hookSpecificOutput": specific }).to_string()
     } else {
@@ -898,6 +912,47 @@ mod tests {
         assert!(stderr.is_empty());
         std::fs::write(elapsed_path, started.elapsed().as_nanos().to_string()).unwrap();
         std::fs::write(stdout_path, stdout).unwrap();
+    }
+
+    #[test]
+    fn compact_discord_guide_reaches_hook_stdout_without_blocking() {
+        for provider in ["claude", "codex"] {
+            let run = |event: &str, source: &str, reply: Result<Value, String>| -> Value {
+                let input = json!({"session_id":"session", "source":source});
+                let mut out = Vec::new();
+                run_cli_with_io_transport_and_failure_recorder(
+                    "http://localhost",
+                    provider,
+                    event,
+                    "session",
+                    &mut Cursor::new(input.to_string()),
+                    &mut out,
+                    &mut Vec::new(),
+                    |_, _, _, _, _| Ok(()),
+                    |_, _, _, _, _, _| reply.clone(),
+                    |_, _, _, _, _| Ok(()),
+                )
+                .unwrap();
+                serde_json::from_slice(&out).unwrap()
+            };
+            let reply = json!({"additionalContext":"current guide", "decision":"block"});
+            for event in ["SessionStart", "UserPromptSubmit"] {
+                let out = run(event, "compact", Ok(reply.clone()));
+                assert_eq!(
+                    out["hookSpecificOutput"]["additionalContext"],
+                    "current guide"
+                );
+                assert_eq!(out["hookSpecificOutput"]["hookEventName"], event);
+                assert!(out.get("decision").is_none());
+            }
+            for out in [
+                run("SessionStart", "startup", Ok(reply)),
+                run("SessionStart", "compact", Ok(json!({"ok":true}))),
+                run("SessionStart", "compact", Err("offline".into())),
+            ] {
+                assert!(out.get("hookSpecificOutput").is_none() && out.get("decision").is_none());
+            }
+        }
     }
 
     #[test]
