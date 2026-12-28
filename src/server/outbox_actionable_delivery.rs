@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use sqlx::PgPool;
 
 use super::PendingMessageOutboxRow;
@@ -91,6 +93,23 @@ pub(super) fn delivery_options(
     })
 }
 
+pub(super) async fn ops_recipient(
+    pool: &PgPool,
+) -> anyhow::Result<(Arc<crate::config::Config>, u64)> {
+    let config =
+        crate::config::snapshot().ok_or_else(|| anyhow::anyhow!("missing live settings"))?;
+    let workspace = config
+        .workspaces
+        .values()
+        .find(|space| space.ops_alerts)
+        .ok_or_else(|| anyhow::anyhow!("ops alerts disabled"))?;
+    let (_, id) =
+        crate::services::project_engine::agent::parent_of(pool, &workspace.decision_agent, None)
+            .await
+            .map_err(|_| anyhow::anyhow!("ops alert recipient unavailable"))?;
+    Ok((config, id))
+}
+
 async fn deliver_with_bot(
     registry: &HealthRegistry,
     pg_pool: &PgPool,
@@ -105,14 +124,12 @@ async fn deliver_with_bot(
         if crate::config_live_reload::ops_alerts_since().is_none() {
             return Err(("403 Forbidden", "ops alerts disabled".into()));
         }
-        let (_, id) = super::maintenance::ops_recipient(pg_pool)
-            .await
-            .map_err(|_| {
-                (
-                    "503 Service Unavailable",
-                    "ops alert recipient unavailable".into(),
-                )
-            })?;
+        let (_, id) = ops_recipient(pg_pool).await.map_err(|_| {
+            (
+                "503 Service Unavailable",
+                "ops alert recipient unavailable".into(),
+            )
+        })?;
         if bot != crate::domain::bot_role::UtilityBotRole::Notify.alias()
             || row.target != format!("channel:{id}")
         {
