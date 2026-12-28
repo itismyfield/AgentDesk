@@ -341,6 +341,8 @@ pub fn is_test_channel(config: &Config, channel: ChannelId) -> Result<bool, Chan
 async fn retained(
     tx: &mut Tx,
     config: &Config,
+    recipient: u64,
+    now: DateTime<Utc>,
     (since, boot): (i64, bool),
     alerts: &mut Alerts,
     unknown: &mut BTreeSet<ChannelId>,
@@ -364,9 +366,12 @@ async fn retained(
         let channel = target
             .strip_prefix("channel:")
             .and_then(|s| s.parse::<ChannelId>().ok());
+        if channel.is_some_and(|id| id.get() == recipient) {
+            continue;
+        }
         match channel.map(|id| is_test_channel(config, id)) {
             Some(Ok(true)) => continue,
-            Some(Err(missing)) => {
+            Some(Err(missing)) if (now - created).num_seconds() < 300 => {
                 unknown.insert(missing);
                 deferred.push(format!("workspace_ops:retained:{id}"));
                 continue;
@@ -584,7 +589,6 @@ async fn prepare(
     alerts: Alerts,
     now: DateTime<Utc>,
 ) -> Result<Option<Dispatch>> {
-    use crate::domain::agent_handoff::OPS_ORIGIN_PREFIX;
     let mut queue = get::<Queue>(tx, INPUTS).await?.unwrap_or_default();
     let input = &mut queue.waiting;
     let mut changed = !alerts.is_empty();
@@ -598,11 +602,11 @@ async fn prepare(
             continue;
         };
         changed = true;
-        if receipt.terminal_outcome == "completed" && receipt.retained_reason.is_none() {
+        if !receipt.failed_before_start(&mut **tx).await? {
             continue;
         }
         let mut retry = current.input;
-        retry.origin_id = format!("{OPS_ORIGIN_PREFIX}{}", digest(&retry.origin_id));
+        retry.origin_id = format!("workspace_ops:{}", digest(&retry.origin_id));
         retry.failures = (retry.failures + 1).min(7);
         if retry.failures > 1 {
             retry.retry_at =
@@ -615,8 +619,9 @@ async fn prepare(
     }
     for (incident, body) in alerts {
         if input.count == 0 {
-            input.origin_id = format!("{OPS_ORIGIN_PREFIX}{}", digest(&(INPUTS, incident)));
+            input.origin_id = format!("workspace_ops:{}", digest(&(INPUTS, incident)));
         }
+        input.retry_at = 0;
         input.count += 1;
         if input.lines.len() < 25 {
             let text = redact_known_secrets(&format!("{node} · {body}"))
@@ -658,7 +663,7 @@ pub async fn check(
     pool: &PgPool,
     instance: &str,
     leader_epoch: impl Fn() -> Option<u64>,
-    (config, target): (&Arc<Config>, Option<(&str, &str, u64)>),
+    (config, recipient, target): (&Arc<Config>, u64, Option<(&str, &str, u64)>),
     activation: (i64, bool),
     sample: Option<Sample>,
     now: DateTime<Utc>,
@@ -672,7 +677,16 @@ pub async fn check(
     let mut unknown = BTreeSet::new();
     let leader = leader_epoch();
     if leader.is_some() {
-        retained(&mut tx, config, activation, &mut alerts, &mut unknown).await?;
+        retained(
+            &mut tx,
+            config,
+            recipient,
+            now,
+            activation,
+            &mut alerts,
+            &mut unknown,
+        )
+        .await?;
     }
     if let Some(sample) = sample {
         health(

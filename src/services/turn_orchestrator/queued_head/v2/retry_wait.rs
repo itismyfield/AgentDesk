@@ -239,9 +239,7 @@ impl Owner {
 
     pub fn pending_unproven_notice_due(&self, claim: (&Front, u64)) -> bool {
         let wait = self.snapshot.retry_wait();
-        self.never_started_close_cause(claim).is_some()
-            && wait.is_some_and(unproven_at_max_delay)
-            && !self.snapshot.ops_queued(0)
+        self.never_started_close_cause(claim).is_some() && wait.is_some_and(unproven_at_max_delay)
     }
 
     pub fn end_never_started_wait(&mut self, front: &Front, nonce: &str) -> Result<bool, String> {

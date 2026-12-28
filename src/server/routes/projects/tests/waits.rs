@@ -2164,6 +2164,16 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     let cold = ChannelId::new(channel.get() + 2);
     let unknown = ChannelId::new(channel.get() + 3);
     let synthetic = ChannelId::new(channel.get() + 4);
+    let missing = ChannelId::new(channel.get() + 5);
+    sqlx::query(
+        "INSERT INTO message_outbox(target,content,bot,source,created_at)
+                 VALUES ($1, 'private', 'claude', 'retained_input_notice', $2)",
+    )
+    .bind(format!("channel:{missing}"))
+    .bind(start)
+    .execute(pool)
+    .await
+    .unwrap();
     remember_channel_name(synthetic, &format!("lab-e2e-t{synthetic}"));
     for id in [cold, unknown, synthetic] {
         retained_notice::provider_exit(pool, "claude", id.get(), &id.to_string())
@@ -2216,6 +2226,14 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     enqueue(31).await;
     tick(60, false).await;
     enqueue(32).await;
+    tick(299, true).await;
+    assert!(world.quiet());
+    tick(300, true).await;
+    let unresolved = world.turn().await;
+    assert!(
+        unresolved.prompt.contains(&missing.to_string()) && !unresolved.prompt.contains("private")
+    );
+    world.leave(&unresolved).await;
     tick(359, false).await;
     assert!(world.quiet());
     tick(360, false).await;
@@ -2406,6 +2424,39 @@ async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
         assert_ne!(again.origin, lost.origin);
         assert!(again.prompt.contains("<#4345>"));
         world.leave(&again).await;
+        for outcome in [
+            TerminalOutcome::Failed,
+            TerminalOutcome::Cancelled,
+            TerminalOutcome::Empty,
+        ] {
+            provider_exit(pool, provider, 4345, outcome.as_str())
+                .await
+                .unwrap();
+            tick(&registry).await.unwrap();
+            let stopped = world.turn().await;
+            if outcome == TerminalOutcome::Failed {
+                use crate::db::turns::{TurnReceipt, discord_turn_id, record_native_turn_receipt};
+                let now = Utc::now();
+                let receipt = TurnReceipt {
+                    turn_id: &discord_turn_id(stopped.channel, now.timestamp_micros() as u64),
+                    channel_id: &stopped.channel.to_string(),
+                    agent_id: None,
+                    provider,
+                    session_key: None,
+                    started_at: Some(&(now - TimeDelta::seconds(3)).to_rfc3339()),
+                    consumed_origin_ids: std::slice::from_ref(&stopped.origin),
+                    outcome,
+                    confirmed_at: now,
+                };
+                record_native_turn_receipt(pool, &receipt, None, None)
+                    .await
+                    .unwrap();
+            } else {
+                world.finish_turn(&stopped, outcome).await;
+            }
+            tick(&registry).await.unwrap();
+            assert!(world.quiet(), "{outcome:?} was sent again");
+        }
         let busy = hold_busy_channel(&runtime, 4242).await;
         for id in [4343, 4344] {
             provider_exit(pool, provider, id, &id.to_string())
@@ -2478,7 +2529,11 @@ async fn workspace_ops_alerts_follow_the_new_owner_without_replaying_an_admitted
     let channel = ChannelId::new(4242);
     remember_channel_name(channel, "운영");
     remember_channel_name(ChannelId::new(4346), "일감");
-    retained_notice::pending_unproven(pool, channel.get(), "person")
+    remember_channel_name(ChannelId::new(4347), "대기");
+    retained_notice::provider_exit(pool, "claude", channel.get(), "self")
+        .await
+        .unwrap();
+    retained_notice::pending_unproven(pool, 4347, "person")
         .await
         .unwrap();
     world.stalled.send_replace(true);
@@ -2486,7 +2541,7 @@ async fn workspace_ops_alerts_follow_the_new_owner_without_replaying_an_admitted
         () = tick("first") => panic!("expected a suspended admission"),
         turn = world.turn() => turn,
     };
-    assert!(first.prompt.contains("<#4242>"));
+    assert!(first.prompt.contains("<#4347>") && !first.prompt.contains("<#4242>"));
     world.stalled.send_replace(false);
     tick("other").await;
     assert!(world.quiet());
@@ -2505,11 +2560,11 @@ async fn workspace_ops_alerts_follow_the_new_owner_without_replaying_an_admitted
     let mut space = config.workspaces.remove("lab").unwrap();
     space.decision_agent = "loose".into();
     config.workspaces.insert("renamed".into(), space);
-    install(config);
+    install(config.clone());
     tick("other").await;
     let second = world.turn().await;
     assert_eq!(second.channel, 4343);
-    assert!(second.prompt.contains("<#4346>") && !second.prompt.contains("<#4242>"));
+    assert!(second.prompt.contains("<#4346>") && !second.prompt.contains("<#4347>"));
     finish_turn(
         pool,
         &second,
@@ -2571,7 +2626,17 @@ async fn workspace_ops_alerts_follow_the_new_owner_without_replaying_an_admitted
         input_owner::notice::drain_synchronously_for_tests(pool, &handle, "claude", channel.get())
             .await
             .unwrap();
-    assert_eq!(notices, 0);
+    assert_eq!(notices, 1);
+    install((*world.site.config).clone());
+    check_ops_alerts(
+        pool,
+        None,
+        &ClusterRuntime::test_node("first", true),
+        Utc::now,
+    )
+    .await
+    .unwrap();
+    install(config);
     tick("other").await;
     let retry = world.turn().await;
     assert_ne!(retry.origin, first.origin);
@@ -2591,9 +2656,21 @@ async fn workspace_ops_alerts_follow_the_new_owner_without_replaying_an_admitted
     )
     .await
     .unwrap();
+    let delayed = world.turn().await;
+    assert_ne!(delayed.origin, retry.origin);
+    assert_eq!(delayed.prompt, first.prompt);
+    finish_turn(pool, &delayed, TerminalOutcome::Failed, "loose", Utc::now())
+        .await
+        .unwrap();
+    tick("other").await;
+    assert!(world.quiet());
+    retained_notice::provider_exit(pool, "claude", 4346, "new")
+        .await
+        .unwrap();
+    tick("other").await;
     let done = world.turn().await;
-    assert_ne!(done.origin, retry.origin);
-    assert_eq!(done.prompt, first.prompt);
+    assert_ne!(done.origin, delayed.origin);
+    assert!(done.prompt.contains("<#4346>") && done.prompt.contains("<#4347>"));
     finish_turn(pool, &done, TerminalOutcome::Completed, "loose", Utc::now())
         .await
         .unwrap();

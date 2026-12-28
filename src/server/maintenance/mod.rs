@@ -118,7 +118,11 @@ pub(crate) async fn check_ops_alerts(
             pool,
             cluster.instance_id(),
             || cluster.leader_epoch(),
-            (&config, target.as_ref().map(|(_, _, route)| *route)),
+            (
+                &config,
+                recipient,
+                target.as_ref().map(|(_, _, route)| *route),
+            ),
             activation,
             sample,
             clock(),

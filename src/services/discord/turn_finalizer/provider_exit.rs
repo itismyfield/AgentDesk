@@ -70,43 +70,27 @@ impl Exited<'_> {
         }
         let mut ended = Vec::new();
         let mut responding = false;
-        let mut notify = false;
         for (id, ticket) in self.attempts {
             if let Some(input) = settlement.attempt(&id)
                 && !settlement.native_control_ends(&id)
                 && state.native_ticket(&id) == Some(ticket)
             {
-                let replied = match input.phase {
-                    AttemptPhase::Receipted { .. } => true,
-                    AttemptPhase::Keyed { .. } => false,
+                match input.phase {
+                    AttemptPhase::Receipted { .. } => responding = true,
+                    AttemptPhase::Keyed { .. } => (),
                     _ => continue,
-                };
+                }
                 let attr = input
                     .attribution
                     .as_ref()
                     .ok_or("missing exit attribution")?;
-                if replied {
-                    use crate::domain::agent_handoff::is_ops_origin;
-                    responding = true;
-                    let execution = attr
-                        .owning_episode
-                        .as_ref()
-                        .and_then(|e| e.extra.get("execution"));
-                    let origins = execution
-                        .as_ref()
-                        .and_then(|v| v["input_origin_ids"].as_array());
-                    notify |= !attr.followers.is_empty()
-                        || !origins.is_some_and(|ids| {
-                            ids.len() == 1 && ids[0].as_str().is_some_and(is_ops_origin)
-                        });
-                }
                 ended.push((id, attr.original_group()));
             }
         }
         if ended.is_empty() {
             return Ok(ended);
         }
-        if notify {
+        if responding {
             retained_notice::provider_exit(pool, provider, channel.get(), nonce).await?;
         }
         if let Some((row, record)) = live {
