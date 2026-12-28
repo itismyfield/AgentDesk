@@ -551,6 +551,8 @@ pub mod projection {
                     .map(|instant| instant.to_rfc3339());
                 (session_key, logical, started)
             };
+            let confirmed_at = chrono::Utc::now();
+            let started = started.unwrap_or_else(|| confirmed_at.to_rfc3339());
             let logical = logical.to_string();
             let turn = crate::db::turns::discord_turn_id(channel, id);
             let receipt = crate::db::turns::TurnReceipt {
@@ -559,10 +561,10 @@ pub mod projection {
                 agent_id: None,
                 provider,
                 session_key: session_key.as_deref(),
-                started_at: started.as_deref(),
+                started_at: Some(&started),
                 consumed_origin_ids: inputs,
                 outcome,
-                confirmed_at: chrono::Utc::now(),
+                confirmed_at,
             };
             let stopped = outcome == crate::db::turns::TerminalOutcome::Cancelled;
             let friction = extract_api_friction_reports(body.unwrap_or_default());
@@ -1528,6 +1530,62 @@ mod tests {
             }
             assert_eq!(modes(), (None, ready.then_some(Mode::Stream)));
         }
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn autonomous_turn_without_a_source_is_received_once_pg() {
+        use crate::db::test_postgres_db::TestPostgresDb;
+        use crate::db::turns::{TerminalOutcome, discord_turn_id};
+        use crate::services::discord::shared_state::ChannelOwners;
+        use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let base = root.path().canonicalize().unwrap();
+        let authority =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+        let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Claude;
+        let namespace = format!("claude/{}", shared.token_hash);
+        let active = ActivationRoot::activate(&authority, &base, &namespace).unwrap();
+        let owners = ChannelOwners::new(active).unwrap();
+        assert!(shared.restart.native_channel_owners.set(owners).is_ok());
+        let projection = AgyProjection(shared);
+        let channel = 8_341;
+        let execution = uuid::Uuid::new_v4();
+        let lease = TurnLease {
+            key: TurnKey::autonomous(NonZeroU64::new(channel).unwrap(), execution, 77),
+            revision: NonZeroU64::MIN,
+        };
+        let mut confirmed = Vec::new();
+        for _ in 0..2 {
+            confirmed.push(
+                projection
+                    .confirm_delivery(
+                        lease,
+                        (execution, &[], None),
+                        TerminalOutcome::Completed,
+                        Some("late answer"),
+                        (&[], [0; 32]),
+                        (None, Default::default()),
+                    )
+                    .await,
+            );
+        }
+        assert_eq!(confirmed, [Ok(()), Ok(())]);
+        let rows: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT turn_id, started_at=finished_at AND started_at=terminal_confirmed_at
+               FROM turns",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let turn = discord_turn_id(channel, lease.key.id.get());
+        assert_eq!(rows, [(turn, true)]);
         pool.close().await;
         db.drop().await;
     }
