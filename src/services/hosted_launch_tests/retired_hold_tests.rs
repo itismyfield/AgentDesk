@@ -73,7 +73,13 @@ async fn retired_launch_requires_absent_n1_hold_durability_before_n2_create_pg()
 
 #[tokio::test(flavor = "multi_thread")]
 async fn retired_launch_normal_fresh_once_and_live_rows_untouched_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    use crate::config::session_hosts::{force_config_for_test, local_node};
+    use crate::db::dispatched_sessions::hosted_execution::{LIVE, list_local_rows_pg};
+    use crate::domain::provider::ProviderKind::Claude;
+    use crate::services::session_host::registry::session_core_rig_tests::boot_config;
+    use crate::services::turn_host::expected_owner;
+
+    let root = crate::config::TestRuntimeRootGuard::new();
     for state in [
         HostedState::Bound,
         HostedState::Pending,
@@ -81,7 +87,9 @@ async fn retired_launch_normal_fresh_once_and_live_rows_untouched_pg() {
     ] {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let n1 = record(&owner(CHANNEL), "normal-n1", state);
+        let mut old = owner(CHANNEL);
+        old.runtime_root = root.path().display().to_string();
+        let n1 = record(&old, "normal-n1", state);
         let raw = Some(wire(&n1));
         seed_row(&pool, raw.clone()).await;
         let path = hold_path(&n1.execution_nonce);
@@ -89,7 +97,27 @@ async fn retired_launch_normal_fresh_once_and_live_rows_untouched_pg() {
         std::fs::write(&path, "hold unchanged for live rows").unwrap();
         let fault = SyncFault::new(&path);
         let host = core();
-        let result = start_session(&pool, launch(Some(endpoint(&host))), command, None).await;
+        let mut config = boot_config(
+            (&old.owner_node, CHANNEL, &Claude),
+            HostKind::HerdrCore,
+            &[&host],
+        );
+        config.cluster.enabled = false;
+        let _boot = force_config_for_test(&config);
+        if state == HostedState::Bound {
+            let node = local_node().unwrap();
+            assert_eq!(
+                list_local_rows_pg(&pool, &node, LIVE).await.unwrap().len(),
+                1
+            );
+            config.cluster.enabled = true;
+            let _joined = force_config_for_test(&config);
+            assert_eq!(local_node(), Some(node));
+        }
+        let mut request = launch(Some(endpoint(&host)));
+        request.owner =
+            expected_owner(&Claude, CHANNEL.parse().unwrap(), Some(SESSION_KEY)).unwrap();
+        let result = start_session(&pool, request, command, None).await;
         if state == HostedState::Retired {
             assert!(
                 matches!(result, Ok(HostedLaunchOutcome::Launched { .. })),

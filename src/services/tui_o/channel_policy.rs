@@ -160,8 +160,7 @@ impl BootChannels {
         }
         let alarms = AlarmRouter::for_process(None, None);
         let keep_unselected = !config.cluster.enabled
-            || normalized_id(config.cluster.gateway_preferred_instance_id.as_deref())
-                == self.configured_id();
+            || config.cluster.preferred_node().as_deref() == self.configured_id();
         let local = keep_unselected || self.sites.values().any(|site| *site == Site::Home);
         let mut states = stored(&self.selected, local)?;
         states.retain(|&channel, state| {

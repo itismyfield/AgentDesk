@@ -45,12 +45,7 @@ fn resolve_gateway_preference(
     if !cluster.enabled {
         return None;
     }
-    let preferred_instance_id = cluster
-        .gateway_preferred_instance_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?
-        .to_string();
+    let preferred_instance_id = cluster.preferred_node()?;
     Some(GatewayPreference {
         preferred_instance_id,
         self_instance_id,
