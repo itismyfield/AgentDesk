@@ -96,9 +96,14 @@ function TaskForm({ task, lists, tr, onDone }: { task?: MyTask; lists: readonly 
 }
 
 export function TaskDrawer({ task, adding, lists, tr, onClose }: { task?: MyTask; adding: boolean; lists: readonly MyTaskList[]; tr: Tr; onClose: () => void }) {
+  const close = () => {
+    const inner = document.querySelector("dialog[open]");
+    if (inner) inner.dispatchEvent(new Event("cancel", { cancelable: true }));
+    else if (!document.querySelector('[role="combobox"][aria-expanded="true"]')) onClose();
+  };
   const title = task ? tr("할 일 수정", "Edit task") : tr("할 일 추가", "Add a task");
   return (
-    <Drawer open={Boolean(task) || adding} onClose={onClose} title={title} ariaLabel={title} width="min(480px, 100vw)">
+    <Drawer open={Boolean(task) || adding} onClose={close} title={title} ariaLabel={title} width="min(480px, 100vw)">
       <TaskForm key={task?.id ?? "new"} task={task} lists={lists} tr={tr} onDone={onClose} />
     </Drawer>
   );

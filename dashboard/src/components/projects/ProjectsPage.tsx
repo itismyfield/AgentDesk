@@ -99,7 +99,7 @@ function ProjectWork({ query, projectId, view, selectedId, onOpen, onClose, lang
       <DrawerDockContext.Provider value={dock.dock}>
         {selectedId ? (
           <Drawer open onClose={close} ariaLabel={label} width="min(520px, 100vw)">
-            {dock.dock ? <div className="-mt-1 mb-1 flex justify-end"><IconButton variant="ghost" size="sm" icon={<X aria-hidden />} label={tr("상세 닫기", "Close details")} onClick={close} /></div> : null}
+            <div key={selectedId} className="-mt-1 mb-1 flex justify-end"><IconButton autoFocus variant="ghost" size="sm" icon={<X aria-hidden />} label={tr("상세 닫기", "Close details")} onClick={close} /></div>
             <CardBoundary key={selectedId} name={tr("일감 내용", "the item")} isKo={language === "ko"}>
               <ProjectItemPanel project={project} id={selectedId} listed={board?.items.find((item) => item.id === selectedId)} language={language} tr={tr} />
             </CardBoundary>
