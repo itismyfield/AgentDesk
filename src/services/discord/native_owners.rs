@@ -64,15 +64,7 @@ pub fn ended_host(
     }
 }
 
-pub type IdleResult = Result<Vec<Option<ClearHostTarget>>, bool>;
-type ClearIdle<C> = for<'a> fn(
-    &'a Arc<poise::serenity_prelude::Http>,
-    &'a Arc<C>,
-    &'a [u64],
-    &'a str,
-) -> PortFuture<'a, IdleResult>;
 pub struct NativeClearPorts<C> {
-    pub idle: ClearIdle<C>,
     pub resume: for<'a> fn(&'a Arc<C>, ChannelId) -> PortFuture<'a, ()>,
     pub commit_host: CommitClearHost<C>,
 }
@@ -113,6 +105,10 @@ impl<C> ChannelOwners<C> {
     pub fn with_clear_ports(mut self, ports: NativeClearPorts<C>) -> Self {
         self.clear_ports = Some(ports);
         self
+    }
+
+    pub fn has_clear_ports(&self) -> bool {
+        self.clear_ports.is_some()
     }
 
     pub(in crate::services::discord) fn clear_ports(&self) -> Option<&NativeClearPorts<C>> {

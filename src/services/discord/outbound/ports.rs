@@ -219,36 +219,10 @@ pub struct IdleClear<'a>(
     pub &'a Arc<SharedData>,
 );
 
-#[cfg(unix)]
-impl IdleClear<'_> {
-    pub async fn run(
-        self,
-        channels: &[u64],
-        actor: &str,
-    ) -> crate::services::discord::native_owners::IdleResult {
-        let owners = self.1.restart.native_channel_owners.get().ok_or(false)?;
-        (owners.clear_ports().ok_or(false)?.idle)(self.0, self.1, channels, actor).await
-    }
-}
-
-#[cfg(windows)]
-type IdleResult = Result<
-    Vec<Option<crate::services::turn_orchestrator::native_settlement::ClearHostTarget>>,
-    bool,
->;
-
 #[cfg(windows)]
 pub struct WindowsRelay {
     pub ready: for<'a> fn(&'a str) -> PortFuture<'a, bool>,
-    pub idle: for<'a> fn(IdleClear<'a>, &'a [u64], &'a str) -> PortFuture<'a, IdleResult>,
 }
 
 #[cfg(windows)]
 pub static WINDOWS_RELAY: std::sync::OnceLock<WindowsRelay> = std::sync::OnceLock::new();
-
-#[cfg(windows)]
-impl IdleClear<'_> {
-    pub async fn run(self, channels: &[u64], actor: &str) -> IdleResult {
-        (WINDOWS_RELAY.get().ok_or(false)?.idle)(self, channels, actor).await
-    }
-}
