@@ -211,8 +211,7 @@ impl RelayLaunch {
         let destination = plan.owner.channel_id.parse();
         let destination =
             destination.map_err(|_| invalid("screen destination is not a channel"))?;
-        let core = plan.endpoint();
-        let core = core.ok_or_else(|| invalid("screen has no session host"))?;
+        let core = (plan.endpoint()).ok_or_else(|| invalid("screen has no session host"))?;
         Ok(Self {
             header: Header::new(destination, plan.execution_nonce, core.config_key.clone()),
             plan,

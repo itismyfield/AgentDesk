@@ -1,5 +1,5 @@
 use std::num::NonZeroU64;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -178,6 +178,18 @@ impl Choice {
         let same = kept.is_some_and(|at| (&at.model, &at.effort) == (&settings.0, &settings.1));
         self.opens() && same
     }
+
+    async fn settings(&self, at: (PathBuf, u64), asked: Settings) -> Result<Settings, String> {
+        if !self.opens() || asked == Settings::default() {
+            return Ok(Settings::default());
+        }
+        let read = tokio::task::spawn_blocking(move || {
+            last_model_options(&at.0, Some(at.1))
+                .or_else(|| last_model_options(&at.0, None))
+                .map(|models| models.screen(asked.0.as_deref(), asked.1.as_deref()))
+        });
+        Ok(read.await.map_err(problem)?.unwrap_or_default())
+    }
 }
 
 async fn chosen(
@@ -203,25 +215,6 @@ async fn chosen(
         },
         screen,
     })
-}
-
-async fn screen_settings(
-    root: &Path,
-    channel: u64,
-    choice: &Choice,
-    request: &ProviderTurnRequest,
-) -> Result<Settings, String> {
-    let (model, effort) = (request.model.clone(), request.effort.clone());
-    if !choice.opens() || model.is_none() && effort.is_none() {
-        return Ok(Settings::default());
-    }
-    let root = root.to_owned();
-    let read = tokio::task::spawn_blocking(move || {
-        last_model_options(&root, Some(channel))
-            .or_else(|| last_model_options(&root, None))
-            .map(|models| models.screen(model.as_deref(), effort.as_deref()))
-    });
-    Ok(read.await.map_err(problem)?.unwrap_or_default())
 }
 
 fn interrupted(core: &registry::CoreExecution) -> Result<(), String> {
@@ -638,7 +631,8 @@ pub async fn prepare_recorded(
         if !dialect.streams() {
             let found = chosen(pool, channel, Some(record), selector).await?;
             selector = found.selector.clone();
-            settings = screen_settings(root, channel, &found, request).await?;
+            let asked = (request.model.clone(), request.effort.clone());
+            settings = found.settings((root.into(), channel), asked).await?;
             choice = Some(found);
         }
         if record.state == HostedState::Bound {
