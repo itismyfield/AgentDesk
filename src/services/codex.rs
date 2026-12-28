@@ -238,7 +238,7 @@ fn codex_config_overrides(options: &CodexLaunchOptions) -> Vec<String> {
     session_prompt::codex_options(options);
     let mut overrides = Vec::new();
     if let Some(fast) = options.fast_mode_enabled {
-        overrides.push(format!("features.fast_mode={fast}"));
+        overrides.extend(fast.then(|| "features.fast_mode=true".to_string()));
         overrides.push(format!(
             "service_tier={:?}",
             if fast { "fast" } else { "default" }

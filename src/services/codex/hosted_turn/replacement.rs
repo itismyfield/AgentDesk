@@ -182,10 +182,6 @@ impl TurnSettings<'_> {
         let Some(switch) = self.switch(reason).filter(|_| target.switches()) else {
             return Ok(false);
         };
-        let not_applied = || match switch.fast {
-            Some(_) => Err("빠른 모드 변경을 확인하지 못했어요. 현재 세션을 유지합니다.".into()),
-            None => Ok(false),
-        };
         let Ok((_, source)) = restart_intent::live_source(turn.channel_id, record) else {
             return Ok(false);
         };
@@ -201,7 +197,7 @@ impl TurnSettings<'_> {
             }
             let from = std::fs::metadata(&source.path).map_err(|error| error.to_string())?;
             if !matches!(target.asks_approval(), Ok(false)) || !target.switch(&switch.command()) {
-                return not_applied();
+                return Ok(false);
             }
             let deadline = Instant::now() + SWITCH_WAIT;
             while !(switch.recorded(&source.path, from.len())).map_err(|error| error.to_string())? {
@@ -210,7 +206,7 @@ impl TurnSettings<'_> {
                         logical = self.logical,
                         "Codex did not record the new settings"
                     );
-                    return not_applied();
+                    return Ok(false);
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }

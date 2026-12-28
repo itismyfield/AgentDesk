@@ -172,7 +172,7 @@ pub(in crate::services::discord) async fn fast_save_notice(
             ""
         };
         return Ok(format!(
-            "`/fast` 설정 저장: {} TUI의 fast mode를 `{next_enabled}`로 저장했습니다(실제 적용은 아직 확인하지 않았어요).\n다음 새 턴에서 변경을 시도합니다. 적용을 확인하지 못하면 안내하고 현재 세션을 유지하며, 새 TUI가 필요하면 설정된 속도를 요청합니다. 진행 중인 턴에 합류하는 메시지는 기존 설정으로 처리됩니다.\n실제 활성 여부와 추가 사용량은 계정과 모델에 따라 달라집니다.{scope}",
+            "`/fast` 설정 저장: {} TUI의 fast mode를 `{next_enabled}`로 저장했습니다(실제 적용은 아직 확인하지 않았어요).\n다음 새 턴에서 변경을 시도하고, 실행 중에 바꿀 수 없으면 TUI를 설정된 속도로 재기동합니다(맥락 유지, 수 초). 진행 중인 턴에 합류하는 메시지는 기존 설정으로 처리됩니다.\n실제 활성 여부와 추가 사용량은 계정과 모델에 따라 달라집니다.{scope}",
             effective_provider.display_name()
         ));
     }
