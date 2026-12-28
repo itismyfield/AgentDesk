@@ -124,6 +124,7 @@ pub fn payload(channel: &str, message: &str) -> InsertPendingPayload {
         channel_id: channel.into(),
         user_msg_id: message.into(),
         replay_source_message_ids: None,
+        verified_human: None,
         request_owner_id: "user".into(),
         request_owner_name: None,
         user_text: "original request".into(),
