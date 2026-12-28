@@ -67,7 +67,8 @@ pub(super) async fn open(
         if runtime.shared.provider != host.shared.provider {
             return Err("channel REST runtime provider changed".into());
         }
-        Ok::<_, String>(runtime.http)
+        let http = runtime.shared.serenity_http_or_token_fallback();
+        http.ok_or_else(|| "channel owner Discord REST credentials unavailable".to_string())
     };
     let http = tokio::time::timeout(Duration::from_secs(5), Box::pin(prepare))
         .await
