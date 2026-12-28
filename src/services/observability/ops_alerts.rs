@@ -310,20 +310,24 @@ async fn retained(tx: &mut Tx, (since, boot): (i64, bool), alerts: &mut Alerts) 
     if previous != Some(start) {
         put(tx, key, &start).await?;
     }
-    let rows: Vec<(i64, String, DateTime<Utc>)> = sqlx::query_as(
+    let rows: Vec<(i64, String, DateTime<Utc>, Option<String>)> = sqlx::query_as(
         "WITH fresh AS (
-            SELECT id, target, created_at, 'workspace_ops:retained:' || id::text AS marker
+            SELECT id, target, created_at, reason_code, 'workspace_ops:retained:' || id::text AS marker
             FROM message_outbox m WHERE source='retained_input_notice' AND created_at >= $1
             AND NOT EXISTS (SELECT 1 FROM kv_meta WHERE key='workspace_ops:retained:' || m.id::text)
          ), recorded AS (
             INSERT INTO kv_meta(key,value) SELECT marker,'1' FROM fresh
             ON CONFLICT(key) DO NOTHING RETURNING key
-         ) SELECT id,target,created_at FROM fresh JOIN recorded ON marker=key ORDER BY id",
+         ) SELECT id,target,created_at,reason_code FROM fresh JOIN recorded ON marker=key ORDER BY id",
     )
     .bind(DateTime::from_timestamp_micros(start))
     .fetch_all(&mut **tx)
     .await?;
-    for (id, target, created) in rows {
+    for (id, target, created, reason) in rows {
+        let message = match reason.as_deref() {
+            Some("provider.exit") => "답하는 도중 AI가 종료돼 답을 끝내지 못했습니다.",
+            _ => "전달하지 못한 사용자 입력이 보관됐습니다.",
+        };
         let channel = target
             .strip_prefix("channel:")
             .and_then(|s| s.parse::<u64>().ok())
@@ -331,7 +335,7 @@ async fn retained(tx: &mut Tx, (since, boot): (i64, bool), alerts: &mut Alerts) 
             .unwrap_or_default();
         alerts.push((
             format!("retained:{id}:{}", created.timestamp_micros()),
-            format!("전달하지 못한 사용자 입력이 보관됐습니다.{channel}"),
+            format!("{message}{channel}"),
         ));
     }
     Ok(())

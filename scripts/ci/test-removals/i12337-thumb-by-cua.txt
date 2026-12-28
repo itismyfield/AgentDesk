@@ -1,0 +1,1 @@
+agentdesk server::routes::desktop_handoff::tests::fixture::preview_only_attaches_a_rechecked_stable_frame | removed | #12337: 캡처 중 화면 변경과 암호 칸 검사 실패를 desktop_handoff_card_visibility_and_restart_pg의 실제 카드 첨부 결과 표에 합쳤다. 사진이 바뀌면 재시도 없이 생략한다.

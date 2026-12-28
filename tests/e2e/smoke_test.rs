@@ -613,6 +613,149 @@ mod fake_discord {
     use adk_test_support::test_support::wait::await_within;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_mailbox_parts_survive_restart_pg() {
+        await_within(
+            async {
+                tokio::join!(mailbox_restarts("term"), mailbox_restarts("kill"));
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    async fn mailbox_restarts(stop: &str) {
+        use crate::discord_mock::{BOT_ID, CHANNEL_ID, GUILD_ID, HeldResponse};
+        use adk_runtime::utils::secret_file::write_secret_file;
+        use axum::{Json, Router, http::Method, routing::post};
+        use tokio::sync::mpsc;
+
+        let channel = CHANNEL_ID + 10;
+        let bot = BOT_ID + 4;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let register = listener.local_addr().unwrap();
+        let replies = format!("127.0.0.1:{}", get_free_port());
+        let (tx, mut requests) = mpsc::unbounded_channel();
+        let app = Router::new().route(
+            "/requests",
+            post(move |Json(wake): Json<Value>| async move {
+                tx.send(wake).unwrap();
+                StatusCode::ACCEPTED
+            }),
+        );
+        let driver = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut t = Scenario::configured("mailbox-restart", "claude", None, |cfg| {
+            cfg["discord"]["bots"]["mailbox"] = json!({});
+            cfg["remote_agents"] = json!({
+                "bindings":[{"channel_id":channel,"ingress_bot_user_id":BOT_ID,"reply_bot":"mailbox","service":"dot"}],
+                "publication":{"channel_id":channel,"guild_id":GUILD_ID,"reply_bot_user_id":bot},
+                "mailbox":{"home_node":"single-node","register":register,"replies":replies}
+            });
+        }).await;
+        let dir = t.root.path().join("credential");
+        let token = uuid::Uuid::new_v4().to_string();
+        write_secret_file(&dir.join("mailbox_bot_token"), "fake-mailbox").unwrap();
+        write_secret_file(&dir.join("mailbox_publish_token"), &token).unwrap();
+        let client = Client::builder()
+            .no_proxy()
+            .pool_max_idle_per_host(0)
+            .build()
+            .unwrap();
+        t.restart().await;
+        let mut cases = Vec::new();
+        for kind in ["P", "R"] {
+            for (cut, method, visible) in [
+                ("before", Method::GET, 0),
+                ("unconfirmed", Method::POST, 2),
+                ("confirmed", Method::GET, 2),
+            ] {
+                let tag = format!("{kind}{}-", cases.len());
+                let body = (1..=160)
+                    .map(|i| format!("{tag}{i:03} {}\n", "가".repeat(42)))
+                    .collect::<String>();
+                assert_eq!(body.encode_utf16().count(), 8000);
+                *t.mock.hold_response.lock().unwrap() = Some(HeldResponse {
+                    channel,
+                    bot,
+                    method,
+                    last_post: (visible > 0).then(|| format!("{tag}031")),
+                });
+                let send = if kind == "P" {
+                    client
+                        .post(format!("http://{replies}/publish"))
+                        .bearer_auth(&token)
+                        .json(&json!({"publication_id":uuid::Uuid::new_v4(),"text":body}))
+                } else {
+                    t.send_to(channel, &tag);
+                    let wake = await_within(requests.recv(), Duration::from_secs(10))
+                        .await
+                        .unwrap();
+                    assert_eq!(wake["text"], tag);
+                    client
+                        .post(format!("http://{replies}/replies"))
+                        .json(&json!({"request_id":wake["request_id"],"kind":"final","text":body}))
+                };
+                assert_eq!(send.send().await.unwrap().status(), StatusCode::NO_CONTENT);
+                await_within(t.mock.note_held.notified(), Duration::from_secs(15)).await;
+                let interrupted = Instant::now();
+                let prefix = t
+                    .mock
+                    .visible_texts(channel)
+                    .into_iter()
+                    .filter(|s| s.contains(&tag))
+                    .count();
+                assert_eq!(prefix, visible, "{stop} {kind} {cut}");
+                eprintln!("mailbox stop={stop} kind={kind} cut={cut} visible={prefix}");
+                cases.push((tag, body, cut, interrupted));
+                if stop == "term" {
+                    t.drain().await;
+                }
+                t.restart().await;
+                t.mock.release_held_note.notify_waiters();
+            }
+        }
+        t.until("all mailbox tails", || {
+            let texts = t.mock.visible_texts(channel);
+            cases
+                .iter()
+                .all(|(tag, _, _, _)| texts.iter().any(|s| s.contains(&format!("{tag}160"))))
+        })
+        .await;
+        t.drain().await;
+        driver.abort();
+        let texts = t.mock.visible_texts(channel);
+        let posts = t.mock.channel_posts.lock().unwrap();
+        for (tag, body, cut, interrupted) in cases {
+            let parts: Vec<_> = texts
+                .iter()
+                .filter(|s| s.contains(&tag))
+                .map(|s| s.trim_matches(['\u{200b}', '\u{200c}']))
+                .collect();
+            let actual = parts.concat();
+            let numbers: Vec<_> = actual
+                .lines()
+                .map(|line| line[3..6].parse::<usize>().unwrap())
+                .collect();
+            let missing = (1..=160).filter(|i| !numbers.contains(i)).count();
+            let extra = numbers.len() + missing - 160;
+            let ordered = numbers.iter().copied().eq(1..=160);
+            let attempts = posts
+                .iter()
+                .filter(|(id, s)| *id == channel && s.contains(&tag))
+                .count();
+            eprintln!(
+                "mailbox {stop} {tag} {cut} parts={} lines={} missing={missing} extra={extra} ordered={ordered} posts={attempts} observed_after={:?}",
+                parts.len(),
+                numbers.len(),
+                interrupted.elapsed()
+            );
+            assert_eq!((parts.len(), missing, extra, ordered), (6, 0, 0, true));
+            assert_eq!(actual, body);
+        }
+        assert_eq!(texts.len(), 36);
+        t.assert_handled();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn scheduled_prompt_starts_a_missing_session_and_delivers_once_pg() {
         await_within(Scenario::scheduled_prompt(true), WAIT_CAP).await;
     }

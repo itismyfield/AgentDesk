@@ -915,6 +915,9 @@ fn acp_every_split_thought_piece_keeps_its_label_inside_the_limit() {
 
 #[test]
 fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
+    use crate::services::turn_summary_line::Outcome;
+    use chrono::{Duration, Utc};
+
     let options = |id: &str| {
         json!([{"id":"model","type":"select","currentValue":id,
         "options":[{"group":"family","options":[{"value":"one","name":"First"}]}]}])
@@ -983,6 +986,57 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
     assert!(next.responses[&2].1.is_none());
     assert_eq!(next.token_usage(), None);
     assert_eq!(next.model.as_ref().unwrap().id, "two");
+
+    let now = Utc::now();
+    let five = now + Duration::hours(5);
+    let week = now + Duration::days(7);
+    let status = |pools| rpc::notification("quota/status_update", json!({"pools":pools}));
+    let snapshot = status(json!([
+        {"poolId":"plan","meters":[
+            {"meterId":"five_hour","usedPercent":12.6,"resetsAt":five},
+            {"meterId":"seven_day","usedPercent":24,"resetsAt":week}]},
+        {"poolId":"seven_day_fable","meters":[
+            {"meterId":"seven_day","usedPercent":31,"resetsAt":week}]}
+    ]));
+    let footer = |turn: &TurnOutput, profile, at| {
+        let quota = turn.stream_quota(("claude", profile), 41, at);
+        turn.summary_footer(Outcome::Completed, Some(1000), None, None, quota)
+    };
+    let mut log = agent("claude-agent-acp");
+    let open = log.append(&[prompt(1), snapshot]);
+    assert!(open.body.is_empty() && open.responses.is_empty());
+    for (id, text, profile) in [(1, "first", "default"), (2, "second", "named")] {
+        if id == 2 {
+            log.append(&[prompt(id)]);
+        }
+        let turn = log.append(&[chunk("agent_message_chunk", text), done(id)]);
+        assert_eq!(turn.body, text);
+        assert_eq!(turn.responses.len(), 1);
+        let shown = footer(turn, Some(profile), now);
+        assert!(
+            shown.contains("\n-# 5h 13% (") && shown.contains("7d 24% · Fable 7d 31% ("),
+            "{shown}"
+        );
+    }
+    log.append(&[status(json!(null)), chunk("agent_message_chunk", "later")]);
+    let mut replay = super::output::Segments::open(&log.relay.dir, &log.relay.header).unwrap();
+    replay.advance(false).unwrap();
+    let resumed = footer(&replay.current.unwrap().output, None, five);
+    assert!(
+        resumed.contains("\n-# 7d 24% · Fable 7d 31% ("),
+        "{resumed}"
+    );
+    let partial = log.append(&[status(json!([
+        {"poolId":"plan","meters":[
+            {"meterId":"five_hour","resetsAt":five},
+            {"meterId":"seven_day","usedPercent":101,"resetsAt":week},
+            {"meterId":"other","usedPercent":88,"resetsAt":week}]},
+        {"poolId":"extra_usage","meters":[{"meterId":"seven_day","usedPercent":95,"resetsAt":week}]},
+        {"poolId":"seven_day_fable","meters":[{"meterId":"seven_day","usedPercent":32,"resetsAt":week}]}
+    ]))]);
+    assert!(footer(partial, None, now).contains("\n-# Fable 7d 32% ("));
+    let cleared = log.append(&[status(json!([])), prompt(3), done(3)]);
+    assert_eq!(footer(cleared, None, now).lines().count(), 1);
 }
 
 #[cfg(test)]
