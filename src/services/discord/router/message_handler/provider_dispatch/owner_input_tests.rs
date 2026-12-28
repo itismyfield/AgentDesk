@@ -29,11 +29,9 @@ fn hosted_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement(
     use crate::services::turn_host::HostedTurnPlan;
     use crate::services::turn_orchestrator::pending_queue_file_path;
 
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let _binding_root =
-        crate::services::discord::turn_finalizer::native_prepare::BindingRoot::enter(Some(
-            root.path(),
-        ));
+        crate::services::discord::turn_finalizer::native_prepare::BindingRoot::enter(Some(&root));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(2)
@@ -55,7 +53,7 @@ fn hosted_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement(
     }));
 
     for (channel, reserved) in [(7_272_651, false), (7_272_652, true)] {
-        let (attempt, _, _) = native_input::tests::cold_attempt(root.path(), channel);
+        let (attempt, _, _) = native_input::tests::cold_attempt(&root, channel);
         let name = attempt["target"]["owner"].as_str().unwrap().to_owned();
         let id = ChannelId::new(channel);
         let mailbox = shared.mailbox(id);
@@ -177,7 +175,6 @@ fn hosted_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement(
 async fn a_start_held_behind_a_waiting_writer_is_kept_unsent_at_the_cap() {
     use crate::services::discord::queue_io::input_owner::drive::{test_clock, wake};
     const START: u64 = 1_800_000_000_000;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 7_272_842;
     let _on = scope::force_pre_key_hold_for_test(channel);
     let registry = ChannelMailboxRegistry::default();

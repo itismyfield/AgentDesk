@@ -30,7 +30,6 @@ struct Rig {
     pool: sqlx::PgPool,
     db: crate::db::test_postgres_db::TestPostgresDb,
     gateway: tokio::task::JoinHandle<()>,
-    _root: crate::config::TestRuntimeRootGuard,
 }
 
 struct Channel {
@@ -41,7 +40,6 @@ struct Channel {
 
 impl Rig {
     async fn start() -> Self {
-        let root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = postgres().await;
         let mut shared = shared_on(&pool).await;
         Arc::get_mut(&mut shared).unwrap().token_hash =
@@ -64,7 +62,6 @@ impl Rig {
             pool,
             db,
             gateway,
-            _root: root,
         }
     }
 

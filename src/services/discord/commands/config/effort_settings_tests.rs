@@ -18,7 +18,6 @@ async fn last_session_path_uses_scoped_pool_without_bridge_pg() {
     use crate::services::discord::internal_api::with_scoped_for_tests;
     use crate::services::discord::make_shared_data_for_tests_with_storage;
 
-    let _root = TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let public = db.connect_and_migrate().await;
     let local = db.connect_and_migrate_with_max_connections(1).await;
