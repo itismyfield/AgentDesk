@@ -50,7 +50,6 @@ async fn fenced(host: &impl HostIo, channel: u64, provider: ShadowProvider) -> F
 
 #[test]
 fn codex_takeover_passes_open_intake_the_strict_entry_refuses_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

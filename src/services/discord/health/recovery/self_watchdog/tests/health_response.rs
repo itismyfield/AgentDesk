@@ -12,7 +12,6 @@ use crate::services::hang_forensics::{self, RuntimeLiveness};
 
 #[test]
 fn db_slow_http_response_resets_watchdog_streak() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let main = runtime();
     let parked = tokio::runtime::Builder::new_current_thread()
         .enable_all()

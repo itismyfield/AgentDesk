@@ -9,7 +9,6 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::routing::post;
 use chrono::{DateTime, Utc};
-use clap::Parser;
 use futures::future::BoxFuture;
 use poise::serenity_prelude::Http;
 use sqlx::PgPool;
@@ -20,8 +19,6 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use super::*;
-use crate::cli::args::Commands;
-use crate::cli::project::send;
 use crate::config::TestEnvVarGuard;
 use crate::config::test_env_lock::{SharedTestEnvLockGuard, acquire_shared_test_env_lock};
 use crate::config_live_reload::{TestLiveGuard, install, test_live_guard};
@@ -46,6 +43,8 @@ use crate::services::routines::discord_port::{
 };
 use crate::test_support::wait::{WAIT_CAP, poll_within};
 
+mod cli;
+
 const LOOP: &str = include_str!("../../../../../tests/fixtures/pipeline/loop.yaml");
 const WORKER: &str = include_str!("../../../../../tests/fixtures/pipeline/worker.py");
 const REPO: &str = "Owner/Repo";
@@ -57,12 +56,6 @@ pub(super) const PASSED: [&str; 4] = [
     "land passed",
     "verify passed",
 ];
-
-#[derive(Parser)]
-struct Typed {
-    #[command(subcommand)]
-    command: Commands,
-}
 
 pub(super) struct Turn {
     pub session: Option<crate::db::projects::runs::ThreadSession>,
@@ -794,16 +787,6 @@ impl World {
         self.turns.try_recv().is_err()
     }
 
-    pub async fn cli(&self, line: &str) -> (u16, Value) {
-        let typed = Typed::try_parse_from(line.split_whitespace()).unwrap();
-        let Commands::Project(args) = typed.command else {
-            panic!("{line}")
-        };
-        let base = format!("http://127.0.0.1:{}", self.port);
-        let sent = tokio::task::spawn_blocking(move || send(&base, args));
-        sent.await.unwrap().unwrap()
-    }
-
     pub fn file(&self, name: &str, text: &str) -> String {
         let path = self.tools.path().join(name);
         let draft = path.with_extension("draft");
@@ -812,44 +795,11 @@ impl World {
         path.to_str().unwrap().to_owned()
     }
 
-    pub async fn work(&self, turn: &Turn) -> Value {
-        let (_, mut shown) = self.cli(turn.told("run show")).await;
-        shown["work"].take()
-    }
-
-    pub async fn submit(&self, turn: &Turn, report: &Value) -> (u16, Value) {
-        let report = self.file("report.json", &report.to_string());
-        let line = turn.told("run submit").replace("<JSON 파일>", &report);
-        self.cli(&line).await
-    }
-
-    pub async fn report(&self, turn: &Turn, report: Value) {
-        let (status, reply) = self.submit(turn, &report).await;
-        assert_eq!((status, &reply["accepted"]), (200, &json!(true)), "{reply}");
-    }
-
-    pub async fn report_as(&self, model: &str, turn: &Turn, report: Value) {
-        let run = turn.origin.trim_start_matches("project-run:");
-        let begun = |run: &Value| run["evidence"]["turn_id"] == *turn.origin;
-        let path = format!("/project-runs/{run}");
-        self.until(&path, "run", begun).await;
-        self.record_model(turn, model).await;
-        self.report(turn, report).await;
-    }
-
     pub async fn record_model(&self, turn: &Turn, model: &str) {
         let said = "INSERT INTO session_transcripts (turn_id, events_json) VALUES ($1, $2)";
         let said = sqlx::query(said).bind(&turn.origin);
         let said = said.bind(json!([{"kind": "assistant", "model": model}]));
         said.execute(&self.site.pool).await.unwrap();
-    }
-
-    pub async fn write(&self, turn: &Turn) -> Value {
-        let work = self.work(turn).await;
-        let text = [vec!["초안"], reasons(&work)].concat().join(" ");
-        let report = json!({"status": "ok", "outputs": {"doc": {"text": text}}});
-        self.report(turn, report).await;
-        work
     }
 
     pub async fn leave(&self, turn: &Turn) {
@@ -860,15 +810,6 @@ impl World {
         finish_turn(&self.site.pool, turn, outcome, "lab-agent", Utc::now())
             .await
             .unwrap()
-    }
-
-    pub async fn pass(&mut self, project: &str, id: &str) {
-        self.add(project, id, "초안").await;
-        let turn = self.turn().await;
-        assert!(turn.prompt.contains(id), "{}", turn.prompt);
-        self.write(&turn).await;
-        assert_eq!(self.steps(project, id).await, PASSED);
-        assert!(self.quiet());
     }
 
     pub fn flag(&self, name: &str) {

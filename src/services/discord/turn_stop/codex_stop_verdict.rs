@@ -2,7 +2,7 @@ use std::io::{BufRead, Seek};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::services::codex_tui::signal::{CodexPane, awaits_answer};
+use crate::services::codex_tui::signal::CodexPane;
 use crate::services::provider::cancel_token_claude_interrupt::HostedTurnStart;
 use crate::services::tui_o::writer::input_facts::native::MembershipReceipt;
 
@@ -157,14 +157,7 @@ impl CodexStopTurnIdentity {
         if self.current()?.stopped(nonce) {
             return Err(HostedNotSent::Unobserved);
         }
-        self.unasked(nonce, pane)
-    }
-
-    pub(super) fn unasked(&self, nonce: &str, pane: &dyn CodexPane) -> Result<(), HostedNotSent> {
-        match awaits_answer(pane, nonce, &self.path) {
-            Ok(false) => Ok(()),
-            Ok(true) | Err(_) => Err(HostedNotSent::Unobserved),
-        }
+        status_readable(pane)
     }
 
     pub(super) fn is_own(
@@ -186,6 +179,13 @@ impl CodexStopTurnIdentity {
             return Err(HostedNotSent::Identity);
         }
         Ok(())
+    }
+}
+
+pub(super) fn status_readable(pane: &dyn CodexPane) -> Result<(), HostedNotSent> {
+    match pane.blocked_on() {
+        Ok(_) => Ok(()),
+        Err(_) => Err(HostedNotSent::Unobserved),
     }
 }
 
@@ -258,7 +258,9 @@ impl HostedStop {
                 }
             }
             Idle => "실행 중임을 확인하지 못해 키를 보내지 않았어요. 종료 여부는 계속 확인해요.",
-            Unobserved => "작업 상태를 읽지 못해 중지 키를 보내지 않았어요.",
+            Unobserved => {
+                "작업 상태를 읽지 못해 중지 키를 보내지 않았어요. 터미널 창에서 상태를 확인해 주세요."
+            }
             Generation => "요청한 턴의 세대가 바뀌어 중지 키를 보내지 않았어요.",
             Identity => "요청한 턴·출력 파일의 식별이 맞지 않아 중지 키를 보내지 않았어요.",
             Holder => "이 노드가 현재 채널 holder가 아니어서 중지 키를 보내지 않았어요.",

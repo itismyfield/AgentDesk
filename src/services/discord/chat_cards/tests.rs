@@ -880,10 +880,10 @@ async fn modal_roundtrip(select: bool) {
 }
 
 #[cfg(unix)]
-struct Desk<'a> {
-    rig: super::super::turn_presence::activity::unbound::live::fixture_tests::Rig,
-    core: &'a crate::services::session_host::registry::session_core_rig_tests::FakeCore,
-    nonce: String,
+pub(crate) struct Desk<'a> {
+    pub(crate) rig: super::super::turn_presence::activity::unbound::live::fixture_tests::Rig,
+    pub(crate) core: &'a crate::services::session_host::registry::session_core_rig_tests::FakeCore,
+    pub(crate) nonce: String,
     http: Arc<Http>,
     sent: Sent,
     discord: Arc<Mutex<Mock>>,
@@ -895,6 +895,16 @@ struct Desk<'a> {
 fn on_desk(
     kind: crate::services::session_host::HostKind,
     (id, parent): (u64, Option<u64>),
+    check: impl AsyncFnOnce(&mut Desk<'_>),
+) {
+    with_desk(kind, (id, parent), false, check)
+}
+
+#[cfg(unix)]
+pub(crate) fn with_desk(
+    kind: crate::services::session_host::HostKind,
+    (id, parent): (u64, Option<u64>),
+    pending: bool,
     check: impl AsyncFnOnce(&mut Desk<'_>),
 ) {
     use super::super::turn_presence::activity::unbound::live::fixture_tests::Rig;
@@ -947,9 +957,17 @@ fn on_desk(
             "{\"type\":\"user\",\"uuid\":\"a\",\"message\":{\"content\":\"turn\"}}\n",
         )
         .unwrap();
-        let _turn = rig.bind_transcript(&provider, &path).await;
         let name = rig.name();
-        let (nonce, _) = hosted_listing(&name).unwrap();
+        let _turn = if pending { None } else { Some(rig.bind_transcript(&provider, &path).await) };
+        let nonce = if pending {
+            use crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed;
+            let hash = &rig.shared.token_hash;
+            let key = super::super::adk_session::build_namespaced_session_key(hash, &provider, &name);
+            seed_session_row_hashed(rig.pool(), &key, id, hash, None).await;
+            uuid::Uuid::new_v4().simple().to_string()
+        } else {
+            hosted_listing(&name).unwrap().0
+        };
         let context = serde_json::from_value(json!({
             "schema":1,"provider":"claude","created_at":chrono::Utc::now(),
             "execution_nonce":nonce,"tmux_session":name,"channel_id":id,
@@ -966,6 +984,7 @@ fn on_desk(
             runtime_root: rig.root.path().display().to_string(),
         };
         let mut execution = record(&owner, &nonce, HostedState::Bound);
+        if pending { execution.state = HostedState::Pending; }
         drop(core.take_over_stored(rig.pool(), &mut execution, &[]).await);
         let _hosts = install();
         let keyed = Arc::new(Notify::new());
@@ -1119,7 +1138,7 @@ impl Desk<'_> {
         self.hook("PermissionRequest", "Bash", None, asked).await;
     }
 
-    async fn tick(&self) {
+    pub(crate) async fn tick(&self) {
         let shared = &self.rig.shared;
         let _ = super::super::turn_presence::activity::Reading::supervised_for_tests(
             shared,
@@ -1130,12 +1149,12 @@ impl Desk<'_> {
         .await;
     }
 
-    async fn ask(&self, kind: &'static str, msg: &str) {
+    pub(crate) async fn ask(&self, kind: &'static str, msg: &str) {
         self.core.world().sessions[0].ask(kind, msg);
         self.tick().await;
     }
 
-    async fn card(&self, method: Method, id: u64, says: &str) -> Value {
+    pub(crate) async fn card(&self, method: Method, id: u64, says: &str) -> Value {
         let mut seen = self.sent.subscribe();
         let found = |(how, at, body): &&(Method, u64, Value)| {
             *how == method && *at == id && body.to_string().contains(says)
@@ -1145,7 +1164,7 @@ impl Desk<'_> {
         log.iter().find(found).unwrap().2.clone()
     }
 
-    async fn answerable(&self, id: u64) {
+    pub(crate) async fn answerable(&self, id: u64) {
         let stored = async {
             loop {
                 let row = sqlx::query_scalar::<_, String>(
@@ -1218,11 +1237,11 @@ impl Desk<'_> {
             .unwrap()
     }
 
-    fn keys(&self) -> Vec<String> {
+    pub(crate) fn keys(&self) -> Vec<String> {
         self.core.world().sessions[0].keys.clone()
     }
 
-    fn posts(&self) -> usize {
+    pub(crate) fn posts(&self) -> usize {
         let sent = self.sent.borrow();
         sent.iter().filter(|(how, ..)| *how == Method::POST).count()
     }
@@ -1248,7 +1267,7 @@ impl Desk<'_> {
         self.shown(id).await
     }
 
-    async fn restart(&mut self, meanwhile: impl FnOnce(&mut CoreSession)) {
+    pub(crate) async fn restart(&mut self, meanwhile: impl FnOnce(&mut CoreSession)) {
         self.relaunch(meanwhile).await;
         self.tick().await;
     }

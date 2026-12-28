@@ -1076,6 +1076,11 @@ mod fake_discord {
                 for answer in ["working9379", "joined9379", "finished9379"] {
                     assert_eq!(test.count(answer), 1, "{answer}");
                 }
+                let holder = test.receipts("starts")[0]["ppid"].as_u64().unwrap();
+                let process = std::path::PathBuf::from(format!("/proc/{holder}"));
+                assert!(process.exists());
+                drop(test);
+                assert!(!process.exists(), "hc holder {holder} survived the scenario");
             },
             WAIT_CAP,
         )
@@ -2163,7 +2168,7 @@ mod fake_discord {
                 fs::set_permissions(&dir, fs::Permissions::from_mode(0o300)).unwrap();
                 let held = t.slash("stop", "fixture-agy-unverified-stop").await;
                 fs::set_permissions(dir, permissions).unwrap();
-                assert!(held.contains("중지하지 않았어요"), "{held}");
+                assert!(held.contains("지금 멈출 턴을 찾지 못했어요."), "{held}");
                 assert!(!held.contains("턴은 계속 진행돼요"), "{held}");
             },
             WAIT_CAP,

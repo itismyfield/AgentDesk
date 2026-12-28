@@ -429,7 +429,6 @@ mod tests {
 
     #[tokio::test]
     async fn queue_truth_preserved_capture_requires_measured_disk() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let registry = ChannelMailboxRegistry::default();
         let channel = ChannelId::new(6038768);
         fixture(&registry, channel, &[42]).await;
@@ -475,7 +474,6 @@ mod tests {
 
     #[tokio::test]
     async fn records_the_queued_message_a_cancel_removed() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (_, loss) = exact_removed(ChannelId::new(5176301)).await;
         assert_eq!(loss.unpreserved_message_ids, [9001]);
         assert_eq!(loss.loss_recorded(), Some(false));
@@ -483,7 +481,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_guard_never_writes_to_the_mailbox() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (handle, loss) = exact_removed(ChannelId::new(5176302)).await;
         assert_eq!(
             handle
@@ -497,7 +494,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_promoted_message_is_not_recorded_as_lost() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let channel = ChannelId::new(5176303);
         let registry = ChannelMailboxRegistry::default();
         let handle = fixture(&registry, channel, &[70]).await;
@@ -512,7 +508,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_intact_queue_is_left_alone() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let channel = ChannelId::new(5176304);
         let registry = ChannelMailboxRegistry::default();
         let handle = fixture(&registry, channel, &[9003]).await;
@@ -553,7 +548,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_disk_only_removal_is_not_reported_as_recorded() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let channel = ChannelId::new(5176306);
         let registry = ChannelMailboxRegistry::default();
         let _handle = registry.handle(channel);
@@ -598,7 +592,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_mailbox_that_dies_after_capture_keeps_nothing_and_still_reports_failure() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         for (offset, (kind, kill)) in DEAD_MAILBOXES.into_iter().enumerate() {
             let channel = ChannelId::new(6038311 + offset as u64);
             let registry = ChannelMailboxRegistry::default();

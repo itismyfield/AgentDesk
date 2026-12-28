@@ -1,0 +1,1 @@
+agentdesk services::discord::dl_turn_bridge_test_host::codex_stop_delivery_tests::codex_stop_retains_modal_guard | removed | #11414 물음 중 멈춤을 거절하던 동작이 Esc 한 번 전달로 바뀌어 codex_stop_cancels_an_open_prompt_once_and_refuses_unread_or_replaced_turns가 대신한다.

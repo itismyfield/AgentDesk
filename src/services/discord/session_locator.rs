@@ -194,6 +194,31 @@ pub fn headless_registration(tmux_name: &mut Option<String>, session_key: Option
     }
 }
 
+pub async fn register_channel_key(
+    pool: Option<&PgPool>,
+    hash: &str,
+    provider: &ProviderKind,
+    channel: u64,
+    preferred: String,
+) -> Result<String, &'static str> {
+    let Some(pool) = pool else {
+        return Ok(preferred);
+    };
+    let id = channel.to_string();
+    let identity = channel_identity(hash, &id);
+    crate::db::dispatched_session_canonical_identity::key_promotion::register_channel_key_pg(
+        pool,
+        provider.as_str(),
+        identity,
+        preferred,
+    )
+    .await
+    .map_err(|error| {
+        tracing::warn!(channel, ?error, "session registration failed");
+        "session_registration_failed"
+    })
+}
+
 pub async fn channel_key(
     shared: &SharedData,
     provider: &ProviderKind,

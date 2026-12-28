@@ -258,7 +258,6 @@ fn hosted_record_at(
 
 fn local_record_at<'a>(
     found: &'a HostedObservation,
-    state: HostedState,
     endpoint: &ChannelEndpoint,
     provider: &ProviderKind,
     channel: u64,
@@ -278,7 +277,7 @@ fn local_record_at<'a>(
         crate::config::session_hosts::local_node().as_deref(),
     ) && owner.owner_node == endpoint.execution_node
         && runtime_root.is_some_and(|root| root.to_string_lossy() == owner.runtime_root)
-        && hosted_record_at(found, state, owner, endpoint))
+        && hosted_record_at(found, record.state, owner, endpoint))
     .then_some(record)
 }
 

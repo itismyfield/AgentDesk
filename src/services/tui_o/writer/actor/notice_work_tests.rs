@@ -193,7 +193,6 @@ fn rerender_fixture(
 
 #[test]
 fn undelivered_reports_notice_debt_once_across_queue_and_evidence() {
-    let _guard = crate::config::TestRuntimeRootGuard::new();
     let runtime = tempfile::tempdir().unwrap();
     let (o, evidence, _binding) = rerender_fixture(runtime.path());
     let mut actor = host(&o, Arc::new(Port::default()), Alarms::default(), u64::MAX);

@@ -282,7 +282,7 @@ impl CatchUpChannelScan<'_> {
         known: &mut HashSet<u64>,
     ) {
         self.dispatched
-            .extend(super::super::inject_disposition::dispatched::read(
+            .extend(super::super::runtime_store::dispatched::read(
                 &self.shared.provider,
                 self.channel_id,
             ));
@@ -352,10 +352,7 @@ pub(super) fn try_channel_scan(
         channel_id,
         settled_checkpoint: None,
         discard_retry: false,
-        dispatched: super::super::inject_disposition::dispatched::read(
-            &shared.provider,
-            channel_id,
-        ),
+        dispatched: super::super::runtime_store::dispatched::read(&shared.provider, channel_id),
     })
 }
 

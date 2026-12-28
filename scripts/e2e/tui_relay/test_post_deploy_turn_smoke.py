@@ -526,6 +526,7 @@ class CellResetTest(unittest.TestCase):
         self.queue_holds_input = {"222": False, "333": False}
         self.mailbox_overrides = {}
         self.absent_mailboxes = set()
+        self.unobserved_detail_reads = {}
         self.boot_channel_endpoints = dict.fromkeys(("222", "333"), "local")
         self.persisted_queues = {"claude": {}, "codex": {}}
         self.codex_exhausted = False
@@ -572,6 +573,7 @@ class CellResetTest(unittest.TestCase):
                          **fixture.mailbox_overrides.get(channel, {})}
                         for provider, channel in (("claude", "222"), ("codex", "333"))
                         if channel not in fixture.absent_mailboxes
+                        and fixture.calls.count(("GET", self.path, None)) > fixture.unobserved_detail_reads.get(channel, 0)
                     ], "persisted_queues": fixture.persisted_queues}, fixture.detail_status)
                 elif self.path == "/api/sessions":
                     self.reply({"sessions": fixture.sessions})
@@ -612,10 +614,10 @@ class CellResetTest(unittest.TestCase):
         self.base_url = f"http://127.0.0.1:{self.server.server_port}"
         self.output = io.StringIO()
 
-    def reset(self, cell="claude-hc", channel="222"):
+    def reset(self, cell="claude-hc", channel="222", deadline_s=0):
         with redirect_stdout(self.output):
             turn_smoke.cell_reset(base_url=self.base_url, cell=cell, channel_id=channel, config_path=self.config,
-                                  runtime_root=self.root)
+                                  runtime_root=self.root, deadline_s=deadline_s)
 
     def preflight(self, cell="claude-hc", channel="222"):
         with redirect_stdout(self.output):
@@ -743,6 +745,20 @@ class CellResetTest(unittest.TestCase):
             self.reset()
         self.assertEqual(self.mutations(), [])
 
+    def test_deploy_waits_until_the_reset_mailbox_is_observed(self):
+        self.sessions = []
+        self.unobserved_detail_reads["222"] = 3
+        result = self.deploy_round_trip()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.root / "injected").read_text().splitlines(), ["E-1"])
+
+    def test_mailbox_never_observed_is_refused_at_the_deadline(self):
+        self.absent_mailboxes.add("222")
+        with self.assertRaisesRegex(ValueError, "active or unobserved mailbox; !clear refused"):
+            self.reset(deadline_s=0.3)
+        self.assertGreater(self.calls.count(("GET", "/api/health/detail", None)), 1)
+        self.assertEqual(self.mutations(), [])
+
     def test_idle_codex_held_input_only_sends_one_clear_and_confirms_ack(self):
         self.sessions = []
         self.queue_holds_input["333"] = True
@@ -830,7 +846,7 @@ class CellResetTest(unittest.TestCase):
         with driver.lease.acquire("foreign-driver", cell="claude-hc") as path:
             held = path.read_bytes()
             with redirect_stdout(self.output):
-                rc = turn_smoke.main(["cell-reset", "--base-url", self.base_url, "--config", str(self.config), "--queue-runtime-root", str(self.root),
+                rc = turn_smoke.main(["cell-reset", "--deadline-s", "0", "--base-url", self.base_url, "--config", str(self.config), "--queue-runtime-root", str(self.root),
                                       "--cell", "claude-hc", "--state-output", str(state)])
             self.assertEqual(rc, 3)
             self.assertEqual(path.read_bytes(), held)
@@ -841,7 +857,7 @@ class CellResetTest(unittest.TestCase):
     def test_codex_reset_failure_does_not_fail_claude_reset(self):
         self.identities["codex"] = True
         with redirect_stdout(self.output):
-            rc = turn_smoke.main(["cell-reset", "--base-url", self.base_url, "--config", str(self.config), "--queue-runtime-root", str(self.root),
+            rc = turn_smoke.main(["cell-reset", "--deadline-s", "0", "--base-url", self.base_url, "--config", str(self.config), "--queue-runtime-root", str(self.root),
                                   "--cell", "claude-hc", "--cell", "codex-hc"])
         self.assertEqual(rc, 0)
         self.assertEqual(self.cleared, {"222"})
@@ -864,7 +880,7 @@ class CellResetTest(unittest.TestCase):
     def test_cli_resets_cells_once_then_refreshes_preflight_snapshots(self):
         detail, sessions = self.root / "detail.json", self.root / "sessions.json"
         with redirect_stdout(self.output):
-            rc = turn_smoke.main(["cell-reset", "--base-url", self.base_url, "--config", str(self.config), "--queue-runtime-root", str(self.root),
+            rc = turn_smoke.main(["cell-reset", "--deadline-s", "0", "--base-url", self.base_url, "--config", str(self.config), "--queue-runtime-root", str(self.root),
                              "--cell", "claude-hc", "--cell", "codex-hc", "--cell", "claude-hc",
                              "--health-detail-output", str(detail), "--sessions-output", str(sessions)])
         self.assertEqual(rc, 0)
@@ -879,7 +895,7 @@ class CellResetTest(unittest.TestCase):
             with self.subTest(config=text):
                 self.config.write_text(text, encoding="utf-8")
                 with redirect_stdout(self.output):
-                    rc = turn_smoke.main(["cell-reset", "--base-url", self.base_url, "--config", str(self.config), "--queue-runtime-root", str(self.root),
+                    rc = turn_smoke.main(["cell-reset", "--deadline-s", "0", "--base-url", self.base_url, "--config", str(self.config), "--queue-runtime-root", str(self.root),
                                      "--cell", "claude-hc"])
                 self.assertEqual(rc, 2)
                 self.assertEqual(self.calls, [])

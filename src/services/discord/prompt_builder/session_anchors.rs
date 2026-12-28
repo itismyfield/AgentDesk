@@ -164,7 +164,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     async fn with_memento_fixture(run: impl AsyncFnOnce(Arc<Mutex<Vec<Value>>>, &Path)) {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = crate::config::runtime_root().unwrap();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let recorded = calls.clone();
         let app = Router::new().route(
@@ -200,7 +200,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        with_memento_test_endpoint(endpoint, run(calls, workspace.path())).await;
+        with_memento_test_endpoint(endpoint, run(calls, &workspace)).await;
         server.abort();
     }
 
@@ -219,7 +219,6 @@ mod tests {
         };
         let current_path = workspace.to_str().unwrap();
         let built = {
-            let _root = crate::config::set_agentdesk_root_for_test(workspace);
             let prompt = "prompts/proactive-memory-guidance.md";
             std::fs::create_dir_all(workspace.join("prompts")).unwrap();
             std::fs::copy(

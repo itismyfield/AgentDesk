@@ -39,7 +39,6 @@ async fn mailbox_holds(shared: &SharedData, channel: ChannelId, token: &Arc<Canc
 #[tokio::test]
 async fn a_fenced_stop_leaves_every_other_execution_running() {
     use crate::services::turn_orchestrator::FENCED_EXECUTION;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (shared, registry) = runtime().await;
     let (channel, idle) = (ChannelId::new(7_340_931), ChannelId::new(7_340_932));
     let token = Arc::new(CancelToken::new());
@@ -178,7 +177,6 @@ mod native_contract;
 
 #[test]
 fn stop_empty_and_unreachable_mailboxes_never_borrow_named_authority() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     run(async {
         let shared = crate::services::discord::make_shared_data_for_tests();
         let channel = ChannelId::new(6_325_443);

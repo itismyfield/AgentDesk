@@ -226,7 +226,7 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 |---|---|---|---|---|
 | 실행 이름, 새로 만든 세션 | 설정의 Herdr 세션 이름 | `adk-<채널 번호>` `src/services/session_host/thread_host.rs:139` | hc와 같다 | `hosted_execution.location.named_session` |
 | 실행 이름, 밖에서 띄워 묶은 세션 | 설정의 Herdr 세션 이름 | hc가 붙인 터미널 주소. `t`로 시작한다 `src/services/session_host/herdr/external_probe.rs` | rex의 `세션 ID\|블록 ID` | 같은 칸. `location.pane_id`에도 같은 주소가 적힌다 |
-| 화면에 보이는 이름 | 작업공간·탭 `<논리 이름>#<실행 표식>` `src/services/herdr_launch.rs:337` | 터미널 이름은 채널(스레드) 이름. hc가 받지 않는 글자이거나 이미 쓰는 이름이면 비워 두어 hc가 주소를 붙이고, 원래 이름은 라벨 `adk_name`에 남긴다 `src/services/session_host/hc/host.rs:86` | 세션 이름은 채널(스레드) 이름, 창 이름은 공급자 이름(`Claude`, `Codex`) `src/services/session_host/rex/host.rs:82` | 호스트 |
+| 화면에 보이는 이름 | 작업공간·탭 `<논리 이름>#<실행 표식>` `src/services/herdr_launch.rs:337` | 터미널 이름은 채널(스레드) 이름. hc가 받지 않는 글자이거나 이미 쓰는 이름이면 비워 두어 hc가 주소를 붙이고, 새 세션의 WHERE에는 원래 이름을 `where` 라벨로 보낸다(제어 문자 포함 시 생략) `src/services/session_host/hc/host.rs:90–94` | 세션 이름은 채널(스레드) 이름, 창 이름은 공급자 이름(`Claude`, `Codex`) `src/services/session_host/rex/host.rs:82` | 호스트 |
 | 시작 응답을 잃었을 때 찾는 열쇠 | 실행 표식 | 라벨 `adk_op`의 실행 표식. 이름은 보지 않는다 `src/services/session_host/hc/host.rs:97` | 블록 라벨의 실행 표식. 이름은 보지 않고, 둘 이상 맞으면 오류로 끝낸다 `src/services/session_host/rex/host.rs:146` | 호스트 |
 | 논리 이름과 논리 키 | `AgentDesk-<공급자>-<채널 이름>` | 같다 | 같다 | `sessions.session_key`, `owner.logical_key`, 표식 파일 이름 |
 | 저장된 공급자와 채널 번호 | `claude`, `codex` 등과 채널 번호 | 같다 | 같다 | `sessions.provider`, `sessions.channel_id`, `owner` |
@@ -426,7 +426,7 @@ if __name__ == '__main__':
 
 | 대상 | 새 터미널 | 옛 이름과 키 | 공급자를 정하는 근거 |
 |---|---|---|---|
-| Claude | 새로 만든 hc·rex 세션의 실행 이름은 `adk-<채널 번호>`(A1)이고, 밖에서 띄워 묶은 세션은 호스트가 붙인 주소다. 화면에는 한글 채널 `개발-방`이 rex에서 그대로 보이고, hc에서는 hc가 붙인 주소가 보인다 | 논리 이름은 `AgentDesk-claude-개발-방`이다. 한글을 지우지 않고 44바이트에서 자른다(A2) | 저장된 `provider`, 키, 이름 순서(B2) |
+| Claude | 새로 만든 hc·rex 세션의 실행 이름은 `adk-<채널 번호>`(A1)이고, 밖에서 띄워 묶은 세션은 호스트가 붙인 주소다. rex 세션 이름은 한글 채널 `개발-방`을 그대로 쓰고, hc는 주소를 유지하면서 새 세션의 WHERE 라벨에 같은 이름을 보낸다(실물 미확인) | 논리 이름은 `AgentDesk-claude-개발-방`이다. 한글을 지우지 않고 44바이트에서 자른다(A2) | 저장된 `provider`, 키, 이름 순서(B2) |
 | Codex | 새로 만든 세션은 Claude와 같다. hc·rex에서 밖에서 띄운 Codex는 아직 묶을 수 없다 | `AgentDesk-codex-<채널 이름>`. 기존 대화는 저장된 행의 위치와 대화 ID로 잇는다 | 저장된 `provider`가 먼저다. 비어 있을 때만 키의 `codex/…`, 그다음 이름을 본다(B2). `AgentDesk-` 뒤에 아는 공급자가 없으면 이름만으로는 Claude로 읽히므로 이름을 앞세우지 않는다 |
 | agy | 없다. ACP라서 터미널을 열지 않는다 | 논리 이름은 `AgentDesk-antigravity-<채널 이름>`이다. DB 키와 표식에만 쓰므로 `adk-` 이름으로 바꿀 대상에서 뺀다 | Claude와 같다 |
 | 스레드 | 새로 만든 세션은 부모와 자식이 각자 자기 채널 번호를 쓴다 `src/services/session_host/thread_host.rs:139`. 자식에게 부모 번호를 넣지 않는다. 밖에서 띄운 세션을 묶은 스레드는 번호 대신 저장된 주소를 쓴다 `src/services/session_host/thread_host.rs:108` | `<부모 이름>-t<스레드 번호>`(A7) | 자기 행의 `provider` |

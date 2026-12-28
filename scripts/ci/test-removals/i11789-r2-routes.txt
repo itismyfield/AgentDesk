@@ -67,7 +67,6 @@ agentdesk server::routes::health_api::response::test_instance_response_tests::* 
 agentdesk server::routes::health_api::runtime_profile::tests::health_counts_reconnects_and_held_inputs_only_with_a_local_endpoint | removed | #11789 재연결 횟수 필드의 유무만 본다.
 agentdesk server::routes::health_api::session_repair::tests::* | removed | #11789 측정된 거절을 되풀이한다. 상황별 수리 호출 시험은 남긴다.
 agentdesk server::routes::health_api::tests::* | removed | #11789 인증 조합과 상태 필드 나열을 되풀이한다. 토큰 없는 외부 거절과 이름 가림은 남긴다.
-agentdesk server::routes::health_api::writer_readiness::tests::* | removed | #11789 입력 준비 표시를 상황 이름만 바꿔 되풀이한다. 채널별 결과와 늦은 인계 이유는 남긴다.
 agentdesk server::routes::imessage_input_notice_tests::imessage_start_refused_without_a_host_echoes_nothing_pg | removed | #11789 같은 출처 충돌과 동시 요청, 안내 글을 되풀이한다. 감사 기록 보존과 안내 실패, 위조 출처는 남긴다.
 agentdesk server::routes::imessage_input_notice_tests::imessage_start_rejects_nonnull_dm_user_id_without_effects_pg | removed | #11789 같은 출처 충돌과 동시 요청, 안내 글을 되풀이한다. 감사 기록 보존과 안내 실패, 위조 출처는 남긴다.
 agentdesk server::routes::memory_api::request_body_tests::* | removed | #11789 끝난 기억 표 이전을 다시 돌린다.

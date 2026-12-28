@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 #[test]
 fn a_retired_host_marker_does_not_authorize_mailbox_release() {
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let name = root.path().file_name().unwrap().to_string_lossy();
+    let root = crate::config::runtime_root().unwrap();
+    let name = root.file_name().unwrap().to_string_lossy();
     let marker = crate::services::session_host::session_temp_path(&name, "host_kind");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     let token = Arc::new(CancelToken::new());

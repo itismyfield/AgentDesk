@@ -1,4 +1,5 @@
 use super::catch_up::tenure_gate::boot_catch_up;
+use super::startup_doctor::StartupDoctorEffects;
 use super::{health, *};
 use crate::services::cluster::node_registry::GatewayWaiterGuard;
 
@@ -9,7 +10,7 @@ mod deferred_restart;
 mod gateway_handback_breaker;
 #[cfg(test)]
 mod gateway_handback_integration_tests;
-mod gateway_lease;
+pub(crate) mod gateway_lease;
 mod gateway_lease_recovery;
 #[cfg(test)]
 mod gateway_lease_recovery_tests;
@@ -49,15 +50,12 @@ use self::gateway_handback_breaker::GatewayHandbackBreaker;
 use self::gateway_lease::{
     GatewayLeaseOutcome, run_bot_acquire_gateway_lease, run_bot_spawn_gateway_lease_keepalive,
 };
-pub(crate) use self::gateway_lease::{GatewayReleaseError, request_gateway_release};
 use self::gateway_lease_recovery::spawn_standby_gateway_retry;
 use self::gateway_runtime::run_bot_start_gateway_runtime;
 use self::intake::run_bot_maybe_spawn_intake_worker;
 pub(in crate::services::discord) use self::restored_state::{
     restore_model_overrides, restored_model_overrides,
 };
-#[cfg(test)]
-pub(in crate::services::discord) use self::shared_data::test_fixture;
 use self::shared_data::{ProcessLifecycleCounters, RuntimeServices, run_bot_build_shared_data};
 use self::shutdown::{run_bot_run_gateway_backend, run_bot_spawn_sigterm_handler};
 #[allow(unused_imports)]
@@ -123,13 +121,6 @@ mod framework_setup {
             provider: provider_for_setup,
         })
     }
-}
-
-#[async_trait::async_trait]
-trait StartupDoctorEffects: Send + Sync + 'static {
-    async fn record_skip(&self);
-    async fn run_now(&self);
-    async fn upgrade_skip(&self);
 }
 
 pub(crate) struct ReconcileBarrier {
@@ -218,7 +209,10 @@ pub(super) fn agy_imessage_writer(
     logical_channel: u64,
 ) -> Option<crate::services::imsg_reply::agy_input::WriterGate> {
     use crate::services::imsg_reply::agy_input::{WriterGate, WriterSelection};
-    use crate::services::tui_o::{cutover, ownership, writer::agy_delivery::idle_scan_complete};
+    use crate::services::{
+        discord::agy_delivery::idle_scan_complete,
+        tui_o::{cutover, ownership},
+    };
     let enabled = crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed);
     if !crate::services::agy_acp::plan::allows_input(enabled, provider) {
         return None;
@@ -496,7 +490,6 @@ mod bootstrap_tests {
 
     #[tokio::test]
     pub(super) async fn standby_registration_settles_the_reconcile_obligation() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
         let registry = Arc::new(health::HealthRegistry::new());
         let shared = crate::services::discord::make_shared_data_for_tests();
@@ -533,22 +526,11 @@ mod restart_lifecycle_characterization_tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct RuntimeRootIsolationGuard {
-        _env: crate::config::TestEnvVarGuard,
-    }
+    struct ResetProcessGeneration;
 
-    impl Drop for RuntimeRootIsolationGuard {
+    impl Drop for ResetProcessGeneration {
         fn drop(&mut self) {
             runtime_store::set_process_generation_for_tests(None);
-        }
-    }
-
-    fn isolate_runtime_root(tmp: &std::path::Path) -> RuntimeRootIsolationGuard {
-        RuntimeRootIsolationGuard {
-            _env: crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-                "AGENTDESK_ROOT_DIR",
-                tmp,
-            ),
         }
     }
 
@@ -585,15 +567,13 @@ mod restart_lifecycle_characterization_tests {
 
     #[test]
     fn deferred_restart_poller_consumes_marker_token_and_decrements_exactly_once() {
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = isolate_runtime_root(tmp.path());
+        let _generation = ResetProcessGeneration;
         let rt = paused_rt();
         rt.block_on(async {
             let shutdown_remaining = Arc::new(AtomicUsize::new(3));
             let shared = build_shared_with_injected_shutdown_remaining(&shutdown_remaining);
 
-            let root = crate::config::runtime_root().expect("runtime root override");
+            let root = crate::config::runtime_root().unwrap();
             std::fs::create_dir_all(&root).unwrap();
             let marker = root.join("restart_pending");
             std::fs::write(

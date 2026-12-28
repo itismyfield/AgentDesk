@@ -34,7 +34,6 @@ mod tests {
 
     #[test]
     fn host_kind_marker_reports_every_on_disk_state_without_a_tmux_default() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let session = "AgentDesk-claude-host-marker";
         assert_eq!(read_host_kind_marker(session), HostKindMarker::Absent);
 

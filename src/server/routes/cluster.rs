@@ -15,6 +15,7 @@ use crate::services::{
         readiness::{self, ProviderObservation},
         session_routing,
     },
+    discord::runtime_bootstrap::gateway_lease::{GatewayReleaseError, request_gateway_release},
     session_forwarding::{
         self, ForwardCallerContext,
         probe::{self, ProbeError, ReadinessRequest},
@@ -184,8 +185,7 @@ pub async fn release_gateway(
 ) -> AppResult<Json<serde_json::Value>> {
     let provider = crate::services::provider::ProviderKind::from_str(&body.provider)
         .ok_or_else(|| AppError::bad_request("unknown provider"))?;
-    use crate::services::discord::GatewayReleaseError;
-    crate::services::discord::request_gateway_release(&provider)
+    request_gateway_release(&provider)
         .await
         .map_err(|error| match error {
             GatewayReleaseError::Refused(reason) => AppError::conflict(reason),

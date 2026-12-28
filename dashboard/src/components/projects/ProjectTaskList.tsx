@@ -105,7 +105,7 @@ export default function ProjectTaskList({ project, board, selectedId, controls, 
                       </span>}
                       <span className="grid min-w-0 flex-1 max-[899px]:order-first max-[899px]:basis-full">
                         <span className={cn("truncate text-[13.5px] leading-5 max-[899px]:line-clamp-2 max-[899px]:whitespace-normal", isFinished(item) ? "text-[var(--fg-muted)]" : "text-[var(--fg)]")}>{plainLine(item.title)}</span>
-                        {why ? <Cap className={item.pending?.reason === "repo_unmapped" ? "[overflow-wrap:anywhere]" : "truncate"} title={why}>{why}</Cap> : null}
+                        {why ? <Cap className={item.pending?.reason === "repo_unmapped" || item.pending?.reason === "user_reply" ? "[overflow-wrap:anywhere]" : "truncate"} title={why}>{why}</Cap> : null}
                       </span>
                       <ItemProgress item={item} tr={tr} isKo={language === "ko"} />
                       <span className="flex shrink-0 items-center justify-end gap-2 text-[11px] text-[var(--fg-muted)] max-[899px]:ml-auto max-[899px]:w-auto">

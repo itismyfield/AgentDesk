@@ -261,7 +261,6 @@ async fn an_unchanged_head_is_noticed_without_a_second_wake() {
 
 #[tokio::test(start_paused = true)]
 async fn a_queue_left_on_disk_alone_is_woken_on_transition() {
-    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let channel = 6_200_016;
     let _confirmed = TestConfirmation::new(channel);
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -283,7 +282,6 @@ async fn an_owned_front_wakes_its_owner_once_at_the_idle_transition_and_never_by
     use crate::services::discord::queue_io::input_owner::admission::{
         Admission, AdmissionTicket, admit,
     };
-    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let channel = 6_200_017;
     let _confirmed = TestConfirmation::new(channel);
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -322,7 +320,6 @@ async fn an_owned_front_wakes_its_owner_once_at_the_idle_transition_and_never_by
 #[tokio::test(start_paused = true)]
 async fn an_owned_front_joins_consecutive_self_started_turns_at_each_busy_spell() {
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
-    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let channel = 6_200_019;
     let _confirmed = TestConfirmation::new(channel);
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -357,7 +354,6 @@ async fn an_owned_front_joins_consecutive_self_started_turns_at_each_busy_spell(
 #[tokio::test(flavor = "current_thread")]
 async fn the_live_presence_read_never_mints_a_mailbox_for_an_absent_channel() {
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
-    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let (bare, stored, owned) = (6_200_031_u64, 6_200_032_u64, 6_200_033_u64);
     let provider = ProviderKind::Claude;
@@ -396,7 +392,6 @@ async fn the_live_presence_read_never_mints_a_mailbox_for_an_absent_channel() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_live_owner_wake_hands_the_queued_front_to_the_owner_drive() {
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
-    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let channel = ChannelId::new(6_200_018);
     let shared = crate::services::discord::make_shared_data_for_tests();
     let mailbox = shared.mailbox(channel);
@@ -643,7 +638,6 @@ async fn recorded_acp_presence_follows_only_the_current_destination() {
         }
     }
 
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
     let parent = 6_208_081;
     let child = parent + 1;
     let transcript = parent + 2;

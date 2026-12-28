@@ -220,7 +220,7 @@ async fn reserve_busy_input(shared: &Arc<SharedData>, channel: ChannelId, pane: 
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_restarted_codex_channel_announces_typed_input_but_not_its_recorded_discord_input() {
-    use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
+    use crate::services::discord::router::test_fixture::StoredRuntime;
     use crate::services::tui_input::human_frame::plain_inject;
     use crate::services::tui_prompt_dedupe as dedupe;
 

@@ -29,6 +29,7 @@ enum Caller<'a> {
 pub(crate) struct RequestError {
     pub status: Option<u16>,
     pub message: String,
+    pub reply: Value,
 }
 
 impl From<String> for RequestError {
@@ -36,6 +37,7 @@ impl From<String> for RequestError {
         Self {
             status: None,
             message,
+            reply: Value::Null,
         }
     }
 }
@@ -88,19 +90,17 @@ fn request_json_at(
         Ok(resp) => resp,
         Err(ureq::Error::Status(code, resp)) => {
             let body = resp.into_string().unwrap_or_default();
-            let message = status_error_message(code, &body);
+            let mut message = status_error_message(code, &body);
+            let reply: Value = serde_json::from_str(&body).unwrap_or_default();
             if matches!(caller, Caller::Api(_))
-                && let Ok(json) = serde_json::from_str::<Value>(&body)
-                && let Some(context) = json.get("context")
+                && let Some(context) = reply.get("context")
             {
-                return Err(RequestError {
-                    status: Some(code),
-                    message: format!("{message}\n{context}"),
-                });
+                message = format!("{message}\n{context}");
             }
             return Err(RequestError {
                 status: Some(code),
                 message,
+                reply,
             });
         }
         Err(ureq::Error::Transport(err)) => {

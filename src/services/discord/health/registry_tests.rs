@@ -540,7 +540,6 @@ mod subagent_card_regressions {
     #[tokio::test]
     async fn subagent_card_finishes_from_child_rollout_before_parent_notice_and_reopens() {
         use crate::services::discord::status_panel_orphan_store::subagent_cards;
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let channel = 871_481;
         let token = "child-rollout-before-parent".to_owned();
         let mock = discord(channel, None).await;
@@ -619,7 +618,6 @@ mod subagent_card_regressions {
     #[tokio::test]
     async fn subagent_card_stays_running_while_child_waits_on_its_own_work() {
         use crate::services::discord::status_panel_orphan_store::subagent_cards;
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let token = "child-waits-on-background".to_owned();
         for (channel, ended_first) in [(871_494, true), (871_495, false)] {
             let mock = discord(channel, None).await;
@@ -713,7 +711,6 @@ mod subagent_card_regressions {
         const FLAT: u64 = 871_505;
         const PARENT_CARD: u64 = 871_507;
         const SOURCE_CARD: u64 = 871_508;
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let _hosting = crate::services::provider_hosting::ForcedHosting::non_terminal("claude");
         let future =
             ((chrono::Utc::now().timestamp_millis() + 3_600_000 - 1_420_070_400_000) as u64) << 22;
@@ -905,7 +902,6 @@ mod subagent_card_regressions {
     async fn subagent_card_deleted_message_does_not_block_following_agent() {
         use crate::services::discord::status_panel_orphan_store::subagent_cards;
 
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let channel = 871_487;
         let mock = discord(channel, Some("deleted")).await;
         let mut parent = tempfile::NamedTempFile::new().unwrap();
@@ -1053,7 +1049,6 @@ mod subagent_card_regressions {
     async fn subagent_card_owner_change_does_not_repost_launch() {
         use crate::services::discord::status_panel_orphan_store::subagent_cards;
 
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (old_bot, old_token, _parent) =
             finish_first_and_launch_second_after_owner_change(871_555, None).await;
         let kept = card_writes(old_bot.successful_requests_for(871_555));
@@ -1091,7 +1086,6 @@ mod subagent_card_regressions {
     async fn subagent_card_previous_owner_outage_does_not_block_new_launch() {
         use crate::services::discord::status_panel_orphan_store::subagent_cards;
 
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (_old_bot, old_token, _parent) =
             finish_first_and_launch_second_after_owner_change(871_557, Some("unavailable")).await;
         assert_eq!(subagent_cards(&old_token), [(871_557, 871_491)]);
@@ -1537,7 +1531,6 @@ mod subagent_card_regressions {
     #[tokio::test]
     async fn subagent_unknown_card_retires_after_parent_loss_or_expiry() {
         use crate::services::discord::status_panel_orphan_store as store;
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
         let token = &shared.token_hash;
         for (channel, age) in [(871_462, 1), (871_463, 25)] {

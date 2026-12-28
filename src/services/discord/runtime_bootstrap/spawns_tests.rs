@@ -1,15 +1,15 @@
 use super::*;
+use crate::services::discord::restart_terminal_proof::{self, TerminalProof, persisted_proof};
 
 #[cfg(unix)]
 #[tokio::test]
 async fn official_restart_records_one_handoff_for_its_turn_and_generation() {
     use crate::services::discord::restart_report::{RestartCompletionReport, RestartReportContext};
 
-    let temp = tempfile::tempdir().unwrap();
-    let _env = crate::config::set_agentdesk_root_for_test(temp.path());
+    let runtime = crate::config::runtime_root().unwrap();
     let _generation = runtime_store::allocate_and_publish_process_generation_for_tests(true);
     let generation = runtime_store::load_generation();
-    let root = temp.path();
+    let root = runtime.as_path();
     let provider = ProviderKind::Codex;
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/_defaults.sh");
     for (index, source) in ["cli", "deploy", "detached"].into_iter().enumerate() {
@@ -76,8 +76,8 @@ async fn official_restart_records_one_handoff_for_its_turn_and_generation() {
         assert_eq!(report.generation, generation);
         assert_eq!(report.current_msg_id, message);
         assert_eq!(
-            crate::cli::restart_terminal_proof::terminal_proof(root, &nonce),
-            crate::cli::restart_terminal_proof::RestartTerminalProof::Persisted,
+            restart_terminal_proof::terminal_proof(root, &nonce),
+            restart_terminal_proof::RestartTerminalProof::Persisted,
         );
     }
 }
@@ -396,7 +396,7 @@ fn a_commit_under_another_nonce_forbids_this_ones_rollback() {
     );
     assert_ne!(committed_nonce().as_deref(), Some(nonce));
     assert_eq!(
-        terminal_proof(root.path(), nonce),
+        persisted_proof(root.path(), nonce),
         TerminalProof::Absent,
         "this request published no identity artifact of its own"
     );

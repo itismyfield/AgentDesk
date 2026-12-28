@@ -243,16 +243,60 @@ async fn first_assignment_admits_a_session_already_on_that_core() {
 }
 
 #[tokio::test]
+async fn saved_engine_keeps_the_live_socket_during_first_assignment() {
+    use crate::services::session_host::{HostKind, thread_host};
+    use crate::services::tui_o::cutover::test_override::isolated_binding_case;
+    if !isolated_binding_case(concat!(
+        module_path!(),
+        "::saved_engine_keeps_the_live_socket_during_first_assignment"
+    )) {
+        return;
+    }
+    let mut old = fixture();
+    old.cores.clear();
+    old.config.herdr_core.channels.clear();
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {}, "cluster": {"instance_id": "test-node"},
+        "agents": [
+            {"id": "one", "name": "one", "channels": {
+                "claude": {"id": "41", "runtime": "tui"}, "codex": {"id": "42", "runtime": "tui"}}},
+            {"id": "other", "name": "other", "channels": {"claude": {"id": "43", "runtime": "tui"}}}
+        ],
+        "session_hosts": {
+            "herdr_core": {"default_endpoint": "one", "endpoints": {
+                "one": {"execution_node": "test-node", "socket_path": "/fixture/new.sock"}}},
+            "rex": {"channels": {"43": "two"}, "endpoints": {
+                "two": {"execution_node": "test-node", "socket_path": "/fixture/rex.sock"}}}
+        }
+    }))
+    .unwrap();
+    let new = BootSessionHosts::from_config(&config).unwrap();
+    let rows = Rows::new(vec![row(located(HostedState::Bound))]);
+    let store = Store::new(Some(old));
+    let selected = select_for_boot(new.clone(), &store, &rows).await;
+    assert_eq!(
+        selected.hosts().core_endpoint(43).unwrap().host,
+        HostKind::Rex
+    );
+    let _boot = super::super::force_selected_for_test(selected);
+    thread_host::install_choices([(CHANNEL, HostKind::HerdrCore)].into());
+    let route = thread_host::reattach_route(CHANNEL).unwrap();
+    assert_eq!(
+        route.endpoint.socket_path,
+        std::path::Path::new("/fixture/core.sock")
+    );
+    let rows = Rows::new(vec![row(located(HostedState::Retired))]);
+    let saved = store.saved.borrow()[0].clone().into_hosts().unwrap();
+    let retry = select_for_boot(new.clone(), &Store::new(Some(saved)), &rows).await;
+    assert_eq!(retry.hosts(), &new);
+}
+
+#[tokio::test]
 async fn a_live_channel_does_not_block_other_default_assignments() {
     let mut empty = fixture();
     empty.cores.clear();
     empty.config.herdr_core.channels.clear();
     for (old, mut candidate, host) in [
-        (
-            empty.clone(),
-            remap(fixture(), "/fixture/new.sock"),
-            "herdr_core",
-        ),
         (empty, fixture(), "rex"),
         (on_core("rex"), fixture(), "rex"),
     ] {

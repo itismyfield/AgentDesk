@@ -39,7 +39,7 @@ impl Exited<'_> {
                 let Ok(transition) = SessionTransitionLease::try_acquire(shared, channel) else {
                     return Ok(Vec::new());
                 };
-                let Ok(event) = ended_as(record.clone()).await else {
+                let Ok(event) = ended_as(record).await else {
                     return Ok(Vec::new());
                 };
                 (event, Some(transition))

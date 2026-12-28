@@ -742,7 +742,6 @@ fn assert_prelaunch_init(f: &Reserved, floor: u64, sources: &[(SourceId, u64)]) 
 #[tokio::test(start_paused = true)]
 async fn a_new_hosted_claude_root_is_ready_before_its_first_launch_and_posts_its_first_output() {
     const CH: u64 = 8_657_001;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (f, _hosts, _) = prelaunched(CH, |_, _| None, |_, _| ()).await;
     assert_prelaunch_init(&f, 0, &[]);
     let new = f.file("new.jsonl", &prompted());
@@ -976,7 +975,6 @@ async fn a_hosted_claude_root_restarted_after_a_legacy_clear_takes_its_first_inp
 #[tokio::test(start_paused = true)]
 async fn a_cleared_legacy_pending_with_written_output_holds_a_hosted_claude_roots_first_input() {
     const CH: u64 = 8_657_011;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let tmux = Binds::new(CH).tmux;
     let (f, _hosts, _) = prelaunched(
         CH,
@@ -1005,7 +1003,6 @@ async fn a_cleared_legacy_pending_with_written_output_holds_a_hosted_claude_root
 #[tokio::test(start_paused = true)]
 async fn a_prelaunch_init_waits_on_a_pending_bind_after_bound_output() {
     const CH: u64 = 8_657_009;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (f, _hosts, _) = prelaunched(
         CH,
         |root, binds| {
@@ -1032,7 +1029,6 @@ async fn a_prelaunch_init_waits_on_a_pending_bind_after_bound_output() {
 #[tokio::test(start_paused = true)]
 async fn a_prelaunch_init_waits_while_legacy_owes_a_bound_sessions_answer() {
     const CH: u64 = 8_657_004;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (f, _hosts, old) = prelaunched(
         CH,
         |root, _| {
@@ -1070,7 +1066,6 @@ async fn a_prelaunch_init_waits_while_legacy_owes_a_bound_sessions_answer() {
 #[tokio::test(start_paused = true)]
 async fn a_prelaunch_blocker_read_across_a_gateway_epoch_change_releases_nothing() {
     const CH: u64 = 8_657_005;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (f, _hosts, _) = prelaunched(
         CH,
         |_, _| None,
@@ -1097,7 +1092,6 @@ async fn a_prelaunch_blocker_read_across_a_gateway_epoch_change_releases_nothing
 #[tokio::test(start_paused = true)]
 async fn a_prelaunch_writer_halts_on_an_old_source_the_log_never_bound() {
     const CH: u64 = 8_657_006;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (f, _hosts, _) = prelaunched(CH, |_, _| None, |_, _| ()).await;
     assert_prelaunch_init(&f, 0, &[]);
     const GONE: &str = "90e00000-0000-4000-8000-000000008657";
@@ -1147,7 +1141,6 @@ async fn a_prelaunch_root_holds_its_input_for_its_writer() {
     use crate::services::cluster::intake_router_hook::TransientIntake;
     use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
     const CH: u64 = 8_657_003;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let _boot = reserve_for(CH, None);
     let hosts = crate::config::session_hosts::force_for_test(None, &[(CH, "local")]);
     let route = intake_route::route("claude", CH);
