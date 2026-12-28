@@ -19,7 +19,6 @@ test-support = [
     "dep:adk-test-support",
     "dep:axum",
     "dep:filetime",
-    "dep:rquickjs",
     "dep:tower",
     "dep:tracing-subscriber",
     "dep:url",
@@ -54,7 +53,6 @@ rand = "0.8"
 regex = "1"
 png = "0.18"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "form", "query", "multipart"] }
-rquickjs = { version = "0.15", features = ["bindgen", "classes", "properties", "parallel"], optional = true }
 same-file = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -81,7 +79,6 @@ adk-test-support = { path = "../adk-test-support" }
 axum = { version = "0.8", features = ["ws", "macros"] }
 filetime = "0.2"
 proptest = { version = "1.11", default-features = false, features = ["std"] }
-rquickjs = { version = "0.15", features = ["bindgen", "classes", "properties", "parallel"] }
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "cors", "compression-gzip"] }

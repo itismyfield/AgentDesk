@@ -162,25 +162,18 @@ fn check_config_audit(snapshot: &HealthSnapshot) -> Check {
             )
             .with_expected_actual("config_audit report present", "missing");
     };
-    let status = report
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    let warnings_count = report
-        .get("warnings_count")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let actions_count = report
-        .get("actions")
-        .and_then(Value::as_array)
-        .map(Vec::len)
-        .unwrap_or(0);
     let evidence = config_audit_evidence(report);
-    let detail = format!("status={status} warnings={warnings_count} actions={actions_count}");
+    let healthy = evidence["status"] == "ok" && evidence["warnings_count"] == 0;
+    let detail = format!(
+        "status={} warnings={} actions={}",
+        evidence["status"].as_str().unwrap_or("unknown"),
+        evidence["warnings_count"],
+        evidence["actions_count"]
+    );
     let tmpl = with_path
         .with_evidence(evidence)
         .with_security_exposure(SecurityExposure::OperationalMetadata);
-    if status == "ok" && warnings_count == 0 {
+    if healthy {
         tmpl.ok(detail.clone())
             .with_expected_actual("config audit ok", detail)
     } else {

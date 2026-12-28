@@ -1,5 +1,5 @@
 use super::native::{
-    Disposition, Episode, EvidenceRegistration, Intent, Shared, Ticket,
+    Disposition, Episode, EvidenceRegistration, Shared, Ticket,
     barrier::{Barrier, Supersession},
 };
 use super::*;
@@ -353,27 +353,6 @@ impl Registry {
         })
     }
 
-    pub fn prepare_native_intent(
-        &self,
-        namespace: &str,
-        key: impl Into<Key>,
-        channel: u64,
-        intent: &Intent,
-    ) -> Result<(), String> {
-        let key = &key.into();
-        let episode = intent.episode(key.primary().ok_or("missing primary")?)?;
-        self.fixture_registration(namespace, key, |registration| {
-            let ticket = Ticket {
-                key: key.clone(),
-                channel_id: channel,
-                source: registration.source.clone(),
-                owning_episode: episode,
-                extra: Default::default(),
-            };
-            prepare_ticket(registration, &ticket)
-        })
-    }
-
     pub fn prepare_native(&self, namespace: &str, ticket: &Ticket) -> Result<(), String> {
         self.fixture_registration(namespace, &ticket.key, |registration| {
             prepare_ticket(registration, ticket)
@@ -428,10 +407,6 @@ impl Registry {
             op(registration.native_settlement.as_mut().ok_or(missing)?)
         })
     }
-    pub fn native_ticket(&self, namespace: &str, key: impl Into<Key>) -> Result<Ticket, String> {
-        self.inspect_settlement(namespace, &key.into(), |current| Ok(current.ticket.clone()))
-    }
-
     pub fn note_native_any_key(&self, namespace: &str, ticket: &Ticket) -> Result<(), String> {
         self.fixture_registration(namespace, &ticket.key, |registration| {
             let current = registration
@@ -585,67 +560,6 @@ impl Fixture {
 }
 
 impl Registry {
-    fn edit_native_fixture(
-        &self,
-        namespace: &str,
-        ticket: &Ticket,
-        edit: impl FnOnce(&mut Settlement) -> Result<(), String>,
-    ) -> Result<(), String> {
-        self.fixture_settlement_mut(namespace, ticket, "native fixture missing", |saved| {
-            if !matches_key_witness(saved, ticket) {
-                return Err("native fixture ticket changed".into());
-            }
-            edit(saved)
-        })
-    }
-
-    pub fn native_not_sent_blocking(&self, namespace: &str, ticket: &Ticket) -> Result<(), String> {
-        self.edit_native_fixture(namespace, ticket, |saved| {
-            if saved.outcome.is_some() || saved.extra.is_true("any_key") {
-                return Err("native fixture already keyed or settled".into());
-            }
-            saved.extra.insert("not_sent".into(), Value::Bool(true));
-            Ok(())
-        })
-    }
-
-    pub fn try_native_control_with_notice(
-        &self,
-        namespace: &str,
-        ticket: &Ticket,
-        disposition: Disposition,
-        row: Option<Value>,
-        hold_bound_notice: Option<uuid::Uuid>,
-    ) -> Result<(), String> {
-        self.edit_native_fixture(namespace, ticket, |saved| {
-            if !saved.extra.is_true("any_key") || saved.not_sent() {
-                return Err("native fixture not keyed".into());
-            }
-            let intent = ControlIntent {
-                namespace: namespace.into(),
-                ticket: saved.ticket.clone(),
-                disposition: disposition.clone(),
-                row,
-                hold_bound_notice,
-            };
-            let proof = serde_json::to_value(&intent).map_err(|error| error.to_string())?;
-            let outcome = Outcome {
-                disposition,
-                range: None,
-                extra: Extra::from_iter([("control_proof".into(), proof.clone())]),
-            };
-            if !intent.validates(namespace, &saved.ticket, &outcome) {
-                return Err("native fixture control proof invalid".into());
-            }
-            if saved.outcome.is_some() {
-                return Ok(());
-            }
-            saved.extra.insert("control_intent".into(), proof);
-            saved.outcome = Some(outcome);
-            Ok(())
-        })
-    }
-
     pub fn try_native_receipt(
         &self,
         namespace: &str,
@@ -982,59 +896,6 @@ fn digest(ticket: &Ticket, proof: &Value) -> Result<Value, String> {
     serde_json::to_vec(&(ticket, proof))
         .map(|bytes| Value::String(blake3::hash(&bytes).to_hex().to_string()))
         .map_err(|e| e.to_string())
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct ControlIntent {
-    pub namespace: String,
-    pub ticket: Ticket,
-    pub disposition: Disposition,
-    pub row: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hold_bound_notice: Option<uuid::Uuid>,
-}
-
-impl ControlIntent {
-    pub fn owns_row(&self, row: &Value) -> bool {
-        let Some(source) = &self.ticket.source else {
-            return false;
-        };
-        let Some(episode) = &self.ticket.owning_episode else {
-            return false;
-        };
-        row["provider"] == "claude"
-            && row["channel_id"] == self.ticket.channel_id
-            && row["user_msg_id"] == episode.user_message_id
-            && row["born_generation"] == episode.generation
-            && row["turn_nonce"] == episode.turn_nonce
-            && row["session_id"] == source.session_id
-            && row["output_path"].as_str() == source.transcript.to_str()
-            && source
-                .execution()
-                .is_some_and(|execution| execution.matches_row(row))
-    }
-
-    pub fn validates(&self, namespace: &str, ticket: &Ticket, outcome: &Outcome) -> bool {
-        self.namespace == namespace
-            && self.ticket == *ticket
-            && ticket.source.as_ref().is_some_and(|source| {
-                source.provider == "claude"
-                    && !source.session_id.is_empty()
-                    && source.file != [0, 0]
-                    && ticket.key.targets(&source.target)
-            })
-            && ticket.owning_episode.is_some()
-            && self.row.as_ref().is_none_or(|row| self.owns_row(row))
-            && ticket.source.is_some()
-            && matches!(
-                self.disposition,
-                Disposition::Cancelled | Disposition::OperatorReleased
-            )
-            && (self.hold_bound_notice.is_none()
-                || self.disposition == Disposition::OperatorReleased)
-            && outcome.disposition == self.disposition
-            && outcome.range.is_none()
-            && outcome.extra.get("control_proof") == serde_json::to_value(self).ok()
-    }
 }
 
 #[cfg(test)]

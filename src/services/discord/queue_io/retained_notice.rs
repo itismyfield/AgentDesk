@@ -3,6 +3,7 @@ use crate::services::discord::SharedData;
 use crate::services::message_outbox::{
     OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
 };
+use crate::services::tui_input::input_key::{is_discord_key, is_real_discord_message_id_value};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, timeout_at};
@@ -37,7 +38,6 @@ type Lookup<'a> = Option<(&'a SharedData, Instant)>;
 
 async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Option<String> {
     use crate::services::discord::{session_notice::preview, tui_task_card::truncate_chars_ascii};
-    use crate::services::tui_input::input_key::is_real_discord_message_id_value;
     let (shared, until) = lookup?;
     let original = &input["original"];
     let id = input["identity"]["primary"]
@@ -92,33 +92,33 @@ pub async fn enqueue(
     provider: &str,
     channel: u64,
     namespace: &str,
-    identity: &serde_json::Value,
+    entry: &Value,
     lookup: Lookup<'_>,
 ) -> Result<i64, String> {
-    let stable = (
-        &identity["input"]["identity"],
-        &identity["input"]["attempt"]["nonce"],
-        &identity["notice"]["kind"],
-    );
-    let key = format!(
-        "retained:{:x}",
-        Sha256::digest(
-            serde_json::to_vec(&(provider, channel, namespace, stable))
-                .map_err(|error| error.to_string())?
-        )
-    );
-    let kind = identity["notice"]["kind"].as_str();
+    let input = &entry["input"];
+    let kind = entry["notice"]["kind"].as_str();
+    let message_id = input["identity"]["primary"]
+        .as_u64()
+        .filter(|id| is_discord_key(*id));
+    let bytes = if let Some(id) = message_id {
+        serde_json::to_vec(&(channel, id, kind))
+    } else {
+        let stable = (&input["identity"], &input["attempt"]["nonce"], kind);
+        serde_json::to_vec(&(provider, channel, namespace, stable))
+    }
+    .map_err(|error| error.to_string())?;
+    let key = format!("retained:{:x}", Sha256::digest(bytes));
     let refused = kind == Some("readiness_unproven");
     let host_change;
     let body = match kind {
         _ if refused => {
             "⚠️ 세션이 끝내 준비되지 않아 이 입력은 전달하지 못했습니다. 원문은 보관하지 않으며 자동으로 다시 보내지 않습니다. 필요하면 같은 내용을 새 메시지로 보내 주세요."
         }
-        _ if identity["disposition"] == "opaque_unsent" => {
+        _ if entry["disposition"] == "opaque_unsent" => {
             "⚠️ 일부 출처가 이미 접수되어 이 묶음은 추가로 전달하지 않고 보관했습니다. 다음 입력은 계속 처리합니다. 필요한 새 부분을 따로 보내 주세요. 전체를 다시 보내면 중복 실행될 수 있습니다."
         }
         Some("retained_retry_required")
-            if identity["reason"]["reason"] == "start_rejected: hosted_session_unconfigured" =>
+            if entry["reason"]["reason"] == "start_rejected: hosted_session_unconfigured" =>
         {
             host_change =
                 format!("⚠️ {HOST_CHANGE} 원문은 보관했습니다. 재시작 후 다시 보내 주세요.");
@@ -136,7 +136,7 @@ pub async fn enqueue(
     } else {
         "retained.unconfirmed"
     };
-    let detail = original_detail(&identity["input"], channel, lookup).await;
+    let detail = original_detail(input, channel, lookup).await;
     let body = format!("{body}{}", detail.unwrap_or_default());
     enqueue_notice(pool, provider, channel, &body, reason_code, &key).await
 }
