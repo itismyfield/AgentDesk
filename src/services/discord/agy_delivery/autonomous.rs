@@ -263,7 +263,8 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
                     let _ = reply.send(halt(&mut held, &self.relay, &foreground, authority).await);
                 }
                 () = tokio::time::sleep(REPOST), if !posted => held = None,
-                grown = growth(&mut held, segments.position()) => {
+                () = tokio::time::sleep(POLL), if held.is_some() && !segments.unanswered.is_empty() => {}
+                grown = growth(&mut held, segments.position()), if segments.unanswered.is_empty() || held.is_none() => {
                     if !grown {
                         held = None;
                     }
