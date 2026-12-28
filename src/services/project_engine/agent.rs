@@ -18,7 +18,7 @@ use crate::services::routines::provider_choice::{
     AgentProviderChannels, ProviderChoice, channel_snowflake,
 };
 
-pub(super) const THREADS: &str = "threads";
+pub const THREADS: &str = "threads";
 const START_MINUTES: i64 = 10;
 
 fn origin(run: &Run) -> String {
@@ -282,6 +282,20 @@ impl Engine {
         }
     }
 
+    pub(super) async fn assign(
+        &self,
+        config: &Config,
+        run: &Run,
+        node: &str,
+        slots: &mut usize,
+    ) -> Result<Option<Run>> {
+        let (workspaces, seats) = (&config.workspaces, &config.projects.resources);
+        let taken = runs::consume(&self.pool, workspaces, seats, run.id, node).await?;
+        let taken = taken.into_iter().next();
+        *slots -= usize::from(taken.is_some());
+        Ok(taken)
+    }
+
     async fn speak(
         &self,
         config: &Config,
@@ -321,12 +335,9 @@ impl Engine {
         };
         let mut run = run.clone();
         if run.state == State::Reserved {
-            let (workspaces, seats) = (&config.workspaces, &config.projects.resources);
-            let taken = runs::consume(&self.pool, workspaces, seats, run.id, THREADS).await?;
-            let Some(taken) = taken.into_iter().next() else {
+            let Some(taken) = self.assign(config, &run, THREADS, slots).await? else {
                 return Ok(());
             };
-            *slots -= 1;
             run = taken;
         }
         let cwd = match tree {
@@ -335,10 +346,12 @@ impl Engine {
         };
         let mine = |old: &&Run| {
             let watched = (old.kind == Kind::Triage) == (run.kind == Kind::Triage);
-            let same = old
-                .agent()
-                .is_some_and(|other| other.subject() == by.subject());
-            old.beside(&run) && watched && same
+            let same = old.agent().is_some_and(|other| {
+                other.subject() == by.subject()
+                    && other.model == by.model
+                    && other.effort == by.effort
+            });
+            old.beside(&run) && watched && same && old.node_id == run.node_id
         };
         let earlier = open.case.runs.iter().rev().filter(mine);
         let known = thread_of(&run).or_else(|| earlier.filter_map(thread_of).next());
@@ -348,9 +361,9 @@ impl Engine {
         if thread_of(&run) != Some(thread) {
             mark(&self.pool, config, &run, |run, _| {
                 run.evidence["thread_id"] = json!(thread.to_string());
+                run.evidence["parent"] = json!(parent.to_string());
                 if let Some(cwd) = cwd {
                     run.evidence["cwd"] = json!(cwd);
-                    run.evidence["parent"] = json!(parent.to_string());
                 }
             })
             .await?;

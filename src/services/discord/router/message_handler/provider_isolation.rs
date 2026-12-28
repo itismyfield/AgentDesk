@@ -16,6 +16,8 @@ pub fn execution_context(
         provider: provider.as_str().to_string(),
         agent_id: role.map(|binding| binding.role_id.clone()),
         channel_id: Some(channel_id.to_string()),
+        project_parent: None,
+        project_model_specified: false,
         session_key,
         tmux_session,
         channel_name,
