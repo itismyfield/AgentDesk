@@ -21,7 +21,7 @@ const PROVIDERS: [ProviderKind; 2] = [ProviderKind::Claude, ProviderKind::Codex]
 async fn moving(rig: &Rig, engine: &str) -> Moving {
     let conversation = Some(rig.conversation());
     let at = (Some(&rig.pool), &rig.provider, rig.channel);
-    let switch = Switch::admit(at, engine, conversation).await;
+    let switch = Switch::admit(at, engine, conversation, false).await;
     let switch = switch.unwrap_or_else(|why| panic!("{why}"));
     let record = rig.record();
     let resume = moved_conversation(&record, "restart-operation".into()).unwrap();
@@ -181,7 +181,7 @@ async fn terminal_switch_refuses_foreign_owner_before_missing_local_socket() {
             Some(local),
             &[(channel, "command-owner")],
         );
-        let reason = Switch::admit((None, &ProviderKind::Codex, channel), "rex", None)
+        let reason = Switch::admit((None, &ProviderKind::Codex, channel), "rex", None, false)
             .await
             .err()
             .unwrap();
@@ -198,7 +198,7 @@ async fn a_move_that_cannot_work_is_refused_before_anything_changes() {
     let (codex, agy) = (&ProviderKind::Codex, &ProviderKind::Antigravity);
     let admit = async |pool, provider, channel, engine, kept: &str| {
         let conversation = Some(kept.to_owned());
-        let admitted = Switch::admit((pool, provider, channel), engine, conversation);
+        let admitted = Switch::admit((pool, provider, channel), engine, conversation, false);
         admitted.await.err()
     };
     let (pool, kept) = (Some(&rig.pool), rig.conversation());
@@ -252,7 +252,7 @@ async fn a_move_whose_old_session_was_kept_changes_and_tells_nothing() {
     rig.answers();
     assert_eq!(rig.turn(), Ok(()));
     let at = (Some(&rig.pool), &rig.provider, rig.channel);
-    let switch = Switch::admit(at, "hc", None).await;
+    let switch = Switch::admit(at, "hc", None, false).await;
     let switch = switch.unwrap_or_else(|why| panic!("{why}"));
     assert_eq!(told(switch.outcome), None);
     assert_eq!(rig.turn(), Ok(()));
@@ -291,7 +291,7 @@ async fn a_restart_before_the_old_session_ended_forgets_the_move() {
     rig.answers();
     assert_eq!(rig.turn(), Ok(()));
     let at = (Some(&rig.pool), &rig.provider, channel);
-    let switch = Switch::admit(at, "rex", None).await.ok().unwrap();
+    let switch = Switch::admit(at, "rex", None, false).await.ok().unwrap();
     drop(switch.begin(None).await.ok().unwrap());
     restore_choices(&rig.pool).await.unwrap();
     assert_eq!(switching(channel), None);
@@ -338,7 +338,7 @@ async fn a_live_thread_stays_on_its_core_when_its_parent_moves_and_follows_once_
     rig.answers();
     assert_eq!(rig.turn(), Ok(()));
     let at = (Some(&rig.pool), &rig.provider, parent);
-    let switch = Switch::admit(at, "rex", None).await;
+    let switch = Switch::admit(at, "rex", None, false).await;
     let begun = switch
         .unwrap_or_else(|why| panic!("{why}"))
         .begin(None)
@@ -457,7 +457,7 @@ async fn asking_whether_a_core_answers_opens_and_ends_nothing_there() {
     foreign.unwrap();
     rex.world().calls.clear();
     let at = (Some(&rig.pool), &rig.provider, channel);
-    let admitted = Switch::admit(at, "rex", Some(rig.conversation())).await;
+    let admitted = Switch::admit(at, "rex", Some(rig.conversation()), false).await;
     assert_eq!(admitted.err(), None);
     let world = rex.world();
     let changed = |call: &String| matches!(call.as_str(), "session.create" | "session.destroy");
@@ -473,7 +473,7 @@ async fn a_session_that_opened_a_conversation_named_like_the_kept_one_is_not_mov
     let own = rig.conversation();
     rig.core(HostKind::Rex).world().sessions[0].conversation = format!("{own}-other");
     let at = (Some(&rig.pool), &rig.provider, rig.channel);
-    let refused = Switch::admit(at, "hc", Some(own)).await.err();
+    let refused = Switch::admit(at, "hc", Some(own), false).await.err();
     let refused = refused.unwrap_or_default();
     assert!(refused.contains("다른 대화를 열고 있어요"), "{refused:?}");
 }

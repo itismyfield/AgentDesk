@@ -140,6 +140,31 @@ mod recorded {
          .fetch_optional(executor).await
     }
 
+    pub async fn screen_inputs(
+        pool: &PgPool,
+        key: TurnKey,
+        execution: Uuid,
+    ) -> Result<Vec<(u64, String)>, sqlx::Error> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT message_id, original FROM agy_acp_steering
+             WHERE channel_id=$1 AND turn_id=$2 AND turn_nonce=$3 AND execution_nonce=$4
+             ORDER BY length(message_id), message_id",
+        )
+        .bind(key.destination.to_string())
+        .bind(key.id.to_string())
+        .bind(key.nonce)
+        .bind(execution)
+        .fetch_all(pool)
+        .await?;
+        rows.into_iter()
+            .map(|(id, text)| {
+                id.parse()
+                    .map(|id| (id, text))
+                    .map_err(|e| sqlx::Error::Decode(Box::new(e)))
+            })
+            .collect()
+    }
+
     pub async fn members<'a>(
         executor: impl sqlx::PgExecutor<'a>,
         key: TurnKey,
@@ -202,4 +227,4 @@ mod recorded {
 }
 
 pub(crate) use recorded::{Joined, join, message_owner};
-pub use recorded::{delivered, members, owns_message, retract};
+pub use recorded::{delivered, members, owns_message, retract, screen_inputs};
