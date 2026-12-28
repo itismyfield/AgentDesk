@@ -34,7 +34,7 @@ type ClearReply = oneshot::Sender<Result<(), String>>;
 pub use super::actor::native_input::RepostTurn;
 use super::actor::native_input::{hold, stopped, unless_stopped};
 pub use activation_io::FencedFacts;
-pub use child_retirement::{ChildStores, drained, keep_stoppable, no_debt};
+pub use child_retirement::{ChildStores, drain_for_release, drained, keep_stoppable, no_debt};
 pub use fresh_input::initial_fresh_refusal;
 pub(super) use managed_start::BootRetry;
 use recover::Recovered;

@@ -170,8 +170,13 @@ pub(crate) mod windows {
             if rc != 0 {
                 return Err(io::Error::from_raw_os_error(rc as i32));
             }
+            let trusted = [WinBuiltinAdministratorsSid, WinLocalSystemSid];
             let private = !owner.is_null()
-                && EqualSid(owner, sid) != 0
+                && (EqualSid(owner, sid) != 0
+                    || (!private_acl
+                        && trusted
+                            .into_iter()
+                            .any(|kind| IsWellKnownSid(owner, kind) != 0)))
                 && (!private_acl
                     || (!acl.is_null()
                         && (*acl).AceCount == 1
@@ -216,6 +221,8 @@ pub(crate) mod windows {
     }
 
     pub(crate) fn rename_write_through(from: &Path, to: &Path) -> io::Result<()> {
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
         use windows_sys::Win32::Storage::FileSystem::{
             MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
         };
@@ -225,7 +232,8 @@ pub(crate) mod windows {
             return Err(error);
         }
         let (from, to) = (wide(from)?, wide(to)?);
-        if unsafe {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while unsafe {
             MoveFileExW(
                 from.as_ptr(),
                 to.as_ptr(),
@@ -233,8 +241,53 @@ pub(crate) mod windows {
             )
         } == 0
         {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            let busy = [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION]
+                .into_iter()
+                .any(|code| error.raw_os_error() == Some(code as i32));
+            if !busy || Instant::now() >= deadline {
+                return Err(error);
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::windows::{create_private, open, rename_write_through};
+    use std::io::{Read, Write};
+
+    #[test]
+    fn private_file_is_replaced_while_another_reader_keeps_opening_it() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("durable-end");
+        let publish = |round: u32| {
+            let next = root.path().join("next");
+            let mut file = create_private(&next, false)?;
+            file.write_all(&round.to_be_bytes())?;
+            drop(file);
+            rename_write_through(&next, &path)
+        };
+        publish(0).unwrap();
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let mut seen = 0;
+                while seen < 300 {
+                    let mut bytes = [0; 4];
+                    open(&path)?.read_exact(&mut bytes)?;
+                    seen = u32::from_be_bytes(bytes);
+                }
+                std::io::Result::Ok(())
+            });
+            let written = (1..=300).try_for_each(publish);
+            if written.is_err() {
+                std::fs::write(&path, 300_u32.to_be_bytes()).unwrap();
+            }
+            let read = reader.join().unwrap();
+            written.unwrap();
+            read.unwrap();
+        });
     }
 }

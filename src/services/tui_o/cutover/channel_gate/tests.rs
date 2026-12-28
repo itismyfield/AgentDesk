@@ -77,7 +77,7 @@ fn policy_log() -> (tempfile::NamedTempFile, tracing::subscriber::DefaultGuard) 
 fn pending_thread(channel: u64, parent: u64) -> channel_policy::Candidate {
     let thread = crate::domain::channel::ChannelInfo::thread_for_test(channel, parent);
     assert!(crate::services::tui_o::cutover::record_thread_child(
-        &thread, true
+        &thread
     ));
     with_boot_channels(|boot| {
         let boot = boot.unwrap();

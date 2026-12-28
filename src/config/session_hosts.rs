@@ -75,6 +75,9 @@ pub fn configure_onboarding_core(
     probe: impl FnOnce(HostKind, &[ChannelEndpoint]) -> Option<PathBuf>,
 ) -> Result<(), String> {
     let Some(choice) = choice else {
+        if cfg!(windows) && !config.cluster.enabled && configured_node(config).is_none() {
+            config.cluster.instance_id = Some("single-node".into());
+        }
         return Ok(());
     };
     let kind = HostKind::from_label(choice).ok_or("unknown terminal engine")?;

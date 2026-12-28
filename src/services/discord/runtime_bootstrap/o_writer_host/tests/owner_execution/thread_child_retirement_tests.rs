@@ -1,6 +1,8 @@
 use super::thread_child_tests::{booted, install, stored, stored_threads};
 use super::*;
-use crate::services::discord::dl_turn_finalizer_unix_test_host::native_root_tests::bound_thread_exchange;
+use crate::services::discord::dl_turn_finalizer_unix_test_host::native_root_tests::{
+    bound_thread_exchange, reserve_bound_input,
+};
 use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_retiring_pg;
 use crate::services::session_host::SessionPresence;
 use crate::services::tui_o::store::thread_children::ChildStore;
@@ -864,18 +866,50 @@ async fn unbind_via_api(pool: &sqlx::PgPool, registry: Arc<health::HealthRegistr
 
 #[tokio::test]
 async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
-    if !cutover::test_override::isolated_binding_case(concat!(
+    if cutover::test_override::isolated_binding_case(concat!(
         module_path!(),
         "::unbind_typed_in_the_window_posts_its_last_answer_before_release_pg"
     )) {
-        return;
+        release_during_answer(Release::Unbind).await;
     }
+}
+
+#[tokio::test]
+async fn deleted_thread_releases_after_the_last_answer_is_refused_pg() {
+    if cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::deleted_thread_releases_after_the_last_answer_is_refused_pg"
+    )) {
+        release_during_answer(Release::DeleteWindowTurn).await;
+    }
+}
+
+#[tokio::test]
+async fn deleted_thread_releases_after_a_discord_turn_is_refused_pg() {
+    if cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::deleted_thread_releases_after_a_discord_turn_is_refused_pg"
+    )) {
+        release_during_answer(Release::DeleteDiscordTurn).await;
+    }
+}
+
+enum Release {
+    Unbind,
+    DeleteWindowTurn,
+    DeleteDiscordTurn,
+}
+
+async fn release_during_answer(case: Release) {
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
     use crate::services::claude_tui::hook_server::{
         HookServerState, hook_receiver_router_with_state, relay_receipts,
     };
     use crate::services::discord::dl_turn_finalizer_unix_test_host::ingress_tests::request;
     use crate::services::discord::router::{IntakeDeps, boot_probe};
+    use crate::services::discord::turn_finalizer::test_support::native_turn::{
+        active_owner, b2b_active, exit_notices, owned_receipts, receipts, stop_shared,
+    };
     use crate::services::session_host::adopted;
     use crate::services::tui_o::store::{InitSource, OStore, ledger::PieceOutcome};
     use crate::services::tui_prompt_dedupe::binding_context::{
@@ -914,17 +948,20 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     registered["sources"] = json!([InitSource {
         source_id: adopted::source_id(&pin),
         delivery_start: pin.delivery_start,
-        prefix_hash: pin.prefix_hash,
+        prefix_hash: pin.prefix_hash.clone(),
     }]);
     registered["initial_binding_seq"] = json!(0);
     std::fs::write(&init, serde_json::to_vec(&registered).unwrap()).unwrap();
     install(parent);
     let (registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
-    mock_bound_child(&shared, parent, child).await;
+    let api = mock_bound_child(&shared, parent, child).await;
     native_boot(&shared);
     let execution = bound_child(&pool, &shared, child, &session, HostedState::Bound).await;
-    bound_thread_exchange(&shared, child, &execution, &session, &transcript).await;
-    let (name, nonce) = execution;
+    let discord_turn = matches!(case, Release::DeleteDiscordTurn);
+    if !discord_turn {
+        bound_thread_exchange(&shared, child, &execution, &session, &transcript).await;
+    }
+    let (name, nonce) = execution.clone();
     let marker = crate::services::session_host::session_temp_path(&name, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, &nonce).unwrap();
@@ -932,16 +969,19 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     let mut launched = launched.unwrap().context;
     launched.execution_nonce = nonce.clone();
     let _launched = PreparedIncarnation::create(launched).unwrap();
-    append(&[
-        json!({"type":"user","uuid":"ask","sessionId":session,
-            "message":{"role":"user","content":"/unbind-agentdesk"}}),
+    let tool = [
         json!({"type":"assistant","uuid":"call","sessionId":session,"apiBlockIndex":0,
             "message":{"id":"call","role":"assistant","stop_reason":"tool_use","content":[
                 {"type":"tool_use","id":"tool-1","name":"Bash",
                  "input":{"command":"agentdesk unbind"}}]}}),
         json!({"type":"user","uuid":"result","sessionId":session,"message":{"role":"user",
             "content":[{"type":"tool_result","tool_use_id":"tool-1","content":"ok"}]}}),
-    ]);
+    ];
+    if !discord_turn {
+        append(&[json!({"type":"user","uuid":"ask","sessionId":session,
+            "message":{"role":"user","content":"/unbind-agentdesk"}})]);
+        append(&tool);
+    }
     let path = transcript.to_str().unwrap();
     let hook = events::HookSignal::from_payload_for_test(
         "SessionStart",
@@ -960,36 +1000,75 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     .unwrap();
     assert!(matches!(bound, events::Committed::Appended));
 
-    unbind_via_api(&pool, registry, child).await;
+    let delete_in_window = matches!(case, Release::DeleteWindowTurn);
+    let reply = "release is scheduled ".repeat(if delete_in_window { 250 } else { 1 });
+    let end = [
+        json!({"type":"assistant","uuid":"unbind-final","sessionId":session,"apiBlockIndex":0,
+            "message":{"id":"unbind-final","role":"assistant","stop_reason":"end_turn",
+                "content":[{"type":"text","text":reply.trim()}]}}),
+        json!({"type":"system","subtype":"turn_duration","uuid":"end","sessionId":session}),
+    ];
+    let post = format!("POST /api/v10/channels/{child}/messages");
+    let refused = || api.unhandled.lock().unwrap().contains(&post);
+    if discord_turn {
+        async fn wait_for(what: &str, ready: impl AsyncFn() -> bool) {
+            let check = async || ready().await.then_some(()).ok_or_else(|| what.to_owned());
+            poll_within(check, WAIT_CAP, what).await.unwrap();
+        }
+        start_child_writer(&shared, child).await;
+        let text = "explain the change";
+        let (fixture, id) = reserve_bound_input(&shared, child, &execution, &pin, text).await;
+        let (turn, _actor) = b2b_active(&fixture, &shared).await;
+        let owner = active_owner(&shared, child).await;
+        append(&[json!({"type":"user","uuid":"ask","sessionId":session,
+            "message":{"role":"user","content":text}})]);
+        let received = async || owned_receipts(&owner, &id).await == ["ask"];
+        wait_for("Discord input received", received).await;
+        api.delete_thread(&shared, child, parent).await;
+        append(&[
+            json!({"type":"assistant","uuid":"mid","sessionId":session,"apiBlockIndex":0,
+            "message":{"id":"mid","role":"assistant","stop_reason":null,
+                "content":[{"type":"text","text":"checking the change"}]}}),
+        ]);
+        append(&tool);
+        wait_for("intermediate reply refused", async || refused()).await;
+        assert_eq!(settled_bind_state(&pool, &shared).await, "managed");
+        append(&end);
+        let released = async || settled_bind_state(&pool, &shared).await == "released";
+        wait_for("release after Discord turn", released).await;
+        let saved = receipts(&pool, turn).await;
+        assert_eq!(saved[0].1.as_deref(), Some("completed"));
+        pool.close().await;
+        return;
+    }
+    if delete_in_window {
+        drop(registry);
+    } else {
+        unbind_via_api(&pool, registry, child).await;
+    }
     assert_eq!(settled_bind_state(&pool, &shared).await, "managed");
 
     let ctx = shared.http.cached_serenity_ctx.get().unwrap().clone();
-    let previous = Arc::downgrade(&shared);
-    drop(shared);
-    poll_within(
-        async || {
-            (previous.strong_count() == 0)
-                .then_some(())
-                .ok_or_else(|| "runtime still active".into())
-        },
-        WAIT_CAP,
-        "shutdown before the final answer",
-    )
-    .await
-    .unwrap();
+    stop_shared(shared).await;
     let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
     assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
     native_boot(&shared);
     start_child_writer(&shared, child).await;
+    if delete_in_window {
+        api.delete_thread(&shared, child, parent).await;
+    }
     assert_eq!(settled_bind_state(&pool, &shared).await, "managed");
 
-    append(&[
-        json!({"type":"assistant","uuid":"unbind-final","sessionId":session,"apiBlockIndex":0,
-            "message":{"id":"unbind-final","role":"assistant","stop_reason":"end_turn",
-                "content":[{"type":"text","text":"release is scheduled"}]}}),
-        json!({"type":"system","subtype":"turn_duration","uuid":"end","sessionId":session}),
-    ]);
+    append(&end);
     assert_eq!(settled_bind_state(&pool, &shared).await, "released");
+    if delete_in_window {
+        assert!(refused());
+        let notices = exit_notices(&pool, child).await.join("\n");
+        assert!(notices.contains("일부 내용을 게시하지 못했습니다"));
+        assert!(!notices.contains("게시하지 못한 조각"), "{notices}");
+        pool.close().await;
+        return;
+    }
     let store = OStore::existing(&root).unwrap();
     let era = store.read_era().unwrap().unwrap();
     let own = store.open_channel(&era, child).unwrap().unwrap();

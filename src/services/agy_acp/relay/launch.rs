@@ -170,7 +170,7 @@ fn detached_command() -> io::Result<std::process::Command> {
             .creation_flags(CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS)
             .env_remove(DETACH_ENV);
     }
-    #[cfg(all(unix, any(test, feature = "test-support")))]
+    #[cfg(any(test, feature = "test-support"))]
     command.arg("relay_started_without_a_terminal");
     Ok(command)
 }

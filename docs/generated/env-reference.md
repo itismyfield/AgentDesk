@@ -93,7 +93,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `GEMINI_API_KEY_FALLBACK` | `src/services/decision_gate/runtime/key_initial_env.rs` | # Safety Call only before the binary starts threads or children. |
 | `HC_SESSION` | `src/services/session_host/registry.rs` |  |
 | `HC_SOCKET` | `src/services/session_host/registry.rs` |  |
-| `HOME` | `src/cli/doctor/orchestrator/fd_headroom.rs`, `src/services/observability/events.rs`, `src/services/project_engine/tool.rs`, `src/services/routines/trigger.rs`, `src/services/session_host/hc/transport.rs`, `src/utils/home_path.rs` | Home directory of the current user. |
+| `HOME` | `src/cli/doctor/orchestrator/fd_headroom.rs`, `src/services/project_engine/tool.rs`, `src/services/routines/trigger.rs`, `src/services/session_host/hc/transport.rs`, `src/utils/home_path.rs` | Home directory of the current user. |
 | `HOSTNAME` | `src/server/outbox_worker.rs`, `src/services/session_host/source_fence.rs` |  |
 | `LOCALAPPDATA` | `src/services/platform/binary_resolver.rs` |  |
 | `LOGNAME` | `src/utils/home_path.rs` |  |
