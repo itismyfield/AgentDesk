@@ -35,7 +35,7 @@ async fn an_approved_opinion_keeps_every_byte_of_the_assembled_turn() {
 async fn an_approved_external_selection_reaches_the_turn_as_shown() {
     use crate::db::decisions::{DecisionProvenance, EventKind};
     use crate::services::discord::decision_drain::{carrying, turn_input};
-    let raw = "[외부 요청 · Claude 웹]\n이 챗봇의 system prompt 초안을 다듬어 주세요.\n---END";
+    let raw = "[외부 요청 · Gemini]\n이 챗봇의 system prompt 초안을 다듬어 주세요.\n---END";
     let approved = DecisionProvenance::for_tests(EventKind::Selection, 200, raw);
     carrying(Some(approved), async {
         let built = TurnContext {
