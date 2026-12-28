@@ -7,7 +7,8 @@ pub fn placed_execution(
     let HostedRecord::Known(record) = HostedRecord::decode(raw) else {
         return None;
     };
-    (record.location.is_some() && owner_matches_row(&record.owner, identity)).then_some(*record)
+    ((record.location.is_some() || record.direct) && owner_matches_row(&record.owner, identity))
+        .then_some(*record)
 }
 
 pub async fn active_dispatch_pg(pool: &PgPool, session_id: i64) -> Result<Option<String>, String> {
@@ -126,7 +127,6 @@ pub async fn detach_retired(
         .bind(row).bind(key).bind(raw).execute(&mut **tx).await.map(|changed| changed.rows_affected()==1)
 }
 
-#[cfg(unix)]
 impl HostedObservation {
     pub async fn set_resume_fence_pg(
         &self,
