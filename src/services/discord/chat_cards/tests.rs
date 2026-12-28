@@ -1325,12 +1325,14 @@ impl Desk<'_> {
     async fn relaunch(&mut self, meanwhile: impl FnOnce(&mut CoreSession)) {
         use super::super::turn_presence::activity::choice_window::CHOICE_WINDOWS;
         self.stop().await;
-        self.hook("Stop", "", None, json!({})).await;
+        if self.rig.shared.provider == ProviderKind::Claude {
+            self.hook("Stop", "", None, json!({})).await;
+        }
         CHOICE_WINDOWS.send_modify(|windows| drop(windows.remove(&self.rig.channel.get())));
         meanwhile(&mut self.core.world().sessions[0]);
         self.serving = tokio::spawn(super::super::session_choice::follow(
             Arc::downgrade(&self.rig.shared),
-            ProviderKind::Claude,
+            self.rig.shared.provider.clone(),
         ));
     }
 
@@ -1467,6 +1469,8 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
             (id, Some(id - 1)),
             false,
             async |desk| {
+                let core = desk.core;
+                let shared = desk.rig.shared.clone();
                 let path = desk.rig.root.path().join("parent.jsonl");
                 let append = |record: Value| {
                     writeln!(
@@ -1485,43 +1489,82 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
                     append(
                         json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","delivery":"async","phase":"final_answer","id":format!("call_{turn}"),"questions":[{"title":"Color?","options":["Red","Blue"]}]}}}),
                     );
+                };
+                let sleep = |turn: &str| {
+                    append(
+                        json!({"type":"response_item","payload":{"type":"function_call",
+                        "id":format!("fn_{turn}"),"name":"sleep","call_id":format!("sleep_{turn}"),"arguments":"{}"}}),
+                    );
+                    core.world().sessions[0].report("working");
+                };
+                let done = |turn: &str| {
                     append(
                         json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":turn}}),
                     );
-                    desk.core.world().sessions[0].report("done");
+                    core.world().sessions[0].report("done");
                 };
                 let text = || {
                     append(
                         json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Blue"}]}}),
                     )
                 };
-                let supervisor =
-                    LiveSupervisor::new(desk.rig.shared.clone(), ProviderKind::Codex, id);
+                let supervisor = LiveSupervisor::new(shared.clone(), ProviderKind::Codex, id);
                 let mut now = tokio::time::Instant::now();
                 let mut tick = async || {
-                    settled_reason(&desk.rig.shared, &ProviderKind::Codex, id).await;
+                    settled_reason(&shared, &ProviderKind::Codex, id).await;
                     supervisor.tick_at(now).await;
                     now += LiveSupervisor::SUPERVISOR_TICK;
                 };
-                ask("a");
-                tick().await;
-                let card = desk.card(Method::PATCH, 1, "Color?").await;
-                desk.answerable(1).await;
-                desk.core.world().sessions[0].report("idle");
-                tick().await;
-                let (a, b) = tokio::join!(desk.press(1, &card, 1), desk.press(1, &card, 1));
-                assert_ne!(a, b);
-                desk.disabled(1).await;
-                assert_eq!(desk.core.world().sessions[0].typed, ["Blue"]);
-                text();
-                ask("b");
-                tick().await;
-                let second = desk.card(Method::PATCH, 2, "Color?").await;
-                text();
-                tick().await;
-                desk.disabled(2).await;
-                assert!(!desk.press(2, &second, 0).await);
-                assert_eq!(desk.core.world().sessions[0].typed, ["Blue"]);
+                let mut sent = Vec::new();
+                for (n, working, next) in [
+                    (1_u64, true, "working"),
+                    (2, true, "text"),
+                    (3, true, "done"),
+                    (4, false, "idle"),
+                    (5, false, "text"),
+                    (6, true, "restart"),
+                ] {
+                    let turn = &n.to_string();
+                    ask(turn);
+                    if working {
+                        sleep(turn);
+                    } else {
+                        done(turn);
+                    }
+                    tick().await;
+                    let mut card = desk.card(Method::PATCH, n, "Color?").await;
+                    desk.answerable(n).await;
+                    let labels: Vec<_> = buttons(&card).into_iter().map(|b| b.0).collect();
+                    assert_eq!(labels, ["1. Red", "2. Blue"]);
+                    match next {
+                        "done" => done(turn),
+                        "restart" => desk.relaunch(|_| {}).await,
+                        "idle" => desk.core.world().sessions[0].report("idle"),
+                        "text" => text(),
+                        _ => {}
+                    }
+                    tick().await;
+                    if next == "restart" {
+                        let renewed = desk.renewed(n, &card).await;
+                        assert!(!desk.press(n, &card, 0).await);
+                        card = renewed;
+                    }
+                    if next == "text" {
+                        desk.disabled(n).await;
+                    } else {
+                        let (a, b) = tokio::join!(desk.press(n, &card, 1), desk.press(n, &card, 1));
+                        assert_ne!(a, b);
+                        desk.closed_with(n, "<@77>: ‘Blue’ 답을 접수했어요.").await;
+                        sent.push("Blue");
+                        text();
+                    }
+                    assert!(!desk.press(n, &card, 0).await);
+                    assert_eq!(desk.core.world().sessions[0].typed, sent);
+                    if working && next != "done" {
+                        done(turn);
+                    }
+                }
+                assert_eq!(desk.keys(), ["enter"; 4]);
                 append(json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"c"}}));
                 let args = json!({"questions":[{"question":"Choose one","options":[{"label":"Red"},{"label":"Blue"}]}]});
                 append(
@@ -1530,10 +1573,10 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
                 );
                 desk.core.world().sessions[0].ask("question", "");
                 tick().await;
-                let third = desk.card(Method::PATCH, 3, "Choose one").await;
-                desk.answerable(3).await;
-                assert!(desk.press(3, &third, 1).await);
-                desk.disabled(3).await;
+                let sync = desk.card(Method::PATCH, 7, "Choose one").await;
+                desk.answerable(7).await;
+                assert!(desk.press(7, &sync, 1).await);
+                desk.disabled(7).await;
                 assert!(desk.keys().ends_with(&["2".into(), "enter".into()]));
             },
         );

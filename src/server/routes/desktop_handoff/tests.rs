@@ -174,6 +174,9 @@ pub(in crate::server::routes) mod fixture {
 
         async fn check_window(&self, pid: i32, window: u64) -> Result<Capture, HandoffError> {
             assert_eq!((pid, window), (41, 93));
+            if let Some((path, _)) = &self.after {
+                std::fs::write(path.with_extension("sharing"), []).unwrap();
+            }
             let capture = Capture::new();
             *self.publisher.lock().unwrap() = Some(capture.frames.clone());
             self.resize(3);
