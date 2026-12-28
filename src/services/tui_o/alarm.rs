@@ -124,11 +124,29 @@ impl AlarmHealth {
     }
 
     fn activate(&self, reason: &str, alarm: Option<&WriterAlarm>) -> String {
-        locked(&self.active)
+        let mut active = locked(&self.active);
+        if let Some(WriterAlarm::BoundaryPending { source }) = alarm {
+            let incident = super::shadow::source_key(source);
+            active.insert(reason.to_string(), incident.clone());
+            return incident;
+        }
+        active
             .entry(reason.to_string())
             .or_insert_with(|| match alarm {
                 Some(WriterAlarm::WaitingTooLong { incident, .. }) => incident.clone(),
                 Some(WriterAlarm::Blocked { serial, .. }) => format!("blocked:{serial}"),
+                Some(WriterAlarm::Halted { detail }) => {
+                    let id = blake3::hash(detail.as_bytes());
+                    let prefix = format!("{reason}:{id}:");
+                    let episode = locked(&self.notifications)
+                        .keys()
+                        .filter(|k| k.starts_with(&prefix))
+                        .count();
+                    format!("{id}:{episode}")
+                }
+                Some(WriterAlarm::HaltedMissingSource { source, .. }) => {
+                    super::shadow::source_key(source)
+                }
                 _ => uuid::Uuid::new_v4().to_string(),
             })
             .clone()
@@ -415,7 +433,7 @@ impl AlarmNotifier for OutboxNotifier {
                     reason_code: Some(&reason_code),
                     session_key: Some(&session_key),
                 };
-                if alarm.kind == AGY_POST {
+                if matches!(alarm.kind, AGY_POST | "boundary_pending" | "halted" | "missed_output") {
                     return crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe(&pool, message)
                         .await.map(|_| true).map_err(|error| error.to_string());
                 }
@@ -423,6 +441,9 @@ impl AlarmNotifier for OutboxNotifier {
                     .await.map_err(|error| error.to_string())
             })
             .await;
+            if alarm.kind == "missed_output" {
+                super::store::wake::wake(alarm.channel);
+            }
         });
     }
 }
@@ -989,6 +1010,119 @@ mod postgres_tests {
             .fetch_one(pool)
             .await
             .expect("count actual alarm outbox rows")
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn live_pending_restarts_then_delivers_once_and_announces_the_next_source_pg() {
+        use crate::services::tui_o::shadow::ShadowProvider::Claude;
+        use crate::services::tui_o::writer::{
+            binding::{BindingCause, BindingTarget},
+            deliver::{ChannelWriter, Step},
+            pieces::UnitDeriver,
+            rotation::Sources,
+            test_support::{
+                CHANNEL, bound, row,
+                transition::{started, transcript},
+            },
+        };
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+            "agentdesk_live_boundary",
+            "live boundary restart",
+        )
+        .await;
+        let pool = db.connect_and_migrate().await;
+        let (h, path, first, bindings) = started(b"");
+        let (_, second) = transcript(&path, "second.jsonl", "second", &row("body", "held reply"));
+        let (_, third) = transcript(&path, "third.jsonl", "third", b"");
+        let bind = |seq, old, new, cause| {
+            bindings.commit(bound(
+                seq,
+                Some(old),
+                BindingTarget::Source(new),
+                cause,
+                None,
+            ))
+        };
+        bind(2, &first, second.clone(), BindingCause::Unknown);
+        let mut rows = Vec::new();
+        for boot in 0..3 {
+            let health = Arc::new(AlarmHealth::default());
+            let mut writer = ChannelWriter::new(
+                h.channel(),
+                h.gate.clone(),
+                h.port.clone(),
+                h.lease.clone(),
+                pg_router(&pool, health.clone()),
+            );
+            let mut sources = Sources::new(CHANNEL, Claude, bindings.clone());
+            let mut deriver = UnitDeriver::new(CHANNEL, Claude);
+            let mut owed = VecDeque::new();
+            sources
+                .resume(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
+            sources.follow(&mut writer).unwrap();
+            sources
+                .capture(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
+            assert!(owed.is_empty());
+            settled(&health).await;
+            rows.push(row_count(&pool).await);
+            if boot == 1 {
+                bind(3, &second, second.clone(), BindingCause::Startup);
+                sources.follow(&mut writer).unwrap();
+                sources
+                    .capture(&mut writer, &mut deriver, &mut owed)
+                    .unwrap();
+                for work in owed {
+                    assert_eq!(writer.deliver(&work).await, Step::Done);
+                }
+                assert_eq!(h.port.posts(), ["held reply"]);
+                bind(4, &second, third.clone(), BindingCause::Unknown);
+                sources.follow(&mut writer).unwrap();
+                settled(&health).await;
+                rows.push(row_count(&pool).await);
+            }
+        }
+        pool.close().await;
+        db.drop().await;
+        assert_eq!(h.port.posts(), ["held reply"]);
+        assert_eq!(rows, [1, 1, 2, 2]);
+    }
+
+    #[tokio::test]
+    async fn replayed_halt_and_new_isolation_have_separate_notices_pg() {
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+            "agentdesk_halt_replay",
+            "restart and recovery of writer isolation",
+        )
+        .await;
+        let pool = db.connect_and_migrate().await;
+        let mut rows = Vec::new();
+        for boot in 0..2 {
+            let health = Arc::new(AlarmHealth::default());
+            let router = pg_router(&pool, health.clone());
+            let halt = || {
+                router.raise(
+                    42,
+                    WriterAlarm::Halted {
+                        detail: "spool append".into(),
+                    },
+                )
+            };
+            halt();
+            settled(&health).await;
+            rows.push(row_count(&pool).await);
+            if boot == 1 {
+                router.halt_cleared(42);
+                halt();
+                settled(&health).await;
+                rows.push(row_count(&pool).await);
+            }
+        }
+        pool.close().await;
+        db.drop().await;
+        assert_eq!(rows, [1, 1, 2]);
     }
 
     #[tokio::test]
