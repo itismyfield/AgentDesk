@@ -97,7 +97,6 @@ const PHASE_LABELS: Record<string, [DotTone, string, string]> = {
   user_reply: ["warn", "사용자 답변 기다림", "Waiting for your reply"],
   approval: ["warn", "확인 기다림", "Awaiting approval"],
   asking: ["warn", "확인 기다림", "Awaiting confirmation"],
-  coord: ["warn", "코디 확인 기다림", "Waiting for coordinator"],
   review: ["neutral", "담당자 확인 기다림", "Waiting for agent"],
   hold: ["warn", "보류 중", "On hold"],
   unknown: ["warn", "확인 불가", "Unknown"],

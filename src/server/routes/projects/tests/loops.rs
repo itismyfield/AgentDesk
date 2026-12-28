@@ -137,7 +137,7 @@ async fn a_turn_that_cannot_start_follows_changes_and_fails_after_ten_minutes_pg
 }
 
 #[tokio::test]
-async fn a_stage_handed_over_before_its_turn_begins_is_left_to_the_new_owner_pg() {
+async fn a_project_stopped_before_a_turn_begins_starts_it_once_after_resuming_pg() {
     let mut world = World::open().await;
     world.held.send_replace(true);
     let server = world.serve(SOON);
@@ -148,16 +148,18 @@ async fn a_stage_handed_over_before_its_turn_begins_is_left_to_the_new_owner_pg(
         run["state"] == "consumed" && !run["evidence"]["thread_id"].is_null()
     };
     let run = world.until("/project-runs", "runs", ready).await[0].take();
-    let owner = "/projects/code/stages/make/owner";
-    let own = |to: &str| json!({"owner": to, "reason": "이관"});
-    world.site.done("PUT", owner, own("coord")).await;
+    let stop = json!({"mode": "immediate", "reason": "점검"});
+    world.site.done("POST", "/projects/code/stop", stop).await;
     world.held.send_replace(false);
     let path = format!("/project-runs/{}", run["id"].as_str().unwrap());
     let ended = |run: &Value| run["outcome"] == "cancelled";
     world.until(&path, "run", ended).await;
     assert!(world.quiet());
 
-    world.site.done("PUT", owner, own("server")).await;
+    let stopped = |project: &Value| project["control"] == "stopped";
+    world.until("/projects/code", "project", stopped).await;
+    let why = json!({"reason": "재개"});
+    world.site.done("POST", "/projects/code/resume", why).await;
     let turn = world.turn().await;
     assert_ne!(turn.run(), path);
     world.write(&turn).await;
@@ -1487,7 +1489,7 @@ async fn ci_history_from_another_item_allows_only_one_retry_on_the_same_input_pg
 }
 
 #[tokio::test]
-async fn a_coordinator_ci_report_is_judged_by_the_stored_history_of_other_items_pg() {
+async fn a_ci_report_is_judged_by_the_stored_history_of_other_items_pg() {
     let mut world = ci_history().await;
     let server = world.serve(SOON);
     let mut partial = ci_failed(&["suite::old"]);
@@ -1501,9 +1503,6 @@ async fn a_coordinator_ci_report_is_judged_by_the_stored_history_of_other_items_
     world.answers("ci_status-other", &passed);
     world.write(&repair).await;
     world.status("ci-history", "other", "done").await;
-    let owner = json!({"owner": "coord", "reason": "이관"});
-    let path = "/projects/ci-history/stages/ci/owner";
-    world.site.done("PUT", path, owner).await;
 
     let mut forged = ci_failed(&["suite::never_seen"]);
     forged["measures"]["ci_failure_evidence"] = json!({"complete": true, "repo": "Owner/Repo", "observations": [{
@@ -1511,28 +1510,22 @@ async fn a_coordinator_ci_report_is_judged_by_the_stored_history_of_other_items_
         "item_uid": "00000000-0000-0000-0000-000000000099", "run_id": "forged", "failed_at": Utc::now()
     }]});
     let reports = [("forged", forged), ("known", ci_failed(&["suite::old"]))];
-    for (item, _) in &reports {
-        world.add("ci-history", item, item).await;
-        let turn = world.turn().await;
-        world.write(&turn).await;
-        let path = format!("/projects/ci-history/items/{item}");
-        let uid = world.site.get(&path).await["item"]["uid"].take();
-        let landed = |runs: &Value| {
-            let mut runs = runs.as_array().unwrap().iter();
-            runs.any(|run| {
-                run["item_uid"] == uid && run["stage_id"] == "land" && run["outcome"] == "passed"
-            })
-        };
-        world.until("/project-runs", "runs", landed).await;
-    }
     let mut classes = Vec::new();
     for (item, report) in reports {
-        let path = format!("/projects/ci-history/items/{item}/runs");
-        let claimed = world.site.done("POST", &path, json!({"stage": "ci"})).await;
-        let id = claimed["run"]["id"].as_str().unwrap();
-        let path = format!("/project-runs/{id}/result");
-        let sent = world.site.done("POST", &path, json!({"report": report}));
-        classes.push(sent.await["run"]["failures"][0]["class"].clone());
+        let name = format!("ci_status-{item}");
+        world.answers(&name, &report);
+        world.add("ci-history", item, item).await;
+        let first = world.turn().await;
+        world.write(&first).await;
+        let repair = world.turn().await;
+        world.answers(&name, &passed);
+        world.write(&repair).await;
+        let done = world.status("ci-history", item, "done").await;
+        let runs = world.runs(&done).await;
+        let failed = runs
+            .iter()
+            .find(|run| run["stage_id"] == "ci" && run["outcome"] == "failed");
+        classes.push(failed.unwrap()["failures"][0]["class"].clone());
     }
     assert_eq!(classes, ["default", "common"]);
     world.close(server).await;

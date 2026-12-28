@@ -560,35 +560,6 @@ fn a_run_that_never_started_does_not_outlive_its_reservation() {
     }
 }
 
-#[test]
-fn only_the_owner_reserves_a_stage() {
-    let mut case = Flow::new("code", 0).case;
-    let owners = BTreeMap::from([("design".to_owned(), Owner::Coord)]);
-    let server = Desk {
-        owner: Owner::Server,
-        owners: &owners,
-        only: None,
-        seat: true,
-        files_available: true,
-        released: false,
-        load: &|_, _, _| Ok(0),
-    };
-    let plan = case.plan(&server);
-    assert_eq!(plan.shadow, [("design".to_owned(), String::new())]);
-    assert!(plan.reserved.is_empty());
-    let coord = Desk {
-        owner: Owner::Coord,
-        only: Some(("design", "")),
-        ..server
-    };
-    let design = case.plan(&coord).reserved;
-    assert_eq!((design.len(), case.runs[0].owner), (1, Owner::Coord));
-    case.release(|run| run.id == design[0]);
-    assert!(case.runs[0].open());
-    case.release(|_| false);
-    assert!(case.runs[0].ended(Outcome::NotStarted));
-}
-
 fn ask_dead_hold(flow: &mut Flow) -> Uuid {
     let question = "선행이 취소됐습니다".to_owned();
     let id = flow.case.ask_next(question).unwrap();

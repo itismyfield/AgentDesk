@@ -19,8 +19,8 @@ use super::{
 use crate::domain::decision_options::AskOption;
 use crate::domain::pipeline::WorkspaceConfig;
 use crate::domain::pipeline::{
-    Candidate, Case, Definition, Desk, Executor, Failure, ItemStatus, Outcome, Owner, Plan, Run,
-    Stage, StageView, State, Tool,
+    Candidate, Case, Definition, Desk, Executor, Failure, ItemStatus, Outcome, Plan, Run, Stage,
+    StageView, State, Tool,
 };
 use crate::utils::github_links::pull_request;
 
@@ -38,14 +38,12 @@ pub type Load<'a> = dyn Fn(&Stage, &str, &Candidate) -> Result<usize, &'static s
 
 #[derive(Clone, Copy)]
 pub struct Seat<'a> {
-    pub owner: Owner,
     pub only: Option<(&'a str, &'a str)>,
     pub seat: bool,
     pub load: &'a Load<'a>,
 }
 
 pub const NO_SEAT: Seat<'static> = Seat {
-    owner: Owner::Server,
     only: None,
     seat: false,
     load: &|_, _, _| Err("seat"),
@@ -320,15 +318,7 @@ impl Open {
             self.item.status_reason = Some(json!({"waiting": reason}));
             return Plan::default();
         }
-        let sample = self.item.eval.is_some();
-        let ours = BTreeMap::new();
         let plan = self.case.plan(&Desk {
-            owner: seat.owner,
-            owners: if sample {
-                &ours
-            } else {
-                &self.project.stage_owners
-            },
             only: seat.only,
             seat: seat.seat && !self.blocked,
             files_available,
@@ -349,9 +339,6 @@ impl Open {
         let mut reason = Map::new();
         if !plan.waiting.is_empty() {
             reason.insert("waiting".to_owned(), json!(plan.waiting));
-        }
-        if !plan.shadow.is_empty() && !sample {
-            reason.insert("shadow".to_owned(), json!(plan.shadow));
         }
         if self.blocked {
             reason.insert("blocked_by".to_owned(), json!(self.needs));
@@ -437,21 +424,6 @@ impl Open {
             let status = json!({"status": self.item.status, "reason": self.item.status_reason});
             record(conn, self.item.at(), "item_status", actor, status).await?;
         }
-        let listed = |item: &Item| {
-            let shadow = item.status_reason.as_ref().map(|reason| &reason["shadow"]);
-            shadow
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-        };
-        let before = listed(&self.before);
-        for place in listed(&self.item)
-            .iter()
-            .filter(|place| !before.contains(place))
-        {
-            let start = json!({"stage": place[0], "key": place[1]});
-            record(conn, self.item.at(), "would_start", actor, start).await?;
-        }
         if self.item.status == ItemStatus::Draft {
             items::refresh(conn, &[self.item.uid], actor).await?;
         }
@@ -471,6 +443,7 @@ fn landed(run: &Run, repo: Option<&str>) -> Option<(String, i64)> {
 
 fn row(run: &&Run) -> Value {
     let mut row = json!(run);
+    row["owner"] = json!("server");
     row["input_digest"] = json!(format!("\\x{}", run.input_digest));
     row
 }
@@ -575,7 +548,7 @@ pub async fn callable(pool: &PgPool, node: &str) -> Result<Vec<(Run, String)>> {
          JOIN projects p ON p.id = i.project_id
          JOIN project_pipeline_revisions v ON v.id = r.pipeline_revision_id
          JOIN projects w ON w.id = v.project_id
-         WHERE r.owner = 'server' AND (r.node_id IS NULL OR r.node_id = $1)
+         WHERE (r.node_id IS NULL OR r.node_id = $1)
            AND r.executor->>'type' = 'tool'
            AND (r.node_id = $1 AND r.check_after IS NULL AND r.state <> 'settled' OR ",
         due!(),
@@ -686,78 +659,8 @@ pub async fn plan(
     Ok((plan, runs))
 }
 
-pub async fn next(
-    pool: &PgPool,
-    workspaces: &Workspaces,
-    project: &str,
-    owner: Owner,
-) -> Result<Vec<Run>> {
-    let items = items::all(&mut *pool.acquire().await?, project, None).await?;
-    let mut runs = Vec::new();
-    for item in items {
-        let mut tx = pool.begin().await?;
-        let mut open = open(&mut tx, item.uid, true, workspaces).await?;
-        let seat = Seat {
-            owner,
-            seat: true,
-            load: &|_, _, _| Ok(0),
-            ..NO_SEAT
-        };
-        let plan = open.reserve(&mut tx, workspaces, seat).await?;
-        let reserved = |run: &Run| plan.reserved.contains(&run.id);
-        runs.extend(open.case.runs.into_iter().filter(reserved));
-        tx.rollback().await?;
-    }
-    Ok(runs)
-}
-
 fn not_ready() -> ProjectError {
     conflict("stage_not_ready", "지금 시작할 수 있는 단계가 아닙니다.")
-}
-
-pub async fn claim(
-    pool: &PgPool,
-    workspaces: &Workspaces,
-    uid: Uuid,
-    (stage, key): (&str, &str),
-    actor: &str,
-) -> Result<Run> {
-    let mut tx = pool.begin().await?;
-    let mut open = open(&mut tx, uid, true, workspaces).await?;
-    if release_hold(&mut tx, &mut open, actor).await? {
-        open.replan(NO_SEAT);
-        open.save(&mut tx, actor).await?;
-        tx.commit().await?;
-        return Err(not_ready());
-    }
-    let owners = &open.project.stage_owners;
-    if owners.get(stage).copied().unwrap_or_default() == Owner::Server {
-        let refused = conflict("stage_owned_by_server", "이 단계는 서버가 시작합니다.");
-        return Err(refused.with_context("stage", stage));
-    }
-    let held = |run: &Run| run.at(stage, key) && run.open() && run.owner == Owner::Coord;
-    if let Some(run) = open.case.runs.iter().find(|run| held(run)) {
-        return Ok(run.clone());
-    }
-    let seat = Seat {
-        owner: Owner::Coord,
-        only: Some((stage, key)),
-        seat: true,
-        load: &|_, _, _| Ok(0),
-    };
-    let plan = open.reserve(&mut tx, workspaces, seat).await?;
-    let run = open
-        .case
-        .runs
-        .iter()
-        .find(|run| plan.reserved.contains(&run.id));
-    let Some(run) = run.cloned() else {
-        return Err(not_ready().with_context("waiting", plan.waiting));
-    };
-    open.replan(NO_SEAT);
-    open.save(&mut tx, actor).await?;
-    tx.commit().await?;
-    Ok(run)
 }
 
 pub async fn change<T>(
@@ -959,7 +862,7 @@ pub async fn submit(
     let run = open.case.runs.iter().find(|run| run.id == id);
     let run = run.ok_or_else(|| missing("run", id))?;
     let held = run.evidence[TOKEN].as_str();
-    if held != token || held.is_none() && run.owner == Owner::Server {
+    if held.is_none() || held != token {
         let rule = "이 실행을 맡은 쪽만 결과를 낼 수 있습니다.";
         return Err(conflict("token_mismatch", rule));
     }
@@ -1018,7 +921,7 @@ async fn ci_evidence(
          CROSS JOIN LATERAL jsonb_array_elements_text(CASE jsonb_typeof(f->'tests')
              WHEN 'array' THEN f->'tests' ELSE '[]'::jsonb END) t(test)
          WHERE LOWER(i.repo) = LOWER($1) AND i.uid <> $2 AND i.eval IS NULL
-           AND r.owner = 'server' AND r.outcome = 'failed' AND r.executor->>'tool' = 'ci_status'
+           AND r.outcome = 'failed' AND r.executor->>'tool' = 'ci_status'
            AND r.executor->>'type' = 'tool' AND r.verdict->'report'->>'status' = 'ok'
            AND jsonb_typeof(r.verdict->'report'->'measures'->'required_failed') = 'number'
            AND r.verdict->'report'->'measures'->'required_failed' > '0'::jsonb
@@ -1079,7 +982,7 @@ async fn mates(conn: &mut PgConnection, lead: Uuid, most: u32) -> Result<Vec<Mat
          JOIN project_pipeline_revisions lv ON lv.id = l.pipeline_revision_id
          JOIN projects lw ON lw.id = lv.project_id
          WHERE r.id = $1 OR (CASE WHEN l.resource_held THEN r.batch_id = l.batch_id
-             ELSE NOT r.resource_held AND r.owner = l.owner AND r.kind = l.kind
+             ELSE NOT r.resource_held AND r.kind = l.kind
                   AND l.started_at IS NULL AND r.started_at IS NULL
                   AND r.executor = l.executor
                   AND r.evidence->'tool_hash' = l.evidence->'tool_hash'
@@ -1116,10 +1019,6 @@ pub async fn consume(
 ) -> Result<Vec<Run>> {
     let mut tx = pool.begin().await?;
     let lead = one(&mut tx, id).await?;
-    if lead.owner != Owner::Server {
-        let refused = conflict("stage_owned_by_coord", "이 실행은 코디가 맡습니다.");
-        return Err(refused.with_context("stage", lead.stage_id));
-    }
     if lead.executor == Executor::Decision {
         return Err(invalid("decision_needs_choice", lead.stage_id));
     }
