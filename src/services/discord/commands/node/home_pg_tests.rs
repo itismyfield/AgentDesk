@@ -907,6 +907,7 @@ mod movement_tests {
     async fn registered_external_thread_blocks_parent_movement_before_discovery_pg() {
         use crate::services::discord::runtime_store::channel_prefs::settle_move;
         use crate::services::session_host::surface_policy::{Relation, relation};
+        use discord::{external_adopt, tui_prompt_relay::relay_e2e::discord_mock};
         let (parent, child, other, foreign) = (7930731_u64, 7930732_u64, 7930733_u64, 7930734_u64);
         let deleted = 7930735_u64;
         let _root = RuntimeRoot::new();
@@ -1016,12 +1017,48 @@ mod movement_tests {
                 .map(|blocked| blocked.channel),
             Some(child)
         );
-        let thread = child.to_string();
-        let state = external::request_release(&pool, &thread).await.unwrap();
-        assert_eq!(state.as_deref(), Some("managed"));
+        let (proxy, gateway, socket) =
+            discord_mock::start(discord_mock::DiscordMockState::new()).await;
+        let ctx = discord_mock::serenity_context(proxy, gateway).await;
+        let data = Data {
+            shared: shared.clone(),
+            token: "fixture".into(),
+            provider: Claude,
+        };
+        let mailbox = shared.mailbox(child.into());
+        let cancel = Arc::new(discord::CancelToken::new());
+        assert!(mailbox.try_start_turn(cancel, pick.owner, 88.into()).await);
+        for id in [foreign, deleted + 1, deleted, child, child] {
+            let parent_id = if id == deleted { other } else { parent };
+            let thread = json!({"id":id,"guild_id":1,"parent_id":parent_id,"type":11});
+            let event = serenity::FullEvent::ThreadDelete {
+                thread: serde_json::from_value(thread).unwrap(),
+                full_thread_data: None,
+            };
+            Box::pin(discord::router::handle_event(&ctx, &event, &data))
+                .await
+                .unwrap();
+        }
+        socket.abort();
+        external_adopt::settle_ended(&shared, &pool, &Claude).await;
+        let list = external_adopt::list(&pool).await.unwrap();
+        let bindings = list["bindings"].as_array().unwrap();
+        assert_eq!(bindings.len(), 3);
+        let bound = |id: u64| {
+            bindings
+                .iter()
+                .find(|b| b["thread_id"] == id.to_string())
+                .unwrap()
+        };
+        assert_eq!(bound(foreign)["release_requested"], false);
+        assert_eq!(bound(child)["bind_state"], "managed");
+        assert_eq!(bound(child)["release_requested"], true);
+        assert_eq!(bound(deleted)["bind_state"], "released");
+        let persistence = shared.queue_persistence_context(&Claude);
+        mailbox.finish_turn(persistence).await;
         assert_eq!(refused().await, registered);
-        let id = OwnerIdentity::new(&pick.provider, &thread);
-        assert!(plan::release_thread(&pool, id, "detached").await.unwrap());
+        external_adopt::settle_ended(&shared, &pool, &Claude).await;
+        assert!(movement::verify_family(idle, &[other], B).await.is_ok());
         let mut cleared = false;
         let moved = movement::apply(idle, &pick, Some(B), false, &mut cleared).await;
         assert!(matches!(moved.unwrap(), WriteOutcome::Applied(_)));
