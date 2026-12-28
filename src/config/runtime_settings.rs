@@ -75,11 +75,8 @@ pub fn default_provider_tui_hosting(provider: &str) -> bool {
 
 impl Config {
     pub fn provider_tui_hosting_enabled(&self, provider: &str) -> bool {
-        let key = provider.trim().to_ascii_lowercase();
-        self.providers
-            .get(&key)
-            .and_then(|config| config.tui_hosting)
-            .unwrap_or_else(|| default_provider_tui_hosting(&key))
+        provider_setting(self, provider, |config| config.tui_hosting)
+            .unwrap_or_else(|| default_provider_tui_hosting(provider))
     }
 }
 
@@ -113,11 +110,6 @@ fn provider_runtime_mode_explicit(config: &Config, provider_id: &str) -> Option<
             .and_then(RuntimeMode::parse)
             .and_then(RuntimeMode::tui_request)
     })
-}
-
-fn provider_tui_hosting(config: &Config, provider_id: &str) -> bool {
-    provider_setting(config, provider_id, |provider| provider.tui_hosting)
-        .unwrap_or_else(|| default_provider_tui_hosting(&provider_id.trim().to_ascii_lowercase()))
 }
 
 fn provider_setting<T>(
@@ -161,7 +153,7 @@ pub(crate) fn effective_tui_request(
     channel_runtime
         .or_else(|| provider_runtime_mode_explicit(config, provider_id))
         .or(channel_hosting)
-        .unwrap_or_else(|| provider_tui_hosting(config, provider_id))
+        .unwrap_or_else(|| config.provider_tui_hosting_enabled(provider_id))
 }
 
 pub(crate) fn tui_binding_ids(
