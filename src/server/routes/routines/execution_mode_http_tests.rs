@@ -328,6 +328,15 @@ async fn prompt_only_schedules_and_delivers_one_shot_verbatim_pg() {
     let due = clock().await - Duration::minutes(1);
     let mut prompt = format!("  Review my notes\n{}\n", "한".repeat(2400));
     prompt.push_str(&" ".repeat(8192 - prompt.len()));
+    let past =
+        json!({"agent_id":"prompt-agent","prompt":prompt,"next_due_at":due - Duration::hours(3)});
+    let sent = Utc::now();
+    let (status, refused) = prompt_request(&app, &past).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    let error = refused["error"].as_str().unwrap();
+    let (reason, time) = error.split_once("server time is ").unwrap();
+    assert!(reason.contains("next_due_at") && reason.contains("already past"));
+    assert!((sent..=Utc::now()).contains(&time.parse::<DateTime<Utc>>().unwrap()));
     let mut one_shot_id = None;
     for (schedule, once) in [
         (None, true),
