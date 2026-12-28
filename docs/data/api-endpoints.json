@@ -7706,6 +7706,21 @@
   },
   {
     "category": "queue",
+    "description": "Read one project and all its non-evaluation items in one read-only snapshot. Each item reports its current stage, stage-entered time, elapsed_seconds, blocked_reason, and any current linked decision request and verified Discord post URL (null until published; a selected decision remains linked while its required owner device is still awaited). Exact project ID wins; a unique name also resolves, and ambiguous names return 409 project_name_ambiguous. 404 project_not_found.",
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Project ID or unique project name.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/status",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
     "description": "Change project fields under `expected_revision`; unknown and engine-owned fields are refused. A new `decision_agent` is checked as on creation. 409 `project_revision_conflict` carries the stored revision; owner, repo and umbrella refusals are those of creation. 409 `project_stopping` while a stop is in progress. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "PATCH",
     "params": {
@@ -7998,7 +8013,7 @@
         "type": "integer"
       },
       "waiting": {
-        "description": "`{reason: blocked|failed, text: 1-300 characters, condition}` or null. `condition` is `{kind: after, at}`, `{kind: item_released, uid}`, `{kind: deployment, run_id}`, `{kind: decision, request_id, option}` or `{kind: owner_device}` (any active owner device session, no arguments); ids belong to other items of the same project.",
+        "description": "`{reason: blocked|failed, text: 1-300 characters, condition}` or null. `condition` is `{kind: after, at, automatic: retry|quota|scheduled}`, `{kind: item_released, uid}`, `{kind: deployment, run_id}`, or `{kind: decision, request_id, option, after?, owner_device?}`. Human waits must link a published decision; after and owner_device may be additional conditions on that decision, not replacements for it. IDs belong to other items of the same project.",
         "location": "body",
         "required": true,
         "type": "object"
@@ -8390,7 +8405,7 @@
   },
   {
     "category": "queue",
-    "description": "Submit a run result. A late result answers `accepted: false` and changes nothing; 409 `token_mismatch` for anyone but the holder. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Submit a run result. Use needs_decision with question and options rather than pending when waiting for human input (422 waiting_decision_required). A late result answers `accepted: false` and changes nothing; 409 `token_mismatch` for anyone but the holder. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "report": {

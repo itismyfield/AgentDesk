@@ -21,6 +21,12 @@ pub(crate) struct ProjectArgs {
 
 #[derive(Subcommand)]
 enum ProjectCommand {
+    #[command(about = "Show each item's current stage, elapsed time, reason and decision link")]
+    Status {
+        project: String,
+        #[arg(long)]
+        json: bool,
+    },
     #[command(about = "Read or submit one run", subcommand)]
     Run(RunCommand),
     #[command(about = "Store a file a run made", subcommand)]
@@ -84,7 +90,7 @@ enum ItemCommand {
         text: Option<String>,
         #[arg(long, requires = "reason", value_parser = str::parse::<Value>)]
         #[arg(
-            help = "JSON: {kind: after, at}, {kind: item_released, uid}, {kind: deployment, run_id}, {kind: decision, request_id, option} or {kind: owner_device} (active owner session); without it the operator is asked instead"
+            help = "JSON: {kind: after, at, automatic: retry|quota|scheduled}, {kind: item_released, uid}, {kind: deployment, run_id}, or {kind: decision, request_id, option, optional after, optional owner_device: true}; link human waits to a published decision; without a condition the operator is asked"
         )]
         condition: Option<Value>,
         #[arg(long, help = "Remove the hold")]
@@ -107,17 +113,65 @@ enum ArtifactCommand {
 }
 
 pub(crate) fn run(base: &str, args: ProjectArgs) -> Result<(), String> {
+    let brief = matches!(&args.command, ProjectCommand::Status { json: false, .. });
     let (status, reply) = send(base, args)?;
-    println!("{reply:#}");
+    if brief && status == 200 {
+        print!("{}", format_status(&reply)?);
+    } else {
+        println!("{reply:#}");
+    }
     match status {
         200..300 => Ok(()),
         status => Err(reply_error(&reply, "project", status)),
     }
 }
 
+pub(crate) fn format_status(reply: &Value) -> Result<String, String> {
+    let clean = |value: &Value| {
+        value
+            .as_str()
+            .unwrap_or("-")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+    };
+    let items = reply["items"]
+        .as_array()
+        .ok_or("project status: invalid response")?;
+    let mut lines = vec![format!(
+        "{} ({})",
+        clean(&reply["project"]["name"]),
+        clean(&reply["project"]["id"])
+    )];
+    for item in items {
+        let seconds = item["elapsed_seconds"]
+            .as_u64()
+            .ok_or("project status: invalid elapsed time")?;
+        lines.push(format!(
+            "{} {} | {} ({}) | {}h {:02}m | {} | {}",
+            clean(&item["id"]),
+            clean(&item["title"]),
+            clean(&item["stage"]),
+            clean(&item["status"]),
+            seconds / 3600,
+            seconds / 60 % 60,
+            clean(&item["blocked_reason"]),
+            clean(&item["decision_url"])
+        ));
+    }
+    Ok(lines.join("\n") + "\n")
+}
+
 pub(crate) fn send(base: &str, args: ProjectArgs) -> Result<(u16, Value), String> {
     let read = LOCAL_POST_READ;
     let answer = match args.command {
+        ProjectCommand::Status { project, .. } => {
+            let path = format!("/api/projects/{}/status", encode_url_component(&project));
+            get_local_with(base, &path, read, ("Accept", "application/json"))
+        }
         ProjectCommand::Run(RunCommand::Show { id }) => {
             let path = format!("/api/project-runs/{id}");
             get_local_with(base, &path, read, ("Accept", "application/json"))
