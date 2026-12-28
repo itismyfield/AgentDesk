@@ -8,7 +8,7 @@
 
 <!-- doc-path-refs: proposed services/transcript_rotation/request.rs services/transcript_rotation/machine.rs services/transcript_rotation/admission.rs services/transcript_rotation/recovery.rs -->
 
-기준 `59a4a5d6576a8517e72f0fbd1bd96a1a42d719f2`. 설계 4판의 제품 착지 순서와 수용 시험 목록이다. [0단계 상태 차트와 TLC 결과](../statecharts/session-rotation/session-rotation.report.md)
+기준 `59a4a5d6576a8517e72f0fbd1bd96a1a42d719f2`. 설계 4판의 제품 착지 순서와 수용 시험 목록이다.
 
 ## P2-2 제품 범위 결정
 
@@ -16,8 +16,8 @@
 
 | 조합 | 확인한 구현과 설정 |
 |---|---|
-| 공통 계약 | `InteractiveSessionHost`에는 일반 송신, 종료 warrant, 읽기 전용 recover가 있다. `HostCapabilities`에는 회전 종료 receipt, 효과 ID별 조회·취소, FreshExact seed의 지원 항목이 없다. [traits.rs:9–57](../../src/services/session_host/traits.rs#L9-L57) · [model.rs:92–100](../../src/services/session_host/model.rs#L92-L100) |
-| Herdr | `send_line`은 pane ID·본문·키를 보낸다. 요청에 효과 ID·조회·취소 표식이 없다. 읽기 전용 host registry와 일반 Claude turn·운영 pane close 스위치도 이 증거를 제공하지 않는다. [herdr_gate.rs:632–644](../../src/services/session_host/herdr_gate.rs#L632-L644) · [herdr/model.rs:246–283](../../src/services/session_host/herdr/model.rs#L246-L283) · [herdr_registry.rs:60–91](../../src/services/session_host/herdr_registry.rs#L60-L91) · [runtime_settings.rs:93–106](../../src/config/runtime_settings.rs#L93-L106) |
+| 공통 계약 | [`InteractiveSessionHost`](../../src/services/session_host/traits.rs)는 입력과 종료, 복구를 지원한다. [`HostCapabilities`](../../src/services/session_host/model.rs)에는 회전 종료 receipt, 효과 ID별 조회·취소, FreshExact seed의 지원 항목이 없다. |
+| 설계 당시 Herdr | `send_line` 요청은 pane ID·본문·키를 보냈고 효과 ID별 조회·취소를 지원하지 않았다. |
 | tmux | 협조 종료 경로는 literal과 Enter를 따로 적용하고 종료를 관측한다. `send-keys`의 프로세스 결과로는 CLI 수락, native draft 경합, 늦은 효과의 폐쇄를 판정할 수 없다. [session_handoff.rs 53–95행](https://github.com/itismyfield/AgentDesk/blob/6b63a1270ded232370de8b81e0bfe6d65e211d5e/src/services/claude/session_handoff.rs#L53-L95) · [T3 이전 tmux host](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/session_host/tmux_host.rs#L206-L215) · [platform/tmux.rs 494–522행](https://github.com/itismyfield/AgentDesk/blob/6b63a1270ded232370de8b81e0bfe6d65e211d5e/src/services/platform/tmux.rs#L494-L522) |
 | Process·Claude launch | Process host는 terminal 입력 능력이 없다. 현재 Claude TUI launch config에는 첫 user prompt를 정확한 launch·seed 효과에 연결하는 옵션이 없다. 소프트 상한 설정은 API 시작 조건이다. [#7583 이전 process host L21–L34](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/src/services/session_host/process_host.rs#L21-L34) · [session.rs:297–310](../../src/services/claude_tui/session.rs#L297-L310) · [runtime_settings.rs:28–30](../../src/config/runtime_settings.rs#L28-L30) |
 
@@ -25,11 +25,11 @@
 
 ## 조각 표
 
-줄수는 시험·문서·모형을 제외한 제품 코드 **추가와 삭제의 합** 추정이다. 각 행은 400줄을 상한으로 한다. 파일은 `src/` 기준이며 마이그레이션과 문서는 저장소 루트 기준이다. ①–⑥은 [시험 정책](../agent-maintenance/test-policy.md)의 범주다. P0의 개별 TLC cfg 범주는 결과표에 있다.
+줄수는 시험·문서·모형을 제외한 제품 코드 **추가와 삭제의 합** 추정이다. 각 행은 400줄을 상한으로 한다. 파일은 `src/` 기준이며 마이그레이션과 문서는 저장소 루트 기준이다. ①–⑥은 [시험 정책](../agent-maintenance/test-policy.md)의 범주다.
 
 | 조각 | DoD | RED 시험 | 파일 | 예상 줄수 | 순서 |
 |---|---|---|---|---:|---|
-| P0 모형·지원 판정 | 설계 4판의 상태 차트, 대조·witness cfg, TLC 실제 결과, 호스트 근거. | ⑥ `AskPermitRecreated.cfg` 외 결과표의 cfg | `docs/statecharts/{session-rotation/,expected.tsv,index.d/760-session-rotation.md}`, 이 문서 | 0 | 0 |
+| P0 모형·지원 판정 | 설계 4판의 상태 전이 검증과 호스트 근거 | ⑥ 종료 허가 재생성 등 반례 대조 | 이 문서 | 0 | 0 |
 | P1a Owner 영속 형식 | 기존 snapshot·receipt 로드. Old/New UUID·nonce, 효과 ID, control·due를 왕복 복원. 설정 off·active 없음에서 회전 IO 0. | ② `rotation_snapshot_restores_exact_effects` | `services/turn_orchestrator/queued_head/{v2.rs,v2_types/rotation.rs,v2/rotation.rs}` | 220–320 | 1 · P0 |
 | P1b 요청 3단계 | PG consume, Owner commit, 휘발 permit 송신. PG-only·Owner-only crash에서 송신 0, 송신 후 재부팅에서 재송신 0, 래치 유지. | ② `rotation_request_send_is_at_most_once_across_boot` | `db/transcript_rotation_requests.rs`, `services/turn_orchestrator/queued_head/v2/rotation.rs`, `services/transcript_rotation/request.rs` | 180–275 | 2 · P1a |
 | P2 전사와 출력 | `services/mod.rs`의 `#[cfg(test)]`를 걷어 `transcript_rotation`을 운영 빌드에 넣고 `rotation_tests`만 시험 전용으로 둔다. 해당 Old source의 fresh captured와 부채 0을 모두 검증. Old 종료 뒤 tail과 ACK 유실·재시작·bind에서 같은 piece custody 유지. | ② `rotation_waits_for_fresh_final_capture`<br>② `rotation_output_replay_keeps_piece_identity` | `services/mod.rs`, `services::transcript_rotation`의 eligibility·schedules·drain, `services/tui_o/writer/{host.rs,restart_end.rs}` | 235–350 | 3 · P1b |

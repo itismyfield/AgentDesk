@@ -68,7 +68,7 @@
 | D21 | 지움 | [T3 이전 tmux restart handoff](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_restart_handoff.rs#L282), [T3 이전 tmux restart handoff](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_restart_handoff.rs#L576) | Claude·Codex의 W34 partial 추출·게시. agy의 W34 본문은 A06, 비본문 표식은 S16. |
 | D22 | 지움 | `src/services/discord/health/relay_auto_heal/producer_resume_pass.rs:34–48,46–82`, `src/services/discord/health/relay_auto_heal.rs:366–480,565–708` | 읽지 못한 Claude/Codex TUI 본문을 위해 watcher를 다시 붙이는 probe 재부착 분기만. `LegacyTmuxWrapper` 턴의 재부착과 기존 watcher nudge는 남긴다. 호출 loop의 sweep와 정산은 S02/S09. |
 | S01 | 남겨 둠(tui_o 공용) | `src/services/discord/tui_prompt_relay.rs:274–287`, `src/services/discord/tui_prompt_relay/source_tick.rs:27–49,57–103,120–184`, `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:8–50` | source discovery, native binding, rotation과 Claude/Codex `row_end_pass`의 cadence. body 루프를 지워도 tick을 지우지 않는다. |
-| S02 | 남겨 둠(tui_o 공용) | `src/services/discord/runtime_bootstrap/framework_setup.rs:166`, `src/services/discord/health/recovery/stall_watchdog_task.rs:3–23`, [watchdog_pass.rs · L188-L206](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/recovery/watchdog_pass.rs#L188-L206), [watchdog_pass.rs · L707-L709](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/recovery/watchdog_pass.rs#L707-L709), [producer_resume_pass.rs · L4-L84](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/relay_auto_heal/producer_resume_pass.rs#L4-L84) | watchdog 실행과 `sweep_leaked_inflight_rows` 도달, #7676 C2의 현행 주기·순서. |
+| S02 | 남겨 둠(tui_o 공용) | [watchdog_pass.rs · L188-L206](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/recovery/watchdog_pass.rs#L188-L206), [watchdog_pass.rs · L707-L709](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/recovery/watchdog_pass.rs#L707-L709), [producer_resume_pass.rs · L4-L84](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/relay_auto_heal/producer_resume_pass.rs#L4-L84) | watchdog 실행과 `sweep_leaked_inflight_rows` 도달, #7676 C2의 현행 주기·순서. |
 | S03 | 남겨 둠(tui_o 공용) | `src/services/discord/relay_recovery.rs:72–73`, `src/services/discord/relay_recovery_leaked_row_sweep.rs:7–86`, `src/services/discord/inflight.rs:380–413` | 동일 파일·이름·provider 스캔·row capture 및 토큰 없는 회수 뒤 wake. |
 | S04 | 남겨 둠(tui_o 공용) | `foreign_recovery (T3 이전),396–513`, [T3 이전 synthetic orphan reclaim](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tui_prompt_relay/synthetic_orphan_reclaim.rs#L63-L117) | FOREIGN 정산의 Complete/Cancel·episode/death/identity fence 및 전담 종료 요청. |
 | S05 | 남겨 둠(tui_o 공용) | `src/services/discord/queue_io/input_owner/closed.rs:11–34`, `src/services/discord/queue_io/backstop.rs`, `src/services/discord/queue_io/input_owner/drive.rs:88–128`, `src/services/discord/turn_finalizer/episode.rs`의 옛 `claim_episode` | 해당 종료의 단 한 번 wake 책임, 토큰 해제 완료 이벤트, V2 재평가 및 single-flight. |
@@ -170,7 +170,7 @@
 
 ## 상태 차트
 
-기존 `docs/statecharts/input-single-path/InputOwnership.tla`의 completion-wake 전이와 첫 레그의 `CBSweepInit`·`CBSweepNext`를 재사용했다. 새 `I7651Restart`는 독립 공용 sweep을 그대로 두고 안내 intent/발송/확인과 durable 대기 원본의 모델을 더한다. 동일 채널에 0/1/2개의 중단 episode, 중복 부팅 1회, 응답 없는 원격 발송과 확정 미수락을 검사한다. B0 반영으로 안내 규칙을 `NoticeAtMostOnce`(모든 상태)와 `ClosedNoticeWasDelivered`(닫힌 안내는 전달됨)로 나눴다. `GiveUp`은 history miss를 종결 미정(`unknown`)으로 두는 B0 처분이며 새 CREATE 권한이 아니다. 완료는 `NoticesEventuallySettled`(전달 또는 미정 종결)로 검사하고, `NoticesEventuallyClosed`(전달로 종결)는 원격 확인이 결정적인 cfg에서만 GREEN이다.
+설계 당시 `InputOwnership`의 completion-wake 전이와 첫 레그의 `CBSweepInit`·`CBSweepNext`를 재사용했다. 새 `I7651Restart`는 독립 공용 sweep을 그대로 두고 안내 intent/발송/확인과 durable 대기 원본의 모델을 더한다. 동일 채널에 0/1/2개의 중단 episode, 중복 부팅 1회, 응답 없는 원격 발송과 확정 미수락을 검사한다. B0 반영으로 안내 규칙을 `NoticeAtMostOnce`(모든 상태)와 `ClosedNoticeWasDelivered`(닫힌 안내는 전달됨)로 나눴다. `GiveUp`은 history miss를 종결 미정(`unknown`)으로 두는 B0 처분이며 새 CREATE 권한이 아니다. 완료는 `NoticesEventuallySettled`(전달 또는 미정 종결)로 검사하고, `NoticesEventuallyClosed`(전달로 종결)는 원격 확인이 결정적인 cfg에서만 GREEN이다.
 
 | 경우 | 안내 최대 1회 | 닫힌 안내는 전달됨 | 대기 입력 유실 0 | 다음 입력 처리 | 안내 종결(전달·미정) | 전달로 종결 |
 |---|---|---|---|---|---|---|
@@ -183,7 +183,7 @@
 | 공유 sweep 삭제 과거 반례 (`I7651RestartNoSweep`) | GREEN | GREEN | GREEN. 원본은 대기에 남는다. | **RED** | GREEN | 검사 안 함 |
 | 확인 없이 대기 원본 폐기 (`I7651RestartDropInput`) | GREEN | GREEN | **RED** | **RED** | GREEN | 검사 안 함 |
 
-TLC 1.7.4, 9 cfg의 기대 일치를 `scripts/ci/statecharts_tlc.py`로 확인한다. 종료를 위한 native idle, 공유 회수, 큐 drive와 원격 확인 시도(`Resolve` 또는 `GiveUp`)가 공정하게 수행되는 범위의 검사다. 모델의 `Resolve`는 확정 효과/미수락을 아는 포트다. Discord history가 언제 완전해지는지, 실제 capture가 모든 중단을 증명하는지, PG·파일 오류 후 복구를 TLC가 대신 검증하지 않는다. Rust 구현의 관련 실측과 삭제 조각의 gate는 DoD 3–5에서 확인한다.
+설계 당시 TLC로 9개 구성을 대조했다. 종료를 위한 native idle, 공유 회수, 큐 drive와 원격 확인 시도(`Resolve` 또는 `GiveUp`)가 공정하게 수행되는 범위의 검사다. 모델의 `Resolve`는 확정 효과/미수락을 아는 포트다. Discord history가 언제 완전해지는지, 실제 capture가 모든 중단을 증명하는지, PG·파일 오류 후 복구를 TLC가 대신 검증하지 않는다. Rust 구현의 관련 실측과 삭제 조각의 gate는 DoD 3–5에서 확인한다.
 
 ### D21 watcher 종료 전이
 
@@ -266,7 +266,7 @@ D11 도입 당시 TLC는 변경 전 272개 상태(깊이 13), 변경 후 224개 
 | `Settle::Neutral` | `recovery_engine/herdr_row_end/outcome.rs:68,84`에서 실행은 끝났거나 입력 가능하지만 해당 요청의 결과가 불명인 경우 선택한다. `recovery_engine/herdr_row_end.rs:343,346`에서 전송한다. 같은 문구를 쓰는 `Settle::Notice`는 기존 W30 경로에 남는다. |
 | `UnadoptedAnswer::NeutralNotice` | `recovery_engine/completion_delivery.rs:81,105,132`과 `recovery_engine/herdr_admitted_restart.rs:140`에서 선택한 모드가 `recovery_engine/unadopted_answer.rs:27–46`에 도달한다. 고정된 복구 원본이 없는 Claude·Codex TUI 답변은 Unix에서 37행의 전송을 거치고 `body_withheld`를 유지한다. |
 
-| `I7651Restart.tla` 전이 | 코드와 결과 |
+| `I7651Restart` 전이 | 코드와 결과 |
 |---|---|
 | `NeutralBegin` | `recovery_engine/herdr_row_end.rs:357,366–368`에서 채널과 카드를 확인한다. 카드가 있으면 footer 재편집을 억제하고 전송 간격을 지킨다. 카드가 없으면 `noCard`로 간다. |
 | `NeutralEdit` → `closed` | `recovery_engine/herdr_row_end.rs:369–370`, `http.rs`의 `edit_channel_message`에서 기존 카드 PATCH가 성공하면 그 카드에 안내 한 건이 남는다. |
@@ -300,7 +300,7 @@ D20 병합 전 예약을 반영한 모델을 TLC 2.19로 검사했다. 두 실�
 
 ### D16 재시작 보고서와 배수가 끝난 결과
 
-`I7651Restart.tla:291–386`은 요청 α가 준비된 뒤 그대로 커밋되거나, 최종 rename 실패로 취소된 다음 같은 프로세스에서 별도 채널의 β가 커밋되는 경우를 다룬다. `request`는 복원기가 현재 검사하는 행이고 `proof`는 실제 커밋된 요청이다. `DowntimeReject`는 α를 그대로 두고 검사 대상을 β로 옮긴다. 큐의 대기 입력과 진행성은 커밋된 채널 한 곳을 추적한다.
+설계 당시 `I7651Restart`는 요청 α가 준비된 뒤 그대로 커밋되거나, 최종 rename 실패로 취소된 다음 같은 프로세스에서 별도 채널의 β가 커밋되는 경우를 다룬다. `request`는 복원기가 현재 검사하는 행이고 `proof`는 실제 커밋된 요청이다. `DowntimeReject`는 α를 그대로 두고 검사 대상을 β로 옮긴다. 큐의 대기 입력과 진행성은 커밋된 채널 한 곳을 추적한다.
 
 소유 봇은 같은 episode에 한 번만 발송을 예약한다. 예약 직후 재부팅하거나 응답을 잃으면 안내 상태는 `unknown`이다. 응답을 잃은 POST는 도착했을 수도 있고 누락됐을 수도 있다. 안내의 성공 응답은 큐 진행 조건에 포함되지 않는다. 원본이 있는 O 항목은 전체 전달 증명과 PG 영수증이 확보될 때까지 보존한다. 이전 원본이 남아 용량이 부족하면 현재 행도 남는다.
 
@@ -320,7 +320,7 @@ Rust 경로는 별도 표기한 경우를 제외하고 `src/services/discord/` �
 | 진입점 | 코드 경로 |
 |---|---|
 | CLI와 배포 요청 | `src/cli/dcserver_restart_marker.rs:103`, `scripts/_defaults.sh:1460,1487` → `runtime_bootstrap/spawns.rs,460,479` |
-| Gateway 부팅 | `runtime_bootstrap/framework_setup.rs:79` → `runtime_bootstrap/recovery_flush.rs:45` → `runtime_bootstrap/queued_recovery.rs:32` |
+| Gateway 부팅 | `runtime_bootstrap.rs`의 `run_bot_framework_setup` → `runtime_bootstrap/recovery_flush.rs` → `runtime_bootstrap/queued_recovery.rs`의 `restore_queued_work` |
 | REST worker 부팅 | `runtime_bootstrap.rs:361` → `runtime_bootstrap/queued_recovery.rs:17,25,32` |
 | 공통 복원 | `runtime_bootstrap/queued_recovery.rs:74,227` → `recovery_engine/restore_inflight.rs:82,107,211,270,289` → `recovery_engine/restore_inflight/downtime.rs:21` |
 | 공통 안내 호출 | `recovery_engine/restore_inflight.rs:1092`, `recovery_engine/restore_inflight/kickoff_identity.rs:29,142`, `recovery_engine/routing_orphan.rs:201`, `recovery_engine/herdr_row_end.rs:341` → `recovery_engine/completion_delivery.rs:383,402`. D16에서는 `recovery_engine/restore_inflight/downtime.rs:41`이 같은 함수를 사용한다. |

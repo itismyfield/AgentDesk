@@ -8,8 +8,8 @@
 
 
 기준 코드: `082c77aa4e06b81c76b614f55b8fed73ce01923f` (#8081 B1 리뷰 CLEAN head, main 미착지).
-이 문서의 호출자 표와 이관 계획은 d3 당시 기준이다. #9791에서 사람 초안 판정과 보류를 제거했다. #8081 조각 1 이후 Herdr의 `/stop`은 현재 소유 실행의 열린 rollout과 같은 턴의 Stop 훅·후속 활동 증거로 판정한다. 승인·질문 대기 중에도 같은 Esc 한 번을 보내며, 세션 상태를 읽지 못하면 보내지 않는다. 화면은 읽지 않는다. 최신 코드 대응과 모델 결과는 [Codex stop 보고서](statecharts/input-single-path/codex-readiness.report.md#8081-piece-1-owned-codex-stop-not-screen-activity)를 따른다.
-#8081 입력 조각 이후 Codex 입력은 화면을 읽지 않는다. 새 세션의 첫 글은 창 제목이 나올 때까지 기다리고, 떠 있는 세션에는 바로 넣으며, 승인 창 동안만 창 제목과 `PermissionRequest` 훅으로 보류한다(`src/services/codex_tui/signal.rs`). 아래 표에서 화면을 판독하던 함수는 모두 삭제됐다. 현재 규칙과 모델은 [Codex 입력 신호 보고서](statecharts/input-single-path/codex-input-signal.report.md)를 따른다.
+이 문서의 호출자 표와 이관 계획은 d3 당시 기준이다. #9791에서 사람 초안 판정과 보류를 제거했다. #8081에서 Codex `/stop`은 같은 소유 실행의 열린 rollout과 같은 턴의 Stop 훅·후속 활동 증거로 판정하도록 바뀌었다. 승인·질문 대기 중에도 Esc를 한 번 보내며, 상태를 읽지 못하면 보내지 않는다.
+#8081 이후 Codex 입력은 화면을 읽지 않는다. 새 세션의 첫 글은 창 제목이 나올 때까지 기다리고, 떠 있는 세션에는 바로 넣으며, 승인 창 동안만 보류한다. [입력 신호 판정](../src/services/codex_tui/signal.rs)을 참조한다. 아래 표의 화면 판독 함수는 삭제됐다.
 
 d3까지는 설계·모델만 다뤘다. 구현은 5절의 조각 순서로 들어가고, 조각 A가 확인한 사실은 **A1** 표시로 적었다.
 `src/services/` 접두어는 생략한다. 표기: [C] 이 base의 코드에서 확인, [F] 저장소 fixture에서 확인, [U] 확인하지 못한 운영 전제.
@@ -38,11 +38,9 @@ d2는 d1 리뷰(P1 2건, P2 8건)를 반영했다. 바뀐 곳: 0절 전체, 1.1�
 
 안 A를 택한다. 안 B의 이점인 29번(모달)은 훅 payload가 fixture로 고정된 뒤 선택 조각 E로 따로 다룬다.
 
-## 0. 상태 차트
+## 0. 설계 당시의 검증
 
-모델: [`CodexReadiness.tla`](statecharts/input-single-path/CodexReadiness.tla), 결과: [보고서](statecharts/input-single-path/codex-readiness.report.md).
-
-`docs/statecharts/README.md` 색인에서 Codex 입력 준비를 다루는 모델은 없었다. Codex 모델은 `session-lifecycle`(marker·handoff·Pending 재사용)과 `turn-presence`(retired marker)뿐이고, 입력 준비 가정은 `ClaudeReadiness`·`HerdrBusyInput`에만 있다. `ClaudeReadiness`에 Codex 모드를 더하는 것을 먼저 검토했으나, 증거 축이 겹치지 않아(Claude: SessionStart·terminal whitelist·continuation·clear, Codex: rollout 턴 상태·Stop 훅 turn_id·압축·프로세스) 공유 변수가 대기열뿐이고 기존 81 cfg의 상태 공간을 건드리게 된다. 같은 폴더에 형제 모델을 두고 규칙 이름만 맞췄다.
+Codex는 rollout 턴 상태, Stop 훅의 turn_id, 압축과 프로세스를 관측하므로 Claude와 별도로 입력 준비를 검증했다.
 
 d2에서 모델에 더한 것(리뷰 P1-2·P2-4·P2-5):
 
@@ -60,7 +58,7 @@ A1에서 더한 것(0.169.0 fixture):
 
 - **Enter 뒤 순서**(`EnterGap`): d3는 UserPromptSubmit 훅이 `task_started` 기록보다 먼저 온다고 뒀다(`"hook"`, 0.157.1 기준). 0.169.0은 Enter 뒤 약 13ms에 `task_started`를 먼저 쓰고(13ms는 캡처 구동 로그에서 본 값이고 fixture에는 Enter 시각이 없다), 훅은 그 0.1~1.0초 뒤에 온다([F] `codex-0.169.0.json`). `"record"`는 Enter와 함께 기록이 쓰인 것으로 보고, `"silent"`는 기록 전의 짧은 순간(아무 신호도 없다)을 남긴다. d3의 68 cfg는 `"hook"`으로 그대로 두었고 결과도 같다.
 
-74 cfg: GREEN 40, 의도한 RED 34, 예상 밖 0. 호스트별 전/후 표와 반례의 코드 대조는 보고서에 있다. 설계에 반영한 반례는 다음과 같다.
+당시 74개 구성 중 40개가 통과했고 34개는 의도한 반례를 보였다. 다음 반례를 설계에 반영했다.
 
 | 반례 | 모델 cfg | 코드 대조 | 설계 반영 |
 |---|---|---|---|
@@ -467,7 +465,7 @@ marker 정의를 바꿀 때 영향을 받는 소비자(1.6의 전수에서 "판�
 
 원인 뮤턴트(각각 해당 시험이 RED가 되어야 한다): 래치만으로 준비 인정, 프로세스 확인 제거, floor 제거(0으로 고정), 첫 키 직전 재확인 제거(barrier로 사람 턴을 끼워 넣음), Stop 훅의 `turn_id` 비교 제거(다른 턴의 훅으로 준비됨), 자식 확인 제거, /stop에 화면 표시 요구 복원, 교체 전 판정 확인 제거(`InputReadinessFailed`·`StrandedDraft`·재전송 각각), `Unknown`으로 미룬 입력이 재시도 횟수를 쓰게 하기(상한 시험이 RED), 확인을 "Gone 또는 단계 4"로 모든 사유에 적용(`LaunchOptionsChanged` + `Idle` 행이 RED), 단계 4를 `Open`에도 열기, UserPromptSubmit 조건 제거, UserPromptSubmit을 `task_started`에서 풀지 않기(P2-B 첫 행이 교체 0회로 RED), 만료 제거(둘째 행이 전달 0회로 RED), Stop 훅 뒤 rollout 증가 확인 제거.
 
-필터별 `--list` 선택 수 = 통과 수, skip 0. 구현 조각은 `CodexReadiness` cfg를 저장소 checker로 다시 돌려 전/후 표를 보고서에 적는다.
+필터별 `--list` 선택 수와 통과 수가 같고 skip이 없어야 한다.
 
 ### 운영 관측
 

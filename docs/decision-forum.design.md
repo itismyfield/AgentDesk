@@ -3,13 +3,13 @@
 
 <!-- doc-path-refs: proposed src/cli/args/decision.rs src/db/decisions/followups.rs src/db/decisions/messages.rs src/db/decisions/selection.rs src/server/routes/agents_turn_deliver/decision.rs src/services/discord/decisions/action_handle.rs src/services/discord/decisions/classify.rs src/services/discord/decisions/component.rs src/services/discord/decisions/lifecycle.rs src/services/discord/decisions/opinion.rs src/services/discord/decisions/scan.rs src/services/discord/decisions/thread_target.rs src/services/discord/decisions/transport.rs -->
 
-설계 기준 코드는 `1161162a18`이다. 이 문서는 #8211 설계 개정 3(독립 리뷰 P0 0·P1 0·P2 3)의 요지이며, 리뷰 P2 3건을 다음 조각의 수용 조건으로 넣었다. 상태 모델은 [decision-request 모델](statecharts/decision-request/decision-request.report.md)에 있다. 줄 번호는 설계 기준 코드의 좌표이며 이후 편집으로 밀릴 수 있다.
+설계 기준 코드는 `1161162a18`이다. 이 문서는 #8211 설계 개정 3(독립 리뷰 P0 0·P1 0·P2 3)의 요지이며, 리뷰 P2 3건을 다음 조각의 수용 조건으로 넣었다. 줄 번호는 설계 기준 코드의 좌표이며 이후 편집으로 밀릴 수 있다.
 
 사용자 원칙: 거부된 입력은 옛 경로로 보내지도 보관하지도 않는다. 정상화가 먼저이고, 실패하면 이유를 분명히 보이고 버린다. 선택지 밖 의견 입력과 요청자의 reply/close도 이 기능 범위다.
 
 ## 구현 상태
 
-여섯 조각이 모두 배선됐다. 아래 설계와 구현이 다른 곳은 다음과 같고, 코드 좌표는 [상태 모델 보고서](statecharts/decision-request/decision-request.report.md)의 "조각 3b~6" 절에 있다.
+여섯 조각이 모두 연결됐다. 다음은 아래 설계와 실제 구현의 차이다.
 
 - 선택과 의견은 별도 테이블 없이 `decision_events`의 유일한 source key로 한 번만 받는다.
 - 버튼 ID는 `decision:<uuid>`이며 게시 원장에 저장한다.
@@ -339,7 +339,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 
 ## 상태 모델
 
-[decision-request 모델 보고서](statecharts/decision-request/decision-request.report.md)가 DecisionRequest(입력 workflow), DecisionForum(포럼 생성), DecisionDiscussion(의견·cursor·reply/close)를 설명한다. 기대값은 [decision-request의 모델별 TSV](statecharts/expected/decision-request/)에 있는 56개 행(정상 9, 의도한 반례 47)이다. ForumRace는 잠금 없는 생성, ForumUnknown은 결과 불명 뒤 재POST가 NoDuplicateForum을 깨는 대조다. 상징 모델 PASS는 코드 자체의 증명이 아니며 조각별 RED→GREEN 시험이 실제 경계를 확인한다.
+설계 당시 입력 처리, 포럼 생성, 의견·cursor·reply/close를 나눠 검증했다. 잠금 없는 생성과 결과 불명 후 재요청은 모두 중복 포럼을 만들 수 있었다. 실제 경계는 조각별 회귀 시험에서 확인한다.
 
 ## 미확인
 

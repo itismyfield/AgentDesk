@@ -27,19 +27,6 @@ the 2026-05-05 stabilization deadline.
 | Route SRP cleanup | P2/P3 because `route_srp_violations` is warning-only | `docs/generated/route-inventory.md`; generated route docs; service/domain boundaries | [ ] Pick one route family with stable behavior; [ ] move SQL/service calls behind a domain helper; [ ] keep HTTP JSON shape tests unchanged |
 | UX / operability improvements | P2 unless an operator cannot recover or observe a relay failure | Health API snapshots; Discord command UX; recovery runbooks | [ ] List high-friction operator actions; [ ] add command/status copy improvements after recovery semantics settle; [ ] update runbook/docs alongside any user-visible command change |
 
-## Hard-Gate Stewardship
-
-`scripts/audit_maintainability.py --check` must remain green for hard gates:
-
-- `direct_discord_sends`
-- `legacy_sqlite_refs`
-- `source_of_truth_alias_writes`
-- `giant_files`
-
-When a runtime fix shifts line-based allowlist entries, refresh only the affected
-line entries in `scripts/audit_allowlist.toml`. Do not use a broad allowlist to
-hide new callsites.
-
 ## Review Checklist
 
 - [ ] The change is not carrying route/provider/policy cleanup unless promoted

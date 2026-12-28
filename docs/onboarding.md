@@ -3,7 +3,14 @@
 서버가 꺼져 있어도 `agentdesk onboarding`으로 현재 단계와 필요한 필드를 확인할 수 있다. `field`와 `action`부터 읽는다. 종료 코드 2는 필수 입력 누락이나 입력 오류, 1은 검사·저장 실패, 3은 승인이나 외부 작업 대기다. 0은 설정 저장과 서비스 응답을 확인했다는 뜻이다.
 
 1. https://discord.com/developers/applications 에서 프로바이더 봇과 커맨드 봇을 만들고 서버에 초대한다. 각 봇의 Message Content Intent를 켠다. 두 봇에 채널 보기·기록 읽기·메시지 보내기, 새 채널을 만들 커맨드 봇에 채널 관리 권한을 준다.
-2. PostgreSQL 데이터베이스와 사용자를 준비하고 입력한 위치를 검사하도록 설정 셸에서 DATABASE_URL을 해제한다. Claude는 `claude auth login`, Codex는 `codex login`, agy는 `agy login`으로 직접 로그인한다. 처음에는 고정된 기본 엔진이 없다. hc와 rex 중 하나만 응답하면 그 엔진을 선택한다. 둘 다 응답하면 hc가 먼저 표시된다. 이때 `draft.engine`에 표시된 이름을 넣는다. 설치는 승인한 항목만 별도 요청으로 보낸다. 예를 들어 `{"install":"hc"}`로 설치하고 상태를 다시 읽는다. hc는 macOS와 Linux에서 설치 스크립트를 실행한다. rex는 macOS에서 앱을 내려받고 Linux에서는 사용자 계정에 설치한다. 있으면 좋은 프로그램은 건너뛸 수 있다. OS 권한은 직접 허용한다.
+2. PostgreSQL 데이터베이스와 사용자를 준비한다. 입력한 위치를 검사하려면 설정 셸에서 `DATABASE_URL`을 해제한다. AgentDesk를 실행할 OS 계정에서 사용할 공급자별로 아래 명령을 실행해 `READY`라는 답을 받는다. 로그인을 요구하면 해당 줄의 안내를 따라 로그인하고 다시 묻는다.
+
+   - Codex — `codex exec --skip-git-repo-check "READY 한 단어로 답해 줘"`. 처음에는 `codex login`으로 로그인한다. 다시 로그인하라고 나오면 `codex logout` 뒤에 `codex login`을 실행한다.
+   - Claude — `claude -p "READY 한 단어로 답해 줘"`. `claude auth login`으로 로그인한다.
+   - agy — `agy -p "READY 한 단어로 답해 줘"`. `agy login`으로 로그인한다.
+
+   hc와 rex 중 하나만 응답하면 그 엔진을 선택한다. 둘 다 응답하면 hc가 먼저 표시된다. 이때 `draft.engine`에 표시된 이름을 넣는다. 설치는 승인한 항목만 별도 요청으로 보낸다. 예를 들어 `{"install":"hc"}`로 설치하고 상태를 다시 읽는다. hc는 macOS와 Linux에서 설치 스크립트를 실행한다. rex는 macOS에서 앱을 내려받고 Linux에서는 사용자 계정에 설치한다. 선택 프로그램은 건너뛸 수 있다. OS 권한은 직접 허용한다.
+
 3. 입력은 `agentdesk onboarding --input -`의 표준 입력 또는 Unix에서 본인 소유인 일반 파일로만 받는다. 파일은 만들기 전 `umask 077`을 설정하고 권한을 0600으로 맞춘다. `agentdesk onboarding --input ./setup.json`으로 검사한다. 토큰과 비밀번호를 인자, 로그, 대화에 쓰지 않는다. Windows에서는 표준 입력을 쓴다. 아래의 빈 비밀 칸과 예시 ID를 교체한다.
 
 ```json
@@ -68,7 +75,7 @@ Claude와 Codex에 서로 다른 임의의 낱말을 하나씩 저장하게 했�
 | Claude | 시험 로그인 경로를 격리 홈에 연결한 뒤 hc를 기동했다. 저장 후 새 hc 세션에서 찾았다. | 01:06:42.151 저장, 01:06:48.948 조회. 낱말이 일치했다. | 처음에는 시험 명령이 격리 홈의 MCP 설정까지 제외해 도구가 보이지 않았다. 해당 설정을 읽도록 시험 명령을 고쳤다. |
 | Codex | rex에서 저장하고 새 rex 세션에서 찾았다. | 01:05:35.435 저장, 01:05:57.516 조회. 낱말이 일치했다. | CLI 종료 뒤에도 시험 터미널이 남아 해당 rex 세션을 종료했다. |
 | Claude → Codex | 별도 rex 세션에서 Claude가 저장한 주제로 조회했다. | 01:06:58.009에 Claude의 낱말을 찾았다. | 두 CLI가 같은 시험 저장소를 사용했다. |
-| agy | PR #11676 이후 로그인 응답을 모의해 ACP 활성화와 옛 Herdr 채널 지정이 없음을 확인했다. 12월 28일에는 격리 홈에서 실제 로그인을 검사하고 ACP 세션을 요청했다. | `agy login --status`는 미로그인(1)이었다. ACP 초기화는 성공했지만 `session/new`가 인증을 요구했다(`-32000`). | 시험 계정으로 `agy login`을 마친 뒤 저장과 새 세션 조회를 확인해야 한다. |
+| agy | PR #11676 이후 로그인 응답을 모의해 ACP 활성화와 옛 Herdr 채널 지정이 없음을 확인했다. 12월 28일에는 격리 홈에서 실제 로그인을 검사하고 ACP 세션을 요청했다. | ACP 초기화는 성공했지만 `session/new`가 인증을 요구했다(`-32000`). | 시험 계정으로 `agy login`을 마친 뒤 저장과 새 세션 조회를 확인해야 한다. |
 | 스레드 | 해당 없음 | 첫 답은 일반 채널, 기억은 CLI 세션에서 확인했다. | 스레드에 따로 질문하지 않았다. |
 
 ## macOS 처음부터 끝까지 점검표
@@ -105,7 +112,7 @@ Claude와 Codex에 서로 다른 임의의 낱말을 하나씩 저장하게 했�
 3. PostgreSQL 17.11의 `initdb -D "$W/pg" -U walk --locale=C -E UTF8 --auth-local=trust --auth-host=reject --no-sync` 후 `postgres -D "$W/pg" -h '' -k "$W/run" -p 63679 -c shared_buffers=16MB -c max_connections=40`을 실행했다. DB는 전용 유닉스 소켓만 열었다. 별도 설정에 이 주소와 HTTP 수신 주소 `127.0.0.1:63678`을 지정하고 `agentdesk dcserver`를 직접 실행했다.
 4. `GET /api/health`, `GET /`과 `/api/onboarding/` 아래의 `GET status`, `GET draft`, `GET engines`, `GET memory`, `POST check-provider`를 요청했다. `POST install-engine`에 rex, hc 순으로 요청하고 `GET engines`로 재확인했다.
 5. `agentdesk onboarding --input -`에 `{"install":"hc"}`를 보냈다. 실패 후 공식 배포 목록에서 macOS arm64 압축 파일을 내려받아 SHA-256을 대조하고 홈 안에 풀어 앱 서명을 검증했다. 번들 실행 파일을 `$bundled`로 두고 `"$bundled" --hc-install-bundle "$bundled" "$W/.local/bin/herdr-core"`, `hc --version`, `hc server status`를 실행했다. launchd 사용이 차단되자 hc가 직접 기동했다.
-6. 배포본의 `dashboard/dist`를 격리 루트에 복사하고 3번의 서버들을 다시 띄워 HTTP로 확인했다. `hc ls`, `hc server stop` 후 인증 정보 없이 Claude와 Codex 실행 파일만 복사했다. `claude --version`, `codex --version`, `codex login status`를 실행했다.
+6. 배포본의 `dashboard/dist`를 격리 루트에 복사하고 3번의 서버들을 다시 띄워 HTTP로 확인했다. `hc ls`, `hc server stop` 후 인증 정보 없이 Claude와 Codex 실행 파일만 복사했다. `claude --version`과 `codex --version`으로 버전을 확인했다.
 7. `~/.adk/dev/i8653-profiles/tui-live.json`의 `channels` 순서대로 `solo` 비서에 두 채널을 지정했다. 토큰을 비운 초안으로 `agentdesk onboarding --input -`에 `apply=false`를 보내고 상태를 재조회한 뒤 `apply=true`와 기억 건너뛰기를 따로 보냈다. 검사와 적용 모두 필수 입력에서 멈췄다(2). 서버를 다시 띄워 두 공급자를 재검사하고 `POST /api/onboarding/memory`에 `{"choice":"skip"}`을 보냈다.
 8. `Rex Server.rex` 사본에서 `rex version`, `rex -S "unix://$REX_SERVER" --autostart=false ls`를 실행했다. 격리 홈의 hc 링크를 잠시 PATH 밖에 두고 `rex -S "unix://$REX_SERVER" server start` 후 같은 목록 조회를 실행했다. 시작 전후와 hc 링크를 되돌린 뒤 각각 서버를 다시 띄워 `GET /api/onboarding/engines`를 확인했다. `rex -S "unix://$REX_SERVER" --autostart=false server stop`, `hc server stop` 후 소켓과 `lsof` 결과를 확인했다.
 
@@ -157,7 +164,7 @@ Claude와 Codex에 서로 다른 임의의 낱말을 하나씩 저장하게 했�
 
 Windows 실행 노드는 직접 중계 실행과 노드 배정 지원이 모두 포함된 배포본에서 준비한다. [README의 Windows 해시 검사](../README.md#windows-and-linux-native-runtime)를 따른다. 공개 릴리스가 없으면 운영자가 같은 커밋의 Release 워크플로를 `publish=false`로 실행해 성공한 `agentdesk-x86_64-pc-windows-msvc` 산출물의 ZIP과 대응하는 `.sha256` 파일을 준비한다. 공개 릴리스의 `checksums.txt` 대신 그 파일에서 한 개의 정확한 ZIP 이름과 SHA-256 값을 대조한다. 산출물은 14일 보관되므로 만료됐거나 커밋이 다르면 다시 준비한다.
 
-WSL이나 별도 터미널 엔진을 설치하지 않는다. Node.js 22 이상과 세 제공자 CLI를 같은 Windows 사용자의 환경에 설치하고 로그인한다. 기존 허브에서 시험할 Claude·Codex 채널은 `/tuimode`의 공식 통신 방식으로 설정돼 있어야 한다. agy는 ACP가 활성화돼 있어야 한다.
+WSL이나 별도 터미널 엔진을 설치하지 않는다. Node.js 22 이상과 세 제공자 CLI를 같은 Windows 사용자의 환경에 설치하고 이 문서 첫 절의 2단계에 따라 각각 답을 받는다. 기존 허브에서 시험할 Claude·Codex 채널은 `/tuimode`의 공식 통신 방식으로 설정돼 있어야 한다. agy는 ACP가 활성화돼 있어야 한다.
 
 합류할 러너의 런타임은 처음부터 `%USERPROFILE%\.adk\release`여야 한다. 자동 기동이 이 자리만 받는다. 이미 `.adk\release`가 있으면 여기서 멈추고 별도 백업 및 정리 여부를 운영자와 확인한다. 기존 파일이나 WSL의 런타임·설정은 덮어쓰지 않는다. 아래는 사용자가 직접 하는 준비 절차다. 순서대로 한다.
 
@@ -180,7 +187,7 @@ WSL이나 별도 터미널 엔진을 설치하지 않는다. Node.js 22 이상�
    node .\verify.mjs .
    ```
 
-4. **필수 프로그램 확인.** 루트로 돌아와 실행하고 `programs`에서 Node.js, Claude ACP, Codex ACP, ACP 초기화 상태를 읽는다. CLI의 로그인 확인과 어댑터 초기화 확인은 별개이며 어느 하나라도 실패하면 합류를 중단한다. 이후 합류와 자동 기동 명령도 모두 이 루트에서 실행한다.
+4. **필수 프로그램 확인.** 루트로 돌아와 실행하고 `programs`에서 Node.js, Claude ACP, Codex ACP, ACP 초기화 상태를 읽는다. CLI가 답하지 않거나 어댑터 초기화에 실패하면 합류를 중단한다. 이후 합류와 자동 기동 명령도 모두 이 루트에서 실행한다.
 
    ```powershell
    Set-Location "$env:USERPROFILE\.adk\release"

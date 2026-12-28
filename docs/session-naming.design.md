@@ -147,7 +147,7 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 
 ## 상태 모델
 
-기존 기준 커밋의 두 호스트 NamingInit/NamingNext와 SessionNaming projection은 설계 ref에서 작성했고 S2에서 저장소에 이식했다. 기존 Init/Next·cfg는 그대로 유지한다. 새 fixed cfg는 기존 lifecycle 변수를 고정한 **등록 transaction의 bounded projection**이며 기존 세션/턴/입력 전이를 전부 함께 검증한 것은 아니다. tmux는 primary 꼬리=현재 physical name, Herdr는 primary=current logical name + host target=pane ID 불변식을 구별한다. 결과·mutant 반례·명령·한계는 부록 G 및 `logs/r2-statechart/`에 있다. PG/Rust/실제 재시작 결합 검증은 S2 수용 시험으로 남는다.
+기존 기준 커밋의 두 호스트 NamingInit/NamingNext와 SessionNaming projection은 설계 ref에서 작성했고 S2에서 저장소에 이식했다. 새 fixed cfg는 기존 lifecycle 변수를 고정한 **등록 transaction의 bounded projection**이며 기존 세션/턴/입력 전이를 전부 함께 검증한 것은 아니다. tmux는 primary 꼬리=현재 physical name, Herdr는 primary=current logical name + host target=pane ID 불변식을 구별한다. 결과와 한계는 부록 G에 있다. PG/Rust/실제 재시작 결합 검증은 S2 수용 시험으로 남는다.
 
 ## 구현 조각과 크기
 
@@ -620,7 +620,7 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 
 ## 6. 상태차트 판정
 
-0단계의 '상태 전이 해당 없음' 판정을 뒤집는다. 근거: `tmux_reaper.rs` (removed; former lines 504)의 thread 분류가 delete/idle 전이를 고르고, :210/:395의 provider 판독은 정리 후보를 결정하며 [pre-T3 restore L45](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/restore.rs#L45)/:128은 재획득 대상과 channel을 고른다. 새 관리 표식 미확정·충돌 시 보존하는 분기가 들어간다. `docs/statecharts/session-lifecycle/` 기존 모델에 old/new managed locator·foreign collision·marker unknown·alias ambiguity를 입력 조건으로 추가하고, 신규 cleanup 권한이 없는지 TLC+목표 시험으로 검증하는 계획이 필요하다. 이 전수조사의 d1 시점에는 모델/코드 실행이 없었다. r2 모델 변경·검증은 본문과 부록 G를 따른다.
+0단계의 '상태 전이 해당 없음' 판정을 뒤집는다. 근거: `tmux_reaper.rs` (removed; former lines 504)의 thread 분류가 delete/idle 전이를 고르고, :210/:395의 provider 판독은 정리 후보를 결정하며 [pre-T3 restore L45](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/restore.rs#L45)/:128은 재획득 대상과 channel을 고른다. 새 관리 표식 미확정·충돌 시 보존하는 분기가 들어간다. 세션 수명 모델에 old/new managed locator·foreign collision·marker unknown·alias ambiguity를 입력 조건으로 추가하고, 신규 cleanup 권한이 없는지 TLC+목표 시험으로 검증하는 계획이 필요하다. 이 전수조사의 d1 시점에는 모델/코드 실행이 없었다. r2 모델 변경·검증은 본문과 부록 G를 따른다.
 
 ### r2 추가 외부 소비자와 마지막 관문
 
@@ -687,7 +687,7 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 
 ### 상태차트 판정
 
-초기 "이름 문자열 변경만"이라면 비대상이다. 그러나 이번 수용조건은 prefix 판정 제거 후 외부 세션 비간섭·충돌 생성·옛 세션 재획득 조건을 바꾼다. 따라서 브리프의 예외가 적용된다: `docs/statecharts/session-lifecycle/` 기존 모델을 r2 모델 projection 및 구현 조각에서 `existing owned legacy → retain`, `existing foreign → choose another name`, `Unknown/Conflict → no mutation` admission 조건을 갱신해야 한다. r2 projection은 전체 턴/입력 모델 결합 검증을 대신하지 않으며 S2 PG/재시작 수용 시험에 남긴다.
+접두어 판정을 없애면 외부 세션 비간섭과 충돌 처리, 기존 세션 재획득 조건이 바뀐다. 기존 소유가 확인되면 유지하고, 외부 소유면 다른 이름을 고른다. 소유가 불명확하거나 충돌하면 변경하지 않는다. 전체 턴과 입력의 결합은 S2 PG·재시작 수용 시험에서 확인한다.
 
 ### RED 계약·뮤턴트 제안
 
@@ -788,7 +788,7 @@ S2 거절 경계 델타: registration CAS 거절은 name-only cleanup과 분리�
 | `docs/relay-state-contract.md` | 1295 | grace의 managed-session 예시를 표식 기준 설명으로 갱신. |
 | `docs/session-binding.md` | 15, 22, 23, 24, 25, 26, 33, 37, 41, 103, 141, 178 | 공개 계약 재작성. 44byte 충돌 불가 주장(68-70)이 실제 동작과 모순; canonical/alias 절은 재사용. |
 | `docs/source-of-truth.md` | 91 | AgentDesk-side/managed 등 일반 복합어. 세션 이름 무관, 변경하지 않음. |
-| [당시 TmuxSession 모델](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/docs/statecharts/session-lifecycle/TmuxSession.tla) | 4 | 이름 하나=채널 세션 하나 전제를 검증했던 퇴역 모델. 현역 이름 계약은 [SessionNaming](statecharts/session-lifecycle/SessionNaming.tla). |
+| [당시 TmuxSession 모델](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/docs/statecharts/session-lifecycle/TmuxSession.tla) | 4 | 이름 하나=채널 세션 하나 전제를 검증했던 퇴역 모델. |
 | `scripts/deploy-release.sh` | 396, 1277 | dcserver 수동 fallback 세션. worker 이름과 별도라 기본값 유지; 기존 kill 권한 확대 금지. |
 | `scripts/e2e/post_deploy_relay_continuity.py` | 80, 86 | 문서형 before/after fixture. 옛/새 공존 예제로 교체. |
 | `scripts/e2e/run_tui_relay.py` | 467 | 중앙 E2E 이름 writer. 신형 기본 이름 + 실제 바인딩이 선택한 옛 locator 허용. |
@@ -1433,18 +1433,6 @@ Skill pipeline으로 차트도 추출했다. fixed 각각 52 states/76 steps, �
 승격 제거 mutant의 최단 반례(도식의 0~5): 옛 실행 → 새 이름 요청 → 옛 host 종료 → 부재 확인 → successor 준비 → **새 실행 등록인데 primary는 old**. PrimaryTailIsCurrentPhysical·PrimaryNotAlias 위반이다. 그 뒤 old hook까지 0~6에서 중지가 잘못된 primary를 보고 진행하지 못하는 NoDeadlock 위반도 나타난다.
 
 나머지 모델 반례는 raw `*-withoutabsenceguard.out`의 LiveOldNotPromoted, `*-withoutnoncecas.out`의 primary 동등성, `*-withoutpromotionnonceguard.out`의 PromotionNonceWasCurrent, `*-duplicatekill.out`의 NoDuplicateKill을 확인한다. 이들은 **제안 계약을 바꾼 모델 반례**이며 현 Rust 버그 재현이 아니다. 사용자 cargo 금지에 따라 실제 PG/Rust 재생은 미실시이며 S2의 PG 승격/늦은 nonce CAS/queue 취소·중지·thread GC 회귀와 restart E2E 수용 시험으로 넘긴다. 여러 채널의 동시 할당·host witness 교체·동시 stop·inflight 복구/alias resolver의 SQL interleaving은 여기서 제외했다.
-
-## 재현
-
-아래는 T3 전 기준 커밋의 역사적 재현이다. 현재 체크아웃의 현역 모델은 [SessionNaming](statecharts/session-lifecycle/SessionNaming.tla)·[SessionNameDualRead](statecharts/session-lifecycle/SessionNameDualRead.tla)·[HerdrSession](statecharts/session-lifecycle/HerdrSession.tla)이고, 퇴역한 세션 호스트 모델·cfg는 원래 기준 커밋에서 확인한다.
-
-S2에서 이식한 저장소 모델·관련 cfg·SessionNaming 모듈·view를 새 scratch로 복사한 뒤 직접 TLC를 실행한다. 전체 cfg 실행 명령은 외부 로그의 `run_all.py`에 있고 cfg마다 stdout에 명령 원문이 남아 있다. 차트는 다음과 같이 같은 skill worker로 새 stage에 만든다(stage는 먼저 빈 디렉터리로 생성):
-
-```sh
-TLA2TOOLS=/tmp/i8119-r2-models/tla2tools.jar JAVA=/opt/homebrew/opt/openjdk@25/bin/java node --disable-warning=ExperimentalWarning /Users/example/.codex/skills/statechart/scripts/worker.ts /tmp/i8119-new-chart-stage /tmp/i8119-r2-models/TmuxSession.tla /tmp/i8119-r2-models/TmuxSessionNamingFixed.cfg /tmp/i8119-r2-models/session-naming.view.mjs
-```
-
-원시 증거: `/Users/example/.adk/release/lane-runs/hl-20260925/i8119/logs/r2-statechart/`의 `results.json`, `model-sha256.json`, cfg별 `.out`, `tmux-chart/`, `herdr-chart/`, `mutant-chart/`. 초기 36-state 시도와 view 라벨 수정 전 산출물은 scratch에 남았지만 최종 acceptance 증거로 쓰지 않았다. chart extraction은 최종 모델의 같은 cfg를 도식화하기 위한 추가 실행이며 전체 Rust 시험 수에 합산하지 않는다.
 
 ## 리뷰 집중 항목
 

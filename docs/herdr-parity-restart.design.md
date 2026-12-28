@@ -111,7 +111,7 @@ O-a는 child 활성화 전체가 아니고 S3는 command launch/취소 hook 자�
 
 ### 1.1 B2a 현재 연결 전수표
 
-조사 기준은 `5b8811fd4efd57f1de15df806002afc868a9523d` 뒤 **미커밋 B2a source가 적용된 checkout**이다. 아래 child는 proposed가 아니라 실제 파일이다. 연결 유무를 읽기 전용으로 확인했으며 Rust/PG PASS는 아직0이다. [B2a 모델 보고서](statecharts/session-lifecycle/herdr-restart-owner-b2a.report.md)의 모듈·액션 대응과 입력 분류가 같은 경계를 설명한다.
+조사 기준은 `5b8811fd4efd57f1de15df806002afc868a9523d` 뒤 **미커밋 B2a source가 적용된 checkout**이다. 아래 child는 proposed가 아니라 실제 파일이다. 연결 유무를 읽기 전용으로 확인했으며 Rust/PG PASS는 아직0이다.
 
 | 진입점/모듈 | 현재 file:line | B2a 실제 동작·후속 범위 |
 |---|---|---|
@@ -555,19 +555,14 @@ tmux와 herdr 각각 idle·busy·queue 2개·resume·실패·동시 clear를 같
 | 잘못된 0/PASS | 모델/current refusal의 안전 GREEN≠parity; owner Accepted/launch Launched≠Ready; PG skip/시험0≠PASS. 실제 물리 효과·선택 수·원본 receipt와 결과 메시지로 판정 |
 | 기존 결함 넓히지 않음 | `src/services/discord/commands/control/provider_reset.rs:58`의 tmux recreate bool을 소비하지 않고 `:70` Applied로 끝나는 기존 가능성, clear teardown unknown fallback은 그대로 두고 herdr 성공 판단에 복제하지 않음. launch 중인 턴에 대한 clear의 보류(`control/herdr_recovery.rs:158`)는 r3의 B-clear가 고친다(main 동작은 모델의 `MainClear`). create 응답이 불명인 Pending의 종료 미확인(`clear_teardown.rs:202`)은 기존 계약으로 남는다. 새 이슈/PR은 이 레그에서 쓰지 않음 |
 
-## 6. 상태 차트 산출물
+## 6. 설계 당시의 검증 범위
 
 `HerdrRestart`의 a 영역은 A의 Codex resume 경계다. s 영역은 r1 direct-launch 제안의 역사적 음성 대조이며 B의 정본으로 재사용하지 않는다.
-채택안은 같은 영역의 모듈 `HerdrRestartOwner`로 검사하며 r3에서 사용자 결정대로 갱신했다. 값 범위·수정 전/후 표·규칙·TLC 결과·Mermaid·재현 명령은
-[`session-lifecycle/herdr-restart-owner.report.md`](statecharts/session-lifecycle/herdr-restart-owner.report.md)에 있다.
-r1 보고서는 [`session-lifecycle/herdr-restart.report.md`](statecharts/session-lifecycle/herdr-restart.report.md)다.
+r3에서 사용자 결정을 반영한 `HerdrRestartOwner`로 채택안을 검사했다.
 
 - 63 cfg: GREEN 28, 기대 RED 35(main의 거절 1, main의 clear 동작 1, 원인 변형 30, 남는 계약 3). 불변식 20개와 진행성 8개 모두 그것을 깨는 cfg가 있다.
 - dispatch 실행 중 재시작, clear 우선(직렬·overtake·launch 중·임의 시점), seed 없는 재시작, 전송 중 단위, seed 제출의 세 단계와 각 사이의 crash, 롤백, 시작 row 여섯 가지를 포함한다.
 - 모델은 새 코드가 아닌 설계 포트를 검사한다. seed의 headless 진입, provider별 I/O, 실제 부팅 복원, tmux의 dispatch 기준선은 5절의 시험으로 증명해야 한다.
-
-`docs/statecharts/expected.tsv` (삭제됨)에 r1 23행과 r3 63행을 등록했다(행 추가는 코디네이터 사전 허용). r1 23행은 A 레인도 같은 내용을 추가하므로
-병합 때 같은 자리에서 겹친다. A 쪽 행을 남기고 `HerdrRestartOwner` 63행을 그 뒤에 두면 된다.
 
 ## 7. A 조각의 재개 경계 계약
 
