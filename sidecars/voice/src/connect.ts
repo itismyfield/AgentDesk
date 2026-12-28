@@ -279,7 +279,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     const speaking = player.playing(), last = talk.at(-1)
     const asked = /[?？]\s*$/.test(speaking) || (last?.role === 'assistant' && /[?？]\s*$/.test(last.text))
     const scene = { recent: talk.slice(-6), speaking: !!speaking, assistant_asked: asked, waiting_decision: !!pending }
-    return { scene, key: JSON.stringify([scene, speaking, pending?.ref, pending?.id]) }
+    return { scene, key: JSON.stringify([scene, speaking, pending?.ref]) }
   }
   async function decide(turn: Turn, signal: AbortSignal, observed?: ReturnType<typeof work.snapshot>) {
     const { scene, key } = context()
