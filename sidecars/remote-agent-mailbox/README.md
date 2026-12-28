@@ -1,6 +1,6 @@
 # AgentDesk remote mailbox sidecar
 
-An optional mailbox on the AgentDesk home node for one Dot account and an optional Claude web connector. This is a separate Node.js process with its own dependencies; installing or starting AgentDesk does not enable it. The only inputs to this independent design are the [sidecar cautions](../../docs/design/remote-agent-sidecar-cautions.md) (including its protocol references) and the [AgentDesk mailbox contract](../../docs/remote-agent-mailbox.md). No third-party relay is used.
+The optional mailbox on the AgentDesk home node supports one Dot account and an optional Gemini custom app. It runs as a separate Node.js process with its own dependencies. Installing or starting AgentDesk does not enable it. The only inputs to this independent design are the [sidecar cautions](../../docs/design/remote-agent-sidecar-cautions.md) (including its protocol references) and the [AgentDesk mailbox contract](../../docs/remote-agent-mailbox.md). No third-party relay is used.
 
 ## Verification by service
 
@@ -34,13 +34,19 @@ The existing Dot grant is subject based. With work enabled, the registered work 
 
 Subscribe to `mailbox.requested` with empty arguments. The sidecar verifies the signed challenge and stores a lease no longer than the requested TTL, 24 hours or the authorizing access token’s remaining lifetime, whichever is shortest. An omitted or null TTL uses the latter two bounds. Renew through the client. A single verified webhook receives only an opaque request ID, not user text. The adapter only sends to a resolved public address on the configured origin, retains the original TLS name and does not follow redirects or use ambient proxies. Cursors are null (no subscription history replay). Muse does not have an adapter.
 
-## Claude web
+## Gemini
 
-Leave `ADK_MAILBOX_WORK_SUBJECT` unset to disable the connector. Register a separate subject and a dedicated OAuth client with authorization code and PKCE S256, redirecting to `https://claude.ai/api/mcp/auth_callback`. Allow only `work:submit` and `work:read` for this subject and client. Require introspection to report the verified client_id. Keep the existing introspection account separate. If the introspection response omits the issuer, only an active access token of type `at+jwt` can supply it. Subject, client and scopes always come from introspection.
+Leave `ADK_MAILBOX_WORK_SUBJECT` unset to disable external work. A live Gemini connection has not been verified. Check [Gemini custom app availability and setup](https://support.google.com/gemini/answer/17209137) before registering a client.
+
+Register a separate subject and a dedicated OAuth client with your identity provider. Start with a public client (no client secret) using the [authorization code flow](https://developers.google.com/connected-apps/mcp/oauth) with PKCE S256. For this mailbox, allow only the redirect URI pattern `https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-*`. If the provider cannot enforce that restriction, stop setup. Do not allow other Google redirect URIs.
+
+Allow only `work:submit` and `work:read` for this subject and client. Require introspection to report the verified `client_id`. Keep the existing introspection account separate. If the introspection response omits the issuer, only an active access token of type `at+jwt` can supply it. Subject, client and scopes always come from introspection.
 
 Configure `ADK_MAILBOX_WORK_SUBJECT`, `ADK_MAILBOX_WORK_CLIENT` and `ADK_MAILBOX_WORK_TOKEN`. The last value must match the private work token on the home node. Use at least 32 random printable ASCII characters without whitespace and keep it distinct from the Dot publish token. Register the lower-case hex SHA-256 of UTF-8 `JSON.stringify([issuer, resource, subject, clientId])` in [the application allowlist](../../docs/remote-agent-mailbox.md#external-work). Use the exact same strings on both sides.
 
-Follow [Claude’s connector instructions](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) with the public HTTPS MCP resource and your own OAuth client. A successful private probe is required to list the work tools. This grant has no Dot tools or event subscription. Verify with an innocuous request and review the forum card before starting it.
+In the Gemini web app, open **Settings → Connected Apps → Custom apps** and add a custom app. Enter the public HTTPS MCP server URL ending in `/mcp`. Expand **Advanced features** and enter the work client ID from `ADK_MAILBOX_WORK_CLIENT`. Leave the client secret blank for the public client and follow the authorization prompts.
+
+A successful private probe is required to list the work tools. This grant has no Dot tools or event subscription. Gemini asks for confirmation before every write (`submit_work`). Both `work_status` and `work_result` are read-only. To verify the connection, submit a harmless request. The owner must still review the Decision forum card and press **Start** before the agent runs.
 
 Apply per-source rate limits at the public proxy. The sidecar does not block authenticated clients based on a shared count of HTTP errors. Invalid work input, a conflicting request ID and a busy or rate-limited mailbox each have a distinct fixed error. Other failures hide private details.
 

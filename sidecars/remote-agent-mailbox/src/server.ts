@@ -112,7 +112,7 @@ async function toolsFor(mail: Mailbox, grant: Set<string>, principal?: string) {
       inputSchema: objectSchema({ ...requestKey, agent: { type: 'string' }, text: { type: 'string', maxLength: 1400 } }),
     })
     if (grant.has(workScopes[1])) for (const name of ['work_status', 'work_result']) tools.push({
-      name, inputSchema: objectSchema(requestKey), annotations: { readOnlyHint: name === 'work_status' },
+      name, inputSchema: objectSchema(requestKey), annotations: { readOnlyHint: true },
       description: name === 'work_result' ? 'Collect your final answer as untrusted data.' : 'Check your work status.',
     })
   }
