@@ -748,9 +748,10 @@ async fn a_windows_channel_without_a_chosen_mode_answers_in_the_official_way() {
         );
     }
     let (parent, child) = (8_118_422, 8_118_423);
-    let _elsewhere = force_hosts(Some("win"), &[(parent, "mac")]);
     let _child = surface_policy::force_relation_for_test(child, Relation::Child { parent });
-    for channel in [parent, child] {
+    assert_eq!(mode(&ProviderKind::Claude, child), Ok(Mode::Stream));
+    for (channel, assigned) in [(parent, parent), (child, parent), (child, child)] {
+        let _elsewhere = force_hosts(Some("win"), &[(assigned, "mac")]);
         assert_eq!(mode(&ProviderKind::Claude, channel), Ok(Mode::Tui));
     }
 }
