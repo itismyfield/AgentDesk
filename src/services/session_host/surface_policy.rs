@@ -36,10 +36,8 @@ pub fn current_mode(
 ) -> Result<Mode, String> {
     let now = mode(provider, channel)?;
     let own = switch_mode(channel).or_else(|| saved_mode(channel));
-    Ok(match keeps_old && own != Some(Mode::Tui) {
-        true => Mode::Stream,
-        false => now,
-    })
+    let stays = keeps_old && own != Some(Mode::Tui);
+    Ok(if stays { Mode::Stream } else { now })
 }
 
 pub fn relayed(channel: u64) -> bool {

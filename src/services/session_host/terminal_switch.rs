@@ -200,9 +200,8 @@ impl Moving {
                 Ok(Ok(Ok(lost))) => outcome.lost.store(lost, Ordering::Release),
                 Ok(failed) => {
                     tracing::warn!(channel, ?failed, "the new mode did not open");
-                    if let Ok(Err(why)) = failed
-                        && is_agy_question(&why)
-                    {
+                    let asked = failed.ok().and_then(Result::err);
+                    if let Some(why) = asked.filter(|why| is_agy_question(why)) {
                         let _ = outcome.asked.set(why);
                     }
                 }
