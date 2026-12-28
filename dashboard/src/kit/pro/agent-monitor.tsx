@@ -448,7 +448,6 @@ export function AgentMonitor(props: AgentMonitorProps) {
     if (firstAnnounce.current) { firstAnnounce.current = false; return; }
     setAnnouncement(`${name} ${statusWord[status]}${status === "waiting" ? `: ${approval?.title ?? text.waitingAnnounce}` : ""}${status === "failed" ? `: ${error ?? text.failedAnnounce}` : ""}${status === "done" ? `, ${text.span(elapsedMs)}` : ""}`);
     // Only status, request and result changes are announced, never the clock.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [announceKey]);
 
   const costShown = cost !== undefined && status !== "idle";

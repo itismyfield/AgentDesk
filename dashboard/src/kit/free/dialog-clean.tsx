@@ -313,7 +313,7 @@ function Layer({
       const at = document.activeElement;
       if (back?.isConnected && (inside || !at || at === document.body)) back.focus({ preventScroll: true });
     };
-  }, [shown]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [shown]);
 
   const downOnBackdrop = useRef(false);
   const onBackdrop = (e: ReactMouseEvent<HTMLDialogElement>) => {

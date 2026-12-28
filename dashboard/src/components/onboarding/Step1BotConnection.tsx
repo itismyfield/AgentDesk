@@ -204,8 +204,8 @@ export function Step1BotConnection({
         ))}
         <Cap className="leading-[18px]">
           {tr(
-            "초대할 때 받는 권한: Send Messages, Read Message History, Manage Messages, Create Public Threads, Send Messages in Threads",
-            "Auto-configured: Send Messages, Read Message History, Manage Messages, Create Public Threads, Send Messages in Threads",
+            "초대할 때 받는 권한: 메시지 보내기, 메시지 기록 보기, 메시지 관리, 스레드 관리, 공개 스레드 만들기, 스레드에서 메시지 보내기",
+            "Auto-configured: Send Messages, Read Message History, Manage Messages, Manage Threads, Create Public Threads, Send Messages in Threads",
           )}
         </Cap>
         {providerBots.length < 2 && (
@@ -264,7 +264,7 @@ export function Step1BotConnection({
         {notifyBotInfo?.valid ? (
           <VerifiedBot info={notifyBotInfo} inviteUrl={makeInviteUrl(notifyBotInfo.bot_id!, permissions.notify)} inviteLabel={tr("서버에 초대", "Invite to server")} />
         ) : null}
-        <Cap>{tr("초대할 때 받는 권한: Send Messages", "Auto-configured: Send Messages")}</Cap>
+        <Cap>{tr("초대할 때 받는 권한: 메시지 보내기", "Auto-configured: Send Messages")}</Cap>
       </WizardSection>
 
       <ChecklistPanel title={tr("확인할 것", "Checklist")} items={step1Checklist} />

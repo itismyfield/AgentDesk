@@ -7,7 +7,7 @@
   "license": "Apache-2.0",
   "scripts": {
     "dev": "vite",
-    "lint": "node scripts/check-hooks.mjs",
+    "lint": "eslint \"src/**/*.{ts,tsx}\" \"tests/**/*.{ts,tsx}\" vite.config.ts vitest.config.ts --max-warnings 0 --suppressions-location eslint-suppressions.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "build": "npm run typecheck && npm run lint && vite build",
     "preview": "vite preview",

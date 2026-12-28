@@ -86,7 +86,7 @@ pub async fn check_provider(
             logged_in,
             install: setup.install,
             login: if first_run {
-                "Claude 첫 설정 완료를 확인할 수 없습니다. 터미널에서 claude 명령을 한 번 실행해 첫 설정을 마친 뒤 다시 확인하세요."
+                "Claude 첫 설정이 끝났는지 확인하지 못했어요. 터미널에서 claude 명령을 한 번 실행해 첫 설정을 마친 뒤 다시 확인해 주세요."
             } else {
                 setup.manual
             },
