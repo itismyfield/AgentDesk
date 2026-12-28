@@ -1,1 +1,0 @@
-agentdesk services::discord::subagent_card::tests::subagent_card_from_a_thread_posts_in_its_parent_channel | removed | #9307: 카드를 세션이 도는 스레드에 올리게 바꿔 옛 자리를 고정하던 시험을 subagent_card_from_a_thread_stays_there_and_connects_through_its_parent 로 바꿨다.

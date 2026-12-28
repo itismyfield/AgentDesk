@@ -12,7 +12,7 @@ file. `Description` comes from the variable-name table in
 
 Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this file drifts.
 
-- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 54
+- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 55
 - Platform and third-party variables: 38
 
 ## AgentDesk variables
@@ -45,6 +45,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `AGENTDESK_DCSERVER_LABEL` | `src/cli/dcserver.rs` |  |
 | `AGENTDESK_DCSERVER_LOG_MAX_BYTES` | `src/logging.rs` |  |
 | `AGENTDESK_DCSERVER_LOG_MAX_FILES` | `src/logging.rs` |  |
+| `AGENTDESK_DEPLOY_LOCK_FILE` | `src/server/routes/desktop_handoff/mod.rs` |  |
 | `AGENTDESK_DISCORD_API_BASE_URL` | `src/services/discord_http.rs` |  |
 | `AGENTDESK_E2E_CHANNEL_IDS` | `src/services/discord/e2e_channels.rs` | The HTTP route subtree is mounted only when `AGENTDESK_E2E_CONTROL=1` was present when dcserver started, and every operation is restricted to channel IDs captu… |
 | `AGENTDESK_E2E_CONTROL` | `src/services/discord/e2e_channels.rs` | The HTTP route subtree is mounted only when `AGENTDESK_E2E_CONTROL=1` was present when dcserver started, and every operation is restricted to channel IDs captu… |
@@ -91,8 +92,8 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `DISPLAY` | `src/cli/dashboard.rs`, `src/services/platform/binary_resolver.rs` |  |
 | `GEMINI_API_KEY` | `src/services/decision_gate/runtime/key_initial_env.rs` | # Safety Call only before the binary starts threads or children. |
 | `GEMINI_API_KEY_FALLBACK` | `src/services/decision_gate/runtime/key_initial_env.rs` | # Safety Call only before the binary starts threads or children. |
-| `HC_SESSION` | `src/services/session_host/registry.rs` |  |
-| `HC_SOCKET` | `src/services/session_host/registry.rs` |  |
+| `HC_SESSION` | `src/services/session_host/hc/mod.rs` |  |
+| `HC_SOCKET` | `src/services/session_host/hc/mod.rs` |  |
 | `HOME` | `src/cli/doctor/orchestrator/fd_headroom.rs`, `src/services/project_engine/tool.rs`, `src/services/routines/trigger.rs`, `src/services/session_host/hc/transport.rs`, `src/utils/home_path.rs` | Home directory of the current user. |
 | `HOSTNAME` | `src/server/outbox_worker.rs`, `src/services/session_host/source_fence.rs` |  |
 | `LOCALAPPDATA` | `src/services/platform/binary_resolver.rs` |  |
@@ -101,10 +102,10 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `MISE_DATA_DIR` | `src/services/platform/binary_resolver.rs` |  |
 | `N_PREFIX` | `src/services/platform/binary_resolver.rs` |  |
 | `OPENAI_API_KEY` | `src/server/rate_limit_sync.rs` | --- Codex: ~/.codex/auth.json (CLI subscription), else OPENAI_API_KEY --- |
-| `PATH` | `src/cli/doctor/orchestrator/runtime_checks.rs`, `src/cli/init.rs`, `src/services/platform/binary_resolver.rs`, `src/services/platform/binary_resolver/runtime_path.rs` | Build a `Command` for `program` that runs with the merged runtime PATH. |
+| `PATH` | `src/cli/doctor/orchestrator/runtime_checks.rs`, `src/cli/init.rs`, `src/config/test_instance.rs`, `src/services/platform/binary_resolver.rs`, `src/services/platform/binary_resolver/runtime_path.rs` | Build a `Command` for `program` that runs with the merged runtime PATH. |
 | `PNPM_HOME` | `src/services/platform/binary_resolver.rs` |  |
-| `REX_RUNTIME_DIR` | `src/services/session_host/registry.rs` |  |
-| `REX_SERVER` | `src/services/session_host/registry.rs` |  |
+| `REX_RUNTIME_DIR` | `src/services/session_host/rex/mod.rs` |  |
+| `REX_SERVER` | `src/services/session_host/rex/mod.rs` |  |
 | `RTX_DATA_DIR` | `src/services/platform/binary_resolver.rs` |  |
 | `RUST_LOG` | `src/logging.rs` | The directive every shipped dcserver process adds on top of `RUST_LOG`. |
 | `SESSIONNAME` | `src/cli/dashboard.rs` |  |
