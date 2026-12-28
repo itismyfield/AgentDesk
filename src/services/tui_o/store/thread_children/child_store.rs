@@ -4,6 +4,9 @@ pub trait ChildStore: Sync {
     type Pinned: Send;
     fn pin(&self, thread: u64) -> Option<Self::Pinned>;
     fn pin_unused(&self) -> Vec<(u64, Self::Pinned)>;
+    fn busy(&self, _: &Self::Pinned) -> BoxFuture<'static, bool> {
+        Box::pin(async { false })
+    }
     fn retire<'a>(
         &'a self,
         pinned: Self::Pinned,
