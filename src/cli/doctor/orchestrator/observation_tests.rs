@@ -93,8 +93,7 @@ fn unavailable_cases() -> Vec<(Value, String)> {
 #[test]
 fn disk_usage_excludes_only_root_workspaces_and_worktrees() {
     use std::fs;
-    let temp = tempfile::tempdir().unwrap();
-    let _guard = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+    let temp = crate::config::TestRuntimeRootGuard::new();
     for (dir, size) in [
         ("runtime", 1),
         ("runtime/a/b", 3),

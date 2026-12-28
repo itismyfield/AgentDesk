@@ -64,12 +64,7 @@ mod placeholder_tests {
 
     #[test]
     fn real_post_patch_preserve_http_results_and_reply_reference() {
-        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let dir = tempfile::tempdir().unwrap();
-        let _root = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            dir.path().as_os_str(),
-        );
+        let _root = crate::config::TestRuntimeRootGuard::new();
         for fail in [false, true] {
             let (edited, calls) = runtime().block_on(exercise(fail));
             let [(patch_method, patch_path, patch)] = calls.as_slice() else {

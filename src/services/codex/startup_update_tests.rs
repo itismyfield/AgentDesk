@@ -27,10 +27,7 @@ fn registered(cwd: &std::path::Path) -> crate::config_live_reload::TestLiveGuard
 
 #[test]
 fn managed_project_trust_is_exact_and_tui_only() {
-    use crate::config::TestEnvVarGuard as Guard;
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let root = tempfile::tempdir().unwrap();
-    let _root = Guard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", root.path());
+    let root = crate::config::TestRuntimeRootGuard::new();
     for tree in ["workspaces", "worktrees"] {
         let name = if cfg!(unix) {
             "project.with.dot \u{7f} '한글'"
@@ -72,12 +69,9 @@ fn managed_project_trust_is_exact_and_tui_only() {
 #[cfg(unix)]
 #[test]
 fn managed_project_trust_rejects_escapes_and_external_git_root() {
-    use crate::config::TestEnvVarGuard as Guard;
     use std::os::unix::fs::symlink;
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::config::TestRuntimeRootGuard::new();
     let outside = tempfile::tempdir().unwrap();
-    let _root = Guard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", root.path());
     std::fs::create_dir(root.path().join("workspaces")).unwrap();
     symlink(outside.path(), root.path().join("workspaces/escape")).unwrap();
     symlink(outside.path(), root.path().join("worktrees")).unwrap();
