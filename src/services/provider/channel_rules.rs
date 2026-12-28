@@ -65,7 +65,7 @@ mod tests {
             config.onboarding.default_provider = Some(default.into());
             crate::config_live_reload::install(config.clone());
             assert_eq!(
-                ProviderKind::default_channel_provider(),
+                crate::config_live_reload::default_channel_provider(),
                 ProviderKind::from_str(default)
             );
             assert_eq!(
@@ -172,7 +172,7 @@ mod tests {
         );
         assert_eq!(ProviderKind::from_channel_suffix("dev-qw"), None);
         assert_eq!(
-            ProviderKind::default_channel_provider(),
+            crate::config_live_reload::default_channel_provider(),
             Some(ProviderKind::Codex)
         );
         assert_eq!(

@@ -1,5 +1,6 @@
 pub mod file;
 pub mod peer;
+pub mod provenance;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unverified {
     Peer,

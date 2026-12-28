@@ -44,6 +44,12 @@ pub fn current() -> Option<Arc<Config>> {
     })
 }
 
+pub(crate) fn default_channel_provider() -> Option<crate::domain::provider::ProviderKind> {
+    current()
+        .map(|config| config.onboarding.effective_default_provider())
+        .unwrap_or_else(|| crate::config::OnboardingConfig::default().effective_default_provider())
+}
+
 pub fn thinking_translate_endpoint() -> Option<String> {
     current()?.agy_acp.thinking_translate_endpoint.clone()
 }

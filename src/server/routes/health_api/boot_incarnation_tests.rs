@@ -53,7 +53,7 @@ fn m9_running_health_reports_a_verified_release_pair() {
         let release = tempfile::tempdir_in(executable.parent().unwrap()).unwrap();
         let binary = release.path().join("agentdesk");
         fs::hard_link(&executable, &binary).unwrap();
-        let image = crate::services::session_host::policy::file::image(&binary).unwrap();
+        let image = crate::utils::process_image::file::image(&binary).unwrap();
         fs::write(
             release.path().join("agentdesk.source.json"),
             serde_json::json!({
