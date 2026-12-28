@@ -1,11 +1,18 @@
 use super::*;
+use crate::services::claude_tui::hook_server::observation_ingress::{
+    IngressOutcome, NotApplicableReason, observe_binding_hook,
+};
 use crate::services::session_host;
 use crate::services::tui_o::store::rotation::SourceLink;
 
-fn hook_request(f: &Fixture, cause: &str) -> impl FnOnce() + Send + 'static {
-    use crate::services::claude_tui::hook_server::observation_ingress::{
-        IngressOutcome, observe_binding_hook,
-    };
+fn request(
+    f: &Fixture,
+    session: &str,
+    event: &str,
+    source: Option<&str>,
+    published: bool,
+) -> IngressOutcome {
+    use crate::services::claude_tui::hook_server::relay_receipts::RELAY_PUBLISHED_AT_HEADER;
     use crate::services::tui_prompt_dedupe::binding_context::*;
     let nonce =
         std::fs::read_to_string(session_host::session_temp_path(&f.pane.tmux, "spawn_nonce"))
@@ -16,26 +23,93 @@ fn hook_request(f: &Fixture, cause: &str) -> impl FnOnce() + Send + 'static {
     };
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(BINDING_HEADER, envelope.encode().unwrap().parse().unwrap());
-    let command = f.pane.a.clone();
-    let session = f.pane.b.clone();
-    let payload = serde_json::json!({"hook_event_name":"SessionStart","session_id":f.pane.b,"transcript_path":f.pane.b_path(),"source":cause});
-    move || {
-        assert!(matches!(
-            observe_binding_hook(
-                "claude",
-                "SessionStart",
-                Some(&command),
-                Some(&session),
-                &payload,
-                &headers
-            ),
-            IngressOutcome::Durable(_)
-        ));
+    if published {
+        let at = chrono::Utc::now().to_rfc3339();
+        headers.insert(RELAY_PUBLISHED_AT_HEADER, at.parse().unwrap());
+    }
+    let path = f.pane.path.with_file_name(format!("{session}.jsonl"));
+    let payload = serde_json::json!({"session_id":session, "hook_event_name":event,
+        "transcript_path":path, "source":source});
+    observe_binding_hook(
+        "claude",
+        event,
+        Some(&f.pane.a),
+        Some(session),
+        &payload,
+        &headers,
+    )
+}
+
+fn hook(f: &Fixture, cause: &str) {
+    assert!(matches!(
+        request(f, &f.pane.b, "SessionStart", Some(cause), false),
+        IngressOutcome::Durable(_)
+    ));
+}
+
+#[test]
+fn terminal_clear_posts_the_first_reply_once_across_restart() {
+    let first = &["A_BODY", "FIRST_REPLY"][..];
+    let prior = &["A_BODY"][..];
+    for (earlier, start, idle, prompt, expected) in [
+        ("startup", "clear", true, true, first),
+        ("clear", "clear", false, true, first),
+        ("startup", "clear", true, false, prior),
+        ("clear", "startup", true, true, prior),
+    ] {
+        run(async |f| {
+            f.initialize(0);
+            f.gate.acquired();
+            let (a, b) = (&f.pane.a, &f.pane.b);
+            let send = |session: &str, event: &str, source: Option<&str>| {
+                request(&f, session, event, source, true)
+            };
+            assert!(matches!(
+                send(a, "UserPromptSubmit", None),
+                IngressOutcome::Proceed(_)
+            ));
+            let mut e = f.engine();
+            e.capture().unwrap();
+            e.deliver(20).await;
+            let child = uuid::Uuid::new_v4().to_string();
+            for (session, cause) in [(&child, earlier), (b, start)] {
+                let path = f.pane.path.with_file_name(format!("{session}.jsonl"));
+                let row = serde_json::json!({"type":"mode","sessionId":session});
+                std::fs::write(path, format!("{row}\n")).unwrap();
+                assert_eq!(
+                    send(session, "SessionStart", Some(cause)),
+                    IngressOutcome::NotApplicable(NotApplicableReason::SourceRejected)
+                );
+            }
+            if idle {
+                assert!(matches!(
+                    send(b, "Notification", None),
+                    IngressOutcome::Durable(_)
+                ));
+                e.capture().unwrap();
+            }
+            if prompt {
+                assert!(matches!(
+                    send(b, "UserPromptSubmit", None),
+                    IngressOutcome::Durable(_)
+                ));
+            }
+            append(&f.pane.b_path(), &novel(&f, "FIRST_REPLY"));
+            if !prompt {
+                assert!(matches!(send(b, "Stop", None), IngressOutcome::Durable(_)));
+            }
+            e.capture().unwrap();
+            e.deliver(20).await;
+            assert_eq!(f.posts(), expected, "{start} idle={idle} prompt={prompt}");
+            drop(e);
+            let mut restarted = f.engine();
+            restarted.capture().unwrap();
+            restarted.deliver(20).await;
+            assert_eq!(f.posts(), expected);
+        });
     }
 }
-fn hook(f: &Fixture, cause: &str) {
-    hook_request(f, cause)();
-}
+
 fn link(f: &Fixture) -> SourceLink {
     f.channel()
         .rotation()
