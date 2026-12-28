@@ -158,7 +158,6 @@ struct Choice {
     selector: Option<String>,
     folder: Folder,
     screen: bool,
-    settings: Settings,
 }
 
 impl Choice {
@@ -170,14 +169,14 @@ impl Choice {
         self.screen && !self.numbers()
     }
 
-    fn fits(&self, record: &HostedExecution) -> bool {
+    fn fits(&self, record: &HostedExecution, settings: &Settings) -> bool {
         if record.is_recorded() {
             let folder = relay_spec(record).and_then(|spec| spec.folder());
             return !self.screen && folder.is_none_or(|folder| folder == self.folder);
         }
         let kept = record.launch.as_ref();
-        let (model, effort) = &self.settings;
-        self.opens() && kept.is_some_and(|at| (&at.model, &at.effort) == (model, effort))
+        let same = kept.is_some_and(|at| (&at.model, &at.effort) == (&settings.0, &settings.1));
+        self.opens() && same
     }
 
     async fn settings(&self, at: (PathBuf, u64), asked: Settings) -> Result<Settings, String> {
@@ -215,7 +214,6 @@ async fn chosen(
             false => Folder::Own,
         },
         screen,
-        settings: Settings::default(),
     })
 }
 
@@ -643,7 +641,7 @@ pub async fn prepare_recorded(
                 return Err(unsettled.into());
             }
             let expected = record.clone();
-            let live =
+            running =
                 match tokio::task::spawn_blocking(move || registry::recorded_liveness(&expected))
                     .await
                     .map_err(problem)?
@@ -654,11 +652,10 @@ pub async fn prepare_recorded(
                         return Err("agy recorded server or process is unverified".into());
                     }
                 };
-            if !can_reattach(root, channel, nonce, live && selector.is_none(), record) {
+            if !can_reattach(root, channel, nonce, running && selector.is_none(), record) {
                 return Err(unsettled.into());
             }
-            running = live;
-            if live {
+            if running {
                 execution_nonce = nonce;
                 if dialect.streams() || record.is_recorded() {
                     source = Some(initial.clone().ok_or("agy relay source is missing")?);
@@ -671,13 +668,13 @@ pub async fn prepare_recorded(
             }
         }
     }
-    let mut choice = None;
+    let (mut choice, mut settings) = (None, Settings::default());
     while !dialect.streams() && choice.is_none() {
-        let mut found = chosen(pool, channel, known.as_deref(), selector.clone()).await?;
+        let found = chosen(pool, channel, known.as_deref(), selector.clone()).await?;
         let asked = (request.model.clone(), request.effort.clone());
-        found.settings = found.settings((root.into(), channel), asked).await?;
+        settings = found.settings((root.into(), channel), asked).await?;
         match known.as_deref().filter(|_| running) {
-            Some(record) if !found.fits(record) => {
+            Some(record) if !found.fits(record, &settings) => {
                 current = match record.is_recorded() {
                     true => replace_quiet(pool, &current).await?,
                     false => leave_screen(pool, &current, record).await?,
@@ -687,9 +684,8 @@ pub async fn prepare_recorded(
             _ => choice = Some(found),
         }
     }
-    let mut settings = Settings::default();
     if let Some(choice) = &choice {
-        (selector, settings) = (choice.selector.clone(), choice.settings.clone());
+        selector = choice.selector.clone();
     }
     if selector
         .as_deref()
