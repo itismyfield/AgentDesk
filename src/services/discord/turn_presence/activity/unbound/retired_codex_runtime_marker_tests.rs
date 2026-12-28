@@ -410,6 +410,7 @@ async fn unplaced_retired_first_discord_input_starts_on_hc_pg() {
     let rig = &mut fixture.rig;
     let shared = Arc::get_mut(&mut rig.shared).unwrap();
     shared.provider = ProviderKind::Codex;
+    shared.owner_wake = discord::SharedData::wake_owner_drive;
     shared.http.cached_bot_token.set("fixture".into()).unwrap();
     let (_, _http) = discord::shared_state::test_rest::recording_mock(900, id).await;
     let _generation =
