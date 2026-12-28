@@ -387,7 +387,7 @@ impl Outcome {
         }
         Some(match parent_policy(self.channel) {
             PolicyHost::Hosted { endpoint, .. } if endpoint.host == self.host => {
-                format!("터미널 엔진을 {engine}(으)로 바꿨어요.")
+                format!("터미널 엔진을 {engine}로 바꿨어요.")
             }
             PolicyHost::Hosted { endpoint, .. } => format!(
                 "⚠ {engine} 세션을 열지 못했어요. 다음 입력은 {}에서 이어 가요.",

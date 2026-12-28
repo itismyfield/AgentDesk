@@ -104,7 +104,7 @@ async fn red_terminal_switch_indeterminate_recovery_and_minimal_failure() {
         let switch = moved(&rig, "hc").await;
         assert_eq!(rig.greeting(), Ok(()), "{provider:?}");
         assert_eq!(rig.conversation(), conversation, "{provider:?}");
-        let done = "터미널 엔진을 hc(으)로 바꿨어요.";
+        let done = "터미널 엔진을 hc로 바꿨어요.";
         assert_eq!(told(switch).as_deref(), Some(done), "{provider:?}");
         assert_eq!(saved().await.as_deref(), Some("herdr_core"), "{provider:?}");
         let rex = vec![(false, 0), (false, 1), (false, 1)];
