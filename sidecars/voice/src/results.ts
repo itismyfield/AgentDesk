@@ -11,6 +11,11 @@ type Result = {
 }
 
 const running = '지금 작업이 돌고 있어.'
+const absent = '지금 확인된 작업은 없어.'
+export function statusText(tasks: Task[]) {
+  if (!tasks.length) return absent
+  return tasks.some(task => task.state === 'running') ? running : '요청을 넘겼어. 진행 여부는 아직 몰라.'
+}
 export const snowflake = (id: unknown): id is string =>
   typeof id === 'string' && /^[1-9]\d{14,18}$/.test(id) && BigInt(id) < 8_000_000_000_000_000_000n
 
@@ -28,7 +33,7 @@ export function results({ agentId, channelId, parentId }: Target, read: Read, sa
   function tasks(active?: string) {
     const list: Task[] = []
     for (const [id, name] of waiting) if (name) list.push({ name, state: id === active ? 'running' : 'sent' })
-    if (active && !waiting.get(active)) list.push({ state: 'running' })
+    if (active && !ignored.has(active) && !waiting.get(active)) list.push({ state: 'running' })
     return list
   }
 
@@ -42,7 +47,7 @@ export function results({ agentId, channelId, parentId }: Target, read: Read, sa
   }
 
   async function cancel(id?: string) {
-    if (!id) return say('지금 확인된 작업은 없어.', 'reply')
+    if (!id) return say(absent, 'reply')
     const reply = await read<{ ok: boolean }>(`/api/turns/${channelId}/cancel`, { expected_message_id: id })
       .catch(() => ({ ok: false }))
     say(reply.ok ? '작업을 멈춰 달라고 했어.' : '작업이 멈췄는지 확인 못 했어.', 'reply')

@@ -161,8 +161,7 @@ test('voice_approval_once', async t => {
   for (const [intent, minimum] of [['status', 0.7], ['chat', 0], ['stop_speaking', 0.5], ['research', 0.7], ['work', 0.8], ['approval', 0.9], ['stop', 0.9], ['not_for_me', 0.9]] as const) {
     assert.equal((await classify(w.scope, owner, decide(intent, minimum)))?.intent, intent)
     for (const unsure of [minimum - 0.01, 1.01, null]) {
-      assert.deepEqual(await classify(w.scope, owner, decide(intent, unsure)), intent === 'not_for_me'
-        ? { intent, route: 'none' } : { intent: 'chat', route: 'conversation', uncertain: intent })
+      assert.deepEqual(await classify(w.scope, owner, decide(intent, unsure)), { intent: 'chat', route: 'conversation', uncertain: intent })
     }
   }
   w.scope.leave()
@@ -343,7 +342,7 @@ test('voice_late_classification_becomes_conversation', async t => {
   const w = world(t), deadline = new AbortController()
   t.mock.timers.enable({ apis: ['setTimeout'] })
   t.mock.method(AbortSignal, 'timeout', (ms: number) => { setTimeout(() => deadline.abort(), ms); return deadline.signal })
-  const pending = classify(w.scope, { ...owner, text: '비서야, 보고서 찾아줘' }, voiceTransport((_path, _body, signal) =>
+  const pending = classify(w.scope, owner, voiceTransport((_path, _body, signal) =>
     new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))))
   t.mock.timers.tick(3000)
   assert.deepEqual(await pending, { intent: 'chat', route: 'conversation', uncertain: 'unknown' })

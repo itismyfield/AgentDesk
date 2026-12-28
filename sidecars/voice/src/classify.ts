@@ -37,44 +37,36 @@ export class VoiceScope {
 }
 
 export type Intent = 'status' | 'research' | 'stop' | 'work' | 'chat' | 'approval' | 'not_for_me' | 'repeat' | 'stop_speaking'
+type Choice = Intent | 'side_talk' | 'backchannel'
 export type Classified = { intent: Intent; route: 'direct' | 'approval-draft' | 'conversation' | 'none'; uncertain?: Intent | 'unknown' }
 export type Said = { role: 'user' | 'assistant'; text: string }
-export type Scene = { recent: Said[]; speaking: boolean; waiting_decision: boolean }
+export type Scene = { recent: Said[]; speaking: boolean; assistant_asked: boolean; waiting_decision: boolean }
 const options = [['status', '이 방에서 도는 작업의 진행을 묻는 말'], ['research', '저장소·이슈·파일·서버를 읽거나 조사하거나 초안을 쓰라는 요청'], ['stop', '도는 작업을 멈추라는 요청'],
   ['stop_speaking', '비서가 지금 하는 말만 그만하라는 요청. 작업은 그대로 둔다'],
   ['work', '저장소·이슈·파일·서버의 변경·착지·삭제·강제 정리, 외부 전송·결제 등 실행 요청'], ['approval', '기다리는 결정을 승인하거나 거절하는 말'],
   ['chat', '비서와 나누는 대화. 들리는지 묻기, 자기소개, 앞말 묻기, 짧게 되묻기, 비서가 물은 말에 답하기, 이 대화에서 나눈 말을 기억하거나 고쳐 말하거나 확인해 달라는 부탁을 포함한다'], ['repeat', '비서가 방금 한 말을 되묻기'],
-  ['not_for_me', '다른 사람을 불러 한 질문이나 지시, 혼잣말, 감탄, 단순 맞장구, 기침. 비서에게 한 정정·되묻기나 비서의 질문에 대한 답은 대화다']]
+  ['side_talk', '이름이나 호칭으로 비서가 아닌 다른 사람을 불러 한 말. 그 사람에게 한 부탁과 질문도 포함한다'],
+  ['backchannel', '응답을 기대하지 않는 단순 맞장구나 감탄, 기침. 비서의 질문에 대한 대답은 대화다'],
+  ['not_for_me', '혼잣말 등 그 밖에 비서에게 한 말이 아닌 경우']]
 const routes: Partial<Record<Intent, Classified['route']>> = { chat: 'conversation', repeat: 'conversation', work: 'approval-draft', approval: 'none', not_for_me: 'none', stop_speaking: 'none' }
-const minimum: Record<Intent, number> = { status: 0.7, chat: 0, repeat: 0, not_for_me: 0, stop_speaking: 0.5, research: 0.7, work: 0.8, approval: 0.9, stop: 0.9 }
-export const halt = /^\s*(그만|멈춰|멈추|조용|스톱|잠깐)/
-
-function directed(text: string) {
-  if (halt.test(text) || /^(?:비서|에이전트데스크)(?:야|님)?(?:[\s,.!?]|$)/.test(text)) return true
-  if (/^(?:[가-힣]{2,4}[아야]|[가-힣]{1,4}\s*(?:씨|님))(?=[\s,!?，])/u.test(text)) return false
-  return /[?？]$|(?:줘|주세요|줄래|봐|해|만|다시|이어서)[.!~…]*$/.test(text)
-}
+const minimum: Record<Choice, number> = { status: 0.7, chat: 0, repeat: 0, not_for_me: 0.9, side_talk: 0.7, backchannel: 0.7,
+  stop_speaking: 0.5, research: 0.7, work: 0.8, approval: 0.9, stop: 0.9 }
 
 export async function classify(scope: VoiceScope, u: Utterance, io: VoiceTransport, scene?: Scene): Promise<Classified | undefined> {
   if (!scope.accepts(u)) return
-  const addressed = directed(u.text.trim())
-  const fallback = (uncertain: Classified['uncertain'] = 'unknown'): Classified | undefined => {
-    if (!scope.accepts(u)) return
-    if ((uncertain === 'unknown' || uncertain === 'not_for_me') && !addressed)
-      return { intent: 'not_for_me', route: 'none' }
-    return { intent: 'chat', route: 'conversation', uncertain }
-  }
+  const fallback = (uncertain: Classified['uncertain'] = 'unknown'): Classified | undefined =>
+    scope.accepts(u) ? { intent: 'chat', route: 'conversation', uncertain } : undefined
   try {
-    const request = { format: 'choice', question: 'utterance의 의도 분류. 나머지는 앞말과 지금 상황이다', options, state: { ...scene, utterance: u.text } }
+    const request = { format: 'choice', question: 'utterance의 의도 분류. recent는 앞말이다. assistant_asked가 참이면 짧은 대답도 대화로 보고, 앞말의 정정과 되묻기는 대화로 이어 간다.', options, state: { ...scene, utterance: u.text } }
     const { signal, settle } = scope.begin(u, 'gemini-decision-2', request, AbortSignal.timeout(3000))
     const response = await io.decision('/api/decision', request, signal)
     settle(undefined, response.status)
     if (signal.aborted || !scope.accepts(u)) return fallback()
-    const value = response.body as { answer?: Intent; confidence?: number } | null
+    const value = response.body as { answer?: Choice; confidence?: number } | null
     if (response.status !== 200 || !value || !options.some(([key]) => key === value.answer)) return fallback()
-    const intent = value.answer!
-    const threshold = intent === 'not_for_me' && addressed ? 0.9 : minimum[intent]
-    if (!Number.isFinite(value.confidence) || value.confidence! < threshold || value.confidence! > 1) return fallback(intent)
+    const choice = scene?.assistant_asked && value.answer === 'backchannel' ? 'not_for_me' : value.answer!
+    const intent = choice === 'side_talk' || choice === 'backchannel' ? 'not_for_me' : choice
+    if (!Number.isFinite(value.confidence) || value.confidence! < minimum[choice] || value.confidence! > 1) return fallback(intent)
     return { intent, route: routes[intent] ?? 'direct' }
   } catch { return fallback() }
 }

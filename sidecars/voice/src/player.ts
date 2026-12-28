@@ -2,7 +2,7 @@ import type { VoiceCall, VoiceEvent } from './events.ts'
 import { fillerCycle, type FillerGroup } from './fillers.ts'
 import type { SpokenClip } from './tts.ts'
 export type SpeechDecision = 'continued' | 'stop' | 'backchannel' | 'cough'
-interface Clip extends SpokenClip { userId: string; offset: number; filler?: boolean; reply?: number; done?: boolean }
+interface Clip extends SpokenClip { userId: string; offset: number; filler?: FillerGroup; reply?: number; done?: boolean }
 
 export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | undefined, delayMs = 1500, heard?: (text: string) => void) {
   const pick = fillerCycle()
@@ -20,11 +20,12 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
 
   const current = () => active ?? paused ?? (speaking === undefined ? undefined : last)
 
-  function stopFiller(id = waiting?.id) {
-    if (!waiting || waiting.id !== id) return
-    clearTimeout(waiting.timer)
+  function stopFiller(id?: number) {
+    if (id !== undefined && id !== waiting?.id) return
+    clearTimeout(waiting?.timer)
     waiting = undefined
     queue.splice(0, Infinity, ...queue.filter(clip => !clip.filler))
+    if (id !== undefined && current()?.filler === 'work') return
     if (paused?.filler) paused = undefined
     if (active?.filler) silence()
   }
@@ -93,7 +94,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
       return pcm16?.length && pcm16.length % 2 === 0 ? pcm16 : undefined
     })
     if (clip) {
-      queue.push({ text: clip.text, pcm16: clip.value, userId: waiting.userId, offset: 0, filler: true, reply: id })
+      queue.push({ text: clip.text, pcm16: clip.value, userId: waiting.userId, offset: 0, filler: group, reply: id })
       pump()
     } else schedule(id)
   }
