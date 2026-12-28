@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
-use crate::db::postgres::shared_config::{self, Setting, delete_kv_meta, put_kv_meta};
+use crate::db::postgres::shared_config::{self, Setting};
 use crate::domain::host_observation::EffortResume;
 use crate::services::session_host::terminal_choice::{
     Mode, Range, Restored, changes, end_switch, install_ranges, restored, switch_mode,
@@ -13,37 +13,14 @@ fn text(error: sqlx::Error) -> String {
     error.to_string()
 }
 
-pub(super) async fn load(pool: &PgPool, key: &str) -> Result<Option<String>, String> {
-    shared_config::value(pool, key).await.map_err(text)
-}
-
-pub(super) async fn change(
-    pool: &PgPool,
-    key: &str,
-    next: impl FnOnce(Option<String>) -> Result<Option<String>, String>,
-) -> Result<(), String> {
-    let mut tx = pool.begin().await.map_err(text)?;
-    let lock = sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))");
-    lock.bind(key).execute(&mut *tx).await.map_err(text)?;
-    let saved = shared_config::locked_value(&mut tx, key)
-        .await
-        .map_err(text)?;
-    if let Some(value) = next(saved)? {
-        put_kv_meta(&mut *tx, key, &value).await.map_err(text)?;
-    }
-    tx.commit().await.map_err(text)
-}
-
 const TERMINAL: &str = "channel_pref:terminal";
 const SURFACE: &str = "channel_pref:tuimode";
-pub(crate) const MOVE: &str = "channel_pref:terminal_move:";
+const MOVE: &str = "channel_pref:terminal_move";
 
 async fn by_channel(pool: &PgPool, name: &str) -> Result<HashMap<u64, String>, String> {
-    let load = match name {
-        MOVE => shared_config::moves(pool, MOVE).await,
-        _ => shared_config::named_values(pool, name).await,
-    };
-    let rows = load.map_err(text)?;
+    let rows = shared_config::named_values(pool, name)
+        .await
+        .map_err(text)?;
     Ok(rows
         .into_iter()
         .filter_map(|(id, value)| Some((id.parse().ok()?, value)))
@@ -161,7 +138,8 @@ pub async fn begin_terminal_move<'e>(
     moved: &TerminalMove,
 ) -> Result<(), String> {
     let value = serde_json::to_string(moved).map_err(|error| error.to_string())?;
-    put_kv_meta(db, &format!("{MOVE}{channel}"), &value)
+    Setting(MOVE, &channel.to_string())
+        .put(db, &value, false)
         .await
         .map_err(text)
 }
@@ -181,7 +159,7 @@ pub async fn end_terminal_move(
             .await
             .map_err(text)?;
     }
-    delete_kv_meta(&mut *tx, &[&format!("{MOVE}{channel}")]).await?;
+    shared_config::delete_settings(&mut *tx, &[MOVE], &channel.to_string()).await?;
     tx.commit().await.map_err(text)
 }
 
@@ -193,7 +171,7 @@ pub async fn settle_move(pool: &PgPool, channel: u64, arrived: Option<&str>) -> 
                 (surface.mode, surface.applied) = (Some(mode), mode);
             })
             .await?;
-            delete_kv_meta(&mut *tx, &[&format!("{MOVE}{channel}")]).await?;
+            shared_config::delete_settings(&mut *tx, &[MOVE], &channel.to_string()).await?;
             tx.commit().await.map_err(text)?;
         }
         None => end_terminal_move(pool, channel, arrived).await?,

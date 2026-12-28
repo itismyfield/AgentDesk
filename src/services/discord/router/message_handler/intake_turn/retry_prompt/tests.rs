@@ -42,7 +42,8 @@ async fn a_borrowed_reminder_survives_six_requeues_and_a_disk_restart_pg() {
     let local = db.connect_and_migrate_with_max_connections(1).await;
     sqlx::query(
         "CREATE TEMP TABLE kv_meta AS
-         SELECT key, 'local:' || value AS value, expires_at FROM public.kv_meta",
+         SELECT key, setting_name, scope_key, 'local:' || value AS value, expires_at
+         FROM public.kv_meta",
     )
     .execute(&local)
     .await
@@ -56,10 +57,8 @@ async fn a_borrowed_reminder_survives_six_requeues_and_a_disk_restart_pg() {
         )
         .await;
         assert_eq!(
-            prepared.context.selected,
-            Preludes {
-                wip: Some("local:dirty".into()),
-            },
+            prepared.rendered.as_deref(),
+            Some("[WIP 리마인더 — 이전 턴 종료 시 커밋되지 않은 변경사항 감지]\n\nlocal:dirty"),
             "use the existing PG connection (explicit={})",
             source.pg_pool.is_some()
         );
@@ -69,7 +68,7 @@ async fn a_borrowed_reminder_survives_six_requeues_and_a_disk_restart_pg() {
         let _expired =
             crate::utils::bridge_deadline::ScopedBridgeDeadline::install(std::time::Instant::now());
         let prepared = prepare(&shared, &provider, channel, RetryPromptContext::raw(None)).await;
-        assert_eq!(prepared.context.selected, Preludes::default());
+        assert_eq!(prepared.rendered, None);
     }
 
     let mut context = RetryPromptContext::raw(Some(raw.into()));
@@ -105,7 +104,7 @@ async fn a_borrowed_reminder_survives_six_requeues_and_a_disk_restart_pg() {
         assert_eq!(
             store::peek(
                 Some(&pool),
-                &turn_end_wip_warning::stash_key(&provider, channel.get()),
+                &turn_end_wip_warning::stash_scope(&provider, channel.get()),
                 None,
             )
             .await
@@ -158,7 +157,7 @@ async fn a_borrowed_reminder_survives_six_requeues_and_a_disk_restart_pg() {
     assert_eq!(
         store::peek(
             Some(&pool),
-            &turn_end_wip_warning::stash_key(&provider, channel.get()),
+            &turn_end_wip_warning::stash_scope(&provider, channel.get()),
             None,
         )
         .await,
