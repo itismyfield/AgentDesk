@@ -2,7 +2,9 @@ use poise::serenity_prelude::ChannelId;
 
 use super::runtime_guide::{Bindings, Rendered, render_section};
 use crate::domain::provider::ProviderKind;
-use crate::services::channel_roles::config_projection::channel_has_agent_binding;
+use crate::services::channel_roles::config_projection::{
+    channel_has_agent_binding, known_thread_parent,
+};
 use crate::services::discord::UserRecord;
 use crate::services::discord::response_sanitizer::PromptSection;
 use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
@@ -78,6 +80,10 @@ impl ChannelVm<'_> {
             .value("channel_id", Some(self.id.get().to_string()))
             .value("channel.name", self.context.name.clone())
             .value("channel.category", self.context.category.clone())
+            .value(
+                "channel.parent_id",
+                known_thread_parent(self.id).map(|parent| parent.to_string()),
+            )
             .value("current_path", Some(self.current_path.to_owned()))
             .value("provider", self.context.provider.clone())
             .value("profile", Some(self.profile.to_owned()))
