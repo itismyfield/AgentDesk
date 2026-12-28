@@ -221,7 +221,7 @@ async fn recheck_join(
     {
         return Ok(());
     }
-    acp_input::hold(mailbox, front.clone(), Some(claim.number())).await
+    acp_input::hold(mailbox, front.clone(), Some(claim.number()), true).await
 }
 
 impl OwnerTurn {
@@ -415,34 +415,33 @@ pub(super) fn late(
     claim: &FrontClaim,
     legacy: impl FnOnce() -> Result<Registration, Failure>,
 ) -> Result<Registration, Failure> {
-    if turn.force_fresh || *turn.provider != ProviderKind::Claude || own_turn {
+    if turn.force_fresh || own_turn {
         return legacy();
     }
     let Some(session) = turn.tmux_session_name.filter(|session| !session.is_empty()) else {
         return legacy();
     };
-    let observation = claude_handoff::observe_busy(
-        turn.channel_id,
-        session,
-        turn.host,
-        turn.shared
-            .map(|shared| shared.token_hash.as_str())
-            .unwrap_or_default(),
-    );
+    let (provider, channel, host) = (turn.provider, turn.channel_id, turn.host);
+    let token = turn.shared.map_or("", |shared| shared.token_hash.as_str());
+    let check = || {
+        let join = recheck_join(turn.pool, channel, mailbox, claim);
+        tokio::runtime::Handle::current().block_on(join)
+    };
+    if *provider != ProviderKind::Claude {
+        if busy_source::provider_turn_open(token, provider, channel, host, session) {
+            check()?;
+        }
+        return legacy();
+    }
+    let observation = claude_handoff::observe_busy(channel, session, host, token);
     if observation.state() == BusyState::Idle {
         return legacy();
     }
     if observation.state() == BusyState::Busy {
-        let check = recheck_join(turn.pool, turn.channel_id, mailbox, claim);
-        tokio::runtime::Handle::current().block_on(check)?;
+        check()?;
     }
     let front = claim.front();
-    let registered = prepare(
-        (mailbox, turn.provider, origin),
-        turn.host,
-        front,
-        &observation,
-    );
+    let registered = prepare((mailbox, provider, origin), host, front, &observation);
     if let Err(reason) = &registered {
         hold_late(turn, mailbox, front, &observation, reason);
     }

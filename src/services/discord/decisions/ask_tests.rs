@@ -2490,6 +2490,8 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 "tamper",
                 "expired",
                 "deny /private/file.txt",
+                "deny adk-config/shared/rules.md",
+                "deny /app/config.json",
                 "deny 경로는/home/me",
                 "deny docs/notes",
                 "deny 노트:docs/notes",
@@ -2844,7 +2846,8 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 for provider in [Claude, Codex, Antigravity] {
                     let registry = ChannelMailboxRegistry::default();
                     let queue = registry.handle(ChannelId::new(CHANNEL));
-                    let path = rig._root.path().join(format!("{}.json", provider.as_str()));
+                    let root = discord::runtime_store::discord_pending_queue_root().unwrap();
+                    let path = root.join(format!("{}/work/{CHANNEL}.json", provider.as_str()));
                     queue
                         .v2_adopt(path, format!("{}/work", provider.as_str()))
                         .await
@@ -2945,6 +2948,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                     "CI/CD 설정을 고쳤습니다. TCP/IP 기본값입니다. and/or, Claude/Codex 모두 됩니다. ",
                     "client/server 구조, 속도는 60 km/h 입니다. 읽기/쓰기/실행 권한, 서버/API 구분, PR/이슈 정리. ",
                     "평균 127.5초 걸렸습니다. input/output 토큰, 12월/1월 비교, 2026/12/29, I/O 대기, 24/7 운영. ",
+                    "운영/dev 환경, 월~금/토 운영. ",
                     "https://example.com/docs/notes https://example.com/home/me"
                 )
             );

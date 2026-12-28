@@ -291,7 +291,7 @@ pub fn owner_drive(
                         match running {
                             None => handed(front).await,
                             Some(_) if exclusive.await => {
-                                acp_input::hold(&mailbox, front, None).await
+                                acp_input::hold(&mailbox, front, None, true).await
                             }
                             Some(Err(error)) => Err(error),
                             Some(Ok(row)) => {

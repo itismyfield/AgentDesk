@@ -15,11 +15,10 @@ fn local_link(text: &str, sensitive: &regex::Regex) -> bool {
 fn public(text: &str) -> bool {
     static SENSITIVE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(concat!(
-            r"(?i)(?:^|[^a-z0-9_./\\-])(?:",
-            r"/(?:users|home|private|tmp|var|etc|opt|usr|volumes|root|bin|sbin|lib64?|proc|dev|run|mnt|media|srv|sys|boot|applications|system|library|data|workspace|~)(?:$|[^a-z0-9_.-])",
-            r"|(?:~[\w.-]*|\.[\w.-]*|assets|crates|dashboard|docs|examples|fuzz|migrations|native|prompts|scripts|sidecars|skills|src|tests|target)[/\\]",
-            r"|[a-z]:[/\\]|\\\\[^\\\s]+\\|file:/)",
-            r"|(?:^|[^\w.:/\\-])//[^/\s]+/",
+            r"(?i)(?:^|[^\w./\\])(?:/[^/\s]|~[\w.-]*[/\\]|\.{1,2}[/\\]|[a-z]:[/\\]|\\\\[^\\\s]+\\|file:/)",
+            r"|(?:^|[^\w.:/\\-])(?://[^/\s]+/|(?:[\w.-]+[/\\])+[\w.-]+\.[a-z])",
+            r"|[^\x00-\x7F]/(?:users|home|private|tmp|var|etc|opt|usr|volumes|mnt)/",
+            r"|(?:^|[^a-z0-9_./\\-])(?:~[a-z0-9_.-]*|\.[\w.-]*|assets|crates|dashboard|docs|examples|fuzz|migrations|native|prompts|scripts|sidecars|skills|src|tests|target)[/\\]",
             r"|(?:localhost|[\w.-]+\.(?:local|internal|lan))(?:$|[^a-z0-9_-])",
             r"|(?:^|[^0-9])(?:(?:0|10|127)\.\d{1,3}|192\.168|169\.254|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))(?:\.\d{1,3}){2}(?:$|\D)",
             r"|\[::\]|::(?:0{0,3}1(?:$|[^0-9a-f])|ffff:)|(?:^|[^a-f0-9])(?:f[cd][a-f0-9]{2}|fe[89ab][a-f0-9]|0{1,4}(?::0{1,4}){6}):",
