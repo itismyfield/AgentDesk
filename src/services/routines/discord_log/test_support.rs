@@ -25,6 +25,8 @@ pub fn routine_with_thread(
         last_result: None,
         checkpoint: None,
         discord_thread_id: discord_thread_id.map(ToOwned::to_owned),
+        requester_thread_id: None,
+        execution_mode: None,
         timeout_secs: None,
         in_flight_run_id: None,
         pause_reason: None,

@@ -93,7 +93,7 @@ export function listen<T>(owner: string, hooks: {
   failed(): void
 }, open: () => Models = localModels) {
   const active = new Map<string, Speech>()
-  const lastFrame = new Map<string, number>()
+  const lastFrame = new Map<string, number>(), detecting = new Map<string, Promise<unknown>>()
   let generation = 0, serial = 0
   let models: Models | undefined
   let ready: Promise<unknown>, confirmed = Promise.resolve()
@@ -103,6 +103,7 @@ export function listen<T>(owner: string, hooks: {
     confirmed = Promise.resolve()
     active.clear()
     lastFrame.clear()
+    detecting.clear()
     models?.close()
     models = undefined
   }
@@ -136,6 +137,7 @@ export function listen<T>(owner: string, hooks: {
       const [ended] = await Promise.all([ending, until(pauseMs)])
       if (!current()) return
       if (ended === false) await new Promise<void>(resolve => setTimeout(resolve, pauseMs))
+      await detecting.get(userId)
       if (!current()) return
       active.delete(userId)
       const playing = hooks.playing(), previous = confirmed
@@ -192,6 +194,10 @@ export function listen<T>(owner: string, hooks: {
     const at = event.type === 'frame' ? Date.now() : lastFrame.get(userId) ?? Date.now()
     if (event.type === 'frame') lastFrame.set(userId, at)
     else lastFrame.delete(userId)
+    const detected = Promise.withResolvers<void>()
+    const through = Promise.all([detecting.get(userId), detected.promise])
+    detecting.set(userId, through)
+    void through.then(() => { if (detecting.get(userId) === through) detecting.delete(userId) })
     try {
       const frames = await local.detect(event.type === 'frame' ? event.pcm16 : Buffer.alloc(0), userId)
       if (models !== local || event.generation !== generation) return
@@ -200,7 +206,7 @@ export function listen<T>(owner: string, hooks: {
       if (models !== local) return
       reset()
       throw error
-    }
+    } finally { detected.resolve() }
   }
 
   function append(local: Models, userId: string, pcm16: Buffer, voiced: boolean, playing: string, at: number) {

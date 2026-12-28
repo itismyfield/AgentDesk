@@ -59,7 +59,10 @@ pub(super) enum AttentionTarget {
     Channel,
 }
 
-pub(super) fn attention_target(mode: Option<&str>) -> AttentionTarget {
+pub(super) fn attention_target(mode: Option<&str>, requested_in_thread: bool) -> AttentionTarget {
+    if requested_in_thread {
+        return AttentionTarget::Thread;
+    }
     match mode.and_then(RoutineExecutionMode::parse) {
         Some(RoutineExecutionMode::Headless | RoutineExecutionMode::Script) => {
             AttentionTarget::None

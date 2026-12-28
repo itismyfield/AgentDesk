@@ -58,9 +58,13 @@ test('voice_early_silence_starts_one_speculation_but_commits_only_the_final_spee
   const later = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
   const discarded = Promise.withResolvers<string>()
   const frame = { type: 'frame', generation: 1, userId: 'owner', pcm16: Buffer.alloc(640, 12) } as const
-  let fragment = false, playing = ''
+  let fragment = false, playing = '', holdDetection: Promise<void> | undefined
   const f = await room(t, {
     playing: () => playing,
+    async detect(pcm) {
+      if (pcm.some(Boolean)) await holdDetection
+      return pcm.length ? [[Number(pcm.some(Boolean)), pcm]] : []
+    },
     async transcribe(pcm) {
       if (!pcm.some(Boolean)) return draft('')
       await later(310)
@@ -100,6 +104,19 @@ test('voice_early_silence_starts_one_speculation_but_commits_only_the_final_spee
   playing = '전체 요청'
   await step(40)
   assert.deepEqual([f.local.length, f.output.length, f.external.length, f.settledAt.length], [2, 2, 4, 3])
+
+  playing = ''
+  await f.receive(frame)
+  await step(300); await step(310); await step(350); await step(30)
+  const delayed = Promise.withResolvers<void>()
+  holdDetection = delayed.promise
+  const late = f.receive(frame)
+  await step(10)
+  assert.deepEqual([f.local.length, f.output.length, f.settledAt.length], [2, 2, 3])
+  delayed.resolve()
+  await late
+  await step(290); await step(310); await step(350); await step(40)
+  assert.deepEqual([f.local.length, f.output.length, f.external.length, f.settledAt.length], [3, 3, 6, 4])
 })
 
 test('voice_speculation_discarded', async t => {
