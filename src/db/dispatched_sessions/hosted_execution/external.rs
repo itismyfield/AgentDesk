@@ -113,6 +113,16 @@ async fn thread_refusal(
     .find_map(|(held, refusal)| held.then_some(refusal)))
 }
 
+pub async fn check_session(
+    db: impl sqlx::PgExecutor<'_>,
+    provider: &str,
+    native: &str,
+) -> sqlx::Result<Result<(), AdoptRefusal>> {
+    let provider = ProviderKind::from_str(provider);
+    let bound = provider_session_bound_elsewhere_pg(db, None, provider.as_ref(), native).await?;
+    Ok((!bound).then_some(()).ok_or(AdoptRefusal::SessionBound))
+}
+
 pub async fn register(
     tx: &mut Transaction<'_, Postgres>,
     owner: &HostedOwner,
@@ -130,9 +140,8 @@ pub async fn register(
     if let Some(refusal) = thread_refusal(tx, thread).await? {
         return Ok(Err(refusal));
     }
-    let provider = ProviderKind::from_str(&owner.provider);
-    if provider_session_bound_elsewhere_pg(&mut **tx, None, provider.as_ref(), &native).await? {
-        return Ok(Err(AdoptRefusal::SessionBound));
+    if let Err(refusal) = check_session(&mut **tx, &owner.provider, &native).await? {
+        return Ok(Err(refusal));
     }
     if let Err(refusal) = usable.await {
         return Ok(Err(refusal));

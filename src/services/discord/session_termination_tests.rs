@@ -603,6 +603,7 @@ mod external_adoption {
     }
 
     struct Fixture {
+        _rest: crate::services::discord::shared_state::test_rest::Guard,
         _root: crate::config::TestRuntimeRootGuard,
         _hosts: crate::config::session_hosts::ForcedSessionHosts,
         db: TestPostgresDb,
@@ -623,7 +624,12 @@ mod external_adoption {
             let served = answer.clone();
             let app = axum::Router::new().fallback(move || {
                 let body = served.lock().unwrap().clone();
-                async move { axum::Json(body) }
+                let status = match body["code"].as_u64() {
+                    Some(10003 | 10008) => axum::http::StatusCode::NOT_FOUND,
+                    Some(50001) => axum::http::StatusCode::FORBIDDEN,
+                    _ => axum::http::StatusCode::OK,
+                };
+                async move { (status, axum::Json(body)) }
             });
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let proxy = format!("http://{}", listener.local_addr().unwrap());
@@ -646,6 +652,7 @@ mod external_adoption {
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate_with_max_connections(4).await;
             Self {
+                _rest: crate::services::discord::shared_state::test_rest::install(http),
                 _hosts: crate::config::session_hosts::force_for_test(Some(NODE), &[]),
                 db,
                 pool,
@@ -708,6 +715,13 @@ mod external_adoption {
 
     #[tokio::test]
     async fn agy_unbind_waits_for_the_last_discord_answer_across_restart_pg() {
+        use crate::services::tui_o::{cutover::test_override, ownership};
+        if !test_override::isolated_binding_case(concat!(
+            module_path!(),
+            "::agy_unbind_waits_for_the_last_discord_answer_across_restart_pg"
+        )) {
+            return;
+        }
         use crate::services::discord::agy_delivery::{
             Plan, TurnLease, finish_recorded,
             recovery_tests::{Delivery, Settled, Wire, contents},
@@ -717,7 +731,9 @@ mod external_adoption {
         use std::io::Write;
         use std::num::NonZeroU64;
         let provider = ProviderKind::Antigravity;
-        for direct in [false, true] {
+        let _boot = test_override::force_channels(&[]);
+        ownership::gate(provider.as_str()).acquired();
+        for (direct, deleted) in [(false, false), (true, false), (false, true)] {
             let mut f = Fixture::new().await;
             let mut log = std::fs::File::create(f.cwd.join("transcript_full.jsonl")).unwrap();
             let input = |i| json!({"step_index": i, "type":"USER_INPUT"});
@@ -740,17 +756,63 @@ mod external_adoption {
                 key,
                 revision: NonZeroU64::MIN,
             };
+            if deleted {
+                external::request_release_on_delete(
+                    &f.pool,
+                    &THREAD.to_string(),
+                    &provider,
+                    &f.place.shared.token_hash,
+                )
+                .await
+                .unwrap();
+                *f.answer.lock().unwrap() = json!({"code":50001,"message":"Missing Access"});
+            } else {
+                binding::request(&f.pool, &THREAD.to_string())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
             let plan =
                 Plan::sealed_answer_for_test(&f.cwd, lease, uuid::Uuid::new_v4(), "last reply");
-            binding::request(&f.pool, &THREAD.to_string())
-                .await
-                .unwrap()
-                .unwrap();
-            let restarted = crate::services::discord::make_shared_data_for_tests();
+            let mut restarted = crate::services::discord::make_shared_data_for_tests_with_storage(
+                Some(f.pool.clone()),
+            );
+            Arc::get_mut(&mut restarted).unwrap().provider = provider.clone();
+            if deleted {
+                let token = crate::services::provider::CancelToken::from_persisted_turn_nonce(
+                    Some(key.nonce.to_string()),
+                );
+                restarted
+                    .mailbox(f.place.thread)
+                    .restore_active_turn(
+                        Arc::new(token),
+                        crate::domain::ids::UserId::new(7),
+                        key.id.into(),
+                    )
+                    .await;
+            }
             let settle =
                 async || external_adopt::settle_ended(&restarted, &f.pool, &provider).await;
             settle().await;
             assert!(exit_notices(&f.pool, THREAD).await.is_empty());
+            if deleted {
+                *f.answer.lock().unwrap() = json!({"code":10008,"message":"Unknown Message"});
+                settle().await;
+                assert!(crate::services::discord::agy_delivery::custody_open(THREAD));
+                *f.answer.lock().unwrap() = json!({"code":10003,"message":"Unknown Channel"});
+                settle().await;
+                settle().await;
+                assert_eq!(
+                    external_adopt::list(&f.pool).await.unwrap()["bindings"][0]["bind_state"],
+                    "released"
+                );
+                assert_eq!(exit_notices(&f.pool, THREAD).await.len(), 1);
+                assert!(!crate::services::discord::agy_delivery::custody_open(
+                    THREAD
+                ));
+                f.close().await;
+                continue;
+            }
             let gate = OwnershipGate::default();
             let wire = Wire::default();
             assert!(
@@ -848,7 +910,11 @@ mod external_adoption {
                 .iter()
                 .all(|(id, _)| *id != THREAD)
         );
-        assert!(!binding::waiting(&f.pool, THREAD, &provider).await);
+        assert!(
+            external_adopt::wait::waiting(&f.pool, THREAD, &provider)
+                .await
+                .is_none()
+        );
         let mut tx = f.pool.begin().await.unwrap();
         let thread = OwnerIdentity::new(provider.as_str(), &id);
         assert!(matches!(
