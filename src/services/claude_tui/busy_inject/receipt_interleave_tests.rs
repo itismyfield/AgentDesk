@@ -49,7 +49,7 @@ fn human_frames_match_transcript_line_breaks() {
 }
 
 fn real(mut record: serde_json::Value) -> String {
-    record["sessionId"] = "6245-session".into();
+    record["sessionId"] = "native".into();
     record["timestamp"] = "2026-10-06T00:00:00.000Z".into();
     record.to_string()
 }
@@ -61,7 +61,8 @@ fn enqueue_record(content: &str) -> String {
 
 #[test]
 fn scanner_ignores_nonprompt_evidence_and_incomplete_or_prior_records() {
-    let expected = frame("iMessage", "200", "ann", NONCE, "첫 줄\n둘째 줄");
+    let expected = frame("iMessage", "200", "ann", NONCE, "첫\t줄\n둘째   줄");
+    let recorded = "[User: ann (ID: 200) · abcd1234]\n첫    줄\n둘째   줄";
     let directory = tempfile::tempdir().unwrap();
     let transcript = directory.path().join("native.jsonl");
     fs::write(&transcript, "").unwrap();
@@ -74,6 +75,8 @@ fn scanner_ignores_nonprompt_evidence_and_incomplete_or_prior_records() {
     let owner = ("claude", session.as_str(), NONCE, "200");
     let in_attempt = crate::services::tui_input::human_frame::history::v2::in_attempt;
     in_attempt(owner, path, offset, &expected, || {
+        let foreign = enqueue_record(recorded).replace("native", "foreign");
+        file.write_all(foreign.as_bytes()).unwrap();
         for record in [
             serde_json::json!({"type": "assistant", "message": {"content": expected}}),
             serde_json::json!({"type": "user", "isMeta": true, "message": {"content": expected}}),
@@ -81,7 +84,8 @@ fn scanner_ignores_nonprompt_evidence_and_incomplete_or_prior_records() {
             serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": expected}]}}),
             serde_json::json!({"type": "queue-operation", "operation": "remove", "content": expected}),
             serde_json::json!({"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "bash", "prompt": expected}}),
-            serde_json::json!({"type": "queue-operation", "operation": "enqueue", "content": frame("iMessage", "200", "ann", "ffff0000", "are you there?")}),
+            serde_json::json!({"type": "queue-operation", "operation": "enqueue", "content": recorded.replace(NONCE, "ffff0000")}),
+            serde_json::json!({"type": "user", "message": {"content": recorded.replace("둘째   줄", "둘째 줄")}}),
         ] {
             writeln!(file, "{}", real(record.clone())).unwrap();
             assert_eq!(
@@ -90,7 +94,7 @@ fn scanner_ignores_nonprompt_evidence_and_incomplete_or_prior_records() {
                 "this record cannot acknowledge or contaminate a prompt: {record}"
             );
         }
-        write!(file, "{}", enqueue_record(&expected).trim_end_matches('\n')).unwrap();
+        write!(file, "{}", enqueue_record(recorded).trim_end_matches('\n')).unwrap();
         assert_eq!(transcript_submission(path, offset, NONCE, &expected), None);
         writeln!(file).unwrap();
         assert_eq!(
