@@ -259,7 +259,7 @@ async fn deliver(
         && !target.primary_channel.chars().all(|ch| ch.is_ascii_digit()))
     .then(|| target.primary_channel.clone());
     let request = HumanInputRequest {
-        channel_id: poise::serenity_prelude::ChannelId::new(channel_id),
+        channel_id: crate::domain::ids::ChannelId::new(channel_id),
         provider: target.provider.clone(),
         text: text.to_string(),
         author_id,

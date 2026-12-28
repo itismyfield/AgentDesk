@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
+use crate::domain::ids::ChannelId;
 use chrono::{DateTime, Utc};
-use poise::serenity_prelude::ChannelId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 

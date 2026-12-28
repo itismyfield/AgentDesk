@@ -6,11 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use adk_test_support::test_support::wait::{WAIT_CAP, join_within};
 use tokio::time::{Duration, Instant};
 
-use crate::services::tui_o::repost::io::probe::evidence::{
-    EvidenceScope, NotFoundEvidence, RunScope,
-};
-use crate::services::tui_o::repost::io::probe::matcher::{AttributionSnapshot, ObservedMessage};
-use crate::services::tui_o::repost::io::probe::*;
+use crate::services::tui_o::repost::probe::evidence::{EvidenceScope, NotFoundEvidence, RunScope};
+use crate::services::tui_o::repost::probe::matcher::{AttributionSnapshot, ObservedMessage};
+use crate::services::tui_o::repost::probe::*;
 
 pub const CHANNEL: u64 = 63250401;
 

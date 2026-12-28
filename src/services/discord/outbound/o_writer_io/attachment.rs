@@ -1,7 +1,7 @@
 use poise::serenity_prelude as serenity;
 use serenity::http::{Multipart, MultipartUpload};
 
-use crate::services::tui_o::repost::io::RepostHttp;
+use crate::services::discord::outbound::o_writer_repost_io::RepostHttp;
 use crate::services::tui_o::writer::PostOutcome;
 
 pub(super) async fn post(
@@ -14,7 +14,7 @@ pub(super) async fn post(
     let metadata = serenity::CreateAttachment::bytes(Vec::new(), filename.clone());
     let message = crate::services::discord::http::text_message(None)
         .content(caption)
-        .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions())
+        .allowed_mentions(crate::services::discord::http::relay_allowed_mentions())
         .add_file(metadata);
     let payload = match serde_json::to_string(&message) {
         Ok(payload) => payload,

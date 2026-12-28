@@ -1,8 +1,5 @@
 use super::tui_task_card;
-use crate::domain::provider::ProviderKind;
 use crate::utils::format::normalize_line_separators;
-use poise::serenity_prelude::{ChannelId, Http};
-use std::sync::Arc;
 
 pub mod injected_prompt_policy;
 pub mod input_notice;
@@ -50,29 +47,4 @@ pub fn is_inline(text: &str) -> bool {
         && !text
             .chars()
             .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
-}
-
-pub trait ChannelRuntimeHttp {
-    fn channel_runtime_http(
-        &self,
-        provider: &ProviderKind,
-        channel: ChannelId,
-    ) -> impl std::future::Future<Output = Option<Option<Arc<Http>>>> + Send;
-}
-
-pub async fn provider_http(
-    registry: &impl ChannelRuntimeHttp,
-    provider: &ProviderKind,
-    channel: ChannelId,
-) -> Result<Arc<Http>, String> {
-    let shared = registry
-        .channel_runtime_http(provider, channel)
-        .await
-        .ok_or_else(|| {
-            format!(
-                "channel provider runtime unavailable or ambiguous: {} on {channel}",
-                provider.as_str()
-            )
-        })?;
-    shared.ok_or_else(|| "channel provider credentials unavailable".to_string())
 }

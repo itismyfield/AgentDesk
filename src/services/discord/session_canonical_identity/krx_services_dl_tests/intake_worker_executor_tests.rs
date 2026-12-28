@@ -19,15 +19,15 @@ fn boxed_resolve<'a>(
 }
 
 fn boxed_execute<'a>(
-    http: &'a std::sync::Arc<serenity::http::Http>,
     shared: &'a std::sync::Arc<crate::services::discord::SharedData>,
     token: &'a str,
     request: IntakeRequest,
     uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
 ) -> crate::services::cluster::intake_worker::IntakeTurnFuture<'a> {
-    Box::pin(execute_intake_turn_core(
-        http, shared, token, request, uploads,
-    ))
+    Box::pin(async move {
+        let http = shared.serenity_http_or_token_fallback().unwrap();
+        execute_intake_turn_core(&http, shared, token, request, uploads).await
+    })
 }
 
 pub(crate) async fn execute_intake_turn_core(

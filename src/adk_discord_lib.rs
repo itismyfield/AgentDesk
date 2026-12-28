@@ -327,6 +327,7 @@ pub mod services {
         #[cfg(any(unix, test, feature = "test-support"))]
         pub(crate) use session_owner_port::SESSION_OWNER_PORT;
 
+        use crate::domain::ids::{ChannelId, MessageId, UserId};
         use poise::serenity_prelude as serenity;
         pub(crate) use prompt_builder::DispatchProfile;
         pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;
@@ -341,7 +342,6 @@ pub mod services {
             schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
         };
         pub(crate) use receipt_settle::settle_v2_drops;
-        use serenity::{ChannelId, MessageId, UserId};
         #[cfg(any(test, feature = "test-support"))]
         pub use session_notice::input_notice::input_notice_content;
         use session_runtime::DiscordSession;

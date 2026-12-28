@@ -24,25 +24,6 @@ pub const LIFECYCLE_NOTIFIER_SOURCE: &str = "lifecycle_notifier";
 
 pub use crate::domain::outbound::outbox::OutboxMessage;
 
-pub mod mentions {
-    use poise::serenity_prelude::{CreateAllowedMentions, MessageFlags};
-
-    pub fn relay_allowed_mentions() -> CreateAllowedMentions {
-        CreateAllowedMentions::new()
-            .all_users(true)
-            .everyone(false)
-            .all_roles(false)
-    }
-
-    pub fn relay_message_payload(content: &str, flags: MessageFlags) -> serde_json::Value {
-        serde_json::json!({
-            "content": content,
-            "flags": flags.bits(),
-            "allowed_mentions": relay_allowed_mentions(),
-        })
-    }
-}
-
 pub use crate::domain::outbound::outbox::MAX_IMAGE_BYTES;
 
 #[derive(Clone, Copy)]

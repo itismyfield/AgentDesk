@@ -1,13 +1,11 @@
 pub mod admission;
 pub mod dispatch;
 pub mod identity;
+pub mod probe;
 pub mod projection;
 pub mod provenance;
 pub mod runner;
 pub mod send;
-
-#[path = "../../discord/outbound/o_writer_repost_io.rs"]
-pub mod io;
 
 #[path = "../../../db/o_piece_attempts.rs"]
 pub mod o_piece_attempts;

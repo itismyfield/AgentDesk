@@ -1,6 +1,4 @@
-#[path = "evidence.rs"]
 pub mod evidence;
-#[path = "matcher.rs"]
 pub mod matcher;
 
 use std::collections::BTreeMap;

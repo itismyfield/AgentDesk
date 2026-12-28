@@ -2,10 +2,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::domain::ids::ChannelId;
 use anyhow::{Result, anyhow, bail};
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
-use poise::serenity_prelude::ChannelId;
 use serde::{Deserialize, Serialize};
 
 use crate::db::agents::{

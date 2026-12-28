@@ -34,7 +34,7 @@ pub(crate) async fn post_accept_card(
     let origin = &delegation.origin;
     let channel = serenity::ChannelId::new(origin.requester_channel);
     let http =
-        super::session_notice::provider_http(registry, &delegation.requester_provider, channel)
+        super::outbound::bot_http::provider_http(registry, &delegation.requester_provider, channel)
             .await?;
     let (worker, id) = (&origin.worker_agent, origin.card_id_text());
     let content = format!(

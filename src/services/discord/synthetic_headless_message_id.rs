@@ -5,7 +5,7 @@ pub use crate::services::tui_input::input_key::is_synthetic_headless_message_id_
 
 pub const INTERNAL_MESSAGE_ID_START: u64 = 9_000_000_000_000_000_000;
 
-pub fn is_internal_message_id(msg_id: poise::serenity_prelude::MessageId) -> bool {
+pub fn is_internal_message_id(msg_id: crate::domain::ids::MessageId) -> bool {
     msg_id.get() >= INTERNAL_MESSAGE_ID_START
 }
 

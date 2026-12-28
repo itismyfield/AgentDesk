@@ -44,6 +44,7 @@ pub(in crate::services::discord::commands) async fn resume_channel_labels(
 ) -> Result<(Option<String>, Option<ResumeParent>, bool), String> {
     use crate::services::discord::session_runtime::resolve_thread_parent_and_record;
     use crate::services::session_host::surface_policy::VerifiedSurface;
+    use adk_discord::services::discord::id_bridge::channel_info;
     use adk_runtime::services::discord_http::admitted;
     use poise::serenity_prelude::{Channel, ChannelType};
 
@@ -79,7 +80,8 @@ pub(in crate::services::discord::commands) async fn resume_channel_labels(
                         ChannelType::PublicThread
                         | ChannelType::PrivateThread
                         | ChannelType::NewsThread => Some(serenity::ChannelId::new(
-                            VerifiedSurface::checked_parent(&guild).ok_or_else(refuse)?,
+                            VerifiedSurface::checked_parent(&channel_info(&guild))
+                                .ok_or_else(refuse)?,
                         )),
                         ChannelType::Unknown(_) => return Err(refuse()),
                         _ => None,

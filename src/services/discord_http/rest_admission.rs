@@ -1,11 +1,8 @@
-use poise::serenity_prelude as serenity;
-use reqwest::StatusCode;
-use serenity::http::{Ratelimit, Request};
 use std::future::Future;
 use std::sync::{Arc, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
 const MAX_IN_FLIGHT: usize = 10;
@@ -79,74 +76,4 @@ pub async fn within<F: Future>(limit: Duration, work: F) -> Option<F::Output> {
         expiry.as_mut().poll(cx).map(|()| None)
     })
     .await
-}
-
-fn seconds(response: &reqwest::Response, name: &str) -> Option<Result<Duration, ()>> {
-    let value = response.headers().get(name)?.to_str().ok()?;
-    let seconds: f64 = value.trim().parse().ok()?;
-    let bounded = Duration::try_from_secs_f64(seconds)
-        .ok()
-        .filter(|wait| *wait <= HOOK_LIMIT);
-    Some(bounded.ok_or(()))
-}
-
-const HOOK_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
-
-pub(crate) fn retry_after(response: &reqwest::Response) -> Option<Duration> {
-    seconds(response, "retry-after")?.ok()
-}
-
-fn hookable(response: &reqwest::Response) -> bool {
-    ["retry-after", "x-ratelimit-reset-after"]
-        .iter()
-        .all(|name| !matches!(seconds(response, name), Some(Err(()))))
-}
-
-pub(crate) async fn post_hook(
-    response: &reqwest::Response,
-    bucket: &Mutex<Ratelimit>,
-    request: &Request<'_>,
-) -> bool {
-    if response.status() == StatusCode::TOO_MANY_REQUESTS
-        && response.headers().contains_key("x-ratelimit-global")
-    {
-        let Some(wait) = retry_after(response) else {
-            return false;
-        };
-        tokio::time::sleep(wait).await;
-        return true;
-    }
-    if !hookable(response) {
-        return false;
-    }
-    let mut hook = bucket.lock().await;
-    let redo = hook.post_hook(response, request, &|_| {}, false).await;
-    matches!(redo, Ok(true))
-}
-
-pub(crate) async fn bucket(http: &serenity::Http, request: &Request<'_>) -> Arc<Mutex<Ratelimit>> {
-    let Some(limiter) = http.ratelimiter.as_ref() else {
-        return Arc::default();
-    };
-    let key = request.route_ref().ratelimiting_bucket();
-    Arc::clone(limiter.routes().write().await.entry(key).or_default())
-}
-
-pub(crate) async fn execute(
-    (http, client, base): (&serenity::Http, &reqwest::Client, Option<&str>),
-    request: Request<'_>,
-    kind: &'static str,
-    retry: bool,
-) -> serenity::Result<reqwest::Response> {
-    let bucket = bucket(http, &request).await;
-    loop {
-        bucket.lock().await.pre_hook(&request, &|_| {}).await;
-        let built = request.clone().build(client, http.token(), base)?;
-        let response = admitted(kind, async { built.send().await }).await?;
-        if (!retry && response.status() == StatusCode::TOO_MANY_REQUESTS)
-            || !post_hook(&response, &bucket, &request).await
-        {
-            return Ok(response);
-        }
-    }
 }

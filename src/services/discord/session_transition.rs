@@ -1,4 +1,4 @@
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use std::sync::Arc;
 
 pub const SESSION_TRANSITION_LOCK_WAIT_TIMEOUT: std::time::Duration =

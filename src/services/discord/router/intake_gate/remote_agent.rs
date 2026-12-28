@@ -22,7 +22,7 @@ pub(super) async fn consumes(
     let text = message.content.trim();
     if bot.get() != binding.ingress_bot_user_id
         || channel != effective
-        || remote_agent_mailbox::candidate_message_id(message).is_none()
+        || adk_discord::services::discord::id_bridge::candidate_message_id(message).is_none()
         || !message.attachments.is_empty()
         || text.is_empty()
     {

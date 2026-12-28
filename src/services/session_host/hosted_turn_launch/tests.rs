@@ -848,15 +848,21 @@ fn taken(world: &World) -> Vec<(bool, usize)> {
 }
 
 fn remember_destination(channel: u64, parent: Option<u64>) -> &'static str {
+    use crate::domain::channel::{ChannelInfo, ChannelKind};
+    use crate::domain::ids::ChannelId;
     use crate::services::channel_roles::config_projection::remember_channel_identity;
     let (kind, title) = if parent.is_some() {
-        (11, "design-thread")
+        (ChannelKind::Thread, "design-thread")
     } else {
-        (0, "design")
+        (ChannelKind::Other, "design")
     };
-    remember_channel_identity(&serde_json::from_value(json!({
-        "id":channel.to_string(), "name":title, "type":kind, "parent_id":parent.map(|id| id.to_string())
-    })).unwrap());
+    remember_channel_identity(&ChannelInfo {
+        id: ChannelId::new(channel),
+        name: title.into(),
+        parent_id: parent.map(ChannelId::new),
+        kind,
+        thread_created: None,
+    });
     title
 }
 
