@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::services::discord::runtime_store::usage_footer;
+use crate::services::runtime_store::usage_footer;
 use crate::services::tui_o::shadow::UnitKind;
 
 async fn apply_preference(pool: Option<&sqlx::PgPool>, piece: &PieceWork) -> PieceWork {

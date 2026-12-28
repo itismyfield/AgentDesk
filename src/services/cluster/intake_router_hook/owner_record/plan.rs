@@ -279,7 +279,7 @@ pub async fn release_thread(
     thread: OwnerIdentity,
     notice: &str,
 ) -> Result<bool, String> {
-    use crate::services::discord::runtime_store::channel_prefs::MOVE;
+    use crate::services::runtime_store::channel_prefs::MOVE;
     let id = thread.raw_channel_id();
     let Some(mut tx) = external::begin_release(pool, &thread)
         .await

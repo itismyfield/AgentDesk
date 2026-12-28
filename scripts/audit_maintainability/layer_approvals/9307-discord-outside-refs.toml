@@ -1,0 +1,8 @@
+schema_version = 1
+issue = 9307
+summary = "기존 runtime_store 인접 모듈 이동으로 동일한 세 참조의 이름만 바뀐다."
+move = [
+  { section = "reverse_dependencies", old_id = "9734cfc75019f32ac5021c95522691028f4da0d1a4c0af5553f222248edbab2e", new_id = "db07c562977909171bc5a7cd97a19178345675d6709855e4741af3b3dda20548", reason = "discord::org_schema → provider_auth_profile::fallback의 기존 한 참조; 원본 위치 src/services/discord/org_schema.rs:247, 이동 위치 src/services/org_schema.rs:247." },
+  { section = "reverse_dependencies", old_id = "db8d0986298fcbb52ec68bccb07f590ed5deb8c39641071cfa21f4c25ed6056c", new_id = "02b9fc6a1d0818970ab7e8a8de576a25f9ed71cfe0d1c5afda7fee5b8a2d7ff1", reason = "discord::org_schema → provider_usage::auth_profiles의 기존 한 참조; 원본 위치 src/services/discord/org_schema.rs:54, 이동 위치 src/services/org_schema.rs:54." },
+  { section = "reverse_dependencies", old_id = "86fa2300a8c3928131c0e1ff1889ad6fcc9b13f911753be2fd49d010d2f13fbf", new_id = "794fcd7345f9dd83e34e01d1d81ed9a3d15afea40c7591b4f27ebfeefb9a8a7f", reason = "tui_o::shadow::identity → discord::response_sanitizer의 기존 한 참조; 원본 위치 src/services/tui_o/shadow/identity.rs:4, 이동 위치 src/services/tui_o/shadow/identity.rs:5." },
+]

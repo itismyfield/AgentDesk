@@ -93,10 +93,7 @@ pub trait HostedTurnPorts {
         confirmed: Confirmed<'_>,
     ) -> Result<(), String>;
     fn auth_overlay(&self, logical: &str) -> Result<ProviderAuthOverlay, String> {
-        crate::services::discord::org_schema::overlay_from_tmux_session(
-            ProviderKind::Claude,
-            logical,
-        )
+        crate::services::org_schema::overlay_from_tmux_session(ProviderKind::Claude, logical)
     }
     fn owner_port(&self) -> OwnerPort;
     fn child(

@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::discord::runtime_store;
+use crate::services::runtime_store;
 use std::collections::HashSet;
 
 const ADMISSION_RECEIPT_CAP: usize = 256;

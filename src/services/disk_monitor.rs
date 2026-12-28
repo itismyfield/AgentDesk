@@ -22,7 +22,7 @@ pub(crate) fn atomic_write_error(failure: crate::domain::atomic_write::NotPublis
         record_enospc_now();
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::warn!(
-            target: "agentdesk::services::discord::runtime_store",
+            target: "agentdesk::services::runtime_store",
             "  [{ts}] 💾 ENOSPC at runtime_store::atomic_write ({prefix}): {error}"
         );
         format!("ENOSPC: {prefix}: {error}")
