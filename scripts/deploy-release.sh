@@ -72,8 +72,8 @@ fi
 #   AGENTDESK_DEPLOY_TARGET_SHA=<sha>  deploy this CI-Main-green origin/main ancestor, not the tip.
 # Cluster schema order: Postgres is shared and an old binary cannot boot on a
 # schema newer than it embeds. Cluster peers install the signed binary for the
-# pinned source. A deploy that advances the schema deploys the single
-# peer BEFORE this node migrates or restarts, and without --all-nodes it is refused
+# pinned source. A deploy that advances the schema deploys its
+# peers BEFORE this node migrates or restarts, and without --all-nodes it is refused
 # when peers exist.
 #   AGENTDESK_DEPLOY_ALLOW_SCHEMA_AHEAD_OF_PEERS=1  skip that pin and order (peers
 #                                      may be left unable to boot until redeployed).
@@ -285,6 +285,7 @@ fi
 . "$SCRIPT_DIR/lib/deploy_pg_tunnel.sh"
 . "$SCRIPT_DIR/lib/deploy_peers.sh"
 . "$SCRIPT_DIR/lib/deploy_schema_order.sh"
+. "$SCRIPT_DIR/lib/deploy_windows.sh"
 . "$SCRIPT_DIR/lib/deploy_lock.sh"
 . "$SCRIPT_DIR/lib/deploy_assets.sh"
 
@@ -572,6 +573,7 @@ _stage_release_dashboard
 _stage_release_prompts
 
 _stage_release_assets
+_start_windows_leg
 
 # Source binary pre-flight — validate BEFORE bootout so a stale or missing
 # build aborts without leaving release down.
@@ -841,6 +843,7 @@ fi
 # to roll back with no .prev, and a hiccup in a non-critical step (lock, manifest)
 # must never tear down a healthy, health-confirmed binary.
 DEPLOY_OK=1
+_start_windows_leg -Activate
 _publish_release_runtime_guide
 echo "▸ [timing] phase=release-health seconds=$((SECONDS - HEALTH_PHASE_STARTED))"
 echo "▸ [timing] phase=release-activation seconds=$((SECONDS - ACTIVATION_PHASE_STARTED))"
@@ -862,6 +865,7 @@ if [ -f "$WATCHDOG_PLIST_PATH" ] || launchctl list "$WATCHDOG_LABEL" >/dev/null 
 fi
 # <<< END retired-relay-watchdog cleanup
 
+_finish_windows_leg
 _finish_cluster_stage || exit 1
 if [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ]; then
     campaign_ledger_finish 2>/dev/null || echo "△ Campaign deploy-check evidence was not accepted; the rollout is unchanged."

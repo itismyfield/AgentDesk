@@ -440,8 +440,9 @@ _deploy_to_all_peers() {
     local failures=0
     while IFS= read -r peer; do
         [ -n "$peer" ] || continue
-        if ! _deploy_to_one_peer "$peer" "$@"; then
+        if ! _deploy_to_one_peer "$peer" "$@" </dev/null; then
             failures=$((failures + 1))
+            [ "${PEERS_STOP_ON_FAILURE:-0}" != 1 ] || break
         fi
     done <<<"$peers"
 
