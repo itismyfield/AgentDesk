@@ -136,6 +136,10 @@ impl AlarmSink for AlarmRouter {
         self.raise_at(channel, &alarm, Instant::now());
     }
 
+    fn raise_halt(&self, channel: u64, alarm: WriterAlarm, position: (u64, u64)) {
+        self.route(channel, &alarm, Instant::now(), Some(position));
+    }
+
     fn reconcile_reader_count(&self, channel: u64, count: usize) {
         if count <= MAX_READERS {
             self.health.clear(channel, "too_many_readers");
@@ -218,6 +222,10 @@ impl AlarmSink for Arc<AlarmRouter> {
 
     fn raise(&self, channel: u64, alarm: WriterAlarm) {
         self.as_ref().raise(channel, alarm);
+    }
+
+    fn raise_halt(&self, channel: u64, alarm: WriterAlarm, position: (u64, u64)) {
+        self.as_ref().raise_halt(channel, alarm, position);
     }
 
     fn reconcile_reader_count(&self, channel: u64, count: usize) {

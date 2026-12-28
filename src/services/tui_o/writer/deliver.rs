@@ -395,7 +395,15 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     }
 
     pub fn alarm(&self, alarm: WriterAlarm) {
-        self.alarms.raise(self.channel, alarm);
+        match alarm {
+            WriterAlarm::Halted { .. } | WriterAlarm::HaltedMissingSource { .. } => {
+                let serial = self.store.ledger().next_serial();
+                let checkpoint = self.store.binding_checkpoint().ok().flatten();
+                let seq = self.store.init().binding_floor(checkpoint).unwrap_or(0);
+                self.alarms.raise_halt(self.channel, alarm, (serial, seq));
+            }
+            _ => self.alarms.raise(self.channel, alarm),
+        }
     }
 
     pub(super) fn clear_alarm(&self, kind: &str) {
@@ -430,16 +438,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     fn stop_with(&mut self, alarm: WriterAlarm, unsent: Option<Unsent>) -> Step {
         self.repost_live.0.store(false, Ordering::SeqCst);
         if self.stopped.is_none() {
-            let (kept, io) = (alarm.clone(), self.store.io_failure());
             self.stopped = Some(StopCause {
-                alarm: kept,
-                io,
+                alarm: alarm.clone(),
+                io: self.store.io_failure(),
                 unsent,
             });
             use adk_failure_policy::{Failure, resolve};
-            let _ = resolve(Failure::IntegrityUnproved, |_| {
-                self.alarms.raise(self.channel, alarm)
-            });
+            let _ = resolve(Failure::IntegrityUnproved, |_| self.alarm(alarm));
         }
         Step::Stopped
     }

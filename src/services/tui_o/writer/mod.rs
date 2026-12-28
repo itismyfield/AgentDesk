@@ -309,6 +309,9 @@ pub enum WriterAlarm {
 
 pub trait AlarmSink: Send + Sync {
     fn raise(&self, channel: u64, alarm: WriterAlarm);
+    fn raise_halt(&self, channel: u64, alarm: WriterAlarm, _position: (u64, u64)) {
+        self.raise(channel, alarm);
+    }
     fn missed_output(
         &self,
         _channel: u64,

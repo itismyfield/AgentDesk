@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
 
-use super::shadow::tap::TuiOConfig;
+use super::shadow::{source_key, tap::TuiOConfig};
 #[cfg(test)]
 use super::writer::AlarmSink;
 use super::writer::WriterAlarm;
@@ -123,32 +123,10 @@ impl AlarmHealth {
         last.as_ref().map(Option::as_deref) != Some(detail)
     }
 
-    fn activate(&self, reason: &str, alarm: Option<&WriterAlarm>) -> String {
-        let mut active = locked(&self.active);
-        if let Some(WriterAlarm::BoundaryPending { source }) = alarm {
-            let incident = super::shadow::source_key(source);
-            active.insert(reason.to_string(), incident.clone());
-            return incident;
-        }
-        active
+    fn activate(&self, reason: &str, incident: Option<String>) -> String {
+        locked(&self.active)
             .entry(reason.to_string())
-            .or_insert_with(|| match alarm {
-                Some(WriterAlarm::WaitingTooLong { incident, .. }) => incident.clone(),
-                Some(WriterAlarm::Blocked { serial, .. }) => format!("blocked:{serial}"),
-                Some(WriterAlarm::Halted { detail }) => {
-                    let id = blake3::hash(detail.as_bytes());
-                    let prefix = format!("{reason}:{id}:");
-                    let episode = locked(&self.notifications)
-                        .keys()
-                        .filter(|k| k.starts_with(&prefix))
-                        .count();
-                    format!("{id}:{episode}")
-                }
-                Some(WriterAlarm::HaltedMissingSource { source, .. }) => {
-                    super::shadow::source_key(source)
-                }
-                _ => uuid::Uuid::new_v4().to_string(),
-            })
+            .or_insert_with(|| incident.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()))
             .clone()
     }
 
@@ -320,19 +298,35 @@ impl AlarmRouter {
     }
 
     pub(crate) fn raise_at(&self, channel: u64, alarm: &WriterAlarm, now: Instant) {
+        self.route(channel, alarm, now, None);
+    }
+
+    fn route(&self, channel: u64, alarm: &WriterAlarm, now: Instant, position: Option<(u64, u64)>) {
         let Some(kind) = alarm_kind(alarm) else {
             return;
         };
         let reason = format!("tui_o:{kind}:{channel}");
+        let activate = |id| Some(self.health.activate(&reason, id));
+        let halt =
+            |key: String| activate(position.map(|(serial, seq)| format!("{key}:{serial}:{seq}")));
         let incident = match alarm {
             WriterAlarm::ResumeChromeSkipped { .. } => None,
+            WriterAlarm::BoundaryPending { source } => {
+                let id = source_key(source);
+                locked(&self.health.active).insert(reason.clone(), id.clone());
+                Some(id)
+            }
             WriterAlarm::NotFound { .. } => {
                 let Some(id) = self.health.record_not_found(channel, now) else {
                     return;
                 };
                 Some(id)
             }
-            _ => Some(self.health.activate(&reason, Some(alarm))),
+            WriterAlarm::WaitingTooLong { incident, .. } => activate(Some(incident.clone())),
+            WriterAlarm::Blocked { serial, .. } => activate(Some(format!("blocked:{serial}"))),
+            WriterAlarm::Halted { detail } => halt(blake3::hash(detail.as_bytes()).to_string()),
+            WriterAlarm::HaltedMissingSource { source, .. } => halt(source_key(source)),
+            _ => activate(None),
         };
         let detail = match alarm {
             WriterAlarm::Halted { detail } => Some(detail.as_str()),
@@ -1148,31 +1142,34 @@ mod postgres_tests {
         )
         .await;
         let pool = db.connect_and_migrate().await;
+        let halt = || WriterAlarm::Halted {
+            detail: "spool append".into(),
+        };
         let mut rows = Vec::new();
         for boot in 0..2 {
             let health = Arc::new(AlarmHealth::default());
             let router = pg_router(&pool, health.clone());
-            let halt = || {
-                router.raise(
-                    42,
-                    WriterAlarm::Halted {
-                        detail: "spool append".into(),
-                    },
-                )
-            };
-            halt();
+            router.raise_halt(42, halt(), (1, 1));
             settled(&health).await;
             rows.push(row_count(&pool).await);
             if boot == 1 {
                 router.halt_cleared(42);
-                halt();
+                router.raise_halt(42, halt(), (1, 2));
                 settled(&health).await;
                 rows.push(row_count(&pool).await);
             }
         }
+        let mut without_store = Vec::new();
+        for _ in 0..2 {
+            let health = Arc::new(AlarmHealth::default());
+            pg_router(&pool, health.clone()).raise(42, halt());
+            settled(&health).await;
+            without_store.push(row_count(&pool).await);
+        }
         pool.close().await;
         db.drop().await;
         assert_eq!(rows, [1, 1, 2]);
+        assert_eq!(without_store, [3, 4]);
     }
 
     #[tokio::test]
