@@ -64,21 +64,9 @@ pub fn load_memory_backend(root: &Path) -> MemoryConfig {
     if let Ok(content) = fs::read_to_string(memory_backend_path(root))
         && let Ok(config) = serde_json::from_str::<MemoryConfig>(&content)
     {
-        static YAML_FALLBACK_WARN: std::sync::Once = std::sync::Once::new();
-        if once_should_fire(&YAML_FALLBACK_WARN) {
-            tracing::warn!(
-                "memory backend config not found in YAML, falling back to memory-backend.json"
-            );
-        }
         return with_memory_defaults(config);
     }
     with_memory_defaults(MemoryConfig::default())
-}
-
-fn once_should_fire(once: &std::sync::Once) -> bool {
-    let mut first = false;
-    once.call_once(|| first = true);
-    first
 }
 
 pub fn shared_agent_knowledge_path(root: &Path) -> PathBuf {
@@ -324,27 +312,6 @@ pub fn remove_dir_all_if_present(path: &Path) -> std::io::Result<bool> {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
-    }
-}
-
-#[cfg(test)]
-mod warn_once_tests {
-    use super::*;
-
-    #[test]
-    fn once_should_fire_fires_exactly_once_across_threads() {
-        let once = std::sync::Once::new();
-        let fired = std::sync::atomic::AtomicUsize::new(0);
-        std::thread::scope(|scope| {
-            for _ in 0..8 {
-                scope.spawn(|| {
-                    if once_should_fire(&once) {
-                        fired.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    }
-                });
-            }
-        });
-        assert_eq!(fired.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }
 

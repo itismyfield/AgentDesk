@@ -32,7 +32,7 @@ impl Owner {
         if self.pending.is_some() {
             return Err("commit unknown: recovery required".into());
         }
-        let removed_receipts = next.cap_admission_receipts();
+        next.cap_admission_receipts();
         let candidate = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
         let actual = Self::read_bytes(&self.path)?;
         if self.last_success_sequence == 0 {
@@ -50,7 +50,7 @@ impl Owner {
             return Ok(());
         }
         let mut sync_unconfirmed = false;
-        let result = self.publish(&candidate, &removed_receipts, &mut sync_unconfirmed);
+        let result = self.publish(&candidate, &mut sync_unconfirmed);
         if result.is_err() {
             #[cfg(any(test, feature = "test-support"))]
             if self.fault == Fault::Third {
@@ -74,23 +74,10 @@ impl Owner {
         self.warm |= std::mem::take(&mut self.warming);
     }
 
-    fn publish(
-        &self,
-        candidate: &str,
-        removed_receipts: &[String],
-        sync_unconfirmed: &mut bool,
-    ) -> Result<(), String> {
+    fn publish(&self, candidate: &str, sync_unconfirmed: &mut bool) -> Result<(), String> {
         #[cfg(any(test, feature = "test-support"))]
         if self.fault == Fault::Before {
             return Err("before publish".into());
-        }
-        if !removed_receipts.is_empty() {
-            tracing::warn!(
-                queue = %self.path.display(),
-                count = removed_receipts.len(),
-                receipts = ?removed_receipts,
-                "removing queued input v2 admission receipts over the cap"
-            );
         }
         #[cfg(windows)]
         let status = runtime_store::durable_publish::publish_queue(&self.path, candidate)?;
@@ -207,13 +194,13 @@ impl Owner {
 }
 
 impl SnapshotV2 {
-    fn cap_admission_receipts(&mut self) -> Vec<String> {
+    fn cap_admission_receipts(&mut self) {
         let mut overflow = self
             .admission_receipts
             .len()
             .saturating_sub(ADMISSION_RECEIPT_CAP);
         if overflow == 0 && self.unbound_admission_members.is_empty() {
-            return Vec::new();
+            return;
         }
         let retained = self
             .retained_inputs
@@ -248,7 +235,6 @@ impl SnapshotV2 {
             })
             .collect();
         let named: HashSet<_> = binds().map(|bind| &bind.receipt).collect();
-        let mut removed = Vec::new();
         self.admission_receipts.retain(|receipt| {
             if overflow == 0
                 || bound.contains(receipt)
@@ -269,10 +255,8 @@ impl SnapshotV2 {
                 return true;
             }
             overflow -= 1;
-            removed.push(receipt.clone());
             false
         });
-        removed
     }
 }
 
