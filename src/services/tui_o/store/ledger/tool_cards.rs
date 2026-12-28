@@ -151,18 +151,16 @@ impl CardGroup {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Cards {
     groups: BTreeMap<UnitKey, CardGroup>,
-    members: Vec<UnitKey>,
+    members: Vec<Arc<UnitKey>>,
 }
 
 impl Cards {
-    pub(super) fn observe_member(&mut self, key: &UnitKey) {
-        if key.kind == UnitKind::Tool {
-            self.members.push(key.clone());
-        }
+    pub(super) fn observe_member(&mut self, key: Arc<UnitKey>) {
+        self.members.push(key);
     }
 
     pub(super) fn awaits_card(&self, key: &UnitKey) -> bool {
-        self.members.contains(key)
+        self.members.iter().any(|member| member.as_ref() == key)
     }
 
     pub(super) fn settle_membership(&mut self, key: &UnitKey) {
@@ -170,14 +168,13 @@ impl Cards {
             return;
         };
         if let Some(card) = self.groups.get(key) {
-            self.members
-                .retain(|member| !card.members.iter().any(|key| key.as_ref() == member));
+            self.members.retain(|member| !card.members.contains(member));
         } else if let Some(index) = self.members.iter().position(|member| {
             member.native_key == last
                 && member.provider == key.provider
                 && member.channel_id == key.channel_id
         }) {
-            let members = self.members.drain(..=index).map(Arc::new).collect();
+            let members = self.members.drain(..=index).collect();
             self.groups.insert(
                 key.clone(),
                 CardGroup {
@@ -219,7 +216,10 @@ pub(super) fn apply(state: &mut LedgerState, entry: CardEntry) {
                 state.violate("tool card membership closed twice".into());
                 return;
             }
-            let members = rows.iter().map(|row| Arc::new(row.key.clone())).collect();
+            let members = rows
+                .iter()
+                .map(|row| state.excluded.card_member(&row.key))
+                .collect();
             state.tool_cards.groups.insert(
                 key,
                 CardGroup {

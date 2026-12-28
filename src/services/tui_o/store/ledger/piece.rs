@@ -1,3 +1,5 @@
+use std::sync::{Arc, LazyLock};
+
 use chrono::{DateTime, Utc};
 
 use super::input_notices::NoticeOrigin;
@@ -6,24 +8,67 @@ use crate::services::tui_o::shadow::{THINKING_LABEL, UnitKey};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PieceRecord {
-    pub tool_card_members: Vec<String>,
     pub unit_key: UnitKey,
     pub piece_index: u32,
-    pub payload: String,
     pub posted_payload_nonblank: bool,
     pub posted_payload_thinking: bool,
     pub anchor_id: u64,
     pub epoch: u64,
     pub prepared_at: DateTime<Utc>,
     pub outcome: Option<PieceOutcome>,
+    pub outcome_at: Option<DateTime<Utc>>,
+    pub(in crate::services::tui_o) details: Arc<PieceDetails>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PieceDetails {
+    pub tool_card_members: Vec<String>,
+    pub payload: String,
     pub nonce: Option<String>,
     pub local_retry: Option<LocalRetryMark>,
     pub notice_origin: Option<Box<NoticeOrigin>>,
-    pub outcome_at: Option<DateTime<Utc>>,
     pub retry_at: Option<DateTime<Utc>>,
 }
 
+impl std::ops::Deref for PieceRecord {
+    type Target = PieceDetails;
+
+    fn deref(&self) -> &PieceDetails {
+        &self.details
+    }
+}
+
+impl std::ops::DerefMut for PieceRecord {
+    fn deref_mut(&mut self) -> &mut PieceDetails {
+        Arc::make_mut(&mut self.details)
+    }
+}
+
 impl PieceRecord {
+    pub(super) fn identity(&self) -> (&UnitKey, u32) {
+        (&self.unit_key, self.piece_index)
+    }
+
+    pub(super) fn release_posted(&mut self) {
+        static EMPTY: LazyLock<Arc<PieceDetails>> = LazyLock::new(Arc::default);
+        static BUDGET: LazyLock<Arc<PieceDetails>> = LazyLock::new(|| {
+            Arc::new(PieceDetails {
+                local_retry: Some(LocalRetryMark::Budget),
+                ..PieceDetails::default()
+            })
+        });
+        match (&self.local_retry, &self.notice_origin, self.retry_at) {
+            (None, None, None) => self.details = Arc::clone(&EMPTY),
+            (Some(LocalRetryMark::Budget), None, None) => self.details = Arc::clone(&BUDGET),
+            _ => {
+                let details = Arc::make_mut(&mut self.details);
+                details.payload = String::new();
+                details.tool_card_members = Vec::new();
+                details.nonce = None;
+            }
+        }
+    }
+
     pub(crate) fn has_nonblank_payload(&self) -> bool {
         self.posted_payload_nonblank || !self.payload.trim().is_empty()
     }
