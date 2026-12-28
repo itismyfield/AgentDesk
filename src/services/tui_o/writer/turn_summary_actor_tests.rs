@@ -119,6 +119,7 @@ async fn an_answer_after_a_mid_turn_exit_counts_time_from_its_own_input() {
         ("unproven-first-input", true, true, false, true, 0, 50),
         ("no-first-body", true, false, true, true, 0, 10),
         ("previously-settled-footer", true, true, true, true, 3, 50),
+        ("resolved-pending", true, true, true, true, 4, 10),
     ];
     for (index, (case, changed, first_body, known_first, known_next, restart, elapsed)) in
         cases.into_iter().enumerate()
@@ -151,6 +152,14 @@ async fn an_answer_after_a_mid_turn_exit_counts_time_from_its_own_input() {
             a.execution_nonce.clone()
         };
         b.committed_at = "2026-11-01T15:55:39Z".parse().unwrap();
+        if restart == 4 {
+            if let BindingRecord::Bound { new, .. } = &mut b.record {
+                *new = BindingTarget::Pending {
+                    payload_session_id: source.session_id.clone(),
+                    payload_transcript_path: source.path.clone(),
+                };
+            }
+        }
         bindings.commit(a);
         harness.gate.acquired();
         let spawn = || spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
@@ -186,6 +195,15 @@ async fn an_answer_after_a_mid_turn_exit_counts_time_from_its_own_input() {
             (stop, task) = spawn();
         } else if restart != 3 {
             bindings.commit(b.clone());
+        }
+        if restart == 4 {
+            let mut resolved = event(3, BindingRecord::Resolved {
+                resolves_seq: 2,
+                source: source.clone(),
+            }, "2026-11-01T15:55:41Z".parse().unwrap());
+            resolved.channel_id = channel;
+            resolved.execution_nonce.clone_from(&b.execution_nonce);
+            bindings.commit(resolved);
         }
         append(&path, &prompt("next", "2026-11-01T15:55:40Z", known_next));
         append(

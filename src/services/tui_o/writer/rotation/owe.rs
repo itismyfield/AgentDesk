@@ -262,11 +262,10 @@ impl<B: BindingEvents> Sources<B> {
         let (bound, resolved) = event.resolved_source(events).ok()??;
         if bound != source
             || events.iter().any(|later| {
-                (later.seq == resolved && later.committed_at > at)
-                    || (event.seq < later.seq
-                        && later.seq < resolved
-                        && later.tmux_session == event.tmux_session
-                        && !matches!(later.record, BindingRecord::Rejected { .. }))
+                event.seq < later.seq
+                    && later.seq < resolved
+                    && later.tmux_session == event.tmux_session
+                    && !matches!(later.record, BindingRecord::Rejected { .. })
             })
         {
             return None;
