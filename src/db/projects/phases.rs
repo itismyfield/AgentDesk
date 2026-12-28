@@ -2,6 +2,16 @@ use sqlx::PgConnection;
 use sqlx::types::Json;
 use uuid::Uuid;
 
+macro_rules! person_wait_pattern {
+    () => {
+        "('사용자(님)?(의|가|에게|로부터)? *(답변|답장|답|응답|회신|확인|승인|입력|선택|결정)'
+         || '(을|를|이|이 올 때까지|할 때까지)? *(대기|기다|필요)'
+         || '|(waiting for|awaiting) (the )?user(''s)? (answer|reply|response|input|confirmation|approval)'
+         || '|(waiting for|awaiting) (a )?(reply|response|input) from (the )?user')"
+    };
+}
+pub(super) use person_wait_pattern;
+
 macro_rules! listed {
     ($rest:expr) => {
         concat!(
@@ -106,11 +116,7 @@ macro_rules! listed {
                          WHEN r.state = 'unknown' THEN 'unknown'
                          WHEN q.prompt IS NOT NULL THEN 'user_reply'
                          WHEN r.verdict->'report'->>'status' = 'pending'
-                              AND r.verdict->'report'->>'reason' ~* (
-                                  '사용자(님)?(의|가|에게|로부터)? *(답변|답장|답|응답|회신|확인|승인|입력|선택|결정)'
-                                  || '(을|를|이|이 올 때까지|할 때까지)? *(대기|기다|필요)'
-                                  || '|(waiting for|awaiting) (the )?user(''s)? (answer|reply|response|input|confirmation|approval)'
-                                  || '|(waiting for|awaiting) (a )?(reply|response|input) from (the )?user')
+                              AND r.verdict->'report'->>'reason' ~* ", $crate::db::projects::phases::person_wait_pattern!(), "
                              THEN 'user_reply'
                          WHEN r.state = 'reserved' AND r.evidence->'paused_build' = 'true' THEN 'paused_build_nodes'
                          WHEN r.state IN ('reserved','consumed') AND r.executor->>'type' = 'agent'

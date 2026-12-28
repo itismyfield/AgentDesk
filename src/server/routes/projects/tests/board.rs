@@ -254,6 +254,17 @@ async fn a_hold_without_a_condition_asks_a_person_before_any_work_starts_pg() {
         site.send("PUT", path, body).await
     };
     let start = async || site.start("/projects/code/items/issue-7", "make").await;
+    for waiting in [
+        json!({"reason":"blocked","text":"소유자 기기 연결","condition":{"kind":"owner_device"}}),
+        json!({"reason":"blocked","text":"내일 사람 답변","condition":{"kind":"after","at":"2099-01-01T00:00:00Z"}}),
+        json!({"reason":"blocked","text":"사용자 승인 대기","condition":{"kind":"after","automatic":"scheduled","at":"2099-01-01T00:00:00Z"}}),
+    ] {
+        hold(waiting)
+            .await
+            .refused(422, "waiting_decision_required");
+        assert!(site.item("issue-7").await["waiting"].is_null());
+    }
+    assert_eq!(site.get("/project-runs").await["runs"], json!([]));
     let unconditional = json!({"reason": "blocked", "text": "열쇠가 없다"});
     hold(unconditional.clone())
         .await
@@ -280,6 +291,52 @@ async fn a_hold_without_a_condition_asks_a_person_before_any_work_starts_pg() {
 }
 
 #[tokio::test]
+async fn pending_report_cannot_create_a_person_wait_without_a_decision_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    site.synced(&[child(7)]).await;
+    let run = site
+        .start("/projects/code/items/issue-7", "make")
+        .await
+        .unwrap();
+    let path = format!("/project-runs/{}/result", run["id"].as_str().unwrap());
+    for report in [
+        json!({"status":"pending","check_after_s":600,"reason":"사용자 승인 대기"}),
+        json!({"status":"pending","reason":"awaiting user reply"}),
+        json!({"status":"pending","question":"기기를 연결해 주세요."}),
+    ] {
+        site.send("POST", &path, json!({"token":"held","report":report}))
+            .await
+            .refused(422, "waiting_decision_required");
+        assert!(site.item("issue-7").await["waiting"].is_null());
+    }
+    site.settle(
+        &run["id"],
+        json!({"status":"pending","check_after_s":600,"reason":"한도 풀림"}),
+    )
+    .await;
+    site.settle(
+        &run["id"],
+        json!({"status":"needs_decision","question":"기기를 연결할까요?",
+        "options":[{"key":"go","label":"연결 뒤 진행"},{"key":"stop","label":"중단"}]}),
+    )
+    .await;
+    let item = site.item("issue-7").await;
+    assert_eq!(item["status"], "needs_decision");
+    let all = site.get("/project-runs").await["runs"]
+        .as_array()
+        .unwrap()
+        .to_vec();
+    let ask = all
+        .iter()
+        .filter(|r| r["state"] != "settled" && r["executor"]["type"] == "decision")
+        .collect::<Vec<_>>();
+    assert_eq!(ask.len(), 1);
+    assert_eq!(ask[0]["input"]["ask"]["question"], "기기를 연결할까요?");
+    site.close().await;
+}
+
+#[tokio::test]
 async fn a_hold_without_a_condition_leaves_the_active_hold_in_place_pg() {
     let site = Site::open().await;
     site.umbrella().await;
@@ -290,7 +347,7 @@ async fn a_hold_without_a_condition_leaves_the_active_hold_in_place_pg() {
         site.send("PUT", "/projects/code/items/issue-7/waiting", body)
             .await
     };
-    let condition = json!({"kind": "after", "at": "2099-01-01T00:00:00Z"});
+    let condition = json!({"kind": "after", "automatic":"scheduled", "at": "2099-01-01T00:00:00Z"});
     let active = json!({"reason": "blocked", "text": "배포 대기", "condition": condition});
     assert!(hold(active).await.status.is_success());
     let before = site.item("issue-7").await;
@@ -642,10 +699,10 @@ async fn recorded_hold_requires_a_condition_and_blocks_until_it_releases_pg() {
     let path = "/projects/code/items/issue-7/waiting";
     let revision = site.item("issue-7").await["revision"].take();
     let hold = |reason: &str, text: &str, revision: &Value| {
-        let waiting = json!({"reason": reason, "text": text, "condition":{"kind":"after","at":"2099-01-01T00:00:00Z"}});
+        let waiting = json!({"reason": reason, "text": text, "condition":{"kind":"after","automatic":"scheduled","at":"2099-01-01T00:00:00Z"}});
         json!({"expected_item_revision": revision, "waiting": waiting})
     };
-    let blocked = hold("blocked", " 열쇠가 없다 ", &revision);
+    let blocked = hold("blocked", " 예약 시각 대기 ", &revision);
     let bare = Body::from(blocked.to_string());
     let bare = site.raw(Method::PUT, path, false, bare).await;
     bare.refused(403, "actor_required");
@@ -674,7 +731,7 @@ async fn recorded_hold_requires_a_condition_and_blocks_until_it_releases_pg() {
     ] {
         site.send("PUT", path, body).await.refused(status, reason);
     }
-    let held = json!({"reason": "blocked", "text": "열쇠가 없다", "decision_request_id": null, "condition":{"kind":"after","at":"2099-01-01T00:00:00Z"}});
+    let held = json!({"reason": "blocked", "text": "예약 시각 대기", "decision_request_id": null, "condition":{"kind":"after","automatic":"scheduled","at":"2099-01-01T00:00:00Z"}});
     for _ in 0..2 {
         let shown = site.done("PUT", path, blocked.clone()).await;
         assert_eq!(shown["item"]["waiting"], held);
@@ -689,7 +746,7 @@ async fn recorded_hold_requires_a_condition_and_blocks_until_it_releases_pg() {
     let held = site.start("/projects/code/items/issue-7", "make").await;
     assert_eq!(held, None);
     let rev = site.item("issue-7").await["revision"].take();
-    site.done("PUT", path, json!({"expected_item_revision":rev,"waiting":{"reason":"blocked","text":"time","condition":{"kind":"after","at":"2000-01-01T00:00:00Z"}}})).await;
+    site.done("PUT", path, json!({"expected_item_revision":rev,"waiting":{"reason":"blocked","text":"time","condition":{"kind":"after","automatic":"scheduled","at":"2000-01-01T00:00:00Z"}}})).await;
     let made = json!({"status": "ok", "outputs": {"doc": 1}});
     site.finish("issue-7", "make", made).await;
     assert_eq!((counted().await, listed().await), (json!(0), 0));
@@ -764,6 +821,30 @@ async fn impossible_holds_ask_once_before_any_work_can_begin_pg() {
         .await
     };
     assert!(hold("next", released.clone()).await.status.is_success());
+    hold("second", decision.clone())
+        .await
+        .refused(422, "waiting_decision_required");
+    let request_id = request.parse::<Uuid>().unwrap();
+    use crate::db::decisions::requests::{
+        PublicationOutcome, begin_publication, settle_publication,
+    };
+    assert!(
+        begin_publication(&site.pool, request_id, 10, 11, 12, &[])
+            .await
+            .unwrap()
+    );
+    assert!(
+        settle_publication(
+            &site.pool,
+            request_id,
+            PublicationOutcome::Disabled {
+                thread_id: 13,
+                message_id: 14
+            }
+        )
+        .await
+        .unwrap()
+    );
     assert!(hold("second", decision.clone()).await.status.is_success());
     site.done(
         "POST",
@@ -1048,7 +1129,7 @@ async fn board_stage_follows_each_engine_transition_pg() {
     site.finish("fix", "make", made).await;
     let first = at().await;
     assert_eq!(site.item("fix").await["revision"], revision + 1);
-    let stale = json!({"expected_item_revision":revision, "waiting":{"reason":"blocked","text":"이전 칸","condition":{"kind":"after","at":"2099-01-01T00:00:00Z"}}});
+    let stale = json!({"expected_item_revision":revision, "waiting":{"reason":"blocked","text":"이전 칸","condition":{"kind":"after","automatic":"scheduled","at":"2099-01-01T00:00:00Z"}}});
     site.send("PUT", "/projects/code/items/fix/waiting", stale)
         .await
         .refused(409, "item_revision_conflict");
@@ -1507,7 +1588,7 @@ async fn planned_graph_explains_invalid_edges_and_only_the_next_ready_successors
     assert_eq!(tasks[1]["phases"][0]["kind"], "needs");
     assert_eq!(tasks[2]["pending"]["text"], "프로젝트를 켜면 시작해요");
     let hold = json!({"expected_item_revision":tasks[1]["revision"], "waiting":{
-        "reason":"blocked","text":"대기","condition":{"kind":"after","at":"2099-01-01T00:00:00Z"}}});
+        "reason":"blocked","text":"대기","condition":{"kind":"after","automatic":"scheduled","at":"2099-01-01T00:00:00Z"}}});
     site.done("PUT", "/projects/code/items/b/waiting", hold)
         .await;
     let start = json!({"expected_revision":read["project"]["revision"], "status":"active"});

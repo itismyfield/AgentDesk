@@ -24,7 +24,7 @@ pub(super) async fn progress(
             let ready = crate::db::user_sessions::owner_device_connected(conn).await?;
             return Ok(if ready { Progress::Satisfied } else { Progress::Pending });
         }
-        Condition::After { at } => {
+        Condition::After { at, .. } => {
             sqlx::query_scalar("SELECT CASE WHEN clock_timestamp() >= $1 THEN 'ready' ELSE 'pending' END")
                 .bind(at).fetch_optional(&mut *conn).await?
         }
@@ -55,9 +55,13 @@ pub(super) async fn progress(
                   AND r.executor->>'tool'='deploy_release'")
                 .bind(project).bind(uid).bind(run_id).fetch_optional(&mut *conn).await?
         }
-        Condition::Decision { request_id, option } => {
+        Condition::Decision { request_id, option, .. } => {
             sqlx::query_scalar("SELECT CASE
-                  WHEN r.state='settled' AND r.verdict->>'choice'=o.option_key THEN 'ready'
+                  WHEN r.revoked_at IS NOT NULL THEN '기다리던 결정이 취소됐어요: ' || d.title
+                  WHEN r.state='settled' AND r.outcome IN ('granted','passed','failed','stopped')
+                      AND r.verdict->>'choice'=o.option_key AND e.event_id IS NOT NULL AND o.ordinal=ANY(e.option_ordinals) THEN 'ready'
+                  WHEN r.state='settled' AND r.verdict->>'choice'=o.option_key
+                      THEN '선택 기록을 확인할 수 없어요: ' || d.title
                   WHEN r.state='settled' AND r.verdict->>'choice' IS NULL
                       THEN '기다리던 결정이 고르지 않은 채 끝났어요: ' || d.title
                   WHEN r.state='settled' OR NOT (o.ordinal=ANY(e.option_ordinals))
@@ -68,10 +72,33 @@ pub(super) async fn progress(
                 FROM decision_requests d JOIN stage_runs r ON r.id=d.stage_run_id
                 JOIN project_items i ON i.uid=r.item_uid JOIN decision_options o USING (request_id)
                 LEFT JOIN decision_input_events e ON e.request_id=d.request_id AND e.kind='selection'
+                  AND e.requester_agent_id=d.requester_agent_id AND e.logical_channel_id=d.target_channel_id
                 WHERE i.project_id=$1 AND i.uid<>$2 AND d.request_id=$3 AND o.option_key=$4")
                 .bind(project).bind(uid).bind(request_id).bind(option).fetch_optional(&mut *conn).await?
         }
     };
+    if let Condition::Decision {
+        after,
+        owner_device,
+        ..
+    } = condition
+        && result.as_deref() == Some("ready")
+    {
+        if let Some(at) = after {
+            let ready: bool = sqlx::query_scalar("SELECT clock_timestamp() >= $1")
+                .bind(at)
+                .fetch_one(&mut *conn)
+                .await?;
+            if !ready {
+                return Ok(Progress::Pending);
+            }
+        }
+        if *owner_device == Some(true)
+            && !crate::db::user_sessions::owner_device_connected(conn).await?
+        {
+            return Ok(Progress::Pending);
+        }
+    }
     Ok(match result.as_deref() {
         Some("ready") => Progress::Satisfied,
         Some("pending") => Progress::Pending,
@@ -86,6 +113,7 @@ pub(super) async fn validate(
     project: &str,
     uid: Uuid,
     condition: &Condition,
+    text: &str,
 ) -> Result<()> {
     if matches!(
         progress(conn, project, uid, condition).await?,
@@ -96,7 +124,59 @@ pub(super) async fn validate(
             "같은 프로젝트의 풀릴 조건을 다시 확인하세요.",
         ));
     }
+    match condition {
+        Condition::OwnerDevice {}
+        | Condition::After {
+            automatic: None, ..
+        } => {
+            return Err(invalid(
+                "waiting_decision_required",
+                "사람을 기다릴 때는 게시된 decision의 request_id와 option을 넣으세요. 시각/기기 조건은 decision의 after/owner_device로 더하고, 자동 시각 대기는 automatic(retry, quota, scheduled)을 넣으세요.",
+            ));
+        }
+        Condition::After { .. } if person_wait(conn, text).await? => {
+            return Err(invalid(
+                "waiting_decision_required",
+                "사람의 답을 기다릴 때는 decision의 request_id와 option이 필요합니다.",
+            ));
+        }
+        Condition::Decision {
+            request_id, option, ..
+        } => {
+            let posted: bool = sqlx::query_scalar(
+                "SELECT EXISTS (
+                SELECT 1 FROM decision_publications p JOIN decision_requests d USING(request_id)
+                JOIN stage_runs r ON r.id=d.stage_run_id JOIN project_items i ON i.uid=r.item_uid
+                JOIN decision_options o USING(request_id)
+                WHERE i.project_id=$2 AND i.uid<>$3 AND d.request_id=$1 AND o.option_key=$4
+                AND p.forum_thread_id IS NOT NULL AND p.forum_message_id IS NOT NULL)",
+            )
+            .bind(request_id)
+            .bind(project)
+            .bind(uid)
+            .bind(option)
+            .fetch_one(&mut *conn)
+            .await?;
+            if !posted {
+                return Err(invalid(
+                    "waiting_decision_required",
+                    "게시된 결정 글의 request_id와 option을 넣으세요.",
+                ));
+            }
+        }
+        _ => {}
+    }
     Ok(())
+}
+
+pub(super) async fn person_wait(conn: &mut PgConnection, text: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT $1::text ~* ",
+        super::phases::person_wait_pattern!()
+    ))
+    .bind(text)
+    .fetch_one(conn)
+    .await?)
 }
 
 pub(super) async fn question(conn: &mut PgConnection, uid: Uuid, why: &str) -> Result<String> {

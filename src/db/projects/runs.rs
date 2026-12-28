@@ -296,7 +296,8 @@ impl Open {
     fn replan_with_files(&mut self, seat: Seat<'_>, files_available: bool) -> Plan {
         if let Some(condition) = &self.item.hold_condition {
             let until = match condition {
-                Condition::After { at } => Some(*at),
+                Condition::After { at, .. } => Some(*at),
+                Condition::Decision { after, .. } => (*after).filter(|at| *at > self.case.now),
                 _ => None,
             };
             return Plan {
@@ -865,6 +866,21 @@ pub async fn submit(
     if held.is_none() || held != token {
         let rule = "이 실행을 맡은 쪽만 결과를 낼 수 있습니다.";
         return Err(conflict("token_mismatch", rule));
+    }
+    if run.open()
+        && report["status"] == "pending"
+        && (report["question"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty())
+            || report["options"]
+                .as_array()
+                .is_some_and(|options| !options.is_empty())
+            || waiting::person_wait(&mut tx, report["reason"].as_str().unwrap_or_default()).await?)
+    {
+        return Err(invalid(
+            "waiting_decision_required",
+            "사람에게 물을 때는 status: needs_decision, question, options로 결과를 내세요. pending은 자동 대기입니다.",
+        ));
     }
     let def = &open.case.definition;
     let target = def.stage(&run.stage_id).and_then(Stage::judges);
