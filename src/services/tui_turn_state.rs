@@ -7,6 +7,7 @@ pub(crate) use crate::services::agent_protocol::claude_record::claude_sidechain_
 use crate::services::agent_protocol::{RuntimeHandoffKind, codex_payload_turn_id};
 use crate::services::provider::ProviderKind;
 
+pub const STALE_OPEN_AFTER: std::time::Duration = std::time::Duration::from_secs(600);
 const TURN_STATE_TAIL_BYTES: u64 = 64 * 1024;
 
 #[path = "tui_turn_state/claude_meta.rs"]

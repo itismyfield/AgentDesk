@@ -21,6 +21,7 @@ use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
 use crate::services::tui_o::writer::adoption::{Hold, logged};
 use crate::services::tui_o::writer::binding::{BindingEvent, BindingEvents, ChannelBindingLog};
 use crate::services::tui_o::writer::input_facts::{InputFacts, Resume, TurnState};
+pub use crate::services::tui_turn_state::STALE_OPEN_AFTER;
 pub(in crate::services::discord) mod claude_activity;
 
 pub mod notice_identity;
@@ -31,7 +32,6 @@ pub mod operator_boundary;
 
 pub const CHUNK_BUDGET: u64 = 4 * 1024 * 1024;
 pub const MAX_TRANSCRIPT_BYTES: u64 = 256 * 1024 * 1024;
-pub const STALE_OPEN_AFTER: Duration = Duration::from_secs(600);
 const UNREADABLE_RETRY_AFTER: Duration = Duration::from_secs(30);
 const WORKER_BUDGET: u64 = MAX_PARTIAL_BYTES as u64 + 1;
 
