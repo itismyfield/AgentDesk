@@ -35,22 +35,6 @@ fn thread(
     .unwrap()
 }
 
-fn unresolved(boot: &BootChannels, channel: u64, boot_discovered: bool) {
-    boot.children.entries.lock().unwrap().insert(
-        channel,
-        ChildEntry {
-            parent: None,
-            kind: None,
-            candidate: None,
-            held: true,
-            conflict: false,
-            boot_discovered,
-            surface: None,
-            ..ChildEntry::default()
-        },
-    );
-}
-
 fn legacy_owns(
     channel: u64,
     kind: RuntimeHandoffKind,
@@ -61,49 +45,43 @@ fn legacy_owns(
 
 #[tokio::test]
 async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_legacy() {
-    use crate::services::tui_o::cutover::IdentityError;
+    use crate::domain::channel::ChannelInfo;
+    use crate::services::tui_o::cutover::{self, IdentityError};
     use RuntimeHandoffKind::{ClaudeTui, CodexTui};
     let boot = BootChannels::validate(&config())
         .unwrap()
         .adopted(Adoption::Committed);
-    boot.children
-        .record(&boot, &init(43, Some(42)), Adoption::Committed, None);
-    boot.children
-        .record(&boot, &init(45, Some(42)), Adoption::Committed, None);
-    boot.children
-        .record(&boot, &init(45, Some(44)), Adoption::Committed, None);
-    for (channel, boot_discovered) in [(46, true), (47, false), (48, true), (49, true)] {
-        unresolved(&boot, channel, boot_discovered);
+    for (channel, parent) in [(43, 42), (45, 42), (45, 44)] {
+        boot.record_child_fixture(&init(channel, Some(parent)));
     }
-    let _forced = test_override::force_boot(boot.clone());
-    assert_eq!(legacy_owns(46, ClaudeTui), Err(IdentityError::ChildHeld));
-    boot.children
-        .resolve_legacy(&boot, |channel| match channel {
-            46 => Err(()),
-            49 => Ok(thread(49, 99)),
-            channel => Ok(thread(channel, 42)),
-        });
-    assert_eq!(legacy_owns(46, ClaudeTui), Err(IdentityError::ChildHeld));
+    boot.reserve_boot_children(&[(46, 42), (48, 42), (49, 42)]);
+    let _forced = test_override::force_boot(boot);
+    let reserved = Err(IdentityError::ChildDeliveryHeld);
+    for channel in [46, 48, 49] {
+        assert_eq!(legacy_owns(channel, ClaudeTui), reserved);
+    }
+    assert!(cutover::record_discord_channel_read(46, Err("lookup failed".into())).is_err());
+    assert_eq!(legacy_owns(46, ClaudeTui), reserved);
     assert_eq!(legacy_owns(45, ClaudeTui), Err(IdentityError::ChildHeld));
     assert!(matches!(
         legacy_owns(43, CodexTui),
         Err(IdentityError::KindMismatch { .. })
     ));
-    let undecided = boot.child(47).unwrap().unwrap().candidate;
-    assert_eq!(legacy_owns(47, ClaudeTui), Err(IdentityError::ChildHeld));
-    assert_eq!(undecided.peek(), Adoption::Pending);
-    let late = boot.child(48).unwrap().unwrap().candidate;
-    assert!(matches!(
-        legacy_owns(48, ClaudeTui),
-        Err(IdentityError::ChildHeld | IdentityError::ChildDeliveryHeld)
+    assert!(!cutover::record_thread_child(
+        &ChannelInfo::thread_for_test(49, 99)
     ));
-    assert_eq!(late.peek(), Adoption::Deferred);
-    #[cfg(unix)]
-    check_fresh_child_permit();
-    assert!(boot.child(49).is_none());
     assert_eq!(legacy_owns(49, ClaudeTui), Ok(true));
+    for channel in [47, 48] {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let child = ChannelInfo::thread_for_test(channel, 42);
+        assert!(cutover::record_thread_child(&child));
+        let output = || legacy_owns(channel, ClaudeTui);
+        assert_eq!(output(), Err(IdentityError::ChildHeld));
+        check_fresh_child_permit(channel, root.path());
+        assert_eq!(output(), Err(IdentityError::ChildHeld));
+    }
     assert_eq!(legacy_owns(43, ClaudeTui), Ok(false));
-    assert_eq!(boot.candidate(42).unwrap().peek(), Adoption::Committed);
+    assert_eq!(legacy_owns(42, ClaudeTui), Ok(false));
 
     let mut config = config();
     config.cluster.enabled = true;
@@ -119,7 +97,7 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
     assert!(!crate::services::tui_o::alarm::health_reasons().contains(&halted));
     foreign.install_execution(child, None);
     assert!(crate::services::tui_o::alarm::health_reasons().contains(&halted));
-    assert!(foreign.resolve_child(45, 42, Some(thread(45, 42)), true));
+    assert!(foreign.resolve_child(45, 42, Some(thread(45, 42))));
     let forced = test_override::force_boot(foreign.clone());
     for id in [child, 45] {
         assert_eq!(foreign.writer_policy_channel(id), 42);
@@ -133,27 +111,24 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
 }
 
 #[cfg(unix)]
-fn check_fresh_child_permit() {
+fn check_fresh_child_permit(channel: u64, root: &Path) {
     use crate::config::session_hosts::force_for_test;
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedObservation, HostedOwner, HostedState,
         test_support::{owner, record},
     };
     use crate::services::hosted_launch::{
-        ChildLaunchPermit, ChildLaunchPlan, force_writer_accepts, o_store_for_test,
+        ChildLaunchPermit, ChildLaunchPlan, force_writer_accepts, o_store_for_test, o_writer_ready,
     };
-    use crate::services::session_host::surface_policy::force_relation_for_test;
     use crate::services::tui_o::cutover::claude_thread::launch_policy;
-    let root = crate::config::TestRuntimeRootGuard::new();
     let hosts = force_for_test(Some("test-node"), &[(42, "test-node"), (44, "test-node")]);
-    let relation = force_relation_for_test(48, Relation::Child { parent: 42 });
     let writer = force_writer_accepts(Some(true));
     let endpoint = crate::services::turn_host::launch_endpoint(
-        crate::services::session_host::thread_host::reattach_route(48)
+        crate::services::session_host::thread_host::reattach_route(channel)
             .unwrap()
             .endpoint,
     );
-    let mut child = owner("48");
+    let mut child = owner(&channel.to_string());
     child.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
     let issue = |owner: &HostedOwner, parent, read: &Result<Option<HostedObservation>, String>| {
         ChildLaunchPlan::issue(
@@ -163,10 +138,10 @@ fn check_fresh_child_permit() {
             read,
             None,
             launch_policy,
-            crate::services::hosted_launch::o_writer_ready,
+            o_writer_ready,
         )
     };
-    let (store, era) = o_store_for_test(root.path(), &[42]);
+    let (store, era) = o_store_for_test(root, &[42]);
     assert!(issue(&child, 42, &Ok(None)).is_err());
     store
         .open_channel(&era, 42)
@@ -174,73 +149,37 @@ fn check_fresh_child_permit() {
         .unwrap()
         .set_binding_checkpoint(1)
         .unwrap();
+    let eligible = |id, parent, execution, read: &Result<_, _>| {
+        ChildLaunchPermit::eligible(id, parent, execution, read, launch_policy, o_writer_ready)
+    };
     for read in [Ok(None), Ok(Some(HostedObservation::for_test(1, None)))] {
-        assert!(ChildLaunchPermit::eligible(
-            48,
-            42,
-            true,
-            &read,
-            launch_policy,
-            crate::services::hosted_launch::o_writer_ready
-        ));
-        assert!(!ChildLaunchPermit::eligible(
-            48,
-            42,
-            false,
-            &read,
-            launch_policy,
-            crate::services::hosted_launch::o_writer_ready
-        ));
-        assert!(!ChildLaunchPermit::eligible(
-            48,
-            44,
-            true,
-            &read,
-            launch_policy,
-            crate::services::hosted_launch::o_writer_ready
-        ));
+        assert!(eligible(channel, 42, true, &read));
+        assert!(!eligible(channel, 42, false, &read));
+        assert!(!eligible(channel, 44, true, &read));
         let plan = issue(&child, 42, &read).unwrap();
         assert_eq!(plan.check(&child, &endpoint), Ok(42));
     }
-    for other in [43, 45, 46, 47] {
-        assert!(!ChildLaunchPermit::eligible(
-            other,
-            42,
-            true,
-            &Ok(None),
-            launch_policy,
-            crate::services::hosted_launch::o_writer_ready
-        ));
+    for other in [43, 45, 46, 49] {
+        assert!(
+            !eligible(other, 42, true, &Ok(None)),
+            "unexpected first launch for {other}"
+        );
     }
     for (state, id) in [
-        (HostedState::Pending, "48"),
-        (HostedState::Bound, "43"),
-        (HostedState::Retired, "48"),
+        (HostedState::Pending, channel),
+        (HostedState::Bound, 43),
+        (HostedState::Retired, channel),
     ] {
         let mut prior = child.clone();
-        prior.channel_id = id.into();
+        prior.channel_id = id.to_string();
         let read = Ok(Some(HostedObservation::known_fixture(record(
             &prior, "first", state,
         ))));
-        assert!(!ChildLaunchPermit::eligible(
-            48,
-            42,
-            true,
-            &read,
-            launch_policy,
-            crate::services::hosted_launch::o_writer_ready
-        ));
+        assert!(!eligible(channel, 42, true, &read));
         assert!(issue(&child, 42, &read).is_err());
     }
     let failed = Err("unreadable".into());
-    assert!(!ChildLaunchPermit::eligible(
-        48,
-        42,
-        true,
-        &failed,
-        launch_policy,
-        crate::services::hosted_launch::o_writer_ready
-    ));
+    assert!(!eligible(channel, 42, true, &failed));
     assert!(issue(&child, 42, &failed).is_err());
     assert!(issue(&child, 44, &Ok(None)).is_err());
     let mut codex = child.clone();
@@ -250,7 +189,7 @@ fn check_fresh_child_permit() {
     let stopped = force_writer_accepts(Some(false));
     assert!(plan.check(&child, &endpoint).is_err());
     assert!(issue(&child, 42, &Ok(None)).is_err());
-    drop((stopped, writer, relation, hosts));
+    drop((stopped, writer, hosts));
 }
 
 #[cfg(unix)]
@@ -451,7 +390,7 @@ fn provider_switch_isolates_only_conflicting_writer_store() {
         assert!(claude.agy_target(channel).is_none());
         activate(&claude, channel);
         let child = channel + 100;
-        assert!(claude.resolve_child(child, channel, Some(thread(child, channel)), true));
+        assert!(claude.resolve_child(child, channel, Some(thread(child, channel))));
         activate(&claude, child);
         let pane_files = [dir.join(INIT_FILE), dir.join(LEDGER_FILE)];
         let pane_bytes = read_bytes(&pane_files);

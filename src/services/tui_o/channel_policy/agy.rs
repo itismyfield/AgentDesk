@@ -146,7 +146,7 @@ impl BootChannels {
         let parent =
             VerifiedSurface::checked_parent(channel).filter(|parent| self.agy_selected(*parent));
         if let Some(parent) = parent {
-            self.resolve_child(destination, parent, None, false);
+            self.resolve_child(destination, parent, None);
             remember_thread_parent(channel.id, ChannelId::new(parent));
         }
         let created = channel.thread_created;

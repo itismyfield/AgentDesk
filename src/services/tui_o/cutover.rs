@@ -154,14 +154,13 @@ async fn resolve_reserved_with(channel: u64, lookup: Option<ChannelLookup>) -> R
         Some(&snapshot),
         channel,
         read.as_ref().map(Option::as_ref).map_err(Clone::clone),
-        false,
     )
     .map(|_| ())
 }
 
-pub fn record_thread_child(channel: &ChannelInfo, fresh: bool) -> bool {
+pub fn record_thread_child(channel: &ChannelInfo) -> bool {
     with_boot_channels(|snapshot| {
-        record_read(snapshot, channel.id.get(), Ok(Some(channel)), fresh).unwrap_or(false)
+        record_read(snapshot, channel.id.get(), Ok(Some(channel))).unwrap_or(false)
     })
 }
 
@@ -170,7 +169,7 @@ pub fn record_discord_channel_read(
     read: Result<Option<ChannelInfo>, String>,
 ) -> Result<bool, String> {
     let read = read.as_ref().map(Option::as_ref).map_err(Clone::clone);
-    with_boot_channels(|snapshot| record_read(snapshot, channel, read, false))
+    with_boot_channels(|snapshot| record_read(snapshot, channel, read))
 }
 
 pub(crate) async fn record_thread_child_by_id(
@@ -203,7 +202,6 @@ pub(crate) async fn record_thread_child_by_id(
             snapshot,
             channel,
             read.as_ref().map(Option::as_ref).map_err(Clone::clone),
-            false,
         )
     })
     .map_err(|detail| format!("provider={provider}: {detail}"))
@@ -213,7 +211,6 @@ fn record_read(
     snapshot: Option<&BootChannels>,
     channel: u64,
     read: Result<Option<&ChannelInfo>, String>,
-    fresh: bool,
 ) -> Result<bool, String> {
     use crate::services::session_host::surface_policy::VerifiedSurface;
     let checked = read.and_then(|read| {
@@ -250,7 +247,7 @@ fn record_read(
     };
     let kind = snapshot.kind(parent);
     let surface = kind.and_then(|kind| VerifiedSurface::from_discord(read, kind));
-    Ok(snapshot.resolve_child(channel, parent, surface, fresh))
+    Ok(snapshot.resolve_child(channel, parent, surface))
 }
 
 pub(crate) fn child_retirement_ticket(channel: u64) -> Option<channel_policy::RetirementTicket> {
