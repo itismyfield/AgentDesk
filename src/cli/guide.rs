@@ -70,7 +70,6 @@ fn operation(topic: &str) -> Option<String> {
 내장 감시는 `name`에 조건이 맞을 때 할 일을 쓴다. 웹 변경·빌드·메일 및 첫 감지로 끝내는 요청은 `one_shot`을 true로, 종료 시각이 있으면 `expires_at`으로 지정한다.
 - 웹 페이지가 바뀌면 알리기 `agentdesk api POST /api/routines '{"agent_id":"ID","requester_channel_id":"123","name":"페이지가 바뀌면 알려 줘","script_ref":"builtin/watch-web","execution_mode":"channel","schedule":"@every 5m","wake_on_check":true,"one_shot":true,"check_input":{"url":"https://example.org","expect":{"changed":true}}}'`
 - 페이지가 열릴 때만 알리려면 `expect`를 `{"status":200}`으로 바꾼다.
-- 아래 빌드·메일 감시도 같은 루틴 등록 방식이다.
 - 빌드 완료는 `script_ref`에 `builtin/watch-build`, `check_input`에 `{"repo":"owner/repo","run_id":123}`을 넣는다. 인증된 gh가 필요하다.
 - 메일 도착은 `script_ref`에 `builtin/watch-mail`, `check_input`에 `{"from_contains":"example.org","subject_contains":"결과"}`를 넣는다. 메일 검사기가 연결돼 있어야 한다.
 

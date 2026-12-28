@@ -558,15 +558,14 @@ impl<'a> Routines<'a> {
             .as_ref()
             .is_some_and(|definition| definition.mode == RoutineExecutionMode::Channel);
         let explicit = body.delivery_channel_id.is_some();
-        let destination = match (body.delivery_channel_id.take(), &agent_id) {
-            (None, _) => requester.clone(),
-            (Some(channel), Some(agent)) if channel_mode => {
-                resolve_requester(agent.clone(), channel)
-                    .await
-                    .map_err(AttachRequestError::Requester)?
-            }
-            _ => return Err(invalid("delivery_channel_id requires a channel agent").into()),
-        };
+        let mut destination = requester.clone();
+        if let Some(channel) = body.delivery_channel_id.take() {
+            let agent = agent_id.clone().filter(|_| channel_mode);
+            let agent =
+                agent.ok_or_else(|| invalid("delivery_channel_id requires a channel agent"))?;
+            let resolved = resolve_requester(agent, channel).await;
+            destination = resolved.map_err(AttachRequestError::Requester)?;
+        }
         let registered = destination.registered_channel.filter(|_| channel_mode);
         let mut input_thread = None;
         if choice.provider.is_some() || prompt.is_some() || registered.is_some() {
@@ -581,16 +580,10 @@ impl<'a> Routines<'a> {
                     }
                     _ => invalid(error),
                 })?;
-            let owner = registered.and_then(|id| channels.choice_for(agent, id, &choice));
-            if let Some(owner) = owner {
-                choice = owner;
-                input_thread = destination
-                    .channel_id
-                    .filter(|id| crate::config::channel_snowflake(id) != registered);
-            } else if explicit {
-                return Err(
-                    invalid("delivery_channel_id is not under the provider channel").into(),
-                );
+            if let Some(id) = registered.filter(|_| choice.provider.is_none()) {
+                let primary = channels.primary_provider();
+                let owner = channels.registered_parent(id, primary.as_ref());
+                choice.provider = owner.map(|(provider, _)| provider.as_str().into());
             }
             let route = channels.route(agent, &choice).map_err(invalid)?;
             if crate::config::channel_snowflake(&route.channel).is_none() {
@@ -600,6 +593,14 @@ impl<'a> Routines<'a> {
                 ))
                 .into());
             }
+            let reached = crate::config::channel_snowflake(&route.channel) == registered;
+            if explicit && !reached {
+                return Err(
+                    invalid("delivery_channel_id is not under the provider channel").into(),
+                );
+            }
+            input_thread = (destination.channel_id)
+                .filter(|id| reached && crate::config::channel_snowflake(id) != registered);
             if choice.provider.is_some() {
                 choice.provider = Some(route.provider.as_str().into());
             }
