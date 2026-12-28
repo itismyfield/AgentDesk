@@ -358,7 +358,7 @@ pub(super) async fn publish(
     if let Some(existing) = existing {
         return (existing == hash).then_some(()).ok_or(Error::Conflict);
     }
-    if reserved + count > 12 {
+    if reserved + count > 60 {
         return Err(Error::Busy);
     }
     let channel = target.channel_id.to_string();
