@@ -5,15 +5,6 @@ coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
 cells: [claude-hc, codex-hc]
 isolation: required
-feature_coverage:
-  schema: 1
-  references:
-    - feature_id: project-decisions
-      scope: 재시작 뒤 세션 연속성만 확인한다. 이미 하루가 지난 선택의 첫 점검 제외, 보관된 스레드 안내와 처리 결과 게시는 별도 관측이 필요하다.
-      needs_live: true
-    - feature_id: hc-handoff
-      scope: Claude/Codex의 재시작 전후 문맥·응답 연속성을 참조한다. 입력은 legacy_automation, output_path는 unspecified다. hc 터미널 주소와 adk_op가 유지되는지는 확인하지만 동일 세션 취소까지 증명하지 않는다.
-      needs_live: true
 destructive: true
 acceptance_criteria:
   - Give the live TUI session a secret token before restart without relaying it.
