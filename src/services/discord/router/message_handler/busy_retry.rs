@@ -85,71 +85,79 @@ async fn note_busy_result_routed(
         let target = TurnViewTarget::intake_user_message(channel, message);
         let identity = TurnViewIdentity::IntakeShared;
         let view = &shared.turn_view_reconciler;
-        match result {
-            Ok(()) => {
-                view.note_confirmed_injection(shared, provider, target, identity)
-                    .await
-            }
-            Err(error)
-                if !resolve_missing_parent
-                    || super::super::intake_gate::busy_inject::queued_head_covers(
-                        channel, parent,
-                    ) =>
-            {
-                if error.proof().no_key() {
-                    let queued = shared
-                        .mailbox(channel)
-                        .v2_request(move |slot| {
-                            Ok(slot.as_ref().is_some_and(|owner| {
-                                owner.snapshot.items.iter().flat_map(canonical_sources).any(
-                                    |source| {
-                                        source.message_id == message
-                                            && source.queued_generation == generation
-                                    },
-                                )
-                            }))
-                        })
-                        .await;
-                    match queued {
-                        Ok(true) => {
-                            let owner = TurnViewOwner::for_message(channel, message, generation);
-                            view.note_queue_marker_added(
-                                shared,
-                                target,
-                                owner,
-                                identity,
-                                '📬',
-                                "busy_inject_handback",
-                            )
-                            .await;
-                        }
-                        Ok(false) => {}
-                        Err(_) => tracing::warn!(
-                            reason = "busy_inject_queue_lookup_failed",
-                            channel_id = channel.get(),
-                            message_id = message.get(),
-                            queued_generation = generation,
-                            "could not verify queued source after an unsent busy retry"
-                        ),
-                    }
-                } else {
-                    view.note_untracked_reaction_added(
-                        shared,
-                        target,
-                        identity,
-                        '❓',
-                        "busy_inject_unconfirmed",
-                    )
-                    .await;
-                }
-            }
-            Err(_) => tracing::warn!(
+        let Err(error) = result else {
+            view.note_confirmed_injection(shared, provider, target, identity)
+                .await;
+            continue;
+        };
+        let routed = !resolve_missing_parent
+            || super::super::intake_gate::busy_inject::queued_head_covers(channel, parent);
+        let warn_unrouted = || {
+            tracing::warn!(
                 reason = "busy_inject_result_not_routed",
                 channel_id = channel.get(),
                 message_id = message.get(),
                 queued_generation = generation,
                 "busy retry failed outside the queued-head gate"
-            ),
+            )
+        };
+        if error.proof().no_key() {
+            let queued = shared
+                .mailbox(channel)
+                .v2_request(move |slot| {
+                    Ok(slot.as_ref().is_some_and(|owner| {
+                        owner
+                            .snapshot
+                            .items
+                            .iter()
+                            .flat_map(canonical_sources)
+                            .any(|source| {
+                                source.message_id == message
+                                    && source.queued_generation == generation
+                            })
+                    }))
+                })
+                .await;
+            match queued {
+                Ok(true) if routed => {
+                    let owner = TurnViewOwner::for_message(channel, message, generation);
+                    view.note_queue_marker_added(
+                        shared,
+                        target,
+                        owner,
+                        identity,
+                        '📬',
+                        "busy_inject_handback",
+                    )
+                    .await;
+                }
+                Ok(true) => tracing::debug!(
+                    channel_id = channel.get(),
+                    message_id = message.get(),
+                    queued_generation = generation,
+                    "unsent busy input remains queued"
+                ),
+                Ok(false) if !routed => warn_unrouted(),
+                Ok(false) => {}
+                Err(_) => tracing::warn!(
+                    reason = "busy_inject_queue_lookup_failed",
+                    channel_id = channel.get(),
+                    message_id = message.get(),
+                    queued_generation = generation,
+                    "could not verify queued source after an unsent busy retry"
+                ),
+            }
+        } else if routed {
+            view.note_untracked_reaction_added(
+                shared,
+                target,
+                identity,
+                '❓',
+                "busy_inject_unconfirmed",
+            )
+            .await;
+        } else {
+            warn_unrouted();
         }
     }
 }
