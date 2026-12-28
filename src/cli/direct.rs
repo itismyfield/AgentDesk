@@ -303,8 +303,11 @@ async fn command_http_for_cli(
         .as_ref()
         .ok_or_else(|| "Discord health registry not available".to_string())?;
     registry
-        .command_http_clone()
-        .await
+        .bots
+        .utility_bot(crate::domain::bot_role::UtilityBotRole::Command)
+        .client()
+        .http
+        .clone()
         .ok_or_else(|| "command bot HTTP not initialized (missing command token?)".to_string())
 }
 

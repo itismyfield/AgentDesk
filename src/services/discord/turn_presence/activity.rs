@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use tracing::Instrument as _;
 
 use crate::domain::human_input::ExternalHold;

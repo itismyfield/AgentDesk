@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 use dashmap::DashMap;
 
 use super::{IntakeSubmission, message_handler};
+use crate::domain::outbound::intent::direct_intent;
 use crate::services::cluster::intake_router_hook::IntakeBlockedReason;
+use crate::services::discord::SharedData;
 use crate::services::discord::outbound::completed_turn_ledger::settle_without_turn;
 
 const UNBOUND: (&str, &str) = (
@@ -158,19 +160,14 @@ pub(super) async fn notify_blocked_intake(
     } else {
         ("permanent", "blocked")
     };
-    match crate::services::discord::http::send_channel_message(
-        deps.http.as_ref(),
-        channel,
-        &content,
-    )
-    .await
-    {
-        Ok(message) => {
+    let notice = direct_intent(channel, &content, false);
+    match deps.shared.deliver(notice).await {
+        Ok(posted) => {
             tracing::info!(
                 provider,
                 channel_id = channel.get(),
                 input_id = submission.request.user_msg_id.get(),
-                notice_id = message.id.get(),
+                notice_id = posted.map(|id| id.get()),
                 reason = cause.unwrap_or(code),
                 reason_class,
                 notice_kind,
@@ -199,26 +196,21 @@ fn settle_refused(submission: &IntakeSubmission) {
 }
 
 pub(super) async fn notify_failed_writer_custody(
-    http: &poise::serenity_prelude::Http,
+    shared: &SharedData,
     provider: &str,
-    channel: poise::serenity_prelude::ChannelId,
-    input: poise::serenity_prelude::MessageId,
+    channel: crate::domain::ids::ChannelId,
+    input: crate::domain::ids::MessageId,
     released: bool,
 ) -> Result<(), String> {
-    use poise::serenity_prelude::{CreateMessage, model::channel::Nonce};
     let (reason, text) = if released { UNBOUND } else { START_FAILED };
-    let message = CreateMessage::new()
-        .content(text)
-        .nonce(Nonce::String(format!("fail-{input}")))
-        .enforce_nonce(true);
-    let posted = crate::services::discord::http::dispatch_channel_message(http, channel, message)
-        .await
-        .map_err(|error| error.to_string())?;
+    let mut notice = direct_intent(channel, text, false);
+    notice.nonce = Some(format!("fail-{input}"));
+    let posted = shared.deliver(notice).await?;
     tracing::info!(
         provider,
         channel_id = channel.get(),
         input_id = input.get(),
-        notice_id = posted.id.get(),
+        notice_id = posted.map(|id| id.get()),
         reason,
         reason_class = "permanent",
         notice_kind = "blocked",

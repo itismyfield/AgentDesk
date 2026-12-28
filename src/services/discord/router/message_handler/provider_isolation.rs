@@ -25,13 +25,13 @@ pub(super) fn execution_context(
 
 pub(super) fn metadata_parent_channel_id(
     metadata: Option<&serde_json::Value>,
-) -> Option<serenity::ChannelId> {
+) -> Option<crate::domain::ids::ChannelId> {
     metadata
         .and_then(|value| value.get("parent_channel_id"))
         .and_then(|value| value.as_str())
         .and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|id| *id > 0)
-        .map(serenity::ChannelId::new)
+        .map(crate::domain::ids::ChannelId::new)
 }
 #[derive(Debug, Clone)]
 pub(super) struct ResolvedThreadRoleBinding {
@@ -101,7 +101,7 @@ pub(super) fn prelaunch_runtime_kind(
 #[cfg(unix)]
 pub(super) async fn restore_live_tui_provider_session_from_binding(
     shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
     provider: &ProviderKind,
     tmux_session_name: Option<&str>,
     adk_session_key: Option<&str>,
@@ -143,7 +143,7 @@ pub(super) async fn restore_live_tui_provider_session_from_binding(
 #[cfg(not(unix))]
 pub(super) async fn restore_live_tui_provider_session_from_binding(
     _shared: &Arc<SharedData>,
-    _channel_id: serenity::ChannelId,
+    _channel_id: crate::domain::ids::ChannelId,
     _provider: &ProviderKind,
     _tmux_session_name: Option<&str>,
     _adk_session_key: Option<&str>,
@@ -173,7 +173,7 @@ pub(super) fn normalize_delivery_bot_name(value: &str) -> Option<String> {
 }
 
 pub(super) fn resolve_headless_workspace(
-    channel_id: serenity::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
     channel_name_hint: Option<&str>,
     thread_parent: Option<&(ChannelId, Option<String>)>,
     metadata: Option<&serde_json::Value>,

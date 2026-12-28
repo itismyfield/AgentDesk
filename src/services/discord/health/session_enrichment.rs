@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use crate::services::discord::SharedData;
 use crate::services::discord::relay_health::CoordFrontierObservation;

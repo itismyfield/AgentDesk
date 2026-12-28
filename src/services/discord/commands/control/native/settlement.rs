@@ -3,6 +3,7 @@ use crate::services::discord::host_defer_gate::host_decision_of;
 use std::sync::Arc;
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
+use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::codex_tui::execution_end::hosted as codex_end;
 use crate::services::session_host::surface_policy::uses_relay;
@@ -23,7 +24,6 @@ use adk_discord::services::discord::{
         native_effects::NativeEffectPorts,
     },
 };
-use poise::serenity_prelude::ChannelId;
 use tracing::warn;
 
 pub(in super::super) trait Checkpoint: Send {

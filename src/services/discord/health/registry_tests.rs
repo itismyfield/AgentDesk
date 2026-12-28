@@ -5,7 +5,7 @@ use std::path::Path;
 async fn utility_bot_user_id_cache_rejects_stale_http_after_reload() {
     let registry = HealthRegistry::new();
     let role = UtilityBotRole::Command;
-    let runtime = registry.utility_bot(role);
+    let runtime = registry.bots.utility_bot(role);
     assert_eq!(
         registry.utility_bot_user_id_resolution(role).await,
         UtilityBotUserIdResolution::Unconfigured
@@ -83,7 +83,7 @@ async fn accept_card_uses_the_requesting_channels_bot() {
         shared.settings.write().await.allowed_channel_ids = vec![allowed_channel];
         shared.http.cached_serenity_ctx.set(ctx).unwrap();
         registry.register(provider.to_owned(), shared).await;
-        registry.register_http(provider.to_owned(), http).await;
+        registry.bots.register_http(provider.to_owned(), http).await;
     }
     server.abort();
 
@@ -805,6 +805,8 @@ mod subagent_card_regressions {
                 WAIT_CAP,
             )
             .await;
+            let _rest =
+                crate::services::discord::shared_state::test_rest::install(mock.http.clone());
             let shared = crate::services::discord::make_shared_data_for_tests();
             let clear = commands::clear_channel_session_state(
                 &mock.http,

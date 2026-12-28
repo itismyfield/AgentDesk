@@ -39,7 +39,7 @@ pub(super) async fn claim(
             shared,
             provider,
             key.channel_id,
-            serenity::model::id::MessageId::new(key.user_msg_id),
+            crate::domain::ids::MessageId::new(key.user_msg_id),
             nonce,
             std::time::Instant::now(),
             Some(token),

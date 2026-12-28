@@ -430,6 +430,7 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
     let (old, input) = (id(1, 700), human(channel, id(2, 30)));
     fx.seed_checkpoint(channel, old);
     let (http, server, posts) = recording_agy_thread(7_651_401, channel).await;
+    let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
     let deps = router::IntakeDeps {
         http: &http,
         cache: None,
@@ -466,7 +467,6 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
     let done = Arc::new(tokio::sync::Notify::new());
     let _probe = boot_probe::boot_input_effect_probe_for_tests(runs.clone(), done.clone());
     let _ready = crate::services::discord::health::HostedReadyChannel::claude(channel.get());
-    let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
     let token = &fx.shared.http.cached_bot_token;
     token.set("fixture".into()).unwrap();
     crate::services::discord::router::wake_installed_owner(&fx.shared, channel).await;
@@ -543,6 +543,7 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
     std::fs::create_dir_all(unwritable).unwrap();
 
     let (http, server, posts) = recording_agy_thread(8_620_100, unbound).await;
+    let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
     let deps = router::IntakeDeps {
         http: &http,
         cache: None,

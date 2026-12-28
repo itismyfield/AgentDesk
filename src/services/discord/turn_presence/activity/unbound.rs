@@ -363,7 +363,7 @@ fn bound_to(config: &Config, channel: u64) -> Vec<(&str, &crate::config::AgentCh
 async fn registration_channel(
     shared: &crate::services::discord::SharedData,
     config: &Config,
-    channel: poise::serenity_prelude::ChannelId,
+    channel: crate::domain::ids::ChannelId,
 ) -> Option<u64> {
     use crate::services::discord::session_runtime::{checked_thread_parent, known_thread_parent};
     if !bound_to(config, channel.get()).is_empty() {

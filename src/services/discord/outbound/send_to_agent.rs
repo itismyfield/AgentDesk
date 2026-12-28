@@ -1,6 +1,5 @@
 use sqlx::PgPool;
 
-use super::bot_http::ChannelRuntimeHttp;
 use super::send_gate::{ManualOutboundOptions, send_manual_message};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::command_audit::CommandActor;
@@ -54,7 +53,7 @@ pub(crate) fn parse_send_to_agent_body(
 }
 
 pub async fn handle_send_to_agent(
-    registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
+    registry: &impl RuntimeHealth,
     pg_pool: Option<&PgPool>,
     body: &str,
     audit_actor: CommandActor,
