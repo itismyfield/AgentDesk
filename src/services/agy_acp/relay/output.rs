@@ -362,6 +362,7 @@ pub(super) enum Step {
 
 #[derive(Debug, Default)]
 pub struct TurnOutput {
+    pub screen_inputs: Vec<u64>,
     pub body: String,
     pub activity: Vec<(usize, Activity)>,
     pub tools: BTreeMap<String, Tool>,
