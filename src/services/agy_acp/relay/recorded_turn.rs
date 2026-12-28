@@ -294,6 +294,14 @@ fn update_display((key, execution): Owner, epoch: u64, update: impl FnOnce(&mut 
 
 struct PermissionWait(Owner, u64);
 
+fn permission_wait(owner: Owner, epoch: u64) -> PermissionWait {
+    update_display(owner, epoch, |turn| {
+        turn.since.get_or_insert_with(chrono::Utc::now);
+        (turn.permission_pending, turn.state_since) = (true, Some(chrono::Utc::now()));
+    });
+    PermissionWait(owner, epoch)
+}
+
 impl Drop for PermissionWait {
     fn drop(&mut self) {
         update_display(self.0, self.1, |turn| {
@@ -341,6 +349,18 @@ async fn screen_awaits_permission(screen: &Screen) -> Result<bool, PromptFailure
     }
 }
 
+async fn heartbeat_if_due(
+    observer: &mut impl RecordedObserver,
+    last: &mut Instant,
+) -> Result<bool, String> {
+    if last.elapsed() < observer.heartbeat_interval() {
+        return Ok(false);
+    }
+    observer.heartbeat().await?;
+    *last = Instant::now();
+    Ok(true)
+}
+
 async fn wait_for_permission(
     screen: &Screen,
     cancel: Option<&CancelToken>,
@@ -348,16 +368,12 @@ async fn wait_for_permission(
     prompt: &mut output::RecordedPrompt,
     epoch: u64,
 ) -> Result<bool, String> {
-    let _pending = PermissionWait(prompt.ownership(), epoch);
-    update_display(prompt.ownership(), epoch, |turn| {
-        turn.permission_pending = true
-    });
-    prompt.display(epoch);
+    let _pending = permission_wait(prompt.ownership(), epoch);
     let notice = screen_question(observer, Some(BlockedKind::Permission));
     say(&mut prompt.output, &notice, true);
     observer.observed(prompt).await?;
     observer.on_handed_off();
-    let mut beat = Instant::now() + observer.heartbeat_interval();
+    let mut beat = Instant::now();
     while cancel.and_then(cancel_kind).is_none() {
         tokio::time::sleep(POLL).await;
         match screen.status().await? {
@@ -365,10 +381,7 @@ async fn wait_for_permission(
             HostStatusObservation::Exited => break,
             _ => {}
         }
-        if Instant::now() >= beat {
-            observer.heartbeat().await?;
-            beat = Instant::now() + observer.heartbeat_interval();
-        }
+        heartbeat_if_due(observer, &mut beat).await?;
     }
     Ok(false)
 }
@@ -630,11 +643,9 @@ impl Screen {
         (authority, cancel): (Authority<'_>, Option<&Arc<CancelToken>>),
         observer: &mut impl RecordedObserver,
     ) -> Result<Option<output::RecordedPrompt>, String> {
-        let mut updates = authority.0.subscribe();
-        if updates.borrow().epoch() != Some(authority.1)
-            || key.destination.get() != header.destination
-        {
-            return Err("agy screen recovery authority changed".into());
+        let updates = recovery_watch(authority)?;
+        if key.destination.get() != header.destination {
+            return Err("agy screen recovery destination changed".into());
         }
         let log = Log::of(folder, id).ok_or("invalid agy screen conversation")?;
         let conversation = uuid::Uuid::parse_str(id).map_err(error)?;
@@ -648,15 +659,11 @@ impl Screen {
         let owner = (key, header.execution_nonce);
         let prompt = output::RecordedPrompt::begun(owner, (conversation, id.to_owned()), (1, 0));
         begin_display((Path::new(""), header, key), authority, false);
-        let stop = cancel
-            .cloned()
-            .unwrap_or_else(|| Arc::new(CancelToken::new()));
+        let stop = recovery_cancel(cancel);
         let seat = SteeringSeat::on_screen(self, header, key, authority, Some(stop.clone()));
-        tokio::select! {
-            biased;
-            _ = updates.changed() => Err("agy screen recovery authority changed".into()),
-            result = self.follow((turn, log, prompt), &seat, Some(&stop), authority.1, observer) => result,
-        }
+        let input = (turn, log, prompt);
+        let run = self.follow(input, &seat, Some(&stop), authority.1, observer);
+        while_owned(updates, run).await
     }
 
     async fn follow(
@@ -672,7 +679,7 @@ impl Screen {
         let resumed = turn.after.is_some();
         let (mut rested, mut stopping) = (None::<Instant>, None::<Instant>);
         let mut unsure = 0u32;
-        let mut beat = Instant::now() + observer.heartbeat_interval();
+        let mut beat = Instant::now();
         loop {
             if let Some(force) = cancel.and_then(cancel_kind)
                 && stopping.is_none_or(|since| since.elapsed() >= REST_WAIT)
@@ -777,19 +784,8 @@ impl Screen {
             if ended {
                 return Ok(Some(prompt));
             }
-            if Instant::now() >= beat {
-                observer.heartbeat().await?;
-                beat = Instant::now() + observer.heartbeat_interval();
-            }
-            let poll = tokio::time::sleep(POLL);
-            tokio::pin!(poll);
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = &mut poll => break,
-                    _ = observer.background_ready() => observer.flush_background().await?,
-                }
-            }
+            heartbeat_if_due(observer, &mut beat).await?;
+            while_observing(observer, tokio::time::sleep(POLL)).await?;
         }
     }
 }
@@ -1116,9 +1112,7 @@ async fn drive(
                                 prompt.output.has_open_tool(),
                             )),
                             _ = tick.tick() => {
-                                if (open_tool || advanced) && last_heartbeat.elapsed() >= heartbeat_interval {
-                                    observer.heartbeat().await?;
-                                    last_heartbeat = Instant::now();
+                                if (open_tool || advanced) && heartbeat_if_due(observer, &mut last_heartbeat).await? {
                                     advanced = false;
                                 }
                             },
@@ -1142,9 +1136,7 @@ async fn drive(
                 advanced |= progress > seen;
                 seen = progress;
                 open_tool = has_open_tool;
-                if !terminal && advanced && last_heartbeat.elapsed() >= heartbeat_interval {
-                    observer.heartbeat().await?;
-                    last_heartbeat = Instant::now();
+                if !terminal && advanced && heartbeat_if_due(observer, &mut last_heartbeat).await? {
                     advanced = false;
                 }
                 if !recover
@@ -1231,6 +1223,35 @@ async fn drive_with_cancel<T>(
     result
 }
 
+const RECOVERY_LOST: &str = "agy recovery controller authority changed";
+
+fn recovery_watch(
+    (gate, epoch): Authority<'_>,
+) -> Result<watch::Receiver<GatewayObservation>, String> {
+    let updates = gate.subscribe();
+    if updates.borrow().epoch() != Some(epoch) {
+        return Err(RECOVERY_LOST.into());
+    }
+    Ok(updates)
+}
+
+fn recovery_cancel(cancel: Option<&Arc<CancelToken>>) -> Arc<CancelToken> {
+    cancel
+        .cloned()
+        .unwrap_or_else(|| Arc::new(CancelToken::new()))
+}
+
+async fn while_owned<T>(
+    mut updates: watch::Receiver<GatewayObservation>,
+    run: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::select! {
+        biased;
+        _ = updates.changed() => Err(RECOVERY_LOST.into()),
+        result = run => result,
+    }
+}
+
 pub async fn recover_prompt(
     relay: Source<'_>,
     prompt: &output::RecordedPrompt,
@@ -1238,17 +1259,19 @@ pub async fn recover_prompt(
     authority: Authority<'_>,
     observer: &mut impl RecordedObserver,
 ) -> Result<Option<output::RecordedPrompt>, String> {
-    let mut update = authority.0.subscribe();
-    if update.borrow().epoch() != Some(authority.1) || prompt.terminal.is_some() {
+    let Ok(updates) = recovery_watch(authority) else {
+        return Ok(None);
+    };
+    if prompt.terminal.is_some() {
         return Ok(None);
     }
-    tokio::select! {
-        biased;
-        _ = update.changed() => Err("agy recovery controller authority changed".into()),
-        result = tokio::time::timeout(Duration::from_secs(10), reattach_prompt(relay, prompt, cancel, authority, observer)) => {
-            result.unwrap_or(Ok(None))
-        }
-    }
+    let run = reattach_prompt(relay, prompt, cancel, authority, observer);
+    while_owned(updates, async {
+        tokio::time::timeout(Duration::from_secs(10), run)
+            .await
+            .unwrap_or(Ok(None))
+    })
+    .await
 }
 
 async fn reattach_prompt(
@@ -1294,18 +1317,13 @@ async fn reattach_prompt(
         cancel: cancel.map(Arc::as_ref),
         authority,
     };
-    let stop = cancel
-        .cloned()
-        .unwrap_or_else(|| Arc::new(CancelToken::new()));
+    let stop = recovery_cancel(cancel);
     if let Some(gate) = authority.0.handle()
         && let Some(seat) = driver.seat(relay, Some(stop.clone()))
     {
         driver.reply_pending(pending).await?;
         let gateway = authority.1;
-        let mut update = gate.subscribe();
-        if update.borrow().epoch() != Some(gateway) {
-            return Err("agy recovery controller authority changed".into());
-        }
+        let updates = recovery_watch((&gate, gateway))?;
         let (advanced, progress) = watch::channel(());
         seat.publish(progress.clone());
         let (dir, header) = (dir.to_owned(), header.clone());
@@ -1319,12 +1337,8 @@ async fn reattach_prompt(
             let mut advanced = Advanced(advanced);
             let relay = (dir.as_path(), &header, key);
             let follow = driver.follow_recovered(relay, Some(&seat), &mut advanced);
-            let lost = tokio::select! {
-                biased;
-                _ = update.changed() => Some("agy recovery controller authority changed".into()),
-                result = drive_with_cancel(relay, &control, Some(&stop), authority, follow) => result.err(),
-            };
-            if let Some(error) = lost {
+            let run = drive_with_cancel(relay, &control, Some(&stop), authority, follow);
+            if let Err(error) = while_owned(updates, run).await {
                 tracing::warn!(channel = key.destination.get(), %error, "agy recovered prompt lost its controller");
             }
             drop(seat);
@@ -1994,14 +2008,10 @@ impl Driver<'_> {
         let permission = method == "session/request_permission";
         let session = self.session.as_deref();
         let for_session = permission && session.is_some_and(|s| params["sessionId"] == s);
-        let _pending = self.prompt().filter(|_| for_session).map(|prompt| {
-            let wait = PermissionWait(prompt.ownership(), self.authority.1);
-            update_display(wait.0, wait.1, |turn| {
-                turn.since.get_or_insert_with(chrono::Utc::now);
-                (turn.permission_pending, turn.state_since) = (true, Some(chrono::Utc::now()));
-            });
-            wait
-        });
+        let _pending = self
+            .prompt()
+            .filter(|_| for_session)
+            .map(|prompt| permission_wait(prompt.ownership(), self.authority.1));
         let mut grant = for_session && !self.cancelling && !cancel_requested(self.cancel);
         loop {
             let reply = if permission {

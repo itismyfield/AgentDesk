@@ -16,7 +16,7 @@ use crate::services::hosted_launch::retire;
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::session_host::registry::{
     self,
-    session_core_rig_tests::{World, boot_config},
+    session_core_rig_tests::{CoreSession, FakeCore, World, boot_config},
 };
 use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
 use crate::services::session_host::terminal_choice::{Mode, end_switch, note_live};
@@ -448,17 +448,27 @@ fn relay_started_without_a_terminal() {
 
 fn direct_turns(check: impl AsyncFn(&mut Rig, Log)) {
     for dialect in [Dialect::Agy, Dialect::Claude, Dialect::Codex] {
-        settled_on(dialect, true, "one", async |rig: &mut Rig, log: Log| {
-            check(rig, log).await
-        });
+        settled_on(
+            dialect,
+            true,
+            None,
+            "one",
+            async |rig: &mut Rig, log: Log| check(rig, log).await,
+        );
     }
 }
 
 fn settled_turn(dialect: Dialect, first: &str, check: impl AsyncFnOnce(&mut Rig, Log)) {
-    settled_on(dialect, false, first, check);
+    settled_on(dialect, false, None, first, check);
 }
 
-fn settled_on(dialect: Dialect, direct: bool, first: &str, check: impl AsyncFnOnce(&mut Rig, Log)) {
+fn settled_on(
+    dialect: Dialect,
+    direct: bool,
+    rex: Option<&FakeCore>,
+    first: &str,
+    check: impl AsyncFnOnce(&mut Rig, Log),
+) {
     let runtime_root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let root = runtime_root.path().to_owned();
     let _enabled = steering_tests::enable();
@@ -468,7 +478,15 @@ fn settled_on(dialect: Dialect, direct: bool, first: &str, check: impl AsyncFnOn
         Dialect::Claude => (100, "AGENTDESK_CLAUDE_PATH", CLI, Some("claude-agent-acp")),
         Dialect::Codex => (200, "AGENTDESK_CODEX_PATH", CLI, Some("codex-acp")),
     };
-    let channel = CHANNEL + offset + if direct { 1000 } else { 0 };
+    let channel = CHANNEL
+        + offset
+        + if direct {
+            1000
+        } else if rex.is_some() {
+            2000
+        } else {
+            0
+        };
     let program = |path: PathBuf, script: &str| {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, script).unwrap();
@@ -487,10 +505,11 @@ fn settled_on(dialect: Dialect, direct: bool, first: &str, check: impl AsyncFnOn
         &program(root.join("agy"), script),
     );
     let core = agy_core();
+    let cores: Vec<_> = (!direct).then_some(&core).into_iter().chain(rex).collect();
     let mut config = boot_config(
         ("test-node", &channel.to_string(), &provider),
         core.kind(),
-        &[&core][..usize::from(!direct)],
+        &cores,
     );
     config.agy_acp.enabled = true;
     let _home = (direct || dialect.streams()).then(|| {
@@ -1103,7 +1122,7 @@ fn official_cards_and_long_leading_space_piece_pg() {
     });
 }
 
-async fn prepared_screen(rig: &Rig, log: &Log, request: &ProviderTurnRequest) -> Placement {
+async fn retire_recording(rig: &Rig, log: &Log) -> Option<String> {
     let known = rig.selector().await;
     assert!(known.is_some());
     rig.end(log).await;
@@ -1113,6 +1132,11 @@ async fn prepared_screen(rig: &Rig, log: &Log, request: &ProviderTurnRequest) ->
     };
     let ended = registry::retire(&rig.pool, &row, retire::Scope::Ended).await;
     ended.unwrap();
+    known
+}
+
+async fn prepared_screen(rig: &Rig, log: &Log, request: &ProviderTurnRequest) -> Placement {
+    let known = retire_recording(rig, log).await;
     let screen = rig.prepare(request).await.unwrap();
     assert!(screen.launch.screen() && screen.selector == known);
     screen
@@ -1283,6 +1307,122 @@ fn a_restarted_screen_keeps_published_cards_and_finishes_once_pg() {
     });
 }
 
+fn answer_screen(
+    rig: &Rig,
+    world: &mut World,
+    selector: &str,
+    start: impl FnMut(&mut CoreSession) + Send + 'static,
+    reply: &'static str,
+) {
+    let logs = rig
+        .root
+        .join(".gemini/antigravity-cli/brain")
+        .join(selector)
+        .join(".system_generated/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    world.program(start, move |screen| {
+        let input = serde_json::json!({"step_index":0,"type":"USER_INPUT","content":screen.typed.last().unwrap(),"status":"DONE"});
+        let answer = serde_json::json!({"step_index":1,"type":"PLANNER_RESPONSE","content":reply,"status":"DONE"});
+        std::fs::write(logs.join("transcript_full.jsonl"), format!("{input}\n{answer}\n")).unwrap();
+        screen.report("done");
+    });
+}
+
+#[test]
+fn switching_an_agy_screen_to_rex_delivers_input_and_answer_once_pg() {
+    use crate::services::discord::{
+        Data, commands::switch_terminal_for_tests, make_shared_data_for_tests_with_storage,
+        outbound::o_writer_io::agy::AgyProjection, runtime_store::channel_prefs::terminals,
+    };
+    let channel = CHANNEL + 2000;
+    let parent = channel - 1;
+    let _thread = force_relation_for_test(channel, Relation::Child { parent });
+    begin_move(parent, HostKind::HerdrCore, None, Some(Mode::Tui));
+    end_switch(parent, true);
+    let rex = FakeCore::start(HostKind::Rex);
+    rex.world().pid = Some(std::process::id());
+    settled_on(
+        Dialect::Agy,
+        false,
+        Some(&rex),
+        "one",
+        async |rig: &mut Rig, log: Log| {
+            let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "HOME", &rig.root,
+            );
+            let known = retire_recording(rig, &log).await;
+            let provider = rig.dialect.provider();
+            let mut shared = make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
+            let inner = Arc::get_mut(&mut shared).unwrap();
+            inner.provider = provider.clone();
+            inner.set_token_hash_for_test(&rig.owner.discord_token_hash);
+            let data = Data {
+                shared,
+                provider,
+                token: "terminal-fixture".into(),
+            };
+            let refused =
+                switch_terminal_for_tests(&data, ChannelId::new(channel + 1), "rex", "114151")
+                    .await
+                    .unwrap();
+            assert!(
+                refused
+                    .iter()
+                    .any(|line| line.contains("터미널 엔진을 쓰지 않아요")),
+                "{refused:?}"
+            );
+            let replies =
+                switch_terminal_for_tests(&data, ChannelId::new(channel), "rex", "114152")
+                    .await
+                    .unwrap();
+            assert!(
+                replies.iter().any(|line| line.contains("rex")),
+                "{replies:?}"
+            );
+            let request = rig.request("on rex");
+            let screen = rig.prepare(&request).await.unwrap();
+            assert!(screen.launch.screen(), "{replies:?}");
+            let id = known.as_deref().unwrap();
+            answer_screen(
+                rig,
+                &mut rex.world(),
+                id,
+                |screen| screen.report("idle"),
+                "rex reply",
+            );
+            let projection = AgyProjection(data.shared);
+            let plan = rig
+                .produce_with(&request, screen, channel + 11, &projection)
+                .await
+                .unwrap();
+            assert!(rig.finish(&plan).await);
+            let saved = terminals(&rig.pool).await.unwrap();
+            assert_eq!(
+                saved.get(&channel).map(String::as_str),
+                Some(HostKind::Rex.as_str()),
+                "{replies:?}"
+            );
+            note_live(channel, None);
+            let typed = {
+                let world = rex.world();
+                let [session] = world.sessions.as_slice() else {
+                    panic!("{replies:?}")
+                };
+                let argv = session.argv.to_string();
+                assert!(
+                    argv.contains("--conversation") && argv.contains(id),
+                    "{argv}"
+                );
+                session.typed.clone()
+            };
+            assert_eq!(
+                (typed, posts_of(rig, "rex reply"), rig.selector().await),
+                (vec!["on rex".to_owned()], 1, known)
+            );
+        },
+    );
+}
+
 #[test]
 fn a_screen_waiting_for_trust_delivers_its_first_input_once_pg() {
     use crate::services::discord::{
@@ -1303,21 +1443,12 @@ fn a_screen_waiting_for_trust_delivers_its_first_input_once_pg() {
         );
         let request = rig.request("waiting");
         let screen = prepared_screen(rig, &log, &request).await;
-        let logs = rig
-            .root
-            .join(".gemini/antigravity-cli/brain")
-            .join(screen.selector.as_ref().unwrap())
-            .join(".system_generated/logs");
-        std::fs::create_dir_all(&logs).unwrap();
-        rig.world.lock().unwrap().program(
+        answer_screen(
+            rig,
+            &mut rig.world.lock().unwrap(),
+            screen.selector.as_deref().unwrap(),
             |screen| screen.ask("permission", "trust this folder"),
-            move |screen| {
-                std::fs::write(logs.join("transcript_full.jsonl"), concat!(
-                    "{\"step_index\":0,\"type\":\"USER_INPUT\",\"content\":\"waiting\",\"status\":\"DONE\"}\n",
-                    "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"content\":\"trust reply\",\"status\":\"DONE\"}\n"
-                )).unwrap();
-                screen.report("done");
-            },
+            "trust reply",
         );
         let provider = rig.dialect.provider();
         let mut shared = make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
