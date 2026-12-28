@@ -6,7 +6,7 @@ use super::runtime_store::channel_prefs::change_surface;
 #[cfg(unix)]
 use super::runtime_store::channel_prefs::settle_move;
 #[cfg(unix)]
-use super::session_termination::restart_recovery::Selected;
+use super::session_termination::restart_recovery::{Selected, Target};
 use crate::services::claude_tui::transcript_tail::claude_transcript_path;
 use crate::services::codex_tui::rollout_tail::{
     default_codex_home, find_rollout_by_session_id_under,
@@ -172,11 +172,17 @@ pub async fn leave(
 
 #[cfg(unix)]
 pub async fn conversation(selected: Selected, channel: u64) -> Option<String> {
+    match selected {
+        Selected::Target(target) => bound_conversation(&target, channel).await,
+        _ => switch_resume(channel).map(|moved| moved.native_session),
+    }
+}
+
+#[cfg(unix)]
+pub async fn bound_conversation(target: &Target, channel: u64) -> Option<String> {
     let moved = switch_resume(channel).map(|moved| moved.native_session);
-    let Selected::Target(target) = selected else {
-        return moved;
-    };
-    if target.live() && !target.record.is_recorded() {
+    let agy = target.record.owner.provider == ProviderKind::Antigravity.as_str();
+    if target.live() && !target.record.is_recorded() && !agy {
         let (provider, nonce) = (
             &target.record.owner.provider,
             &target.record.execution_nonce,

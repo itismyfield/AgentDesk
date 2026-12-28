@@ -419,7 +419,8 @@ fn judge_with(
             "O channel {channel} is {kind:?}, not provider {provider}"
         ));
     }
-    match super::mode(channel) {
+    let kind = crate::services::provider::ProviderKind::from_str_or_unsupported(provider);
+    match super::mode(&kind, channel) {
         Ok(super::Mode::Tui) => accept(),
         Ok(super::Mode::Stream) if relay_admits(provider, channel) => IntakeRoute::Gateway,
         _ => writer_unready(channel),

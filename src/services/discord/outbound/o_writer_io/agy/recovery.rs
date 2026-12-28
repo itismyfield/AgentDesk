@@ -2,7 +2,7 @@ use crate::services::agy_acp::{CLAUDE_CLI, dialect::Dialect, recorded_steering::
 use crate::services::discord::{SharedData, outbound::o_writer_io, serenity::Http};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::{
-    discord::agy_delivery::{LatePort, autonomous, boot_recovery},
+    discord::agy_delivery::{LatePort, autonomous, boot_recovery, stop_screen},
     tui_o::cutover::{intake_route::relay_gate, with_boot_channels},
 };
 use adk_runtime::services::claude_command::ClaudeBinary;
@@ -194,6 +194,10 @@ impl SharedData {
         ) else {
             return Err("agy recorded cancellation owner unavailable".into());
         };
+        let stopped = stop_screen(pool, &self.token_hash, channel, turn.execution).await;
+        if stopped.is_some() {
+            return Ok(stopped);
+        }
         adk_runtime::services::session_forwarding::acp_cancel::cancel_recovered_local(
             pool,
             (&self.token_hash, &node, &root),
