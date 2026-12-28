@@ -996,6 +996,8 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             };
             let mut request = json!({"agent_id":"handoff-agent","provider":"claude","pid":41,"window_id":93,
                 "task":"버튼을 눌러 주세요","no_thumbnail":hide,"resume_prompt":"private instructions"});
+            request["tried"] = json!("private attempt");
+            request["blocked"] = json!("기기 확인이 필요해요");
             if attach && before.get("sharing_pending").is_none() {
                 assert_eq!(post(request.clone()).await.status(), StatusCode::CREATED);
                 assert!(bot.every_write().is_empty());
@@ -1020,6 +1022,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             assert!(writes == bot.every_write());
             let card = writes.iter().find(|w| w.contains(url)).unwrap();
             assert!(card.contains("버튼을 눌러 주세요") && card.contains("ExampleApp"));
+            assert!(card.contains("기기 확인이 필요해요") && !card.contains("private attempt"));
             assert!(card.contains("KST") && !card.contains("private instructions"));
             assert!(!card.contains("private label") && !card.contains("private value"));
             let actual = (card.contains("window.jpg"), card.contains("filename="));
@@ -1201,7 +1204,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 "/api/handoffs",
                 LOCAL,
                 &[("authorization", BEARER)],
-                json!({"agent_id":agent,"pid":41,"window_id":93,"routine_wait":wait}),
+                json!({"agent_id":agent,"pid":41,"window_id":93,"routine_wait":wait,"human_only":"verification"}),
             )
             .await
         }
@@ -1316,7 +1319,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         );
         for prompt in [Value::Null, json!("ordinary input")] {
             let response = send(&fx.app, "POST", "/api/handoffs", LOCAL, &[("authorization", BEARER)],
-                json!({"agent_id":"handoff-agent","pid":41,"window_id":93,"routine_wait":reference,"resume_prompt":prompt})).await;
+                json!({"agent_id":"handoff-agent","pid":41,"window_id":93,"routine_wait":reference,"human_only":"verification","resume_prompt":prompt})).await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         }
         let (done, cookie) = fx.link(&reference).await;
@@ -1497,14 +1500,14 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         let _bot = card_bot(state.health_registry.as_deref().unwrap()).await;
         let app = with_driver(root.path(), state, SERVING, Fake::default());
         let create = json!({"agent_id":"agent","channel_id":channel.to_string(),"provider":"claude",
-            "pid":41,"window_id":93,"resume_prompt":"continue"});
+            "pid":41,"window_id":93,"human_only":"verification","resume_prompt":"continue"});
         complete(&app, create, &[], expected).await;
     }
 
     async fn create_link(app: &Router) -> axum::response::Response {
         let create = json!({
             "agent_id": "handoff-agent", "channel_id": "7896451", "provider": "claude",
-            "pid": 41, "window_id": 93, "resume_prompt": "Continue after checking the window."
+            "pid": 41, "window_id": 93, "human_only": "verification", "resume_prompt": "Continue after checking the window."
         });
         send(
             app,
@@ -1622,12 +1625,34 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             Fake::default(),
         );
         let create = json!({"agent_id":"handoff-agent","channel_id":destination,"provider":"codex","pid":41,"window_id":93,"resume_prompt":"continue exact channel"});
-        complete(&app, create, &[("authorization", BEARER)], "delivered").await;
+        let auth = [("authorization", BEARER)];
+        for fields in [
+            json!({}),
+            json!({"tried":"  ", "blocked":"차단됨"}),
+            json!({"tried":"저장", "blocked":" "}),
+            json!({"tried":"저장", "blocked":"앞\n뒤"}),
+            json!({"tried":"저장", "blocked":"가".repeat(101)}),
+            json!({"tried":"저장", "blocked":"취소됨", "human_only":"terms"}),
+            json!({"human_only":"other"}),
+        ] {
+            let mut request = create.clone();
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            let refused = send(&app, "POST", "/api/handoffs", LOCAL, &auth, request).await;
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(json_body(refused).await["error"], "handoff_reason_required");
+        }
+        assert!(bot.every_write().is_empty());
+        let mut create = create;
+        create["human_only"] = json!("verification");
+        complete(&app, create, &auth, "delivered").await;
         let writes = bot.requests_for(channel);
         assert!(
             writes
                 .iter()
-                .any(|w| w.contains("/handoff/") && w.contains("KST"))
+                .any(|w| w.contains("/handoff/") && w.contains("KST") && w.contains("본인 인증"))
         );
         assert!(writes.iter().all(|w| !w.contains("continue exact channel")));
         let messages = queue_texts(&runtime, channel).await;
@@ -1683,6 +1708,76 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         assert_eq!(accepted.status(), StatusCode::OK);
         let result = json_body(accepted).await;
         assert_eq!(result["resume_status"], expected, "{result}");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn handoff_done_after_restart_reaches_only_the_original_session_once_pg() {
+        use crate::services::discord::health::{hold_busy_channel, queue_texts};
+        let root = tempfile::tempdir().unwrap();
+        let (app, pool, db, _, guards) = pg_app(root.path()).await;
+        let channel = 7_896_451;
+        let link = issue(&app).await;
+        let screen = format!("{link}/screen");
+        let first = send(&app, "GET", &screen, TAILNET, &[], Value::Null).await;
+        let cookie = first.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        drop(app);
+        drop(guards);
+        let registry = Arc::new(HealthRegistry::new());
+        let runtime = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
+        let busy = hold_busy_channel(&runtime, channel).await;
+        let bot = card_bot(&registry).await;
+        let app = handoff_app(
+            root.path(),
+            Some(pool.clone()),
+            Some(registry),
+            SERVING,
+            Fake::default(),
+        );
+        wait_for_closed_card(&bot, "다시 시작").await;
+        let viewer = [("cookie", cookie)];
+        assert_eq!(
+            send(&app, "GET", &screen, TAILNET, &viewer, Value::Null)
+                .await
+                .status(),
+            StatusCode::GONE
+        );
+        let done = format!("{link}/done");
+        let wrong = [("cookie", "handoff_viewer=AAAAAAAAAAAAAAAAAAAAAA")];
+        for headers in [&[][..], &wrong[..]] {
+            assert_eq!(
+                send(&app, "POST", &done, TAILNET, headers, json!({}))
+                    .await
+                    .status(),
+                StatusCode::GONE
+            );
+        }
+        assert!(queue_texts(&runtime, channel).await.is_empty());
+        let submit = || send(&app, "POST", &done, TAILNET, &viewer, json!({}));
+        let (a, b) = tokio::join!(submit(), submit());
+        let mut statuses = [a.status(), b.status()];
+        statuses.sort();
+        let messages = queue_texts(&runtime, channel).await;
+        let accepted = if a.status() == StatusCode::OK { a } else { b };
+        let result = json_body(accepted).await;
+        drop(busy);
+        drop(app);
+        drop(runtime);
+        pool.close().await;
+        db.drop().await;
+        assert_eq!(statuses, [StatusCode::OK, StatusCode::GONE]);
+        assert_eq!(result["resume_status"], "delivered");
+        assert_eq!(messages.len(), 1);
+        assert!(
+            messages
+                .last()
+                .unwrap()
+                .ends_with("Continue after checking the window.")
+        );
     }
 
     async fn issue(app: &Router) -> String {

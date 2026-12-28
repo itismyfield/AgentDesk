@@ -12,7 +12,7 @@ export type Frame = {
 };
 
 export type End = { title: string; message: string };
-export type WindowStop = { windowStopped: End };
+export type WindowStop = { windowStopped: End; closed?: boolean };
 export type Refusal = { refused: string };
 
 export const reply = '일을 마쳤다면 아이메시지로 "했어"라고 답해 주세요.';
@@ -67,7 +67,8 @@ export async function requestHandoff(
   }
   const body = await response.json().catch(() => null);
   if (status === 410) {
-    return closed(typeof body?.message === "string" ? body.message : reply);
+    const notice = closed(typeof body?.message === "string" ? body.message : reply);
+    return action === "done" ? notice : { windowStopped: notice, closed: true };
   }
   if (status === 403) {
     return body?.error === "direct_only"

@@ -202,3 +202,23 @@ it("asks for a text field first and keeps the screen and the text when none is f
   await tap(100);
   expect(inputs()).toHaveLength(2);
 });
+
+it("keeps completion available after an interrupted send without resuming screen input", async () => {
+  const press = () => act(async () => {
+    const button = container.querySelector<HTMLButtonElement>(".handoff-done");
+    expect(button?.disabled).toBe(false);
+    button!.click();
+  });
+  await act(async () => { stream().onclose!({ code: 1006 }); });
+  await tick(250);
+  await reply(new Response(null, { status: 410 }));
+  expect(image()).toBeNull();
+  await press();
+  await reply(new Response(null, { status: 503 }));
+  expect(container.textContent).not.toContain("완료를 전달했어요");
+  expect(image()).toBeNull();
+  await press();
+  expect(requests.at(-1)!.url).toBe("/api/handoff/fixture/done");
+  await reply(Response.json({ resume_status: "delivered" }));
+  expect(container.textContent).toContain("완료를 전달했어요");
+});

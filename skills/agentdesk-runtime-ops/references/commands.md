@@ -24,6 +24,17 @@ exec "${AGENTDESK_REPO_DIR:-$HOME/.adk/release/workspaces/agentdesk}/skills/agen
 
 래퍼는 새 입력을 보류하고 큐·체크포인트 저장을 요청한다. 수동 재시작은 저장 확인 시간이 지나면 경고 후 계속하므로, 이 경우 기동 뒤 응답 재연결을 확인한다. 핸드오프나 기동에 실패하면 아래 조회와 [복구 절차](recovery-playbook.md)로 원인을 확인한다. 즉시 강제 재시작하지 않는다. 레거시 preview는 별도로 설치된 preview에 한해 `AGENTDESK_PREVIEW_LAUNCHD_LABEL`로 대상 라벨을 명시해야 한다.
 
+## 창 하나를 사용자에게 넘기기
+
+직접 해 본 방법은 `--tried`, 카드에 올릴 짧은 이유는 `--blocked`에 적는다. 이유에는 비밀을 넣지 않는다. 사람만 할 수 있는 일에는 두 칸 대신 `--human-only`로 payment, verification, terms, password, captcha, trust 중 하나를 고른다. 링크만 만들 때도 같다.
+
+```bash
+agentdesk screen-handoff --agent writer --channel 42 --title "보고서" --task "저장할 폴더를 골라 주세요" --tried "기본 폴더 저장을 시도함" --blocked "폴더를 고르는 창을 조작할 수 없어요"
+agentdesk screen-handoff --agent writer --channel 42 --title "주문" --task "결제를 승인해 주세요" --human-only payment --no-thumbnail
+```
+
+`POST /api/handoffs`에는 `tried`와 `blocked`를 함께 보내거나 `human_only`만 보낸다. 이유는 한 줄 100자 이내다. 서버가 재시작되면 공유는 끝난다. 이미 열어 둔 화면에서 완료 접수를 확인하지 못하면 원래 기한 안에 완료를 다시 누를 수 있다. 정기 작업의 대기는 재시작 뒤 이어지지 않는다.
+
 ## 상태 조회
 
 ```bash

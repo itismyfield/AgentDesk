@@ -168,11 +168,11 @@ pub async fn submit(
 async fn finish(
     pool: &PgPool,
     tx: PgTransaction<'_>,
-    created: Option<(Uuid, Ask)>,
+    created: Option<(Uuid, recommendation::Scores)>,
 ) -> Result<(), ProjectError> {
     tx.commit().await?;
-    if let Some((id, ask)) = created {
-        recommendation::fill(pool, id, (&ask.title, &ask.context), &ask.options).await;
+    if let Some((id, scores)) = created {
+        recommendation::fill(pool, id, scores).await;
         runtime::wake();
     }
     Ok(())
@@ -194,7 +194,7 @@ async fn ask_for_run(
     spec: &Value,
     mut keys: BTreeMap<&str, Option<i16>>,
     pictures: Option<Vec<(String, Vec<u8>)>>,
-) -> Result<(Uuid, Option<(Uuid, Ask)>), ProjectError> {
+) -> Result<(Uuid, Option<(Uuid, recommendation::Scores)>), ProjectError> {
     let field = |value: &Value, name: &str| {
         value[name]
             .as_str()
@@ -255,9 +255,10 @@ async fn ask_for_run(
         stage_run_id,
         ..Default::default()
     };
-    let (request, created, _) = store_on(tx, &ask, (channel, channel), owner)
+    let ((request, created, _), scores) = store_on(tx, &ask, (channel, channel), owner)
         .await
         .map_err(|e| match e {
+            AskError::Unclear(code, message) => invalid(code, message),
             AskError::Invalid(code) => invalid(
                 code,
                 "칸과 선택지를 확인하고 전체 글을 1,400자 안으로 줄이세요.",
@@ -265,7 +266,7 @@ async fn ask_for_run(
             AskError::Conflict => conflict("decision_conflict", "이미 제출한 물음입니다."),
             AskError::Storage(e) => e.into(),
         })?;
-    Ok((request, created.then_some((request, ask))))
+    Ok((request, created.then_some((request, scores))))
 }
 
 pub fn conclude(

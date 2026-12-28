@@ -101,6 +101,7 @@ impl Ask {
 #[derive(Debug)]
 pub enum AskError {
     Invalid(&'static str),
+    Unclear(&'static str, &'static str),
     Conflict,
     Storage(sqlx::Error),
 }
@@ -112,20 +113,18 @@ pub async fn store(
     capability_sha256: &str,
 ) -> Result<(Uuid, bool, Publication), AskError> {
     let mut tx = pool.begin().await.map_err(AskError::Storage)?;
-    let stored = store_on(&mut tx, ask, scope, capability_sha256).await?;
+    let (stored, scores) = store_on(&mut tx, ask, scope, capability_sha256).await?;
     tx.commit().await.map_err(AskError::Storage)?;
-    if stored.1 && !ask.multiple {
-        recommendation::fill(pool, stored.0, (&ask.title, &ask.context), &ask.options).await;
-    }
+    recommendation::fill(pool, stored.0, scores).await;
     Ok(stored)
 }
 
-pub async fn store_on(
+async fn store_on(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     ask: &Ask,
     (logical_channel_id, target_channel_id): (u64, u64),
     capability_sha256: &str,
-) -> Result<(Uuid, bool, Publication), AskError> {
+) -> Result<((Uuid, bool, Publication), recommendation::Scores), AskError> {
     let options = ask.stored_options().map_err(AskError::Invalid)?;
     let campaign_wait = ask.bound_wait(&options).map_err(AskError::Invalid)?;
     if !ask.fits() {
@@ -189,8 +188,13 @@ pub async fn store_on(
         stage_run_id: ask.stage_run_id,
     };
     match requests::store_once(tx, &new).await {
-        Ok(Stored::Created(id)) => Ok((id, true, Publication::default())),
-        Ok(Stored::Same(id, publication)) => Ok((id, false, publication)),
+        Ok(Stored::Created(id)) => Ok((
+            (id, true, Publication::default()),
+            recommendation::review(&new).await?,
+        )),
+        Ok(Stored::Same(id, publication)) => {
+            Ok(((id, false, publication), recommendation::Scores::Skip))
+        }
         Ok(Stored::Conflict) => Err(AskError::Conflict),
         Err(error) => Err(AskError::Storage(error)),
     }

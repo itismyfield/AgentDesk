@@ -109,6 +109,20 @@ fn check_peer(
         .ok_or(HandoffError::Forbidden)
 }
 
+fn viewer(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|cookies| cookies.split(';'))
+        .find_map(|cookie| {
+            cookie
+                .trim()
+                .strip_prefix("handoff_viewer=")
+                .and_then(secret_hash)
+        })
+}
+
 async fn open(
     sessions: &Sessions,
     id: &str,
@@ -119,18 +133,7 @@ async fn open(
     check_peer(headers, peer, false)?;
     let hash = secret_hash(id).ok_or(HandoffError::Closed)?;
     let session = sessions.lock(&hash).await.ok_or(HandoffError::Closed)?;
-    let presented = headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|cookies| cookies.split(';'))
-        .find_map(|cookie| {
-            cookie
-                .trim()
-                .strip_prefix("handoff_viewer=")
-                .and_then(secret_hash)
-        });
-    match (&session.viewer, presented) {
+    match (&session.viewer, viewer(headers)) {
         (None, _) if claim => Ok((hash, session)),
         (Some(expected), Some(presented))
             if crate::utils::auth::constant_time_token_eq(expected, &presented) =>
@@ -210,6 +213,33 @@ async fn permit_creation(
     )
 }
 
+pub(crate) fn handoff_reason<'a>(
+    tried: Option<&str>,
+    blocked: Option<&'a str>,
+    human: Option<&str>,
+) -> Result<&'a str, &'static str> {
+    match (tried.map(str::trim), blocked.map(str::trim), human) {
+        (None, None, Some("payment")) => Ok("직접 결제 승인이 필요해요."),
+        (None, None, Some("verification")) => Ok("본인 인증이 필요해요."),
+        (None, None, Some("terms")) => Ok("약관을 직접 확인해 주세요."),
+        (None, None, Some("password")) => Ok("비밀번호를 직접 입력해 주세요."),
+        (None, None, Some("captcha")) => Ok("사람인지 확인해 주세요."),
+        (None, None, Some("trust")) => Ok("폴더 신뢰 여부를 직접 결정해 주세요."),
+        (Some(method), Some(reason), None)
+            if !method.is_empty()
+                && !reason.is_empty()
+                && reason.chars().count() <= 100
+                && !reason.contains(char::is_control)
+                && !reason.contains(['\u{2028}', '\u{2029}']) =>
+        {
+            Ok(reason)
+        }
+        _ => Err(
+            "직접 시도한 방법(tried)과 막힌 이유(blocked, 한 줄 100자 이내)를 적거나 human_only(payment, verification, terms, password, captcha, trust) 중 하나만 고르세요.",
+        ),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Create {
@@ -217,6 +247,9 @@ struct Create {
     channel_id: Option<String>,
     provider: Option<String>,
     task: Option<String>,
+    tried: Option<String>,
+    blocked: Option<String>,
+    human_only: Option<String>,
     #[serde(default)]
     no_thumbnail: bool,
     pid: i32,
@@ -239,6 +272,12 @@ async fn create(
     drop(permit_creation(&state, &sessions).await?);
     let base = link_origin(&state).ok_or(HandoffError::NodeNotServing)?;
     let Json(body) = body.map_err(|_| HandoffError::BadRequest)?;
+    let reason = handoff_reason(
+        body.tried.as_deref(),
+        body.blocked.as_deref(),
+        body.human_only.as_deref(),
+    )
+    .map_err(HandoffError::Reason)?;
     let mut request = None;
     let resume = match (&body.resume_prompt, &body.routine_wait) {
         (Some(prompt), None) => {
@@ -276,7 +315,7 @@ async fn create(
                 }
                 request = Some(card::Request {
                     channel: target.channel_id,
-                    task: task.to_owned(),
+                    task: format!("{task}\n이유 · {reason}"),
                     no_thumbnail: body.no_thumbnail,
                 });
             }
@@ -321,6 +360,7 @@ async fn create(
             pid,
             window_id,
             viewer: None,
+            expires: chrono::Utc::now(),
             capture: sessions.backend.check_window(pid, window_id).await?,
             active_stream: None,
             resume: Some(resume),
@@ -402,6 +442,7 @@ async fn create(
                 return Err(error);
             }
         };
+        session.expires = expires;
         sessions.insert(hash, session, deadline);
         drop(deployment);
         Ok(json!({"url": url, "expires_at": expires}))
@@ -427,13 +468,13 @@ fn link_origin(state: &AppState) -> Option<reqwest::Url> {
 }
 
 async fn frame(
+    State(state): State<AppState>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Extension(sessions): Extension<Sessions>,
     Path(id): Path<String>,
 ) -> Result<Response, HandoffError> {
-    let (_, mut session) = open(&sessions, &id, &headers, peer, true).await?;
-    let claimed = session.viewer.is_none().then(new_secret);
+    let (hash, mut session) = open(&sessions, &id, &headers, peer, true).await?;
     let frame = session.capture.frames.borrow().clone()?;
     let (width, height) = frame.native;
     session.capture.displayed.send_replace(frame.native);
@@ -446,12 +487,21 @@ async fn frame(
         frame.jpeg,
     )
         .into_response();
-    if let Some((_, viewer)) = &claimed {
-        session.viewer = Some(viewer.clone());
-    }
-    let Some((token, _)) = claimed else {
+    if session.viewer.is_some() {
         return Ok(response);
-    };
+    }
+    let (token, viewer) = new_secret();
+    if let Some(ResumeTarget::Human(agent, payload)) = &session.resume {
+        let pool = state.pg_pool_ref().ok_or(HandoffError::Unavailable)?;
+        store::remember(
+            pool,
+            &format!("{hash}:{viewer}"),
+            json!([agent, payload]),
+            session.expires,
+        )
+        .await?;
+    }
+    session.viewer = Some(viewer);
     let cookie =
         format!("handoff_viewer={token}; HttpOnly; SameSite=Strict; Path=/api/handoff/{id}");
     Ok(([(header::SET_COOKIE, cookie)], response).into_response())
@@ -587,33 +637,50 @@ async fn done(
     Path(id): Path<String>,
 ) -> Result<Response, HandoffError> {
     tokio::spawn(async move {
-        let (hash, mut session) = open(&sessions, &id, &headers, peer, false).await?;
-        let target = session.resume.as_ref().ok_or(HandoffError::Closed)?;
-        let completed = match target {
-            ResumeTarget::Routine(wait, agent) => wait
-                .complete(state.pg_pool_ref().ok_or(HandoffError::Unavailable)?, agent)
-                .await
-                .map_err(|_| HandoffError::Unavailable)?,
-            ResumeTarget::Human(..) => true,
-        };
-        let target = session.resume.take().ok_or(HandoffError::Closed)?;
-        session
-            .finish(&sessions.driver_bin, "화면 공유가 끝났어요.")
-            .await;
-        sessions.remove(&hash);
-        if !completed {
+        check_peer(&headers, peer, false)?;
+        let hash = secret_hash(&id).ok_or(HandoffError::Closed)?;
+        let viewer = viewer(&headers).ok_or(HandoffError::Closed)?;
+        let mut live = sessions.lock(&hash).await;
+        if let Some(session) = &live
+            && session
+                .viewer
+                .as_ref()
+                .is_none_or(|v| !crate::utils::auth::constant_time_token_eq(v, &viewer))
+        {
             return Err(HandoffError::Closed);
         }
-        let (status, error) = match target {
-            ResumeTarget::Routine(..) => ("delivered", None),
-            ResumeTarget::Human(agent, payload) => {
+        let pool = state.pg_pool_ref().ok_or(HandoffError::Unavailable)?;
+        let result = match live.as_ref().and_then(|session| session.resume.as_ref()) {
+            Some(ResumeTarget::Routine(wait, agent)) => wait
+                .complete(pool, agent)
+                .await
+                .map_err(|_| HandoffError::Unavailable)?
+                .then_some(("delivered", None)),
+            _ => {
+                let key = format!("{hash}:{viewer}");
+                let (tx, agent, payload) = store::claim(pool, &key).await?;
                 let caller = HumanInputCaller::CompletedHandoff;
                 let raw = payload.to_string().into();
-                let headers = HeaderMap::new();
-                let send = deliver_turn_input(caller, State(state), Path(agent), headers, raw);
-                resume_status(send.await, &payload["channel_id"])
+                let send =
+                    deliver_turn_input(caller, State(state), Path(agent), HeaderMap::new(), raw)
+                        .await;
+                let retryable = send.0.is_server_error();
+                let outcome = resume_status(send, &payload["channel_id"]);
+                if retryable && outcome.0 == "failed" {
+                    return Err(HandoffError::Unavailable);
+                }
+                tx.commit().await.map_err(|_| HandoffError::Unavailable)?;
+                Some(outcome)
             }
         };
+        if let Some(session) = &mut live {
+            session.resume.take();
+            session
+                .finish(&sessions.driver_bin, "화면 공유가 끝났어요.")
+                .await;
+            sessions.remove(&hash);
+        }
+        let (status, error) = result.ok_or(HandoffError::Closed)?;
         let body = json!({"ok": true, "resume_status": status, "resume_error": error});
         Ok(Json(body).into_response())
     })

@@ -823,7 +823,7 @@ mod forum {
         let app = Router::new().route("/v1beta/decisions", post(
             async |State(scorer): State<Arc<Scorer>>, Json(body): Json<Value>| -> Response {
                 let criteria = &body["questions"]["q"]["criteria"];
-                assert_eq!(criteria.as_object().unwrap().len(), 2);
+                assert_eq!(criteria.as_object().unwrap().len(), 4);
                 assert!(criteria["o1"].as_str().unwrap().contains("진행"));
                 assert!(criteria["o1"].as_str().unwrap().contains("전부 게시"));
                 assert!(criteria["o2"].as_str().unwrap().contains("축소"));
@@ -838,7 +838,7 @@ mod forum {
                 scorer.retry.notify_one();
                 scorer.release.notified().await;
                 Json(json!({"answers":{"q":{"type":"choice", "choice":"o2", "confidence":0.75,
-                              "probabilities":{"o1":0.25, "o2":0.75}}}})).into_response()
+                              "probabilities":{"purpose":0.0,"buttons":0.0,"o1":0.25, "o2":0.75}}}})).into_response()
             }
         )).with_state(scorer.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2463,6 +2463,54 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
             (status, serde_json::from_slice(&bytes).unwrap())
         }
+    }
+
+    #[test]
+    fn unreadable_decision_can_be_reworded_before_publication_pg() {
+        crate::config::snapshot_reader_support::isolated(check_reworded_decision);
+    }
+
+    #[tokio::main(flavor = "current_thread")]
+    async fn check_reworded_decision() {
+        use crate::services::decision_gate::DecisionGate;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let rig = Rig::new().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let service = Router::new().route("/", post(async |State(calls): State<Arc<AtomicUsize>>, Json(body): Json<Value>| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let text = body["input"][0]["text"].as_str().unwrap();
+            let ambiguous = text.contains("모두 제외") && text.contains("추천대로") && text.contains("이대로 결정")
+                && text.contains("셸 명령 원문 줄 접기") && !text.contains("변경 없음");
+            let scores = if ambiguous {
+                json!({"buttons":0.99,"purpose":0.0,"clear":0.01})
+            } else {
+                json!({"buttons":0.56,"purpose":0.0,"clear":0.44})
+            };
+            Json(json!({"answers":{"q":{"type":"choice","choice":"buttons","confidence":0.99,"probabilities":scores}}}))
+        })).with_state(calls.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        assert!(
+            DecisionGate::for_test(Default::default(), [Some("forum-test"), None], url)
+                .install_for_test()
+        );
+        let mut body = json!({"title":"작업 채널에서 덜 보여도 될 줄을 골라 주세요","multiple":true,
+            "options":[{"label":"셸 명령 원문 줄 접기","recommended":true},{"label":"기다리기만 한 작업의 끝남 알림 빼기"}]});
+        for _ in 0..2 {
+            let (status, reply) = rig.post_ask(body.clone()).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{reply}");
+            assert_eq!(reply["error"], "decision_buttons_unclear");
+            assert_eq!(rig.mock.lock().unwrap().posts, 0);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        body["context"] = json!("아무 항목도 고르지 않으면 변경 없음");
+        let (status, reply) = rig.post_ask(body).await;
+        assert!(status.is_success(), "{reply}");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(rig.mock.lock().unwrap().posts, 1);
+        server.abort();
+        rig.close().await;
     }
 
     fn expected_users(quiet: bool) -> Value {

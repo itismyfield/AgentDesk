@@ -932,6 +932,9 @@ echo '{"structuredContent":{"windows":[{"pid":41,"window_id":93,"title":"Editor 
         let (_server, base, requests) = isolated_api("handoff");
         let command =
             "agentdesk screen-handoff --agent writer --channel 42 --task check --no-thumbnail";
+        let missing = cli_error(invoke(&base, &format!("{command} --title A")));
+        assert!(missing.contains("--tried") && missing.contains("--blocked"));
+        let command = format!("{command} --human-only verification");
         let ambiguous = cli_error(invoke(&base, &format!("{command} --title Editor")));
         assert!(ambiguous.contains("--window-id"));
         assert!(requests.try_recv().is_err());
@@ -944,6 +947,7 @@ echo '{"structuredContent":{"windows":[{"pid":41,"window_id":93,"title":"Editor 
             assert_eq!(body["window_id"], window);
             assert_eq!(body["channel_id"], "42");
             assert_eq!(body["task"], "check");
+            assert_eq!(body["human_only"], "verification");
             assert_eq!(body["no_thumbnail"], true);
             assert!(body.get("title").is_none());
         }

@@ -7,6 +7,47 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::{Mutex as SessionLock, OwnedMutexGuard, oneshot};
 use tokio::time::Instant;
 
+pub(super) async fn remember(
+    pool: &sqlx::PgPool,
+    key: &str,
+    target: serde_json::Value,
+    expires: chrono::DateTime<chrono::Utc>,
+) -> Result<(), HandoffError> {
+    sqlx::query(
+        "WITH expired AS (
+        DELETE FROM kv_meta WHERE setting_name='handoff_viewer' AND expires_at<=now()
+    ) INSERT INTO kv_meta(setting_name,scope_key,value,expires_at)
+      VALUES ('handoff_viewer',$1,$2,$3)",
+    )
+    .bind(key)
+    .bind(target.to_string())
+    .bind(expires)
+    .execute(pool)
+    .await
+    .map(drop)
+    .map_err(|_| HandoffError::Unavailable)
+}
+
+pub(super) async fn claim(
+    pool: &sqlx::PgPool,
+    key: &str,
+) -> Result<(sqlx::PgTransaction<'static>, String, serde_json::Value), HandoffError> {
+    let unavailable = HandoffError::Unavailable;
+    let mut tx = pool.begin().await.map_err(|_| unavailable)?;
+    let raw: String = sqlx::query_scalar(
+        "DELETE FROM kv_meta WHERE key=(
+        SELECT key FROM kv_meta WHERE setting_name='handoff_viewer' AND scope_key=$1
+          AND expires_at>now() FOR UPDATE SKIP LOCKED) RETURNING value",
+    )
+    .bind(key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| unavailable)?
+    .ok_or(HandoffError::Closed)?;
+    let (agent, payload) = serde_json::from_str(&raw).map_err(|_| unavailable)?;
+    Ok((tx, agent, payload))
+}
+
 pub(super) enum ResumeTarget {
     Human(String, serde_json::Value),
     Routine(crate::services::routines::store::ScreenWaitRef, String),
@@ -18,6 +59,7 @@ pub(super) struct Session {
     pub pid: i32,
     pub window_id: u64,
     pub viewer: Option<String>,
+    pub expires: chrono::DateTime<chrono::Utc>,
     pub capture: Capture,
     pub active_stream: Option<oneshot::Sender<()>>,
     pub resume: Option<ResumeTarget>,
