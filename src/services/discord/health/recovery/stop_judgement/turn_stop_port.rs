@@ -7,11 +7,9 @@ use futures::future::BoxFuture;
 use super::ProviderChannelStop;
 use crate::domain::provider::ProviderKind;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
-use crate::services::discord::health::health_port::{
-    PendingQueueView, RuntimeTurnStopResult, TurnStopPort,
-};
 use crate::services::discord::health::{self, HealthRegistry, PendingQueueSnapshot};
 use crate::services::discord::{SharedData, host_teardown_gate};
+use crate::services::runtime_ports::{PendingQueueView, RuntimeTurnStopResult, TurnStopPort};
 
 impl PendingQueueView for PendingQueueSnapshot {
     fn queue_depth(&self) -> usize {

@@ -1,0 +1,1 @@
+adk-runtime src/services/discord/org_schema.rs services::discord::org_schema::tests::unknown_catalog_id_fails_org_load adk-runtime src/services/org_schema.rs services::org_schema::tests::unknown_catalog_id_fails_org_load

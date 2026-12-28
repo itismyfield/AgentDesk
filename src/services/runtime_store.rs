@@ -309,8 +309,7 @@ pub fn allocate_process_generation() -> u64 {
     allocate_process_generation_binding().generation
 }
 
-pub(in crate::services::discord) fn allocate_process_generation_binding()
--> ProcessGenerationAllocation {
+fn allocate_process_generation_binding() -> ProcessGenerationAllocation {
     let cell = PROCESS_GENERATION.read().unwrap_or_else(|e| e.into_inner());
     allocate_once_with(&cell, &PROCESS_GENERATION_ALLOCATION_TRANSACTION, || {
         allocate_generation_epoch(generation_path())

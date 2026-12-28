@@ -11,7 +11,7 @@ use regex::Regex;
 
 use super::{AppState, database, parse_date};
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::services::discord::outbound::image_format;
+use crate::services::image_format;
 
 mod video;
 

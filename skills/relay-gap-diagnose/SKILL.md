@@ -27,4 +27,4 @@ agentdesk discord read "${RELAY_CHANNEL_ID:?}" --limit 20
 
 보고: 발생 시각과 범위, 최초 실패 단계 또는 미확인 사유, 가린 근거 1~3줄, 재현 여부와 다음 조치.
 
-저장소 대조: `src/server/routes/domains/runtime.rs`, `src/server/routes/queue_api.rs`, `src/services/discord/health/snapshot.rs`, `src/services/discord/relay_health.rs`, `src/services/discord/response_sanitizer.rs`, `src/cli/args.rs`.
+저장소 대조: `src/server/routes/domains/runtime.rs`, `src/server/routes/queue_api.rs`, `src/services/discord/health/snapshot.rs`, `src/services/discord/relay_health.rs`, `src/services/response_sanitizer.rs`, `src/cli/args.rs`.

@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::config::{Config, MEMORY_SERVERS, McpServerAuthType, McpServerConfig};
-use crate::services::discord::runtime_store::atomic_write;
 use crate::services::provider::ProviderKind;
+use crate::services::runtime_store::atomic_write;
 use crate::utils::home_path::env_first_home_dir as current_home_dir;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

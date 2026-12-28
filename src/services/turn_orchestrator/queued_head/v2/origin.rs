@@ -180,7 +180,7 @@ pub fn waiting_origin(
 }
 
 fn kept_files(provider: &str, channel: u64) -> Result<Vec<std::path::PathBuf>, String> {
-    let root = crate::services::discord::runtime_store::discord_pending_queue_root();
+    let root = crate::services::runtime_store::discord_pending_queue_root();
     let Some(dir) = root.map(|root| root.join(provider)) else {
         return Ok(Vec::new());
     };

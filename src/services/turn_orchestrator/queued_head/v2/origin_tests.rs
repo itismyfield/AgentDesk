@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
 use crate::domain::ids::{ChannelId, MessageId};
-use crate::services::discord::runtime_store::discord_pending_queue_root;
+use crate::services::runtime_store::discord_pending_queue_root;
 use crate::services::turn_orchestrator::queued_head::v2::origin::*;
 use crate::services::turn_orchestrator::queued_head::v2_types::{
     AttemptIdentity, AttemptSource, PreparedPayload, TargetIdentity,
