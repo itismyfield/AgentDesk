@@ -71,23 +71,6 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    pub(crate) fn from_error(error: &str) -> (Self, bool) {
-        let acquire = [sqlx::Error::PoolTimedOut, sqlx::Error::PoolClosed]
-            .iter()
-            .any(|pool| error.contains(&pool.to_string()));
-        let lower = error.to_ascii_lowercase();
-        let outcome = if lower.contains("cancel") {
-            Outcome::Cancelled
-        } else if lower.contains("uncertain") {
-            Outcome::Uncertain
-        } else if error.starts_with("NotSent(") {
-            Outcome::NotSent
-        } else {
-            Outcome::Failed
-        };
-        (outcome, acquire)
-    }
-
     fn label(self) -> &'static str {
         match self {
             Outcome::Applied => "applied",
@@ -114,6 +97,7 @@ struct Trace {
     acquire_us: AtomicU64,
     acquire_errors: AtomicU64,
     busy: AtomicBool,
+    cancelled: AtomicBool,
     done: AtomicBool,
 }
 
@@ -176,6 +160,14 @@ impl Trace {
             self.acquire_errors.load(Ordering::Acquire),
         );
         line
+    }
+
+    fn unsent(&self, outcome: Outcome) -> Outcome {
+        if self.cancelled.load(Ordering::Acquire) {
+            Outcome::Cancelled
+        } else {
+            outcome
+        }
     }
 
     fn finish(&self, outcome: Outcome) {
@@ -340,6 +332,7 @@ pub fn begin(message: u64, event_started: Instant) -> Span {
                     acquire_us: AtomicU64::new(0),
                     acquire_errors: AtomicU64::new(0),
                     busy: AtomicBool::new(false),
+                    cancelled: AtomicBool::new(false),
                     done: AtomicBool::new(false),
                 };
                 trace.mark(Stage::Recv);
@@ -381,10 +374,13 @@ pub fn note_busy() {
     }
 }
 
-fn close(trace: &Trace, open: Option<Arc<Open>>, outcome: Outcome, acquire_error: bool) {
-    if acquire_error && !trace.done.load(Ordering::Acquire) {
-        trace.acquire_errors.fetch_add(1, Ordering::AcqRel);
+pub fn note_cancelled() {
+    if let Some(trace) = current() {
+        trace.cancelled.store(true, Ordering::Release);
     }
+}
+
+fn close(trace: &Trace, open: Option<Arc<Open>>, outcome: Outcome) {
     if let Some(open) = open {
         let mut traces = open.lock();
         if traces
@@ -406,32 +402,31 @@ pub fn settle(refused: Option<Outcome>) {
             (None, false) if trace.observed(Stage::Applied.slot()).is_some() => Outcome::Applied,
             (None, false) => Outcome::Submitted,
         };
-        close(&trace, installed(), outcome, false);
+        close(&trace, installed(), outcome);
     }
 }
 
-pub fn not_sent(reason: &str) {
+pub fn not_sent() {
     if let Some(trace) = current() {
-        let outcome = match Outcome::from_error(reason).0 {
-            Outcome::Cancelled => Outcome::Cancelled,
-            _ => Outcome::NotSent,
-        };
-        close(&trace, installed(), outcome, false);
+        close(&trace, installed(), trace.unsent(Outcome::NotSent));
     }
 }
 
-pub fn finish_message(message: u64, result: &Result<(), String>) {
+pub fn finish_message(message: u64, refused: Option<(Outcome, &str)>) {
     let Some(open) = installed() else { return };
     let Some(trace) = open.take(message) else {
         return;
     };
-    match result {
-        Ok(()) => close(&trace, None, Outcome::Submitted, false),
-        Err(error) => {
-            let (outcome, acquire) = Outcome::from_error(error);
-            close(&trace, None, outcome, acquire);
+    let outcome = refused.map_or(Outcome::Submitted, |(outcome, reason)| {
+        if [sqlx::Error::PoolTimedOut, sqlx::Error::PoolClosed]
+            .iter()
+            .any(|pool| reason.contains(&pool.to_string()))
+        {
+            trace.acquire_errors.fetch_add(1, Ordering::AcqRel);
         }
-    }
+        trace.unsent(outcome)
+    });
+    close(&trace, None, outcome);
 }
 
 pub fn loopback_header() -> Option<(&'static str, String)> {

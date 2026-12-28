@@ -610,14 +610,13 @@ impl<'a> LiveReplay<'a> {
             };
             body.push_str(&format!("\n\n({name} 응답이 길이 한도에서 잘렸습니다.)"));
         }
-        if !dialect.streams()
-            && prompt.compact
+        if prompt.compact
             && !prompt.context_lost
             && failure.is_none()
             && *stop == StopReason::EndTurn
             && body.trim().is_empty()
         {
-            body = "대화를 줄였어요".into();
+            body = "압축을 마쳤어요.".into();
             posted = 0;
         }
         let cancelled = *stop == StopReason::Cancelled;
@@ -895,16 +894,23 @@ impl<'a> LiveReplay<'a> {
             if !required {
                 return self.finish_edits(index);
             }
-            if card.receipt.is_none() && pending.attempt != Attempt::Prepared {
+            let unposted = card.receipt.is_none();
+            if port.bot().is_some() || (unposted && pending.attempt != Attempt::Prepared) {
                 let incident = UnconfirmedPost {
                     serial,
                     is_card: true,
                     ambiguous: false,
-                    reason: "attempt_bot_unverified",
+                    reason: if unposted {
+                        "attempt_bot_unverified"
+                    } else {
+                        "receipt_bot_changed"
+                    },
                 };
                 return replay::post_held(port, gate, epoch, key, incident);
             }
-            return Ok(Progress::Held("agy activity bot identity changed".into()));
+            return Ok(Progress::Held(
+                "agy activity bot identity is missing".into(),
+            ));
         };
         let Some(hold) = lease.try_acquire(channel, serial) else {
             return Ok(Progress::Held("agy delivery lease busy".into()));

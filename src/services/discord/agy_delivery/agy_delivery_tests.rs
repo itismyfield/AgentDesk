@@ -164,6 +164,7 @@ pub(crate) struct Wire {
     attachments: Mutex<Vec<Vec<u8>>>,
     replies: Mutex<Vec<(String, u64)>>,
     alarms: Option<crate::services::tui_o::alarm::AlarmRouter>,
+    other_bot: AtomicBool,
     pub(super) messages: Arc<Mutex<Vec<Evidence>>>,
     calls: AtomicUsize,
     edits: AtomicUsize,
@@ -227,7 +228,7 @@ impl Transport for Wire {
     }
 
     fn bot(&self) -> Option<NonZeroU64> {
-        Some(id(9))
+        Some(id(9 + u64::from(self.other_bot.load(Ordering::Relaxed))))
     }
 
     async fn post(&self, channel: u64, piece: &Piece) -> Post {
@@ -3343,7 +3344,16 @@ async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
     let (root, lease, body, plan) = recorded_twenty_chunk_turn();
     let gate = OwnershipGate::default();
     let epoch = gate.acquired();
-    let port = Wire::default();
+    let health = Arc::<crate::services::tui_o::alarm::AlarmHealth>::default();
+    let port = Wire {
+        alarms: Some(crate::services::tui_o::alarm::AlarmRouter::new(
+            None,
+            None,
+            health.clone(),
+        )),
+        ..Wire::default()
+    };
+    let raised = || health.current_at(std::time::Instant::now());
     let effects = Effects::default();
     effects.session.set(Some(lease));
     effects.active.set(Some(lease));
@@ -3357,11 +3367,24 @@ async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
     assert!(effects.calls.borrow().is_empty());
     assert_eq!(effects.active.get(), Some(lease));
     assert!(port.messages.lock().unwrap().is_empty());
+    assert!(raised().is_empty());
+    let mut replay = Replay::recover_recorded(root.path(), &gate, epoch, &plan).unwrap();
+    replay.advance(&port, &Delivery, &effects).await.unwrap();
+    drop(replay);
+    port.other_bot.store(true, Ordering::Relaxed);
+    assert!(
+        !finish_recorded(root.path(), &gate, epoch, &plan, &port, &Delivery, &effects)
+            .await
+            .unwrap()
+    );
+    assert_eq!(raised(), ["tui_o:agy_delivery_unconfirmed_post:7"]);
+    port.other_bot.store(false, Ordering::Relaxed);
     assert!(
         finish_recorded(root.path(), &gate, epoch, &plan, &port, &Delivery, &effects)
             .await
             .unwrap()
     );
+    assert!(raised().is_empty());
     let messages = port.messages.lock().unwrap();
     assert_eq!(messages.len(), 21);
     assert_eq!(
@@ -5244,7 +5267,14 @@ IFS= read -r stop
             let channel_id = ChannelId::new(channel);
             let prepare = async |epoch| {
                 let transition = UnplacedLease::try_acquire(&transition_host, channel_id).unwrap();
-                available(&pool, &owner, &target, (&transition, (&gate, epoch)), None).await
+                available(
+                    &pool,
+                    &owner,
+                    Some(&target),
+                    (&transition, (&gate, epoch)),
+                    None,
+                )
+                .await
             };
             if index == 12 {
                 let first = Uuid::new_v4();

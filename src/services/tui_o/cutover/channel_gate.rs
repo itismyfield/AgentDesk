@@ -3,7 +3,9 @@ use tokio::time::Instant as Deadline;
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::{
-    alarm::AlarmRouter, channel_policy::BootChannels, writer::WriterAlarm,
+    alarm::AlarmRouter,
+    channel_policy::{BootChannels, with_boot_channels},
+    writer::WriterAlarm,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -31,7 +33,7 @@ pub fn peek_o_owns_tui_output_for_channel(
     channel_id: u64,
     kind: Option<RuntimeHandoffKind>,
 ) -> Result<bool, IdentityError> {
-    super::test_override::with_channels(|snapshot| {
+    with_boot_channels(|snapshot| {
         let result = decide_with_snapshot(snapshot, channel_id, kind);
         let error = result.as_ref().err().copied();
         let pending = error == Some(IdentityError::ChildHeld);
@@ -45,16 +47,15 @@ pub fn peek_o_owns_tui_output_for_channel(
     })
 }
 
-fn quiet_peek(
-    snapshot: &BootChannels,
-    channel_id: u64,
-    kind: Option<RuntimeHandoffKind>,
-) -> Result<bool, IdentityError> {
-    let peek = decide_with_snapshot(Some(snapshot), channel_id, kind);
-    if peek.is_ok() {
-        snapshot.with_child_alarm(channel_id, |wait| *wait = None);
-    }
-    peek
+fn quiet_peek(channel_id: u64) -> Result<bool, IdentityError> {
+    with_boot_channels(|snapshot| {
+        let snapshot = snapshot.ok_or(IdentityError::MissingSnapshot)?;
+        let peek = decide_with_snapshot(Some(snapshot), channel_id, snapshot.kind(channel_id));
+        if peek.is_ok() {
+            snapshot.with_child_alarm(channel_id, |wait| *wait = None);
+        }
+        peek
+    })
 }
 
 const CHILD_POLICY_GRACE: Duration = Duration::from_secs(5);

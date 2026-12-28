@@ -75,7 +75,7 @@ impl HostedObservation {
     }
 
     pub async fn retired_pg(pool: &PgPool, id: i64, expected: &HostedExecution) -> Option<Self> {
-        let HostedLookup::Found(row) = load_hosted_row_pg(pool, id, None, None).await else {
+        let HostedLookup::Found(row) = load_hosted_row_pg(pool, id).await else {
             return None;
         };
         let (record, _) = row.execution()?;
@@ -102,9 +102,7 @@ impl HostedObservation {
         owner: &HostedOwner,
         execution_nonce: &str,
     ) -> Option<Self> {
-        let HostedLookup::Found(fresh) =
-            load_hosted_row_pg(pool, self.session_id, None, None).await
-        else {
+        let HostedLookup::Found(fresh) = load_hosted_row_pg(pool, self.session_id).await else {
             return None;
         };
         same_execution(&fresh.record, owner, execution_nonce)
@@ -154,11 +152,6 @@ impl HostedObservation {
 #[derive(Debug, Clone, Copy)]
 pub enum HostedLookupKey<'a> {
     SessionKey(&'a str),
-    OutputRow {
-        id: i64,
-        session_key: &'a str,
-        instance_id: Option<&'a str>,
-    },
     Canonical {
         provider: &'a str,
         identity: CanonicalSessionIdentity<'a>,
@@ -175,11 +168,6 @@ pub enum HostedLookup {
 
 pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -> HostedLookup {
     let resolved = match key {
-        HostedLookupKey::OutputRow {
-            id,
-            session_key,
-            instance_id,
-        } => return load_hosted_row_pg(pool, id, Some(session_key), instance_id).await,
         HostedLookupKey::SessionKey(session_key) if filled(&[session_key]) => {
             resolve_session_row_pg(pool, Some(session_key), None, None).await
         }
@@ -201,7 +189,7 @@ pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -
             );
         }
     };
-    load_hosted_row_pg(pool, session_id, None, None).await
+    load_hosted_row_pg(pool, session_id).await
 }
 
 pub async fn load_channel_hosted_executions_pg(
@@ -253,20 +241,12 @@ pub async fn load_channel_hosted_executions_pg(
     result
 }
 
-async fn load_hosted_row_pg(
-    pool: &PgPool,
-    session_id: i64,
-    session_key: Option<&str>,
-    instance_id: Option<&str>,
-) -> HostedLookup {
+async fn load_hosted_row_pg(pool: &PgPool, session_id: i64) -> HostedLookup {
     let row = sqlx::query(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution, status
-         FROM sessions WHERE id = $1
-           AND ($2::text IS NULL OR (session_key = $2 AND instance_id IS NOT DISTINCT FROM $3))",
+         FROM sessions WHERE id = $1",
     )
     .bind(session_id)
-    .bind(session_key)
-    .bind(instance_id)
     .fetch_optional(pool)
     .await;
     let row = match row {
@@ -297,7 +277,6 @@ pub const LIVE: &[&str] = &["pending", "bound"];
 pub async fn list_local_rows_pg(
     pool: &PgPool,
     node: &str,
-    hosts: &[&str],
     states: &[&str],
 ) -> Result<Vec<HostedObservation>, String> {
     let rows = sqlx::query(
@@ -308,7 +287,7 @@ pub async fn list_local_rows_pg(
            AND hosted_execution->>'state' = ANY($3)
          ORDER BY id",
     )
-    .bind(hosts)
+    .bind(crate::domain::host_observation::supported_session_host_names())
     .bind(node)
     .bind(states)
     .fetch_all(pool)

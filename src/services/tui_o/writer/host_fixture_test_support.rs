@@ -1,7 +1,7 @@
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::session_host;
 use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
-use crate::services::tui_o::cutover::test_override;
+use crate::services::tui_o::cutover::with_boot_channels;
 use crate::services::tui_o::repost::admission::OriginalGate;
 use crate::services::tui_o::repost::runner::{RepostHook, Turned};
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
@@ -284,7 +284,7 @@ impl HostIo for TestIo {
 
 pub fn adoption(channel: u64) -> Adoption {
     let candidate = |boot: Option<&BootChannels>| boot.unwrap().candidate(channel).unwrap().peek();
-    test_override::with_channels(candidate)
+    with_boot_channels(candidate)
 }
 
 pub fn root(harness: &Harness) -> PathBuf {

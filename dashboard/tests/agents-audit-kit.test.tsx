@@ -126,7 +126,7 @@ afterEach(() => {
 });
 
 describe("Slice 2 — Unlinked sessions, live turn control, prompt editor & audit kit", () => {
-  it("shows honest outer unlinked-session counts without re-flagging reconciled idle notes, previews /output?lines=80, and reconciles stale turns", async () => {
+  it("shows honest outer unlinked-session counts without re-flagging reconciled idle notes, opens a session card, and reconciles stale turns", async () => {
     const baseKey = "claude/discord_1/mac-mini:AgentDesk-claude-adk-cc-t9000000000000008476";
     const sessions = [
       {
@@ -184,16 +184,6 @@ describe("Slice 2 — Unlinked sessions, live turn control, prompt editor & audi
     ] as DispatchedSession[];
 
     vi.mocked(request).mockImplementation(async (url: string) => {
-      if (url.includes("/api/sessions/101/output?lines=80")) {
-        return {
-          recent_output: "cargo test --workspace\ntest result: ok.",
-          backend: "tmux",
-          available: true,
-          unavailable_reason: null,
-          output_format: "text",
-          captured_at_ms: NOW,
-        };
-      }
       if (url.includes("/reconcile-stale-turn")) {
         return { ok: true, reconciled: true, status: "idle" };
       }
@@ -235,12 +225,7 @@ describe("Slice 2 — Unlinked sessions, live turn control, prompt editor & audi
     });
     await flush();
     await flush();
-    expect(vi.mocked(request)).toHaveBeenCalledWith(
-      "/api/sessions/101/output?lines=80",
-      expect.objectContaining({ cache: "no-store", suppressErrorToast: true }),
-      expect.anything(),
-    );
-    expect(sheet.querySelector('[data-testid="session-output-101"]')?.textContent).toContain("cargo test --workspace");
+    expect(sheet.textContent).toContain(`${baseKey}:child:toolu_01Alpha`);
 
     // Reconcile genuinely stuck active turn row 102 (turn_active, 7h without heartbeat)
     const reconcileBtn = sheet.querySelector<HTMLButtonElement>('[data-testid="reconcile-session-102"]')!;
