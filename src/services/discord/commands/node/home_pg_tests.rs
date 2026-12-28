@@ -302,9 +302,7 @@ mod movement_tests {
 
     fn register_thread(parent: u64, id: u64) {
         let other = crate::domain::channel::ChannelInfo::thread_for_test(id, parent);
-        assert!(crate::services::tui_o::cutover::record_thread_child(
-            &other, true
-        ));
+        assert!(crate::services::tui_o::cutover::record_thread_child(&other));
     }
 
     async fn assert_only_parent_cleared(pool: &sqlx::PgPool, parent: u64) {
@@ -649,7 +647,7 @@ mod movement_tests {
                 let surface =
                     VerifiedSurface::from_discord_for_test(&guild, RuntimeHandoffKind::ClaudeTui)
                         .unwrap();
-                assert!(boot.resolve_child_for_test(child, surface, true));
+                assert!(boot.resolve_child_for_test(child, surface));
             }
             (force_config_for_test(config), force_boot(boot))
         };
@@ -907,6 +905,7 @@ mod movement_tests {
     async fn registered_external_thread_blocks_parent_movement_before_discovery_pg() {
         use crate::services::discord::runtime_store::channel_prefs::settle_move;
         use crate::services::session_host::surface_policy::{Relation, relation};
+        use discord::{external_adopt, tui_prompt_relay::relay_e2e::discord_mock};
         let (parent, child, other, foreign) = (7930731_u64, 7930732_u64, 7930733_u64, 7930734_u64);
         let deleted = 7930735_u64;
         let _root = RuntimeRoot::new();
@@ -1016,12 +1015,37 @@ mod movement_tests {
                 .map(|blocked| blocked.channel),
             Some(child)
         );
-        let thread = child.to_string();
-        let state = external::request_release(&pool, &thread).await.unwrap();
-        assert_eq!(state.as_deref(), Some("managed"));
+        let api = discord_mock::DiscordMockState::new();
+        let (proxy, gateway, socket) = discord_mock::start(api.clone()).await;
+        let ctx = discord_mock::serenity_context(proxy, gateway).await;
+        assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+        let mailbox = shared.mailbox(child.into());
+        let cancel = Arc::new(discord::CancelToken::new());
+        assert!(mailbox.try_start_turn(cancel, pick.owner, 88.into()).await);
+        for id in [foreign, deleted + 1, deleted, child, child] {
+            let parent_id = if id == deleted { other } else { parent };
+            api.delete_thread(&shared, id, parent_id).await;
+        }
+        socket.abort();
+        external_adopt::settle_ended(&shared, &pool, &Claude).await;
+        let list = external_adopt::list(&pool).await.unwrap();
+        let bindings = list["bindings"].as_array().unwrap();
+        assert_eq!(bindings.len(), 3);
+        let bound = |id: u64| {
+            bindings
+                .iter()
+                .find(|b| b["thread_id"] == id.to_string())
+                .unwrap()
+        };
+        assert_eq!(bound(foreign)["release_requested"], false);
+        assert_eq!(bound(child)["bind_state"], "managed");
+        assert_eq!(bound(child)["release_requested"], true);
+        assert_eq!(bound(deleted)["bind_state"], "released");
+        let persistence = shared.queue_persistence_context(&Claude);
+        mailbox.finish_turn(persistence).await;
         assert_eq!(refused().await, registered);
-        let id = OwnerIdentity::new(&pick.provider, &thread);
-        assert!(plan::release_thread(&pool, id, "detached").await.unwrap());
+        external_adopt::settle_ended(&shared, &pool, &Claude).await;
+        assert!(movement::verify_family(idle, &[other], B).await.is_ok());
         let mut cleared = false;
         let moved = movement::apply(idle, &pick, Some(B), false, &mut cleared).await;
         assert!(matches!(moved.unwrap(), WriteOutcome::Applied(_)));

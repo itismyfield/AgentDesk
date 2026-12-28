@@ -132,7 +132,7 @@ async fn retire_child(
 pub async fn no_debt(
     channel: u64,
     exited: &[crate::domain::human_input::native_source::Source],
-) -> Result<usize, String> {
+) -> Result<Option<usize>, String> {
     let owed = process_readiness()
         .undelivered_after(channel, OWED_READ_LIMIT)
         .await
@@ -160,13 +160,39 @@ pub async fn no_debt(
     if debt.iter().any(|count| *count != 0) {
         return Err(format!("the child writer still owes output: {debt:?}"));
     }
-    Ok(owed.unresolved)
+    Ok((!owed.cleared_rejection).then_some(owed.unresolved))
 }
 
-pub async fn drained(channel: u64, limit: Duration) -> Result<usize, String> {
+pub async fn drained(channel: u64, limit: Duration) -> Result<Option<usize>, String> {
+    wait_for_drain(channel, limit, DrainMode::Observe).await
+}
+
+pub async fn drain_for_release(channel: u64, limit: Duration) -> Result<Option<usize>, String> {
+    wait_for_drain(channel, limit, DrainMode::Release).await
+}
+
+enum DrainMode {
+    Observe,
+    Release,
+}
+
+async fn wait_for_drain(
+    channel: u64,
+    limit: Duration,
+    mode: DrainMode,
+) -> Result<Option<usize>, String> {
     let deadline = tokio::time::Instant::now() + limit;
     loop {
-        match no_debt(channel, &[]).await {
+        let attempt = async {
+            if matches!(mode, DrainMode::Release) {
+                process_readiness().clear_blocked(channel).await?;
+            }
+            no_debt(channel, &[]).await
+        };
+        match tokio::time::timeout_at(deadline, attempt)
+            .await
+            .map_err(|_| "child writer drain timed out")?
+        {
             Err(_) if tokio::time::Instant::now() < deadline => {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }

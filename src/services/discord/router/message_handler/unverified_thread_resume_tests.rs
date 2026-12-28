@@ -39,7 +39,7 @@ pub(in crate::services::discord) fn thread_child(
     let surface = crate::domain::channel::ChannelInfo::thread_for_test(thread, parent);
     boot.reserve_boot_children(&[(thread, parent)]);
     let surface = VerifiedSurface::from_discord_for_test(&surface, ClaudeTui).unwrap();
-    assert!(boot.resolve_child_for_test(thread, surface, false));
+    assert!(boot.resolve_child_for_test(thread, surface));
     test_override::force_boot(boot)
 }
 

@@ -652,10 +652,9 @@ mod tool_call_tests {
                 provider,
             };
             let thread = parent + 1;
-            record_thread_child(
-                &crate::domain::channel::ChannelInfo::thread_for_test(thread, parent),
-                true,
-            );
+            record_thread_child(&crate::domain::channel::ChannelInfo::thread_for_test(
+                thread, parent,
+            ));
             data.shared.settings.write().await.owner_user_id = Some(42);
             for channel in [parent, thread] {
                 let call = async |action| {

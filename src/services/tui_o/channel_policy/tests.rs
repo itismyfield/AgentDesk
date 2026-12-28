@@ -332,7 +332,7 @@ fn o_home_routes_channel_before_agent_then_gateway() {
         assert!(intake_route::routed_home("codex", 41).is_none());
         let thread = crate::domain::channel::ChannelInfo::thread_for_test(44, 41);
         assert!(crate::services::tui_o::cutover::record_thread_child(
-            &thread, true
+            &thread
         ));
         for (provider, channel, home) in [
             ("claude", 41, "worker"),
