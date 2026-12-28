@@ -60,16 +60,15 @@ pub(crate) fn end_orphaned_tools(channel: u64) -> io::Result<()> {
     let reapers: Vec<_> = std::iter::successors(Some(std::process::id()), parent).collect();
     let marked = format!("/{TOOL_DIR}{channel}/claude-");
     let orphan = |line: &str| {
-        let pid = line.split_whitespace().next()?.parse::<u32>().ok()?;
+        let pid = line.split_whitespace().next()?.parse::<i32>().ok()?;
         let tool = line.contains("pwd -P >| ") && line.contains(&marked);
-        let leads = tool && unsafe { libc::getsid(pid as i32) } == pid as i32;
-        (leads && reapers.contains(&parent(&pid)?)).then_some(pid as i32)
+        let orphaned = tool && reapers.contains(&parent(&(pid as u32))?);
+        (orphaned && unsafe { libc::getsid(pid) } == pid).then_some((pid, pid))
     };
     let processes = listed(&["-ewwo", "pid=,args="])?;
-    let Some(group) = processes.lines().find_map(orphan) else {
+    let Some((group, session)) = processes.lines().find_map(orphan) else {
         return Ok(());
     };
-    let session = group;
     let ended = OwnedGroup { group, session }.end()?;
     ended.then_some(()).ok_or(io::ErrorKind::ResourceBusy)?;
     end_orphaned_tools(channel)
