@@ -1,4 +1,6 @@
-use super::super::{Arc, Duration, Ordering, ProviderKind, SharedData};
+use super::super::{Arc, Ordering, ProviderKind, SharedData};
+#[cfg(unix)]
+use std::time::Duration;
 
 #[cfg(unix)]
 const NATIVE_RESTORE_RETRY_INTERVAL: Duration = Duration::from_secs(5);

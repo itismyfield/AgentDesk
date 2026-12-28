@@ -1,6 +1,8 @@
 use super::*;
+#[cfg(unix)]
+use crate::services::discord::queue_io::waiting_inputs::adopt_waiting_queue;
 use crate::services::discord::{
-    mailbox_has_blocking_active_turn_or_unreachable, queue_io, runtime_store,
+    mailbox_has_blocking_active_turn_or_unreachable, runtime_store,
     schedule_deferred_idle_queue_kickoff, settlement_holds_turn_or_unreadable,
 };
 
@@ -141,9 +143,7 @@ pub async fn schedule_pending_queue_drain_after_cancel(
     let post_depth = if snapshot.disk_present != Some(false) {
         #[cfg(unix)]
         {
-            match queue_io::waiting_inputs::adopt_waiting_queue(&shared, &provider, channel_id)
-                .await
-            {
+            match adopt_waiting_queue(&shared, &provider, channel_id).await {
                 Ok((mailbox, true)) => match mailbox.try_snapshot().await {
                     Ok(snapshot) => snapshot.queue_depth(),
                     Err(_) => return PostCancelDrainOutcome::skipped(),
