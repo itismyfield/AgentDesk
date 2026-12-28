@@ -17,6 +17,8 @@ scripts/install_runtime_assets.py
 defaults.json
 agentdesk.example.yaml
 LICENSE
+NOTICE
+THIRD_PARTY_NOTICES
 prompts/review-rules.md
 prompts/lite-channel-rules.md
 prompts/shared-agent-rules.md

@@ -46,7 +46,7 @@ function useRole(item: ProjectItemDetail, run: ProjectRun | undefined, tr: Tr) {
   const stages = data && data.id === run.pipeline_revision_id && record(data.definition).stages;
   const stage = Array.isArray(stages) && stages.find((s) => record(s).id === run.stage_id);
   const role = publicText(record(record(stage).run).agent);
-  if (role === "reviewer") return tr("심사", "Review");
+  if (role === "reviewer") return tr("리뷰", "Review");
   if (role === "implementer") return tr("구현", "Implementation");
   if (role === "verifier") return tr("검증", "Verification");
   if (role === "triage") return tr("분류", "Triage");
