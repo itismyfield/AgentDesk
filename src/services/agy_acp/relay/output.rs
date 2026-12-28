@@ -396,6 +396,45 @@ fn plan_card(entries: &Value) -> Option<String> {
 }
 
 impl TurnOutput {
+    pub(super) fn screen_call(&mut self, id: String, call: &Value, time: Option<i64>) {
+        let name = call["name"].as_str().unwrap_or("Tool");
+        let encoded = call["args"]
+            .as_str()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok());
+        let args = encoded.as_ref().unwrap_or(&call["args"]);
+        let mut tool = Tool {
+            name: Some(wire::bounded(name)),
+            observed_ms: time,
+            status: Some("in_progress".into()),
+            ..Tool::default()
+        };
+        match name {
+            "run_command" => tool.command = args["CommandLine"].as_str().map(wire::bounded),
+            "read_file" => tool.path = args["Path"].as_str().map(wire::bounded),
+            _ => {}
+        }
+        if matches!(name, "run_command" | "read_file") {
+            tool.merge_agy(args);
+        }
+        self.activity
+            .push((self.body.len(), Activity::Tool(id.clone())));
+        tool.record_status((self.activity.len(), self.progress), time);
+        self.tools.insert(id, tool);
+    }
+
+    pub(super) fn screen_result(&mut self, id: &str, exit: Option<i64>, time: Option<i64>) {
+        if let Some(tool) = self.tools.get_mut(id) {
+            let status = if exit.is_some_and(|n| n != 0) {
+                "failed"
+            } else {
+                "completed"
+            };
+            tool.exit_code = exit;
+            tool.status = Some(status.into());
+            tool.record_status((self.activity.len(), self.progress), time);
+        }
+    }
+
     pub fn recorded_tool_spans(&self, started_ms: Option<i64>) -> Vec<RecordedToolSpan> {
         if self.dialect != Dialect::Agy {
             return Vec::new();

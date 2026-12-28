@@ -1084,8 +1084,14 @@ fn screen_of(
     if !placement.launch.screen() {
         return Ok(None);
     }
-    let core = registry::CoreExecution::of(record).ok_or("setup_incomplete")?;
-    Ok(Some(Screen(Arc::new(Hosted(core, gate.clone())))))
+    hosted_screen(record, gate)
+        .map(Some)
+        .ok_or_else(|| "setup_incomplete".into())
+}
+
+pub(super) fn hosted_screen(record: &HostedExecution, gate: &Arc<OwnershipGate>) -> Option<Screen> {
+    let core = registry::CoreExecution::of(record)?;
+    Some(Screen(Arc::new(Hosted(core, gate.clone()))))
 }
 
 struct Hosted(registry::CoreExecution, Arc<OwnershipGate>);
@@ -1098,13 +1104,24 @@ impl ScreenHost for Hosted {
         }
     }
 
-    fn submit(&self, text: &str, epoch: u64) -> bool {
-        let sent = |now| (now == epoch).then(|| self.0.submit(text));
-        match self.1.admit(sent).flatten() {
-            None => false,
-            Some(Ok(sent)) => !matches!(sent.mutation, HostMutation::Refused(_)),
-            Some(Err(_)) => true,
+    fn start(&self, text: &str, epoch: u64) -> bool {
+        self.1.admit(|now| {
+            now == epoch
+                && matches!(self.status(), HostStatusObservation::Reported(now) if now.rests())
+                && !matches!(self.submit(text), HostMutation::Refused(_))
+        }) == Some(true)
+    }
+
+    fn submit(&self, text: &str) -> HostMutation {
+        match self.0.submit(text) {
+            Ok(sent) => sent.mutation,
+            Err(error) => HostMutation::Indeterminate(problem(error)),
         }
+    }
+
+    fn merge(&self) {
+        use crate::services::session_host::model::HostKey;
+        let _ = self.0.press(&[HostKey::AltM]);
     }
 
     fn stop(&self, end: bool) -> Result<(), String> {
@@ -1332,6 +1349,13 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
 {
     fn may_recover(&self) -> bool {
         self.plan.is_none() && self.live.may_recover()
+    }
+
+    #[cfg(unix)]
+    fn screen_permission(&self) -> Option<String> {
+        use crate::services::discord::turn_presence::activity::choice_window::trust_window_text;
+        let record = &self.selected.record;
+        Some(trust_window_text(&record.owner, record.location.as_ref()))
     }
 
     fn on_handed_off(&mut self) {

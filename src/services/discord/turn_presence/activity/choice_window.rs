@@ -23,6 +23,57 @@ impl ChoiceWindow {
     }
 }
 
+const TRUST_WAIT: &str = "폴더 신뢰 확인에서 멈췄어요.";
+pub const TRUST: &str = "이 폴더를 신뢰할지 확인해 주세요.";
+
+pub fn trust_window_text(owner: &HostedOwner, location: Option<&HostedLocation>) -> String {
+    let safe = |value: &str| {
+        (!value.is_empty()
+            && value.len() <= 128
+            && value
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b':'))
+            && crate::utils::redact::redact_known_secrets(value) == value)
+            .then(|| format!("`{value}`"))
+    };
+    let node = safe(&owner.owner_node).unwrap_or_else(|| "AgentDesk가 도는 컴퓨터".into());
+    let session = safe(&owner.logical_key).unwrap_or_else(|| match owner.provider.as_str() {
+        "claude" => "이 채널의 Claude".into(),
+        _ => "이 채널의 agy".into(),
+    });
+    let open = location
+        .and_then(|at| {
+            let route = owner.channel_id.parse().ok().and_then(reattach_route)?;
+            (at.execution_node == owner.owner_node
+                && at.is_at(
+                    route.endpoint.location_fields(),
+                    &route.endpoint.session_name,
+                ))
+            .then_some(())?;
+            if let Some(cmd) = crate::services::session_host::registry::attach_command(at) {
+                return Some(format!("같은 엔진 서버에 연결된 터미널에서 `{cmd}`로 열고"));
+            }
+            let engine = route.endpoint.host.label();
+            let ids = at
+                .pane_id
+                .splitn(2, '|')
+                .map(safe)
+                .collect::<Option<Vec<_>>>()?;
+            Some(format!(
+                "같은 {engine} 서버의 터미널 목록에서 {}을 찾아 열고",
+                ids.join(" / ")
+            ))
+        })
+        .unwrap_or_else(|| "터미널 목록에서 열고".into());
+    format!(
+        "{TRUST_WAIT} {node}에서 {session} 세션을 {open} 창에 표시된 폴더를 본 뒤 직접 답해 주세요. {TRUST}"
+    )
+}
+
+pub(crate) fn is_trust_window_text(text: &str) -> bool {
+    text.starts_with(TRUST_WAIT) && text.ends_with(TRUST)
+}
+
 pub(super) fn note(channel: u64, run: &HostReading) {
     if run.liveness == SessionLiveness::ProbeFailed {
         return;
