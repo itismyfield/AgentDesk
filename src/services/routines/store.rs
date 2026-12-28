@@ -449,6 +449,7 @@ struct CloseRun<'a> {
     last_result: Option<&'a str>,
     next_due_at: Option<Option<DateTime<Utc>>>,
     preserve_due: bool,
+    consume_failed_due: bool,
     pause_routine: bool,
     pause_reason: Option<&'a str>,
     decision: Option<&'a NewRequest<'a>>,

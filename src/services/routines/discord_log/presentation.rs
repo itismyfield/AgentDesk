@@ -46,8 +46,9 @@ impl RoutineDiscordLogger {
         let run_id = &outcome.run_id;
         let routine =
             &load_logged_routine(store, &outcome.routine_id, &format!("run {run_id}")).await?;
-        let (status, mode): (String, Option<String>) = sqlx::query_as(
-            "SELECT status, run_spec ->> 'execution_mode'
+        let (status, mode, retry): (String, Option<String>, Option<bool>) = sqlx::query_as(
+            "SELECT status, run_spec ->> 'execution_mode',
+                    action = 'agent' AND result_json -> 'thread_lookup_retry' = 'true'::jsonb
              FROM routine_runs WHERE id = $1 AND routine_id = $2",
         )
         .bind(run_id)
@@ -63,6 +64,7 @@ impl RoutineDiscordLogger {
         let failure_paused = routine.status == "paused"
             && (thread || routine.pause_reason.as_deref() == Some(PAUSE_REASON_FAILURE));
         let summary = match status.as_str() {
+            "failed" if retry == Some(true) => return Ok(false),
             "failed" if failure_paused => "실행 실패 · 일시정지됨",
             "failed" if thread => "실행 실패 · 점검이 필요합니다",
             "paused" => "일시정지됨 · 실행 이력을 확인해 주세요",

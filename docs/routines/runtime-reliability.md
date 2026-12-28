@@ -16,7 +16,9 @@ consecutive-failure alert.
 
 The execution loop wakes for the next due time while capacity remains. Each scheduled claim uses one place in the `max_due_per_tick` budget for `tick_interval_secs`. A failed reminder that is still due must wait that interval before this worker tries it again. Other reminders can use the remaining capacity.
 
-For channel-mode delivery to a requested thread, a confirmed Discord 404 sends the reminder to its registered parent channel. A one-shot reminder completes when that input is accepted. Other lookup failures, including timeouts and 5xx responses, leave the routine due for retry without posting to the parent or advancing the recurring schedule. Registration, pause, resume, removal and failure logs keep their original target.
+In channel mode, the reminder goes to the currently registered channel if Discord returns 404 or confirms that the target has a different parent or no thread parent. A one-shot reminder completes when that input is accepted. Registration, pause, resume, removal and failure logs keep their original target.
+
+Other lookup errors never redirect the reminder. A 4xx response such as 403 ends the attempt and follows the normal failure pause policy. With automatic pausing disabled, recurring reminders advance to the next occurrence and a scheduled reminder with no recurrence clears the missed due time. Timeouts and 5xx responses keep the original due time. Each retry leaves a failed run in history, but only the consecutive-failure alert can post to Discord during that streak.
 
 An agent action enqueues one Announce input to the agent's primary channel (`channel`)
 or to a new public thread for that run (`thread` or an omitted mode). The target uses

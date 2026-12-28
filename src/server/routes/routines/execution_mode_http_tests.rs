@@ -903,13 +903,15 @@ async fn prompt_provider_channel_is_verified_and_thread_uses_that_parent_pg() {
 
 async fn thread_prompt_lands(
     route: (&'static str, u64, bool),
-    parent: u64,
+    thread: u64,
     chosen: Option<u64>,
     thread_answer: u16,
+    answer_parent: Option<u64>,
+    schedule: Option<&str>,
+    auto_pause: bool,
 ) -> Option<[u64; 3]> {
     use crate::services::channel_roles::config_projection::remember_thread_parent;
     use crate::services::discord::test_fixtures::discord_http::MockDiscord;
-    use crate::services::routines::execute_claimed_script_run;
     let dir = tempfile::tempdir().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -918,13 +920,14 @@ async fn thread_prompt_lands(
         .execute(&pool)
         .await
         .unwrap();
-    remember_thread_parent(PROMPT_THREAD.into(), parent.into());
+    remember_thread_parent(thread.into(), route.1.into());
     let state = conditional_state(pool.clone(), dir.path());
     let store = super::helpers::routine_store(&state).unwrap();
+    let logger = super::helpers::routine_discord_logger(&state).unwrap();
     let app = conditional_router(state);
-    let mut body = json!({"agent_id":"prompt-agent","requester_channel_id":PROMPT_THREAD.to_string(),"source_message_url":format!("https://discord.com/channels/1234/{PROMPT_THREAD}/17"),"prompt":"Check the weather","next_due_at":chrono::Utc::now()-chrono::Duration::seconds(1)});
-    if thread_answer != 404 {
-        body["schedule"] = json!("@every 1d");
+    let mut body = json!({"agent_id":"prompt-agent","requester_channel_id":thread.to_string(),"source_message_url":format!("https://discord.com/channels/1234/{thread}/17"),"prompt":"Check the weather","next_due_at":chrono::Utc::now()-chrono::Duration::seconds(1)});
+    if let Some(schedule) = schedule {
+        body["schedule"] = json!(schedule);
     }
     if let Some(chosen) = chosen {
         body["delivery_channel_id"] = json!(chosen.to_string());
@@ -936,18 +939,29 @@ async fn thread_prompt_lands(
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(targets, [format!("channel:{PROMPT_THREAD}")]);
+    assert_eq!(targets, [format!("channel:{thread}")]);
     let mock = MockDiscord::start_with(Arc::new(move |_, path| {
-        (path == format!("/api/v10/channels/{PROMPT_THREAD}")).then(|| (thread_answer, json!({"id":PROMPT_THREAD.to_string(),"type":11,"name":"Weather","guild_id":"1234","parent_id":parent.to_string(),"message":"Unknown Channel","code":10003})))
+        (path == format!("/api/v10/channels/{thread}")).then(|| (thread_answer, json!({
+            "id":thread.to_string(), "type":if answer_parent.is_some() {11} else {0},
+            "name":"Weather", "guild_id":"1234", "parent_id":answer_parent.map(|id| id.to_string()),
+            "message":"Channel lookup failed", "code":10003
+        })))
     }))
     .await;
     let port = PromptInputProbe::new(mock.http.clone(), route);
     let loader = RoutineScriptLoader::new().unwrap();
     let id = created["routine"]["id"].as_str().unwrap();
     let original = store.get_routine(id).await.unwrap().unwrap();
-    let claimed = store.claim_due_runs(1).await.unwrap().pop().unwrap();
-    let run = execute_claimed_script_run(&store, &loader, Some(&port), claimed, true, None);
-    let outcome = run.await.unwrap().unwrap();
+    let tick = async || {
+        let (_, mut runs) =
+            run_due_tick(&store, &loader, Some(&port), Some(&logger), 1, auto_pause)
+                .await
+                .unwrap();
+        let outcome = runs.pop().unwrap();
+        logger.alert_consecutive_failures(&store, &outcome, 2).await;
+        outcome
+    };
+    let outcome = tick().await;
     let after = store.get_routine(id).await.unwrap().unwrap();
     let result = if matches!(thread_answer, 200 | 404) {
         if thread_answer == 404 {
@@ -960,8 +974,36 @@ async fn thread_prompt_lands(
         Some([input.parent_channel_id, input.channel_id, notice])
     } else {
         assert_eq!(outcome.status, "failed");
-        assert_eq!(after.status, "enabled");
-        assert_eq!(after.next_due_at, original.next_due_at);
+        if thread_answer == 503 {
+            assert_eq!(after.status, "enabled");
+            assert_eq!(after.next_due_at, original.next_due_at);
+            for _ in 0..2 {
+                assert_eq!(tick().await.status, "failed");
+            }
+            let notices: Vec<(String, String)> = sqlx::query_as(
+                "SELECT target,reason_code FROM message_outbox WHERE source='routine-runtime' AND reason_code <> 'routine_attached'"
+            ).fetch_all(&pool).await.unwrap();
+            assert_eq!(
+                notices,
+                [(
+                    format!("channel:{thread}"),
+                    String::from("routine_consecutive_failures")
+                )]
+            );
+        } else if auto_pause {
+            assert_eq!(after.pause_reason.as_deref(), Some("failure"));
+            assert!(after.next_due_at.is_none());
+        } else if schedule.is_some() {
+            assert_eq!(after.status, "enabled");
+            assert!(
+                after
+                    .next_due_at
+                    .is_some_and(|due| due > chrono::Utc::now())
+            );
+        } else {
+            assert!(after.next_due_at.is_none());
+            assert_ne!(after.pause_reason.as_deref(), Some("completed"));
+        }
         assert!(after.in_flight_run_id.is_none());
         assert!(port.starts.lock().unwrap().is_empty() && port.notices.lock().unwrap().is_empty());
         None
@@ -978,23 +1020,62 @@ async fn prompt_asked_in_a_thread_answers_there_until_the_thread_is_gone_pg() {
         ("codex", 8484063, false),
         ("antigravity", PROMPT_AGY, false),
     ] {
-        let landed = thread_prompt_lands(route, route.1, None, 200).await;
-        assert_eq!(landed, Some([route.1, PROMPT_THREAD, PROMPT_THREAD]));
+        let thread = route.1 + 1000;
+        let landed = thread_prompt_lands(
+            route,
+            thread,
+            None,
+            200,
+            Some(route.1),
+            Some("@every 1d"),
+            true,
+        )
+        .await;
+        assert_eq!(landed, Some([route.1, thread, thread]));
     }
     let route = ("claude", PROMPT_CLAUDE, false);
     assert_eq!(
-        thread_prompt_lands(route, route.1, None, 404).await,
+        thread_prompt_lands(route, 8484173, None, 404, None, None, true).await,
         Some([PROMPT_CLAUDE; 3])
     );
-    for code in [503, 403] {
-        assert_eq!(thread_prompt_lands(route, route.1, None, code).await, None);
+    let outage =
+        thread_prompt_lands(route, 8484174, None, 503, None, Some("@every 1d"), true).await;
+    assert_eq!(outage, None);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn prompt_follows_the_registered_channel_when_the_thread_has_another_parent_pg() {
+    let route = ("claude", PROMPT_CLAUDE, false);
+    for parent in [Some(8484063), None] {
+        let landed =
+            thread_prompt_lands(route, 8484175, None, 200, parent, Some("@every 1d"), true).await;
+        assert_eq!(landed, Some([PROMPT_CLAUDE; 3]));
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn thread_permission_denial_ends_the_attempt_without_parent_delivery_pg() {
+    let route = ("claude", PROMPT_CLAUDE, false);
+    let daily = Some("@every 1d");
+    for (schedule, pause) in [(daily, false), (daily, true), (None, false)] {
+        let landed = thread_prompt_lands(route, 8484176, None, 403, None, schedule, pause).await;
+        assert_eq!(landed, None);
     }
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn prompt_asked_in_a_thread_goes_to_the_chosen_channel_pg() {
     let route = ("claude", PROMPT_CLAUDE, false);
-    let landed = thread_prompt_lands(route, PROMPT_CLAUDE, Some(PROMPT_CLAUDE), 200).await;
+    let landed = thread_prompt_lands(
+        route,
+        8484177,
+        Some(PROMPT_CLAUDE),
+        200,
+        Some(route.1),
+        Some("@every 1d"),
+        true,
+    )
+    .await;
     assert_eq!(landed, Some([PROMPT_CLAUDE; 3]));
 }
 

@@ -295,7 +295,7 @@ pub(super) async fn fail_tick(
             result_json.clone(),
             pause_on_terminal_failure,
             None,
-            false,
+            None,
         )
         .await?
     {

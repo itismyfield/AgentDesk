@@ -552,7 +552,7 @@ async fn close_action(
                     error,
                     result,
                     claimed_input,
-                    retry,
+                    retry_lookup,
                 } => {
                     if claimed_input && !store.input_admission_live(&claimed.run_id).await? {
                         return store.reject_input(&claimed, true).await;
@@ -564,7 +564,7 @@ async fn close_action(
                             Some(result.clone()),
                             pause_on_terminal_failure,
                             Some(claimed_input),
-                            retry,
+                            retry_lookup,
                         )
                         .await?;
                     (closed, "failed", result, Some(error))

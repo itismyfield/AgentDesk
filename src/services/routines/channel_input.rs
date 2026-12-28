@@ -23,7 +23,7 @@ pub(super) enum InputOutcome {
         error: String,
         result: Value,
         claimed_input: bool,
-        retry: bool,
+        retry_lookup: Option<bool>,
     },
     Inactive,
 }
@@ -38,7 +38,7 @@ pub(super) async fn deliver(
 ) -> InputOutcome {
     let mut result = json!({});
     let mut claimed_input = false;
-    let mut retry = false;
+    let mut retry_lookup = None;
     let start = async {
         let (mode, post_prompt, source_message_url) =
             store.run_delivery_spec(&claimed.run_id).await?;
@@ -60,10 +60,11 @@ pub(super) async fn deliver(
         if let Some(id) = requested {
             match target.read_parent(id).await {
                 Ok(Some(owner)) if owner == parent => {}
-                Err((404, _)) => requested = None,
-                _ => {
-                    retry = true;
-                    bail!("requested routine thread {id} is not available under {parent}");
+                Ok(_) | Err((404, _)) => requested = None,
+                Err((status, _)) => {
+                    retry_lookup = Some(!(400..500).contains(&status));
+                    result["thread_lookup_retry"] = json!(retry_lookup);
+                    bail!("requested routine thread {id} lookup failed under {parent} (status {status})");
                 }
             }
         }
@@ -142,7 +143,7 @@ pub(super) async fn deliver(
                 error,
                 result,
                 claimed_input,
-                retry,
+                retry_lookup,
             }
         }
     }
