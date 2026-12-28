@@ -185,11 +185,6 @@ fn proving_session(event: &BindingEvent) -> Option<&str> {
     })
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn bound_source_for_test(event: &BindingEvent) -> Option<&SourceId> {
-    bound_source(event)
-}
-
 pub fn binding_baseline(
     events: &[BindingEvent],
     attached: impl Fn(&SourceId) -> bool,

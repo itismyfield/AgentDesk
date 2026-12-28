@@ -91,12 +91,6 @@ impl RepostHttp {
         Self::build(http, Some(base))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn at_base(mut self, base: String) -> Self {
-        self.base = Some(base);
-        self
-    }
-
     fn build(http: Arc<serenity::Http>, base: Option<String>) -> Result<Self, Unsupported> {
         if http.ratelimiter.is_none() {
             return Err(Unsupported::NoRatelimiter);
