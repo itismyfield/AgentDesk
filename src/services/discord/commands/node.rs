@@ -29,6 +29,7 @@ fn prune_node_picker_pending() {
 
 mod choice;
 pub(crate) mod movement;
+use crate::services::turn_orchestrator::native_settlement::IdleBlock;
 pub(in crate::services::discord) use choice::channel_node_override;
 use choice::*;
 
@@ -258,14 +259,14 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         Ok(outcome) => format!("`/node` {} · `{target}`", home_write_note(&outcome)),
         Err(error) => {
             tracing::warn!(channel_id = %pending.target_channel_id, %error, "node selection refused");
-            match error.downcast_ref::<Blocked>() {
+            let at = error.downcast_ref::<IdleBlock>();
+            let message = at.map_or(UNCLEAR, |at| movement::message(&at.reason));
+            match at {
                 _ if cleared => {
                     "대화는 비웠지만 옮기지 못했어요. 노드 상태를 확인해 주세요.".to_owned()
                 }
-                Some(at) if at.channel != channel => {
-                    format!("<#{}> 스레드: {}", at.channel, at.reason)
-                }
-                at => at.map_or(UNCLEAR, |at| at.reason).to_owned(),
+                Some(at) if at.channel != channel => format!("<#{}> 스레드: {message}", at.channel),
+                _ => message.to_owned(),
             }
         }
     };
