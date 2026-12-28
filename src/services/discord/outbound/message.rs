@@ -1,11 +1,9 @@
-use poise::serenity_prelude::{ChannelId, MessageId};
-
 use super::policy::DiscordOutboundPolicy;
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::ids::{OutboundChannelId, OutboundMessageId};
 use crate::domain::outbound::intent::OutboundIntent;
 pub(crate) use crate::domain::outbound::key::{OutboundDedupKey, OutboundDeliveryId};
 use crate::domain::outbound::key::{OutboundOperationKey, OutboundTargetKey};
-use crate::services::discord::id_bridge::conversation_from_discord;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutboundOperation {
@@ -25,7 +23,7 @@ impl From<OutboundOperation> for OutboundOperationKey {
 }
 
 pub(crate) fn outbound_channel_id(id: ChannelId) -> OutboundChannelId {
-    OutboundChannelId::new(conversation_from_discord(id).get())
+    OutboundChannelId::new(id.get())
 }
 
 pub(crate) fn outbound_message_id(id: MessageId) -> OutboundMessageId {

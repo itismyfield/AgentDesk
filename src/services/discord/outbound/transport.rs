@@ -5,11 +5,10 @@ use std::time::Duration;
 use crate::services::discord::http::{dispatch_channel_edit, link_preview_flags, post_message};
 use adk_runtime::services::discord_http::{Edit, HttpOutbound};
 use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, MessageId};
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
-use crate::domain::conversation::{ConversationId, MessageRef};
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::intent::OutboundIntent;
 use crate::domain::outbound::port::{
     DiscordOutboundClient, DispatchMessagePostError, DispatchMessagePostErrorKind,
@@ -17,9 +16,7 @@ use crate::domain::outbound::port::{
 use crate::domain::outbound::result::DeliveryResult;
 use crate::services::discord::SharedData;
 use crate::services::discord::http::classify_discord_post_error;
-use crate::services::discord::id_bridge::{
-    conversation_from_discord, discord_channel_from_conversation, discord_message_from_ref,
-};
+use crate::services::discord::id_bridge::{channel_from_raw, message_from_raw};
 
 pub(in crate::services::discord) fn parse_channel_id(
     raw: &str,
@@ -30,7 +27,7 @@ pub(in crate::services::discord) fn parse_channel_id(
             format!("invalid Discord channel id {raw}: {error}"),
         )
     })?;
-    discord_channel_from_conversation(ConversationId::new(key)).map_err(|error| {
+    channel_from_raw(key).map_err(|error| {
         DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error.to_string())
     })
 }
@@ -158,13 +155,11 @@ fn parse_reference(
     raw_channel: &str,
     raw_message: &str,
 ) -> Result<(ChannelId, MessageId), DispatchMessagePostError> {
-    let reference = MessageRef {
-        conversation: conversation_from_discord(parse_channel_id(raw_channel)?),
-        raw: raw_message.to_owned(),
-    };
-    discord_message_from_ref(&reference).map_err(|error| {
+    let channel = parse_channel_id(raw_channel)?;
+    let message = message_from_raw(raw_message).map_err(|error| {
         DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error.to_string())
-    })
+    })?;
+    Ok((channel, message))
 }
 
 pub(in crate::services::discord) fn parse_message_id(raw: &str) -> Result<MessageId, String> {
