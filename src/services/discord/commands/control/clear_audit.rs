@@ -211,10 +211,14 @@ impl<'a> ClearAudit<'a> {
 
 mod command {
     use super::super::clear_report::{ClearReport, RemoteClear};
+    use super::super::{
+        clear_channel_session_state, clear_channel_session_state_with_audit as clear,
+    };
     use super::{ClearAudit, ClearCommand, ClearOwnerRefused};
     use crate::domain::{ids::ChannelId, provider::ProviderKind};
     use crate::services::discord::{
-        SharedData, commands::session_owner::remote_clear_owner, shared_state::TurnIo,
+        SharedData, commands::session_owner::remote_clear_owner, queue_io::input_owner::ingress,
+        shared_state::TurnIo,
     };
     use std::sync::Arc;
     impl ClearCommand {
@@ -239,15 +243,12 @@ mod command {
             };
             let Some(pool) = shared.pg_pool.as_ref() else {
                 anyhow::ensure!(!forwarded, "clear owner unavailable");
-                return super::super::clear_channel_session_state(
-                    io.clone(),
-                    shared,
-                    provider,
-                    channel,
-                    command,
-                )
-                .await;
+                return clear_channel_session_state(io.clone(), shared, provider, channel, command)
+                    .await;
             };
+            if discord {
+                ingress::command_thread(io, channel).await?;
+            }
             if let Some(owner) = remote_clear_owner(shared, pool, provider, channel)
                 .await
                 .map_err(|error| ClearOwnerRefused(error.to_string()))?
@@ -282,15 +283,7 @@ mod command {
             }
             let mut audit = ClearAudit::new(pool, channel, actor, command);
             audit.reason = reason;
-            let report = super::super::clear_channel_session_state_with_audit(
-                io,
-                shared,
-                provider,
-                channel,
-                command,
-                Some(&mut audit),
-            )
-            .await?;
+            let report = clear(io, shared, provider, channel, command, Some(&mut audit)).await?;
             audit.finish(&report).await;
             Ok(report)
         }

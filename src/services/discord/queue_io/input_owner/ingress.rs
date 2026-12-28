@@ -4,7 +4,12 @@ use super::admission::AdmissionTicket;
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::provider::ProviderKind;
 use crate::services::cluster::intake_turn::IntakeExecution;
-use crate::services::discord::{Intervention, MailboxEnqueueOutcome, SharedData};
+use crate::services::discord::{
+    Intervention, MailboxEnqueueOutcome, SharedData, session_runtime::intake_parent_id,
+    shared_state::TurnIo,
+};
+use crate::services::session_host::surface_policy::{Relation, relation};
+use crate::services::tui_o::cutover::with_boot_channels;
 use crate::services::tui_o::ownership::{GatewayOwnership, OwnershipGate};
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, EnqueueRefusalReason, PendingQueueItem,
@@ -434,6 +439,29 @@ pub fn takes_start(provider: &ProviderKind, channel: u64) -> bool {
     let exec = execution(provider, channel);
     (exec == Execution::Acp || cfg!(unix) && exec == Execution::LocalTui)
         && exec.owner_takes(InputOrigin::HttpStart)
+}
+
+pub async fn command_thread(io: &TurnIo, channel: ChannelId) -> anyhow::Result<()> {
+    let id = channel.get();
+    if !matches!(relation(id), Relation::Child { .. })
+        && with_boot_channels(|boot| boot.is_some_and(|boot| !boot.configured_binding(id)))
+    {
+        intake_parent_id(io, channel, true).await?;
+        anyhow::ensure!(relation(id) != Relation::Unresolved, "unresolved parent");
+    }
+    Ok(())
+}
+
+pub async fn adopt_command(shared: &SharedData, channel: ChannelId) -> Result<bool, String> {
+    if matches!(relation(channel.get()), Relation::Child { .. }) {
+        return adopt(shared, &shared.provider, channel)
+            .await
+            .map_err(|why| {
+                tracing::warn!(%channel, why, "command input owner unavailable");
+                "입력 대기열을 열지 못했어요".into()
+            });
+    }
+    Ok(false)
 }
 
 pub async fn adopt(

@@ -176,7 +176,11 @@ impl ClearReport {
             {
                 lines.push("이전 실행을 정리했어요.".into());
             }
-            None if self.discarded.is_none() => {
+            None if self
+                .discarded
+                .as_ref()
+                .is_none_or(|ids| ids.is_empty() && self.end_unconfirmed) =>
+            {
                 lines.push("세션 정리를 아직 확인하지 못했어요.".into());
             }
             _ => lines.insert(0, SESSION_CLEARED_RESPONSE.into()),

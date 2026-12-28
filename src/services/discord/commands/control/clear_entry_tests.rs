@@ -2406,3 +2406,84 @@ async fn clear_does_not_discard_on_durable_owner_query_failure_pg() {
     );
     rig.finish().await;
 }
+
+async fn fresh_thread(parent: u64, provider: ProviderKind) -> (Rig, ChannelId, impl Sized) {
+    use crate::services::{agent_protocol::RuntimeHandoffKind, tui_o::cutover::test_override};
+    let thread = parent + 1;
+    let api = Recorder::start_with(Arc::new(move |_, path| {
+        let id = path
+            .strip_prefix("/api/v10/channels/")?
+            .parse::<u64>()
+            .ok()?;
+        let child = id == thread;
+        Some(serde_json::json!({
+            "id": id.to_string(), "guild_id":"1", "name":"fresh", "position":0,
+            "permission_overwrites":[], "nsfw":false,
+            "type": if child {11} else {0}, "parent_id": child.then(|| parent.to_string()),
+            "thread_metadata":{"archived":false,"locked":false,"auto_archive_duration":60,
+                "archive_timestamp":"2026-12-29T00:00:00Z"}
+        }))
+    }))
+    .await;
+    let mut rig = Rig::start_with_api(api, provider.clone()).await;
+    Arc::get_mut(&mut rig.data.shared).unwrap().provider = provider.clone();
+    rig.shared().settings.write().await.allowed_channel_ids = vec![parent];
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let (kind, home) = if provider == ProviderKind::Claude {
+        session_host::thread_host::observe_home(parent, 1, Some(local.clone()));
+        (RuntimeHandoffKind::ClaudeTui, "former")
+    } else {
+        (RuntimeHandoffKind::CodexTui, local.as_str())
+    };
+    let hosts = crate::config::session_hosts::force_for_test(
+        Some(&local),
+        &[(parent, home), (parent + 2, &local)],
+    );
+    let boot = test_override::force_channels(&[(parent, kind)]);
+    let rest = crate::services::discord::rest_for_test(rig.api.http.clone());
+    (rig, thread.into(), (hosts, boot, rest))
+}
+
+#[tokio::test]
+async fn first_thread_command_clears_on_the_moved_parent_worker_pg() {
+    let (rig, thread, _guards) = fresh_thread(7_583_810, ProviderKind::Claude).await;
+    let registry = crate::services::discord::health::HealthRegistry::new();
+    registry
+        .register_worker("claude".into(), rig.shared().clone())
+        .await;
+    let result = registry
+        .clear_channel(thread, Some("claude"), "1", "!clear".into(), Some("!clear"))
+        .await;
+    rig.finish().await;
+    if let Err(crate::services::discord::health::ChannelClearError::Runtime(why)) = &result {
+        panic!("{why}");
+    }
+    let notice = result.map(|reply| (reply.cleared, reply.notice)).ok();
+    assert_eq!(notice, Some((true, SESSION_CLEARED_RESPONSE.into())));
+}
+
+#[tokio::test]
+async fn first_thread_command_sets_the_next_mode_without_a_window_pg() {
+    use crate::services::discord::runtime_store::channel_prefs::surfaces;
+    use session_host::terminal_choice::Mode;
+    let (rig, thread, _guards) = fresh_thread(7_583_820, ProviderKind::Codex).await;
+    let invoke = super::super::cancel_backstop_tests::invoke_real_slash_action_with_options;
+    let command = super::super::cmd_tuimode();
+    let on = serde_json::json!([{"name":"mode", "type":4, "value":0}]);
+    let action = invoke(
+        &rig.ctx,
+        &rig.data,
+        thread,
+        OWNER.into(),
+        command,
+        "tuimode",
+        on,
+    );
+    assert!(action.await);
+    let calls = rig.api.take();
+    let saved = surfaces(&rig.pool).await.unwrap();
+    rig.finish().await;
+    let next = "다음 글부터 화면 모드로 답해요.";
+    assert!(calls.iter().any(|call| call.contains(next)), "{calls:?}");
+    assert_eq!(saved[&thread.get()].as_ref().unwrap().mode, Some(Mode::Tui));
+}

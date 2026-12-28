@@ -400,6 +400,80 @@ mod movement_tests {
         .unwrap();
     }
 
+    async fn move_with_old_thread(parent: u64, archived: bool) {
+        use crate::services::session_host::{
+            terminal_choice::Mode,
+            terminal_switch::{Switch, restore_mode},
+        };
+        use discord::runtime_store::channel_prefs::{change_surface, surfaces, terminal_moves};
+        let child = parent + 1;
+        let _root = RuntimeRoot::new();
+        let _id = local(NODE);
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let core = FakeCore::start(HerdrCore);
+        let mut config = boot_config((NODE, &parent.to_string(), &Claude), HerdrCore, &[&core]);
+        config.cluster.enabled = true;
+        config.cluster.gateway_preferred_instance_id = Some(NODE.into());
+        config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
+        crate::config_live_reload::install(config.clone());
+        let _hosts = force_config_for_test(&config);
+        let _boot = force_boot(BootChannels::validate(&config).unwrap());
+        let mut thread = crate::domain::channel::ChannelInfo::thread_for_test(child, parent);
+        thread.closed = archived;
+        assert!(record_discord_channel_read(child, Ok(Some(thread))).unwrap());
+        let (http, shared, _runtime) = runtime(&pool, &Claude);
+        acquire(&pool, parent, NODE).await;
+        if archived {
+            for (id, mode) in [(parent, Mode::Stream), (child, Mode::Tui)] {
+                change_surface(&pool, id, |s| s.mode = Some(mode))
+                    .await
+                    .unwrap();
+            }
+        } else {
+            let at = (Some(&pool), &Claude, child);
+            let open: crate::services::session_host::terminal_switch::Opener =
+                Box::new(|| Box::pin(async { Err("interrupted".into()) }));
+            let start = Switch::admit_mode(at, (Mode::Stream, false), None, open);
+            let switch = start.await.unwrap_or_else(|why| panic!("{why}"));
+            switch.begin(None).await.unwrap().settle(true).await;
+            restore_mode(&pool, child).await.unwrap();
+        }
+        let pick = NodePickerPending {
+            owner: 42.into(),
+            target_channel_id: parent.into(),
+            revision: 0,
+            operation: Uuid::new_v4(),
+            provider: Claude.as_str().into(),
+            updated_at: Instant::now(),
+        };
+        let runtime = IdleClear(&(&http).into(), &shared);
+        let result = movement::apply(runtime, &pick, Some(B), archived, &mut false).await;
+        assert!(matches!(result, Ok(WriteOutcome::Applied(_))), "{result:?}");
+        placement(&pool, &pick, child, B).await;
+        if archived {
+            let saved = surfaces(&pool).await.unwrap();
+            assert_eq!(saved[&child].as_ref().unwrap().mode, Some(Mode::Tui));
+            restore_mode(&pool, child).await.unwrap();
+            let next = crate::services::session_host::surface_policy::mode(&Claude, child);
+            assert_eq!(next, Ok(Mode::Stream));
+        } else {
+            assert!(terminal_moves(&pool).await.unwrap().is_empty());
+        }
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn archived_thread_keeps_its_screen_preference_when_parent_moves_pg() {
+        move_with_old_thread(7_583_830, true).await;
+    }
+
+    #[tokio::test]
+    async fn node_move_resolves_a_thread_mode_switch_left_without_a_window_pg() {
+        move_with_old_thread(7_583_840, false).await;
+    }
+
     #[test]
     fn windows_node_picker_requires_stream_before_leaving_a_screen_host() {
         use crate::services::session_host::thread_host::{Mode, begin_move, end_switch};

@@ -1,4 +1,4 @@
-use crate::config::session_hosts::boot::has_core_assignment;
+use crate::config::session_hosts::boot::{core_endpoint, has_core_assignment};
 use crate::domain::ids::ChannelId;
 
 use super::terminal_choice::{Mode, choices, saved_mode, switch_mode};
@@ -18,7 +18,15 @@ pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
     }
     let saved = |channel| choices.modes.get(&channel).cloned().unwrap_or(Ok(None));
     let moving = |channel| choices.switching.get(&channel)?.mode;
-    let own = saved(channel)?;
+    let mut own = saved(channel)?;
+    if own == Some(Mode::Tui)
+        && let Relation::Child { parent } = relation
+        && let Some((_, Some(node))) = choices.homes.get(&parent)
+        && core_endpoint(parent).is_none_or(|core| core.on_node(node).is_none())
+        && saved(parent)? == Some(Mode::Stream)
+    {
+        own = None;
+    }
     let live = choices.live.get(&channel).map(|(_, mode)| *mode);
     match (moving(channel).or(live).or(own), relation) {
         (Some(mode), _) => Ok(mode),

@@ -6,7 +6,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::discord::health::is_e2e_cell;
 use crate::services::discord::id_bridge;
 #[cfg(unix)]
-use crate::services::discord::queue_io::input_owner::restart_gate::Gate;
+use crate::services::discord::queue_io::input_owner::{ingress, restart_gate::Gate};
 use crate::services::discord::text_reply;
 use poise::serenity_prelude as serenity;
 
@@ -37,28 +37,15 @@ pub(in crate::services::discord) async fn cmd_tuimode(
     #[description = "on / off / on-new(agy 새 대화) (비우면 지금 모드)"] mode: Option<TuiMode>,
 ) -> Result<(), Error> {
     let (user, data) = (ctx.author(), ctx.data());
-    if !check_auth(
-        id_bridge::user_id(user.id),
-        &user.name,
-        &data.shared,
-        &data.token,
-    )
-    .await
-    {
+    let author = id_bridge::user_id(user.id);
+    if !check_auth(author, &user.name, &data.shared, &data.token).await {
         return Ok(());
     }
     let channel = id_bridge::channel_id(ctx.channel_id());
     log_command_received!(channel.get(), &user.name, "/tuimode");
     let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };
-    answer(
-        data,
-        (ctx.serenity_context(), channel, user),
-        ctx.id(),
-        mode,
-        ctx.defer(),
-        say,
-    )
-    .await
+    let at = (ctx.serenity_context(), channel, user);
+    answer(data, at, ctx.id(), mode, ctx.defer(), say).await
 }
 
 pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
@@ -74,19 +61,45 @@ pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
     defer.await?;
     #[cfg(unix)]
     {
+        use native::{Mode, STOPS_ANSWER, admit, status};
+        let http = data.shared.provider_http(at.0);
+        if let Err(why) = ingress::command_thread(&(&http).into(), at.1).await {
+            tracing::warn!(channel_id = %at.1, %why, "tuimode thread lookup failed");
+            return say("상위 채널을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.".into()).await;
+        }
         let wanted = mode.map(|mode| match mode {
-            TuiMode::On | TuiMode::OnNew => native::Mode::Tui,
-            TuiMode::Off => native::Mode::Stream,
+            TuiMode::On | TuiMode::OnNew => Mode::Tui,
+            TuiMode::Off => Mode::Stream,
         });
         let agy = data.provider == ProviderKind::Antigravity;
-        if agy && wanted == Some(native::Mode::Tui) && !is_e2e_cell(at.1.get()) {
+        if agy && wanted == Some(Mode::Tui) && !is_e2e_cell(at.1.get()) {
             return say(NOT_READY.into()).await;
         }
         let old = agy && super::restart::keeps_old(data, at.1).await;
         if old && matches!(mode, Some(TuiMode::On)) {
             return say(STARTS_NEW.into()).await;
         }
-        native::answer(data, at, &id.to_string(), wanted.zip(gate), old, say).await
+        let Some((wanted, gate)) = wanted.zip(gate) else {
+            return say(status(&data.provider, at.1.get(), old)).await;
+        };
+        let switch = match admit(data, at, (wanted, old), gate.is_ok()).await {
+            Ok(Some(switch)) => switch,
+            Ok(None) => {
+                let next = match wanted {
+                    Mode::Tui => "화면 모드로",
+                    Mode::Stream => "공식 통신 방식으로",
+                };
+                return say(format!("다음 글부터 {next} 답해요.")).await;
+            }
+            Err(why) => {
+                tracing::warn!(channel_id = %at.1, why, "tuimode refused");
+                let why = why.trim_end_matches('.');
+                return say(format!("모드를 바꾸지 않았어요: {why}.")).await;
+            }
+        };
+        let id = id.to_string();
+        let by = (id.as_str(), "/tuimode", at.2.name.as_str());
+        super::restart::run_switch(data, at.1, (switch, gate), by, STOPS_ANSWER, say).await
     }
     #[cfg(not(unix))]
     {
@@ -99,15 +112,12 @@ pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
 pub(in crate::services::discord) mod native {
     use std::sync::Arc;
 
-    use poise::serenity_prelude as serenity;
-
-    use super::super::super::{Data, Error};
     use super::super::config::provider_settings::ProviderSettingsExt;
-    use super::super::restart::{hosted::select, known_conversation, run_switch};
-    use super::{Gate, ProviderKind};
-    use crate::domain::ids::ChannelId;
+    use super::super::restart::{hosted::select, known_conversation};
+    use super::{ChannelId, Data, ProviderKind, id_bridge, ingress, serenity};
     use crate::services::discord::agy_delivery::official_ready;
     use crate::services::discord::official_range;
+    use crate::services::discord::previous_provider_session::canonical_lookup;
     use crate::services::session_host::surface_policy::{Relation, current_mode, mode, relation};
     pub(super) use crate::services::session_host::terminal_choice::Mode;
     use crate::services::session_host::terminal_choice::{saved_mode, switch_mode};
@@ -116,13 +126,14 @@ pub(in crate::services::discord) mod native {
     pub(in crate::services::discord::commands) const STOPS_ANSWER: &str =
         "진행 중인 답변은 여기서 멈춰요. 이미 나온 글은 남아요.";
 
-    fn status(provider: &ProviderKind, channel: u64, old: bool) -> String {
+    pub(super) fn status(provider: &ProviderKind, channel: u64, old: bool) -> String {
         if let Some(target) = switch_mode(channel) {
             return format!("모드를 바꾸는 중이에요. 바꿀 모드: {}.", target.label());
         }
         let now = current_mode(provider, channel, old);
         let origin = match (saved_mode(channel), relation(channel)) {
             _ if now != mode(provider, channel) => "예전 대화를 이어 감",
+            (Some(saved), Relation::Child { .. }) if now != Ok(saved) => "상위 채널을 따름",
             (Some(_), _) => "이 채널에서 직접 지정",
             (None, Relation::Child { .. }) => "상위 채널을 따름",
             (None, _) => "기본값",
@@ -133,23 +144,37 @@ pub(in crate::services::discord) mod native {
         }
     }
 
-    async fn admit(
+    pub(super) async fn admit(
         data: &Data,
         (ctx, channel, user): (&serenity::Context, ChannelId, &serenity::User),
         (wanted, old): (Mode, bool),
-    ) -> Result<Switch, String> {
+        admitted: bool,
+    ) -> Result<Option<Switch>, String> {
         let (shared, provider) = (&data.shared, &data.provider);
         let owner = shared.check_settings_owner(provider, channel).await;
         owner.map_err(|error| error.to_string())?;
-        if wanted == Mode::Stream && current_mode(provider, channel.get(), old)? != wanted {
+        if let Some(why) =
+            crate::services::discord::external_adopt::external_refusal(shared, channel).await
+        {
+            return Err(why.into());
+        }
+        let adopted = ingress::adopt_command(shared, channel).await?;
+        if current_mode(provider, channel.get(), old)? != wanted && wanted == Mode::Stream {
             let provider = provider.clone();
             tokio::task::spawn_blocking(move || official_ready(&provider, channel.get()))
                 .await
                 .map_err(|error| error.to_string())??;
         }
         let conversation = known_conversation(data, channel).await;
+        let fresh = admitted && adopted && !old && conversation.is_none();
+        if let Some(pool) = shared.pg_pool.as_ref().filter(|_| fresh) {
+            let lookup = canonical_lookup(pool, &shared.token_hash, provider, channel);
+            if Switch::save_first_mode(pool, channel.get(), wanted, lookup).await? {
+                return Ok(None);
+            }
+        }
         let at = (shared.pg_pool.as_ref(), provider, channel.get());
-        let (ctx, user) = (ctx.clone(), user.clone());
+        let (io, user) = (ctx.into(), user.clone());
         let (shared, token) = (Arc::clone(shared), data.token.clone());
         let opener = Box::new(move || {
             Box::pin(async move {
@@ -158,18 +183,8 @@ pub(in crate::services::discord) mod native {
                 let pool = (shared.pg_pool.as_ref()).ok_or("database unavailable")?;
                 let before = official_range::conversation(selected().await, id).await;
                 let open = shared.router_ports.open_conversation;
-                if let Err(error) = open(
-                    &(&ctx).into(),
-                    &shared,
-                    &token,
-                    channel,
-                    (
-                        &user.name,
-                        crate::services::discord::id_bridge::user_id(user.id),
-                    ),
-                )
-                .await
-                {
+                let actor = (user.name.as_str(), id_bridge::user_id(user.id));
+                if let Err(error) = open(&io, &shared, &token, channel, actor).await {
                     official_range::abandon(pool, selected().await, id).await;
                     return Err(error.to_string());
                 }
@@ -177,33 +192,9 @@ pub(in crate::services::discord) mod native {
                 Ok::<_, String>(before.is_some() && now != before)
             }) as _
         });
-        Switch::admit_mode(at, (wanted, old), conversation, opener).await
-    }
-
-    pub(in crate::services::discord) async fn answer<Say, SayFut>(
-        data: &Data,
-        at: (&serenity::Context, ChannelId, &serenity::User),
-        id: &str,
-        wanted: Option<(Mode, Result<Gate, String>)>,
-        old: bool,
-        say: Say,
-    ) -> Result<(), Error>
-    where
-        Say: Fn(String) -> SayFut,
-        SayFut: std::future::Future<Output = Result<(), Error>>,
-    {
-        let Some((wanted, gate)) = wanted else {
-            return say(status(&data.provider, at.1.get(), old)).await;
-        };
-        let switch = match admit(data, at, (wanted, old)).await {
-            Ok(switch) => switch,
-            Err(why) => {
-                let why = why.trim_end_matches('.');
-                return say(format!("모드를 바꾸지 않았어요: {why}.")).await;
-            }
-        };
-        let by = (id, "/tuimode", at.2.name.as_str());
-        run_switch(data, at.1, (switch, gate), by, STOPS_ANSWER, say).await
+        Switch::admit_mode(at, (wanted, old), conversation, opener)
+            .await
+            .map(Some)
     }
 }
 
