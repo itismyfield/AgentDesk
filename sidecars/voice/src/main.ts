@@ -75,7 +75,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
   let call: VoiceCall | undefined, session: ReturnType<typeof connectVoice> | undefined
   let timer: NodeJS.Timeout | undefined, hourly: NodeJS.Timeout | undefined, refresh: NodeJS.Timeout | undefined
   let stopped = false, limitReached = false, failures = 0, outage: number | undefined, closing = Promise.resolve()
-  let checking = 0, interrupted = false
+  let checking = 0, denied = false
   let farewell: { generation: number; resolve(): void } | undefined
   const done = Promise.withResolvers<void>()
   function failed() { failures++ }
@@ -86,7 +86,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
   }
   async function stop(limit = false) {
     if (stopped) {
-      if (!limit) { interrupted = true; farewell?.resolve() }
+      if (!limit) farewell?.resolve()
       return done.promise
     }
     stopped = true
@@ -94,9 +94,9 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     clearTimeout(timer)
     clearInterval(hourly)
     clearInterval(refresh)
-    const announce = limit && session && outage === undefined && !checking
+    const announce = limit && session
     let frame: VoiceFrame | undefined
-    try { if (announce) frame = session?.farewell() } catch { failed() }
+    try { if (announce && !denied && outage === undefined && !checking) frame = session?.farewell() } catch { failed() }
     detach()
     if (frame && call) {
       const ended = Promise.withResolvers<void>()
@@ -106,7 +106,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
       finally { clearTimeout(cap); farewell = undefined }
     }
     try { call?.leave() } catch { failed() }
-    if (announce && !interrupted && outage === undefined) {
+    if (announce && !denied && outage === undefined && !checking) {
       const body = JSON.stringify({ bot: 'notify', channel_id: channelId, content: goodbye })
       await api('/api/discord/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body })
         .then(r => { if (!r.ok) failed() }, failed)
@@ -116,6 +116,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
   }
   function fatal() { failed(); void stop() }
   function deny(): never {
+    denied = true
     if (call) fatal()
     throw new Error('voice authority lost')
   }
@@ -162,7 +163,6 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
       if (stopped) {
         if (farewell?.generation === event.generation) {
           const lost = event.type === 'error' && event.fatal || event.type === 'participant' && event.userId === ownerId && !event.present
-          if (lost) interrupted = true
           if (lost || event.type === 'left' || event.type === 'reconnecting' || (event.type === 'playbackStopped' && event.userId === ownerId)) farewell.resolve()
         }
         return
