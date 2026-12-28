@@ -890,6 +890,46 @@ async fn restart_fetches_only_channels_whose_gateway_number_moved_or_is_missing(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn restart_recovers_thread_input_while_another_channel_waits_for_discord() {
+    use crate::test_support::wait::poll_within;
+    for provider in [
+        ProviderKind::Claude,
+        ProviderKind::Codex,
+        ProviderKind::Antigravity,
+    ] {
+        let [slow, thread] = [8_471_201, 8_471_202].map(ChannelId::new);
+        let (fx, _, last) = settled_channels(provider, &[slow, thread]).await;
+        let (a, b) = (id(3, 40), id(4, 30));
+        let api = Arc::new(
+            StrictApi::new(&fx.shared)
+                .with_history(slow, vec![own_reply(slow, last), human(slow, a)])
+                .with_history(thread, vec![own_reply(thread, last), human(thread, b)]),
+        );
+        let observer = Arc::downgrade(&api);
+        *api.before_fetch.lock().unwrap() = Some((
+            slow,
+            Box::pin(async move {
+                poll_within(
+                    async || {
+                        (accepted(&observer.upgrade().unwrap()) == [b.get()])
+                            .then_some(())
+                            .ok_or_else(|| "thread input still waiting".into())
+                    },
+                    std::time::Duration::from_secs(3),
+                    "independent thread recovery",
+                )
+                .await
+                .unwrap();
+            }),
+        ));
+        boot(&fx, &api, &gateway(&[], &[(thread, None)])).await;
+        let mut recovered = accepted(&api);
+        recovered.sort_unstable();
+        assert_eq!(recovered, [a.get(), b.get()]);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn restart_reads_dirty_channels_before_deferred_recent_and_recovers_each_input_once() {
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
         let [first, second, third] = [1, 2, 3].map(|n| ChannelId::new(8_620_500 + n));
