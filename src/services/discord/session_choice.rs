@@ -449,13 +449,13 @@ enum Sent {
     DeliveryUnknown,
 }
 
-fn send(
-    shared: &Arc<SharedData>,
+fn send<W: FnOnce()>(
     window: &ChoiceWindow,
     card: &Card,
     at: usize,
     owner: impl FnOnce() -> Option<HostedExecution>,
     claim: impl FnOnce() -> bool,
+    wake: impl FnOnce() -> Option<W>,
 ) -> Sent {
     let (Some((seq, id)), Some(choice)) = (&card.prompt.request, card.prompt.choices.get(at))
     else {
@@ -469,8 +469,8 @@ fn send(
             && turn.execution == window.opened
             && turn.question.as_ref() == window.question.as_ref().map(|q| &q.request)
             && turn.relay_running()
-            && let Some(io) = shared.turn_io()
-            && turn.pick(label.clone(), || (io.replay.wake)(shared, card.channel))
+            && let Some(wake) = wake()
+            && turn.pick(label.clone(), wake)
         {
             return accepted(label);
         }
@@ -794,12 +794,18 @@ impl Worker {
         let runtime = tokio::runtime::Handle::current();
         let (sent, claimed) = tokio::task::spawn_blocking(move || {
             let card = claimed.card.clone();
-            let owner = || runtime.block_on(admitted_execution(&shared, &provider, channel));
+            let shared = &shared;
+            let owner = || runtime.block_on(admitted_execution(shared, &provider, channel));
             let claim = || {
                 let claim = claimed.change(&pool, |card| card.state = State::Sending);
                 runtime.block_on(claim).unwrap_or(false)
             };
-            let sent = send(&shared, &window, &card, at, owner, claim);
+            let wake = || {
+                shared
+                    .turn_io()
+                    .map(|io| move || (io.replay.wake)(shared, channel.get()))
+            };
+            let sent = send(&window, &card, at, owner, claim, wake);
             (sent, claimed)
         })
         .await?;
