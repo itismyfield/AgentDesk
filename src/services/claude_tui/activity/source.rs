@@ -24,6 +24,7 @@ pub(super) struct Source {
     pub path: PathBuf,
     pub file: (u64, u64),
     pub visit: DateTime<Utc>,
+    pub stop_since: DateTime<Utc>,
     pub launched: DateTime<Utc>,
 }
 impl Source {
@@ -69,7 +70,7 @@ impl Source {
         {
             return Err("runtime binding differs from the pin");
         }
-        Self::from_pin(ctx, pin, visit.since.unwrap_or(visit.seen))
+        Self::from_pin(ctx, pin, visit)
     }
 
     #[cfg(unix)]
@@ -88,13 +89,13 @@ impl Source {
         {
             return None;
         }
-        Self::from_pin(ctx.clone(), pin, visit.since.unwrap_or(visit.seen)).ok()
+        Self::from_pin(ctx.clone(), pin, visit).ok()
     }
 
     fn from_pin(
         ctx: context::BindingContext,
         pin: binding_events::SourceId,
-        visit: DateTime<Utc>,
+        visit: source_verify::Visit,
     ) -> Result<Self, &'static str> {
         let root = ctx
             .provider_root
@@ -103,6 +104,7 @@ impl Source {
         if !source_verify::is_top_level_transcript(root, &pin.path, &pin.session_id) {
             return Err("pinned transcript is not top level under the provider root");
         }
+        let since = visit.since.unwrap_or(visit.seen);
         let source = Self {
             session: ctx.tmux_session,
             channel: ctx.channel_id.ok_or("execution context has no channel")?,
@@ -112,7 +114,11 @@ impl Source {
             native: pin.session_id,
             path: pin.path,
             file: (pin.dev, pin.ino),
-            visit: visit.max(ctx.created_at),
+            visit: since.max(ctx.created_at),
+            stop_since: visit
+                .prompt_reserved_at
+                .unwrap_or(since)
+                .max(ctx.created_at),
             launched: ctx.created_at,
         };
         source.stamp().ok_or("pinned transcript file changed")?;
