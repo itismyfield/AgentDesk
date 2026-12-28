@@ -207,7 +207,6 @@ conditionally selects these live specifications:
 | Scenario | Operational check and selection | Source function |
 | --- | --- | --- |
 | `E-1` | Headless relay round-trip on the configured relay cell (default `claude-hc`). | `_post_deploy_smoke_check_relay_round_trip`, `--filter E-1` |
-| `E-35` | Not applicable on hc. E-35 requires a durable receipt and frontier probe without an hc scenario. | `_post_deploy_smoke_check_durable_record`, `--filter E-35` |
 | `E-50` | Consecutive Claude turns, `!clear`, then a new-session turn; selected only for a `claude-*` relay cell. | `_post_deploy_smoke_check_turn_scenarios`, `_post_deploy_smoke_turn_attempt E-50` |
 | `E-51` | Consecutive Codex turns, `!clear`, then a new-session turn; configured Codex cell defaults to `codex-hc`. | `_post_deploy_smoke_check_turn_scenarios`, `_post_deploy_smoke_turn_attempt E-51` |
 | `E-65` | Consecutive Antigravity turns, `!clear`, then a new-session turn on the `adk-agy-e2e` channel named by the release config; an absent agent is skipped. | `_post_deploy_smoke_check_turn_scenarios`, `--filter E-65` |

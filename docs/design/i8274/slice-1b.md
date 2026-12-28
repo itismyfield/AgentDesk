@@ -72,7 +72,7 @@ idle agy의 deliver는 현재 start 분기에서 새 턴을 연다. busy 상태�
 
 ## 상태 차트와 검증
 
-`WriterAdoption.tla:401–418,515–518,560–568`에서 기존 모델은 인증된 HTTP와 routine을 `AgyHeadlessAnswer`로 보낸다. 같은 모델에 아래 HTTP 입장 투영을 추가한다.
+당시 `WriterAdoption`에서는 인증된 HTTP와 routine을 `AgyHeadlessAnswer`로 보냈다. 아래는 HTTP 입력의 처리 과정이다.
 
 ```mermaid
 stateDiagram-v2
@@ -91,7 +91,6 @@ stateDiagram-v2
 
 - TLC에서 같은 tuple의 직렬/동시 재요청, 큐에 둔 뒤 재기동, INSERT 뒤 응답 소실, 활성 경계와 missing/legacy/forged origin을 다룬다. 각 tuple의 start count는 1 이하이며 활성 범위의 원본 없는 요청은 명시적 거절을 얻어야 한다. 기존 Discord·routine cfg도 재실행한다.
 - Rust RED는 현 head에 새 관찰점을 붙여 인증된 agy GUID의 spool 증거 누락, 활성 origin 없는 입력 처분 미구현을 드러낸다. GREEN은 직/큐 시작, 경합, 같은 GUID 재요청, 잘못된 provider/parent/author, 옛 row 및 crash 창의 pending/unknown까지 검증한다. 원인 제거 대조는 GUID create-once 경계 제거 및 원본 없는 거절 제거에서 각각 RED여야 한다.
-- 실행 모델과 결과는 [WriterAdoption HTTP iMessage 검증](../../statecharts/tui-o-writer/agy-adoption.report.md#http-imessage-원본)에 기록했다.
 
 ## 조각 2 reader 입력
 

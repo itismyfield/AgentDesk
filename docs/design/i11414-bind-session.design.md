@@ -11,8 +11,6 @@
 
 ## 저장과 전이
 
-[세션 수명 모델](../statecharts/session-lifecycle/HerdrExternalAdoption.tla)의 `BindSpec`과 [검증 보고서](../statecharts/session-lifecycle/herdr-external-adoption.report.md)를 따른다.
-
 | 저장 상태 | 들어오는 조건 | 입력과 다음 전이 |
 |---|---|---|
 | 등록 | 대화 번호 잠금 안에서 스레드, 소유자, 세션, 이동 요청을 함께 저장 | 종료 여부는 매번 다시 읽는다. 시작 실패 시 등록 유지. 같은 번호로 Bound가 되면 관리 중으로 전이한다. 원래 프로세스의 대화 변경이나 해제 요청은 해제됨으로 이어진다. |

@@ -371,7 +371,6 @@ T2a만 착지한 동안 #8125 전체는 부분 완료다. 다만 살아 있는 �
 | 부팅 직후 옛 incarnation | E14/N03/N07와 exact root/provider/node/channel/nonce/source 및 same-front generation을 재관측. map None·새 parent 정책으로 옛 proof를 재활용하지 않음 |
 | 출처 재분류 | queued_head/v2 person 판정과 origin/from_context·GUID stable ticket을 분리. routine/scheduled·generic HTTP는 synthetic, iMessage만 기존 조건으로 person. child target은 출처 변환0 |
 | 거절 effects0 | target/host/live/runtime·author 검사를 origin reserve 앞의 효과없는 preflight에 배치. admission 후 경합은 custody/visible terminal이며 거절0으로 보고하지 않음 |
-| 바꾼 cfg의 잘못된 0/PASS | 변경 모델의 모든 cfg.example을 scratch cfg로 materialize해 statecharts_tlc.py manifest+source hash+선택 수를 남김. 기대 위반집합과 실제 liveness 검사 수를 함께 비교 |
 | 권한 우회 | 각 route의 기존 caller/author 규칙과 agent binding·실제 checked parent를 통과 후 준비. forged metadata/live row/dispatch map은 권한 아님. 두 route negative mutation0 시험 |
 | 부모 조회 실패 | Result 오류 보존, 미확정503·effects0. parent 이름 조회와 관계 조회를 혼동하지 않음. #8118 provenance 경계의 생산 API는 구현 착수 시 재확인 |
 | 경계 시각·경합 | actual child transition 뒤 존재/holder 재확인, native 시작과 original 소비 별도 계수. multi-original·same-GUID 실험은 단일-ticket 모델 밖이라 필수 route 시험 |
@@ -381,17 +380,17 @@ T2a만 착지한 동안 #8125 전체는 부분 완료다. 다만 살아 있는 �
 | 잘못된 0/PASS | 모델/route/운영 증거 분리, 미실행·0 selector·PG skip·0 request 불합격. H busy 기존 존재를 누락0으로 오기하지 않음. child input-result404에 기대지 않음 |
 | 범위 확장 | 호스트 상속 정본 #8118, 관리 parity #8128, live migration #8077. parent/sibling kill·삭제·reset0. 이 설계에서 legacy 결함 수리0 |
 
-설계 3의 종료 모델·수정 전/후 cfg 표·fairness 한계는 [종료 모델 보고서](statecharts/input-single-path/thread-ingress-terminal.report.md)를 따른다. 기존 first-key 모델의 reply 포트는 더 이상 실제 종료 계약의 증거로 쓰지 않는다.
+기존 first-key 모델의 reply 포트는 실제 종료 계약의 증거로 쓰지 않는다.
 
-## 9. 0단계 상태 차트 인계
+## 9. 설계 당시의 상태 전이 검증
 
-[상태 차트 색인](statecharts/README.md)의 입력 큐 `InputPath`/`InputOwnership`, 세션 수명 `TmuxSession`, O-a thread reader 모델을 대조했다. 기존 모델은 queue/owner/ready·session restore와 child reader를 각각 다루며 공개 API 권한에서 thread 첫 시작으로 들어가는 접합은 없었다. 새 연결 모델은 그 포트 사이의 권한→준비→한 번 제출→child 답 게시를 검증한다. 기존 입력·수명 proof를 새 API의 운영 증거로 승격하지 않는다.
+기존 입력 큐와 세션 수명, 스레드 reader 모델 사이에 공개 API 권한에서 스레드 첫 시작으로 이어지는 검사가 없었다. 연결 모델에서 권한 확인, 준비, 한 번 제출, 자식 답 게시를 함께 검증했다.
 
-실행 결과·수정 전/후 표·반례와 코드 대조·재현 명령·모델 밖 항목은 [연결 모델 보고서](statecharts/input-single-path/thread-ingress.report.md)에 둔다. 설계 2의 공식 실행은 **36cfg(22 GREEN·14 expected RED)**였다. 이후 P2 첫 커밋 `3d458bd65`에서 driver 재검사·machine Busy invariant의 cfg3개를 더했고 **39cfg(22 GREEN·17 expected RED)**가 됐다. 설계 3은 기존39를 바꾸지 않고 종료 동반11cfg를 추가했으며 공식 harness로 전체 **50cfg(25 GREEN·25 expected RED)**를 다시 실행했다. 종료11의 before도 전부 기대 RED로 별도 실행했다. 기대값 불일치·도구 오류·skip·미선택은0이다. 기존19cfg는 설계1 원본 bytes의 before와 새 bytes의 after가 같은 위반집합이다. 신규 단일 Herdr14cfg는 main의 닫힌 gate만 투영한 동일 fixture before도 실제 실행(2 GREEN·12 expected RED)했으며, accepted0의 vacuous liveness와 기능 거절을 분리한다. 새 Race3cfg는 이미 채택된 사람 original의 조건부 owner 포트이며 main이 API를 이미 수락한다는 증거가 아니다.
+설계 3은 종료 조건 11개를 포함해 50개 구성에서 통과 25개와 의도한 반례 25개를 확인했다. Race 3개는 이미 채택된 사람 입력을 전제로 한다. 이 결과만으로 실제 API가 해당 입력을 받는다고 판단할 수 없다.
 
 건강한 cfg는 accepted→실제 native first-key 시작(`HerdrAcceptedStarts`/`EachAcceptedStarts`)을 PROPERTY로 검사한다. Busy 사람 입력은 이미 시작된 native turn 합류, non-person HttpStart는 Busy 종료 뒤 Idle own-turn이다. `HBegin`에서 물리 효과를 세고 ACK는 다시 세지 않으며, 효과 뒤 재시작은 uncertain→보이는 실패로만 종결한다. same-GUID HTTP/DB dedupe·다중 node/outbox 원자성·실제 native source/receipt는 구현 시험에 남긴다.
 
-모델의 값 범위와 코드 출처는 §2가 정본이다. 모델의 fairness가 실제 ready/owner/writer 이벤트를 대신 구현하지 않으며, 관계 조회·host inheritance·durable queue/native IO의 내부 원자성은 기존 포트 계약 및 구현 시험으로 확인한다. `.cfg.example`은 실제 scratch `.cfg`로 materialize해 공식 harness로 검증했다. 이 레그는 제한된 baseline 항목 변경을 피하려고 `expected.tsv`를 수정하지 않았으므로 CI 자동 등록/PASS를 주장하지 않는다. 코디네이터가 구현 조각에서 정식 cfg/expected 등록을 승인해야 한다.
+모델의 값 범위와 코드 출처는 §2에 있다. 실제 ready·owner·writer 이벤트와 관계 조회, 호스트 상속, 영속 큐와 native IO의 내부 원자성은 기존 포트 계약과 구현 시험으로 확인한다.
 
 <!-- doc-path-refs: removed src/services/routines/agent_executor/launch.rs -->
 
