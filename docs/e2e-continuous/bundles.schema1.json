@@ -105,9 +105,7 @@
     }
   },
   "excluded_from_live": {
-    "fixture": [
-      "E-24"
-    ],
+    "fixture": [],
     "unsupported": [
       "E-27",
       "E-28"
@@ -219,12 +217,6 @@
       "cells": [
         "claude-hc"
       ]
-    },
-    "E-24": {
-      "path": "tests/e2e/tui_relay/scenarios/E-24-croncreate-background-fixture.yaml",
-      "sha256": "c0bfc9361dc434cb6081905d483d5f5b002fcfe7f38a517060e772b4265ef1f4",
-      "coverage_class": "fixture",
-      "cells": []
     },
     "E-27": {
       "path": "tests/e2e/tui_relay/scenarios/E-27-codex-modern-schema-live-known-gap.yaml",

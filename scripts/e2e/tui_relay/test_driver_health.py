@@ -220,11 +220,7 @@ agent_mode: none
 coverage_class: live
 cells: [codex-hc]
 execution: fixture
-steps:
-  - replay_fixture:
-      kind: codex_modern_schema
-      provider: codex
-      frames: []
+steps: []
 assertions: []
 """,
                 encoding="utf-8",
@@ -1275,70 +1271,41 @@ class ControlFlowPrimitives(unittest.TestCase):
             channel_id="42",
             thread_channel_id=None,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
+            dry_run=False, reset_before_each=True, allow_destructive=False,
         )
         scenario = {
             "id": "E-25",
             "agent_mode": "none",
             "coverage_class": "fixture",
             "execution": "fixture",
-            "steps": [
-                {
-                    "replay_fixture": {
-                        "kind": "codex_modern_schema",
-                        "provider": "codex",
-                        "frames": [
-                            {"type": "thread.started", "thread_id": "thread-1"},
-                            {
-                                "type": "response_item",
-                                "payload": {
-                                    "type": "message",
-                                    "role": "assistant",
-                                    "content": [
-                                        {"type": "output_text", "text": "partial"}
-                                    ],
-                                },
-                            },
-                            {
-                                "type": "event_msg",
-                                "payload": {
-                                    "type": "task_complete",
-                                    "turn_id": "turn-1",
-                                    "last_agent_message": "[E2E:E25:FINAL]",
-                                },
-                            },
-                        ],
-                    }
-                },
-                {"fixture_followup_probe": {"prompt": "next"}},
-            ],
-            "assertions": [
-                {"text_present": "[E2E:E25:FINAL]"},
-                {"fixture_task_complete_finalized": {"turn_id": "turn-1"}},
-                {"fixture_followup_ready": True},
-                {"fixture_no_health_degradation": True},
-            ],
+            "steps": [{"replay_fixture": {"kind": "codex_modern_schema", "provider": "codex", "frames": []}}],
+            "assertions": [],
         }
 
-        with patch("run_tui_relay.assert_cell_idle") as idle:
-            record = driver.run_one_cell(
-                scenario=scenario,
-                cell="codex-hc",
-                channel_id="42",
-                client=ForbiddenClient(),  # type: ignore[arg-type]
-                run_id="run-1",
-                dry_run=False,
-                args=args,
-            )
-
-        idle.assert_not_called()
-        self.assertTrue(record["local_fixture"])
-        self.assertEqual(record["relay_count"], 1)
-        self.assertEqual(record["post_scenario_idle"]["source"], "local_fixture")
-        self.assertTrue(record["fixture_state"]["followup_probe_accepted"])
-        self.assertEqual(record["agent_mode_actual"], "none")
-        self.assertEqual(record["coverage_class_actual"], "fixture")
-        self.assertTrue(record["coverage_class_contract"]["satisfied"])
-        self.assertFalse(record["real_provider_contacted"])
+        for fixture in (
+            scenario,
+            {**scenario, "execution": "live", "steps": [{"send_prompt": "must not send"}]},
+            {**scenario, "execution": "live", "coverage_class": "live"},
+        ):
+            with self.subTest(fixture=fixture), \
+                 patch("run_tui_relay.assert_cell_idle") as idle, \
+                 patch("run_tui_relay.reset_channel_state") as reset, \
+                 patch("run_tui_relay.durable_probe_safety_gate") as durable:
+                with self.assertRaisesRegex(assertions.AssertionError, "local fixture replay is retired"):
+                    driver.run_one_cell(
+                        scenario=fixture, cell="codex-hc", channel_id="42",
+                        client=ForbiddenClient(), run_id="run-1", dry_run=False, args=args,
+                    )
+                result = driver.run_scenario(
+                    {**fixture, "durable_delivery_probe": True},
+                    args=args, run_id="run-1", client=ForbiddenClient(),
+                )
+                idle.assert_not_called()
+                reset.assert_not_called()
+                durable.assert_not_called()
+                self.assertEqual(result["status"], "fail")
+                self.assertIn("local fixture replay is retired", result["reason"])
+                self.assertFalse(result["real_provider_contacted"])
 
     def test_run_one_cell_waits_for_hold_state_before_cancel(self):
         class FakeClient:

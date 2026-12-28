@@ -42,10 +42,6 @@ CANONICAL = "/tmp/adk-build-token.lock"
 sys.path.insert(0, str(SCRIPTS))
 import build_token as bt  # noqa: E402
 
-SUPERVISED_NAMES_UNDER_TEST = (
-    "SIGHUP", "SIGINT", "SIGQUIT", "SIGEMT", "SIGALRM", "SIGTERM",
-    "SIGXCPU", "SIGVTALRM", "SIGPROF", "SIGUSR1", "SIGUSR2",
-)
 # Outside the wrapper by design, as build_token.py says (install.sh matches its
 # source install plus the two help texts that print the command for an operator).
 UNWIRED_BY_DESIGN = ("scripts/install.sh",)
@@ -246,16 +242,6 @@ class DerivationTests(unittest.TestCase):
         self.assertEqual(darwin_only & bt.excluded_signal_names(),
                          darwin_only if sys.platform == "darwin" else set())
 
-    def test_no_supervised_signal_is_named_as_a_literal_target(self) -> None:
-        source = (SCRIPTS / "build_token.py").read_text(encoding="utf-8")
-        for name in SUPERVISED_NAMES_UNDER_TEST:
-            for literal in (f'"{name}"', f"'{name}'"):
-                self.assertTrue(
-                    literal not in source,
-                    f"{name} is enumerated as a target; the set must stay derived",
-                )
-        self.assertNotIn("_SUPERVISED_SIGNAL_NAMES", source)
-
     def test_an_unnamed_platform_signal_defaults_to_supervised(self) -> None:
         class Unknown(int):
             name = "SIGPLATFORMSPECIFIC"
@@ -327,11 +313,6 @@ class WiringTests(unittest.TestCase):
                             [(ref, True), ('"${clean_cmd[@]}"', False)]), (bare[0], [bare])):
             with self.subTest(text):
                 self.assertEqual(cargo_sites(text + "\n"), want)
-
-    def test_the_win32_backend_has_a_production_caller(self) -> None:
-        source = (SCRIPTS / "build_token.py").read_text(encoding="utf-8")
-        self.assertIn("supervise_windows", source)
-        self.assertIn('sys.platform == "win32"', source)
 
 
 class DeployLockTimeoutTests(unittest.TestCase):

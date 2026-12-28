@@ -1,6 +1,6 @@
 import math
 
-from . import known_gap, surface_assertions
+from . import surface_assertions
 from .assertion_registry import ASSERTION_OPTIONS
 
 
@@ -9,7 +9,7 @@ STEP_OPTIONS = {
     "wait_for_discord_text": None, "wait_for_raw_discord_text": None, "wait_idle_s": None,
     "deliver_prompt": {"text", "source"}, "restart_dcserver": {"target", "allowed_target_queue_depth"},
     "capture_provider_session": {"label"},
-    "send_prompts_concurrent": {"prompts"}, "fixture_followup_probe": {"prompt"}, "replay_fixture": {"kind", "provider", "frames"},
+    "send_prompts_concurrent": {"prompts"},
     "local_control_then_prompt": {"control", "notice", "prompt", "notice_timeout_s", "admission_timeout_s", "quiet_s", "poll_interval_s"},
     "send_timed_response_prompt": {"before_marker", "after_marker", "hold_seconds"}, "send_provider_hold_prompt": {"ok_marker", "marker", "late_marker", "hold_seconds"},
     "wait_for_provider_hold_state": {"ok_marker", "marker", "late_marker", "timeout_s", "poll_interval_s"},
@@ -87,7 +87,6 @@ def validate_scenario_schema(scenario):
                     raise ValueError("deliver_result requires nonempty delivery allowed values")
     if any("deliver_prompt" in step for step in scenario.get("steps", [])) and not any("deliver_result" in spec for spec in scenario.get("assertions", [])):
         raise ValueError("deliver_prompt requires deliver_result before any POST")
-    known_gap.validate_known_failing(scenario)
 
 
 def normal_intake_steps(scenario):
