@@ -76,8 +76,9 @@ base는 **항상 main 이력 위의 commit**이다. 결정 규칙은 다음 순�
 | 실행 맥락 | base | 검증 |
 |---|---|---|
 | CI `pull_request` (`ci-pr.yml:1380` Script checks runner) | 병합 commit의 첫 부모 `HEAD^1` (= 그 실행 시점 main tip) | HEAD가 부모 2개, `HEAD^2` = 이벤트 payload의 `pull_request.head.sha`, `HEAD^1`과 payload의 `pull_request.base.sha`가 서로 조상 관계(둘 다 main 이력). 원격 추적 ref 유무에 기대지 않는다 |
-| CI `push` main (`ci-main.yml:462` Main script checks) | 이벤트 payload의 `before` | `before`가 HEAD의 조상, 0이 아닌 SHA |
-| CI 기타(`workflow_dispatch` 등) | HEAD 자신 | 측정·승인 형식 검사만 하고 비교는 "자기 비교"로 표시. nightly(`ci-nightly.yml:639`)는 현행 `SCRIPT_CHECK_SELF_TESTS_ONLY` 경로라 이 검사를 **실행하지 않는다**(`scripts/ci-script-checks.sh:178`) |
+| CI `push` main (호환 경로, 현재 CI Main은 dispatch로 시작) | 이벤트 payload의 `before` | `before`가 HEAD의 조상, 0이 아닌 SHA |
+| CI main `workflow_dispatch` (`CI Main`의 실제 `Main script checks` 실행) | 첫 부모 `HEAD^1` | 이벤트 payload의 `ref == refs/heads/main`, 첫 부모를 풀지 못하면 오류 |
+| CI 기타(main이 아닌 dispatch 및 그 밖의 이벤트) | HEAD 자신 | 측정·승인 형식 검사만 하고 비교는 "자기 비교"로 표시. nightly(`ci-nightly.yml:639`)는 현행 `SCRIPT_CHECK_SELF_TESTS_ONLY` 경로라 이 검사를 **실행하지 않는다**(`scripts/ci-script-checks.sh:178`) |
 | 로컬(레인·prepush·착지 도구) | `MODULE_LAYER_BASE_REF` 지정값, 없으면 `git merge-base HEAD origin/main` | 지정값도 `origin/main`의 조상이어야 한다. `origin/main`이 없으면 오류 |
 
 - CI 맥락(`GITHUB_ACTIONS=true`)에서 `MODULE_LAYER_BASE_REF`가 설정돼 있으면 오류로 거부한다.
@@ -258,7 +259,7 @@ analyzer = [
 | 승인 파일 남용(백지 승인, 옛 승인 재사용, 상한 부풀리기) | 델타 의미, 착지 파일 불변, 쓰이지 않음 오류, `max_count` 정확 상한, edge id-끝점 일치 | 리뷰어가 나쁜 부채를 승인하는 것은 사람의 판단(지금의 편입 명령과 같음) |
 | 분류 해제로 숨김(known 모듈을 미분류로 만들어 과거 0인 역의존을 판정 불가로 되살림) | **새 규칙**: base에서 분류된 모듈이 head에서 미분류·충돌 분류면 오류, `[[reclassify]]`로만 허용. 실측 실제 3쌍 0건 | 이름이 같은 모듈을 지웠다가 미분류로 다시 만드는 경우(긴 prefix 규칙이 보통 덮는다) |
 | 미해결 참조로 숨김(과거 0인 역의존을 경로만 남은 참조로 되살림) | **새 규칙**: 새로 늘어난 불확실성의 적힌 경로가 가리키는 분류 모듈의 rank가 source보다 높으면 오류(`unresolved-reverse`), `increase`로만 허용. zero-rule 집합보다 넓은 상위 집합. 실측 실제 3쌍 0건 | 재수출·별칭으로만 닿는 경로(지금도 알려진 한계, `module_layer_ratchet.py:111`) |
-| 동시에 초록인 두 PR이 합쳐져 생긴 역의존(strict 꺼짐, `agentdesk-issue-pipeline/SKILL.md:403`) | main push CI가 `before`→HEAD를 비교해 빨강. 착지 도구 `coord-tools/open_landing_pr.sh`가 다음 조건을 **모두** 만족하는 run 하나만 통과 근거로 쓴다: `event == push`, `head_sha ==` 현재 origin/main, 그 run attempt에 속한 완료된 `maintainability-audit-main` 산출물에 module_layers 오류 0. 산출물 누락·판독 실패·검사 대기·dispatch 자기 비교·이전 SHA의 초록은 통과 근거가 아니며 착지 PR 개설을 거부 | 사후 검사가 빨강이 된 뒤 도구를 거치지 않고 다른 PR이 머지되면 그 뒤 base에 흡수된다. 착지 PR 동시 2개 제한에서 발생 조건이 좁다. PR CI에 "main tip 자기 검사"를 더하는 안은 1 commit 창만 덮고 측정 1회가 늘어 채택하지 않음 |
+| 동시에 초록인 두 PR이 합쳐져 생긴 역의존(strict 꺼짐, `agentdesk-issue-pipeline/SKILL.md:403`) | main `workflow_dispatch` CI에서 `Main script checks`가 실제 실행되면 `HEAD^1`→HEAD를 비교해 빨강. 이전 push 방식의 경우 `before`→HEAD를 비교한다. 기존 push 기반 착지 도구 설계(`coord-tools/open_landing_pr.sh`, 이 변경의 범위 밖)는 다음 조건을 **모두** 만족하는 run 하나만 통과 근거로 쓴다: `event == push`, `head_sha ==` 현재 origin/main, 그 run attempt에 속한 완료된 `maintainability-audit-main` 산출물에 module_layers 오류 0. 산출물 누락·판독 실패·검사 대기·자기 비교·이전 SHA의 초록은 통과 근거가 아니며 착지 PR 개설을 거부 | 사후 검사가 빨강이 된 뒤 도구를 거치지 않고 다른 PR이 머지되면 그 뒤 base에 흡수된다. 착지 PR 동시 2개 제한에서 발생 조건이 좁다. PR CI에 "main tip 자기 검사"를 더하는 안은 1 commit 창만 덮고 측정 1회가 늘어 채택하지 않음 |
 | 측정 코드 변경으로 양쪽에서 함께 사라짐 | **새 규칙**: base·head의 측정 코드 blob이 다르면 base 소스를 base 코드로도 한 번 더 재고, 역의존 구획 차이가 있으면 `[[analyzer]]` digest 승인 필요. 차이가 없으면(예: `_run`만 바뀐 B 자체) 승인 없이 통과 | 불확실성 구획의 차이는 요약에만 표시 |
 | 결정성 깨짐(트리 상태, 캐시, 인터프리터) | CI는 깨끗한 트리 요구, base는 git 객체에서만, 양쪽 같은 실행·같은 코드, CI는 캐시 미사용 | 없음 |
 | 커밋 파일 부활(도구가 modify/delete를 잘못 풀어 다시 추가) | **묘비 규칙**: `module_layers.json`이 base 트리에는 없는데 head 트리에 있으면 오류(부활). B2 전에는 양쪽에 다 있으므로 B1 단독 트리와도 공존한다. B0 도구 수정 | 없음 |
