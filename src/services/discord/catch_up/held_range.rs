@@ -1,13 +1,14 @@
 use crate::domain::ids::ChannelId;
 use poise::serenity_prelude::Message;
 
+use super::api::FetchError;
 use super::{CATCH_UP_FETCH_LIMIT, CatchUpDiscordApi, CatchUpFetchRequest};
 
 pub(super) async fn complete<A: CatchUpDiscordApi + ?Sized>(
     api: &A,
     channel_id: ChannelId,
     mut messages: Vec<Message>,
-) -> Result<Vec<Message>, String> {
+) -> Result<Vec<Message>, FetchError> {
     if messages.len() < usize::from(CATCH_UP_FETCH_LIMIT) {
         return Ok(messages);
     }
@@ -18,8 +19,7 @@ pub(super) async fn complete<A: CatchUpDiscordApi + ?Sized>(
         .unwrap_or_default();
     let upper = api
         .fetch_messages(channel_id, CatchUpFetchRequest::new(1))
-        .await
-        .map_err(|error| error.to_string())?
+        .await?
         .iter()
         .map(|message| message.id.get())
         .max()
@@ -31,15 +31,16 @@ pub(super) async fn complete<A: CatchUpDiscordApi + ?Sized>(
                 channel_id,
                 CatchUpFetchRequest::new(CATCH_UP_FETCH_LIMIT).after(cursor),
             )
-            .await
-            .map_err(|error| error.to_string())?;
+            .await?;
         let full = page.len() >= usize::from(CATCH_UP_FETCH_LIMIT);
         page.retain(|message| message.id.get() <= upper);
         let Some(next) = page.iter().map(|message| message.id.get()).max() else {
             break;
         };
         if next <= cursor {
-            return Err("held range After page made no cursor progress".to_owned());
+            return Err("held range After page made no cursor progress"
+                .to_owned()
+                .into());
         }
         cursor = next;
         messages.extend(page);
