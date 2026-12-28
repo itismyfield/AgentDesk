@@ -523,8 +523,9 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/agents/delegation.rs`
 - `src/services/agy_acp/relay/recorded_output.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`
-- `src/services/agy_acp/relay/tests/streams.rs`
 - `src/services/claude/hosted_turn/handoff.rs`
+- `src/services/discord/agy_delivery/live.rs`
+- `src/services/discord/agy_delivery/producer.rs`
 - `src/services/discord/commands/restart/hosted.rs`
 - `src/services/discord/previous_provider_session.rs`
 - `src/services/discord/router/message_handler/intake_turn.rs`
@@ -533,8 +534,8 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/turn_finalizer/active_supply.rs`
 - `src/services/discord/turn_presence/activity.rs`
 - `src/services/onboarding/mod.rs`
-- `src/services/tui_o/writer/agy_delivery/live.rs`
 - `src/services/tui_o/writer/deliver.rs`
+- `src/services/tui_o/writer/input_facts.rs`
 - `src/services/tui_o/writer/rotation/owe.rs`
 - `src/services/tui_prompt_dedupe/binding_events.rs`
 - `src/services/turn_orchestrator.rs`
