@@ -1746,6 +1746,44 @@ fn command_bot_uses_active_thread_owner_instead_of_parent_home_pg() {
 }
 
 #[test]
+fn command_bot_owner_wins_over_each_nodes_own_host_config_pg() {
+    isolated(async {
+        use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        register_desks(&pool).await;
+        let data = command_data(pool.clone());
+        data.shared.settings.write().await.owner_user_id = Some(42);
+        sqlx::raw_sql(
+            "INSERT INTO intake_session_owners(provider,raw_channel_id,owner_instance_id,generation,status)
+             VALUES('claude','940487400011417','desk-B',0,'active');
+             INSERT INTO sessions(session_key,provider,status,channel_id,instance_id)
+             VALUES('live','claude','idle','940487400011417','desk-B')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let lease = hold_message_gateway(&data, "desk-A").await;
+        let _parent_unresolved = force_relation_for_test(COMMAND_CHANNEL, Relation::Unresolved);
+        for (node, host, reply) in [
+            ("desk-A", Some("desk-A"), Value::Null),
+            ("desk-A", None, Value::Null),
+            ("desk-B", Some("desk-A"), json!(5)),
+            ("desk-B", Some("desk-B"), json!(5)),
+        ] {
+            let hosts = host.map(|host| (COMMAND_CHANNEL, host));
+            let _hosts = crate::config::session_hosts::force_for_test(Some(node), hosts.as_slice());
+            let rig = command_rig(node, false).await;
+            let response = rig.invoke(&data, "usage-footer", None).await;
+            assert_eq!(response["replies"][0]["type"], reply, "{node} {host:?}");
+        }
+        lease.unlock().await.unwrap();
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
+#[test]
 fn command_bot_allowall_runs_on_the_node_that_takes_the_text_pg() {
     isolated(async {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
