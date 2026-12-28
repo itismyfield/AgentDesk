@@ -161,6 +161,16 @@ WSL이나 별도 터미널 엔진을 설치하지 않는다. Node.js 22 이상�
 
 합류할 러너의 런타임은 처음부터 `%USERPROFILE%\.adk\release`여야 한다. 자동 기동이 이 자리만 받는다. 이미 `.adk\release`가 있으면 여기서 멈추고 별도 백업 및 정리 여부를 운영자와 확인한다. 기존 파일이나 WSL의 런타임·설정은 덮어쓰지 않는다. 아래는 사용자가 직접 하는 준비 절차다. 순서대로 한다.
 
+모든 단계는 **관리자 권한이 아닌** PowerShell에서 한다. AgentDesk는 자기 폴더의 소유자가 현재 사용자인지 검사한다. 관리자 창(관리자 계정의 SSH 접속 포함)에서 만든 폴더는 소유자가 `BUILTIN\Administrators`가 되어, 서버가 뜨자마자 종료 코드 0으로 꺼지거나 입력 저장이 실패한다. 로그에는 `recorded input custody scan unavailable` 또는 `invalid relay owner or ACL`이 남는다. 관리자 창에서 이미 만들었다면 새로 만든 런타임 폴더와 그 아래의 소유자를 바꾸고, 서버는 일반 창에서 띄운다. 기존 폴더는 운영자와 확인한 뒤 바꾼다.
+
+```powershell
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+(Get-Acl '<런타임 폴더>').Owner                 # 현재 사용자가 아니면 아래를 실행한다
+icacls '<런타임 폴더>' /setowner "*$sid" /T
+```
+
+Windows에서는 `/tuimode`를 쓸 수 없고 화면 모드도 실행되지 않는다. Windows 단독 허브에서는 Claude와 Codex가 답하지 못하므로 기존 허브에 붙는 러너로만 설치한다.
+
 1. **저장된 환경 변수.** PowerShell에서 아래 명령으로 이름만 확인한다. 자동 기동 등록도 사용자와 컴퓨터 범위에 저장된 값을 다시 읽으므로 지금 창에서만 지워서는 안 된다. 나온 이름이 있으면 무엇이 쓰는지 확인하고 운영자와 정리한 뒤 새 창을 연다. 아무것도 나오지 않아야 다음으로 간다. 직접 접속으로 합류하는 러너는 `DATABASE_URL`을 남긴다.
 
    ```powershell
