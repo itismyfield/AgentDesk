@@ -544,10 +544,12 @@ fn input(
         ShadowProvider::Codex => "codex",
     };
     let native = Source {
-        target: json!({"host": "herdr_core", "owner": "tmux", "execution_nonce": "nonce"}),
-        provider: name.into(),
-        session_id: source.session_id.clone(),
-        transcript: source.path.clone(),
+        origin: Source::origin(
+            json!({"host": "herdr_core", "owner": "tmux", "execution_nonce": "nonce"}),
+            name.into(),
+            source.session_id.clone(),
+            source.path.clone(),
+        ),
         file: [source.dev, source.ino],
         offset: source.path.metadata().unwrap().len(),
         binding_watermark: None,

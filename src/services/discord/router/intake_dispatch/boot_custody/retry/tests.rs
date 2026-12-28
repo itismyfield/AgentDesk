@@ -117,10 +117,12 @@ impl Fixture {
         std::fs::write(&transcript, &row).unwrap();
         let meta = std::fs::metadata(&transcript).unwrap();
         let source = NativeSource {
-            target: json!({"host":"herdr_core","owner":"fixture-pane","root":root,"execution_nonce":"fixture-run"}),
-            provider: self.shared.provider.as_str().into(),
-            session_id: "fixture-session".into(),
-            transcript,
+            origin: NativeSource::origin(
+                json!({"host":"herdr_core","owner":"fixture-pane","root":root,"execution_nonce":"fixture-run"}),
+                self.shared.provider.as_str().into(),
+                "fixture-session".into(),
+                transcript,
+            ),
             file: [meta.dev(), meta.ino()],
             offset: 0,
             binding_watermark: None,

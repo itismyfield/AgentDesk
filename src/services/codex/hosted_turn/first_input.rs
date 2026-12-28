@@ -142,7 +142,6 @@ fn write<T: CodexSeat>(
             crate::services::claude_tui::owner_input::vetoed("pending_restore_refused");
         }
     })?;
-    crate::services::tui_prompt_dedupe::register_provider_session("codex", logical, logical);
     crate::services::tui_prompt_dedupe::register_codex_hosted_placeholder(logical, channel);
     let at = (logical, channel, nonce);
     if !write_guarded(at, cancel, epoch, &target, &plan, None)? {
