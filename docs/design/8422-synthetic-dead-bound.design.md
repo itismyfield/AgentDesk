@@ -11,7 +11,6 @@
 
 - 개정: **rev2**(WebGPT pro 설계 리뷰 `review-design-1.out.md`의 P1 3·P2 2 반영). rev1 대비 바뀐 곳은 0절, 1절 4단계, 3절 사람·HttpStart 행, 4절, 5~7절이다.
 - 코드 기준: `82b96fa94b`(#8399 S3b-1 w3. `refs/review/i8399-s3b1-w4`는 아직 없다). 아래 file:line은 모두 이 SHA에서 다시 확인했다.
-- 상태 차트: [`HerdrSyntheticStart.tla`](../statecharts/input-single-path/HerdrSyntheticStart.tla), [결과 보고](../statecharts/input-single-path/herdr-synthetic-start.report.md).
 - 구현은 이 문서에 넣지 않았다. 설계만 담는다.
 
 ## 0. 한 줄 결론
@@ -241,7 +240,7 @@ giant 규칙: intake_turn.rs(인자 1개)와 owner_input.rs(closure 블록 이�
 
 수정 전 RED 5(Before, BeforeShell, BeforeCodex, BeforeForeign, BeforePersonShell) → 수정 후 GREEN 5(Fixed, FixedShell, FixedCodex, FixedForeign, FixedPersonShell).
 설계 1의 빈틈(P1 3·P2 1)은 뮤턴트 `CodexEarlyReturn`·`OwnerClaudeConst`·`NoLease`·`RejectAsCompleted`·`OkFlatten`이 RED로 보인다.
-36개 설정 모두 `scripts/ci/statecharts_tlc.py`의 기대와 일치한다(PASS 36/36).
+당시 실행한 36개 구성 모두 예상과 일치했다.
 
 ## 7. rev1 → rev2 리뷰 대응
 

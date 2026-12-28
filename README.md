@@ -196,7 +196,13 @@ In the [Discord Developer Portal](https://discord.com/developers/applications), 
 After entering and validating each bot token, the wizard generates OAuth2 invite links with the correct permissions pre-configured — just click to invite each bot to your Discord server.
 
 ### Step 2: Provider Verification
-Both setup paths check the selected Claude, Codex or Antigravity CLI login, PostgreSQL and terminal engine before applying changes. Follow the installation or login instructions and rerun setup if a check fails.
+Run the command for each selected provider as the OS user who will run AgentDesk. Check that the provider replies with `READY`. If it asks you to sign in, follow the steps on that line and retry.
+
+- Codex — `codex exec --skip-git-repo-check "Reply with only READY"`. Sign in with `codex login`. If Codex asks you to sign in again, run `codex logout` followed by `codex login`.
+- Claude — `claude -p "Reply with only READY"`. Sign in with `claude auth login`.
+- Antigravity — `agy -p "Reply with only READY"`. Sign in with `agy login`.
+
+Rerun setup after resolving any CLI, PostgreSQL or terminal engine errors.
 
 #### Claude TUI Hosting Security Note
 When AgentDesk hosts Claude Code through the Claude TUI session path, it starts the CLI with `--dangerously-skip-permissions` so the Discord relay can drive the interactive TUI without repeated local permission prompts. Treat the configured working directory as the security boundary for that hosted process: use a dedicated worktree or workspace for each task, and do not point hosted sessions at broad home, credential, or operator directories.
@@ -381,10 +387,7 @@ Dashboard picker aliases remain separate from backend routing. Legacy tmux sessi
 
 ### Environment Variables
 
-The full list of environment variables the binary reads is generated from the
-source tree: see [docs/generated/env-reference.md](docs/generated/env-reference.md)
-(regenerate with `python3 scripts/generate_env_reference.py`; CI fails when it
-drifts). The most commonly used ones:
+See the [environment variable reference](docs/generated/env-reference.md) for the full list. Common variables are listed below.
 
 - `AGENTDESK_ROOT_DIR` — runtime directory (default: `~/.adk/release`)
 - `AGENTDESK_CONFIG` — config file path
@@ -428,10 +431,7 @@ Check windows, once-per-window runs, and token webhooks are described in [condit
 
 ## CLI Reference
 
-Every subcommand, nested subcommand, flag, and positional argument is generated
-from the clap definitions in `src/cli/args.rs`: see
-[docs/generated/cli-reference.md](docs/generated/cli-reference.md) (regenerate
-with `python3 scripts/generate_cli_reference.py`; CI fails when it drifts).
+The [CLI reference](docs/generated/cli-reference.md) lists subcommands, flags and positional arguments.
 `agentdesk --help` and `agentdesk <command> --help` show public commands and their arguments
 at runtime.
 

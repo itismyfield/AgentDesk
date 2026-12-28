@@ -2,7 +2,7 @@
 
 2026-11-19 07:29–08:01 KST, MacBook 릴리스 서버(head `06e6a85583`), 기존 로그인 계정, 시험 채널
 `adk-claude-tui-2-e2e`·`adk-codex-tui-e2e`. 한 번에 한 시나리오만 돌렸다. 1–3회차는 채널 lock 아래 단발 실행(`hold`),
-4·5회차는 켠 상태의 runner tick(4회차는 주기 요청, 5회차는 배포 요청)이다. 두 채널 모두 서버가 Herdr로 받는다.
+4·5회차는 켠 상태의 runner tick(4회차는 주기 요청, 5회차는 배포 요청)이다. 당시 두 채널은 Herdr에서 실행됐다.
 
 | 묶음 P의 칸 | 회차 | 결과 | wall(초) | native 턴 | 토큰 합 | input | output | cache read | cache write |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -84,14 +84,7 @@ agy는 턴별 토큰을 내지 않는다. runner가 읽을 사용량 기록이 �
   이런 턴은 상한에서 멈추는 것이 맞다(`TURN_OVER_BUDGET`, 그 뒤 입력 0).
 - 읽은 턴은 모두 "입력 + 끝난 응답의 사용량" 기준을 만족했다. 턴별 gate로 실제 채널에서 돌린 실행은 아직 없다.
 
-## 칸과 실제 host
+## 실측 당시 호스트와 현재 확인 방법
 
-E-51은 Codex/Herdr 칸이다. 연속 E2E는 운영이 실제로 쓰는 경로를 재야 하고, 운영 Codex 채널은 Herdr로 돈다.
-
-- 코드: 서버는 부팅 때 정한 Herdr 채널 목록을 `/api/health/detail`의 `herdr.configured_channels`로 낸다
-  (`src/server/routes/health_api/runtime_profile.rs`). 목록에 있는 채널의 세션이 Herdr에서 돈다.
-- 관측(2026-11-19, 맥북 릴리스 서버 `06e6a85583`, admission `open`): `/api/agents`의 Codex 채널 가운데 시험용이 아닌
-  17개가 **모두** 그 목록에 있다. Claude는 17개 중 16개다. Codex 시험 채널 `adk-codex-tui-e2e`도 목록에 있다.
-- 그래서 위 E-51 실측 6회는 처음부터 Herdr 위에서 돈 값이다. manifest의 E-51을 Codex/tmux에서 Codex/Herdr로 고쳤고,
-  고치기 전의 4·5회차 소비자 출력은 `result=UNEVALUABLE reason=OCCURRENCE_WITNESS_MISMATCH`였다.
-- manifest의 `codex/herdr` 공백(#7335 증거 대기)은 그대로다. 기기 설정의 `E-51/herdr` capability가 E-51 하나만 연다.
+2026-11-19의 E-51 측정치는 당시 호스트의 기록이다. 4·5회차에는 manifest와 관측이 달라 소비자가 `OCCURRENCE_WITNESS_MISMATCH`를 보고했다.
+현재는 `/api/health/detail`의 `session_hosts.configured_channels`에서 채널 등록 여부를 확인한다. 실제 엔진과 로컬 연결은 [릴리스 호스트 절차](release-host.md)에 따라 확인한다.
