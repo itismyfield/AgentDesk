@@ -27,8 +27,9 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
   }
 
   function silence() {
-    if (active || speaking !== undefined) call.stopPlayback()
+    const stop = active || paused || speaking !== undefined
     active = paused = speaking = undefined
+    if (stop) call.stopPlayback()
   }
 
   function drop(reply: number) {
@@ -141,11 +142,12 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     stream(source: number, userId: string, heard?: (text?: string) => void, group?: Exclude<FillerGroup, 'late'>) {
       const id = ++serial, cut = new AbortController(), { signal } = cut
       let closed = false
+      if (group && source === generation) for (const old of replies.keys()) answered(old)
       replies.set(id, { cut, heard, waiting: group && source === generation ? { userId, late: 0 } : undefined })
       if (group && source === generation) filler(group, id)
       const enqueue = (clip: SpokenClip, done = false) => { if (!closed && !signal.aborted) say(clip, source, userId, id, done) }
       return Object.assign((clip: SpokenClip) => enqueue(clip), {
-        signal, cut: () => drop(id),
+        signal, cut: () => { drop(id); pump() },
         close() { enqueue({ text: '', pcm16: Buffer.alloc(0) }, true); closed = true },
       })
     },
