@@ -13,6 +13,7 @@ use crate::domain::ids::ChannelId;
 use tracing::Instrument as _;
 
 use crate::domain::human_input::ExternalHold;
+pub use crate::services::codex_tui::busy_inject::STALE_OPEN_AFTER;
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
 use crate::services::provider::session_probe::SessionLiveness;
@@ -31,7 +32,6 @@ pub mod operator_boundary;
 
 pub const CHUNK_BUDGET: u64 = 4 * 1024 * 1024;
 pub const MAX_TRANSCRIPT_BYTES: u64 = 256 * 1024 * 1024;
-pub const STALE_OPEN_AFTER: Duration = Duration::from_secs(600);
 const UNREADABLE_RETRY_AFTER: Duration = Duration::from_secs(30);
 const WORKER_BUDGET: u64 = MAX_PARTIAL_BYTES as u64 + 1;
 
@@ -300,7 +300,7 @@ impl Reading {
         }
         #[cfg(unix)]
         if let Some(host) = &stamp.osc {
-            choice_window::note(stamp.key.channel, host);
+            choice_window::note(stamp.key.channel, host, guard.facts());
         }
         Some(publish())
     }
@@ -519,7 +519,7 @@ async fn read_now(
                     tokio::task::spawn_blocking(move || HostReading::read(pending)).await
                     && reattach_route(channel.get()).as_ref() == Some(&read.route)
                 {
-                    choice_window::note(channel.get(), &read);
+                    choice_window::note(channel.get(), &read, None);
                 }
             } else if run.is_none() {
                 choice_window::forget(channel.get(), &shared.token_hash, provider.as_str());
@@ -712,7 +712,9 @@ impl HostReading {
         }
         if matches!(answer.0.reason, "closed" | "osc_idle" | "osc_done")
             && next.liveness != SessionLiveness::Missing
-            && guard.facts().is_some_and(|facts| facts.question_pending)
+            && guard
+                .facts()
+                .is_some_and(|facts| facts.question_pending.is_some())
         {
             answer.0.reason = "osc_question";
             stamp.notice.reason = answer.0.reason;

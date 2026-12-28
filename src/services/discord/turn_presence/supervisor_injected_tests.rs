@@ -1,9 +1,9 @@
 use super::*;
+use crate::domain::ids::MessageId;
 use crate::services::discord::turn_view_reconciler::{
     TurnViewDelivery, TurnViewIdentity, TurnViewOwner, TurnViewReconciler, TurnViewTarget,
     note_intake_turn_completed,
 };
-use poise::serenity_prelude::MessageId;
 
 fn target(channel: u64, message: u64) -> TurnViewTarget {
     TurnViewTarget::intake_user_message(ChannelId::new(channel), MessageId::new(message))

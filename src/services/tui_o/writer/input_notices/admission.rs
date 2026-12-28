@@ -10,7 +10,7 @@ use crate::services::tui_o::store::ledger::exclusion_reason::{
 use crate::services::tui_o::store::ledger::input_notices::RecordId;
 use crate::services::tui_o::store::ledger::{LedgerEntry, SettledCoord};
 use crate::services::tui_prompt_dedupe::binding_events::{self as p5, BindingEvent, BindingTarget};
-use crate::services::{discord::session_notice::input_notice, session_host};
+use crate::services::{session_host, session_notice::input_notice};
 use chrono::{DateTime, Utc};
 use std::collections::{HashMap, HashSet};
 use std::time::SystemTime;

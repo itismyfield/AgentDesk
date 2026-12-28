@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
+use crate::domain::ids::ChannelId;
 use async_trait::async_trait;
 use poise::serenity_prelude as serenity;
-use serenity::ChannelId;
 use tokio::sync::broadcast;
 use tokio::time::{Duration, MissedTickBehavior};
 
@@ -96,6 +96,37 @@ where
     )
 }
 
+pub(in crate::services::discord) async fn resume_recorded(
+    http: Arc<serenity::Http>,
+    channel_id: ChannelId,
+) {
+    let transport = SerenityTypingTransport {
+        http,
+        supervised_provider: None,
+    };
+    let _ = tokio::time::timeout(TYPING_MAX_LIFETIME, refresh_typing(&transport, channel_id)).await;
+}
+
+async fn refresh_typing(transport: &impl TypingTransport, channel_id: ChannelId) {
+    let mut refresh = tokio::time::interval(TYPING_REFRESH_INTERVAL);
+    refresh.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        refresh.tick().await;
+        if transport.supervisor_owns_typing(channel_id) {
+            break;
+        }
+        if let Err(error) = transport.broadcast_typing(channel_id).await {
+            tracing::warn!(
+                target: "agentdesk::services::discord::router::message_handler::typing_indicator",
+                channel_id = channel_id.get(),
+                error = %error,
+                "Discord typing indicator broadcast failed; stopping refresh loop"
+            );
+            break;
+        }
+    }
+}
+
 async fn run_native_typing_indicator<T: TypingTransport>(
     transport: T,
     channel_id: ChannelId,
@@ -104,28 +135,10 @@ async fn run_native_typing_indicator<T: TypingTransport>(
     mut finalize_rx: broadcast::Receiver<TurnCompletionEvent>,
     mut recorded_rx: broadcast::Receiver<TurnKey>,
 ) {
-    let mut refresh = tokio::time::interval(TYPING_REFRESH_INTERVAL);
-    refresh.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let lifetime = tokio::time::sleep(max_lifetime);
     tokio::pin!(lifetime);
 
-    let sending = async {
-        loop {
-            refresh.tick().await;
-            if transport.supervisor_owns_typing(channel_id) {
-                break;
-            }
-            if let Err(error) = transport.broadcast_typing(channel_id).await {
-                tracing::warn!(
-                    target: "agentdesk::services::discord::router::message_handler::typing_indicator",
-                    channel_id = channel_id.get(),
-                    error = %error,
-                    "Discord typing indicator broadcast failed; stopping refresh loop"
-                );
-                break;
-            }
-        }
-    };
+    let sending = refresh_typing(&transport, channel_id);
     tokio::pin!(sending);
     loop {
         tokio::select! {

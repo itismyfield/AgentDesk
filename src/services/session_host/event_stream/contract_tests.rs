@@ -157,7 +157,7 @@ fn korean_thread_and_agy_title_reach_the_host() {
                 assert_eq!(session.labels["where"], KOREAN);
                 assert!(session.labels.get("adk_name").is_none());
             }
-            HostKind::Retired => unreachable!(),
+            other => unreachable!("no naming fixture for {other:?}"),
         }
         drop(world);
         if core.kind() == HostKind::HerdrCore {

@@ -19,7 +19,7 @@ pub(crate) use super::outbound::bot_http::UtilityBotUserIdResolution;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::provider::ProviderKind;
 
-pub(crate) use adk_engine::services::discord::health::{health_port, state};
+pub(crate) use adk_engine::services::discord::health::state;
 
 pub(in crate::services::discord) mod boot_hold;
 mod channel_clear;
@@ -150,7 +150,7 @@ pub struct HealthRegistry {
     providers: Arc<tokio::sync::Mutex<Vec<ProviderEntry>>>,
     registrations: AtomicU64,
     started_at: Instant,
-    pub(crate) bots: BotHandles,
+    pub(crate) bots: Arc<BotHandles>,
 }
 
 fn agy_gateway_restarting(shared: &SharedData) -> bool {
@@ -165,8 +165,16 @@ impl HealthRegistry {
             providers: Arc::default(),
             registrations: AtomicU64::new(0),
             started_at: Instant::now(),
-            bots: BotHandles::default(),
+            bots: Arc::default(),
         }
+    }
+
+    pub(crate) async fn restart_in_progress(&self) -> bool {
+        self.providers
+            .lock()
+            .await
+            .iter()
+            .any(|entry| agy_gateway_restarting(&entry.shared))
     }
 
     #[cfg(test)]

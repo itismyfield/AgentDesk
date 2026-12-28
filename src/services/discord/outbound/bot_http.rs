@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock};
 
 use futures::{StreamExt, stream::FuturesUnordered};
-use poise::serenity_prelude::Http;
+use poise::serenity_prelude::{self as serenity, Http};
 
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::provider::ProviderKind;
@@ -211,5 +211,33 @@ fn bot_names_match(registered: &str, requested: &str) -> bool {
     ) {
         (Some(left), Some(right)) => left == right,
         _ => false,
+    }
+}
+
+pub struct RuntimeHttpCache {
+    pub cached_serenity_ctx: tokio::sync::OnceCell<serenity::Context>,
+    pub cached_bot_token: tokio::sync::OnceCell<String>,
+}
+
+impl RuntimeHttpCache {
+    pub fn bot(&self) -> Option<Arc<serenity::http::Http>> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(http) = crate::services::discord::shared_state::test_rest::current() {
+            return Some(http);
+        }
+        if let Some(ctx) = self.cached_serenity_ctx.get() {
+            return Some(ctx.http.clone());
+        }
+        if let Some(token) = self.cached_bot_token.get() {
+            return Some(Arc::new(
+                crate::services::discord::outbound::rest::build_serenity_http(token),
+            ));
+        }
+        None
+    }
+
+    pub fn owner_bot(&self) -> Result<Arc<serenity::http::Http>, String> {
+        self.bot()
+            .ok_or_else(|| "channel owner Discord REST credentials unavailable".to_string())
     }
 }

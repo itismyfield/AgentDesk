@@ -15,10 +15,13 @@ pub fn codex_tui_option_args(options: &CodexLaunchOptions) -> Vec<String> {
         args.push("resume".to_string());
     }
     append_codex_common_launch_args(&mut args, options);
-    if let (Some(root), Some(cwd)) = (crate::config::runtime_root(), options.cwd.as_deref())
-        && let Some(value) = super::project_trust::override_for(&root, std::path::Path::new(cwd))
+    if let Some(cwd) = options.cwd.as_deref()
+        && let Some(overrides) = crate::services::project_trust::overrides(
+            &crate::domain::provider::ProviderKind::Codex,
+            std::path::Path::new(cwd),
+        )
     {
-        args.extend(["-c".to_string(), value]);
+        args.extend(overrides);
     }
     args.extend([
         "-c".to_string(),

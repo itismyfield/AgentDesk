@@ -7,16 +7,12 @@ use super::terminal_handler::native_supply::{
     source_evidence,
 };
 use super::{Arc, ChannelId, SharedData};
-use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityKind,
-};
-use crate::db::dispatched_sessions::hosted_execution::{
-    HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
-};
+use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::domain::human_input::is_real_discord_message_id_value as is_discord_message;
 use crate::domain::human_input::native_source::{Execution, Ticket};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::native_owners::ChannelOwner;
+use crate::services::discord::session_canonical_identity::lookup_hosted;
 use crate::services::discord::session_termination::ended_as;
 use crate::services::tui_o::writer::{
     actor::native_input::{
@@ -156,16 +152,11 @@ pub async fn canonical_host(
     channel: ChannelId,
 ) -> HostedLookup {
     let channel_id = channel.get().to_string();
-    load_hosted_execution_pg(
+    lookup_hosted(
         pool,
-        HostedLookupKey::Canonical {
-            provider: shared.provider.as_str(),
-            identity: CanonicalSessionIdentity {
-                kind: SessionIdentityKind::DiscordChannel,
-                discord_token_hash: &shared.token_hash,
-                channel_id: &channel_id,
-            },
-        },
+        &shared.token_hash,
+        shared.provider.as_str(),
+        &channel_id,
     )
     .await
 }

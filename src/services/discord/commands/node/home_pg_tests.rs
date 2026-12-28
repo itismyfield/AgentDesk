@@ -1,5 +1,6 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::discord::SharedData;
 use std::sync::Arc;
 
@@ -31,7 +32,7 @@ async fn node_pg_commit_readback_reset_and_late_seed_without_owner_pg() {
         channel_node_override(
             other_mac.pg_pool.as_ref().unwrap(),
             &other_mac.provider,
-            serenity::ChannelId::new(733601)
+            ChannelId::new(733601)
         )
         .await
         .unwrap(),
@@ -61,7 +62,7 @@ async fn node_pg_commit_readback_reset_and_late_seed_without_owner_pg() {
         channel_node_override(
             old_local.pg_pool.as_ref().unwrap(),
             &old_local.provider,
-            serenity::ChannelId::new(733601)
+            ChannelId::new(733601)
         )
         .await
         .unwrap(),
@@ -110,7 +111,7 @@ async fn node_pg_borrowed_owner_transaction_rolls_back_and_read_failure_is_not_l
         channel_node_override(
             shared.pg_pool.as_ref().unwrap(),
             &shared.provider,
-            serenity::ChannelId::new(733602)
+            ChannelId::new(733602)
         )
         .await
         .is_err()
@@ -163,8 +164,8 @@ async fn a_thread_shows_the_node_it_inherits_from_its_parent_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let provider = ProviderKind::Claude;
-    let parent = serenity::ChannelId::new(1_489_000_000_010_926_380);
-    let thread = serenity::ChannelId::new(1_489_000_000_010_926_381);
+    let parent = ChannelId::new(1_489_000_000_010_926_380);
+    let thread = ChannelId::new(1_489_000_000_010_926_381);
     remember_thread_parent(thread, parent);
     let id = OwnerIdentity::new("claude", &parent.get().to_string());
     homes::write(&pool, &id, 0, Uuid::new_v4(), Some("desk-A"))
@@ -224,7 +225,7 @@ mod movement_tests {
         turn_orchestrator::native_settlement::boot::ActivationRoot,
     };
     use ProviderKind::{Claude, Codex};
-    use adk_discord::services::discord::shared_state::IdleClear;
+    use adk_discord::services::discord::outbound::ports::IdleClear;
     use serde_json::json;
 
     use crate::db::intake_outbox as outbox;
@@ -904,6 +905,7 @@ mod movement_tests {
 
     #[tokio::test]
     async fn registered_external_thread_blocks_parent_movement_before_discovery_pg() {
+        use crate::services::discord::runtime_store::channel_prefs::settle_move;
         use crate::services::session_host::surface_policy::{Relation, relation};
         let (parent, child, other, foreign) = (7930731_u64, 7930732_u64, 7930733_u64, 7930734_u64);
         let deleted = 7930735_u64;
@@ -918,7 +920,7 @@ mod movement_tests {
         let _hosts = force_config_for_test(&config);
         let _boot = force_boot(BootChannels::validate(&config).unwrap());
         acquire(&pool, parent, NODE).await;
-        acquire(&pool, other, NODE).await;
+        acquire(&pool, other, B).await;
         for (id, token, key) in [
             (child, TOKEN.to_string(), "bound"),
             (foreign, format!("{TOKEN}_other"), "foreign-bound"),
@@ -965,9 +967,9 @@ mod movement_tests {
                 .map(|blocked| blocked.channel),
             Some(child)
         );
-        assert!(movement::verify_family(idle, &[other], NODE).await.is_ok());
+        assert!(movement::verify_family(idle, &[other], B).await.is_ok());
         discord::session_runtime::remember_thread_parent_for_tests(deleted.into(), other.into());
-        let error = movement::verify_family(idle, &[other], NODE)
+        let error = movement::verify_family(idle, &[other], B)
             .await
             .err()
             .unwrap();
@@ -985,18 +987,21 @@ mod movement_tests {
             provider: Claude.as_str().into(),
             updated_at: Instant::now(),
         };
-        let mut cleared = false;
-        let error = movement::apply(idle, &pick, Some(B), false, &mut cleared)
+        let refused = async || {
+            let mut cleared = false;
+            let error = movement::apply(idle, &pick, Some(B), false, &mut cleared)
+                .await
+                .unwrap_err();
+            assert!(!cleared);
+            let blocked = error.downcast_ref::<Blocked>().unwrap();
+            assert_eq!(blocked.channel, child);
+            blocked.reason
+        };
+        let registered = refused().await;
+        settle_move(&pool, child, Some(HerdrCore.as_str()))
             .await
-            .err()
             .unwrap();
-        assert_eq!(
-            error
-                .downcast_ref::<Blocked>()
-                .map(|blocked| blocked.channel),
-            Some(child)
-        );
-        assert!(!cleared);
+        assert_eq!(refused().await, registered);
         let read = serde_json::from_value(payload).unwrap();
         let read = adk_discord::services::discord::id_bridge::checked_read(child.into(), Ok(&read));
         assert!(record_discord_channel_read(child, read).unwrap());
@@ -1011,6 +1016,16 @@ mod movement_tests {
                 .map(|blocked| blocked.channel),
             Some(child)
         );
+        let thread = child.to_string();
+        let state = external::request_release(&pool, &thread).await.unwrap();
+        assert_eq!(state.as_deref(), Some("managed"));
+        assert_eq!(refused().await, registered);
+        let id = OwnerIdentity::new(&pick.provider, &thread);
+        assert!(plan::release_thread(&pool, id, "detached").await.unwrap());
+        let mut cleared = false;
+        let moved = movement::apply(idle, &pick, Some(B), false, &mut cleared).await;
+        assert!(matches!(moved.unwrap(), WriteOutcome::Applied(_)));
+        placement(&pool, &pick, parent, B).await;
         server.abort();
         drop(shared);
         pool.close().await;
@@ -1171,7 +1186,7 @@ mod movement_tests {
             .v2_ensure_channel(&persistence, child.into())
             .await
             .unwrap();
-        let message = serenity::MessageId::new(7930712);
+        let message = MessageId::new(7930712);
         let input = serde_json::from_value(json!({
             "author_id": 42, "message_id": message.get(), "source_message_ids": [message.get()],
             "channel_id": child, "queued_generation": 1, "text": "waiting in the thread"

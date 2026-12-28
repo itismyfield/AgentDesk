@@ -95,9 +95,9 @@ async fn call_queued_inputs(
 #[cfg(unix)]
 #[tokio::test]
 async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
+    use crate::domain::ids::{ChannelId, MessageId};
     use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
     use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
-    use poise::serenity_prelude::{ChannelId, MessageId};
 
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -175,6 +175,7 @@ async fn recorded_cancel_case(provider: crate::services::provider::ProviderKind)
         ExpectedExecution, HostedExecution, HostedLocation, HostedOwner, HostedState, ProcessStamp,
         SourceRef,
     };
+    use crate::domain::ids::ChannelId;
     use crate::services::agy_acp::lifecycle_tests::{eventually, fake_launch};
     use crate::services::agy_acp::relay::{
         Action, Controller, Direction, Header, Prefix, Record, Relay, output,
@@ -187,7 +188,6 @@ async fn recorded_cancel_case(provider: crate::services::provider::ProviderKind)
         make_shared_data_for_tests_with_storage,
         turn_stop::{CommandStop, begin_user_stop, judged_stop::begin_slash_stop},
     };
-    use poise::serenity_prelude::ChannelId;
     use serde_json::json;
     use std::{num::NonZeroU64, path::Path, process::Stdio};
     use uuid::Uuid;
@@ -290,7 +290,7 @@ async fn recorded_cancel_case(provider: crate::services::provider::ProviderKind)
     }
 
     let temp = tempfile::tempdir_in("/tmp").unwrap();
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+    let _root = crate::config::set_agentdesk_root_for_test(temp.path());
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = ChannelId::new(5_176_439);

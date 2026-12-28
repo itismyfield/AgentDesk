@@ -1,10 +1,11 @@
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use super::DispatchProfile;
 use super::settings::PeerAgentInfo;
+use crate::config::config_path::load_agent_setup_config;
 use crate::config::{AgentChannelConfig, AgentChannels, AgentDef, Config};
 use crate::services::agent_identity::{identity_from_parts, identity_label};
 use crate::services::channel_roles::config_projection::find_channel_binding;
@@ -33,15 +34,6 @@ pub enum AgentSetupConfigMutation {
     Created,
     Unchanged,
     Conflict(String),
-}
-
-pub fn load_agent_setup_config(root: &Path) -> Result<(Config, PathBuf, bool), String> {
-    let path = crate::config::config_path::config_path_in(root);
-    match crate::config::config_path::load_config_file(&path) {
-        Ok(Some(config)) => Ok((config, path, true)),
-        Ok(None) => Ok((Config::default(), path, false)),
-        Err(error) => Err(format!("load '{}': {error}", path.display())),
-    }
 }
 
 fn new_agent(id: &str, provider: &str) -> AgentDef {
@@ -509,7 +501,7 @@ pub use crate::config::test_env::write_bindings_for_test;
 mod worktree_isolation_policy_tests {
     use std::fs;
 
-    use poise::serenity_prelude::ChannelId;
+    use crate::domain::ids::ChannelId;
     use tempfile::TempDir;
 
     use super::*;

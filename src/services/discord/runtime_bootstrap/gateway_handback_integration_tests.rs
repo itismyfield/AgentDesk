@@ -1,7 +1,6 @@
 use super::gateway_handback_breaker::GatewayHandbackBreaker;
 use super::gateway_lease::{
-    GatewayLeaseAcquisition, GatewayReleaseError, request_gateway_release,
-    try_acquire_discord_gateway_lease, try_acquire_observing_handback,
+    GatewayLeaseAcquisition, try_acquire_discord_gateway_lease, try_acquire_observing_handback,
 };
 use super::*;
 use crate::db::postgres;
@@ -169,21 +168,6 @@ impl Fixture {
         })
         .await
         .expect("production keepalive releases the lease")
-    }
-
-    async fn ticks(&self, count: usize) {
-        let pid = self.holder().await.unwrap();
-        let mut previous = String::new();
-        for _ in 0..count {
-            tokio::time::timeout(Duration::from_secs(20), async {
-                loop {
-                    let stamp: Option<String> = sqlx::query_scalar("SELECT query_start::text FROM pg_stat_activity WHERE pid=$1 AND query='SELECT 1'")
-                        .bind(pid).fetch_optional(&self.pool).await.unwrap();
-                    if let Some(stamp) = stamp.filter(|stamp| *stamp != previous) { previous = stamp; break; }
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            }).await.expect("lease keepalive must continue while gateway serves");
-        }
     }
 
     async fn close(self) {
@@ -493,11 +477,6 @@ impl Fixture {
         edit(&mut config);
         crate::config::save_to_path(&self._root.path().join("agentdesk.yaml"), &config).unwrap();
         crate::config_live_reload::install(config);
-    }
-
-    fn hold_handbacks_for(&self, secs: u64) -> Vec<u8> {
-        let until = chrono::Utc::now().timestamp() as u64 + secs;
-        self.hold_handbacks_until(until)
     }
 
     async fn peer_takes_lease_within(&self, within: Duration) -> postgres::AdvisoryLockLease {
@@ -1002,84 +981,5 @@ async fn restarted_standby_gives_a_waiting_preferred_node_the_grace_during_a_hol
         started.elapsed() >= Duration::from_secs(fixture.config.cluster.gateway_yield_grace_secs)
     );
     home.unlock().await.unwrap();
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn operator_release_hands_a_held_gateway_to_the_waiting_preferred_node_once_pg() {
-    let fixture = Fixture::new().await;
-    let mut running = fixture.backup().await;
-    let state = fixture.hold_handbacks_for(600);
-    fixture.advertise(false).await;
-    let refused = await_within(request_gateway_release(&ProviderKind::Claude), WAIT_CAP).await;
-    assert!(refused.is_err(), "nothing is waiting for the gateway");
-    fixture.ticks(1).await;
-    assert!(
-        !running.backend.is_finished(),
-        "a refused release keeps serving"
-    );
-    fixture.advertise(true).await;
-    await_within(request_gateway_release(&ProviderKind::Claude), WAIT_CAP)
-        .await
-        .expect("a held gateway is released to the waiting preferred node");
-    let home = try_acquire_discord_gateway_lease(&fixture.pool, TOKEN, &ProviderKind::Claude)
-        .await
-        .unwrap()
-        .expect("the preferred node takes the released lease");
-    running.ended().await;
-    let path = fixture
-        ._root
-        .path()
-        .join("gateway_handback_breaker/claude-7465737467617465.json");
-    assert_eq!(
-        std::fs::read(path).unwrap(),
-        state,
-        "release leaves the hold untouched"
-    );
-    assert!(
-        await_within(request_gateway_release(&ProviderKind::Claude), WAIT_CAP)
-            .await
-            .is_err(),
-        "the fenced holder no longer serves the gateway"
-    );
-    home.unlock().await.unwrap();
-    drop(running);
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn operator_release_reports_a_failed_unlock_and_still_fences_pg() {
-    let fixture = Fixture::new().await;
-    let mut running = fixture.backup().await;
-    fixture.hold_handbacks_for(600);
-    fixture.advertise(true).await;
-    let (pid, _) = mock::observe_keepalives(&fixture, 1).await;
-    sqlx::query("SELECT pg_terminate_backend($1)")
-        .bind(pid)
-        .execute(&fixture.pool)
-        .await
-        .unwrap();
-    await_within(
-        async {
-            while sqlx::query_scalar::<_, i32>("SELECT pid FROM pg_stat_activity WHERE pid=$1")
-                .bind(pid)
-                .fetch_optional(&fixture.pool)
-                .await
-                .unwrap()
-                .is_some()
-            {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        },
-        WAIT_CAP,
-    )
-    .await;
-    let answer = await_within(request_gateway_release(&ProviderKind::Claude), WAIT_CAP).await;
-    assert!(
-        matches!(answer, Err(GatewayReleaseError::UnlockFailed(_))),
-        "a failed unlock is reported, not a clean release: {answer:?}"
-    );
-    running.ended().await;
-    drop(running);
     fixture.close().await;
 }

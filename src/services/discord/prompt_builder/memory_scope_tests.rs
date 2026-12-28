@@ -192,8 +192,9 @@ fn registered_template_binding_rejects_missing_context() {
 
 #[test]
 fn channel_templates_preserve_context_and_echo() {
+    use crate::domain::ids::UserId;
     use crate::services::provider::ProviderKind;
-    use poise::serenity_prelude::UserId;
+    use adk_engine::services::routines::AttachRoutineBody;
 
     let root = runtime_with_tool_output_template();
     let config = crate::runtime_layout::config_dir(root.path());
@@ -265,7 +266,14 @@ fn channel_templates_preserve_context_and_echo() {
         let prompt = &built.system_prompt;
         assert!(prompt.contains(&format!("Discord context: {expected}")));
         assert_eq!(prompt.contains("(category: team)"), name.is_some());
-        assert!(prompt.contains(&parent.to_string()));
+        let route = prompt
+            .match_indices('{')
+            .map(|(i, _)| serde_json::Deserializer::from_str(&prompt[i..]))
+            .filter_map(|de| de.into_iter::<AttachRoutineBody>().next()?.ok())
+            .find(|body| body.delivery_channel_id.is_some())
+            .expect("main-channel reminder routing");
+        assert_eq!(route.requester_channel_id, Some(channel.to_string()));
+        assert_eq!(route.delivery_channel_id, Some(parent.to_string()));
         assert!(prompt.contains("- none recorded yet"));
         assert!(!prompt.contains("[DM requester]"));
         assert!(prompt.contains(workspace.to_str().unwrap()));

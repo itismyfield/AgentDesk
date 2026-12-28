@@ -55,9 +55,9 @@ fn operation(topic: &str) -> Option<String> {
     let body = match topic {
         "onboarding" => include_str!("../../docs/onboarding.md"),
         "automation" => {
-            r#"사람이 나중에 한 번 알려 달라거나 반복 알림·조건 변경 감시를 부탁하면, 도구 이름을 말하지 않아도 몇 분 뒤라도 `agentdesk api POST /api/routines`로 세션 종료 뒤 계속되는 AgentDesk 루틴을 등록한다. 다른 예약 도구로 만든 것은 이 채널에 오지 않는다. "N분 뒤"는 먼저 `date`로 현재 시각을 확인해 계산한다.
+            r#"알림(1회·반복)과 조건 감시는 도구 이름 없이 부탁해도 셸에서 `agentdesk api POST /api/routines`로 즉시 등록한다. 이 루틴은 세션이 끝나도 실행된다. "N분 뒤 알려 줘"는 기다리지 말고 `date`로 현재 시각을 확인해 계산한다. "이 주소가 바뀌면 알려 줘"는 아래 웹 변경 감시 예를 쓴다. 다른 예약 도구로 만든 것은 이 채널에 오지 않는다.
 
-요청한 작업·시간·조건·종료 시점·전달 대상 범위만 등록하고, 성공 응답의 루틴 ID를 확인해 알려 준다. 등록이 막히면 못 했음을 알리고 제한을 우회하지 않는다. `requester_channel_id`에는 현재 에이전트의 실제 채널이나 스레드 ID를 넣는다. `channel` 방식은 부탁받은 그 채널이나 스레드에 전달하고, provider를 생략하면 그 채널의 provider를 쓴다. 본 채널처럼 다른 곳에 알려 달라면 `delivery_channel_id`에 그 채널이나 스레드 ID를 더 넣는다. provider를 따로 지정했는데 부탁받은 곳이 그 provider의 채널이 아니면 지정한 provider의 등록 채널로 간다. `thread` 방식은 등록 채널 아래에 새 스레드를 연다.
+요청한 작업·시간·조건·종료 시점·전달 대상 범위만 등록하고, 성공 응답의 루틴 ID를 확인해 알려 준다. 등록이 막히면 못 했음을 알리고 제한을 우회하지 않는다. `requester_channel_id`에는 현재 에이전트의 실제 채널이나 스레드 ID를 넣는다. `channel` 방식은 부탁받은 그 채널이나 스레드에 전달하고, provider를 생략하면 그 채널의 provider를 쓴다. 다른 곳에 알릴 때만 `delivery_channel_id`를 추가한다. 예를 들어 스레드에서 본 채널에 알려 달라면 `requester_channel_id`는 스레드 ID로 두고 `delivery_channel_id`에 본 채널 ID를 넣는다. provider를 따로 지정했는데 부탁받은 곳이 그 provider의 채널이 아니면 지정한 provider의 등록 채널로 간다. `thread` 방식은 등록 채널 아래에 새 스레드를 연다.
 
 시간이 정해진 자연어 작업은 `prompt`로 등록한다. `agentdesk routine add`는 설치된 스크립트용이다. 예의 ID·내용·시각은 요청에 맞게 바꾸고, 1회는 `next_due_at`만, 반복은 `schedule`을 쓴다. cron은 루틴 시간대(기본 KST)를 따른다.
 - 1회 `agentdesk api POST /api/routines '{"agent_id":"ID","requester_channel_id":"123","prompt":"날씨를 확인해 알려 줘","next_due_at":"2027-01-15T09:00:00+09:00"}'`
@@ -65,7 +65,10 @@ fn operation(topic: &str) -> Option<String> {
 
 내 자동 작업은 Discord 글로 연 턴에서만 조회·중지할 수 있고, 세션 창에 직접 입력한 턴에서는 요청자를 확인할 수 없다. 한 항목을 멈출 때는 목록에서 해당 항목의 `id`를 접두어까지 복사한다.
 
-봇이나 다른 에이전트가 연 턴에서는 `GET /api/routines?agent_id=<내 에이전트>`로 루틴을 찾아 자기 채널에서 만든 것만 `POST /api/routines/{id}/pause`로 멈춘다.
+특정 예약을 지우거나 멈추라는 부탁에는 봇이나 다른 에이전트가 연 턴에서도 다음 절차를 쓴다. ID는 내 에이전트 ID로, 123은 현재 스레드나 채널 ID로 바꾼다. 스레드라면 부모 ID를 쓰지 않는다.
+- `agentdesk api GET '/api/routines?agent_id=ID&caller_channel_id=123'` 결과에서 직접 만든 해당 예약 하나의 전체 id를 확인한다. 모호하면 되묻는다.
+- 삭제·취소는 `agentdesk api POST '/api/routines/{id}/detach?agent_id=ID&caller_channel_id=123'`로 지운다. detached가 되고 다음 시각이 사라진다. 봇 턴의 삭제는 자기 스레드에서만 된다.
+- 멈춤·일시중지는 `agentdesk api POST '/api/routines/{id}/pause?agent_id=ID&caller_channel_id=123'`로 다음 시각을 남긴다. 거절되면 범위를 빼거나 다른 동작으로 대신하지 말고 실패를 알린다.
 
 내장 감시는 `name`에 조건이 맞을 때 할 일을 쓴다. 웹 변경·빌드·메일 및 첫 감지로 끝내는 요청은 `one_shot`을 true로, 종료 시각이 있으면 `expires_at`으로 지정한다.
 - 웹 페이지가 바뀌면 알리기 `agentdesk api POST /api/routines '{"agent_id":"ID","requester_channel_id":"123","name":"페이지가 바뀌면 알려 줘","script_ref":"builtin/watch-web","execution_mode":"channel","schedule":"@every 5m","wake_on_check":true,"one_shot":true,"check_input":{"url":"https://example.org","expect":{"changed":true}}}'`

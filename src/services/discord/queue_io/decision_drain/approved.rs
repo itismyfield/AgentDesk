@@ -1,6 +1,6 @@
 use std::future::Future;
 
-use crate::db::decisions::{DecisionProvenance, EventKind};
+use crate::db::decisions::DecisionProvenance;
 use crate::services::tui_input::human_frame;
 
 tokio::task_local! {
@@ -31,10 +31,11 @@ pub fn approved_origin(text: &str) -> Option<String> {
 }
 
 pub fn turn_input(text: &str) -> String {
-    approving(text, |event| {
-        (event.kind() == EventKind::Opinion).then(|| text.to_string())
-    })
-    .unwrap_or_else(|| crate::ui::ai_screen::sanitize_user_input(text))
+    if is_approved(text) {
+        text.to_owned()
+    } else {
+        crate::ui::ai_screen::sanitize_user_input(text)
+    }
 }
 
 pub fn preserved_frame(author_name: &str, input: &str) -> Option<String> {

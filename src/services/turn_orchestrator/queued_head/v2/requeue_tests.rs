@@ -2,11 +2,11 @@
 
 use super::source_admission::TurnBind;
 use super::*;
+use crate::domain::ids::ChannelId;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxRegistry, QueuePersistenceContext,
 };
-use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 
 fn item(channel: u64, id: u64) -> PendingQueueItem {
@@ -27,7 +27,7 @@ fn attempt(nonce: &str) -> AttemptIdentity {
 }
 
 async fn adopt(channel: u64) -> (ChannelMailboxRegistry, ChannelMailboxHandle) {
-    let root = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
+    let root = crate::services::runtime_store::discord_pending_queue_root().unwrap();
     let file = root
         .join("claude/v2-requeue")
         .join(format!("{channel}.json"));

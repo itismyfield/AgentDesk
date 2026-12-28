@@ -11,7 +11,7 @@ fn digest(text: &str) -> String {
     blake3::hash(text.as_bytes()).to_hex().to_string()
 }
 
-fn endpoint(mailbox: &Mailbox) -> String {
+pub(super) fn endpoint(mailbox: &Mailbox) -> String {
     format!("{}|{}", mailbox.register, mailbox.replies)
 }
 
@@ -167,7 +167,7 @@ pub(super) async fn begin_wake(pool: &PgPool, mailbox: &Mailbox) -> Result<Vec<W
     Ok(sqlx::query_as(
         "WITH due AS (
            SELECT request_id FROM remote_agent_requests
-           WHERE home_node=$1 AND mailbox=$2 AND settled_at IS NULL AND wake_started_at IS NULL
+           WHERE work_owner IS NULL AND home_node=$1 AND mailbox=$2 AND settled_at IS NULL AND wake_started_at IS NULL
              AND deadline_at>statement_timestamp()
            ORDER BY accepted_at,request_id LIMIT 4 FOR UPDATE SKIP LOCKED
          ), begun AS (
@@ -206,7 +206,7 @@ async fn lock(
         "SELECT request_id,origin_channel_id,reply_bot_identity,wake_started_at,wake_accepted,
                 deadline_at,state,progress_digests,terminal_digest
          FROM remote_agent_requests
-         WHERE request_id=$1 AND home_node=$2 AND mailbox=$3 AND wake_started_at IS NOT NULL FOR UPDATE",
+         WHERE work_owner IS NULL AND request_id=$1 AND home_node=$2 AND mailbox=$3 AND wake_started_at IS NOT NULL FOR UPDATE",
     ).bind(id).bind(&mailbox.home_node).bind(endpoint(mailbox))
         .fetch_optional(&mut **tx).await?.ok_or(Error::Denied)
 }
@@ -226,7 +226,7 @@ async fn enqueue(
         .map(Some)
 }
 
-async fn queue(
+pub(super) async fn queue(
     tx: &mut Transaction<'_, Postgres>,
     (channel, bot): (&str, &str),
     session: &str,
@@ -358,7 +358,7 @@ pub(super) async fn publish(
     if let Some(existing) = existing {
         return (existing == hash).then_some(()).ok_or(Error::Conflict);
     }
-    if reserved + count > 12 {
+    if reserved + count > 60 {
         return Err(Error::Busy);
     }
     let channel = target.channel_id.to_string();
@@ -429,7 +429,7 @@ pub(super) async fn next_expiry(pool: &PgPool) -> Result<Option<Duration>, Error
         "SELECT EXTRACT(EPOCH FROM MIN(LEAST(deadline_at,
                   CASE WHEN NOT wake_accepted THEN wake_started_at+INTERVAL '30 seconds' END))
                 -statement_timestamp())::double precision
-         FROM remote_agent_requests WHERE settled_at IS NULL",
+         FROM remote_agent_requests WHERE work_owner IS NULL AND settled_at IS NULL",
     )
     .fetch_one(pool)
     .await?;
@@ -441,7 +441,7 @@ pub(super) async fn expire_due(pool: &PgPool) -> Result<(), Error> {
     let rows: Vec<Locked> = sqlx::query_as(
         "SELECT request_id,origin_channel_id,reply_bot_identity,wake_started_at,wake_accepted,
                 deadline_at,state,progress_digests,terminal_digest
-         FROM remote_agent_requests WHERE settled_at IS NULL AND
+         FROM remote_agent_requests WHERE work_owner IS NULL AND settled_at IS NULL AND
             (deadline_at<=statement_timestamp() OR
              (NOT wake_accepted AND wake_started_at<=statement_timestamp()-INTERVAL '30 seconds'))
          ORDER BY deadline_at,request_id LIMIT 16 FOR UPDATE SKIP LOCKED",

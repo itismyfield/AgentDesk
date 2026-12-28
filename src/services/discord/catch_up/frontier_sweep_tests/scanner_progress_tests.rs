@@ -400,10 +400,10 @@ fn live_request(input: &serenity::Message) -> discord::router::IntakeRequest {
 
     router::IntakeRequest {
         intake_outbox_id: None,
-        channel_id: input.channel_id,
-        user_msg_id: input.id,
+        channel_id: id_bridge::channel_id(input.channel_id),
+        user_msg_id: id_bridge::message_id(input.id),
         source_message_ids: Vec::new(),
-        request_owner: input.author.id,
+        request_owner: id_bridge::user_id(input.author.id),
         request_owner_name: "requester".into(),
         user_text: input.content.clone(),
         reply_to_user_message: false,
@@ -497,6 +497,137 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
     );
     assert_eq!(runs.load(Ordering::SeqCst), 1);
     server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn restart_forwards_registered_thread_history_once_in_order_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{external, test_support};
+    use crate::db::intake_outbox as outbox;
+    use crate::domain::channel::ChannelInfo;
+    use crate::services::cluster::intake_router_hook::owner_record::{
+        OwnerIdentity, cleanup, snapshot,
+    };
+    use crate::services::discord::runtime_bootstrap::owner_execution;
+    use crate::services::tui_o::{channel_policy::BootChannels, cutover};
+    use crate::test_support::wait::poll_within;
+
+    for late in [false, true] {
+        let mut fx = Fixture::new().await;
+        let _instance = fx.root.set_value("AGENTDESK_INSTANCE_ID", "mac-a");
+        let parent = 8_620_510 + 10 * u64::from(late);
+        let channel = ChannelId::new(parent + 1);
+        let nodes = snapshot::tests::Fixture::new(&parent.to_string()).await;
+        let pool = &nodes.pool;
+        nodes
+            .home(
+                &OwnerIdentity::new("claude", &parent.to_string()),
+                Some("mac-b"),
+            )
+            .await;
+        fx.shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        fx.shared.settings.write().await.owner_user_id = Some(OWNER_ID);
+        fx.shared.settings.write().await.allow_all_users = true;
+        fx.shared
+            .http
+            .cached_bot_token
+            .set("fixture".into())
+            .unwrap();
+        let (http, server, _) = recording_agy_thread(parent, channel).await;
+        let _rest = discord::shared_state::test_rest::install(http.clone());
+        let mut owner = test_support::owner(&channel.to_string());
+        owner.owner_node = "mac-b".into();
+        owner.discord_token_hash = fx.shared.token_hash.clone();
+        let mut tx = pool.begin().await.unwrap();
+        external::register(
+            &mut tx,
+            &owner,
+            "remote:thread",
+            "/work",
+            "native-thread",
+            async { Ok(()) },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        tx.commit().await.unwrap();
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {}, "cluster": {"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
+            "agents":[{"id":"custody-agent","name":"fixture","channels":{"claude":{"id":parent.to_string(),"runtime":"tui"}}}],
+            "tui_o":{"writer":{"all_tui":true}}
+        })).unwrap();
+        let _boot = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+        assert!(cutover::record_thread_child(
+            &ChannelInfo::thread_for_test(channel.get(), parent),
+            false
+        ));
+        let discover = || {
+            owner_execution::refresh_on(&fx.provider, Some(pool), |channel| {
+                discord::queue_io::input_owner::closed::wake_waiting_owner(&fx.shared, channel)
+            })
+        };
+        let claim = || outbox::claim_pending_for_target(pool, "mac-b", "claude", "worker");
+        let logs = LogWriter::capture();
+        if !late {
+            discover().await;
+        }
+        let (old, first, second) = (id(1, 90), id(2, 40), id(3, 30));
+        fx.seed_checkpoint(channel, old);
+        let api = StrictApi::new(&fx.shared).with_history(
+            channel,
+            vec![
+                own_reply(channel, old),
+                human(channel, first),
+                human(channel, second),
+            ],
+        );
+        let cache = gateway(&[], &[(channel, Some(second))]);
+        boot_catch_up_with_api(
+            &http,
+            &cache,
+            &fx.shared,
+            &fx.provider,
+            register_candidates,
+            &api,
+            std::future::ready(()),
+        )
+        .await;
+        assert_eq!(accepted(&api), [first.get(), second.get()]);
+        if late {
+            assert!(claim().await.unwrap().is_none());
+            discover().await;
+        }
+        let drained = poll_within(
+            async || {
+                let remaining = discord::mailbox_snapshot(&fx.shared, channel)
+                    .await
+                    .queue_depth();
+                (remaining == 0)
+                    .then_some(())
+                    .ok_or_else(|| format!("{remaining} inputs still at gateway"))
+            },
+            Duration::from_secs(5),
+            "remote thread delivery",
+        )
+        .await;
+        assert!(drained.is_ok(), "late={late} {drained:?} {}", logs.finish());
+        for expected in [first, second] {
+            cleanup::advance_pending(pool, "claude").await.unwrap();
+            let row = claim()
+                .await
+                .unwrap()
+                .expect("worker receives recovered input");
+            assert_eq!(row.user_msg_id, expected.to_string());
+            assert!(outbox::mark_accepted(pool, row.id, "worker").await.unwrap());
+            assert!(outbox::mark_spawned(pool, row.id, "worker").await.unwrap());
+            assert!(outbox::mark_done(pool, row.id, "worker").await.unwrap());
+        }
+        run_catch_up_sweep(CatchUpDeps::new(&api, &fx.shared, &fx.provider)).await;
+        cleanup::advance_pending(pool, "claude").await.unwrap();
+        assert!(claim().await.unwrap().is_none());
+        server.abort();
+        nodes.finish().await;
+    }
 }
 
 #[cfg(unix)]
@@ -628,13 +759,14 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
     };
     let mut api = StrictApi::new(&fx.shared);
     for input in history {
-        if input.channel_id == unbound {
+        let channel = id_bridge::channel_id(input.channel_id);
+        if channel == unbound {
             let request = live_request(&input);
             boot_probe::dispatch_boot_payload_for_tests(&deps, request, Vec::new(), || {})
                 .await
                 .unwrap();
         }
-        api = api.with_history(input.channel_id, vec![input]);
+        api = api.with_history(channel, vec![input]);
     }
     fx.sweep(&api).await;
 

@@ -108,6 +108,16 @@ async function openDetail() {
   await until(() => expect(document.querySelectorAll("input[type=radio]")).toHaveLength(2));
 }
 
+it("directs external work to the forum without a dashboard choice or opinion", async () => {
+  Object.assign(server.decision, { context: "", selectable: false, not_selectable_reason: "forum_only" });
+  await open("/decisions?id=d-1");
+  await until(() => expect(document.querySelector('[data-testid="decision-detail"] a')?.getAttribute("href")).toBe("https://discord.com/channels/1/2"));
+  expect(text()).toContain("Decision 포럼에서만 선택할 수 있어요");
+  expect(radios()).toHaveLength(0);
+  expect(document.querySelector("textarea")).toBeNull();
+  expect(button("이걸로 정하기")).toBeUndefined();
+});
+
 it("opens a decision, sends the picked option and shows the recorded answer", async () => {
   await open();
   await until(() => expect(text()).toContain("링크 미리보기를 끌까요?"));

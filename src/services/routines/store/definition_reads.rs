@@ -7,15 +7,18 @@ impl RoutineStore {
         &self,
         agent_id: Option<&str>,
         status: Option<&str>,
+        caller: super::RoutineRequester,
     ) -> Result<Vec<RoutineRecord>> {
         sqlx::query_as(concat!(
             routine_select!(),
-            r#"
-            WHERE ($1::text IS NULL OR agent_id = $1)
-              AND ($2::text IS NULL OR status = $2)
-            ORDER BY created_at DESC, id ASC
-            "#
+            " WHERE ",
+            requester_scope!(),
+            " AND ($4::text IS NULL OR agent_id=$4) AND ($5::text IS NULL OR status=$5)
+              ORDER BY created_at DESC, id ASC"
         ))
+        .bind(caller.channel_id)
+        .bind(caller.agent_id)
+        .bind(caller.user_id)
         .bind(agent_id)
         .bind(status)
         .fetch_all(&*self.pool)

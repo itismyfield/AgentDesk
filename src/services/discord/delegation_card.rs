@@ -1,3 +1,4 @@
+use crate::services::discord::id_bridge;
 use crate::services::discord::text_reply;
 
 use poise::serenity_prelude as serenity;
@@ -32,7 +33,7 @@ pub(crate) async fn post_accept_card(
     worker_channel: u64,
 ) -> Result<u64, String> {
     let origin = &delegation.origin;
-    let channel = serenity::ChannelId::new(origin.requester_channel);
+    let channel = crate::domain::ids::ChannelId::new(origin.requester_channel);
     let http = super::outbound::send_gate::provider_http(
         registry,
         &delegation.requester_provider,
@@ -71,11 +72,10 @@ pub(super) async fn component(
     component: &serenity::ComponentInteraction,
     data: &Data,
 ) -> Result<bool, Error> {
+    let channel = id_bridge::channel_id(component.channel_id);
     let delegation = parse_click(&component.data.custom_id);
     #[cfg(unix)]
-    let connect =
-        super::thread_api::connect_source(&component.data.custom_id, component.channel_id)
-            .is_some();
+    let connect = super::thread_api::connect_source(&component.data.custom_id, channel).is_some();
     #[cfg(not(unix))]
     let connect = false;
     if delegation.is_none() && !connect {
@@ -88,8 +88,7 @@ pub(super) async fn component(
     let reply = if let Some((click, origin)) = delegation {
         let bot_owner = data.shared.settings.read().await.owner_user_id;
         let config = crate::config::snapshot();
-        let parent =
-            super::session_runtime::checked_thread_parent(&ctx.http, component.channel_id).await;
+        let parent = super::session_runtime::checked_thread_parent(&ctx.http, channel).await;
         let resolved = match parent {
             Ok(parent) => {
                 (origin.resolve(data.shared.pg_pool.as_ref()).await).map(|origin| (origin, parent))

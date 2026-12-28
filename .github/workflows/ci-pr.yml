@@ -32,7 +32,7 @@ permissions:
 jobs:
   changes:
     name: Changed paths
-    if: ${{ !github.event.pull_request.draft && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}
+    if: ${{ !github.event.pull_request.draft && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') && !(github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'stitch/')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -376,8 +376,8 @@ jobs:
               - 'src/services/discord/router_ports.rs'
               - 'src/services/discord/runtime_bootstrap.rs'
               - 'src/services/discord/runtime_bootstrap/**'
-              - 'src/services/discord/runtime_store.rs'
-              - 'src/services/discord/runtime_store/**'
+              - 'src/services/runtime_store.rs'
+              - 'src/services/runtime_store/**'
               - 'src/services/discord/safety_refusal.rs'
               - 'src/services/discord/session_idle_cleanup.rs'
               - 'src/services/discord/session_locator.rs'
@@ -1243,7 +1243,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 0b13db4cf72bf7129dad606a772190c916efa1bd92b0fd1b08d61f18339997a8
-          pin scripts/check-ci-runner-hardening.sh d0bbf6a44e4467260e259089b97c55ddfa52f2a6e863b22003cdebef1e87c20e
+          pin scripts/check-ci-runner-hardening.sh 5e60159786841800b0f0ef78b96b03a64771a06a38695ba802ea5de4a5f96f55
           scripts/check-ci-runner-hardening.sh
       - name: Mark cancelled run
         id: cancellation

@@ -196,6 +196,8 @@ impl SupervisedWorkerRegistry {
                     self.require_pg_pool(spec, "postgres pool unavailable")
                 {
                     let prompt_manifest_retention = self.config.prompt_manifest_retention.clone();
+                    let health = self.health_registry.clone();
+                    let cluster = self.cluster_runtime.clone();
                     #[cfg(unix)]
                     let (shutdown, transcript_context) =
                         (self.shutdown.clone(), self.transcript_context);
@@ -205,6 +207,8 @@ impl SupervisedWorkerRegistry {
                             maintenance_pool.clone(),
                             prompt_manifest_retention.clone(),
                             spec.execution_scope,
+                            health.clone(),
+                            cluster.clone(),
                         );
                         #[cfg(unix)]
                         let shutdown = shutdown.clone();

@@ -29,9 +29,11 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 get(routines::list_routines).post(routines::attach_routine),
             )
             .route("/routines/runs/{run}/receipt", get(routines::watch_receipt))
-            .route("/routines/metrics", get(routines::routine_metrics))
             .route("/routines/runs/archive", get(routines::routine_run_archive))
-            .route("/routines/{id}", patch(routines::patch_routine))
+            .route(
+                "/routines/{id}",
+                patch(routines::patch_routine).fallback(axum::http::StatusCode::NOT_FOUND),
+            )
             .route("/routines/{id}/runs", get(routines::list_routine_runs))
             .route("/routines/{id}/pause", post(routines::pause_routine))
             .route("/routines/{id}/resume", post(routines::resume_routine))

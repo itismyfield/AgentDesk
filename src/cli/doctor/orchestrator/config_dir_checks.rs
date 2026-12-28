@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use super::{Check, CheckGroup, CheckTemplate};
 use crate::config;
 use serde_json::json;
@@ -8,23 +6,16 @@ const ROUTINE_SCRIPT_REGISTRATION_CHECK_ID: &str = "routine_scripts_registered";
 const ROUTINE_SCRIPT_REGISTRATION_CHECK_NAME: &str = "Routine Scripts";
 
 fn routine_script_registration_check(
-    dirs: &[PathBuf],
+    tmpl: CheckTemplate,
+    dirs_display: &str,
     discovered_count: usize,
     unregistered: &[String],
 ) -> Check {
-    let dirs_display = dirs
-        .iter()
-        .map(|dir| dir.display().to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let registered_count = discovered_count.saturating_sub(unregistered.len());
-    let tmpl = CheckTemplate::new(
-        ROUTINE_SCRIPT_REGISTRATION_CHECK_ID,
-        CheckGroup::Core,
-        ROUTINE_SCRIPT_REGISTRATION_CHECK_NAME,
-    )
-    .with_subsystem("routines")
-    .with_path(&dirs_display);
+    let evidence = json!({
+        "discovered": discovered_count,
+        "registered": discovered_count.saturating_sub(unregistered.len()),
+        "unregistered": unregistered,
+    });
     if unregistered.is_empty() {
         return tmpl
             .ok(format!(
@@ -34,11 +25,7 @@ fn routine_script_registration_check(
                 "every *.js under routines.dir has a routines row",
                 format!("discovered={discovered_count} unregistered=0"),
             )
-            .with_evidence(json!({
-                "discovered": discovered_count,
-                "registered": registered_count,
-                "unregistered": [],
-            }));
+            .with_evidence(evidence);
     }
     tmpl.warn(
         format!(
@@ -55,11 +42,7 @@ fn routine_script_registration_check(
             unregistered.len()
         ),
     )
-    .with_evidence(json!({
-        "discovered": discovered_count,
-        "registered": registered_count,
-        "unregistered": unregistered,
-    }))
+    .with_evidence(evidence)
     .with_next_steps(vec![
         "curl -X POST http://127.0.0.1:<port>/api/routines -d '{\"script_ref\":\"<file.js>\", ...}'"
             .to_string(),
@@ -99,13 +82,10 @@ pub(super) fn check_routine_script_registration(cfg: &config::Config) -> Check {
 
     let discovered = discover_routine_script_refs(&dirs);
     if discovered.is_empty() {
-        return routine_script_registration_check(&dirs, 0, &[]);
+        return routine_script_registration_check(tmpl, &dirs_display, 0, &[]);
     }
 
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
+    let runtime = match super::runtime_checks::build_check_runtime() {
         Ok(runtime) => runtime,
         Err(error) => {
             return tmpl
@@ -133,7 +113,7 @@ pub(super) fn check_routine_script_registration(cfg: &config::Config) -> Check {
     match registered {
         Ok(registered) => {
             let unregistered = unregistered_routine_script_refs(&discovered, &registered);
-            routine_script_registration_check(&dirs, discovered.len(), &unregistered)
+            routine_script_registration_check(tmpl, &dirs_display, discovered.len(), &unregistered)
         }
         Err(error) => tmpl
             .warn(

@@ -2,13 +2,13 @@
 
 use super::source_admission::{AdmitError, Admitted};
 use super::*;
+use crate::domain::ids::{ChannelId, UserId};
 use crate::services::provider::CancelToken;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
     ActiveTurnKind, ChannelMailboxHandle, ChannelMailboxRegistry, QueuePersistenceContext,
     TurnAdmissionOrder,
 };
-use poise::serenity_prelude::{ChannelId, UserId};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
@@ -127,7 +127,7 @@ fn a_full_v2_queue_refuses_enqueue_without_dropping_the_attempted_head() {
 
 #[test]
 fn enqueue_keeps_one_custody_across_pending_retries() {
-    use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
+    use crate::services::runtime_store::durable_probe::{Plan, Step, Watch};
     run(async {
         let registry = ChannelMailboxRegistry::default();
         let channel = ChannelId::new(7_272_691);

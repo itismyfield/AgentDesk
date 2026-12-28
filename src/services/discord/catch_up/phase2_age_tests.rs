@@ -228,7 +228,7 @@ async fn t17_scan_age_is_fixed_before_phase2_fetch_crosses_600() {
         clock
             .pair()
             .0
-            .signed_duration_since(*m.created_at())
+            .signed_duration_since(m.created_at())
             .num_seconds(),
         601
     );
@@ -267,7 +267,7 @@ async fn t18_consumed_deferred_origin_recovers_at_raw_age_650() {
         clock
             .pair()
             .0
-            .signed_duration_since(*m.created_at())
+            .signed_duration_since(m.created_at())
             .num_seconds(),
         650
     );

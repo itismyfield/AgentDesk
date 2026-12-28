@@ -103,6 +103,10 @@ async fn an_item_over_its_limit_asks_once_and_the_answer_is_followed_pg() {
     assert_eq!(world.runs(&failed).await, before);
     assert!(world.runs(&dependent).await.is_empty());
     world.called("write-stop", 1).await;
+    for (question, effect) in asked.iter().zip(["채택", "다시", "중단"]) {
+        let id = world.request(question).await.request_id;
+        world.assert_result(id, effect).await;
+    }
     let back = json!({"action": "reopen", "reason": "다시 본다"});
     world
         .site
@@ -492,6 +496,7 @@ async fn an_open_limit_follows_the_current_owner_and_channel_pg() {
 
 #[tokio::test]
 async fn project_limit_waits_for_its_own_turn_pg() {
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
     use crate::services::discord::queue_io::input_owner::{
         admission::{Admission as OwnerAdmission, admit_with_context},
         drive::grant_stalled_for_tests,
@@ -501,7 +506,6 @@ async fn project_limit_waits_for_its_own_turn_pg() {
     use crate::services::provider::{CancelToken, ProviderKind};
     use crate::services::routines::discord_port::RoutineTurnStartRequest;
     use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
     let mut world = manual_limits().await;
     let _generation = allocate_and_publish_process_generation_for_tests(true);
@@ -2077,4 +2081,162 @@ async fn an_agent_stores_a_file_and_asks_first_from_the_command_line_pg() {
     let calls = world.called("write-fix", 1).await;
     assert_eq!(reasons(&calls[0]["runs"][0]), ["둘째"]);
     world.close(server).await;
+}
+
+#[tokio::test]
+async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
+    use crate::domain::ids::ChannelId;
+    use crate::server::maintenance::check_ops_alerts;
+    use crate::services::channel_roles::config_projection::remember_channel_name;
+    use crate::services::cluster::node_registry::ClusterRuntime;
+    use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
+    use crate::services::turn_orchestrator::{
+        queued_head::root_test_support::human, test_support::admit_v2_fixture,
+    };
+    use adk_runtime::services::observability::ops_alerts;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let world = World::open().await;
+    let pool = &world.site.pool;
+    let notice = "INSERT INTO message_outbox(target, content, bot, source)
+                  VALUES ('channel:4343', 'private test input', 'codex', 'retained_input_notice')";
+    let alerts = "SELECT target,content FROM message_outbox
+                  WHERE reason_code='workspace_ops_alert' ORDER BY id";
+    let rows = || async {
+        sqlx::query_as::<_, (String, String)>(alerts)
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    };
+    sqlx::query(notice).execute(pool).await.unwrap();
+    let disabled = sqlx::PgPool::connect_lazy("postgres://fixture@127.0.0.1/unused").unwrap();
+    disabled.close().await;
+    check_ops_alerts(
+        &disabled,
+        None,
+        &ClusterRuntime::test_node("local", true),
+        || panic!("disabled check"),
+    )
+    .await
+    .unwrap();
+    assert!(rows().await.is_empty());
+
+    let mut config = (*world.site.config).clone();
+    let mut spaces = serde_json::to_value(&config.workspaces).unwrap();
+    spaces["lab"]["ops_alerts"] = json!(true);
+    spaces["lab"]["decision_agent"] = json!("lab-agent");
+    config.workspaces = serde_json::from_value(spaces).unwrap();
+    let mut duplicate = config.clone();
+    duplicate
+        .workspaces
+        .insert("other".into(), config.workspaces["lab"].clone());
+    assert!(
+        crate::config::validate_config(&duplicate)
+            .unwrap_err()
+            .to_string()
+            .contains("ops_alerts")
+    );
+    install(config);
+    let start = Utc::now();
+    let registry = HealthRegistry::new();
+    let channel = ChannelId::new(7_438_000_000_002_100);
+    adk_discord::services::discord::session_runtime::remember_thread_parent_for_tests(
+        channel,
+        ChannelId::new(4343),
+    );
+    remember_channel_name(channel, "점검 스레드");
+    let shared = register_inject_runtime(&registry, &[channel.get()], Some(pool.clone())).await;
+    let tick = async |seconds: i64, leader| {
+        let node = ClusterRuntime::test_node("local", leader);
+        check_ops_alerts(pool, Some(&registry), &node, || {
+            start + TimeDelta::seconds(seconds)
+        })
+        .await
+        .unwrap();
+    };
+    tick(0, true).await;
+    assert!(rows().await.is_empty());
+    sqlx::query(notice).execute(pool).await.unwrap();
+    tick(1, false).await;
+    assert!(rows().await.is_empty());
+    tick(2, true).await;
+    tick(3, true).await;
+    let delivered = rows().await;
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].0, "channel:4242");
+    assert!(!delivered[0].1.contains("private test input"));
+
+    let mailbox = shared.mailbox(channel);
+    let persistence = adk_discord::services::discord::queue_dispatch::persistence_context(
+        &shared,
+        &crate::services::provider::ProviderKind::Claude,
+        channel,
+    );
+    let enqueue = async |id| {
+        admit_v2_fixture(&mailbox, channel, human(id, 7, "waiting"), &persistence)
+            .await
+            .unwrap();
+    };
+    enqueue(31).await;
+    tick(60, false).await;
+    enqueue(32).await;
+    tick(359, false).await;
+    assert_eq!(rows().await, delivered);
+    tick(360, false).await;
+    tick(420, false).await;
+    let blocked = rows().await;
+    assert_eq!(blocked.len(), 2);
+    assert!(blocked[1].1.contains("점검 스레드"));
+
+    shared
+        .restart
+        .restart_pending
+        .store(true, Ordering::Release);
+    tick(480, false).await;
+    tick(540, false).await;
+    let degraded = rows().await;
+    assert_eq!(degraded.len(), 3);
+    assert!(degraded[2].1.contains("restart_pending"));
+
+    crate::logging::test_capture::pin_callsite_interest();
+    for at in [600, 660] {
+        use tracing_subscriber::Layer as _;
+        let subscriber = tracing_subscriber::registry().with(
+            ops_alerts::error_layer().with_filter(tracing_subscriber::filter::LevelFilter::ERROR),
+        );
+        let _scope = tracing::subscriber::set_default(subscriber);
+        tracing::warn!(target: "sample", "ignore");
+        tracing::error!(target: "sample::outbox", "ignore");
+        tracing::error!(target: "sample", "private 1 /tmp/first abcdef123456 'one'");
+        tracing::error!(target: "sample", "private 2 /tmp/second ffffff123456 'two'");
+        tick(at, true).await;
+    }
+    let errors = rows().await;
+    assert_eq!(errors.len(), 4);
+    assert!(errors[3].1.contains("sample") && errors[3].1.contains("2건"));
+    assert!(!errors[3].1.contains("private"));
+
+    for id in [31, 32] {
+        mailbox
+            .cancel_queued_primary_message(
+                crate::domain::ids::MessageId::new(id),
+                persistence.clone(),
+            )
+            .await;
+    }
+    tick(720, false).await;
+    enqueue(33).await;
+    tick(780, false).await;
+    tick(1080, false).await;
+    assert_eq!(rows().await.len(), 5);
+
+    sqlx::query("INSERT INTO message_outbox(target,content,bot,source)
+                 SELECT 'channel:4343','input','codex','retained_input_notice' FROM generate_series(1,26)")
+        .execute(pool).await.unwrap();
+    tick(1140, true).await;
+    tick(1200, true).await;
+    let capped = rows().await;
+    assert_eq!(capped.len(), 30);
+    assert!(capped.last().unwrap().1.contains("2건"));
+    world.site.close().await;
 }

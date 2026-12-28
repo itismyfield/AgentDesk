@@ -22,6 +22,19 @@ impl Launch {
         Ok(command)
     }
 
+    pub(crate) fn workspace_args(&self, provider: &str) -> Option<[String; 2]> {
+        let kind = super::Dialect::named(provider)?.provider();
+        crate::services::project_trust::overrides(&kind, &self.cwd)
+    }
+
+    pub(crate) fn screen_args(&self, provider: &str) -> Vec<String> {
+        self.workspace_args(provider)
+            .into_iter()
+            .flatten()
+            .chain(self.args.iter().cloned())
+            .collect()
+    }
+
     pub fn open_in(&mut self, folder: Folder) {
         self.args[super::ACP_ARGS.len() - 1] = folder.name().into();
     }

@@ -1,3 +1,4 @@
+use crate::services::discord::id_bridge;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -321,7 +322,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let mut ordinary = message.clone();
         ordinary.channel_id = serenity::ChannelId::new(channel.get() + 1);
         let agy = Data { shared: shared.clone(), token: data.token.clone(), provider: ProviderKind::Antigravity };
-        let observation = super::session_runtime::observe_intake_channel(&ctx.http, ordinary.channel_id).await;
+        let observation = super::session_runtime::observe_intake_channel(&ctx.http, id_bridge::channel_id(ordinary.channel_id)).await;
         assert!(!super::remote_agent::consumes(&ctx, &agy, &ordinary, &observation).await.unwrap());
 
         let event = serenity::FullEvent::Message { new_message: message };
@@ -370,7 +371,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         assert!(mailbox::historical_message(Some(&pool), id).await.unwrap());
         assert!(!mailbox::historical_message(Some(&pool), other_id).await.unwrap());
         assert!(mailbox::historical_message(None, id).await.is_err());
-        assert!(mailbox_snapshot(&shared, channel).await.v2_queue.is_none_or(|(count, _)| count == 0));
+        assert!(mailbox_snapshot(&shared, id_bridge::channel_id(channel)).await.v2_queue.is_none_or(|(count, _)| count == 0));
         assert!(posts.lock().unwrap().is_empty());
         assert!(!shared.dispatch.intake_dedup.contains_key(&format!("mid:{id}")));
         assert_eq!(mailbox::local_input_excluded(Some(&pool),channel.get()+1,id).await, Ok(true));
@@ -541,15 +542,9 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         assert!(!data.shared.dispatch.intake_dedup.contains_key(&format!("mid:{}",id+50)));
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM remote_agent_requests").fetch_one(&pool).await.unwrap(),5);
         let large = "😀".repeat(4000);
-        let race=|| publish(uuid::Uuid::new_v4(),&large).send();
-        let (x,y)=tokio::join!(race(),race());
-        let mut statuses=[x.unwrap().status(),y.unwrap().status()];
-        statuses.sort();
-        assert_eq!(statuses,[StatusCode::NO_CONTENT,StatusCode::TOO_MANY_REQUESTS]);
-        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM message_outbox WHERE reason_code='remote_agent.publish'").fetch_one(&pool).await.unwrap(),2);
+        let held=uuid::Uuid::new_v4();
+        assert_eq!(publish(held,&large).send().await.unwrap().status(),StatusCode::NO_CONTENT);
         use crate::server::outbox_worker::drain_message_outbox_once as drain;
-        let held:uuid::Uuid=sqlx::query_scalar("SELECT publication_id FROM remote_agent_delivery_batches WHERE part_count=6")
-            .fetch_one(&pool).await.unwrap();
         expose.store(false,SeqCst);
         crate::server::mailbox_fixture::stop_before_post(&pool).await;
         sqlx::query("UPDATE remote_agent_delivery_batches SET started_at=now()-interval '121 seconds' WHERE publication_id=$1")
@@ -563,7 +558,6 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             .bind(held).fetch_one(&pool).await.unwrap();
         assert_eq!(retained,large);
         assert_eq!(publish(held,&large).send().await.unwrap().status(),StatusCode::NO_CONTENT);
-        assert_eq!(race().await.unwrap().status(),StatusCode::TOO_MANY_REQUESTS);
         let retry=uuid::Uuid::new_v4();
         assert_eq!(publish(retry,"recover after refusal").send().await.unwrap().status(),StatusCode::NO_CONTENT);
         refuse.store(true,SeqCst);
@@ -575,10 +569,18 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let recovered:Vec<String>=sqlx::query_scalar("SELECT content FROM message_outbox WHERE reason_code='remote_agent.publish' AND status='sent' AND content='recover after refusal'")
             .fetch_all(&pool).await.unwrap();
         let visible=posts.lock().unwrap().iter().filter(|p|p["content"].as_str().unwrap().contains("recover after refusal")).count();
+        let race=|| publish(uuid::Uuid::new_v4(),&large).send();
+        for _ in 0..8 {
+            assert_eq!(race().await.unwrap().status(),StatusCode::NO_CONTENT);
+        }
+        assert_eq!(publish(uuid::Uuid::new_v4(),&long).send().await.unwrap().status(),StatusCode::TOO_MANY_REQUESTS);
         sqlx::query("UPDATE remote_agent_delivery_batches SET accepted_at=accepted_at-interval '61 minutes', confirmed_at=confirmed_at-interval '61 minutes'")
             .execute(&pool).await.unwrap();
-        assert_eq!(race().await.unwrap().status(),StatusCode::NO_CONTENT);
-        assert_eq!(race().await.unwrap().status(),StatusCode::TOO_MANY_REQUESTS);
+        let (x,y)=tokio::join!(race(),race());
+        let mut statuses=[x.unwrap().status(),y.unwrap().status()];
+        statuses.sort();
+        assert_eq!(statuses,[StatusCode::NO_CONTENT,StatusCode::TOO_MANY_REQUESTS]);
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM message_outbox WHERE reason_code='remote_agent.publish' AND status='pending'").fetch_one(&pool).await.unwrap(),9);
         sqlx::query("UPDATE message_outbox SET delivery_fence_checked_at=delivery_fence_checked_at-interval '61 minutes' WHERE status='held'")
             .execute(&pool).await.unwrap();
         assert_eq!(race().await.unwrap().status(),StatusCode::NO_CONTENT);

@@ -604,15 +604,13 @@ mod bind_window {
 
     const SID: &str = "82650000-0000-4000-8000-000000000061";
 
-    struct Window {
+    pub(super) struct Window {
         shell: std::process::Child,
         tool: u32,
     }
 
     impl Window {
         fn open(cwd: &Path, envs: &[(&str, &Path)]) -> Self {
-            use std::io::{BufRead, BufReader};
-            use std::os::unix::fs::PermissionsExt;
             let home = cwd.join("home");
             let config = envs
                 .iter()
@@ -627,15 +625,56 @@ mod bind_window {
             std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
             std::fs::write(&transcript, "{}\n").unwrap();
             let cli = cwd.join("claude");
+            Self::spawn(cwd, &home, envs, cli, "")
+        }
+
+        pub(super) fn codex(cwd: &Path, session: &str) -> (Self, PathBuf) {
+            let home = cwd.join("clean-home");
+            let path = home.join(format!(".codex/sessions/rollout-{session}.jsonl"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let meta =
+                json!({"type":"session_meta","payload":{"id":session,"source":"cli","cwd":cwd}});
+            std::fs::write(&path, format!("{meta}\n")).unwrap();
+            let window = Self::spawn(
+                cwd,
+                &home,
+                &[],
+                cwd.join("codex"),
+                &format!(r#"exec 3<"$HOME/.codex/sessions/rollout-{session}.jsonl""#),
+            );
+            let (provider, intent) = external_probe::caller(window.tool).unwrap();
+            assert_eq!(provider, ProviderKind::Codex);
+            assert_eq!(intent.native_session, session);
+            let original = intent.original.unwrap();
+            assert!(original.home.is_none());
+            (window, original.path)
+        }
+
+        fn spawn(
+            cwd: &Path,
+            home: &Path,
+            envs: &[(&str, &Path)],
+            cli: PathBuf,
+            open: &str,
+        ) -> Self {
+            use std::io::{BufRead, BufReader};
+            use std::os::unix::fs::PermissionsExt;
             if !cli.exists() {
-                std::fs::write(&cli, "#!/bin/sh\n/bin/sleep 300 &\necho $!\nwait\n").unwrap();
+                std::fs::write(
+                    &cli,
+                    format!("#!/bin/sh\n{open}\n/bin/sleep 300 &\necho $!\nwait\n"),
+                )
+                .unwrap();
                 std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
-            let mut shell = std::process::Command::new(&cli)
-                .args(["--session-id", SID])
+            let mut command = std::process::Command::new(&cli);
+            if open.is_empty() {
+                command.args(["--session-id", SID]);
+            }
+            let mut shell = command
                 .current_dir(cwd)
                 .env_clear()
-                .env("HOME", &home)
+                .env("HOME", home)
                 .envs(envs.iter().copied())
                 .stdout(std::process::Stdio::piped())
                 .spawn()

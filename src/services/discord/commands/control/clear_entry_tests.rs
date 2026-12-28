@@ -5,9 +5,9 @@ use crate::services::session_host;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use poise::serenity_prelude as serenity;
 use serde_json::Value;
-use serenity::{ChannelId, MessageId, UserId};
 
 use super::super::SESSION_CLEARED_RESPONSE;
 use super::clear_persist_failure_tests::fail_queue_writes;
@@ -238,9 +238,9 @@ impl Rig {
             }
             Entry::Text => {
                 let mut message = serenity::Message::default();
-                message.id = MessageId::new(channel.get() + 3);
-                message.channel_id = channel;
-                message.author.id = author;
+                message.id = serenity::MessageId::new(channel.get() + 3);
+                message.channel_id = crate::services::discord::id_bridge::sdk_channel(channel);
+                message.author.id = crate::services::discord::id_bridge::sdk_user(author);
                 message.author.name = "clear-entry".into();
                 message.content = "!clear".into();
                 let handle = super::super::text_commands::handle_text_command;
@@ -463,8 +463,8 @@ async fn discord_clear_audits_verified_actor_once_pg() {
             for (offset, author) in [(1, UserId::new(43)), (2, text_author)] {
                 let mut message =
                     discord_mock::user_message(text_channel.get() + offset, "  !clear  ");
-                message.channel_id = text_channel;
-                message.author.id = author;
+                message.channel_id = crate::services::discord::id_bridge::sdk_channel(text_channel);
+                message.author.id = crate::services::discord::id_bridge::sdk_user(author);
                 let event = serenity::FullEvent::Message {
                     new_message: message,
                 };
@@ -1794,9 +1794,9 @@ mod safety_refusal_choice {
 
     async fn click(rig: &Rig, channel: ChannelId, custom_id: &str, user: u64) -> String {
         let mut message = discord_mock::user_message(900_001, "card");
-        message.channel_id = channel;
+        message.channel_id = crate::services::discord::id_bridge::sdk_channel(channel);
         let mut actor = message.author.clone();
-        actor.id = UserId::new(user);
+        actor.id = serenity::UserId::new(user);
         let component = serde_json::from_value(serde_json::json!({
             "id":"940487400000042", "application_id":"940487400000003",
             "data":{"custom_id":custom_id, "component_type":2},
@@ -1998,9 +1998,9 @@ async fn slash_and_text_clear_refuse_foreign_owner_before_discard_pg() {
 
 async fn invoke_text_stop(rig: &Rig, channel: ChannelId) {
     let mut message = serenity::Message::default();
-    message.id = MessageId::new(channel.get() + 3);
-    message.channel_id = channel;
-    message.author.id = UserId::new(OWNER);
+    message.id = serenity::MessageId::new(channel.get() + 3);
+    message.channel_id = crate::services::discord::id_bridge::sdk_channel(channel);
+    message.author.id = serenity::UserId::new(OWNER);
     message.author.name = "stop-entry".into();
     message.content = "!stop".into();
     assert!(
@@ -2050,11 +2050,7 @@ async fn text_stop_cancels_local_turn_when_pg_is_unavailable_pg() {
     rig.finish().await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn text_stop_remote_owner_answers_once_through_forwarding_pg() {
-    let rig = Rig::start().await;
-    let channel = ChannelId::new(104_591);
-    let holder = "remote-text-stop-holder";
+async fn forwarding_peer(rig: &Rig, holder: &str) -> (tokio::net::TcpListener, impl Sized + use<>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let origin = format!("http://{address}");
@@ -2072,8 +2068,72 @@ async fn text_stop_remote_owner_answers_once_through_forwarding_pg() {
     );
     crate::config_live_reload::install(config);
     sqlx::query("INSERT INTO worker_nodes (instance_id, status, capabilities, last_heartbeat_at) VALUES ($1, 'online', $2, NOW())")
-        .bind(holder).bind(serde_json::json!({"agentdesk_api":{"base_url": origin,"cancel_forwarding_v1":true}}))
+        .bind(holder).bind(serde_json::json!({"agentdesk_api":{"base_url": origin,"cancel_forwarding_v1":true,"session_forwarding":true}}))
         .execute(&rig.pool).await.unwrap();
+    (listener, (_live, _seam))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn text_and_slash_clear_reach_the_remote_owner_and_reply_once_pg() {
+    use crate::services::cluster::intake_router_hook::owner_record::{self, OwnerIdentity};
+    let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
+    let holder = "remote-clear-owner";
+    let (listener, _peer) = forwarding_peer(&rig, holder).await;
+    let (seen, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let peer = axum::Router::new().route(
+        "/api/channels/{channel}/clear",
+        axum::routing::post(
+            move |axum::extract::Path(channel): axum::extract::Path<String>,
+                  headers: axum::http::HeaderMap,
+                  axum::Json(body): axum::Json<Value>| async move {
+                assert_eq!(headers["x-agentdesk-session-owner"], holder);
+                assert_eq!(body["provider"], "claude");
+                assert_eq!(body["discord_actor"], OWNER.to_string());
+                seen.send((channel.clone(), body["reason"].clone()))
+                    .unwrap();
+                axum::Json(
+                    serde_json::json!({"channel_id":channel,"provider":"claude","cleared":true,
+                "refused":false,"turn_stopped":false,"discarded_count":0,"failed":[],"reason":null,
+                "notice":SESSION_CLEARED_RESPONSE,"notice_message_id":null}),
+                )
+            },
+        ),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
+    for (n, entry) in [(103, Entry::Text), (104, Entry::Slash)] {
+        let (channel, _) = rig.channel(n, Fault::Clean).await;
+        let id = OwnerIdentity::new("claude", &channel.to_string());
+        let mut tx = rig.pool.begin().await.unwrap();
+        owner_record::custody::lock(&mut tx, &id).await.unwrap();
+        owner_record::acquire_owner_in_tx(&mut tx, &id, holder)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let replies = rig.clear(entry, channel).await;
+        assert_eq!(replies, [SESSION_CLEARED_RESPONSE]);
+        let command = if entry == Entry::Text {
+            "!clear"
+        } else {
+            "/clear"
+        };
+        assert_eq!(
+            received.try_recv().unwrap(),
+            (channel.to_string(), Value::from(command))
+        );
+        assert!(received.try_recv().is_err());
+        assert_eq!(rig.stored_selector(channel).await.as_deref(), Some("sid"));
+    }
+    server.abort();
+    drop(_peer);
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn text_stop_remote_owner_answers_once_through_forwarding_pg() {
+    let rig = Rig::start().await;
+    let channel = ChannelId::new(104_591);
+    let holder = "remote-text-stop-holder";
+    let (listener, _live) = forwarding_peer(&rig, holder).await;
     sqlx::query("INSERT INTO sessions (session_key, provider, status, channel_id, instance_id, last_heartbeat) VALUES ('remote-stop-success-fixture', $1, 'turn_active', $2, $3, NOW())")
         .bind(rig.data.provider.as_str()).bind(channel.to_string()).bind(holder).execute(&rig.pool).await.unwrap();
 

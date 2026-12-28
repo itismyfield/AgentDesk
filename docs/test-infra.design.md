@@ -11,7 +11,7 @@
 이 문서는 구현 전 계약이다. 아래의 신규 명령·키·산출물은 아직 없으며, 이 조사에서는 빌드·live 시험·운영 접근을 하지 않았다.
 
 결론은 **독립 Discord 봇 세트와 전용 시험 채널 두 개를 한 번에 한 인스턴스가 소유**하게 하고,
-그 인스턴스에서 얻는 E2E 단언을 기능 지도의 조합 칸과 연결하는 것이다.
+그 인스턴스에서 시나리오별 E2E 단언을 검증하는 것이다.
 실제 Discord·별도 봇·기존 길드를 쓰는 것은 #8124의 **11-12 15:43 KST 사용자 확정**이다.
 앞선 댓글의 가짜 Discord 우선 검토는 이 결정으로 대체됐다. 운영 봇 공유·별도 길드는 선택지가 아니다.
 현재 release 경로의 근거는 `scripts/deploy-release.sh:153`의 release label 기본값과
@@ -154,12 +154,11 @@ root credential은 같은 UID의 임의 파일읽기를 막는 sandbox가 아니
 | 네 앱 OAuth | `bot` 및 제품 slash 시험 대상 수신 앱의 `applications.commands` | 운영 앱 token·기존 운영 command 등록 경로 공유 |
 
 첫 기동에서 앱 ID와 slash 등록 대상 application ID를 기록한다.
-현재 `src/services/discord/runtime_bootstrap/framework_setup.rs:35`는 guild 등록을 호출한다.
-별도 앱의 command namespace인지 SDK 호출 경로와 실제 시험 앱의 command read-back으로 확인한다.
+[명령 등록 코드](../src/services/discord/commands/registration.rs)는 시험 인스턴스에서 길드 명령 동기화를 건너뛴다. 시험 앱의 명령을 읽어 별도 앱의 명령 공간인지 확인한다.
 운영 command 목록을 변경하거나 운영 API로 확인하지 않는다.
 앱의 guild 명령은 운영 채널에도 목록으로 보일 수 있다. 준비 때 Discord Integrations에서 **시험 앱 명령을 시험 category로 제한**한다.
 `src/services/discord/runtime_bootstrap/gateway_runtime/command_guard.rs:29`의 담당 채널 외 ephemeral 거절도 유지하고, 비허용 채널을 모사한 음성 시험에서 거절·시험 PG 변화0을 확인한다(운영 채널에 시험 명령을 보내지 않음).
-초기 프로필은 public thread만 포함하며 DM·private thread는 기능 지도에 gap으로 남긴다.
+초기 프로필은 public thread만 포함하며 DM·private thread는 검증 범위에서 제외한다.
 
 기존 message GET은 `src/server/routes/discord.rs:189`에서 announce credential을 읽고,
 `scripts/e2e/tui_relay/discord.py:125`의 control 전송은 notify 봇을 지정한다.
@@ -172,7 +171,7 @@ I3b의 독립 `python3 -m scripts.dev_instance.driver`가 이 두 Driver 역할�
 직접 입력 증거로 보존하며 queued lineage로 합성하지 않는다.
 사용자 입력 경로의 회귀는 headless deliver API로 대체하지 않는다.
 다만 Driver 입력은 실제 Gateway를 지나는 **allowed-bot 공통 경로** 증거다.
-claim에 `input_source: allowed_bot`을 붙이고 아래 분기를 명시한다(P2-7).
+사람이 보낸 입력과 다음 동작이 다르다.
 
 | 인간과 다른 지점 | 코드 근거 | 시험·coverage 계약 |
 | --- | --- | --- |
@@ -185,7 +184,7 @@ claim에 `input_source: allowed_bot`을 붙이고 아래 분기를 명시한다(
 | dispatch thread guard | `src/services/discord/router/intake_gate.rs`의 `handle_event` | allowed bot의 parent 입력만 별도 큐 경로. 인간 parent/thread routing coverage로 승격 금지 |
 | source generation·노드 적격성 | `src/services/discord/router/intake_queue_transaction.rs:124`; `src/services/cluster/intake_router_hook/placement.rs:79`; `src/services/cluster/intake_worker_capabilities.rs:220` | 인간 user_instruction과 bot/automation source가 다르고 preserve_on_cancel이 노드 적격성까지 전달됨. 인간 source/배치 coverage0 |
 
-생성기는 input_source와 필수 단언의 source applicability를 대조한다. 인간 전용 병합/ack/auth/보존 및 인간 thread-routing 계약은 allowed_bot claim으로 채울 수 없다.
+봇 입력으로는 사람 전용 병합·ack·auth·보존과 스레드 라우팅을 검증할 수 없다.
 Driver가 allowed_bot_ids에 있으므로 SETUP/TEARDOWN marker를 보내면 새 턴을 깨울 수 있다.
 bookkeeping은 local run ID·새 message snowflake·관측 창에만 기록한다. 실패 알림도 provider가 보는 parent/thread로 보내지 않는다.
 
@@ -238,7 +237,7 @@ Herdr에서 E-1/E-35는 not-applicable이다(`scripts/e2e/post_deploy_smoke.sh`�
 
 | 시점·주기 초안 | 인스턴스·대상 | 제한·판정 |
 | --- | --- | --- |
-| 머지 전 권고 증거 수집 | 시험 호스트가 candidate ref의 worktree를 빌드. 변경 feature claim 및 네 회귀의 관련 host/provider 조합 | 관련 실물1회와 증거 첨부를 권고. **새 머지 차단 게이트는 기본 off**이며 도입은 §5 사용자 결정. E1 자체 수용의 live 증거 요구와 구분 |
+| 머지 전 권고 증거 수집 | 시험 호스트가 candidate ref의 worktree를 빌드. 변경한 시나리오 및 네 회귀의 관련 host/provider 조합 | 관련 실물1회와 증거 첨부를 권고. **새 머지 차단 게이트는 기본 off**이며 도입은 §5 사용자 결정. E1 자체 수용의 live 증거 요구와 구분 |
 | 배포 직후 | 기존 운영 E-50/E-51 유지; 지원되는 경우 기존 E-1/E-35 | 현재 추가 시간 예산 300초(`scripts/e2e/post_deploy_smoke.sh`의 스모크 제한 설정) 유지. 운영 봇·채널의 설정을 이 작업에서 확대하지 않음 |
 | 새 main/배포 SHA 뒤 | 같은 SHA의 테스트 인스턴스, 회귀 핵심 묶음(반응·busy 주입·fresh thread·thread host/output) | 운영 스모크와 별개. stale candidate 결과를 현재 배포의 PASS로 재사용하지 않음 |
 | 6시간마다(실측 후 활성) | 테스트 인스턴스의 live 시나리오 회전 조각; E-1/2/3/5/15/16/20/22/23/50/51/52/54/60/62/64 및 신규 회귀 | 각 시나리오의 실제 지원 cell/host만 선택. 한 번에 20분·8 provider 턴 상한 초안 |
@@ -324,7 +323,7 @@ dry-run/fixture/unsupported/NA/skip/누락은 coverage 0이며, 필요한 칸에
 이는 제품 DM 입력 기능과 별개인 알림 전송이다. recipient ID는 비밀 없는 설정으로 한 번 준비하고, provider 봇이 보는 시험 채널에는 알림을 게시하지 않는다.
 job가 죽거나 timeout이면 supervisor가 summary 부재를 실패로 만든다. 네트워크/Discord 장애는 outbox를 보존하고 제한 재시도하며,
 중앙 감시 소비자가 heartbeat 만료·미전달 outbox를 읽는다. 이 소비자 배선까지가 상시화 완료 조건이다.
-캠페인/브리핑 점검은 summary와 coverage JSON을 읽고 실패/최근성/빈 칸을 표시한다. runner가 DAG·이슈를 자동 수정하지 않는다.
+캠페인과 브리핑에서는 실행 보고서의 실패·최근성과 시나리오에서 다루지 않는 조합을 구분한다. runner가 DAG·이슈를 자동 수정하지 않는다.
 기존 운영 스모크는 `scripts/e2e/post_deploy_smoke.sh`의 실패 보고와 `scripts/deploy-release.sh`의 `_notify_channel` 알림을 유지한다.
 이 경로는 release API를 쓰므로 독립 시험 runner의 전송 경로로 복사하지 않는다.
 
@@ -345,80 +344,9 @@ usage를 얻을 수 없는 provider는 `unknown`으로 두고 턴·시간 상한
 이 경우 #8120의 토큰 실측 DoD는 미완료이며, 대체 한도 채택 여부를 사용자 결정으로 남긴다.
 관측 실패가 감춰진 채 비용이 늘지 않도록 pending/outbox/잔여 예산을 한 summary에서 읽을 수 있게 한다.
 
-## 3. 사용자 관점 기능 지도 — #8123
+## 3. 우선 검증할 사용자 동작
 
-### 3.1 표와 정본
-
-수기 정본은 신규 `docs/user-feature-map.rows.yaml`, 시나리오 정본은 기존 YAML이다.
-생성기가 착지용 `docs/user-feature-map.md`를 만들고, PR/main contracts에서 비교 요약과 coverage JSON을 산출물로 제공한다.
-수기 문서의 '덮는 칸'을 따로 편집하지 않는다. source-of-truth 및 runbook에는 이 지도 링크만 추가한다.
-
-| 열 | 관리 주체·의미 |
-| --- | --- |
-| feature_id / 사용자 기능 | 수기 안정 ID와 사용자 표현 |
-| 사용자에게 보이는 것 | 정상/실패 표시·순서·정확 1회·시간 등 관측 계약 |
-| 확인 명령 / scenario IDs | 시험 receipt를 요구하는 API·CLI·E2E 명령. 운영 URL 기본값 금지 |
-| 적용 조합·필수 단언 | 수기 명시 tuple(host/provider/surface/state)·qualifier 및 조합별 `required_assertion_ids`. 불가능한 조합은 제외 이유 |
-| 덮는 E2E 칸 / 빈 칸 수 | **시나리오 메타데이터에서 생성**. live 명세 coverage와 실행 증거 최근성을 별도 표시 |
-| 담당 모듈 / 상태 차트 | repo 경로와 기존 모델 링크 또는 해당 없음 사유 |
-
-초기 모든 기능 행은 메시지 전달, busy 주입, 반응 표시, 취소·중지, reset·clear, 스레드,
-DM, 루틴, Herdr 넘김, effort·model 변경, 캠페인을 포함한다.
-정본/명령표/기존 시나리오와 대조해 빠진 사용자 기능을 추가하고, 지원하지 않는 행도 삭제하지 않고 gap으로 남긴다.
-현재 메타데이터는 agent_mode/coverage_class/cells/steps/assertions 수준이다
-(`docs/e2e/multi-provider-e2e.md:34`). 신규 feature claim이 필요하다.
-
-### 3.2 시나리오 메타데이터와 생성 검사
-
-기존 YAML에 아래 형식을 추가한다. 이름은 예시이며 **선언만으로 단언 구현·실행이 생기지 않는다.**
-
-```yaml
-feature_coverage:
-  schema: 1
-  claims:
-    - feature_id: busy-input
-      host: herdr
-      provider: claude
-      surface: thread
-      state: busy
-      qualifiers: {turn_origin: managed, output_path: tui_o, input_source: allowed_bot}
-      assertion_ids: [busy_injected_before_turn_end, injection_latency_within, reaction_history_matches, surface_thread_observed, state_busy_observed]
-```
-
-위 예시 operation은 E1의 **미구현 계약 예시**이므로 M1에서 claim으로 등록하지 않는다.
-M1의 assertion ID는 기존 runner의 **operation명**이다. `ASSERTION_OPTIONS`를 신규 순수 모듈
-`scripts/e2e/tui_relay/assertion_registry.py`로 옮겨 driver와 generator가 함께 import한다
-(`scripts/e2e/run_tui_relay.py:1073`, `:1093`). full driver import·AST scrape·표 복제는 하지 않는다.
-현재 assertion sibling은 requires_feature만 허용하므로 임의 invocation id를 YAML에 넣지 않는다(`run_tui_relay.py:1106`).
-개별 실행 occurrence ID/report join은 E1에서 구현한다. M1은 operation 참조 무결성과 선언 coverage만 제공한다.
-수기 row의 조합·qualifier별 `required_assertion_ids`가 필수 목록의 기계 판독 정본이다.
-아직 없는 필수 operation은 row의 `pending_assertions`에 issue/미구현 사유·input_source 범위를 함께 명시하고 gap으로 둔다. registry에 가짜 지원 operation을 올리지 않는다.
-claim은 그 목록을 모두 포함해야 coverage 한 칸으로 센다. 예를 들어 reaction 단언을 뺀 busy-input claim은 검사 실패다.
-generator는 feature unknown·중복 ID·잘못된 축·수기 applicable 밖 claim·없는 assertion·필수 단언 누락을 실패시킨다.
-`cells`의 무조건 Cartesian product나 wildcard로 thread/busy coverage를 부풀리지 않는다.
-P2-8의 네 검사는 다음과 같이 고정한다.
-
-1. claim host×provider가 **그 시나리오의 cells**에서 가능한 명시 조합이어야 한다. M1은 검증된 네 TUI cell 매핑만 사용하며 pipe/빈 orchestration cells는 임의 추론하지 않는다.
-2. `claim.assertion_ids ⊆ (해당 YAML assertions의 실제 action keys ∩ exported runner registry)`여야 한다. registry에만 있거나 YAML에만 있는 ID 모두 실패한다.
-3. thread/busy claim에는 `surface_thread_observed`/`state_busy_observed` witness를 자동 필수로 포함한다. 미구현 witness는 gap이며 metadata 선언만으로 통과시키지 않는다.
-4. `--base-ref` 대비 feature/applicable/required assertion 감축은 제거 대상 안정 key와 맞는 새 `removal_reason`이 없으면 `--check` 실패다. 옛 일반 사유를 다음 감축에 재사용하지 못하며 base ref 조회 실패도 실패다.
-
-human-only 필수 계약과 allowed_bot claim을 연결하면 coverage0이며, 잘못된 claim은 진단한다(P2-7).
-coverage 조건은 live class + 지원되는 실행 lane + 해당 claim의 필수 단언 연결이며,
-fixture/known-gap/retired는 별도 수치다. 선언 coverage는 실행 PASS와 구분한다.
-
-`scripts/generate_user_feature_map.py --validate`는 입력 계약을 검사한다.
-착지에서 `--write`로 Markdown을 갱신하고, `--check`로 게시할 바이트를 비교한다.
-수기 행의 계약/적용 조합과 시나리오 claim이 어긋나면 문서 검사 실패다. feature·축·필수 단언 감축은 위 base-diff 사유 검사와 리뷰를 함께 거친다.
-base는 명시 전달하고, 로컬 static은 검증 가능한 origin/main base를 사용한다. base 부재·조회 실패를 초기 지도0/PASS로 축약하지 않는다.
-base commit이 유효하나 rows가 아직 없는 **최초 도입**은 명시 bootstrap으로 처리한다. 이때도 §3.1 전체 기능 행이 존재하고 비어 있지 않아야 하며, commit 조회 오류와 구별한다.
-감축 사유는 제거된 feature/tuple/qualifier/assertion의 안정 key에 대응시켜 base의 옛 사유로 새 감축을 허용하지 않는다.
-생성 JSON은 schema_version·applicable·covered·missing·unsupported·by_feature와 source hash를 담는다.
-빈 칸 = 적용 tuple − 지원 live claim이며, 실행 증거의 freshness/head/instance는 별도 summary join이다.
-E1 실행 join key는 scenario×cell×claim tuple×qualifiers×assertion operation/occurrence다. 같은 네 축의 managed/native·output path·input_source를 섞지 않는다.
-브리핑/캠페인은 이 JSON을 읽고 수기 숫자 사본을 만들지 않는다.
-
-### 3.3 먼저 채울 빈 칸과 main에 이미 있는 것
+시험 범위의 정본은 [시나리오 YAML](../tests/e2e/tui_relay/scenarios/)이다. 실행 결과는 E2E 보고서에서 확인한다.
 
 첫 수용은 11-12의 네 결함이 드러낸 조합부터 채운다. 아래는 시험 우선순위이며 이 설계가 제품 결함을 함께 고친다는 뜻이 아니다.
 
@@ -430,13 +358,7 @@ E1 실행 join key는 scenario×cell×claim tuple×qualifiers×assertion operati
 | thread host·출력 #8118 | herdr/Claude/thread/idle와 busy; tmux 통제군, Codex 확대 | `src/services/herdr_launch.rs:59` → `src/config/session_hosts.rs:158` exact lookup; `src/services/tui_o/channel_policy.rs:74`에 parent 상속 없음. host뿐 아니라 source binding·tui_o·후속/취소까지 |
 
 #8118의 댓글에 있는 간헐 `source not bound`도 busy thread 계약의 반례로 넣는다.
-E-14의 thread 선언이나 E-50/E-51의 herdr cell만으로 위 칸이 채워졌다고 하지 않는다.
-
-브리프·리뷰 프롬프트 틀에 함께 넣을 한 줄:
-
-> 기능 지도 행: `<feature_id>` / 영향 조합: `<host×provider×surface×state>` / 보이는 계약·검증: `<계약, E-ID>` / 남는 빈 칸: `<수 또는 해당 없음 이유>`
-
-틀의 정본은 #8121 도구가 관리하는 외부 coord-tools다. 이 저장소 설계에서는 문구만 제안하며 외부 파일을 고치지 않는다.
+E-14의 thread 선언이나 E-50/E-51의 hc cell만으로 위 칸이 채워졌다고 하지 않는다.
 
 ## 4. 조각·순서·RED 계약
 
@@ -469,18 +391,16 @@ r1의 SSH helper·원격 owner·TTL 상태/분산 복구 모델은 제거한다.
 | 조각 | 범위·착지 가능 조건 | 추정 prod | RED → GREEN·수용 증거 |
 | --- | --- | --- | --- |
 | 0 | §4.1 flock/FD 수명 모델·현재 lock/후계/정리 진입점 전수표. TLC는 구현 때 | 0–1파일 / +0–100 | wrapper crash/상속 누락/LOCK_UN/동시 후계/외부 cleanup 반례와 원인 뮤턴트 RED → 고정 모델 GREEN |
-| M1 (#8123) | 전체 기능 행·metadata schema·순수 registry export·generator·CI/static 검사. instance 없이 착지 | 5파일 / +550–850 | P2-7/8의 cells 교집합·witness·source·base 감축·생성 drift·선택 배선 RED/뮤턴트. 새 실행 단언 미등록, 네 결함 칸은 gap |
 | I1 (#8124 최소 선행) | startup test manifest·config/root/독립 PG·root credential·명시 기능 프로필 | 8–12 / +600–950 | P2-1/2: 플래그 누락은 UNEVALUABLE; 외부 path/DSN·inline token·token env 상속·unknown legacy credential 거부. sentinel env 노출 제거 뮤턴트 RED |
 | I2 (#8124 최소 선행) | tmux/socket·Herdr 수동 기동·provider HOME·label/API/Memento·전체 scan 경계·복원/clear/cancel | 10–16 / +800–1100 | P2-3/4: 누락 label/default API·Memento·autostart·release orphan 줄·foreign receipt가 경계를 넘지 않음. monitoring은 시험 API, down 뒤 자기 Herdr0. keychain 미확인은 BLOCKED_AUTH |
 | I3a (#8124 수명) | **시험 호스트 launcher/supervisor·상속 flock·down/reap·자원 상한·health read-back**. Driver REST 미포함 | 4–7 / +550–850 | P2-5/10: up→ready→down/reap, identity 조회까지만. 동시 acquire1000회 성공1, wrapper SIGKILL 후 dcserver 생존 시 새 acquire 거부, orphan 보유자 종료 뒤 재획득·자기 자원 정리 |
 | I3b (#8124 실물 수용) | **Driver REST·author/instance adapter·admission envelope·실제1턴**. lifecycle은 I3a 재사용 | 3–5 / +400–700 | P2-6/7: import/첫 전송 전 ID 누락·운영 기본값·receipt mismatch는 전송0/UNEVALUABLE. 자기 ref의 시험 호스트 worktree 실제 Discord1턴과 root credential·host/output identity 증거 |
 | E1 (#8120) | Rust serenity observer/example·필수 SDK 관측 seam·주입/host/precondition adapter·네 회귀 YAML | 5–10 / +800–1150(관측 seam 실측 전 추정) | P2-1/9: precondition 누락·녹화 Dispatch gap/역순·observer epoch 오류는 UNEVALUABLE. 실제 수리 전 FAIL/수리 후 GREEN. SDK seam 미입증은 strict-history gap이며 PLAN에서 크기 재평가 |
-| S1 (#8120·#8123) | 단일 supervisor 주기·예산·outbox/알림·summary·지도 소비·brief/review 틀 배선 | 4–8 / +650–1000 | 0건/skip/옛 head/누락 단언/timeout·usage unknown·알림 단절을 PASS 못 하는 RED; 실제 예약 1회+무인 실패 전달 1회 GREEN |
+| S1 (#8120) | 단일 supervisor 주기·예산·outbox/알림·summary | 4–8 / +650–1000 | 0건/skip/옛 head/누락 단언/timeout·usage unknown·알림 단절을 PASS 못 하는 RED; 실제 예약 1회+무인 실패 전달 1회 GREEN |
 
 I2나 E1의 진입점 전수조사에서 +1200을 넘길 것이 보이면 host별/observer별로 먼저 분할한다.
 I3a의 acquire1000회 시험은 attempt별로 lease 파일을 독립 open하고, winner가 barrier 동안 lock을 유지한 상태의 경합을 뜻한다.
 I3b는 assertions 모듈 import 전에 Claude·Codex·Notify의 세 양의 u64 ID·상호 구별·네 credential identity·receipt·운영 기본값 불일치를 검증한다. gate FAIL의 summary는 UNEVALUABLE(identity)이며 전송0건이다.
-P2-8은 cells 밖 host/provider, registry/YAML 교집합 밖 ID, thread/busy witness 제거, 감축 사유 제거의 네 fixture와 검사 제거 뮤턴트를 각각 RED로 고정한다.
 P2-3/4의 운영 상태 음성 시험은 합성 release 경로/프로세스 표/비허용 채널 fixture로 수행하며 운영 파일·프로세스·Discord 채널을 실제 조작하지 않는다.
 휴면 prod 코드를 미리 쌓아 clippy no-growth를 깨지 않는다. 각 opt-in 기능은 실제 호출자와 거부 경로를 함께 착지한다.
 각 구현 조각은 대상 시험·원인 제거 mutant(원복 바이트 동일)·필요 clippy·static gates 및 리뷰 ref read-back을 증거로 낸다.
@@ -493,22 +413,22 @@ I3a의 수명 수용과 I3b의 instance 자체 수용(최소1턴)은 먼저 가�
 새 wrapper의 필수 assertion gate는 이 묶음의 좁은 책임이다. #7335 live 증거 미확보 Codex 조합만 `BLOCKED_CAPABILITY`이며, instance 기반 전체 착지를 막거나 통과로 치지 않는다.
 
 사용자 순서 #8121 → #8120·#8123 → #8122 → #8124에서 #8121은 이슈 댓글상 완료(coord-tools `79bfde4`, 12/12)다.
-**기본 최소 경로:** M1과 E1 명세/RED 계약을 먼저 정리하고 #8122 설계와 병렬 진행 → 조각0·I1/I2/I3a/I3b의 작은 독립 인스턴스 선행 → E1 실제 RED/GREEN → S1.
-즉 #8124의 검증을 풀어 주는 조각만 앞당기고, #8120 전체를 기다리게 하지 않는다. M1의 착지는 인스턴스 없이 가능하다.
-순서 예외는 통보하고 이의가 있으면 M1 → E1 metadata/observer 명세(완료 아님) → #8122 → I1–I3b → E1 live/S1의 엄격 순서로 진행한다.
+**기본 최소 경로:** E1 명세/RED 계약을 먼저 정리하고 #8122 설계와 병렬 진행 → 조각0·I1/I2/I3a/I3b의 작은 독립 인스턴스 선행 → E1 실제 RED/GREEN → S1.
+즉 #8124의 검증을 풀어 주는 조각만 앞당기고, #8120 전체를 기다리게 하지 않는다.
+순서 예외는 통보하고 이의가 있으면 E1 metadata/observer 명세(완료 아님) → #8122 → I1–I3b → E1 live/S1의 엄격 순서로 진행한다.
 어느 경로든 #8120을 먼저 완료 처리하거나, #8124 없이 머지 전 live 검증을 했다고 기록하지 않는다.
 
 ## 5. 사용자 결정·미확인 준비물
 
-M1 착지와 r2 문서 제출을 막는 결정은 없다. 선택은 아래 두 부류로 나누고, 필수 준비물은 실제 live 단계에서 한 번에 요청한다(P2-11).
+r2 문서 제출을 막는 결정은 없다. 선택은 아래 두 부류로 나누고, 필수 준비물은 실제 live 단계에서 한 번에 요청한다(P2-11).
 
 | 분류 | 항목·진행 기본값 | 확인/질문 시점·미확정 처분 |
 | --- | --- | --- |
 | **기본값으로 진행·확인 요청** | 전용 public parent2개(A안). 기존8개 임대는 채택하지 않음 | 기존 사용자 결정에 맞춰 통보한다. 채널 방식 자체를 다시 질문하지 않음 |
-| **기본값 제안·확인 요청** | 지정 시험 호스트 **mac-mini(집 상주·24GB)** 한 곳. 모든 다른 레인은 review ref 제출, 해당 호스트 worktree에서 빌드/실행 | 사용자에게 호스트를 확인하되 M1/모델/격리 구현은 계속 진행. headroom·nice/taskpolicy 및 global instance1/활성턴1로 운영 경합 제한 |
+| **기본값 제안·확인 요청** | 지정 시험 호스트 **상주 장비(24GB)** 한 곳. 모든 다른 레인은 review ref 제출, 해당 호스트 worktree에서 빌드/실행 | 사용자에게 호스트를 확인하되 모델/격리 구현은 계속 진행. headroom·nice/taskpolicy 및 global instance1/활성턴1로 운영 경합 제한 |
 | **기본값으로 진행·확인 요청** | 실패 알림 우선·기존 운영 fail-open 유지, 다음 배포 자동 차단 off | 자동 배포 차단으로 바꾸려면 별도 결정. 알림/summary 구현은 진행 |
 | **기본값으로 진행·확인 요청** | 6시간 회전/야간·하루60분/24턴은 실측 전 초안, 영구 주기 off | 대표 묶음 실측 후 확정 요청. unknown token 사용량은0으로 쓰지 않고 토큰 실측 DoD 미완료 |
-| **기본값으로 진행·확인 요청** | M1/#8122 병렬·I1–I3b 최소 선행 | 통보 후 이의가 있으면 §4 엄격 순서. 별도 승인 대기로 구현 준비를 멈추지 않음 |
+| **기본값으로 진행·확인 요청** | E1 명세/#8122 병렬·I1–I3b 최소 선행 | 통보 후 이의가 있으면 §4 엄격 순서. 별도 승인 대기로 구현 준비를 멈추지 않음 |
 | **반드시 물어야 함** | 머지 전 실제 실행을 **모든 관련 PR의 새 차단 게이트**로 강제할지 | 기본은 권고/증거 첨부·차단 아님. 사용자 결정 전 게이트를 켜지 않음. E1 자체 수용의 실물 증거는 별개 |
 | **반드시 물어야 함** | 운영 봇 Administrator/다른 권한 때문에 시험 category 경계를 만족하지 못할 때 운영 권한 변경 | 운영 권한을 자동 변경하지 않음. 해당 live 기동만 HOLD하고 사용자에게 선택 요청 |
 | **반드시 준비를 요청** | 네 시험 앱·§1.3 금고 항목·독립 provider 인증/키체인·시험 채널·명령 Integrations 제한·알림 recipient | I3a identity 조회/I3b live 전 한 번에 요청. token 값/금고 내용은 요청·출력하지 않고 항목 생성/권한만 안내. 준비 안 됨은 BLOCKED_AUTH/권한 HOLD |

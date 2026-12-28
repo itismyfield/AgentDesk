@@ -294,23 +294,10 @@ ready primary/primary offline의 두 통제군으로 실패가 단순 auth/준�
 
 ### 3.5 thread·channel 실제 host — R-host, #8118
 
-시험 프로필의 `session_hosts.herdr.channels`에는 **parent 두 개만** 넣고, 방금 만든 thread ID를
-수동으로 추가하지 않는다. 그 우회는 원증상을 숨긴다. endpoint는 receipt가 만든 local
-`legacy_dedicated` Herdr의 execution_node/socket/home/session이고 기본 endpoint fallback은 금지한다
-(`src/config/session_hosts.rs:75`, :91).
-프로필 전환은 인스턴스 수명 계약을 거쳐 boot ID를 새로 받으며, 실행 중 config hot switch로 하지 않는다.
-
-| 기대 host | 실제 확인 |
-| --- | --- |
-| Herdr | health detail의 실제 admission + `agentdesk herdr status`의 channel/provider/nonce/bound/pane witness(`herdr.py:145`, :187) + receipt endpoint/workspace/pane의 provider child identity |
-| thread 출력 | actual thread→parent binding과 O source/output sink, 첫 응답·busy 후속·취소 결과가 그 thread에만 있음. parent 오송신·legacy fallback 0; `source not bound`는 FAIL |
-
-기존 health/status는 channel→endpoint join이 부족하다고 명시한다(`herdr.py:155`). 새 관측 adapter는
-expected와 observed host를 별도 필드로 유지하고 exact nonce로 join한다. config에 Herdr라고 적힌 사실을
-actual host로 복사하면 안 된다. binding DB만 있고 provider child가 없거나 모호하면 평가 불가다.
-수정 전 `herdr_launch.rs:59`→`session_hosts.rs:158`은 exact channel 조회, `tui_o/channel_policy.rs:74`도
-parent 상속이 없어 새 thread가 tmux/legacy로 가면 **응답 본문이 정상이어도 host/output 단언은 RED**다.
-뮤턴트는 thread의 parent 상속을 각각 host·output 쪽에서 제거한다.
+시험 프로필에는 부모 채널만 등록한다. 새 스레드 ID를 수동으로 추가하면 상속 오류가 가려진다.
+[호스트 관측 절차](e2e/multi-provider-e2e.md)에 따라 부모 채널에서 기대 호스트를 확인하고 스레드에서 실제 세션을 확인한다.
+설정만 보고 실행 호스트를 추정하지 않는다. 첫 응답과 작업 중 후속 입력, 취소 결과가 해당 스레드에만 게시되는지도 따로 검사한다.
+본문이 정상이더라도 호스트나 출력 경로가 다르면 실패다. 두 경로의 부모 상속을 각각 제거해 이 조건을 검증한다.
 부모 필드의 정본/이름 변경은 #8119 소유다(`docs/session-naming.design.md:81`). 새 이름 문자열에 의존하지 않는다.
 
 ### 3.6 RED 증거의 등급
@@ -324,9 +311,9 @@ parent 상속이 없어 새 thread가 tmux/legacy로 가면 **응답 본문이 �
 같게 이식한 harness commit을 별도 기록하고 제품 수정 바이트가 들어가지 않았음을 diff로 증명한다.
 원인 제거 뮤턴트는 각 단언에 RED, 복원 바이트 SHA256 동일과 복원 후 GREEN을 요구한다.
 
-#8123 기능 지도와 실행 명세를 연결할 표는 다음과 같다. operation 이름은 아직 등록되지 않은 계약이다.
+아래 시나리오의 operation 이름은 아직 등록되지 않은 계약이다.
 
-| 기능 claim | scenario / 필수 operation | 원증상 qualifier | 현재 live 증거 |
+| 사용자 동작 | scenario / 필수 operation | 원증상 qualifier | 현재 live 증거 |
 | --- | --- | --- | --- |
 | busy 입력 결과 표시 | R-marker / reaction_history, host_identity | #8113, human/managed/Claude/Herdr/channel/busy | gap; 기존 fixture RED는 별도 |
 | busy 입력 즉시 합류 | R-inject / inject_before_turn_end, injection_latency, exactly_once, pre_submit_busy_witness | #8114, human 또는 controlled_ingress(별도)/native-busy/Claude/Herdr/channel; B 직전 managed claim/inflight·durable external holder 없음 | gap; witness 없으면 UNEVALUABLE |
@@ -385,7 +372,6 @@ summary와 별도로 단일 supervisor의 `status.json`에 heartbeat·enabled·r
 
 occurrence key는 scenario×provider×host×surface×idle/busy에 ingress provenance(human_gateway/controlled_ingress/bot)·managed/native·
 preferred-node 조건·O/Legacy qualifier와 assertion operation/occurrence를 더한다.
-#8123 기능 지도에는 같은 key로 join한다. 선언 coverage와 실제 실행 최근성은 별도 열이다.
 같은 cell의 다른 host나 bot/controlled_ingress 실행을 human Gateway/Herdr 칸에 합산하지 않는다.
 
 PASS는 expected=executed live occurrence set, 실행 수>0, 필수 assertion 전부 complete/pass,
@@ -526,9 +512,7 @@ mutation-pending 작성 전후 crash와 ACK 불명→늦은 서버 수락도 모
 미완결 전송이 있으면 Pending 대신 PausedUncertain으로 가며, 다음 writer가 시작하지 않아야 한다.
 불변식은 resource당 live 입력 writer≤1, 살아 있는 holder 탈취0, foreign cleanup0,
 Released 후 이전 writer의 신규 입력0이다. 생존성은 모든 holder 종료 및 실제 idle 확인 뒤 다음 요청 진행이다.
-L0의 실제 TLC 결과·짧은 반례·실제 Python flock 재생은
-[lease 수명 모델 보고서](statecharts/e2e-run-lease/lease.report.md)에 있다. 정상 GREEN은 제안한 수명 계약의
-유계 검증이며 현재 제품 lease를 고쳤다는 뜻이 아니다. 기존 read/O_TRUNC·TTL·unlink 반례는 별도로 재생한다.
+L0에서 제안한 수명 계약을 한정된 범위에서 검증했다. 실제 lease의 read/O_TRUNC·TTL·unlink 반례는 별도로 재생한다.
 분산 lease·복잡한 자동 복구·새 운영 정리 권한은 모델과 구현 범위에 넣지 않는다.
 
 ## 7. 구현 조각과 수용 순서
@@ -540,12 +524,12 @@ SDK vendoring이나 외부 소비자 코드를 숨기지 않는다. giant driver
 | 조각 | 범위·예상 prod 파일/순 코드 | 선행·수용 |
 | --- | --- | --- |
 | S0 | 보존 로그/usage 자료 수집·replay 표·묶음 manifest, 0–2 / +0–180 | 94 묶음/188 판정과 원문 수치 일치 창을 분리해 확보. 원인·usage unknown 유지. 근거 없는 0/PASS와 기간 밖 표본 혼합 RED |
-| L0 | run lease와 #8124 FD 수명 작은 모델, 0–1 / +0–100 | #8124 조각0와 통합 검토. TTL 탈취/동시 writer/부모 crash/FD 누락 뮤턴트 RED. **상태(11-17): 모델 완료, prod 0.** 25 cfg(정상 4 GREEN·뮤턴트 21 RED), 부모 crash 회수 `NoOrphanOwner`·`crash_no_reclaim`과 보유 lease 종료 liveness `HeldEventuallyEnds` 추가([보고서](statecharts/e2e-run-lease/lease.report.md)). S1·S2는 #8124 I3a/I3b 착지 뒤 |
+| L0 | run lease와 #8124 FD 수명 작은 모델, 0–1 / +0–100 | #8124 조각0와 통합 검토. TTL 탈취/동시 writer/부모 crash/FD 누락 뮤턴트 RED. **상태(11-17): 모델 완료, prod 0.** 25 cfg(정상 4 GREEN·뮤턴트 21 RED), 부모 crash 회수 `NoOrphanOwner`·`crash_no_reclaim`과 보유 lease 종료 liveness `HeldEventuallyEnds` 추가. S1·S2는 #8124 I3a/I3b 착지 뒤 |
 | E1a | serenity sequence seam spike·Notify observer/example·NDJSON, 3–6 / +400–800 | #8124 I1/I2/I3a의 경계, I3b의 실제 앱 identity. seam 미입증은 다음 조각 진행해도 strict-history claim off. gap/역순/overflow/actor 혼동·actor 없는 bulk 제거 유실 RED |
 | E1-ingress | test-only FullEvent→router adapter·receipt/boot/parent/nonce 검증·원래 bot 이벤트 중복 방지·provenance, 2–4 / +180–350(미실측) | E1b 앞, #8124 I2/I3a 경계 및 I3b 실제 host·E1a 관측 재사용. 경계/옛 boot/nonce 재사용·이중 실행·controlled_ingress를 human Gateway로 합산하는 뮤턴트 RED |
 | E1b | busy trace·reaction/주입 adapter·R-marker/R-inject·human 수용, 4–8 / +600–1100 | I3b + E1a + E1-ingress. 수리 전 #8113/#8114 RED, 수리 후 GREEN 및 원인 뮤턴트. #8114 native-busy 선행/분기 witness 필수·managed 대조군 분리. human Gateway 1회는 코디네이터가 `cua-driver call`로 Discord 앱을 조작해 수행. 정기 수동 0 |
 | E1c | fresh/thread host/output adapter·R-fresh/R-host, 3–7 / +450–900 | I3b, #8115 fix 재사용, #8118/#8119 parent descriptor 계약. 수리 전/후 및 host/output 개별 상속 제거 뮤턴트 |
-| S1 | 단일 runner·channel flock·budget·manifest/cursor·배포 inbox, 4–8 / +600–1050 | L0 + #8124 I3a/I3b, capability별 E1. 동시 acquire·crash·old owner·due 경계·off·예산 reservation RED. **상태(11-18): 구현.** `scripts/e2e/continuous/`(`tick`·`hold`·`submit`), 기본 off·주기/예산 null. E1 없는 칸은 `BLOCKED_CAPABILITY`로 기록하고 실행하지 않는다. 모델에 `OffNoRun`·`RunHasReservation`·`WithinBudget`·`CursorCountsFinishedRuns` 추가([보고서](statecharts/e2e-run-lease/lease.report.md)). mutation-pending 기록·summary/status는 S2 |
+| S1 | 단일 runner·channel flock·budget·manifest/cursor·배포 inbox, 4–8 / +600–1050 | L0 + #8124 I3a/I3b, capability별 E1. 동시 acquire·crash·old owner·due 경계·off·예산 reservation RED. **상태(11-18): 구현.** `scripts/e2e/continuous/`(`tick`·`hold`·`submit`), 기본 off·주기/예산 null. E1 없는 칸은 `BLOCKED_CAPABILITY`로 기록하고 실행하지 않는다. 모델에 `OffNoRun`·`RunHasReservation`·`WithinBudget`·`CursorCountsFinishedRuns` 추가. mutation-pending 기록·summary/status는 S2 |
 | S2 | summary/status/outbox·공유 순수 소비자, 3–6 / +350–700 | S1. 0건/skip/옛 head/schema/누락 단언/timeout/usage unknown/알림 실패 RED. scheduled 실제1회 + 실패 알림1회 증거 |
 | S3 | briefing_checks·coord monitor 배선 및 deploy companion 요청, 2–5 / +150–400 | S2. 외부 도구 소유 coordinator와 파일 경계 확정 후 별도 리뷰. fixture status 소비·STALE/NO_DATA/disabled/host 불가 검증. deploy는 fail-open 유지 |
 
@@ -556,7 +540,7 @@ SDK vendoring이나 외부 소비자 코드를 숨기지 않는다. giant driver
 `docs/test-infra.design.md:482`의 Codex Herdr 생성·후속·회수·취소 실물 각1회다.
 같은 조건의 기존 증거를 검증해 재사용하거나 I3b 이후 시험 인스턴스에서 확보한 뒤 **그 Codex Herdr 칸만** 연다.
 없으면 BLOCKED_CAPABILITY이며 다른 Claude 조각까지 가짜 PASS 또는 전면 대기로 바꾸지 않는다.
-#8123는 metadata key/기능 지도 join을 먼저 착지할 수 있으나 신규 operation을 실행 증거 없이 covered로 표시하지 않는다.
+새 operation은 실행 증거가 있어야 검증된 것으로 표시한다.
 
 각 구현 조각은 대상 시험·RED/GREEN·뮤턴트 복원·자기 파일 clippy 경고0·필수 CI 선택을 확인하고,
 리뷰 전에 source-scan readers와 정적 prepush를 수행한다. 이번 문서는 설계 단계이므로 cargo/실물 시험을

@@ -16,7 +16,6 @@ pub struct ProviderRuntimeProbe {
 
 pub trait ProviderRuntimeExt: Sized {
     fn registry_entry(&self) -> Option<&'static ProviderRegistryEntry>;
-    fn default_channel_provider() -> Option<Self>;
     fn from_channel_suffix(channel_name: &str) -> Option<Self>;
     fn resolve_runtime_path(&self) -> Option<String>;
     fn probe_runtime(&self) -> Option<ProviderRuntimeProbe>;
@@ -38,14 +37,6 @@ impl ProviderRuntimeExt for ProviderKind {
         provider_registry()
             .iter()
             .find(|entry| entry.id == self.as_str() && !matches!(self, Self::Unsupported(_)))
-    }
-
-    fn default_channel_provider() -> Option<Self> {
-        crate::config_live_reload::current()
-            .map(|config| config.onboarding.effective_default_provider())
-            .unwrap_or_else(|| {
-                crate::config::OnboardingConfig::default().effective_default_provider()
-            })
     }
 
     fn from_channel_suffix(channel_name: &str) -> Option<Self> {
@@ -90,7 +81,7 @@ impl ProviderRuntimeExt for ProviderKind {
             .cloned()
             .filter(|provider| Self::from_str_or_retired(provider.as_str()).is_some())
             .or_else(|| channel_name.and_then(Self::from_channel_suffix))
-            .or_else(Self::default_channel_provider)
+            .or_else(crate::config_live_reload::default_channel_provider)
     }
 
     fn is_channel_supported(

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use crate::services::discord::health::HealthRegistry;
 use crate::services::provider::ProviderKind;
@@ -510,7 +510,7 @@ async fn committed_and_filed(
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_purge_on_an_owner_whose_last_save_is_pending_answers_no_depth() {
-    use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
+    use crate::services::runtime_store::durable_probe::{Plan, Step, Watch};
     use crate::services::turn_cancel_queue_guard::{
         CancelRemovalWitness, capture_queue_before_cancel_on, record_queue_loss_after_cancel,
     };
@@ -577,7 +577,7 @@ async fn a_purge_on_an_owner_whose_last_save_is_pending_answers_no_depth() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_save_pending_since_the_capture_answers_no_depth() {
-    use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
+    use crate::services::runtime_store::durable_probe::{Plan, Step, Watch};
     let (provider, channel) = (ProviderKind::Claude, ChannelId::new(7_892_202));
     let handle = ChannelMailboxRegistry::default().handle(channel);
     let owned = QueuePersistenceContext::new(&provider, "owner-token", None);

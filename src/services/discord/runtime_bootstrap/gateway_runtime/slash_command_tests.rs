@@ -272,7 +272,7 @@ impl Rig {
             let mut interaction = interaction;
             let payload = interaction.channel.as_mut().unwrap();
             interaction.channel_id =
-                ChannelId::new(COMMAND_CHANNEL + u64::from(payload.parent_id.is_some()));
+                serenity::ChannelId::new(COMMAND_CHANNEL + u64::from(payload.parent_id.is_some()));
             payload.id = interaction.channel_id;
             let mut bot = self.command_bot(data).await;
             bot.manager = Some(manager);

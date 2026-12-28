@@ -1,10 +1,10 @@
-import { useIsFetching, useQueries, useQueryClient } from "@tanstack/react-query";
+import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useState, type PointerEvent } from "react";
 import type { Project, ProjectItem } from "../../api/projects";
 import { plainLine } from "../../lib/plainLine";
 import { readLocalStorageValue, removeLocalStorageValue, writeLocalStorageValue } from "../../lib/useLocalStorage";
 import { cn, TONE_COLOR } from "../common/KitPrimitives";
-import { boardKey, itemKey, itemOptions, type Board } from "./projectQueries";
+import { boardKey, projectKey, type Board } from "./projectQueries";
 import { connections, crosses, edgeKey, layout, place, readTies, retained, width, type Point, type Tie } from "./projectTies";
 import { cardName, itemNumber, itemState, type Tr } from "./projectView";
 
@@ -42,33 +42,40 @@ export default function ProjectDependencies(props: Props) {
   </div>;
 }
 
-function useConnections({ project, board, visible }: Props, all: boolean) {
+function useConnections({ project, board, visible }: Props) {
   const client = useQueryClient();
-  const refreshing = useIsFetching({ queryKey: boardKey(project.id) });
-  const boardState = client.getQueryState(boardKey(project.id));
-  const reads = useQueries({ queries: board.items.map((item) => ({
-    ...itemOptions(project.id, item.id), enabled: all || visible.has(item.id),
-  })) });
-  const failed: typeof reads = [];
+  const [scope, setScope] = useState<Set<string> | null>(() => new Set(visible.keys()));
+  if (scope && [...visible.keys()].some((id) => !scope.has(id))) setScope(new Set([...scope, ...visible.keys()]));
+  const boardQuery = boardKey(project.id);
+  const projectQuery = projectKey(project.id);
+  const refreshing = useIsFetching({ queryKey: boardQuery }) + useIsFetching({ queryKey: projectQuery });
+  const stale = [boardQuery, projectQuery].some((key) => {
+    const state = client.getQueryState(key);
+    return state?.isInvalidated || state?.error;
+  });
+  const tasks = new Map(project.controls?.tasks.map((task) => [task.id, task]));
   const keys = new Set<string>();
   const items = new Map(board.items.map((item) => [item.id, item]));
-  let complete = !board.finishedCursor && !refreshing && !boardState?.isInvalidated && !boardState?.error && items.size === project.counts.total;
-  reads.forEach(({ data, isFetching, isError }, i) => {
-    const item = board.items[i];
-    if (isFetching || client.getQueryState(itemKey(project.id, item.id))?.isInvalidated) complete = false;
-    if (isError || !data || data.project_id !== project.id || data.id !== item.id ||
-      data.revision !== item.revision || !Array.isArray(data.depends_on) ||
-      !data.depends_on.every((id) => typeof id === "string" && id)) {
-      if (!isFetching && (data || isError)) failed.push(reads[i]);
+  let complete = !board.finishedCursor && !refreshing && !stale && items.size === project.counts.total && tasks.size === items.size;
+  let failed = false;
+  for (const item of board.items) {
+    if (scope && !scope.has(item.id)) {
       complete = false;
-      return;
+      continue;
     }
-    for (const from of data.depends_on) {
+    const task = tasks.get(item.id);
+    if (item.project_id !== project.id || !task || task.revision !== item.revision ||
+      !Array.isArray(task.depends_on) || !task.depends_on.every((id) => typeof id === "string" && id)) {
+      failed = true;
+      continue;
+    }
+    for (const from of task.depends_on) {
       if (!items.has(from)) complete = false;
       keys.add(edgeKey(from, item.id));
     }
-  });
-  return { keys, items, complete, failed };
+  }
+  const retry = failed && !refreshing ? () => client.invalidateQueries({ queryKey: boardQuery }) : undefined;
+  return { keys, items, complete: complete && !failed, retry, all: !scope, showAll: () => setScope(null) };
 }
 
 function useTies(storage: string, complete: boolean, keys: Set<string>) {
@@ -89,8 +96,7 @@ function useTies(storage: string, complete: boolean, keys: Set<string>) {
 
 function Dependencies(props: Props & { storage: string }) {
   const { project, board, visible, selectedId, storage, tr } = props;
-  const [all, setAll] = useState(false);
-  const { keys, items, complete, failed } = useConnections(props, all);
+  const { keys, items, complete, retry, all, showAll } = useConnections(props);
   const { ties, setTies, undo, setUndo } = useTies(storage, complete, keys);
   const [active, setActive] = useState<number>();
   const [trace, setTrace] = useState("");
@@ -278,9 +284,9 @@ function Dependencies(props: Props & { storage: string }) {
     <div className={row}>
       <strong>{tr("연결 목록", "Connections")}</strong>
       <span role="status">{!complete && tr("일부 확인 · ", "Partial · ")}{counts([...known])}</span>
-      {!all && !complete && <button className={control} onClick={() => setAll(true)}>{tr("전체 연결 보기", "All connections")}</button>}
+      {!all && !complete && <button className={control} onClick={showAll}>{tr("전체 연결 보기", "All connections")}</button>}
       {all && board.finishedCursor && <button className={control} onClick={props.onMoreFinished}>{tr("끝난 일감 더 보기", "More finished items")}</button>}
-      {failed.length > 0 && <button className={control} onClick={() => failed.forEach((read) => void read.refetch())}>{tr("다시 시도", "Retry")}</button>}
+      {retry && <button className={control} onClick={retry}>{tr("다시 시도", "Retry")}</button>}
     </div>
     <ul className="m-0 max-h-64 list-none overflow-auto p-0">
       {edges.map(({ key, name, source, target }) => <li key={key} className={cn(row, "border-t border-[var(--line-soft)]", highlighted.has(key) && "bg-[var(--accent-soft)]")}>

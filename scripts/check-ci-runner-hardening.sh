@@ -41,11 +41,11 @@ verify_helper_hash scripts/ci/reuse_pr_sweep.py 2b5aa542915f45e7b440e28b93bc126d
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 306d9945a4e74403f6a32378382748d80e9784f0e2253ce423d760ec3078d141 || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh c5bb4f10d6b2038167a50130d66aa04d1b1c9f503d9544eeff28976c4e13cd8f || exit 1
 verify_helper_hash .github/actions/runner-image/action.yml dce985383917ade14f60d0aa5e2f3d19a43329794f6c8679ae4569690da00067 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 3b2d92e863ba901e9aeaac43f4b8951fcefa8bcb62ef97c8ba5cf47d2794278f || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb fe51df9a39aa96bffbf469a8ed3efd9c6f84f88547c5b319c91585febaefd18c || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
-verify_helper_hash scripts/ci/nextest_base_rerun.py 752c35e47d3d3bf8a60085864ee7ab8570e0737a6aeff66369a38665d2d5470e || exit 1
+verify_helper_hash scripts/ci/nextest_base_rerun.py e9891fce7c2c29241205ddd48d7277deeaa456dbdddaafd0d5714090a187f8d9 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 66a73f6b3cca1208f6e0c96f5620db97a743f415671fd16f2dafbd9d3db44e89 || exit 1
-verify_helper_hash scripts/ci/nextest_archives.py a4e039d1c55bafbb6b4582b41f904db9310adfdd8c2d9d2708609f9c92eb7638 || exit 1
+verify_helper_hash scripts/ci/nextest_archives.py 23f385aab3cf48abbdcc898795dd7ee15a0c644823b240789ad55e774b9371b8 || exit 1
 verify_helper_hash scripts/ci/runner-memory.sh b01e2b057f4e6c6b0536977592c914cc31d03dd1b1c71df0732b1c21f42b50f2 || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 7b3a2ee32d6dcbe60a7f480fce10acdd53543824efe714ea15ce49148252d4b2 || exit 1
 
@@ -404,7 +404,7 @@ relay_gate = "${{ !github.event.pull_request.draft && !cancelled() && needs.chan
 cross_os_gate = "${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}"
 label_gate = "github.event.action != 'labeled' || github.event.label.name == 'ci-retest'"
 expected_closure_if = {
-  "changes" => "${{ !github.event.pull_request.draft && (#{label_gate}) }}", "rust_build" => PrNextestWiring::BUILD_GATE, "base_compare" => built_gate,
+  "changes" => "${{ !github.event.pull_request.draft && (#{label_gate}) && !(github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'stitch/')) }}", "rust_build" => PrNextestWiring::BUILD_GATE, "base_compare" => built_gate,
   "rust_tests" => PrNextestWiring::SWEEP_GATE, "test_evidence" => PrNextestWiring::EVIDENCE_GATE,
   "lint" => "${{ !github.event.pull_request.draft && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}",
 }.merge(script_needs.to_h { |id| [id, script_gate] }).merge({

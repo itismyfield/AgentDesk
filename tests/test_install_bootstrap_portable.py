@@ -597,7 +597,7 @@ elif "releases/latest" in request:
                             "404" if os.environ["FIXTURE_MODE"] == "source" else "200")
     metadata = json.dumps({
         "tag_name": "v1.0.0",
-        "assets": [{"name": "agentdesk-darwin-aarch64.tar.gz"}, {"name": "checksums.txt"}],
+        "assets": [{"name": os.environ["FIXTURE_FILENAME"]}, {"name": "checksums.txt"}],
     }, indent=2) if status == "200" else '{"message": "Not Found"}'
     payload = os.environ.get("FIXTURE_RELEASE_DATA", metadata)
     if "-o" in args:
@@ -623,7 +623,7 @@ elif "https://github.com/example/AgentDesk/releases/download/" in request:
         log.write(url + "\n")
     prefix = "https://github.com/example/AgentDesk/releases/download/v1.0.0/"
     assets = {
-        prefix + "agentdesk-darwin-aarch64.tar.gz": "FIXTURE_ARCHIVE",
+        prefix + os.environ["FIXTURE_FILENAME"]: "FIXTURE_ARCHIVE",
         prefix + "checksums.txt": "FIXTURE_CHECKSUMS",
     }
     if url not in assets or url.rsplit("/", 1)[-1] == os.environ.get("FIXTURE_UNAVAILABLE_ASSET"):
@@ -649,6 +649,7 @@ else:
             "AGENTDESK_CODESIGN_IDENTITY": "-", "AGENTDESK_BUNDLE_ID": "org.example.agentdesk",
             "AGENTDESK_INSTALL_DATABASE_URL": "postgres://fixture@127.0.0.1/fixture",
             "FIXTURE_ROOT": str(fixture), "FIXTURE_MODE": mode,
+            "FIXTURE_FILENAME": "agentdesk-darwin-aarch64.tar.gz",
             "FIXTURE_ARCHIVE": str(temp / "release.tar.gz"),
             "FIXTURE_CHECKSUMS": str(temp / "checksums.txt"),
             "FIXTURE_REAL_TAR": shutil.which("tar") or "/usr/bin/tar",
@@ -701,13 +702,13 @@ else:
                 ):
                     stream.write(f'\n: "fixture-{field}={value}"\n')
         with tarfile.open(env["FIXTURE_ARCHIVE"], "w:gz") as archive:
-            archive.add(fixture, arcname="agentdesk-darwin-aarch64",
+            archive.add(fixture, arcname=env["FIXTURE_FILENAME"].removesuffix(".tar.gz"),
                         filter=lambda info: None if ".git" in Path(info.name).parts or (
                             env.get("FIXTURE_LEGACY_ARTIFACT") and Path(info.name).name in
                             ("install_runtime_assets.py", "runtime-assets.txt")) else info)
         digest = hashlib.sha256(Path(env["FIXTURE_ARCHIVE"]).read_bytes()).hexdigest()
         checksum_text = env.get("FIXTURE_CHECKSUM_TEMPLATE", "{digest}  {name}\n").format(
-            digest=digest, name="agentdesk-darwin-aarch64.tar.gz",
+            digest=digest, name=env["FIXTURE_FILENAME"],
         )
         Path(env["FIXTURE_CHECKSUMS"]).write_text(checksum_text, encoding="utf-8")
         script = Path(env["TMPDIR"]) / "installer-snapshot.sh"
@@ -888,6 +889,21 @@ else:
                 requests = Path(env["FIXTURE_RELEASE_LOG"]).read_text().splitlines()
                 self.assertEqual(requests, list(expected_requests), log)
                 self.assertFalse(list(Path(env["TMPDIR"]).glob("agentdesk-install.*")), log)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux release")
+    def test_linux_release_installs_verified_bundle_only_into_fresh_root(self):
+        _, root, fixture, env = self.installer_sandbox("release")
+        env.update(FIXTURE_OS="Linux", FIXTURE_ARCH="x86_64", FIXTURE_FILENAME="agentdesk-linux-x86_64.tar.gz")
+        del env["AGENTDESK_INSTALL_DATABASE_URL"]
+        damaged = self.install_fixture(fixture, {**env, "FIXTURE_TAMPER_ARCHIVE": "1"})
+        self.assertNotEqual(damaged.returncode, 0)
+        self.assertIn("Checksum mismatch", damaged.stderr)
+        self.assertFalse(root.exists())
+        self.assert_installed_fixture(root, self.install_fixture(fixture, env))
+        self.assertTrue((root / "dashboard/dist/index.html").is_file())
+        self.assertFalse((root / "config/agentdesk.yaml").exists())
+        self.assertNotEqual(self.install_fixture(fixture, env, "two").returncode, 0)
+        self.assertEqual(subprocess.check_output([root / "agentdesk", "--version"], text=True).strip(), "agentdesk one")
 
     @unittest.skipIf(os.name == "nt" or shutil.which("sha256sum") is None, "POSIX checksum fallback")
     def test_archive_checksum_can_use_sha256sum_without_shasum(self):

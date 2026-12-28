@@ -2,6 +2,8 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedOwner, HostedState,
 };
+use crate::services::session_host::registry;
+use adk_runtime::services::agent_protocol::choice::ChoiceRequest;
 use tokio::sync::watch;
 
 pub static CHOICE_WINDOWS: LazyLock<watch::Sender<HashMap<u64, Option<ChoiceWindow>>>> =
@@ -13,10 +15,19 @@ pub struct ChoiceWindow {
     pub nonce: String,
     pub owner: HostedOwner,
     pub location: Option<HostedLocation>,
-    pub record: Osc7501Record,
+    pub record: Option<Osc7501Record>,
+    pub question: Option<(u64, String, ChoiceRequest)>,
 }
 
 impl ChoiceWindow {
+    pub fn current_question(&self, channel: u64) -> Option<bool> {
+        let watch = lock(&WATCHES).get(&channel)?.clone();
+        let watch = lock(&watch);
+        let facts = watch.facts()?;
+        let pending = question(facts, self.record.as_ref()?);
+        Some(pending == self.question && facts.caught_up().ok()?)
+    }
+
     pub fn belongs(&self, shared: &SharedData, provider: &ProviderKind) -> bool {
         self.owner.provider == provider.as_str()
             && self.owner.discord_token_hash == shared.token_hash
@@ -50,13 +61,12 @@ pub fn trust_window_text(owner: &HostedOwner, location: Option<&HostedLocation>)
                     &route.endpoint.session_name,
                 ))
             .then_some(())?;
-            if let Some(cmd) = crate::services::session_host::registry::attach_command(at) {
+            if let Some(cmd) = registry::attach_command(at) {
                 return Some(format!("같은 엔진 서버에 연결된 터미널에서 `{cmd}`로 열고"));
             }
             let engine = route.endpoint.host.label();
-            let ids = at
-                .pane_id
-                .splitn(2, '|')
+            let ids = registry::pane_ids(at)?
+                .into_iter()
                 .map(safe)
                 .collect::<Option<Vec<_>>>()?;
             Some(format!(
@@ -74,31 +84,43 @@ pub(crate) fn is_trust_window_text(text: &str) -> bool {
     text.starts_with(TRUST_WAIT) && text.ends_with(TRUST)
 }
 
-pub(super) fn note(channel: u64, run: &HostReading) {
+fn question(facts: &InputFacts, status: &Osc7501Record) -> Option<(u64, String, ChoiceRequest)> {
+    use Osc7501State::*;
+    let (id, asynchronous, ask) = facts.question_pending.as_ref()?;
+    match (*asynchronous, status.state, status.kind) {
+        (true, Done | Idle, _) | (false, Blocked, Some(BlockedKind::Question)) => {
+            Some((0, id.clone(), ask.clone()?))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn note(channel: u64, run: &HostReading, facts: Option<&InputFacts>) {
     if run.liveness == SessionLiveness::ProbeFailed {
         return;
     }
-    let record = run
-        .status
-        .as_ref()
-        .filter(|now| now.state == Osc7501State::Blocked);
+    let ready = || question(facts?, run.status.as_ref()?);
+    let question = ready().filter(|_| run.owner.provider == "codex");
     CHOICE_WINDOWS.send_if_modified(|windows| {
-        let Some(record) = record else {
+        let active = |r: &&Osc7501Record| r.state == Osc7501State::Blocked || question.is_some();
+        let Some(record) = run.status.as_ref().filter(active) else {
             return windows.insert(channel, None) != Some(None);
         };
-        if let Some(Some(last)) = windows.get(&channel)
-            && &last.record == record
+        if let Some(Some(last)) = windows.get_mut(&channel)
             && last.nonce == run.nonce
             && last.owner == run.owner
+            && last.question == question
+            && (question.is_some() || last.record.as_ref() == Some(record))
         {
-            return false;
+            return last.record.replace(record.clone()).as_ref() != Some(record);
         }
         let window = ChoiceWindow {
             opened: uuid::Uuid::new_v4(),
             nonce: run.nonce.clone(),
             owner: run.owner.clone(),
             location: run.location.clone(),
-            record: record.clone(),
+            record: Some(record.clone()),
+            question,
         };
         windows.insert(channel, Some(window));
         true

@@ -3,8 +3,10 @@ import type { Utterance, VoiceScope } from './classify.ts'
 
 export interface SpokenClip { text: string; pcm16: Buffer; usage?: Usage; model?: string; stream?: 'chunk' | 'end' }
 export type Synthesis = { clip: SpokenClip } | { error: 'rate-limit' | 'external' | 'cancelled' }
+type Output = { signal?: AbortSignal; play?: (clip: SpokenClip) => void; allowSwitch?: boolean }
 
-export async function synthesize(scope: VoiceScope, u: Utterance, settings: ModelConfig, text: string, io: VoiceTransport, requestSignal?: AbortSignal, play?: (clip: SpokenClip) => void): Promise<Synthesis> {
+export async function synthesize(scope: VoiceScope, u: Utterance, settings: ModelConfig, text: string, io: VoiceTransport, output: Output): Promise<Synthesis> {
+  const { signal: requestSignal, play } = output
   const { tts: preferred, voice } = modelConfig(settings)
   if (!text.trim() || Buffer.byteLength(text) > 8192 || !scope.accepts(u) || requestSignal?.aborted) return { error: 'cancelled' }
   let bytes = 0
@@ -26,8 +28,11 @@ export async function synthesize(scope: VoiceScope, u: Utterance, settings: Mode
     for await (const evt of io.interaction('/v1beta/interactions', request, signal)) {
       if (evt.type === 'error') {
         settle(undefined, evt.status, evt.rejected === true && !bytes)
-        if (evt.daily) scope.budget.exhaust(model)
+        const daily = evt.status === 429 && evt.daily
+        if (daily) scope.budget.exhaust(model)
         if (signal.aborted || !scope.accepts(u)) return { error: 'cancelled' }
+        if (daily && !bytes && output.allowSwitch !== false)
+          return synthesize(scope, u, settings, text, io, { ...output, allowSwitch: false })
         return { error: evt.status === 429 ? 'rate-limit' : 'external' }
       }
       if (signal.aborted || !scope.accepts(u)) return { error: 'cancelled' }

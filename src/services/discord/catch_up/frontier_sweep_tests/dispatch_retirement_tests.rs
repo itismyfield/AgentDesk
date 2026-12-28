@@ -2,6 +2,7 @@ use super::*;
 use crate::db::turns::{
     TerminalOutcome, TurnReceipt, discord_delivery_origin, discord_turn_id, record_turn_receipt,
 };
+use crate::domain::ids::UserId;
 use crate::services::discord::catch_up::scan_progress::clear_channel_discarding_catch_up_backlog;
 use crate::services::discord::catch_up::scan_progress::{self as progress, Origin};
 use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -388,7 +389,7 @@ async fn i7441a2_failed_dispatch_is_retired_without_settlement_pg() {
                 &fx.shared,
                 channel,
                 Arc::new(discord::CancelToken::new()),
-                serenity::UserId::new(HUMAN_ID),
+                UserId::new(HUMAN_ID),
                 message
             )
             .await
@@ -435,7 +436,7 @@ async fn i7441a2_failed_or_corrupt_dispatch_proof_rescans() {
                 &fx.shared,
                 channel,
                 Arc::new(discord::CancelToken::new()),
-                serenity::UserId::new(HUMAN_ID),
+                UserId::new(HUMAN_ID),
                 message
             )
             .await

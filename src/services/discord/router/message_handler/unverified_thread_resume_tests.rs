@@ -1,4 +1,6 @@
 use super::REASON;
+use crate::domain::ids::ChannelId;
+use crate::domain::ids::UserId;
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::claude::fresh_notice;
 use crate::services::discord::prompt_builder::{DispatchProfile, load_channel_recent_context};
@@ -9,7 +11,6 @@ use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
 use crate::services::tui_o::cutover::{claude_thread, test_override};
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_prompt_dedupe::binding_events as p5;
-use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 
 const NATIVE: &str = "8372aaaa-0000-4000-8000-000000000001";
@@ -259,7 +260,7 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() -> anyho
         recent: Some(&recent),
         knowledge: None,
         author_name: "author",
-        author_id: poise::serenity_prelude::UserId::new(10),
+        author_id: UserId::new(10),
         user_input: "follow up".into(),
     }
     .build();

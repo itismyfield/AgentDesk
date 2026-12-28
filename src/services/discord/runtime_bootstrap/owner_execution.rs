@@ -151,7 +151,9 @@ pub(in crate::services::discord) async fn prepare(
     while let Some((channel, result)) = reads.next().await {
         if let Err(error) = &result {
             record_hold(provider.as_str(), channel);
-            tracing::warn!(provider=provider.as_str(),channel_id=channel,reason=%error.reason,"execution restore held");
+            if error.remote_owner.is_none() {
+                tracing::warn!(provider=provider.as_str(),channel_id=channel,reason=%error.reason,"execution restore held");
+            }
         }
         snapshot.install_execution_observation(channel, result);
     }
@@ -315,7 +317,7 @@ fn settled(
 }
 
 #[derive(Default)]
-pub(super) struct Settled(std::collections::HashMap<u64, Authority>);
+pub(in crate::services::discord) struct Settled(std::collections::HashMap<u64, Authority>);
 
 fn local_channels(
     snapshot: &crate::services::tui_o::channel_policy::BootChannels,
@@ -385,9 +387,18 @@ impl Settled {
     }
 }
 
+#[cfg(test)]
 pub(super) async fn refresh(
     provider: &ProviderKind,
     pool: Option<&sqlx::PgPool>,
+) -> Option<Settled> {
+    refresh_on(provider, pool, |_| std::future::ready(())).await
+}
+
+pub(in crate::services::discord) async fn refresh_on<F: Future<Output = ()>>(
+    provider: &ProviderKind,
+    pool: Option<&sqlx::PgPool>,
+    wake: impl Fn(ChannelId) -> F,
 ) -> Option<Settled> {
     let Some(snapshot) = cutover::boot_snapshot() else {
         return Some(Settled::default());
@@ -449,7 +460,8 @@ pub(super) async fn refresh(
                 let held = snapshot
                     .execution(channel)
                     .and_then(|view| view.permit.err());
-                if held.as_deref() != Some(error.reason.as_str()) {
+                let changed_owner = held.as_deref() != Some(error.reason.as_str());
+                if changed_owner && error.remote_owner.is_none() {
                     tracing::warn!(
                         provider = provider.as_str(),
                         channel_id = channel,
@@ -461,7 +473,11 @@ pub(super) async fn refresh(
                     );
                 }
                 let retire = !error.temporary;
+                let remote = changed_owner && error.remote_owner.is_some();
                 snapshot.suspend_execution_observation(channel, error);
+                if remote {
+                    wake(ChannelId::new(channel)).await;
+                }
                 if retire {
                     let _ = tokio::time::timeout(Duration::from_secs(3), readiness.retire(channel))
                         .await;

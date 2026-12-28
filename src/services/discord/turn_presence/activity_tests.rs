@@ -1,3 +1,4 @@
+use crate::domain::ids::ChannelId;
 use crate::services::discord::turn_presence::activity::observation_hook_test_support::{
     ReadTrace, ReadyPane,
 };
@@ -17,7 +18,6 @@ use crate::services::provider::session_probe::SessionLiveness;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::writer::binding::{BindingRecord, BindingTarget};
-use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 use std::io::Write;
 use std::path::Path;

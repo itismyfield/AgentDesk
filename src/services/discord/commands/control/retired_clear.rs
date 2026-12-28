@@ -7,13 +7,11 @@ use super::super::super::SharedData;
 use super::clear_audit::ClearAudit;
 use super::clear_report::ExecutionCleanup;
 use super::{ClearReport, native};
-use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityKind,
-};
 use crate::db::dispatched_sessions::hosted_execution::{
-    self, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
+    self, HostedLookup, HostedRecord, HostedState,
 };
 use crate::domain::provider::ProviderKind;
+use crate::services::discord::previous_provider_session::canonical_lookup;
 use crate::services::discord::session_termination::retired_recovery::{self, Recovery};
 use crate::services::discord::session_transition::SessionTransitionLease;
 
@@ -35,17 +33,8 @@ pub(super) async fn clear(
     let Some(pool) = shared.pg_pool.as_ref() else {
         return false;
     };
-    let key = channel.get().to_string();
-    let lookup = HostedLookupKey::Canonical {
-        provider: provider.as_str(),
-        identity: CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: &shared.token_hash,
-            channel_id: &key,
-        },
-    };
-    let HostedLookup::Found(row) = hosted_execution::load_hosted_execution_pg(pool, lookup).await
-    else {
+    let lookup = || canonical_lookup(pool, &shared.token_hash, provider, channel);
+    let HostedLookup::Found(row) = lookup().await else {
         return false;
     };
     let HostedRecord::Known(record) = &row.record else {
@@ -95,7 +84,7 @@ pub(super) async fn clear(
         Recovery::Held("transition busy".into())
     };
     if result == Recovery::Retired {
-        let retired = hosted_execution::load_hosted_execution_pg(pool, lookup).await;
+        let retired = lookup().await;
         let same = match retired {
             HostedLookup::Found(ref retired)
                 if retired.session_id() == row.session_id()
@@ -118,7 +107,7 @@ pub(super) async fn clear(
             return true;
         }
     } else {
-        let current = hosted_execution::load_hosted_execution_pg(pool, lookup).await;
+        let current = lookup().await;
         let fenced = match current {
             HostedLookup::Found(current)
                 if current.session_id() == row.session_id()

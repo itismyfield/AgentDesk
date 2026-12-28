@@ -561,7 +561,7 @@ impl CompletionPayload {
         let channel_text = turn.channel_id.to_string();
         let started = self
             .codex_started
-            .unwrap_or_else(|| *MessageId::new(turn.user_msg_id).created_at());
+            .unwrap_or_else(|| MessageId::new(turn.user_msg_id).created_at());
         let friction = extract_api_friction_reports(&self.body);
         let body = if friction.reports.is_empty() {
             &self.body

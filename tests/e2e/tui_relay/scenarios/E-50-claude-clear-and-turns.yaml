@@ -5,23 +5,10 @@ coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
 cells: [claude-hc]
 isolation: required
-feature_coverage:
-  schema: 1
-  claims:
-    - feature_id: message-delivery
-      host: hc
-      provider: claude
-      surface: channel
-      state: idle
-      qualifiers: {turn_origin: managed, output_path: unspecified, input_source: legacy_automation}
-      assertion_ids: [provider_text_present, no_duplicate_marker, no_duplicate_content]
-  references:
-    - feature_id: reset-clear
-      scope: Claude hc 칸은 fresh_session_after_clear의 새 native 세션·새 세션 첫 프롬프트·직전 대화 복원 단언을 실제 평가한다. !clear 자동 경로이며 실제 Discord slash 상호작용은 별도 Rust action 시험과 배포 뒤 사람의 /clear로 검증한다.
-      needs_live: true
 acceptance_criteria:
+  - Delivered T1 and T2 replies produce neither a missed-reply notice nor a replay after clear
   - T1·T2 are consecutive turns on one live session; each marker arrives exactly once
-  - "!clear goes through the normal Discord text-command path and is acknowledged"
+  - "!clear goes through the normal Discord text-command path and is acknowledged exactly once"
   - The first turn after !clear (AFTER_CLEAR) arrives exactly once (0 = withheld, 2+ = duplicate)
   - The Claude cell observes distinct native provider session IDs before and after clear
   - The post-clear native session starts at the AFTER_CLEAR turn (not a resumed session, reused_session=false)

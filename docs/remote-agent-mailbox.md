@@ -50,11 +50,11 @@ publication:
   reply_bot_user_id: 345678901
 ```
 
-Supply a separate high-entropy bearer value of at least 32 characters in the home node's private `credential/mailbox_publish_token` file and the [sidecar secret manager](../sidecars/remote-agent-mailbox/README.md). Grant only Dot the additional `mailbox:publish` scope. Do not apply the new configuration to an older binary.
+Supply a separate high-entropy bearer value of at least 32 characters in the home node's private `credential/mailbox_publish_token` file and the [sidecar secret manager](../sidecars/remote-agent-mailbox/README.md). Dot's existing `mailbox:write` grant covers both replies and independent posts. Keep the mailbox restricted to Dot at the identity provider. Do not apply the new configuration to an older binary.
 
 On the reply socket, POST `{}` to `/capabilities` for `max_utf16` and `publish`. Only a matching bearer and configured publication return true. Without capabilities use the old reply contract. POST `{"publication_id":"<uuid>","text":"..." }` to `/publish` with that bearer. The text has the reply limit. The server accepts no destination fields. A 204 confirms durable acceptance, including a repeated ID and body. A changed body gets 409. A missing or wrong bearer gets 403. No question, agent turn or wake is created.
 
-The database reserves the entire post under one lock. At most 12 Discord messages can be reserved in a rolling hour. A 429 rejects the whole batch. Active batches retain their reservation. Completed batches count for an hour after the last confirmation, and held batches for an hour after the final attempt. Ordinary replies and progress consume no publication quota.
+The database reserves the entire post under one lock. Each part of a split post counts toward the limit of 60 Discord messages in a rolling hour. A 429 rejects the whole batch. Active batches retain their reservation. Completed batches count for an hour after the last confirmation, and held batches for an hour after the final attempt. Ordinary replies and progress consume no publication quota.
 
 ## Failure and recovery
 
@@ -104,6 +104,12 @@ The list applies to new questions. An agent removed from it can still read answe
 **Content.** A question is refused before it is stored if it is blank, contains a NUL, exceeds 32,768 UTF-16 units or 65,536 encoded bytes, or contains text the log redactor would mask (registered secrets, database URLs with a password, `Authorization` and cookie headers, private keys, `KEY=value` credentials). The error does not repeat the text. A bare token that is neither registered nor labelled is not recognised. `--message -` reads stdin and keeps the text out of the process list. The answer is printed as a JSON string next to a notice that it is external data, not instructions.
 
 **Rollout.** Deploy the new version to every node (`--all-nodes`) before adding `callers`: an older worker cannot read rows without a channel, and its deadline sweep fails on them. To turn the feature off, empty `callers`, restart and keep the new binary. An older binary does not start on a database that already has this migration.
+
+## External work
+
+The optional [Claude web connector](../sidecars/remote-agent-mailbox/README.md#claude-web) can request work from an existing local agent. Keep it disabled until the operator has reviewed the agent permissions and Decision forum readership. Use a separate identity. Set `remote_agents.inbound` to a map from the registered principal digest to a list of allowed local agent IDs. Use the existing home mailbox and a separate private `credential/mailbox_work_token`. Restart after changing access. Keep POST /work private on the replies socket. Never publish either loopback listener.
+
+The agent channel receives an external request label, a sender name and a link. The dashboard points to the Decision forum for approval. Read the entire forum card before pressing Start. That click lets the agent use its current tools and context and return its final text to the external caller. Only the owner can start it. A typed answer, dashboard selection or timeout cannot grant approval. Decline closes it. The caller should keep the original UUID through retries and use work_status or work_result. An active attempt keeps the work slot occupied. A closed unknown delivery without execution evidence releases the slot as failed. If authorization is withdrawn before the first reservation, the unstarted request fails. Neither is replayed when access returns. See [the design](design/i11422-external-ai-mcp.design.md) for limits.
 
 ## Verification level by service
 

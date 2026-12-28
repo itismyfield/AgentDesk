@@ -35,85 +35,6 @@ Python harness unit tests are wired under the
 [`scripts/ci/checks.d/0510-tui-relay-e2e-harness-unit-tests-5065-5997.sh`](../../../../scripts/ci/checks.d/0510-tui-relay-e2e-harness-unit-tests-5065-5997.sh);
 mocked/local checks do not execute the live specifications.
 
-## User-feature claims
-
-The [handwritten feature rows](../../../../docs/user-feature-map.rows.yaml) and
-scenario YAMLs are inputs to the [generated feature map](../../../../docs/user-feature-map.md)
-and [coverage JSON artifact](../../../../docs/e2e/multi-provider-e2e.md#user-feature-coverage-metadata).
-Edit the inputs and validate them from the repository root.
-
-```bash
-python3 scripts/generate_user_feature_map.py --validate --base-ref origin/main
-python3 scripts/generate_user_feature_map.py --output-dir target/user-feature-map --base-ref origin/main
-```
-
-`feature_coverage.schema: 1` contains `claims` keyed by `feature_id`, explicit
-`host`, `provider`, `surface`, `state`, and `qualifiers`; `assertion_ids` names
-existing assertion operations. The [schema guide](../../../../docs/e2e/multi-provider-e2e.md#user-feature-coverage-metadata)
-defines the exact claim contract. A claim needs every required assertion from
-its matching handwritten row, an explicit compatible TUI cell, and operations
-present in both this YAML's `assertions` and the shared runner registry.
-Pipe cells and empty orchestration cells do not imply a supported TUI claim.
-Thread/busy claims also require actual supported surface/state witness operations;
-metadata alone cannot implement those operations.
-
-The handwritten feature rows also carry `needs_live` and `test_names`.
-`needs_live: true` means the complete user-visible contract still needs live
-execution evidence, including when supporting unit tests already exist.
-`test_names` references existing definitions as
-a relative Python file with `::Class.test_method` or a relative Rust file with `::test_fn`. A declaration
-establishes a source link only: it neither runs that test nor records PASS,
-execution count, current-head freshness, or provider/Discord contact. Empty
-lists remain valid when no matching implementation test has been identified;
-pending operations are not replaced by invented test names.
-
-A scenario can link a narrower part of a feature without making a claim:
-
-```yaml
-feature_coverage:
-  schema: 1
-  references:
-    - feature_id: cancel-stop
-      scope: "Idle stop reply UX only; legacy_automation/unspecified does not prove human input preservation or tui_o output."
-      needs_live: true
-```
-
-`references` may stand alone or accompany `claims`. Each `scope` states the
-part described by existing actions/assertions and the remaining source,
-provider, host or output-profile differences. References contribute zero to
-`covered`, even when their live scenario or named unit test exists. Only a
-claim satisfying the exact row combination and every required assertion can
-fill a feature cell.
-
-E-9 and E-19 require the same live hc terminal address, `adk_op` execution label
-and provider session ID across a confirmed dcserver restart. E-19 also checks
-recall in the first post-restart reply.
-
-The separate S0 catalog is absent from this main baseline. This change does
-not create a handwritten substitute for that catalog. When it lands, refresh
-it with its official generator, then regenerate and check the feature map
-using the commands above. Generated files must be refreshed by their owning
-generators; landing does not authorize editing counts or generated output by
-hand.
-
-Initial claims in `E-50`/`E-51` cover common message delivery only. Their
-`send_discord_prompt` step calls `DiscordClient.send` with `channel_id` and
-`content`; the send API defaults to source `system` and the command bot
-(`scripts/e2e/tui_relay/discord.py`, `src/services/discord/outbound/send_api.rs`).
-That transport is `input_source: legacy_automation`, not human input.
-`output_path: unspecified` records that these assertions do not observe a
-specific Legacy or `tui_o` receipt/profile. These claims cannot fill a more
-specific output-path or input-source row. The clear acknowledgement wait is
-not an assertion claim for the full reset/clear feature.
-
-Coverage here means a supported **live specification**, not a passed run.
-Fixture, known-gap and retired specifications never fill live feature cells.
-Missing operations remain `pending_assertions` with an issue, reason and source
-applicability in the handwritten rows. The initial reaction, busy-injection,
-fresh-thread and thread host/output contracts remain gaps; no new runtime
-assertions are introduced by this metadata. Actual execution, freshness and
-head/instance evidence are reported separately by the E2E runner.
-
 ## Why live specifications do not run in CI
 
 The issue's audit identified seven prerequisites that the census job does not
@@ -207,7 +128,6 @@ conditionally selects these live specifications:
 | Scenario | Operational check and selection | Source function |
 | --- | --- | --- |
 | `E-1` | Headless relay round-trip on the configured relay cell (default `claude-hc`). | `_post_deploy_smoke_check_relay_round_trip`, `--filter E-1` |
-| `E-35` | Not applicable on hc. E-35 requires a durable receipt and frontier probe without an hc scenario. | `_post_deploy_smoke_check_durable_record`, `--filter E-35` |
 | `E-50` | Consecutive Claude turns, `!clear`, then a new-session turn; selected only for a `claude-*` relay cell. | `_post_deploy_smoke_check_turn_scenarios`, `_post_deploy_smoke_turn_attempt E-50` |
 | `E-51` | Consecutive Codex turns, `!clear`, then a new-session turn; configured Codex cell defaults to `codex-hc`. | `_post_deploy_smoke_check_turn_scenarios`, `_post_deploy_smoke_turn_attempt E-51` |
 | `E-65` | Consecutive Antigravity turns, `!clear`, then a new-session turn on the `adk-agy-e2e` channel named by the release config; an absent agent is skipped. | `_post_deploy_smoke_check_turn_scenarios`, `--filter E-65` |

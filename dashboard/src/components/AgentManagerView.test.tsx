@@ -33,7 +33,10 @@ const reads: Record<string, { resolve: (agent: Agent) => void; reject: (error: E
 let root: Root;
 
 const all = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)];
-const click = (selector: string) => act(async () => all(selector)[0].click());
+const click = async (selector: string) => {
+  await act(async () => all(selector)[0].click());
+  await act(vi.dynamicImportSettled);
+};
 const button = (label: string) => all("[role=dialog] button").find((el) => el.textContent?.trim() === label || el.getAttribute("aria-label") === label);
 const press = (label: string) => act(async () => button(label)!.click());
 const dialog = () => document.querySelector("[role=dialog]")?.textContent ?? "";

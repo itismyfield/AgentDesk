@@ -7,7 +7,7 @@ use crate::services::session_forwarding::{
 use crate::services::tui_o::cutover;
 use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
 type IdleResult = Result<Vec<Option<ClearHostTarget>>, bool>;
-use adk_discord::services::discord::shared_state::IdleClear;
+use adk_discord::services::discord::outbound::ports::IdleClear;
 use anyhow::{Context as _, Result, ensure};
 
 const ANSWERING: &str = "지금 답이 끝난 뒤에 다시 골라 주세요.";
@@ -33,10 +33,9 @@ async fn family(
         "SELECT channel_id, bool_or(policy=$2) FILTER (WHERE channel_id<>policy) FROM (
            SELECT channel_id, routing_plan #>> '{home_proof,policy_channel}' AS policy, FALSE AS external FROM intake_outbox WHERE provider=$1
            UNION ALL SELECT s.channel_id, s.hosted_execution #>> '{ownership,external_owned,parent_channel_id}',
-             COALESCE(s.discord_token_hash=$4 AND (e.bind_state='registered' OR e.bind_state='managed' AND e.release_requested), FALSE)
+             COALESCE(s.discord_token_hash=$4 AND e.bind_state IN ('registered','managed'), FALSE)
              FROM sessions s LEFT JOIN external_threads e ON e.thread_id=s.channel_id WHERE s.provider=$1
-         ) routes WHERE external OR (channel_id<>policy AND policy ~ '^[1-9][0-9]*$'
-           AND (policy=$2 OR channel_id=ANY($3))) GROUP BY channel_id",
+         ) routes WHERE external OR (channel_id<>policy AND policy ~ '^[1-9][0-9]*$' AND (policy=$2 OR channel_id=ANY($3))) GROUP BY channel_id",
     )
     .bind(runtime.1.provider.as_str())
     .bind(parent.to_string())
@@ -128,7 +127,7 @@ async fn check_idle(
          OR EXISTS(SELECT 1 FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id
            WHERE d.provider=$1 AND d.channel_id=$2 AND d.status IN ({open}) AND r.replay_disposition='started_unclassified'),
          $3 IS NOT NULL AND (EXISTS(SELECT 1 FROM activity WHERE hosted_execution->'ownership' IS NOT NULL AND hosted_execution->>'state' IS DISTINCT FROM 'retired')
-           OR EXISTS(SELECT 1 FROM external_threads WHERE thread_id=$2 AND (bind_state='registered' OR bind_state='managed' AND release_requested)))"
+           OR EXISTS(SELECT 1 FROM external_threads WHERE thread_id=$2 AND bind_state IN ('registered','managed')))"
         )))
         .bind(shared.provider.as_str())
         .bind(channel.to_string())

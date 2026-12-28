@@ -350,7 +350,7 @@ fn verify_fixture_launch(f: &Reserved, source: &SourceId, nonce: &str) {
 async fn protected_thread_restart_needs_no_receipts_for_closed_legacy_sources_pg() {
     const CH: u64 = 8_118_138;
     const PARENT: u64 = 8_118_139;
-    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     exercise_protected_thread_restart(&pool, CH, PARENT, p5::BindingCause::Startup).await;
@@ -452,7 +452,7 @@ async fn protected_child_adopts_the_verified_session_after_clear_with_a_missing_
     const CH: u64 = 8_118_270;
     const PARENT: u64 = 8_118_271;
     const CURRENT: &str = "c1a0de00-0000-4000-8000-000000007627";
-    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_resume_row(&pool, CH, &Binds::new(CH).tmux).await;
@@ -539,7 +539,7 @@ async fn protected_child_adopts_the_verified_session_after_clear_with_a_missing_
 async fn protected_pending_replaced_by_a_verified_launch_releases_only_an_absent_source_pg() {
     const CHANNEL: u64 = 8_118_260;
     const PARENT: u64 = 8_118_261;
-    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     exercise_replaced_pending(&pool, CHANNEL, PARENT, false).await;
@@ -875,7 +875,7 @@ async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_post
 async fn a_hosted_claude_root_restarted_after_ended_legacy_sessions_posts_only_new_output() {
     const CH: u64 = 8_657_002;
     const DEAD: &str = "dead0000-0000-4000-8000-000000008657";
-    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let (f, _hosts, old) = prelaunched(
         CH,
         |root, binds| {

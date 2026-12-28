@@ -118,16 +118,6 @@ pub fn optional_connector_statuses() -> Vec<OptionalConnectorStatus> {
     ]
 }
 
-pub fn optional_connector_status_by_id(id: &str) -> Option<OptionalConnectorStatus> {
-    optional_connector_statuses().into_iter().find(|status| {
-        status.id == id
-            || status
-                .capabilities
-                .iter()
-                .any(|capability| *capability == id)
-    })
-}
-
 pub fn skill_file(path: &Path) -> Option<PathBuf> {
     if path.is_file() && path.file_name().and_then(|name| name.to_str()) == Some("SKILL.md") {
         return Some(path.to_path_buf());
@@ -258,9 +248,20 @@ impl OptionalConnectorStatus {
 #[cfg(test)]
 mod tests {
     use super::{
-        OptionalConnectorState, OptionalConnectorSummary, optional_connector_status_by_id,
+        OptionalConnectorState, OptionalConnectorStatus, OptionalConnectorSummary,
         optional_connector_statuses,
     };
+
+    fn optional_connector_status_by_id(id: &str) -> Option<OptionalConnectorStatus> {
+        optional_connector_statuses().into_iter().find(|status| {
+            status.id == id
+                || status
+                    .capabilities
+                    .iter()
+                    .any(|capability| *capability == id)
+        })
+    }
+
     fn with_connector_env<F>(f: F)
     where
         F: FnOnce(),

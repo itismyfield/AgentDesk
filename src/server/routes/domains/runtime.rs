@@ -40,7 +40,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/cluster/nodes/{id}/probe",
                 post(cluster::probe_node_readiness),
             )
-            .route("/cluster/gateway/release", post(cluster::release_gateway))
             .route(
                 "/cluster/machine-resources/history",
                 get(cluster::machine_resource_history),

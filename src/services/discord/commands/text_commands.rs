@@ -1,7 +1,10 @@
+use crate::domain::ids::ChannelId;
+use crate::services::discord::id_bridge;
 mod native_stop;
 use poise::serenity_prelude as serenity;
 
 use super::super::*;
+use super::control::clear_audit::{ClearCommand, failure_reply};
 use super::text_command_match::{TextCommand, TextCommandMatch, match_text_command};
 
 #[cfg(test)]
@@ -12,45 +15,37 @@ mod clear_refusal_reply_tests;
 #[poise::command(slash_command, rename = "clear")]
 pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;
-    let user_id = ctx.author().id;
+    let data = ctx.data();
+    let channel = id_bridge::channel_id(ctx.channel_id());
+    let user_id = id_bridge::user_id(ctx.author().id);
     let user_name = &ctx.author().name;
-    if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
+    if !check_auth(user_id, user_name, &data.shared, &data.token).await {
         text_reply::say(ctx, "권한이 없어 세션을 초기화하지 않았어요.").await?;
         return Ok(());
     }
 
+    log_command_received!(channel.get(), user_name, "/clear");
+    let http = data.shared.provider_http(ctx.serenity_context());
+    let report = match ClearCommand::Slash
+        .run(&http, &data.shared, &data.provider, channel, user_id)
+        .await
     {
-        log_command_received!(ctx.channel_id().get(), user_name, "/clear");
-
-        let http = ctx.data().shared.provider_http(ctx.serenity_context());
-        let report = match super::control::clear_audit::ClearCommand::Slash
-            .run(
-                &http,
-                &ctx.data().shared,
-                &ctx.data().provider,
-                ctx.channel_id(),
-                user_id,
-            )
-            .await
-        {
-            Ok(report) => report,
-            Err(error) => {
-                tracing::error!(channel_id = ctx.channel_id().get(), %error, "clear failed");
-                text_reply::say(ctx, super::control::clear_audit::failure_reply(&error)).await?;
-                return Ok(());
-            }
-        };
-
-        text_reply::say(ctx, report.reply()).await?;
-        log_info_event!(
-            "discord_session_cleared",
-            channel_id = ctx.channel_id().get(),
-            provider = ctx.data().provider.as_str(),
-            user_name = %user_name,
-            status = if report.confirmed() { "cleared" } else { "partial" },
-        );
-        Ok(())
-    }
+        Ok(report) => report,
+        Err(error) => {
+            tracing::error!(channel_id = channel.get(), %error, "clear failed");
+            text_reply::say(ctx, failure_reply(&error)).await?;
+            return Ok(());
+        }
+    };
+    text_reply::say(ctx, report.reply()).await?;
+    log_info_event!(
+        "discord_session_cleared",
+        channel_id = channel.get(),
+        provider = data.provider.as_str(),
+        user_name = %user_name,
+        status = if report.confirmed() { "cleared" } else { "partial" },
+    );
+    Ok(())
 }
 
 pub(in crate::services::discord) async fn clear_from_component(
@@ -58,18 +53,18 @@ pub(in crate::services::discord) async fn clear_from_component(
     component: &serenity::ComponentInteraction,
     data: &Data,
 ) -> String {
-    match super::control::clear_audit::ClearCommand::Slash
+    match ClearCommand::Slash
         .run(
             &ctx.http,
             &data.shared,
             &data.provider,
-            component.channel_id,
-            component.user.id,
+            id_bridge::channel_id(component.channel_id),
+            id_bridge::user_id(component.user.id),
         )
         .await
     {
         Ok(report) if report.confirmed() => report.reply(),
-        Err(error) => super::control::clear_audit::failure_reply(&error),
+        Err(error) => failure_reply(&error),
         _ => "세션 초기화를 확인하지 못했어요. 직접 `/clear`를 입력해 주세요.".to_owned(),
     }
 }
@@ -78,7 +73,7 @@ pub(in crate::services::discord) async fn handle_text_command(
     ctx: &serenity::Context,
     msg: &serenity::Message,
     data: &Data,
-    channel_id: serenity::ChannelId,
+    channel_id: ChannelId,
     text: &str,
 ) -> Result<bool, Error> {
     let command = match match_text_command(text) {
@@ -108,41 +103,33 @@ pub(in crate::services::discord) async fn handle_text_command(
     match command {
         TextCommand::Stop => native_stop::handle(ctx, msg, data, channel_id).await,
         TextCommand::Clear => {
-            let cleared = async {
-                let report = super::control::clear_audit::ClearCommand::Text
-                    .run(
-                        &ctx.http,
-                        &data.shared,
-                        &data.provider,
-                        channel_id,
-                        msg.author.id,
-                    )
-                    .await?;
-                let _ = crate::services::discord::http::send_channel_message_reply(
+            let reply = match ClearCommand::Text
+                .run(
                     &ctx.http,
-                    msg,
-                    report.excluding(msg.id).reply(),
+                    &data.shared,
+                    &data.provider,
+                    channel_id,
+                    id_bridge::user_id(msg.author.id),
                 )
-                .await;
-                anyhow::Ok(())
+                .await
+            {
+                Ok(report) => report.excluding(id_bridge::message_id(msg.id)).reply(),
+                Err(error) => {
+                    tracing::warn!(
+                        event = "discord_command_failed",
+                        channel_id = channel_id.get(),
+                        user_id = msg.author.id.get(),
+                        user_name = %msg.author.name,
+                        command = "!clear",
+                        reason = %error,
+                        "discord_command_failed"
+                    );
+                    failure_reply(&error)
+                }
             };
-            if let Err(error) = cleared.await {
-                tracing::warn!(
-                    event = "discord_command_failed",
-                    channel_id = channel_id.get(),
-                    user_id = msg.author.id.get(),
-                    user_name = %msg.author.name,
-                    command = "!clear",
-                    reason = %error,
-                    "discord_command_failed"
-                );
-                let _ = crate::services::discord::http::send_channel_message_reply(
-                    &ctx.http,
-                    msg,
-                    super::control::clear_audit::failure_reply(&error),
-                )
-                .await;
-            }
+            let _ =
+                crate::services::discord::http::send_channel_message_reply(&ctx.http, msg, reply)
+                    .await;
             Ok(true)
         }
         TextCommand::Restart => {

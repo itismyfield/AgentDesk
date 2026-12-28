@@ -2,6 +2,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::restart_end::VerifiedEnd;
+use crate::services::agent_protocol::choice::ChoiceRequest;
 use crate::services::agent_protocol::claude_record::{ClaudeRecord, LocalCommand, OpenPrompts};
 use crate::services::codex_tui::rollout_index::strict_parent_session;
 use crate::services::tui_o::shadow::capture::{
@@ -64,7 +65,7 @@ pub struct Resume {
     pub after: u64,
     pub carried: TurnState,
     pub open_after: Option<u64>,
-    pub question_pending: bool,
+    pub question_pending: Option<(String, bool, Option<ChoiceRequest>)>,
 }
 
 pub struct PreparedPhysicalEnd {
@@ -108,7 +109,7 @@ pub struct InputFacts {
     local: bool,
     compacting: Option<bool>,
     pub compact_ends: Vec<(u64, chrono::DateTime<chrono::Utc>, &'static str)>,
-    pub question_pending: bool,
+    pub question_pending: Option<(String, bool, Option<ChoiceRequest>)>,
     queued: queued::QueuedInputs,
     open_after: Option<u64>,
     assistant_only_from: Option<u64>,
@@ -186,7 +187,7 @@ impl InputFacts {
             local: false,
             compacting: None,
             compact_ends: Vec::new(),
-            question_pending: false,
+            question_pending: None,
             queued: queued::QueuedInputs::default(),
             open_after: None,
             assistant_only_from: None,
@@ -208,7 +209,7 @@ impl InputFacts {
         self.awaiting_boundary = true;
         self.carried = resume.carried.clone();
         self.open_after = resume.open_after;
-        self.question_pending = resume.question_pending;
+        self.question_pending.clone_from(&resume.question_pending);
         self
     }
 
@@ -386,7 +387,7 @@ impl InputFacts {
             self.open_after = None;
             self.last_closed_at = None;
             self.local = false;
-            self.question_pending = false;
+            self.question_pending = None;
             self.last_close_aborted = None;
             self.last_closed_range = None;
             self.open_range = None;
@@ -654,6 +655,7 @@ impl InputFacts {
             let payload = &value["payload"];
             if payload["type"] == "user_message" || payload["item"]["type"] == "UserMessage" {
                 self.compacting = None;
+                self.question_pending = None;
             }
             #[cfg(all(any(test, feature = "test-support"), unix))]
             let event_start = self.events.len();
@@ -670,12 +672,34 @@ impl InputFacts {
                 let session = &self.binding.source.session_id;
                 self.failure = (ClaudeRecord::new(&value).failed_reply(session)).then_some(range);
             }
-            let asks = value.pointer("/payload/item/questions").is_some();
+            if self.binding.provider == ShadowProvider::Codex
+                && value["type"] == "response_item"
+                && let Some(id) = payload["call_id"].as_str()
+            {
+                if payload["type"] == "function_call" && payload["name"] == "request_user_input" {
+                    self.question_pending = payload["arguments"]
+                        .as_str()
+                        .and_then(|s| serde_json::from_str(s).ok())
+                        .map(|ask| (id.into(), false, ChoiceRequest::single(&ask, "label")));
+                } else if payload["type"] == "function_call_output" {
+                    self.question_pending
+                        .take_if(|(call, late, _)| !*late && call == id);
+                }
+            }
+            let item = &payload["item"];
             for fact in facts {
-                match fact {
-                    RecordFact::Prompt(..) => self.question_pending = false,
-                    RecordFact::Unit(_, _, UnitContent::Payload(_)) if asks => {
-                        self.question_pending = true;
+                match &fact {
+                    RecordFact::Prompt(..) | RecordFact::TurnStart(_) => {
+                        self.question_pending = None
+                    }
+                    RecordFact::Unit(id, _, UnitContent::Payload(_))
+                        if item["delivery"] == "async" && item.get("questions").is_some() =>
+                    {
+                        self.question_pending =
+                            Some((id.clone(), true, ChoiceRequest::single(item, "")));
+                    }
+                    RecordFact::Idle(_) => {
+                        self.question_pending.take_if(|q| !q.1);
                     }
                     _ => {}
                 }
@@ -740,7 +764,7 @@ impl InputFacts {
                                 after,
                                 carried,
                                 open_after: self.open_after,
-                                question_pending: self.question_pending,
+                                question_pending: self.question_pending.clone(),
                             });
                             return Err(reason.clone());
                         }

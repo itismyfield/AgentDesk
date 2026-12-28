@@ -19,7 +19,7 @@ curl -fsSL https://raw.githubusercontent.com/itismyfield/AgentDesk/main/scripts/
 
 Percent-encode special characters in the user name, password, and database name. URL options such as `?sslmode=` are not supported. A new install stops before changing anything if the URL is missing or invalid. When `config/agentdesk.yaml` already exists, the installer ignores the URL and leaves the file unchanged.
 
-This macOS-only installer uses the matching archive from the latest stable [GitHub release](https://github.com/itismyfield/AgentDesk/releases) and verifies it against that release's `checksums.txt` before extracting it. If there is no stable release, the installer builds from the repository's `main` branch. Intel Macs build from source at the latest stable release tag because the release matrix has no matching archive. For a source build, install Git, the Rust toolchain (Cargo), Xcode Command Line Tools, and the Node.js version in `.nvmrc` with npm. The installer also requires Python 3 and curl. Archive installs require tar and either `shasum` or `sha256sum`.
+On macOS, the installer uses the matching archive from the latest stable [GitHub release](https://github.com/itismyfield/AgentDesk/releases) and verifies it against that release's `checksums.txt` before extracting it. If there is no stable release, the installer builds from the repository's `main` branch. Intel Macs build from source at the latest stable release tag because the release matrix has no matching archive. For a source build, install Git, the Rust toolchain (Cargo), Xcode Command Line Tools, and the Node.js version in `.nvmrc` with npm. The installer also requires Python 3 and curl. Archive installs require tar and either `shasum` or `sha256sum`.
 
 A release lookup or download error, a missing expected archive or checksum, or an invalid or mismatched checksum stops installation instead of switching to a source build.
 
@@ -42,7 +42,15 @@ The helper writes `config/agentdesk.yaml`, prompt stubs, workspace directories, 
 
 ### Windows and Linux Native Runtime
 
-Windows and Linux run natively today, but they use the manual/runtime-first path instead of the macOS `curl | bash` bootstrap.
+On Linux x86_64, once a stable release is available, the installer downloads and verifies the archive and unpacks it into a new or empty directory. It requires Bash, Python 3.9+, curl, tar, GNU mv and either sha256sum or shasum. It leaves configuration and service startup to onboarding. Use an empty PostgreSQL database dedicated to this installation.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/itismyfield/AgentDesk/main/scripts/install.sh | bash
+```
+
+The default directory is `~/.adk/release`. To choose another location, set `AGENTDESK_INSTALL_DIR` for Bash. After a successful install, run the printed commands and continue at step 2 below. If there is no stable release, follow **Build from Source**. A failed download or checksum verification stops the installer before extraction.
+
+For Windows or a manual Linux install, use the instructions below.
 
 The release workflow targets these archives; check [GitHub Releases](https://github.com/itismyfield/AgentDesk/releases) for availability:
 
@@ -196,7 +204,13 @@ In the [Discord Developer Portal](https://discord.com/developers/applications), 
 After entering and validating each bot token, the wizard generates OAuth2 invite links with the correct permissions pre-configured — just click to invite each bot to your Discord server.
 
 ### Step 2: Provider Verification
-Both setup paths check the selected Claude, Codex or Antigravity CLI login, PostgreSQL and terminal engine before applying changes. Follow the installation or login instructions and rerun setup if a check fails.
+Run the command for each selected provider as the OS user who will run AgentDesk. Check that the provider replies with `READY`. If it asks you to sign in, follow the steps on that line and retry.
+
+- Codex — `codex exec --skip-git-repo-check "Reply with only READY"`. Sign in with `codex login`. If Codex asks you to sign in again, run `codex logout` followed by `codex login`.
+- Claude — `claude -p "Reply with only READY"`. Sign in with `claude auth login`.
+- Antigravity — `agy -p "Reply with only READY"`. Sign in with `agy login`.
+
+Rerun setup after resolving any CLI, PostgreSQL or terminal engine errors.
 
 #### Claude TUI Hosting Security Note
 When AgentDesk hosts Claude Code through the Claude TUI session path, it starts the CLI with `--dangerously-skip-permissions` so the Discord relay can drive the interactive TUI without repeated local permission prompts. Treat the configured working directory as the security boundary for that hosted process: use a dedicated worktree or workspace for each task, and do not point hosted sessions at broad home, credential, or operator directories.
@@ -381,10 +395,7 @@ Dashboard picker aliases remain separate from backend routing. Legacy tmux sessi
 
 ### Environment Variables
 
-The full list of environment variables the binary reads is generated from the
-source tree: see [docs/generated/env-reference.md](docs/generated/env-reference.md)
-(regenerate with `python3 scripts/generate_env_reference.py`; CI fails when it
-drifts). The most commonly used ones:
+See the [environment variable reference](docs/generated/env-reference.md) for the full list. Common variables are listed below.
 
 - `AGENTDESK_ROOT_DIR` — runtime directory (default: `~/.adk/release`)
 - `AGENTDESK_CONFIG` — config file path
@@ -428,10 +439,7 @@ Check windows, once-per-window runs, and token webhooks are described in [condit
 
 ## CLI Reference
 
-Every subcommand, nested subcommand, flag, and positional argument is generated
-from the clap definitions in `src/cli/args.rs`: see
-[docs/generated/cli-reference.md](docs/generated/cli-reference.md) (regenerate
-with `python3 scripts/generate_cli_reference.py`; CI fails when it drifts).
+The [CLI reference](docs/generated/cli-reference.md) lists subcommands, flags and positional arguments.
 `agentdesk --help` and `agentdesk <command> --help` show public commands and their arguments
 at runtime.
 
@@ -547,7 +555,7 @@ The dashboard is a static React build served by the Full server. Execution-only 
 
 ## Limitations
 
-- **Installer is macOS-focused** — The `curl | bash` installer and launchd integration target macOS. Linux systemd and Windows service support exist through `agentdesk onboarding`, but native runtime setup is still a manual path.
+- **Service setup** — The macOS installer registers launchd. Linux and Windows users can register a service through `agentdesk onboarding` or run `dcserver` in the foreground.
 - **Node-local provider execution** — Agents run on registered AgentDesk nodes. Each node still needs its own authenticated provider CLIs and local MCP/tooling for the capabilities it advertises.
 - **Discord-dependent** — Agent communication requires Discord. There is no built-in alternative messaging backend.
 - **Recovery is tied to the original host** — A session name alone cannot identify a live terminal session. If the host or its process has been replaced, restarting `dcserver` does not bring that pane back.

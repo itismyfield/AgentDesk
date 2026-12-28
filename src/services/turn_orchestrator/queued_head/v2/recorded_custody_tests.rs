@@ -55,7 +55,7 @@ async fn recorded_queue_survives_controller_exit_on_either_side_of_accept() {
     }
     for stop in ["before", "after"] {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let runtime = crate::services::discord::runtime_store::runtime_root().unwrap();
+        let runtime = crate::services::runtime_store::runtime_root().unwrap();
         std::fs::create_dir_all(&runtime).unwrap();
         let dir = runtime.as_path();
         let input: PendingQueueItem = serde_json::from_value(json!({

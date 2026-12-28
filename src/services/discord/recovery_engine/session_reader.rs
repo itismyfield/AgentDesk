@@ -7,14 +7,11 @@ use tokio::{runtime::Handle, sync::OwnedMutexGuard};
 
 use super::host_reconcile::{HostReconcile, reconnect_batches};
 use super::hosted_attach::HostedSourceAttach;
-use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityKind,
-};
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedLookup, HostedLookupKey, HostedObservation, HostedRecord, HostedState,
-    list_local_rows_pg, load_hosted_execution_pg,
+    HostedExecution, HostedLookup, HostedObservation, HostedRecord, HostedState, list_local_rows_pg,
 };
 use crate::domain::provider::ProviderKind;
+use crate::services::discord::session_canonical_identity::lookup_hosted;
 use crate::services::discord::session_termination::retired_recovery::{self, Recovery};
 use crate::services::discord::{
     ChannelId, SharedData,
@@ -679,19 +676,7 @@ pub async fn first_input_hold(
         return None;
     }
     let channel_text = channel.to_string();
-    let identity = CanonicalSessionIdentity {
-        kind: SessionIdentityKind::DiscordChannel,
-        discord_token_hash: &shared.token_hash,
-        channel_id: &channel_text,
-    };
-    let row = match load_hosted_execution_pg(
-        pool,
-        HostedLookupKey::Canonical {
-            provider: provider.as_str(),
-            identity,
-        },
-    )
-    .await
+    let row = match lookup_hosted(pool, &shared.token_hash, provider.as_str(), &channel_text).await
     {
         HostedLookup::Found(row) => row,
         HostedLookup::Missing => return None,

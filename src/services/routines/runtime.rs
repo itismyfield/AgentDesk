@@ -17,7 +17,7 @@ use super::loader::{
     RoutineTickRoutine, RoutineTickRun,
 };
 use super::run_diagnostics::{self, RunEntryPath};
-use super::store::{ClaimedRoutineRun, RoutineStore, terminal_failure_should_pause};
+use super::store::{ClaimedRoutineRun, RoutineStore};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RoutineRunOutcome {
@@ -552,18 +552,19 @@ async fn close_action(
                     error,
                     result,
                     claimed_input,
+                    retry_lookup,
                 } => {
                     if claimed_input && !store.input_admission_live(&claimed.run_id).await? {
                         return store.reject_input(&claimed, true).await;
                     }
-                    let pause = terminal_failure_should_pause(pause_on_terminal_failure);
                     let closed = store
                         .fail_claimed_run(
                             &claimed.run_id,
                             &error,
                             Some(result.clone()),
-                            pause,
+                            pause_on_terminal_failure,
                             Some(claimed_input),
+                            retry_lookup,
                         )
                         .await?;
                     (closed, "failed", result, Some(error))

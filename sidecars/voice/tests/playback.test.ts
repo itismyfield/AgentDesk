@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { voicePlayer } from '../src/player.ts'
-import { fillerCycle, preparePhrases, phraseClips, phraseList } from '../src/fillers.ts'
+import { preparePhrases, phraseClips, phraseList } from '../src/fillers.ts'
 import { openVoiceDb, VoiceBudget } from '../src/budget.ts'
 import { mkdtempDisposableSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -12,12 +12,11 @@ import type { VoiceFrame } from '../src/events.ts'
 function fixture(t: TestContext) {
   t.mock.timers.enable({ apis: ['setTimeout'], now: 0 })
   const played: VoiceFrame[] = []
-  const phrases: string[] = []
   let stops = 0
   const clip = (text: string) => ({ text, pcm16: Buffer.alloc(1280, 7) })
   const heard: string[] = []
   const call = { play(frame: VoiceFrame) { played.push(frame); return true }, stopPlayback() { stops++ }, leave() {} }
-  const player = { ...voicePlayer(call, text => { phrases.push(text); return clip(text).pcm16 }, 1500, text => heard.push(text)), history: () => heard.join(' ') }
+  const player = { ...voicePlayer(call, text => clip(text).pcm16, 1500, text => heard.push(text)), history: () => heard.join(' ') }
   player.observe({ type: 'joined', generation: 1 })
   const observe = (type: 'speechStart' | 'speechEnd') => player.observe({ type, generation: 1, userId: 'one' })
   const progress = (acceptedBytes: number) => player.observe({ type: 'playbackProgress', generation: 1, userId: 'one', acceptedBytes })
@@ -25,7 +24,7 @@ function fixture(t: TestContext) {
   const finish = () => { progress(played.at(-1)!.pcm16.length); ended() }
   const start = () => player.stream(1, 'one', undefined, 'check')
   const answer = (play: ReturnType<typeof start>, text: string) => play(clip(text))
-  return { player, played, phrases, start, observe, progress, finish, answer, stops: () => stops }
+  return { player, played, call, start, observe, progress, finish, answer, stops: () => stops }
 }
 
 test('first filler immediately, two bounded late fillers, no repeated group choice before exhaustion', t => {
@@ -45,28 +44,66 @@ test('first filler immediately, two bounded late fillers, no repeated group choi
   f.finish()
   t.mock.timers.tick(60000)
   assert.equal(f.played.length, 3)
-  const pick = fillerCycle()
   for (const [group, count] of [['check', 7], ['think', 7], ['work', 6], ['late', 10]] as const) {
-    const texts = Array.from({ length: count }, () => pick(group, text => text)!.text)
+    const play = () => {
+      const reply = f.player.stream(1, 'one', undefined, group === 'late' ? 'think' : group)
+      if (group === 'late') { f.finish(); t.mock.timers.tick(1500) }
+      const text = f.player.playing()
+      f.finish()
+      reply.close()
+      return text
+    }
+    const texts = Array.from({ length: count }, play)
     assert.equal(new Set(texts).size, count)
-    assert.equal(pick(group, () => undefined), undefined)
-    assert.equal(pick(group, text => text)!.text, texts[0])
+    assert.equal(play(), texts[0])
   }
+  const uncached = voicePlayer(f.call, () => undefined)
+  uncached.observe({ type: 'joined', generation: 1 })
+  uncached.stream(1, 'one', undefined, 'check')
+  t.mock.timers.tick(1500)
+  assert.equal(uncached.playing(), '')
 })
 
-test('answer waits for the filler to finish; stop emits no filler', t => {
+test('a cancelled filler consumes no turn in the audible cycle', t => {
+  const f = fixture(t)
+  const first = f.start()
+  const sent = [f.player.playing()]
+  f.finish()
+  f.answer(first, '앞 답')
+  first.close()
+  const next = f.start()
+  f.answer(next, '다음 답')
+  next.close()
+  f.finish()
+  f.finish()
+  for (let i = 1; i < 7; i++) {
+    const reply = f.start()
+    sent.push(f.player.playing())
+    f.finish()
+    reply.close()
+  }
+  assert.equal(new Set(sent).size, 7)
+})
+
+test('a ready answer cuts its filler and skips fillers queued behind an unheard reply', t => {
   const f = fixture(t)
   const id = f.start()
   f.answer(id, '답변')
   id.close()
-  assert.equal(f.played.length, 1)
-  f.finish()
-  assert.equal(f.played.length, 2)
+  assert.equal(f.player.playing(), '답변')
+  const next = f.start()
+  f.player.speechDecision(1, f.observe('speechStart')!, 'continued')
   f.finish()
   assert.equal(f.player.history(), '답변')
+  assert.equal(f.player.playing(), '')
+  f.answer(next, '다음')
+  next.close()
+  f.finish()
   t.mock.timers.tick(60000)
+  assert.ok(f.player.idle())
   f.player.speechDecision(1, f.observe('speechStart')!, 'stop')
-  assert.equal(f.played.length, 2)
+  assert.ok(f.player.idle())
+  assert.equal(f.player.history(), '답변 다음')
 })
 
 test('speech pauses at accepted PCM offset; cough resumes; genuine speech drops remaining chunks and stale synthesis', t => {
@@ -75,10 +112,10 @@ test('speech pauses at accepted PCM offset; cough resumes; genuine speech drops 
   f.answer(id, '첫 문장')
   f.answer(id, '둘째 문장')
   f.finish()
-  f.finish()
   f.progress(640)
+  const before = f.stops()
   const speech = f.observe('speechStart')!
-  assert.equal(f.stops(), 1)
+  assert.ok(f.stops() > before)
   const newer = f.observe('speechStart')!
   f.player.speechDecision(1, speech, 'backchannel')
   assert.equal(f.played.length, 3)
@@ -95,7 +132,6 @@ test('reconnect and leave discard voice queue and history does not accept stale 
   const f = fixture(t)
   const id = f.start()
   f.answer(id, '첫 문장')
-  f.finish()
   f.finish()
   f.player.observe({ type: 'reconnecting', generation: 1, attempt: 1 })
   f.player.observe({ type: 'joined', generation: 2 })
@@ -148,7 +184,6 @@ test('possible playback echo is only marked while a matching clip is active or p
   const f = fixture(t)
   const id = f.start()
   f.answer(id, '지금 상태를 차근차근 확인해볼게.')
-  f.finish()
   assert.equal(f.player.echoCandidate('지금 상태를 차근차근 확인해볼게'), true)
   assert.equal(f.player.echoCandidate('멈춰'), false)
   assert.equal(f.player.echoCandidate('새 요청을 적어줘'), false)

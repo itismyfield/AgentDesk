@@ -1,10 +1,12 @@
+use super::id_bridge;
+use crate::domain::ids::{ChannelId, MessageId};
 use adk_discord::services::discord::a2ui::{
     Control, Phase, RenderedSurface, Surface, SurfaceError,
 };
 use axum::http::StatusCode as Code;
 use poise::serenity_prelude::{
-    ActionRowComponent, ChannelId, ComponentInteraction, ComponentInteractionDataKind as Kind,
-    Context, Http, MessageId, ModalInteraction, User,
+    ActionRowComponent, ComponentInteraction, ComponentInteractionDataKind as Kind, Context, Http,
+    ModalInteraction, User,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -88,7 +90,10 @@ async fn post_charts(
         .as_deref()
         .unwrap_or("https://discord.com")
         .trim_end_matches('/');
-    let route = discord::http::Route::ChannelMessages { channel_id: id }.path();
+    let route = discord::http::Route::ChannelMessages {
+        channel_id: id_bridge::sdk_channel(id),
+    }
+    .path();
     let post = reqwest::Client::builder()
         .timeout(adk_runtime::services::discord_http::REQUEST_LIMIT)
         .redirect(reqwest::redirect::Policy::none())
@@ -157,7 +162,13 @@ async fn publish(
                     .bind(agent).bind(provider).bind(message.id.get() as i64).bind(surface.snapshot());
                 if insert.execute(pool).await.is_err() {
                     if let Ok(closed) = surface.card(&token, 0, Phase::Disabled) {
-                        let _ = dispatch_channel_edit(http, id, message.id, closed.message).await;
+                        let _ = dispatch_channel_edit(
+                            http,
+                            id,
+                            id_bridge::message_id(message.id),
+                            closed.message,
+                        )
+                        .await;
                     }
                     return Err(Code::SERVICE_UNAVAILABLE.into());
                 }
@@ -188,8 +199,8 @@ impl<'a> From<&'a ComponentInteraction> for Trigger<'a> {
     fn from(i: &'a ComponentInteraction) -> Self {
         Self {
             id: &i.data.custom_id,
-            channel: i.channel_id,
-            message: i.message.id,
+            channel: id_bridge::channel_id(i.channel_id),
+            message: id_bridge::message_id(i.message.id),
             user: &i.user,
         }
     }
@@ -571,8 +582,8 @@ async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, 
     };
     let t = Trigger {
         id: &m.data.custom_id,
-        channel: m.channel_id,
-        message: message.id,
+        channel: id_bridge::channel_id(m.channel_id),
+        message: id_bridge::message_id(message.id),
         user: &m.user,
     };
     let Some(card) = load(pool, &t, "a2m", provider, |id, a| bound(data, id, a)).await? else {

@@ -6,7 +6,9 @@ coverage_class: live
 cells: [claude-hc, codex-hc]
 isolation: required
 notes: |
-  Long responses cross Discord's 2000-char limit and are split into multiple
+  Dot's independent posts use a separate mailbox splitter. Verify the write
+  grant and the hourly limit across all parts in the mailbox tests.
+  Long relay responses cross Discord's 2000-char limit and are split into multiple
   relay messages by the fence-aware chunker. This scenario verifies the FULL
   span relays in order (no truncated tail, no dropped middle) and that no
   boundary sentinel is re-emitted. Presence-only text_present passes even when

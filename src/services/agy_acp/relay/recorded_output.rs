@@ -515,10 +515,13 @@ impl PromptReader {
         }
     }
 
-    pub(in crate::services::agy_acp::relay) fn commands(&self) -> (PermissionFrames, bool) {
+    pub(in crate::services::agy_acp::relay) fn commands(&self) -> (PermissionFrames, bool, u64) {
         self.active
             .as_ref()
-            .map(|(_, f)| (f.pending.clone(), f.cancelling))
+            .map(|(p, f)| {
+                let after = f.members.values().map(|s| s.start).max().unwrap_or(p.start);
+                (f.pending.clone(), f.cancelling, after)
+            })
             .unwrap_or_default()
     }
 
@@ -749,16 +752,17 @@ impl Fold {
                     }
                     _ => false,
                 };
+                let dialect = self.session.turn.dialect;
                 if let Some(Inbound::Response {
                     id: response_id,
                     outcome,
                 }) = inbound
                     && (response_id == id || self.members.contains_key(&response_id))
-                    && (self.session.turn.dialect.streams() && response_id != id
+                    && (dialect.streams() && response_id != id
                         || serde_json::from_slice(raw)
                             .is_ok_and(|frame| rpc::exact_prompt_terminal(&frame)))
                 {
-                    prompt.terminal_at = *terminal_at;
+                    prompt.terminal_at = terminal_at.or(prompt.terminal_at);
                     if response_id == id {
                         let stop = match outcome {
                             Ok(result) => RecordedTerminal::Stop(wire::parse_stop_reason(&result)),
@@ -776,14 +780,13 @@ impl Fold {
                             return Err(invalid("duplicate agy prompt response"));
                         }
                     } else if let Some(member) = self.members.get_mut(&response_id) {
-                        if !self.session.turn.dialect.streams()
+                        if !dialect.streams()
                             && let Ok(reply) = &outcome
                             && wire::parse_stop_reason(reply) == StopReason::Cancelled
                             && let Some((_, RecordedTerminal::Stop(stop))) = &mut self.foreground
                         {
                             *stop = StopReason::Cancelled;
                         }
-                        let dialect = self.session.turn.dialect;
                         let answer = match &outcome {
                             _ if dialect.streams() => steered(&outcome),
                             Ok(reply) if wire::parse_stop_reason(reply).completed() => {
@@ -851,6 +854,7 @@ pub struct Segments {
     turn_task: bool,
     stopping: bool,
     pub unanswered: PermissionFrames,
+    pub(crate) last_input: u64,
     pub foreground: Option<(String, u64)>,
     pub current: Option<RecordedPrompt>,
     pub closed: VecDeque<RecordedPrompt>,
@@ -869,6 +873,7 @@ impl Segments {
             turn_task: false,
             stopping: false,
             unanswered: PermissionFrames::new(),
+            last_input: 0,
             foreground: None,
             current: None,
             closed: VecDeque::new(),
@@ -967,6 +972,7 @@ impl Segments {
                 let request = action.rpc_id.as_ref().and_then(Value::as_u64);
                 let request = request.ok_or_else(|| invalid("invalid agy prompt id"))?;
                 self.requests.insert(request);
+                self.last_input = entry.span.start;
                 if action.key.starts_with("foreground-prompt:") {
                     self.close(entry.span.start, OVER);
                     self.stopping = false;

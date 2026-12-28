@@ -10,7 +10,7 @@ fn item(id: u64) -> PendingQueueItem {
 }
 
 fn queue_dir() -> tempfile::TempDir {
-    let root = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
+    let root = crate::services::runtime_store::discord_pending_queue_root().unwrap();
     std::fs::create_dir_all(&root).unwrap();
     tempfile::tempdir_in(root).unwrap()
 }

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use serde_json::Value;
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
@@ -149,7 +149,7 @@ fn health_mailbox_omits_retired_stall_shadow_verdict() {
 
 #[test]
 fn health_detail_names_the_reserved_front_and_not_the_input_before_it() {
-    use poise::serenity_prelude::MessageId;
+    use crate::domain::ids::MessageId;
     use serde_json::json;
 
     let registry = HealthRegistry::new();

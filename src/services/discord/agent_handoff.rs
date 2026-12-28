@@ -433,7 +433,7 @@ pub(crate) async fn start_agent_handoff_turn(
     .map_err(AgentHandoffError::internal)?;
     let result = health::start_headless_agent_turn(
         registry,
-        poise::serenity_prelude::ChannelId::new(target.channel_id_num),
+        crate::domain::ids::ChannelId::new(target.channel_id_num),
         target.provider.clone(),
         target.content.clone(),
         source,

@@ -1,6 +1,4 @@
-use super::super::task_notification_delivery::{
-    CardDeliveryClients, CardEnsureError, TaskCardEvent,
-};
+use super::super::task_notification_delivery::TaskCardEvent;
 use super::*;
 
 pub(super) fn observe(
@@ -38,7 +36,7 @@ pub(super) async fn deliver_notification(
 ) {
     let footer_only = matches!(injected_class, InjectedPromptClass::TaskNotificationEvent)
         && event.supports_footer_deferral()
-        && adk_runtime::services::discord::tui_task_card::parse_task_notification(&prompt.prompt)
+        && adk_runtime::services::tui_task_card::parse_task_notification(&prompt.prompt)
             .is_background_status();
     if footer_only {
         let event = &event.named();
@@ -65,7 +63,9 @@ pub(super) async fn deliver_notification(
         return;
     }
 
-    if let Err(error) = deliver_card(shared, &prompt.provider, channel_id, event).await {
+    if let Err(error) =
+        notice_gateway::deliver_card(shared, &prompt.provider, channel_id, event).await
+    {
         tracing::warn!(
             provider = %prompt.provider,
             channel_id = channel_id.get(),
@@ -73,91 +73,4 @@ pub(super) async fn deliver_notification(
             "task-notification card authority could not confirm a card"
         );
     }
-}
-
-pub(super) async fn deliver_card(
-    shared: &Arc<SharedData>,
-    provider: &str,
-    channel_id: ChannelId,
-    event: &TaskCardEvent,
-) -> Result<(), CardEnsureError> {
-    let registry = shared.health_registry();
-    let notify_role = crate::domain::bot_role::UtilityBotRole::Notify;
-    let notify_http = if let Some(registry) = registry.as_ref() {
-        match registry.bots().resolve_utility_bot_http(notify_role) {
-            Ok(http) => Some(http),
-            Err((status, body)) => {
-                tracing::warn!(
-                    %provider,
-                    channel_id = channel_id.get(),
-                    status = %status,
-                    body = %body,
-                    "notify bot unavailable while resolving TUI task card"
-                );
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let provider_http = shared.serenity_http_or_token_fallback();
-    let clients = CardDeliveryClients::new(
-        notify_http
-            .map(|http| {
-                super::super::task_notification_delivery::CardBot::new(notify_role.alias(), http)
-            })
-            .into_iter()
-            .chain(provider_http.map(|http| {
-                super::super::task_notification_delivery::CardBot::new(
-                    super::super::task_notification_delivery::provider_bot_key(provider),
-                    http,
-                )
-            })),
-    );
-    let transport =
-        super::super::task_notification_delivery::DiscordTaskCardTransport::new(shared.clone());
-    super::super::task_notification_delivery::ensure_card_with_shared(
-        shared.as_ref(),
-        &clients,
-        &transport,
-        &event.named(),
-    )
-    .await?;
-    Ok(())
-}
-
-pub(super) async fn notify_http(
-    shared: &Arc<SharedData>,
-    prompt: &ObservedTuiPrompt,
-    channel_id: ChannelId,
-) -> Option<Arc<serenity::Http>> {
-    let Some(result) = channel_provider_http(shared, &prompt.provider, channel_id).await else {
-        tracing::warn!(
-            provider = %prompt.provider,
-            channel_id = channel_id.get(),
-            "skipping SSH-direct TUI prompt notify; health registry unavailable"
-        );
-        return None;
-    };
-    match result {
-        Ok(http) => Some(http),
-        Err(error) => {
-            tracing::warn!(provider = %prompt.provider, channel_id = channel_id.get(), %error,
-                "skipping input status notice; channel provider unavailable");
-            None
-        }
-    }
-}
-
-pub(super) async fn channel_provider_http(
-    shared: &SharedData,
-    provider: &str,
-    channel_id: ChannelId,
-) -> Option<Result<Arc<serenity::Http>, String>> {
-    let registry = crate::services::discord::health::registry_for(shared)?;
-    let provider = ProviderKind::from_str_or_unsupported(provider);
-    Some(
-        super::super::outbound::send_gate::provider_http(registry.as_ref(), &provider, channel_id)
-            .await,
-    )
 }

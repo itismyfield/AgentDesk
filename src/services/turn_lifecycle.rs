@@ -4,11 +4,11 @@ use std::sync::Arc;
 use crate::domain::ids::ChannelId;
 
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
-use crate::services::discord::health::health_port::{
+use crate::services::provider::ProviderKind;
+use crate::services::runtime_ports::{
     FINISH_UNOBSERVED_PATH, PendingQueueView, TOKEN_SUPERSEDED_PATH, TurnStopJudgement,
     TurnStopPort,
 };
-use crate::services::provider::ProviderKind;
 const DIRECT_FALLBACK_PATH: &str = "direct-fallback";
 pub const HOST_GUARD_KEPT_PATH: &str = "host-guard-kept";
 
@@ -306,7 +306,7 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
             None
         };
         if let Some(runtime) = runtime {
-            use crate::services::discord::health::health_port::InflightDisposition;
+            use crate::services::runtime_ports::InflightDisposition;
             if runtime.inflight == InflightDisposition::PreservedByNativeStop {
                 let (path, free) = (runtime.lifecycle_path, runtime.mailbox_foreground_free);
                 let observed = tmux_session_observed;

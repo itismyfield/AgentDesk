@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::ids::{MessageId, UserId};
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::queue_io::input_owner::effect::Completion;
 use crate::services::discord::queue_io::input_owner::refusal::{Cause, NoKey};
@@ -248,8 +249,8 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
         mailbox
             .restore_active_turn(
                 active_token.clone(),
-                poise::serenity_prelude::UserId::new(7),
-                poise::serenity_prelude::MessageId::new(if primary && foreign != 1 {
+                UserId::new(7),
+                MessageId::new(if primary && foreign != 1 {
                     id
                 } else {
                     id + 100
@@ -626,11 +627,7 @@ async fn no_key_front(
         .store(1, std::sync::atomic::Ordering::SeqCst);
     let mailbox = shared.mailbox(channel);
     mailbox
-        .restore_active_turn(
-            token.clone(),
-            poise::serenity_prelude::UserId::new(7),
-            poise::serenity_prelude::MessageId::new(id),
-        )
+        .restore_active_turn(token.clone(), UserId::new(7), MessageId::new(id))
         .await;
     let key = TurnKey::new(channel, id, 1).with_episode_nonce(token.turn_nonce());
     let persistence = crate::services::turn_orchestrator::QueuePersistenceContext::new(
@@ -716,7 +713,7 @@ async fn no_key_round_with(
     );
     drop(state);
     let next = std::sync::Arc::new(CancelToken::new());
-    let user = poise::serenity_prelude::UserId::new(7);
+    let user = UserId::new(7);
     assert!(mailbox.try_start_turn(next, user, (id + 1).into()).await);
     result
 }
@@ -764,7 +761,7 @@ mod pre_key {
             };
             let state = token.prepare_hosted_interrupt(ProviderKind::Claude, &owner);
             let mailbox = shared.mailbox(channel);
-            let user = poise::serenity_prelude::UserId::new(7);
+            let user = UserId::new(7);
             mailbox
                 .restore_active_turn(token.clone(), user, id.into())
                 .await;

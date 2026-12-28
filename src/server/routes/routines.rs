@@ -1,8 +1,10 @@
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::NaiveDate;
 use serde::Deserialize;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ListRoutinesQuery {
+    pub caller_channel_id: Option<u64>,
     pub agent_id: Option<String>,
     pub status: Option<String>,
 }
@@ -10,13 +12,6 @@ pub struct ListRoutinesQuery {
 #[derive(Debug, Deserialize)]
 pub struct ListRunsQuery {
     pub limit: Option<i64>,
-}
-
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Deserialize, serde::Serialize)]
-pub struct RoutineMetricsQuery {
-    pub agent_id: Option<String>,
-    pub since: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -39,5 +34,5 @@ mod helpers;
 
 pub use self::handlers::{
     attach_routine, detach_routine, list_routine_runs, list_routines, patch_routine, pause_routine,
-    resume_routine, routine_metrics, routine_run_archive, run_routine_now, watch_receipt,
+    resume_routine, routine_run_archive, run_routine_now, watch_receipt,
 };

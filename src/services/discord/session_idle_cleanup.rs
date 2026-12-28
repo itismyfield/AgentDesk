@@ -1,71 +1,30 @@
 use super::{SharedData, session_transition::SessionTransitionLease};
 use crate::db::dispatched_sessions::termination;
-use poise::serenity_prelude::{self as serenity, ButtonKind, ChannelId, MessageId};
+use crate::domain::ids::ChannelId;
+use crate::services::discord::session_canonical_identity::lookup_hosted;
 use sqlx::PgPool;
 use std::sync::Arc;
 
-const IDLE_RECAP_CLEAR_BUTTON_PREFIX: &str = "idle_recap:clear:";
-
-fn message_is_idle_recap_card(message: &serenity::Message) -> bool {
-    let text = message.content.trim_start();
-    let mut components = message.components.iter().flat_map(|row| &row.components);
-    (text == "📦" || text.starts_with("📦 "))
-        && components.any(|component| {
-            matches!(
-                component,
-                serenity::ActionRowComponent::Button(serenity::Button {
-                    data: ButtonKind::NonLink { custom_id, .. }, ..
-                }) if custom_id.starts_with(IDLE_RECAP_CLEAR_BUTTON_PREFIX)
-            )
-        })
-}
-
-async fn clear_specific_idle_recap_card(
-    http: &serenity::Http,
+async fn clear_specific_idle_recap_card<F>(
     pool: &PgPool,
     session_key: &str,
     channel_id: u64,
     message_id: u64,
-) {
-    let channel = ChannelId::new(channel_id);
-    let message = MessageId::new(message_id);
-    match adk_runtime::services::discord_http::admitted(http.get_message(channel, message)).await {
-        Ok(current) if message_is_idle_recap_card(&current) => {
-            let result = super::http::delete_channel_message(http, channel, message).await;
-            crate::services::observability::emit_relay_delete_result(
-                "",
-                channel_id,
-                message_id,
-                "idle_recap_previous_card",
-                "delete_nonterminal",
-                &result,
-            );
-        }
-        Ok(current) => {
-            tracing::warn!(
-                channel_id = channel_id,
-                message_id = message_id,
-                author_id = current.author.id.get(),
-                "idle_recap: preserving recorded message because it is not an idle recap card"
-            );
-        }
-        Err(error) => {
-            tracing::debug!(
-                channel_id = channel_id,
-                message_id = message_id,
-                error = %error,
-                "idle_recap: previous card probe failed; skipping destructive delete"
-            );
-        }
-    }
+    delete: impl FnOnce(u64, u64) -> F,
+) where
+    F: std::future::Future<Output = ()>,
+{
+    delete(channel_id, message_id).await;
     let _ = termination::clear_idle_recap_pg(pool, session_key, message_id as i64).await;
 }
 
-pub async fn spawn_clear_captured_idle_recap_for_channel(
-    http: std::sync::Arc<serenity::Http>,
+pub async fn spawn_clear_captured_idle_recap_for_channel<F>(
     pool: PgPool,
     channel_id: u64,
-) {
+    delete: impl FnOnce(u64, u64) -> F + Send + 'static,
+) where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
     let captured = sqlx::query_as::<_, (String, i64)>(
         "SELECT session_key, idle_recap_message_id
          FROM sessions
@@ -89,7 +48,7 @@ pub async fn spawn_clear_captured_idle_recap_for_channel(
         }
     };
     tokio::spawn(async move {
-        clear_specific_idle_recap_card(&http, &pool, &session_key, channel_id, message as u64)
+        clear_specific_idle_recap_card(&pool, &session_key, channel_id, message as u64, delete)
             .await;
     });
 }
@@ -102,6 +61,7 @@ pub mod test_support {
         http::{Method, StatusCode},
         response::IntoResponse,
     };
+    use poise::serenity_prelude as serenity;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -197,7 +157,14 @@ mod recap_cleanup_tests {
         let pool = db.connect_and_migrate().await;
         seed_for_channel(&pool, 4242, 777).await;
         let (http, deletes, server) = discord("📦 응답 완료 · 이어서 질문 가능", true).await;
-        spawn_clear_captured_idle_recap_for_channel(http, pool.clone(), 777).await;
+        spawn_clear_captured_idle_recap_for_channel(
+            pool.clone(),
+            777,
+            move |channel, message| async move {
+                super::super::http::delete_captured_idle_recap_card(&http, channel, message).await;
+            },
+        )
+        .await;
         assert_cleared(&pool, &deletes, "the next claim").await;
         let channel: Option<i64> = sqlx::query_scalar(
             "SELECT idle_recap_channel_id FROM sessions WHERE session_key = 'recap-cleanup'",
@@ -226,7 +193,17 @@ mod recap_cleanup_tests {
             ("📦 응답 완료 · 이어서 질문 가능", true, 1),
         ] {
             let (http, deletes, server) = discord(content, with_button).await;
-            clear_specific_idle_recap_card(&http, &pool, "recap-cleanup", 777, 4242).await;
+            clear_specific_idle_recap_card(
+                &pool,
+                "recap-cleanup",
+                777,
+                4242,
+                |channel, message| async move {
+                    super::super::http::delete_captured_idle_recap_card(&http, channel, message)
+                        .await;
+                },
+            )
+            .await;
             assert_eq!(
                 deletes.load(Ordering::SeqCst),
                 expected_deletes,
@@ -317,21 +294,14 @@ async fn retire_idle_agy(
     candidate_nonce: &str,
 ) -> Result<(), String> {
     use crate::db::dispatched_sessions::hosted_execution::{
-        self, HostedCasOutcome, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
+        self, HostedCasOutcome, HostedLookup, HostedRecord, HostedState,
     };
     use crate::domain::intake_identity::OwnerIdentity;
     use crate::services::agy_acp::IdleRelay;
 
     let raw = channel.get().to_string();
-    let identity = super::session_canonical_identity::channel_identity(&shared.token_hash, &raw);
-    let HostedLookup::Found(row) = hosted_execution::load_hosted_execution_pg(
-        pool,
-        HostedLookupKey::Canonical {
-            provider: dialect.id(),
-            identity,
-        },
-    )
-    .await
+    let HostedLookup::Found(row) =
+        lookup_hosted(pool, &shared.token_hash, dialect.id(), &raw).await
     else {
         return Ok(());
     };

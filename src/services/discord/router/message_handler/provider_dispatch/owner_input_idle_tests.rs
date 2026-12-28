@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::ids::ChannelId;
 use crate::test_support::wait::poll_within;
 
 #[tokio::test(start_paused = true)]
@@ -229,7 +230,7 @@ async fn busy_front_reobserves_only_proven_transients_within_one_call() {
 async fn a_boot_recovery_hands_the_kept_front_to_the_owner_drive() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let channel = poise::serenity_prelude::ChannelId::new(7_272_596);
+    let channel = ChannelId::new(7_272_596);
     let persistence = crate::services::discord::queue_dispatch::persistence_context;
     let persisted = persistence(&shared, &shared.provider, channel);
     let queue = crate::services::turn_orchestrator::v2_queue(&persisted, channel).unwrap();

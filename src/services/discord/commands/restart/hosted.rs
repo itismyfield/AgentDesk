@@ -14,7 +14,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::domain::host_observation::EffortResume;
 use crate::services::codex::hosted_turn::restart_intent::moved_conversation;
 use crate::services::discord::external_adopt::EXTERNAL_OWNED_NOTICE;
-use crate::services::discord::health::health_port::{
+use crate::services::runtime_ports::{
     HostedResumeError, HostedResumeRequest, HostedResumeResult,
 };
 use crate::services::discord::session_termination::http_force::{self, Released};
@@ -39,12 +39,14 @@ const FAILED: &str = "기존 세션의 종료를 확인하지 못했습니다.\n
 const UNMOVED: &str = "이어 갈 대화를 확인하지 못해 현재 세션을 그대로 둡니다.";
 const UNSAVED: &str = "전환 기록을 저장하지 못해 현재 세션을 그대로 둡니다.";
 
+pub(in crate::services::discord::commands) type GuardedSwitch = (Switch, Result<Gate, String>);
+
 pub(in crate::services::discord::commands) async fn run<Warn, WarnFut, Say, SayFut>(
     shared: Arc<SharedData>,
     provider: ProviderKind,
     channel: ChannelId,
     (id, command, requester): (&str, &'static str, &str),
-    switch: Option<Switch>,
+    switch: Option<GuardedSwitch>,
     warn: Warn,
     say: Say,
 ) -> Result<(), super::Error>
@@ -54,6 +56,7 @@ where
     Say: FnOnce(String) -> SayFut,
     SayFut: std::future::Future<Output = Result<(), super::Error>>,
 {
+    let (switch, gate) = switch.unzip();
     let operation = match Operation::new(provider.as_str(), &shared.token_hash, channel.get(), id) {
         Ok(operation) => operation,
         Err(_) => return say(refused(subject(&switch), REFUSED.into())).await,
@@ -61,8 +64,7 @@ where
     if let Some(response) = restart_gate::completed(&operation) {
         return say(response).await;
     }
-    let changes_mode = switch.as_ref().is_some_and(|it| it.outcome.mode.is_some());
-    let gate = match Gate::begin(&shared, channel, changes_mode) {
+    let gate = match gate.unwrap_or_else(|| Gate::begin(&shared, channel, false)) {
         Ok(gate) => gate,
         Err(_) => {
             drop(switch);
@@ -508,7 +510,8 @@ async fn resume_inner(
                         if !epoch.unchanged() {
                             return Err(HostedResumeError::TransitionBusy);
                         }
-                        mirror.archive_replaced_session(
+                        crate::services::discord::thread_api::archive_replaced_session(
+                            &mirror.http,
                             &request.provider,
                             request.channel,
                             (

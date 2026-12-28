@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -44,6 +44,12 @@ pub fn current() -> Option<Arc<Config>> {
     })
 }
 
+pub(crate) fn default_channel_provider() -> Option<crate::domain::provider::ProviderKind> {
+    current()
+        .map(|config| config.onboarding.effective_default_provider())
+        .unwrap_or_else(|| crate::config::OnboardingConfig::default().effective_default_provider())
+}
+
 pub fn thinking_translate_endpoint() -> Option<String> {
     current()?.agy_acp.thinking_translate_endpoint.clone()
 }
@@ -75,13 +81,37 @@ pub fn subscribe() -> tokio::sync::watch::Receiver<Option<Arc<Config>>> {
 }
 
 fn store(config: Arc<Config>) {
-    let lock = LIVE.get_or_init(|| RwLock::new(Some(config.clone())));
-    *lock
+    publish(Some(config));
+}
+
+static OPS_SINCE: AtomicI64 = AtomicI64::new(0);
+static INITIAL_OPS: OnceLock<i64> = OnceLock::new();
+
+pub fn ops_alerts_since() -> Option<(i64, bool)> {
+    let since = OPS_SINCE.load(Ordering::Acquire);
+    (since != 0).then(|| (since, INITIAL_OPS.get() == Some(&since)))
+}
+
+fn publish(config: Option<Arc<Config>>) {
+    let mut live = LIVE
+        .get_or_init(|| RwLock::new(config.clone()))
         .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(config.clone());
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let enabled = config
+        .as_ref()
+        .is_some_and(|c| c.workspaces.values().any(|s| s.ops_alerts));
+    let since = if enabled {
+        ops_alerts_since().map_or_else(|| chrono::Utc::now().timestamp_micros(), |(at, _)| at)
+    } else {
+        0
+    };
+    INITIAL_OPS.get_or_init(|| since);
+    *live = config.clone();
+    OPS_SINCE.store(since, Ordering::Release);
+    drop(live);
     LIVE_UPDATES
         .get_or_init(|| tokio::sync::watch::channel(None).0)
-        .send_replace(Some(config));
+        .send_replace(config);
 }
 
 pub fn restart_required_changes(
@@ -274,13 +304,7 @@ pub struct TestLiveGuard {
 impl Drop for TestLiveGuard {
     fn drop(&mut self) {
         crate::config::test_env_lock::assert_shared_test_env_lock_held();
-        let lock = LIVE.get_or_init(|| RwLock::new(None));
-        *lock
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = self.previous.clone();
-        LIVE_UPDATES
-            .get_or_init(|| tokio::sync::watch::channel(None).0)
-            .send_replace(self.previous.clone());
+        publish(self.previous.clone());
     }
 }
 

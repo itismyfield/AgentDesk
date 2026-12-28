@@ -116,17 +116,31 @@ async fn first_window_capture_in_a_windowless_process_does_not_abort() {
 #[cfg(unix)]
 pub(in crate::server::routes) mod fixture {
     use super::*;
+    use capture::CaptureBackend;
+    use std::collections::VecDeque;
     use std::sync::Mutex;
     use tokio::sync::watch;
 
     type Publisher = watch::Sender<Result<Frame, HandoffError>>;
 
     #[derive(Default, Clone)]
-    pub struct Fake(Arc<Mutex<Option<Publisher>>>);
+    pub struct Fake {
+        publisher: Arc<Mutex<Option<Publisher>>>,
+        password: Option<bool>,
+        repaints: Arc<Mutex<VecDeque<u8>>>,
+    }
 
     impl Fake {
+        pub fn window(password: Option<bool>) -> Self {
+            Self {
+                password,
+                ..Self::default()
+            }
+        }
+
         pub fn router(&self, state: AppState, driver: PathBuf) -> ApiRouter {
-            router_with_capture(state, driver, Arc::new(self.clone()))
+            let root = driver.parent().map(FsPath::to_path_buf);
+            router_with_capture(state, driver, Arc::new(self.clone()), root, None)
         }
 
         pub fn resize(&self, width: u32) {
@@ -135,7 +149,7 @@ pub(in crate::server::routes) mod fixture {
 
         pub fn paint(&self, width: u32, pixel: u8) {
             capture::publish(
-                self.0.lock().unwrap().as_ref().unwrap(),
+                self.publisher.lock().unwrap().as_ref().unwrap(),
                 Ok(Frame {
                     jpeg: vec![0xff, 0xd8, pixel, 0xff, 0xd9].into(),
                     native: (width, width / 2),
@@ -145,13 +159,44 @@ pub(in crate::server::routes) mod fixture {
     }
 
     #[async_trait::async_trait]
-    impl capture::CaptureBackend for Fake {
+    impl CaptureBackend for Fake {
+        async fn inspect(&self, _: i32, _: u64) -> (String, capture::Inspection) {
+            let inspection = if let Some(pixel) = self.repaints.lock().unwrap().pop_front() {
+                self.paint(3, pixel);
+                Ok(())
+            } else {
+                match self.password {
+                    Some(false) => Ok(()),
+                    Some(true) => Err("password_field"),
+                    None => Err("inspection_unavailable"),
+                }
+            };
+            ("ExampleApp".into(), inspection)
+        }
+
         async fn check_window(&self, pid: i32, window: u64) -> Result<Capture, HandoffError> {
             assert_eq!((pid, window), (41, 93));
             let capture = Capture::new();
-            *self.0.lock().unwrap() = Some(capture.frames.clone());
+            *self.publisher.lock().unwrap() = Some(capture.frames.clone());
             self.resize(3);
             Ok(capture)
+        }
+    }
+
+    #[tokio::test]
+    async fn preview_only_attaches_a_rechecked_stable_frame() {
+        for (repaints, password, expected) in [
+            (vec![4], Some(false), Some(4)),
+            (vec![4, 5], Some(false), Some(5)),
+            (vec![4, 5, 6], Some(false), None),
+            (vec![4], Some(true), None),
+            (vec![4], None, None),
+        ] {
+            let backend = Fake::window(password);
+            backend.repaints.lock().unwrap().extend(repaints);
+            let capture = backend.check_window(41, 93).await.unwrap();
+            let (_, image) = capture.preview(&backend, 41, 93, false).await.unwrap();
+            assert_eq!(image, expected.map(|p| vec![0xff, 0xd8, p, 0xff, 0xd9]));
         }
     }
 }

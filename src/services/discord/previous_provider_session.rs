@@ -3,14 +3,11 @@ use crate::services::session_host::{current_tmux_owner_marker, with_tmux_source_
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
-use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityKind,
-};
-use crate::db::dispatched_sessions::hosted_execution::{
-    self as hosted, HostedLookup, HostedLookupKey, HostedObservation,
-};
+use super::session_canonical_identity::lookup_hosted;
+use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedObservation};
+
 pub async fn canonical_lookup(
     pool: &sqlx::PgPool,
     token_hash: &str,
@@ -18,15 +15,7 @@ pub async fn canonical_lookup(
     channel: ChannelId,
 ) -> HostedLookup {
     let channel = channel.get().to_string();
-    let key = HostedLookupKey::Canonical {
-        provider: provider.as_str(),
-        identity: CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: token_hash,
-            channel_id: &channel,
-        },
-    };
-    hosted::load_hosted_execution_pg(pool, key).await
+    lookup_hosted(pool, token_hash, provider.as_str(), &channel).await
 }
 
 use super::{SharedData, session_identity::SessionIdentity, session_locator};
@@ -659,7 +648,13 @@ pub async fn expire_before_resume(
         }
         session.clear_provider_session();
     }
-    shared.archive_replaced_session(provider, channel, (Some(&turn.id), None), None);
+    crate::services::discord::thread_api::archive_replaced_session(
+        &shared.http,
+        provider,
+        channel,
+        (Some(&turn.id), None),
+        None,
+    );
     *session_id = None;
     *memento_context_loaded = false;
     *reason = EXPIRED;

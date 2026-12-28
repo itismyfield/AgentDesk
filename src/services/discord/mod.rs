@@ -5,6 +5,7 @@ pub(crate) mod agent_handoff;
 pub(crate) use adk_discord::services::discord::command_audit;
 #[cfg(unix)]
 pub(crate) use adk_discord::services::discord::external_adopt;
+pub(crate) use adk_discord::services::discord::id_bridge;
 use adk_discord::services::discord::previous_provider_session;
 pub(crate) use adk_discord::services::discord::session_locator;
 #[cfg(unix)]
@@ -40,7 +41,7 @@ use adk_discord::services::discord::mailbox_probe;
 pub(crate) use adk_discord::services::discord::model_catalog;
 pub(crate) use adk_engine::services::discord::internal_api;
 mod model_picker_interaction;
-pub(crate) use adk_runtime::services::discord::org_schema;
+pub(crate) use adk_runtime::services::org_schema;
 #[cfg(test)]
 pub(crate) mod org_writer;
 #[cfg(unix)]
@@ -58,7 +59,7 @@ use adk_discord::services::discord::reaction_lifecycle;
 
 use adk_discord::services::discord::relay_health;
 use adk_engine::services::discord::recovery_known_ids;
-pub(crate) use adk_runtime::services::discord::response_sanitizer;
+pub(crate) use adk_runtime::services::response_sanitizer;
 mod sidecar_interaction;
 pub(crate) use adk_discord::services::discord::pg_wakeup;
 use adk_discord::services::discord::receipt_settle;
@@ -76,7 +77,7 @@ use adk_discord::services::discord::safety_refusal_card;
 use adk_discord::services::discord::skills_scan;
 use adk_discord::services::discord::turn_presence;
 mod user_pairing;
-pub use adk_runtime::services::discord::runtime_store;
+pub use adk_runtime::services::runtime_store;
 #[cfg(all(test, unix))]
 pub(crate) use runtime_bootstrap::routine_gateway_for_test;
 #[cfg(unix)]
@@ -85,7 +86,7 @@ pub(crate) mod session_identity;
 use adk_discord::services::discord::session_idle_cleanup;
 use adk_discord::services::discord::session_runtime;
 pub(crate) use adk_discord::services::discord::settings;
-pub(super) use adk_runtime::services::discord::session_transition;
+pub(super) use adk_runtime::services::session_transition;
 pub(crate) mod shared_memory;
 use adk_discord::services::discord::shared_state;
 #[cfg(test)]
@@ -95,7 +96,7 @@ mod stall_recovery {
     mod ke_queue_unix_tests;
 }
 use adk_discord::services::discord::status_panel_orphan_store;
-pub(crate) use adk_runtime::services::discord::session_notice;
+pub(crate) use adk_runtime::services::session_notice;
 pub(crate) mod session_notice_delivery;
 use adk_discord::services::discord::task_notification_delivery;
 #[cfg(unix)]
@@ -166,6 +167,7 @@ pub(in crate::services::discord) use mailbox_probe::{
     channel_runs_turn, mailbox_has_blocking_active_turn_or_unreachable, observed_channel_turn,
     settled_turn_channels, settled_turn_channels_by, settlement_holds_turn_or_unreadable,
 };
+pub(in crate::services::discord) use outbound::bot_http::RuntimeHttpCache;
 pub(crate) use queue_io::decision_drain;
 pub(crate) use queue_io::input_owner::ingress::takes_start as owner_takes_start;
 #[cfg(all(test, unix))]
@@ -187,7 +189,6 @@ pub(crate) use router::TurnKind;
 pub(crate) use router::execute_intake_turn_core;
 pub(in crate::services) use shared_state::DispatchRoutingState;
 pub(in crate::services) use shared_state::RestartLifecycle;
-pub(in crate::services::discord) use shared_state::RuntimeHttpCache;
 pub(in crate::services) use shared_state::SessionOverrideState;
 use std::collections::HashMap;
 use std::fs;
@@ -201,6 +202,7 @@ use std::time::Instant;
 
 use tokio::sync::Mutex;
 
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::ui::ai_screen::{HistoryItem, HistoryType};
 use adk_session::{build_adk_session_key, derive_adk_session_info};
@@ -209,7 +211,6 @@ use poise::serenity_prelude as serenity;
 use prompt_builder::build_system_prompt_with_manifest;
 pub(in crate::services::discord) use prompt_builder::load_channel_recent_context;
 pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;
-use serenity::{ChannelId, MessageId, UserId};
 use settings::{channel_upload_dir, cleanup_old_uploads, direct_role_binding, load_bot_settings};
 pub(super) use skills_scan::scan_skills;
 

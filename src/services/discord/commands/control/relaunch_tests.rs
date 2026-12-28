@@ -1,6 +1,6 @@
 use super::*;
+use crate::domain::ids::ChannelId;
 use crate::services::discord::admin_host_guard::tests::Recorder;
-use poise::serenity_prelude::ChannelId;
 
 #[tokio::test]
 async fn hosted_saved_fast_and_model_resets_are_consumed_with_one_notice() {

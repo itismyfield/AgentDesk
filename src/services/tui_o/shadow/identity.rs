@@ -1,8 +1,8 @@
 use serde_json::Value;
 
 use super::{ShadowProvider, THINKING_LABEL_VERSION, UnitKind};
-use crate::services::discord::response_sanitizer::is_standalone_tui_response_chrome;
 use crate::services::provider::ProviderKind::{Claude as ClaudeKind, Codex as CodexKind};
+use crate::services::response_sanitizer::is_standalone_tui_response_chrome;
 use crate::services::tui_turn_state::envelope_is_turn_end_terminator;
 
 pub fn visible_assistant_block_text(block: &serde_json::Value) -> Option<&str> {
@@ -347,34 +347,32 @@ fn codex_async_body(record: &Value, version: u32) -> Option<UnitContent> {
 
 fn codex_question_text(item: &Value) -> Option<String> {
     let questions = item["questions"].as_array()?;
-    if questions.is_empty() || item.get("text").is_some_and(|text| !text.is_null()) {
+    if questions.is_empty() || !item["text"].is_null() {
         return None;
     }
-    if item
-        .get("content")
-        .is_some_and(|content| !content.is_null())
-    {
+    if !item["content"].is_null() {
         let text = codex_text(item)?;
         if !text.trim().is_empty() {
             return Some(text);
         }
     }
-    let mut rendered = Vec::new();
-    for question in questions {
-        let mut text = str_at(question, "title")
-            .filter(|title| !title.trim().is_empty())?
-            .to_owned();
-        let options = match question.get("options") {
-            None | Some(Value::Null) => &[][..],
-            Some(options) => options.as_array()?,
-        };
-        for option in options {
+    let line = |q: &Value| {
+        str_at(q, "title").filter(|t| !t.trim().is_empty())?;
+        render_question(q)
+    };
+    let lines = questions.iter().map(line).collect::<Option<Vec<_>>>()?;
+    Some(lines.join("\n\n"))
+}
+
+fn render_question(q: &Value) -> Option<String> {
+    let mut text = str_at(q, "title")?.to_owned();
+    if !q["options"].is_null() {
+        for option in q["options"].as_array()? {
             text.push_str("\n- ");
             text.push_str(option.as_str()?);
         }
-        rendered.push(text);
     }
-    Some(rendered.join("\n\n"))
+    Some(text)
 }
 
 pub(crate) fn codex_announced_body(record: &Value) -> Option<String> {
@@ -384,46 +382,27 @@ pub(crate) fn codex_announced_body(record: &Value) -> Option<String> {
 
 pub(crate) fn codex_async_question(value: &Value) -> bool {
     let item = &value["payload"]["item"];
+    let Some(qs) = item["questions"].as_array() else {
+        return false;
+    };
+    let rendered = |content: &Value| {
+        let ([q], Some([part])) = (qs.as_slice(), content.as_array().map(Vec::as_slice)) else {
+            return false;
+        };
+        let options = q["options"].as_array();
+        part["type"] == "Text"
+            && options.is_some_and(|v| !v.is_empty())
+            && render_question(q).is_some_and(|text| part["text"] == text)
+    };
     value["type"] == "event_msg"
         && value["payload"]["type"] == "item_completed"
         && item["type"] == "AgentMessage"
         && item["delivery"] == "async"
         && item["id"].as_str().is_some_and(|id| !id.is_empty())
         && item.get("text").is_none()
-        && item["questions"].as_array().is_some_and(|questions| {
-            !questions.is_empty()
-                && questions
-                    .iter()
-                    .all(|question| question["title"].is_string())
-                && item
-                    .get("content")
-                    .is_none_or(|content| codex_rendered_question(questions, content))
-        })
-}
-
-fn codex_rendered_question(questions: &[Value], content: &Value) -> bool {
-    let ([question], Some([part])) = (questions, content.as_array().map(Vec::as_slice)) else {
-        return false;
-    };
-    let (Some(title), Some(options), Some(text)) = (
-        question["title"].as_str(),
-        question["options"].as_array(),
-        part["text"].as_str(),
-    ) else {
-        return false;
-    };
-    if part["type"] != "Text" || options.is_empty() {
-        return false;
-    }
-    let mut rendered = title.to_owned();
-    for option in options {
-        let Some(option) = option.as_str() else {
-            return false;
-        };
-        rendered.push_str("\n- ");
-        rendered.push_str(option);
-    }
-    text == rendered
+        && !qs.is_empty()
+        && qs.iter().all(|q| q["title"].is_string())
+        && item.get("content").is_none_or(rendered)
 }
 
 fn codex_text(item: &Value) -> Option<String> {

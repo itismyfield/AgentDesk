@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use super::SharedData;
 use crate::domain::ids::{ChannelId, MessageId};
-use crate::domain::outbound::ids::reply_target;
 use crate::domain::outbound::intent::direct_intent;
 use crate::domain::outbound::key::{OutboundTargetKey, outbound_fingerprint};
 use crate::domain::outbound::result::delivery_message_id;
@@ -43,7 +42,7 @@ impl SharedData {
             ]),
         };
         self.deliver(OutboundIntent {
-            reference: reply_to.map(|message| reply_target(channel, message)),
+            reference: reply_to.map(|message| (channel, message)),
             nonce: Some(nonce),
             ..OutboundIntent::new(
                 correlation_id,

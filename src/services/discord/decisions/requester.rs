@@ -1,4 +1,5 @@
-use poise::serenity_prelude::{self as discord, ChannelId};
+use crate::domain::ids::ChannelId;
+use poise::serenity_prelude as discord;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
@@ -64,10 +65,7 @@ impl Route {
     pub async fn notice(
         &self,
         pool: &PgPool,
-        (http, registry): (
-            &std::sync::Arc<discord::Http>,
-            &dyn runtime::DecisionRuntime,
-        ),
+        http: &std::sync::Arc<discord::Http>,
         bot: &str,
         guild: u64,
         id: uuid::Uuid,
@@ -133,10 +131,12 @@ impl Route {
                 return Ok(None);
             }
             if meta.archived
-                && !registry
-                    .notice_target(http.clone())
-                    .reopen_thread(channel)
-                    .await?
+                && !crate::services::discord::thread_api::reopen_thread(
+                    http,
+                    ChannelId::new(channel),
+                    false,
+                )
+                .await?
             {
                 return Ok(None);
             }

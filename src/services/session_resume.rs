@@ -12,8 +12,8 @@ use crate::db::dispatched_sessions::{
 };
 use crate::domain::ids::ChannelId;
 use crate::domain::session_identity::tmux_name_from_session_key;
-use crate::services::discord::health::health_port::{ResumePorts, ResumeRuntimePort, TurnStopPort};
 use crate::services::provider::ProviderKind;
+use crate::services::runtime_ports::{ResumePorts, ResumeRuntimePort, TurnStopPort};
 use crate::services::session_host::EXTERNAL_OWNED;
 
 use adk_runtime::services::session_resume::background;
@@ -319,7 +319,7 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
             execution_node,
         } = &decided
         {
-            use crate::services::discord::health::health_port::HostedResumeRequest;
+            use crate::services::runtime_ports::HostedResumeRequest;
             let refusal = || {
                 ResumeRebindError::HostUnsupported(
                     "the Hosted session has no verified local runtime owner".into(),
@@ -366,7 +366,7 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
 }
 
 #[cfg(unix)]
-impl crate::services::discord::health::health_port::HostedResumeRequest {
+impl crate::services::runtime_ports::HostedResumeRequest {
     pub fn candidate_cwds(&self) -> Vec<std::path::PathBuf> {
         if let Some(cwd) = &self.requested_cwd {
             return vec![std::path::PathBuf::from(cwd)];
@@ -385,9 +385,9 @@ impl crate::services::discord::health::health_port::HostedResumeRequest {
 }
 
 #[cfg(unix)]
-impl From<crate::services::discord::health::health_port::HostedResumeError> for ResumeRebindError {
-    fn from(error: crate::services::discord::health::health_port::HostedResumeError) -> Self {
-        use crate::services::discord::health::health_port::HostedResumeError as Hosted;
+impl From<crate::services::runtime_ports::HostedResumeError> for ResumeRebindError {
+    fn from(error: crate::services::runtime_ports::HostedResumeError) -> Self {
+        use crate::services::runtime_ports::HostedResumeError as Hosted;
         match error {
             Hosted::ActiveTurn => Self::ActiveTurn,
             Hosted::TransitionBusy => Self::TransitionBusy,

@@ -14,6 +14,17 @@ acceptance_criteria:
   - After the restart, A and B are each answered exactly once (no loss, no duplicate), after DONE, A before B.
   - The target mailbox drains back to idle with queue 0.
 notes: |
+  For a separate mode switch check, use Claude and Codex in both a channel
+  and a registered thread on Mac and WSL. Start a long answer, request the
+  other mode and send A and B across the interaction acknowledgement.
+  Verify that neither joins the interrupted answer. Expect one answer per
+  marker in order in the new mode, or in the old mode if opening fails.
+  During a separate restart of a live official turn, check that typing
+  resumes while the same turn runs and stops on completion.
+  For the separate two-node check, use a registered thread on a worker.
+  Send A and B while the gateway is down. Restart the gateway, then repeat
+  with delayed worker discovery. Verify one delivery per message on the
+  worker, A before B, without starting a writer on the gateway.
   A and B require a connected session. For the separate manual check of a
   released thread (#11414), send two messages after disconnecting the session.
   Each must get one notice directing the author to the channel or a new bound

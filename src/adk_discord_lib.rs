@@ -98,6 +98,7 @@ pub mod services {
     pub use adk_engine::services::hang_forensics;
     pub(crate) use adk_engine::services::imsg_reply;
     pub(crate) use adk_engine::services::queue;
+    pub(crate) use adk_engine::services::runtime_ports;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::session_activity;
     #[cfg(any(test, feature = "test-support"))]
@@ -156,12 +157,12 @@ pub mod services {
         use adk_engine::services::discord::synthetic_headless_message_id;
         use adk_engine::services::discord::tmux_error_detect;
         pub(in crate::services::discord) use adk_runtime::domain::session_identity;
-        pub(crate) use adk_runtime::services::discord::org_schema;
-        pub(crate) use adk_runtime::services::discord::response_sanitizer;
-        pub use adk_runtime::services::discord::runtime_store;
-        pub(crate) use adk_runtime::services::discord::session_notice;
-        pub(super) use adk_runtime::services::discord::session_transition;
-        use adk_runtime::services::discord::tui_task_card;
+        pub(crate) use adk_runtime::services::org_schema;
+        pub(crate) use adk_runtime::services::response_sanitizer;
+        pub use adk_runtime::services::runtime_store;
+        pub(crate) use adk_runtime::services::session_notice;
+        pub(super) use adk_runtime::services::session_transition;
+        use adk_runtime::services::tui_task_card;
         #[cfg(any(test, feature = "test-support"))]
         pub use shared_data::test_fixture::{
             make_shared_data_for_tests, make_shared_data_for_tests_with_storage,
@@ -356,7 +357,6 @@ pub mod services {
         pub(crate) use shared_data::SharedData;
         pub(in crate::services) use shared_state::DispatchRoutingState;
         pub(in crate::services) use shared_state::RestartLifecycle;
-        pub(in crate::services::discord) use shared_state::RuntimeHttpCache;
         pub(in crate::services) use shared_state::SessionOverrideState;
         use std::collections::HashMap;
         #[cfg(any(test, feature = "test-support"))]
