@@ -18,6 +18,7 @@ fn routine_body(
         script_ref,
         schedule,
         agent_id,
+        requester_channel_id,
         execution_mode,
         name,
         description,
@@ -45,6 +46,7 @@ fn routine_body(
         "script_ref": script_ref,
         "schedule": schedule,
         "agent_id": agent_id,
+        "requester_channel_id": requester_channel_id,
         "execution_mode": execution_mode
     }))
 }
@@ -486,6 +488,7 @@ mod exit_json_tests {
             script_ref: "watch.js".into(),
             schedule: None,
             agent_id: None,
+            requester_channel_id: Some("123".into()),
             execution_mode: "script".into(),
             name: None,
             description: None,
@@ -509,6 +512,7 @@ mod exit_json_tests {
         assert_eq!(body["name"], "확인");
         assert_eq!(body["description"], "실행할 때 새 글을 확인해요.");
         assert_eq!(body["is_test"], true);
+        assert_eq!(body["requester_channel_id"], "123");
     }
 
     #[test]

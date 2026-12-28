@@ -992,6 +992,8 @@ mod tests {
             "0 9 * * *",
             "--agent-id",
             "writer",
+            "--requester-channel-id",
+            "123",
             "--execution-mode",
             "channel",
         ]);
@@ -1003,7 +1005,8 @@ mod tests {
             posted[0]["body"],
             serde_json::json!({
                 "name":"용어 정리", "description":"매일 아침 용어를 정리해요.", "is_test":true,
-                "script_ref":"daily.js","schedule":"0 9 * * *","agent_id":"writer","execution_mode":"channel"
+                "script_ref":"daily.js","schedule":"0 9 * * *","agent_id":"writer","execution_mode":"channel",
+                "requester_channel_id":"123"
             })
         );
     }
