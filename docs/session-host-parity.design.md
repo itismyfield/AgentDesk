@@ -1054,7 +1054,7 @@ agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 
 `/terminal`의 선택은 `src/services/discord/commands/restart.rs:108`·:127, DB의 현역 호스트 이름은 `src/db/dispatched_sessions/hosted_execution.rs:290`, 온보딩의 지원 엔진 확인은 `src/services/onboarding/dependencies.rs:180`에서 같은 표를 읽는다. 이 조각은 `scripts/sync_shared_config.rb`의 엔진별 이름 목록도 제거했다. 해당 컴퓨터의 endpoint 및 default만 지키는 소유권 판정은 유지했다.
 
-실물 시험 및 예시는 등록부와 별개다. `scripts/dev_instance/config.py:324`·:338·:443, `scripts/dev_instance/resources.py:278`·:325–328·:366–368·:385, `scripts/dev_instance/host.py:173`의 시험 환경 및 `scripts/e2e/tui_relay/clear_fresh_session.py:32`는 hc용이다. `scripts/generate_user_feature_map.py:39`·:45도 현재 실기 축을 고정한다. 새 엔진의 직접 실행·시험 지원에는 그 대역과 실물 검증을 추가해야 한다. 모든 검증 도구까지 등록 행 한 줄로 바뀐 것은 아니다.
+실물 시험 및 예시는 등록부와 별개다. `scripts/dev_instance/config.py:324`·:338·:443, `scripts/dev_instance/resources.py:278`·:325–328·:366–368·:385, `scripts/dev_instance/host.py:173`의 시험 환경 및 `scripts/e2e/tui_relay/clear_fresh_session.py:32`는 hc용이다. 새 엔진의 직접 실행·시험 지원에는 그 대역과 실물 검증을 추가해야 한다. 모든 검증 도구까지 등록 행 한 줄로 바뀐 것은 아니다.
 
 앞 절에서 찾았던 실행 중 프로세스 종료와 Codex 재개 결함은 [#11572](https://github.com/itismyfield/AgentDesk/pull/11572)로 수리됐다. 현재 실제 확인 범위와 남은 차이는 [사용자 동작 전수표](herdr-parity-next-feature-map.design.md)의 61번과 4절을 따른다.
 

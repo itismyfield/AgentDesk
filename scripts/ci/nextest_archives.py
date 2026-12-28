@@ -174,6 +174,37 @@ def _cold_cargo(argv):
     return {"exit_code": cargo.returncode, "compiled_crates": compiled, "hwm_bytes": usage.ru_maxrss * 1024}
 
 
+def _reuse_push(ci, sha, out, groups, context):
+    env = os.environ
+    repo = env.get("GITHUB_REPOSITORY")
+    if (context["cold"] or not repo or env.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
+            or env.get("GITHUB_WORKFLOW_REF") != f"{repo}/.github/workflows/ci-main.yml@refs/heads/main"
+            or env.get("GITHUB_REF") != "refs/heads/main" or env.get("GITHUB_RUN_ATTEMPT") != "1"
+            or env.get("GITHUB_JOB") != "rust_build" or not sha or env.get("GITHUB_SHA") != sha):
+        return None
+    from nextest_base_rerun import base_identity, download, verified_archives
+
+    try:
+        with tempfile.TemporaryDirectory(dir=out.parent) as directory:
+            rid, path = download(repo, sha, Path(directory), push_only=True)
+            head = {"scope": "linux-lib",
+                    "rust": subprocess.check_output(["rustc", "--version"], text=True).split()[1],
+                    "nextest": subprocess.check_output(["cargo-nextest", "nextest", "--version"], text=True).split()[1],
+                    "build": {"target": "x86_64-unknown-linux-gnu", "features": ["default"], "cargo_profile": "test",
+                              "nextest_profile": "ci", "options": sorted(f"{k}={v}" for k, v in context["profile"].items())}}
+            identity = base_identity(ci, path, rid, sha, head, set())
+            archives = verified_archives(ci, path, identity)
+            if [a["file"] for a in archives] != [f"{stem}.tar.zst" for stem, _ in groups]:
+                raise ci.PlanError("push archive set differs from the workspace")
+            for entry in archives:
+                (path.parent.parent / entry["file"]).replace(out / entry["file"])
+            print(f"Reusing test archives from CI Main Build {rid}")
+            return rid
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
+        print(f"Building test archives locally ({type(exc).__name__})")
+        return None
+
+
 def cmd_archive(ci, args):
     out = Path(args.output).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -190,20 +221,25 @@ def cmd_archive(ci, args):
         evidence.append({"sha": sha, "archive": None, "build": context, "errors": errors, "exit_code": 2})
         (out / "archives.json").write_text(json.dumps(evidence, indent=1, sort_keys=True) + "\n")
         return 2
+    groups = archive_groups(root)
+    reused = _reuse_push(ci, sha, out, groups, context)
     sccache_bin = _sccache_wrapper(context)
-    for stem, selection in archive_groups(root):
+    for stem, selection in groups:
         archive = out / f"{stem}.tar.zst"
-        argv = ["cargo", "nextest", "archive", "--lib", *selection, "--archive-file", str(archive)]
-        before = _sccache_snapshot(sccache_bin) if sccache_bin else None
-        _memory_phase(args.memory_phase and f"{args.memory_phase} / {stem}")
-        started, started_at = time.monotonic(), _now()
-        tree = _cold_cargo(argv) if context["cold"] else {"exit_code": subprocess.run(argv).returncode}
-        code = tree["exit_code"]
-        elapsed, finished_at = round(time.monotonic() - started, 1), _now()
-        after = _sccache_snapshot(sccache_bin) if sccache_bin and before is not None else None
-        row = {"sha": sha, "archive": archive.name, "build": context, "cargo_args": argv[1:], **tree,
-               "elapsed_seconds": elapsed, "build_started_at": started_at, "build_finished_at": finished_at,
-               "sccache": _sccache_evidence(sccache_bin, os.environ, before, after)}
+        if reused:
+            row = {"sha": sha, "archive": archive.name, "reused_run_id": reused, "exit_code": 0}
+        else:
+            argv = ["cargo", "nextest", "archive", "--lib", *selection, "--archive-file", str(archive)]
+            before = _sccache_snapshot(sccache_bin) if sccache_bin else None
+            _memory_phase(args.memory_phase and f"{args.memory_phase} / {stem}")
+            started, started_at = time.monotonic(), _now()
+            tree = _cold_cargo(argv) if context["cold"] else {"exit_code": subprocess.run(argv).returncode}
+            code = tree["exit_code"]
+            elapsed, finished_at = round(time.monotonic() - started, 1), _now()
+            after = _sccache_snapshot(sccache_bin) if sccache_bin and before is not None else None
+            row = {"sha": sha, "archive": archive.name, "build": context, "cargo_args": argv[1:], **tree,
+                   "elapsed_seconds": elapsed, "build_started_at": started_at, "build_finished_at": finished_at,
+                   "sccache": _sccache_evidence(sccache_bin, os.environ, before, after)}
         evidence.append(row)
         if code:
             break
