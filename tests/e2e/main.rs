@@ -57,6 +57,7 @@ mod scenario {
 
     const NOTIFY_BOT_ID: u64 = crate::mock_support::BOT_ID + 3;
     const THREAD_ID: u64 = CHANNEL_ID + 20;
+    const DEFAULT_HUB: &str = "scenario-hub";
     pub(crate) const FAKE_E2E_WAIT_CAP: Duration = Duration::from_secs(60);
     pub(crate) const FAKE_E2E_OUTER_CAP: Duration =
         Duration::from_secs(FAKE_E2E_WAIT_CAP.as_secs() * 2);
@@ -1617,12 +1618,12 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             )
             .await
             .unwrap();
-            assert_eq!(node["instance_id"], "single-node");
+            assert_eq!(node["instance_id"], DEFAULT_HUB);
             assert!(node["capabilities"]["execution_capacity"].is_null());
             let reply = client
                 .put(format!("{origin}/api/agents/scenario/execution-node"))
                 .header(reqwest::header::ORIGIN, origin)
-                .json(&json!({"default_node_id":"single-node"}))
+                .json(&json!({"default_node_id":node["instance_id"]}))
                 .send()
                 .await
                 .unwrap();
