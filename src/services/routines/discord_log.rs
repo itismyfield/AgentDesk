@@ -46,15 +46,17 @@ impl<'a> RoutineLogSubject<'a> {
         attention: AttentionTarget,
     ) -> Self {
         let thread = attention == AttentionTarget::Thread;
+        let id = routine
+            .requester_thread_id
+            .as_deref()
+            .or(routine.discord_thread_id.as_deref());
         Self {
             store: thread.then_some(store),
             attention,
             routine_id: &routine.id,
             routine_name: &routine.name,
             agent_id: routine.agent_id.as_deref(),
-            thread_id: thread
-                .then_some(routine.discord_thread_id.as_deref())
-                .flatten(),
+            thread_id: id.filter(|_| thread),
         }
     }
 }
@@ -88,24 +90,19 @@ impl RoutineDiscordLogger {
         routine_id: &str,
         event: RoutineLifecycleEvent,
     ) -> RoutineDiscordLogStatus {
-        self.post_routine_event(store, routine_id, event)
-            .await
-            .into()
-    }
-
-    async fn post_routine_event(
-        &self,
-        store: &RoutineStore,
-        routine_id: &str,
-        event: RoutineLifecycleEvent,
-    ) -> LogResult {
         let reason_code = event.reason_code();
-        let routine = load_logged_routine(store, routine_id, reason_code).await?;
-        let attention = self.routine_attention_target(store, &routine).await?;
+        let routine = match load_logged_routine(store, routine_id, reason_code).await {
+            Ok(routine) => routine,
+            Err(error) => return RoutineDiscordLogStatus::failed(error),
+        };
+        let attention = attention_target(
+            routine.execution_mode.as_deref(),
+            routine.requester_thread_id.is_some(),
+        );
         if attention == AttentionTarget::None
             || attention == AttentionTarget::Channel && event != RoutineLifecycleEvent::Paused
         {
-            return Ok(false);
+            return LogResult::Ok(false).into();
         }
         self.log_to_routine_target(
             RoutineLogSubject::new(store, &routine, attention),
@@ -115,6 +112,7 @@ impl RoutineDiscordLogger {
             LogDedupe::Standard,
         )
         .await
+        .into()
     }
 
     pub async fn log_run_outcome(
@@ -139,21 +137,12 @@ impl RoutineDiscordLogger {
         paused_for_secs: i64,
         dedupe_ttl_secs: i64,
     ) -> RoutineDiscordLogStatus {
-        self.post_stale_paused(store, routine, paused_for_secs, dedupe_ttl_secs)
-            .await
-            .into()
-    }
-
-    async fn post_stale_paused(
-        &self,
-        store: &RoutineStore,
-        routine: &RoutineRecord,
-        paused_for_secs: i64,
-        dedupe_ttl_secs: i64,
-    ) -> LogResult {
-        let attention = self.routine_attention_target(store, routine).await?;
+        let attention = attention_target(
+            routine.execution_mode.as_deref(),
+            routine.requester_thread_id.is_some(),
+        );
         if attention == AttentionTarget::None {
-            return Ok(false);
+            return LogResult::Ok(false).into();
         }
         let subject = RoutineLogSubject::new(store, routine, attention);
         if attention == AttentionTarget::Thread
@@ -165,7 +154,7 @@ impl RoutineDiscordLogger {
                 paused_for_secs,
                 "routine paused stall has no discord thread; logging instead of alerting"
             );
-            return Ok(false);
+            return LogResult::Ok(false).into();
         }
         self.log_to_routine_target(
             subject,
@@ -175,6 +164,7 @@ impl RoutineDiscordLogger {
             LogDedupe::AlertTtl(dedupe_ttl_secs),
         )
         .await
+        .into()
     }
 
     async fn log_to_routine_target(
@@ -222,84 +212,55 @@ impl RoutineDiscordLogger {
         &self,
         subject: &RoutineLogSubject<'_>,
     ) -> Result<Option<RoutineLogTarget>, String> {
-        let agent_id = subject
-            .agent_id
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        if let Some(thread_id) = subject.thread_id.and_then(parse_channel_id) {
-            let bot = match agent_id {
-                Some(agent_id) => self
-                    .routine_thread_bot(subject.routine_id, agent_id)
-                    .await
-                    .inspect_err(|error| {
-                        tracing::warn!(
-                            "routine thread log bot resolution failed for {agent_id}: {error}"
-                        )
-                    })?,
-                None => UtilityBotRole::Notify.alias().to_string(),
-            };
-            return Ok(Some(RoutineLogTarget::new(thread_id, bot)));
-        }
-        let Some(agent_id) = agent_id else {
-            return Ok(None);
+        let thread = subject.thread_id.and_then(parse_channel_id);
+        let Some(agent) = subject.agent_id.map(str::trim).filter(|id| !id.is_empty()) else {
+            return Ok(
+                thread.map(|id| RoutineLogTarget::new(id, UtilityBotRole::Notify.alias().into()))
+            );
         };
-        if let (Some(store), Some(bot_http)) = (subject.store, self.bot_http.as_deref()) {
+        if thread.is_none()
+            && let (Some(store), Some(http)) = (subject.store, self.bot_http.as_deref())
+        {
             match self
-                .resolve_or_create_log_thread(store, bot_http, subject, agent_id)
+                .resolve_or_create_log_thread(store, http, subject, agent)
                 .await
             {
                 Ok(target) => return Ok(Some(target)),
-                Err(error) => {
-                    tracing::warn!(
-                        routine_id = subject.routine_id,
-                        agent_id,
-                        error = %error,
-                        "routine discord thread setup failed; falling back to agent primary channel"
-                    );
-                }
+                Err(error) => tracing::warn!(routine_id=subject.routine_id, agent, %error,
+                    "routine discord thread setup failed; falling back to agent primary channel"),
             }
         }
-        self.resolve_primary_log_target(subject, agent_id)
-            .await
-            .map(Some)
-    }
-
-    async fn resolve_primary_log_target(
-        &self,
-        subject: &RoutineLogSubject<'_>,
-        agent_id: &str,
-    ) -> Result<RoutineLogTarget, String> {
-        let (channel, provider) = if subject.attention == AttentionTarget::Channel {
-            let (_, route, _) = routine_thread_route(&self.pool, subject.routine_id, agent_id)
-                .await
-                .map_err(|e| e.to_string())?;
-            (route.channel, Some(route.provider))
-        } else {
-            let bindings = crate::db::agents::load_agent_channel_bindings_pg(&self.pool, agent_id)
-                .await
-                .map_err(|error| {
-                    format!("load agent bindings for routine log {agent_id}: {error}")
-                })?
-                .ok_or_else(|| format!("agent {agent_id} not found for routine log"))?;
-            let primary_channel = bindings.primary_channel().ok_or_else(|| {
-                format!("agent {agent_id} has no primary channel for routine log")
-            })?;
-            (primary_channel, bindings.resolved_primary_provider_kind())
-        };
-        let channel_id = log_channel_id(agent_id, &channel)?;
-        if provider.is_none() {
-            tracing::warn!(
-                "agent {agent_id} has no primary provider for routine log; trying fallback bots"
-            );
-        }
+        let (channel_id, provider) =
+            if thread.is_some() || subject.attention == AttentionTarget::Channel {
+                let (_, route, _) = routine_thread_route(&self.pool, subject.routine_id, agent)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let id = match thread {
+                    Some(id) => id,
+                    None => log_channel_id(agent, &route.channel)?,
+                };
+                (id, Some(route.provider))
+            } else {
+                let bindings = crate::db::agents::load_agent_channel_bindings_pg(&self.pool, agent)
+                    .await
+                    .map_err(|e| format!("load agent bindings for routine log {agent}: {e}"))?
+                    .ok_or_else(|| format!("agent {agent} not found for routine log"))?;
+                let channel = bindings.primary_channel().ok_or_else(|| {
+                    format!("agent {agent} has no primary channel for routine log")
+                })?;
+                (
+                    log_channel_id(agent, &channel)?,
+                    bindings.resolved_primary_provider_kind(),
+                )
+            };
         let provider = provider.as_ref().map(|provider| provider.as_str());
-        let candidates = routine_log_bot_candidates(provider, Some(agent_id));
+        let candidates = routine_log_bot_candidates(provider, Some(agent));
         let bot = resolve_available_log_bot(self.bot_http.as_deref(), &candidates)
             .await
             .inspect_err(|error| {
-                tracing::warn!("routine log bot resolution failed for {agent_id}: {error}")
+                tracing::warn!("routine log bot resolution failed for {agent}: {error}")
             })?;
-        Ok(RoutineLogTarget::new(channel_id, bot))
+        Ok(Some(RoutineLogTarget::new(channel_id, bot)))
     }
 
     async fn resolve_or_create_log_thread(
@@ -419,15 +380,6 @@ async fn load_logged_routine(
         .await
         .map_err(|error| format!("failed to load routine {routine_id} for discord log: {error}"))?
         .ok_or_else(|| format!("routine {routine_id} not found while logging {logging}"))
-}
-
-async fn run_attention_target(
-    store: &RoutineStore,
-    run_id: &str,
-) -> Result<AttentionTarget, String> {
-    let mode = store.run_execution_mode(run_id).await;
-    mode.map(|mode| attention_target(mode.as_deref()))
-        .map_err(|error| error.to_string())
 }
 
 fn parse_channel_id(value: &str) -> Option<u64> {

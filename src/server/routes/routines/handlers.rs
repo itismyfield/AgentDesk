@@ -14,10 +14,12 @@ use super::helpers::{
 };
 use super::{ListRoutinesQuery, ListRunsQuery, RoutineMetricsQuery, RoutineRunArchiveQuery};
 use crate::error::{AppError, AppResult};
-use crate::services::automation::list::Automations;
+use crate::services::automation::list::{Automations, forbidden};
 use crate::services::routines::discord_log::RoutineDiscordLogStatus;
 use crate::services::routines::run_diagnostics::RunEntryPath;
-use crate::services::routines::store::{RoutineMetrics, RoutineRunRecord, RunPlacement};
+use crate::services::routines::store::{
+    RoutineMetrics, RoutineRequester, RoutineRunRecord, RunPlacement,
+};
 use crate::services::routines::{
     AttachRequestError, AttachRoutineBody, PatchRoutineBody, ResumeRoutineBody,
     RoutineLifecycleEvent as LifecycleEvent, RoutineListItem, RoutineRunArchive, Routines,
@@ -50,12 +52,31 @@ pub struct RoutineLifecycleResult {
     discord_log: RoutineDiscordLogStatus,
 }
 
+impl ListRoutinesQuery {
+    async fn caller(&self, state: &AppState, listing: bool) -> AppResult<RoutineRequester> {
+        match (&self.agent_id, self.caller_channel_id) {
+            (_, None) if listing => Ok(RoutineRequester::default()),
+            (None, None) if self.status.is_none() => Ok(RoutineRequester::default()),
+            (Some(agent), Some(channel)) if channel != 0 => {
+                Automations::new(state)?
+                    .routine_requester(agent, &channel.to_string(), true)
+                    .await
+            }
+            _ => Err(forbidden("routine_caller_required")),
+        }
+    }
+}
+
 pub async fn list_routines(
     State(state): State<AppState>,
     Query(query): Query<ListRoutinesQuery>,
 ) -> AppResult<Json<RoutineListResponse>> {
     let routines = routines(&state)?
-        .list(query.agent_id.as_deref(), query.status.as_deref())
+        .list(
+            query.agent_id.as_deref(),
+            query.status.as_deref(),
+            query.caller(&state, true).await?,
+        )
         .await
         .map_err(request_error)?;
     Ok(Json(RoutineListResponse { routines }))
@@ -129,7 +150,7 @@ pub async fn attach_routine(
             let state = &state;
             async move {
                 Automations::new(state)?
-                    .routine_requester(&agent, &channel)
+                    .routine_requester(&agent, &channel, false)
                     .await
             }
         })
@@ -165,10 +186,14 @@ pub async fn patch_routine(
 
 pub async fn pause_routine(
     State(state): State<AppState>,
+    Query(query): Query<ListRoutinesQuery>,
     Path(routine_id): Path<String>,
 ) -> AppResult<Json<RoutineLifecycleResult>> {
     let routines = routines(&state)?;
-    routines.pause(&routine_id).await.map_err(request_error)?;
+    routines
+        .pause(&routine_id, query.caller(&state, false).await?)
+        .await
+        .map_err(request_error)?;
     logged(&state, &routines, routine_id, LifecycleEvent::Paused).await
 }
 
@@ -187,10 +212,21 @@ pub async fn resume_routine(
 
 pub async fn detach_routine(
     State(state): State<AppState>,
+    Query(query): Query<ListRoutinesQuery>,
     Path(routine_id): Path<String>,
 ) -> AppResult<Json<RoutineLifecycleResult>> {
     let routines = routines(&state)?;
-    routines.detach(&routine_id).await.map_err(request_error)?;
+    let caller = query.caller(&state, false).await?;
+    if caller.user_id.is_none()
+        && query.caller_channel_id.is_some()
+        && caller.registered_channel == query.caller_channel_id
+    {
+        return Err(forbidden("routine_requester_thread_required"));
+    }
+    routines
+        .detach(&routine_id, caller)
+        .await
+        .map_err(request_error)?;
     logged(&state, &routines, routine_id, LifecycleEvent::Detached).await
 }
 

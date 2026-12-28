@@ -19,7 +19,7 @@ impl RoutineDiscordLogger {
         attention: AttentionTarget,
     ) -> Result<RoutineLogSubject<'a>, String> {
         let mut subject = RoutineLogSubject::new(store, routine, attention);
-        if attention != AttentionTarget::Thread {
+        if attention != AttentionTarget::Thread || routine.requester_thread_id.is_some() {
             return Ok(subject);
         }
         let thread_failed: bool = sqlx::query_scalar(
@@ -55,7 +55,7 @@ impl RoutineDiscordLogger {
         .fetch_one(&*self.pool)
         .await
         .map_err(|error| error.to_string())?;
-        let attention = attention_target(mode.as_deref());
+        let attention = attention_target(mode.as_deref(), routine.requester_thread_id.is_some());
         if attention == AttentionTarget::None {
             return Ok(false);
         }
@@ -77,20 +77,5 @@ impl RoutineDiscordLogger {
             LogDedupe::Persistent,
         )
         .await
-    }
-
-    pub(super) async fn routine_attention_target(
-        &self,
-        store: &RoutineStore,
-        routine: &RoutineRecord,
-    ) -> Result<AttentionTarget, String> {
-        let definitions = store
-            .load_execution_definitions(std::slice::from_ref(&routine.id))
-            .await
-            .map_err(|error| error.to_string())?;
-        let mode = definitions.get(&routine.id);
-        Ok(attention_target(
-            mode.and_then(|row| row.execution_mode.as_deref()),
-        ))
     }
 }

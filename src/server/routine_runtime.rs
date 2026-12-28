@@ -238,6 +238,8 @@ pub(super) async fn routine_execution_loop(
         .map(|registry| registry as &dyn RoutineBotHttpPort);
     let mut next_script_check = boot;
     let mut next_claim = boot;
+    let mut window_end = boot;
+    let mut used = 0;
     loop {
         let pass_started = tokio::time::Instant::now();
         let routines_config = crate::config_live_reload::current()
@@ -247,10 +249,15 @@ pub(super) async fn routine_execution_loop(
             next_script_check = reload_scripts(&loader, &routine_script_dirs, tick).await;
         }
         if tokio::time::Instant::now() >= next_claim {
+            if pass_started >= window_end {
+                used = 0;
+                window_end = pass_started + tick;
+            }
+            let remaining = routines_config.max_due_per_tick.saturating_sub(used);
             let due_tick = async {
                 let (routine_store, node, registry) =
                     (&store, &cluster, health_registry.as_deref());
-                let claimed = store.claim_placed_due_runs(routines_config.max_due_per_tick, |candidate| async move {
+                let claimed = store.claim_placed_due_runs(remaining, |candidate| async move {
                     Ok(match is_local_routine(routine_store, node, registry, candidate).await {
                         Ok(local) => local,
                         Err(error) => {
@@ -274,9 +281,7 @@ pub(super) async fn routine_execution_loop(
                 .await
             {
                 Ok(Some((claimed, outcomes))) => {
-                    if claimed != 0 {
-                        next_claim = pass_started + tick;
-                    }
+                    used += claimed as u32;
                     for outcome in &outcomes {
                         discord_logger
                             .alert_consecutive_failures(
@@ -288,6 +293,11 @@ pub(super) async fn routine_execution_loop(
                     }
                     if !outcomes.is_empty() {
                         tracing::info!(target: TRACING_TARGET, count = outcomes.len(), "routine due tick executed");
+                    }
+                    if used >= routines_config.max_due_per_tick {
+                        next_claim = window_end;
+                    } else if claimed > 0 {
+                        continue;
                     }
                 }
                 Ok(None) => {
@@ -303,11 +313,16 @@ pub(super) async fn routine_execution_loop(
         let grace_remaining =
             Duration::from_secs(routines_config.startup_grace_secs).saturating_sub(boot.elapsed());
         match execution_deadline(store.pool()).await {
-            Ok((now, Some(due))) if routines_config.max_due_per_tick > 0 => {
+            Ok((now, Some(due), future)) if routines_config.max_due_per_tick > 0 => {
                 let gate = grace_remaining
                     .max(next_claim.saturating_duration_since(tokio::time::Instant::now()));
                 let retry = if gate.is_zero() { tick } else { gate };
-                wait = wait.min(deadline_delay(now, due, retry).max(gate));
+                let next = future.unwrap_or(due);
+                wait = wait.min(
+                    deadline_delay(now, due, retry)
+                        .min(deadline_delay(now, next, retry))
+                        .max(gate),
+                );
             }
             Ok(_) if !grace_remaining.is_zero() => wait = wait.min(grace_remaining),
             Ok(_) => {}
@@ -327,20 +342,22 @@ pub(super) async fn routine_execution_loop(
         }
     }
 }
-pub(super) async fn execution_deadline(
-    pool: &PgPool,
-) -> Result<(DateTime<Utc>, Option<DateTime<Utc>>), sqlx::Error> {
+type ExecutionDeadlines = (DateTime<Utc>, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+
+pub(super) async fn execution_deadline(pool: &PgPool) -> Result<ExecutionDeadlines, sqlx::Error> {
     sqlx::query_as(
-        "SELECT NOW(), LEAST(
+        "WITH due AS NOT MATERIALIZED (
+             SELECT next_due_at FROM routines
+             WHERE status = 'enabled' AND next_due_at IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM routine_runs rr
+                               WHERE rr.routine_id = routines.id AND rr.status = 'running')
+               AND (expires_at IS NULL OR expires_at > NOW()))
+         SELECT NOW(), LEAST(
                 (SELECT rr.updated_at FROM routine_runs rr JOIN routines r ON r.in_flight_run_id=rr.id AND r.id=rr.routine_id
                  WHERE rr.screen_state='ready' AND r.status='paused' AND r.pause_reason='screen'
                    AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp()) ORDER BY rr.updated_at LIMIT 1),
-                (SELECT next_due_at FROM routines
-                 WHERE status = 'enabled' AND next_due_at IS NOT NULL
-                   AND NOT EXISTS (SELECT 1 FROM routine_runs rr
-                                   WHERE rr.routine_id = routines.id AND rr.status = 'running')
-                   AND (expires_at IS NULL OR expires_at > clock_timestamp())
-                 ORDER BY next_due_at LIMIT 1))",
+                (SELECT MIN(next_due_at) FROM due)),
+                (SELECT MIN(next_due_at) FROM due WHERE next_due_at > NOW())",
     )
     .fetch_one(pool)
     .await

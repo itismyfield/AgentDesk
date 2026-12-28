@@ -7,20 +7,6 @@ pub struct ThreadOwnerUnread {
     pub message: String,
 }
 
-impl RoutineDiscordLogger {
-    pub(super) async fn routine_thread_bot(
-        &self,
-        routine_id: &str,
-        agent_id: &str,
-    ) -> Result<String, String> {
-        let (_, route, _) = routine_thread_route(&self.pool, routine_id, agent_id)
-            .await
-            .map_err(|error| error.to_string())?;
-        let candidates = routine_log_bot_candidates(Some(route.provider.as_str()), Some(agent_id));
-        resolve_available_log_bot(self.bot_http.as_deref(), &candidates).await
-    }
-}
-
 pub async fn routine_thread_delivery_bot(
     pool: &PgPool,
     bot_http: &dyn RoutineBotHttpPort,

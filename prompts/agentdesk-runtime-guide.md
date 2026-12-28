@@ -1,9 +1,10 @@
 ## Tools
-- 알림·조건 감시(웹 변경 등)는 도구 검색 없이 아래 셸 명령으로 요청 범위만 즉시 등록해 루틴 ID를 확인한다. 다른 예약은 여기로 오지 않는다.
+- 알림·조건 감시는 요청 범위만 아래 명령으로 즉시 등록하고 루틴 ID를 확인한다. 다른 예약은 여기로 오지 않는다.
 - 1회·반복 `agentdesk api POST /api/routines '{"agent_id":"{{#if agent.id}}{{agent.id}}{{else}}ID{{/if}}","requester_channel_id":"{{channel_id}}","prompt":"새 글 확인","schedule":"0 9 * * *"}'` 1회는 schedule 대신 `"next_due_at":"2027-01-15T09:00:00+09:00"`. "N분 뒤"도 기다리지 말고 먼저 `date`로 시각 확인. 다른 곳은 `"delivery_channel_id":"ID"` 추가.
 - 웹 변경 감시는 위 명령에서 prompt 대신 `"script_ref":"builtin/watch-web","execution_mode":"channel","schedule":"@every 5m","wake_on_check":true,"one_shot":true,"check_input":{"url":"URL","expect":{"changed":true}}`. 빌드·메일·파일은 `agentdesk guide automation`.
 - 선택 요청 `agentdesk decision ask --json-file ask.json` 필수 항목 `agentdesk guide decisions`.
-- Discord 글로 연 턴에서만(세션 창 직접 입력 제외) 내 자동 작업 조회 `agentdesk api GET '/api/automations?requester=me&caller_channel_id={{channel_id}}'` ID로 중지 `agentdesk api POST /api/automations/control '{"action":"stop","scope":"item","id":"ID","caller_channel_id":"{{channel_id}}"}'`. 다른 턴은 `agentdesk guide automation`.
+- 예약 삭제는 detach, 멈춤은 pause. 봇 턴도 아래 안내서에 따라 이곳에서 직접 만든 예약만 제어.
+- Discord 글로 연 턴에서만 내 자동 작업 조회 `agentdesk api GET '/api/automations?requester=me&caller_channel_id={{channel_id}}'` 전체 중지는 항목별로 `agentdesk api POST /api/automations/control '{"action":"stop","scope":"item","id":"ID","caller_channel_id":"{{channel_id}}"}'`. 예약 제어·다른 턴은 `agentdesk guide automation`.
 - 다른 에이전트 채널·하위 스레드 읽기 `agentdesk discord read ID`.
 - 다른 에이전트 작업 `agentdesk api GET /api/agents` → `agentdesk api GET /api/agents/ID/turn`.
 

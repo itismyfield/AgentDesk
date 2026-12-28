@@ -5,18 +5,26 @@ use super::super::execution_mode::map_definition_write_error;
 use super::{PAUSE_REASON_MANUAL, ResumeRoutineRequiresNextDueAt, RoutineStore};
 
 impl RoutineStore {
-    pub async fn pause_routine(&self, routine_id: &str) -> Result<bool> {
-        let result = sqlx::query(
-            r#"
-            UPDATE routines
+    pub async fn pause_routine(
+        &self,
+        routine_id: &str,
+        caller: super::RoutineRequester,
+    ) -> Result<bool> {
+        let result = sqlx::query(concat!(
+            "UPDATE routines
             SET status = 'paused',
-                pause_reason = $2,
+                pause_reason = $5,
                 updated_at = NOW()
-            WHERE id = $1
+            WHERE id = $4 AND ",
+            requester_scope!(),
+            "
               AND status IN ('enabled', 'paused')
               AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'screen')
-            "#,
-        )
+            "
+        ))
+        .bind(caller.channel_id)
+        .bind(caller.agent_id)
+        .bind(caller.user_id)
         .bind(routine_id)
         .bind(PAUSE_REASON_MANUAL)
         .execute(&*self.pool)
