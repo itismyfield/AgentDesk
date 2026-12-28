@@ -45,9 +45,10 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_host::{
     HostLiveness, HostMutation, HostStatusObservation,
     hosted_turn_launch::Place,
+    model::InterruptOutcome,
     registry,
-    surface_policy::mode,
-    terminal_choice::{Mode, saved_mode, switch_mode, switch_resume},
+    surface_policy::current_mode,
+    terminal_choice::{Mode, switch_mode, switch_resume},
     terminal_switch::forget_conversation,
     thread_host::recorded_channel_endpoint,
     thread_launch::placed_elsewhere,
@@ -156,6 +157,10 @@ impl Choice {
         self.screen && self.selector.is_none()
     }
 
+    fn opens(&self) -> bool {
+        self.screen && !self.numbers()
+    }
+
     fn fits(&self, record: &HostedExecution, settings: &Settings) -> bool {
         if record.is_recorded() {
             let folder = relay_spec(record).and_then(|spec| spec.folder());
@@ -163,7 +168,7 @@ impl Choice {
         }
         let kept = record.launch.as_ref();
         let same = kept.is_some_and(|at| (&at.model, &at.effort) == (&settings.0, &settings.1));
-        self.screen && !self.numbers() && same
+        self.opens() && same
     }
 }
 
@@ -179,10 +184,9 @@ async fn chosen(
         None => None,
     };
     let selector = selector.filter(|_| home.is_some() || record.is_some_and(|r| r.is_recorded()));
-    let wanted = mode(provider, channel) == Ok(Mode::Tui);
-    let own = switch_mode(channel).or_else(|| saved_mode(channel)) == Some(Mode::Tui);
     let shared = home == Some(Folder::Shared);
-    let screen = wanted && (own || shared || selector.is_none());
+    let old = selector.is_some() && !shared;
+    let screen = current_mode(provider, channel, old) == Ok(Mode::Tui);
     Ok(Choice {
         selector: selector.filter(|_| shared || !screen),
         folder: match screen || shared {
@@ -191,6 +195,33 @@ async fn chosen(
         },
         screen,
     })
+}
+
+async fn screen_settings(
+    root: &Path,
+    channel: u64,
+    choice: &Choice,
+    request: &ProviderTurnRequest,
+) -> Result<Settings, String> {
+    let (model, effort) = (request.model.clone(), request.effort.clone());
+    if !choice.opens() || model.is_none() && effort.is_none() {
+        return Ok(Settings::default());
+    }
+    let root = root.to_owned();
+    let read = tokio::task::spawn_blocking(move || {
+        last_model_options(&root, Some(channel))
+            .or_else(|| last_model_options(&root, None))
+            .map(|models| models.screen(model.as_deref(), effort.as_deref()))
+    });
+    Ok(read.await.map_err(problem)?.unwrap_or_default())
+}
+
+fn interrupted(core: &registry::CoreExecution) -> Result<(), String> {
+    use InterruptOutcome::{Exited, SentUnverified, Stopped};
+    match core.interrupt().map_err(problem)? {
+        Stopped | Exited | SentUnverified => Ok(()),
+        kept => Err(format!("{kept:?}")),
+    }
 }
 
 pub(super) async fn screen_at_rest(record: &HostedExecution) -> bool {
@@ -244,11 +275,9 @@ pub async fn stop_screen(
     if record.is_recorded() || record.execution_nonce != execution.simple().to_string() {
         return None;
     }
-    let stop = move || registry::CoreExecution::of(&record)?.interrupt().ok();
-    Some(matches!(
-        tokio::task::spawn_blocking(stop).await,
-        Ok(Some(_))
-    ))
+    let stop = move || registry::CoreExecution::of(&record).map(|core| interrupted(&core));
+    let stopped = tokio::task::spawn_blocking(stop).await;
+    Some(matches!(stopped, Ok(Some(Ok(())))))
 }
 
 pub(super) type PendingAdmission<'a> = (unplaced::BorrowedLease<'a>, (&'a Arc<OwnershipGate>, u64));
@@ -533,13 +562,7 @@ pub async fn prepare_recorded(
         true => None,
         false => Some(chosen(pool, channel, None, None).await?),
     };
-    let models = choice.as_ref().and_then(|_| {
-        last_model_options(root, Some(channel)).or_else(|| last_model_options(root, None))
-    });
-    let (model, effort) = (request.model.as_deref(), request.effort.as_deref());
-    let settings = models
-        .map(|models| models.screen(model, effort))
-        .unwrap_or_default();
+    let mut settings = Settings::default();
     let mut resident_screen = false;
     if let HostedRecord::Known(record) = &current.record {
         let initial = &record.source_ref.initial_source;
@@ -554,6 +577,7 @@ pub async fn prepare_recorded(
         if !dialect.streams() {
             let found = chosen(pool, channel, Some(record), selector).await?;
             selector = found.selector.clone();
+            settings = screen_settings(root, channel, &found, request).await?;
             choice = Some(found);
         }
         if record.state == HostedState::Bound {
@@ -636,7 +660,7 @@ pub async fn prepare_recorded(
             false => "cli_launch_failed".into(),
         }
     })?;
-    let screen = choice.as_ref().is_some_and(|at| at.screen && !at.numbers());
+    let screen = choice.as_ref().is_some_and(Choice::opens);
     match &choice {
         Some(_) if screen => provider_launch.on_screen(selector.as_deref(), &settings),
         Some(choice) => provider_launch.open_in(choice.folder),
@@ -1013,7 +1037,7 @@ impl ScreenHost for Hosted {
     fn stop(&self, end: bool) -> Result<(), String> {
         match end {
             true => self.0.close().map_err(problem),
-            false => self.0.interrupt().map(drop).map_err(problem),
+            false => interrupted(&self.0),
         }
     }
 }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::services::agy_acp::session_files::log_path;
-use crate::services::session_host::model::{BlockedKind, HostStatusObservation};
+use crate::services::session_host::model::HostStatusObservation;
 
 pub trait ScreenHost: Send + Sync {
     fn status(&self) -> HostStatusObservation;
@@ -44,15 +44,7 @@ pub(super) const ENDED: &str =
 pub(super) const UNREAD: &str = "화면 agy의 상태를 읽지 못하고 있어요.";
 pub(super) const STALLED: &str =
     "화면 agy가 답을 마치지 않고 멈췄어요. 터미널 화면을 확인해 주세요.";
-
-pub(super) fn question(kind: Option<BlockedKind>) -> String {
-    let asked = match kind {
-        Some(BlockedKind::Auth) => "로그인을",
-        Some(BlockedKind::Permission) => "폴더 신뢰나 권한을",
-        Some(BlockedKind::Question) | None => "확인을",
-    };
-    format!("화면 agy가 {asked} 묻고 있어요. 대신 누르지 않았으니 터미널에서 직접 답해 주세요.")
-}
+pub(super) const CUT: &str = "답이 끝나기 전에 터미널에서 다른 글이 들어와 여기서 멈췄어요.";
 
 #[derive(Default, Deserialize)]
 #[serde(default)]

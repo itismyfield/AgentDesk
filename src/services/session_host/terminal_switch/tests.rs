@@ -465,7 +465,7 @@ fn unopened() -> Opener {
 
 async fn changing(rig: &Rig, mode: Mode, resume: Option<EffortResume>, open: Opener) -> Moving {
     let at = (Some(&rig.pool), &rig.provider, rig.channel);
-    let switch = Switch::admit_mode(at, mode, Some(rig.conversation()), open).await;
+    let switch = Switch::admit_mode(at, (mode, false), Some(rig.conversation()), open).await;
     let switch = switch.unwrap_or_else(|why| panic!("{why}"));
     let moved = || moved_conversation(&rig.record(), "restart-operation".into()).unwrap();
     switch.begin(resume.or_else(moved)).await.unwrap()
@@ -495,7 +495,7 @@ async fn same_host_mode_switch_carries_the_conversation() {
         assert_eq!(opened_in, Ok(Mode::Stream), "{provider:?}");
         let carried = resume.as_ref().map(|resume| &resume.native_session);
         assert_eq!(carried, Some(&conversation), "{provider:?}");
-        let done = "공식 통신 방식(으)로 바꿨어요.";
+        let done = "공식 통신 방식으로 바꿨어요.";
         assert_eq!(outcome.response().await.as_deref(), Some(done));
         assert_eq!(mode(&provider, channel), Ok(Mode::Stream), "{provider:?}");
 
@@ -544,7 +544,12 @@ async fn mode_switch_restarts_at_each_durable_boundary() {
         let carried = resume.as_ref().map(|resume| &resume.native_session);
         assert_eq!(carried, Some(&conversation), "{provider:?}");
         let at = (Some(&rig.pool), &provider, channel);
-        let again = Switch::admit_mode(at, Mode::Tui, Some(conversation.clone()), unopened());
+        let again = Switch::admit_mode(
+            at,
+            (Mode::Tui, false),
+            Some(conversation.clone()),
+            unopened(),
+        );
         assert!(again.await.is_err(), "{provider:?}");
         assert_eq!(switch_mode(channel), Some(Mode::Stream), "{provider:?}");
 
@@ -641,7 +646,12 @@ async fn keeps_its_conversation(provider: ProviderKind, first: u64) {
             let resume = rig.talks_officially(&conversation).await;
             restore_mode(&rig.pool, channel).await.unwrap();
             let at = (Some(&rig.pool), &rig.provider, channel);
-            let switch = Switch::admit_mode(at, Mode::Tui, Some(conversation.clone()), unopened());
+            let switch = Switch::admit_mode(
+                at,
+                (Mode::Tui, false),
+                Some(conversation.clone()),
+                unopened(),
+            );
             let switch = switch.await.unwrap_or_else(|why| panic!("{case}: {why}"));
             switch.begin(Some(resume)).await.unwrap().settle(true).await;
 

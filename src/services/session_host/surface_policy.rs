@@ -1,6 +1,6 @@
 use poise::serenity_prelude::ChannelId;
 
-use super::terminal_choice::{Mode, choices};
+use super::terminal_choice::{Mode, choices, saved_mode, switch_mode};
 use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
@@ -27,6 +27,19 @@ pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
         },
         (None, Relation::Unresolved) => Err("thread parent unresolved".into()),
     }
+}
+
+pub fn current_mode(
+    provider: &ProviderKind,
+    channel: u64,
+    keeps_old: bool,
+) -> Result<Mode, String> {
+    let now = mode(provider, channel)?;
+    let own = switch_mode(channel).or_else(|| saved_mode(channel));
+    Ok(match keeps_old && own != Some(Mode::Tui) {
+        true => Mode::Stream,
+        false => now,
+    })
 }
 
 pub fn relayed(channel: u64) -> bool {

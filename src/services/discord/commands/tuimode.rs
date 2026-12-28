@@ -46,10 +46,11 @@ pub(in crate::services::discord) async fn cmd_tuimode(
         if agy && wanted == Some(native::Mode::Tui) && !is_e2e_cell(at.1.get()) {
             return say(NOT_READY.into()).await;
         }
-        if agy && matches!(mode, Some(TuiMode::On)) && native::keeps_old(data, at.1).await {
+        let old = agy && native::keeps_old(data, at.1).await;
+        if old && matches!(mode, Some(TuiMode::On)) {
             return say(STARTS_NEW.into()).await;
         }
-        native::answer(data, at, &id, wanted, say).await
+        native::answer(data, at, &id, (wanted, old), say).await
     }
     #[cfg(not(unix))]
     {
@@ -70,7 +71,7 @@ pub(in crate::services::discord) mod native {
     use super::ProviderKind;
     use crate::services::discord::agy_delivery::{keeps_own_conversation, official_ready};
     use crate::services::discord::official_range;
-    use crate::services::session_host::surface_policy::{Relation, mode, relation};
+    use crate::services::session_host::surface_policy::{Relation, current_mode, mode, relation};
     pub(super) use crate::services::session_host::terminal_choice::Mode;
     use crate::services::session_host::terminal_choice::{saved_mode, switch_mode};
     use crate::services::session_host::terminal_switch::Switch;
@@ -87,16 +88,18 @@ pub(in crate::services::discord) mod native {
         }
     }
 
-    fn status(provider: &ProviderKind, channel: u64) -> String {
+    fn status(provider: &ProviderKind, channel: u64, old: bool) -> String {
         if let Some(target) = switch_mode(channel) {
             return format!("모드를 바꾸는 중이에요. 바꿀 모드: {}.", target.label());
         }
+        let now = current_mode(provider, channel, old);
         let origin = match (saved_mode(channel), relation(channel)) {
+            _ if now != mode(provider, channel) => "예전 대화를 이어 감",
             (Some(_), _) => "이 채널에서 직접 지정",
             (None, Relation::Child { .. }) => "상위 채널을 따름",
             (None, _) => "기본값",
         };
-        match mode(provider, channel) {
+        match now {
             Ok(now) => format!("지금 모드: {} ({origin}).", now.label()),
             Err(why) => format!("⚠ 저장된 모드를 확인하지 못했어요: {why}"),
         }
@@ -105,12 +108,12 @@ pub(in crate::services::discord) mod native {
     async fn admit(
         data: &Data,
         (ctx, channel, user): (&serenity::Context, serenity::ChannelId, &serenity::User),
-        wanted: Mode,
+        (wanted, old): (Mode, bool),
     ) -> Result<Switch, String> {
         let (shared, provider) = (&data.shared, &data.provider);
         let owner = shared.check_settings_owner(provider, channel).await;
         owner.map_err(|error| error.to_string())?;
-        if wanted == Mode::Stream && mode(provider, channel.get())? != wanted {
+        if wanted == Mode::Stream && current_mode(provider, channel.get(), old)? != wanted {
             let provider = provider.clone();
             tokio::task::spawn_blocking(move || official_ready(&provider, channel.get()))
                 .await
@@ -135,14 +138,14 @@ pub(in crate::services::discord) mod native {
                 Ok::<_, String>(before.is_some() && now != before)
             }) as _
         });
-        Switch::admit_mode(at, wanted, conversation, opener).await
+        Switch::admit_mode(at, (wanted, old), conversation, opener).await
     }
 
     pub(in crate::services::discord) async fn answer<Say, SayFut>(
         data: &Data,
         at: (&serenity::Context, serenity::ChannelId, &serenity::User),
         id: &str,
-        wanted: Option<Mode>,
+        (wanted, old): (Option<Mode>, bool),
         say: Say,
     ) -> Result<(), Error>
     where
@@ -150,9 +153,9 @@ pub(in crate::services::discord) mod native {
         SayFut: std::future::Future<Output = Result<(), Error>>,
     {
         let Some(wanted) = wanted else {
-            return say(status(&data.provider, at.1.get())).await;
+            return say(status(&data.provider, at.1.get(), old)).await;
         };
-        let switch = match admit(data, at, wanted).await {
+        let switch = match admit(data, at, (wanted, old)).await {
             Ok(switch) => switch,
             Err(why) => {
                 let why = why.trim_end_matches('.');

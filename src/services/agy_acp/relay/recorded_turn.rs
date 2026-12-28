@@ -1,6 +1,6 @@
 #[path = "screen.rs"]
 mod screen;
-use screen::{ENDED, Log, STALLED, Step, UNREAD, is_command, question, squash};
+use screen::{CUT, ENDED, Log, STALLED, Step, UNREAD, is_command, squash};
 pub use screen::{Screen, ScreenHost};
 
 use std::collections::BTreeMap;
@@ -33,7 +33,7 @@ use crate::services::agy_acp::{
     wire,
 };
 use crate::services::provider::{CancelSource, CancelToken, cancel_requested};
-use crate::services::session_host::model::{HostStatusObservation, Osc7501State};
+use crate::services::session_host::model::{HostStatusObservation, Osc7501State, agy_question};
 use crate::services::tui_o::ownership::{GatewayObservation, OwnershipGate};
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 
@@ -312,7 +312,7 @@ async fn screen_ready(screen: &Screen) -> Result<(), PromptFailure> {
                 tokio::time::sleep(POLL).await;
                 continue;
             }
-            Reported(now) if now.state == Osc7501State::Blocked => question(now.kind),
+            Reported(now) if now.state == Osc7501State::Blocked => agy_question(now.kind),
             Reported(_) => return Err("activity_not_quiet".into()),
             _ => format!("{UNREAD} 글은 보내지 않았어요."),
         };
@@ -336,7 +336,7 @@ impl ScreenTurn {
         }
         self.last = step.step_index;
         match step.kind.as_str() {
-            "USER_INPUT" if self.started => self.over = self.answered,
+            "USER_INPUT" if self.started => self.over = true,
             "USER_INPUT" => self.started = squash(&step.content).contains(&self.wanted),
             "PLANNER_RESPONSE" if self.started && step.status == "DONE" => {
                 self.answered = step.tool_calls.is_empty();
@@ -452,7 +452,7 @@ async fn drive_screen(
         let (resting, why) = match &seen {
             HostStatusObservation::Reported(now) => match now.state {
                 Osc7501State::Working => (false, None),
-                Osc7501State::Blocked => (false, Some(question(now.kind))),
+                Osc7501State::Blocked => (false, Some(agy_question(now.kind))),
                 _ => (true, None),
             },
             _ => (gone, (!gone).then(|| UNREAD.to_owned())),
@@ -463,15 +463,19 @@ async fn drive_screen(
         let rests_for = |wait| rested.is_some_and(|since| since.elapsed() >= wait);
         unsure = why.as_ref().map_or(0, |_| unsure + 1);
         update_display(owner, epoch, |shown| shown.permission_pending = unsure > 0);
-        let answered = turn.answered && stopping.is_none();
-        let terminal = if turn.over || resting && answered {
+        let ended = turn.over || gone;
+        let terminal = if turn.answered && (turn.over || resting && stopping.is_none()) {
             Some(output::RecordedTerminal::Stop(output::StopReason::EndTurn))
-        } else if stopping.is_some() && (gone || rests_for(POLL * 2)) {
+        } else if stopping.is_some() && (ended || rests_for(POLL * 2)) {
             Some(output::RecordedTerminal::Stop(
                 output::StopReason::Cancelled,
             ))
-        } else if gone || rests_for(REST_WAIT) && (turn.started || screen.stop(true).await?) {
-            let why = if gone { ENDED } else { STALLED };
+        } else if ended || rests_for(REST_WAIT) && (turn.started || screen.stop(true).await?) {
+            let why = match (turn.over, gone) {
+                (true, _) => CUT,
+                (_, true) => ENDED,
+                _ => STALLED,
+            };
             say(&mut prompt.output, why, false);
             Some(output::RecordedTerminal::Refused)
         } else {
@@ -2558,6 +2562,26 @@ for line in sys.stdin:
             assert_eq!(seen.terminal.as_deref(), ran);
             bound = seen.bound;
             relay.launch.command.clear();
+        }
+    }
+
+    #[test]
+    fn the_next_input_ends_a_screen_turn_and_keeps_whether_it_was_answered() {
+        for (tools, answered) in [(0, true), (1, false)] {
+            let (mut turn, mut heard) = (ScreenTurn::default(), output::TurnOutput::default());
+            turn.wanted = "mine".into();
+            for (kind, content, tools) in [
+                ("USER_INPUT", "mine", 0),
+                ("PLANNER_RESPONSE", "my answer", tools),
+                ("USER_INPUT", "typed at the terminal", 0),
+                ("PLANNER_RESPONSE", "another answer", 0),
+            ] {
+                let step = serde_json::json!({"type": kind, "status": "DONE",
+                    "content": content, "tool_calls": vec![(); tools]});
+                turn.apply(serde_json::from_value(step).unwrap(), &mut heard);
+            }
+            let ended = (turn.over, turn.answered, heard.body.as_str());
+            assert_eq!(ended, (true, answered, "my answer"));
         }
     }
 

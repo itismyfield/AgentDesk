@@ -544,7 +544,12 @@ async fn resume_agy(
     use crate::services::session_host::{surface_policy, terminal_choice::Mode};
     use crate::services::{agy_acp::session_files, discord::agy_delivery};
     use adk_engine::services::session_selector_validity::agy_transcript;
-    if surface_policy::mode(&shared.provider, request.channel.get()) == Ok(Mode::Tui) {
+    let old = match request.current_session.as_deref() {
+        Some(id) => agy_delivery::keeps_own_conversation(&target.pool, id).await,
+        None => false,
+    };
+    let now = surface_policy::current_mode(&shared.provider, request.channel.get(), old);
+    if now == Ok(Mode::Tui) {
         let why = "화면 모드에서는 예전 대화를 열 수 없어요. `/tuimode off` 뒤에 다시 해 주세요";
         return Err(HostedResumeError::HostUnsupported(why.into()));
     }
