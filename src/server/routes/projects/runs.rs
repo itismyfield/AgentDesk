@@ -73,7 +73,7 @@ pub struct Submit {
 
 pub async fn submit(
     scope: Scope,
-    Author(actor): Author,
+    Author(actor, _): Author,
     Path(id): Path<Uuid>,
     body: Body<Submit>,
 ) -> AppResult<Response> {
@@ -84,6 +84,7 @@ pub async fn submit(
     let owner = body.owner.as_deref().unwrap_or_default();
     if report.get("rule_review").is_some()
         || report.get("decision").is_some()
+        || report.get("hold_choice").is_some()
         || report["choice"] == "retry"
     {
         let saved = project::submit(pool, config, id, &actor, token, report, owner);
@@ -98,7 +99,7 @@ pub async fn submit(
 
 pub async fn evaluate(
     scope: Scope,
-    Author(actor): Author,
+    Author(actor, _): Author,
     Path(id): Path<String>,
     body: Body<EvalInput>,
 ) -> AppResult<(StatusCode, Json<ProjectEvalBatchResponse>)> {
