@@ -75,7 +75,7 @@ pub async fn command_target(
     provider: &str,
     gateway: Option<String>,
     [channel, policy]: [crate::domain::ids::ChannelId; 2],
-    [hosted, chosen, home]: [Option<String>; 3],
+    nodes: impl Future<Output = Result<[Option<String>; 3], String>>,
 ) -> Result<Option<String>, IntakeBlockedReason> {
     let id = owner_record::OwnerIdentity::new(provider, &channel.to_string());
     let unavailable = |error| IntakeBlockedReason::postgres("command owner", error);
@@ -98,15 +98,16 @@ pub async fn command_target(
         .await
         .map_err(|detail| IntakeBlockedReason::OwnerLookupFailed { detail })?;
         use SessionOwnerResolution::*;
-        if matches!(resolution, LiveLocal { .. } | LiveForeign { .. })
-            && hosted.as_ref().is_none_or(|host| host == &target)
-        {
+        if matches!(resolution, LiveLocal { .. } | LiveForeign { .. }) {
             return Ok(Some(target));
         }
         return Err(IntakeBlockedReason::OverrideUnavailable {
             target_instance_id: target,
         });
     }
+    let [hosted, chosen, home] = nodes
+        .await
+        .map_err(|detail| IntakeBlockedReason::OwnerLookupFailed { detail })?;
     let enforced = effective_intake_routing_config().mode_is_enforce();
     if hosted.is_none() && home.is_none() && !enforced {
         return Ok(gateway);
