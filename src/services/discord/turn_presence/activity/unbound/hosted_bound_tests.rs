@@ -1056,18 +1056,26 @@ fn osc7501_thread_rejects_late_completion_after_a_new_turn_or_execution_pg() {
 
 #[test]
 fn osc7501_thread_background_shell_stops_typing_until_the_notification_turn_pg() {
+    use crate::services::session_host::HostKind;
+    for (id, kind) in [
+        (71_341_832, HostKind::Rex),
+        (71_341_830, HostKind::HerdrCore),
+    ] {
+        background_shell(id, FakeCore::start(kind));
+    }
+}
+
+fn background_shell(id: u64, core: FakeCore) {
     use crate::services::discord::turn_presence::{
         activity::{
             Reading,
-            tests::{end, write},
+            tests::{compact_fixture, end, prompt, write},
         },
         supervisor::{Action, Presence, apply, typed},
     };
     use serde_json::json;
     use tokio::time::{Duration, Instant};
 
-    let id = 71_341_830;
-    let core = FakeCore::start(crate::services::session_host::HostKind::HerdrCore);
     presence_runtime(id).block_on(async {
         let rig = Rig::new(id, true, false).await;
         let (path, _held) = open_osc_thread(&rig, &core, id + 1).await;
@@ -1078,8 +1086,8 @@ fn osc7501_thread_background_shell_stops_typing_until_the_notification_turn_pg()
             let read = Reading::supervised_for_tests(&rig.shared, rig.channel).await;
             assert_eq!(
                 read.observed.activity, expected,
-                "{ms}ms: {:?}",
-                read.observed
+                "{:?} {ms}ms: {:?} {:?}",
+                core.kind(), read.observed, read.closed_boundary()
             );
             let actions = read
                 .publish_if_current(|| {
@@ -1118,12 +1126,13 @@ fn osc7501_thread_background_shell_stops_typing_until_the_notification_turn_pg()
             [Action::WakeOwner]
         );
         tick(44_000, Activity::Idle, None).await;
-        let notice = json!({
-            "type":"user", "uuid":"c", "turnOrigin":"task_notification",
+        let note = "<task-notification>done</task-notification>";
+        let notice = |id: &str| json!({
+            "type":"user", "uuid":id, "turnOrigin":"task_notification",
             "origin":{"kind":"task-notification"}, "promptSource":"system",
-            "message":{"content":"<task-notification>done</task-notification>"}
+            "message":{"content":note}
         });
-        write(&path, &[notice]);
+        write(&path, &[notice("c")]);
         assert!(matches!(
             tick(47_000, Activity::Busy, None).await.as_slice(),
             [Action::Typing(_)]
@@ -1140,6 +1149,53 @@ fn osc7501_thread_background_shell_stops_typing_until_the_notification_turn_pg()
         report("done");
         tick(48_000, Activity::Idle, None).await;
         assert_eq!(core.world().sessions[1].turn, 2);
+
+        let enqueue = |body: &str| json!({"type":"queue-operation","operation":"enqueue","content":body});
+        let dequeue = json!({"type":"queue-operation","operation":"dequeue"});
+        write(&path, &[enqueue(note), dequeue.clone(), notice("d")]);
+        report("working");
+        tick(49_000, Activity::Busy, None).await;
+        let event = r#"<event nonce="n" kind="repl-eval" eval="7" status="settled"><result>ok</result></event>"#;
+        let poll = |body: &str| json!({"type":"attachment","attachment":{"type":"poll_events","envelopes":[body]}});
+        write(&path, &[
+            json!({"type":"assistant","uuid":"p","apiBlockIndex":0,"message":{"id":"p","stop_reason":"tool_use",
+                "content":[{"type":"tool_use","id":"poll","name":"Poll","input":{}}]}}),
+            enqueue(event), dequeue.clone(),
+            json!({"type":"attachment","attachment":{"type":"hook_success","hookEvent":"PreToolUse"}}),
+            poll(event),
+            json!({"type":"user","parentUuid":"p","message":{"content":[{"type":"tool_result","tool_use_id":"poll","content":event}]}}),
+        ]);
+        tick(119_000, Activity::Busy, None).await;
+        write(&path, &[
+            json!({"type":"assistant","uuid":"r","apiBlockIndex":0,"message":{"id":"r","stop_reason":"end_turn",
+                "content":[{"type":"text","text":"done"}]}}),
+            stop(&[]), end(),
+        ]);
+        tick(129_000, Activity::Idle, None).await;
+        let human = prompt("f");
+        let more = enqueue(human["message"]["content"].as_str().unwrap());
+        let next = event.replace("eval=\"7\"", "eval=\"8\"");
+        write(&path, &[notice("e"), more.clone(), enqueue(&next), dequeue.clone(), poll(&next)]);
+        tick(129_100, Activity::Busy, None).await;
+        write(&path, &[human]);
+        tick(135_100, Activity::Busy, None).await;
+        write(&path, &[end()]);
+        tick(135_200, Activity::Idle, None).await;
+        write(&path, &[notice("g"), more, dequeue, poll(event), end()]);
+        tick(138_200, Activity::Busy, None).await;
+        write(&path, &[prompt("h"), end()]);
+        tick(141_200, Activity::Idle, None).await;
+        write(&path, &compact_fixture()[3..]);
+        write(&path, &[notice("i")]);
+        tick(144_200, Activity::Busy, None).await;
+        write(&path, &[json!({"type":"user","message":{"content":"[Request interrupted by user]"}})]);
+        tick(147_200, Activity::Idle, None).await;
+        write(&path, &[notice("j")]);
+        tick(150_200, Activity::Busy, None).await;
+        write(&path, &[json!({"type":"assistant","isApiErrorMessage":true,"error":"rate_limit",
+            "uuid":"error","message":{"id":"error","content":[{"type":"text","text":"API Error"}]}})]);
+        report("error");
+        tick(153_200, Activity::Idle, None).await;
         rig.close().await;
     });
 }
@@ -1214,6 +1270,13 @@ fn osc7501_finished_background_turn_stays_idle_after_a_restart_pg() {
         let next = serde_json::json!({"type":"user", "uuid":"b", "message":{"content":"next"}});
         write(&path, &[next]);
         assert_eq!(read().await.observed.activity, Activity::Busy);
+        let notice = serde_json::json!({"type":"user","uuid":"c","origin":{"kind":"task-notification"},
+            "message":{"content":"<task-notification>done</task-notification>"}});
+        write(&path, &[end(), notice]);
+        lock(&WATCHES).remove(&id);
+        assert_eq!(settled_reason(&rig.shared, &ProviderKind::Claude, id).await, "open");
+        write(&path, &[end()]);
+        assert_eq!(read().await.observed.activity, Activity::Idle);
         rig.close().await;
     });
 }
