@@ -147,6 +147,46 @@ pub async fn recover_channels<P: LatePort>(
 }
 
 impl SharedData {
+    #[cfg(unix)]
+    pub(in crate::services::discord) async fn settle_deleted_agy(
+        self: &Arc<Self>,
+        channel: ChannelId,
+        limit: Duration,
+    ) -> Result<(), String> {
+        use super::{
+            Effect::{ReleaseLease, SettleSession},
+            Projection, recovery,
+        };
+        use crate::services::discord::shared_state::channel::ReadMode;
+        use crate::services::tui_o::cutover::with_boot_channels;
+        let root = crate::config::runtime_root().ok_or("runtime root is missing")?;
+        let id = channel.get();
+        let problem = |error| format!("{error:?}");
+        if super::has_clear_work(&root, id).map_err(problem)?
+            && let Some(io) = self.turn_io()
+            && let Ok(Err(error)) =
+                tokio::time::timeout(limit, (io.read)(channel, ReadMode::Direct)).await
+            && error.missing
+        {
+            let (gate, epoch) =
+                with_boot_channels(|boot| boot_recovery::fence(boot?, &self.provider, id))
+                    .ok_or("agy release authority unavailable")?;
+            for turn in super::unfinished_all(&root, id).map_err(problem)? {
+                recovery::close_turn(&root, &gate, epoch, turn, false).map_err(problem)?;
+            }
+            let projection = AgyProjection(self.clone());
+            for (lease, execution) in recovery::cleared_turns(&root, id).map_err(problem)? {
+                for effect in [SettleSession(Some(execution), None), ReleaseLease] {
+                    let apply = projection.apply(lease, effect);
+                    super::replay::guarded(&gate, epoch, apply, || Ok(()))
+                        .await
+                        .map_err(|e| format!("{e:?}"))??;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::services::discord) async fn cancel_restarted_agy(
         &self,
         channel: u64,

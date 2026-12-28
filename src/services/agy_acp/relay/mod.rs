@@ -15,8 +15,6 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
-#[cfg(unix)]
 use std::os::unix::net::UnixListener as StdListener;
 #[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
@@ -314,6 +312,8 @@ pub struct Relay {
     dir: PathBuf,
     #[cfg(unix)]
     listener: StdListener,
+    #[cfg(unix)]
+    _pane: Option<journal::PaneSocket>,
     header: Header,
     state: Shared,
     progress: watch::Receiver<Progress>,
@@ -435,12 +435,7 @@ impl Relay {
     pub fn create(dir: &Path, header: Header) -> io::Result<Self> {
         let mut log = Journal::create(dir, &header)?;
         #[cfg(unix)]
-        let listener = match (|| {
-            let listener = StdListener::bind(journal::socket_address(dir)?)?;
-            listener.set_nonblocking(true)?;
-            fs::set_permissions(dir.join(SOCKET), fs::Permissions::from_mode(0o600))?;
-            Ok::<_, io::Error>(listener)
-        })() {
+        let (listener, pane) = match journal::bind(dir) {
             Ok(listener) => listener,
             Err(error) => {
                 seal_spawn_failure(&mut log)?;
@@ -473,6 +468,8 @@ impl Relay {
             dir: dir.to_path_buf(),
             #[cfg(unix)]
             listener,
+            #[cfg(unix)]
+            _pane: pane,
             header,
             state: Shared(Arc::new(Mutex::new(state))),
             progress,

@@ -8,6 +8,14 @@ use super::*;
 use crate::services::tui_o::shadow::THINKING_LABEL;
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OutputOrigin<'a> {
+    r#type: &'a str,
+    serial: u64,
+    artifact: Artifact,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum PreparedTag {
     Prepared,
@@ -83,7 +91,25 @@ fn decode<'a, T: Deserialize<'a>>(bytes: &'a [u8], start: u64) -> Result<T, Stor
 
 impl Held {
     fn read(bytes: &[u8], start: u64) -> Result<Self, StoreError> {
-        if might_be_prepared(bytes)
+        let tag = entry_tag(bytes);
+        if tag.is_some_and(|tag| tag.starts_with(br#""output_origin""#))
+            && let Ok(ReplayLine { at, entry }) =
+                serde_json::from_slice::<ReplayLine<OutputOrigin<'_>>>(bytes)
+            && entry.r#type == "output_origin"
+        {
+            return Ok(Self {
+                start,
+                line: LedgerLine {
+                    at,
+                    entry: LedgerEntry::OutputOrigin {
+                        serial: entry.serial,
+                        artifact: entry.artifact,
+                    },
+                },
+                payload: None,
+            });
+        }
+        if tag.is_none_or(|tag| tag.starts_with(br#""prepared""#))
             && let Ok(ReplayLine { at, entry }) =
                 serde_json::from_slice::<ReplayLine<PreparedSummary>>(bytes)
             && !matches!(entry.local_retry, Some(LocalRetryMark::Attempt { .. }))
@@ -117,15 +143,10 @@ impl Held {
     }
 }
 
-fn might_be_prepared(bytes: &[u8]) -> bool {
-    if let Some(rest) = bytes.strip_prefix(br#"{"at":""#)
-        && let Some(end) = rest.iter().position(|&byte| byte == b'"')
-        && let Some(tag) = rest[end + 1..].strip_prefix(br#","entry":{"type":"#)
-    {
-        tag.starts_with(br#""prepared""#)
-    } else {
-        true
-    }
+fn entry_tag(bytes: &[u8]) -> Option<&[u8]> {
+    let rest = bytes.strip_prefix(br#"{"at":""#)?;
+    let end = rest.iter().position(|&byte| byte == b'"')?;
+    rest[end + 1..].strip_prefix(br#","entry":{"type":"#)
 }
 
 #[derive(Default)]

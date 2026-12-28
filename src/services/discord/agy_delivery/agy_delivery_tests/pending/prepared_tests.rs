@@ -1354,6 +1354,13 @@ fn unbinding_an_official_agy_relay_frees_the_conversation_for_another_thread_pg(
             .unwrap()
             .unwrap();
         binding::settle_ended(&shared, &rig.pool, &shared.provider).await;
+        use crate::services::discord::turn_finalizer::test_support::native_turn::exit_notices;
+        let notices = exit_notices(&rig.pool, rig.channel).await;
+        assert!(
+            notices
+                .iter()
+                .any(|text| text.contains(&format!("`agy --conversation {conversation}`")))
+        );
         let sealed = relay.sealed();
         end_switch(CHANNEL, false);
         register_agy(rig, &conversation).await;

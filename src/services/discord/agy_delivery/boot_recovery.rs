@@ -133,7 +133,7 @@ fn moved(snapshot: &BootChannels, channel: u64, record: &HostedExecution) -> boo
     })
 }
 
-fn fence(
+pub(super) fn fence(
     snapshot: &BootChannels,
     provider: &ProviderKind,
     channel: u64,

@@ -246,6 +246,7 @@ impl Place {
 }
 
 pub mod binding;
+pub(crate) mod wait;
 pub use binding::settle_ended;
 
 pub(super) fn destination(

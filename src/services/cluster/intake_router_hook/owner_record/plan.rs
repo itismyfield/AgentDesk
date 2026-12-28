@@ -98,6 +98,54 @@ pub async fn save_on_tx(
     Ok((changed == 1).then_some(plan))
 }
 
+pub(super) async fn notify_bound_input(
+    tx: &mut Transaction<'_, Postgres>,
+    thread: &str,
+    delivery: i64,
+    observed: &snapshot::Shared,
+) -> sqlx::Result<()> {
+    let context = &observed.context;
+    let target = &context.pair[0];
+    if !context.fixed
+        || context.policy_channel == thread
+        || context.gateway.as_ref() == Some(target)
+        || !observed
+            .owner
+            .as_ref()
+            .is_some_and(|o| o.status == "active" && o.owner_instance_id == *target)
+    {
+        return Ok(());
+    }
+    let registered: Option<bool> = sqlx::query_scalar(
+        "SELECT bind_state='registered' FROM external_threads WHERE thread_id=$1
+         AND bind_state IN ('registered','managed') AND NOT release_requested",
+    )
+    .bind(thread)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(registered) = registered else {
+        return Ok(());
+    };
+    let (reason, key, text) = if !observed.availability[0].is_available() {
+        (
+            "external.unavailable",
+            format!("external-input:{delivery}"),
+            "연결한 컴퓨터가 아직 입력을 받을 수 없어 글을 보관했습니다. 준비되면 순서대로 전달합니다.",
+        )
+    } else if registered {
+        (
+            "external.waiting",
+            format!("external-wait:bind-{thread}"),
+            "글을 보관했습니다. 원래 창이 열려 있으면 닫아 주세요. 세션이 준비되면 순서대로 전달합니다.",
+        )
+    } else {
+        return Ok(());
+    };
+    notify(tx, &format!("channel:{thread}"), text, reason, &key)
+        .await
+        .map_err(sqlx::Error::Protocol)
+}
+
 pub(crate) async fn read_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
@@ -237,7 +285,7 @@ pub(crate) async fn replan_stale(
             channel_custody_lock::lock(&mut tx, id).await?;
             let target = format!("channel:{}", id.raw_channel_id());
             for delivery in settle_held_on_tx(&mut tx, id).await? {
-                notify_release(
+                notify(
                     &mut tx,
                     &target,
                     RELEASED,
@@ -298,7 +346,7 @@ pub async fn release_thread(
     .await?;
     let failed = |error: sqlx::Error| error.to_string();
     settle_held_on_tx(&mut tx, &thread).await.map_err(failed)?;
-    notify_release(
+    notify(
         &mut tx,
         &format!("channel:{id}"),
         notice,
@@ -310,7 +358,7 @@ pub async fn release_thread(
     Ok(true)
 }
 
-async fn notify_release(
+async fn notify(
     tx: &mut Transaction<'_, Postgres>,
     target: &str,
     content: &str,

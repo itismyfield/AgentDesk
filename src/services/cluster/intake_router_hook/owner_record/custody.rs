@@ -135,6 +135,7 @@ async fn stage_inner(
         let saved = super::plan::save_on_tx(&mut tx, &id, outbox_id, observed)
             .await?
             .ok_or_else(|| invalid("input changed during staging"))?;
+        super::plan::notify_bound_input(&mut tx, id.raw_channel_id(), outbox_id, observed).await?;
         first.then_some(saved)
     } else {
         None
