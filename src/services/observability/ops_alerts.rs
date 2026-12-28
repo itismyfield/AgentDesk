@@ -496,15 +496,6 @@ async fn health(
     put(tx, key, &health).await
 }
 
-pub fn is_origin(id: &str) -> bool {
-    id.strip_prefix("workspace_ops:").is_some_and(|hash| {
-        hash.len() == 64
-            && hash
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    })
-}
-
 const INPUTS: &str = "workspace_ops:inputs";
 
 #[derive(Default, Serialize, Deserialize)]
@@ -593,6 +584,7 @@ async fn prepare(
     alerts: Alerts,
     now: DateTime<Utc>,
 ) -> Result<Option<Dispatch>> {
+    use crate::domain::agent_handoff::OPS_ORIGIN_PREFIX;
     let mut queue = get::<Queue>(tx, INPUTS).await?.unwrap_or_default();
     let input = &mut queue.waiting;
     let mut changed = !alerts.is_empty();
@@ -610,7 +602,7 @@ async fn prepare(
             continue;
         }
         let mut retry = current.input;
-        retry.origin_id = format!("workspace_ops:{}", digest(&retry.origin_id));
+        retry.origin_id = format!("{OPS_ORIGIN_PREFIX}{}", digest(&retry.origin_id));
         retry.failures = (retry.failures + 1).min(7);
         if retry.failures > 1 {
             retry.retry_at =
@@ -623,7 +615,7 @@ async fn prepare(
     }
     for (incident, body) in alerts {
         if input.count == 0 {
-            input.origin_id = format!("workspace_ops:{}", digest(&(INPUTS, incident)));
+            input.origin_id = format!("{OPS_ORIGIN_PREFIX}{}", digest(&(INPUTS, incident)));
         }
         input.count += 1;
         if input.lines.len() < 25 {

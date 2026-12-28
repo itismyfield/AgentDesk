@@ -2,7 +2,7 @@ use super::super::compat::read;
 use super::super::v2_types::{AdmissionBind, BindAt, InputAttempt, OwedDrop, SnapshotV2};
 use super::Owner;
 use crate::db::turns::TerminalOutcome;
-use crate::domain::agent_handoff::InterruptPolicy;
+use crate::domain::agent_handoff::{InterruptPolicy, ROUTINE_SOURCE, is_ops_origin};
 use crate::services::agents::origin_metadata::metadata_receipt_origins;
 
 pub(super) fn now_ms() -> u64 {
@@ -17,17 +17,14 @@ fn origins_of(bind: &AdmissionBind) -> impl Iterator<Item = String> {
 }
 
 fn ops_only<'a>(mut binds: impl Iterator<Item = &'a AdmissionBind>) -> bool {
-    let Some(context) = binds.next().and_then(AdmissionBind::execution) else {
+    let Some(bind) = binds.next() else {
         return false;
     };
     binds.next().is_none()
-        && context["origin"] == "headless"
-        && context["source"]
-            == crate::services::routines::discord_port::RoutineTurnStartRequest::SOURCE
-        && context
-            .pointer("/metadata/human_input/origin_id")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(crate::services::observability::ops_alerts::is_origin)
+        && bind
+            .execution()
+            .is_some_and(|ctx| ctx["origin"] == "headless" && ctx["source"] == ROUTINE_SOURCE)
+        && origins_of(bind).any(|id| is_ops_origin(&id))
 }
 
 impl SnapshotV2 {

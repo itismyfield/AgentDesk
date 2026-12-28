@@ -86,7 +86,7 @@ impl Exited<'_> {
                     .as_ref()
                     .ok_or("missing exit attribution")?;
                 if replied {
-                    use crate::services::observability::ops_alerts::is_origin;
+                    use crate::domain::agent_handoff::is_ops_origin;
                     responding = true;
                     let execution = attr
                         .owning_episode
@@ -97,7 +97,7 @@ impl Exited<'_> {
                         .and_then(|v| v["input_origin_ids"].as_array());
                     notify |= !attr.followers.is_empty()
                         || !origins.is_some_and(|ids| {
-                            ids.len() == 1 && ids[0].as_str().is_some_and(is_origin)
+                            ids.len() == 1 && ids[0].as_str().is_some_and(is_ops_origin)
                         });
                 }
                 ended.push((id, attr.original_group()));

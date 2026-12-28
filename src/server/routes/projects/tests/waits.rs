@@ -2530,7 +2530,7 @@ async fn workspace_ops_alerts_follow_the_new_owner_without_replaying_an_admitted
         None,
     );
     handle.v2_ensure_channel(&storage, channel).await.unwrap();
-    let source = "routine-runtime";
+    let source = crate::services::routines::discord_port::RoutineTurnStartRequest::SOURCE;
     let (id, ticket) = input_owner::origin::InputOrigin::stable_identity(
         channel.get(),
         Some(source),

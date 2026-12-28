@@ -118,7 +118,7 @@ pub struct RoutineTurnStartRequest {
 }
 
 impl RoutineTurnStartRequest {
-    pub const SOURCE: &str = "routine-runtime";
+    pub const SOURCE: &str = crate::domain::agent_handoff::ROUTINE_SOURCE;
 
     pub fn metadata(&self) -> serde_json::Value {
         let metadata = serde_json::json!({"human_input": {"origin_id": self.origin_id}});
