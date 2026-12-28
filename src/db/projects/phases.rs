@@ -174,14 +174,16 @@ macro_rules! listed {
                      WHEN a.request_id IS NOT NULL THEN jsonb_build_object(
                          'reason', 'approval', 'text', a.text, 'decision_request_id', a.request_id)
                      WHEN i.hold_reason IS NOT NULL THEN jsonb_build_object(
-                         'reason', i.hold_reason, 'text', i.hold_text, 'condition', i.hold_condition)
+                         'reason', i.hold_reason, 'text', concat_ws(' · ', CASE WHEN i.hold_condition->>'pending'='true' THEN '승인 대기' END, i.hold_text,
+                            i.hold_condition->>'why', to_char((i.hold_condition->>'at')::timestamptz
+                              AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI \"KST\"')), 'condition', i.hold_condition)
                      ELSE (SELECT jsonb_build_object('reason', 'agent_question',
                          'text', concat('담당 에이전트: ', r.evidence->'limit_review'->'recipient'->>0,
                            E'\n질문: ', r.evidence->'limit_review'->>'topic',
                            E'\n물은 시각: ', r.evidence->'limit_review'->>'sent_at'),
                          'decision_request_id', NULL)
                          FROM stage_runs r WHERE r.item_uid = i.uid AND r.state <> 'settled'
-                           AND r.revoked_at IS NULL AND r.kind = 'limit'
+                           AND r.revoked_at IS NULL AND (r.kind = 'limit' OR r.evidence->>'hold_review' IS NOT NULL)
                            AND r.evidence->'limit_review'->'sent' = 'true'::jsonb
                            AND r.evidence->'limit_review'->>'escalation' IS NULL
                            AND jsonb_typeof(r.evidence->'limit_review'->'recipient'->0) = 'string'
