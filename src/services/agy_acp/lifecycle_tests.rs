@@ -83,6 +83,9 @@ mod recorded_relay {
     use uuid::Uuid;
 
     use super::WAIT_CAP;
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedExecution, HostedState, test_support,
+    };
     use crate::services::agy_acp::relay::{
         Action, Controller, Direction, Entry, Header, LOG, Prefix, Record, Relay, SOCKET,
     };
@@ -735,20 +738,18 @@ os._exit(0)"#;
         Refuses,
     }
 
-    async fn close_against(peer: Peer) -> (Option<bool>, bool) {
-        use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
-        let tmp = tempfile::tempdir_in("/tmp").unwrap();
-        let root = tmp.path().canonicalize().unwrap();
-        let script = "sleep 600 >/dev/null & echo $! > tool; while read -r line; do :; done";
+    type Served = tokio::task::JoinHandle<std::io::Result<()>>;
+
+    async fn serve_recorded(root: &Path, script: &str) -> (HostedExecution, Served, Controller) {
         let provider = super::Launch {
             program: "/bin/sh".into(),
             resolution: None,
             args: vec!["-c".into(), script.into()],
-            cwd: root.clone(),
+            cwd: root.to_owned(),
             env: Vec::new(),
             unset_env: Vec::new(),
         };
-        let launch = relay_launch(&root, "antigravity", &provider);
+        let launch = relay_launch(root, "antigravity", &provider);
         let (plan, dir) = (launch.plan(), launch.dir().to_owned());
         let nonce = plan.execution_nonce.to_string();
         let mut record = test_support::record(&plan.owner, &nonce, HostedState::Bound);
@@ -757,12 +758,26 @@ os._exit(0)"#;
         let relay = tokio::spawn(async move {
             crate::services::agy_acp::relay::launch::serve(&spec, |_, _| {}).await
         });
-        let mut client = loop {
+        let client = loop {
             match Controller::attach(&dir, launch.header()).await {
                 Ok(client) => break client,
                 Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
             }
         };
+        (record, relay, client)
+    }
+
+    fn relay_dir(record: &HostedExecution) -> std::path::PathBuf {
+        let source = record.source_ref.initial_source.as_deref().unwrap();
+        source.split_once(':').unwrap().1.into()
+    }
+
+    async fn close_against(peer: Peer) -> (Option<bool>, bool) {
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let script = "sleep 600 >/dev/null & echo $! > tool; while read -r line; do :; done";
+        let (record, relay, mut client) = serve_recorded(&root, script).await;
+        let dir = relay_dir(&record);
         let cause = client.intent(json!("one")).await.unwrap().start;
         client.accept(action(cause, "one", b"one\n")).await.unwrap();
         drop(client);
@@ -812,6 +827,77 @@ os._exit(0)"#;
     async fn i8834_dropped_connection_fails_at_once_while_the_relay_or_a_tool_runs() {
         for peer in [Peer::Refuses, Peer::DiesUnrecorded] {
             assert_eq!(close_against(peer).await, (Some(false), false), "{peer:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn close_ends_the_tool_of_a_killed_claude_and_spares_detached_commands() {
+        const CLAUDE: &str = r#"
+import os, signal, subprocess, sys
+tmp = os.environ.get("CLAUDE_CODE_TMPDIR", "/tmp")
+def start(*argv, **env):
+    return subprocess.Popen(argv, start_new_session=True, env={**os.environ, **env}).pid
+def tool_command(name):
+    return f"echo $$ > {name}; sleep 600 && pwd -P >| {tmp}/claude-ab12-cwd"
+other_claude = """import os, subprocess
+subprocess.run(["/bin/sh", "-c", os.environ["TOOL"]], start_new_session=True)"""
+tool = start("/bin/sh", "-c", tool_command("tool"))
+start(sys.executable, "-c", other_claude, TOOL=tool_command("other"))
+start("/bin/sh", "-c", "echo $$ > detached; exec sleep 600")
+def stop(*_):
+    os.killpg(tool, signal.SIGKILL)
+    os._exit(0)
+signal.signal(signal.SIGTERM, signal.SIG_IGN if sys.argv[1] == "stuck" else stop)
+print(os.getpid(), file=open("claude", "w"), flush=True)
+while True: signal.pause()
+"#;
+        const HELLO: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp"}}}"#;
+        const INITIALIZE: &[u8] = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n";
+        for (claude, relay_dies) in [
+            ("stops", false),
+            ("stuck", false),
+            ("killed", false),
+            ("killed", true),
+        ] {
+            let tmp = tempfile::tempdir_in("/tmp").unwrap();
+            let root = tmp.path().canonicalize().unwrap();
+            std::fs::write(root.join("claude.py"), CLAUDE).unwrap();
+            let script = format!(
+                "python3 claude.py {claude} >/dev/null & read -r line; echo '{HELLO}'; while read -r line; do :; done"
+            );
+            let (record, relay, mut client) = serve_recorded(&root, &script).await;
+            let cause = client.intent(json!("setup")).await.unwrap().start;
+            client
+                .accept(action(cause, "setup:1", INITIALIZE))
+                .await
+                .unwrap();
+            let log = relay_dir(&record).join(LOG);
+            while !String::from_utf8_lossy(&std::fs::read(&log).unwrap()).contains("inbound") {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let [cli, tool, other, detached] =
+                ["claude", "tool", "other", "detached"].map(|name| super::pid_file(&root, name));
+            if claude == "killed" {
+                assert_eq!(unsafe { libc::kill(cli as i32, libc::SIGKILL) }, 0);
+                let parent = || crate::services::process::tree::parents().unwrap()[&tool];
+                assert!(super::eventually(WAIT_CAP, || parent() != cli));
+            }
+            if relay_dies {
+                relay.abort();
+                let _ = relay.await;
+            }
+            let closed = crate::services::agy_acp::close_relay(&record).await;
+            let ended =
+                super::eventually(std::time::Duration::from_secs(1), || !super::alive(tool));
+            let spared = super::alive(other) && super::alive(detached);
+            for pid in [tool, other, detached] {
+                unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+            }
+            assert_eq!(
+                (closed.unwrap(), ended, spared),
+                (true, true, true),
+                "{claude} {relay_dies}"
+            );
         }
     }
 }
