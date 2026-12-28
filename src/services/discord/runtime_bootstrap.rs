@@ -10,7 +10,7 @@ mod deferred_restart;
 mod gateway_handback_breaker;
 #[cfg(test)]
 mod gateway_handback_integration_tests;
-pub(crate) mod gateway_lease;
+mod gateway_lease;
 mod gateway_lease_recovery;
 #[cfg(test)]
 mod gateway_lease_recovery_tests;
