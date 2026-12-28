@@ -598,10 +598,7 @@ impl ScreenTurn {
             }
             "GENERIC" if step.status == "RUNNING" && step.exit_code.is_none() => {
                 if step.source == "MODEL"
-                    && let Some(task) = step
-                        .content
-                        .strip_prefix("Tool is running as a background task with task id: ")
-                        .and_then(|s| s.split_whitespace().next())
+                    && let Some(task) = step.running_task_id()
                     && !self.tools.iter().any(|t| t.task.as_deref() == Some(task))
                     && let Some(tool) = self.tools.iter_mut().find(|t| t.result == step.step_index)
                     && tool.task.is_none()

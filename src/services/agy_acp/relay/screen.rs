@@ -103,24 +103,28 @@ pub(super) struct Step {
 }
 
 impl Step {
+    pub(super) fn running_task_id(&self) -> Option<&str> {
+        let timed = self.content.strip_prefix("Created At: ")?;
+        let (_, body) = timed.split_once('\n')?;
+        let task = body.strip_prefix("Tool is running as a background task with task id: ")?;
+        task.lines().next()?.split_whitespace().next()
+    }
+
     pub(super) fn command_exit(&self) -> Option<(&str, i64)> {
         if self.source != "SYSTEM" || self.status != "DONE" {
             return None;
         }
         let (_, body) = self.content.split_once("<SYSTEM_MESSAGE>\n")?;
-        let (header, text) = body
-            .strip_prefix("[Message] ")?
-            .split_once(" content=Task id \"")?;
+        let message = body.strip_prefix("[Message] ")?;
+        let (header, text) = message.split_once(" content=Task id \"")?;
         let sender = header
             .split_ascii_whitespace()
             .find_map(|s| s.strip_prefix("sender="))?;
         let result = text.strip_prefix(sender)?.strip_prefix("\" ")?;
         let (notice, _) = result.split_once("\n</SYSTEM_MESSAGE>")?;
-        let (_, code) = notice.rsplit_once("Command exited with code ")?;
-        Some((
-            sender,
-            code.lines().next()?.strip_suffix('.')?.parse().ok()?,
-        ))
+        let (_, code) = notice.split_once("Command exited with code ")?;
+        let code = code.lines().next()?.strip_suffix('.')?.parse().ok()?;
+        Some((sender, code))
     }
 
     pub(super) fn timestamp(&self) -> Option<i64> {
