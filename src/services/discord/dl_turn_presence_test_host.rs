@@ -18,6 +18,7 @@ mod legacy_divergence_tests;
 #[path = "turn_presence/activity/unbound/superseded_measurement_tests.rs"]
 mod superseded_measurement_tests;
 
+#[cfg(unix)]
 #[path = "turn_presence/supervisor_tests.rs"]
 mod supervisor_tests;
 

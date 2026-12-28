@@ -1,0 +1,5 @@
+adk-discord services::discord::turn_presence::supervisor::tests::deadline_tests::* | removed | [platform=windows] #6082 화면을 읽는 감독자의 입력 표시 주기와 세대 교체는 공식 통신 채널에 적용되지 않는다.
+adk-discord services::discord::turn_presence::supervisor::tests::notice_tests::* | removed | [platform=windows] #6082 화면 읽기 결과가 Unknown일 때 보내는 안내는 공식 통신 채널에서 발생하지 않는다.
+agentdesk services::discord::dl_turn_presence_test_host::supervisor_tests::* | removed | [platform=windows] #6082 화면을 확인한 채널의 감독과 상태 보고를 검사한다. 공식 통신 채널은 이 감독자에 등록되지 않는다.
+adk-discord services::discord::turn_view_reconciler::tests::native_direct_injection_stays_pending_until_join_and_never_shows_mailbox | removed | #6082 화면 주입 뒤 합류를 기다리는 시험을 Linux와 macOS의 screen_injection 모듈로 옮겼다. Windows 공식 통신은 합류 확인 뒤에 주입을 알린다.
+adk-discord services::discord::turn_view_reconciler::tests::reg_7832_unobserved_busy_injection_keeps_plus_without_hourglass | removed | #6082 관측자가 없는 화면 주입 시험을 Linux와 macOS의 screen_injection 모듈로 옮겼다. Windows 공식 통신은 감독자 없이도 주입을 관측한다.
