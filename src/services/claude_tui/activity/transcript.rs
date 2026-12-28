@@ -281,6 +281,7 @@ mod tests {
             path: file.path().into(),
             file: (meta.dev(), meta.ino()),
             visit: Utc::now(),
+            stop_since: Utc::now(),
             launched: Utc::now(),
         }
     }

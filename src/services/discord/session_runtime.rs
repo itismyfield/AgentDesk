@@ -10,20 +10,19 @@ pub mod restore_cwd;
 mod worktree;
 
 use self::channel_routing::choose_restore_channel_name;
-pub use self::channel_routing::is_actual_thread_kind;
 #[cfg(any(test, feature = "test-support"))]
 pub use self::channel_routing::remember_thread_parent_for_tests;
 pub use self::channel_routing::{
-    IntakeChannelObservation, intake_parent_id, observe_intake_channel, read_deadline,
-    resolve_intake_channel_binding_status, restart_intake_reads, scope_read_deadline,
+    IntakeChannelObservation, intake_parent_id, observe_intake_channel,
+    resolve_intake_channel_binding_status,
 };
 pub use self::channel_routing::{
-    RuntimeChannelBindingStatus, checked_thread_parent, fallback_channel_name, interaction_binding,
-    known_thread_parent, provider_handles_channel, read_thread_parent, resolve_channel_category,
-    resolve_channel_name, resolve_is_dm_channel, resolve_queued_channel_binding_status,
+    RuntimeChannelBindingStatus, checked_thread_parent, fallback_channel_name, known_thread_parent,
+    provider_handles_channel, read_thread_parent, resolve_channel_category, resolve_channel_name,
+    resolve_is_dm_channel, resolve_queued_channel_binding_status,
     resolve_runtime_channel_binding_status, resolve_thread_parent,
-    resolve_thread_parent_and_record, scope_intake_reads, synthetic_thread_channel_name,
-    timed_channel_read, validate_queued_channel_routing, validate_rest_channel_routing_with_parent,
+    resolve_thread_parent_and_record, synthetic_thread_channel_name,
+    validate_queued_channel_routing, validate_rest_channel_routing_with_parent,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use self::restore_cwd::restore_thread_worktree_path_from_db;
@@ -37,6 +36,11 @@ pub use self::worktree::{
     WorktreeInfo, create_git_worktree, detect_worktree_conflict,
     reconstruct_managed_worktree_metadata, resolve_reusable_worktree,
 };
+pub use super::outbound::channel::{
+    interaction_binding, is_actual_thread_kind, read_deadline, restart_intake_reads,
+    scope_intake_reads, scope_read_deadline, timed_channel_read,
+};
+use super::shared_state::{ChannelCache, TurnIo};
 
 use crate::logging::intake_stage::{self, Span};
 use crate::services::discord::health::state::session::EngineSession;
@@ -108,11 +112,11 @@ pub fn missing_workspace_notice(workspace: Option<&str>) -> String {
 pub async fn auto_restore_session(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
-    serenity_ctx: &serenity::prelude::Context,
+    gateway: &TurnIo,
 ) -> Option<String> {
     let binding = Span::current("restore_binding");
     let status = resolve_runtime_channel_binding_status(
-        &shared.provider_http(serenity_ctx),
+        shared.turn_io().as_ref().unwrap_or(gateway),
         &shared.provider,
         channel_id,
     )
@@ -126,24 +130,21 @@ pub async fn auto_restore_session(
         return None;
     }
 
-    auto_restore_session_force(shared, channel_id, serenity_ctx).await
+    auto_restore_session_force(shared, channel_id, gateway).await
 }
 
 pub async fn auto_restore_session_force(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
-    serenity_ctx: &serenity::prelude::Context,
+    gateway: &TurnIo,
 ) -> Option<String> {
     let deadline = crate::utils::bridge_deadline::current();
     intake_stage::mark_current("restore_start");
     let restore = Span::current("restore");
-    let http = shared.provider_http(serenity_ctx);
-    let (live_ch_name, cat_name) = resolve_channel_category(
-        &http,
-        shared.http.cached_serenity_ctx.get().map(|c| &c.cache),
-        channel_id,
-    )
-    .await;
+    let selected = shared.turn_io();
+    let io = selected.as_ref().unwrap_or(gateway);
+    let (live_ch_name, cat_name) =
+        resolve_channel_category(io, shared.http.channel_cache().as_ref(), channel_id).await;
     let (existing_channel_name, current_path, snapshot) = {
         let data = intake_stage::lock_wait("restore_lock", shared.core.lock()).await;
         data.sessions
@@ -161,7 +162,7 @@ pub async fn auto_restore_session_force(
     let restore_ch_name = choose_restore_channel_name(
         existing_channel_name.as_deref(),
         live_ch_name.as_deref(),
-        resolve_thread_parent(&http, channel_id).await,
+        resolve_thread_parent(io, channel_id).await,
         channel_id,
     )
     .or_else(|| super::adk_session::registered_channel_fallback_name(channel_id, &shared.provider));
@@ -336,14 +337,14 @@ pub async fn bootstrap_thread_session(
     shared: &Arc<SharedData>,
     thread_channel_id: ChannelId,
     parent_path: &str,
-    http: &Arc<serenity::http::Http>,
-    cache: Option<&Arc<serenity::cache::Cache>>,
+    io: &TurnIo,
+    cache: Option<&ChannelCache>,
 ) -> bool {
     let deadline = crate::utils::bridge_deadline::current();
     let restore = Span::current("restore_thread");
     let eligibility = Span::current("restore_thread_eligibility");
     let Some((parent_id, parent_name)) =
-        resolve_thread_parent_and_record(http, thread_channel_id).await
+        resolve_thread_parent_and_record(io, thread_channel_id).await
     else {
         eligibility.finish("refused");
         restore.finish("refused");
@@ -362,7 +363,7 @@ pub async fn bootstrap_thread_session(
         return false;
     }
     eligibility.finish("eligible");
-    let (_, cat_name) = resolve_channel_category(http, cache, thread_channel_id).await;
+    let (_, cat_name) = resolve_channel_category(io, cache, thread_channel_id).await;
     let provider_kind = shared.settings.read().await.provider.clone();
     let parent = parent_name.unwrap_or_else(|| format!("{parent_id}"));
     let ch = synthetic_thread_channel_name(&parent, thread_channel_id);

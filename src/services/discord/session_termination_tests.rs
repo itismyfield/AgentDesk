@@ -586,6 +586,7 @@ mod external_adoption {
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::domain::ids::ChannelId;
     use crate::services::discord::external_adopt::{self, Place, binding};
+    use crate::services::discord::id_bridge::channel_info;
     use crate::services::provider::ProviderKind;
     use crate::services::tui_prompt_dedupe::binding_events;
 
@@ -637,8 +638,8 @@ mod external_adoption {
             "position": 0, "permission_overwrites": []});
             let place = Place {
                 shared: crate::services::discord::make_shared_data_for_tests(),
-                http,
-                parent: serde_json::from_value(parent).unwrap(),
+                io: (&http).into(),
+                parent: channel_info(&serde_json::from_value(parent).unwrap()),
                 thread: ChannelId::new(THREAD),
                 checked: None,
             };

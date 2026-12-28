@@ -3,10 +3,10 @@ use crate::services::channel_roles::config_projection::{
     inherited_settings_parent, remember_channel_identity,
 };
 use crate::services::cluster::{intake_router_hook::command_target, node_registry::ClusterRuntime};
+use crate::services::discord::id_bridge::{self, channel_info};
 use crate::services::discord::{gateway_holder, host_defer_gate, sidecar_interaction, text_reply};
 use crate::services::session_host::host_decision::HostDecision;
 use crate::services::tui_o::cutover;
-use adk_discord::services::discord::id_bridge::{self, channel_info};
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{CreateInteractionResponse as Response, Interaction};
 use std::sync::atomic::AtomicBool;

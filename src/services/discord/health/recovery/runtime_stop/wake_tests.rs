@@ -4,12 +4,19 @@ use crate::domain::ids::{ChannelId, MessageId, UserId};
 
 use super::super::stop_judgement::judged_finish_tests::{claude, force_kill, run};
 use crate::services::discord;
-use crate::services::discord::health::test_support::WakeHook;
 use crate::services::discord::queue_io::cancel_backstop_test_support as support;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::PendingQueueItem;
 use crate::test_support::wait::{WAIT_CAP, await_within};
+
+struct WakeHook(ChannelId);
+
+impl Drop for WakeHook {
+    fn drop(&mut self) {
+        support::set_owner_wake_for_tests(self.0, None);
+    }
+}
 
 #[test]
 fn a_stop_fallback_resumes_the_waiting_input_once_after_its_cleanup() {

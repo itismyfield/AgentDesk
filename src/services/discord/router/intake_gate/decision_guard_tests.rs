@@ -322,7 +322,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let mut ordinary = message.clone();
         ordinary.channel_id = serenity::ChannelId::new(channel.get() + 1);
         let agy = Data { shared: shared.clone(), token: data.token.clone(), provider: ProviderKind::Antigravity };
-        let observation = super::session_runtime::observe_intake_channel(&ctx.http, id_bridge::channel_id(ordinary.channel_id)).await;
+        let observation = super::session_runtime::observe_intake_channel(&(&ctx.http).into(), id_bridge::channel_id(ordinary.channel_id)).await;
         assert!(!super::remote_agent::consumes(&ctx, &agy, &ordinary, &observation).await.unwrap());
 
         let event = serenity::FullEvent::Message { new_message: message };

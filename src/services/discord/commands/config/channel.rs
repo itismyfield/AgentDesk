@@ -8,7 +8,7 @@ use super::super::super::settings::{
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 
-pub(super) fn session_reset_required_for_model_change(
+pub fn session_reset_required_for_model_change(
     provider: &ProviderKind,
     current_override: Option<&str>,
     next_override: Option<&str>,
@@ -24,7 +24,7 @@ pub(super) fn session_reset_required_for_model_change(
     true
 }
 
-pub(in crate::services::discord) async fn channel_target(
+pub async fn channel_target(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     provider: &ProviderKind,
@@ -43,7 +43,7 @@ pub(in crate::services::discord) async fn channel_target(
     (provider, channel_name)
 }
 
-pub(in crate::services::discord) fn session_toggle_reset_line(reset_pending: bool) -> &'static str {
+pub fn session_toggle_reset_line(reset_pending: bool) -> &'static str {
     if reset_pending {
         "다음 사용자 턴 시작 전 세션 리셋이 필요합니다(맥락 소실). 리셋 후 새 세션에 반영됩니다."
     } else {
@@ -51,7 +51,7 @@ pub(in crate::services::discord) fn session_toggle_reset_line(reset_pending: boo
     }
 }
 
-pub(in crate::services::discord) async fn current_working_dir(
+pub async fn current_working_dir(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
 ) -> Option<String> {

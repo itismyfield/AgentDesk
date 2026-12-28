@@ -20,23 +20,23 @@ use crate::services::provider::ProviderKind;
 mod thread_worker;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct AgentHandoffResponse {
-    pub(crate) to_agent_id: String,
-    pub(crate) channel_id: String,
-    pub(crate) channel_kind: &'static str,
-    pub(crate) message_id: String,
-    pub(crate) bot: &'static str,
-    pub(crate) prefixed: bool,
+pub struct AgentHandoffResponse {
+    pub to_agent_id: String,
+    pub channel_id: String,
+    pub channel_kind: &'static str,
+    pub message_id: String,
+    pub bot: &'static str,
+    pub prefixed: bool,
 }
 
 impl AgentHandoffResponse {
-    pub(crate) fn to_value(&self) -> Value {
+    pub fn to_value(&self) -> Value {
         serde_json::to_value(self).unwrap_or_else(|_| json!({}))
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AgentHandoffError {
+pub struct AgentHandoffError {
     status: StatusCode,
     body: Value,
 }
@@ -119,15 +119,15 @@ impl AgentHandoffError {
         }
     }
 
-    pub(crate) fn status(&self) -> StatusCode {
+    pub fn status(&self) -> StatusCode {
         self.status
     }
 
-    pub(crate) fn body(&self) -> Value {
+    pub fn body(&self) -> Value {
         self.body.clone()
     }
 
-    pub(crate) fn one_line(&self) -> String {
+    pub fn one_line(&self) -> String {
         crate::domain::agent_handoff::one_line(&self.body).unwrap_or_else(|| {
             self.body["error"]
                 .as_str()
@@ -138,7 +138,7 @@ impl AgentHandoffError {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReplyRoute {
+pub enum ReplyRoute {
     Mailbox,
     ChannelOnly,
     Requester(u64),
@@ -181,7 +181,7 @@ fn reply_expectation_contract(
     }
 }
 
-pub(crate) fn build_agent_handoff_content(
+pub fn build_agent_handoff_content(
     from_agent_id: &str,
     to_agent_id: &str,
     message: &str,
@@ -208,33 +208,33 @@ pub(crate) fn build_agent_handoff_content(
     content
 }
 
-pub(crate) struct ThreadWorkerHandoff<'a> {
-    pub(crate) agent_id: &'a str,
-    pub(crate) prompt: &'a str,
-    pub(crate) header: Option<HandoffMessageKind>,
-    pub(crate) expect_reply: Option<bool>,
-    pub(crate) source: Option<String>,
-    pub(crate) metadata: Option<Value>,
-    pub(crate) terms: DelegationTerms,
-    pub(crate) delegation: &'a crate::services::agents::delegation::Delegation,
-    pub(crate) parent: u64,
-    pub(crate) private: bool,
-    pub(crate) reused: Option<crate::services::agents::delegation::thread_worker::ThreadWorker>,
+pub struct ThreadWorkerHandoff<'a> {
+    pub agent_id: &'a str,
+    pub prompt: &'a str,
+    pub header: Option<HandoffMessageKind>,
+    pub expect_reply: Option<bool>,
+    pub source: Option<String>,
+    pub metadata: Option<Value>,
+    pub terms: DelegationTerms,
+    pub delegation: &'a crate::services::agents::delegation::Delegation,
+    pub parent: u64,
+    pub private: bool,
+    pub reused: Option<crate::services::agents::delegation::thread_worker::ThreadWorker>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct AgentHandoffTurnResponse {
+pub struct AgentHandoffTurnResponse {
     #[serde(skip)]
-    pub(crate) channel_id_num: u64,
-    pub(crate) to_agent_id: String,
-    pub(crate) channel_id: String,
-    pub(crate) channel_kind: &'static str,
-    pub(crate) turn_id: String,
-    pub(crate) status: &'static str,
+    pub channel_id_num: u64,
+    pub to_agent_id: String,
+    pub channel_id: String,
+    pub channel_kind: &'static str,
+    pub turn_id: String,
+    pub status: &'static str,
 }
 
 impl AgentHandoffTurnResponse {
-    pub(crate) fn to_value(&self) -> Value {
+    pub fn to_value(&self) -> Value {
         let mut value = serde_json::to_value(self).unwrap_or_else(|_| json!({}));
         if let Value::Object(map) = &mut value {
             map.insert("ok".to_string(), Value::Bool(true));
@@ -251,13 +251,13 @@ fn provider_for_channel_kind(channel_kind: AgentHandoffChannelKind) -> ProviderK
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AgentHandoffTurnTarget {
-    pub(crate) to_agent_id: String,
-    pub(crate) channel_id: String,
-    pub(crate) channel_id_num: u64,
-    pub(crate) channel_kind: AgentHandoffChannelKind,
-    pub(crate) provider: ProviderKind,
-    pub(crate) content: String,
+pub struct AgentHandoffTurnTarget {
+    pub to_agent_id: String,
+    pub channel_id: String,
+    pub channel_id_num: u64,
+    pub channel_kind: AgentHandoffChannelKind,
+    pub provider: ProviderKind,
+    pub content: String,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -329,7 +329,7 @@ fn resolve_agent_handoff_turn_target(
     })
 }
 
-fn map_turn_start_result(
+pub fn map_turn_start_result(
     target: &AgentHandoffTurnTarget,
     result: Result<HeadlessTurnStartOutcome, HeadlessTurnStartError>,
 ) -> Result<AgentHandoffTurnResponse, AgentHandoffError> {
@@ -381,7 +381,7 @@ impl HandoffInput {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn start_agent_handoff_turn(
+pub async fn start_agent_handoff_turn(
     registry: &HealthRegistry,
     pg_pool: &PgPool,
     from_agent_id: &str,
@@ -445,17 +445,17 @@ pub(crate) async fn start_agent_handoff_turn(
     map_turn_start_result(&target, result)
 }
 
-pub(crate) struct AgentCommandRequest<'a> {
-    pub(crate) from_agent_id: &'a str,
-    pub(crate) to_agent_id: &'a str,
-    pub(crate) message: &'a str,
-    pub(crate) channel_kind: AgentHandoffChannelKind,
-    pub(crate) prefix: bool,
-    pub(crate) expect_reply: Option<bool>,
-    pub(crate) delivery_id: Option<ManualOutboundDeliveryId<'a>>,
+pub struct AgentCommandRequest<'a> {
+    pub from_agent_id: &'a str,
+    pub to_agent_id: &'a str,
+    pub message: &'a str,
+    pub channel_kind: AgentHandoffChannelKind,
+    pub prefix: bool,
+    pub expect_reply: Option<bool>,
+    pub delivery_id: Option<ManualOutboundDeliveryId<'a>>,
 }
 
-pub(crate) async fn send_agent_handoff(
+pub async fn send_agent_handoff(
     registry: &HealthRegistry,
     pg_pool: &PgPool,
     request: AgentCommandRequest<'_>,
@@ -606,8 +606,6 @@ fn extract_discord_status(detail: &str) -> Option<u16> {
     None
 }
 
-#[cfg(test)]
-mod accepted_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

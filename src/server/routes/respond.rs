@@ -38,9 +38,7 @@ pub(super) fn ok<T>(body: T) -> Reply<T> {
     (StatusCode::OK, Json(body))
 }
 
-pub(super) fn fail(status: StatusCode, error: impl AsRef<str>) -> Reply {
-    (status, Json(json!({"ok": false, "error": error.as_ref()})))
-}
+pub(super) use adk_discord::agents_turn_target::target_error as fail;
 
 pub(super) fn pool_unavailable() -> Reply {
     error(StatusCode::SERVICE_UNAVAILABLE, POOL_UNAVAILABLE)

@@ -22,35 +22,35 @@ use crate::services::session_forwarding::{
 };
 
 const NODE_LIMIT: Duration = Duration::from_secs(3);
-pub(crate) const INPUTS_PATH: &str = "/api/automations/inputs";
+pub const INPUTS_PATH: &str = "/api/automations/inputs";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum LiveInputKind {
+pub enum LiveInputKind {
     Turn,
     QueuedInput,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct LiveInput {
-    pub(crate) kind: LiveInputKind,
-    pub(crate) provider: String,
-    pub(crate) channel_id: u64,
-    pub(crate) parent_channel_id: Option<u64>,
-    pub(crate) message_id: u64,
-    pub(crate) user_id: Option<String>,
-    pub(crate) origins: Vec<String>,
+pub struct LiveInput {
+    pub kind: LiveInputKind,
+    pub provider: String,
+    pub channel_id: u64,
+    pub parent_channel_id: Option<u64>,
+    pub message_id: u64,
+    pub user_id: Option<String>,
+    pub origins: Vec<String>,
 }
 
 #[async_trait::async_trait]
-pub(crate) trait LiveInputs: Send + Sync {
+pub trait LiveInputs: Send + Sync {
     async fn live_inputs(&self, only: Option<u64>) -> Result<Vec<LiveInput>, String>;
     async fn bot_owners(&self) -> Vec<u64>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Kind {
+pub enum Kind {
     Watch,
     Schedule,
     Routine,
@@ -60,37 +60,37 @@ pub(crate) enum Kind {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct Requester {
+pub struct Requester {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) user_id: Option<String>,
+    pub user_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) agent_id: Option<String>,
+    pub agent_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct Item {
-    pub(crate) id: String,
-    pub(crate) kind: Kind,
-    pub(crate) name: Option<String>,
-    pub(crate) agent_id: Option<String>,
-    pub(crate) channel_id: Option<String>,
-    pub(crate) requester: Option<Requester>,
-    pub(crate) state: &'static str,
+pub struct Item {
+    pub id: String,
+    pub kind: Kind,
+    pub name: Option<String>,
+    pub agent_id: Option<String>,
+    pub channel_id: Option<String>,
+    pub requester: Option<Requester>,
+    pub state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) parent_id: Option<String>,
+    pub parent_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) target: Option<String>,
-    pub(crate) one_shot: bool,
-    pub(crate) next_check_at: Option<DateTime<Utc>>,
-    pub(crate) expires_at: Option<DateTime<Utc>>,
-    pub(crate) allowed_actions: &'static [&'static str],
+    pub target: Option<String>,
+    pub one_shot: bool,
+    pub next_check_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub allowed_actions: &'static [&'static str],
     #[serde(skip)]
-    pub(crate) input: Option<(String, LiveInput)>,
+    pub input: Option<(String, LiveInput)>,
     #[serde(skip)]
-    pub(crate) stopped_run: bool,
+    pub stopped_run: bool,
 }
 
-pub(crate) fn stop_key(id: &str) -> &str {
+pub fn stop_key(id: &str) -> &str {
     let input = id
         .strip_prefix("turn:")
         .or_else(|| id.strip_prefix("input:"));
@@ -98,54 +98,54 @@ pub(crate) fn stop_key(id: &str) -> &str {
 }
 
 impl Item {
-    pub(crate) fn live(&self) -> bool {
+    pub fn live(&self) -> bool {
         !self.allowed_actions.is_empty()
     }
 
-    pub(crate) fn requested_by(&self, user: &str) -> bool {
+    pub fn requested_by(&self, user: &str) -> bool {
         let requester = self.requester.as_ref();
         requester.and_then(|r| r.user_id.as_deref()) == Some(user)
     }
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct Source {
-    pub(crate) node: String,
-    pub(crate) status: &'static str,
+pub struct Source {
+    pub node: String,
+    pub status: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Viewer {
+pub enum Viewer {
     Operator,
     User(String),
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Filter {
-    pub(crate) id: Option<String>,
-    pub(crate) requester: Option<String>,
-    pub(crate) channel_id: Option<String>,
-    pub(crate) agent_id: Option<String>,
-    pub(crate) kind: Option<Kind>,
-    pub(crate) include_ended: bool,
+pub struct Filter {
+    pub id: Option<String>,
+    pub requester: Option<String>,
+    pub channel_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub kind: Option<Kind>,
+    pub include_ended: bool,
 }
 
-pub(crate) struct Listing {
-    pub(crate) items: Vec<Item>,
-    pub(crate) sources: Vec<Source>,
+pub struct Listing {
+    pub items: Vec<Item>,
+    pub sources: Vec<Source>,
 }
 
 impl Listing {
-    pub(crate) fn complete(&self) -> bool {
+    pub fn complete(&self) -> bool {
         self.sources.iter().all(|source| source.status == "ok")
     }
 }
 
-pub(crate) struct Automations {
-    pub(crate) store: RoutineStore,
-    pub(crate) registry: Option<Arc<dyn LiveInputs>>,
-    pub(crate) nodes: ForwardCallerContext,
-    pub(crate) thread_parent: fn(u64) -> Option<u64>,
+pub struct Automations {
+    pub store: RoutineStore,
+    pub registry: Option<Arc<dyn LiveInputs>>,
+    pub nodes: ForwardCallerContext,
+    pub thread_parent: fn(u64) -> Option<u64>,
 }
 
 fn actions(live: bool) -> &'static [&'static str] {
@@ -156,7 +156,7 @@ fn routine_id(origin: &str) -> Option<&str> {
     origin.strip_prefix("routine:")?.split(':').next()
 }
 
-pub(crate) fn parent_ids(input: &LiveInput) -> Vec<String> {
+pub fn parent_ids(input: &LiveInput) -> Vec<String> {
     let routines = input.origins.iter().filter_map(|origin| routine_id(origin));
     let delegations = delegation::delegations_of(&input.origins);
     (routines.map(|id| format!("routine:{id}")))
@@ -247,14 +247,12 @@ fn delegation_item(row: DelegationRow, inputs: &[(String, LiveInput)]) -> Item {
     }
 }
 
-pub(crate) fn forbidden(reason: &str) -> AppError {
+pub fn forbidden(reason: &str) -> AppError {
     AppError::new(StatusCode::FORBIDDEN, ErrorCode::Policy, reason)
 }
 
 impl Automations {
-    pub(crate) fn new<R: LiveInputs + 'static>(
-        state: &crate::app_state::AppState<R>,
-    ) -> AppResult<Self> {
+    pub fn new<R: LiveInputs + 'static>(state: &crate::app_state::AppState<R>) -> AppResult<Self> {
         let registry = state.health_registry.clone();
         Ok(Self {
             store: RoutineStore::new_with_timezone_and_checkpoint_limit(
@@ -272,7 +270,7 @@ impl Automations {
         })
     }
 
-    pub(crate) async fn routine_requester(
+    pub async fn routine_requester(
         &self,
         agent: &str,
         channel: &str,
@@ -307,7 +305,7 @@ impl Automations {
         })
     }
 
-    pub(crate) async fn local_inputs(&self, channel: Option<u64>) -> Result<Vec<LiveInput>> {
+    pub async fn local_inputs(&self, channel: Option<u64>) -> Result<Vec<LiveInput>> {
         let registry = self.registry.as_ref();
         let registry = registry.ok_or_else(|| anyhow!("Discord runtime unavailable"))?;
         registry
@@ -332,7 +330,7 @@ impl Automations {
         Ok(response.error_for_status()?.json().await?)
     }
 
-    pub(crate) async fn inputs(&self) -> Result<(Vec<(String, LiveInput)>, Vec<Source>)> {
+    pub async fn inputs(&self) -> Result<(Vec<(String, LiveInput)>, Vec<Source>)> {
         let local = self.local_node();
         let mut reads = vec![(local.clone(), self.local_inputs(None).await)];
         if self.nodes.config.cluster.enabled {
@@ -384,7 +382,7 @@ impl Automations {
         Ok(known(user.map_err(|error| anyhow!(error))?, None))
     }
 
-    pub(crate) async fn channel_turn(&self, channel: u64) -> Result<Option<LiveInput>> {
+    pub async fn channel_turn(&self, channel: u64) -> Result<Option<LiveInput>> {
         let turn =
             |input: &LiveInput| input.channel_id == channel && input.kind == LiveInputKind::Turn;
         let local = self.local_inputs(Some(channel)).await.unwrap_or_default();
@@ -398,14 +396,14 @@ impl Automations {
         Ok(inputs.into_iter().map(|(_, input)| input).find(turn))
     }
 
-    pub(crate) async fn turn_user(&self, turn: Option<&LiveInput>) -> Result<Option<String>> {
+    pub async fn turn_user(&self, turn: Option<&LiveInput>) -> Result<Option<String>> {
         match turn {
             Some(turn) => Ok(self.input_requester(turn).await?.and_then(|r| r.user_id)),
             None => Ok(None),
         }
     }
 
-    pub(crate) async fn channel_user(&self, channel: u64) -> Option<String> {
+    pub async fn channel_user(&self, channel: u64) -> Option<String> {
         let user = async {
             self.turn_user(self.channel_turn(channel).await?.as_ref())
                 .await
@@ -416,7 +414,7 @@ impl Automations {
         })
     }
 
-    pub(crate) async fn viewer(&self, user: String) -> Viewer {
+    pub async fn viewer(&self, user: String) -> Viewer {
         let owners = match &self.registry {
             Some(registry) => registry.bot_owners().await,
             None => Vec::new(),
@@ -440,7 +438,7 @@ impl Automations {
         item.requested_by(user) || owner.is_some_and(|owner| owner.to_string() == *user)
     }
 
-    pub(crate) async fn list(&self, viewer: &Viewer, filter: &Filter) -> Result<Listing> {
+    pub async fn list(&self, viewer: &Viewer, filter: &Filter) -> Result<Listing> {
         let pool = self.store.pool();
         let (inputs, sources) = self.inputs().await?;
         let agents = load_all_agent_channel_bindings_pg(pool).await?;

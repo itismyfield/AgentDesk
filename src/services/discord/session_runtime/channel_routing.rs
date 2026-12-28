@@ -1,115 +1,13 @@
 use super::*;
-use crate::logging::intake_stage::Span;
+use crate::domain::channel::ChannelKind;
 pub use crate::services::channel_roles::config_projection::known_thread_parent;
 use crate::services::channel_roles::config_projection::{
     remember_channel_identity, remember_thread_parent,
 };
-use crate::services::discord::id_bridge::{self, channel_info, checked_read};
-use crate::services::discord::outbound::rest::channel as fetch_channel;
-use adk_runtime::services::discord_http::REQUEST_LIMIT;
+use crate::services::discord::outbound::channel::{read_deadline, scope_intake_reads};
+use crate::services::discord::shared_state::channel::{ChannelRead, ReadFailure, ReadMode};
+use crate::services::discord::shared_state::{ChannelCache, TurnIo};
 use tokio::time::Instant;
-
-type ChannelReads = std::cell::RefCell<Vec<(Arc<serenity::Http>, serenity::Channel)>>;
-
-tokio::task_local! {
-    static INTAKE_READS: Option<ChannelReads>;
-    static INTAKE_DEADLINE: std::cell::Cell<Option<Instant>>;
-}
-
-pub fn scope_intake_reads<F: Future>(enabled: bool, handler: F) -> impl Future<Output = F::Output> {
-    scope_read_deadline(enabled.then(|| Instant::now() + REQUEST_LIMIT), handler)
-}
-
-pub fn scope_read_deadline<F: Future>(
-    deadline: Option<Instant>,
-    handler: F,
-) -> impl Future<Output = F::Output> {
-    INTAKE_DEADLINE.scope(
-        deadline.into(),
-        INTAKE_READS.scope(deadline.map(|_| ChannelReads::default()), handler),
-    )
-}
-
-pub fn read_deadline() -> Option<Instant> {
-    INTAKE_DEADLINE
-        .try_with(std::cell::Cell::get)
-        .ok()
-        .flatten()
-}
-
-pub fn restart_intake_reads() {
-    let _ = INTAKE_READS.try_with(|reads| reads.as_ref().map(|cache| cache.borrow_mut().clear()));
-    if read_deadline().is_some_and(|deadline| deadline <= Instant::now()) {
-        let _ =
-            INTAKE_DEADLINE.try_with(|deadline| deadline.set(Some(Instant::now() + REQUEST_LIMIT)));
-    }
-}
-
-async fn fresh_channel_read(
-    http: &Arc<serenity::Http>,
-    channel: ChannelId,
-    stage: &'static str,
-) -> Result<serenity::Channel, serenity::Error> {
-    INTAKE_READS
-        .scope(None, timed_channel_read(http, channel, stage))
-        .await
-}
-
-pub async fn timed_channel_read(
-    http: &Arc<serenity::Http>,
-    channel: ChannelId,
-    stage: &'static str,
-) -> Result<serenity::Channel, serenity::Error> {
-    let timing = Span::current(stage);
-    let cached = INTAKE_READS.try_with(|reads| {
-        reads
-            .as_ref()?
-            .borrow()
-            .iter()
-            .find(|(client, value)| {
-                Arc::ptr_eq(client, http) && id_bridge::channel_id(value.id()) == channel
-            })
-            .map(|(_, value)| value.clone())
-    });
-    if let Ok(Some(value)) = cached {
-        timing.finish("cached");
-        return Ok(value);
-    }
-    let read = fetch_channel(http, channel, "read");
-    let response = match read_deadline() {
-        Some(deadline) if deadline <= Instant::now() => {
-            Err(serenity::Error::Other("intake read deadline exceeded"))
-        }
-        Some(deadline) => tokio::time::timeout_at(deadline, read)
-            .await
-            .unwrap_or(Err(serenity::Error::Other("intake read deadline exceeded"))),
-        None => read.await,
-    };
-    let result = match &response {
-        Ok(_) => "read",
-        Err(serenity::Error::Http(error)) => match error.status_code().map(|code| code.as_u16()) {
-            Some(403) => "forbidden",
-            Some(429) => "rate_limited",
-            Some(_) => "http_error",
-            None => "no_http_response",
-        },
-        Err(_) => "read_failed",
-    };
-    timing.finish(result);
-    if let Ok(value) = &response
-        && id_bridge::channel_id(value.id()) == channel
-    {
-        if let serenity::Channel::Guild(channel) = value {
-            remember_channel_identity(&channel_info(channel));
-        }
-        let _ = INTAKE_READS.try_with(|reads| {
-            if let Some(reads) = reads {
-                reads.borrow_mut().push((http.clone(), value.clone()));
-            }
-        });
-    }
-    response
-}
 
 pub fn synthetic_thread_channel_name(parent_name: &str, channel_id: ChannelId) -> String {
     format!("{parent_name}-t{}", channel_id.get())
@@ -146,38 +44,27 @@ pub fn resolve_is_dm_channel(dm_hint: Option<bool>, live_channel_lookup_says_dm:
 }
 
 pub async fn resolve_channel_category(
-    http: &Arc<serenity::http::Http>,
-    cache: Option<&Arc<serenity::cache::Cache>>,
+    io: &TurnIo,
+    cache: Option<&ChannelCache>,
     channel_id: crate::domain::ids::ChannelId,
 ) -> (Option<String>, Option<String>) {
-    let Ok(channel) = timed_channel_read(http, channel_id, "restore_http_channel").await else {
+    let Ok(channel) = (io.read)(channel_id, ReadMode::Timed("restore_http_channel")).await else {
         return (None, None);
     };
-    let serenity::model::channel::Channel::Guild(gc) = channel else {
+    let ChannelRead::Guild(gc, _) = channel else {
         return (None, None);
     };
     let ch_name = Some(gc.name.clone());
     let cat_name = if let Some(parent_id) = gc.parent_id {
-        let cached_cat_name = cache.and_then(|c| {
-            c.guild(gc.guild_id).and_then(|guild| {
-                guild
-                    .channels
-                    .get(&parent_id)
-                    .map(|parent_ch| parent_ch.name.clone())
-            })
-        });
+        let cached_cat_name = cache.and_then(|c| (c.category)(gc.guild_id, parent_id));
 
         if let Some(cat_name) = cached_cat_name {
             Some(cat_name)
-        } else if let Ok(parent_ch) = timed_channel_read(
-            http,
-            id_bridge::channel_id(parent_id),
-            "restore_http_category",
-        )
-        .await
+        } else if let Ok(parent_ch) =
+            (io.read)(parent_id, ReadMode::Timed("restore_http_category")).await
         {
             match parent_ch {
-                serenity::model::channel::Channel::Guild(cat) => Some(cat.name.clone()),
+                ChannelRead::Guild(cat, _) => Some(cat.name.clone()),
                 _ => {
                     let ts = chrono::Local::now().format("%H:%M:%S");
                     tracing::info!(
@@ -204,13 +91,13 @@ pub async fn resolve_channel_category(
 }
 
 pub async fn validate_rest_channel_routing_with_parent(
-    http: &Arc<serenity::Http>,
+    io: &TurnIo,
     provider: &ProviderKind,
     settings: &DiscordBotSettings,
     channel_id: ChannelId,
     is_dm_hint: Option<bool>,
 ) -> Result<Option<ChannelId>, settings::BotChannelRoutingGuardFailure> {
-    rest_route(http, provider, settings, channel_id, is_dm_hint)
+    rest_route(io, provider, settings, channel_id, is_dm_hint)
         .await
         .0
 }
@@ -218,17 +105,17 @@ pub async fn validate_rest_channel_routing_with_parent(
 type RouteDecision = Result<Option<ChannelId>, settings::BotChannelRoutingGuardFailure>;
 
 pub async fn validate_queued_channel_routing(
-    http: &Arc<serenity::Http>,
+    io: &TurnIo,
     provider: &ProviderKind,
     settings: &DiscordBotSettings,
     channel_id: ChannelId,
-) -> Result<RouteDecision, serenity::Error> {
-    let (decision, error) = rest_route(http, provider, settings, channel_id, None).await;
+) -> Result<RouteDecision, ReadFailure> {
+    let (decision, error) = rest_route(io, provider, settings, channel_id, None).await;
     match error {
-        Some(serenity::Error::Http(http))
-            if http
-                .status_code()
-                .is_some_and(|status| status.is_client_error() && status.as_u16() != 429) =>
+        Some(ref failure)
+            if failure
+                .status
+                .is_some_and(|status| (400..500).contains(&status) && status != 429) =>
         {
             Ok(decision)
         }
@@ -238,27 +125,22 @@ pub async fn validate_queued_channel_routing(
 }
 
 async fn rest_route(
-    http: &Arc<serenity::Http>,
+    io: &TurnIo,
     provider: &ProviderKind,
     settings: &DiscordBotSettings,
     channel_id: ChannelId,
     is_dm_hint: Option<bool>,
-) -> (RouteDecision, Option<serenity::Error>) {
+) -> (RouteDecision, Option<ReadFailure>) {
     let (target, mut error) =
-        match fresh_channel_read(http, channel_id, "policy_http_validation_target").await {
+        match (io.read)(channel_id, ReadMode::Fresh("policy_http_validation_target")).await {
             Ok(channel) => (Some(channel), None),
             Err(error) => (None, Some(error)),
         };
-    let is_dm = resolve_is_dm_channel(
-        is_dm_hint,
-        matches!(target, Some(serenity::model::channel::Channel::Private(_))),
-    );
+    let is_dm = resolve_is_dm_channel(is_dm_hint, matches!(target, Some(ChannelRead::Private(_))));
     let (channel_name, parent) = match target {
-        Some(serenity::model::channel::Channel::Guild(gc)) if !is_dm => (
+        Some(ChannelRead::Guild(gc, _)) if !is_dm => (
             Some(gc.name),
-            gc.parent_id
-                .filter(|_| is_actual_thread_kind(gc.kind))
-                .map(id_bridge::channel_id),
+            gc.parent_id.filter(|_| gc.kind == ChannelKind::Thread),
         ),
         _ => (None, None),
     };
@@ -269,8 +151,8 @@ async fn rest_route(
         );
     }
     let parent_name = if let Some(parent_id) = parent {
-        match fresh_channel_read(http, parent_id, "policy_http_validation_parent").await {
-            Ok(serenity::model::channel::Channel::Guild(gc)) => Some(gc.name),
+        match (io.read)(parent_id, ReadMode::Fresh("policy_http_validation_parent")).await {
+            Ok(ChannelRead::Guild(gc, _)) => Some(gc.name),
             Ok(_) => None,
             Err(failure) => {
                 error = Some(failure);
@@ -302,11 +184,11 @@ pub struct IntakeChannelObservation {
     channel_id: ChannelId,
     parent: Option<ChannelId>,
     facts: Option<IntakeRouteFacts>,
-    error: Option<serenity::Error>,
+    error: Option<ReadFailure>,
 }
 
 impl IntakeChannelObservation {
-    pub fn read_completed(&self) -> Result<bool, &serenity::Error> {
+    pub fn read_completed(&self) -> Result<bool, &ReadFailure> {
         self.error.as_ref().map_or(Ok(self.facts.is_some()), Err)
     }
     pub fn effective_channel_id(&self) -> ChannelId {
@@ -338,33 +220,28 @@ impl IntakeChannelObservation {
 }
 
 pub async fn observe_intake_channel(
-    http: &Arc<serenity::Http>,
+    io: &TurnIo,
     channel_id: ChannelId,
 ) -> IntakeChannelObservation {
-    use poise::serenity_prelude::ChannelType;
     let mut observed = IntakeChannelObservation {
         channel_id,
         parent: known_thread_parent(channel_id).map(ChannelId::new),
         facts: None,
         error: None,
     };
-    let read = timed_channel_read(http, channel_id, "policy_http_thread_guard_target").await;
+    let read = (io.read)(
+        channel_id,
+        ReadMode::Timed("policy_http_thread_guard_target"),
+    )
+    .await;
     record_thread_parent_read(channel_id, read.as_ref().map_err(ToString::to_string));
     let (channel_name, is_dm, parent_lookup) = match read {
-        Ok(serenity::Channel::Private(channel))
-            if id_bridge::channel_id(channel.id) == channel_id =>
+        Ok(ChannelRead::Private(id)) if id == channel_id => (None, true, None),
+        Ok(ChannelRead::Guild(channel, _))
+            if channel.id == channel_id && !matches!(channel.kind, ChannelKind::Unknown) =>
         {
-            (None, true, None)
-        }
-        Ok(serenity::Channel::Guild(channel))
-            if id_bridge::channel_id(channel.id) == channel_id
-                && !matches!(channel.kind, ChannelType::Unknown(_)) =>
-        {
-            let parent_lookup = if is_actual_thread_kind(channel.kind) {
-                let Some(parent_id) = channel
-                    .parent_id
-                    .map(id_bridge::channel_id)
-                    .filter(|parent| *parent != channel_id)
+            let parent_lookup = if channel.kind == ChannelKind::Thread {
+                let Some(parent_id) = channel.parent_id.filter(|parent| *parent != channel_id)
                 else {
                     return observed;
                 };
@@ -383,12 +260,12 @@ pub async fn observe_intake_channel(
     let parent_name = if let Some((parent_id, guild_id)) = parent_lookup {
         remember_thread_parent(channel_id, parent_id);
         observed.parent = Some(parent_id);
-        match timed_channel_read(http, parent_id, "policy_http_parent").await {
-            Ok(serenity::Channel::Guild(parent))
-                if id_bridge::channel_id(parent.id) == parent_id
+        match (io.read)(parent_id, ReadMode::Timed("policy_http_parent")).await {
+            Ok(ChannelRead::Guild(parent, _))
+                if parent.id == parent_id
                     && parent.guild_id == guild_id
-                    && !is_actual_thread_kind(parent.kind)
-                    && !matches!(parent.kind, ChannelType::Unknown(_)) =>
+                    && parent.kind != ChannelKind::Thread
+                    && !matches!(parent.kind, ChannelKind::Unknown) =>
             {
                 Some(parent.name)
             }
@@ -411,12 +288,12 @@ pub async fn observe_intake_channel(
 }
 
 pub async fn provider_handles_channel(
-    ctx: &serenity::prelude::Context,
+    io: &TurnIo,
     provider: &ProviderKind,
     settings: &DiscordBotSettings,
     channel_id: crate::domain::ids::ChannelId,
 ) -> bool {
-    validate_rest_channel_routing_with_parent(&ctx.http, provider, settings, channel_id, None)
+    validate_rest_channel_routing_with_parent(io, provider, settings, channel_id, None)
         .await
         .is_ok()
 }
@@ -428,29 +305,21 @@ pub enum RuntimeChannelBindingStatus {
     Unknown,
 }
 
-pub fn is_actual_thread_kind(kind: poise::serenity_prelude::ChannelType) -> bool {
-    use poise::serenity_prelude::ChannelType;
-    matches!(
-        kind,
-        ChannelType::PublicThread | ChannelType::PrivateThread | ChannelType::NewsThread
-    )
-}
-
 pub async fn resolve_runtime_channel_binding_status(
-    http: &Arc<serenity::Http>,
+    io: &TurnIo,
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> RuntimeChannelBindingStatus {
-    resolve_channel_binding_status(http, provider, channel_id, true, None).await
+    resolve_channel_binding_status(io, provider, channel_id, true, None).await
 }
 
 pub async fn resolve_intake_channel_binding_status(
-    http: &Arc<serenity::Http>,
+    io: &TurnIo,
     provider: &ProviderKind,
     observed: &IntakeChannelObservation,
 ) -> RuntimeChannelBindingStatus {
     resolve_channel_binding_status(
-        http,
+        io,
         provider,
         observed.effective_channel_id(),
         observed.facts.is_some(),
@@ -460,16 +329,16 @@ pub async fn resolve_intake_channel_binding_status(
 }
 
 pub async fn resolve_queued_channel_binding_status(
-    http: &Arc<serenity::Http>,
+    io: &TurnIo,
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> RuntimeChannelBindingStatus {
-    let resolve = resolve_channel_binding_status(http, provider, channel_id, false, None);
+    let resolve = resolve_channel_binding_status(io, provider, channel_id, false, None);
     scope_intake_reads(false, resolve).await
 }
 
 async fn resolve_channel_binding_status(
-    http: &Arc<serenity::Http>,
+    io: &TurnIo,
     provider: &ProviderKind,
     channel_id: ChannelId,
     check_registered_thread_parent: bool,
@@ -512,22 +381,21 @@ async fn resolve_channel_binding_status(
         return if is_dm { Unowned } else { direct };
     }
 
-    let read = timed_channel_read(http, channel_id, "policy_http_binding_fallback").await;
-    if let Ok(channel @ serenity::Channel::Guild(guild)) = &read
-        && is_actual_thread_kind(guild.kind)
+    let read = (io.read)(channel_id, ReadMode::Timed("policy_http_binding_fallback")).await;
+    if let Ok(channel @ ChannelRead::Guild(guild, _)) = &read
+        && guild.kind == ChannelKind::Thread
         && provider == &ProviderKind::Antigravity
     {
         record_thread_parent_read(channel_id, Ok(channel));
     }
     match read {
-        Ok(serenity::Channel::Guild(channel)) if is_actual_thread_kind(channel.kind) => channel
-            .parent_id
-            .map(id_bridge::channel_id)
-            .map_or(Unowned, |parent| {
+        Ok(ChannelRead::Guild(channel, _)) if channel.kind == ChannelKind::Thread => {
+            channel.parent_id.map_or(Unowned, |parent| {
                 remember_thread_parent(channel_id, parent);
                 configured(parent)
-            }),
-        Ok(serenity::Channel::Guild(_)) => direct,
+            })
+        }
+        Ok(ChannelRead::Guild(_, _)) => direct,
         Ok(_) => Unowned,
         Err(_) if direct == Owned => Owned,
         Err(_) => Unknown,
@@ -535,26 +403,26 @@ async fn resolve_channel_binding_status(
 }
 
 pub async fn resolve_channel_name(
-    http: &Arc<serenity::Http>,
+    io: &TurnIo,
     channel_id: crate::domain::ids::ChannelId,
-) -> Result<Option<String>, serenity::Error> {
+) -> Result<Option<String>, ReadFailure> {
     Ok(
-        match fresh_channel_read(http, channel_id, "policy_http_channel_name").await? {
-            serenity::Channel::Guild(channel) => Some(channel.name),
+        match (io.read)(channel_id, ReadMode::Fresh("policy_http_channel_name")).await? {
+            ChannelRead::Guild(channel, _) => Some(channel.name),
             _ => None,
         },
     )
 }
 
 pub async fn fallback_channel_name(
-    http: &Arc<serenity::Http>,
+    io: &TurnIo,
     channel_id: crate::domain::ids::ChannelId,
 ) -> Option<String> {
-    if let Some((parent_id, parent_name)) = resolve_thread_parent(http, channel_id).await {
+    if let Some((parent_id, parent_name)) = resolve_thread_parent(io, channel_id).await {
         let parent_name = parent_name.unwrap_or_else(|| parent_id.get().to_string());
         return Some(synthetic_thread_channel_name(&parent_name, channel_id));
     }
-    resolve_channel_name(http, channel_id).await.ok().flatten()
+    resolve_channel_name(io, channel_id).await.ok().flatten()
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -566,26 +434,26 @@ pub fn remember_thread_parent_for_tests(
 }
 
 pub async fn resolve_thread_parent(
-    http: &Arc<serenity::Http>,
+    io: &TurnIo,
     channel_id: crate::domain::ids::ChannelId,
 ) -> Option<(crate::domain::ids::ChannelId, Option<String>)> {
-    resolve_parent(http, channel_id, false).await
+    resolve_parent(io, channel_id, false).await
 }
 
 pub async fn resolve_thread_parent_and_record(
-    http: &Arc<serenity::Http>,
+    io: &TurnIo,
     channel_id: crate::domain::ids::ChannelId,
 ) -> Option<(crate::domain::ids::ChannelId, Option<String>)> {
-    resolve_parent(http, channel_id, true).await
+    resolve_parent(io, channel_id, true).await
 }
 
 fn record_thread_parent_read(
     channel_id: crate::domain::ids::ChannelId,
-    checked: Result<&serenity::Channel, String>,
+    checked: Result<&ChannelRead, String>,
 ) {
     if let Err(detail) = crate::services::tui_o::cutover::record_discord_channel_read(
         channel_id.get(),
-        checked_read(channel_id, checked),
+        checked.and_then(|read| read.checked(channel_id)),
     ) {
         tracing::debug!(
             channel_id = channel_id.get(),
@@ -596,16 +464,16 @@ fn record_thread_parent_read(
 }
 
 pub async fn intake_parent_id(
-    http: &Arc<serenity::Http>,
+    io: &TurnIo,
     channel_id: ChannelId,
     record: bool,
-) -> Result<Option<ChannelId>, serenity::Error> {
+) -> Result<Option<ChannelId>, ReadFailure> {
     let stage = if record {
         "policy_http_thread_guard_target"
     } else {
         "policy_http_thread_target"
     };
-    let read = timed_channel_read(http, channel_id, stage).await;
+    let read = (io.read)(channel_id, ReadMode::Timed(stage)).await;
     if record {
         record_thread_parent_read(channel_id, read.as_ref().map_err(ToString::to_string));
     }
@@ -616,97 +484,54 @@ pub async fn intake_parent_id(
     {
         return Ok(Some(parent));
     }
-    let serenity::Channel::Guild(gc) = read? else {
+    let ChannelRead::Guild(gc, _) = read? else {
         return Ok(None);
     };
-    if id_bridge::channel_id(gc.id) != channel_id || !is_actual_thread_kind(gc.kind) {
+    if gc.id != channel_id || gc.kind != ChannelKind::Thread {
         return Ok(None);
     }
     let parent = gc
         .parent_id
-        .map(id_bridge::channel_id)
         .filter(|parent| *parent != channel_id)
-        .ok_or(serenity::Error::Other(
-            "Discord thread has no parent channel",
-        ))?;
+        .ok_or(ReadFailure {
+            status: None,
+            missing: false,
+            detail: "Discord thread has no parent channel".into(),
+        })?;
     remember_thread_parent(channel_id, parent);
     Ok(Some(parent))
 }
 
 async fn resolve_parent(
-    http: &Arc<serenity::Http>,
+    io: &TurnIo,
     channel_id: ChannelId,
     record: bool,
 ) -> Option<(ChannelId, Option<String>)> {
-    let parent_id = intake_parent_id(http, channel_id, record).await.ok()??;
-    let parent_name = match timed_channel_read(http, parent_id, "policy_http_thread_parent").await {
-        Ok(serenity::Channel::Guild(parent)) => Some(parent.name),
+    let parent_id = intake_parent_id(io, channel_id, record).await.ok()??;
+    let parent_name = match (io.read)(parent_id, ReadMode::Timed("policy_http_thread_parent")).await
+    {
+        Ok(ChannelRead::Guild(parent, _)) => Some(parent.name),
         _ => None,
     };
     Some((parent_id, parent_name))
 }
 
-pub async fn checked_thread_parent(
-    http: &Arc<serenity::Http>,
-    channel_id: crate::domain::ids::ChannelId,
-) -> Result<Option<crate::domain::ids::ChannelId>, serenity::Error> {
-    let serenity::model::channel::Channel::Guild(gc) =
-        fetch_channel(http, channel_id, "thread").await?
-    else {
-        return Ok(None);
-    };
-    let parent = gc
-        .parent_id
-        .filter(|_| is_actual_thread_kind(gc.kind))
-        .map(id_bridge::channel_id);
-    if let Some(parent) = parent {
-        remember_thread_parent(channel_id, parent);
-    }
-    Ok(parent)
-}
-
 pub async fn read_thread_parent(
-    http: &serenity::Http,
+    io: &TurnIo,
     thread: ChannelId,
-) -> Result<Option<ChannelId>, serenity::Error> {
+) -> Result<Option<ChannelId>, ReadFailure> {
     use adk_runtime::services::session_host::surface_policy::VerifiedSurface;
-    match adk_runtime::services::discord_http::admitted(
-        id_bridge::sdk_channel(thread).to_channel(http),
-    )
-    .await?
-    {
-        serenity::Channel::Guild(channel) if id_bridge::channel_id(channel.id) == thread => {
-            let info = channel_info(&channel);
+    match (io.read)(thread, ReadMode::Direct).await? {
+        ChannelRead::Guild(info, _) if info.id == thread => {
             remember_channel_identity(&info);
             Ok(VerifiedSurface::checked_parent(&info).map(ChannelId::new))
         }
         _ => Ok(None),
     }
 }
-
-pub fn interaction_binding(
-    channel_id: crate::domain::ids::ChannelId,
-    payload: Option<&serenity::PartialChannel>,
-) -> Option<crate::domain::ids::ChannelId> {
-    match payload.filter(|channel| id_bridge::channel_id(channel.id) == channel_id) {
-        Some(channel) if !is_actual_thread_kind(channel.kind) => Some(channel_id),
-        Some(channel) if channel.parent_id.is_some() => {
-            channel.parent_id.map(id_bridge::channel_id)
-        }
-        _ => known_thread_parent(channel_id).map(crate::domain::ids::ChannelId::new),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_actual_thread_kind;
-    use poise::serenity_prelude::ChannelType;
-
-    #[test]
-    fn actual_thread_classification_includes_news_threads() {
-        assert!(is_actual_thread_kind(ChannelType::PublicThread));
-        assert!(is_actual_thread_kind(ChannelType::PrivateThread));
-        assert!(is_actual_thread_kind(ChannelType::NewsThread));
-        assert!(!is_actual_thread_kind(ChannelType::Text));
-    }
+pub async fn checked_thread_parent(
+    io: &TurnIo,
+    channel: ChannelId,
+) -> Result<Option<ChannelId>, ReadFailure> {
+    io.checked_thread_parent(channel).await
 }

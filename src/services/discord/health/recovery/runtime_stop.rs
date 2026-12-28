@@ -1,4 +1,7 @@
 use super::*;
+use crate::services::discord::{
+    mailbox_clear_recovery_marker, queue_io, turn_stop::ChannelJudgement, zombie_foreground_release,
+};
 
 use crate::services::discord::mailbox_probe::wait_for_turn_end;
 
@@ -13,7 +16,7 @@ pub(super) async fn stop_judged_channel_runtime(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
-    stop: discord::turn_stop::ChannelJudgement,
+    stop: ChannelJudgement,
     reason: &str,
     cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
 ) -> RuntimeTurnStopResult {
@@ -83,9 +86,9 @@ pub(super) async fn stop_judged_channel_runtime(
     )
     .await;
     let queue_depth = shared.mailbox(channel_id).snapshot().await.queue_depth();
-    discord::mailbox_clear_recovery_marker(&shared, channel_id).await;
+    mailbox_clear_recovery_marker(&shared, channel_id).await;
 
-    let release = discord::zombie_foreground_release::release_zombie_foreground_turn(
+    let release = zombie_foreground_release::release_zombie_foreground_turn(
         &shared,
         &provider,
         channel_id,
@@ -93,7 +96,7 @@ pub(super) async fn stop_judged_channel_runtime(
     )
     .await;
     if finish.removed_token.is_some() && !release.released {
-        let notice = discord::queue_io::input_owner::closed::closed;
+        let notice = queue_io::input_owner::closed::closed;
         notice(&shared, &provider, channel_id, "runtime_stop_fallback");
     }
     let after = shared.mailbox(channel_id).snapshot().await;

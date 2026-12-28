@@ -80,6 +80,8 @@ mod cluster_join;
 pub(crate) use adk_engine::api_caller_observability;
 use adk_engine::app_state;
 use adk_engine::github;
+#[cfg(test)]
+use adk_engine::ui;
 use adk_runtime::config;
 pub(crate) use adk_runtime::config_live_reload;
 pub(crate) use adk_runtime::credential;
@@ -160,7 +162,6 @@ pub use services::routines::agent_executor::test_support as routine_agent_execut
 /// ```
 pub use services::claude_command::ClaudeBinary;
 
-use adk_engine::ui;
 use adk_runtime::utils;
 
 use anyhow::{Context, Result};
@@ -209,9 +210,9 @@ fn dispatch_startup<I: Iterator<Item = String>>(
         use adk_discord::services::discord::outbound::ports::{WINDOWS_RELAY, WindowsRelay};
         WINDOWS_RELAY.get_or_init(|| WindowsRelay {
             ready: |provider| Box::pin(cli::direct::relay_ready(provider)),
-            idle: |runtime, channels, actor| {
+            idle: |shared, channels, actor| {
                 Box::pin(services::discord::commands::control::clear_idle(
-                    runtime, channels, actor,
+                    shared, channels, actor,
                 ))
             },
         });

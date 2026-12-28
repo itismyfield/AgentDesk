@@ -3,13 +3,16 @@ use crate::domain::human_input::HumanInputError;
 use crate::domain::ids::ChannelId;
 use std::sync::Arc;
 
-pub(super) async fn host(
+pub async fn host(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Result<bool, HumanInputError> {
     if crate::services::session_host::surface_policy::uses_relay(provider, channel.get())
-        || !crate::services::discord::owner_takes_start(provider, channel.get())
+        || !crate::services::discord::queue_io::input_owner::ingress::takes_start(
+            provider,
+            channel.get(),
+        )
     {
         return Ok(false);
     }

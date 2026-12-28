@@ -11,7 +11,7 @@ use crate::services::discord::router::HeadlessTurnStartError;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 
 impl ThreadWorkerHandoff<'_> {
-    pub(crate) async fn start(
+    pub async fn start(
         self,
         registry: &HealthRegistry,
         pool: &PgPool,

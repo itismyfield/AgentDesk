@@ -308,7 +308,7 @@ async fn owner_cleanup_unclaimed_legacy_pending_keeps_fifo_and_executes_once_pg(
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let http = Arc::new(serenity::Http::new("fixture"));
         assert!(matches!(
-            execute_intake_turn_core(&http, &shared, "fixture", request(&row), vec![])
+            execute_intake_turn_core((&http).into(), &shared, "fixture", request(&row), vec![])
                 .await
                 .unwrap(),
             IntakeExecution::Deferred

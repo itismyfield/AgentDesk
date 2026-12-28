@@ -168,7 +168,7 @@ async fn restarted_unresolved_clear(
         let http = Arc::new(poise::serenity_prelude::Http::new(""));
         let report = await_within(
             clear_channel_session_state(
-                &http,
+                (&http).into(),
                 shared,
                 &ProviderKind::Claude,
                 ChannelId::new(channel),
@@ -414,7 +414,13 @@ async fn restarted_unresolved_clear(
         let http = Arc::new(poise::serenity_prelude::Http::new(""));
         let clear = async |command: ClearCommand| {
             command
-                .run(&http, &shared, &ProviderKind::Claude, key.channel_id, "7")
+                .run(
+                    &(&http).into(),
+                    &shared,
+                    &ProviderKind::Claude,
+                    key.channel_id,
+                    "7",
+                )
                 .await
                 .unwrap()
         };
@@ -689,7 +695,7 @@ async fn restarted_unresolved_clear(
     let http = Arc::new(poise::serenity_prelude::Http::new(""));
     let report = await_within(
         clear_channel_session_state(
-            &http,
+            (&http).into(),
             &shared,
             &ProviderKind::Claude,
             ChannelId::new(channel),
@@ -1038,9 +1044,15 @@ async fn queued_t2_clear(
         let shared = shared.clone();
         async move {
             let http = Arc::new(poise::serenity_prelude::Http::new(""));
-            clear_channel_session_state(&http, &shared, &ProviderKind::Claude, channel_id, "/clear")
-                .await
-                .unwrap()
+            clear_channel_session_state(
+                (&http).into(),
+                &shared,
+                &ProviderKind::Claude,
+                channel_id,
+                "/clear",
+            )
+            .await
+            .unwrap()
         }
     });
     if let Some(latch) = latch.take() {

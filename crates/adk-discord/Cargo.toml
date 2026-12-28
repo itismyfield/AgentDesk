@@ -12,16 +12,15 @@ path = "../../src/adk_discord_lib.rs"
 workspace = true
 
 [features]
+dashboard-ts = ["dep:ts-rs"]
 test-support = [
     "adk-base/test-support",
     "adk-engine/test-support",
     "adk-runtime/test-support",
     "dep:adk-test-support",
-    "dep:axum",
     "dep:filetime",
     "dep:tower",
     "dep:tracing-subscriber",
-    "dep:url",
     "dep:zstd",
     "tokio/test-util",
 ]
@@ -34,7 +33,7 @@ adk-runtime = { path = "../adk-runtime" }
 adk-test-support = { path = "../adk-test-support", optional = true }
 anyhow = "1"
 async-trait = "0.1"
-axum = { version = "0.8", features = ["ws", "macros"], optional = true }
+axum = { version = "0.8", features = ["ws", "macros"] }
 base64 = "0.22"
 blake3 = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
@@ -45,6 +44,7 @@ filetime = { version = "0.2", optional = true }
 futures = "0.3"
 handlebars = "6.4.4"
 hex = "0.4"
+jpeg-decoder = { version = "0.3", default-features = false }
 libc = "0.2"
 notify = "7"
 poise = { version = "0.7", default-features = false, features = ["cache", "chrono", "handle_panics"] }
@@ -67,7 +67,8 @@ toml_edit = { version = "=0.25.17", default-features = false, features = ["parse
 tower = { version = "0.5", features = ["util"], optional = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
-url = { version = "2", optional = true }
+ts-rs = { version = "=12.0.1", optional = true, features = ["chrono-impl", "serde-json-impl", "uuid-impl"] }
+url = "2"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 zstd = { version = "=0.13.4", default-features = false, optional = true }
 
@@ -76,12 +77,12 @@ adk-base = { path = "../adk-base", features = ["test-support"] }
 adk-engine = { path = "../adk-engine", features = ["test-support", "dashboard-ts"] }
 adk-runtime = { path = "../adk-runtime", features = ["test-support", "dashboard-ts"] }
 adk-test-support = { path = "../adk-test-support" }
-axum = { version = "0.8", features = ["ws", "macros"] }
 filetime = "0.2"
+log = "0.4"
 proptest = { version = "1.11", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "cors", "compression-gzip"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-url = "2"
+ts-rs = { version = "=12.0.1", features = ["chrono-impl", "serde-json-impl", "uuid-impl"] }
 zstd = { version = "=0.13.4", default-features = false }

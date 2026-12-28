@@ -6,10 +6,10 @@ use crate::services::discord::SharedData;
 use crate::services::discord::relay_health::CoordFrontierObservation;
 use crate::services::discord::turn_presence::activity::{admitted_session, admitted_sessions};
 use crate::services::provider::ProviderKind;
-pub(super) const WATCHER_STATE_DESYNC_STALE_MS: i64 = 30_000;
+pub const WATCHER_STATE_DESYNC_STALE_MS: i64 = 30_000;
 
 #[derive(Debug)]
-pub(super) struct SessionEnrichment {
+pub struct SessionEnrichment {
     pub attached: bool,
     pub watcher_owner_channel_id: Option<u64>,
     pub watcher_output_path: Option<String>,

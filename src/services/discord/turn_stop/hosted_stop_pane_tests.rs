@@ -264,6 +264,72 @@ fn text_stop(
 }
 
 #[test]
+fn hosted_text_stop_reaches_the_first_prompt_across_a_thread_reservation_pg() {
+    use dedupe::binding_events::{self as events, CauseSource, HookSignal, Proposal};
+    use std::fs;
+
+    with_pool(|pool, root, runtime| {
+        for (n, replaced) in [(834, true), (835, false)] {
+            let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n));
+            let logical = &case.owner.logical_key;
+            let native = uuid::Uuid::new_v4().to_string();
+            let path = case.path.with_file_name(format!("{native}.jsonl"));
+            fs::write(&path, "").unwrap();
+            let binding = dedupe::TuiRuntimeBinding::claude(
+                path.display().to_string(),
+                Some(native.clone()),
+                0,
+            );
+            let launch = Proposal::for_binding_for_test(
+                Some(case.channel.get()),
+                logical,
+                &binding,
+                None,
+                CauseSource::Launch,
+            )
+            .unwrap();
+            let payload = json!({"transcript_path":path,"source":"startup"});
+            let start = HookSignal::from_payload_for_test("session_start", &payload);
+            events::record_source(&Proposal {
+                hook: Some(&start),
+                ..launch
+            })
+            .unwrap();
+            events::record_pending(&launch).unwrap();
+            if replaced {
+                fs::rename(&path, path.with_extension("old")).unwrap();
+            }
+            let user = json!({"type":"user","uuid":"fresh","sessionId":native,"timestamp":chrono::Utc::now(),"message":{"role":"user","content":"next"}});
+            fs::write(&path, format!("{user}\n")).unwrap();
+            let (dev, ino) =
+                crate::services::tui_o::shadow::capture::file_identity(&path.metadata().unwrap());
+            let source = events::SourceId {
+                session_id: native,
+                path,
+                dev,
+                ino,
+            };
+            let prompt = HookSignal::from_payload_for_test(
+                "user_prompt_submit",
+                &json!({"transcript_path":source.path}),
+            );
+            events::record_verified(
+                &Proposal {
+                    hook: Some(&prompt),
+                    ..launch
+                },
+                &source,
+            )
+            .unwrap();
+            dedupe::register_tmux_runtime_binding(logical, binding);
+            let stop = text_stop(&case, runtime);
+            assert_eq!(case.escapes(), usize::from(!replaced), "{stop:?}");
+            assert_eq!(stop.observation().delivery == "sent", !replaced);
+        }
+    });
+}
+
+#[test]
 fn hosted_text_stop_escapes_streaming_without_recognizable_foreground_chrome() {
     use crate::services::claude_tui::activity::{self, Foreground};
     use crate::services::claude_tui::hook_server::HookEventKind::{PreToolUse, Stop};

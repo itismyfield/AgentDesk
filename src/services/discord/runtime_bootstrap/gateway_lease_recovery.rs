@@ -23,21 +23,27 @@ pub(super) const GATEWAY_STANDBY_RETRY_JITTER_SECS: u64 = 30;
 use crate::services::discord::gateway_holder::gateway_holder_rows;
 pub(super) use crate::services::discord::gateway_holder::gateway_lease_application_name_for;
 
-pub(super) fn gateway_lease_application_name(provider: &ProviderKind) -> String {
-    let config = crate::config::snapshot().unwrap_or_default();
-    let instance_id = config
-        .cluster
-        .instance_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            crate::services::cluster::node_registry::resolve_self_instance_id_without_config()
-        });
-    gateway_lease_application_name_for(&instance_id, std::process::id(), provider.as_str())
+pub(super) use application::gateway_lease_application_name;
+mod application {
+    use crate::domain::provider::ProviderKind;
+    use crate::services::discord::gateway_holder::gateway_lease_application_name_for;
+    pub(in crate::services::discord::runtime_bootstrap) fn gateway_lease_application_name(
+        provider: &ProviderKind,
+    ) -> String {
+        let config = crate::config::snapshot().unwrap_or_default();
+        let instance_id = config
+            .cluster
+            .instance_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                crate::services::cluster::node_registry::resolve_self_instance_id_without_config()
+            });
+        gateway_lease_application_name_for(&instance_id, std::process::id(), provider.as_str())
+    }
 }
-
 pub(super) async fn preferred_gateway_holds_lease(
     pool: &sqlx::PgPool,
     lock_id: i64,

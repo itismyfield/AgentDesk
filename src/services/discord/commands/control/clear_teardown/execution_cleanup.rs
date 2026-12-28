@@ -1,10 +1,10 @@
 use crate::domain::ids::ChannelId;
 use crate::services::cluster::intake_router_hook::owner_record::cleanup::{self, Record, Response};
-use crate::services::discord::{self as discord, SharedData};
+use crate::services::discord::SharedData;
 use crate::services::tui_o::ownership::execution::native_identity;
 use std::sync::Arc;
 
-pub(in crate::services::discord) async fn run(shared: &Arc<SharedData>, row: &Record) -> Response {
+pub async fn run(shared: &Arc<SharedData>, row: &Record) -> Response {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
     };
@@ -36,13 +36,13 @@ pub(in crate::services::discord) async fn run(shared: &Arc<SharedData>, row: &Re
     let Ok(transition) = shared.session_transition_locks.acquire(channel_id).await else {
         return Response::Busy;
     };
-    let mailbox = discord::mailbox_snapshot(shared, channel_id).await;
+    let mailbox = crate::services::discord::mailbox_ops::mailbox_snapshot(shared, channel_id).await;
     if mailbox.cancel_token.is_some() {
         return Response::Busy;
     }
     #[cfg(unix)]
     {
-        use discord::session_termination::{
+        use crate::services::discord::session_termination::{
             OperatorTerminate, TerminationResult, terminate_explicit_session,
         };
         if !cleanup::begin_end(pool, row).await.unwrap_or(false) {
@@ -66,7 +66,7 @@ pub(in crate::services::discord) async fn run(shared: &Arc<SharedData>, row: &Re
             }
         });
         let terminated = terminate_explicit_session(request, shared.clone(), pool).await;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         eprintln!("owner cleanup Hosted termination: {terminated:?}");
         if let Ok(response) = result.await {
             return response;
@@ -87,7 +87,7 @@ pub(in crate::services::discord) async fn run(shared: &Arc<SharedData>, row: &Re
 async fn finish_hosted(
     shared: &Arc<SharedData>,
     row: &Record,
-    exclusion: &discord::session_termination::RetiredExclusion,
+    exclusion: &crate::services::discord::session_termination::RetiredExclusion,
 ) -> Response {
     use crate::db::dispatched_sessions::hosted_execution::{
         self, HostedLookup, HostedLookupKey, HostedRecord, HostedState,

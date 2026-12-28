@@ -1,8 +1,6 @@
 use super::super::*;
 
-pub(in crate::services::discord) fn restored_model_overrides(
-    bot_settings: &DiscordBotSettings,
-) -> Vec<(ChannelId, String)> {
+pub fn restored_model_overrides(bot_settings: &DiscordBotSettings) -> Vec<(ChannelId, String)> {
     bot_settings
         .channel_model_overrides
         .iter()
@@ -15,7 +13,7 @@ pub(in crate::services::discord) fn restored_model_overrides(
         .collect()
 }
 
-pub(in crate::services::discord) fn restore_model_overrides(
+pub fn restore_model_overrides(
     into: &dashmap::DashMap<ChannelId, String>,
     restored: &[(ChannelId, String)],
 ) {
@@ -24,7 +22,7 @@ pub(in crate::services::discord) fn restore_model_overrides(
     }
 }
 
-pub(super) fn restored_fast_mode_count(settings: &HashMap<String, bool>) -> usize {
+pub fn restored_fast_mode_count(settings: &HashMap<String, bool>) -> usize {
     settings
         .iter()
         .filter(|(id, enabled)| **enabled && id.parse::<std::num::NonZeroU64>().is_ok())

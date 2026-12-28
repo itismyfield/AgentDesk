@@ -1,4 +1,6 @@
-use super::*;
+use super::super::{Arc, Ordering, ProviderKind, SharedData};
+#[cfg(unix)]
+use std::time::Duration;
 
 #[cfg(unix)]
 const NATIVE_RESTORE_RETRY_INTERVAL: Duration = Duration::from_secs(5);
@@ -7,17 +9,16 @@ const NATIVE_RESTORE_WARN_INTERVAL: Duration = Duration::from_secs(60);
 
 #[cfg(unix)]
 #[derive(Debug)]
-pub(super) enum NativeBoot {
+pub enum NativeBoot {
     Ready,
     RestoreHeld(String),
     Refused(String),
 }
 
-pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot(
+pub async fn prepare_native_boot(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    #[cfg(unix)] clear_ports: fn()
-        -> adk_discord::services::discord::shared_state::NativeClearPorts,
+    #[cfg(unix)] clear_ports: fn() -> crate::services::discord::shared_state::NativeClearPorts,
 ) -> bool {
     #[cfg(windows)]
     if crate::services::agy_acp::dialect::Dialect::named(provider.as_str()).is_some() {
@@ -40,9 +41,9 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
         provider,
         ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Antigravity
     ) {
-        use adk_discord::services::discord::shared_state::ChannelOwners;
+        use crate::services::discord::shared_state::ChannelOwners;
 
-        let sigterm = super::super::boot_sigterm::watch();
+        let sigterm = super::boot_sigterm::watch();
         let attempt = || async move {
             if shared.restart.reconcile_done.load(Ordering::Acquire) {
                 return NativeBoot::Refused("native intake already open".into());
@@ -119,7 +120,7 @@ async fn reconnect(shared: &Arc<SharedData>, provider: &ProviderKind) -> bool {
 }
 
 #[cfg(unix)]
-pub(super) async fn await_native_boot<F, Fut>(
+pub async fn await_native_boot<F, Fut>(
     provider: &ProviderKind,
     shared: &Arc<SharedData>,
     mut sigterm: tokio::sync::watch::Receiver<bool>,
@@ -130,7 +131,7 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = NativeBoot>,
 {
-    use super::super::boot_sigterm;
+    use super::boot_sigterm;
     use crate::services::discord::health::boot_hold;
     use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
     let _restore =
@@ -208,10 +209,6 @@ where
         }
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "native_input_tests.rs"]
-mod tests;
 
 #[cfg(all(test, windows))]
 mod windows_tests {

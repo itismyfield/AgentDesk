@@ -1,8 +1,8 @@
 use super::*;
 use crate::domain::ids::UserId;
 use crate::services::cluster::intake_turn::IntakeRequest;
-use crate::services::discord::TurnKind;
 use crate::services::discord::queue_io::input_owner::ingress::{self, Intake};
+use crate::services::discord::router::TurnKind;
 use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
 #[path = "queue_notice_reuse_tests.rs"]
 mod queue_notice_reuse_tests;
@@ -148,13 +148,8 @@ async fn boot_live_pending_auto_reset_catch_up_commits_once_and_preserves_metada
         "settled_at_ms":chrono::Utc::now().timestamp_millis() as u64}]);
     std::fs::write(&path, seed.to_string()).unwrap();
     let seeded = std::fs::read(&path).unwrap();
-    let http = Arc::new(serenity::Http::new("unit-test-token"));
-    crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
-        &http,
-        &fx.shared,
-        &fx.provider,
-    )
-    .await;
+    crate::services::discord::runtime_bootstrap::restore_queued_work(&fx.shared, &fx.provider)
+        .await;
     assert!(!adopted(&fx, channel).await, "boot adopted settled history");
     assert_eq!(std::fs::read(&path).unwrap(), seeded);
     let namespace = format!("claude/{}", fx.shared.token_hash);
@@ -494,7 +489,6 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
             .ok()
         })
         .collect();
-    let http = Arc::new(serenity::Http::new("Bot test-token"));
     for boot in 1..=2 {
         let age = clock().saturating_sub(settled);
         assert!(
@@ -502,8 +496,7 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
             "terminal fixture expired: {age} ms old at boot {boot}, past the 24 h retention"
         );
         runtime.block_on(async {
-        crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
-            &http, &fx.shared, &fx.provider,
+        crate::services::discord::runtime_bootstrap::restore_queued_work( &fx.shared, &fx.provider,
         ).await;
         for (index, case) in cases.iter().enumerate() {
             let channel = ChannelId::new(7_676_510 + index as u64);
@@ -559,8 +552,7 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
                 let seeded = seeded[index].as_ref();
                 assert_eq!(Some(&expected), seeded, "the first recovery rewrote the {case} file");
             }
-            crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
-                &http, &fx.shared, &fx.provider,
+            crate::services::discord::runtime_bootstrap::restore_queued_work( &fx.shared, &fx.provider,
             ).await;
             assert_eq!(adopted(&fx, channel).await, !unowned, "repeat adopted {case}");
             if !unowned {

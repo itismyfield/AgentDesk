@@ -100,14 +100,14 @@ impl UnownedIdleRuntime for UnownedIdle {
         for shared in &self.runtimes {
             let settings = shared.settings.read().await.clone();
             let explicit = settings.allowed_channel_ids.contains(&self.channel.get());
-            let context = shared.http.cached_serenity_ctx.get();
+            let context = shared.gateway_io();
             if explicit
                 || (self.runtimes.len() == 1
                     && (context.is_some() || settings.allowed_channel_ids.is_empty()))
                 || match context {
                     Some(ctx) => {
                         crate::services::discord::provider_handles_channel(
-                            ctx,
+                            &ctx,
                             &self.provider,
                             &settings,
                             self.channel,
@@ -289,15 +289,8 @@ impl ResumeRuntimePort for HealthRegistry {
     }
 }
 
-pub(crate) fn resume_ports(registry: Option<&HealthRegistry>) -> ResumePorts<'_, HealthRegistry> {
+pub fn resume_ports(registry: Option<&HealthRegistry>) -> ResumePorts<'_, HealthRegistry> {
     ResumePorts { registry }
-}
-
-pub(in crate::services::discord) fn registry_for(
-    shared: &SharedData,
-) -> Option<Arc<HealthRegistry>> {
-    let registry: Arc<dyn std::any::Any + Send + Sync> = shared.health_registry()?;
-    Arc::downcast(registry).ok()
 }
 
 impl ChannelRuntimeLookup for HealthRegistry {
