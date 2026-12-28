@@ -130,24 +130,13 @@ impl HostedIdleGuard {
         expected: &HostedExecution,
         policy: HostedIdlePolicy,
     ) -> bool {
-        if self.finished_routine {
-            let Ok(channel) = self.channel_id().parse() else {
-                return false;
-            };
-            if !matches!(
-                crate::services::tui_o::writer::host::no_debt(channel, &[]).await,
-                Ok(Some(0))
-            ) {
-                return false;
-            }
-        }
         self.record.as_ref() == expected
             && matches!(confirm_idle_cleanup_key_pg(pool, session_key, self.minutes, policy).await,
                 Ok(guard) if &guard == self)
     }
 }
 
-pub type EligibleSession = (i64, i64, chrono::DateTime<chrono::Utc>, bool);
+type EligibleSession = (i64, i64, chrono::DateTime<chrono::Utc>, bool);
 
 pub async fn eligible_hosted_pg(
     pool: &PgPool,

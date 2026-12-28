@@ -24,8 +24,7 @@ use crate::services::session_forwarding::{
     resolve_forward_target, trusted_request,
 };
 use crate::services::session_host::idle_cleanup::{
-    EligibleSession, HostedIdlePort, confirm_idle_cleanup_key_pg, eligible_hosted_pg,
-    idle_cleanup_support,
+    HostedIdlePort, confirm_idle_cleanup_key_pg, eligible_hosted_pg, idle_cleanup_support,
 };
 use crate::services::session_host::operation_policy::HOSTED_IDLE_POLICY;
 
@@ -62,9 +61,9 @@ impl Decision {
         }
     }
 
-    fn for_row(row: &CleanupRow, eligible: &[EligibleSession]) -> Self {
+    fn for_row(row: &CleanupRow, eligible: bool) -> Self {
         match idle_cleanup_support(row, HOSTED_IDLE_POLICY.local_execution_enabled) {
-            Ok(()) if eligible.iter().any(|(id, ..)| *id == row.id) => Self {
+            Ok(()) if eligible => Self {
                 supported: true,
                 reason: None,
             },
@@ -172,7 +171,7 @@ async fn local_decisions(
     rows.into_iter()
         .filter_map(|(row, owner)| {
             let decision = if enforce_receiver_fence(headers, owner.as_deref(), local_id).is_ok() {
-                Decision::for_row(&row, &eligible)
+                Decision::for_row(&row, eligible.iter().any(|(id, ..)| *id == row.id))
             } else {
                 Decision::refused("session_forward_owner_conflict")
             };
