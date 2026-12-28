@@ -1,13 +1,13 @@
 use std::path::Path;
 
-use crate::db::postgres::shared_config;
+use crate::db::postgres::shared_config::Setting;
 use crate::domain::provider::ProviderKind;
 use crate::utils::wip_detect::{WipWarning, check_wip_uncommitted_files};
 
 const WIP_WARNING_MARKER: &str = "⚠️ **턴을 완료하기 전에 커밋되지 않은 변경사항을 확인하세요.**";
 
-pub fn stash_key(provider: &ProviderKind, channel: u64) -> String {
-    format!("turn_end_wip_warning:{}:{channel}", provider.as_str())
+pub fn stash_scope(provider: &ProviderKind, channel: u64) -> String {
+    format!("{}:{channel}", provider.as_str())
 }
 
 pub async fn store(
@@ -17,7 +17,8 @@ pub async fn store(
     warning: &str,
 ) -> Result<(), String> {
     let pool = pool.ok_or("WIP warning stash requires PostgreSQL")?;
-    shared_config::put_permanent_kv_meta(pool, &stash_key(provider, channel), warning.trim())
+    Setting("turn_end_wip_warning", &stash_scope(provider, channel))
+        .put(pool, warning.trim(), true)
         .await
         .map_err(|error| error.to_string())
 }
@@ -29,7 +30,8 @@ pub async fn consume(
     warning: &str,
 ) -> Result<(), String> {
     let pool = pool.ok_or("WIP warning settlement requires PostgreSQL")?;
-    shared_config::delete_kv_meta_value(pool, &stash_key(provider, channel), warning)
+    Setting("turn_end_wip_warning", &stash_scope(provider, channel))
+        .delete_value(pool, warning)
         .await
         .map(drop)
         .map_err(|error| error.to_string())
