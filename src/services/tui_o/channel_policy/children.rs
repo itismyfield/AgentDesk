@@ -173,7 +173,6 @@ impl ChildEntries {
         channel: u64,
         parent: u64,
         surface: Option<VerifiedSurface>,
-        fresh: bool,
     ) -> bool {
         let expected = (!boot.configured_binding(channel) && boot.configured_binding(parent))
             .then(|| boot.kinds.get(&parent).copied())
@@ -202,15 +201,11 @@ impl ChildEntries {
         entry.kind = expected;
         entry.held = false;
         entry.surface = surface.filter(|_| expected.is_some());
-        let late = entry.boot_discovered || !fresh;
         entry.candidate = expected.map(|_| {
-            entry.candidate.take().unwrap_or_else(|| {
-                if late {
-                    Candidate::reserved_late()
-                } else {
-                    Candidate::new(Adoption::Pending)
-                }
-            })
+            entry
+                .candidate
+                .take()
+                .unwrap_or_else(Candidate::reserved_late)
         });
         entry.candidate.is_some()
     }
@@ -222,46 +217,6 @@ impl ChildEntries {
             boot_discovered: true,
             ..ChildEntry::default()
         });
-    }
-
-    #[cfg(all(test, unix))]
-    fn resolve_legacy(
-        &self,
-        boot: &BootChannels,
-        mut checked: impl FnMut(u64) -> Result<VerifiedSurface, ()>,
-    ) {
-        let Ok(_refresh) = self.refresh.try_lock() else {
-            return;
-        };
-        let unresolved = |entry: &ChildEntry| entry.parent.is_none() && !entry.conflict;
-        let pending: Vec<(u64, bool)> = self
-            .entries
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, entry)| unresolved(entry))
-            .map(|(&channel, entry)| (channel, entry.boot_discovered))
-            .collect();
-        for (channel, boot_discovered) in pending {
-            let Ok(surface) = checked(channel) else {
-                continue;
-            };
-            let still = self
-                .entries
-                .lock()
-                .unwrap()
-                .get(&channel)
-                .is_some_and(|entry| unresolved(entry) && entry.boot_discovered == boot_discovered);
-            if still {
-                self.resolve(
-                    boot,
-                    channel,
-                    surface.parent(),
-                    Some(surface),
-                    !boot_discovered,
-                );
-            }
-        }
     }
 
     fn refresh_records(&self, boot: &BootChannels, root: Option<&Path>) {
@@ -451,13 +406,8 @@ impl BootChannels {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn resolve_child_for_test(
-        &self,
-        channel: u64,
-        surface: VerifiedSurface,
-        fresh: bool,
-    ) -> bool {
-        self.resolve_child(channel, surface.parent(), Some(surface), fresh)
+    pub fn resolve_child_for_test(&self, channel: u64, surface: VerifiedSurface) -> bool {
+        self.resolve_child(channel, surface.parent(), Some(surface))
     }
 
     pub(crate) fn resolve_child(
@@ -465,9 +415,8 @@ impl BootChannels {
         channel: u64,
         parent: u64,
         surface: Option<VerifiedSurface>,
-        fresh: bool,
     ) -> bool {
-        self.children.resolve(self, channel, parent, surface, fresh)
+        self.children.resolve(self, channel, parent, surface)
     }
 
     pub fn reserve_boot_children(&self, threads: &[(u64, u64)]) {
