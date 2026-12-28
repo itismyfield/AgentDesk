@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { beginAuthentication, credentialScope, getAuthSnapshot, requireAuthentication, resolveAuthentication } from "./authState";
 import { getDashboardSession, getDashboardSocketTicket } from "./dashboardAuth";
-import { readCachedGet, requestUnchecked } from "./httpClient";
+import { readCachedGet, request } from "./httpClient";
 
 afterEach(() => { beginAuthentication(null); vi.unstubAllGlobals(); });
 const response = (value: unknown) => new Response(JSON.stringify(value), { status: 200 });
@@ -27,12 +28,12 @@ describe("dashboard credential boundary", () => {
     const fetcher = vi.fn().mockImplementationOnce(() => new Promise<Response>((resolve) => { finishOld = resolve; }))
       .mockResolvedValueOnce(response({ owner: "new" }));
     vi.stubGlobal("fetch", fetcher);
-    const old = requestUnchecked("/api/credential-race");
+    const old = request("/api/credential-race", undefined, z.object({ owner: z.string() }));
     const rejected = expect(old).rejects.toMatchObject({ name: "AbortError" });
     const oldSignal = fetcher.mock.calls[0][1].signal as AbortSignal;
     beginAuthentication("new-token");
     expect(oldSignal.aborted).toBe(true);
-    const current = await requestUnchecked("/api/credential-race");
+    const current = await request("/api/credential-race", undefined, z.object({ owner: z.string() }));
     finishOld(response({ owner: "old" }));
     await rejected;
     expect(current).toEqual({ owner: "new" });
@@ -46,7 +47,7 @@ describe("dashboard credential boundary", () => {
     beginAuthentication("expired");
     const fetcher = vi.fn().mockResolvedValue(new Response('{"error":"unauthorized"}', { status: 401 }));
     vi.stubGlobal("fetch", fetcher);
-    await expect(requestUnchecked("/api/protected")).rejects.toMatchObject({ name: "AbortError" });
+    await expect(request("/api/protected", undefined, z.object({ ok: z.boolean() }))).rejects.toMatchObject({ name: "AbortError" });
     expect(fetcher).toHaveBeenCalledOnce();
     expect(getAuthSnapshot().phase).toBe("required");
     expect(credentialScope().token).toBeNull();
