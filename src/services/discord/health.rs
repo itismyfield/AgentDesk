@@ -169,6 +169,14 @@ impl HealthRegistry {
         }
     }
 
+    pub(crate) async fn restart_in_progress(&self) -> bool {
+        self.providers
+            .lock()
+            .await
+            .iter()
+            .any(|entry| agy_gateway_restarting(&entry.shared))
+    }
+
     #[cfg(test)]
     pub(crate) async fn set_utility_bot_http_for_tests(
         &self,

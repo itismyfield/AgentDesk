@@ -585,40 +585,6 @@ pub(super) async fn self_fence_gateway(
     }
 }
 
-#[derive(Debug)]
-pub(crate) enum GatewayReleaseError {
-    Refused(String),
-    UnlockFailed(String),
-}
-
-type ReleaseReply = tokio::sync::oneshot::Sender<Result<(), GatewayReleaseError>>;
-
-static RELEASE_REQUESTS: std::sync::LazyLock<
-    std::sync::Mutex<
-        std::collections::HashMap<String, tokio::sync::mpsc::UnboundedSender<ReleaseReply>>,
-    >,
-> = std::sync::LazyLock::new(Default::default);
-
-pub(crate) async fn request_gateway_release(
-    provider: &ProviderKind,
-) -> Result<(), GatewayReleaseError> {
-    let not_serving = || {
-        GatewayReleaseError::Refused(format!(
-            "this node does not serve the {} gateway",
-            provider.as_str()
-        ))
-    };
-    let sender = RELEASE_REQUESTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(provider.as_str())
-        .cloned()
-        .ok_or_else(not_serving)?;
-    let (reply, answer) = tokio::sync::oneshot::channel();
-    sender.send(reply).map_err(|_| not_serving())?;
-    answer.await.map_err(|_| not_serving())?
-}
-
 struct GatewayLeaseEnd {
     gate: Arc<OwnershipGate>,
     run: u64,
@@ -662,11 +628,6 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
         stage = "gate_owned",
         "[tui_o] gateway admission owned"
     );
-    let (release_sender, mut release_requests) = tokio::sync::mpsc::unbounded_channel();
-    RELEASE_REQUESTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(provider.as_str().to_owned(), release_sender);
     let end = GatewayLeaseEnd {
         gate: gate.clone(),
         run,
@@ -684,57 +645,37 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
         let fence = |reason| self_fence_gateway(shared, provider, &shard_manager, reason);
         let mut recovery_window: Option<expiry::ReacquireWindow> = None;
         let reason = loop {
-            let mut operator_release = tokio::select! {
-                _ = interval.tick() => None,
-                _ = expiry::ReacquireWindow::expired(recovery_window) => None,
-                Some(reply) = release_requests.recv() => Some(reply),
-            };
+            tokio::select! {
+                _ = interval.tick() => {},
+                _ = expiry::ReacquireWindow::expired(recovery_window) => {},
+            }
 
             let handback_suppressed = handback_breaker.suppressed();
-
-            if let Some(pref) = preference.as_ref().filter(|p| !p.self_is_preferred()) {
-                let operator = operator_release.is_some();
-                if current_lease.is_some() && (operator || !handback_suppressed) {
-                    if let Some(pool) = shared.pg_pool.as_ref() {
-                        let waiting = tokio::time::timeout(
-                            DISCORD_GATEWAY_LEASE_KEEPALIVE_INTERVAL,
-                            preferred_gateway_is_waiting(
-                                pool,
-                                &pref.preferred_instance_id,
-                                provider,
-                            ),
-                        )
-                        .await;
-                        if matches!(waiting, Ok(true))
-                            && (operator || handback_breaker.record_yield())
-                        {
-                            let ts = chrono::Local::now().format("%H:%M:%S");
-                            tracing::info!(
-                                operator,
-                                "  [{ts}] 🤝 GATEWAY-LEASE: {} yielding gateway to preferred node {} — self-fencing",
-                                provider.display_name(),
-                                pref.preferred_instance_id
-                            );
-                            if gate.apply_gateway(GatewayTransition::Close(run)).is_err() {
-                                return;
-                            }
-                            let unlocked = match current_lease.take() {
-                                Some(lease) => lease.unlock().await,
-                                None => Ok(()),
-                            };
-                            if let Some(reply) = operator_release.take() {
-                                let _ =
-                                    reply.send(unlocked.map_err(GatewayReleaseError::UnlockFailed));
-                            }
-                            return fence(SelfFenceReason::PreferredYield).await;
-                        }
+            if current_lease.is_some()
+                && !handback_suppressed
+                && let Some(pref) = preference.as_ref().filter(|p| !p.self_is_preferred())
+                && let Some(pool) = shared.pg_pool.as_ref()
+            {
+                let waiting = tokio::time::timeout(
+                    DISCORD_GATEWAY_LEASE_KEEPALIVE_INTERVAL,
+                    preferred_gateway_is_waiting(pool, &pref.preferred_instance_id, provider),
+                )
+                .await;
+                if matches!(waiting, Ok(true)) && handback_breaker.record_yield() {
+                    let ts = chrono::Local::now().format("%H:%M:%S");
+                    tracing::info!(
+                        "  [{ts}] 🤝 GATEWAY-LEASE: {} yielding gateway to preferred node {} — self-fencing",
+                        provider.display_name(),
+                        pref.preferred_instance_id
+                    );
+                    if gate.apply_gateway(GatewayTransition::Close(run)).is_err() {
+                        return;
                     }
+                    if let Some(lease) = current_lease.take() {
+                        let _ = lease.unlock().await;
+                    }
+                    return fence(SelfFenceReason::PreferredYield).await;
                 }
-            }
-            if let Some(reply) = operator_release {
-                let _ = reply.send(Err(GatewayReleaseError::Refused(
-                    "release refused: this node is not a non-preferred holder, or the preferred node is not waiting".into(),
-                )));
             }
 
             if let Some(lease) = current_lease.as_mut() {

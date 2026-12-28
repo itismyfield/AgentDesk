@@ -12,12 +12,12 @@ use super::helpers::{
     ensure_routine_runtime_runnable, log_run, normalize_routine_run_limit, request_error,
     routine_bot_http, routine_discord_logger, routine_pool, routines, run_target,
 };
-use super::{ListRoutinesQuery, ListRunsQuery, RoutineMetricsQuery, RoutineRunArchiveQuery};
+use super::{ListRoutinesQuery, ListRunsQuery, RoutineRunArchiveQuery};
 use crate::error::{AppError, AppResult};
 use crate::services::automation::list::Automations;
 use crate::services::routines::discord_log::RoutineDiscordLogStatus;
 use crate::services::routines::run_diagnostics::RunEntryPath;
-use crate::services::routines::store::{RoutineMetrics, RoutineRunRecord, RunPlacement};
+use crate::services::routines::store::{RoutineRunRecord, RunPlacement};
 use crate::services::routines::{
     AttachRequestError, AttachRoutineBody, PatchRoutineBody, ResumeRoutineBody,
     RoutineLifecycleEvent as LifecycleEvent, RoutineListItem, RoutineRunArchive, Routines,
@@ -27,13 +27,6 @@ use crate::services::routines::{
 #[derive(serde::Serialize)]
 pub struct RoutineListResponse {
     routines: Vec<RoutineListItem>,
-}
-
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(serde::Serialize)]
-pub struct RoutineMetricsResponse {
-    metrics: RoutineMetrics,
-    filters: RoutineMetricsQuery,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -59,20 +52,6 @@ pub async fn list_routines(
         .await
         .map_err(request_error)?;
     Ok(Json(RoutineListResponse { routines }))
-}
-
-pub async fn routine_metrics(
-    State(state): State<AppState>,
-    Query(query): Query<RoutineMetricsQuery>,
-) -> AppResult<Json<RoutineMetricsResponse>> {
-    let metrics = routines(&state)?
-        .metrics(query.agent_id.as_deref(), query.since)
-        .await
-        .map_err(request_error)?;
-    Ok(Json(RoutineMetricsResponse {
-        metrics,
-        filters: query,
-    }))
 }
 
 const ROUTINE_RUN_ARCHIVE_MAX_DAYS: i64 = 31;

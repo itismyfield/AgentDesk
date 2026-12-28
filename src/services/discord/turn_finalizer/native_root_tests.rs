@@ -1369,7 +1369,8 @@ pub(in crate::services::discord) async fn bound_thread_exchange(
     path: &Path,
 ) {
     let pin = crate::services::session_host::adopted::pin_transcript(session, path).unwrap();
-    let root = path.parent().unwrap();
+    let runtime = crate::config::runtime_root().unwrap();
+    let root = runtime.as_path();
     let source = crate::domain::human_input::native_source::Source {
         target: target(root, logical, nonce),
         provider: shared.provider.as_str().into(),

@@ -2,10 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
+pub use crate::services::agent_protocol::choice::{CHOICE_REQUESTS, ChoiceRequest};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::watch;
 
 use super::HookEventKind;
 use crate::services::tui_prompt_dedupe::binding_context::{
@@ -56,18 +56,8 @@ pub(super) fn original_context(headers: &axum::http::HeaderMap) -> Option<Bindin
 
 const KEPT_CALLS: usize = 64;
 
-pub static CHOICE_REQUESTS: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
 static SEQ: AtomicU64 = AtomicU64::new(1);
 static EXECUTIONS: LazyLock<Mutex<HashMap<String, Execution>>> = LazyLock::new(Default::default);
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum ChoiceRequest {
-    Permission(String, String),
-    Question {
-        title: String,
-        options: Vec<(String, String)>,
-    },
-}
 
 impl ChoiceRequest {
     fn read(tool: &str, input: &Value) -> Option<Self> {
@@ -82,23 +72,7 @@ impl ChoiceRequest {
             }?;
             return Some(Self::Permission(tool.into(), target.as_str()?.into()));
         }
-        let [question] = input["questions"].as_array()?.as_slice() else {
-            return None;
-        };
-        let options = question["options"].as_array()?;
-        if question["multiSelect"] == true || !(1..=9).contains(&options.len()) {
-            return None;
-        }
-        let option = |it: &Value| {
-            Some((
-                it["label"].as_str()?.into(),
-                it["description"].as_str().unwrap_or_default().into(),
-            ))
-        };
-        Some(Self::Question {
-            title: question["question"].as_str()?.into(),
-            options: options.iter().map(option).collect::<Option<_>>()?,
-        })
+        Self::single(input, "label")
     }
 }
 

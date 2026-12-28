@@ -7,6 +7,7 @@ use adk_discord::services::discord::a2ui::{OPENUI, Phase, Surface};
 use adk_discord::services::discord::turn_presence::activity::choice_window::{
     CHOICE_WINDOWS, ChoiceWindow, TRUST, admitted_execution, trust_window_text,
 };
+use adk_runtime::services::agy_acp::relay::launch::{recorded_channels, recorded_state};
 use poise::serenity_prelude::{ComponentInteraction, Context, Http};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -71,7 +72,7 @@ impl Answer {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Prompt {
     title: String,
     text: String,
@@ -107,7 +108,9 @@ fn collapsed(text: &str) -> String {
 }
 
 fn asked_in(window: &ChoiceWindow, asked: &ChoiceRequest) -> bool {
-    let record = &window.record;
+    let Some(record) = &window.record else {
+        return false;
+    };
     match asked {
         ChoiceRequest::Permission(tool, target) => {
             let label = if tool == "Edit" { "Update" } else { tool };
@@ -145,10 +148,13 @@ fn whole(text: &str) -> (String, bool) {
 
 fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     use BlockedKind::*;
-    let record = &window.record;
+    let record = window.record.as_ref();
+    let message = record.map_or("", |r| r.message());
+    let choice = window.question.as_ref();
+    let kind = choice.map(|_| Question).or_else(|| record?.kind);
     let claude = window.owner.provider == "claude";
-    let kind = match record.kind {
-        _ if !claude && !project => return None,
+    let kind_name = match kind {
+        _ if !claude && !project && choice.is_none() => return None,
         Some(Question) => "질문",
         Some(Permission) => "권한 요청",
         _ if !project => return None,
@@ -157,11 +163,11 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     };
     let provider = if claude { "Claude" } else { "Codex" };
     let mut prompt = Prompt {
-        title: format!("{provider} {kind}"),
-        waiting: project.then(|| {
-            let msg = whole(record.message()).0;
+        title: format!("{provider} {kind_name}"),
+        waiting: (project && choice.is_none()).then(|| {
+            let msg = whole(message).0;
             let tool = msg.strip_prefix("approve ").and_then(|s| s.split_once(':'));
-            let msg = match (record.kind, msg.as_str(), tool) {
+            let msg = match (kind, msg.as_str(), tool) {
                 (Some(Permission), "trust this folder", _) => TRUST.into(),
                 (Some(Permission), _, Some((name, _))) => {
                     format!("{name} 사용을 허용할지 확인해 주세요.")
@@ -169,32 +175,25 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 _ => msg,
             };
             format!(
-                "{kind} · {msg} 터미널 목록에서 이 스레드의 {provider} 세션을 열어 답해 주세요."
+                "{kind_name} · {msg} 터미널 목록에서 이 스레드의 {provider} 세션을 열어 답해 주세요."
             )
         }),
-        text: if claude
-            && !project
-            && record.kind == Some(Permission)
-            && record.message() == "trust this folder"
-        {
+        text: if !project && kind == Some(Permission) && message == "trust this folder" {
             trust_window_text(&window.owner, window.location.as_ref())
         } else {
             "터미널에서 답해 주세요. 어떤 요청인지 확인되면 여기에 버튼이 생겨요.".into()
         },
-        note: None,
-        request: None,
-        reported_at: window.record.reported_at,
-        kept: None,
-        choices: Vec::new(),
+        reported_at: record.filter(|_| claude).and_then(|r| r.reported_at),
+        ..Default::default()
     };
-    let Some((seq, id, asked, agent)) =
-        choice_request(&window.nonce, |asked| asked_in(window, asked))
-    else {
+    let request = choice.cloned().map(|(seq, id, ask)| (seq, id, ask, None));
+    let hook = || choice_request(&window.nonce, |asked| claude && asked_in(window, asked));
+    let Some((seq, id, asked, agent)) = request.or_else(hook) else {
         return Some(prompt);
     };
     if let Some(agent) = agent {
         let who = format!("Claude의 서브에이전트 {}", collapsed(&whole(&agent).0));
-        prompt.title = format!("{} · {kind}", who.trim_end());
+        prompt.title = format!("{} · {kind_name}", who.trim_end());
     }
     let kept = keep_choice_request(&window.nonce, &id);
     prompt.request = Some((seq, id));
@@ -217,21 +216,19 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             prompt.choices.push(Answer::Deny);
         }
         ChoiceRequest::Question { title, options } => {
-            let lines = options.iter().enumerate().map(|(at, (label, about))| {
+            let mut text = format!("{title}\n");
+            for (at, (label, about)) in options.into_iter().enumerate() {
                 let dash = if about.is_empty() { "" } else { " — " };
-                format!("{}. {label}{dash}{about}", at + 1)
-            });
-            let text = format!("{title}\n\n{}", lines.collect::<Vec<_>>().join("\n"));
-            let (shown, whole) = whole(&text);
+                let number = at + 1;
+                text.push_str(&format!("\n{number}. {label}{dash}{about}"));
+                prompt.choices.push(Answer::Option(number, label));
+            }
+            let (shown, complete) = whole(&text);
             prompt.text = shown;
-            if whole {
+            if complete {
                 prompt.kept = kept;
-                prompt.choices = options
-                    .into_iter()
-                    .enumerate()
-                    .map(|(at, (label, _))| Answer::Option(at + 1, label))
-                    .collect();
             } else {
+                prompt.choices.clear();
                 prompt.note = Some("질문이 다 보이지 않아 터미널에서만 답할 수 있어요.".into());
             }
         }
@@ -471,7 +468,19 @@ fn send(
     else {
         return Sent::Changed;
     };
-    let waiting = HostStatusObservation::Reported(window.record.clone());
+    let Some(record) = &window.record else {
+        if let Answer::Option(_, label) = choice
+            && claim()
+            && let Some(turn) = recorded_state(card.channel)
+            && turn.execution == window.opened
+            && turn.question == window.question
+            && turn.pick(label.clone())
+        {
+            return Sent::Confirmed(format!("‘{label}’ 답을 접수했어요."));
+        }
+        return Sent::Changed;
+    };
+    let waiting = HostStatusObservation::Reported(record.clone());
     let pressed = try_with_composer_mutation_lock(&window.owner.logical_key, || {
         let execution = owner().ok_or(Sent::Unread)?;
         if execution.execution_nonce != window.nonce || execution.owner != window.owner {
@@ -488,12 +497,22 @@ fn send(
         }
         let current = || {
             let windows = CHOICE_WINDOWS.borrow();
-            windows.get(&card.channel).and_then(Option::as_ref) == Some(window)
-                && choice_request(&window.nonce, |asked| asked_in(window, asked))
-                    .map(|(seq, id, ..)| (seq, id))
-                    == card.prompt.request
+            let same = windows.get(&card.channel).and_then(Option::as_ref) == Some(window);
+            drop(windows);
+            if !same || window.question.is_some() {
+                return same && window.current_question(card.channel) == Some(true);
+            }
+            choice_request(&window.nonce, |asked| asked_in(window, asked))
+                .map(|(seq, id, ..)| (seq, id))
+                == card.prompt.request
         };
-        match core.press_in(window.record.clone(), key, current) {
+        let keys = [key, HostKey::Enter];
+        let text = match choice {
+            Answer::Option(_, label) if record.rests() => Some(label.as_str()),
+            _ => None,
+        };
+        let keys = &keys[..1 + usize::from(window.question.is_some())];
+        match core.press_in(record.clone(), keys, text, current) {
             None => Err(Sent::Changed),
             Some(Ok(HostMutation::Refused(_))) => Err(Sent::Refused),
             Some(sent) => Ok((core, sent == Ok(HostMutation::Confirmed))),
@@ -522,7 +541,7 @@ fn send(
                 _ => {}
             }
         }
-        if std::time::Instant::now() >= deadline {
+        if window.question.is_some() || std::time::Instant::now() >= deadline {
             return if delivered {
                 Sent::Delivered { released }
             } else {
@@ -545,11 +564,26 @@ struct Worker {
     started: Instant,
 }
 
+fn recorded(channel: u64) -> Option<ChoiceWindow> {
+    let turn = recorded_state(channel)?;
+    Some(ChoiceWindow {
+        opened: turn.execution,
+        nonce: turn.execution.simple().to_string(),
+        owner: turn.owner?,
+        record: None,
+        location: None,
+        question: Some(turn.question?),
+    })
+}
+
 impl Worker {
     fn seen(&self) -> Option<Option<ChoiceWindow>> {
+        let ours = |window: &ChoiceWindow| window.belongs(&self.shared, &self.provider);
+        if let Some(window) = recorded(self.channel).filter(ours) {
+            return Some(Some(window));
+        }
         let windows = CHOICE_WINDOWS.borrow();
         let window = windows.get(&self.channel)?;
-        let ours = |window: &ChoiceWindow| window.belongs(&self.shared, &self.provider);
         window.as_ref().is_none_or(ours).then(|| window.clone())
     }
 
@@ -614,7 +648,8 @@ impl Worker {
     }
 
     async fn resume(&self, row: &mut Row, window: &ChoiceWindow) -> Result<(), Error> {
-        let (card, at) = (&row.card, window.record.reported_at);
+        let card = &row.card;
+        let at = window.record.as_ref().and_then(|r| r.reported_at);
         let here = card.nonce == window.nonce && card.channel == self.channel;
         let project = card.prompt.waiting.is_some();
         let same = here && at.is_some() && card.prompt.reported_at == at;
@@ -845,6 +880,7 @@ async fn stored_channels(
 
 pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {
     let mut windows = CHOICE_WINDOWS.subscribe();
+    let mut requests = CHOICE_REQUESTS.subscribe();
     let mut serving: HashMap<tokio::task::Id, u64> = HashMap::new();
     let mut workers = JoinSet::new();
     let boot = Uuid::new_v4();
@@ -860,11 +896,17 @@ pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {
     loop {
         let Some(data) = shared.upgrade() else { return };
         let Some(pool) = &data.pg_pool else { return };
+        requests.borrow_and_update();
+        let active = |w: &ChoiceWindow| w.belongs(&data, &provider);
+        if provider == ProviderKind::Codex {
+            for channel in recorded_channels() {
+                if recorded(channel).as_ref().is_some_and(active) {
+                    pending.entry(channel).or_insert(None);
+                }
+            }
+        }
         for (&channel, window) in windows.borrow_and_update().iter() {
-            if window
-                .as_ref()
-                .is_some_and(|window| window.belongs(&data, &provider))
-            {
+            if window.as_ref().is_some_and(active) {
                 pending.entry(channel).or_insert(None);
             }
         }
@@ -887,6 +929,7 @@ pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {
         }
         drop(data);
         tokio::select! {
+            _ = requests.changed(), if provider == ProviderKind::Codex => {},
             changed = windows.changed() => if changed.is_err() { return },
             Some(ended) = workers.join_next_with_id() => {
                 let id = match ended {

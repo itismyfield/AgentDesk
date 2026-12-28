@@ -731,10 +731,6 @@ mod managed_root_recursion_tests {
     use crate::services::git::GitCommand;
     use std::path::Path;
 
-    fn env_lock() -> crate::config::test_env_lock::SharedTestEnvLockGuard {
-        crate::config::test_env_lock::acquire_shared_test_env_lock()
-    }
-
     fn git(repo: &Path, args: &[&str]) {
         let output = GitCommand::new()
             .repo(repo)
@@ -781,7 +777,7 @@ mod managed_root_recursion_tests {
     fn managed_root_child_is_classified_and_worktree_is_not() {
         let tmp = tempfile::tempdir().unwrap();
         let (_root, managed_root, wt) = {
-            let _lock = env_lock();
+            let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
             setup_repo_with_managed_worktree(tmp.path())
         };
         assert!(
@@ -795,12 +791,7 @@ mod managed_root_recursion_tests {
     }
 
     fn with_managed_root_env<R>(body: impl FnOnce(&Path, &Path, &Path, &Path) -> R) -> R {
-        let _guard = env_lock();
-        let tmp = tempfile::tempdir().unwrap();
-        let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            tmp.path(),
-        );
+        let tmp = crate::config::TestRuntimeRootGuard::new();
         let (worktrees_root, managed_root, wt) = setup_repo_with_managed_worktree(tmp.path());
         let repo = tmp.path().join("agentdesk");
         body(&repo, &worktrees_root, &managed_root, &wt)

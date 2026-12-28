@@ -907,6 +907,17 @@ pub(crate) fn with_desk(
     pending: bool,
     check: impl AsyncFnOnce(&mut Desk<'_>),
 ) {
+    provider_desk(ProviderKind::Claude, kind, (id, parent), pending, check)
+}
+
+#[cfg(unix)]
+fn provider_desk(
+    provider: ProviderKind,
+    kind: crate::services::session_host::HostKind,
+    (id, parent): (u64, Option<u64>),
+    pending: bool,
+    check: impl AsyncFnOnce(&mut Desk<'_>),
+) {
     use super::super::turn_presence::activity::unbound::live::fixture_tests::Rig;
     use crate::config::session_hosts::force_config_for_test;
     use crate::db::dispatched_sessions::hosted_execution::{
@@ -918,7 +929,6 @@ pub(crate) fn with_desk(
     use std::mem::forget;
 
     let core = FakeCore::start(kind);
-    let provider = ProviderKind::Claude;
     let bound = parent.unwrap_or(id).to_string();
     let config = boot_config(("test-node", &bound, &provider), kind, &[&core]);
     let install = move || {
@@ -942,22 +952,26 @@ pub(crate) fn with_desk(
         Arc::get_mut(&mut rig.shared)
             .unwrap()
             .set_token_hash_for_test(&format!("desk-{id}"));
-        let mut live = serde_yaml::to_value(&rig.config).unwrap();
-        let channel = &mut live["agents"][0]["channels"]["claude"];
-        channel["id"] = bound.clone().into();
-        let live: crate::config::Config = serde_yaml::from_value(live).unwrap();
-        crate::config_live_reload::install(live);
+        Arc::get_mut(&mut rig.shared).unwrap().provider = provider.clone();
+        rig.shared.settings.write().await.provider = provider.clone();
+        let agent = &mut rig.config.agents[0];
+        agent.provider = provider.as_str().to_owned();
+        let mut channel = agent.channels.get("claude").unwrap().clone();
+        channel.id = Some(bound.clone());
+        agent.channels = crate::config::AgentChannels::new().with(provider.as_str(), channel);
+        let path = crate::runtime_layout::config_file_path(rig.root.path());
+        std::fs::write(path, serde_yaml::to_string(&rig.config).unwrap()).unwrap();
+        crate::config_live_reload::install(rig.config.clone());
         if let Some(parent) = parent {
             use super::super::session_runtime::remember_thread_parent_for_tests;
             remember_thread_parent_for_tests(id.into(), parent.into());
         }
         let path = rig.root.path().join("parent.jsonl");
-        std::fs::write(
-            &path,
-            "{\"type\":\"user\",\"uuid\":\"a\",\"message\":{\"content\":\"turn\"}}\n",
-        )
-        .unwrap();
-        let name = rig.name();
+        let first = if provider == ProviderKind::Codex {
+            json!({"type":"session_meta","payload":{"id":"parent","source":"cli","originator":"codex-tui","cwd":rig.root.path()}})
+        } else { json!({"type":"user","uuid":"a","message":{"content":"turn"}}) };
+        std::fs::write(&path,format!("{first}\n")).unwrap();
+        let name = provider.build_tmux_session_name(&format!("s1e-{id}"));
         let _turn = if pending { None } else { Some(rig.bind_transcript(&provider, &path).await) };
         let nonce = if pending {
             use crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed;
@@ -969,14 +983,14 @@ pub(crate) fn with_desk(
             hosted_listing(&name).unwrap().0
         };
         let context = serde_json::from_value(json!({
-            "schema":1,"provider":"claude","created_at":chrono::Utc::now(),
+            "schema":1,"provider":provider.as_str(),"created_at":chrono::Utc::now(),
             "execution_nonce":nonce,"tmux_session":name,"channel_id":id,
             "owner_runtime_root":"fixture","host":"desk","expected_native_session_id":"parent",
             "launch_mode":"fresh","provider_root":null
         }));
         binding_context::PreparedIncarnation::create(context.unwrap()).unwrap();
         let owner = HostedOwner {
-            provider: "claude".into(),
+            provider: provider.as_str().into(),
             discord_token_hash: rig.shared.token_hash.clone(),
             channel_id: id.to_string(),
             logical_key: name,
@@ -984,6 +998,7 @@ pub(crate) fn with_desk(
             runtime_root: rig.root.path().display().to_string(),
         };
         let mut execution = record(&owner, &nonce, HostedState::Bound);
+        execution.expected.as_mut().unwrap().binding_provider=owner.provider.clone();
         if pending { execution.state = HostedState::Pending; }
         drop(core.take_over_stored(rig.pool(), &mut execution, &[]).await);
         let _hosts = install();
@@ -1231,10 +1246,14 @@ impl Desk<'_> {
             "authorizing_integration_owners":{},"attachment_size_limit":1,"message":shown
         }))
         .unwrap();
-        let claude = ProviderKind::Claude;
-        super::super::session_choice::click(self.rig.pool(), &self.http, &click, &claude)
-            .await
-            .unwrap()
+        super::super::session_choice::click(
+            self.rig.pool(),
+            &self.http,
+            &click,
+            &self.rig.shared.provider,
+        )
+        .await
+        .unwrap()
     }
 
     pub(crate) fn keys(&self) -> Vec<String> {
@@ -1397,6 +1416,96 @@ fn a_permission_window_is_one_card_that_allows_once_or_refuses_pg() {
             let reads = |call: &String| call.contains("read") || call.contains("screen");
             assert!(!calls.iter().any(reads), "{calls:?}");
         });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
+    use super::super::turn_presence::activity::tests::settled_reason;
+    use super::super::turn_presence::supervisor::tests::LiveSupervisor;
+    use crate::services::session_host::HostKind;
+    use std::io::Write;
+    for (id, kind) in [
+        (86_031_414, HostKind::HerdrCore),
+        (86_031_416, HostKind::Rex),
+    ] {
+        provider_desk(
+            ProviderKind::Codex,
+            kind,
+            (id, Some(id - 1)),
+            false,
+            async |desk| {
+                let path = desk.rig.root.path().join("parent.jsonl");
+                let append = |record: Value| {
+                    writeln!(
+                        std::fs::OpenOptions::new()
+                            .append(true)
+                            .open(&path)
+                            .unwrap(),
+                        "{record}"
+                    )
+                    .unwrap()
+                };
+                let ask = |turn: &str| {
+                    append(
+                        json!({"type":"event_msg","payload":{"type":"task_started","turn_id":turn}}),
+                    );
+                    append(
+                        json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","delivery":"async","phase":"final_answer","id":format!("call_{turn}"),"questions":[{"title":"Color?","options":["Red","Blue"]}]}}}),
+                    );
+                    append(
+                        json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":turn}}),
+                    );
+                    desk.core.world().sessions[0].report("done");
+                };
+                let text = || {
+                    append(
+                        json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Blue"}]}}),
+                    )
+                };
+                let supervisor =
+                    LiveSupervisor::new(desk.rig.shared.clone(), ProviderKind::Codex, id);
+                let mut now = tokio::time::Instant::now();
+                let mut tick = async || {
+                    settled_reason(&desk.rig.shared, &ProviderKind::Codex, id).await;
+                    supervisor.tick_at(now).await;
+                    now += LiveSupervisor::SUPERVISOR_TICK;
+                };
+                ask("a");
+                tick().await;
+                let card = desk.card(Method::PATCH, 1, "Color?").await;
+                desk.answerable(1).await;
+                desk.core.world().sessions[0].report("idle");
+                tick().await;
+                let (a, b) = tokio::join!(desk.press(1, &card, 1), desk.press(1, &card, 1));
+                assert_ne!(a, b);
+                desk.disabled(1).await;
+                assert_eq!(desk.core.world().sessions[0].typed, ["Blue"]);
+                text();
+                ask("b");
+                tick().await;
+                let second = desk.card(Method::PATCH, 2, "Color?").await;
+                text();
+                tick().await;
+                desk.disabled(2).await;
+                assert!(!desk.press(2, &second, 0).await);
+                assert_eq!(desk.core.world().sessions[0].typed, ["Blue"]);
+                append(json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"c"}}));
+                let args = json!({"questions":[{"question":"Choose one","options":[{"label":"Red"},{"label":"Blue"}]}]});
+                append(
+                    json!({"type":"response_item","payload":{"type":"function_call","call_id":"c",
+                "name":"request_user_input","arguments":args.to_string()}}),
+                );
+                desk.core.world().sessions[0].ask("question", "");
+                tick().await;
+                let third = desk.card(Method::PATCH, 3, "Choose one").await;
+                desk.answerable(3).await;
+                assert!(desk.press(3, &third, 1).await);
+                desk.disabled(3).await;
+                assert!(desk.keys().ends_with(&["2".into(), "enter".into()]));
+            },
+        );
     }
 }
 

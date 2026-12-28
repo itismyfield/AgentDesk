@@ -833,8 +833,7 @@ async fn boot_input_recovery_clears_writer_starting_notice_pg() {
 async fn boot_input_recovery_keeps_writer_after_lease_socket_eof_pg() {
     use crate::services::discord::runtime_bootstrap::GatewayHandbackBreaker;
     use crate::services::discord::runtime_bootstrap::gateway_lease::{
-        request_gateway_release, run_bot_spawn_gateway_lease_keepalive,
-        try_acquire_discord_gateway_lease,
+        run_bot_spawn_gateway_lease_keepalive, try_acquire_discord_gateway_lease,
     };
     use crate::services::discord::shared_state::gateway_lease_diagnostics::LeaseResult;
     use crate::test_support::wait::{await_within, poll_within};
@@ -888,10 +887,11 @@ async fn boot_input_recovery_keeps_writer_after_lease_socket_eof_pg() {
                 tokio::time::advance(Duration::from_secs(15)).await;
                 tokio::time::resume();
                 poll_within(async || {
-                    (diagnostics.projection().last_result == Some(LeaseResult::Held))
+                    let observed = diagnostics.projection();
+                    (observed.last_result == Some(LeaseResult::Held)
+                        && observed.holder.and_then(|holder| holder.pid) == Some(pid))
                         .then_some(()).ok_or_else(|| "the disconnected backend still holds the lease".into())
                 }, Duration::from_secs(6), "real PostgreSQL refuses the first reacquire").await.unwrap();
-                let _ = await_within(request_gateway_release(&provider), Duration::from_secs(6)).await;
                 let root = crate::config::runtime_root().unwrap();
                 proxy.abort();
                 let _ = await_within(proxy, Duration::from_secs(5)).await;

@@ -38,6 +38,17 @@ pub fn outbound(
     )))
 }
 
+pub async fn discard_post(http: Arc<Http>, channel: ChannelId, message_id: MessageId) -> bool {
+    use crate::domain::outbound::{DeliveryResult, OutboundOperationKey, intent::direct_intent};
+    let intent = direct_intent(channel, "", false)
+        .with_operation(OutboundOperationKey::Delete { message_id });
+    let client = SerenityOutboundClient::new(http, Arc::default());
+    matches!(
+        client.deliver(intent).await,
+        DeliveryResult::Sent { .. } | DeliveryResult::ConfirmedMissing { .. }
+    )
+}
+
 pub fn channel(
     cache: &RuntimeHttpCache,
     channel: ChannelId,

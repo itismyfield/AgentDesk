@@ -1,6 +1,6 @@
 #![cfg(any(test, feature = "test-support"))]
 
-use std::sync::{Arc, MutexGuard, PoisonError};
+use std::sync::{Arc, MutexGuard};
 
 use tokio::sync::{mpsc, oneshot};
 
@@ -10,20 +10,8 @@ use super::{
     TurnAdmissionOrder, UserId, reset_turn_finished_signal,
 };
 
-pub(crate) struct SharedEnvLock;
-
-impl SharedEnvLock {
-    pub(crate) fn lock(
-        &self,
-    ) -> Result<MutexGuard<'static, ()>, PoisonError<MutexGuard<'static, ()>>> {
-        crate::config::shared_test_env_lock().lock()
-    }
-}
-
-pub(crate) static TEST_ENV_LOCK: SharedEnvLock = SharedEnvLock;
-
 pub fn lock_test_env() -> MutexGuard<'static, ()> {
-    TEST_ENV_LOCK
+    crate::config::shared_test_env_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
