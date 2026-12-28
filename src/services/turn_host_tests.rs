@@ -651,6 +651,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cold_dispatch_rechecks_the_selected_row_before_start_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let _local = force_hosts(Some("test-node"), &[]);
