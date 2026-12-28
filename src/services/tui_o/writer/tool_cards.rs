@@ -597,7 +597,7 @@ fn piece(unit_key: UnitKey, payload: String, tool_card_members: Vec<String>) -> 
 
 pub fn render_activity_tool(name: &str, input: &str, cwd: Option<&str>, status: char) -> String {
     let mut tools = ActivityTools::default();
-    tools.push(name, input, cwd, status, None);
+    tools.push(name, input, cwd, status, None, None);
     tools.render()
 }
 
@@ -616,11 +616,19 @@ impl ActivityTools {
         cwd: Option<&str>,
         status: char,
         exit_code: Option<i64>,
+        fallback_title: Option<&str>,
     ) {
-        let summary = safe_tool_summary(name, input, cwd);
+        let label = tool_class(name);
+        let summary = safe_tool_summary(name, input, cwd).or_else(|| {
+            let title = fallback_title?.trim();
+            if title.eq_ignore_ascii_case(name) || title.eq_ignore_ascii_case(&label) {
+                return None;
+            }
+            description_text(title, true).map(|text| format!("{label} · {text}"))
+        });
         let (skill, detail) = tool_card_extras(name, input, summary.as_deref());
         let meta = ToolMeta {
-            label: tool_class(name),
+            label,
             summary,
             skill,
             detail,

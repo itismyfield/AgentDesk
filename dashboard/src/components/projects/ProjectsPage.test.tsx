@@ -475,6 +475,25 @@ it("rejects late completion and evidence after a newer live item reaches the ope
   expect(folds().map(fold => fold.textContent)).toEqual(["단계1/2"]);
 });
 
+it("shows a change that arrives while an earlier project read is still on its way", async () => {
+  const fetching = globalThis.fetch;
+  let release = () => {};
+  vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+    const reply = await fetching(path, init);
+    if (path === "/api/projects/p1" && server.revision === 4) await new Promise<void>((resolve) => { release = resolve; });
+    return reply;
+  });
+  server.revision = 4;
+  await change("project_item", "a", 1);
+  await settle(2_000);
+  server.revision = 5;
+  await change("project_item", "a", 1);
+  await settle(5_000);
+  release();
+  await settle(5_000);
+  expect(client.getQueryData<Project>(projectKey("p1"))?.pipeline_revision).toBe(5);
+});
+
 it("keeps parallel review and CI on the server clock and shows elapsed times for completed stages", async () => {
   const phases = [phase("reviewing", "review"), phase("checking", "ci")];
   const stages = [{ ...step("implement", "passed"), duration_ms: 122000 }, step("review", "reserved"), step("ci", "started")];

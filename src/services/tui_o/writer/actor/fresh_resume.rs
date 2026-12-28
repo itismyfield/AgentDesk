@@ -23,7 +23,7 @@ pub(in crate::services::tui_o::writer) fn configured_deriver(
     };
     let summary = super::super::pieces::SummaryInputs {
         turn_marks: ledger.summary_turn_marks(),
-        disposed: ledger.disposed_unit_hashes(),
+        disposed: ledger.summary_disposed_unit_hashes(),
         context_window: (provider == ShadowProvider::Claude)
             .then(|| crate::domain::provider::ProviderKind::Claude.resolve_context_window(None)),
     };
