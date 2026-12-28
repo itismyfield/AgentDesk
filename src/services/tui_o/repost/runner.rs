@@ -467,8 +467,12 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             if let Some(dir) = self.sidecar.parent() {
                 std::fs::create_dir_all(dir).ok()?;
             }
-            let mut log = if ledger.is_some() {
-                ProvenanceLog::open_with_ledger(&self.sidecar, ledger)
+            let mut log = if let Some(ledger) = ledger {
+                ProvenanceLog::open_filtering_posted(&self.sidecar, |serial| {
+                    ledger
+                        .piece(serial)
+                        .is_some_and(|piece| matches!(piece.outcome, Some(PieceOutcome::Posted(_))))
+                })
             } else {
                 self.reset_scan();
                 ProvenanceLog::open(&self.sidecar)

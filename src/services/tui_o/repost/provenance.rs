@@ -10,7 +10,7 @@ use super::identity::{PieceKey, marker, payload_sha256, piece_of};
 use super::send::RepostIds;
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::UnitKey;
-use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome, PieceRecord};
+use crate::services::tui_o::store::ledger::PieceRecord;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -168,10 +168,13 @@ pub struct ProvenanceLog {
 
 impl ProvenanceLog {
     pub fn open(path: &Path) -> io::Result<Self> {
-        Self::open_with_ledger(path, None)
+        Self::open_filtering_posted(path, |_| false)
     }
 
-    pub(super) fn open_with_ledger(path: &Path, ledger: Option<&LedgerState>) -> io::Result<Self> {
+    pub(super) fn open_filtering_posted(
+        path: &Path,
+        posted: impl Fn(u64) -> bool,
+    ) -> io::Result<Self> {
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -179,7 +182,7 @@ impl ProvenanceLog {
             .truncate(false)
             .open(path)?;
         fsync_parent_dir(path)?;
-        let state = replay(&mut file, ledger)?;
+        let state = replay(&mut file, posted)?;
         Ok(Self {
             path: path.to_owned(),
             state,
@@ -235,7 +238,7 @@ impl ProvenanceLog {
     }
 }
 
-fn replay(file: &mut File, ledger: Option<&LedgerState>) -> io::Result<Provenance> {
+fn replay(file: &mut File, posted: impl Fn(u64) -> bool) -> io::Result<Provenance> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     let complete = bytes
@@ -256,8 +259,7 @@ fn replay(file: &mut File, ledger: Option<&LedgerState>) -> io::Result<Provenanc
             io::Error::new(io::ErrorKind::InvalidData, detail)
         })?;
         if let ProvenanceEntry::Intent { serial, .. } = &line.entry
-            && let Some(piece) = ledger.and_then(|ledger| ledger.piece(*serial))
-            && matches!(piece.outcome, Some(PieceOutcome::Posted(_)))
+            && posted(*serial)
         {
             continue;
         }
