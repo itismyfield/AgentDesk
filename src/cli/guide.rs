@@ -57,7 +57,7 @@ fn operation(topic: &str) -> Option<String> {
         "automation" => {
             r#"사람이 나중에 한 번 알려 달라거나 반복 알림·조건 변경 감시를 부탁하면, 도구 이름을 말하지 않아도 세션 종료 뒤 계속되는 AgentDesk 루틴을 등록한다. 이런 요청에는 세션 안 CronCreate 대신 `agentdesk api POST /api/routines`를 쓴다. 현재 턴에서 잠시 기다리는 일과 구별한다.
 
-요청한 작업·시간·조건·종료 시점·전달 대상 범위만 등록하고, 성공 응답의 루틴 ID를 확인해 알려 준다. 등록이 막히면 못 했음을 알리고 제한을 우회하지 않는다. `requester_channel_id`에는 현재 에이전트의 실제 채널이나 스레드 ID를 넣는다. `channel` 방식은 이 ID가 `provider` 등록 채널 아래의 스레드면 그 스레드에, 아니면 등록 채널에 전달한다. `thread` 방식은 등록 채널 아래에 새 스레드를 연다. provider를 생략하면 주 채널을 쓴다.
+요청한 작업·시간·조건·종료 시점·전달 대상 범위만 등록하고, 성공 응답의 루틴 ID를 확인해 알려 준다. 등록이 막히면 못 했음을 알리고 제한을 우회하지 않는다. `requester_channel_id`에는 현재 에이전트의 실제 채널이나 스레드 ID를 넣는다. `channel` 방식은 부탁받은 그 채널이나 스레드에 전달하고, provider를 생략하면 그 채널의 provider를 쓴다. 본 채널처럼 다른 곳에 알려 달라면 `delivery_channel_id`에 그 채널이나 스레드 ID를 더 넣는다. provider를 따로 지정했는데 부탁받은 곳이 그 provider의 채널이 아니면 지정한 provider의 등록 채널로 간다. `thread` 방식은 등록 채널 아래에 새 스레드를 연다.
 
 시간이 정해진 자연어 작업은 `prompt`로 등록한다. `agentdesk routine add`는 설치된 스크립트용이다. 예의 ID·내용·시각은 요청에 맞게 바꾸고, 1회는 `next_due_at`만, 반복은 `schedule`을 쓴다. cron은 루틴 시간대(기본 KST)를 따른다.
 - 1회 `agentdesk api POST /api/routines '{"agent_id":"ID","requester_channel_id":"123","prompt":"날씨를 확인해 알려 줘","next_due_at":"2027-01-15T09:00:00+09:00"}'`

@@ -115,6 +115,27 @@ impl AgentProviderChannels {
         owners
     }
 
+    pub(super) fn choice_for(
+        &self,
+        agent: &str,
+        registered: u64,
+        choice: &ProviderChoice,
+    ) -> Option<ProviderChoice> {
+        let owner = self.registered_parent(registered, None);
+        let owner = owner.filter(|_| choice.provider.is_none());
+        let owner = owner.map(|(provider, _)| ProviderChoice {
+            provider: Some(provider.as_str().into()),
+            ..choice.clone()
+        });
+        [Some(choice.clone()), owner]
+            .into_iter()
+            .flatten()
+            .find(|choice| {
+                let route = self.route(agent, choice);
+                route.is_ok_and(|route| channel_snowflake(&route.channel) == Some(registered))
+            })
+    }
+
     pub fn route(
         &self,
         agent_id: &str,

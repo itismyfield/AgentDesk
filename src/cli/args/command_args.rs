@@ -203,10 +203,7 @@ pub(crate) enum RoutineAction {
         schedule: Option<String>,
         #[arg(long)]
         agent_id: Option<String>,
-        #[arg(
-            long,
-            help = "부탁받은 채널이나 스레드 ID. channel 방식은 그 스레드에 전달합니다"
-        )]
+        #[arg(long, help = "부탁받은 채널이나 스레드 ID")]
         requester_channel_id: Option<String>,
         #[arg(long, value_parser = ["script", "thread", "channel"], default_value = "script")]
         execution_mode: String,
