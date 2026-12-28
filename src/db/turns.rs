@@ -231,17 +231,8 @@ pub struct TurnReceipt<'a> {
     pub confirmed_at: chrono::DateTime<chrono::Utc>,
 }
 
-pub async fn record_turn_receipt(pool: &PgPool, receipt: &TurnReceipt<'_>) -> Result<()> {
-    let mut conn = pool.acquire().await?;
-    record_turn_receipt_pg(&mut conn, receipt).await
-}
-
-pub(crate) async fn record_turn_receipt_pg(
-    conn: &mut sqlx::PgConnection,
-    receipt: &TurnReceipt<'_>,
-) -> Result<()> {
-    record_turn_receipt_checked(conn, receipt, false, None, None).await
-}
+#[cfg(any(test, feature = "test-support"))]
+pub use crate::db::dispatch_test_db::record_turn_receipt;
 
 #[cfg(unix)]
 pub async fn record_native_turn_receipt(
