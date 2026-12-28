@@ -1,14 +1,12 @@
 use super::DiscordMessage;
 use crate::domain::message_split::byte_index_at_discord_message_units;
+use crate::services::discord::shared_state::CommandReport;
 use crate::services::discord::{
     Context, Data, Error, check_auth, id_bridge, picker_components::ephemeral_reply, text_reply,
 };
 use poise::serenity_prelude as discord;
 use serde_json::json;
-use std::{
-    sync::LazyLock,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 const DETAILS: &str = "agentdesk:report-details";
 const NODE_DETAILS: &str = "agentdesk:node-details";
@@ -20,14 +18,6 @@ pub(crate) fn route(id: &str) -> Option<&'static str> {
     }
 }
 const TTL: Duration = Duration::from_secs(1800);
-
-struct Details {
-    owner: discord::UserId,
-    created: Instant,
-    body: String,
-}
-type Key = (discord::MessageId, discord::ChannelId, String);
-static REPORTS: LazyLock<dashmap::DashMap<Key, Details>> = LazyLock::new(Default::default);
 
 pub(crate) async fn reply(
     ctx: Context<'_>,
@@ -75,11 +65,15 @@ pub(crate) async fn reply(
         text_reply::send(ctx, plain).await?.id().await?
     };
     if let Some(body) = details {
-        REPORTS.retain(|_, d| d.created.elapsed() < TTL);
-        REPORTS.insert(
-            (id, ctx.channel_id(), ctx.data().provider.as_str().into()),
-            Details {
-                owner: ctx.author().id,
+        let reports = &ctx.data().shared.dispatch.command_reports;
+        reports.retain(|_, d| d.created.elapsed() < TTL);
+        reports.insert(
+            (
+                id_bridge::channel_id(ctx.channel_id()),
+                id_bridge::message_id(id),
+            ),
+            CommandReport {
+                owner: id_bridge::user_id(ctx.author().id),
                 created: Instant::now(),
                 body,
             },
@@ -105,18 +99,20 @@ pub(crate) async fn open(
         return ephemeral_reply(ctx, event, "이 봇을 사용할 권한이 없어요.").await;
     }
     let key = (
-        event.message.id,
-        event.channel_id,
-        data.provider.as_str().to_owned(),
+        id_bridge::channel_id(event.channel_id),
+        id_bridge::message_id(event.message.id),
     );
-    let report = REPORTS
+    let report = data
+        .shared
+        .dispatch
+        .command_reports
         .get(&key)
         .filter(|d| d.created.elapsed() < TTL)
         .map(|d| (d.owner, d.body.clone()));
     let Some((owner, body)) = report else {
         return ephemeral_reply(ctx, event, "기한이 지났어요. 명령을 다시 실행해 주세요.").await;
     };
-    if owner != user.id {
+    if owner != id_bridge::user_id(user.id) {
         return ephemeral_reply(ctx, event, "명령을 실행한 사람만 자세히 볼 수 있어요.").await;
     }
     let reply = text_reply::response()

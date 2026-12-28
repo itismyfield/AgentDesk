@@ -50,16 +50,16 @@ pub(in crate::services::discord::commands) struct Diagnostics {
     cwd: Option<String>,
     model: Option<String>,
     pub node: String,
-    active: Option<bool>,
 }
 
 pub(in crate::services::discord::commands) async fn diagnostic_keys(
-    shared: &Arc<SharedData>,
+    pool: Option<&sqlx::PgPool>,
+    token_hash: &str,
+    active: Option<bool>,
     provider: &ProviderKind,
     channel_id: ChannelId,
     cached_name: Option<String>,
 ) -> Diagnostics {
-    let token_hash = &shared.token_hash;
     let mut model = None;
     let mut key = cached_name.map(|name| {
         let name = provider.build_tmux_session_name(&name);
@@ -67,7 +67,7 @@ pub(in crate::services::discord::commands) async fn diagnostic_keys(
     });
     let mut cwd = None;
     let mut node = "확인 불가".to_owned();
-    if let Some(pool) = &shared.pg_pool
+    if let Some(pool) = pool
         && let Ok(stored) = current_row(pool, token_hash, provider, channel_id.get())
             .await
             .inspect_err(|error| tracing::warn!(%channel_id, %error, "stored session unreadable"))
@@ -94,7 +94,6 @@ pub(in crate::services::discord::commands) async fn diagnostic_keys(
             }
         }
     }
-    let active = observed_channel_turn(shared, channel_id).await;
     if node == "실행 중인 세션 없음" && active == Some(true) {
         node = "확인 불가".to_owned();
     }
@@ -106,7 +105,6 @@ pub(in crate::services::discord::commands) async fn diagnostic_keys(
         cwd,
         model,
         node,
-        active,
     }
 }
 
@@ -118,11 +116,7 @@ fn pane_line(provider: &ProviderKind, pane: &str) -> String {
     }
 }
 
-pub async fn build_health_report(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    _channel_id: ChannelId,
-) -> String {
+pub async fn build_health_report(shared: &Arc<SharedData>, provider: &ProviderKind) -> String {
     let mailbox_snapshots = shared.mailboxes.snapshot_all().await;
     let running = settled_turn_channels(shared)
         .await
@@ -155,14 +149,6 @@ pub async fn build_status_report(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
-) -> String {
-    status(shared, provider, channel_id).await.1
-}
-
-pub(super) async fn status(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
 ) -> (String, String) {
     let channel_snapshot = mailbox_snapshot(shared, channel_id).await;
     let (session_path, session_id, pending_uploads, history_len, cleared, session_channel_name) = {
@@ -177,14 +163,22 @@ pub(super) async fn status(
             session.and_then(|s| s.channel_name.clone()),
         )
     };
+    let active_request = observed_channel_turn(shared, channel_id).await;
     let Diagnostics {
         name: tmux_session_name,
         key: session_key,
         cwd: stored_cwd,
         node,
         model,
-        active: active_request,
-    } = diagnostic_keys(shared, provider, channel_id, session_channel_name).await;
+    } = diagnostic_keys(
+        shared.pg_pool.as_ref(),
+        &shared.token_hash,
+        active_request,
+        provider,
+        channel_id,
+        session_channel_name,
+    )
+    .await;
     let active_owner = channel_snapshot.active_request_owner;
     let queued_count = channel_snapshot.queue_depth();
 
@@ -211,7 +205,7 @@ pub(super) async fn status(
         .and_then(|s| s.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next())
         .filter(|s| !s.is_empty())
         .unwrap_or("없음");
-    let nodes = registry_nodes(shared).await;
+    let nodes = registry_nodes(shared.pg_pool.as_ref()).await;
     let computer = computer_name(&node, nodes.as_deref().ok());
     let (configured, effort) =
         crate::services::discord::model_catalog::launch::channel_launch_settings(

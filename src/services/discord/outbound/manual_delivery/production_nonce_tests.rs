@@ -500,9 +500,7 @@ async fn lost_text_receipt_retries_with_same_nonce_and_reservation() {
 #[cfg(unix)]
 #[tokio::test]
 async fn folded_handoff_restores_exact_command_text_for_the_receiver() {
-    use crate::services::discord::{
-        agent_handoff::original_message, test_fixtures::recorder::Recorder,
-    };
+    use crate::services::discord::{http::original_handoff, test_fixtures::recorder::Recorder};
     use poise::serenity_prelude as discord;
     let api = Recorder::start().await;
     let mut client = production_manual_outbound_client(api.http.clone());
@@ -519,12 +517,12 @@ async fn folded_handoff_restores_exact_command_text_for_the_receiver() {
     incoming.channel_id = discord::ChannelId::new(123);
     incoming.id = discord::MessageId::new(900001);
     assert!(
-        original_message(Some(&api.http), &incoming, Some(45))
+        original_handoff(Some(&api.http), &incoming, Some(45))
             .await
             .unwrap()
             .is_none()
     );
-    let received = original_message(Some(&api.http), &incoming, Some(44))
+    let received = original_handoff(Some(&api.http), &incoming, Some(44))
         .await
         .unwrap()
         .unwrap();

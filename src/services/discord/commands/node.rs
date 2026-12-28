@@ -96,9 +96,16 @@ pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(
         Some(pool) => homes::read(pool, &identity).await.ok(),
         None => None,
     };
-    let running =
-        super::diagnostics::reports::diagnostic_keys(shared, provider, channel_id, None).await;
-    let registry = registry_nodes(shared).await;
+    let running = super::diagnostics::reports::diagnostic_keys(
+        shared.pg_pool.as_ref(),
+        &shared.token_hash,
+        super::super::mailbox_probe::observed_channel_turn(shared, channel_id).await,
+        provider,
+        channel_id,
+        None,
+    )
+    .await;
+    let registry = registry_nodes(shared.pg_pool.as_ref()).await;
     let name = |id: &str| computer_name(id, registry.as_deref().ok());
     let saved = preference.as_ref().and_then(|p| p.as_ref());
     let selected = saved.and_then(|row| row.home_instance_id.as_deref());

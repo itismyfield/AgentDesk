@@ -243,7 +243,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                 break;
             }
         }
-        let handoff = match super::super::agent_handoff::original_message(
+        let handoff = match super::super::http::original_handoff(
             api.discord_http().map(|http| http.as_ref()),
             msg,
             bots.command.user_id(),

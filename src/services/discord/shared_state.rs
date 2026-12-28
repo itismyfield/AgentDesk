@@ -76,8 +76,15 @@ pub type IntakeStamp = (std::time::Instant, bool, Option<tokio::time::Instant>);
 type LiveIntakes =
     dashmap::DashMap<(UserId, ChannelId), Vec<(MessageId, tokio::sync::watch::Sender<()>)>>;
 
+pub(super) struct CommandReport {
+    pub owner: UserId,
+    pub created: std::time::Instant,
+    pub body: String,
+}
+
 #[derive(Default)]
 pub struct DispatchRoutingState {
+    pub(super) command_reports: dashmap::DashMap<(ChannelId, MessageId), CommandReport>,
     admissions: dashmap::DashMap<u64, Arc<tokio::sync::RwLock<()>>>,
     pub intake_dedup: dashmap::DashMap<String, IntakeStamp>,
     pub live_intakes: LiveIntakes,

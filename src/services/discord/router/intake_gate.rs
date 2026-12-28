@@ -276,7 +276,7 @@ pub async fn handle_event(
             let current_bot_id = ctx.cache.current_user().id;
             let roles = gate::LiveBotRoles::resolve(&data.shared).await;
             ids.finish("checked");
-            let handoff = agent_handoff::original_message(Some(&ctx.http), new_message, roles.with_allowed(&[]).command).await?;
+            let handoff = http::original_handoff(Some(&ctx.http), new_message, roles.with_allowed(&[]).command).await?;
             let new_message = handoff.as_deref().unwrap_or(new_message);
             if remote_agent::consumes(ctx, data, new_message, &observation).await? {
                 dedup.finish("remote_mailbox");

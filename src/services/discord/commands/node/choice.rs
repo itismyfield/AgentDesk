@@ -128,14 +128,14 @@ pub async fn list_online_node_choices(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) -> Result<Vec<NodeChoice>, String> {
-    Ok(choices(&registry_nodes(shared).await?, provider))
+    Ok(choices(
+        &registry_nodes(shared.pg_pool.as_ref()).await?,
+        provider,
+    ))
 }
 
-pub async fn registry_nodes(shared: &SharedData) -> Result<Vec<serde_json::Value>, String> {
-    let pool = shared
-        .pg_pool
-        .as_ref()
-        .ok_or("컴퓨터 목록을 읽지 못했어요.")?;
+pub async fn registry_nodes(pool: Option<&sqlx::PgPool>) -> Result<Vec<serde_json::Value>, String> {
+    let pool = pool.ok_or("컴퓨터 목록을 읽지 못했어요.")?;
     let ttl = crate::config::runtime_config()
         .cluster
         .lease_ttl_secs

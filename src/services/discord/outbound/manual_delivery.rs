@@ -446,7 +446,8 @@ impl SerenityManualOutboundClient {
         nonce: Option<&str>,
     ) -> Result<String, DispatchMessagePostError> {
         use crate::services::discord::{
-            a2ui::DiscordMessage, agent_handoff::HANDOFF_BODY, http::relay_allowed_mentions,
+            a2ui::DiscordMessage,
+            http::{HANDOFF_BODY, relay_allowed_mentions},
             id_bridge,
         };
         use adk_runtime::services::discord_http::rest_admission::admitted;

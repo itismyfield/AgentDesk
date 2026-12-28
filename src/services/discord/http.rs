@@ -347,6 +347,40 @@ pub async fn channel_message_value(
     discord_json(http, Request::new(route, LightMethod::Get), "read").await
 }
 
+pub(super) async fn original_handoff(
+    http: Option<&serenity::Http>,
+    message: &serenity::Message,
+    command: Option<u64>,
+) -> serenity::Result<Option<Box<serenity::Message>>> {
+    if !message.content.is_empty()
+        || !message.author.bot
+        || message.webhook_id.is_some()
+        || message.interaction_metadata.is_some()
+        || command != Some(message.author.id.get())
+    {
+        return Ok(None);
+    }
+    let Some(http) = http else { return Ok(None) };
+    let raw = channel_message_value(
+        http,
+        channel_id(message.channel_id),
+        super::id_bridge::message_id(message.id),
+    )
+    .await?;
+    let body = &raw["components"][1];
+    if body["type"] != 17 || body["spoiler"] != true || body["id"] != HANDOFF_BODY {
+        return Ok(None);
+    }
+    let original = body["components"][0]["content"]
+        .as_str()
+        .ok_or(serenity::Error::Other("요청 본문을 읽지 못했어요."))?;
+    let mut restored = Box::new(message.clone());
+    restored.content = original.to_owned();
+    Ok(Some(restored))
+}
+
+pub(super) const HANDOFF_BODY: u32 = 0x41444b;
+
 pub async fn dispatch_channel_card(
     http: &serenity::Http,
     channel_id: ChannelId,

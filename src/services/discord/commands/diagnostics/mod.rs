@@ -98,8 +98,8 @@ mod report_tests {
             let snapshot = handle.snapshot().await;
             assert_eq!(snapshot.queue_depth(), 1);
 
-            let health = build_health_report(&shared, &provider, channel).await;
-            let status = build_status_report(&shared, &provider, channel).await;
+            let health = build_health_report(&shared, &provider).await;
+            let (_, status) = build_status_report(&shared, &provider, channel).await;
             assert!(
                 health.contains("대기 중인 글 1개") && !health.contains("interventions"),
                 "{health}"
@@ -132,12 +132,7 @@ pub(in crate::services::discord) async fn cmd_health(ctx: Context<'_>) -> Result
 
 pub(super) async fn run_health(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;
-    let text = build_health_report(
-        &ctx.data().shared,
-        &ctx.data().provider,
-        id_bridge::channel_id(ctx.channel_id()),
-    )
-    .await;
+    let text = build_health_report(&ctx.data().shared, &ctx.data().provider).await;
     reply(ctx, &text, None, vec![]).await.map(drop)
 }
 
@@ -162,7 +157,7 @@ pub(in crate::services::discord) async fn cmd_status(
 
 pub(super) async fn run_status(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;
-    let (text, details) = reports::status(
+    let (text, details) = build_status_report(
         &ctx.data().shared,
         &ctx.data().provider,
         id_bridge::channel_id(ctx.channel_id()),

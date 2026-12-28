@@ -508,8 +508,8 @@ async fn a_restarted_runtime_counts_its_stored_turn_until_it_settles() {
                 std::fs::rename(&file, &hidden).unwrap();
                 let (json, _) = detail(&registry).await;
                 let guarded = channel_has_active_turn(&registry, provider.as_str(), running).await;
-                let health = build_health_report(&shared, &provider, running).await;
-                let status = build_status_report(&shared, &provider, running).await;
+                let health = build_health_report(&shared, &provider).await;
+                let (_, status) = build_status_report(&shared, &provider, running).await;
                 std::fs::rename(&hidden, &file).unwrap();
                 assert!(status.contains("- state: `unknown`"), "{status}");
                 assert!(health.contains("작업 중인 채널 확인 불가"), "{health}");

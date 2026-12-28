@@ -32,7 +32,7 @@ async fn status_shows_complete_session_cwd_and_missing_transcript() {
             born_generation: shared.restart.current_generation,
         },
     );
-    let text = build_status_report(&shared, &ProviderKind::Claude, channel).await;
+    let (_, text) = build_status_report(&shared, &ProviderKind::Claude, channel).await;
     assert!(text.contains(&format!("session_id: `{sid}`")), "{text}");
     assert!(!text.contains("inflight"));
     assert!(text.contains(&format!("cwd: `{cwd}`")), "{text}");
@@ -75,7 +75,7 @@ async fn status_uses_the_bound_runtime_session_and_transcript() {
             relay_last_offset: None,
         },
     );
-    let text = build_status_report(&shared, &ProviderKind::Claude, channel).await;
+    let (_, text) = build_status_report(&shared, &ProviderKind::Claude, channel).await;
     assert!(
         text.contains("session_id: `live-bound-session-with-a-complete-identifier`"),
         "{text}"
@@ -118,14 +118,14 @@ async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
     ] {
         assert!(!status.contains(hidden), "{status}");
     }
-    let details = build_status_report(&data.shared, &data.provider, channel).await;
+    let (_, details) = build_status_report(&data.shared, &data.provider, channel).await;
     assert!(
         details.contains("- 실행 노드: `실행 중인 세션 없음`"),
         "{details}"
     );
     assert!(!details.contains("unsupported-host"), "{details}");
     assert!(details.contains("- cwd: `없음`"), "{details}");
-    let health = build_health_report(&data.shared, &data.provider, channel).await;
+    let health = build_health_report(&data.shared, &data.provider).await;
     assert!(!health.contains("- pane:"), "{health}");
     db.drop().await;
 }
@@ -340,9 +340,10 @@ async fn reports_after_a_restart_show_the_stored_session_of_the_thread_pg() {
             keys.push(key);
         }
         let channel = ChannelId::new(thread);
-        let status = build_status_report(&shared, &provider, channel).await;
-        let health = build_health_report(&shared, &provider, channel).await;
-        let parent_status = build_status_report(&shared, &provider, ChannelId::new(parent)).await;
+        let (_, status) = build_status_report(&shared, &provider, channel).await;
+        let health = build_health_report(&shared, &provider).await;
+        let (_, parent_status) =
+            build_status_report(&shared, &provider, ChannelId::new(parent)).await;
         assert!(
             parent_status.contains("- 실행 노드: `node-a`"),
             "{parent_status}"
