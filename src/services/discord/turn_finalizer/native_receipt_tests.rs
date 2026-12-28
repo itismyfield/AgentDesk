@@ -21,8 +21,7 @@ async fn live(shared: &Arc<SharedData>, channel: u64) -> Value {
 
 #[tokio::test]
 async fn a_running_turn_never_shows_the_next_turn_pg() {
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -189,8 +188,7 @@ async fn a_busy_paste_absorbed_after_a_contentless_enqueue_is_delivered_across_r
 async fn ownerless_tui_turn_confirms_only_executed_discord_joins_pg() {
     use std::collections::BTreeSet;
 
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -334,8 +332,7 @@ async fn assert_receipt_debt(owner: &EffectOwner, id: &AttemptId, turn: TurnKey,
 
 #[tokio::test]
 async fn native_completion_persists_confirmed_origins_without_a_projection_pg() {
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -365,8 +362,7 @@ async fn native_completion_persists_confirmed_origins_without_a_projection_pg() 
 
 #[tokio::test]
 async fn a_failed_claude_turn_is_stored_as_failed_pg() {
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -399,8 +395,7 @@ async fn a_failed_claude_turn_is_stored_as_failed_pg() {
 
 #[tokio::test]
 async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg() {
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -514,8 +509,7 @@ async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg()
 
 #[tokio::test]
 async fn native_completion_commits_its_origin_before_releasing_the_turn_pg() {
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -709,8 +703,7 @@ async fn count_statements<T>(future: impl Future<Output = T>) -> (T, u64) {
 
 #[tokio::test]
 async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_pg() {
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -877,8 +870,7 @@ async fn an_input_that_arrives_while_an_exit_waits_for_output_is_not_ended_with_
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedCasOutcome, HostedRecord, retire_pg,
     };
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -956,8 +948,7 @@ async fn an_input_that_arrives_while_an_exit_waits_for_output_is_not_ended_with_
 #[tokio::test]
 async fn an_exit_with_an_unbound_input_beside_the_cut_transcript_ends_its_turn_pg() {
     use super::terminal::{ended_fixture, settled_by_its_writer};
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -1017,8 +1008,7 @@ async fn a_mark_discord_refuses_is_not_asked_for_every_second_pg() {
     use crate::services::discord::turn_view_reconciler::TurnViewDelivery;
     use crate::services::tui_o::writer::binding::ChannelBindingLog;
     use crate::services::turn_orchestrator::native_settlement::{Delivery, DeliveryEvent};
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -1331,8 +1321,7 @@ async fn accepted_stop_needs_idle_and_a_late_receipt_still_wins_once_pg() {
     use crate::services::turn_orchestrator::native_settlement::NativeControlResult::{
         InterruptAccepted, Unconfirmed,
     };
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for (stop, late) in [
@@ -1386,8 +1375,7 @@ async fn codex_answers_reply_to_their_inputs_through_the_running_writer_pg() {
         file.write_all(rows.as_bytes()).unwrap();
     }
 
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let base = 940_000_000_010_907;
@@ -1531,8 +1519,7 @@ async fn a_growing_codex_turn_is_announced_at_most_once_a_second_pg() {
         }
     }
 
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 940_000_000_010_165;
@@ -1570,8 +1557,7 @@ async fn a_growing_codex_turn_is_announced_at_most_once_a_second_pg() {
 
 #[tokio::test]
 async fn codex_rollout_completes_and_marks_the_original_input_pg() {
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 940_000_000_008_705;
@@ -1846,8 +1832,7 @@ async fn an_interrupted_claude_turn_marks_every_original_stopped_pg() {
 #[tokio::test]
 async fn an_interrupted_codex_turn_marks_its_original_stopped_pg() {
     use crate::services::discord::turn_view_reconciler::TurnViewDelivery;
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 940_000_000_007_671;
@@ -1893,8 +1878,7 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
     use crate::services::turn_orchestrator::native_settlement::{Receipt, ReceiptKind};
     use sha2::{Digest, Sha256};
 
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 940_000_000_008_715;
@@ -2802,8 +2786,7 @@ async fn busy_discord_paste_and_direct_input_have_distinct_notices_pg() {
     use crate::services::tui_o::shadow::{CapturedRecord, SourceRange};
     use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
+    let root = process_root();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;

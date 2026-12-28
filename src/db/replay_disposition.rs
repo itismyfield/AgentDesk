@@ -1,17 +1,3 @@
-use sqlx::PgPool;
-
-pub async fn receipt_disposition(
-    pool: &PgPool,
-    receipt_id: i64,
-) -> Result<Option<String>, sqlx::Error> {
-    let disposition: Option<Option<String>> =
-        sqlx::query_scalar("SELECT replay_disposition FROM intake_outbox WHERE id = $1")
-            .bind(receipt_id)
-            .fetch_optional(pool)
-            .await?;
-    Ok(disposition.flatten())
-}
-
 pub mod receipt;
 #[cfg(test)]
 mod register_tests;

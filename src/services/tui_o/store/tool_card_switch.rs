@@ -138,11 +138,6 @@ impl ToolCardSwitch {
                 .unwrap_or(true)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_channel_for_test(channel: u64) -> Arc<dyn Fn() -> bool + Send + Sync> {
-        Self::Tool.for_channel(channel)
-    }
-
     pub(crate) fn for_channel(self, channel: u64) -> Arc<dyn Fn() -> bool + Send + Sync> {
         let level = self.level_for_channel(channel);
         Arc::new(move || level() != Level::Off)

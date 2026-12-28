@@ -222,7 +222,6 @@ pub mod services {
         pub mod model_catalog;
         #[cfg(unix)]
         pub mod native_owners;
-        #[cfg(unix)]
         pub mod official_range;
         pub mod outbound;
         pub mod pg_wakeup;

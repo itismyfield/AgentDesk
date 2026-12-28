@@ -175,44 +175,7 @@ mod bind_security_tests {
 }
 
 #[cfg(test)]
-pub fn api_router_with_pg(
-    config: crate::config::Config,
-    broadcast_tx: crate::eventbus::BroadcastTx,
-    batch_buffer: crate::eventbus::BatchBuffer,
-    health_registry: Option<Arc<HealthRegistry>>,
-    pg_pool: Option<sqlx::PgPool>,
-) -> Router {
-    api_router_with_pg_and_cluster(
-        config,
-        broadcast_tx,
-        batch_buffer,
-        health_registry,
-        pg_pool,
-        None,
-    )
-}
-
-#[cfg(test)]
-pub fn api_router_with_pg_and_cluster(
-    config: crate::config::Config,
-    broadcast_tx: crate::eventbus::BroadcastTx,
-    batch_buffer: crate::eventbus::BatchBuffer,
-    health_registry: Option<Arc<HealthRegistry>>,
-    pg_pool: Option<sqlx::PgPool>,
-    cluster_instance_id: Option<String>,
-) -> Router {
-    let state = AppState {
-        pg_pool,
-        config: Arc::new(config),
-        broadcast_tx,
-        batch_buffer,
-        health_registry,
-        cluster_instance_id,
-    };
-
-    let access = super::dashboard_auth::DashboardAccess::new(&state.config);
-    super::web_surface::session_cache_policy(api_router_with_dashboard_access(state, access), "/")
-}
+pub use api_transport_tests::api_router_with_pg;
 
 pub(super) fn api_router_with_dashboard_access(
     state: AppState,
