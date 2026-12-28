@@ -61,27 +61,26 @@ impl CatchUpFetchRequest {
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("{detail}")]
 pub(super) struct FetchError {
-    pub(super) channel_unavailable: bool,
+    pub(super) deleted: bool,
     detail: String,
 }
 
 impl From<serenity::Error> for FetchError {
     fn from(error: serenity::Error) -> Self {
-        let channel_unavailable = matches!(&error,
+        let deleted = matches!(&error,
             serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
-                if matches!((response.status_code.as_u16(), response.error.code), (403, 50001) | (404, 10003)));
+                if response.status_code.as_u16() == 404 && response.error.code == 10003);
         Self {
-            channel_unavailable,
+            deleted,
             detail: error.to_string(),
         }
     }
 }
 
-#[cfg(any(test, all(feature = "test-support", unix)))]
 impl From<String> for FetchError {
     fn from(detail: String) -> Self {
         Self {
-            channel_unavailable: false,
+            deleted: false,
             detail,
         }
     }

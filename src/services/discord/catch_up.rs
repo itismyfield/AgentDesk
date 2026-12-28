@@ -253,12 +253,6 @@ fn recent_page_decision(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CatchUpFetchCompleteness {
-    Complete,
-    Incomplete,
-}
-
 const CATCH_UP_SCAN_PACE_DEFAULT_MS: u64 = 100;
 const BOOT_SCAN_CONCURRENCY: usize = 3;
 
@@ -500,6 +494,22 @@ struct SweepState {
     open_barriers: HashMap<ChannelId, RetainedBarrier>,
     phase1_read_through: HashMap<ChannelId, u64>,
     fully_read_channels: HashSet<ChannelId>,
+}
+
+impl SweepState {
+    fn retire<A: CatchUpDiscordApi + ?Sized>(
+        &mut self,
+        context: &SweepContext<'_, A>,
+        candidate: &CatchUpChannelCandidate,
+        scan: retry_state::CatchUpChannelScan<'_>,
+    ) {
+        let channel = candidate.channel_id;
+        self.consumed_retry_states_this_cycle.remove(&channel);
+        self.open_barriers.remove(&channel);
+        self.fully_read_channels.remove(&channel);
+        self.unowned_channels.insert(channel);
+        retire_unowned_candidate(context.deps.shared, context.deps.provider, candidate, scan);
+    }
 }
 
 fn insert_retry_candidates<A: CatchUpDiscordApi + ?Sized>(
