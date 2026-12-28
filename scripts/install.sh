@@ -12,7 +12,6 @@
 #   4. Starts the AgentDesk server
 #   5. Opens the web dashboard for onboarding
 #
-# On Linux/Windows, this script prints the native runtime path and exits.
 # ──────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -131,26 +130,8 @@ print_native_runtime_help() {
   else
     warn "No prebuilt release for $os/$ARCH. Build from source."
   fi
-  case "$os" in
-    linux)
-      warn "Linux uses the native runtime path instead of the one-click bootstrap."
-      cat <<EOF
-Recommended path:
-  1. Use the listed archive if available, or build from source
-     cargo build --release
-  2. Initialize the runtime
-     ./target/release/agentdesk onboarding
-  3. Start the server and run diagnostics
-     ./target/release/agentdesk dcserver
-     ./target/release/agentdesk doctor
-
-Run agentdesk guide onboarding for JSON input and optional systemd --user registration.
-Docs: $docs_url
-EOF
-      ;;
-    windows)
-      warn "Windows uses the native runtime path instead of the macOS launchd bootstrap."
-      cat <<EOF
+  if [ "$os" = windows ]; then
+    cat <<EOF
 Recommended path:
   1. Use the listed archive if available, or build from source
      cargo build --release
@@ -163,12 +144,9 @@ Recommended path:
 Run agentdesk.exe guide onboarding for JSON input on stdin and optional NSSM registration.
 Docs: $docs_url
 EOF
-      ;;
-    *)
-      warn "This operating system is not supported by the one-click installer."
-      echo "Docs: $docs_url"
-      ;;
-  esac
+  else
+    echo "Docs: $docs_url"
+  fi
 }
 
 sign_binary_with_fallback() {
@@ -601,9 +579,9 @@ case "$OS:$ARCH" in
   *) ARCHIVE="" ;;
 esac
 
-if [ "$OS" != "darwin" ]; then
+if [ "$OS" = windows ] || { [ "$OS" = linux ] && [ -z "$ARCHIVE" ]; }; then
   print_native_runtime_help "$OS" "$ARCHIVE"
-  fail "One-click installer is only available on macOS."
+  fail "Use the native runtime instructions above."
 fi
 
 if [ ! -f "$CONFIG_PATH" ] && [ -f "$INSTALL_DIR/agentdesk.yaml" ]; then
@@ -622,27 +600,26 @@ if ! command -v python3 &>/dev/null; then
   fail "python3 is required for runtime asset installation"
 fi
 
-if [ ! -f "$CONFIG_PATH" ]; then
+if [ "$OS" = darwin ] && [ ! -f "$CONFIG_PATH" ]; then
   DATABASE_CONFIG=$(render_database_config) ||
     fail "A new install needs PostgreSQL. Set AGENTDESK_INSTALL_DATABASE_URL to postgres://user:password@host:port/dbname without options, percent-encode special characters, and re-run. Nothing was changed."
 fi
 
-DEFAULT_INSTALL_DIR="$(normalize_install_dir "$DEFAULT_INSTALL_DIR")"
 INSTALL_DIR="$(normalize_install_dir "$INSTALL_DIR")"
-CONFIG_PATH="$INSTALL_DIR/config/agentdesk.yaml"
-
-if [ -z "$LAUNCHD_LABEL" ]; then
-  LAUNCHD_LABEL="$(default_launchd_label)"
-fi
-if [ -z "$INSTALL_PORT" ]; then
-  INSTALL_PORT="$(default_install_port)"
-fi
-
 trap finish_install EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-INSTALL_SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-install.XXXXXX")
-prepare_install_support
+if [ "$OS" = darwin ]; then
+  DEFAULT_INSTALL_DIR="$(normalize_install_dir "$DEFAULT_INSTALL_DIR")"
+  CONFIG_PATH="$INSTALL_DIR/config/agentdesk.yaml"
+  LAUNCHD_LABEL="${LAUNCHD_LABEL:-$(default_launchd_label)}"
+  INSTALL_PORT="${INSTALL_PORT:-$(default_install_port)}"
+  INSTALL_SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-install.XXXXXX")
+  prepare_install_support
+else
+  umask 077
+  INSTALL_SCRATCH=$(mktemp -d "$(dirname "$INSTALL_DIR")/agentdesk-install.XXXXXX")
+fi
 
 # ── Download latest release ───────────────────────────────────────────────────
 info "Checking latest release..."
@@ -660,6 +637,9 @@ case "$LATEST_STATUS" in
 esac
 
 if [ -z "$ARCHIVE" ] || [ -z "$LATEST_TAG" ]; then
+  if [ "$OS" = linux ]; then
+    fail "No stable release found. See https://github.com/$REPO#build-from-source"
+  fi
   if [ -z "$ARCHIVE" ]; then
     warn "No prebuilt release for $OS/$ARCH. Falling back to source build..."
   else
@@ -732,22 +712,29 @@ else
   DOWNLOAD_URL="$RELEASE_URL/$ARCHIVE"
   info "Downloading $LATEST_TAG..."
 
-  TMPDIR_DL="$INSTALL_SCRATCH"
-
-  if ! curl -fSL --proto '=https' --proto-redir '=https' "$DOWNLOAD_URL" -o "$TMPDIR_DL/$ARCHIVE"; then
+  if ! curl -fSL --proto '=https' --proto-redir '=https' "$DOWNLOAD_URL" -o "$INSTALL_SCRATCH/$ARCHIVE"; then
     fail "Download failed. URL: $DOWNLOAD_URL"
   fi
-  if ! curl -fSL --proto '=https' --proto-redir '=https' "$RELEASE_URL/checksums.txt" -o "$TMPDIR_DL/checksums.txt"; then
+  if ! curl -fSL --proto '=https' --proto-redir '=https' "$RELEASE_URL/checksums.txt" -o "$INSTALL_SCRATCH/checksums.txt"; then
     fail "Checksum download failed. URL: $RELEASE_URL/checksums.txt"
   fi
-  verify_release_archive "$TMPDIR_DL/$ARCHIVE" "$TMPDIR_DL/checksums.txt" ||
+  verify_release_archive "$INSTALL_SCRATCH/$ARCHIVE" "$INSTALL_SCRATCH/checksums.txt" ||
     fail "Release archive verification failed"
 
   info "Extracting..."
-  cd "$TMPDIR_DL"
+  cd "$INSTALL_SCRATCH"
   tar xzf "$ARCHIVE"
 
-  install_runtime "$TMPDIR_DL/$ARTIFACT" "$TMPDIR_DL/$ARTIFACT/agentdesk"
+  if [ "$OS" = linux ]; then
+    "$INSTALL_SCRATCH/$ARTIFACT/agentdesk" --version
+    mv -T -- "$INSTALL_SCRATCH/$ARTIFACT" "$INSTALL_DIR" ||
+      fail "Choose an empty directory with AGENTDESK_INSTALL_DIR."
+    ok "Installed $LATEST_TAG in $INSTALL_DIR"
+    printf 'cd %q && export AGENTDESK_ROOT_DIR="$PWD"\n' "$INSTALL_DIR"
+    echo "./agentdesk guide onboarding"
+    exit 0
+  fi
+  install_runtime "$INSTALL_SCRATCH/$ARTIFACT" "$INSTALL_SCRATCH/$ARTIFACT/agentdesk"
   cd /
   ok "Installed $LATEST_TAG"
 fi
