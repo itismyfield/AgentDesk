@@ -206,9 +206,8 @@ async function fixture(t, { version = '2025-11-25', verificationMs = 0, modern =
   }
 }
 
-test('authorized request, read and concurrent identical finals commit the original ID exactly once', async (t) => {
-  const f = await fixture(t),
-    id = randomUUID()
+test('the existing grant reads, commits concurrent identical finals once and publishes without a request', async (t) => {
+  const f = await fixture(t, { modern: true }), id = randomUUID()
   assert.equal((await f.rpc('tools/list', {}, '')).status, 401)
   const initialized = await (
     await f.rpc('initialize', {
@@ -218,11 +217,6 @@ test('authorized request, read and concurrent identical finals commit the origin
     })
   ).json()
   assert.deepEqual(initialized.result.capabilities.events, {})
-  assert.deepEqual((await (await f.rpc('tools/list')).json()).result.tools.map((x) => x.name).sort(), [
-    'read_request',
-    'reply',
-    'report_progress',
-  ])
   assert.ok((await f.subscribe()).result.id)
   assert.equal((await f.register(id)).status, 202)
   await f.flush()
@@ -235,7 +229,11 @@ test('authorized request, read and concurrent identical finals commit the origin
   assert.match((await f.call('read_request', { request_id: id })).content[0].text, /question/)
   const answers = await Promise.all([1, 2].map(() => f.call('reply', { request_id: id, text: 'done' })))
   assert.ok(answers.every((a) => !a.isError))
-  assert.deepEqual(f.wire, [{ request_id: id, kind: 'final', text: 'done' }])
+  const post = { publication_id: randomUUID(), text: 'notice' }
+  assert.match((await f.call('publish_message', post)).content[0].text, /accepted/)
+  assert.deepEqual(f.wire, [{ request_id: id, kind: 'final', text: 'done' }, post])
+  const { tools } = (await (await f.rpc('tools/list')).json()).result
+  assert.deepEqual(tools.map((x) => x.name).sort(), ['publish_message', 'read_request', 'reply', 'report_progress'])
   const conflict = await f.call('reply', { request_id: id, text: 'other' })
   assert.equal(conflict.isError, true)
   assert.match(conflict.content[0].text, /409/)
@@ -331,8 +329,7 @@ test('same identity renews and rotates; unsubscribe fences old wakes even after 
 })
 
 test('only the fixed owner with current resource, issuer, grant and tool scope can read and write', async (t) => {
-  const f = await fixture(t),
-    id = randomUUID()
+  const f = await fixture(t, { modern: true }), id = randomUUID()
   await f.subscribe()
   await f.register(id)
   const original = { ...f.claims }
@@ -352,7 +349,8 @@ test('only the fixed owner with current resource, issuer, grant and tool scope c
   assert.equal((await f.rpc('tools/list')).status, 403)
   Object.assign(f.claims, original, { scope: 'mailbox:read' })
   assert.equal((await f.call('reply', { request_id: id, text: 'no' })).isError, true)
-  assert.equal((await f.rpc('tools/list')).status, 200)
+  assert.equal((await f.call('publish_message', { publication_id: randomUUID(), text: 'no' })).isError, true)
+  assert.deepEqual((await (await f.rpc('tools/list')).json()).result.tools.map((x) => x.name), ['read_request'])
   assert.equal((await f.call('read_request', { request_id: id, service: 'other' })).isError, true)
   assert.equal(f.wire.length, 0)
 })
@@ -403,6 +401,7 @@ test('private endpoints, prospectively public metadata, methods, hosts, origins 
   const base = 'http://' + f.cfg.mcp.host
   const meta = await (await fetch(base + '/.well-known/oauth-protected-resource/mcp')).json()
   assert.deepEqual(meta.authorization_servers, [f.cfg.issuer])
+  assert.deepEqual(meta.scopes_supported.sort(), ['mailbox:events', 'mailbox:read', 'mailbox:write'])
   assert.equal((await fetch(base + '/mcp')).status, 405)
   assert.equal((await f.post(f.cfg.mcp.host, '/requests', {})).status, 404)
   assert.equal((await f.post(f.cfg.mcp.host, '/replies', {})).status, 404)
@@ -477,20 +476,17 @@ test('private endpoints, prospectively public metadata, methods, hosts, origins 
   assert.throws(() => config({ ...f.env, ADK_MAILBOX_REPLIES: f.cfg.register.host }))
 })
 
-test('publication requires its own grant and negotiated credential, never selects a destination or wakes a request', async (t) => {
+test('publication needs write and a negotiated credential, never selects a destination or wakes a request', async (t) => {
   const f = await fixture(t, { modern: true })
-  const list = async () => (await (await f.rpc('tools/list')).json()).result.tools
+  f.claims.scope = 'mailbox:write'
+  const tool = async () => (await (await f.rpc('tools/list')).json()).result.tools.find((x) => x.name === 'publish_message')
   const args = { publication_id: randomUUID(), text: '작업 완료 🧪'.repeat(400) }
   const send = (changes = {}) => f.call('publish_message', { ...args, ...changes })
-  assert.ok(!(await list()).some((x) => x.name === 'publish_message'))
-  assert.ok((await send()).isError)
-  f.claims.scope = 'mailbox:publish'
   await f.restart({ publishToken: undefined })
-  assert.ok((await send()).isError)
+  assert.equal(await tool(), undefined)
+  assert.equal((await send()).content[0].text, 'not authorized')
   await f.restart()
-  const [tool] = await list()
-  assert.equal(tool.name, 'publish_message')
-  assert.equal(tool.inputSchema.additionalProperties, false)
+  assert.equal((await tool()).inputSchema.additionalProperties, false)
   for (const extra of [{ channel: 'elsewhere' }, { text: ' ' }, { text: '😀'.repeat(4001) }, { publication_id: 'bad' }])
     assert.ok((await send(extra)).isError)
   f.setReply(503)
@@ -501,7 +497,7 @@ test('publication requires its own grant and negotiated credential, never select
   await f.restart()
   f.advance(2000)
   await f.flush()
-  assert.deepEqual(await list(), [])
+  assert.equal(await tool(), undefined)
   assert.deepEqual(f.wire, [args])
   f.setModern(true)
   f.setReply(204)
@@ -515,7 +511,6 @@ test('publication requires its own grant and negotiated credential, never select
 
 test('only an immediate publication refusal releases the ID, a pending publication survives 429 and restart', async (t) => {
   const f = await fixture(t, { modern: true })
-  f.claims.scope = 'mailbox:publish'
   const pending = { publication_id: randomUUID(), text: 'retain this notice' }
   const send = (args) => f.call('publish_message', args)
   f.setReply(429)
