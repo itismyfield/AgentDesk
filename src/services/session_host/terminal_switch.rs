@@ -150,7 +150,7 @@ pub type Opening = BoxFuture<'static, Result<bool, String>>;
 pub type Opener = Box<dyn FnOnce() -> Opening + Send>;
 
 enum Goal<'a> {
-    Engine(&'a str, Option<ChannelEndpoint>),
+    Engine(&'a str, Option<ChannelEndpoint>, bool),
     Mode(Mode, bool),
 }
 
@@ -223,9 +223,10 @@ impl Switch {
         at: At<'_>,
         engine: &str,
         conversation: Option<String>,
+        agy_screen: bool,
     ) -> Result<Self, String> {
         let core = (local_cores().into_iter()).find(|core| core.host.label() == engine);
-        Self::admit_to(at, Goal::Engine(engine, core), conversation).await
+        Self::admit_to(at, Goal::Engine(engine, core, agy_screen), conversation).await
     }
 
     pub async fn admit_mode(
@@ -244,13 +245,14 @@ impl Switch {
         goal: Goal<'_>,
         conversation: Option<String>,
     ) -> Result<Self, String> {
-        let agy = *provider == ProviderKind::Antigravity && matches!(goal, Goal::Mode(..));
+        let agy = *provider == ProviderKind::Antigravity
+            && matches!(goal, Goal::Mode(..) | Goal::Engine(_, _, true));
         if !agy && !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
             let provider = provider.as_str();
             return Err(format!("{provider} 채널은 터미널 엔진을 쓰지 않아요"));
         }
         let (engine, chosen, wanted) = match goal {
-            Goal::Engine(engine, core) => (engine, core, None),
+            Goal::Engine(engine, core, _) => (engine, core, None),
             Goal::Mode(wanted, keeps_old) => ("", None, Some((wanted, keeps_old))),
         };
         let _order = order(channel).await;

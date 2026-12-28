@@ -13,7 +13,7 @@ mod channel;
 pub(super) mod hosted;
 use channel::*;
 #[cfg(unix)]
-pub(super) use channel::{known_conversation, run_switch};
+pub(super) use channel::{keeps_old, known_conversation, run_switch};
 
 #[cfg(unix)]
 pub(in crate::services::discord) use hosted::seed_permit as hosted_seed_permit;
