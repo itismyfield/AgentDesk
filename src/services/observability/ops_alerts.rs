@@ -11,6 +11,7 @@ use tracing::field::{Field, Visit};
 
 use crate::config::Config;
 use crate::config_live_reload::ops_alerts_since;
+use crate::db::postgres::shared_config;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::alert_origin::prepend_operational_alert_origin;
 use crate::services::message_outbox::{
@@ -295,11 +296,7 @@ async fn get<T: serde::de::DeserializeOwned>(tx: &mut Tx, key: &str) -> Result<O
 }
 
 async fn put(tx: &mut Tx, key: &str, value: &impl Serialize) -> Result<()> {
-    sqlx::query("INSERT INTO kv_meta(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value")
-        .bind(key)
-        .bind(serde_json::to_string(value)?)
-        .execute(&mut **tx)
-        .await?;
+    shared_config::put_kv_meta(&mut **tx, key, &serde_json::to_string(value)?).await?;
     Ok(())
 }
 
@@ -310,19 +307,7 @@ async fn retained(tx: &mut Tx, (since, boot): (i64, bool), alerts: &mut Alerts) 
     if previous != Some(start) {
         put(tx, key, &start).await?;
     }
-    let rows: Vec<(i64, String, DateTime<Utc>)> = sqlx::query_as(
-        "WITH fresh AS (
-            SELECT id, target, created_at, 'workspace_ops:retained:' || id::text AS marker
-            FROM message_outbox m WHERE source='retained_input_notice' AND created_at >= $1
-            AND NOT EXISTS (SELECT 1 FROM kv_meta WHERE key='workspace_ops:retained:' || m.id::text)
-         ), recorded AS (
-            INSERT INTO kv_meta(key,value) SELECT marker,'1' FROM fresh
-            ON CONFLICT(key) DO NOTHING RETURNING key
-         ) SELECT id,target,created_at FROM fresh JOIN recorded ON marker=key ORDER BY id",
-    )
-    .bind(DateTime::from_timestamp_micros(start))
-    .fetch_all(&mut **tx)
-    .await?;
+    let rows = shared_config::mark_retained_inputs(&mut **tx, start).await?;
     for (id, target, created) in rows {
         let channel = target
             .strip_prefix("channel:")

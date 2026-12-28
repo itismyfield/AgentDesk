@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use sqlx::{PgExecutor, PgPool};
 
 pub(crate) async fn shared_config_initialized(pool: &PgPool) -> Result<bool, String> {
@@ -9,16 +10,10 @@ pub(crate) async fn shared_config_initialized(pool: &PgPool) -> Result<bool, Str
     .map_err(|error| format!("check hub-owned shared configuration: {error}"))
 }
 
-pub async fn put_kv_meta(
-    db: impl PgExecutor<'_>,
-    key: &str,
-    value: &str,
-) -> Result<(), sqlx::Error> {
+pub async fn put_kv_meta(db: impl PgExecutor<'_>, key: &str, value: &str) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO kv_meta (key, value)
-         VALUES ($1, $2)
-         ON CONFLICT (key) DO UPDATE
-         SET value = EXCLUDED.value",
+        "INSERT INTO kv_meta (key, value) VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
     )
     .bind(key)
     .bind(value)
@@ -52,22 +47,80 @@ pub async fn put_permanent_kv_meta(
     .map(drop)
 }
 
-pub(crate) async fn put_kv_meta_if_absent(
+pub async fn put_kv_meta_if_absent(pool: &PgPool, key: &str, value: &str) -> sqlx::Result<bool> {
+    sqlx::query("INSERT INTO kv_meta (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING")
+        .bind(key)
+        .bind(value)
+        .execute(pool)
+        .await
+        .map(|result| result.rows_affected() == 1)
+}
+
+pub async fn compare_exchange_kv_meta(
     pool: &PgPool,
     key: &str,
+    expected: &str,
     value: &str,
-) -> Result<(), String> {
+    notify: Option<&str>,
+) -> sqlx::Result<bool> {
     sqlx::query(
-        "INSERT INTO kv_meta (key, value)
-         VALUES ($1, $2)
-         ON CONFLICT (key) DO NOTHING",
+        "UPDATE kv_meta SET value=$3 WHERE key=$1 AND value=$2
+         RETURNING CASE WHEN $4::text IS NOT NULL THEN pg_notify($4,'')::text END",
     )
     .bind(key)
+    .bind(expected)
     .bind(value)
+    .bind(notify)
+    .fetch_optional(pool)
+    .await
+    .map(|row| row.is_some())
+}
+
+pub async fn claim_handoff(pool: &PgPool, key: &str, raw: &str, local: &str) -> sqlx::Result<bool> {
+    sqlx::query("UPDATE kv_meta SET value='unconfirmed' WHERE key=$1 AND value=$2
+          AND NOT EXISTS (SELECT FROM intake_session_owners WHERE status='active' AND provider=$2::jsonb->1->>'provider'
+          AND raw_channel_id=$2::jsonb->1->>'channel_id' AND owner_instance_id<>$3)")
+        .bind(key).bind(raw).bind(local).execute(pool).await
+        .map(|result| result.rows_affected() == 1)
+}
+
+pub async fn handoff_result(pool: &PgPool, key: &str) -> sqlx::Result<String> {
+    sqlx::query_scalar("UPDATE kv_meta SET value=CASE WHEN value IN ('delivered','failed') THEN value ELSE 'unconfirmed' END WHERE key=$1 RETURNING value")
+        .bind(key).fetch_one(pool).await
+}
+
+pub(crate) async fn seed_decision_notices(pool: &PgPool) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value)
+         SELECT 'decision_result_notices_since', COALESCE((
+             SELECT MAX(created_at)::text FROM decision_input_events
+             WHERE kind='selection' AND created_at <= NOW() - INTERVAL '24 hours'
+         ), '-infinity')
+         WHERE NOT EXISTS (SELECT 1 FROM kv_meta WHERE key='decision_result_notices_since')
+         ON CONFLICT (key) DO NOTHING",
+    )
     .execute(pool)
     .await
-    .map_err(|error| format!("seed kv_meta {key}: {error}"))?;
-    Ok(())
+    .map(drop)
+}
+
+pub(crate) async fn mark_retained_inputs(
+    db: impl PgExecutor<'_>,
+    start: i64,
+) -> sqlx::Result<Vec<(i64, String, DateTime<Utc>)>> {
+    sqlx::query_as(
+        "WITH fresh AS (
+            SELECT id, target, created_at, 'workspace_ops:retained:' || id::text AS marker
+            FROM message_outbox m WHERE source='retained_input_notice' AND created_at >= $1
+            AND NOT EXISTS (SELECT 1 FROM kv_meta WHERE key='workspace_ops:retained:' || m.id::text)
+         ), recorded AS (
+            INSERT INTO kv_meta(key,value) SELECT marker,'1' FROM fresh
+            ON CONFLICT(key) DO NOTHING RETURNING key
+         ) SELECT id,target,created_at FROM fresh JOIN recorded ON marker=key ORDER BY id",
+    )
+    .bind(DateTime::from_timestamp_micros(start))
+    .fetch_all(db)
+    .await
 }
 
 pub async fn replace_kv_meta(
@@ -131,19 +184,19 @@ pub async fn advance_kv_meta_time(
 }
 
 pub async fn put_or_merge_kv_meta(
-    pool: &PgPool,
+    db: impl PgExecutor<'_>,
     key: &str,
-    value: &str,
+    initial: Option<&str>,
     fields: serde_json::Value,
-) -> Result<(), sqlx::Error> {
+) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO kv_meta (key, value) VALUES ($1, $2)
+        "INSERT INTO kv_meta (key, value) VALUES ($1, COALESCE($2, $3::jsonb::text))
          ON CONFLICT (key) DO UPDATE SET value = (kv_meta.value::jsonb || $3::jsonb)::text",
     )
     .bind(key)
-    .bind(value)
+    .bind(initial)
     .bind(fields)
-    .execute(pool)
+    .execute(db)
     .await
     .map(drop)
 }
@@ -207,17 +260,13 @@ pub async fn delete_kv_meta(db: impl PgExecutor<'_>, keys: &[&str]) -> Result<()
     Ok(())
 }
 
-pub async fn delete_kv_meta_value(
-    pool: &PgPool,
-    key: &str,
-    value: &str,
-) -> Result<(), sqlx::Error> {
+pub async fn delete_kv_meta_value(pool: &PgPool, key: &str, value: &str) -> sqlx::Result<bool> {
     sqlx::query("DELETE FROM kv_meta WHERE key = $1 AND value = $2")
         .bind(key)
         .bind(value)
         .execute(pool)
         .await
-        .map(drop)
+        .map(|result| result.rows_affected() == 1)
 }
 
 pub(crate) async fn delete_kv_meta_prefix(pool: &PgPool, prefix: &str) -> Result<(), String> {

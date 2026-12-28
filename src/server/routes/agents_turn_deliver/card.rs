@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::postgres::shared_config;
 use crate::services::cluster::{
     intake_router_hook::SessionOwnerResolution, node_registry::list_worker_nodes,
 };
@@ -75,12 +76,13 @@ pub(super) async fn route(
             let id = body["origin_id"].as_str().ok_or_else(unavailable)?;
             let key = format!("approved:{id}");
             if handoff {
-                sqlx::query("INSERT INTO kv_meta(key,value) VALUES($1,$2)")
-                    .bind(&key)
-                    .bind(json!([agent, body]).to_string())
-                    .execute(pool)
+                let payload = json!([agent, body]).to_string();
+                if !shared_config::put_kv_meta_if_absent(pool, &key, &payload)
                     .await
-                    .map_err(|_| unavailable())?;
+                    .unwrap_or(false)
+                {
+                    return Err(unavailable());
+                }
             }
             let reference = json!({"kind":body["source"],"id":id});
             let _ = req.json(&reference).send().await;
@@ -96,8 +98,9 @@ pub(super) async fn route(
                 };
                 return Err((status, Json(json!({"remote":true,"ok":ok}))));
             }
-            let result = sqlx::query_scalar::<_, String>("UPDATE kv_meta SET value=CASE WHEN value IN ('delivered','failed') THEN value ELSE 'unconfirmed' END WHERE key=$1 RETURNING value")
-                .bind(key).fetch_one(pool).await.unwrap_or_else(|_|"unconfirmed".into());
+            let result = shared_config::handoff_result(pool, &key)
+                .await
+                .unwrap_or_else(|_| "unconfirmed".into());
             Err((StatusCode::OK, Json(json!({"resume_status":result}))))
         }
     }
@@ -133,14 +136,11 @@ async fn consume(state: &AppState, reference: &Value) -> Option<()> {
     let handoff = body["source"] == "handoff";
     let local = state.cluster_instance_id.as_deref()?;
     let caller = if handoff {
-        let claim = sqlx::query("UPDATE kv_meta SET value='unconfirmed' WHERE key=$1 AND value=$2
-          AND NOT EXISTS (SELECT FROM intake_session_owners WHERE status='active' AND provider=$2::jsonb->1->>'provider'
-          AND raw_channel_id=$2::jsonb->1->>'channel_id' AND owner_instance_id<>$3)")
-            .bind(&key).bind(json!([agent,body]).to_string()).bind(local);
-        if claim.execute(pool).await.ok()?.rows_affected() != 1 {
-            return None;
-        }
-        HumanInputCaller::CompletedHandoff
+        let payload = json!([agent, body]).to_string();
+        shared_config::claim_handoff(pool, &key, &payload, local)
+            .await
+            .ok()?
+            .then_some(HumanInputCaller::CompletedHandoff)?
     } else {
         HumanInputCaller::LocalProcess
     };
@@ -153,10 +153,7 @@ async fn consume(state: &AppState, reference: &Value) -> Option<()> {
     let reply = deliver(caller, state, &agent, headers, &raw, Some(&mut approval)).await;
     if handoff {
         let result = resume_status(reply, &body["channel_id"]).0;
-        sqlx::query("UPDATE kv_meta SET value=$2 WHERE key=$1 AND value='unconfirmed'")
-            .bind(key)
-            .bind(result)
-            .execute(pool)
+        shared_config::compare_exchange_kv_meta(pool, &key, "unconfirmed", result, None)
             .await
             .ok()?;
     } else {

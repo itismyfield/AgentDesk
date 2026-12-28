@@ -211,7 +211,9 @@ async fn apply_kv_seed_actions(pool: &PgPool, actions: &[KvSeedAction]) -> Resul
         match action {
             KvSeedAction::Put { key, value } => upsert_kv_meta(pool, key, value).await?,
             KvSeedAction::PutIfAbsent { key, value } => {
-                put_kv_meta_if_absent(pool, key, value).await?;
+                put_kv_meta_if_absent(pool, key, value)
+                    .await
+                    .map_err(|error| format!("seed kv_meta {key}: {error}"))?;
             }
             KvSeedAction::Delete { key } => delete_kv_meta(pool, &[key]).await?,
         }
