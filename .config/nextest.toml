@@ -64,13 +64,13 @@ filter = '''
 not test(/_pg$/) & not (
     (binary_id(=adk-base) & test(/^domain::(conversation|dispatch_summary|fix_safety|lifecycle|memory)::/)) |
     (binary_id(=adk-runtime) & (
-        test(/^(domain|eventbus|receipt|utils::(dag|github_links|input_validation|redact|secret_file)|services::(provider_hosting|provider_usage|task_completion_v1|tui_input|tui_prompt_control|tui_turn_state))::/) |
-        test(/^services::(claude::hosted_turn::provider_terminal_tests|codex_tui::(busy_inject|rollout_tail)|session_forwarding::(tests|trusted_target)|tui_o::(alarm|shadow|writer::(adoption|tests::tool_card_replay)))::/) |
+        test(/^(domain|eventbus|receipt|utils::(dag|github_links|input_validation|redact|secret_file)|services::(task_completion_v1|tui_input|tui_prompt_control|tui_turn_state))::/) |
+        test(/^services::(claude::hosted_turn::provider_terminal_tests|codex_tui::(busy_inject|rollout_tail)|tui_o::(alarm|shadow|writer::tests::tool_card_replay))::/) |
         test(=config::config_path::tests::config_file_paths_are_built_only_by_the_resolver)
     )) |
-    (binary_id(=adk-engine) & test(/^services::(agents|dispatched_sessions|session_selector_validity|turn_cancel_queue_guard|turn_orchestrator::(native_settlement|queued_head::v2::(readiness_hold|source_admission)))::/)) |
-    (binary_id(=adk-discord) & test(/^services::discord::(a2ui|formatting|gateway|queue_marker|turn_admission|turn_view_reconciler|krx_tui_o_test_host::ledger_input_notices)::/)) |
-    (binary_id(=agentdesk) & test(/^services::discord::(agent_handoff|stall_recovery::ke_queue_tests::hang_forensics)::/))
+    (binary_id(=adk-engine) & test(/^services::(agents|dispatched_sessions::hook|turn_cancel_queue_guard|turn_orchestrator::(native_settlement|queued_head::v2::(readiness_hold|source_admission)))::/)) |
+    (binary_id(=adk-discord) & test(/^services::discord::(a2ui|formatting|turn_admission|krx_tui_o_test_host::ledger_input_notices)::/)) |
+    (binary_id(=agentdesk) & test(/^services::discord::agent_handoff::/))
 )
 '''
 test-group = "serial-other"
