@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::{ChannelId, Http};
 
-use super::{ProviderKind, health::HealthRegistry, session_notice};
+use super::{ProviderKind, health::HealthRegistry, outbound::bot_http};
 
 pub(crate) async fn channel_provider(
     registry: &HealthRegistry,
@@ -39,11 +39,11 @@ pub(crate) async fn channel_provider(
         }
         owners.remove(0)
     };
-    session_notice::provider_http(registry, &provider, channel).await?;
+    bot_http::provider_http(registry, &provider, channel).await?;
     Ok(provider)
 }
 
-impl session_notice::ChannelRuntimeHttp for HealthRegistry {
+impl bot_http::ChannelRuntimeHttp for HealthRegistry {
     async fn channel_runtime_http(
         &self,
         provider: &ProviderKind,

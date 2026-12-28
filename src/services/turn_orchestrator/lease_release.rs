@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use super::{ActiveTurnKind, ChannelMailboxState};
 use crate::services::provider::{CancelToken, ProviderKind};

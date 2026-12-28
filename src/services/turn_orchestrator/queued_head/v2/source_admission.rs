@@ -646,7 +646,7 @@ pub(super) fn without_sources(
             .iter()
             .map(|s| {
                 SourceMessageTextSegment::new(
-                    poise::serenity_prelude::MessageId::new(s.message_id),
+                    crate::domain::ids::MessageId::new(s.message_id),
                     s.text.clone(),
                 )
             })
@@ -852,7 +852,7 @@ impl super::super::super::ChannelMailboxHandle {
                 }
                 None => {
                     let sources = sources::identity(&original).sources;
-                    let ids: Vec<_> = sources.iter().map(|source| poise::serenity_prelude::MessageId::new(source.message_id)).collect();
+                    let ids: Vec<_> = sources.iter().map(|source| crate::domain::ids::MessageId::new(source.message_id)).collect();
                     let known = owner.admission_status(&ticket);
                     if !known.committed() && !known.pending() {
                         if state.remint_fence.refuses_discarded(&ids) {

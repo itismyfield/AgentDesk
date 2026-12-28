@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use crate::domain::session_identity::SessionIdentity;
 use crate::services::discord::health::health_port::QueueCancelPort;

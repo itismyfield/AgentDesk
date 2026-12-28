@@ -1,9 +1,35 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use poise::serenity_prelude::Http;
+use poise::serenity_prelude::{ChannelId, Http};
 
 use crate::domain::bot_role::UtilityBotRole;
+use crate::domain::provider::ProviderKind;
+
+pub trait ChannelRuntimeHttp {
+    fn channel_runtime_http(
+        &self,
+        provider: &ProviderKind,
+        channel: ChannelId,
+    ) -> impl Future<Output = Option<Option<Arc<Http>>>> + Send;
+}
+
+pub async fn provider_http(
+    registry: &impl ChannelRuntimeHttp,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Result<Arc<Http>, String> {
+    let shared = registry
+        .channel_runtime_http(provider, channel)
+        .await
+        .ok_or_else(|| {
+            format!(
+                "channel provider runtime unavailable or ambiguous: {} on {channel}",
+                provider.as_str()
+            )
+        })?;
+    shared.ok_or_else(|| "channel provider credentials unavailable".to_string())
+}
 
 pub async fn resolve_bot_http<F>(
     bot: &str,

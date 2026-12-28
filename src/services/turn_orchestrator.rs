@@ -3,9 +3,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use chrono::{DateTime, Utc};
-use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, MessageId, UserId};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::services::provider::cancel_token_claude_interrupt::StopCancel;
@@ -2410,7 +2409,7 @@ mod persistence_tests {
 mod purge_queue_tests {
     use std::sync::Arc;
 
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
 
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{
@@ -2490,7 +2489,7 @@ mod purge_queue_tests {
 mod finish_cancelled_turn_tests {
     use std::sync::Arc;
 
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
 
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::test_support::TEST_ENV_LOCK;

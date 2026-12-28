@@ -2,8 +2,8 @@ use std::collections::VecDeque;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::domain::ids::{ChannelId, MessageId};
 use dashmap::DashMap;
-use poise::serenity_prelude::{ChannelId, MessageId};
 
 pub const RECENT_CLAIMS_CAP: usize = 64;
 

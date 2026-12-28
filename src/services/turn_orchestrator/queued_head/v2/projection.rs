@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(any(test, feature = "test-support"))]
+use crate::domain::ids::ChannelId;
 #[cfg(unix)]
 use crate::services::turn_orchestrator::checked_purge::V2PurgeStop as PurgeStop;
 #[cfg(any(test, feature = "test-support"))]
@@ -8,8 +10,6 @@ use crate::services::turn_orchestrator::{
     ChannelMailboxRegistry, QueuePersistenceContext, read_catalog,
 };
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, ChannelMailboxState};
-#[cfg(any(test, feature = "test-support"))]
-use poise::serenity_prelude::ChannelId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg(any(test, feature = "test-support"))]
@@ -131,7 +131,7 @@ impl ChannelMailboxState {
         Some((self.v2_len()?, owner.snapshot.holds_input()))
     }
 
-    pub(crate) fn v2_front_is(&self, message: Option<poise::serenity_prelude::MessageId>) -> bool {
+    pub(crate) fn v2_front_is(&self, message: Option<crate::domain::ids::MessageId>) -> bool {
         let owner = self.queued_head.v2.as_ref();
         let front = owner.and_then(|owner| owner.snapshot.items.first());
         front.map(|front| front.message_id) == message.map(|message| message.get())

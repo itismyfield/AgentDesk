@@ -14,7 +14,7 @@ use crate::domain::provider_error::FailureCause;
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::tui_o::alarm::UnconfirmedPost;
 use crate::services::tui_o::ownership::OwnershipGate;
-use crate::services::tui_o::repost::io::probe::evidence::SECOND_PASS_AFTER;
+use crate::services::tui_o::repost::probe::evidence::SECOND_PASS_AFTER;
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 use crate::services::tui_o::store::agy_delivery::{Attempt, Journal, Stage, State};
 use crate::services::tui_o::store::{ChannelStore, StoreError};
@@ -1805,12 +1805,8 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         provider.as_str(),
         Arc::new(|channel| {
             Box::pin(async move {
-                Ok((channel == 55).then(|| {
-                    serde_json::from_value(serde_json::json!({
-                        "id":"55", "type":11, "parent_id":"50", "name":"thread"
-                    }))
-                    .unwrap()
-                }))
+                Ok((channel == 55)
+                    .then(|| crate::domain::channel::ChannelInfo::thread_for_test(55, 50)))
             })
         }),
     );

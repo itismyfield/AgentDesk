@@ -1273,10 +1273,8 @@ mod tests {
         let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
         crate::config_live_reload::install(config);
         if logical != channel.get() {
-            let thread = serde_json::from_value(json!({
-                "id":channel_name, "parent_id":logical.to_string(), "type":11, "name":"fixture"
-            }))
-            .unwrap();
+            let thread =
+                crate::domain::channel::ChannelInfo::thread_for_test(channel.get(), logical);
             assert!(snapshot.record_agy_thread(&thread));
         }
         assert_eq!(
@@ -2992,7 +2990,7 @@ mod tests {
             .unwrap();
         let (_registry, shared) = owner_runtime_for_tests::registered(&payload.provider).await;
         let mut port = crate::krx_services_tests::intake_worker_executor_tests::PORT;
-        port.execute = |_http, shared, _, request, uploads| {
+        port.execute = |shared, _, request, uploads| {
             Box::pin(async move {
                 let channel = request.channel_id;
                 use crate::services::discord::queue_io::input_owner::{

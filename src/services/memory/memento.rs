@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use serde_json::{Map, Value, json};
 
 use super::memento_writer_guard::{WriterClaim, writer_fingerprint};

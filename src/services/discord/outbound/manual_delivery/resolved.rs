@@ -23,7 +23,7 @@ pub(in crate::services::discord::outbound) struct ResolvedManualMessage<'a> {
     pub transcript_source_label: Option<&'a str>,
 }
 
-async fn send_resolved_with_origin<C: ManualOutboundClient>(
+async fn send_resolved_with_origin<C: DiscordOutboundClient>(
     client: &C,
     dedup: &OutboundDeduper,
     request: ResolvedManualMessage<'_>,
@@ -165,7 +165,7 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
 
 pub(in crate::services::discord::outbound) async fn send_authorized_manual_message<
     'a,
-    C: ManualOutboundClient,
+    C: DiscordOutboundClient,
 >(
     client: &C,
     dedup: &OutboundDeduper,
@@ -199,7 +199,7 @@ pub(super) mod origin_tests {
     use tokio::sync::Notify;
 
     pub(in crate::services::discord::outbound) async fn send_resolved_manual_message<
-        C: ManualOutboundClient,
+        C: DiscordOutboundClient,
     >(
         client: &C,
         dedup: &OutboundDeduper,
@@ -242,8 +242,7 @@ pub(super) mod origin_tests {
             self.done.store(true, Ordering::SeqCst);
             Ok("99".into())
         }
-    }
-    impl ManualOutboundClient for Client {
+
         async fn post_text_attachment(
             &self,
             _: &str,

@@ -171,7 +171,7 @@ impl UtilityBotClient {
         clients
             .entry(format!("Bot {token}"))
             .or_insert_with_key(|token| {
-                let http = adk_runtime::services::discord_http::build_serenity_http(token);
+                let http = crate::services::discord::outbound::rest::build_serenity_http(token);
                 Self::with_http(Arc::new(http))
             })
             .clone()

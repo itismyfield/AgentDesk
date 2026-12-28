@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use adk_discord::services::discord::id_bridge::{channel_info, prompt_origin};
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{GuildId, GuildPagination, Message};
 
@@ -82,12 +83,13 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
         .unwrap_or_default();
     for guild in discovery_guilds(http, cached_guilds).await {
         for thread in super::super::thread_api::active_threads(http, guild).await {
+            let info = channel_info(&thread);
             if thread.guild_id == guild
-                && VerifiedSurface::checked_parent(&thread).is_some_and(|id| parents.contains(&id))
+                && VerifiedSurface::checked_parent(&info).is_some_and(|id| parents.contains(&id))
                 && !has_foreign_owner(foreign_channels, thread.id)
                 && match kind {
-                    Some(_) => cutover::record_thread_child(&thread, false),
-                    None => boot.record_agy_thread(&thread),
+                    Some(_) => cutover::record_thread_child(&info, false),
+                    None => boot.record_agy_thread(&info),
                 }
             {
                 insert_configured_catch_up_candidate(
@@ -98,10 +100,7 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
                     None,
                 );
                 if let Some(candidate) = candidates.get_mut(&thread.id.get()) {
-                    candidate.thread_created_at = thread
-                        .thread_metadata
-                        .as_ref()
-                        .and_then(|meta| meta.create_timestamp);
+                    candidate.thread_created_at = info.thread_created;
                 }
             }
         }
@@ -226,9 +225,7 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         pending_uploads: Vec::new(),
     }
     .with_verified_human_origin(
-        msg.channel_id == channel_id
-            && crate::services::cluster::intake_turn::IntakePromptOrigin::from_discord_message(msg)
-                .verified_human(),
+        msg.channel_id == channel_id && prompt_origin(msg).verified_human(),
     );
     let enqueue = async move {
         if has_attachments(msg) {

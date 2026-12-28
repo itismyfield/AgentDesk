@@ -39,7 +39,7 @@ impl ChannelMailboxHandle {
     pub async fn v2_ensure_channel(
         &self,
         persistence: &crate::services::turn_orchestrator::QueuePersistenceContext,
-        channel: poise::serenity_prelude::ChannelId,
+        channel: crate::domain::ids::ChannelId,
     ) -> Result<(), String> {
         let (path, namespace) = v2_queue(persistence, channel)?;
         let persistence = persistence.clone();
@@ -54,7 +54,7 @@ impl ChannelMailboxHandle {
     pub async fn v2_adopt_kept_file(
         &self,
         persistence: &crate::services::turn_orchestrator::QueuePersistenceContext,
-        channel: poise::serenity_prelude::ChannelId,
+        channel: crate::domain::ids::ChannelId,
     ) -> Result<bool, String> {
         self.v2_check_kept_file(persistence, channel, |_| Ok(true))
             .await
@@ -63,7 +63,7 @@ impl ChannelMailboxHandle {
     pub async fn v2_check_kept_file(
         &self,
         persistence: &crate::services::turn_orchestrator::QueuePersistenceContext,
-        channel: poise::serenity_prelude::ChannelId,
+        channel: crate::domain::ids::ChannelId,
         check: impl FnOnce(&mut Owner) -> Result<bool, String> + Send + 'static,
     ) -> Result<bool, String> {
         let (path, namespace) = v2_queue(persistence, channel)?;
@@ -129,7 +129,7 @@ fn ensure(slot: &mut Option<Owner>, path: PathBuf, namespace: String) -> Result<
 
 pub fn v2_queue(
     persistence: &crate::services::turn_orchestrator::QueuePersistenceContext,
-    channel: poise::serenity_prelude::ChannelId,
+    channel: crate::domain::ids::ChannelId,
 ) -> Result<(std::path::PathBuf, String), String> {
     let (provider, token) = (&persistence.provider, persistence.token_hash.as_str());
     let path =

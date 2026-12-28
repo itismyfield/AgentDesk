@@ -427,7 +427,7 @@ mod retry {
                 .await
                 {
                     Ok(message) => Delivery::Posted(message.id.get()),
-                    Err(error) if certainly_unsent(&error) => {
+                    Err(error) if error.certainly_unsent() => {
                         tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice rejected; will retry");
                         Delivery::Waiting
                     }
@@ -542,13 +542,6 @@ mod retry {
         )
         .await
         .map_err(|_| serenity::Error::Other("custody notice history lookup timed out"))?
-    }
-
-    fn certainly_unsent(error: &serenity::Error) -> bool {
-        error.rejected()
-            || matches!(error, serenity::Error::Model(_))
-            || matches!(error, serenity::Error::Http(serenity::http::HttpError::Request(error))
-                if error.is_connect() || error.is_builder())
     }
 
     async fn find_notice(

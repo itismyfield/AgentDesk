@@ -584,6 +584,7 @@ mod external_adoption {
 
     use crate::db::dispatched_sessions::hosted_execution::external;
     use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::domain::ids::ChannelId;
     use crate::services::discord::external_adopt::{self, Place, binding};
     use crate::services::provider::ProviderKind;
     use crate::services::tui_prompt_dedupe::binding_events;
@@ -638,7 +639,8 @@ mod external_adoption {
                 shared: crate::services::discord::make_shared_data_for_tests(),
                 http,
                 parent: serde_json::from_value(parent).unwrap(),
-                thread: serde_json::from_value(thread(11, false)).unwrap(),
+                thread: ChannelId::new(THREAD),
+                checked: None,
             };
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate_with_max_connections(4).await;
@@ -705,7 +707,7 @@ mod external_adoption {
         let provider = ProviderKind::Claude;
         f.commit().await.unwrap();
         let shared = &f.place.shared;
-        let mailbox = shared.mailbox(f.place.thread.id);
+        let mailbox = shared.mailbox(f.place.thread);
         assert!(
             mailbox
                 .try_start_turn(

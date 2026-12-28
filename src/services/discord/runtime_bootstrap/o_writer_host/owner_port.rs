@@ -67,7 +67,7 @@ pub(super) async fn open(
         if runtime.shared.provider != host.shared.provider {
             return Err("channel REST runtime provider changed".into());
         }
-        Ok::<_, String>(runtime.http)
+        runtime.shared.http.owner_bot()
     };
     let http = tokio::time::timeout(Duration::from_secs(5), Box::pin(prepare))
         .await
