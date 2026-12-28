@@ -1,11 +1,17 @@
 use std::sync::Arc;
 
 use super::{ResolvedIdentity, TurnViewReconciler, TurnViewTarget};
+use crate::domain::outbound::OutboundDelivery;
+use crate::services::discord::outbound::SerenityOutboundClient;
 use poise::serenity_prelude as serenity;
 
 pub(super) enum Route {
     Record(Arc<serenity::Http>),
     Http(Arc<serenity::Http>),
+}
+
+pub(super) fn test_outbound(http: &Arc<serenity::Http>) -> Arc<dyn OutboundDelivery> {
+    Arc::new(SerenityOutboundClient::new(http.clone(), Arc::default()))
 }
 
 impl Route {

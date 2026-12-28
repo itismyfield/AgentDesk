@@ -9,7 +9,7 @@ use crate::services::discord::{Intervention, SharedData};
 use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;
 
 pub(super) fn eligible(input: &Intervention) -> bool {
-    crate::services::tui_input::input_key::is_real_discord_message_id_value(input.message_id.get())
+    crate::domain::human_input::is_real_discord_message_id_value(input.message_id.get())
 }
 
 pub(super) async fn note(

@@ -13,7 +13,7 @@ struct ReactionCleanupRequest {
 }
 
 pub fn schedule_input_reaction(shared: &Arc<SharedData>, key: TurnKey, source: &'static str) {
-    if super::super::reaction_lifecycle::is_real_discord_message_id_value(key.user_msg_id) {
+    if crate::domain::human_input::is_real_discord_message_id_value(key.user_msg_id) {
         schedule_reaction_cleanup(
             shared.clone(),
             ReactionCleanupRequest {
@@ -32,10 +32,9 @@ fn schedule_reaction_cleanup(shared: Arc<SharedData>, request: ReactionCleanupRe
         return;
     }
     super::super::task_supervisor::spawn_observed("turn_finalizer_reaction_cleanup", async move {
-        if let Some(http) = shared.serenity_http_or_token_fallback() {
+        if shared.outbound().is_ok() {
             let _ = super::super::turn_view_reconciler::note_intake_turn_cleared(
                 &shared,
-                &http,
                 request.channel_id,
                 request.message_id,
                 request.generation,

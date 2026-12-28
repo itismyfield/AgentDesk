@@ -2685,14 +2685,8 @@ mod tests {
             .turn_view_reconciler
             .record_test_reactions(http.clone());
         assert!(
-            note_intake_turn_started_current(
-                &shared,
-                &http,
-                channel,
-                message,
-                "agy_v2_actual_start",
-            )
-            .await
+            note_intake_turn_started_current(&shared, channel, message, "agy_v2_actual_start",)
+                .await
         );
         let visible = || {
             shared
@@ -3820,14 +3814,8 @@ mod tests {
             .record_test_reactions(http.clone());
         crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(shared, root);
         assert!(
-            note_intake_turn_started_current(
-                shared,
-                &http,
-                channel,
-                original,
-                "active clear fixture"
-            )
-            .await
+            note_intake_turn_started_current(shared, channel, original, "active clear fixture")
+                .await
         );
         let wire = AcpSink::default();
         let checked = CheckedSink {
@@ -3876,7 +3864,7 @@ mod tests {
                     shared,
                     &shared.provider,
                     TurnViewTarget::intake_user_message(channel, joined),
-                    TurnViewIdentity::IntakeHttp(http.clone()),
+                    TurnViewIdentity::IntakeShared,
                 )
                 .await;
             assert!(

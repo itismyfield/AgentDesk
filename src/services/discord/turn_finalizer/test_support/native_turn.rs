@@ -623,11 +623,9 @@ pub async fn queued_view(
 ) -> TurnViewTarget {
     let target =
         TurnViewTarget::intake_user_message(ChannelId::new(channel), MessageId::new(message));
-    let http = Arc::new(poise::serenity_prelude::Http::new("test-token"));
     assert!(
         crate::services::discord::turn_view_reconciler::note_intake_queue_marker_added(
             shared,
-            &http,
             target.channel_id,
             target.message_id,
             generation,

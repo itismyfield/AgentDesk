@@ -10,7 +10,6 @@ pub fn turn_view_owner_for_message(
 
 pub async fn note_intake_queue_marker_added(
     shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
     message_id: MessageId,
     generation: u64,
@@ -25,7 +24,7 @@ pub async fn note_intake_queue_marker_added(
             shared,
             target,
             owner,
-            TurnViewIdentity::IntakeHttp(http.clone()),
+            TurnViewIdentity::IntakeShared,
             emoji,
             source,
         )
@@ -34,7 +33,6 @@ pub async fn note_intake_queue_marker_added(
 
 pub async fn note_intake_turn_completed(
     shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
     message_id: MessageId,
     generation: u64,
@@ -45,7 +43,7 @@ pub async fn note_intake_turn_completed(
         channel_id,
         message_id,
         generation,
-        TurnViewIdentity::IntakeHttp(http.clone()),
+        TurnViewIdentity::IntakeShared,
         TurnViewState::Completed,
         source,
     )
@@ -54,7 +52,6 @@ pub async fn note_intake_turn_completed(
 
 pub async fn note_intake_turn_cleared(
     shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
     message_id: MessageId,
     generation: u64,
@@ -68,7 +65,7 @@ pub async fn note_intake_turn_cleared(
             shared,
             target,
             owner,
-            TurnViewIdentity::IntakeHttp(http.clone()),
+            TurnViewIdentity::IntakeShared,
             source,
         )
         .await
@@ -76,7 +73,6 @@ pub async fn note_intake_turn_cleared(
 
 pub async fn note_intake_turn_cleared_current_if_attempt_matches(
     shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
     message_id: MessageId,
     start_attempt: Option<TurnStartAttempt>,
@@ -94,7 +90,7 @@ pub async fn note_intake_turn_cleared_current_if_attempt_matches(
             shared,
             target,
             owner,
-            TurnViewIdentity::IntakeHttp(http.clone()),
+            TurnViewIdentity::IntakeShared,
             start_attempt,
             source,
         )
@@ -102,8 +98,7 @@ pub async fn note_intake_turn_cleared_current_if_attempt_matches(
 }
 
 pub(in crate::services::discord) async fn note_intake_queue_marker_removed(
-    shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
+    shared: &SharedData,
     channel_id: ChannelId,
     message_id: MessageId,
     generation: u64,
@@ -118,7 +113,7 @@ pub(in crate::services::discord) async fn note_intake_queue_marker_removed(
             shared,
             target,
             owner,
-            TurnViewIdentity::IntakeHttp(http.clone()),
+            TurnViewIdentity::IntakeShared,
             emoji,
             source,
         )
@@ -127,19 +122,17 @@ pub(in crate::services::discord) async fn note_intake_queue_marker_removed(
 
 pub async fn note_intake_turn_started_current(
     shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
     message_id: MessageId,
     source: &'static str,
 ) -> bool {
-    note_intake_turn_started_current_with_attempt(shared, http, channel_id, message_id, source)
+    note_intake_turn_started_current_with_attempt(shared, channel_id, message_id, source)
         .await
         .delivered()
 }
 
 pub async fn note_intake_turn_started_current_with_attempt(
     shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
     message_id: MessageId,
     source: &'static str,
@@ -153,7 +146,7 @@ pub async fn note_intake_turn_started_current_with_attempt(
             shared,
             target,
             owner,
-            TurnViewIdentity::IntakeHttp(http.clone()),
+            TurnViewIdentity::IntakeShared,
             source,
         )
         .await
@@ -161,7 +154,6 @@ pub async fn note_intake_turn_started_current_with_attempt(
 
 pub async fn note_intake_queue_marker_added_current(
     shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
     message_id: MessageId,
     emoji: char,
@@ -169,7 +161,6 @@ pub async fn note_intake_queue_marker_added_current(
 ) -> bool {
     note_intake_queue_marker_added(
         shared,
-        http,
         channel_id,
         message_id,
         shared.restart.current_generation,
@@ -181,14 +172,12 @@ pub async fn note_intake_queue_marker_added_current(
 
 pub async fn note_intake_turn_cleared_current(
     shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
     message_id: MessageId,
     source: &'static str,
 ) -> bool {
     note_intake_turn_cleared(
         shared,
-        http,
         channel_id,
         message_id,
         shared.restart.current_generation,
@@ -212,23 +201,4 @@ pub(super) async fn note_intake_turn_state(
         .turn_view_reconciler
         .note_state(shared, target, owner, identity, state, source)
         .await
-}
-
-pub async fn note_intake_turn_cleared_via_shared(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: u64,
-    source: &'static str,
-) -> bool {
-    note_intake_turn_state(
-        shared,
-        channel_id,
-        message_id,
-        generation,
-        TurnViewIdentity::IntakeShared,
-        TurnViewState::None,
-        source,
-    )
-    .await
 }

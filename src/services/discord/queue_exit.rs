@@ -26,7 +26,7 @@ pub async fn apply_queue_exit_feedback(
 
     queue_overflow_dlq::handle_queue_overflow(shared, channel_id, &queue_exit_events);
 
-    let Some(http) = shared.serenity_http_or_token_fallback() else {
+    if shared.outbound().is_err() {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(target: "agentdesk::services::discord",
             "  [{ts}] ⚠ QUEUE-FEEDBACK: skipped {} queue exit reaction(s) in channel {} (no Http source)",
@@ -34,12 +34,12 @@ pub async fn apply_queue_exit_feedback(
             channel_id,
         );
         return;
-    };
+    }
 
-    queue_marker::drain_queue_exit_markers(shared, &http, channel_id, &queue_exit_events).await;
+    queue_marker::drain_queue_exit_markers(shared, channel_id, &queue_exit_events).await;
     for event in queue_exit_events {
         let message_id = event.intervention.message_id;
         let emoji = queue_exit_feedback_emoji(event.kind);
-        queue_marker::note_exit_feedback_added(shared, &http, channel_id, message_id, emoji).await;
+        queue_marker::note_exit_feedback_added(shared, channel_id, message_id, emoji).await;
     }
 }

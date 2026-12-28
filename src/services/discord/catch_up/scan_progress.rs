@@ -2,11 +2,11 @@ use std::{fs, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::super::reaction_lifecycle::is_real_discord_message_id_value;
 use super::super::{
     SharedData, advance_last_message_checkpoint, is_synthetic_headless_message_id_raw,
     mailbox_clear_channel, runtime_store,
 };
+use crate::domain::human_input::is_real_discord_message_id_value;
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::provider::ProviderKind;
 use crate::services::platform::checkpoint_lock::CheckpointLock;

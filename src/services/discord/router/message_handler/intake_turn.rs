@@ -434,7 +434,7 @@ pub(super) async fn handle_text_message(
         .await;
         let pre_admission_control::PreAdmission::Continue =
             pre_admission_control::resolve(
-                (http, shared, &provider, !pending_uploads.is_empty()),
+                (shared, &provider, !pending_uploads.is_empty()),
                 (channel_id, user_msg_id),
                 user_text,
             )
@@ -529,7 +529,7 @@ pub(super) async fn handle_text_message(
         }
         Box::pin(async move {
         let _turn_start_attempt = if add_turn_pending {
-            tv_start_current_with_attempt(shared, http, channel_id, user_msg_id, "intake_start")
+            tv_start_current_with_attempt(shared, channel_id, user_msg_id, "intake_start")
                 .await
                 .attempt()
         } else {
@@ -592,7 +592,7 @@ pub(super) async fn handle_text_message(
         };
         let clear_view = async |reason| {
             crate::services::discord::turn_view_reconciler::note_intake_turn_cleared_current_if_attempt_matches(
-                shared, http, channel_id, user_msg_id, _turn_start_attempt, reason,
+                shared, channel_id, user_msg_id, _turn_start_attempt, reason,
             ).await;
         };
         let prepared = match start.prepare(context, turn, Some(&mut intake_latency)).await {

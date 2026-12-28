@@ -13,11 +13,11 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
 };
+use crate::domain::human_input::is_real_discord_message_id_value as is_discord_message;
 use crate::domain::human_input::native_source::{Execution, Ticket};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::discord::session_termination::ended_as;
-use crate::services::tui_input::input_key::is_real_discord_message_id_value as is_discord_message;
 use crate::services::tui_o::writer::{
     actor::native_input::{
         EvidencePort, NativePort, NoticeOwner, ReceiptReply, Snapshot, Terminal,

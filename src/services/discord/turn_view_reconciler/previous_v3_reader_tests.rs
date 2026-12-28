@@ -52,18 +52,12 @@ async fn persisted_queue_versions_distinguish_live_mailbox_from_legacy_mailbox()
 }
 
 #[tokio::test]
-async fn reaction_identity_uses_direct_then_persisted_then_current_clients() {
+async fn reaction_identity_uses_persisted_then_current_clients() {
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_091_060, 100_000_000_091_061);
-    let current = Arc::new(serenity::Http::new("test-current"));
-    let saved = Arc::new(serenity::Http::new("test-saved"));
+    let current = test_outbound(&Arc::new(serenity::Http::new("test-current")));
+    let saved = test_outbound(&Arc::new(serenity::Http::new("test-saved")));
     for (identity, available, expected, reads) in [
-        (
-            TurnViewIdentity::IntakeHttp(saved.clone()),
-            false,
-            Some(("intake", &saved)),
-            0,
-        ),
         (TurnViewIdentity::IntakeShared, false, None, 1),
         (
             TurnViewIdentity::IntakeShared,
@@ -84,7 +78,7 @@ async fn reaction_identity_uses_direct_then_persisted_then_current_clients() {
             let resolved = resolved.unwrap();
             assert_eq!(resolved.label, label);
             assert_eq!(resolved.token_hash.as_ref(), Some(&shared.token_hash));
-            assert!(Arc::ptr_eq(&resolved.http, http));
+            assert!(Arc::ptr_eq(&resolved.outbound, http));
         }
     }
 
@@ -123,7 +117,7 @@ async fn reaction_identity_uses_direct_then_persisted_then_current_clients() {
         assert_eq!(resolved.is_some(), expected.is_some());
         if let Some(http) = expected {
             let resolved = resolved.unwrap();
-            assert!(Arc::ptr_eq(&resolved.http, http));
+            assert!(Arc::ptr_eq(&resolved.outbound, http));
             assert_eq!(resolved.label, record.identity_label);
             assert_eq!(resolved.token_hash, record.token_hash);
         }

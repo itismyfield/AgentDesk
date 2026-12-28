@@ -1,5 +1,6 @@
 use super::serenity::{ChannelId, MessageId};
 use super::*;
+use crate::services::discord::reaction_lifecycle;
 use crate::services::discord::turn_presence::supervisor::{self, tests::LiveSupervisor};
 use crate::services::tui_o::turn_mode::TestConfirmation;
 
@@ -1505,7 +1506,10 @@ async fn thread_parent_retry_transient_keeps_persisted_pending_and_retries() {
 
     let combined_status =
         super::super::reaction_lifecycle::test_parent_retry_failure_status(Some(403), None);
-    let combined_delivery = TurnViewDelivery::from_reaction_error_status(combined_status);
+    let combined_delivery = TurnViewDelivery::from_reaction(&reaction_lifecycle::reaction_failure(
+        combined_status,
+        "test".into(),
+    ));
     assert_ne!(combined_delivery, TurnViewDelivery::FailedPermanent);
 
     let retrying = TurnViewReconciler::with_test_deliveries(vec![combined_delivery]);
@@ -1704,14 +1708,13 @@ async fn reg_7832_restart_and_dispatch_drain_preserve_absorption_plus() {
 
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_078_340, 100_000_000_078_341);
-    let http = Arc::new(serenity::http::Http::new("test-token"));
     shared
         .turn_view_reconciler
         .note_confirmed_injection(
             &shared,
             &shared.provider,
             target,
-            TurnViewIdentity::IntakeHttp(http.clone()),
+            TurnViewIdentity::IntakeShared,
         )
         .await;
     assert_eq!(
@@ -1729,7 +1732,6 @@ async fn reg_7832_restart_and_dispatch_drain_preserve_absorption_plus() {
     let sources = [SourceMessageQueuedGeneration::new(target.message_id, 7832)];
     super::super::queue_marker::start_and_drain_kickoff_markers(
         &restarted,
-        &http,
         target.channel_id,
         MessageId::new(target.message_id.get() + 1),
         &sources,
@@ -1749,7 +1751,7 @@ async fn reg_7832_restart_and_dispatch_drain_preserve_absorption_plus() {
             &restarted,
             target,
             owner(7832, "late-drain"),
-            TurnViewIdentity::IntakeHttp(http.clone()),
+            TurnViewIdentity::IntakeShared,
             '➕',
             "reg_7832_late_legacy_drain",
         )
@@ -1769,14 +1771,13 @@ async fn reg_7832_cleanup_retry_restores_observed_receipt_and_idle_completion() 
     let target = target_with(100_000_000_078_380, 100_000_000_078_381);
     seed_queued_cleanup_target(&shared, target);
     let observation = observe_injection(&shared, target);
-    let http = Arc::new(serenity::http::Http::new("test-token"));
     let reconciler = &shared.turn_view_reconciler;
     reconciler
         .note_confirmed_injection(
             &shared,
             &shared.provider,
             target,
-            TurnViewIdentity::IntakeHttp(http),
+            TurnViewIdentity::IntakeShared,
         )
         .await;
 
@@ -1833,7 +1834,6 @@ async fn reg_7832_legacy_plus_cleanup_retries_before_receipt_and_dispatch_drain(
         3,
     );
     write_persisted(&record, target);
-    let http = Arc::new(serenity::http::Http::new("test-token"));
     let reconciler = &shared.turn_view_reconciler;
     reg_7832_seed_reactions(reconciler, target, target.kind.identity_label(), &['➕']);
     let before = reconciler.ops().len();
@@ -1842,7 +1842,7 @@ async fn reg_7832_legacy_plus_cleanup_retries_before_receipt_and_dispatch_drain(
             &shared,
             &shared.provider,
             target,
-            TurnViewIdentity::IntakeHttp(http.clone()),
+            TurnViewIdentity::IntakeShared,
         )
         .await;
     let ops = reconciler.ops();
@@ -1873,7 +1873,6 @@ async fn reg_7832_legacy_plus_cleanup_retries_before_receipt_and_dispatch_drain(
     )];
     super::super::queue_marker::start_and_drain_kickoff_markers(
         &shared,
-        &http,
         target.channel_id,
         MessageId::new(target.message_id.get() + 1),
         &sources,
@@ -1909,14 +1908,13 @@ async fn reg_7832_cleanup_retry_limit_preserves_legacy_proof_for_later_confirmat
         3,
     );
     write_persisted(&record, target);
-    let http = Arc::new(serenity::http::Http::new("test-token"));
     let reconciler = &shared.turn_view_reconciler;
     reconciler
         .note_confirmed_injection(
             &shared,
             &shared.provider,
             target,
-            TurnViewIdentity::IntakeHttp(http.clone()),
+            TurnViewIdentity::IntakeShared,
         )
         .await;
     let failed = reconciler.ops();
@@ -1934,7 +1932,7 @@ async fn reg_7832_cleanup_retry_limit_preserves_legacy_proof_for_later_confirmat
             &shared,
             &shared.provider,
             target,
-            TurnViewIdentity::IntakeHttp(http),
+            TurnViewIdentity::IntakeShared,
         )
         .await;
     assert!(!persisted_exists(target));
@@ -1970,7 +1968,7 @@ async fn reg_7832_permanent_cleanup_failure_is_not_retried_or_registered() {
             &shared,
             &shared.provider,
             target,
-            TurnViewIdentity::IntakeHttp(Arc::new(serenity::http::Http::new("test-token"))),
+            TurnViewIdentity::IntakeShared,
         )
         .await;
     assert_eq!(reconciler.ops().len(), 1);
@@ -2058,11 +2056,9 @@ async fn reg_7832_persisted_legacy_merged_versions_remove_old_plus() {
 async fn reg_7832_waiting_input_uses_soon_then_turn_start_uses_hourglass() {
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_078_370, 100_000_000_078_371);
-    let http = Arc::new(serenity::http::Http::new("test-token"));
     assert!(
         note_intake_queue_marker_added_current(
             &shared,
-            &http,
             target.channel_id,
             target.message_id,
             queue_reactions::QUEUE_STANDALONE_PENDING_REACTION,
@@ -2077,7 +2073,6 @@ async fn reg_7832_waiting_input_uses_soon_then_turn_start_uses_hourglass() {
     assert!(
         note_intake_turn_started_current(
             &shared,
-            &http,
             target.channel_id,
             target.message_id,
             "reg_7832_started",
@@ -2134,15 +2129,8 @@ async fn recovered_input_starts_while_stale_reaction_delete_is_in_flight() {
     let view = &shared.turn_view_reconciler;
     view.use_test_reaction_http(http.clone());
     let target = target_with(100_000_000_010_181, 100_000_000_010_182);
-    let mut msg = serenity::Message::default();
-    msg.channel_id = target.channel_id;
-    msg.id = target.message_id;
-    msg.reactions = serde_json::from_value(serde_json::json!([{
-        "count": 1, "count_details": {"normal": 1, "burst": 0}, "me": true, "me_burst": false,
-        "emoji": {"id": null, "name": "⏳"}, "burst_colors": []
-    }]))
-    .unwrap();
-    let mut cleanup = tokio::spawn(recovered_reaction_cleanup(&shared, &http, &msg).unwrap());
+    let own = ["⏳".into()];
+    let mut cleanup = tokio::spawn(recovered_reaction_cleanup(&shared, target, &own).unwrap());
     tokio::select! {
         () = entered.notified() => {},
         result = &mut cleanup => panic!("cleanup ended before DELETE reached the server: {result:?}"),
@@ -2150,7 +2138,6 @@ async fn recovered_input_starts_while_stale_reaction_delete_is_in_flight() {
     assert!(view.target_lock(target).try_lock().is_ok());
     let start = note_intake_turn_started_current_with_attempt(
         &shared,
-        &http,
         target.channel_id,
         target.message_id,
         "test_recovery_start",
@@ -2165,7 +2152,7 @@ async fn recovered_input_starts_while_stale_reaction_delete_is_in_flight() {
         *writes.lock().unwrap(),
         [Method::PUT, Method::DELETE, Method::PUT]
     );
-    recovered_reaction_cleanup(&shared, &http, &msg)
+    recovered_reaction_cleanup(&shared, target, &own)
         .unwrap()
         .await;
     assert_eq!(writes.lock().unwrap().len(), 3);

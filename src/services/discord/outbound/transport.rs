@@ -25,6 +25,10 @@ use crate::domain::outbound::result::{DeliveredMessage, DeliveryResult};
 use crate::services::discord::discord_io::{ApiSlots, rate_limit_wait};
 use crate::services::discord::http::classify_discord_post_error;
 use crate::services::discord::id_bridge::{channel_from_raw, message_from_raw};
+use crate::services::discord::reaction_lifecycle::{
+    ReactionRequest, reaction_failure, try_reaction_raw_on_channel_detailed,
+    try_reaction_raw_once_on_channel_detailed,
+};
 use crate::services::message_outbox::OutboxAttachment;
 
 fn refused(detail: String) -> DispatchMessagePostError {
@@ -163,6 +167,48 @@ impl SerenityOutboundClient {
             DeliveryResult::PermanentFailure { reason, unsent }
         } else {
             DeliveryResult::TransientFailure { reason, unsent }
+        }
+    }
+
+    async fn react(&self, message: &DiscordOutboundMessage) -> DeliveryResult {
+        let OutboundOperationKey::React {
+            message_id,
+            emoji,
+            add,
+            observe,
+            parent_retry,
+        } = message.operation
+        else {
+            return sent(message, Vec::new());
+        };
+        #[cfg(any(test, feature = "test-support"))]
+        assert!(
+            self.http.ratelimiter.is_none()
+                && self
+                    .http
+                    .proxy
+                    .as_deref()
+                    .and_then(|url| url.strip_prefix("http://"))
+                    .and_then(|host| host.parse::<std::net::SocketAddr>().ok())
+                    .is_some_and(|address| address.ip().is_loopback())
+        );
+        let source = message.idempotency.correlation_id.as_str();
+        let request = ReactionRequest {
+            emoji,
+            add,
+            source,
+            observe,
+        };
+        let (channel, id) = (message.target, MessageId::new(message_id.get()));
+        let result = if parent_retry {
+            try_reaction_raw_on_channel_detailed(&self.http, channel, id, request).await
+        } else {
+            try_reaction_raw_once_on_channel_detailed(&self.http, (channel, channel, id), request)
+                .await
+        };
+        match result {
+            Ok(()) => sent(message, Vec::new()),
+            Err(error) => reaction_failure(error.status(), error.to_string()),
         }
     }
 
@@ -317,6 +363,7 @@ impl OutboundDelivery for SerenityOutboundClient {
                         .delete(&message, MessageId::new(message_id.get()))
                         .await
                 }
+                (OutboundOperationKey::React { .. }, _) => client.react(&message).await,
                 (_, Some(footer)) => client.post_with_footer(&message, &footer).await,
                 _ => deliver_outbound(&client, super::shared_outbound_deduper(), message).await,
             }

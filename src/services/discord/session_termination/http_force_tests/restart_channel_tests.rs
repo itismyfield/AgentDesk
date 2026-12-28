@@ -2264,7 +2264,6 @@ async fn steer_inputs(
         assert!(
             crate::services::discord::turn_view_reconciler::note_intake_turn_started_current(
                 &node.shared,
-                &Arc::new(serenity::Http::new("")),
                 channel(),
                 serenity::MessageId::new(CHANNEL + 3),
                 "restart_fixture",
@@ -2375,10 +2374,8 @@ fn complete_marked_launches(
                     owner.complete_locally().await;
                     return;
                 }
-                let http = Arc::new(serenity::Http::new(""));
                 let attempt = note_intake_turn_started_current_with_attempt(
                     &shared,
-                    &http,
                     channel(),
                     message,
                     "resumed_fixture_start",
@@ -2389,7 +2386,6 @@ fn complete_marked_launches(
                 assert!(
                     note_intake_turn_cleared_current_if_attempt_matches(
                         &shared,
-                        &http,
                         channel(),
                         message,
                         attempt.attempt(),

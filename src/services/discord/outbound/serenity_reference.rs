@@ -1,62 +1,15 @@
-use std::sync::Arc;
-
-use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, MessageId};
-
-use super::message::{outbound_channel_id, outbound_message_id};
-use super::policy::DiscordOutboundPolicy;
-use super::transport::SerenityOutboundClient;
-use crate::domain::outbound::intent::OutboundIntent;
-use crate::domain::outbound::key::OutboundTargetKey;
-use crate::domain::outbound::port::OutboundDelivery;
-use crate::domain::outbound::result::delivery_message_id;
-use crate::services::discord::SharedData;
-use crate::services::discord::shared_state::outbound::referenced_lifecycle_notice_nonce;
-
 pub mod recovery_notice;
-
-pub async fn send_referenced_lifecycle_notice(
-    http: Arc<serenity::Http>,
-    shared: Arc<SharedData>,
-    channel_id: ChannelId,
-    reference_message_id: MessageId,
-    content: &str,
-    correlation_id: String,
-    semantic_event_id: String,
-) -> Result<Option<MessageId>, String> {
-    let client = SerenityOutboundClient::new(http, shared.api_timestamps.clone());
-    let nonce = referenced_lifecycle_notice_nonce(
-        channel_id,
-        reference_message_id,
-        &correlation_id,
-        &semantic_event_id,
-    );
-    let intent = OutboundIntent {
-        reference: Some((
-            outbound_channel_id(channel_id),
-            outbound_message_id(reference_message_id),
-        )),
-        nonce: Some(nonce),
-        ..OutboundIntent::new(
-            correlation_id,
-            semantic_event_id,
-            content,
-            OutboundTargetKey::channel(channel_id.get()),
-            DiscordOutboundPolicy::preserve_inline_content(),
-        )
-    };
-    delivery_message_id(client.deliver(intent).await)
-}
 
 #[cfg(test)]
 mod tests {
-    use super::super::DiscordOutboundClient;
-    use super::referenced_lifecycle_notice_nonce;
-    use poise::serenity_prelude::{ChannelId, MessageId};
+    use std::sync::Arc;
+
+    use super::super::{DiscordOutboundClient, SerenityOutboundClient};
+    use crate::domain::ids::{ChannelId, MessageId};
+    use crate::services::discord::shared_state::outbound::referenced_lifecycle_notice_nonce;
 
     #[tokio::test]
     async fn invalid_zero_destination_or_reference_fails_before_http() {
-        use super::*;
         use crate::services::discord::outbound::raw_output::tests as fixture;
         let mock = fixture::Mock::start(vec![fixture::reply(
             "401 Unauthorized",
@@ -112,7 +65,6 @@ mod tests {
 
     #[tokio::test]
     async fn common_reference_posts_are_observed_once() {
-        use super::*;
         use crate::services::discord::outbound::raw_output::tests as fixture;
         if fixture::isolated(
             concat!(module_path!(), "::common_reference_posts_are_observed_once")

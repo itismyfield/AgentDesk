@@ -296,7 +296,6 @@ async fn retained_host_refusal_clears_only_its_queued_generation() {
             assert!(
                 view::note_intake_queue_marker_added(
                     &shared,
-                    &http,
                     channel,
                     MessageId::new(message),
                     generation,

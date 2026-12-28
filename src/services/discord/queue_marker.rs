@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
-use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, MessageId};
+use crate::domain::ids::{ChannelId, MessageId};
 
 use super::{SharedData, queue_reactions, turn_view_reconciler};
 use crate::services::turn_orchestrator::{QueueExitEvent, SourceMessageQueuedGeneration};
@@ -16,7 +15,6 @@ fn effective_queued_generation(shared: &SharedData, generation: u64) -> u64 {
 
 pub async fn note_added_queued_generation(
     shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
     message_id: MessageId,
     emoji: char,
@@ -25,14 +23,13 @@ pub async fn note_added_queued_generation(
 ) -> bool {
     let generation = effective_queued_generation(shared, generation);
     turn_view_reconciler::note_intake_queue_marker_added(
-        shared, http, channel_id, message_id, generation, emoji, source,
+        shared, channel_id, message_id, generation, emoji, source,
     )
     .await
 }
 
 pub async fn note_exit_feedback_added(
     shared: &SharedData,
-    http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
     message_id: MessageId,
     emoji: char,
@@ -43,41 +40,15 @@ pub async fn note_exit_feedback_added(
         .note_untracked_reaction_added(
             shared,
             target,
-            turn_view_reconciler::TurnViewIdentity::IntakeHttp(http.clone()),
+            turn_view_reconciler::TurnViewIdentity::IntakeShared,
             emoji,
             "queue_exit_feedback_reaction",
         )
         .await;
 }
 
-async fn note_removed_via_shared_generation(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    emoji: char,
-    generation: u64,
-    source: &'static str,
-) {
-    let generation = effective_queued_generation(shared, generation);
-    let target = turn_view_reconciler::TurnViewTarget::intake_user_message(channel_id, message_id);
-    let owner =
-        turn_view_reconciler::turn_view_owner_for_message(channel_id, message_id, generation);
-    shared
-        .turn_view_reconciler
-        .note_queue_marker_removed(
-            shared,
-            target,
-            owner,
-            turn_view_reconciler::TurnViewIdentity::IntakeShared,
-            emoji,
-            source,
-        )
-        .await;
-}
-
 pub async fn note_removed_queued_generation(
-    shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
+    shared: &SharedData,
     channel_id: ChannelId,
     message_id: MessageId,
     emoji: char,
@@ -86,14 +57,13 @@ pub async fn note_removed_queued_generation(
 ) {
     let generation = effective_queued_generation(shared, generation);
     turn_view_reconciler::note_intake_queue_marker_removed(
-        shared, http, channel_id, message_id, generation, emoji, source,
+        shared, channel_id, message_id, generation, emoji, source,
     )
     .await;
 }
 
 pub(in crate::services::discord) async fn drain_queue_exit_markers(
     shared: &SharedData,
-    _http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
     queue_exit_events: &[&QueueExitEvent],
 ) {
@@ -101,7 +71,7 @@ pub(in crate::services::discord) async fn drain_queue_exit_markers(
         let source_generations = event.intervention.source_message_queued_generations();
         for source_generation in &source_generations {
             for emoji in queue_reactions::QUEUE_PENDING_REACTION_EMOJIS {
-                note_removed_via_shared_generation(
+                note_removed_queued_generation(
                     shared,
                     channel_id,
                     source_generation.message_id,
@@ -117,14 +87,12 @@ pub(in crate::services::discord) async fn drain_queue_exit_markers(
 
 pub async fn start_and_drain_kickoff_markers(
     shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
     head_message_id: MessageId,
     sources: &[SourceMessageQueuedGeneration],
 ) {
     turn_view_reconciler::note_intake_turn_started_current(
         shared,
-        http,
         channel_id,
         head_message_id,
         "idle_kickoff_queued_turn_started",
@@ -139,7 +107,6 @@ pub async fn start_and_drain_kickoff_markers(
             }
             note_removed_queued_generation(
                 shared,
-                http,
                 channel_id,
                 source_generation.message_id,
                 emoji,
@@ -155,8 +122,7 @@ pub async fn start_and_drain_kickoff_markers(
 mod tests {
     use std::sync::Arc;
 
-    use poise::serenity_prelude as serenity;
-    use serenity::{ChannelId, MessageId};
+    use crate::domain::ids::{ChannelId, MessageId};
 
     use super::*;
 
@@ -248,14 +214,12 @@ mod tests {
     async fn dispatch_drain_mailbox_marker_discards_persisted_queued_state() {
         let _root = scoped_runtime_root();
         let shared = crate::services::discord::make_shared_data_for_tests();
-        let http = Arc::new(serenity::Http::new("Bot test-token"));
         let channel_id = ChannelId::new(100_000_000_000_171);
         let source_a = MessageId::new(100_000_000_000_172);
         remove_persisted(channel_id, source_a);
 
         turn_view_reconciler::note_intake_queue_marker_added(
             &shared,
-            &http,
             channel_id,
             source_a,
             53,
@@ -267,7 +231,6 @@ mod tests {
 
         note_removed_queued_generation(
             &shared,
-            &http,
             channel_id,
             source_a,
             queue_reactions::QUEUE_STANDALONE_PENDING_REACTION,
@@ -294,7 +257,6 @@ mod tests {
     async fn regression_4049_stale_dispatch_drain_generation_preserves_newer_queued_state() {
         let _root = scoped_runtime_root();
         let shared = crate::services::discord::make_shared_data_for_tests();
-        let http = Arc::new(serenity::Http::new("Bot test-token"));
         let channel_id = ChannelId::new(100_000_000_000_181);
         let source = MessageId::new(100_000_000_000_182);
         let stale_head = MessageId::new(100_000_000_000_183);
@@ -302,7 +264,6 @@ mod tests {
 
         turn_view_reconciler::note_intake_queue_marker_added(
             &shared,
-            &http,
             channel_id,
             source,
             54,
@@ -316,7 +277,6 @@ mod tests {
 
         start_and_drain_kickoff_markers(
             &shared,
-            &http,
             channel_id,
             stale_head,
             &[SourceMessageQueuedGeneration::new(source, 53)],
@@ -339,7 +299,6 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_and_kickoff_promote_head_then_drain_only_matching_merged_generations() {
-        let http = Arc::new(serenity::Http::new("Bot test-token"));
         let channel_id = ChannelId::new(100_000_000_000_221);
         let head = MessageId::new(100_000_000_000_222);
         let merged = MessageId::new(100_000_000_000_223);
@@ -360,7 +319,6 @@ mod tests {
             assert!(
                 note_added_queued_generation(
                     &shared,
-                    &http,
                     channel_id,
                     message_id,
                     queue_reactions::QUEUE_STANDALONE_PENDING_REACTION,
@@ -375,7 +333,7 @@ mod tests {
         let newer = std::fs::read(&newer_path).unwrap();
         let before = shared.turn_view_reconciler.ops().len();
 
-        start_and_drain_kickoff_markers(&shared, &http, channel_id, head, &sources).await;
+        start_and_drain_kickoff_markers(&shared, channel_id, head, &sources).await;
 
         let ops = shared.turn_view_reconciler.ops();
         assert_eq!(
@@ -410,14 +368,12 @@ mod tests {
             .unwrap()
             .restart
             .current_generation = 61;
-        let http = Arc::new(serenity::Http::new("Bot test-token"));
         let channel_id = ChannelId::new(100_000_000_000_191);
         let head = MessageId::new(100_000_000_000_192);
         remove_persisted(channel_id, head);
 
         turn_view_reconciler::note_intake_queue_marker_added(
             &shared,
-            &http,
             channel_id,
             head,
             61,
@@ -432,7 +388,6 @@ mod tests {
 
         start_and_drain_kickoff_markers(
             &shared,
-            &http,
             channel_id,
             head,
             &[SourceMessageQueuedGeneration::new(head, 61)],
@@ -478,7 +433,6 @@ mod tests {
         let retry_head = MessageId::new(head.get() + 1);
         turn_view_reconciler::note_intake_queue_marker_added(
             &retry_shared,
-            &http,
             channel_id,
             retry_head,
             61,
@@ -490,7 +444,6 @@ mod tests {
         let queued_before = std::fs::read(&path).expect("queued state before failed start");
         start_and_drain_kickoff_markers(
             &retry_shared,
-            &http,
             channel_id,
             retry_head,
             &[SourceMessageQueuedGeneration::new(retry_head, 61)],
@@ -519,7 +472,6 @@ mod tests {
             .expect("unshared test state")
             .restart
             .current_generation = RESTARTED_GENERATION;
-        let http = Arc::new(serenity::Http::new("Bot test-token"));
         let channel_id = ChannelId::new(100_000_000_000_197);
         let head = MessageId::new(100_000_000_000_198);
         let queued_generation = QUEUED_GENERATION;
@@ -527,7 +479,6 @@ mod tests {
 
         start_and_drain_kickoff_markers(
             &shared,
-            &http,
             channel_id,
             head,
             &[SourceMessageQueuedGeneration::new(head, queued_generation)],
@@ -572,7 +523,6 @@ mod tests {
     async fn regression_4049_merged_non_anchor_cancel_cleans_persisted_state() {
         let _root = scoped_runtime_root();
         let shared = crate::services::discord::make_shared_data_for_tests();
-        let http = Arc::new(serenity::Http::new("Bot test-token"));
         let channel_id = ChannelId::new(100_000_000_000_201);
         let source_a = MessageId::new(100_000_000_000_202);
         let head_b = MessageId::new(100_000_000_000_203);
@@ -581,7 +531,6 @@ mod tests {
 
         turn_view_reconciler::note_intake_queue_marker_added(
             &shared,
-            &http,
             channel_id,
             source_a,
             62,
@@ -593,7 +542,6 @@ mod tests {
 
         start_and_drain_kickoff_markers(
             &shared,
-            &http,
             channel_id,
             head_b,
             &[
@@ -619,7 +567,6 @@ mod tests {
     async fn regression_4049_cross_generation_merged_source_exit_clears_each_owner() {
         let _root = scoped_runtime_root();
         let shared = crate::services::discord::make_shared_data_for_tests();
-        let http = Arc::new(serenity::Http::new("Bot test-token"));
         let channel_id = ChannelId::new(100_000_000_000_211);
         let source_a = MessageId::new(100_000_000_000_212);
         let source_b = MessageId::new(100_000_000_000_213);
@@ -628,7 +575,6 @@ mod tests {
 
         turn_view_reconciler::note_intake_queue_marker_added(
             &shared,
-            &http,
             channel_id,
             source_a,
             71,
@@ -638,7 +584,6 @@ mod tests {
         .await;
         turn_view_reconciler::note_intake_queue_marker_added(
             &shared,
-            &http,
             channel_id,
             source_b,
             72,
@@ -650,7 +595,7 @@ mod tests {
         assert!(persisted_path(channel_id, source_b).exists());
 
         let intervention = crate::services::turn_orchestrator::Intervention {
-            author_id: serenity::UserId::new(71),
+            author_id: crate::domain::ids::UserId::new(71),
             author_is_bot: false,
             message_id: source_b,
             queued_generation: 72,
@@ -672,7 +617,7 @@ mod tests {
             intervention,
             kind: crate::services::turn_orchestrator::QueueExitKind::Cancelled,
         };
-        drain_queue_exit_markers(&shared, &http, channel_id, &[&event]).await;
+        drain_queue_exit_markers(&shared, channel_id, &[&event]).await;
 
         let ops = shared.turn_view_reconciler.ops();
         assert!(

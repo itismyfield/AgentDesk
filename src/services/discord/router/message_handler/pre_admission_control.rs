@@ -123,29 +123,17 @@ pub(super) async fn handled_locally(owner: Option<OwnerTurn>) -> Result<IntakeEx
 }
 
 pub(super) async fn resolve(
-    runtime: (
-        &Arc<serenity::http::Http>,
-        &Arc<SharedData>,
-        &ProviderKind,
-        bool,
-    ),
+    runtime: (&Arc<SharedData>, &ProviderKind, bool),
     channels: (ChannelId, MessageId),
     user_text: &str,
 ) -> PreAdmission {
-    let (http, shared, provider, has_preloaded_uploads) = runtime;
+    let (shared, provider, has_preloaded_uploads) = runtime;
     let (channel_id, user_msg_id) = channels;
     match route(provider, has_preloaded_uploads, user_text) {
         PreAdmissionRoute::Continue => PreAdmission::Continue,
         control => {
             if !super::super::super::is_internal_message_id(user_msg_id) {
-                tv_clear_current(
-                    shared,
-                    http,
-                    channel_id,
-                    user_msg_id,
-                    "intake_local_control",
-                )
-                .await;
+                tv_clear_current(shared, channel_id, user_msg_id, "intake_local_control").await;
             }
             if let Some((reason, notice)) = codex_control_notice(&control) {
                 send_pre_admission_notice(shared, channel_id, reason, &notice).await;

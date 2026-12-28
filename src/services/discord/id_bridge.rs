@@ -66,7 +66,7 @@ pub fn checked_read(
 }
 
 pub fn prompt_origin(message: &Message) -> IntakePromptOrigin {
-    if crate::services::tui_input::input_key::is_real_discord_message_id_value(message.id.get())
+    if crate::domain::human_input::is_real_discord_message_id_value(message.id.get())
         && !message.author.bot
         && !message.author.system
         && message.webhook_id.is_none()

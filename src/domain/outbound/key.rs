@@ -83,8 +83,19 @@ impl OutboundTargetKey {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OutboundOperationKey {
     Send,
-    Edit { message_id: OutboundMessageId },
-    Delete { message_id: OutboundMessageId },
+    Edit {
+        message_id: OutboundMessageId,
+    },
+    Delete {
+        message_id: OutboundMessageId,
+    },
+    React {
+        message_id: OutboundMessageId,
+        emoji: char,
+        add: bool,
+        observe: bool,
+        parent_retry: bool,
+    },
 }
 
 pub fn outbound_fingerprint(parts: &[&str]) -> String {
