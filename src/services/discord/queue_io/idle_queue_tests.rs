@@ -70,7 +70,6 @@ async fn deferred_kick_leaves_a_held_queue_until_release() {
 }
 
 async fn held_until_release(id: u64, completion: bool) {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = runtime();
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(id);
@@ -165,7 +164,6 @@ async fn held_until_release(id: u64, completion: bool) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn hosted_tui_followup_busy_retry_release_then_enqueue_redelivers_active_message_4107() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = runtime();
     let channel = ChannelId::new(4_107_300);
     let id = 4_107_301;
@@ -216,7 +214,6 @@ async fn hosted_tui_followup_busy_retry_release_then_enqueue_redelivers_active_m
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn race_loss_recheck_fences_on_transition_without_parking_a_waiter_5170() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = runtime();
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(4_794_210);
@@ -258,7 +255,6 @@ async fn race_loss_recheck_fences_on_transition_without_parking_a_waiter_5170() 
 
 #[tokio::test(flavor = "current_thread")]
 async fn promote_defer_requeue_converges_no_oscillation_across_cycles_4270() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = runtime();
     let channel = ChannelId::new(4_270_410);
     let (mailbox, item) = queued(&shared, channel, 4_270_411).await;
@@ -283,7 +279,6 @@ async fn promote_defer_requeue_converges_no_oscillation_across_cycles_4270() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn idle_drain_after_promote_defer_dispatches_exactly_once_4270() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = runtime();
     let channel = ChannelId::new(4_270_412);
     let (mailbox, item) = queued(&shared, channel, 4_270_413).await;

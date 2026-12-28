@@ -166,7 +166,6 @@ async fn settled(handle: &ChannelMailboxHandle) -> serde_json::Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_drive_per_channel_hands_each_front_on_once_in_order() {
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let channel = 7_272_701;
     let mailbox = owner(&registry, channel, 3).await;
@@ -415,7 +414,6 @@ async fn a_new_hold_outlives_the_watch_of_the_front_it_replaced() {
     use crate::services::claude_tui::busy_inject::Screen;
     use crate::test_support::wait::await_within;
     use std::sync::{atomic::AtomicBool, mpsc};
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let channel = 7_272_709;
     let mailbox = owner(&registry, channel, 2).await;
@@ -834,7 +832,6 @@ async fn overlapping_wakes_and_look_make_one_pass_then_recover_a_missed_signal()
 async fn an_external_wake_rechecks_a_held_front_before_the_timer() {
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     for (channel, cause, reason) in [
         (7_272_704, Cause::Modal, MODAL),
@@ -890,7 +887,6 @@ async fn a_next_turn_front_waits_out_the_running_turn_while_a_person_goes_ahead(
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use poise::serenity_prelude::{MessageId, UserId};
 
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     for (channel, policy, waits) in [
         (7_272_764, InterruptPolicy::NextTurn, true),
@@ -953,7 +949,6 @@ async fn a_next_turn_front_waits_out_the_running_turn_while_a_person_goes_ahead(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reserve_that_did_not_commit_stops_the_drive_until_the_next_wake() {
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let channel = 7_272_711;
     let mailbox = owner(&registry, channel, 1).await;
@@ -1004,7 +999,6 @@ async fn a_reserve_that_did_not_commit_stops_the_drive_until_the_next_wake() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_claim_reserves_only_as_its_owners_current_claim() {
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let (a, b) = (
         owner(&registry, 7_272_712, 0).await,
@@ -1244,7 +1238,6 @@ async fn requeued(mailbox: &ChannelMailboxHandle) -> usize {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn both_tickets_of_an_equal_copy_settle_with_the_attempt_that_submits_it() {
-    let _root = TestRuntimeRootGuard::new();
     let channel = 7_272_792;
     let (_registry, mailbox) = equal_copy(channel, false).await;
     assert_eq!(requeued(&mailbox).await, 1);
@@ -1279,7 +1272,6 @@ async fn both_tickets_of_an_equal_copy_settle_with_the_attempt_that_submits_it()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_told_inputs_equal_queued_copy_is_never_submitted() {
-    let _root = TestRuntimeRootGuard::new();
     let channel = 7_272_793;
     let (_registry, mailbox) = equal_copy(channel, true).await;
     assert_eq!(requeued(&mailbox).await, 0);
@@ -1337,7 +1329,6 @@ async fn claimed_with_due(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_leaf_that_gives_up_before_any_key_past_the_due_refuses_the_input() {
-    let _root = TestRuntimeRootGuard::new();
     let (registry, channel) = (ChannelMailboxRegistry::default(), 7_272_784);
     let (mailbox, claim) = claimed_with_due(&registry, channel).await;
     let leaf: Leaf = Box::new(|_| {
@@ -1375,7 +1366,6 @@ async fn a_leaf_that_gives_up_before_any_key_past_the_due_refuses_the_input() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_due_is_judged_before_paste_and_never_after_an_approved_first_key() {
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     for (channel, ready_at, delivered) in [(7_272_794, 11_000, false), (7_272_804, 10_999, true)] {
         let (mailbox, claim) = claimed_with_due(&registry, channel).await;
