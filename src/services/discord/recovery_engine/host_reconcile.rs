@@ -4,13 +4,11 @@ use std::collections::BTreeMap;
 
 use sqlx::PgPool;
 
-use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityKind,
-};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedObservation, HostedRecord, HostedState,
     load_hosted_execution_pg,
 };
+use crate::services::discord::session_canonical_identity::lookup_hosted;
 use crate::services::session_host::{HostRecovery, recover};
 use crate::services::tui_prompt_dedupe::binding_events::{BindingTarget, latest_logged_read};
 use crate::services::{session_host::HostedExecutionMatch, session_host::HostedExecutionReader};
@@ -78,13 +76,7 @@ pub(in crate::services::discord) async fn claude_row(
     discord_token_hash: &str,
     channel: u64,
 ) -> HostedLookup {
-    let provider = "claude";
-    let identity = CanonicalSessionIdentity {
-        kind: SessionIdentityKind::DiscordChannel,
-        discord_token_hash,
-        channel_id: &channel.to_string(),
-    };
-    load_hosted_execution_pg(pool, HostedLookupKey::Canonical { provider, identity }).await
+    lookup_hosted(pool, discord_token_hash, "claude", &channel.to_string()).await
 }
 
 fn reconnect_keys(row: &HostedObservation) -> Vec<String> {
