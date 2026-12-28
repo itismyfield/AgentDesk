@@ -1517,6 +1517,82 @@ fn a_screen_waiting_for_trust_delivers_its_first_input_once_pg() {
     });
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_unverified_screen_interrupt_waits_for_the_running_command() {
+    use crate::services::agy_acp::relay::{
+        Header,
+        launch::recorded_fixture::Seen,
+        output::{RecordedPrompt, RecordedTerminal, StopReason},
+    };
+    use crate::services::discord::agy_delivery::producer::hosted_screen;
+    use crate::services::provider::CancelToken;
+    use std::io::Write;
+
+    let root = tempfile::tempdir().unwrap();
+    let id = Uuid::new_v4().to_string();
+    let logs = root
+        .path()
+        .join(format!("brain/{id}/.system_generated/logs"));
+    std::fs::create_dir_all(&logs).unwrap();
+    let mut log = std::fs::File::create(logs.join("transcript_full.jsonl")).unwrap();
+    let mut write = |step: serde_json::Value| writeln!(log, "{step}").unwrap();
+    write(serde_json::json!({"step_index":0,"type":"USER_INPUT","created_at":1,"content":"work"}));
+    write(
+        serde_json::json!({"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE",
+        "content":"before","tool_calls":[{"name":"run_command","args":{"CommandLine":"sleep 97"}}]}),
+    );
+    let mut owner = test_support::owner(&CHANNEL.to_string());
+    owner.provider = Dialect::Agy.id().into();
+    let nonce = Uuid::new_v4();
+    let mut record = test_support::record(&owner, &nonce.simple().to_string(), HostedState::Bound);
+    let rex = FakeCore::start(HostKind::Rex);
+    let _config = rex.take_over(&mut record, &[]);
+    rex.world().sessions[0].report("working");
+    let escaped = Arc::new(tokio::sync::Notify::new());
+    let key = escaped.clone();
+    rex.world().on_key = Some(Box::new(move |screen, _| {
+        screen.report("idle");
+        key.notify_one();
+    }));
+    let gate = Arc::new(OwnershipGate::default());
+    let screen = hosted_screen(&record, &gate).unwrap();
+    let cancel = Arc::new(CancelToken::new());
+    let mut seen = Seen(|_: &RecordedPrompt| cancel.publish_cancel("explicit_stop"));
+    let header = Header::new(CHANNEL, nonce, "core".into());
+    let run = screen.recover(
+        (&header, turn_lease(CHANNEL, CHANNEL + 1).key),
+        (root.path(), &id, "work", 1),
+        vec![],
+        vec![],
+        ((&gate, gate.acquired()), Some(&cancel)),
+        &mut seen,
+    );
+    let (finished, result) = await_within(
+        async {
+            tokio::pin!(run);
+            tokio::select! {
+                early = &mut run => (false, early),
+                () = async {
+                    escaped.notified().await;
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                } => {
+                    write(serde_json::json!({"step_index":2,"type":"GENERIC","status":"DONE","exit_code":0}));
+                    write(serde_json::json!({"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","content":"late"}));
+                    (true, run.await)
+                }
+            }
+        },
+        WAIT_CAP,
+    ).await;
+    let result = result.unwrap().unwrap();
+    assert!(matches!(
+        result.terminal,
+        Some((_, RecordedTerminal::Stop(StopReason::Cancelled)))
+    ));
+    assert!(finished, "cancelled while the command was still running");
+    assert_eq!(result.output.body, "before");
+}
+
 #[test]
 fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
     use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
@@ -1635,11 +1711,7 @@ fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
                 .map(|text| posts_of(rig, text));
             assert_eq!(
                 counts,
-                [
-                    usize::from(landed),
-                    usize::from(lost_ack),
-                    usize::from(!landed)
-                ],
+                [usize::from(landed), 1, usize::from(!landed)],
                 "{:?}",
                 contents(&rig.wire)
             );
