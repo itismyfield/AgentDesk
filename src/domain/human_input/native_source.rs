@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::domain::host_observation::hosts_sessions;
 
@@ -19,15 +20,146 @@ pub struct TranscriptRange {
     pub discord: Option<(u64, String, String)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Source {
-    pub target: Value,
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged, from = "Value")]
+pub enum SourceTarget {
+    Known {
+        execution_nonce: Value,
+        host: Value,
+        owner: Value,
+        root: Value,
+    },
+    Other(Value),
+}
+
+impl From<Value> for SourceTarget {
+    fn from(mut value: Value) -> Self {
+        if value.as_object().is_some_and(|fields| fields.len() == 4)
+            && ["execution_nonce", "host", "owner", "root"]
+                .iter()
+                .all(|name| value[*name].is_string())
+        {
+            Self::Known {
+                execution_nonce: value["execution_nonce"].take(),
+                host: value["host"].take(),
+                owner: value["owner"].take(),
+                root: value["root"].take(),
+            }
+        } else {
+            Self::Other(value)
+        }
+    }
+}
+
+impl SourceTarget {
+    pub fn value(&self) -> Value {
+        serde_json::json!(self)
+    }
+}
+
+impl std::ops::Index<&str> for SourceTarget {
+    type Output = Value;
+
+    fn index(&self, key: &str) -> &Value {
+        match (self, key) {
+            (
+                Self::Known {
+                    execution_nonce, ..
+                },
+                "execution_nonce",
+            ) => execution_nonce,
+            (Self::Known { host, .. }, "host") => host,
+            (Self::Known { owner, .. }, "owner") => owner,
+            (Self::Known { root, .. }, "root") => root,
+            (Self::Other(value), _) => &value[key],
+            _ => &Value::Null,
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl std::ops::IndexMut<&str> for SourceTarget {
+    fn index_mut(&mut self, key: &str) -> &mut Value {
+        if !matches!(key, "execution_nonce" | "host" | "owner" | "root") {
+            *self = Self::Other(self.value());
+        }
+        match (self, key) {
+            (
+                Self::Known {
+                    execution_nonce, ..
+                },
+                "execution_nonce",
+            ) => execution_nonce,
+            (Self::Known { host, .. }, "host") => host,
+            (Self::Known { owner, .. }, "owner") => owner,
+            (Self::Known { root, .. }, "root") => root,
+            (Self::Other(value), _) => &mut value[key],
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SourceOrigin {
+    pub target: SourceTarget,
     pub provider: String,
     pub session_id: String,
     pub transcript: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SourceFields")]
+pub struct Source {
+    #[serde(flatten, serialize_with = "write_origin")]
+    pub origin: Arc<SourceOrigin>,
     pub file: [u64; 2],
     pub offset: u64,
     pub binding_watermark: Option<String>,
+}
+
+fn write_origin<S: serde::Serializer>(origin: &SourceOrigin, out: S) -> Result<S::Ok, S::Error> {
+    origin.serialize(out)
+}
+
+#[derive(Deserialize)]
+struct SourceFields {
+    target: Value,
+    provider: String,
+    session_id: String,
+    transcript: PathBuf,
+    file: [u64; 2],
+    offset: u64,
+    binding_watermark: Option<String>,
+}
+
+impl From<SourceFields> for Source {
+    fn from(fields: SourceFields) -> Self {
+        Self {
+            origin: Self::origin(
+                fields.target,
+                fields.provider,
+                fields.session_id,
+                fields.transcript,
+            ),
+            file: fields.file,
+            offset: fields.offset,
+            binding_watermark: fields.binding_watermark,
+        }
+    }
+}
+
+impl std::ops::Deref for Source {
+    type Target = SourceOrigin;
+
+    fn deref(&self) -> &Self::Target {
+        &self.origin
+    }
+}
+
+impl std::ops::DerefMut for Source {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.origin)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,8 +172,8 @@ pub struct Episode {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Ticket {
-    pub key: Key,
+pub struct Ticket<K = Key> {
+    pub key: K,
     pub channel_id: u64,
     pub source: Option<Source>,
     pub owning_episode: Option<Episode>,
@@ -118,6 +250,20 @@ impl Key {
 }
 
 impl Source {
+    pub fn origin(
+        target: Value,
+        provider: String,
+        session_id: String,
+        transcript: PathBuf,
+    ) -> Arc<SourceOrigin> {
+        Arc::new(SourceOrigin {
+            target: target.into(),
+            provider,
+            session_id,
+            transcript,
+        })
+    }
+
     pub fn execution(&self) -> Option<Execution<'_>> {
         Execution::target(
             self.target["host"].as_str()?,

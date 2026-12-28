@@ -229,10 +229,12 @@ async fn bind_codex(
             return Err("Codex startup binding changed".into());
         }
         Source {
-            target: target.clone(),
-            provider: "codex".into(),
-            session_id: startup.session_id,
-            transcript: startup.path,
+            origin: Source::origin(
+                target.clone(),
+                "codex".into(),
+                startup.session_id,
+                startup.path,
+            ),
             file: [startup.dev, startup.ino],
             offset,
             binding_watermark: None,
@@ -322,10 +324,12 @@ pub(in crate::services::discord::turn_finalizer) async fn bind_channel_pending(
         let verified = bound_source(&events, &intent.ticket, &intent.pin)?;
         verify_source(&verified)?;
         let source = Source {
-            target: intent.ticket.key.target(),
-            provider: "claude".into(),
-            session_id: verified.session_id,
-            transcript: verified.path,
+            origin: Source::origin(
+                intent.ticket.key.target(),
+                "claude".into(),
+                verified.session_id,
+                verified.path,
+            ),
             file: [verified.dev, verified.ino],
             offset: intent.pin.offset,
             binding_watermark: match intent.ticket.key.expected() {

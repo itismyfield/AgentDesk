@@ -1165,10 +1165,12 @@ async fn keyed_followers_settle_or_return_to_the_queue_after_restart() {
         std::fs::write(file.path(), b"original\nanswer").unwrap();
         let metadata = file.as_file().metadata().unwrap();
         let source = Source {
-            target: json!(key.attempt.target),
-            provider: "claude".into(),
-            session_id: "session".into(),
-            transcript: file.path().canonicalize().unwrap(),
+            origin: Source::origin(
+                json!(key.attempt.target),
+                "claude".into(),
+                "session".into(),
+                file.path().canonicalize().unwrap(),
+            ),
             file: [metadata.dev(), metadata.ino()],
             offset: 0,
             binding_watermark: None,

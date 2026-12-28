@@ -331,15 +331,17 @@ pub async fn bound_fixture_at(
     )
     .unwrap();
     let source = R3Source {
-        target: json!({"host":"herdr_core","root":dir,"owner":"fixture-pane","execution_nonce":"incarnation-1"}),
-        provider: "claude".into(),
-        session_id: "native".into(),
         file: file_id(&transcript),
-        transcript,
+        origin: R3Source::origin(
+            json!({"host":"herdr_core","root":dir,"owner":"fixture-pane","execution_nonce":"incarnation-1"}),
+            "claude".into(),
+            "native".into(),
+            transcript,
+        ),
         offset: 0,
         binding_watermark: None,
     };
-    bound_session_name(shared, channel, &source.target).await;
+    bound_session_name(shared, channel, &source.target.value()).await;
     let (id, key) = r3_reserve(shared, channel, "independent-native", &source, true, true).await;
     r3_owners(shared)
         .bind_source(channel, &id, source, binding_seq)
@@ -1490,10 +1492,12 @@ pub async fn effect_fixture_on_transcript(
     let metadata = transcript.metadata().unwrap();
     let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(&metadata);
     let source = crate::domain::human_input::native_source::Source {
-        target,
-        provider: shared.provider.as_str().into(),
-        session_id: "native".into(),
-        transcript,
+        origin: crate::domain::human_input::native_source::Source::origin(
+            target,
+            shared.provider.as_str().into(),
+            "native".into(),
+            transcript,
+        ),
         file: [dev, ino],
         offset: metadata.len(),
         binding_watermark: None,
