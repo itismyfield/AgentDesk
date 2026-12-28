@@ -115,7 +115,13 @@ fn ready_candidate(
     provider: &ProviderKind,
     destination: ChannelId,
 ) -> Option<ReadyChannel> {
-    ready_channel(shared, provider, destination, |gate| Some(gate.current())).ok()
+    ready_channel(shared, provider, destination, |gate| Some(gate.current()))
+        .inspect_err(|why| {
+            if selected(provider, destination) {
+                tracing::warn!(channel = destination.get(), %why, "recorded writer unavailable");
+            }
+        })
+        .ok()
 }
 
 pub(super) fn candidate(

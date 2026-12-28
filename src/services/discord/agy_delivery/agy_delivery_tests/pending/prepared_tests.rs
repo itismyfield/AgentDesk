@@ -680,6 +680,7 @@ fn an_answer_without_a_terminal_continues_once_after_a_server_restart_pg() {
         assert_eq!(log.sent().1, 2);
         assert_eq!(stored(&rig.pool, &rig.owner).await, bound);
         kill_direct(&bound).await;
+        assert_eq!(rig.wire.typing.load(Ordering::Relaxed), rig.channel);
     });
 }
 
