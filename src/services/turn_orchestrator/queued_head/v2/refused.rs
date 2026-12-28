@@ -85,7 +85,24 @@ impl SnapshotV2 {
             .chain(refused.flat_map(|member| ids(&member.identity)))
             .chain(settled.iter().copied())
             .collect();
-        ReplayEvidence { held, settled }
+        use crate::services::tui_input::human_frame::history::{frame_digests, transcript_frame};
+        use sha2::{Digest, Sha256};
+        let mut pastes = std::collections::BTreeMap::new();
+        for input in self.live_attempts() {
+            if let (Some(attempt), Some(payload)) = (&input.attempt, &input.payload)
+                && let std::borrow::Cow::Owned(text) =
+                    transcript_frame(&attempt.provider, &payload.frame)
+            {
+                let raw = Sha256::digest(&payload.frame).into();
+                let (digest, class) = frame_digests(&text);
+                pastes.insert(attempt.nonce.clone(), (raw, digest, class));
+            }
+        }
+        ReplayEvidence {
+            held,
+            settled,
+            pastes,
+        }
     }
 }
 

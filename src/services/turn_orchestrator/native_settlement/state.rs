@@ -10,7 +10,7 @@ use super::super::queued_head::{
 };
 use super::*;
 use crate::domain::human_input::native_source::{Episode, Source};
-use crate::services::tui_input::human_frame::history::v2::native;
+use crate::services::tui_input::human_frame::history::{self, v2::native};
 
 #[cfg(unix)]
 pub type EvidenceList = std::sync::Arc<[native::Shared]>;
@@ -1638,7 +1638,6 @@ pub(super) fn release_route(
 }
 
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
-use sha2::{Digest, Sha256};
 
 #[cfg(unix)]
 impl ChannelSettlement {
@@ -1774,8 +1773,8 @@ impl ChannelStore {
         if let Some((_, refusal)) = state.committed.replays(key, &reservation.followers).next() {
             return Err(StoreError::Refused(refusal));
         }
-        let frame = &reservation.frame;
-        let digest: [u8; 32] = Sha256::digest(frame.as_bytes()).into();
+        let frame = history::transcript_frame(&key.attempt.provider, &reservation.frame);
+        let (digest, frame_class_hash) = history::frame_digests(&frame);
         let attribution = Attribution {
             key: key.clone(),
             followers: reservation.followers.clone(),
@@ -1785,7 +1784,7 @@ impl ChannelStore {
             source: None,
             extra: Default::default(),
             exact_frame_hash: hex::encode(digest),
-            frame_class_hash: format!("{:x}", Sha256::digest(frame.trim().as_bytes())),
+            frame_class_hash,
             receipts: Vec::new(),
             absorbed_membership: None,
             queue_refusal: None,
@@ -1832,7 +1831,7 @@ impl ChannelStore {
     }
 
     #[cfg(unix)]
-    async fn sweep_replays(
+    pub async fn sweep_replays(
         &mut self,
         mailbox: &ChannelMailboxHandle,
         now: u64,

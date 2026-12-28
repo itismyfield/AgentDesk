@@ -124,8 +124,11 @@ impl Closed {
     }
 }
 
+type PasteDigests = ([u8; 32], [u8; 32], String);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplayEvidence {
     pub(crate) held: std::collections::BTreeSet<u64>,
     pub(crate) settled: std::collections::BTreeSet<u64>,
+    pub(crate) pastes: std::collections::BTreeMap<String, PasteDigests>,
 }

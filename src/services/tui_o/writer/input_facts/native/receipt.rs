@@ -44,11 +44,7 @@ pub(super) struct Fact {
     digest: String,
 }
 pub fn exact_hashes(body: &str) -> Vec<String> {
-    let mut hashes = vec![format!("{:x}", Sha256::digest(body.as_bytes()))];
-    if let Some(inner) = crate::services::claude_tui::busy_inject::pasted_inner(body) {
-        hashes.push(format!("{:x}", Sha256::digest(inner.as_bytes())));
-    }
-    hashes
+    history::receipt_hashes(&history::transcript_frame("claude", body), |s| s)
 }
 fn line_digest(line: &[u8]) -> String {
     let digest = Sha256::new().chain_update(line).chain_update(b"\n");
