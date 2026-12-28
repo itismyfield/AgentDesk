@@ -150,6 +150,10 @@ fn discord_body(body: &str) -> String {
 }
 
 pub trait LiveTransport: Transport + Sync {
+    fn typing(&self, _: u64) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
+
     fn activity(
         &self,
         channel: u64,

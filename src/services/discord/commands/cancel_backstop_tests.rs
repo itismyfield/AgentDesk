@@ -168,6 +168,39 @@ impl ActionTransport {
     }
 }
 
+pub(in crate::services::discord) async fn while_switching(
+    shared: &Arc<crate::services::discord::SharedData>,
+    channel: serenity::ChannelId,
+    during: impl Future<Output = ()>,
+) {
+    let author = serenity::UserId::new(7);
+    let previous = shared
+        .settings
+        .write()
+        .await
+        .owner_user_id
+        .replace(author.get());
+    let data = Data {
+        provider: shared.provider.clone(),
+        shared: shared.clone(),
+        token: String::new(),
+    };
+    let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
+    let switch = invoke_real_slash_action_with_options(
+        &transport.ctx,
+        &data,
+        channel,
+        author,
+        super::cmd_tuimode(),
+        "tuimode",
+        json!([{"name":"mode","type":4,"value":0}]),
+    );
+    tokio::pin!(switch);
+    assert!(futures::poll!(&mut switch).is_pending());
+    during.await;
+    shared.settings.write().await.owner_user_id = previous;
+}
+
 pub(in crate::services::discord) async fn slash_skill_for_test(
     data: &Data,
     channel: serenity::ChannelId,

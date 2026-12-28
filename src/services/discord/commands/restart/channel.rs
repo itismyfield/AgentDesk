@@ -8,6 +8,8 @@ use super::hosted;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::admin_host_guard::ManagedReset;
+#[cfg(unix)]
+use crate::services::discord::queue_io::input_owner::restart_gate::Gate;
 use crate::services::session_host::host_decision::{HostDecision, host_decision};
 #[cfg(unix)]
 use crate::services::session_host::terminal_switch::Switch;
@@ -303,14 +305,15 @@ where
         Err(why) => return say(format!("터미널 엔진을 바꾸지 않았어요: {why}.")).await,
     };
     let by = (id, "/terminal", requester);
-    run_switch(data, channel_id, switch, by, LOSES_TURN, say).await
+    let gate = Gate::begin(&data.shared, channel_id, false);
+    run_switch(data, channel_id, (switch, gate), by, LOSES_TURN, say).await
 }
 
 #[cfg(unix)]
 pub(in crate::services::discord::commands) async fn run_switch<Say, SayFut>(
     data: &Data,
     channel_id: ChannelId,
-    switch: Switch,
+    switch: hosted::GuardedSwitch,
     by: (&str, &'static str, &str),
     loses: &str,
     say: Say,
@@ -319,7 +322,7 @@ where
     Say: Fn(String) -> SayFut,
     SayFut: std::future::Future<Output = Result<(), Error>>,
 {
-    let outcome = switch.outcome.clone();
+    let outcome = switch.0.outcome.clone();
     hosted::run(
         Arc::clone(&data.shared),
         data.provider.clone(),

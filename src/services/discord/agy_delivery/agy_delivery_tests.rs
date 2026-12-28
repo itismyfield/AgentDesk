@@ -161,6 +161,7 @@ impl Fixture {
 
 #[derive(Default)]
 pub(crate) struct Wire {
+    typing: Arc<AtomicU64>,
     attachments: Mutex<Vec<Vec<u8>>>,
     replies: Mutex<Vec<(String, u64)>>,
     alarms: Option<crate::services::tui_o::alarm::AlarmRouter>,
@@ -317,6 +318,10 @@ impl Transport for Wire {
 }
 
 impl LiveTransport for Wire {
+    async fn typing(&self, channel: u64) {
+        self.typing.store(channel, Ordering::Relaxed);
+    }
+
     async fn activity(&self, channel: u64, id: NonZeroU64) -> Result<Option<Evidence>, String> {
         let unavailable = *self.unavailable.lock().unwrap();
         match unavailable {
