@@ -1,0 +1,7 @@
+adk-runtime db::projects::tests::reservations::a_server_batch_leaves_out_what_the_coordinator_holds_pg | removed | i7438-drop-coord-owner-fx (landing train): test removed by the item, justification row restored at assembly
+adk-runtime db::projects::tests::reservations::a_stage_has_one_owner_even_while_it_is_switched_pg | removed | i7438-drop-coord-owner-fx (landing train): test removed by the item, justification row restored at assembly
+adk-runtime domain::pipeline::tests::rules::only_the_owner_reserves_a_stage | removed | i7438-drop-coord-owner-fx (landing train): test removed by the item, justification row restored at assembly
+agentdesk server::routes::projects::tests::loops::a_coordinator_ci_report_is_judged_by_the_stored_history_of_other_items_pg | removed | i7438-drop-coord-owner-fx (landing train): test removed by the item, justification row restored at assembly
+agentdesk server::routes::projects::tests::loops::a_stage_handed_over_before_its_turn_begins_is_left_to_the_new_owner_pg | removed | i7438-drop-coord-owner-fx (landing train): test removed by the item, justification row restored at assembly
+agentdesk server::routes::projects::tests::waits::a_person_decides_a_stage_the_coordinator_started_pg | removed | i7438-drop-coord-owner-fx (landing train): test removed by the item, justification row restored at assembly
+agentdesk server::routes::projects::tests::waits::commit_review_returns_to_server_after_a_failed_evaluation_pg | removed | i7438-drop-coord-owner-fx (landing train): test removed by the item, justification row restored at assembly

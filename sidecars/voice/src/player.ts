@@ -159,6 +159,8 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
       else if (decision === 'continued') {
         if (paused?.filler) { schedule(paused.reply!); paused = undefined }
         else if (audible !== undefined) drop(audible)
+        for (const clip of queue) if (clip.filler === 'late') schedule(clip.reply!)
+        queue.splice(0, Infinity, ...queue.filter(clip => clip.filler !== 'late'))
       }
       pump()
     },

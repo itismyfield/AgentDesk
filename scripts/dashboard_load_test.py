@@ -380,8 +380,8 @@ class Load:
             f"""BEGIN;
             INSERT INTO agents (id, name, provider, discord_channel_id)
                 VALUES ({quoted(self.agent)}, 'Load', 'claude', '{random.getrandbits(60)}');
-            INSERT INTO projects (id, workspace_id, name, status, pipeline_revision)
-                VALUES ({project}, {quoted(self.options.workspace)}, {project}, 'active', 1);
+            INSERT INTO projects (id, workspace_id, name, status, control, pipeline_revision)
+                VALUES ({project}, {quoted(self.options.workspace)}, {project}, 'active', 'stopped', 1);
             INSERT INTO project_pipeline_revisions (id, project_id, revision, definition, actor, reason)
                 VALUES (gen_random_uuid(), {project}, 1, {definition}, 'load', 'seed');
             CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
@@ -401,9 +401,6 @@ class Load:
                     await self.decide(client)
 
         count = self.options.items
-        owner = {"owner": "coord", "reason": "load"}
-        path = f"/api/projects/{self.project}/stages/make/owner"
-        await self.call(self.nodes[0], "PUT", path, owner)
         await asyncio.gather(*(add(c, range(n, count, 8)) for n, c in enumerate(clients)))
         for client in clients:
             client.close()
@@ -478,8 +475,9 @@ class Load:
 
         async def board(node, other):
             name, started = f"i{next(stage_items)}", time.monotonic()
-            await self.call(node, "POST", f"{items}/{name}/runs", {"stage": "make"})
-            return started, "project_item", name, "make", f"{items}/{name}", "make"
+            cancel = {"action": "cancel", "reason": "load"}
+            await self.call(node, "POST", f"{items}/{name}/actions", cancel)
+            return started, "project_item", name, "$done", f"{items}/{name}", "$done"
 
         async def stages(node, other):
             now = (await self.call(node, "GET", pipeline))["pipeline"]["revision"]

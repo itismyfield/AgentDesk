@@ -38,17 +38,6 @@ async fn setup_with_writers(world: &World, numeric: bool, approval: bool, others
                     {"key":"yes","label":"승인","result":"pass"},{"key":"no","label":"반려","result":"fail"}]}}}));
         }
     }).await;
-    assign_to_coord(world).await;
-}
-
-async fn assign_to_coord(world: &World) {
-    for stage in ["make", "check"] {
-        let path = format!("/projects/code/stages/{stage}/owner");
-        world
-            .site
-            .done("PUT", &path, json!({"owner":"coord","reason":"재생"}))
-            .await;
-    }
 }
 
 async fn tick(world: &World) {
@@ -57,19 +46,12 @@ async fn tick(world: &World) {
 }
 
 async fn attempt(world: &World, id: &str, doc: &str, marks: Value) -> Value {
-    let path = format!("/projects/code/items/{id}/runs");
+    let path = format!("/projects/code/items/{id}");
     let mut last = Value::Null;
     for (stage, mut report) in [("make", json!({"outputs":{"doc":doc}})), ("check", marks)] {
         report["status"] = json!("ok");
-        let run = world.site.done("POST", &path, json!({"stage":stage})).await;
-        let result = format!(
-            "/project-runs/{}/result",
-            run["run"]["id"].as_str().unwrap()
-        );
-        last = world
-            .site
-            .done("POST", &result, json!({"report":report}))
-            .await;
+        let run = world.site.start(&path, stage).await.unwrap();
+        last = world.site.settle(&run["id"], report).await;
     }
     last["run"]["id"].take()
 }
@@ -153,16 +135,9 @@ async fn self_rule_counts_distinct_criterion_attempts_pg() {
             json!({"id":id,"title":"설계","priority":"1","acceptance":[{"id":"done","text":text}]});
         world.site.done("POST", "/projects/code/items", item).await;
         let run = attempt(&world, id, id, marks(false)).await;
-        let path = format!("/project-runs/{}/result", run.as_str().unwrap());
         let mut report = marks(false);
         report["status"] = json!("ok");
-        assert_eq!(
-            world
-                .site
-                .done("POST", &path, json!({"report":report}))
-                .await["accepted"],
-            false
-        );
+        assert_eq!(world.site.settle(&run, report).await["accepted"], false);
         tick(&world).await;
         if id != "three" {
             assert!(world.rules.try_recv().is_err());
@@ -745,21 +720,12 @@ async fn running(review: bool) -> (World, Turn) {
             stages[0]["limit"] = json!(8);
         })
         .await;
-    assign_to_coord(&world).await;
     world.add("code", "one", "첫째").await;
     if review {
         for doc in ["a", "b"] {
             attempt(&world, "one", doc, json!({"measures":{"score":0}})).await;
         }
     }
-    world
-        .site
-        .done(
-            "PUT",
-            "/projects/code/stages/make/owner",
-            json!({"owner":"server","reason":"작업 재개"}),
-        )
-        .await;
     tick(&world).await;
     tick(&world).await;
     let work = world.turn().await;

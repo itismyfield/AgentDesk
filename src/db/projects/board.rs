@@ -12,7 +12,7 @@ use super::phases::listed;
 use super::{Activity, Control, Workspaces, missing, runs};
 use crate::db::session_status::{AWAITING_BG, TURN_ACTIVE};
 use crate::domain::lifecycle::STALE_TURN_GRACE;
-use crate::domain::pipeline::{ItemStatus, Owner, Priority, ProjectStatus, StopMode};
+use crate::domain::pipeline::{ItemStatus, Priority, ProjectStatus, StopMode};
 
 pub const TODO: &str = "$todo";
 pub const DONE: &str = "$done";
@@ -108,7 +108,6 @@ pub struct ProjectCard {
     control: Control,
     stop_mode: Option<StopMode>,
     control_epoch: i64,
-    stage_owners: BTreeMap<String, Owner>,
     max_active_items: i32,
     decision_agent: Option<String>,
     paid_cap_usd: Option<f64>,
@@ -307,7 +306,7 @@ pub async fn projects(
         "SELECT jsonb_build_object(
                     'id', p.id, 'workspace_id', p.workspace_id, 'name', p.name,
                     'status', p.status, 'control', p.control, 'stop_mode', p.stop_mode,
-                    'control_epoch', p.control_epoch, 'stage_owners', p.stage_owners,
+                    'control_epoch', p.control_epoch,
                     'max_active_items', p.max_active_items, 'decision_agent', p.decision_agent,
                     'paid_cap_usd', p.paid_cap_usd, 'private', p.private, 'repo', p.repo,
                     'revision', p.revision, 'pipeline_revision', p.pipeline_revision,

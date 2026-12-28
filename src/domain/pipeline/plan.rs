@@ -9,7 +9,7 @@ use super::board::{Board, Case, Slot};
 use super::definition::{
     BUDGET_STAGE, Candidate, LimitChoice, RETRY_OR_STOP, Stage, Work, option, stop,
 };
-use super::run::{Ask, Executor, Failure, Input, ItemStatus, Kind, Outcome, Owner, Run, State};
+use super::run::{Ask, Executor, Failure, Input, ItemStatus, Kind, Outcome, Run, State};
 
 const RETRY_MINUTES: [i64; 3] = [1, 5, 15];
 const REPOST_MINUTES: i64 = 60;
@@ -18,8 +18,6 @@ const NO_CANDIDATE: &str = "no_candidate";
 const ONLY_MAKERS_LEFT: &str = "only_makers_left";
 
 pub struct Desk<'a> {
-    pub owner: Owner,
-    pub owners: &'a BTreeMap<String, Owner>,
     pub only: Option<(&'a str, &'a str)>,
     pub seat: bool,
     pub files_available: bool,
@@ -32,7 +30,6 @@ pub struct Plan {
     pub reserved: Vec<Uuid>,
     pub cancel: Vec<Uuid>,
     pub waiting: Vec<Waiting>,
-    pub shadow: Vec<(String, String)>,
     pub status: ItemStatus,
     pub released: bool,
 }
@@ -102,12 +99,14 @@ impl Case {
                 plan.cancel.push(run.id);
             }
         }
+        let mut passed_over = false;
         if !failed {
-            let reserved = self.starts(&board, desk, &mut plan);
+            let reserved;
+            (reserved, passed_over) = self.starts(&board, desk, &mut plan);
             plan.reserved = reserved.iter().map(|run| run.id).collect();
             self.runs.extend(reserved);
         }
-        self.sum_up(&board, failed, &mut plan);
+        self.sum_up(&board, failed, passed_over, &mut plan);
         plan
     }
 
@@ -227,15 +226,15 @@ impl Case {
         })
     }
 
-    fn starts(&self, board: &Board, desk: &Desk, plan: &mut Plan) -> Vec<Run> {
+    fn starts(&self, board: &Board, desk: &Desk, plan: &mut Plan) -> (Vec<Run>, bool) {
         let mut asked = self.runs.iter().rev();
         let held = asked
             .find(|run| run.evidence["waiting_condition"] == true)
             .filter(|run| run.open() || self.asks_again(board, run));
         let question = self.budget(board);
         let mut runs = Vec::new();
+        let mut passed_over = false;
         for stage in &self.definition.stages {
-            let owner = desk.owners.get(&stage.id).copied().unwrap_or_default();
             for (key, slot) in board.slots(&stage.id).into_iter().flatten() {
                 let place = (&*stage.id, &**key);
                 if held.is_some_and(|run| !run.at(place.0, place.1)) {
@@ -244,9 +243,8 @@ impl Case {
                 let Some(step) = self.next(board, stage, key, slot, plan) else {
                     continue;
                 };
-                let owner = if held.is_some() { Owner::Server } else { owner };
-                if owner != desk.owner || desk.only.is_some_and(|only| only != place) {
-                    plan.shadow.push((stage.id.clone(), key.clone()));
+                if desk.only.is_some_and(|only| only != place) {
+                    passed_over = true;
                     continue;
                 }
                 let paid = step.kind == Kind::Work && self.paid(stage).is_some();
@@ -280,10 +278,10 @@ impl Case {
             let ask = |step| self.reserve(place, step, "", Input::default(), Executor::Decision);
             runs.extend(step.map(ask));
         }
-        runs
+        (runs, passed_over)
     }
 
-    fn sum_up(&self, board: &Board, failed: bool, plan: &mut Plan) {
+    fn sum_up(&self, board: &Board, failed: bool, passed_over: bool, plan: &mut Plan) {
         let left = self.unfinished(board).filter(|_| !failed);
         let release = self.definition.release_after.as_ref();
         let release = release.and_then(|id| self.definition.stage(id));
@@ -303,8 +301,7 @@ impl Case {
             Some(_) if open(true) && !open(false) && alone => ItemStatus::NeedsDecision,
             Some(_) => ItemStatus::Running,
         };
-        let quiet =
-            !open(true) && !open(false) && plan.waiting.is_empty() && plan.shadow.is_empty();
+        let quiet = !open(true) && !open(false) && plan.waiting.is_empty() && !passed_over;
         if let Some(stage) = left.filter(|_| quiet) {
             plan.wait((&stage.id, ""), "stuck", None);
         }
@@ -489,7 +486,6 @@ impl Case {
         let input = slot.input.clone().unwrap_or_default();
         let digest = step.digest.take().unwrap_or_else(|| slot.digest.clone());
         let mut run = self.reserve((&stage.id, key), step, &digest, input, executor);
-        run.owner = desk.owner;
         Ok(run)
     }
 
@@ -774,10 +770,7 @@ impl Case {
             for run in open {
                 let awaiting_seat = run.state == State::Reserved
                     || run.state == State::Consumed && run.started_at.is_none();
-                if awaiting_seat
-                    && run.owner == Owner::Server
-                    && matches!(stage.id.as_str(), "review" | "design_review")
-                {
+                if awaiting_seat && matches!(stage.id.as_str(), "review" | "design_review") {
                     reserved.get_or_insert(stage);
                 } else {
                     return Some(stage);
