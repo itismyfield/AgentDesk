@@ -265,27 +265,45 @@ async fn reply_to_left_before_its_prepared_is_no_other_pieces_reply() {
 
 #[tokio::test]
 async fn an_answer_after_a_mid_turn_exit_replies_to_its_own_input() {
+    check_answer_after_exit("second", false, &[Some(B)]).await;
+}
+
+#[tokio::test]
+async fn a_same_text_retry_after_a_mid_turn_exit_replies_to_its_own_input() {
+    check_answer_after_exit("first", true, &[None, Some(B)]).await;
+}
+
+async fn check_answer_after_exit(second: &str, send_card: bool, expected: &[Option<u64>]) {
     let f = Fixture::new();
-    f.register("a", "first");
-    f.register("b", "second");
-    f.append(&[user("u1", "first"), answer("cut")]);
-    let own = append(&f, &[user("u2", "second"), answer("own")]);
+    let first = f.register("a", "first");
+    let cut = append(&f, &[user("u1", "first"), answer("cut")]);
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let (mut writer, anchors) = (harness.writer(), Anchors::default());
+    writer.attach_reply_anchors(anchors.clone());
+    let offset = if send_card { cut.end } else { 0 };
+    if send_card {
+        f.receipt(&first, "u1", "first");
+        settle(&f, &anchors, &registrations(&f, &[("a", A)]));
+        assert_eq!(writer.deliver(&tool(&f, "card", cut)).await, Step::Done);
+    }
+    f.register("b", second);
+    let own = append(&f, &[user("u2", second), answer("own")]);
     f.append(&[close()]);
     let mut inputs = registrations(&f, &[("a", A), ("b", B)]);
     let next = inputs.iter_mut().map(std::sync::Arc::make_mut);
     for r in next.filter(|r| r.ticket.key.primary() == Some(B)) {
         let mut key = r.ticket.key.to_value();
         key["attempt"]["target"]["execution_nonce"] = json!("birth-2");
+        key["attempt"]["source"]["offset"] = json!(offset);
         r.ticket.key = key.into();
-        r.ticket.source.as_mut().unwrap().target["execution_nonce"] = json!("birth-2");
+        let source = r.ticket.source.as_mut().unwrap();
+        source.target["execution_nonce"] = json!("birth-2");
+        source.offset = offset;
     }
-    let harness = Harness::new();
-    harness.gate.acquired();
-    let (mut writer, anchors) = (harness.writer(), Anchors::default());
-    writer.attach_reply_anchors(anchors.clone());
     settle(&f, &anchors, &inputs);
     assert_eq!(writer.deliver(&piece(&f, "own", own)).await, Step::Done);
-    assert_eq!(*harness.port.reply_to.lock().unwrap(), [Some(B)]);
+    assert_eq!(*harness.port.reply_to.lock().unwrap(), expected);
     assert!(harness.port.joined.lock().unwrap().is_empty());
 }
 
