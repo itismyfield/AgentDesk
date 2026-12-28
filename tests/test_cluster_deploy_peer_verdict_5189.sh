@@ -584,36 +584,24 @@ fi
 # there, so a stale body cannot turn the verdict green; what it does corrupt is
 # the report the operator reads, which would say `ready=true` about a peer this
 # round could not reach at all. That is the assertion below.
-probe_round_file="$TMP_ROOT/probe-round"
-printf '0\n' >"$probe_round_file"
-# shellcheck disable=SC2034  # Read by the production function loaded through eval.
-# Allow four probes at one-second intervals even with jq-less predicate work.
-DEPLOY_PEER_VERDICT_TIMEOUT_SECS=7
-# shellcheck disable=SC2034  # Read by the production function loaded through eval.
-DEPLOY_PEER_VERDICT_POLL_INTERVAL_SECS=1
 # shellcheck disable=SC2329  # Invoked indirectly by the production wait function.
 _probe_peer_deploy_state() {
     # The first probe has valid exemptions but no marker. The second has the
     # marker and same alarms but no usable exemptions. The third returns a
     # ready body without a marker, then later probes fail.
-    # Each probe runs in its own command substitution, so keep the count in a file.
-    local round
-    round=$(cat "$probe_round_file")
-    round=$((round + 1))
-    printf '%s\n' "$round" >"$probe_round_file"
     local alarm_body='{"ok":false,"status":"degraded","db":true,"server_up":true,"dashboard":true,"fully_recovered":true,"degraded_reasons":["tui_o:too_many_readers:222"]}'
-    if [ "$round" -eq 1 ]; then
+    if [ "$SECONDS" -eq 0 ]; then
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
             missing 'no terminal marker' target-head read \
             false 'ok=false, status=degraded' "$alarm_body" none readers:222 smoke:222
         return 0
     fi
-    if [ "$round" -eq 2 ]; then
+    if [ "$SECONDS" -eq 1 ]; then
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
             success complete target-head read false 'ok=false, status=degraded' "$alarm_body" none readers:222x
         return 0
     fi
-    if [ "$round" -eq 3 ]; then
+    if [ "$SECONDS" -eq 2 ]; then
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
             missing 'no terminal marker' target-head read false 'ok=false, status=degraded' "$STANDBY_READY_BODY"
         return 0
@@ -621,13 +609,18 @@ _probe_peer_deploy_state() {
     return 255
 }
 
-stale_verdict="$(run_peer_verdict)"
+stale_verdict="$(
+    unset SECONDS
+    SECONDS=0
+    sleep() { SECONDS=$((SECONDS + $1)); }
+    DEPLOY_PEER_VERDICT_TIMEOUT_SECS=3 DEPLOY_PEER_VERDICT_POLL_INTERVAL_SECS=1 run_peer_verdict
+)"
 stale_rc="${stale_verdict%%$'\n'*}"
 stale_out="${stale_verdict#*$'\n'}"
 if [ "$stale_rc" -eq 0 ]; then
     fail_test "a peer that stopped answering after one ready poll must not be verified; got: $stale_out"
-elif [ "$(cat "$probe_round_file")" -lt 4 ]; then
-    fail_test "this case needs at least four probes; the loop ran $(cat "$probe_round_file")"
+elif ! grep -q 'peer probe failed' <<<"$stale_out"; then
+    fail_test "the verdict must report the lost peer after its last ready response; got: $stale_out"
 elif ! grep -q 'ready=false' <<<"$stale_out"; then
     fail_test "a round whose probe failed must report ready=false -- the previous round's body must not be re-judged and reported as this round's health; got: $stale_out"
 fi
