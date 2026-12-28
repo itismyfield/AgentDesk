@@ -248,6 +248,7 @@ async fn first_worker_poll_publishes_readiness_for_peer_placement_pg() {
     let provider = "boot-placement";
     let _probe = readiness::ScopedExecutionProbe::install(&[(provider, true)]);
     let mut config = Config::default();
+    config.cluster.enabled = true;
     config.cluster.instance_id = Some(worker.into());
     node_registry::register_boot_for_tests(&pool, &config, config.cluster.role)
         .await

@@ -45,6 +45,7 @@ impl RunnerJoin {
         }
         config.cluster.enabled = true;
         config.cluster.instance_id = Some(self.runner_id.clone());
+        config.cluster.instance_id = config.cluster.node_name();
         config.cluster.api_base_url = Some(runner);
         config.cluster.role = ClusterRole::Runner;
         config.cluster.runtime_profile = RuntimeProfile::Runner;
@@ -102,7 +103,7 @@ pub(super) fn prepare_runner(
     crate::config::test_instance::environment::refuse_service_management()?;
     let postgres = PostgresTarget::new(&pg_host, pg_port, &pg_database, pg_tunnel)
         .ok_or("invalid shared PostgreSQL target; use --pg-tunnel with a loopback host only")?;
-    let request = RunnerJoin {
+    let mut request = RunnerJoin {
         hub_id,
         hub_origin,
         runner_id,
@@ -110,6 +111,7 @@ pub(super) fn prepare_runner(
         postgres,
     };
     let config = request.prepare()?;
+    request.runner_id = config.cluster.instance_id.clone().unwrap_or_default();
     let token = token.filter(|value| !value.trim().is_empty());
     let database = crate::services::settings::startup::database_summary(&config);
     if pg_tunnel && (token.is_some() || database == "env:DATABASE_URL") {
@@ -446,6 +448,10 @@ mod guild_tests {
         assert_eq!(providers, ["antigravity", "claude", "codex"]);
         assert!(saved.agy_acp.enabled);
         assert_eq!((saved.database.port, saved.database.pool_max), (15433, 8));
+        let mut standalone = runner_join("hub");
+        standalone.runner_id = "single-node".into();
+        let joined = standalone.prepare().unwrap().cluster.instance_id;
+        assert_eq!(joined, Some(crate::services::platform::hostname_short()));
     }
 
     #[test]

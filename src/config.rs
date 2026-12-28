@@ -46,7 +46,9 @@ mod channel_alias;
 pub use channel_alias::{channel_snowflake, resolve_channel_alias};
 pub mod runtime_profile;
 pub mod test_instance;
-pub use runtime_profile::{ClusterConfig, ClusterIntakeRoutingConfig, RuntimeProfile};
+pub use runtime_profile::{
+    ClusterConfig, ClusterIntakeRoutingConfig, RuntimeProfile, STANDALONE_NODE,
+};
 mod cluster_role;
 pub use cluster_role::ClusterRole;
 mod cluster_types;
