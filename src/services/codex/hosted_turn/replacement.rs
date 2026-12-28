@@ -15,9 +15,22 @@ pub(super) struct Replacement<'a> {
     reason: LaunchOptionsMismatch,
 }
 
+pub(super) fn turn_open(turn: &CodexHostedTurn<'_>, record: &HostedExecution) -> bool {
+    restart_intent::live_source(turn.channel_id, record)
+        .ok()
+        .and_then(|(_, source)| latest_snapshot(&source.path))
+        .is_some_and(|(file, read)| {
+            let quiet = file.modified().ok().and_then(|at| at.elapsed().ok());
+            read.is_some_and(|read| read.end == NativeEnd::Open)
+                && quiet.is_none_or(|quiet| quiet < STALE_OPEN_AFTER)
+        })
+}
+
 fn preserves_session(reason: &LaunchOptionsMismatch) -> bool {
     reason.changed_field_names().is_some_and(|fields| {
-        (fields.contains(&"model") || fields.contains(&"fast_mode_enabled"))
+        (fields.contains(&"model")
+            || fields.contains(&"fast_mode_enabled")
+            || fields.contains(&"reasoning_effort"))
             && fields.iter().all(|name| {
                 matches!(
                     *name,

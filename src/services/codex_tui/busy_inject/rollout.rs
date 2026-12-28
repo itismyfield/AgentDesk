@@ -4,6 +4,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+pub const STALE_OPEN_AFTER: std::time::Duration = std::time::Duration::from_secs(600);
 const MAX_SCAN_BYTES: u64 = 64 * 1024 * 1024;
 const SCAN_BLOCK_BYTES: u64 = 64 * 1024;
 
