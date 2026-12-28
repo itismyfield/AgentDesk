@@ -305,7 +305,7 @@ async fn gateway_takeover() {
     };
     let claimer = Arc::new(Mutex::new(None));
     let (slot, share) = (Arc::clone(&claimer), test_override::shared_channels());
-    test_hook::set(raced, Step::BeforePlan, move || {
+    test_hook::set(raced, Step::BeforeWrite, move || {
         let (at_claim, reached) = std::sync::mpsc::channel();
         let claim = std::thread::spawn(move || {
             let _channels = share();
@@ -328,7 +328,11 @@ async fn gateway_takeover() {
     let (committed, ()) = tokio::join!(activated, raced_log.bind_after(0, &raced_rollout));
     assert!(committed);
     assert_eq!(init_sources(&store, raced), [(raced_rollout, 0)]);
-    let (waited, claim) = claimer.lock().unwrap().take().expect("init planning began");
+    let (waited, claim) = claimer
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the takeover wrote its init");
     assert!(waited, "the claim waited on the adoption lock");
     assert!(
         matches!(claim.join().unwrap(), Ok(true)),

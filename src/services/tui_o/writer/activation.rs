@@ -191,11 +191,7 @@ fn adopt(
     let at = Instant::now();
     let checked = facts
         .and_then(|facts| facts.transient_blocker().map_or(Ok(()), Err))
-        .and_then(|()| {
-            #[cfg(any(test, feature = "test-support"))]
-            test_hook::run(channel, test_hook::Step::BeforePlan)?;
-            plan()
-        });
+        .and_then(|()| plan());
     spent.check = since(at);
     let plan = checked.inspect_err(|_| {
         if *adoption == Adoption::Pending {
@@ -337,7 +333,6 @@ pub mod test_hook {
         BeforeLock,
         BeforeWrite,
         AfterWrite,
-        BeforePlan,
     }
 
     type Hook = Box<dyn FnOnce() -> Result<(), String> + Send>;
