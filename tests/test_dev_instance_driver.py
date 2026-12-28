@@ -522,7 +522,7 @@ class DriverTests(unittest.TestCase):
             ('claude', 'stop', 'reference', {}),
             ('claude', 'stop', 'unreferenced', {}),
             ('claude', 'stop', 'author', {}),
-            ('claude', 'stop', 'text', {'stop_text': '이 세션의 호스트를 확인하지 못해 중지하지 않았어요.'}),
+            ('claude', 'stop', 'text', {'stop_text': '지금 멈출 턴을 찾지 못했어요. 방금 끝났거나 곧 시작할 수 있으니, 계속 돌면 다시 눌러 주세요.'}),
             ('claude', 'stop', 'text', {'stop_text': '중단 미확인: 중지하고 있어요...'}),
             ('claude', 'clear', 'absent', {}),
             ('claude', 'clear', 'reference', {}),
