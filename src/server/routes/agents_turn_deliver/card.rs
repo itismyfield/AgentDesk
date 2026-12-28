@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::postgres::shared_config;
+use crate::db::postgres::shared_config::{self, Setting};
 use crate::services::cluster::{
     intake_router_hook::SessionOwnerResolution, node_registry::list_worker_nodes,
 };
@@ -74,10 +74,11 @@ pub(super) async fn route(
             let path = "/api/internal/approved-input";
             let req = forwarding::trusted_request(context, &target, Method::POST, path)?;
             let id = body["origin_id"].as_str().ok_or_else(unavailable)?;
-            let key = format!("approved:{id}");
+            let setting = Setting("approved", id);
             if handoff {
                 let payload = json!([agent, body]).to_string();
-                if !shared_config::put_kv_meta_if_absent(pool, &key, &payload)
+                if !setting
+                    .insert_if_absent(pool, &payload)
                     .await
                     .unwrap_or(false)
                 {
@@ -98,7 +99,7 @@ pub(super) async fn route(
                 };
                 return Err((status, Json(json!({"remote":true,"ok":ok}))));
             }
-            let result = shared_config::handoff_result(pool, &key)
+            let result = shared_config::handoff_result(pool, id)
                 .await
                 .unwrap_or_else(|_| "unconfirmed".into());
             Err((StatusCode::OK, Json(json!({"resume_status":result}))))
@@ -117,11 +118,10 @@ pub(in crate::server::routes) async fn receive(
 async fn consume(state: &AppState, reference: &Value) -> Option<()> {
     let pool = state.pg_pool_ref()?;
     let id = reference["id"].as_str()?;
-    let key = format!("approved:{id}");
+    let setting = Setting("approved", id);
     let (agent, body): (String, Value) = match reference["kind"].as_str()? {
         "handoff" => {
-            let value: String = sqlx::query_scalar("SELECT value FROM kv_meta WHERE key=$1")
-                .bind(&key).fetch_one(pool).await.ok()?;
+            let value = setting.read(pool).await.ok()??;
             serde_json::from_str(&value).ok()?
         }
         "a2ui_card" => sqlx::query_as("SELECT agent_id,pending_payload FROM discord_chat_cards
@@ -137,7 +137,7 @@ async fn consume(state: &AppState, reference: &Value) -> Option<()> {
     let local = state.cluster_instance_id.as_deref()?;
     let caller = if handoff {
         let payload = json!([agent, body]).to_string();
-        shared_config::claim_handoff(pool, &key, &payload, local)
+        shared_config::claim_handoff(pool, id, &payload, local)
             .await
             .ok()?
             .then_some(HumanInputCaller::CompletedHandoff)?
@@ -153,9 +153,7 @@ async fn consume(state: &AppState, reference: &Value) -> Option<()> {
     let reply = deliver(caller, state, &agent, headers, &raw, Some(&mut approval)).await;
     if handoff {
         let result = resume_status(reply, &body["channel_id"]).0;
-        shared_config::compare_exchange_kv_meta(pool, &key, "unconfirmed", result, None)
-            .await
-            .ok()?;
+        setting.exchange(pool, "unconfirmed", result).await.ok()?;
     } else {
         let previous = approval.card.map_or("unknown", |_| "pending");
         settle(pool, &body, reply.0.as_u16(), &reply.1.0, previous)

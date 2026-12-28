@@ -18,14 +18,15 @@ pub async fn load_last_session_path_async(
     channel_id: u64,
     deadline: Option<std::time::Instant>,
 ) -> Option<String> {
-    use crate::db::postgres::shared_config;
+    use crate::db::postgres::shared_config::Setting;
     use crate::services::discord::{internal_api, session_locator::before_deadline};
 
-    let key = last_session_path_key(token_hash, channel_id);
-    let direct = internal_api::get_kv_value_async(None, &key);
+    let scope = format!("{token_hash}:{channel_id}");
+    let setting = Setting("discord:last_session", &scope);
+    let direct = internal_api::get_kv_value_async(None, setting);
     let value = match before_deadline(deadline, direct).await? {
         Ok(value) => value,
-        Err(_) => before_deadline(deadline, shared_config::value(pg_pool?, &key))
+        Err(_) => before_deadline(deadline, setting.read(pg_pool?))
             .await?
             .ok()?,
     };
