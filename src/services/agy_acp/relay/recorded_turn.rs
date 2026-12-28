@@ -536,7 +536,7 @@ impl ScreenTurn {
     }
 
     fn apply(&mut self, step: Step, answer: &mut output::TurnOutput, steered: &mut BTreeSet<u64>) {
-        let result = matches!(step.kind.as_str(), "GENERIC" | "SYSTEM_MESSAGE");
+        let result = step.kind == "GENERIC" || step.kind == "SYSTEM_MESSAGE";
         if self.over && !(self.stopping.is_some() && result && !self.tools.is_empty()) {
             return;
         }

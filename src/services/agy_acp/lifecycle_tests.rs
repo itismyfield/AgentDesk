@@ -1097,7 +1097,7 @@ mod screen_turns {
         let mut replies = Vec::new();
         let mut seen = Seen(|prompt: &RecordedPrompt| {
             first.notify_one();
-            if prompt.output.body.ends_with("여름비파 답") {
+            if prompt.output.body.ends_with("같은 답") {
                 later.notify_one();
             }
             if prompt.terminal.is_some() {
@@ -1124,11 +1124,13 @@ mod screen_turns {
                 (22, "추가 요청\t두  칸\n둘째 줄\t표식 여름비파"),
                 (23, "같은 글"),
                 (24, "같은 글"),
-                (25, "첫 글"),
-                (26, "둘째 글"),
-                (27, "하나\n\n다음 줄"),
-                (28, "둘"),
-                (29, "셋"),
+                (25, "같은 글"),
+                (26, "같은 글"),
+                (27, "첫 글"),
+                (28, "둘째 글"),
+                (29, "하나\n\n다음 줄"),
+                (30, "둘"),
+                (31, "셋"),
             ] {
                 cadence.tick().await;
                 seat.offer(
@@ -1155,6 +1157,10 @@ mod screen_turns {
                     0,
                 ),
                 (10, "PLANNER_RESPONSE", "여름비파 답", 0),
+                (11, "USER_INPUT", "<USER_REQUEST>같은 글</USER_REQUEST>", 0),
+                (12, "PLANNER_RESPONSE", "같은 답", 0),
+                (13, "USER_INPUT", "<USER_REQUEST>같은 글</USER_REQUEST>", 0),
+                (14, "PLANNER_RESPONSE", "같은 답", 0),
             ]);
             *terminal.state.lock().unwrap() = "done";
             later.notified().await;
@@ -1162,10 +1168,10 @@ mod screen_turns {
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
             tokio::time::resume();
             for (index, body, reply) in [
-                (11, "구리여우", "구리여우 답"),
-                (13, "같은 글\n같은 글", "같은 답 같은 답"),
-                (15, "첫 글\n둘째 글", "첫 답 둘째 답"),
-                (17, "하나\n\n다음 줄\n둘\n셋", "세 글 답"),
+                (15, "구리여우", "구리여우 답"),
+                (17, "같은 글\n같은 글", "같은 답 같은 답"),
+                (19, "첫 글\n둘째 글", "첫 답 둘째 답"),
+                (21, "하나\n\n다음 줄\n둘\n셋", "세 글 답"),
             ] {
                 let input = format!(
                     "<USER_REQUEST>\n{body}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>context</ADDITIONAL_METADATA>"
@@ -1180,7 +1186,7 @@ mod screen_turns {
             crate::test_support::wait::await_within(async { tokio::join!(send, offer) }, WAIT_CAP)
                 .await;
         sent.unwrap();
-        let expected = "first answer\n\n연두그늘 답\n\n여름비파 답\n\n구리여우 답\n\n같은 답 같은 답\n\n첫 답 둘째 답\n\n세 글 답";
+        let expected = "first answer\n\n연두그늘 답\n\n여름비파 답\n\n같은 답\n\n같은 답\n\n구리여우 답\n\n같은 답 같은 답\n\n첫 답 둘째 답\n\n세 글 답";
         assert_eq!(replies, [(expected.to_owned(), Some(vec![]), true)]);
     }
 }
