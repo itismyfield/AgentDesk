@@ -68,7 +68,7 @@ function Install {
     $source = Get-Content "$built.source.json" -Raw | ConvertFrom-Json
     if ($source.source_sha -ne $Commit -or $source.sha256 -ne $digest) { throw 'build mismatch' }
     $running = (Runtime).Health
-    if ($running.status -eq 'healthy' -and $running.running_binary.binary_digest -eq $digest) { return }
+    if ($running.status -eq 'healthy' -and $running.running_binary.source_sha -eq $Commit -and $running.running_binary.binary_digest -eq $digest) { return }
     $adapters = "$root\acp-agents"
     $set = "$adapters\sets\$((Get-FileHash sidecars\acp-agents\package-lock.json).Hash)"
     if (!(Test-Path $set)) {
