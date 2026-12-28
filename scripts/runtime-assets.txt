@@ -19,8 +19,6 @@ agentdesk.example.yaml
 LICENSE
 NOTICE
 THIRD_PARTY_NOTICES
-dashboard/src/kit/free/LICENSE.affectui
-dashboard/src/styles/LICENSE.gr8r-studio
 prompts/review-rules.md
 prompts/lite-channel-rules.md
 prompts/shared-agent-rules.md
