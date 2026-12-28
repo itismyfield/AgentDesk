@@ -931,6 +931,12 @@ impl Port {
                 return Err("native effect attempt changed during capture".into());
             }
             if matches!(capture.reason, EffectReason::Outcome) {
+                use crate::db::{decisions::event_of_origin, turns::discord_turn_id};
+                use crate::services::discord::receipt_settle::delivery_origins;
+                let decision = capture
+                    .origins
+                    .iter()
+                    .any(|id| event_of_origin(id).is_some());
                 for (peer, evidence) in joined {
                     state
                         .advance_source(
@@ -956,23 +962,12 @@ impl Port {
                         .flat_map(|item| &item.sources)
                         .map(|s| s.message_id)
                         .collect();
-                    capture.origins.extend(
-                        crate::services::discord::receipt_settle::delivery_origins(
-                            self.channel,
-                            attr.key.identity.primary,
-                            &sources,
-                        ),
-                    );
                     let message = attr.key.identity.primary;
-                    if !crate::domain::human_input::is_discord_key(message)
-                        && capture
-                            .origins
-                            .iter()
-                            .any(|id| crate::db::decisions::event_of_origin(id).is_some())
-                    {
-                        capture
-                            .origins
-                            .push(crate::db::turns::discord_turn_id(self.channel, message));
+                    capture
+                        .origins
+                        .extend(delivery_origins(self.channel, message, &sources));
+                    if decision && !crate::domain::human_input::is_discord_key(message) {
+                        capture.origins.push(discord_turn_id(self.channel, message));
                     }
                     capture.joined.push(peer);
                 }

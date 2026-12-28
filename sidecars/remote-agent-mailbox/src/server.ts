@@ -211,18 +211,21 @@ function introspectedIssuer(token: string, iss: unknown) {
 function authorizer(cfg: Config, hooks: Hooks) {
   const rejected = new Map<string, { until: number; status: number }>()
   const general = { free: 8 }, dot = { free: 2 }, work = { free: 2 }
+  let verifiedDot: { key: string; until: number } | undefined
   return async (req: IncomingMessage): Promise<Grant | number> => {
     const token = /^Bearer ([^\s,]{1,8192})$/i.exec(req.headers.authorization ?? '')?.[1]
     if (!token) return 401
     const key = createHash('sha256').update(token).digest('hex')
     const cached = rejected.get(key)
     if (cached && cached.until > hooks.now()) return cached.status
-    const client = clientHint(token)
-    const slot = cfg.dotClient && client === cfg.dotClient ? dot : cfg.work && client === cfg.work.client ? work : general
+    const reserved = verifiedDot?.key === key && hooks.now() < verifiedDot.until
+    const slot = reserved && dot.free ? dot : cfg.work && clientHint(token) === cfg.work.client ? work : general
     if (!slot.free) return 503
     slot.free--
     try {
       const result = authorize(token, await hooks.introspect(token), cfg, hooks.now() / 1000)
+      if (typeof result !== 'number' && !result.principal) verifiedDot = { key, until: result.until }
+      else if (verifiedDot?.key === key) verifiedDot = undefined
       if (typeof result === 'number' && rejected.size < 256) {
         const entry = { status: result, until: hooks.now() + 5000 }
         rejected.set(key, entry)

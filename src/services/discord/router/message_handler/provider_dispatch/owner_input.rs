@@ -286,15 +286,11 @@ pub fn owner_drive(
                                 .map(Ok)
                         };
                         let active = snapshot.active_user_message_id.map(|id| id.get());
-                        let metadata = kept.as_ref().and_then(|ctx| ctx.get("metadata"));
+                        let exclusive =
+                            target::exclusive(pool.as_ref(), channel, active, kept.as_ref());
                         match running {
                             None => handed(front).await,
-                            Some(_)
-                                if crate::domain::agent_handoff::InterruptPolicy::waits_for_turn(
-                                    metadata,
-                                )
-                                    || target::exclusive(pool.as_ref(), channel, active).await =>
-                            {
+                            Some(_) if exclusive.await => {
                                 acp_input::hold(&mailbox, front, None).await
                             }
                             Some(Err(error)) => Err(error),
@@ -1377,16 +1373,10 @@ pub(super) fn execute_owned(
         let _ = settled.send(Err(error.clone()));
         return Err(error);
     }
-    let registered = owned_busy::late(
-        &turn,
-        (origin, late.own_turn),
-        &mailbox,
-        claim.front(),
-        || {
-            let kind = (turn.provider.as_str(), origin, false);
-            Registration::observed(mailbox.clone(), kind, (turn.host, None), &claim.front().1)
-        },
-    );
+    let registered = owned_busy::late(&turn, (origin, late.own_turn), &mailbox, &claim, || {
+        let kind = (turn.provider.as_str(), origin, false);
+        Registration::observed(mailbox.clone(), kind, (turn.host, None), &claim.front().1)
+    });
     let as_restart = crate::services::codex::hosted_turn::restart_intent::scope;
     match registered {
         Ok(mut owner) => as_restart(restart, || {

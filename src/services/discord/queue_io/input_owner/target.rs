@@ -44,9 +44,18 @@ pub enum Route {
     Held(Cause),
 }
 
-pub async fn exclusive(pool: Option<&sqlx::PgPool>, channel: u64, active: Option<u64>) -> bool {
+pub async fn exclusive(
+    pool: Option<&sqlx::PgPool>,
+    channel: u64,
+    active: Option<u64>,
+    context: Option<&serde_json::Value>,
+) -> bool {
     use crate::services::discord::decision_drain::message_of;
     use adk_runtime::services::remote_agent_mailbox::work;
+    let metadata = context.and_then(|ctx| ctx.get("metadata"));
+    if crate::domain::agent_handoff::InterruptPolicy::waits_for_turn(metadata) {
+        return true;
+    }
     if active.is_some_and(crate::domain::human_input::is_discord_key) {
         return false;
     }

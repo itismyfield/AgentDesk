@@ -2,42 +2,26 @@ use crate::services::agents::input_result::{self, InputResult, OriginChannel};
 use crate::services::discord::Error;
 use sqlx::PgPool;
 
-fn local_link(text: &str) -> bool {
-    use url::Host;
+fn local_link(text: &str, sensitive: &regex::Regex) -> bool {
     static LINKS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r#"(?i)https?://[^\s/\\?#<>"'(),]+"#).unwrap()
     });
-    LINKS.find_iter(text).any(|link| {
-        let Ok(url) = url::Url::parse(link.as_str()) else {
-            return false;
-        };
-        match url.host() {
-            Some(Host::Ipv4(ip)) => {
-                ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified()
-            }
-            Some(Host::Ipv6(ip)) => {
-                ip.is_loopback()
-                    || ip.is_unspecified()
-                    || ip.is_unique_local()
-                    || ip.is_unicast_link_local()
-            }
-            Some(Host::Domain(name)) => {
-                name.trim_end_matches('.').rsplit('.').next() == Some("localhost")
-            }
-            None => false,
-        }
-    })
+    LINKS
+        .find_iter(text)
+        .filter_map(|link| url::Url::parse(link.as_str()).ok())
+        .any(|url| url.host_str().is_some_and(|host| sensitive.is_match(host)))
 }
 
 fn public(text: &str) -> bool {
     static SENSITIVE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(concat!(
-            r"(?i)(?:^|[^\w./\\])(?:/[^/\s]|~[\w.-]*[/\\]|\.{1,2}[/\\]|[a-z]:[/\\]|\\\\[^\\\s]+\\|file:/)",
-            r"|(?:^|[^\w.:/\\-])(?://[^/\s]+/|(?:[\w.-]+[/\\])+[\w.-]+\.[a-z])",
-            r"|[^\x00-\x7F]/(?:[a-z0-9_.~-]|[^/\s]+/)",
-            r"|(?:^|[^a-z0-9_.:/\\-])(?:[a-z_.-][a-z0-9_.-]+[/\\][\w.-]|[a-z][/\\][a-z_.-][\w.-])",
+            r"(?i)(?:^|[^a-z0-9_./\\-])(?:",
+            r"/(?:users|home|private|tmp|var|etc|opt|usr|volumes|root|bin|sbin|lib64?|proc|dev|run|mnt|media|srv|sys|boot|applications|system|library|data|workspace|~)(?:$|[^a-z0-9_.-])",
+            r"|(?:~[\w.-]*|\.[\w.-]*|assets|crates|dashboard|docs|examples|fuzz|migrations|native|prompts|scripts|sidecars|skills|src|tests|target)[/\\]",
+            r"|[a-z]:[/\\]|\\\\[^\\\s]+\\|file:/)",
+            r"|(?:^|[^\w.:/\\-])//[^/\s]+/",
             r"|(?:localhost|[\w.-]+\.(?:local|internal|lan))(?:$|[^a-z0-9_-])",
-            r"|(?:^|[^0-9])(?:127\.\d|(?:0\.\d{1,3}|10\.\d{1,3}|192\.168|169\.254|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))(?:\.\d{1,3}){2})",
+            r"|(?:^|[^0-9])(?:(?:0|10|127)\.\d{1,3}|192\.168|169\.254|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))(?:\.\d{1,3}){2}(?:$|\D)",
             r"|\[::\]|::(?:0{0,3}1(?:$|[^0-9a-f])|ffff:)|(?:^|[^a-f0-9])(?:f[cd][a-f0-9]{2}|fe[89ab][a-f0-9]|0{1,4}(?::0{1,4}){6}):",
             r"|<[@#][!&]?\d+>|@(?:everyone|here)\b|\d{12}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}",
             r"|[\p{C}&&[^\n\t]]",
@@ -48,7 +32,7 @@ fn public(text: &str) -> bool {
         || text.encode_utf16().count() > 8000
         || crate::utils::redact::redact_known_secrets(text) != text
         || SENSITIVE.is_match(text)
-        || local_link(text)
+        || local_link(text, &SENSITIVE)
     {
         return false;
     }

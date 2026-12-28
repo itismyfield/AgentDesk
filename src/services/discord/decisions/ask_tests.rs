@@ -2492,8 +2492,13 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 "deny /private/file.txt",
                 "deny 경로는/home/me",
                 "deny docs/notes",
+                "deny 노트:docs/notes",
+                "deny 메모:.git/config",
+                concat!("deny 요청은/", "Users/", "me"),
+                "deny 127.0.0.1",
+                "deny http://127.1",
                 "deny localhost:8888",
-                "deny http://192.168.1.7",
+                concat!("deny http://", "192.", "168.", "1.7"),
                 "deny http://2130706433:8080",
                 "deny https://10.1/status",
                 "deny [::1]",
@@ -2885,6 +2890,18 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                         .await
                         .unwrap();
                     assert!(grant().await.is_none());
+                    if provider != Antigravity {
+                        let followup =
+                            queue_item(CHANNEL, 940_000_000_008_299, OWNER, 1, "for current turn");
+                        queue
+                            .v2_admit_ticket(followup, "current".into())
+                            .await
+                            .unwrap();
+                        let next = grant().await.expect("normal turn can take its followup");
+                        assert_eq!(next.1.text, "for current turn");
+                        consume(next).await.unwrap();
+                        assert!(grant().await.is_none());
+                    }
                     queue.hard_stop().await;
                     let work = grant().await.unwrap();
                     assert_eq!(work.1.message_id, message);
@@ -2923,7 +2940,13 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             send().await.unwrap();
             let rejected = case.strip_prefix("deny ");
             let final_text = rejected.unwrap_or(
-                "[참고] 12/28 일정\n## 요약\nA/B 중 A를 권합니다. PR #12387 그리고/또는 https://example.com/guide 참고"
+                concat!(
+                    "[참고] 12/28 일정\n## 요약\nA/B 중 A를 권합니다. PR #12387 그리고/또는 https://example.com/guide 참고\n",
+                    "CI/CD 설정을 고쳤습니다. TCP/IP 기본값입니다. and/or, Claude/Codex 모두 됩니다. ",
+                    "client/server 구조, 속도는 60 km/h 입니다. 읽기/쓰기/실행 권한, 서버/API 구분, PR/이슈 정리. ",
+                    "평균 127.5초 걸렸습니다. input/output 토큰, 12월/1월 비교, 2026/12/29, I/O 대기, 24/7 운영. ",
+                    "https://example.com/docs/notes https://example.com/home/me"
+                )
             );
             let channel = CHANNEL.to_string();
             let turn = format!("discord:{channel}:{message}");

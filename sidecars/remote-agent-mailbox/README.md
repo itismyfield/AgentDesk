@@ -35,7 +35,7 @@ With `ADK_MAILBOX_DOT_CLIENT` set, Dot requires both the configured subject and 
 
 Subscribe to `mailbox.requested` with empty arguments. The sidecar verifies the signed challenge and stores a lease no longer than the requested TTL, 24 hours or the authorizing access token’s remaining lifetime, whichever is shortest. An omitted or null TTL uses the latter two bounds. Renew through the client. A single verified webhook receives only an opaque request ID, not user text. The adapter only sends to a resolved public address on the configured origin, retains the original TLS name and does not follow redirects or use ambient proxies. Cursors are null (no subscription history replay). Muse does not have an adapter.
 
-Each process allows eight simultaneous general verifications and two each for tokens labelled with the configured Dot and work client IDs. The unverified label only selects capacity. Opaque tokens use general capacity. Excess calls and verifier outages return 503. The process keeps up to 256 refusal statuses keyed by SHA-256 token digest for five seconds. Successful verifications and outages are never cached.
+Each process allows eight general verifications, two work verifications and two extra checks for the most recently verified Dot access token. Only its SHA-256 digest and expiry determine eligibility for the extra capacity. A matching request can also use general capacity. First use and token changes need a general slot. The mailbox still checks every grant with the issuer on each Dot request, including opaque tokens. Excess calls and verifier outages return 503. At most 256 refusal statuses are kept by token digest for five seconds. No token text, grant or outage is cached.
 
 ## Gemini
 

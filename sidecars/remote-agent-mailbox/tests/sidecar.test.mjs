@@ -1268,12 +1268,30 @@ test('slow verification sheds excess calls, releases slots and briefly remembers
     if (calls <= 8) await release.promise
     throw new Error('unavailable')
   }
-  const batch = Array.from({ length: 8 }, () => status(randomUUID()))
+  assert.equal(await status(dot), 200)
+  const normal = f.hooks.introspect, ready = Promise.withResolvers(), finish = Promise.withResolvers()
+  let concurrent = 0
+  f.hooks.introspect = async token => {
+    if (++concurrent === 2) ready.resolve()
+    if (concurrent <= 2) await finish.promise
+    return normal(token)
+  }
+  const pair = [status(dot), status(dot)]
+  try {
+    await ready.promise
+    assert.equal(await status(dot), 200)
+  } finally {
+    finish.resolve()
+    assert.deepEqual(await Promise.all(pair), [200, 200])
+  }
+  f.hooks.introspect = normal
+  const spoof = () => signedAccess(f.cfg.issuer, 'at+jwt', 'dot-app')
+  const batch = Array.from({ length: 8 }, (_, n) => status(n < 2 ? spoof() : randomUUID()))
   try {
     await full.promise
+    assert.equal(await status(dot), 200)
     assert.equal(await status(f.token), 503)
     assert.equal(calls, 8)
-    assert.equal(await status(dot), 200)
   } finally {
     release.resolve()
     assert.deepEqual(await Promise.all(batch), Array(8).fill(503))
