@@ -19,7 +19,7 @@ use std::path::Path;
 
 use crate::services::session_host::{
     CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority, legacy_tmp_session_path,
-    session_temp_path, with_tmux_source_authority,
+    session_temp_path,
 };
 
 pub const CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT: &str = "claude-tui-settings.json";
@@ -80,13 +80,6 @@ pub fn tmux_channel_path(tmux_session_name: &str) -> String {
     session_temp_path(tmux_session_name, TMUX_CHANNEL_TEMP_EXT)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn write_tmux_channel_binding(tmux_session_name: &str, channel_id: u64) -> Result<(), String> {
-    with_tmux_source_authority(tmux_session_name, |authority| {
-        write_tmux_channel_binding_with_name(authority, tmux_session_name, channel_id)
-    })
-}
-
 pub(crate) fn write_tmux_channel_binding_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     channel_id: u64,
@@ -142,6 +135,14 @@ pub(crate) fn rotation_target_was_swapped(_file: &File, _path: &Path) -> std::io
 #[cfg(test)]
 mod channel_binding_tests {
     use super::*;
+
+    use crate::services::session_host::with_tmux_source_authority;
+
+    fn write_tmux_channel_binding(tmux_session_name: &str, channel_id: u64) -> Result<(), String> {
+        with_tmux_source_authority(tmux_session_name, |authority| {
+            write_tmux_channel_binding_with_name(authority, tmux_session_name, channel_id)
+        })
+    }
 
     fn cleanup(session: &str) {
         #[cfg(unix)]

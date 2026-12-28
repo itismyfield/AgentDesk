@@ -14,7 +14,7 @@ use crate::domain::provider_error::FailureCause;
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::tui_o::alarm::UnconfirmedPost;
 use crate::services::tui_o::ownership::OwnershipGate;
-use crate::services::tui_o::repost::io::probe::evidence::SECOND_PASS_AFTER;
+use crate::services::tui_o::repost::probe::evidence::SECOND_PASS_AFTER;
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 use crate::services::tui_o::store::agy_delivery::{Attempt, Journal, Stage, State};
 use crate::services::tui_o::store::{ChannelStore, StoreError};
@@ -1805,12 +1805,8 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         provider.as_str(),
         Arc::new(|channel| {
             Box::pin(async move {
-                Ok((channel == 55).then(|| {
-                    serde_json::from_value(serde_json::json!({
-                        "id":"55", "type":11, "parent_id":"50", "name":"thread"
-                    }))
-                    .unwrap()
-                }))
+                Ok((channel == 55)
+                    .then(|| crate::domain::channel::ChannelInfo::thread_for_test(55, 50)))
             })
         }),
     );
@@ -4445,8 +4441,9 @@ mod pending {
     };
     use crate::services::provider::ProviderKind;
     use crate::services::session_host::{
-        HostKind, registry::session_core_rig_tests::FakeCore,
-        thread_host::recorded_channel_endpoint,
+        HostKind,
+        registry::session_core_rig_tests::FakeCore,
+        thread_host::{RecordedSeat, recorded_seat},
     };
     use crate::services::tui_o::ownership::OwnershipGate;
     use poise::serenity_prelude::ChannelId;
@@ -4470,6 +4467,26 @@ mod pending {
         }
     }
 
+    struct SessionSettled<'a>(&'a sqlx::PgPool, &'a str);
+
+    impl super::Projection for SessionSettled<'_> {
+        async fn apply(
+            &self,
+            lease: super::TurnLease,
+            effect: super::Effect,
+        ) -> Result<(), String> {
+            let super::Effect::SettleSession(execution, usage) = effect else {
+                return Ok(());
+            };
+            let Self(pool, token) = self;
+            lease.settle_session(pool, token, execution, usage).await
+        }
+
+        async fn wake_queue(&self, _: super::TurnLease) -> Result<super::QueueEvidence, String> {
+            Ok(super::QueueEvidence::CheckedEmpty)
+        }
+    }
+
     async fn recover_channel(
         (root, pool, owner): (&Path, &sqlx::PgPool, &HostedOwner),
         transition: &Transition,
@@ -4487,7 +4504,7 @@ mod pending {
             None,
             std::future::ready(Some(recovery_tests::share(wire))),
             &Delivery,
-            &Settled,
+            &SessionSettled(pool, &owner.discord_token_hash),
             (
                 |channel| {
                     let open = unfinished(root, channel).unwrap().into_iter();
@@ -4654,11 +4671,13 @@ IFS= read -r stop
         let prepare = || {
             let plan = RecordedStdio {
                 logical_channel: channel,
-                endpoint: endpoint.clone(),
+                core: Some(crate::services::agy_acp::plan::RelayCore {
+                    endpoint: endpoint.clone(),
+                    witness: core.host().server_witness().unwrap(),
+                }),
                 owner: owner.clone(),
                 identity,
                 execution_nonce: Uuid::new_v4(),
-                witness: core.host().server_witness().unwrap(),
             };
             let launch = Arc::new(
                 RelayLaunch::prepare(
@@ -5207,7 +5226,9 @@ IFS= read -r stop
         runtime.block_on(async {
             let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
-            let target = recorded_channel_endpoint(channel, channel).unwrap();
+            let Some(RecordedSeat::Core(target)) = recorded_seat(channel, channel) else {
+                panic!("missing core seat");
+            };
             let endpoint = crate::services::turn_host::launch_endpoint(target.clone());
             let mut owner = test_support::owner(&channel.to_string());
             owner.provider = "antigravity".into();
@@ -5241,11 +5262,13 @@ IFS= read -r stop
             let launch = async |execution_nonce, epoch| {
                 let plan = RecordedStdio {
                     logical_channel: channel,
-                    endpoint: endpoint.clone(),
+                    core: Some(crate::services::agy_acp::plan::RelayCore {
+                        endpoint: endpoint.clone(),
+                        witness: core.host().server_witness().unwrap(),
+                    }),
                     owner: owner.clone(),
                     identity,
                     execution_nonce,
-                    witness: core.host().server_witness().unwrap(),
                 };
                 let provider = agy_acp::lifecycle_tests::fake_launch(&root, "pending");
                 let relay = Arc::new(
@@ -5267,14 +5290,9 @@ IFS= read -r stop
             let channel_id = ChannelId::new(channel);
             let prepare = async |epoch| {
                 let transition = UnplacedLease::try_acquire(&transition_host, channel_id).unwrap();
-                available(
-                    &pool,
-                    &owner,
-                    Some(&target),
-                    (&transition, (&gate, epoch)),
-                    None,
-                )
-                .await
+                let seat = RecordedSeat::Core(target.clone());
+                let admission = (&transition, (&gate, epoch));
+                available(&pool, &owner, Some(&seat), admission, None).await
             };
             if index == 12 {
                 let first = Uuid::new_v4();

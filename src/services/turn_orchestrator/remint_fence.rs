@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::ChannelMailboxRegistry;
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::provider::CancelToken;
-use poise::serenity_prelude::{ChannelId, MessageId};
 
 #[derive(Debug, Default)]
 struct RemintFence {

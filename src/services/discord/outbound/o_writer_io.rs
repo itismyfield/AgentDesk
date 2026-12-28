@@ -13,7 +13,7 @@ use tokio::time::Instant;
 
 use super::super::SharedData;
 use super::super::health::relay_state::lease::{DeliveryLeaseCell, LeaseToken};
-use crate::services::tui_o::repost::io::{
+use crate::services::discord::outbound::o_writer_repost_io::{
     RepostHttp, UNSENT_LIMIT, Unsupported, acquire_output, create_message, wire_client,
 };
 use crate::services::tui_o::repost::send::{AttemptGuard, WireOutcome};
@@ -67,7 +67,6 @@ impl GatewayPort {
         self
     }
 
-    #[cfg(unix)]
     pub(in crate::services::discord) async fn for_agy_boot(
         http: &Arc<serenity::Http>,
         pool: &sqlx::PgPool,
@@ -256,9 +255,7 @@ impl DiscordPort for GatewayPort {
         async move {
             let message = crate::services::discord::http::text_message(source)
                 .content(content)
-                .allowed_mentions(
-                    crate::services::message_outbox::mentions::relay_allowed_mentions(),
-                );
+                .allowed_mentions(crate::services::discord::http::relay_allowed_mentions());
             let message = match reply_to {
                 Some(id) => message.reference_message(
                     serenity::MessageReference::from((ChannelId::new(channel), MessageId::new(id)))

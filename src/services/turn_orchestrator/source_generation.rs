@@ -1,4 +1,4 @@
-use poise::serenity_prelude::{ChannelId, MessageId};
+use crate::domain::ids::{ChannelId, MessageId};
 
 #[derive(Clone, Debug)]
 pub struct SourceMessageQueuedGeneration {

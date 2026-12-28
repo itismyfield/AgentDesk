@@ -5,12 +5,12 @@ use axum::{Json, http::HeaderMap};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
+use crate::domain::ids::ChannelId;
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCode};
 use crate::services::agents::delegation::StopFence;
 use crate::services::discord::health::health_port::{QueueCancelPort, TurnStopPort};
 use crate::services::provider::ProviderKind;
-#[cfg(unix)]
 use crate::services::session_forwarding::acp_cancel::LiveMailboxCancel;
 use crate::services::turn_cancel_finalizer::{
     FinalizeTurnCancelRequest, TurnCancelCorrelation, finalize_turn_cancel,
@@ -20,7 +20,6 @@ use crate::services::turn_lifecycle::{
     stop_turn_preserving_queue_without_cancel_event,
 };
 use crate::services::turn_orchestrator::fenced_execution;
-use poise::serenity_prelude::ChannelId;
 
 pub mod cancel_effects;
 #[cfg(unix)]
@@ -49,7 +48,6 @@ pub(crate) trait CancelRegistry: TurnStopPort + QueueCancelPort {}
 #[cfg(not(unix))]
 impl<T: TurnStopPort + QueueCancelPort> CancelRegistry for T {}
 
-#[cfg(unix)]
 pub async fn cancel_recorded_acp_mailbox(
     channel: std::num::NonZeroU64,
     turn_nonce: uuid::Uuid,
@@ -58,12 +56,11 @@ pub async fn cancel_recorded_acp_mailbox(
     cancel_fenced_acp_mailbox(channel, turn_nonce, allow_current_token, None).await
 }
 
-#[cfg(unix)]
 async fn cancel_fenced_acp_mailbox(
     channel: std::num::NonZeroU64,
     turn_nonce: uuid::Uuid,
     allow_current_token: bool,
-    fenced: Option<poise::serenity_prelude::MessageId>,
+    fenced: Option<crate::domain::ids::MessageId>,
 ) -> LiveMailboxCancel {
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 
@@ -141,7 +138,6 @@ impl QueueService {
             } else if let Some(message) = fenced {
                 command["expected_message_id"] = json!(message.get().to_string());
             }
-            #[cfg(unix)]
             if let Some(answer) = crate::services::session_forwarding::acp_cancel::cancel(
                 forward_context,
                 headers,

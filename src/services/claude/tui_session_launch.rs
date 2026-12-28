@@ -1,19 +1,20 @@
 #[cfg(unix)]
 mod project_trust;
 
+#[cfg(unix)]
 use super::*;
+#[cfg(unix)]
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
-#[cfg(unix)]
 fn launch_code_mode(
     channel: Option<u64>,
     resume: bool,
     (session_id, transcript): (&str, Option<&std::path::Path>),
     expected_identity: Option<(u64, u64)>,
 ) -> Result<Option<bool>, String> {
+    use crate::domain::ids::ChannelId;
     use crate::services::channel_roles::config_projection::find_channel_binding;
     use crate::services::claude_tui::transcript_tail::recorded_code_mode;
-    use poise::serenity_prelude::ChannelId;
 
     if resume {
         return transcript
@@ -51,7 +52,6 @@ fn launch_code_mode(
     Ok(enabled.then_some(true))
 }
 
-#[cfg(unix)]
 pub fn official_code_mode(
     channel: u64,
     (cwd, home): (&std::path::Path, Option<&std::path::Path>),

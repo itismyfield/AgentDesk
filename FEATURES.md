@@ -15,23 +15,13 @@ Routines schedule recurring work and can be run manually. The runtime persists s
 
 ## Campaigns
 
-A campaign is a durable, revisioned graph of work and dependencies. Nodes can track phases, assignments, blockers, acceptance criteria, issue/PR links, and evidence. The dashboard and `/api/campaigns` read and update this ledger with revision checks, so stale edits do not replace a newer plan. The saved node status and the observed state of a running session are separate. See the [campaign ledger](docs/campaign-ledger.md).
+A campaign is a durable, revisioned graph of work and dependencies. Nodes can track phases, assignments, blockers, acceptance criteria, issue/PR links, and evidence. `/api/campaigns` reads and updates this ledger with revision checks, so stale edits do not replace a newer plan. The saved node status and the observed state of a running session are separate. See the [campaign ledger](docs/campaign-ledger.md).
 
 ## Multiple machines
 
 Full nodes and Execution only runners can share one PostgreSQL control plane. Each device registers its identity and capabilities; leases and claims coordinate ownership. Execution stays node-local, including provider credentials, workspaces, and transcripts. An agent's preferred device applies to new sessions, not to an existing session's ownership. Remote requests still require the configured trust and authentication rules. See [node roles](docs/operations/node-terminology.md) and [runner setup](docs/operations/worker-runtime-profile.md).
 
 ## Dashboard and API
-
-| Dashboard page | Purpose |
-| --- | --- |
-| Home | Current agent activity and work that needs attention |
-| Campaigns | Campaign nodes, dependencies, evidence, and progress |
-| Agents | Agent configuration, skills, and connected sessions |
-| Routines | Schedules, run history, and routine controls |
-| Audit and Stats | Prompt audit, memory anchors, and usage statistics |
-| Release notes | Recent AgentDesk changes |
-| Settings | Server and runtime configuration, connections, and registered devices |
 
 The dashboard is served by the Full runtime. The public health summary is separate from protected detailed diagnostics and write APIs. `/api/docs` and [the generated route inventory](docs/generated/route-inventory.md) describe the current endpoints. The [CLI reference](docs/generated/cli-reference.md) lists local operator commands.
 

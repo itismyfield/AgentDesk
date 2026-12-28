@@ -4,7 +4,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 pub(crate) use super::repost_io_support::{CHANNEL, Mock, Reply, reply};
-use crate::services::tui_o::repost::io::*;
+use crate::services::discord::outbound::o_writer_repost_io::*;
 use crate::services::tui_o::repost::send::{DispatchReport, RepostIds, send_within};
 use crate::services::tui_o::repost::send::{RepostEnvelope, WireOutcome};
 use poise::serenity_prelude as serenity;
@@ -283,8 +283,11 @@ async fn repost_sends_keep_one_nonce_and_marker_outside_the_content() {
 
     let content = "https://example.org/ 첫 줄 😀\n```rust\nfn main() {}\n```".to_owned();
     let footer = format!("재확인 후 추가 전달 {MARKER}");
-    let built =
-        serde_json::to_value(envelope().message(serenity::MessageFlags::SUPPRESS_EMBEDS)).unwrap();
+    let built = serde_json::to_value(repost_message(
+        &envelope(),
+        serenity::MessageFlags::SUPPRESS_EMBEDS,
+    ))
+    .unwrap();
     let seen = json!({"id":"9001", "channel_id": CHANNEL.to_string(), "author":{"id":"42"},
         "content":content, "components":built["components"]});
     let mock = Mock::start(vec![
@@ -311,7 +314,7 @@ async fn repost_sends_keep_one_nonce_and_marker_outside_the_content() {
         .build();
     let legacy_message = crate::services::discord::http::text_message(None)
         .content(content.clone())
-        .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions());
+        .allowed_mentions(crate::services::discord::http::relay_allowed_mentions());
     let _ = ChannelId::new(CHANNEL)
         .send_message(&legacy, legacy_message)
         .await;
@@ -353,12 +356,12 @@ async fn repost_history_trusts_only_an_intact_piece_button() {
     use crate::services::tui_o::repost::identity::{
         IDENTITY_VERSION, SPLIT_VERSION, marker, payload_sha256,
     };
-    use crate::services::tui_o::repost::io::probe::{
+    use crate::services::tui_o::repost::o_piece_delivery::{AdmittedBy, DeliveryRow, PieceKey};
+    use crate::services::tui_o::repost::probe::{
         ProbeRead,
         evidence::{EvidenceScope, RunScope},
         matcher::{Attribution, AttributionSnapshot, RecoveryKind, match_observations},
     };
-    use crate::services::tui_o::repost::o_piece_delivery::{AdmittedBy, DeliveryRow, PieceKey};
     use crate::services::tui_o::repost::send::REPOST_NOTE;
     use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
 
@@ -380,8 +383,8 @@ async fn repost_history_trusts_only_an_intact_piece_button() {
     let ids = RepostIds::for_piece(&marker).unwrap();
     assert!(RepostIds::for_piece(&format!("{marker}x")).is_none());
     let content = "https://example.org/article";
-    let message = RepostEnvelope::additional_for_test(CHANNEL, content.into(), ids.clone())
-        .message(serenity::MessageFlags::SUPPRESS_EMBEDS);
+    let envelope = RepostEnvelope::additional_for_test(CHANNEL, content.into(), ids.clone());
+    let message = repost_message(&envelope, serenity::MessageFlags::SUPPRESS_EMBEDS);
     let wire = serde_json::to_value(message).unwrap();
     let rows = &wire["components"];
     assert_eq!(rows.as_array().unwrap().len(), 1);

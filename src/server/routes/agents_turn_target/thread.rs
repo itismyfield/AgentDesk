@@ -1,7 +1,7 @@
 use std::time::Duration;
 
+use crate::domain::ids::ChannelId;
 use axum::{Json, http::StatusCode};
-use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 
 use super::{AgentTurnTarget, resolve_direct_bound_target, target_error};

@@ -17,16 +17,18 @@ use super::{
 };
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy, steering::owns_message};
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
+#[cfg(unix)]
 use crate::services::discord::official_range;
 pub(super) use crate::services::discord::outbound::o_writer_io::agy::AgyProjection;
 use crate::services::discord::outbound::o_writer_io::{
     ChannelLeases, GatewayPort, agy::execution_of,
 };
+#[cfg(unix)]
 use crate::services::discord::session_termination::restart_recovery::select;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::session_host::terminal_choice::switch_resume;
-use crate::services::turn_host::{TurnHost, recorded_endpoint};
+use crate::services::turn_host::{TurnHost, recorded_seat};
 use crate::services::{
     discord::agy_delivery::{
         ApprovedTurn, Effect, Placement, ProduceFailure, Projection, PromptHandedOff, SettledInput,
@@ -38,7 +40,7 @@ use crate::services::{
 
 use super::recorded_admission::{ReadyChannel, ready_channel, selected};
 use crate::services::tui_o::ownership::OwnershipGate;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use {
     crate::services::discord::agy_delivery::idle_scan_complete,
     crate::services::tui_o::{cutover, store::agy_spool::AgyTarget},
@@ -50,7 +52,7 @@ pub(super) fn expects_recorded_writer(
     channel: ChannelId,
     logical: ChannelId,
 ) -> bool {
-    selected(provider, channel) && recorded_endpoint(channel.get(), logical.get()).is_some()
+    selected(provider, channel) && recorded_seat(channel.get(), logical.get()).is_some()
 }
 
 pub(super) fn admission(
@@ -550,6 +552,7 @@ impl Handoff {
             {
                 tracing::warn!(channel, %error, "agy unsent session settlement held");
             }
+            #[cfg(unix)]
             if !matches!(error, SetupError::PreviousTurnOpen | SetupError::TimerWoken) {
                 let (provider, channel) = (&shared.provider, self.candidate.destination);
                 if let Some(pool) = shared.pg_pool.as_ref() {
@@ -615,7 +618,7 @@ impl Handoff {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::services::discord::agy_delivery::{custody_open, finish_recorded};
@@ -1260,7 +1263,8 @@ mod tests {
             &[&core],
         );
         let _hosts = crate::config::session_hosts::force_config_for_test(&hosted);
-        let endpoint = recorded_endpoint(channel.get(), logical).unwrap();
+        let endpoint =
+            crate::services::turn_host::recorded_endpoint_for_test(channel.get(), logical).unwrap();
         let config = serde_json::from_value(json!({
             "server": {},
             "agents": [{"id": "fixture", "name": "Fixture", "channels":{
@@ -1273,10 +1277,8 @@ mod tests {
         let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
         crate::config_live_reload::install(config);
         if logical != channel.get() {
-            let thread = serde_json::from_value(json!({
-                "id":channel_name, "parent_id":logical.to_string(), "type":11, "name":"fixture"
-            }))
-            .unwrap();
+            let thread =
+                crate::domain::channel::ChannelInfo::thread_for_test(channel.get(), logical);
             assert!(snapshot.record_agy_thread(&thread));
         }
         assert_eq!(
@@ -2011,13 +2013,10 @@ mod tests {
             let launch = crate::services::agy_acp::relay::launch::RelayLaunch::prepare(
             &root.path().join("ar"),
             crate::services::agy_acp::plan::RecordedStdio {
-                logical_channel: channel.get(),
-                endpoint: recorded_endpoint(channel.get(), channel.get()).unwrap(),
+                logical_channel: channel.get(), core: Some(crate::services::agy_acp::plan::RelayCore { endpoint: crate::services::turn_host::recorded_endpoint_for_test(channel.get(), channel.get()).unwrap(), witness: crate::services::session_host::ServerWitness::for_test(1) }),
                 owner: owner.clone(),
                 identity: crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
-                execution_nonce: execution,
-                witness: crate::services::session_host::ServerWitness::for_test(1),
-            },
+                execution_nonce: execution,},
             &provider_launch,
             "fixture".into(),
             std::path::Path::new("/bin/false"),
@@ -2049,7 +2048,7 @@ mod tests {
                 pending.source_ref.initial_source = Some("unrelated-source".into());
             }
             if placed {
-                let endpoint = &launch.plan().endpoint;
+                let endpoint = launch.plan().endpoint().unwrap();
                 let mut location = test_support::location("pane-1");
                 location.host = core.kind().as_str().into();
                 location.execution_node.clone_from(&endpoint.execution_node);
@@ -2285,7 +2284,6 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn previous_turn_handback_does_not_restart_resend_dedup_window() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let mut shared = crate::services::discord::make_shared_data_for_tests();
         Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
         let channel = ChannelId::new(10196001);
@@ -2576,7 +2574,6 @@ mod tests {
             },
         };
         use crate::services::turn_orchestrator::{DecisionHeld, Waiting, waiting_origin};
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let _process = boot(true);
         let mut shared = make_shared_data_for_tests();
         let provider = ProviderKind::Antigravity;
@@ -2855,7 +2852,6 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn input_behind_a_capped_agy_setup_runs_next() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let channel = ChannelId::new(10_196_911);
         let (capped, waiting) = (MessageId::new(10_196_921), MessageId::new(10_196_922));
         let mut shared = crate::services::discord::make_shared_data_for_tests();
@@ -2900,7 +2896,6 @@ mod tests {
         use crate::db::dispatched_sessions::hosted_execution::{
             HostedOwner, HostedState, test_support,
         };
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         for (index, stored) in [false, true].into_iter().enumerate() {
@@ -2954,7 +2949,6 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn unsettled_stage_two_headless_returns_conflict_without_discord_requeue() {
         use crate::services::discord::mailbox_snapshot;
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let channel = ChannelId::new(9474201);
         let message = MessageId::new(9474202);
         let (shared, mut state, cancel) = unsettled_input(channel, message, None, None).await;
@@ -2986,7 +2980,6 @@ mod tests {
     async fn unsettled_worker_outbox_input_moves_to_mailbox_retry_and_releases_row_pg() {
         use crate::services::cluster::intake_worker::{TickOutcome, run_intake_worker_tick};
         use crate::services::discord::health::owner_runtime_for_tests;
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let mut payload = output::tests::payload("9474301", "9474302", "worker");
@@ -2998,7 +2991,7 @@ mod tests {
             .unwrap();
         let (_registry, shared) = owner_runtime_for_tests::registered(&payload.provider).await;
         let mut port = crate::krx_services_tests::intake_worker_executor_tests::PORT;
-        port.execute = |_http, shared, _, request, uploads| {
+        port.execute = |shared, _, request, uploads| {
             Box::pin(async move {
                 let channel = request.channel_id;
                 use crate::services::discord::queue_io::input_owner::{
@@ -3311,6 +3304,7 @@ mod tests {
     }
 
     enum FooterOverlap {
+        Direct,
         Settlement { releases: bool },
         SlowReaction,
         ActiveCancel,
@@ -3345,6 +3339,21 @@ mod tests {
         Box::pin(clear_after_footer(FooterOverlap::ReleasedQueue)).await;
     }
 
+    #[test]
+    fn direct_relay_clear_settles_the_answer_and_forgets_the_old_session_pg() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(|| {
+                std::mem::forget(crate::config::session_hosts::force_for_test(
+                    Some("test-node"),
+                    &[],
+                ))
+            })
+            .build()
+            .unwrap()
+            .block_on(clear_after_footer(FooterOverlap::Direct));
+    }
+
     async fn clear_after_footer(overlap: FooterOverlap) {
         use super::super::super::intake_gate::busy_inject::payload_tests::AcpSink;
         use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
@@ -3357,6 +3366,7 @@ mod tests {
             host_defer_gate::tests::{map_channel, postgres},
             mailbox_try_start_turn,
         };
+        use crate::services::session_host::thread_host::DIRECT_FOR_TEST;
 
         struct Paused<'a> {
             permit: tokio::sync::Semaphore,
@@ -3403,8 +3413,15 @@ mod tests {
             let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
             let (db, pool) = postgres().await;
             let channel = ChannelId::new(833_900_001);
+            let direct = matches!(overlap, FooterOverlap::Direct);
+            if direct {
+                DIRECT_FOR_TEST.lock().unwrap().insert(channel.get());
+            }
             let hosts = [(channel.get(), "test-node")];
-            let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &hosts);
+            let _hosts = crate::config::session_hosts::force_for_test(
+                Some("test-node"),
+                if direct { &[] } else { &hosts },
+            );
             let provider = ProviderKind::Antigravity;
             let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(
                 Some(pool.clone()),
@@ -3428,6 +3445,16 @@ mod tests {
             retired.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
             retired.location.as_mut().unwrap().socket_addr =
                 root.path().join("absent.sock").display().to_string();
+            if direct {
+                retired.state = HostedState::Bound;
+                retired.direct = true;
+                retired.location = None;
+                retired.expected.as_mut().unwrap().root.pid = 2_000_000_000;
+                retired.source_ref.initial_source = Some(format!(
+                    "{execution}:{}",
+                    root.path().join("exited-relay").display()
+                ));
+            }
             sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind,
                 discord_token_hash, channel_id, hosted_execution, raw_provider_session_id, claude_session_id)
                 VALUES ($1,'antigravity','idle','discord_channel',$2,$3,$4,$5,$5)")
@@ -3444,6 +3471,7 @@ mod tests {
             assert_eq!(resume().await.as_deref(), Some(selector.as_str()));
 
             let (releases, released_queue) = match overlap {
+                FooterOverlap::Direct => (true, false),
                 FooterOverlap::Settlement { releases } => (releases, false),
                 FooterOverlap::ReleasedQueue => (true, true),
                 other => {
@@ -3633,6 +3661,7 @@ mod tests {
                 held.rollback().await.unwrap();
                 assert!(finish.await.unwrap());
             }
+            DIRECT_FOR_TEST.lock().unwrap().remove(&channel.get());
             pool.close().await;
             db.drop().await;
         }
@@ -4417,16 +4446,18 @@ mod tests {
             &root.join("ar"),
             RecordedStdio {
                 logical_channel: placed,
-                endpoint: crate::services::hosted_launch::HostedLaunchEndpoint {
-                    execution_node: owner.owner_node.clone(),
-                    config_key: "hosted.default".into(),
-                    socket_addr: root.join("absent-hosted.sock").display().to_string(),
-                    session_name: "agentdesk".into(),
-                },
+                core: Some(crate::services::agy_acp::plan::RelayCore {
+                    endpoint: crate::services::hosted_launch::HostedLaunchEndpoint {
+                        execution_node: owner.owner_node.clone(),
+                        config_key: "hosted.default".into(),
+                        socket_addr: root.join("absent-hosted.sock").display().to_string(),
+                        session_name: "agentdesk".into(),
+                    },
+                    witness: crate::services::session_host::ServerWitness::for_test(1),
+                }),
                 owner,
                 identity: SessionIdentityKind::DiscordChannel,
                 execution_nonce: uuid::Uuid::new_v4(),
-                witness: crate::services::session_host::ServerWitness::for_test(1),
             },
             &crate::services::agy_acp::lifecycle_tests::fake_launch(root, "pending"),
             "fixture".into(),

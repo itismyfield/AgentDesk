@@ -37,12 +37,10 @@ impl SnapshotV2 {
 }
 
 impl SnapshotV2 {
-    #[cfg(unix)]
     pub(crate) fn v2_owes_source_ack(&self) -> bool {
         !self.source_bindings.is_empty()
     }
 
-    #[cfg(unix)]
     pub(crate) fn v2_owes_delay_notice(&self) -> bool {
         !self.hold_notices.is_empty()
     }

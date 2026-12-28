@@ -593,11 +593,6 @@ impl Reservation {
                 .is_some_and(|entry| entry.revision == self.revision)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn not_sent_for_test(self) {
-        self.not_sent()
-    }
-
     pub(crate) fn not_sent(self) {
         let mut released = false;
         let mut state = ledger();

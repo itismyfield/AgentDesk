@@ -13,19 +13,32 @@ Current contract:
 - Idle cleanup closes a session after `session_idle.close_minutes` (90 by default) without checking the terminal composer, so text typed there but not sent can be lost. The conversation is kept.
 - Repeated lifecycle alerts are deduped in `message_outbox` by `(target, reason_code, session_key)` within a short TTL.
 
-## Permission requests and questions (Refs #8603)
+## Turn state signals (Refs #8081, #8603)
 
-A session choice card follows a provider prompt. Only Claude with a database pool starts the card
-handler (`src/services/discord/session_choice.rs`, `spawn`). **실물 남음**
-means the repository lacks a capture of that prompt from the running provider.
-The tests below supply their own events.
+AgentDesk reads turn state from provider signals and does not read the terminal screen. Claude and Codex report
+OSC 7501 through the session host. agy uses its recorded ACP turn. `GET /api/cluster/nodes` shows the result as
+`working`, `done`, `idle` or `blocked` in `channel_presence`.
 
-| Target | Permission request | Question | What to verify in a test session |
-| --- | --- | --- | --- |
-| Claude | 실물 남음 · OSC 7501 reports `state=blocked`, `kind=permission`. Match the displayed tool and target to `PreToolUse` and `PermissionRequest` for the same execution. | 실물 남음 · `kind=question`. Match the title and ordered labels to both hooks for `AskUserQuestion` (one single-select question, 1–9 options). | Trigger a short Bash approval and a two-option question. Check that each card gains buttons only when the hooks identify one matching call. |
-| Codex | OSC 7501 reported `state=blocked`, `kind=permission`. A recent `PermissionRequest` also holds input for two seconds. | An isolated Codex 0.180.0 run on Linux, without hc, rex or Discord, reported `kind=question`. Only a verified run that skips approvals can accept a reply while blocked on a question. | Check that approval holds the message and an explicit question accepts it only when approvals are skipped. |
-| agy | 실물 남음 · The ACP relay answers `session/request_permission` using the session ID, cancellation state and offered options (`agy_acp/relay/recorded_turn.rs`, `reply`). | 실물 남음 · The relay has no separate question handler. It replies with `METHOD_NOT_FOUND` to other incoming request methods. | Trigger both prompts separately and record the ACP method and outcome, or whether the question arrived as ordinary text. |
-| 스레드 | 실물 남음 · Claude can use the parent binding for an unbound child thread and checks the current execution owner before sending a choice. | 실물 남음 · The same Claude hook and window checks apply inside the thread. | In a bound test thread, answer each prompt once and check that only the thread execution receives the answer. |
+- **Server** means a running AgentDesk server showed the state in that API or in its log.
+- **Signal only** means the provider emitted the signal in an isolated Herdr Core session without an AgentDesk server.
+- **No situation** means the prompt never appeared, so the cell is not counted as a pass.
+- **실물 남음** means the repository lacks a capture from the running provider.
+
+| Target | Working | Finished | Permission request | Question |
+| --- | --- | --- | --- | --- |
+| Claude | Server, hc and rex · `osc_working` | Server, hc and rex · `osc_done` | Signal only · `blocked`, `kind=permission`, with the `PermissionRequest` hook. No situation on a server, because sessions start with `--dangerously-skip-permissions`. A test instance does not load folder settings, so an `ask` rule there had no effect. | Server, hc and rex · `blocked`, `kind=question`. |
+| Codex | Server, hc and rex · `osc_working` | Server, hc and rex · `osc_done` | Server, rex · `blocked`, `kind=permission`, in a read-only session (`--sandbox read-only`) after Codex asked to run outside the sandbox. No situation in default sessions, which skip approvals. Not measured on a server with hc; signal only there. | Server, hc and rex · `request_user_input_async` ends the turn, and the recorded question keeps the state `blocked` (`osc_question`). Signal only · the synchronous `request_user_input` reported `blocked`, `kind=question`. |
+| agy | Server · ACP turn `working` | Server · ACP turn `done` | No situation on a server, because agy starts with permission checks skipped. If a request arrives, the relay answers it (`agy_acp/relay/recorded_turn.rs`, `reply`) and shows `blocked` only until the reply is sent. | Unsupported. agy asks in ordinary text and ends the turn, so the state is `done`. The relay replies `METHOD_NOT_FOUND` to request methods other than `session/request_permission`. |
+| 스레드 | Same signals as the provider. The server measurements above ran in threads. | Same as the provider. | 실물 남음 · Claude can use the parent binding for an unbound child thread and checks the current execution owner before sending a choice. | Same as the provider. Answering from a card in a thread is 실물 남음. |
+
+### Prompt cards
+
+A session choice card follows a provider prompt. Claude and Codex start the card handler when a database pool exists
+(`src/services/discord/session_choice.rs`, `spawn`). A Codex card appears only on a project item.
+
+- A Claude permission card gains buttons when the displayed tool and target match one `PermissionRequest` for the same execution.
+- A Claude question card gains buttons when its title and ordered labels match `AskUserQuestion` (one single-select question, 1–9 options).
+- A recent Codex `PermissionRequest` also holds input for two seconds. A Codex reply is accepted while blocked on a question only in a verified run that skips approvals.
 
 The captured hooks in `tests/fixtures/hook_payload/claude-2.1.283.json` and
 `codex-0.169.0.json` show ordinary turn events such as `UserPromptSubmit` and
@@ -36,4 +49,4 @@ The following tests supply the signals used above.
 
 - Claude and threads in `src/services/discord/chat_cards/tests.rs` — `a_permission_window_is_one_card_that_allows_once_or_refuses_pg`, `a_question_card_gains_its_real_options_when_the_details_arrive_pg` and `a_thread_answer_is_not_sent_once_another_node_owns_its_execution_pg`.
 - Codex in `src/services/codex/hosted_turn/busy_tests.rs` — `a_codex_question_accepts_input_only_when_approvals_are_skipped` varies the OSC kind, launch options and permission hook.
-- agy in `src/services/agy_acp/relay/tests/streams.rs` — `permission_during_an_autonomous_turn_is_answered_once` uses a simulated ACP peer.
+- agy in `src/services/discord/agy_delivery/relay_tests/streams.rs` — `permission_during_an_autonomous_turn_is_answered_once` uses a simulated ACP peer.

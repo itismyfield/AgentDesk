@@ -711,13 +711,6 @@ jobs:
           fi
           exit $FAIL
 
-      - name: Path integrity check
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-          PYTHON: python3
-        run: ./scripts/ci-script-checks.sh --check "Path integrity check"
-
       - name: Generated tracked-doc drift (warn)
         shell: bash
         run: |

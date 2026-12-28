@@ -95,7 +95,7 @@ pub async fn send_file_to_channel(
         return Err(format!("File not found: {}", file_path).into());
     }
 
-    let http = adk_runtime::services::discord_http::build_serenity_http(token);
+    let http = crate::services::discord::outbound::rest::build_serenity_http(token);
 
     let channel = ChannelId::new(channel_id);
     let attachment = CreateAttachment::path(path).await?;

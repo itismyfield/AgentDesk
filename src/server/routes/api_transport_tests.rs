@@ -8,6 +8,47 @@ use serde_json::json;
 use std::{io::Read, net::SocketAddr};
 use tower::ServiceExt;
 
+pub fn api_router_with_pg(
+    config: crate::config::Config,
+    broadcast_tx: crate::eventbus::BroadcastTx,
+    batch_buffer: crate::eventbus::BatchBuffer,
+    health_registry: Option<Arc<HealthRegistry>>,
+    pg_pool: Option<sqlx::PgPool>,
+) -> Router {
+    api_router_with_pg_and_cluster(
+        config,
+        broadcast_tx,
+        batch_buffer,
+        health_registry,
+        pg_pool,
+        None,
+    )
+}
+
+fn api_router_with_pg_and_cluster(
+    config: crate::config::Config,
+    broadcast_tx: crate::eventbus::BroadcastTx,
+    batch_buffer: crate::eventbus::BatchBuffer,
+    health_registry: Option<Arc<HealthRegistry>>,
+    pg_pool: Option<sqlx::PgPool>,
+    cluster_instance_id: Option<String>,
+) -> Router {
+    let state = AppState {
+        pg_pool,
+        config: Arc::new(config),
+        broadcast_tx,
+        batch_buffer,
+        health_registry,
+        cluster_instance_id,
+    };
+
+    let access = crate::server::dashboard_auth::DashboardAccess::new(&state.config);
+    crate::server::web_surface::session_cache_policy(
+        api_router_with_dashboard_access(state, access),
+        "/",
+    )
+}
+
 pub(super) fn pg_route_state(pool: sqlx::PgPool, auth_token: Option<&str>) -> AppState {
     let mut config = crate::config::Config::default();
     if let Some(auth_token) = auth_token {

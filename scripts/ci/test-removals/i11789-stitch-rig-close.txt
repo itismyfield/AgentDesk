@@ -1,0 +1,1 @@
+adk-runtime services::process::reaping::tests::provider_fixture_exits_when_stdout_is_blocked | removed | #11789 더는 사용하는 시험이 없는 provider 시험 장치의 자체 수명 타이머만 검증한다. 실제 자식 회수, 종료 상태, 동시 seal 시험은 유지한다.

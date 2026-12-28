@@ -23,7 +23,6 @@ pub mod native_control;
 pub mod native_effects;
 #[cfg(unix)]
 pub mod native_prepare;
-#[cfg(unix)]
 mod recall_feedback;
 pub mod terminal_handler;
 pub mod transcript_lines;

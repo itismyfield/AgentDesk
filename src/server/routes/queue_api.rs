@@ -1,10 +1,10 @@
+use crate::domain::ids::{ChannelId, MessageId};
 use axum::{
     Json,
     body::Bytes,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
 };
-use poise::serenity_prelude::{ChannelId, MessageId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -187,12 +187,12 @@ mod cancel_queue_preserve_pg_tests {
 
     use std::sync::Arc;
 
+    use crate::domain::ids::ChannelId;
     use axum::{
         Router,
         body::{Body, to_bytes},
         http::{Method, Request, StatusCode, header},
     };
-    use poise::serenity_prelude::ChannelId;
     use serde_json::Value;
     use tower::ServiceExt;
 

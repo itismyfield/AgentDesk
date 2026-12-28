@@ -1,6 +1,6 @@
 ---
 name: agentdesk-relay-e2e
-description: AgentDesk Discord 릴레이에서 TUI·pipe 입력, 응답 전달, 대기열과 세션 복구를 E2E 시나리오로 확인한다.
+description: AgentDesk Discord 릴레이에서 TUI·ACP 입력, 응답 전달, 대기열과 세션 복구를 E2E 시나리오로 확인한다.
 ---
 
 # Discord 릴레이 E2E
@@ -27,7 +27,7 @@ python3 scripts/e2e/run_tui_relay.py \
 
 1. 셀·시나리오·marker와 실제 Discord 응답 여부를 기록한다.
 2. Discord 입출력 → 채널 큐 → hc·ACP 입력 → provider transcript → 최종 전송·편집 순으로 최초 실패 지점을 찾는다. 필요하면 `relay-gap-diagnose`를 사용한다.
-3. pipe/fifo 래퍼를 검증하는 경우 실제 래퍼의 `--input-mode pipe` 또는 `--input-mode fifo`와 입력 도달을 확인한다. `ProcessBackend`나 pane 모양만으로 래퍼 사용을 판단하지 않는다. 최종 응답과 mailbox의 idle·큐 비움까지 확인한다.
+3. 최종 응답과 mailbox의 idle·큐 비움까지 확인한다.
 
 보고: 실행한 셀/시나리오, pass/fail/skip 및 known gap, `report.<cell>.json` 또는 `matrix.json` 경로를 적는다. dry-run과 fixture 결과를 live 성공으로 세지 않는다. 결과를 공유하기 전 채널 ID와 로그를 가린다. 같은 실패가 반복되면 최초 실패 단계에 좁은 회귀 검증을 추가한다. API 문서 계약이 누락됐으면 `docs/source-of-truth.md`의 `API_FRICTION` 형식으로 남긴다.
 

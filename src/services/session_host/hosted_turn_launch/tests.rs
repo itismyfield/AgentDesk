@@ -848,15 +848,21 @@ fn taken(world: &World) -> Vec<(bool, usize)> {
 }
 
 fn remember_destination(channel: u64, parent: Option<u64>) -> &'static str {
+    use crate::domain::channel::{ChannelInfo, ChannelKind};
+    use crate::domain::ids::ChannelId;
     use crate::services::channel_roles::config_projection::remember_channel_identity;
     let (kind, title) = if parent.is_some() {
-        (11, "design-thread")
+        (ChannelKind::Thread, "design-thread")
     } else {
-        (0, "design")
+        (ChannelKind::Other, "design")
     };
-    remember_channel_identity(&serde_json::from_value(json!({
-        "id":channel.to_string(), "name":title, "type":kind, "parent_id":parent.map(|id| id.to_string())
-    })).unwrap());
+    remember_channel_identity(&ChannelInfo {
+        id: ChannelId::new(channel),
+        name: title.into(),
+        parent_id: parent.map(ChannelId::new),
+        kind,
+        thread_created: None,
+    });
     title
 }
 
@@ -1984,7 +1990,6 @@ mod bind_resume {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn input_waits_while_the_original_window_runs() {
-        use crate::services::session_host::hosted::pane_probe::{HostOs, ProcessOs, start_text};
         for (kind, channel) in CORES.into_iter().zip(1141440..) {
             let (rig, _, _writer) = outside(ProviderKind::Codex, kind, channel).await;
             let mut window = std::process::Command::new("/bin/cat")
@@ -1992,9 +1997,8 @@ mod bind_resume {
                 .spawn()
                 .unwrap();
             let mut intent = registration(channel).unwrap();
-            let process = &mut intent.original.as_mut().unwrap().process;
-            process.pid = window.id();
-            process.start = start_text(HostOs.start(window.id()).unwrap().identity);
+            intent.original.as_mut().unwrap().process =
+                crate::services::session_host::process_stamp(window.id()).unwrap();
             begin_switch(channel, kind, Some(intent));
             let refused = rig.turn();
             drop(window.stdin.take());
@@ -2177,21 +2181,20 @@ mod recorded_relay {
 
     fn endpoint(rig: &Rig) -> HostedLaunchEndpoint {
         let channel = rig.channel;
-        let target =
-            crate::services::session_host::thread_host::recorded_channel_endpoint(channel, channel)
-                .unwrap();
-        crate::services::turn_host::launch_endpoint(target)
+        crate::services::turn_host::recorded_endpoint_for_test(channel, channel).unwrap()
     }
 
     fn relay(rig: &Rig, change: impl FnOnce(&mut RecordedStdio)) -> Arc<RelayLaunch> {
         let core = rig.core(HostKind::HerdrCore);
         let mut plan = RecordedStdio {
             logical_channel: rig.channel,
-            endpoint: endpoint(rig),
+            core: Some(crate::services::agy_acp::plan::RelayCore {
+                endpoint: endpoint(rig),
+                witness: core.host().server_witness().unwrap(),
+            }),
             owner: rig.owner.clone(),
             identity: SessionIdentityKind::DiscordChannel,
             execution_nonce: uuid::Uuid::new_v4(),
-            witness: core.host().server_witness().unwrap(),
         };
         change(&mut plan);
         let root = rig.root.path();
@@ -2219,7 +2222,10 @@ mod recorded_relay {
             let planned = relay(&rig, |plan| match case {
                 0 => plan.owner.logical_key.push_str("-other"),
                 1 => plan.identity = SessionIdentityKind::ScheduledSnapshot,
-                _ => plan.endpoint.socket_addr.push_str(".other"),
+                _ => {
+                    let core = plan.core.as_mut().unwrap();
+                    core.endpoint.socket_addr.push_str(".other")
+                }
             });
             let request = HostedLaunchRequest {
                 child: None,
@@ -2243,7 +2249,7 @@ mod recorded_relay {
                 request,
                 Box::new(|_, _| panic!("prepared refused plan")),
                 None,
-                core,
+                Some(core),
                 &Some(planned),
             )
             .await;
@@ -2265,17 +2271,18 @@ mod recorded_relay {
         let planned = relay(&rig, |_| {});
         let plan = planned.plan();
         let nonce = plan.nonce();
-        let mut other = plan.witness.clone();
+        let core = plan.core.as_ref().unwrap();
+        let mut other = core.witness.clone();
         other.pid += 1;
-        let mut endpoint = plan.endpoint.clone();
+        let mut endpoint = core.endpoint.clone();
         endpoint.socket_addr.push_str(".other");
         let create = || CreateView {
-            endpoint: &plan.endpoint,
+            endpoint: &core.endpoint,
             label: &plan.owner.logical_key,
             nonce: &nonce,
             cwd: planned.cwd(),
             command: planned.command(),
-            witness: &plan.witness,
+            witness: &core.witness,
         };
         for changed in [
             CreateView {

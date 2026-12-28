@@ -1,6 +1,5 @@
 pub mod capability_probe;
 
-#[cfg(unix)]
 pub mod tui_session_launch;
 
 use std::process::{Command, Stdio};
