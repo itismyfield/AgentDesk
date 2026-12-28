@@ -1,4 +1,4 @@
-use super::error::HandoffError;
+use super::{driver::Inspection, error::HandoffError};
 use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use std::time::Duration;
@@ -14,7 +14,6 @@ pub(super) struct Frame {
 }
 
 type Latest = Result<Frame, HandoffError>;
-pub(super) type Inspection = Result<(), &'static str>;
 
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn publish(sender: &watch::Sender<Latest>, next: Latest) {
@@ -50,36 +49,17 @@ impl Capture {
     pub async fn preview(
         &self,
         backend: &dyn CaptureBackend,
-        pid: i32,
-        window: u64,
-        hide: bool,
-    ) -> Result<(String, Option<Vec<u8>>), HandoffError> {
+        before: Inspection,
+        after: impl Future<Output = Inspection>,
+    ) -> Result<Vec<u8>, &'static str> {
+        let count = before?;
         let mut frames = self.frames.subscribe();
-        let mut frame = frames.borrow_and_update().clone()?;
-        let mut retries = 2;
-        loop {
-            let (app, inspection) = backend.inspect(pid, window).await;
-            let reason = if hide {
-                "no_thumbnail"
-            } else if let Err(reason) = inspection {
-                reason
-            } else if matches!(frames.has_changed(), Ok(false)) {
-                if let Some(bytes) = backend.thumbnail(frame) {
-                    return Ok((app, Some(bytes)));
-                }
-                "encoding_failed"
-            } else if retries == 0 {
-                "frame_changed"
-            } else if let Ok(next) = frames.borrow_and_update().clone() {
-                frame = next;
-                retries -= 1;
-                continue;
-            } else {
-                "frame_unavailable"
-            };
-            tracing::info!(reason, "handoff thumbnail omitted");
-            return Ok((app, None));
+        let frame = frames.borrow_and_update().clone().map_err(|_| "frame")?;
+        let bytes = backend.thumbnail(frame).ok_or("encoding")?;
+        if after.await? != count || !matches!(frames.has_changed(), Ok(false)) {
+            return Err("changed");
         }
+        Ok(bytes)
     }
 
     pub fn stop(&mut self, reason: HandoffError) {
@@ -98,8 +78,8 @@ impl Drop for Capture {
 #[async_trait::async_trait]
 pub(super) trait CaptureBackend: Send + Sync {
     async fn check_window(&self, pid: i32, window: u64) -> Result<Capture, HandoffError>;
-    async fn inspect(&self, _pid: i32, _window: u64) -> (String, Inspection) {
-        ("앱".into(), Err("inspection_unavailable"))
+    async fn window_info(&self, _pid: i32) -> Result<(String, bool), HandoffError> {
+        Err(HandoffError::Unavailable)
     }
     fn thumbnail(&self, frame: Frame) -> Option<Vec<u8>> {
         Some(frame.jpeg.to_vec())
@@ -202,7 +182,7 @@ mod mac {
         fn adk_capture_start(pid: i32, window: u32, sender: *mut c_void) -> *mut c_void;
         fn adk_capture_tap(handle: *mut c_void);
         fn adk_capture_stop(handle: *mut c_void);
-        fn adk_window_info(pid: i32, window: u32, name: *mut u8, cap: usize) -> i32;
+        fn adk_window_info(pid: i32, name: *mut u8, cap: usize) -> bool;
         fn adk_thumbnail(src: *const u8, len: usize, dst: *mut u8, cap: usize) -> usize;
     }
 
@@ -251,50 +231,26 @@ mod mac {
 
     #[async_trait::async_trait]
     impl CaptureBackend for ScreenCaptureKit {
-        async fn inspect(&self, pid: i32, window: u64) -> (String, Inspection) {
-            tokio::task::spawn_blocking(move || {
+        async fn window_info(&self, pid: i32) -> Result<(String, bool), HandoffError> {
+            let info = tokio::task::spawn_blocking(move || {
                 let mut name = [0u8; 256];
-                let result =
-                    unsafe { adk_window_info(pid, window as u32, name.as_mut_ptr(), name.len()) };
+                let browser = unsafe { adk_window_info(pid, name.as_mut_ptr(), name.len()) };
                 let app = std::ffi::CStr::from_bytes_until_nul(&name)
                     .ok()
                     .and_then(|n| n.to_str().ok())
                     .filter(|s| !s.is_empty())
                     .unwrap_or("앱");
-                let inspection = match result {
-                    0 => Ok(()),
-                    1 => Err("password_field"),
-                    -1 => Err("accessibility_denied"),
-                    -2 => Err("window_api_unavailable"),
-                    -3 => Err("application_unavailable"),
-                    -4 => Err("window_list_failed"),
-                    -5 => Err("window_id_failed"),
-                    -6 => Err("window_not_found"),
-                    -7 => Err("deadline_exceeded"),
-                    -8 => Err("application_unresponsive"),
-                    -9 => Err("depth_limit"),
-                    -10 => Err("role_unreadable"),
-                    -11 => Err("subrole_unreadable"),
-                    -12 => Err("children_unreadable"),
-                    -13 => Err("empty_web_area"),
-                    -14 => Err("empty_window"),
-                    _ => Err("inspection_failed"),
-                };
-                (app.to_owned(), inspection)
+                (app.to_owned(), browser)
             })
-            .await
-            .unwrap_or_else(|_| ("앱".into(), Err("inspection_task_failed")))
+            .await;
+            Ok(info.unwrap_or_else(|_| ("앱".into(), true)))
         }
 
         fn thumbnail(&self, frame: Frame) -> Option<Vec<u8>> {
             let mut bytes = vec![0; 256 * 1024];
+            let jpeg = frame.jpeg;
             let len = unsafe {
-                adk_thumbnail(
-                    frame.jpeg.as_ptr(),
-                    frame.jpeg.len(),
-                    bytes.as_mut_ptr(),
-                    bytes.len(),
-                )
+                adk_thumbnail(jpeg.as_ptr(), jpeg.len(), bytes.as_mut_ptr(), bytes.len())
             };
             bytes.truncate(len);
             (len != 0).then_some(bytes)

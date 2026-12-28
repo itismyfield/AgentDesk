@@ -308,7 +308,11 @@ async fn retained(tx: &mut Tx, (since, boot): (i64, bool), alerts: &mut Alerts) 
         put(tx, key, &start).await?;
     }
     let rows = shared_config::mark_retained_inputs(&mut **tx, start).await?;
-    for (id, target, created) in rows {
+    for (id, target, created, reason) in rows {
+        let message = match reason.as_deref() {
+            Some("provider.exit") => "답하는 도중 AI가 종료돼 답을 끝내지 못했습니다.",
+            _ => "전달하지 못한 사용자 입력이 보관됐습니다.",
+        };
         let channel = target
             .strip_prefix("channel:")
             .and_then(|s| s.parse::<u64>().ok())
@@ -316,7 +320,7 @@ async fn retained(tx: &mut Tx, (since, boot): (i64, bool), alerts: &mut Alerts) 
             .unwrap_or_default();
         alerts.push((
             format!("retained:{id}:{}", created.timestamp_micros()),
-            format!("전달하지 못한 사용자 입력이 보관됐습니다.{channel}"),
+            format!("{message}{channel}"),
         ));
     }
     Ok(())

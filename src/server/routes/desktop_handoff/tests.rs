@@ -117,7 +117,6 @@ async fn first_window_capture_in_a_windowless_process_does_not_abort() {
 pub(in crate::server::routes) mod fixture {
     use super::*;
     use capture::CaptureBackend;
-    use std::collections::VecDeque;
     use std::sync::Mutex;
     use tokio::sync::watch;
 
@@ -126,14 +125,17 @@ pub(in crate::server::routes) mod fixture {
     #[derive(Default, Clone)]
     pub struct Fake {
         publisher: Arc<Mutex<Option<Publisher>>>,
-        password: Option<bool>,
-        repaints: Arc<Mutex<VecDeque<u8>>>,
+        browser: bool,
+        after: Option<(PathBuf, Value)>,
+        repaint: bool,
     }
 
     impl Fake {
-        pub fn window(password: Option<bool>) -> Self {
+        pub fn window(browser: bool, path: PathBuf, after: Value, repaint: bool) -> Self {
             Self {
-                password,
+                browser,
+                after: Some((path, after)),
+                repaint,
                 ..Self::default()
             }
         }
@@ -144,14 +146,10 @@ pub(in crate::server::routes) mod fixture {
         }
 
         pub fn resize(&self, width: u32) {
-            self.paint(width, width as u8);
-        }
-
-        pub fn paint(&self, width: u32, pixel: u8) {
             capture::publish(
                 self.publisher.lock().unwrap().as_ref().unwrap(),
                 Ok(Frame {
-                    jpeg: vec![0xff, 0xd8, pixel, 0xff, 0xd9].into(),
+                    jpeg: vec![0xff, 0xd8, width as u8, 0xff, 0xd9].into(),
                     native: (width, width / 2),
                 }),
             );
@@ -160,18 +158,18 @@ pub(in crate::server::routes) mod fixture {
 
     #[async_trait::async_trait]
     impl CaptureBackend for Fake {
-        async fn inspect(&self, _: i32, _: u64) -> (String, capture::Inspection) {
-            let inspection = if let Some(pixel) = self.repaints.lock().unwrap().pop_front() {
-                self.paint(3, pixel);
-                Ok(())
-            } else {
-                match self.password {
-                    Some(false) => Ok(()),
-                    Some(true) => Err("password_field"),
-                    None => Err("inspection_unavailable"),
-                }
-            };
-            ("ExampleApp".into(), inspection)
+        async fn window_info(&self, _: i32) -> Result<(String, bool), HandoffError> {
+            Ok(("ExampleApp".into(), self.browser))
+        }
+
+        fn thumbnail(&self, frame: Frame) -> Option<Vec<u8>> {
+            if let Some((path, after)) = &self.after {
+                std::fs::write(path, after.to_string()).unwrap();
+            }
+            if self.repaint {
+                self.resize(4);
+            }
+            Some(frame.jpeg.to_vec())
         }
 
         async fn check_window(&self, pid: i32, window: u64) -> Result<Capture, HandoffError> {
@@ -180,23 +178,6 @@ pub(in crate::server::routes) mod fixture {
             *self.publisher.lock().unwrap() = Some(capture.frames.clone());
             self.resize(3);
             Ok(capture)
-        }
-    }
-
-    #[tokio::test]
-    async fn preview_only_attaches_a_rechecked_stable_frame() {
-        for (repaints, password, expected) in [
-            (vec![4], Some(false), Some(4)),
-            (vec![4, 5], Some(false), Some(5)),
-            (vec![4, 5, 6], Some(false), None),
-            (vec![4], Some(true), None),
-            (vec![4], None, None),
-        ] {
-            let backend = Fake::window(password);
-            backend.repaints.lock().unwrap().extend(repaints);
-            let capture = backend.check_window(41, 93).await.unwrap();
-            let (_, image) = capture.preview(&backend, 41, 93, false).await.unwrap();
-            assert_eq!(image, expected.map(|p| vec![0xff, 0xd8, p, 0xff, 0xd9]));
         }
     }
 }
