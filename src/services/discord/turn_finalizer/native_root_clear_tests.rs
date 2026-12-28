@@ -119,12 +119,14 @@ async fn restarted_unresolved_clear(
         let (dev, ino) =
             crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
         crate::domain::human_input::native_source::Source {
-            target: json!({
-                "host": "herdr_core", "root": runtime, "owner": logical, "execution_nonce": hosted::EXECUTION,
-            }),
-            provider: "claude".into(),
-            session_id: "native".into(),
-            transcript,
+            origin: crate::domain::human_input::native_source::Source::origin(
+                json!({
+                    "host": "herdr_core", "root": runtime, "owner": logical, "execution_nonce": hosted::EXECUTION,
+                }),
+                "claude".into(),
+                "native".into(),
+                transcript,
+            ),
             file: [dev, ino],
             offset: 0,
             binding_watermark: None,
@@ -819,12 +821,14 @@ async fn queued_t2_clear(
         &transcript_path.metadata().unwrap(),
     );
     let source = Source {
-        target: json!({
-            "host": "herdr_core", "root": runtime, "owner": logical, "execution_nonce": hosted::EXECUTION,
-        }),
-        provider: "claude".into(),
-        session_id: selected.into(),
-        transcript: transcript_path,
+        origin: Source::origin(
+            json!({
+                "host": "herdr_core", "root": runtime, "owner": logical, "execution_nonce": hosted::EXECUTION,
+            }),
+            "claude".into(),
+            selected.into(),
+            transcript_path,
+        ),
         file: [dev, ino],
         offset: 0,
         binding_watermark: None,

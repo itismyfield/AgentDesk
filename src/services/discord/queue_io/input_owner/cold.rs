@@ -317,10 +317,12 @@ fn existing_source(key: &AttemptRef, ticket: &history::Key) -> Option<history::S
         return None;
     };
     Some(history::Source {
-        target: ticket.target(),
-        provider: key.attempt.provider.clone(),
-        session_id: session_id.clone(),
-        transcript: std::path::PathBuf::from(transcript.as_str()),
+        origin: history::Source::origin(
+            ticket.target(),
+            key.attempt.provider.clone(),
+            session_id.clone(),
+            std::path::PathBuf::from(transcript.as_str()),
+        ),
         file: *file,
         offset: *offset,
         binding_watermark: None,

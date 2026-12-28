@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use notify::{RecursiveMode, Watcher};
-use tokio::sync::Notify;
+use tokio::sync::watch;
 
 use super::super::*;
 use crate::services::codex_tui::canary::CANARY_CHANNEL;
@@ -28,20 +28,38 @@ async fn directory_ready(path: Option<PathBuf>) {
         if path.as_deref() == Some(parent) {
             return;
         }
-        let changed = Arc::new(Notify::new());
-        let seen = changed.clone();
-        let watch =
-            notify::recommended_watcher(move |_| seen.notify_one()).and_then(|mut watch| {
-                watch.watch(parent, RecursiveMode::NonRecursive)?;
-                Ok(watch)
-            });
+        let (tx, mut changed) = watch::channel(true);
+        let watch = watch_directory(parent, tx);
         if let Err(error) = &watch {
             tracing::warn!(%error, "canary workspace cannot be watched");
             break;
         }
         while nearest() == Some(parent) {
-            changed.notified().await;
+            if changed.changed().await.is_err() || !*changed.borrow_and_update() {
+                break;
+            }
         }
     }
     std::future::pending().await
+}
+
+pub(crate) fn watch_directory(
+    parent: &std::path::Path,
+    changed: watch::Sender<bool>,
+) -> notify::Result<notify::RecommendedWatcher> {
+    let directory = parent.to_owned();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        use notify::EventKind;
+        use notify::event::{AccessKind::Close, AccessMode::Write};
+        if matches!(&event, Ok(e) if matches!(e.kind, EventKind::Access(kind) if kind!=Close(Write)))
+        {
+            return;
+        }
+        let valid = event.is_ok_and(|e| {
+            !e.need_rescan() && !(e.paths.contains(&directory) && !directory.is_dir())
+        });
+        changed.send_if_modified(|open| *open && std::mem::replace(open, valid));
+    })?;
+    watcher.watch(parent, RecursiveMode::NonRecursive)?;
+    Ok(watcher)
 }

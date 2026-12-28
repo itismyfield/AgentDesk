@@ -205,7 +205,7 @@ pub(in crate::services::discord::turn_finalizer) async fn exact_tail(
 ) -> Result<RawWitness, String> {
     let (bytes, file) = read_tail(source, &tail)?;
     let aborted = raw_closer(&observed.binding, &bytes)?;
-    ended(shared, observed.binding.channel_id, &source.target).await?;
+    ended(shared, observed.binding.channel_id, &source.target.value()).await?;
     if stamp(source, &file)? != tail.fingerprint {
         return Err("native tail changed after its execution ended".into());
     }

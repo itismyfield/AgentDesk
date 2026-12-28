@@ -989,10 +989,12 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     let (dev, ino) =
         crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
     let mut source = crate::domain::human_input::native_source::Source {
-        target,
-        provider: "claude".into(),
-        session_id: "native".into(),
-        transcript: root.join("kickoff.jsonl"),
+        origin: crate::domain::human_input::native_source::Source::origin(
+            target,
+            "claude".into(),
+            "native".into(),
+            root.join("kickoff.jsonl"),
+        ),
         file: [dev, ino],
         offset: 0,
         binding_watermark: None,
@@ -1001,7 +1003,7 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     let (sibling, sibling_key) =
         reserve_receipt(&shared, CHANNEL, CHANNEL + 2, &source, FRAME, false).await;
     let owner = active_owner(&shared, CHANNEL).await;
-    let mut failed = source.target.clone();
+    let mut failed = source.target.value();
     failed["_attempt"] = serde_json::to_value(&sibling_key).unwrap();
     let (_, proof) = owner_input::capture_scope(
         "claude".into(),
@@ -1372,10 +1374,12 @@ pub(in crate::services::discord) async fn reserve_bound_input(
     let root = runtime.as_path();
     let path = Path::new(&pin.path);
     let source = crate::domain::human_input::native_source::Source {
-        target: target(root, logical, nonce),
-        provider: shared.provider.as_str().into(),
-        session_id: pin.session_id.clone(),
-        transcript: path.into(),
+        origin: crate::domain::human_input::native_source::Source::origin(
+            target(root, logical, nonce),
+            shared.provider.as_str().into(),
+            pin.session_id.clone(),
+            path.into(),
+        ),
         file: [pin.file.0, pin.file.1],
         offset: pin.delivery_start,
         binding_watermark: None,
@@ -1548,10 +1552,12 @@ async fn restart_mid_send_replays_only_an_absent_unstarted_input_before_its_foll
             let meta = file.metadata().unwrap();
             let target = receipt_target(&shared, Path::new("/adk/hosted.sock"), channel).await;
             let source = crate::domain::human_input::native_source::Source {
-                target,
-                provider: provider.as_str().into(),
-                session_id: "native".into(),
-                transcript: path,
+                origin: crate::domain::human_input::native_source::Source::origin(
+                    target,
+                    provider.as_str().into(),
+                    "native".into(),
+                    path,
+                ),
                 file: crate::services::tui_o::shadow::capture::file_identity(&meta).into(),
                 offset: meta.len(),
                 binding_watermark: None,
@@ -1708,10 +1714,12 @@ pub(in crate::services::discord) async fn prepare_steered_group(
     let metadata = file.metadata().unwrap();
     let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(&metadata);
     let source = crate::domain::human_input::native_source::Source {
-        target,
-        provider: shared.provider.as_str().into(),
-        session_id: "native".into(),
-        transcript,
+        origin: crate::domain::human_input::native_source::Source::origin(
+            target,
+            shared.provider.as_str().into(),
+            "native".into(),
+            transcript,
+        ),
         file: [dev, ino],
         offset: metadata.len(),
         binding_watermark: None,
@@ -2124,11 +2132,13 @@ async fn codex_exit_mid_turn(status_written: bool, core: Option<&FakeCore>) {
 
     let meta = fs::metadata(&rollout).unwrap();
     let source = crate::domain::human_input::native_source::Source {
-        target,
-        provider: "codex".into(),
-        session_id: native.clone(),
+        origin: crate::domain::human_input::native_source::Source::origin(
+            target,
+            "codex".into(),
+            native.clone(),
+            rollout.clone(),
+        ),
         file: [meta.dev(), meta.ino()],
-        transcript: rollout.clone(),
         offset: meta.len(),
         binding_watermark: None,
     };
@@ -2555,10 +2565,12 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         let (dev, ino) =
             crate::services::tui_o::shadow::capture::file_identity(&case.path.metadata().unwrap());
         crate::domain::human_input::native_source::Source {
-            target,
-            provider: case.provider.as_str().into(),
-            session_id: "parent".into(),
-            transcript: case.path.clone(),
+            origin: crate::domain::human_input::native_source::Source::origin(
+                target,
+                case.provider.as_str().into(),
+                "parent".into(),
+                case.path.clone(),
+            ),
             file: [dev, ino],
             offset: 0,
             binding_watermark: None,

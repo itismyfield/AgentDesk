@@ -543,11 +543,13 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     fs::write(&transcript, format!("{OWN_ROW}\n")).unwrap();
     let meta = fs::metadata(&transcript).unwrap();
     let source = crate::domain::human_input::native_source::Source {
-        target,
-        provider: "claude".into(),
-        session_id: "native".into(),
+        origin: crate::domain::human_input::native_source::Source::origin(
+            target,
+            "claude".into(),
+            "native".into(),
+            transcript,
+        ),
         file: [meta.dev(), meta.ino()],
-        transcript,
         offset: 0,
         binding_watermark: None,
     };
@@ -1774,10 +1776,12 @@ fn held_source(
     let (dev, ino) =
         crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
     crate::domain::human_input::native_source::Source {
-        target,
-        provider: "claude".into(),
-        session_id: "native".into(),
-        transcript,
+        origin: crate::domain::human_input::native_source::Source::origin(
+            target,
+            "claude".into(),
+            "native".into(),
+            transcript,
+        ),
         file: [dev, ino],
         offset: 0,
         binding_watermark: None,
@@ -1808,7 +1812,7 @@ async fn native_9054_answered_holds_settle_after_restart_past_a_foreign_receipt_
     let current = held_source(&root, effect_target(&root));
     let mut previous = current.clone();
     previous.target["execution_nonce"] = "previous-execution".into();
-    bound_session_name(&shared, channel, &current.target).await;
+    bound_session_name(&shared, channel, &current.target.value()).await;
     let first = (chrono::Utc::now().timestamp_millis() as u64 - 1_420_070_400_000) << 22;
     let foreign = restarted_hold(&shared, channel, ("a-foreign", first), &previous).await;
     let keyed = restarted_hold(&shared, channel, ("b-keyed", first + 1), &previous).await;

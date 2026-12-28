@@ -613,15 +613,17 @@ mod native_redesign_red {
         .concat();
         std::fs::write(&transcript, &old).unwrap();
         let mut source = R3Source {
-            target: json!({"host":"herdr_core","root":dir,"owner":"fixture-pane","execution_nonce":"incarnation-1"}),
-            provider: "claude".into(),
-            session_id: "native".into(),
+            origin: R3Source::origin(
+                json!({"host":"herdr_core","root":dir,"owner":"fixture-pane","execution_nonce":"incarnation-1"}),
+                "claude".into(),
+                "native".into(),
+                transcript.clone(),
+            ),
             file: file_id(&transcript),
-            transcript: transcript.clone(),
             offset: 0,
             binding_watermark: None,
         };
-        bound_session_name(&shared, channel, &source.target).await;
+        bound_session_name(&shared, channel, &source.target.value()).await;
         let mut attempts = Vec::new();
         for (message, text, offset, primary) in [
             (channel + 1, FRAME, 0, false),
@@ -727,16 +729,18 @@ mod native_redesign_red {
         let digest = hex::encode(Sha256::digest(prefix.as_bytes()));
         let file = file_id(&transcript);
         let first = R3Source {
-            target: json!({"host":"herdr_core","root":"/r3","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
-            provider: "claude".into(),
-            session_id: "native".into(),
-            transcript: transcript.clone(),
+            origin: R3Source::origin(
+                json!({"host":"herdr_core","root":"/r3","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
+                "claude".into(),
+                "native".into(),
+                transcript.clone(),
+            ),
             file,
             offset: 0,
             binding_watermark: None,
         };
         let mut overlap = first.clone();
-        overlap.target = json!({"host":"herdr_core","root":"/r3","owner":"successor-pane","execution_nonce":"incarnation-2"});
+        overlap.target = json!({"host":"herdr_core","root":"/r3","owner":"successor-pane","execution_nonce":"incarnation-2"}).into();
         let successor = R3Source {
             offset: end,
             ..overlap.clone()
@@ -746,8 +750,8 @@ mod native_redesign_red {
             ino: file[1],
         };
 
-        bound_session_name(&shared, a, &first.target).await;
-        bound_session_name(&shared, b, &successor.target).await;
+        bound_session_name(&shared, a, &first.target.value()).await;
+        bound_session_name(&shared, b, &successor.target.value()).await;
         let (left, left_key) = r3_reserve(&shared, a, "predecessor", &first, true, true).await;
         r3_owners(&shared)
             .bind_source(a, &left, first.clone(), 1)
@@ -801,7 +805,7 @@ mod native_redesign_red {
             .await
             .unwrap_err();
         assert_eq!(blocked.as_str(), "native source predecessor is still open");
-        let mut target = overlap.target.clone();
+        let mut target = overlap.target.value();
         target["_attempt"] = serde_json::to_value(&old_key).unwrap();
         let (_, proof) = owner_input::capture_scope(
             "claude".into(),

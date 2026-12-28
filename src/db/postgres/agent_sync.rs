@@ -71,7 +71,6 @@ async fn retire_agent_pg(tx: &mut Transaction<'_, Postgres>, agent_id: &str) -> 
 async fn delete_agent_row_pg(conn: &mut PgConnection, agent_id: &str) -> Result<(), sqlx::Error> {
     for sql in [
         "UPDATE github_repos SET default_agent_id = NULL WHERE default_agent_id = $1",
-        "UPDATE pipeline_stages SET agent_override_id = NULL WHERE agent_override_id = $1",
         "UPDATE kanban_cards SET assigned_agent_id = NULL WHERE assigned_agent_id = $1",
         "UPDATE kanban_cards SET owner_agent_id = NULL WHERE owner_agent_id = $1",
         "UPDATE kanban_cards SET requester_agent_id = NULL WHERE requester_agent_id = $1",

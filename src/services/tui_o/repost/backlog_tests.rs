@@ -148,6 +148,41 @@ async fn d4act3_channel_turn_reports_old_backlog_once_across_reopen_pg() {
             .count(),
         1
     );
+    use crate::services::tui_o::repost::admission::OriginalGate;
+    let serial = writer.ledger().next_serial();
+    let prepared = LedgerEntry::Prepared {
+        serial,
+        unit_key: unit("uncertain"),
+        piece_index: 0,
+        payload: "pending reply".into(),
+        anchor_id: writer.ledger().anchor(),
+        epoch: 1,
+        tool_card_members: vec![],
+        nonce: None,
+        local_retry: None,
+        notice_origin: None,
+        reply_to: None,
+    };
+    writer.store.append_ledger(prepared).unwrap();
+    let piece = writer.ledger().piece(serial).unwrap().clone();
+    assert_eq!(
+        RepostHook::<Writer>::original(&mut turn, serial, piece.clone()).await,
+        OriginalGate::SendPgManaged
+    );
+    writer
+        .store
+        .append_ledger(LedgerEntry::Unresolved {
+            serial,
+            reason: "interrupted read".into(),
+        })
+        .unwrap();
+    drop(turn);
+    let mut reopened = turn_with(pool.clone(), &io, &path, &opened);
+    reopened.turn(&mut writer).await;
+    assert_eq!(
+        RepostHook::<Writer>::original(&mut reopened, serial, piece).await,
+        OriginalGate::Admitted
+    );
     pool.close().await;
     db.drop().await;
 }
