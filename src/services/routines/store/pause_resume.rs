@@ -11,16 +11,10 @@ impl RoutineStore {
         caller: super::RoutineRequester,
     ) -> Result<bool> {
         let result = sqlx::query(concat!(
-            "UPDATE routines
-            SET status = 'paused',
-                pause_reason = $5,
-                updated_at = NOW()
-            WHERE id = $4 AND ",
-            requester_scope!(),
-            "
-              AND status IN ('enabled', 'paused')
-              AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'screen')
-            "
+            "UPDATE routines SET status = 'paused', pause_reason = $5, updated_at = NOW()
+             WHERE id = $4 AND status IN ('enabled', 'paused')
+               AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'screen') AND ",
+            requester_scope!()
         ))
         .bind(caller.channel_id)
         .bind(caller.agent_id)

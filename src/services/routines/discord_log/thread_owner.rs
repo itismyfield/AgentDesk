@@ -71,8 +71,8 @@ pub(super) async fn thread_owner_bot(
                     "saved routine discord_thread_id {thread} is not a thread"
                 )));
             }
-            Err((retryable, error)) => {
-                transient |= retryable;
+            Err((status, error)) => {
+                transient |= !(400..500).contains(&status);
                 errors.push(format!("{}: {error}", reader.as_str()));
                 continue;
             }

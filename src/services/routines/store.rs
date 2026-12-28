@@ -104,10 +104,6 @@ pub const PAUSE_REASON_FAILURE: &str = "failure";
 pub const PAUSE_REASON_MANUAL: &str = "manual";
 pub const PAUSE_REASON_DECISION: &str = "decision";
 
-pub(crate) fn terminal_failure_should_pause(pause_on_terminal_failure: bool) -> bool {
-    pause_on_terminal_failure
-}
-
 #[derive(Debug, thiserror::Error)]
 #[error("next_due_at required to resume schedule-less routine")]
 pub struct ResumeRoutineRequiresNextDueAt;

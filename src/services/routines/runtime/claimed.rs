@@ -288,14 +288,14 @@ pub(super) async fn fail_tick(
         error = %diagnostic,
         "routine tick evaluation failed"
     );
-    let pause = terminal_failure_should_pause(pause_on_terminal_failure);
     match store
         .fail_claimed_run(
             &claimed.run_id,
             &public_reason,
             result_json.clone(),
-            pause,
+            pause_on_terminal_failure,
             None,
+            false,
         )
         .await?
     {

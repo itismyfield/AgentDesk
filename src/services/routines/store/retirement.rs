@@ -9,16 +9,9 @@ impl RoutineStore {
         caller: super::RoutineRequester,
     ) -> Result<bool> {
         let result = sqlx::query(concat!(
-            "UPDATE routines
-            SET status = 'detached',
-                next_due_at = NULL,
-                updated_at = NOW()
-            WHERE id = $4 AND ",
-            requester_scope!(),
-            "
-              AND status <> 'detached'
-              AND in_flight_run_id IS NULL
-            "
+            "UPDATE routines SET status = 'detached', next_due_at = NULL, updated_at = NOW()
+             WHERE id = $4 AND status <> 'detached' AND in_flight_run_id IS NULL AND ",
+            requester_scope!()
         ))
         .bind(caller.channel_id)
         .bind(caller.agent_id)

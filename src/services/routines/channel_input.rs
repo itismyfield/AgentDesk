@@ -23,6 +23,7 @@ pub(super) enum InputOutcome {
         error: String,
         result: Value,
         claimed_input: bool,
+        retry: bool,
     },
     Inactive,
 }
@@ -37,6 +38,7 @@ pub(super) async fn deliver(
 ) -> InputOutcome {
     let mut result = json!({});
     let mut claimed_input = false;
+    let mut retry = false;
     let start = async {
         let (mode, post_prompt, source_message_url) =
             store.run_delivery_spec(&claimed.run_id).await?;
@@ -56,13 +58,13 @@ pub(super) async fn deliver(
             .and_then(channel_snowflake)
             .filter(|_| !thread);
         if let Some(id) = requested {
-            let owner = target.read_parent(id).await;
-            if !matches!(owner, Ok(Some(owner)) if owner == parent) {
-                let source = store.get_routine(&claimed.routine_id).await?;
-                if source.is_none_or(|r| r.requester_thread_id.is_some()) {
+            match target.read_parent(id).await {
+                Ok(Some(owner)) if owner == parent => {}
+                Err((404, _)) => requested = None,
+                _ => {
+                    retry = true;
                     bail!("requested routine thread {id} is not available under {parent}");
                 }
-                requested = None;
             }
         }
         if !store.claim_agent_input(&claimed.run_id).await? {
@@ -140,6 +142,7 @@ pub(super) async fn deliver(
                 error,
                 result,
                 claimed_input,
+                retry,
             }
         }
     }

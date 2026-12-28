@@ -183,11 +183,14 @@ impl RoutineStore {
         result_json: Option<Value>,
         pause: bool,
         claimed_input: Option<bool>,
+        preserve_due: bool,
     ) -> Result<CloseOutcome> {
+        let pause = pause && !preserve_due;
         self.close_run_guarded(
             run_id,
             CloseRun {
                 run_status: "failed",
+                preserve_due,
                 action: claimed_input.map(|_| "agent"),
                 result_json,
                 error: Some(error),

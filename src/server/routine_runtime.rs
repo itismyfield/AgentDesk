@@ -238,8 +238,7 @@ pub(super) async fn routine_execution_loop(
         .map(|registry| registry as &dyn RoutineBotHttpPort);
     let mut next_script_check = boot;
     let mut next_claim = boot;
-    let mut window_end = boot;
-    let mut used = 0;
+    let mut recent = std::collections::HashMap::new();
     loop {
         let pass_started = tokio::time::Instant::now();
         let routines_config = crate::config_live_reload::current()
@@ -248,16 +247,19 @@ pub(super) async fn routine_execution_loop(
         if routines_config.hot_reload && pass_started >= next_script_check {
             next_script_check = reload_scripts(&loader, &routine_script_dirs, tick).await;
         }
-        if tokio::time::Instant::now() >= next_claim {
-            if pass_started >= window_end {
-                used = 0;
-                window_end = pass_started + tick;
-            }
-            let remaining = routines_config.max_due_per_tick.saturating_sub(used);
+        recent.retain(|_, until| *until > pass_started);
+        let remaining = routines_config
+            .max_due_per_tick
+            .saturating_sub(recent.len() as u32);
+        if remaining > 0 && pass_started >= next_claim {
             let due_tick = async {
                 let (routine_store, node, registry) =
                     (&store, &cluster, health_registry.as_deref());
+                let active = &recent;
                 let claimed = store.claim_placed_due_runs(remaining, |candidate| async move {
+                    if active.contains_key(&candidate.0) {
+                        return Ok(false);
+                    }
                     Ok(match is_local_routine(routine_store, node, registry, candidate).await {
                         Ok(local) => local,
                         Err(error) => {
@@ -266,6 +268,9 @@ pub(super) async fn routine_execution_loop(
                         }
                     })
                 }).await?;
+                for run in &claimed {
+                    recent.insert(run.routine_id.clone(), pass_started + tick);
+                }
                 Ok(execute_due_runs(
                     &store,
                     &loader,
@@ -281,7 +286,6 @@ pub(super) async fn routine_execution_loop(
                 .await
             {
                 Ok(Some((claimed, outcomes))) => {
-                    used += claimed as u32;
                     for outcome in &outcomes {
                         discord_logger
                             .alert_consecutive_failures(
@@ -294,9 +298,7 @@ pub(super) async fn routine_execution_loop(
                     if !outcomes.is_empty() {
                         tracing::info!(target: TRACING_TARGET, count = outcomes.len(), "routine due tick executed");
                     }
-                    if used >= routines_config.max_due_per_tick {
-                        next_claim = window_end;
-                    } else if claimed > 0 {
+                    if claimed > 0 {
                         continue;
                     }
                 }
@@ -316,13 +318,13 @@ pub(super) async fn routine_execution_loop(
             Ok((now, Some(due), future)) if routines_config.max_due_per_tick > 0 => {
                 let gate = grace_remaining
                     .max(next_claim.saturating_duration_since(tokio::time::Instant::now()));
-                let retry = if gate.is_zero() { tick } else { gate };
-                let next = future.unwrap_or(due);
-                wait = wait.min(
-                    deadline_delay(now, due, retry)
-                        .min(deadline_delay(now, next, retry))
-                        .max(gate),
-                );
+                let earliest = recent.values().min();
+                let now_tick = tokio::time::Instant::now();
+                let retry = earliest.map_or(tick, |at| at.saturating_duration_since(now_tick));
+                let retry = if gate.is_zero() { retry } else { gate };
+                let due_wait = deadline_delay(now, due, retry);
+                let next = deadline_delay(now, future.unwrap_or(due), retry);
+                wait = wait.min(due_wait.min(next).max(gate));
             }
             Ok(_) if !grace_remaining.is_zero() => wait = wait.min(grace_remaining),
             Ok(_) => {}

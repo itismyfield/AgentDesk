@@ -80,9 +80,11 @@ pub(super) fn thread_target(http: Arc<Http>, unlock: bool) -> RoutineInputTarget
                     .await
                     .map(|parent| parent.map(ChannelId::get))
                     .map_err(|error| {
-                        let transient = !matches!(&error, poise::serenity_prelude::Error::Http(http)
-                            if http.status_code().is_some_and(|status| status.is_client_error()));
-                        (transient, error.to_string())
+                        let status = match &error {
+                            Error::Http(http) => http.status_code().map(|s| s.as_u16()),
+                            _ => None,
+                        };
+                        (status.unwrap_or_default(), error.to_string())
                     })
             })
         },
