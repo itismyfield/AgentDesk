@@ -81,7 +81,6 @@ fn visible_thinking_realtime_idle_and_rewind_recovery_post_once() {
             ["A_BODY", "OLD_BRANCH"],
             "empty thinking and signatures must never post"
         );
-        let branch_start = std::fs::metadata(&f.pane.path).unwrap().len();
         let rows = [
             serde_json::json!({"type":"user", "sessionId":f.pane.a,
                 "uuid":"rewind-user", "parentUuid":"a1",
@@ -121,32 +120,23 @@ fn visible_thinking_realtime_idle_and_rewind_recovery_post_once() {
         );
         assert_eq!(response, "BRANCH_THOUGHTBRANCH_TEXT", "realtime body order");
         let (tx, rx) = std::sync::mpsc::channel();
-        let read = crate::services::session_backend::read_claude_tui_output_file_until_result_with_harvest(
-            f.pane.path.to_str().unwrap(), branch_start, tx, None,
-            crate::services::provider::SessionProbe::process(|| true),
-        ).unwrap();
-        assert!(read.1.decoded_terminal);
-        let idle_bodies: Vec<_> = rx
-            .try_iter()
-            .filter_map(|message| match message {
-                StreamMessage::Text { content } => Some(content),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            idle_bodies,
-            ["BRANCH_THOUGHT", "BRANCH_TEXT"],
-            "idle body order"
-        );
-        let (tx, rx) = std::sync::mpsc::channel();
         let mut idle = crate::services::claude::hosted_turn::HostedTurnLines::default();
         for line in tail.lines() {
             assert!(idle.process_for_test(line, &tx));
         }
-        let hosted_bodies: Vec<_> = rx
-            .try_iter()
+        let frames: Vec<_> = rx.try_iter().collect();
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|message| matches!(message, StreamMessage::Done { .. }))
+                .count(),
+            1,
+            "the native reader decodes the rewind branch result exactly once"
+        );
+        let hosted_bodies: Vec<_> = frames
+            .iter()
             .filter_map(|message| match message {
-                StreamMessage::Text { content } => Some(content),
+                StreamMessage::Text { content } => Some(content.as_str()),
                 _ => None,
             })
             .collect();
