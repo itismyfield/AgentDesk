@@ -921,6 +921,7 @@ mod screen_turns {
     struct Terminal {
         state: std::sync::Mutex<&'static str>,
         sent: std::sync::Mutex<Vec<String>>,
+        interrupt_rests: std::sync::atomic::AtomicBool,
         log: std::path::PathBuf,
     }
 
@@ -939,7 +940,11 @@ mod screen_turns {
 
     impl ScreenHost for std::sync::Arc<Terminal> {
         fn status(&self) -> HostStatusObservation {
-            let state = serde_json::json!({"state": *self.state.lock().unwrap()});
+            let state = *self.state.lock().unwrap();
+            if state == "exited" {
+                return HostStatusObservation::Exited;
+            }
+            let state = serde_json::json!({"state": state});
             let seen = crate::services::session_host::model::Osc7501Record::root(&state, None);
             HostStatusObservation::Reported(seen.unwrap())
         }
@@ -968,8 +973,16 @@ mod screen_turns {
             panic!("not running a tool")
         }
 
-        fn stop(&self, _: bool) -> Result<(), String> {
-            unreachable!()
+        fn stop(&self, end: bool) -> Result<(), String> {
+            if end {
+                *self.state.lock().unwrap() = "exited";
+            } else if self
+                .interrupt_rests
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                *self.state.lock().unwrap() = "idle";
+            }
+            Ok(())
         }
     }
 
@@ -994,6 +1007,7 @@ mod screen_turns {
         let terminal = std::sync::Arc::new(Terminal {
             state: std::sync::Mutex::new("idle"),
             sent: Default::default(),
+            interrupt_rests: Default::default(),
             log: logs.join("transcript_full.jsonl"),
         });
         terminal.write(&[
@@ -1039,6 +1053,218 @@ mod screen_turns {
         let (held, answer) = turn(20).await;
         assert!(matches!(held, Err(PromptFailure::Refused(_))), "{held:?}");
         assert_eq!((answer, terminal.sent.lock().unwrap().len()), (None, 1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_recovered_screen_consumes_whole_inputs_and_stops_on_unreadable_log() {
+        use crate::services::agy_acp::recorded_steering::cancel_recovered;
+        use crate::services::agy_acp::relay::output::{RecordedTerminal, StopReason};
+        use crate::services::provider::CancelToken;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let cases = [
+            (
+                &["A", "B"][..],
+                Some("A B"),
+                "done",
+                None,
+                false,
+                Some("answer"),
+                Some((vec![], RecordedTerminal::Stop(StopReason::EndTurn))),
+            ),
+            (
+                &["A\tB"],
+                Some("A    B"),
+                "done",
+                None,
+                false,
+                Some("answer"),
+                Some((vec![], RecordedTerminal::Stop(StopReason::EndTurn))),
+            ),
+            (
+                &["A", "B"],
+                Some("B"),
+                "done",
+                None,
+                false,
+                Some("답이 끝나기 전에 터미널에서 다른 글이 들어와 여기서 멈췄어요."),
+                Some((vec![20, 21], RecordedTerminal::Refused)),
+            ),
+            (
+                &["alpha"],
+                Some("alphabet"),
+                "done",
+                None,
+                false,
+                Some("답이 끝나기 전에 터미널에서 다른 글이 들어와 여기서 멈췄어요."),
+                Some((vec![20], RecordedTerminal::Refused)),
+            ),
+            (
+                &["A", "A"],
+                Some("A"),
+                "exited",
+                None,
+                false,
+                Some("answer"),
+                Some((vec![21], RecordedTerminal::Stop(StopReason::EndTurn))),
+            ),
+            (
+                &[],
+                None,
+                "working",
+                Some("explicit_stop"),
+                true,
+                Some(""),
+                Some((vec![], RecordedTerminal::Stop(StopReason::Cancelled))),
+            ),
+            (
+                &[],
+                None,
+                "idle",
+                Some("explicit_stop"),
+                false,
+                Some(""),
+                Some((vec![], RecordedTerminal::Stop(StopReason::Cancelled))),
+            ),
+            (
+                &[],
+                None,
+                "working",
+                Some("explicit_stop"),
+                false,
+                None,
+                None,
+            ),
+            (
+                &[],
+                None,
+                "working",
+                Some("session_teardown"),
+                false,
+                None,
+                None,
+            ),
+            (
+                &[],
+                None,
+                "gone_after_read",
+                None,
+                false,
+                Some(
+                    "answer\n\n화면 agy가 끝나서 답을 끝까지 받지 못했어요. 다시 보내면 같은 대화를 다시 열어요.",
+                ),
+                Some((vec![], RecordedTerminal::Refused)),
+            ),
+        ];
+        let id = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+        let gate = crate::services::tui_o::ownership::gate("agy-screen-input-stop-fixture");
+        let mut actual = Vec::new();
+        let mut expected = Vec::new();
+        for (inputs, joined, status, cancellation, reacts, body, terminal) in cases {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let (launch, screen, host) = fixture(root.path(), id);
+            let key = TurnKey {
+                destination: NonZeroU64::new(411415).unwrap(),
+                id: NonZeroU64::new(19).unwrap(),
+                nonce: Uuid::new_v4(),
+            };
+            let token = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
+                key.nonce.to_string(),
+            )));
+            let routed = cancellation == Some("explicit_stop");
+            let supplied = cancellation.filter(|_| !routed).map(|reason| {
+                token.publish_cancel(reason);
+                &token
+            });
+            host.interrupt_rests
+                .store(reacts, std::sync::atomic::Ordering::Relaxed);
+            let first = serde_json::json!({"step_index":2, "type":"USER_INPUT", "created_at":10, "content":"initial"});
+            std::fs::write(&host.log, format!("{first}\n")).unwrap();
+            if status == "gone_after_read" {
+                host.write(&[(3, "PLANNER_RESPONSE", "answer", 0)]);
+            } else if let Some(joined) = joined {
+                host.write(&[
+                    (
+                        3,
+                        "USER_INPUT",
+                        &format!("<USER_REQUEST>{joined}</USER_REQUEST>"),
+                        0,
+                    ),
+                    (4, "PLANNER_RESPONSE", "answer", 0),
+                ]);
+            } else {
+                use std::io::Write;
+                let mut log = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&host.log)
+                    .unwrap();
+                write!(log, "{{broken").unwrap();
+                if status != "idle" {
+                    writeln!(log).unwrap();
+                }
+            }
+            *host.state.lock().unwrap() = if status == "gone_after_read" {
+                "working"
+            } else {
+                status
+            };
+            let inputs = inputs
+                .iter()
+                .enumerate()
+                .map(|(i, text)| (20 + i as u64, (*text).to_owned()))
+                .collect();
+            let written = Arc::new(tokio::sync::Notify::new());
+            let mut seen = Observation {
+                written: (status == "gone_after_read").then(|| written.clone()),
+                ..Default::default()
+            };
+            let folder = root.path().join(".gemini/antigravity-cli");
+            let mut header = launch.header().clone();
+            header.destination = key.destination.get();
+            let recovery = screen.recover(
+                (&header, key),
+                (&folder, id, "initial", 10),
+                inputs,
+                Vec::new(),
+                ((&gate, gate.acquired()), supplied),
+                &mut seen,
+            );
+            let (result, requested) = tokio::join!(biased;
+                tokio::time::timeout(Duration::from_secs(45), recovery),
+                async {
+                    if routed {
+                        cancel_recovered(key, header.execution_nonce)
+                    } else if status == "gone_after_read" {
+                        if tokio::time::timeout(Duration::from_secs(5), written.notified()).await.is_err() {
+                            return false;
+                        }
+                        use std::io::Write;
+                        writeln!(std::fs::OpenOptions::new().append(true).open(&host.log).unwrap(), "{{broken").unwrap();
+                        *host.state.lock().unwrap() = "exited";
+                        true
+                    } else {
+                        true
+                    }
+                },
+            );
+            let (settled, finished) = match result {
+                Ok(Ok(Some(prompt))) => (
+                    Some((prompt.screen_pending.unwrap(), prompt.terminal.unwrap().1)),
+                    true,
+                ),
+                Ok(Err(_)) => (None, true),
+                _ => (None, false),
+            };
+            actual.push((seen.terminal, settled, finished, requested));
+            expected.push((
+                body.map(str::to_owned),
+                terminal,
+                !(routed && status == "working" && !reacts),
+                true,
+            ));
+        }
+        assert_eq!(actual, expected);
     }
 
     #[tokio::test]
