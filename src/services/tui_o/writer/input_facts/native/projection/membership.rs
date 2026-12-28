@@ -102,7 +102,7 @@ impl Projection {
                 let evidence = row.is_some() || absorbed(range);
                 if !known && evidence && super::super::receipt::exact(&receipts, registration, row)
                 {
-                    let at = (!super::super::receipt::repeated(&receipts, registration))
+                    let at = (row.is_some() || !receipt::repeated(&receipts, registration))
                         .then_some(range.0);
                     let key = (registration.namespace.clone(), registration.ticket.clone());
                     members.push((key.0, key.1, at));
