@@ -4,6 +4,7 @@ use super::intake_queue_transaction::{
     IntakeQueueCommitOutcome, IntakeQueueCommitSource, IntakeQueuePendingReactionPolicy,
     SoftInterventionCommitRequest, commit_soft_intervention_transaction,
 };
+use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::logging::intake_stage::{self, Span};
 
 pub(super) mod busy_inject;
@@ -128,6 +129,18 @@ pub(in crate::services::discord) async fn handle_event(
     let event_started = std::time::Instant::now();
     let mut position = gate::IntakePosition::enter(ctx, data, event);
     match event {
+        serenity::FullEvent::ThreadDelete { thread, .. } => {
+            if let Some(pool) = &data.shared.pg_pool {
+                external::request_release_on_delete(
+                    pool,
+                    &thread.id.to_string(),
+                    &data.provider,
+                    &data.shared.token_hash,
+                )
+                .await?;
+            }
+            Ok(())
+        }
         serenity::FullEvent::InteractionCreate { interaction } => scope_intake_reads(false, async {
             if let Some(modal)=interaction.as_modal_submit().filter(|m|m.guild_id.is_some()){
                 if !component_events::interaction_allowed(ctx, data, id_bridge::channel_id(modal.channel_id), modal.channel.as_ref()).await {
