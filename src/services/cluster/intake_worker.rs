@@ -1,4 +1,4 @@
-use super::intake_turn::{IntakeExecution, IntakeRequest, TurnKind};
+use super::intake_turn::{IntakeExecution, IntakePromptOrigin, IntakeRequest, TurnKind};
 use crate::db::intake_outbox::{
     IntakeOutboxRow, claim_pending_for_worker, has_pending_worker_candidate, mark_accepted,
     mark_done, mark_failed_post_accept, mark_failed_pre_accept, mark_spawned,
@@ -663,7 +663,11 @@ fn intake_request_from_row(row: &IntakeOutboxRow) -> Result<IntakeRequest, Strin
         has_reply_boundary: row.has_reply_boundary,
         dm_hint: row.dm_hint,
         turn_kind,
-        prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
+        prompt_origin: if row.verified_human == Some(true) {
+            IntakePromptOrigin::DiscordHuman
+        } else {
+            IntakePromptOrigin::Unknown
+        },
         preserve_on_cancel: row.preserve_on_cancel.unwrap_or(false),
     })
 }
@@ -693,6 +697,7 @@ mod tests {
             channel_id: "1234567890".to_string(),
             user_msg_id: "9876543210".to_string(),
             replay_source_message_ids: None,
+            verified_human: None,
             request_owner_id: "555".to_string(),
             request_owner_name: Some("Tester".to_string()),
             user_text: "hello".to_string(),

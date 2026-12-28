@@ -265,7 +265,7 @@ INSERT INTO intake_outbox (
     wait_for_completion, preserve_on_cancel, agent_id, provider,
     owner_instance_id, owner_generation, admission_kind, idempotency_key,
     status, attempt_no, parent_outbox_id, execution_requirements, attachment_refs,
-    replay_source_message_ids
+    replay_source_message_ids, verified_human
 ) VALUES (
     $1, $2, $3,
     $4, $5, $6, $7,
@@ -273,7 +273,7 @@ INSERT INTO intake_outbox (
     $13, $14, $15,
     $16, $17, $18, $19,
     $20, $21, $22, $23,
-    $24, $25, $26, $27, $28, $29
+    $24, $25, $26, $27, $28, $29, $30
 )
 RETURNING id
 "#;
@@ -330,6 +330,7 @@ pub async fn insert_admission_savepoint(
         .bind(&payload.execution_requirements)
         .bind(&payload.attachment_refs)
         .bind(payload.replay_source_message_ids.as_deref())
+        .bind(payload.verified_human)
         .fetch_one(&mut **tx)
         .await;
 
@@ -553,6 +554,7 @@ mod tests {
             channel_id: channel.to_string(),
             user_msg_id: msg.to_string(),
             replay_source_message_ids: None,
+            verified_human: None,
             request_owner_id: "user-1".to_string(),
             request_owner_name: Some("Tester".to_string()),
             user_text: "hello".to_string(),
