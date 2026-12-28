@@ -1,7 +1,7 @@
 use super::{HostKind, HostKindMarker, read_host_kind_marker};
 use crate::db::dispatched_sessions::hosted_execution::{
     CleanupRow, HostedExecution, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
-    idle_cleanup_minutes_sql, load_cleanup_row_pg, load_hosted_execution_pg,
+    idle_cleanup_policy_sql, load_cleanup_row_pg, load_hosted_execution_pg,
 };
 use crate::domain::session_identity::{SessionIdentity, tmux_name_from_session_key};
 use sqlx::PgPool;
@@ -88,12 +88,17 @@ pub struct HostedIdleGuard {
     row: i64,
     seen: chrono::DateTime<chrono::Utc>,
     minutes: u64,
+    finished_routine: bool,
     pub(super) record: Box<HostedExecution>,
 }
 
 impl HostedIdleGuard {
     pub fn minutes(&self) -> u64 {
         self.minutes
+    }
+
+    pub fn finished_routine(&self) -> bool {
+        self.finished_routine
     }
 
     pub fn execution_nonce(&self) -> &str {
@@ -125,34 +130,48 @@ impl HostedIdleGuard {
         expected: &HostedExecution,
         policy: HostedIdlePolicy,
     ) -> bool {
+        if self.finished_routine {
+            let Ok(channel) = self.channel_id().parse() else {
+                return false;
+            };
+            if !matches!(
+                crate::services::tui_o::writer::host::no_debt(channel, &[]).await,
+                Ok(Some(0))
+            ) {
+                return false;
+            }
+        }
         self.record.as_ref() == expected
             && matches!(confirm_idle_cleanup_key_pg(pool, session_key, self.minutes, policy).await,
                 Ok(guard) if &guard == self)
     }
 }
 
+pub type EligibleSession = (i64, i64, chrono::DateTime<chrono::Utc>, bool);
+
 pub async fn eligible_hosted_pg(
     pool: &PgPool,
     ids: &[i64],
     policy: HostedIdlePolicy,
     requested: u64,
-) -> Vec<(i64, i64, chrono::DateTime<chrono::Utc>)> {
+) -> Vec<EligibleSession> {
     if ids.is_empty() {
         return Vec::new();
     }
     let query = format!(
-        "SELECT s.id, idle.minutes::bigint, COALESCE(s.last_heartbeat, s.created_at) FROM sessions s
-         CROSS JOIN LATERAL (SELECT GREATEST({}, $2::text::numeric) AS minutes) idle
+        "SELECT s.id, idle.minutes::bigint, latest.seen, routine.id IS NOT NULL AND latest.minutes = 0
+         FROM sessions s
+         {}
+         CROSS JOIN LATERAL (SELECT GREATEST(latest.minutes, $2::text::numeric) AS minutes) idle
          WHERE s.id = ANY($3) AND s.closed_at IS NULL AND s.status = 'idle'
            AND s.provider IN ('claude', 'codex') AND s.hosted_execution->>'state' = 'bound'
            AND s.hosted_execution->'ownership' IS NULL
            AND s.hosted_execution->'source_ref'->>'initial_source' IS NULL
-           AND EXTRACT(EPOCH FROM COALESCE(s.last_heartbeat, s.created_at))
-               <= EXTRACT(EPOCH FROM NOW()) - idle.minutes * 60
+           AND EXTRACT(EPOCH FROM latest.seen) <= EXTRACT(EPOCH FROM NOW()) - idle.minutes * 60
            AND (NULLIF(BTRIM(s.instance_id), '') IS NULL
                 OR BTRIM(s.instance_id) = s.hosted_execution->'owner'->>'owner_node'
                 OR (BTRIM(s.instance_id) = 'single-node' AND $4))",
-        idle_cleanup_minutes_sql(),
+        idle_cleanup_policy_sql(),
     );
     sqlx::query_as(sqlx::AssertSqlSafe(query))
         .bind((policy.minimum_idle_minutes)().to_string())
@@ -192,17 +211,19 @@ pub async fn confirm_idle_cleanup_key_pg(
     let HostedRecord::Known(record) = found.record else {
         return Err(CleanupHostRefusal::NotHosted);
     };
-    let (_, minutes, seen) = eligible_hosted_pg(pool, &[row.id], policy, requested)
-        .await
-        .pop()
-        .filter(|_| row.session_key.as_deref() == Some(session_key))
-        .ok_or(CleanupHostRefusal::Unsupported(
-            "session_occupied_or_recent",
-        ))?;
+    let (_, minutes, seen, finished_routine) =
+        eligible_hosted_pg(pool, &[row.id], policy, requested)
+            .await
+            .pop()
+            .filter(|_| row.session_key.as_deref() == Some(session_key))
+            .ok_or(CleanupHostRefusal::Unsupported(
+                "session_occupied_or_recent",
+            ))?;
     Ok(HostedIdleGuard {
         row: row.id,
         seen,
         minutes: minutes as u64,
+        finished_routine,
         record,
     })
 }
