@@ -503,6 +503,33 @@ features:
     reason: 안내가 물음을 올린 스레드에 도착하는 것을 확인하는 자동 관측이 아직 없다.
     input_sources:
     - human
+- feature_id: voice-conversation
+  title: 음성 대화와 조사 전달
+  visible_contract: 새 질문이 오면 대기 문구를 버리고 답이 준비되면 문구를 끊는다. 아직 들리지 않은 앞 답은 보존한다.
+    하루 한도로 소리 없이 거절된 답과 고정 안내는 같은 차례에 다른 모델로 합성한다.
+    옆말과 맞장구를 걸러 내고, 글방에 넘긴 요청과 진행 중인 작업을 구분해 답한다.
+  verification: sidecars/voice에서 npm test로 모의 통화를 확인한다. 실제 음성 왕복과 첫 소리 지연은 별도로 측정한다.
+  owner: sidecars/voice
+  chart: 해당 없음. 음성 사이드카가 기존 글방 전달 경로를 사용한다.
+  needs_live: true
+  applicable:
+  - host: hc
+    provider: claude
+    surface: channel
+    state: idle
+    qualifiers: {turn_origin: managed, output_path: unspecified, input_source: allowed_bot}
+    required_assertion_ids: [voice_reply_heard]
+  - host: hc
+    provider: codex
+    surface: channel
+    state: idle
+    qualifiers: {turn_origin: managed, output_path: unspecified, input_source: allowed_bot}
+    required_assertion_ids: [voice_reply_heard]
+  pending_assertions:
+  - assertion_id: voice_reply_heard
+    issue: '#9448'
+    reason: 글방의 답만으로는 연속 질문 중 실제 들린 답과 첫 소리 시간을 확인할 수 없다.
+    input_sources: [allowed_bot]
 removal_reasons:
 - key: 'applicable:busy-input:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}'
   reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
@@ -715,6 +742,13 @@ removal_reasons:
 host_parity:
   base: cd9951d3cac6a4f0b81d02789facabbc6ed2a55d
   rows:
+  - feature_id: voice-conversation
+    scope: 음성 요청을 글방에 넘기고 작업 상태를 답에 반영하는 경로
+    tmux: 사이드카가 command 봇 게시 영수증과 전경 메시지 번호를 대조한다.
+    herdr: 같은 사이드카가 같은 글방 API와 재생 대기열을 사용한다.
+    verdict: 같음
+    owner: '#9448 실기 확인 필요'
+    evidence: sidecars/voice/src/connect.ts와 results.ts의 공통 호출 경로. 두 호스트의 통화 실기는 남아 있다.
   - feature_id: message-delivery
     scope: Discord 채널 첫 입력·idle 후속
     tmux: owner를 통해 provider 세션 시작·재사용 후 응답

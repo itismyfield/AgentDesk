@@ -2,12 +2,13 @@ import type { VoiceCall, VoiceEvent } from './events.ts'
 import { fillerCycle, type FillerGroup } from './fillers.ts'
 import type { SpokenClip } from './tts.ts'
 export type SpeechDecision = 'continued' | 'stop' | 'backchannel' | 'cough'
-interface Clip extends SpokenClip { userId: string; offset: number; filler?: 'first' | 'late'; reply?: number; done?: boolean }
+interface Clip extends SpokenClip { userId: string; offset: number; filler?: boolean; reply?: number; done?: boolean }
 
 export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | undefined, delayMs = 1500, heard?: (text: string) => void) {
   const pick = fillerCycle()
   const pending = new Set<number>()
-  const replies = new Map<number, { cut: AbortController; heard?: (text?: string) => void; waiting?: { userId: string; late: number; timer?: NodeJS.Timeout } }>()
+  const replies = new Map<number, { cut: AbortController; heard?: (text?: string) => void }>()
+  let waiting: { id: number; userId: string; late: number; timer?: NodeJS.Timeout } | undefined
   const queue: Clip[] = []
   let generation: number | undefined
   let lastGeneration = -1
@@ -19,11 +20,13 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
 
   const current = () => active ?? paused ?? (speaking === undefined ? undefined : last)
 
-  function answered(id: number) {
-    const reply = replies.get(id)
-    clearTimeout(reply?.waiting?.timer)
-    if (reply) reply.waiting = undefined
-    queue.splice(0, Infinity, ...queue.filter(clip => clip.reply !== id || clip.filler !== 'late'))
+  function stopFiller(id = waiting?.id) {
+    if (!waiting || waiting.id !== id) return
+    clearTimeout(waiting.timer)
+    waiting = undefined
+    queue.splice(0, Infinity, ...queue.filter(clip => !clip.filler))
+    if (paused?.filler) paused = undefined
+    if (active?.filler) silence()
   }
 
   function silence() {
@@ -34,7 +37,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
 
   function drop(reply: number) {
     const dropped = replies.get(reply), next = paused ?? queue.find(clip => clip.reply === reply)
-    answered(reply)
+    stopFiller(reply)
     replies.delete(reply)
     dropped?.cut.abort()
     queue.splice(0, Infinity, ...queue.filter(clip => clip.reply !== reply))
@@ -50,11 +53,10 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
   }
 
   function schedule(id: number) {
-    const waiting = replies.get(id)?.waiting
-    if (!waiting || waiting.timer || waiting.late >= 2) return
+    if (waiting?.id !== id || waiting.timer || waiting.late >= 2) return
     waiting.timer = setTimeout(() => {
+      if (waiting?.id !== id) return
       waiting.timer = undefined
-      if (replies.get(id)?.waiting !== waiting) return
       waiting.late++
       filler('late', id)
     }, waiting.late === 0 ? delayMs : 8000)
@@ -85,14 +87,13 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
   }
 
   function filler(group: FillerGroup, id: number) {
-    const waiting = replies.get(id)?.waiting
-    if (!waiting) return
+    if (waiting?.id !== id) return
     const clip = pick(group, text => {
       const pcm16 = cached(text)
       return pcm16?.length && pcm16.length % 2 === 0 ? pcm16 : undefined
     })
     if (clip) {
-      queue.push({ text: clip.text, pcm16: clip.value, userId: waiting.userId, offset: 0, filler: group === 'late' ? 'late' : 'first', reply: id })
+      queue.push({ text: clip.text, pcm16: clip.value, userId: waiting.userId, offset: 0, filler: true, reply: id })
       pump()
     } else schedule(id)
   }
@@ -132,7 +133,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
 
   function say(clip: SpokenClip, source: number, userId: string, reply?: number, done = false) {
     if (source !== generation || (!clip.pcm16.length && clip.stream !== 'end' && !done) || clip.pcm16.length % 2) return
-    if (reply !== undefined) answered(reply)
+    if (reply !== undefined) stopFiller(reply)
     queue.push({ ...clip, userId, offset: 0, reply, done })
     pump()
   }
@@ -142,9 +143,12 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     stream(source: number, userId: string, heard?: (text?: string) => void, group?: Exclude<FillerGroup, 'late'>) {
       const id = ++serial, cut = new AbortController(), { signal } = cut
       let closed = false
-      if (group && source === generation) for (const old of replies.keys()) answered(old)
-      replies.set(id, { cut, heard, waiting: group && source === generation ? { userId, late: 0 } : undefined })
-      if (group && source === generation) filler(group, id)
+      replies.set(id, { cut, heard })
+      if (group && source === generation) {
+        stopFiller()
+        waiting = { id, userId, late: 0 }
+        filler(group, id)
+      }
       const enqueue = (clip: SpokenClip, done = false) => { if (!closed && !signal.aborted) say(clip, source, userId, id, done) }
       return Object.assign((clip: SpokenClip) => enqueue(clip), {
         signal, cut: () => { drop(id); pump() },
@@ -157,10 +161,8 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
       if (source !== generation || !pending.delete(id)) return
       if (decision === 'stop') discard()
       else if (decision === 'continued') {
-        if (paused?.filler) { schedule(paused.reply!); paused = undefined }
-        else if (audible !== undefined) drop(audible)
-        for (const clip of queue) if (clip.filler === 'late') schedule(clip.reply!)
-        queue.splice(0, Infinity, ...queue.filter(clip => clip.filler !== 'late'))
+        stopFiller()
+        if (audible !== undefined) drop(audible)
       }
       pump()
     },
