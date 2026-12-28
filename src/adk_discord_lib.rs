@@ -345,7 +345,6 @@ pub mod services {
         pub use session_notice::input_notice::input_notice_content;
         use session_runtime::DiscordSession;
 
-        pub(in crate::services::discord) use outbound::bot_http::RuntimeHttpCache;
         use settings::{
             RoleBinding, load_last_session_path_async,
             validate_bot_channel_routing_with_provider_channel,

@@ -4,10 +4,10 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
 };
+use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::tui_prompt_dedupe::{self as dedupe, ClaudeSessionRotation};
-use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 
 enum CacheStep {
