@@ -25,6 +25,17 @@ prepare는 기본 파이프라인 정책 파일 없이 인스턴스를 생성한
 이전 빌드로 기동하면 다시 등록될 수 있으므로 모든 레인이 새 빌드로 전환한 뒤
 운영자가 시험 봇에 남은 등록을 한 번 지운다.
 
+Claude와 Codex의 공식 통신 방식을 시험하려면 Node.js 22 이상과 npm이 있는 환경에서
+`prepare`에 `--acp-agents`를 붙인다. 작업 트리의 잠금 파일에 고정된 두 연결 프로그램을
+인스턴스 안에 설치하고 초기화까지 확인한다. 옵션을 생략하면 설치하지 않는다.
+버전 확인, 설치, 초기화는 단계마다 180초 안에 끝나야 한다. 실패하면 한 줄로
+단계와 원인을 알리고 준비하던 폴더를 지운다.
+기동 후 `live_ready`가 참이어도 복구 중에는 전환이 거절될 수 있다.
+`logs/dcserver.stdout.log`에서 Claude와 Codex 양쪽의
+`Reconcile complete — intake open`을 확인한 뒤 전환한다.
+시험 서버에서만 채널이나 스레드에 `!tuimode`로 현재 방식을 조회하고,
+`!tuimode off`로 공식 통신 방식, `!tuimode on`으로 화면 방식을 선택할 수 있다.
+
 외부 JSON 프로필에는 시험 봇 세 개, 채널 두 개(Claude, Codex 순서), 카테고리의 ID를
 넣는다. 사람 계정이 필요하면 `human_user`를 추가한다. 모든 ID는 서로 다른 양의
 u64 문자열이다. 아래 자리표시자를 시험용 ID로 바꾸고 운영 env 파일은 복사하지 않는다.
@@ -281,6 +292,10 @@ User-Agent를 사용한다.
 keeper는 hc의 `server.status`에 나온 holder PID와 소켓 상대 PID를 대조하고 기기와 inode를 기록한다.
 holder 소켓은 hc가 종료하면서 지운다. keeper는 자기 hc·tmux 서버의 하위 프로세스가 만들었거나
 주인 PID가 이미 끝난 `tmp/cc-socks/<pid>.sock`을 기록하고, 하위 프로세스 종료 뒤 같은 기기와 inode의 소켓만 지운다.
+공식 방식의 중계도 hc가 띄운 프로세스의 PID별 소켓을 쓴다. 시험 서버의
+`ar/<실행 번호>/relay/control.sock`은 PID와 소켓의 기기 번호·inode를 담은 비공개 일반 파일이다.
+중계는 종료할 때 자신이 만든 소켓만 지운다. 강제 종료로 남은 소켓은 같은 확인을 거쳐 keeper가 정리한다.
+도구는 `tmp/agentdesk-<채널 번호>`에 만든 비공개 디렉터리를 쓴다.
 그다음 기존 nonce/socket을 대조한 종료 요청을 보내고 원래 핸들의 회수를 기다린다. supervisor가 죽은 기록 PID는 기존 root/cwd 검사로만 회수한다.
 자식 종료·keeper 종료·pool lease 해제를 확인한 뒤 credential을 포함한 canonical
 `$HOME/.adk/dev/instances/<uuid>` 하나를 삭제하고 `REMOVED`를 반환한다.

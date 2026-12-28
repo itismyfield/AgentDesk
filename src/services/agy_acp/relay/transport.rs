@@ -18,9 +18,9 @@ pub(super) use tokio::net::windows::named_pipe::NamedPipeServer as Server;
 use super::cancel::{PromptStop, PromptStopProgress};
 #[cfg(windows)]
 use super::journal;
-use super::journal::invalid;
 #[cfg(unix)]
-use super::journal::{check_socket, socket_address};
+use super::journal::check_socket;
+use super::journal::invalid;
 use super::steering::SteerRequest;
 use super::{Action, CancelExecution, Grant, Header, Prefix, Record, Shared, Span};
 
@@ -115,8 +115,7 @@ fn same_user(socket: &Client) -> io::Result<()> {
 
 #[cfg(unix)]
 pub(super) async fn connect(dir: &Path) -> io::Result<Client> {
-    check_socket(dir)?;
-    let socket = Client::connect(socket_address(dir)?).await?;
+    let socket = Client::connect(check_socket(dir)?).await?;
     same_user(&socket)?;
     Ok(socket)
 }

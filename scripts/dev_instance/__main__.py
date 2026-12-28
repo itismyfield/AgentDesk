@@ -30,6 +30,8 @@ def main(argv=None):
     create.add_argument("--instance", default=None)
     create.add_argument("--api-port", type=int)
     create.add_argument("--pg-port", type=int)
+    create.add_argument("--acp-agents", action="store_true",
+                        help="Install and verify the pinned Claude and Codex ACP adapters")
     create.add_argument("--claude-login", action="store_true",
                         help="macOS: the active personal login; Linux: the dedicated test slot directory")
     create.add_argument("--claude-slot", type=int, default=2, help="Linux test login slot (2 or 3)")
@@ -70,7 +72,8 @@ def main(argv=None):
             result = prepare(base, instance_id, Path(args.worktree).absolute(), profile, os.environ,
                              args.api_port, args.pg_port, host_claude_login(Path.home(), args.claude_slot) if args.claude_login else None,
                              host_codex_login(Path.home(), args.codex_slot, instance_root(base, instance_id),
-                                              args.codex_cli) if args.codex_login else None)
+                                              args.codex_cli) if args.codex_login else None,
+                             acp_agents=args.acp_agents)
         elif args.command == "down":
             result = remove(base, args.instance, os.environ)
         elif args.command in ("up", "measure"):
