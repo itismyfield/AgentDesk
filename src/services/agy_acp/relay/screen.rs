@@ -92,6 +92,7 @@ pub(super) struct Step {
     pub(super) step_index: u64,
     #[serde(rename = "type")]
     pub(super) kind: String,
+    pub(super) source: String,
     pub(super) status: String,
     pub(super) content: String,
     pub(super) tool_calls: Vec<serde_json::Value>,
@@ -102,6 +103,26 @@ pub(super) struct Step {
 }
 
 impl Step {
+    pub(super) fn command_exit(&self) -> Option<(&str, i64)> {
+        if self.source != "SYSTEM" || self.status != "DONE" {
+            return None;
+        }
+        let (_, body) = self.content.split_once("<SYSTEM_MESSAGE>\n")?;
+        let (header, text) = body
+            .strip_prefix("[Message] ")?
+            .split_once(" content=Task id \"")?;
+        let sender = header
+            .split_ascii_whitespace()
+            .find_map(|s| s.strip_prefix("sender="))?;
+        let result = text.strip_prefix(sender)?.strip_prefix("\" ")?;
+        let (notice, _) = result.split_once("\n</SYSTEM_MESSAGE>")?;
+        let (_, code) = notice.rsplit_once("Command exited with code ")?;
+        Some((
+            sender,
+            code.lines().next()?.strip_suffix('.')?.parse().ok()?,
+        ))
+    }
+
     pub(super) fn timestamp(&self) -> Option<i64> {
         self.created_at.as_i64().or_else(|| {
             let date = chrono::DateTime::parse_from_rfc3339(self.created_at.as_str()?).ok()?;

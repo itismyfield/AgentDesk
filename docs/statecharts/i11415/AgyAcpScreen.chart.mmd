@@ -5,11 +5,13 @@ stateDiagram-v2
   Closed: 원래 답과 미처리 글 정산
   [*] --> Following
   Following --> Following: 보낸 글의 번호와 원문 보관
-  Following --> Following: 요청 전체가 일치한 번호 하나만 처리
+  Following --> Following: 단건 원문 또는 LF로 이은 미처리 원문 전체 일치 시 각 번호 한 번 처리
+  Following --> Following: 실행 중 명령을 호출 순번과 작업 ID로 연결
   Following --> Foreign: 미처리 글과 다른 터미널 입력
   Foreign --> Closed: 뒤의 답 제외
   Following --> Closed: 전체 대조 또는 30초 휴지 뒤 누락 안내
   Following --> Stopping: 중지 요청과 마지막 작업·대기 상태 대조
+  Stopping --> Stopping: 종료 알림의 발신자와 작업 ID가 일치하는 명령만 정산
   Stopping --> Stopping: 도구 종료 대기, 복구 턴은 30초 뒤 키 재요청
   Stopping --> Stopping: 글만 쓰던 중이면 부분 답 보존, 도구 뒤 늦은 답 제외
   Stopping --> Stopping: 직접 입력 이후 송신 금지, 앞 도구만 정산
