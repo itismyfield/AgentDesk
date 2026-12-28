@@ -152,7 +152,7 @@ impl Node {
             shared.settings.write().await.provider = provider.clone();
         }
         let own = Arc::get_mut(&mut shared).unwrap();
-        own.health_registry = (&registry).into();
+        own.health_registry = std::sync::Arc::downgrade(&registry);
         own.restart.current_generation = generation;
         registry
             .register(provider.as_str().into(), shared.clone())

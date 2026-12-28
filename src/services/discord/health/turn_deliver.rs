@@ -317,7 +317,7 @@ impl LivePorts {
         }
         #[cfg(not(unix))]
         debug_assert!(!self.prepared_hosted);
-        let result = router::start_reserved_headless_turn_with_owner(
+        let result = router::message_handler::start_reserved_headless_turn_with_owner(
             ctx,
             request.channel_id,
             &request.text,

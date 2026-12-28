@@ -742,11 +742,7 @@ fn dcserver_rejects_missing_lease_before_first_runtime_effect() {
         };
         assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
         eprintln!("LEASE_ENTRY_TEST {}", selector(name));
-        crate::cli::dcserver::handle_dcserver(
-            None,
-            #[cfg(unix)]
-            crate::services::discord::commands::control::native::clear_ports,
-        );
+        crate::cli::dcserver::handle_dcserver(None);
         panic!("missing lease must refuse the real dcserver entry point");
     }
     let fixture = LeaseFixture::new(true);

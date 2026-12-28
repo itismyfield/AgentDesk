@@ -525,11 +525,7 @@ pub(super) struct ProcessStartupDoctorEffects {
     pub(super) api_port: u16,
 }
 
-pub fn handle_dcserver(
-    token: Option<String>,
-    #[cfg(unix)]
-    native_clear_ports: fn() -> adk_discord::services::discord::shared_state::NativeClearPorts,
-) {
+pub fn handle_dcserver(token: Option<String>) {
     let _test_lease =
         crate::config::test_instance::lifecycle::admit_dcserver().unwrap_or_else(|error| {
             eprintln!("  ✗ {error}");
@@ -763,8 +759,6 @@ pub fn handle_dcserver(
                     &token,
                     provider,
                     RunBotContext {
-                        #[cfg(unix)]
-                        native_clear_ports,
                         global_active,
                         global_finalizing,
                         shutdown_remaining,
@@ -812,8 +806,6 @@ pub fn handle_dcserver(
                             &config.token,
                             config.provider,
                             RunBotContext {
-                                #[cfg(unix)]
-                                native_clear_ports,
                                 global_active: ga,
                                 global_finalizing: gf,
                                 shutdown_remaining: sr,

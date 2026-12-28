@@ -78,15 +78,15 @@ pub async fn fail_unstartable_front(
 }
 
 pub async fn start_owner_front(
-    deps: &super::super::message_handler::IntakeDeps<'_>,
+    deps: &crate::services::discord::queue_io::transport::IntakeDeps<'_>,
     (provider, channel_id): (ProviderKind, crate::domain::ids::ChannelId),
     intervention: &Intervention,
     request_owner_name: String,
-    owner: super::super::message_handler::OwnerTurn,
+    owner: super::super::message_handler::provider_dispatch::OwnerTurn,
 ) -> Result<super::super::IntakeExecution, Failure> {
     let held = |cause, detail| Failure::veto(NoKey::new(cause, detail));
     super::boot_custody::watch_queued_notices(deps, &provider, channel_id, intervention);
-    if intervention.text == owner.front().1.text
+    if intervention.text == owner.claim().front().1.text
         && turn_completed(deps, channel_id, intervention.message_id).await
     {
         owner.complete_locally().await;
@@ -138,7 +138,7 @@ pub async fn start_owner_front(
 }
 
 async fn turn_completed(
-    deps: &super::super::message_handler::IntakeDeps<'_>,
+    deps: &crate::services::discord::queue_io::transport::IntakeDeps<'_>,
     channel_id: crate::domain::ids::ChannelId,
     message_id: crate::domain::ids::MessageId,
 ) -> bool {

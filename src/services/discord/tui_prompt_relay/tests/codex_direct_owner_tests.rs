@@ -2,13 +2,42 @@ use super::*;
 use crate::services::discord::admin_host_guard::tests::Recorder;
 
 #[tokio::test(flavor = "current_thread")]
+async fn codex_steer_echo_stops_when_the_channel_registry_expires() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let api = Recorder::start().await;
+    let _rest = crate::services::discord::shared_state::test_rest::install(api.http.clone());
+    let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
+    let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+    let runtime = Arc::get_mut(&mut shared).unwrap();
+    runtime.provider = crate::domain::provider::ProviderKind::Codex;
+    runtime.health_registry = Arc::downgrade(&registry);
+    let channel = ChannelId::new(5_704_119);
+    shared.settings.write().await.allowed_channel_ids = vec![channel.get()];
+    let mut prompt = local_control_prompt("codex-5704-echo", "first echo", "echo-5704");
+    prompt.provider = "codex".into();
+    synthetic_start_wiring::post_steer_echo(&shared, &prompt, channel).await;
+    assert!(!api.take().iter().any(|call| call.starts_with("POST ")));
+    registry.register("codex".into(), shared.clone()).await;
+    synthetic_start_wiring::post_steer_echo(&shared, &prompt, channel).await;
+    assert!(
+        api.take()
+            .iter()
+            .any(|call| call.starts_with("POST ") && call.contains("first echo"))
+    );
+    drop(registry);
+    prompt.prompt = "later echo".into();
+    synthetic_start_wiring::post_steer_echo(&shared, &prompt, channel).await;
+    assert!(!api.take().iter().any(|call| call.starts_with("POST ")));
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn codex_notice_after_admission_creates_no_second_turn() {
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let _writer = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let api = Recorder::start().await;
     let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
     let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-    Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
+    Arc::get_mut(&mut shared).unwrap().health_registry = std::sync::Arc::downgrade(&registry);
     let channel = ChannelId::new(5_704_111);
     shared.settings.write().await.allowed_channel_ids = vec![channel.get()];
     registry.register("codex".into(), shared.clone()).await;
@@ -239,7 +268,7 @@ async fn a_restarted_codex_channel_announces_typed_input_but_not_its_recorded_di
     reserve_busy_input(&before, channel, pane, &sent).await;
 
     let mut shared = stored.restart(before).await;
-    Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
+    Arc::get_mut(&mut shared).unwrap().health_registry = std::sync::Arc::downgrade(&registry);
     shared.settings.write().await.allowed_channel_ids = vec![channel.get()];
     registry.register("codex".into(), shared.clone()).await;
     let mut observed = dedupe::subscribe_observed_prompts();

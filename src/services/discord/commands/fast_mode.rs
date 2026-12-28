@@ -5,7 +5,7 @@ use crate::services::discord::text_reply;
 use crate::services::session_host::surface_policy::uses_relay;
 
 use super::super::{Context, Error, model_catalog::effort::codex_supports_fast, org_schema};
-use super::config::provider_settings::{ProviderSettingsExt, settings_store_channel};
+use super::config::provider_settings::settings_store_channel;
 use super::config::{
     feature_target, resolve_model_for_turn, session_toggle_reset_line, update_channel_fast_mode,
 };

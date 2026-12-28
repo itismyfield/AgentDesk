@@ -436,7 +436,7 @@ async fn provisional_boot_catch_up_does_not_hold_checkpoint_only_channels_pg() {
             .build(),
     );
 
-    tenure_gate::boot_catch_up(
+    super::super::boot_catch_up(
         &http,
         &serenity::cache::Cache::new(),
         &shared,

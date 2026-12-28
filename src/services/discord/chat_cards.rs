@@ -12,10 +12,9 @@ use std::sync::{Arc, atomic::Ordering};
 
 use super::{
     Data, Error, SharedData,
+    health::HealthRegistry,
     http::{dispatch_channel_card, dispatch_channel_edit},
-    session_runtime,
-    shared_state::health_ports::RuntimeHealth,
-    text_reply,
+    session_runtime, text_reply,
 };
 use crate::domain::provider::ProviderKind;
 use crate::services::{
@@ -36,7 +35,7 @@ fn binding(id: ChannelId) -> Option<(String, ProviderKind)> {
     Some((agent.id.clone(), binding_provider(agent, key, ch)?))
 }
 
-async fn logical(registry: &impl RuntimeHealth, id: ChannelId) -> Option<ChannelId> {
+async fn logical(registry: &HealthRegistry, id: ChannelId) -> Option<ChannelId> {
     if let Some(parent) = session_runtime::known_thread_parent(id) {
         return Some(parent.into());
     }
@@ -44,7 +43,7 @@ async fn logical(registry: &impl RuntimeHealth, id: ChannelId) -> Option<Channel
         return Some(id);
     }
     for (_, shared) in registry.unbound_runtime_snapshot().await.entries {
-        if let Some(http) = shared.serenity_http_or_token_fallback()
+        if let Some(http) = shared.http.bot()
             && let Ok(Some(parent)) =
                 session_runtime::checked_thread_parent(&(&http).into(), id).await
         {
@@ -114,7 +113,7 @@ async fn post_charts(
 }
 
 pub async fn post(
-    registry: &impl RuntimeHealth,
+    registry: &HealthRegistry,
     pool: &PgPool,
     id: ChannelId,
     card: &Value,
@@ -124,7 +123,7 @@ pub async fn post(
     let http = registry
         .shared_for_provider_on_channel(&provider, parent)
         .await
-        .and_then(|s| s.serenity_http_or_token_fallback())
+        .and_then(|s| s.http.bot())
         .ok_or(Code::SERVICE_UNAVAILABLE)?;
     let target = (agent.as_str(), provider.as_str());
     publish(pool, &http, (id, parent), target, card).await
@@ -449,7 +448,7 @@ async fn project(pool: &PgPool, http: &Http, token: &str, card: &Card) -> Result
     Ok(())
 }
 
-pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<impl RuntimeHealth>) {
+pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) {
     let (shared, registry) = (Arc::downgrade(shared), Arc::downgrade(registry));
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));

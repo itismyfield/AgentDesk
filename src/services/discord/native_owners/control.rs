@@ -72,8 +72,8 @@ impl Claim {
     }
 }
 
-pub(in crate::services::discord) async fn begin_end<C>(
-    owners: Option<&ChannelOwners<C>>,
+pub(in crate::services::discord) async fn begin_end(
+    owners: Option<&ChannelOwners>,
     channel: u64,
     token: &Arc<CancelToken>,
     mailbox: impl Fn() -> Option<ChannelMailboxHandle>,
@@ -88,8 +88,8 @@ pub(in crate::services::discord) async fn begin_end<C>(
     .await
 }
 
-pub(in crate::services::discord) async fn begin<C>(
-    owners: Option<&ChannelOwners<C>>,
+pub(in crate::services::discord) async fn begin(
+    owners: Option<&ChannelOwners>,
     channel: u64,
     turn: ControlTurn<'_>,
     kind: NativeControlKind,

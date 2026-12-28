@@ -106,7 +106,7 @@ pub(super) fn run_bot_build_shared_data(
         channel_rosters: dashmap::DashMap::new(),
         http: RuntimeHttpCache::default(),
         token_hash,
-        health_registry: (&health_registry).into(),
+        health_registry: std::sync::Arc::downgrade(&health_registry),
         known_slash_commands: tokio::sync::OnceCell::new(),
         recorded_prompt_ends: tokio::sync::broadcast::channel(256).0,
         turn_completion_events: tokio::sync::broadcast::channel(
@@ -115,7 +115,10 @@ pub(super) fn run_bot_build_shared_data(
         .0,
         turn_view_reconciler:
             crate::services::discord::turn_view_reconciler::TurnViewReconciler::default(),
-        router_ports: crate::services::discord::router::ROUTER_PORTS,
+        #[cfg(any(test, feature = "test-support"))]
+        owner_wake: SharedData::wake_owner_drive,
+        #[cfg(all(unix, any(test, feature = "test-support")))]
+        attach_restarted_hosted_source: None,
         runtime_ports: crate::services::discord::catch_up::RUNTIME_PORTS,
     })
 }
@@ -152,7 +155,7 @@ pub(super) mod tests {
         let mut shared = shared;
         #[cfg(unix)]
         if let Some(wake) = owner_wake {
-            Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = wake;
+            Arc::get_mut(&mut shared).unwrap().owner_wake = wake;
         }
         shared
     }
@@ -174,9 +177,10 @@ pub(super) mod tests {
     #[tokio::test]
     async fn restored_fast_reset_is_consumed_once_per_provider_pg() {
         use crate::services::discord::{
-            admin_host_guard::{ManagedReset, tests::Recorder},
-            commands::reset_provider_session_if_pending as reset,
+            admin_host_guard::tests::Recorder,
+            commands::control::reset_provider_session_if_pending as reset,
             host_defer_gate::tests::{map_channel, postgres},
+            shared_state::ManagedReset,
         };
         use ProviderKind::{Antigravity, Claude, Codex};
 

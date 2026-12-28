@@ -64,15 +64,6 @@ pub fn build_headless_trigger_context(
     Some(lines.join("\n"))
 }
 
-pub fn build_system_discord_context(
-    channel_name: Option<&str>,
-    category_name: Option<&str>,
-    provider: &ProviderKind,
-    direct: bool,
-) -> prompt_builder::ChannelContext {
-    prompt_builder::ChannelContext::new(channel_name, category_name, provider, direct)
-}
-
 pub fn wrap_user_prompt_with_author(
     request_owner_name: &str,
     request_owner: UserId,

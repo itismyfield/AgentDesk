@@ -312,7 +312,6 @@ async fn watcher_state_snapshot_for_shared(
         authoritative_tmux_session.as_deref(),
         bound_output_path.as_deref(),
         bound_session_id.as_deref(),
-        super::e2e_cells::E2eCells::is_configured_cell,
         tmux_session_alive,
         transcript_binding_stall::TurnFacts::new(channel.get(), &mailbox_snapshot, &session),
     );

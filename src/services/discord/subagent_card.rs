@@ -261,7 +261,8 @@ pub(super) fn observe(shared: &Arc<super::SharedData>, channel: ChannelId, path:
     let tail = TAILS.entry((channel, path.to_owned())).or_default().clone();
     let shared = Arc::clone(shared);
     let route = async move {
-        super::health::registry_for(&shared)?
+        shared
+            .health_registry()?
             .shared_for_provider_on_channel(&super::ProviderKind::Claude, channel)
             .await
     };
@@ -301,7 +302,7 @@ fn observe_tail(
             let Some(owner) = route.await else {
                 return Ok(());
             };
-            let Some(http) = owner.serenity_http_or_token_fallback() else {
+            let Some(http) = owner.http.bot() else {
                 return Ok(());
             };
             let changed = tail
