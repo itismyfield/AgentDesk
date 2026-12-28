@@ -3,7 +3,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import AgentPersona from "./AgentPersona";
+import { DONE_TURN_S } from "open-bot-avatar";
+import AgentPersona, { type PersonaState } from "./AgentPersona";
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
@@ -100,7 +101,7 @@ it("upgrades single-avatar rows on mouse hover and clears hover on leave, blur, 
   await act(async () => {
     root?.render(
       <button type="button">
-        <AgentPersona agent={workingAgent} size={32} />
+        <AgentPersona agent={idleAgent} state="waiting" size={32} />
         <span data-testid="name">최고의 셰프</span>
       </button>,
     );
@@ -115,6 +116,37 @@ it("upgrades single-avatar rows on mouse hover and clears hover on leave, blur, 
     );
   });
   expect(persona().getAttribute("data-persona-motion")).toBe("blink");
+});
+
+it("celebrates once when work finishes and settles back, but not after a wait", async () => {
+  vi.useFakeTimers();
+  try {
+    const target = await render(<AgentPersona agent={idleAgent} state="working" size={32} />);
+    const show = (state: PersonaState) => act(async () => root?.render(<AgentPersona agent={idleAgent} state={state} size={32} />));
+    const motion = () => target.querySelector('[role="img"]')?.getAttribute("data-persona-motion");
+    await show("idle");
+    expect(motion()).toBe("live");
+    await act(async () => vi.advanceTimersByTime(DONE_TURN_S * 1000));
+    expect(motion()).toBe("blink");
+    await show("waiting");
+    expect(motion()).toBe("live");
+    await show("idle");
+    expect(motion()).toBe("blink");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("draws a different still for each state an agent can be in under reduced motion", async () => {
+  vi.spyOn(window, "matchMedia").mockImplementation(
+    (query: string) => ({ matches: true, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList,
+  );
+  const states: PersonaState[] = ["idle", "working", "waiting", "stuck"];
+  const target = await render(states.map((state) => <AgentPersona key={state} agent={idleAgent} state={state} size={32} />));
+  expect(new Set([...target.querySelectorAll("img")].map((img) => img.src)).size).toBe(states.length);
+  expect([...target.querySelectorAll('[role="img"]')].map((el) => el.getAttribute("aria-label"))).toEqual(
+    ["쉬는 중", "작업 중", "기다림", "멈춤 의심"].map((label) => `최고의 셰프 · ${label}`),
+  );
 });
 
 it("scopes hover to individual avatars inside multi-avatar buttons", async () => {

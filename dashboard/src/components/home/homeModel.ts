@@ -12,6 +12,7 @@ import { aggregateDegradedReasons } from "../../lib/healthReasons";
 import { plainLine } from "../../lib/plainLine";
 import { withInferredLinkedAgents } from "../../contexts/session-overlay";
 import type { Agent, DispatchedSession } from "../../types";
+import type { PersonaState } from "../AgentPersona";
 import { parseChannelNameFromSessionKey } from "../agent-manager/discord-routing";
 import { coerceTimestampMs } from "../agent-manager/kanban-utils";
 import { formatRateLimitWindowLabel, transformRLProviders, type RawRLProvider, type RLProvider } from "../dashboard/MiniRateLimitBarModel";
@@ -38,6 +39,20 @@ export interface HomeAgent {
   unlinkedSession?: DispatchedSession;
   stalled?: boolean;
   activityAt?: number | null;
+}
+
+const PERSONA: Record<HomeAgentState, PersonaState> = { working: "working", background: "waiting", resting: "idle", noSession: "idle", unknown: "offline" };
+
+export function homePersonaState({ state, stalled }: Pick<HomeAgent, "state" | "stalled">): PersonaState {
+  return stalled ? "stuck" : PERSONA[state];
+}
+
+function visualStatus(agent: Agent): string | undefined {
+  return (agent as Agent & { visual_status_code?: string }).visual_status_code;
+}
+
+export function isStuckSuspect(agent: Agent): boolean {
+  return visualStatus(agent) === "stuck-suspect";
 }
 
 const TURN_STATUSES = new Set(["turn_active", "working"]);
@@ -134,9 +149,8 @@ export function classifyAgents(agents: Agent[], sessions: DispatchedSession[], s
       }
       const own = byAgent.get(agent.id) ?? [];
       const live = own.filter((session) => LIVE_STATUSES.has(session.status));
-      const snapshot = (agent as Agent & { visual_status_code?: string }).visual_status_code;
-      const stuck = snapshot === "stuck-suspect";
-      const stalledProp = stuck ? { stalled: true } : {};
+      const snapshot = visualStatus(agent);
+      const stalledProp = isStuckSuspect(agent) ? { stalled: true } : {};
       const lead = newestSession(live.filter((session) => TURN_STATUSES.has(session.status)))
         ?? newestSession(live.filter((session) => session.status === "awaiting_bg"));
       if (lead) {
