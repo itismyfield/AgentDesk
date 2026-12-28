@@ -142,6 +142,9 @@ pub(crate) fn current_conversation(
             ActiveRecord::Unattributed => None,
             ActiveRecord::Session(session) => Some(session),
         },
+        "antigravity" => {
+            crate::services::agy_acp::session_files::open_conversation(home, open_files(pid)?)
+        }
         _ => codex_transcript(pid, home).map(|(session, _)| session),
     }
 }
