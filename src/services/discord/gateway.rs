@@ -5,10 +5,11 @@ use serenity::{ChannelId, MessageId};
 
 use super::SharedData;
 use super::outbound::delivery::deliver_outbound;
-use super::outbound::message::{DiscordOutboundMessage, OutboundOperation};
+use super::outbound::message::{DiscordOutboundMessage, outbound_message_id};
 use super::outbound::policy::DiscordOutboundPolicy;
 use super::outbound::serenity_reference::delivery_message_id;
 use super::outbound::{SerenityOutboundClient, shared_outbound_deduper};
+use crate::domain::outbound::key::OutboundOperationKey;
 use crate::domain::outbound::result::DeliveryResult;
 
 mod outbound_messages;

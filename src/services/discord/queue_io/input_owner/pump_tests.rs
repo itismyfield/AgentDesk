@@ -52,7 +52,6 @@ fn clock() -> Clock {
 async fn same_target_attempts_run_one_at_a_time_and_other_targets_overlap() {
     use std::time::Duration;
 
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     for (same, channels) in [
         (true, [7_272_482, 7_272_483]),

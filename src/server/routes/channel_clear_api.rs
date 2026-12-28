@@ -11,9 +11,9 @@ use super::AppState;
 use super::auth::tailnet_peer::from_registered_node;
 use super::respond::{self, Reply, error as refusal};
 use crate::api_caller_observability::RequestPrincipal;
+use crate::domain::ids::ChannelId;
 use crate::services::discord::commands::channel_settings::{ChannelSetting, SettingOutcome};
 use crate::services::discord::health::ChannelClearError;
-use poise::serenity_prelude::ChannelId;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

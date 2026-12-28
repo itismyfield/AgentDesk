@@ -12,11 +12,11 @@ use crate::services::tui_o::alarm::UnconfirmedPost;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::payload::{echo_text, payload_sha256};
 use crate::services::tui_o::repost::identity::{IDENTITY_VERSION, PieceKey, SPLIT_VERSION};
-use crate::services::tui_o::repost::io::probe::evidence::{
+use crate::services::tui_o::repost::probe::evidence::{
     EvidenceScope, FIRST_PASS_AFTER, MATCHER_VERSION, RunScope,
 };
-use crate::services::tui_o::repost::io::probe::matcher::{AttributionSnapshot, ObservedMessage};
-use crate::services::tui_o::repost::io::probe::{ProbeRead, ProbeSession, Progress as Pass};
+use crate::services::tui_o::repost::probe::matcher::{AttributionSnapshot, ObservedMessage};
+use crate::services::tui_o::repost::probe::{ProbeRead, ProbeSession, Progress as Pass};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
 use crate::services::tui_o::store::StoreError;
 use crate::services::tui_o::store::agy_delivery::{

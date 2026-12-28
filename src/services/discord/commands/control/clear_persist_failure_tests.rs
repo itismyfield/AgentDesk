@@ -129,8 +129,6 @@ const RETRY_FAILED: &str = "⚠️ 일부 저장을 한 번 재시도했지만 �
 
 #[test]
 fn a_clear_whose_write_fails_stops_the_released_turn_once_and_keeps_the_waiting_input() {
-    let root = tempfile::tempdir().expect("scratch runtime root");
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
     let provider = ProviderKind::Antigravity;
     let channel_id = ChannelId::new(6_233_103);
     paused_runtime().block_on(async {
@@ -257,8 +255,6 @@ pub(super) async fn boundary_rows(pool: &sqlx::PgPool, channel_id: ChannelId) ->
 
 #[test]
 fn a_clear_commits_its_transcript_boundary_whatever_its_queue_write_did_pg() {
-    let root = tempfile::tempdir().expect("scratch runtime root");
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
     let provider = ProviderKind::Antigravity;
     let channel_id = ChannelId::new(6_233_105);
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -353,8 +349,6 @@ const RETRY_LANDED: &str = "⚠️ 일부 저장이 처음에 실패했지만 �
 
 #[test]
 fn a_clear_whose_boundary_write_fails_still_resets_the_session_pg() {
-    let root = tempfile::tempdir().expect("scratch runtime root");
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
     let provider = ProviderKind::Antigravity;
     let channel_id = ChannelId::new(6_233_106);
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -458,7 +452,6 @@ async fn an_earlier_builds_unsent_row_becomes_its_removal_receipt_pg() {
         rows.await.unwrap()
     }
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = ChannelId::new(7_340_702);

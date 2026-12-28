@@ -387,10 +387,7 @@ async fn provider_scenario(
     let boot = BootChannels::validate(&config).unwrap();
     let surface = parent.map(|parent| {
         use crate::services::session_host::surface_policy::VerifiedSurface;
-        let thread = serde_json::from_value(json!({
-            "id":channel.to_string(), "parent_id":parent.to_string(), "type":11, "name":"thread"
-        }))
-        .unwrap();
+        let thread = crate::domain::channel::ChannelInfo::thread_for_test(channel, parent);
         VerifiedSurface::from_discord_for_test(&thread, boot.kind(parent).unwrap()).unwrap()
     });
     store

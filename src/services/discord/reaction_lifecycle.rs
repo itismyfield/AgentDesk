@@ -1,4 +1,4 @@
-use adk_runtime::services::discord_http::{channel, discord_request};
+use crate::services::discord::outbound::rest::{channel, discord_request};
 use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
 use serenity::http::{LightMethod, Request, Route};

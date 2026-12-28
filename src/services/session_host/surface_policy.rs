@@ -1,4 +1,4 @@
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use super::terminal_choice::{Mode, choices, saved_mode, switch_mode};
 use crate::domain::provider::ProviderKind;
@@ -142,14 +142,14 @@ impl VerifiedSurface {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn from_discord_for_test(
-        channel: &poise::serenity_prelude::GuildChannel,
+        channel: &crate::domain::channel::ChannelInfo,
         kind: RuntimeHandoffKind,
     ) -> Option<Self> {
         Self::from_discord(channel, kind)
     }
 
     pub(crate) fn from_discord(
-        channel: &poise::serenity_prelude::GuildChannel,
+        channel: &crate::domain::channel::ChannelInfo,
         kind: RuntimeHandoffKind,
     ) -> Option<Self> {
         Self::checked_parent(channel).map(|parent| Self {
@@ -159,12 +159,8 @@ impl VerifiedSurface {
         })
     }
 
-    pub fn checked_parent(channel: &poise::serenity_prelude::GuildChannel) -> Option<u64> {
-        use poise::serenity_prelude::ChannelType;
-        if !matches!(
-            channel.kind,
-            ChannelType::PublicThread | ChannelType::PrivateThread | ChannelType::NewsThread
-        ) {
+    pub fn checked_parent(channel: &crate::domain::channel::ChannelInfo) -> Option<u64> {
+        if channel.kind != crate::domain::channel::ChannelKind::Thread {
             return None;
         }
         let (destination, parent) = (channel.id.get(), channel.parent_id?.get());

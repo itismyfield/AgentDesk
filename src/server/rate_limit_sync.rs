@@ -902,9 +902,9 @@ mod tests {
     #[tokio::test]
     async fn a_thread_follows_its_parents_usage_footer_until_it_has_its_own_pg() {
         use crate::db::test_postgres_db::TestPostgresDb;
+        use crate::domain::ids::ChannelId;
         use crate::services::channel_roles::config_projection::remember_thread_parent;
         use crate::services::discord::runtime_store::usage_footer;
-        use poise::serenity_prelude::ChannelId;
 
         let _live = crate::config_live_reload::test_live_guard(
             crate::config::test_env_lock::acquire_shared_test_env_lock(),

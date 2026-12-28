@@ -4,7 +4,7 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedLookupKey, load_hosted_execution_pg,
 };
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use std::sync::Arc;
 
 use std::path::Path;

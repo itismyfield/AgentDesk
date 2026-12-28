@@ -12,8 +12,8 @@ use crate::db::decisions::discussion;
 use crate::db::decisions::requests::{self, Lifecycle, PublicationOutcome, RequestRow};
 use crate::services::discord::decision_forums::resolve_or_create;
 use crate::services::discord::http::ArchivedPublicPage;
+use crate::services::discord::outbound::o_writer_repost_io::{send_limited, wire_client};
 use crate::services::discord::{DiscordBotSettings, Error, SharedData, decision_forums};
-use crate::services::tui_o::repost::io::{send_limited, wire_client};
 use crate::services::tui_o::repost::send::AttemptGuard;
 
 pub(super) const BUTTON: &str = "decision:";

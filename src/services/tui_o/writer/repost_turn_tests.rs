@@ -14,11 +14,11 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::tui_o::repost::admission::{Admitter, OriginalAttempt};
 use crate::services::tui_o::repost::dispatch::{self, Admission};
 use crate::services::tui_o::repost::identity::PieceKey;
-use crate::services::tui_o::repost::io::probe::ProbeRead;
-use crate::services::tui_o::repost::io::probe::evidence::{EvidenceScope, RunScope};
-use crate::services::tui_o::repost::io::probe::matcher::ObservedMessage;
 use crate::services::tui_o::repost::o_piece_attempts::attempts;
 use crate::services::tui_o::repost::o_piece_delivery::load;
+use crate::services::tui_o::repost::probe::ProbeRead;
+use crate::services::tui_o::repost::probe::evidence::{EvidenceScope, RunScope};
+use crate::services::tui_o::repost::probe::matcher::ObservedMessage;
 use crate::services::tui_o::repost::provenance::ProvenanceLog;
 use crate::services::tui_o::repost::runner::{DispatchIntent, Runner, TurnWriter};
 use crate::services::tui_o::repost::send::{
@@ -146,7 +146,10 @@ impl BoundedTransport for Io {
         guard: AttemptGuard,
     ) -> impl Future<Output = WireOutcome> + Send + 'static {
         let body = serde_json::to_value(
-            envelope.message(poise::serenity_prelude::MessageFlags::SUPPRESS_EMBEDS),
+            crate::services::discord::outbound::o_writer_repost_io::repost_message(
+                envelope,
+                poise::serenity_prelude::MessageFlags::SUPPRESS_EMBEDS,
+            ),
         )
         .unwrap();
         self.bodies.lock().unwrap().push(body.clone());

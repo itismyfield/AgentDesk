@@ -1,9 +1,9 @@
 use sqlx::PgPool;
 
+use super::bot_http::ChannelRuntimeHttp;
 use super::send_gate::{ManualOutboundOptions, send_manual_message};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::command_audit::CommandActor;
-use crate::services::discord::session_notice::ChannelRuntimeHttp;
 use crate::services::discord::shared_state::health_ports::RuntimeHealth;
 use crate::services::message_outbox::source_registry::SendCallerClass;
 

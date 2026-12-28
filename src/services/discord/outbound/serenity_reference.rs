@@ -3,11 +3,13 @@ use std::sync::Arc;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
-use super::delivery::{deliver_outbound, delivery_raw_message_id};
-use super::message::{DiscordOutboundMessage, OutboundReferenceContext};
+use super::delivery::delivery_raw_message_id;
+use super::message::{outbound_channel_id, outbound_message_id};
 use super::policy::DiscordOutboundPolicy;
-use super::shared_outbound_deduper;
 use super::transport::{SerenityOutboundClient, outbound_fingerprint, parse_message_id};
+use crate::domain::outbound::intent::OutboundIntent;
+use crate::domain::outbound::key::OutboundTargetKey;
+use crate::domain::outbound::port::OutboundDelivery;
 use crate::domain::outbound::result::DeliveryResult;
 use crate::services::discord::SharedData;
 
@@ -29,19 +31,21 @@ pub async fn send_referenced_lifecycle_notice(
         &correlation_id,
         &semantic_event_id,
     );
-    let msg = DiscordOutboundMessage::new(
-        correlation_id,
-        semantic_event_id,
-        content,
-        channel_id,
-        DiscordOutboundPolicy::preserve_inline_content(),
-    )
-    .with_reference(OutboundReferenceContext::reply_to(
-        channel_id,
-        reference_message_id,
-    ))
-    .with_create_nonce(nonce);
-    delivery_message_id(deliver_outbound(&client, shared_outbound_deduper(), msg).await)
+    let intent = OutboundIntent {
+        reference: Some((
+            outbound_channel_id(channel_id),
+            outbound_message_id(reference_message_id),
+        )),
+        nonce: Some(nonce),
+        ..OutboundIntent::new(
+            correlation_id,
+            semantic_event_id,
+            content,
+            OutboundTargetKey::channel(channel_id.get()),
+            DiscordOutboundPolicy::preserve_inline_content(),
+        )
+    };
+    delivery_message_id(client.deliver(intent).await)
 }
 
 pub(in crate::services::discord) async fn send_unreferenced_lifecycle_notice(
@@ -59,15 +63,17 @@ pub(in crate::services::discord) async fn send_unreferenced_lifecycle_notice(
         &correlation_id,
         &semantic_event_id,
     ]);
-    let msg = DiscordOutboundMessage::new(
-        correlation_id,
-        semantic_event_id,
-        content,
-        channel_id,
-        DiscordOutboundPolicy::preserve_inline_content(),
-    )
-    .with_create_nonce(nonce);
-    delivery_message_id(deliver_outbound(&client, shared_outbound_deduper(), msg).await)
+    let intent = OutboundIntent {
+        nonce: Some(nonce),
+        ..OutboundIntent::new(
+            correlation_id,
+            semantic_event_id,
+            content,
+            OutboundTargetKey::channel(channel_id.get()),
+            DiscordOutboundPolicy::preserve_inline_content(),
+        )
+    };
+    delivery_message_id(client.deliver(intent).await)
 }
 
 fn referenced_lifecycle_notice_nonce(
@@ -114,21 +120,31 @@ mod tests {
             Arc::new(fixture::client(&mock)),
             crate::services::discord::make_shared_data_for_tests_with_storage(None),
         );
-        assert!(client.post_message("0", "body").await.is_err());
-        assert!(client.edit_message("7", "0", "body").await.is_err());
+        assert!(
+            client
+                .post_message("0", "body")
+                .await
+                .is_err_and(|error| error.unsent())
+        );
+        assert!(
+            client
+                .edit_message("7", "0", "body")
+                .await
+                .is_err_and(|error| error.unsent())
+        );
         assert!(mock.requests().is_empty());
         assert!(
             client
                 .post_message_with_reference("0", "body", "7", "42")
                 .await
-                .is_err()
+                .is_err_and(|error| error.unsent())
         );
         assert!(mock.requests().is_empty());
         assert!(
             client
                 .post_message_with_reference_and_nonce("0", "body", "7", "42", "nonce")
                 .await
-                .is_err()
+                .is_err_and(|error| error.unsent())
         );
         assert!(mock.requests().is_empty());
         for (channel, message) in [("0", "42"), ("7", "0"), ("7", "opaque/α")] {
@@ -136,14 +152,14 @@ mod tests {
                 client
                     .post_message_with_reference("7", "body", channel, message)
                     .await
-                    .is_err()
+                    .is_err_and(|error| error.unsent())
             );
             assert!(mock.requests().is_empty());
             assert!(
                 client
                     .post_message_with_reference_and_nonce("7", "body", channel, message, "nonce")
                     .await
-                    .is_err()
+                    .is_err_and(|error| error.unsent())
             );
             assert!(mock.requests().is_empty());
         }

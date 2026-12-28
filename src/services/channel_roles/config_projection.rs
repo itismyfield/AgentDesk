@@ -1,11 +1,11 @@
 use dashmap::DashMap;
-use poise::serenity_prelude::ChannelType::{NewsThread, PrivateThread, PublicThread, Unknown};
-use poise::serenity_prelude::{ChannelId, GuildChannel};
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use super::{RoleProjection, resolve_agent_memory_settings, resolve_memory_settings};
 use crate::config::{AgentChannelConfig, Config};
+use crate::domain::channel::{ChannelInfo, ChannelKind};
+use crate::domain::ids::ChannelId;
 use crate::services::org_catalog::{
     AgentDef, ChannelBinding, OrgSchema, configured_auth_profile, provider_primary_profile,
 };
@@ -169,13 +169,10 @@ pub fn thread_inheritance_enabled(channel_id: ChannelId, channel_name: Option<&s
         })
 }
 
-pub fn remember_channel_identity(channel: &GuildChannel) {
+pub fn remember_channel_identity(channel: &ChannelInfo) {
     if let Some(parent) = VerifiedSurface::checked_parent(channel) {
         remember_thread_parent(channel.id, ChannelId::new(parent));
-    } else if matches!(
-        channel.kind,
-        PublicThread | PrivateThread | NewsThread | Unknown(_)
-    ) {
+    } else if channel.kind != ChannelKind::Other {
         return;
     }
     remember_channel_name(channel.id, &channel.name);
@@ -392,18 +389,20 @@ agents:
             let unresolved = ChannelId::new(2406);
             let cold_child = ChannelId::new(2407);
             let record_name = |id: ChannelId, name: &str| {
-                remember_channel_identity(
-                    &serde_json::from_value(serde_json::json!({
-                        "id": id.to_string(), "type": 0, "name": name,
-                    }))
-                    .unwrap(),
-                );
+                remember_channel_identity(&ChannelInfo {
+                    id,
+                    name: name.into(),
+                    parent_id: None,
+                    kind: ChannelKind::Other,
+                    thread_created: None,
+                });
             };
             record_name(alias, "preview-alias");
             for (id, parent) in [(child, alias), (default_child, disabled_parent)] {
-                remember_channel_identity(&serde_json::from_value(serde_json::json!({
-                    "id": id.to_string(), "parent_id": parent.to_string(), "type": 11, "name": "preview-alias",
-                })).unwrap());
+                remember_channel_identity(&ChannelInfo {
+                    name: "preview-alias".into(),
+                    ..ChannelInfo::thread_for_test(id.get(), parent.get())
+                });
             }
             let _held = force_relation_for_test(unresolved.get(), Relation::Unresolved);
             let _recovered = force_relation_for_test(

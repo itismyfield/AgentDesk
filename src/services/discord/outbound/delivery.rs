@@ -1,10 +1,11 @@
 use std::borrow::Cow;
 
-use super::message::{DiscordOutboundMessage, OutboundOperation, outbound_channel_id};
+use super::message::{DiscordOutboundMessage, outbound_channel_id};
 use super::policy::LengthStrategy;
-use super::transport::{OutboundDedupClaim, OutboundDeduper};
+use super::transport::{DiscordOutboundClient, OutboundDedupClaim, OutboundDeduper};
+use crate::domain::outbound::key::OutboundOperationKey;
 use crate::domain::outbound::policy::DISCORD_MESSAGE_HARD_LIMIT_CHARS as DISCORD_HARD_LIMIT_CHARS;
-use crate::domain::outbound::port::{DiscordOutboundClient, DispatchMessagePostError};
+use crate::domain::outbound::port::DispatchMessagePostError;
 use crate::domain::outbound::result::{DeliveredMessage, DeliveryResult, FallbackUsed};
 use crate::services::discord::formatting::{
     byte_index_at_discord_message_units, discord_message_units,
@@ -12,7 +13,7 @@ use crate::services::discord::formatting::{
 
 const DISCORD_SAFE_LIMIT_CHARS: usize = 1900;
 
-pub async fn deliver_outbound<C: DiscordOutboundClient>(
+pub(in crate::services::discord) async fn deliver_outbound<C: DiscordOutboundClient>(
     client: &C,
     dedup: &OutboundDeduper,
     message: DiscordOutboundMessage,
@@ -52,6 +53,7 @@ pub async fn deliver_outbound<C: DiscordOutboundClient>(
                     reason: format!(
                         "content length {units} exceeds inline limit {DISCORD_HARD_LIMIT_CHARS} (RejectOverLimit)"
                     ),
+                    unsent: true,
                 };
             }
             Cow::Borrowed(message.content.as_str())
@@ -63,7 +65,7 @@ pub async fn deliver_outbound<C: DiscordOutboundClient>(
     let raw = match send_content(client, &message, &channel, &primary).await {
         Ok(raw) => raw,
         Err(error)
-            if matches!(message.operation, OutboundOperation::Edit { .. })
+            if matches!(message.operation, OutboundOperationKey::Edit { .. })
                 && error.http_status() == Some(reqwest::StatusCode::NOT_FOUND)
                 && error.discord_error_code() == Some(10_008) =>
         {
@@ -121,7 +123,7 @@ async fn send_content<C: DiscordOutboundClient>(
     } else {
         content
     };
-    if let OutboundOperation::Edit { message_id } = message.operation {
+    if let OutboundOperationKey::Edit { message_id } = message.operation {
         return client
             .edit_message(channel, &message_id.get().to_string(), content)
             .await;
@@ -158,11 +160,11 @@ async fn send_content<C: DiscordOutboundClient>(
 }
 
 fn post_failure_result(error: DispatchMessagePostError) -> DeliveryResult {
-    let reason = error.to_string();
+    let (reason, unsent) = (error.to_string(), error.unsent());
     if error.is_transient() {
-        DeliveryResult::TransientFailure { reason }
+        DeliveryResult::TransientFailure { reason, unsent }
     } else {
-        DeliveryResult::PermanentFailure { reason }
+        DeliveryResult::PermanentFailure { reason, unsent }
     }
 }
 
@@ -179,8 +181,8 @@ pub(in crate::services::discord) fn delivery_raw_message_id(
             ..
         } => Ok(first_raw_message_id(&messages)),
         DeliveryResult::Skip { .. } => Ok(None),
-        DeliveryResult::TransientFailure { reason }
-        | DeliveryResult::PermanentFailure { reason }
+        DeliveryResult::TransientFailure { reason, .. }
+        | DeliveryResult::PermanentFailure { reason, .. }
         | DeliveryResult::ConfirmedMissing { reason } => Err(reason),
     }
 }
@@ -202,9 +204,11 @@ fn truncate_with_marker(content: &str) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::outbound::intent::OutboundIntent;
+    use crate::domain::outbound::key::OutboundTargetKey;
     use crate::domain::outbound::port::DispatchMessagePostErrorKind;
     use crate::services::discord::outbound::message::{
-        DiscordOutboundMessage, OutboundReferenceContext,
+        DiscordOutboundMessage, outbound_message_id,
     };
     use crate::services::discord::outbound::policy::DiscordOutboundPolicy;
     use poise::serenity_prelude::ChannelId;
@@ -364,8 +368,8 @@ mod tests {
             ChannelId::new(123),
             DiscordOutboundPolicy::preserve_inline_content().without_idempotency(),
         )
-        .with_operation(OutboundOperation::Edit {
-            message_id: MessageId::new(456),
+        .with_operation(OutboundOperationKey::Edit {
+            message_id: outbound_message_id(MessageId::new(456)),
         });
         deliver_outbound(
             &EditErrorClient {
@@ -490,18 +494,20 @@ mod tests {
         let client = MockClient::default();
         let dedup = OutboundDeduper::new();
         let make = || {
-            DiscordOutboundMessage::new(
-                "intake-reaction-control:123:456",
-                "intake-reaction-control:123:456:already_stopping",
-                "Already stopping...",
-                ChannelId::new(123),
-                DiscordOutboundPolicy::preserve_inline_content(),
-            )
-            .with_reference(OutboundReferenceContext::reply_to(
-                ChannelId::new(123),
-                poise::serenity_prelude::MessageId::new(456),
-            ))
-            .with_create_nonce("stable-lifecycle-nonce")
+            DiscordOutboundMessage::from(OutboundIntent {
+                reference: Some((
+                    outbound_channel_id(ChannelId::new(123)),
+                    outbound_message_id(MessageId::new(456)),
+                )),
+                nonce: Some("stable-lifecycle-nonce".into()),
+                ..OutboundIntent::new(
+                    "intake-reaction-control:123:456",
+                    "intake-reaction-control:123:456:already_stopping",
+                    "Already stopping...",
+                    OutboundTargetKey::channel(123),
+                    DiscordOutboundPolicy::preserve_inline_content(),
+                )
+            })
         };
 
         let first = deliver_outbound(&client, &dedup, make()).await;

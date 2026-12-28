@@ -89,7 +89,7 @@ pub(super) async fn handle_text_message(
         if let Some(channel) = channel_lookup.as_ref() {
             let _ = crate::services::tui_o::cutover::record_discord_channel_read(
                 channel_id.get(),
-                Ok(channel),
+                adk_discord::services::discord::id_bridge::checked_read(channel_id, Ok(channel)),
             );
         }
         shared.record_channel_speaker(channel_id, request_owner, request_owner_name, false);

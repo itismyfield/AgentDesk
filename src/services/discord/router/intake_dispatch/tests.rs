@@ -131,7 +131,6 @@ fn request(channel_id: ChannelId, message_id: u64, text: &str) -> IntakeRequest 
 async fn live_input_reaches_the_refusal_when_no_owner_can_run_it() {
     use crate::services::discord::queue_io::input_owner::ingress::{IntakeSource, intake};
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     for (provider, channel, text) in [
         (ProviderKind::Antigravity, 1, "hello"),

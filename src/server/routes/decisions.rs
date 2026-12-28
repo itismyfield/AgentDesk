@@ -58,7 +58,7 @@ pub async fn ask(
     if let Some(recipient) = body.recipient() {
         let bot = match registry {
             Some(registry) => {
-                let logical = poise::serenity_prelude::ChannelId::new(scope.0);
+                let logical = crate::domain::ids::ChannelId::new(scope.0);
                 registry
                     .shared_for_provider_on_channel(&target.provider, logical)
                     .await

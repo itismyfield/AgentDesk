@@ -1,8 +1,8 @@
 use crate::db::dispatched_sessions::termination::KillExecution;
 use std::sync::Arc;
 
+use crate::domain::ids::ChannelId;
 use futures::future::BoxFuture;
-use poise::serenity_prelude::ChannelId;
 
 use crate::domain::provider::ProviderKind;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;

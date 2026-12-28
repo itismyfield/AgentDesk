@@ -134,7 +134,6 @@ mod waiting_input_cancel {
 
     #[tokio::test(flavor = "current_thread")]
     async fn http_cancel_matches_the_slash_command_on_both_hosts() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let [(_, user, _), (_, bot, _), (_, synthetic, _)] = ITEMS;
         for (hosted, base) in [(false, 7_849_710), (true, 7_849_720)] {
             let (api, slash) = (busy_rig(base, None).await, busy_rig(base + 1, None).await);
@@ -201,7 +200,6 @@ mod waiting_input_cancel {
 
     #[tokio::test(flavor = "current_thread")]
     async fn queued_input_cancel_records_cancel_queue_discard_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = database().await;
         let rig = busy_rig(7_849_730, Some(pool.clone())).await;
         rig.cancel(Some(ITEMS[0].1)).await;
@@ -383,7 +381,6 @@ mod waiting_input_cancel {
 
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_accepts_an_empty_or_blank_body_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = database().await;
         let cases = [
             (7_849_790, "", None),
@@ -599,7 +596,6 @@ mod waiting_input_cancel {
 
     #[tokio::test(flavor = "current_thread")]
     async fn http_list_picks_the_provider_with_an_input_over_an_empty_queue_file_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = database().await;
         let registry = Arc::new(HealthRegistry::new());
         let channel = 7_849_808;
@@ -647,7 +643,6 @@ mod waiting_input_cancel {
     async fn waiting_input_clear_closes_unsubmitted_effort_continuation_pg() {
         use crate::services::turn_orchestrator::effort_intent::Request;
 
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = database().await;
         let rig = busy_rig_of(7_849_840, Some(pool.clone()), &[]).await;
         let mailbox = rig.shared.mailbox(rig.channel);
@@ -692,7 +687,6 @@ mod waiting_input_cancel {
 
     #[tokio::test(flavor = "current_thread")]
     async fn waiting_input_owner_conflict_is_visible_on_get_and_post_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = database().await;
         let rig = two_originals_rig(7_849_841, Some(pool.clone())).await;
         let _other =
@@ -715,7 +709,6 @@ mod waiting_input_cancel {
 
     #[tokio::test(flavor = "current_thread")]
     async fn waiting_input_clear_reports_failed_audit_insert_for_one_and_all_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = database().await;
         sqlx::query("ALTER TABLE relay_dead_letter ADD CHECK (kind <> 'cancel_queue_discard')")
             .execute(&pool)
@@ -750,7 +743,6 @@ mod waiting_input_cancel {
     async fn waiting_input_slash_clear_refuses_corrupt_v1_queue() {
         use crate::services::turn_orchestrator::pending_queue_file_path;
 
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let rig = raw_rig(7_849_843, None).await;
         let path =
             pending_queue_file_path(&rig.shared.provider, &rig.shared.token_hash, rig.channel)
@@ -767,7 +759,6 @@ mod waiting_input_cancel {
 
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_picks_the_owning_runtime_of_two_with_one_name_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = database().await;
         let registry = Arc::new(HealthRegistry::new());
         let other = register_inject_runtime(&registry, &[7_849_811], Some(pool.clone())).await;
@@ -845,7 +836,6 @@ mod waiting_input_cancel {
 
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_takes_an_unconfirmed_retained_input_like_the_slash_clear_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = database().await;
         let only_user = [ITEMS[0]];
         let api = busy_rig_of(7_849_820, Some(pool.clone()), &only_user).await;
@@ -874,7 +864,6 @@ mod waiting_input_cancel {
 
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_takes_inputs_sharing_one_primary_id_like_the_slash_clear_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = database().await;
         let shared_id = crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE + 849_721;
         let twice = [(7, shared_id, false), (7, shared_id, false)];
@@ -903,7 +892,6 @@ mod waiting_input_cancel {
 
     #[tokio::test(flavor = "current_thread")]
     async fn waiting_input_clear_refuses_residual_v1_marker_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = database().await;
         let rig = raw_rig(7_849_844, Some(pool.clone())).await;
         let marker = dispatch_marker_path(&rig);
@@ -921,7 +909,6 @@ mod waiting_input_cancel {
 
     #[tokio::test(flavor = "current_thread")]
     async fn waiting_input_clear_reports_unreadable_v1_marker_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = database().await;
         let rig = raw_rig(7_849_845, Some(pool.clone())).await;
         let marker = dispatch_marker_path(&rig);
@@ -1002,7 +989,6 @@ mod waiting_input_cancel {
 
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_takes_a_dequeued_unclaimed_input_like_the_slash_clear_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = database().await;
         let (api, api_front) = reserved_rig(7_849_825, Some(pool.clone())).await;
         let (slash, slash_front) = reserved_rig(7_849_826, Some(pool.clone())).await;
@@ -1055,7 +1041,6 @@ mod waiting_input_cancel {
 
     #[tokio::test(flavor = "current_thread")]
     async fn http_cancel_refuses_an_unknown_key_and_keeps_the_queue_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = database().await;
         for (channel, request) in [
             (7_849_824, r#"{"messageId":"42"}"#),

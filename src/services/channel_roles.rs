@@ -2,13 +2,13 @@ pub mod config_projection;
 
 use std::collections::{BTreeMap, HashSet};
 
+use crate::domain::ids::ChannelId;
 use crate::domain::memory::{
     DEFAULT_MEMORY_CAPTURE_TIMEOUT_MS, DEFAULT_MEMORY_RECALL_TIMEOUT_MS, MemoryBackendKind,
     MemoryConfigOverride, ResolvedMemorySettings,
 };
 use crate::services::discord::org_schema;
 use crate::services::provider::ProviderKind;
-use poise::serenity_prelude::ChannelId;
 
 pub struct RoleProjection {
     pub role_id: String,

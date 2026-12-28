@@ -101,7 +101,7 @@ pub(super) async fn bind(
         return Err(Refusal::new(409, "parent_not_served", parent));
     }
     let mut place = place(health, &provider, ChannelId::new(parent), cwd).await?;
-    let thread = place.thread.id.get();
+    let thread = place.thread.get();
     let (key, owner) = destination(&place, &provider)?;
     let registered = external::register(
         &mut tx,
@@ -132,8 +132,8 @@ pub(super) async fn bind(
         return Err(Refusal::new(503, "commit_unknown", error));
     }
     thread_host::begin_switch(thread, host, moved.resume);
-    cutover::record_thread_child(&place.thread, false)
-        .then_some(())
+    (place.checked.as_ref())
+        .filter(|thread| cutover::record_thread_child(thread, false))
         .ok_or_else(|| unavailable("binding registered; parent relation unavailable"))?;
     let guild = place.parent.guild_id;
     Ok(
