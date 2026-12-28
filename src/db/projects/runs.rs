@@ -876,6 +876,7 @@ pub async fn submit(
                 .as_array()
                 .is_some_and(|options| !options.is_empty())
             || waiting::person_wait(&mut tx, report["reason"].as_str().unwrap_or_default()).await?)
+        && !waiting::has_open_choice(&mut tx, id).await?
     {
         return Err(invalid(
             "waiting_decision_required",

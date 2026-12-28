@@ -4,13 +4,28 @@ use uuid::Uuid;
 
 macro_rules! person_wait_pattern {
     () => {
-        "('사용자(님)?(의|가|에게|로부터)? *(답변|답장|답|응답|회신|확인|승인|입력|선택|결정)'
-         || '(을|를|이|이 올 때까지|할 때까지)? *(대기|기다|필요)'
-         || '|(waiting for|awaiting) (the )?user(''s)? (answer|reply|response|input|confirmation|approval)'
-         || '|(waiting for|awaiting) (a )?(reply|response|input) from (the )?user')"
+        "('(사용자|사람|소유자|담당자|운영자|관리자)(님)?(의|가|에게|로부터)?[[:space:]]*'
+         || '(답변|답장|답|응답|회신|승인|동의|확인|입력|선택|결정|버튼|단추|기기[[:space:]]*연결)'
+         || '|(답변|답장|승인|동의|버튼|단추|기기[[:space:]]*연결)(을|를|이|이 올 때까지|할 때까지)?[[:space:]]*(대기|기다|필요|요청|부탁)'
+         || '|(waiting for|awaiting) (the )?(user|owner|operator|human)(''s)? (answer|reply|response|input|confirmation|approval|device|button)'
+         || '|(waiting for|awaiting) (a )?(reply|response|input|approval) from (the )?(user|owner|operator|human)')"
     };
 }
 pub(super) use person_wait_pattern;
+
+macro_rules! open_choice {
+    () => {
+        "SELECT k.value::jsonb AS card
+         FROM sessions s JOIN kv_meta k ON k.key = 'session_choice:' || (s.hosted_execution->>'execution_nonce')
+         WHERE s.channel_id = r.evidence->>'thread_id' AND s.closed_at IS NULL
+           AND s.hosted_execution->>'state' IN ('pending','bound')
+           AND CASE WHEN starts_with(k.key, 'session_choice:') THEN
+               k.value::jsonb->>'state' = 'open' AND k.value::jsonb->>'channel' = s.channel_id
+               AND k.value::jsonb->>'message' ~ '^[1-9][0-9]*$' END
+         LIMIT 1"
+    };
+}
+pub(super) use open_choice;
 
 macro_rules! listed {
     ($rest:expr) => {
@@ -106,11 +121,8 @@ macro_rules! listed {
                              ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS phases
                      FROM stage_runs r
                      LEFT JOIN LATERAL (
-                         SELECT k.value::jsonb->'prompt'->>'waiting' AS prompt
-                         FROM sessions s JOIN kv_meta k ON k.key = 'session_choice:' || (s.hosted_execution->>'execution_nonce')
-                         WHERE s.channel_id = r.evidence->>'thread_id' AND s.hosted_execution->>'state' IN ('pending','bound')
-                           AND CASE WHEN starts_with(k.key, 'session_choice:') THEN k.value::jsonb->>'state' END = 'open'
-                         LIMIT 1) q ON true
+                         SELECT card->'prompt'->>'waiting' AS prompt
+                         FROM (", $crate::db::projects::phases::open_choice!(), ") choice) q ON true
                      CROSS JOIN LATERAL (SELECT r.stage_id IN ('review','design_review') AS is_review) stage
                      CROSS JOIN LATERAL (SELECT CASE
                          WHEN r.state = 'unknown' THEN 'unknown'

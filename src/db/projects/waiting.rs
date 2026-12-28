@@ -125,21 +125,6 @@ pub(super) async fn validate(
         ));
     }
     match condition {
-        Condition::OwnerDevice {}
-        | Condition::After {
-            automatic: None, ..
-        } => {
-            return Err(invalid(
-                "waiting_decision_required",
-                "사람을 기다릴 때는 게시된 decision의 request_id와 option을 넣으세요. 시각/기기 조건은 decision의 after/owner_device로 더하고, 자동 시각 대기는 automatic(retry, quota, scheduled)을 넣으세요.",
-            ));
-        }
-        Condition::After { .. } if person_wait(conn, text).await? => {
-            return Err(invalid(
-                "waiting_decision_required",
-                "사람의 답을 기다릴 때는 decision의 request_id와 option이 필요합니다.",
-            ));
-        }
         Condition::Decision {
             request_id, option, ..
         } => {
@@ -149,7 +134,10 @@ pub(super) async fn validate(
                 JOIN stage_runs r ON r.id=d.stage_run_id JOIN project_items i ON i.uid=r.item_uid
                 JOIN decision_options o USING(request_id)
                 WHERE i.project_id=$2 AND i.uid<>$3 AND d.request_id=$1 AND o.option_key=$4
-                AND p.forum_thread_id IS NOT NULL AND p.forum_message_id IS NOT NULL)",
+                AND p.state='disabled' AND d.forum_deleted_at IS NULL AND i.eval IS NULL
+                AND p.forum_thread_id ~ '^[1-9][0-9]*$' AND p.forum_message_id ~ '^[1-9][0-9]*$'
+                AND (d.expires_at IS NULL OR d.expires_at > NOW() OR EXISTS (
+                    SELECT 1 FROM decision_input_events e WHERE e.request_id=d.request_id AND e.kind='selection')))",
             )
             .bind(request_id)
             .bind(project)
@@ -164,9 +152,40 @@ pub(super) async fn validate(
                 ));
             }
         }
+        _ if matches!(condition, Condition::OwnerDevice {}) || person_wait(conn, text).await? => {
+            return Err(invalid(
+                "waiting_decision_required",
+                "게시된 decision의 request_id와 option을 넣고 시각과 기기 조건은 after, owner_device로 더하세요.",
+            ));
+        }
+        Condition::After {
+            automatic: None, ..
+        } => {
+            let automatic: bool = sqlx::query_scalar(
+                "SELECT $1::text ~* '^(재시도|다시 *해 *보기|한도 *(풀림|해제|초기화)|retry|quota reset)( *대기)?$'"
+            ).bind(text).fetch_one(conn).await?;
+            if !automatic {
+                return Err(invalid(
+                    "waiting_decision_required",
+                    "사람을 기다리면 decision의 request_id와 option, after를 넣으세요. 자동 대기는 automatic(retry, quota, scheduled)을 넣으세요.",
+                ));
+            }
+        }
         _ => {}
     }
     Ok(())
+}
+
+pub(super) async fn has_open_choice(conn: &mut PgConnection, run: Uuid) -> Result<bool> {
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 FROM stage_runs r WHERE r.id=$1 AND r.state <> 'settled'
+         AND r.revoked_at IS NULL AND EXISTS (",
+        super::phases::open_choice!(),
+        "))"
+    ))
+    .bind(run)
+    .fetch_one(conn)
+    .await?)
 }
 
 pub(super) async fn person_wait(conn: &mut PgConnection, text: &str) -> Result<bool> {

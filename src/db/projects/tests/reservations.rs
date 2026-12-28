@@ -604,6 +604,7 @@ async fn request_for_owner_device(lab: &Lab, id: &str) -> (Uuid, Uuid) {
         &mut tx,
         &NewRequest {
             agent_id: "fixture-agent",
+            record_only: true,
             logical_channel_id: 1,
             target_channel_id: 2,
             request_ref: id,
@@ -641,10 +642,21 @@ async fn request_for_owner_device(lab: &Lab, id: &str) -> (Uuid, Uuid) {
 }
 
 async fn select_owner_device(lab: &Lab, request_id: Uuid, run: Uuid) {
-    sqlx::query("INSERT INTO decision_input_events
-      (event_id,kind,source_key,origin,requester_agent_id,logical_channel_id,actor_user_id,text_sha256,request_id,option_ordinals)
-      VALUES(gen_random_uuid(),'selection',$1,$1,'fixture-agent','2','1','fixture',$2,'{1}')")
-        .bind(request_id.to_string()).bind(request_id).execute(&lab.pool).await.unwrap();
+    use crate::db::decisions::{
+        discussion::{Admission, Source, admit},
+        requests,
+    };
+    let row = requests::load(&lab.pool, request_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let source = Source::Dashboard {
+        idempotency_key: None,
+    };
+    let recorded = admit(&lab.pool, &row, (1, source), Some(&[1]), "진행")
+        .await
+        .unwrap();
+    assert!(matches!(recorded, Admission::Recorded(_)));
     assert!(
         runs::choose(&lab.pool, &lab.workspaces, run, "go", None, ME)
             .await
