@@ -1,4 +1,5 @@
 mod capture;
+mod card;
 mod driver;
 mod error;
 mod store;
@@ -6,7 +7,7 @@ mod store;
 pub(super) mod tests;
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::rejection::JsonRejection;
@@ -37,14 +38,25 @@ const KEYS: [&str; 8] = [
 ];
 
 pub(super) fn router(state: AppState, driver_bin: PathBuf) -> ApiRouter {
-    router_with_capture(state, driver_bin, Arc::new(capture::ScreenCaptureKit))
+    router_with_capture(
+        state,
+        driver_bin,
+        Arc::new(capture::ScreenCaptureKit),
+        crate::config::runtime_root(),
+        std::env::var_os("AGENTDESK_DEPLOY_LOCK_FILE")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from),
+    )
 }
 
 fn router_with_capture(
     state: AppState,
     driver_bin: PathBuf,
     backend: Arc<dyn capture::CaptureBackend>,
+    creation_root: Option<PathBuf>,
+    deploy_lock: Option<PathBuf>,
 ) -> ApiRouter {
+    card::recover(state.health_registry.as_deref(), creation_root.as_deref());
     protected_api_domain(
         Router::new().route("/handoffs", post(create).get(active)),
         state,
@@ -58,6 +70,8 @@ fn router_with_capture(
     )
     .layer(Extension(Sessions {
         driver_bin: Arc::new(driver_bin),
+        creation_root,
+        deploy_lock,
         backend,
         entries: Arc::default(),
     }))
@@ -127,12 +141,84 @@ async fn open(
     }
 }
 
+fn marker_present(path: &FsPath) -> Result<bool, HandoffError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(HandoffError::Restarting),
+    }
+}
+
+fn deployment_open(
+    root: &FsPath,
+    configured_lock: Option<&FsPath>,
+) -> Result<Option<std::fs::File>, HandoffError> {
+    use crate::services::discord::restart_terminal_proof::{
+        RestartTerminalProof, file_nonce, terminal_proof,
+    };
+    let pending = root.join("restart_pending");
+    if marker_present(&pending)?
+        && !(std::fs::symlink_metadata(&pending)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= 65536)
+            && file_nonce(&pending).is_some_and(|nonce| {
+                terminal_proof(root, &nonce) == RestartTerminalProof::Cancelled
+            }))
+    {
+        return Err(HandoffError::Restarting);
+    }
+    let default_lock = root.join("runtime/deploy-release.lock");
+    let path = configured_lock.unwrap_or(&default_lock);
+    let mut directory = path.as_os_str().to_os_string();
+    directory.push(".d");
+    if marker_present(FsPath::new(&directory))? {
+        return Err(HandoffError::Restarting);
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    match options.open(path) {
+        Ok(file)
+            if file.metadata().is_ok_and(|metadata| metadata.is_file())
+                && file.try_lock_shared().is_ok() =>
+        {
+            Ok(Some(file))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => Err(HandoffError::Restarting),
+    }
+}
+
+async fn permit_creation(
+    state: &AppState,
+    sessions: &Sessions,
+) -> Result<Option<std::fs::File>, HandoffError> {
+    if let Some(registry) = state.health_registry.as_ref()
+        && registry.restart_in_progress().await
+    {
+        return Err(HandoffError::Restarting);
+    }
+    deployment_open(
+        sessions
+            .creation_root
+            .as_deref()
+            .ok_or(HandoffError::Restarting)?,
+        sessions.deploy_lock.as_deref(),
+    )
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Create {
     agent_id: String,
     channel_id: Option<String>,
     provider: Option<String>,
+    task: Option<String>,
+    #[serde(default)]
+    no_thumbnail: bool,
     pid: i32,
     window_id: u64,
     #[serde(default, deserialize_with = "present")]
@@ -150,9 +236,10 @@ async fn create(
     body: Result<Json<Create>, JsonRejection>,
 ) -> Result<Response, HandoffError> {
     check_peer(&headers, peer, true)?;
+    drop(permit_creation(&state, &sessions).await?);
     let base = link_origin(&state).ok_or(HandoffError::NodeNotServing)?;
     let Json(body) = body.map_err(|_| HandoffError::BadRequest)?;
-    let (id, hash) = new_secret();
+    let mut request = None;
     let resume = match (&body.resume_prompt, &body.routine_wait) {
         (Some(prompt), None) => {
             let prompt = prompt.trim();
@@ -178,6 +265,21 @@ async fn create(
                 Ok(_) => return Err(HandoffError::Unavailable),
                 Err(error) => return Ok(error.into_response()),
             };
+            if body.channel_id.is_some() {
+                let task = body
+                    .task
+                    .as_deref()
+                    .unwrap_or("이 창에서 작업을 마쳐 주세요.")
+                    .trim();
+                if task.is_empty() || task.chars().count() > 512 || task.lines().count() > 2 {
+                    return Err(HandoffError::BadRequest);
+                }
+                request = Some(card::Request {
+                    channel: target.channel_id,
+                    task: task.to_owned(),
+                    no_thumbnail: body.no_thumbnail,
+                });
+            }
             let payload = json!({
                 "channel_id":target.channel_id.to_string(),"handoff_parent":target.logical_channel(),
                 "provider":target.provider.as_str(),"source":"handoff","origin_id":format!("handoff:{}",hex::encode(rand::random::<[u8;32]>())),
@@ -207,31 +309,31 @@ async fn create(
         }
         _ => return Err(HandoffError::BadRequest),
     };
-    let capture = sessions
-        .backend
-        .check_window(body.pid, body.window_id)
-        .await?;
-    let session = Session {
+    let (pid, window_id) = (body.pid, body.window_id);
+    let (id, hash) = new_secret();
+    drop(permit_creation(&state, &sessions).await?);
+    let capture = sessions.backend.check_window(pid, window_id).await?;
+    let mut session = Session {
+        card: None,
         driver: format!("handoff-{hash}"),
-        pid: body.pid,
-        window_id: body.window_id,
+        pid,
+        window_id,
         viewer: None,
         capture,
         active_stream: None,
         resume: Some(resume),
     };
-    let expires_at = tokio::spawn(async move {
+    let url = format!("{}/handoff/{id}", base.as_str().trim_end_matches('/'));
+    let created = tokio::spawn(async move {
         let args = json!({
             "session": session.driver, "pid": session.pid, "window_id": session.window_id,
             "include_accessibility_tree": false, "max_image_dimension": 0,
         });
-        if let Err(err) = driver::call(&sessions.driver_bin, "get_window_state", args).await {
-            driver::close(&sessions.driver_bin, &session.driver).await;
-            return Err(err);
-        }
-        let started = Instant::now();
-        let lifetime = async {
-            match session.resume.as_ref().ok_or(HandoffError::Closed)? {
+        let activate = async {
+            driver::call(&sessions.driver_bin, "get_window_state", args).await?;
+            let deployment = permit_creation(&state, &sessions).await?;
+            let started = Instant::now();
+            let (expires, deadline) = match session.resume.as_ref().ok_or(HandoffError::Closed)? {
                 ResumeTarget::Routine(wait, agent) => {
                     let (expires, deadline) = wait
                         .bind(state.pg_pool_ref().ok_or(HandoffError::Unavailable)?, agent)
@@ -242,29 +344,56 @@ async fn create(
                     if deadline <= Instant::now() {
                         return Err(HandoffError::Closed);
                     }
-                    Ok((expires, deadline))
+                    (expires, deadline)
                 }
-                ResumeTarget::Human(..) => Ok((
+                ResumeTarget::Human(..) => (
                     chrono::Utc::now() + chrono::TimeDelta::minutes(10),
                     started + std::time::Duration::from_secs(600),
-                )),
+                ),
+            };
+            if let Some(request) = request {
+                let card = session.card.insert(
+                    request
+                        .reserve(
+                            state.health_registry.as_deref(),
+                            sessions.creation_root.as_deref(),
+                        )
+                        .await?,
+                );
+                let preview = session
+                    .capture
+                    .preview(
+                        sessions.backend.as_ref(),
+                        pid,
+                        window_id,
+                        request.no_thumbnail,
+                    )
+                    .await?;
+                drop(permit_creation(&state, &sessions).await?);
+                card.publish(&request.task, &url, expires, preview).await?;
+                drop(permit_creation(&state, &sessions).await?);
+                if deadline <= Instant::now() {
+                    return Err(HandoffError::Closed);
+                }
             }
+            Ok((deployment, expires, deadline))
         }
         .await;
-        let (expires, deadline) = match lifetime {
-            Ok(times) => times,
+        let (deployment, expires, deadline) = match activate {
+            Ok(active) => active,
             Err(error) => {
-                driver::close(&sessions.driver_bin, &session.driver).await;
+                session
+                    .finish(&sessions.driver_bin, "요청을 취소했어요.")
+                    .await;
                 return Err(error);
             }
         };
         sessions.insert(hash, session, deadline);
-        Ok(expires)
+        drop(deployment);
+        Ok(json!({"url": url, "expires_at": expires}))
     })
     .await
     .map_err(|_| HandoffError::Unavailable)??;
-    let url = format!("{}/handoff/{id}", base.as_str().trim_end_matches('/'));
-    let created = json!({"url": url, "expires_at": expires_at});
     Ok((StatusCode::CREATED, Json(created)).into_response())
 }
 
@@ -454,8 +583,9 @@ async fn done(
             ResumeTarget::Human(..) => true,
         };
         let target = session.resume.take().ok_or(HandoffError::Closed)?;
-        session.capture.stop(HandoffError::Closed);
-        driver::close(&sessions.driver_bin, &session.driver).await;
+        session
+            .finish(&sessions.driver_bin, "화면 공유가 끝났어요.")
+            .await;
         sessions.remove(&hash);
         if !completed {
             return Err(HandoffError::Closed);

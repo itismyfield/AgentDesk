@@ -13,6 +13,7 @@ pub(super) enum HandoffError {
     Closed,
     Unavailable,
     NodeNotServing,
+    Restarting,
     WindowClosed,
     DirectOnly,
     InputRefused,
@@ -28,12 +29,17 @@ impl IntoResponse for HandoffError {
             Self::Closed => (StatusCode::GONE, "handoff_closed"),
             Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "handoff_unavailable"),
             Self::NodeNotServing => (StatusCode::SERVICE_UNAVAILABLE, "handoff_node_not_serving"),
+            Self::Restarting => (StatusCode::SERVICE_UNAVAILABLE, "handoff_restart_pending"),
             Self::WindowClosed => (StatusCode::CONFLICT, "window_closed"),
             Self::DirectOnly => (StatusCode::FORBIDDEN, "direct_only"),
             Self::InputRefused | Self::NoEffect => (StatusCode::CONFLICT, "input_refused"),
             Self::NoFocusedTextInput => (StatusCode::CONFLICT, "no_focused_text_input"),
         };
-        let message = matches!(self, Self::Closed).then_some(CLOSED_MESSAGE);
+        let message = match self {
+            Self::Closed => Some(CLOSED_MESSAGE),
+            Self::Restarting => Some("배포나 재시작이 끝난 뒤 다시 요청해 주세요."),
+            _ => None,
+        };
         (status, Json(json!({"error": error, "message": message}))).into_response()
     }
 }

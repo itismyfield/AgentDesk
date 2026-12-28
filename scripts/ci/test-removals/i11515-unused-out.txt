@@ -1,0 +1,2 @@
+agentdesk services::discord::runtime_bootstrap::gateway_handback_integration_tests::operator_release_hands_a_held_gateway_to_the_waiting_preferred_node_once_pg | removed | #11515 수동 요청으로 양도 보류를 한 번 우회하던 기능을 삭제했다. 보류 만료 후 자동 양도 시험은 유지한다.
+agentdesk services::discord::runtime_bootstrap::gateway_handback_integration_tests::operator_release_reports_a_failed_unlock_and_still_fences_pg | removed | #11515 수동 요청에 잠금 해제 오류를 회신하던 기능을 삭제했다. 임대 만료 후 다른 노드 인수와 기존 노드 차단 시험은 유지한다.

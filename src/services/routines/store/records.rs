@@ -93,24 +93,6 @@ pub struct RoutineRunDayCounts {
     pub paused: i64,
 }
 
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
-pub struct RoutineMetrics {
-    pub routines_total: i64,
-    pub routines_enabled: i64,
-    pub routines_paused: i64,
-    pub routines_detached: i64,
-    pub runs_total: i64,
-    pub runs_running: i64,
-    pub runs_succeeded: i64,
-    pub runs_failed: i64,
-    pub runs_skipped: i64,
-    pub runs_paused: i64,
-    pub runs_interrupted: i64,
-    pub runs_error: i64,
-    pub avg_latency_ms: Option<f64>,
-}
-
 #[derive(Debug, Clone, Default, sqlx::FromRow)]
 pub struct RoutineRequester {
     pub user_id: Option<String>,
