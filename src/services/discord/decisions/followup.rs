@@ -174,6 +174,10 @@ pub(crate) async fn close(
 const RESULT: (&str, &str) = ("conclusion", "result");
 const RESULT_DUE: (&str, &str) = ("notice", "result-overdue-1");
 
+fn result_line(body: &str) -> String {
+    format!("이렇게 처리했어요: {body}")
+}
+
 pub(crate) async fn result(
     pool: &PgPool,
     (id, capability_sha256): (Uuid, &str),
@@ -188,7 +192,6 @@ pub(crate) async fn result(
     if !discussion::result_ready(&mut tx, id).await? {
         return Err(Refused::Conflict("decision_selection_unsettled"));
     }
-    let line = format!("이렇게 처리했어요: {body}");
     if let Some(held) = held {
         let stored: Option<String> = sqlx::query_scalar(
             "SELECT body_sha256 FROM decision_followups WHERE request_id = $1
@@ -199,7 +202,7 @@ pub(crate) async fn result(
         .bind(RESULT.1)
         .fetch_optional(&mut *tx)
         .await?;
-        return if held == body && stored.as_deref() == Some(digest(&line).as_str()) {
+        return if held == body && stored.as_deref() == Some(digest(&result_line(body)).as_str()) {
             Ok(false)
         } else {
             Err(Refused::Conflict("decision_already_closed"))
@@ -208,7 +211,15 @@ pub(crate) async fn result(
     if posted.as_deref() != Some("disabled") {
         return Err(Refused::Conflict("decision_not_published"));
     }
-    queue(&mut tx, id, RESULT, &line, None).await?;
+    result_locked(tx, id, body).await
+}
+
+pub(super) async fn result_locked(
+    mut tx: Transaction<'_, Postgres>,
+    id: Uuid,
+    body: &str,
+) -> Result<bool, Refused> {
+    queue(&mut tx, id, RESULT, &result_line(body), None).await?;
     mark_closed(&mut tx, id, body).await?;
     finish(tx, id).await
 }
