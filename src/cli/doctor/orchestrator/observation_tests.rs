@@ -91,6 +91,34 @@ fn unavailable_cases() -> Vec<(Value, String)> {
 }
 
 #[test]
+fn disk_usage_excludes_only_root_workspaces_and_worktrees() {
+    use std::fs;
+    let temp = tempfile::tempdir().unwrap();
+    let _guard = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+    for (dir, size) in [
+        ("runtime", 1),
+        ("runtime/a/b", 3),
+        ("runtime/worktrees", 5),
+        ("workspaces", 7),
+        ("worktrees", 11),
+    ] {
+        let path = temp.path().join(dir);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("data"), vec![0; size]).unwrap();
+    }
+
+    let evidence = check_disk_usage().evidence.unwrap();
+    assert_eq!(evidence["total_bytes"], 9);
+    assert_eq!(
+        evidence["excluded_root_children"],
+        json!(["workspaces", "worktrees"])
+    );
+    let children = evidence["top_children"].as_array().unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0]["name"], "runtime");
+}
+
+#[test]
 fn server_check_classifies_failure_by_status_not_error_text() {
     for (failure, detail, expected) in [
         (
@@ -235,6 +263,40 @@ fn repair_response_report(response: Value, run_context: RunContext) -> DoctorRep
     assert_eq!(calls, 1, "exactly one initial POST, no retry");
     assert_eq!(actions.len(), 1);
     build_report(&options, &[], &actions)
+}
+
+#[test]
+fn repair_responses_preserve_unmeasured_results() {
+    for context in [
+        RunContext::ManualCli,
+        RunContext::StartupOnce,
+        RunContext::RestartFollowup,
+    ] {
+        for (field, gate) in [
+            ("fix_safety", "safety_classification_unavailable"),
+            ("status", "repair_status_unavailable"),
+        ] {
+            for value in [
+                None,
+                Some(Value::Null),
+                Some(json!(7)),
+                Some(json!("unknown")),
+            ] {
+                let mut response = json!({"status":"applied", "fix_safety":"safe_local_repair", "safety_gate":"no_live_work_evidence"});
+                replace(&mut response, field, value);
+                let report = repair_response_report(response.clone(), context);
+                let action = &report.fixes[0];
+                assert!(
+                    !report.ok && !report.fix_applied && !action.ok,
+                    "{response}"
+                );
+                assert_eq!(action.fix_safety, FixSafety::NotFixable);
+                assert_eq!(action.safety_gate, gate);
+                assert_eq!(action.evidence.as_ref().unwrap()["repair"], response);
+                assert_eq!(report.summary.failed, 1);
+            }
+        }
+    }
 }
 
 #[test]

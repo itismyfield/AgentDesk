@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use adk_discord::services::discord::a2ui::{OPENUI, Phase, Surface};
 use adk_discord::services::discord::turn_presence::activity::choice_window::{
-    CHOICE_WINDOWS, ChoiceWindow, admitted_execution,
+    CHOICE_WINDOWS, ChoiceWindow, TRUST, admitted_execution, trust_window_text,
 };
 use poise::serenity_prelude::{ChannelId, ComponentInteraction, Context, Http, MessageId};
 use serde::{Deserialize, Serialize};
@@ -142,54 +142,6 @@ fn whole(text: &str) -> (String, bool) {
     (shown, whole)
 }
 
-fn trust_window_text(window: &ChoiceWindow, trust: &str) -> String {
-    let safe = |value: &str| {
-        (!value.is_empty()
-            && value.len() <= 128
-            && value
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b':'))
-            && whole(value).1)
-            .then(|| format!("`{value}`"))
-    };
-    let node = safe(&window.owner.owner_node).unwrap_or_else(|| "AgentDesk가 도는 컴퓨터".into());
-    let session = safe(&window.owner.logical_key).unwrap_or_else(|| "이 채널의 Claude".into());
-    let open = window
-        .location
-        .as_ref()
-        .and_then(|at| {
-            let route = window
-                .owner
-                .channel_id
-                .parse()
-                .ok()
-                .and_then(crate::services::session_host::thread_host::reattach_route)?;
-            (at.execution_node == window.owner.owner_node
-                && at.is_at(
-                    route.endpoint.location_fields(),
-                    &route.endpoint.session_name,
-                ))
-            .then_some(())?;
-            if let Some(cmd) = crate::services::session_host::registry::attach_command(at) {
-                return Some(format!("같은 엔진 서버에 연결된 터미널에서 `{cmd}`로 열고"));
-            }
-            let engine = route.endpoint.host.label();
-            let ids = at
-                .pane_id
-                .splitn(2, '|')
-                .map(safe)
-                .collect::<Option<Vec<_>>>()?;
-            Some(format!(
-                "같은 {engine} 서버의 터미널 목록에서 {}을 찾아 열고",
-                ids.join(" / ")
-            ))
-        })
-        .unwrap_or_else(|| "터미널 목록에서 열고".into());
-    format!(
-        "폴더 신뢰 확인에서 멈췄어요. {node}에서 {session} 세션을 {open} 창에 표시된 폴더를 본 뒤 직접 답해 주세요. {trust}"
-    )
-}
-
 fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     use BlockedKind::*;
     let record = &window.record;
@@ -203,14 +155,13 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         None => "확인 요청",
     };
     let provider = if claude { "Claude" } else { "Codex" };
-    let trust = "이 폴더를 신뢰할지 확인해 주세요.";
     let mut prompt = Prompt {
         title: format!("{provider} {kind}"),
         waiting: project.then(|| {
             let msg = whole(record.message()).0;
             let tool = msg.strip_prefix("approve ").and_then(|s| s.split_once(':'));
             let msg = match (record.kind, msg.as_str(), tool) {
-                (Some(Permission), "trust this folder", _) => trust.into(),
+                (Some(Permission), "trust this folder", _) => TRUST.into(),
                 (Some(Permission), _, Some((name, _))) => {
                     format!("{name} 사용을 허용할지 확인해 주세요.")
                 }
@@ -225,7 +176,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             && record.kind == Some(Permission)
             && record.message() == "trust this folder"
         {
-            trust_window_text(window, trust)
+            trust_window_text(&window.owner, window.location.as_ref())
         } else {
             "터미널에서 답해 주세요. 어떤 요청인지 확인되면 여기에 버튼이 생겨요.".into()
         },

@@ -264,6 +264,20 @@ pub(in crate::services::discord::commands) async fn known_conversation(
 }
 
 #[cfg(unix)]
+pub(in crate::services::discord::commands) async fn keeps_old(
+    data: &Data,
+    channel: ChannelId,
+) -> bool {
+    use crate::services::discord::{agy_delivery::keeps_own_conversation, official_range};
+    let known = hosted::select(&data.shared, &data.provider, channel).await;
+    let known = official_range::conversation(known, channel.get()).await;
+    match (known, data.shared.pg_pool.as_ref()) {
+        (Some(id), Some(pool)) => keeps_own_conversation(pool, &id).await,
+        (id, _) => id.is_some(),
+    }
+}
+
+#[cfg(unix)]
 pub(super) async fn switch_terminal<Say, SayFut>(
     data: &Data,
     channel_id: ChannelId,
@@ -278,7 +292,13 @@ where
     let shared = &data.shared;
     let conversation = known_conversation(data, channel_id).await;
     let of = (shared.pg_pool.as_ref(), &data.provider, channel_id.get());
-    let switch = match Switch::admit(of, engine, conversation).await {
+    use crate::services::session_host::{surface_policy::current_mode, terminal_choice::Mode};
+    let agy_screen = data.provider == ProviderKind::Antigravity
+        && (crate::services::discord::health::is_e2e_cell(channel_id.get()) || {
+            let old = keeps_old(data, channel_id).await;
+            current_mode(&data.provider, channel_id.get(), old) == Ok(Mode::Tui)
+        });
+    let switch = match Switch::admit(of, engine, conversation, agy_screen).await {
         Ok(switch) => switch,
         Err(why) => return say(format!("터미널 엔진을 바꾸지 않았어요: {why}.")).await,
     };

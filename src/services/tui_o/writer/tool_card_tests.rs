@@ -64,6 +64,24 @@ fn pieces(work: &[Derived]) -> Vec<(String, String)> {
         .collect()
 }
 
+#[test]
+fn eight_calls_close_the_card_while_every_tool_is_running() {
+    let (mut derive, _) = enabled(ShadowProvider::Claude);
+    for n in 1..=7 {
+        assert!(pieces(&derive.derive(&tool(&format!("call-{n}"), "Bash", json!({})))).is_empty());
+    }
+    let cards = pieces(&derive.derive(&tool("call-8", "Bash", json!({}))));
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].1.lines().count(), 8);
+    assert!(
+        cards[0]
+            .1
+            .lines()
+            .all(|line| line.contains("Bash") && line.ends_with('?'))
+    );
+    assert!(pieces(&derive.derive(&result("call-8", false))).is_empty());
+}
+
 fn closed_card(calls: Vec<(&str, Value)>) -> Vec<String> {
     let (mut derive, _) = enabled(ShadowProvider::Claude);
     let mut work = Vec::new();

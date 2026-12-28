@@ -44,6 +44,11 @@ async fn assert_list_agents_db_error(pool: Option<sqlx::PgPool>, status: StatusC
 }
 
 #[tokio::test]
+async fn list_agents_returns_503_without_a_pool() {
+    assert_list_agents_db_error(None, StatusCode::SERVICE_UNAVAILABLE).await;
+}
+
+#[tokio::test]
 async fn list_agents_returns_500_when_the_query_fails() {
     let pool = sqlx::PgPool::connect_lazy("postgres://unused@127.0.0.1:1/unused").unwrap();
     pool.close().await;

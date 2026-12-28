@@ -116,6 +116,51 @@ mod tests {
         assert_eq!(prepared.cwd, PathBuf::from("/tmp"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn localappdata_fallback_runs_the_found_agy_by_absolute_path_from_another_cwd() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "ADK_AGY_LOCALAPPDATA_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let binary = root.path().join("local/agy/bin/agy.exe");
+            std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+            std::fs::write(&binary, "#!/bin/sh\n: > started\n").unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let thread = std::thread::current();
+            let name = thread.name().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .current_dir(root.path())
+                .env(CHILD, "1")
+                .env("HOME", root.path())
+                .env("AGENTDESK_ROOT_DIR", root.path())
+                .env("PATH", root.path())
+                .env("LOCALAPPDATA", "local")
+                .env_remove("AGENTDESK_AGY_PATH")
+                .output()
+                .unwrap();
+            crate::config::test_instance::test_support::assert_single_test_passed(&output, name);
+            return;
+        }
+        let cwd = std::env::current_dir().unwrap();
+        let mut req = request();
+        req.working_directory = cwd.join("work");
+        std::fs::create_dir_all(&req.working_directory).unwrap();
+        let launch = super::super::installed(&req, 1).unwrap();
+        assert_eq!(launch.program, cwd.join("local/agy/bin/agy.exe"));
+        assert!(
+            launch
+                .provider_command()
+                .unwrap()
+                .current_dir(&req.working_directory)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(req.working_directory.join("started").exists());
+    }
+
     #[test]
     fn agy_launch_trust_is_session_only_and_never_applies_to_claude() {
         use super::super::{Launch, session_files::HOME_KEY};
