@@ -166,10 +166,21 @@ use adk_runtime::utils;
 use anyhow::{Context, Result};
 
 pub fn run_from_args() -> Result<()> {
-    run_with_args(std::env::args)
+    dispatch_startup(std::env::args, || {
+        let state = bootstrap::initialize().context("Bootstrap failed")?;
+        launch::run(state).context("Launch failed")
+    })
 }
 
+#[cfg(test)]
 fn run_with_args<I: Iterator<Item = String>>(args: impl Fn() -> I) -> Result<()> {
+    dispatch_startup(args, || panic!("unexpected server startup"))
+}
+
+fn dispatch_startup<I: Iterator<Item = String>>(
+    args: impl Fn() -> I,
+    start_server: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     adk_runtime::services::discord_http::validate_discord_api_base_override();
     config::test_instance::initialize_with_cli(|| {
         !matches!(
@@ -215,8 +226,7 @@ fn run_with_args<I: Iterator<Item = String>>(args: impl Fn() -> I) -> Result<()>
         None => {
             config::test_instance::environment::refuse_service_management()
                 .map_err(anyhow::Error::msg)?;
-            let state = bootstrap::initialize().context("Bootstrap failed")?;
-            launch::run(state).context("Launch failed")
+            start_server()
         }
     }
 }
