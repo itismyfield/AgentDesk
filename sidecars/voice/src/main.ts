@@ -130,8 +130,8 @@ if (import.meta.main) {
       minutes: Number(process.env.VOICE_CALL_MINUTES ?? defaults.callMs / 60_000),
       monthlyMicros: Number(process.env.VOICE_MONTHLY_MICROS ?? defaults.monthlyMicros),
       experimentMicros: defaults.experimentMicros,
-      Discord: '통화 음성, 글 요청, 확인 링크와 안내', AgentDesk: '주인 전사, 글 요청, 승인 및 상태 조회',
-      Gemini: 'Decision 분류용 주인 전사, 답변용 전사와 재생 문맥, 합성할 글', local: '말끝 판정과 전사용 음성',
+      Discord: '통화 음성, 글 요청, 확인 링크와 안내', AgentDesk: '주인 전사와 최근 나눈 말, 글 요청, 승인 및 상태 조회',
+      Gemini: 'Decision 분류용 주인 전사와 최근 나눈 말, 답변용 통화 대화 전체, 합성할 글', local: '말끝 판정과 전사용 음성',
     }))
     else {
       const voice = await startAssistant(process.env)

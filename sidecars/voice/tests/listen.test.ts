@@ -23,7 +23,6 @@ async function room(t: TestContext, overrides: {
       return overrides.classify?.(text) ?? Promise.resolve('작업')
     },
     accept: (turn, intent) => output.push(turn.text + '/' + intent),
-    clarify: () => output.push('되묻기'),
     failed: () => output.push('사용 불가'),
   }, () => ({
     detect: overrides.detect ?? (async pcm => pcm.length ? [[Number(pcm.some(Boolean)), pcm]] : []),
