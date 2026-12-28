@@ -96,7 +96,7 @@ async fn send_pre_admission_notice(
     notice: &str,
 ) {
     let notice = crate::services::discord::session_notice::subtext("ℹ️", notice);
-    rate_limit_wait(shared, channel_id).await;
+    rate_limit_wait(&shared.api_timestamps, channel_id).await;
     if let Err(error) =
         crate::services::discord::http::send_channel_message(http, channel_id, &notice).await
     {

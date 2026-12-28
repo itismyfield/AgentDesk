@@ -10,6 +10,8 @@ pub enum LengthStrategy {
 pub struct DiscordOutboundPolicy {
     pub length_strategy: LengthStrategy,
     pub idempotent: bool,
+    pub paced: bool,
+    pub reply_required: bool,
 }
 
 impl DiscordOutboundPolicy {
@@ -17,6 +19,8 @@ impl DiscordOutboundPolicy {
         Self {
             length_strategy: LengthStrategy::Compact,
             idempotent: true,
+            paced: true,
+            reply_required: false,
         }
     }
 
@@ -24,6 +28,17 @@ impl DiscordOutboundPolicy {
         Self {
             length_strategy: LengthStrategy::RejectOverLimit,
             idempotent: true,
+            paced: true,
+            reply_required: false,
+        }
+    }
+
+    pub fn direct(paced: bool) -> Self {
+        Self {
+            idempotent: false,
+            paced,
+            reply_required: true,
+            ..Self::preserve_inline_content()
         }
     }
 

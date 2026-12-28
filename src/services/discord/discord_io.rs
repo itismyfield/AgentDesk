@@ -55,17 +55,17 @@ pub async fn check_owner(user_id: UserId, shared: &Arc<SharedData>) -> bool {
     settings.owner_user_id == Some(user_id.get())
 }
 
-pub async fn rate_limit_wait(shared: &SharedData, channel_id: ChannelId) {
+pub async fn rate_limit_wait(slots: &ApiSlots, channel_id: ChannelId) {
     static GC_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now = tokio::time::Instant::now();
-    let sleep_until = reserve_api_slot(&shared.api_timestamps, channel_id, now);
+    let sleep_until = reserve_api_slot(slots, channel_id, now);
     if GC_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 256 == 0 {
-        forget_idle_api_slots(&shared.api_timestamps, now);
+        forget_idle_api_slots(slots, now);
     }
     tokio::time::sleep_until(sleep_until).await;
 }
 
-type ApiSlots = dashmap::DashMap<ChannelId, tokio::time::Instant>;
+pub type ApiSlots = dashmap::DashMap<ChannelId, tokio::time::Instant>;
 
 fn reserve_api_slot(
     slots: &ApiSlots,

@@ -6,7 +6,6 @@ use crate::services::discord::http::{dispatch_channel_edit, link_preview_flags, 
 use adk_runtime::services::discord_http::{Edit, HttpOutbound};
 use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
-use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
 use crate::domain::ids::{ChannelId, MessageId};
@@ -15,7 +14,8 @@ use crate::domain::outbound::port::{
     DispatchMessagePostError, DispatchMessagePostErrorKind, OutboundDelivery,
 };
 use crate::domain::outbound::result::DeliveryResult;
-use crate::services::discord::SharedData;
+use crate::domain::outbound::result::parse_message_id;
+use crate::services::discord::discord_io::{ApiSlots, rate_limit_wait};
 use crate::services::discord::http::classify_discord_post_error;
 use crate::services::discord::id_bridge::{channel_from_raw, message_from_raw};
 use crate::services::message_outbox::OutboxAttachment;
@@ -121,15 +121,26 @@ pub(in crate::services::discord) fn parse_channel_id(
 
 pub(in crate::services::discord) struct SerenityOutboundClient {
     http: Arc<serenity::Http>,
-    shared: Arc<SharedData>,
+    slots: Option<Arc<ApiSlots>>,
+    reply_required: bool,
 }
 
 impl SerenityOutboundClient {
     pub(in crate::services::discord) fn new(
         http: Arc<serenity::Http>,
-        shared: Arc<SharedData>,
+        slots: Arc<ApiSlots>,
     ) -> Self {
-        Self { http, shared }
+        Self {
+            http,
+            slots: Some(slots),
+            reply_required: false,
+        }
+    }
+
+    async fn pace(&self, channel: ChannelId) {
+        if let Some(slots) = &self.slots {
+            rate_limit_wait(slots, channel).await;
+        }
     }
 
     async fn post(
@@ -154,10 +165,10 @@ impl SerenityOutboundClient {
         if let Some((reference_channel, reference_message)) = reference {
             message = message.reference_message(
                 serenity::MessageReference::from((reference_channel, reference_message))
-                    .fail_if_not_exists(false),
+                    .fail_if_not_exists(self.reply_required),
             );
         }
-        crate::services::discord::rate_limit_wait(&self.shared, channel_id).await;
+        self.pace(channel_id).await;
         post_message(&self.http, channel_id, message)
             .await
             .map(|message| message.id.get().to_string())
@@ -224,7 +235,7 @@ impl DiscordOutboundClient for SerenityOutboundClient {
     ) -> Result<String, DispatchMessagePostError> {
         let channel_id = parse_channel_id(target_channel)?;
         let message_id = parse_message_id(message_id).map_err(refused)?;
-        crate::services::discord::rate_limit_wait(&self.shared, channel_id).await;
+        self.pace(channel_id).await;
         let edit = serenity::EditMessage::new()
             .suppress_embeds(true)
             .content(content)
@@ -238,11 +249,20 @@ impl DiscordOutboundClient for SerenityOutboundClient {
 
 impl OutboundDelivery for SerenityOutboundClient {
     fn deliver(&self, intent: OutboundIntent) -> BoxFuture<'_, DeliveryResult> {
-        Box::pin(super::delivery::deliver_outbound(
-            self,
-            super::shared_outbound_deduper(),
-            intent.into(),
-        ))
+        let policy = intent.policy;
+        let client = Self {
+            http: self.http.clone(),
+            slots: self.slots.clone().filter(|_| policy.paced),
+            reply_required: policy.reply_required,
+        };
+        Box::pin(async move {
+            super::delivery::deliver_outbound(
+                &client,
+                super::shared_outbound_deduper(),
+                intent.into(),
+            )
+            .await
+        })
     }
 }
 
@@ -253,25 +273,6 @@ fn parse_reference(
     let channel = parse_channel_id(raw_channel)?;
     let message = message_from_raw(raw_message).map_err(|error| refused(error.to_string()))?;
     Ok((channel, message))
-}
-
-pub(in crate::services::discord) fn parse_message_id(raw: &str) -> Result<MessageId, String> {
-    raw.parse::<std::num::NonZeroU64>()
-        .map(|id| MessageId::new(id.get()))
-        .map_err(|error| format!("invalid Discord message id {raw}: {error}"))
-}
-
-pub fn outbound_fingerprint(parts: &[&str]) -> String {
-    outbound_full_fingerprint(parts).chars().take(16).collect()
-}
-
-pub(in crate::services::discord) fn outbound_full_fingerprint(parts: &[&str]) -> String {
-    let mut hasher = Sha256::new();
-    for part in parts {
-        hasher.update(part.as_bytes());
-        hasher.update([0]);
-    }
-    format!("{:x}", hasher.finalize())
 }
 
 #[derive(Clone, Default)]
@@ -426,7 +427,7 @@ pub(super) fn engine_http_deliver(
     intent: OutboundIntent,
 ) -> BoxFuture<'static, DeliveryResult> {
     Box::pin(async move {
-        if intent.reference.is_some() || intent.nonce.is_some() {
+        if intent.reference.is_some() || intent.nonce.is_some() || intent.footer.is_some() {
             return DeliveryResult::PermanentFailure {
                 reason: "token outbound cannot carry a reply target or nonce".into(),
                 unsent: true,

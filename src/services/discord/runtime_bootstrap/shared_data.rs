@@ -44,7 +44,7 @@ pub(super) fn run_bot_build_shared_data(
             });
             let mailboxes = ChannelMailboxRegistry::default();
             let settings = tokio::sync::RwLock::new(bot_settings);
-            let api_timestamps = dashmap::DashMap::new();
+            let api_timestamps = Arc::default();
             prepared_bot_state = Some((settings, api_timestamps));
             (core, mailboxes)
         });

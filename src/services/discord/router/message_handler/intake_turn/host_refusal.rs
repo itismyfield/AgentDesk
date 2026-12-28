@@ -80,7 +80,7 @@ pub(super) async fn notify(
     (channel, original): (ChannelId, ChannelId),
     refusal: String,
 ) {
-    rate_limit_wait(shared, original).await;
+    rate_limit_wait(&shared.api_timestamps, original).await;
     if let Err(error) =
         crate::services::discord::http::send_channel_message(http, original, &refusal).await
     {

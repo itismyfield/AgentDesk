@@ -176,7 +176,7 @@ pub async fn recover_head(
     owner: &ChannelOwner,
     now: u64,
 ) -> Result<(), String> {
-    use crate::services::discord::outbound::recovery_notice::enqueue;
+    use crate::services::message_outbox::recovery_refusal::enqueue;
     use crate::services::tui_prompt_dedupe::binding_events::{BindingTarget, latest_logged_read};
     let mailbox = shared.mailbox(channel);
     let active = mailbox
@@ -250,22 +250,17 @@ pub async fn restart_ended(
     channel: ChannelId,
     nonce: &str,
 ) -> Result<(), String> {
-    use crate::services::discord::outbound::serenity_reference::send_referenced_lifecycle_notice;
     settle_restart(shared, channel, nonce, move |message| async move {
-        let http = shared
-            .serenity_http_or_token_fallback()
-            .ok_or("restart reply unavailable")?;
-        send_referenced_lifecycle_notice(
-            http,
-            shared.clone(),
-            channel,
-            poise::serenity_prelude::MessageId::new(message),
-            "세션을 옮기느라 이 글의 답을 받지 못했어요. 필요하면 다시 보내 주세요",
-            format!("restart-{nonce}"),
-            format!("restart-{message}"),
-        )
-        .await
-        .map(drop)
+        shared
+            .lifecycle_notice(
+                channel,
+                Some(crate::domain::ids::MessageId::new(message)),
+                "세션을 옮기느라 이 글의 답을 받지 못했어요. 필요하면 다시 보내 주세요",
+                format!("restart-{nonce}"),
+                format!("restart-{message}"),
+            )
+            .await
+            .map(drop)
     })
     .await
 }

@@ -3,15 +3,15 @@ use std::sync::Arc;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
-use super::delivery::delivery_raw_message_id;
 use super::message::{outbound_channel_id, outbound_message_id};
 use super::policy::DiscordOutboundPolicy;
-use super::transport::{SerenityOutboundClient, outbound_fingerprint, parse_message_id};
+use super::transport::SerenityOutboundClient;
 use crate::domain::outbound::intent::OutboundIntent;
 use crate::domain::outbound::key::OutboundTargetKey;
 use crate::domain::outbound::port::OutboundDelivery;
-use crate::domain::outbound::result::DeliveryResult;
+use crate::domain::outbound::result::delivery_message_id;
 use crate::services::discord::SharedData;
+use crate::services::discord::shared_state::outbound::referenced_lifecycle_notice_nonce;
 
 pub mod recovery_notice;
 
@@ -24,7 +24,7 @@ pub async fn send_referenced_lifecycle_notice(
     correlation_id: String,
     semantic_event_id: String,
 ) -> Result<Option<MessageId>, String> {
-    let client = SerenityOutboundClient::new(http, shared);
+    let client = SerenityOutboundClient::new(http, shared.api_timestamps.clone());
     let nonce = referenced_lifecycle_notice_nonce(
         channel_id,
         reference_message_id,
@@ -48,58 +48,6 @@ pub async fn send_referenced_lifecycle_notice(
     delivery_message_id(client.deliver(intent).await)
 }
 
-pub(in crate::services::discord) async fn send_unreferenced_lifecycle_notice(
-    http: Arc<serenity::Http>,
-    shared: Arc<SharedData>,
-    channel_id: ChannelId,
-    content: &str,
-    correlation_id: String,
-    semantic_event_id: String,
-) -> Result<Option<MessageId>, String> {
-    let client = SerenityOutboundClient::new(http, shared);
-    let nonce = outbound_fingerprint(&[
-        "unreferenced-lifecycle-notice",
-        &channel_id.get().to_string(),
-        &correlation_id,
-        &semantic_event_id,
-    ]);
-    let intent = OutboundIntent {
-        nonce: Some(nonce),
-        ..OutboundIntent::new(
-            correlation_id,
-            semantic_event_id,
-            content,
-            OutboundTargetKey::channel(channel_id.get()),
-            DiscordOutboundPolicy::preserve_inline_content(),
-        )
-    };
-    delivery_message_id(client.deliver(intent).await)
-}
-
-fn referenced_lifecycle_notice_nonce(
-    channel_id: ChannelId,
-    reference_message_id: MessageId,
-    correlation_id: &str,
-    semantic_event_id: &str,
-) -> String {
-    outbound_fingerprint(&[
-        "referenced-lifecycle-notice",
-        &channel_id.get().to_string(),
-        &reference_message_id.get().to_string(),
-        correlation_id,
-        semantic_event_id,
-    ])
-}
-
-pub(in crate::services::discord) fn delivery_message_id(
-    result: DeliveryResult,
-) -> Result<Option<MessageId>, String> {
-    delivery_raw_message_id(result)?
-        .as_deref()
-        .map(parse_message_id)
-        .transpose()
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::DiscordOutboundClient;
@@ -116,10 +64,7 @@ mod tests {
             r#"{"message":"401: Unauthorized","code":0}"#,
         )])
         .await;
-        let client = SerenityOutboundClient::new(
-            Arc::new(fixture::client(&mock)),
-            crate::services::discord::make_shared_data_for_tests_with_storage(None),
-        );
+        let client = SerenityOutboundClient::new(Arc::new(fixture::client(&mock)), Arc::default());
         assert!(
             client
                 .post_message("0", "body")
@@ -182,10 +127,7 @@ mod tests {
             fixture::message(9004),
         ])
         .await;
-        let client = SerenityOutboundClient::new(
-            Arc::new(fixture::client(&mock)),
-            crate::services::discord::make_shared_data_for_tests_with_storage(None),
-        );
+        let client = SerenityOutboundClient::new(Arc::new(fixture::client(&mock)), Arc::default());
         async {
             client
                 .post_message(&fixture::CHANNEL.to_string(), "body")

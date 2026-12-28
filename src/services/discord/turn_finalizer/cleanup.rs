@@ -5,8 +5,8 @@ use crate::services::discord::SharedData;
 
 #[derive(Clone, Copy)]
 struct ReactionCleanupRequest {
-    channel_id: serenity::model::id::ChannelId,
-    message_id: serenity::model::id::MessageId,
+    channel_id: crate::domain::ids::ChannelId,
+    message_id: crate::domain::ids::MessageId,
     #[cfg_attr(any(test, feature = "test-support"), allow(dead_code))]
     generation: u64,
     source: &'static str,
@@ -18,7 +18,7 @@ pub fn schedule_input_reaction(shared: &Arc<SharedData>, key: TurnKey, source: &
             shared.clone(),
             ReactionCleanupRequest {
                 channel_id: key.channel_id,
-                message_id: serenity::model::id::MessageId::new(key.user_msg_id),
+                message_id: crate::domain::ids::MessageId::new(key.user_msg_id),
                 generation: key.generation,
                 source,
             },

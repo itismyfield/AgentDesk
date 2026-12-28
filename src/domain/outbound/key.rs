@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::ids::{OutboundChannelId, OutboundMessageId};
 
@@ -83,4 +84,17 @@ impl OutboundTargetKey {
 pub enum OutboundOperationKey {
     Send,
     Edit { message_id: OutboundMessageId },
+}
+
+pub fn outbound_fingerprint(parts: &[&str]) -> String {
+    outbound_full_fingerprint(parts).chars().take(16).collect()
+}
+
+pub fn outbound_full_fingerprint(parts: &[&str]) -> String {
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update(part.as_bytes());
+        hasher.update([0]);
+    }
+    format!("{:x}", hasher.finalize())
 }

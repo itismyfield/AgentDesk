@@ -207,7 +207,7 @@ impl Failure {
                     .pg_pool
                     .as_ref()
                     .ok_or("recovery refusal notice outbox unavailable")?;
-                let id = crate::services::discord::outbound::recovery_notice::enqueue(
+                let id = crate::services::message_outbox::recovery_refusal::enqueue(
                     pool,
                     shared.provider.as_str(),
                     channel,

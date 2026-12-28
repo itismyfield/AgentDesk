@@ -858,6 +858,7 @@ fn remember_destination(channel: u64, parent: Option<u64>) -> &'static str {
     };
     remember_channel_identity(&ChannelInfo {
         id: ChannelId::new(channel),
+        guild_id: 1,
         name: title.into(),
         parent_id: parent.map(ChannelId::new),
         kind,

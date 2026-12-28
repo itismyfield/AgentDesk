@@ -355,8 +355,7 @@ pub(in crate::services::discord) fn owner_drive(
             let runtime = notice_runtime.clone();
             Box::pin(async move {
                 let drain = crate::services::discord::queue_io::input_owner::notice::drain;
-                let http = || runtime.as_ref()?.serenity_http_or_token_fallback();
-                let drain = drain(&pool, &mailbox, &provider, channel, Some(&http)).await;
+                let drain = drain(&pool, &mailbox, &provider, channel, runtime.as_ref()).await;
                 if let Err(error) = drain {
                     tracing::warn!(channel_id = channel, %error, "owner notices stay owed");
                 }
@@ -1054,7 +1053,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         }
     };
     let owner_name = crate::services::discord::queue_dispatch::kickoff::queued_owner_name;
-    let name = owner_name(deps.http, intervention.author_id).await;
+    let name = owner_name(&shared, intervention.author_id).await;
     let at = (shared.provider.clone(), channel);
     let with_claim = crate::services::imsg_reply::agy_input::with_claim;
     let started = match (&kept, deps.ctx_for_chained_dispatch) {

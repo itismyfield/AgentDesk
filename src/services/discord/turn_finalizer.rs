@@ -1,8 +1,8 @@
 #[cfg(unix)]
 use super::SharedData;
+use crate::domain::ids::ChannelId;
 #[cfg(unix)]
 use crate::services::provider::{CancelToken, ProviderKind};
-use serenity::model::id::ChannelId;
 #[cfg(unix)]
 use std::sync::Arc;
 

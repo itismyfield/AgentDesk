@@ -28,6 +28,7 @@ pub(crate) fn message_from_raw(raw: &str) -> Result<MessageId, IdError> {
 pub fn channel_info(channel: &GuildChannel) -> ChannelInfo {
     ChannelInfo {
         id: channel.id,
+        guild_id: channel.guild_id.get(),
         name: channel.name.clone(),
         parent_id: channel.parent_id,
         kind: match channel.kind {

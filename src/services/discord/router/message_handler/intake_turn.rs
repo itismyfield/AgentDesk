@@ -358,7 +358,7 @@ pub(super) async fn handle_text_message(
                             owner.missing_workspace();
                             return Ok(IntakeExecution::Executed);
                         }
-                        rate_limit_wait(shared, channel_id).await;
+                        rate_limit_wait(&shared.api_timestamps, channel_id).await;
                         let notice = super::super::super::session_runtime::missing_workspace_notice(workspace.as_deref());
                         crate::services::discord::http::send_components_with_nonce(
                             http, channel_id, &notice, vec![], Some(&format!("ws-{user_msg_id}")),

@@ -3,6 +3,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedState,
 };
 use crate::domain::human_input::native_source::Ticket;
+use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::claude::hosted_turn::{HoldRelease, release_hold};
 use crate::services::codex::hosted_turn::restart_intent;
@@ -13,7 +14,6 @@ use crate::services::discord::session_transition::SessionTransitionLease;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, OriginalGroup,
 };
-use poise::serenity_prelude::ChannelId;
 
 pub(super) struct Exited<'a> {
     pub nonce: &'a str,

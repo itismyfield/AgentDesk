@@ -3,11 +3,81 @@ use std::sync::Arc;
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{AutoArchiveDuration, ChannelType, CreateThread, EditThread, Http};
 
-use crate::domain::ids::ChannelId;
+use super::rest::build_serenity_http;
+use super::transport::SerenityOutboundClient;
+use crate::domain::channel::{ChannelInfo, ChannelMessage};
+use crate::domain::ids::{ChannelId, MessageId, UserId};
+use crate::domain::outbound::OutboundDelivery;
+use crate::services::discord::id_bridge::checked_read;
 use crate::services::discord::shared_state::{PortFuture, RuntimeHttpCache};
+use crate::services::discord::{SharedData, safety_refusal_card, settings};
 
 fn bot(cache: &RuntimeHttpCache) -> Result<Arc<Http>, String> {
     cache.bot().ok_or_else(|| "no http".to_string())
+}
+
+pub fn outbound(
+    shared: &SharedData,
+    token_hash: Option<&str>,
+) -> Option<Arc<dyn OutboundDelivery>> {
+    let http = match token_hash {
+        Some(hash) => {
+            let token = settings::resolve_discord_token_by_hash(hash)?;
+            Arc::new(build_serenity_http(&token))
+        }
+        None => shared.http.bot()?,
+    };
+    Some(Arc::new(SerenityOutboundClient::new(
+        http,
+        shared.api_timestamps.clone(),
+    )))
+}
+
+pub fn channel(
+    cache: &RuntimeHttpCache,
+    channel: ChannelId,
+) -> PortFuture<'_, Result<Option<ChannelInfo>, String>> {
+    Box::pin(async move {
+        let http = bot(cache)?;
+        let read = admitted(channel.to_channel(&http)).await;
+        checked_read(channel, read.as_ref().map_err(ToString::to_string))
+    })
+}
+
+pub fn message(
+    cache: &RuntimeHttpCache,
+    (channel, message): (ChannelId, MessageId),
+) -> PortFuture<'_, Result<ChannelMessage, String>> {
+    Box::pin(async move {
+        let http = bot(cache)?;
+        let read = admitted(channel.message(&http, message)).await;
+        let read = read.map_err(|error| error.to_string())?;
+        Ok(ChannelMessage {
+            id: read.id,
+            channel_id: read.channel_id,
+            guild_id: read.guild_id.map(|guild| guild.get()),
+            author_id: read.author.id,
+            author_is_bot: read.author.bot,
+            content: read.content,
+        })
+    })
+}
+
+pub fn user_name(cache: &RuntimeHttpCache, user: UserId) -> PortFuture<'_, Option<String>> {
+    Box::pin(async move {
+        let http = bot(cache).ok()?;
+        let read = admitted(user.to_user(&http)).await;
+        read.ok().map(|user| user.name)
+    })
+}
+
+pub fn safety_refused(cache: &RuntimeHttpCache, channel: u64, key: &str) {
+    safety_refusal_card::refused(channel, key, cache.bot());
+}
+
+pub fn safety_reset(channel: u64) -> Option<PortFuture<'static, ()>> {
+    let retire = safety_refusal_card::reset(channel, None)?;
+    Some(Box::pin(retire))
 }
 
 pub fn typing(cache: &RuntimeHttpCache, channel: ChannelId) -> PortFuture<'_, Result<(), String>> {

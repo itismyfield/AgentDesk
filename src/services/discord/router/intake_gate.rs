@@ -39,7 +39,7 @@ async fn report_queue_save_failure(
     if !commit.failed() {
         return Ok(());
     }
-    rate_limit_wait(&data.shared, commit.channel_id).await;
+    rate_limit_wait(&data.shared.api_timestamps, commit.channel_id).await;
     let _ = crate::services::discord::http::send_channel_message(
         &ctx.http,
         commit.channel_id,

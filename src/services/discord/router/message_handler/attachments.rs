@@ -197,7 +197,7 @@ async fn post_status(
     shared: &Arc<SharedData>,
     text: String,
 ) {
-    rate_limit_wait(shared, channel_id).await;
+    rate_limit_wait(&shared.api_timestamps, channel_id).await;
     let _ = crate::services::discord::http::dispatch_channel_message(
         http,
         channel_id,

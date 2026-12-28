@@ -1,5 +1,4 @@
-use poise::serenity_prelude as serenity;
-use serenity::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -209,8 +208,8 @@ mod mailbox_unreachable_tests {
     use super::{
         mailbox_has_active_turn, mailbox_has_blocking_active_turn_or_unreachable, wait_for_turn_end,
     };
+    use crate::domain::ids::ChannelId;
     use crate::services::discord::make_shared_data_for_tests;
-    use poise::serenity_prelude::ChannelId;
 
     #[tokio::test]
     async fn unreachable_actor_is_idle_to_wrapper_but_never_ends_the_turn_wait() {
