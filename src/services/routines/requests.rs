@@ -329,8 +329,9 @@ impl<'a> Routines<'a> {
         &self,
         agent_id: Option<&str>,
         status: Option<&str>,
+        caller: RoutineRequester,
     ) -> RequestResult<Vec<RoutineListItem>> {
-        let routines = self.store.list_routines(agent_id, status).await?;
+        let routines = self.store.list_routines(agent_id, status, caller).await?;
         let ids: Vec<String> = routines.iter().map(|routine| routine.id.clone()).collect();
         let mut last_runs: HashMap<String, RoutineRunRecord> = self
             .store
@@ -514,6 +515,9 @@ impl<'a> Routines<'a> {
                 }
                 body.one_shot = Some(true);
             }
+            if body.one_shot == Some(true) && prompt.trim().chars().count() <= 80 {
+                body.post_prompt.get_or_insert(Some(false));
+            }
             body.script_ref = Some(PROMPT.into());
             body.execution_mode.get_or_insert_with(|| "channel".into());
             body.name.get_or_insert_with(|| {
@@ -638,6 +642,14 @@ impl<'a> Routines<'a> {
         )
         .await
         .map_err(invalid)?;
+        let origin = &lifecycle.requester;
+        if let Some(id) = origin.channel_id.as_deref()
+            && crate::config::channel_snowflake(id) != origin.registered_channel
+            && origin.channel_id != input_thread
+        {
+            lifecycle.check_state.get_or_insert_with(|| json!({}))["requested_in_thread"] =
+                json!(true);
+        }
         if let Some(thread) = input_thread {
             lifecycle.check_state.get_or_insert_with(|| json!({}))["input_thread_id"] =
                 json!(thread);
@@ -735,8 +747,8 @@ impl<'a> Routines<'a> {
         self.view(routine).await
     }
 
-    pub async fn pause(&self, routine_id: &str) -> RequestResult<()> {
-        if !self.store.pause_routine(routine_id).await? {
+    pub async fn pause(&self, routine_id: &str, caller: RoutineRequester) -> RequestResult<()> {
+        if !self.store.pause_routine(routine_id, caller).await? {
             return Err(missing_routine("enabled ", routine_id));
         }
         Ok(())
@@ -754,8 +766,8 @@ impl<'a> Routines<'a> {
         Ok(())
     }
 
-    pub async fn detach(&self, routine_id: &str) -> RequestResult<()> {
-        if !self.store.detach_routine(routine_id).await? {
+    pub async fn detach(&self, routine_id: &str, caller: RoutineRequester) -> RequestResult<()> {
+        if !self.store.detach_routine(routine_id, caller).await? {
             return Err(RoutineRequestError::Conflict(format!(
                 "routine {routine_id} is missing, already detached, or currently running"
             )));
