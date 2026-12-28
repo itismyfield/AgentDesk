@@ -1,8 +1,8 @@
 use super::super::StreamingTurn;
 use super::*;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::queue_io::input_owner::drive::{Drive, Handoff, claim_turn};
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
 use serde_json::{Value, json};
 use std::fs;

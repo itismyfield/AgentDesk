@@ -2,7 +2,8 @@ use crate::domain::ids::ChannelId;
 
 use std::sync::Arc;
 
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::domain::provider::ProviderKind;
+use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::registry_purge::MailboxRefusal;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ClearChannelResult, FinishTurnResult, TokenFinish,

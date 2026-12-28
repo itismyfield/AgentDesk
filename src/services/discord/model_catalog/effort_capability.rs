@@ -1,6 +1,6 @@
 use crate::domain::ids::ChannelId;
 
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 pub const DEFAULT_EFFORT: &str = "기본값";
 const CLAUDE_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];

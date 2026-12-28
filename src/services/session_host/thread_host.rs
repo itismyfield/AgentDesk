@@ -1,4 +1,4 @@
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::sync::{Mutex, PoisonError};

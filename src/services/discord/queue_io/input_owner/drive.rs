@@ -9,9 +9,9 @@ use tokio::time::{Instant, sleep_until};
 
 use super::hold_once;
 use super::refusal::{Attempt, Cause, Refusal};
+use crate::domain::provider::ProviderKind;
 use crate::logging::observation::{Change, Observations};
 use crate::services::discord::grant_fence::GrantFence;
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::queued_head::v2_types::{DriveBlock, FrontState};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 use adk_failure_policy::{Alarm, Disposition, Failure, RetryBudget, resolve};

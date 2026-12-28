@@ -155,7 +155,7 @@ async fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary()
     assert!(check().is_ok());
     let offered = |partial: &str| {
         provider_choices(
-            crate::services::provider::ProviderKind::Codex,
+            crate::domain::provider::ProviderKind::Codex,
             42,
             f.current.display().to_string(),
             None,
@@ -189,7 +189,8 @@ async fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary()
 
 #[test]
 fn fresh_exact_boundary_old_and_absent_sources_are_the_same_age_rule_before_host_launch() {
-    use crate::services::{provider::ProviderKind, session_selector_validity::AgeEvidence};
+    use crate::domain::provider::ProviderKind;
+    use crate::services::session_selector_validity::AgeEvidence;
     let f = Fixture::new();
     let home = f.root.path().join("codex");
     let sessions = home.join("sessions/2026/12/06");

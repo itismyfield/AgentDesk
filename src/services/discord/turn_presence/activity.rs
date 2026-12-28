@@ -13,9 +13,9 @@ use crate::domain::ids::ChannelId;
 use tracing::Instrument as _;
 
 use crate::domain::human_input::ExternalHold;
+use crate::domain::provider::ProviderKind;
 pub use crate::services::codex_tui::busy_inject::STALE_OPEN_AFTER;
 use crate::services::discord::SharedData;
-use crate::services::provider::ProviderKind;
 use crate::services::provider::session_probe::SessionLiveness;
 use crate::services::tui_o::shadow::capture::MAX_PARTIAL_BYTES;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};

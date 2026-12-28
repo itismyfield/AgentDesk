@@ -1,5 +1,6 @@
 use super::SharedData;
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::domain::provider::ProviderKind;
+use crate::services::provider::CancelToken;
 use std::sync::Arc;
 
 pub const fn terminal_evidence_allows_mailbox_release(

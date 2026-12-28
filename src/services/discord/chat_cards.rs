@@ -19,11 +19,11 @@ use super::{
     shared_state::health_ports::RuntimeHealth,
     text_reply,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::{
     channel_roles::config_projection::{
         binding_provider, channel_has_agent_binding, find_channel_binding,
     },
-    provider::ProviderKind,
     session_forwarding::encode_path_segment,
 };
 

@@ -1,7 +1,8 @@
 use std::sync::{Arc, mpsc::Sender};
 
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::StreamMessage;
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::CancelToken;
 use crate::services::turn_host::{HostedRefusal, HostedTurnPlan, TurnHost};
 
 mod owner_input;
@@ -195,6 +196,7 @@ mod herdr {
         HostedExecution, HostedLookupKey, HostedOwner, HostedRecord, HostedState,
     };
     use crate::domain::host_observation::EffortResume;
+    use crate::domain::provider::ProviderKind;
     use crate::services::agent_protocol::StreamMessage;
     use crate::services::claude::hosted_turn::{
         AttachRequest, Confirmed, HostedTurn, HostedTurnPorts,
@@ -209,7 +211,6 @@ mod herdr {
     use crate::services::discord::session_transition::UnplacedLease;
     use crate::services::discord::{model_catalog, official_range};
     use crate::services::hosted_launch::OwnerPort;
-    use crate::services::provider::ProviderKind;
     use crate::services::session_host::{
         HostedEndpointId, HostedExecutionReader, HostedPaneEvidence, HostedPaneReading,
         hosted_turn_launch,

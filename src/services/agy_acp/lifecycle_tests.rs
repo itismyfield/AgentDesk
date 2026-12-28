@@ -138,7 +138,7 @@ mod recorded_relay {
         auth_overlay: crate::services::provider_auth_profile::ProviderAuthOverlay,
     ) -> crate::services::agy_acp::ProviderTurnRequest {
         crate::services::agy_acp::ProviderTurnRequest {
-            provider: crate::services::provider::ProviderKind::Antigravity,
+            provider: crate::domain::provider::ProviderKind::Antigravity,
             prompt: "hello".into(),
             system_prompt: None,
             tool_policy: Default::default(),
@@ -231,11 +231,11 @@ mod recorded_relay {
     #[test]
     fn recorded_acp_spawn_keeps_operating_keys_out_of_agy() {
         use crate::config::test_instance::read_json_for_test;
+        use crate::domain::provider::ProviderKind;
         use crate::services::agy_acp::{
             installed,
             relay::launch::{RELAY_ENV, serve},
         };
-        use crate::services::provider::ProviderKind;
         use crate::services::provider_auth_profile::ProviderAuthOverlay;
         use crate::test_support::wait::await_within;
         use std::collections::BTreeMap;

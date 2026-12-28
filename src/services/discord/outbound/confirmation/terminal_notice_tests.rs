@@ -116,8 +116,8 @@ mod manual_delivery_api_contract_tests {
 
 mod send_gate_host_tests {
     use crate::domain::ids::ChannelId;
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord::outbound::send_gate;
-    use crate::services::provider::ProviderKind;
     #[tokio::test]
     async fn provider_notice_uses_channel_owner_tool_card_credentials() {
         use crate::services::discord::{health::HealthRegistry, make_shared_data_for_tests};

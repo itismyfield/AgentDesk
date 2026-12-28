@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use crate::domain::ids::ChannelId;
 
+use crate::domain::provider::ProviderKind;
 use crate::domain::session_identity::SessionIdentity;
-use crate::services::provider::ProviderKind;
 use crate::services::runtime_ports::QueueCancelPort;
 use crate::services::turn_cancel_queue_guard::{PurgeCounts, ownerless_empty};
 use crate::services::turn_lifecycle::TurnLifecycleTarget;

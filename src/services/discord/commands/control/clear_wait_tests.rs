@@ -6,8 +6,8 @@ use poise::serenity_prelude as serenity;
 
 use super::clear_channel_session_state;
 use super::clear_persist_failure_tests::{queue_len, seed_session};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::{SharedData, make_shared_data_for_tests};
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::queued_head::{
     HeadPhase,
     root_test_support::{hydrate, plant_head},

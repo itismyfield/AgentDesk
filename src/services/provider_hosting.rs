@@ -190,7 +190,7 @@ fn installed_tui_request(config: &Config, provider_id: &str, channel_id: Option<
 }
 
 pub fn any_requested_tui_hosting_driver_available(config: &Config) -> bool {
-    let provider_level_request = crate::services::provider::supported_provider_ids()
+    let provider_level_request = crate::services::provider::registry::supported_provider_ids()
         .iter()
         .any(|provider_id| {
             effective_tui_request(config, provider_id, None, None)

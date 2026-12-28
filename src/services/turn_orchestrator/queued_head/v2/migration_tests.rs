@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 fn seed(channel: u64, raw: &str) -> PathBuf {
     let file = crate::services::turn_orchestrator::queued_head::pending_queue_file_path(
-        &crate::services::provider::ProviderKind::Claude,
+        &crate::domain::provider::ProviderKind::Claude,
         "v2-migration",
         crate::domain::ids::ChannelId::new(channel),
     )

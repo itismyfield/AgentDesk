@@ -1,8 +1,8 @@
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::turn_presence::activity::reading_now;
 use crate::services::discord::turn_presence::activity::tests::{log_turn_source, settled_reason};
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
-use crate::services::provider::ProviderKind;
 
 #[tokio::test(flavor = "current_thread")]
 async fn s1_restarted_admitted_hosted_rejects_archived_source_and_reads_current_transcript_pg() {

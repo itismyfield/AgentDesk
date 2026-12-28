@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use crate::domain::ids::ChannelId;
 
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::domain::provider::ProviderKind;
+use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 
 pub(in crate::services::discord) use super::host_liveness::terminal_evidence_allows_mailbox_release;
@@ -366,7 +367,8 @@ mod tests {
 
         use crate::domain::ids::{ChannelId, MessageId, UserId};
 
-        use crate::services::provider::{CancelToken, ProviderKind};
+        use crate::domain::provider::ProviderKind;
+        use crate::services::provider::CancelToken;
         use crate::services::turn_orchestrator::Intervention;
 
         use super::super::{ZombieForegroundVerdict, release_zombie_foreground_turn};

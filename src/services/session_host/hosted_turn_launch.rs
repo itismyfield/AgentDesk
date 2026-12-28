@@ -22,6 +22,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     record_launch_evidence_pg,
 };
 use crate::domain::host_observation::EffortResume;
+use crate::domain::provider::ProviderKind;
 use crate::domain::retry_wait::RetryCause;
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::agy_acp::relay::launch::CreateView;
@@ -52,7 +53,7 @@ use crate::services::hosted_launch::{
     reserve_alone, retire::Scope, retire_own_pending, retire_unsent, unplaced::launch_in_flight,
 };
 use crate::services::platform::merged_runtime_path;
-use crate::services::provider::{CancelToken, ProviderKind, cancel_requested};
+use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::runtime_store::channel_prefs::settle_move;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;

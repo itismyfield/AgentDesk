@@ -1,6 +1,6 @@
 use super::*;
 use crate::domain::ids::ChannelId;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use serde_json::json;
 
 const SEED: u64 = (1 << 63) | 8128;

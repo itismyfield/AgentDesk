@@ -1543,7 +1543,7 @@ impl Projection for Probe {
 
 #[tokio::test]
 async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg() {
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
     use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership};
     use std::collections::BTreeMap;
 
@@ -1838,7 +1838,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
 
 #[tokio::test]
 async fn one_boot_pass_closes_an_orphan_before_the_pool_takes_back_its_connections_pg() {
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
     use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership};
     use tokio::sync::Semaphore;
 
@@ -4437,6 +4437,7 @@ mod pending {
         load_hosted_execution_pg, test_support,
     };
     use crate::domain::ids::ChannelId;
+    use crate::domain::provider::ProviderKind;
     use crate::services::agy_acp::{self, plan::RecordedStdio, relay::launch::RelayLaunch};
     use crate::services::discord::session_transition::{
         SessionTransitionHost, SessionTransitionLocks, UnplacedLease,
@@ -4445,7 +4446,6 @@ mod pending {
         HostedLaunchEndpoint,
         unplaced::{QUIET, launch_in_flight},
     };
-    use crate::services::provider::ProviderKind;
     use crate::services::session_host::{
         HostKind,
         registry::session_core_rig_tests::FakeCore,

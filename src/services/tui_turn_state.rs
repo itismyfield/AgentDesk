@@ -2,10 +2,10 @@ use serde_json::Value;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::claude_record::ClaudeRecord;
 pub(crate) use crate::services::agent_protocol::claude_record::claude_sidechain_record;
 use crate::services::agent_protocol::codex_payload_turn_id;
-use crate::services::provider::ProviderKind;
 
 const TURN_STATE_TAIL_BYTES: u64 = 64 * 1024;
 

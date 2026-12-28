@@ -203,7 +203,8 @@ use std::time::Instant;
 use tokio::sync::Mutex;
 
 use crate::domain::ids::{ChannelId, MessageId, UserId};
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::domain::provider::ProviderKind;
+use crate::services::provider::CancelToken;
 use crate::ui::ai_screen::{HistoryItem, HistoryType};
 use adk_session::{build_adk_session_key, derive_adk_session_info};
 use formatting::truncate_str;

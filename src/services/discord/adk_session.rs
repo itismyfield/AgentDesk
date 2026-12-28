@@ -2,8 +2,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::SharedData;
+use crate::domain::provider::ProviderKind;
 use crate::services::observability::turn_lifecycle::provider_session_fingerprint;
-use crate::services::provider::{ProviderKind, ProviderRuntimeExt};
+use crate::services::provider::runtime::ProviderRuntimeExt;
 
 const SESSION_INFO_MAX_CHARS: usize = 60;
 
@@ -345,7 +346,7 @@ fn clean_nonempty(value: &str) -> Option<&str> {
 #[cfg(test)]
 mod session_key_basis_tests {
     use super::{build_namespaced_session_key, resolve_session_key_basis};
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
 
     #[test]
     fn snapshot_override_wins_over_channel_name() {

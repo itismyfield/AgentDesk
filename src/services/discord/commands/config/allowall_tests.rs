@@ -1,10 +1,10 @@
 use crate::domain::ids::{ChannelId, UserId};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::commands::cancel_backstop_tests::{
     ActionTransport, invoke_real_slash_action_with_options,
 };
 use crate::services::discord::commands::registration::slash_commands;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-use crate::services::provider::ProviderKind;
 
 const MANAGED_CONFIG: &[u8] = b"server: {}\ndiscord:\n  bots:\n    main:\n      token: test-token\n      provider: claude\n      auth: {allow_all_users: true}\n";
 

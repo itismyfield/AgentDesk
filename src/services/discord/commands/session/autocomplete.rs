@@ -14,10 +14,10 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecor
 use crate::db::dispatched_sessions::{
     load_live_bound_session_ids_pg, load_session_rebind_context_pg,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 #[cfg(unix)]
 use crate::services::discord::previous_provider_session::canonical_lookup;
-use crate::services::provider::ProviderKind;
 use crate::services::session_resume::catalog;
 use adk_engine::services::session_selector_validity::agy_transcript;
 

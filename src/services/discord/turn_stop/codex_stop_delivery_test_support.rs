@@ -7,11 +7,12 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HOSTED_EXECUTION_SCHEMA, HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
 };
 use crate::domain::ids::{ChannelId, MessageId, UserId};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
+use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_claude_interrupt::{
     HOSTED_CANCEL_OVERRIDE, HostedSubmission, HostedTurnStart,
 };
-use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::session_fixture_tests::{
     KEY, NODE, PANE, SESSION, SessionFixture,
 };

@@ -3,8 +3,9 @@ use serde::Serialize;
 
 use crate::db::provider_session_prompts::SessionPrompt;
 use crate::domain::memory::{ANCHOR_CONTEXT_END, AnchorRecord};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::prompt_builder::{audit::CanonPrompt, system_prompt_audit::redact};
-use crate::services::{memory::ExternalMemoryBackendState, provider::ProviderKind};
+use crate::services::memory::ExternalMemoryBackendState;
 
 use super::{Snapshot, projection::anchor_context};
 

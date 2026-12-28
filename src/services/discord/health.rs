@@ -17,7 +17,7 @@ use super::outbound::bot_http::BotHandles;
 use super::outbound::bot_http::UtilityBotClient;
 pub(crate) use super::outbound::bot_http::UtilityBotUserIdResolution;
 use crate::domain::bot_role::UtilityBotRole;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 pub(crate) use adk_engine::services::discord::health::state;
 

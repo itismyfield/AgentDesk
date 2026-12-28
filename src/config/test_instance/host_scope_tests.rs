@@ -166,8 +166,8 @@ fn initialized_test_scope_names_sessions() {
         current().unwrap().unwrap().instance_id,
         instance.instance_id
     );
-    let provider = crate::services::provider::ProviderKind::Claude;
-    let parse = crate::services::provider::parse_provider_and_channel_from_tmux_name;
+    let provider = crate::domain::provider::ProviderKind::Claude;
+    let parse = crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
     let name = provider.build_tmux_session_name("lane-t41");
     assert_eq!(name, format!("{}-claude-lane-t41", instance.tmux.prefix));
     assert_eq!(parse(&name), Some((provider, "lane-t41".into())));

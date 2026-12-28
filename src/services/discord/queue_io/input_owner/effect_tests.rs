@@ -172,7 +172,7 @@ fn owned_launch(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_changed_setting_waits_for_the_codex_compaction_and_its_message_arrives_once_pg() {
     use super::super::drive;
-    use crate::services::provider::ProviderKind::Codex;
+    use crate::domain::provider::ProviderKind::Codex;
     use crate::services::session_host::{HostKind, hosted_turn_launch::tests::Rig};
     use std::io::Write;
     use std::time::{Duration, SystemTime};
@@ -269,7 +269,7 @@ async fn a_changed_setting_waits_for_the_codex_compaction_and_its_message_arrive
 async fn owned_first_prompt_without_delivery_keeps_the_same_front() {
     use super::super::{drive, notice};
     use crate::domain::ids::ChannelId;
-    use crate::services::provider::ProviderKind::{self, Claude, Codex};
+    use crate::domain::provider::ProviderKind::{self, Claude, Codex};
     use crate::services::session_host::{HostKind, hosted_turn_launch::tests::Rig};
     use crate::services::turn_orchestrator::pending_queue_file_path;
 

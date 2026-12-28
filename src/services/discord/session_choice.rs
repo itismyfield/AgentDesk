@@ -21,13 +21,13 @@ use super::{Data, Error, SharedData, pg_wakeup, session_runtime, text_reply};
 use crate::config::session_hosts::local_node;
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::db::postgres::shared_config;
+use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::config_projection::channel_has_agent_binding;
 use crate::services::claude_tui::composer_lock::try_with_composer_mutation_lock;
 use crate::services::claude_tui::hook_server::{
     CHOICE_REQUESTS, ChoiceRequest, KeptChoice, choice_answer, choice_request, keep_choice_request,
     restore_choice_request, settle_choice_request,
 };
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::model::BlockedKind;
 use crate::services::session_host::registry::CoreExecution;
 use crate::services::session_host::{HostKey, HostMutation, HostStatusObservation};

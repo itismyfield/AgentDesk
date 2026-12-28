@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crate::domain::ids::ChannelId;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::runtime_store::durable_publish::flush_probe::{
     Gate, Plan, Step, Watch,
 };
@@ -12,7 +13,6 @@ use crate::services::discord::runtime_store::durable_publish::*;
 use crate::services::discord::runtime_store::{
     AtomicWriteContext, PARENT_DIR_FSYNC_FLUSHES, rename_fault,
 };
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxRegistry, PendingQueueItem, QueuePersistenceContext,
     v2_queue,

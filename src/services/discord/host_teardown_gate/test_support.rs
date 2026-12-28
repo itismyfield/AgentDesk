@@ -8,9 +8,10 @@ use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{
     future_schema, owner, record, wire,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
+use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
-use crate::services::provider::{CancelToken, ProviderKind};
 
 pub fn session_transition_lock(
     shared: &SharedData,

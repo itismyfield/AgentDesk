@@ -1,4 +1,4 @@
-use crate::services::provider::ProviderRuntimeExt;
+use crate::services::provider::runtime::ProviderRuntimeExt;
 use crate::services::session_forwarding::probe::ProbeError;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc;
@@ -11,8 +11,9 @@ use serde_json::{Value, json};
 
 use crate::config::Config;
 use crate::db::intake_outbox::IntakeOutboxRow;
+use crate::domain::provider::ProviderKind;
 use crate::domain::provider_auth_profile::ProviderAuthProfileDef;
-use crate::services::{platform, provider::ProviderKind, provider_auth, provider_auth_profile};
+use crate::services::{platform, provider_auth, provider_auth_profile};
 
 const PROBE_TTL_MS: i64 = 120_000;
 const POLLER_TTL_MS: i64 = 30_000;
@@ -116,7 +117,7 @@ fn provider_reasons(
     if !evidence.cli_usable {
         reasons.push("provider_cli_unavailable".into());
     }
-    let credentials_detectable = crate::services::provider::provider_registry()
+    let credentials_detectable = crate::services::provider::registry::provider_registry()
         .iter()
         .find(|entry| entry.id == provider)
         .is_none_or(|entry| entry.auth.has_credential_detector());
@@ -441,7 +442,7 @@ impl ProviderCheck {
 
 impl ProviderObservation {
     fn from_probe(probe: &ExecutionProbe) -> Self {
-        let providers = crate::services::provider::provider_registry()
+        let providers = crate::services::provider::registry::provider_registry()
             .iter()
             .filter_map(|entry| {
                 let evidence = probe.providers.get(entry.id)?;
@@ -487,7 +488,7 @@ impl ProviderObservation {
         }
         if self.providers.is_empty()
             || self.providers.iter().any(|(id, check)| {
-                !crate::services::provider::provider_registry()
+                !crate::services::provider::registry::provider_registry()
                     .iter()
                     .any(|entry| {
                         entry.id == id.as_str()
@@ -616,7 +617,7 @@ fn collect_with(
     let probe = Arc::new(probe);
     let mut providers = BTreeMap::new();
     let (tx, rx) = mpsc::channel();
-    for entry in crate::services::provider::provider_registry() {
+    for entry in crate::services::provider::registry::provider_registry() {
         let Some(kind) = entry.kind() else { continue };
         providers.insert(
             entry.id.to_owned(),

@@ -19,8 +19,9 @@ use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedObservation,
     HostedRecord, HostedState,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::claude::hosted_turn::{HoldRelease, release_hold};
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::CancelToken;
 use crate::services::termination_audit::host_terminate::CloseAuthority;
 use crate::services::turn_orchestrator::native_settlement::{AttemptId, OriginalGroup};
 use crate::services::turn_orchestrator::{
