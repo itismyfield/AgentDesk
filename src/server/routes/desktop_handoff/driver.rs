@@ -122,13 +122,14 @@ pub(super) async fn inspect(bin: &Path, args: &Value, browser: bool) -> Inspecti
         if depth >= INSPECTION_DEPTH {
             return Err("depth");
         }
-        let window_button = role == "AXButton"
-            && matches!(
-                sub.as_str(),
-                Some("AXCloseButton" | "AXMinimizeButton" | "AXFullScreenButton")
-            );
-        if position < elements.len() && depth == 1 && (window_button || role == "AXMenuButton") {
-            count -= 1;
+        if depth == 1 && position < elements.len() {
+            let window_button = role == "AXButton"
+                && (sub == "AXCloseButton"
+                    || sub == "AXMinimizeButton"
+                    || sub == "AXFullScreenButton");
+            if role == "AXMenuButton" || window_button {
+                count -= 1;
+            }
         }
         if role == "AXWebArea" {
             let index = row["element_index"].as_u64().ok_or("invalid")?;
