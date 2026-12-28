@@ -63,6 +63,54 @@ pub async fn list_waiting_inputs(
         .collect())
 }
 
+pub(in crate::services::discord) async fn earlier_steering_input(
+    shared: &SharedData,
+    channel: ChannelId,
+    message: u64,
+) -> Result<bool, String> {
+    use crate::domain::human_input::{
+        is_real_discord_message_id_value as discord_id, is_synthetic_headless_message_id_raw,
+    };
+    use crate::services::imsg_reply::agy_input::QUEUED_ORIGIN;
+    use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
+    let persistence = queue_persistence_context(shared, &shared.provider, channel);
+    shared
+        .mailboxes
+        .with_current_mailbox(channel, |mailbox| async move {
+            mailbox
+                .v2_check_kept_file(&persistence, channel, move |owner| {
+                    let (wall, now) = (std::time::SystemTime::now(), std::time::Instant::now());
+                    Ok(owner.cancelable().into_iter().any(|(item, retained)| {
+                        if retained
+                            || item.author_is_bot
+                            || item.channel_id.is_some_and(|id| id != channel.get())
+                            || item.text.starts_with("DISPATCH:")
+                        {
+                            return false;
+                        }
+                        let input = pending_queue_item_to_intervention(item, wall, now);
+                        let discord = input.verified_human_origin();
+                        input
+                            .source_message_queued_generations
+                            .iter()
+                            .any(|source| {
+                                let id = source.message_id.get();
+                                let earlier = id != message
+                                    && (!discord_id(message) || !discord_id(id) || id < message);
+                                let imessage = is_synthetic_headless_message_id_raw(id)
+                                    && source.origin.as_deref() == Some(QUEUED_ORIGIN)
+                                    && source.origin_id.as_deref().is_some_and(|id| !id.is_empty());
+                                earlier
+                                    && source.route.is_none_or(|route| route.target == channel)
+                                    && (discord || imessage)
+                            })
+                    }))
+                })
+                .await
+        })
+        .await
+}
+
 pub async fn load_waiting_queue(
     shared: &SharedData,
     provider: &ProviderKind,

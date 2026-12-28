@@ -183,14 +183,56 @@ pub(in crate::services::discord::router) async fn steer_bot(
     let queue = || mailbox.v2_request(|slot| slot.as_ref().map(|owner| owner.json()).transpose());
     let before = queue().await.unwrap();
     assert!(offered(&data, &input).await);
+    let mut first = message(channel.get(), "first after switch", 0);
+    first.id = serenity::MessageId::new(id - 1);
+    let mut a = live(&first, &[]);
+    a.verified_human_origin = true;
     crate::services::discord::commands::while_switching(shared, channel, async {
-        let next = message(channel.get(), "first after switch", 0);
-        assert!(!offered(&data, &live(&next, &[])).await);
+        assert!(!offered(&data, &a).await);
         assert!(offered(&data, &input).await);
     })
     .await;
     assert_eq!(queue().await.unwrap(), before);
     assert!(mock.written_texts().is_empty());
+
+    let waiting = || async {
+        crate::services::discord::queue_io::waiting_inputs::list_waiting_inputs(&mailbox)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|item| (item.message_id, item.retained()))
+            .collect::<Vec<_>>()
+    };
+    let before = waiting().await;
+    let persisted = crate::services::discord::mailbox_ops::mailbox_enqueue_intervention(
+        shared,
+        &data.provider,
+        channel,
+        super::super::busy_queue::spec(&a).into_intervention(),
+    )
+    .await;
+    assert!(persisted.enqueued && persisted.persistence_error.is_none());
+    assert!(waiting().await.contains(&(a.message_id.get(), false)));
+    let mut next = message(channel.get(), "second after switch", 0);
+    next.id = serenity::MessageId::new(id + 1);
+    let mut b = live(&next, &[]);
+    b.verified_human_origin = true;
+    let deferred = !offered(&data, &b).await;
+    let duplicate = offered(&data, &input).await;
+    let cancelled = crate::services::discord::queue_io::mailbox_cancel_queued_primary_message(
+        shared,
+        &data.provider,
+        channel,
+        a.message_id,
+    )
+    .await;
+    assert_eq!(
+        cancelled.removed.map(|item| item.message_id),
+        Some(a.message_id)
+    );
+    assert!(cancelled.persistence_error.is_none());
+    assert_eq!(waiting().await, before);
+    assert_eq!((deferred, duplicate), (true, true));
     settle(&data, &input, BusyOffer::Held).await;
     assert!(mock.written_texts().iter().any(|text| text == "❓ 보낸 글이 전달됐는지 확인하지 못했습니다. 중복이면 무시하세요."));
     server.abort();

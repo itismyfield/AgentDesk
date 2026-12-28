@@ -45,12 +45,19 @@ pub(in crate::services::discord) async fn offer_seat(
     input: String,
 ) -> recorded_steering::SteeringOffer {
     let token = &shared.token_hash;
+    let earlier = crate::services::discord::queue_io::waiting_inputs::earlier_steering_input(
+        shared,
+        crate::domain::ids::ChannelId::new(channel),
+        message,
+    )
+    .await
+    .unwrap_or(true);
     let admit = |action: &mut dyn FnMut()| {
         shared
             .restart
             .input_grants
             .unless_stopped(|| {
-                if inflight(shared.provider.as_str(), token, channel) {
+                if earlier || inflight(shared.provider.as_str(), token, channel) {
                     return false;
                 }
                 action();
