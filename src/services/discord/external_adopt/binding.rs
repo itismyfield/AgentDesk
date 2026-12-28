@@ -6,7 +6,6 @@ use crate::services::session_host::{
     hosted::external_probe,
     thread_host::{self, PolicyHost},
 };
-use crate::services::tui_o::store::ledger::MissingOutput;
 
 async fn blocking<T: Send + 'static, E: Send + 'static>(
     read: impl FnOnce() -> Result<T, E> + Send + 'static,
@@ -259,7 +258,7 @@ async fn finish(
         HostedRecord::Unknown(_) => return Err("execution unreadable".into()),
         _ => ClosingInput(None),
     };
-    let release = async |missing: MissingOutput| {
+    let release = async |missing: Option<usize>| {
         if let HostedRecord::Known(r) = record {
             owners
                 .ok_or("native channel owner inactive")?
@@ -267,11 +266,11 @@ async fn finish(
                 .await?;
         }
         let text = match missing {
-            MissingOutput::None => notice.to_owned(),
-            MissingOutput::Pieces(count) => {
+            Some(0) => notice.to_owned(),
+            Some(count) => {
                 format!("{notice} 이 스레드에서 게시하지 못한 조각 {count}개.")
             }
-            MissingOutput::UnknownCount => {
+            None => {
                 format!("{notice} 이 스레드에 일부 내용을 게시하지 못했습니다.")
             }
         };
@@ -288,7 +287,7 @@ async fn finish(
             return Err(error);
         }
     } else if !(matches!(record, HostedRecord::Legacy) || cutover::child_dormant(id))
-        || release(MissingOutput::None).await?
+        || release(Some(0)).await?
     {
         return Err("awaiting writer".into());
     }

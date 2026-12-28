@@ -185,14 +185,6 @@ pub(super) struct LedgerLine<E = LedgerEntry> {
     pub(super) entry: E,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum MissingOutput {
-    #[default]
-    None,
-    Pieces(usize),
-    UnknownCount,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PieceOutcome {
     Posted(u64),
@@ -326,19 +318,11 @@ impl LedgerState {
         self.anchor
     }
 
-    pub fn missing_output(&self) -> MissingOutput {
-        if self.excluded.has_cleared_rejection() {
-            return MissingOutput::UnknownCount;
-        }
-        let count = self
-            .pieces
+    pub fn unresolved_count(&self) -> usize {
+        self.pieces
             .values()
             .filter(|p| matches!(p.outcome, Some(PieceOutcome::Unresolved(_))))
-            .count();
-        match count {
-            0 => MissingOutput::None,
-            n => MissingOutput::Pieces(n),
-        }
+            .count()
     }
 
     pub fn next_serial(&self) -> u64 {

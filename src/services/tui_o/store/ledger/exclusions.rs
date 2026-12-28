@@ -36,11 +36,6 @@ impl Exclusions {
             .map(ExclusionReason::as_str)
     }
 
-    pub(super) fn has_cleared_rejection(&self) -> bool {
-        self.iter()
-            .any(|(_, reason)| reason == super::CLEAR_REJECTED)
-    }
-
     fn cleared_turn(&self, mark: UnitKeyRef<'_>) -> bool {
         let Some(native_key) = mark.native_key.strip_suffix("#turn") else {
             return false;
@@ -76,6 +71,12 @@ impl Exclusions {
 }
 
 impl LedgerState {
+    pub(in crate::services::tui_o) fn has_cleared_rejection(&self) -> bool {
+        self.excluded
+            .iter()
+            .any(|(_, reason)| reason == super::CLEAR_REJECTED)
+    }
+
     pub(super) fn index_prepared(&mut self, serial: u64, key: &UnitKey, index: u32, queued: bool) {
         let previous = self.latest.insert((key.clone(), index), serial);
         self.budget_roots.remove(&serial);

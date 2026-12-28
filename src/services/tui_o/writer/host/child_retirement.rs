@@ -9,7 +9,6 @@ use tokio::task::JoinHandle;
 use super::{ManagedWriterHandle, WriterStopped, locked, process_readiness};
 use crate::services::tui_o::channel_policy::{BootChannels, RetirementTicket};
 use crate::services::tui_o::cutover;
-use crate::services::tui_o::store::ledger::MissingOutput;
 use crate::services::tui_o::store::thread_children::ChildStore;
 
 const OWED_READ_LIMIT: Duration = Duration::from_secs(3);
@@ -133,7 +132,7 @@ async fn retire_child(
 pub async fn no_debt(
     channel: u64,
     exited: &[crate::domain::human_input::native_source::Source],
-) -> Result<MissingOutput, String> {
+) -> Result<Option<usize>, String> {
     let owed = process_readiness()
         .undelivered_after(channel, OWED_READ_LIMIT)
         .await
@@ -161,14 +160,14 @@ pub async fn no_debt(
     if debt.iter().any(|count| *count != 0) {
         return Err(format!("the child writer still owes output: {debt:?}"));
     }
-    Ok(owed.missing)
+    Ok((!owed.cleared_rejection).then_some(owed.unresolved))
 }
 
-pub async fn drained(channel: u64, limit: Duration) -> Result<MissingOutput, String> {
+pub async fn drained(channel: u64, limit: Duration) -> Result<Option<usize>, String> {
     wait_for_drain(limit, async || no_debt(channel, &[]).await).await
 }
 
-pub async fn drain_for_release(channel: u64, limit: Duration) -> Result<MissingOutput, String> {
+pub async fn drain_for_release(channel: u64, limit: Duration) -> Result<Option<usize>, String> {
     wait_for_drain(limit, async || {
         process_readiness().clear_blocked(channel).await?;
         no_debt(channel, &[]).await
@@ -178,8 +177,8 @@ pub async fn drain_for_release(channel: u64, limit: Duration) -> Result<MissingO
 
 async fn wait_for_drain(
     limit: Duration,
-    attempt: impl AsyncFn() -> Result<MissingOutput, String>,
-) -> Result<MissingOutput, String> {
+    attempt: impl AsyncFn() -> Result<Option<usize>, String>,
+) -> Result<Option<usize>, String> {
     let deadline = tokio::time::Instant::now() + limit;
     loop {
         match tokio::time::timeout_at(deadline, attempt())
