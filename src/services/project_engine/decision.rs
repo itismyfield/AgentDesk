@@ -12,7 +12,7 @@ use crate::domain::agent_handoff::InterruptPolicy;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::alert_origin::prepend_operational_alert_origin;
 use crate::domain::outbound::outbox::OutboxMessage;
-use crate::domain::pipeline::{Kind, Outcome, Run, digest};
+use crate::domain::pipeline::{Case, Kind, Outcome, Run, digest};
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_ttl;
 use crate::services::routines::discord_port::{RoutineInputClaim, RoutineTurnStartRequest};
 use crate::services::routines::provider_choice::ProviderRouteError;
@@ -43,19 +43,29 @@ fn failure_limit(run: &Run) -> bool {
         && matches!(&run.input.ask, Some(by) if by.targets.is_none() && by.caps.is_empty())
 }
 
+fn stalled_agent(case: &Case, run: &Run) -> bool {
+    let asked = run.input.ask.iter().flat_map(|ask| &ask.options);
+    let mut keys = asked.filter_map(|option| option.key.as_deref());
+    let target = |by: &Run| run.target_run_id == Some(by.id) && by.agent().is_some();
+    run.kind == Kind::Triage
+        && run.verdict.is_none()
+        && keys.any(|key| key == "retry")
+        && case.runs.iter().any(target)
+}
+
 pub fn review_options(open: &Open, run: &Run) -> (bool, bool) {
-    if !failure_limit(run) {
-        return (false, true);
-    }
     let case = &open.case;
+    let retried = |by: &Run| owner_review(by) && by.ended(Outcome::Granted) && by.chose("retry");
+    let retry = !case.runs.iter().any(retried);
+    if !failure_limit(run) {
+        return (retry && stalled_agent(case, run), true);
+    }
     let definition = &case.definition;
     let implementation = definition
         .stages
         .iter()
         .any(|stage| stage.role().is_some() && stage.commits() && !case.skipped(stage));
     let built = |by: &Run| by.builds(definition) && work::commit(by).is_some();
-    let retried = |by: &Run| owner_review(by) && by.ended(Outcome::Granted) && by.chose("retry");
-    let retry = !case.runs.iter().any(retried);
     let escalate = !implementation || case.runs.iter().any(built);
     (retry, escalate)
 }

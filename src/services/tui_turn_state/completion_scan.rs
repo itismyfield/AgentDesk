@@ -1,33 +1,6 @@
 use super::*;
 use crate::services::agent_protocol::claude_record::LocalCommand;
 
-const TURN_STATE_MAX_TAIL_BYTES: u64 = 1024 * 1024;
-
-pub fn jsonl_strict_terminator_idle(provider: &ProviderKind, path: &Path) -> bool {
-    let Ok(window) = read_recent_jsonl_window(path, TURN_STATE_TAIL_BYTES) else {
-        return false;
-    };
-    match scan_strict_terminator(provider, &window) {
-        StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => return true,
-        StrictTerminatorScan::Busy => return false,
-        StrictTerminatorScan::Inconclusive | StrictTerminatorScan::ClassifierNeedsPrompt => {
-            if window.window_covers_file {
-                return false;
-            }
-        }
-    }
-
-    let Ok(wide) = read_recent_jsonl_window(path, TURN_STATE_MAX_TAIL_BYTES) else {
-        return false;
-    };
-    match scan_strict_terminator(provider, &wide) {
-        StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => true,
-        StrictTerminatorScan::Busy
-        | StrictTerminatorScan::Inconclusive
-        | StrictTerminatorScan::ClassifierNeedsPrompt => false,
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StrictTerminatorScan {
     Idle,
@@ -177,11 +150,12 @@ pub(super) fn is_interactive_mode_housekeeping_type(type_str: &str) -> bool {
         || type_str.contains("permission")
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    #[cfg(unix)]
     fn local_pair_walks_past_sidechain_and_requires_the_prior_boundary() {
         let pair = include_str!("../../../tests/fixtures/claude_letter_local_command.jsonl");
         let (prompt, output) = pair.split_once('\n').unwrap();
@@ -198,5 +172,107 @@ mod tests {
         assert_eq!(claude_classifier_stopped(&window), Some(true));
         window.lines[0] = r#"{"type":"user","message":{"content":"real"}}"#.into();
         assert_eq!(claude_classifier_stopped(&window), Some(false));
+    }
+    #[test]
+    fn structured_jsonl_scan_tracks_the_last_turn() {
+        use StrictTerminatorScan::{Busy, Idle};
+
+        let duration = r#"{"type":"system","subtype":"turn_duration","session_id":"s"}"#;
+        let user = r#"{"type":"user","message":{"content":"hi"}}"#;
+        let done = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}"#;
+        let result = r#"{"type":"result","result":"done","session_id":"s"}"#;
+        let working =
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#;
+        let fragment = r#"{"ty"#;
+        let torn_permission = r#"{"type":"permission-mode","mode":"def"#;
+        let model_mode = r#"{"type":"model-mode","model":"opus"}"#;
+        let assistant =
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"x"}]}}"#;
+
+        let cases: &[(&str, &[&str], StrictTerminatorScan)] = &[
+            ("idle terminator", &[duration], Idle),
+            (
+                "trailing housekeeping",
+                &[
+                    user,
+                    done,
+                    r#"{"type":"system","subtype":"stop_hook_summary","session_id":"s"}"#,
+                    duration,
+                    r#"{"type":"last-prompt","prompt":"hi"}"#,
+                    r#"{"type":"ai-title","title":"chat"}"#,
+                    r#"{"type":"mode","mode":"default"}"#,
+                    r#"{"type":"permission-mode","mode":"default"}"#,
+                    r#"{"type":"pr-link","url":"https://example.com/pr/1"}"#,
+                ],
+                Idle,
+            ),
+            (
+                "inflight user",
+                &[
+                    result,
+                    r#"{"type":"user","message":{"content":"next question"}}"#,
+                    r#"{"type":"attachment","path":"/tmp/x"}"#,
+                ],
+                Busy,
+            ),
+            ("streaming", &[user, working], Busy),
+            ("quick exit", &[user, done, result], Idle),
+            ("partial new user", &[result, fragment], Busy),
+            (
+                "torn housekeeping",
+                &[user, done, result, torn_permission],
+                Idle,
+            ),
+            ("unidentifiable fragment", &[result, fragment], Busy),
+            (
+                "torn active user",
+                &[result, r#"{"type":"user","message":{"content":"new prompt"#],
+                Busy,
+            ),
+            (
+                "interior corruption",
+                &[result, r#"{interior-corruption"#, torn_permission],
+                Busy,
+            ),
+            (
+                "torn mode above streaming",
+                &[user, working, r#"{"type":"mode","mode":"def"#],
+                Busy,
+            ),
+            (
+                "renamed mode after terminator",
+                &[
+                    result,
+                    model_mode,
+                    r#"{"type":"permission_mode","permissionMode":"default"}"#,
+                ],
+                Idle,
+            ),
+            (
+                "renamed mode without terminator",
+                &[user, assistant, model_mode],
+                Busy,
+            ),
+            (
+                "unknown above streaming",
+                &[
+                    user,
+                    assistant,
+                    r#"{"type":"some-brand-new-envelope","data":1}"#,
+                ],
+                Busy,
+            ),
+        ];
+        for (case, lines, expected) in cases {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(file.path(), lines.join("\n")).unwrap();
+            let window = read_recent_jsonl_window(file.path(), TURN_STATE_TAIL_BYTES).unwrap();
+            assert!(window.window_covers_file);
+            assert_eq!(
+                scan_strict_terminator(&ProviderKind::Claude, &window),
+                *expected,
+                "{case}"
+            );
+        }
     }
 }
