@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::{SessionOutput, StopReason, TurnOutput};
 pub(in super::super) type PermissionFrames = BTreeMap<u64, (Value, String, Value)>;
 use crate::services::agy_acp::relay::{
-    Controller, Direction, Entry, Header, Prefix, Record, invalid,
+    Controller, Direction, Entry, Header, Prefix, Record, invalid, journal,
     steering::{Steered, steered},
 };
 use crate::services::agy_acp::{
@@ -186,7 +186,8 @@ impl RecordedPrompt {
         key: TurnKey,
         relay_ended: bool,
     ) -> std::io::Result<(Option<Self>, bool)> {
-        Ok(PromptReader::read(None, dir, header, key, relay_ended)?.into_result())
+        let ended = relay_ended && journal::exited(dir)?;
+        Ok(PromptReader::read(None, dir, header, key, ended)?.into_result())
     }
 
     pub async fn hold_if_unadmitted(
@@ -467,7 +468,7 @@ impl PromptReader {
         if let Some((prompt, fold)) = &mut reader.active {
             let ended = fold
                 .ended
-                .or_else(|| (fold.exited && relay_ended).then_some(end));
+                .or((relay_ended && fold.listening()).then_some(end));
             prompt.terminal = match (fold.foreground.clone(), ended) {
                 (Some((seq, stop)), Some(ended)) => Some((seq.max(ended), stop)),
                 (terminal, None) if !fold.members.values().any(Steering::open) => terminal,

@@ -160,22 +160,20 @@ pub(crate) fn claude_transcript_entrypoint(path: &Path) -> ClaudeTranscriptEntry
     }
 }
 
-#[cfg(unix)]
 pub(crate) fn recorded_code_mode(
     path: &Path,
     session_id: &str,
     expected_identity: Option<(u64, u64)>,
 ) -> Result<Option<bool>, String> {
-    use crate::services::tui_o::shadow::capture::Fingerprint;
-    use std::fs::{OpenOptions, metadata};
-    use std::os::unix::fs::OpenOptionsExt;
+    use crate::services::tui_o::shadow::capture::{Fingerprint, stat};
+    use std::fs::OpenOptions;
 
     let read_error = |error| format!("read Claude Code Mode transcript: {error}");
-    let mut file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-    {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let mut file = match options.open(path) {
         Ok(file) => file,
         Err(error)
             if expected_identity.is_none() && error.kind() == std::io::ErrorKind::NotFound =>
@@ -184,7 +182,7 @@ pub(crate) fn recorded_code_mode(
         }
         Err(error) => return Err(read_error(error)),
     };
-    let meta = file.metadata().map_err(read_error)?;
+    let meta = stat::file(&file).map_err(read_error)?;
     let current = Fingerprint::of(&meta).map_err(read_error)?;
     if !meta.is_file()
         || expected_identity.is_some_and(|identity| identity != (current.dev, current.ino))
@@ -192,13 +190,12 @@ pub(crate) fn recorded_code_mode(
         return Err("Claude Code Mode transcript identity changed".into());
     }
     let mode = read_code_mode(&mut file, current.len, session_id).map_err(read_error)?;
-    if Fingerprint::of(&metadata(path).map_err(read_error)?).map_err(read_error)? != current {
+    if Fingerprint::of(&stat::path(path).map_err(read_error)?).map_err(read_error)? != current {
         return Err("Claude Code Mode transcript changed while reading".into());
     }
     Ok(mode)
 }
 
-#[cfg(unix)]
 fn read_code_mode(
     file: &mut std::fs::File,
     offset: u64,

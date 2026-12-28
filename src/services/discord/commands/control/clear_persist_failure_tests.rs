@@ -233,6 +233,7 @@ fn persisted_clear_still_resets_the_session_and_arms_no_kick() {
             );
             if failed_writes == 0 {
                 assert_eq!(report.discarded_count(), Some(1));
+                assert_eq!(report.warning().as_deref(), Some(RETRY_FAILED));
                 let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
                 admit_v2_fixture(&shared.mailbox(channel_id), channel_id, queued(channel + 2), &persistence).await.unwrap();
                 let repeated = clear(&shared, &provider, channel_id).await.unwrap();
