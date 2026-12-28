@@ -112,6 +112,23 @@ test('voice_external_failure', async t => {
   }
 })
 
+test('voice_too_many_requests_switches_synthesis_only_after_the_daily_limit', async t => {
+  const { scope } = world(t), settings = modelConfig({ tts: 'gemini-3.8-flash-tts' })
+  let period = 'minute'
+  const io = voiceTransport(async (_path, body) => {
+    const request = body as InteractionRequest
+    if (request.response_format.type === 'text') return sse(start(1, 'model_output'), delta(1, { type: 'text', text: spoken }), success(usage))
+    if (request.model !== settings.tts) return audio(request)
+    const message = `Rate limit exceeded for model ${request.model} (limit: 100 requests per ${period} on Tier 1).`
+    return Response.json({ error: { code: 'too_many_requests', message } }, { status: 429 })
+  })
+  const ask = () => answer(scope, owner, settings, io, () => {}, false)
+  assert.equal((await ask()).audio, 'rate-limit')
+  period = 'day'
+  assert.equal((await ask()).audio, 'rate-limit')
+  assert.equal((await ask()).audio, 'ready')
+})
+
 test('voice_approval_once', async t => {
   const w = world(t), seen: unknown[] = []
   const decide = (intent: string, confidence: number | null = 0.99) => voiceTransport(async (path, body) => {
