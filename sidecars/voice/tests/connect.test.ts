@@ -459,6 +459,27 @@ test('voice_uncertain_stop_still_silences_the_reply', async t => {
   })
 })
 
+test('voice_stop_before_the_first_sound_does_not_ask_the_dropped_question_again', async t => {
+  const f = await room(t), rejection = Promise.withResolvers<void>()
+  Object.assign(f.state, { answer: 'chat', rejectTtsFor: f.state.reply, rejection: rejection.promise })
+  await f.say('첫 질문')
+  f.state.decisionFailure = true
+  await f.say('멈춰', owner, true)
+  assert.deepEqual(f.state.asked, ['첫 질문', '멈춰'])
+  assert.equal(f.state.contexts[1].conversation.at(-1)?.text, '첫 질문')
+  rejection.resolve()
+})
+
+test('voice_uncertain_work_stays_in_voice_on_failure', async t => {
+  const reply = '초안 파일을 삭제할까?'
+  for (const broken of [{ rejectTtsFor: reply }, { answerStatus: 503 }]) await t.test(JSON.stringify(broken), async child => {
+    const f = await room(child)
+    Object.assign(f.state, { answer: 'work', confidence: 0.6, reply }, broken)
+    await f.say('초안 파일을 지워 줘')
+    assert.deepEqual([f.posts, f.state.approvals, f.cancels, f.played.at(-1)], [[], 0, [], '지금은 답을 못 했어.'])
+  })
+})
+
 test('voice_rejected_synthesis_leaves_the_whole_answer_in_the_room_once_and_is_never_requested_again', async t => {
   const first = '첫 문장이야. ', rest = '둘째 문장이야. 셋째 문장이야.', reply = first + rest, running = '지금 작업이 돌고 있어.'
   const noted = '지금은 소리로 읽을 수 없어서 글로 남겼어.', unanswered = '지금은 답을 못 했어.'
@@ -572,9 +593,18 @@ test('voice_fixed_phrases_are_synthesized_once_per_voice', async t => {
   await f.say('다른 보고서 찾아줘')
   assert.deepEqual([count(f.spoken), count(f.played)], [1, 2])
   f.state.voice = 'Puck'
+  const quota = new VoiceBudget(f.db)
+  quota.exhaust('gemini-3.8-flash-lite-tts')
+  for (const [day, synthesized] of [[0, 2], [0, 2], [86_400_000, 3]]) {
+    t.mock.timers.setTime(Date.now() + day)
+    await f.restart()
+    await f.say('또 다른 보고서 찾아줘')
+    assert.equal(count(f.spoken), synthesized)
+  }
+  quota.exhaust('gemini-3.8-flash-lite-tts')
   await f.restart()
-  await f.say('또 다른 보고서 찾아줘')
-  assert.deepEqual([count(f.spoken), count(f.played)], [2, 3])
+  await f.say('소진 뒤에도 저장한 안내는 쓴다')
+  assert.deepEqual([count(f.spoken), count(f.played)], [3, 6])
 })
 
 test('voice rejection that arrives after departure posts nothing', async t => {
@@ -672,10 +702,11 @@ test('voice_server_restart_keeps_the_call_until_two_minutes_of_failed_checks_and
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
   using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
   for (const refusal of [undefined, Response.json({}, { status: 403 }), Response.json({ users: [] })]) {
+    let broken = false
     const f = lab(dir.path)
     let users: () => Promise<Response> | undefined = () => undefined
     const voice = await startAssistant(settings, f.gateway, async (url, init) =>
-      await (url.endsWith('/api/users') ? users() : undefined) ?? f.http(url, init), f.models)
+      broken && url.endsWith('/bindings') ? new Response(null, { status: 503 }) : await (url.endsWith('/api/users') ? users() : undefined) ?? f.http(url, init), f.models)
     f.join()
     const wait = async (seconds: number) => { for (; seconds; seconds -= 10) { t.mock.timers.tick(10_000); await setImmediate() } }
     const down = async () => { throw new Error('restarting') }
@@ -685,10 +716,31 @@ test('voice_server_restart_keeps_the_call_until_two_minutes_of_failed_checks_and
     users = () => undefined
     await wait(10)
     users = refusal ? async () => refusal : down
+    broken = !!refusal
     if (!refusal) await wait(120)
     assert.equal(f.closed(), false)
     await wait(10)
     assert.equal(f.closed(), true)
     await voice!.finished
   }
+})
+
+test('voice_denied_classification_ends_the_call_before_answering', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+  const f = lab(dir.path)
+  let denied = false, answers = 0
+  const voice = await startAssistant(settings, f.gateway, async (url, init) => {
+    if (url.endsWith('/api/decision')) { denied = true; return new Response(null, { status: 401 }) }
+    if (url.includes('/v1beta/interactions') && JSON.parse(String(init.body)).response_format.type === 'text') answers++
+    return f.http(url, init)
+  }, f.models)
+  f.join()
+  await setImmediate()
+  f.speak()
+  await setImmediate()
+  t.mock.timers.tick(1000)
+  await setImmediate()
+  assert.deepEqual([denied, answers, f.closed()], [true, 0, true])
+  await voice!.finished
 })

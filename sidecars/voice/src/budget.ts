@@ -95,7 +95,7 @@ export class VoiceBudget {
   exhaust(model: MeteredModel) { this.db.prepare('INSERT OR REPLACE INTO voice_quota(model,day) VALUES(?,?)').run(model, this.quotaDay()) }
   ttsModel(preferred: typeof ttsModels[number]) {
     const spent = this.db.prepare('SELECT model FROM voice_quota WHERE day=?').all(this.quotaDay()).map(row => row.model)
-    return [preferred, ...ttsModels].find(model => !spent.includes(model)) ?? preferred
+    return [preferred, ...ttsModels].find(model => !spent.includes(model))
   }
   totals() {
     const row = this.db.prepare(`SELECT coalesce(sum(micros) FILTER (WHERE month=?),0) AS monthly,

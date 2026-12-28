@@ -1,7 +1,7 @@
 import { measuredUsage, modelConfig, ttsFrameBytes, ttsSampleRate, type InteractionRequest, type ModelConfig, type Usage, type VoiceTransport } from './model_config.ts'
 import type { Utterance, VoiceScope } from './classify.ts'
 
-export interface SpokenClip { text: string; pcm16: Buffer; usage?: Usage; stream?: 'chunk' | 'end' }
+export interface SpokenClip { text: string; pcm16: Buffer; usage?: Usage; model?: string; stream?: 'chunk' | 'end' }
 export type Synthesis = { clip: SpokenClip } | { error: 'rate-limit' | 'external' | 'cancelled' }
 
 export async function synthesize(scope: VoiceScope, u: Utterance, settings: ModelConfig, text: string, io: VoiceTransport, requestSignal?: AbortSignal, play?: (clip: SpokenClip) => void): Promise<Synthesis> {
@@ -15,16 +15,18 @@ export async function synthesize(scope: VoiceScope, u: Utterance, settings: Mode
     try { play?.({ text, pcm16, stream }) } catch { playbackFailed = true }
   }
   try {
+    const model = scope.budget.ttsModel(preferred)
+    if (!model) return { error: 'rate-limit' }
     const request: InteractionRequest = {
-      model: scope.budget.ttsModel(preferred), input: text, store: false, stream: true,
+      model, input: text, store: false, stream: true,
       generation_config: { speech_config: [{ voice }] },
       response_format: { type: 'audio', mime_type: 'audio/l16', sample_rate: ttsSampleRate },
     }
-    const { signal, settle } = scope.begin(u, request.model, request, requestSignal)
+    const { signal, settle } = scope.begin(u, model, request, requestSignal)
     for await (const evt of io.interaction('/v1beta/interactions', request, signal)) {
       if (evt.type === 'error') {
         settle(undefined, evt.status, evt.rejected === true && !bytes)
-        if (evt.daily) scope.budget.exhaust(request.model)
+        if (evt.daily) scope.budget.exhaust(model)
         if (signal.aborted || !scope.accepts(u)) return { error: 'cancelled' }
         return { error: evt.status === 429 ? 'rate-limit' : 'external' }
       }
@@ -44,7 +46,7 @@ export async function synthesize(scope: VoiceScope, u: Utterance, settings: Mode
         if (!bytes || bytes % 2 || !scope.accepts(u) || requestSignal?.aborted) return { error: 'external' }
         emit(pending, 'end')
         if (playbackFailed) return { error: 'external' }
-        return { clip: { text, pcm16: Buffer.concat(frames), usage } }
+        return { clip: { text, pcm16: Buffer.concat(frames), usage, model } }
       }
     }
   } catch { return scope.accepts(u) && !requestSignal?.aborted ? { error: 'external' } : { error: 'cancelled' } }

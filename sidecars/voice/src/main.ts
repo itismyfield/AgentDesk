@@ -9,7 +9,6 @@ import { voiceTransport } from './transport.ts'
 
 type Models = Parameters<typeof connectVoice>[1]['models']
 const goodbye = '음성 사용 한도에 도달해 통화를 마칠게요. 진행 중인 작업은 글방에서 확인해 주세요.'
-const lost = 'voice authority lost'
 
 export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, http: Api = fetch, models?: Models) {
   if (env.VOICE_ENABLED !== '1' || env.VOICE_EXTERNAL !== '1') return
@@ -27,11 +26,12 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
   const api: Api = async (path, init) => {
     const headers = new Headers(init.headers)
     headers.set('authorization', 'Bearer ' + token)
-    return http(origin + path, { ...init, headers, redirect: 'error', signal: init.signal ?? AbortSignal.timeout(10_000) })
+    const response = await http(origin + path, { ...init, headers, redirect: 'error', signal: init.signal ?? AbortSignal.timeout(10_000) })
+    if (response.status === 401 || response.status === 403) deny()
+    return response
   }
   async function get<T>(path: string) {
     const response = await api(path, {})
-    if (response.status === 401 || response.status === 403) throw new Error(lost)
     if (!response.ok) throw new Error('voice target unavailable')
     return await response.json() as T
   }
@@ -65,6 +65,10 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     done.resolve()
   }
   function fatal() { failed(); void stop() }
+  function deny(): never {
+    if (call) fatal()
+    throw new Error('voice authority lost')
+  }
   try {
     const budget = new VoiceBudget(db, {
       onLimit: () => void stop(true),
@@ -78,18 +82,20 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     if (channel.id !== channelId || channel.guild_id !== guildId || (thread ? !snowflake(parentId) : ![0, 5].includes(channel.type)))
       throw new Error('invalid voice target')
     async function verify() {
-      const [accounts, routes] = await Promise.all([
-        get<{ users: { role: string; discord_user_id: string }[] }>('/api/users'),
-        get<{ bindings: { agentId: string; channelId: string }[] }>('/api/discord/bindings'),
+      await Promise.all([
+        get<{ users: { role: string; discord_user_id: string }[] }>('/api/users').then(({ users }) => {
+          if (!users.some(u => u.role === 'owner' && u.discord_user_id === ownerId)) deny()
+        }),
+        get<{ bindings: { agentId: string; channelId: string }[] }>('/api/discord/bindings').then(({ bindings }) => {
+          const matches = bindings.filter(b => b.channelId === (parentId ?? channelId))
+          if (matches.length !== 1 || matches[0].agentId !== agentId) deny()
+        }),
       ])
-      const matches = routes.bindings.filter(b => b.channelId === (parentId ?? channelId))
-      if (matches.length !== 1 || matches[0].agentId !== agentId ||
-        !accounts.users.some(u => u.role === 'owner' && u.discord_user_id === ownerId)) throw new Error(lost)
       outage = undefined
     }
     async function confirm() {
       try { await verify() } catch (error) {
-        if ((error as Error).message === lost || Date.now() - (outage ??= Date.now()) >= 120_000) fatal()
+        if (Date.now() - (outage ??= Date.now()) >= 120_000) fatal()
         throw error
       }
     }

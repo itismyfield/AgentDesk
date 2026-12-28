@@ -4,7 +4,7 @@ import type { VoiceBudget } from './budget.ts'
 import { classify, turnRequest, VoiceScope, type Classified, type Said } from './classify.ts'
 import type { VoiceCall, VoiceEvent } from './events.ts'
 import { listen, type Settle, type Turn } from './listen.ts'
-import { modelConfig, type ModelConfig, type VoiceTransport } from './model_config.ts'
+import { modelConfig, ttsModels, type ModelConfig, type VoiceTransport } from './model_config.ts'
 import { voicePlayer } from './player.ts'
 import { results, snowflake, type Api, type Speech, type Target } from './results.ts'
 import { voiceTransport } from './transport.ts'
@@ -51,8 +51,8 @@ export function connectVoice(input: Binding, ports: Ports) {
     log.run(`voice-${callId}-${generation}-reply-${++clip}`, 'assistant', text, null)
   })
   const config = modelConfig(ports.config)
-  const clipSettings = JSON.stringify([config.tts, config.voice])
-  const readClip = db.prepare('SELECT pcm FROM voice_clips WHERE text=? AND settings=?')
+  const clipSettings = (model?: string) => JSON.stringify([model, config.voice])
+  const readClip = db.prepare('SELECT pcm, settings FROM voice_clips WHERE text=?')
   const saveClip = db.prepare('INSERT OR REPLACE INTO voice_clips(text,settings,pcm) VALUES(?,?,?)')
   const speaker = { userId: ownerId, generation, text: '안내', confidence: 1 }
   function valid() {
@@ -64,7 +64,7 @@ export function connectVoice(input: Binding, ports: Ports) {
   let speech = Promise.resolve(), noticeAudio: Buffer | undefined
   let deciding: Promise<unknown> = speech
   const talk: Said[] = []
-  let composing: { asked: Said[]; uncertain?: string; cut(): void } | undefined
+  let composing: { asked: Said[]; uncertain?: string; signal: AbortSignal; cut(): void } | undefined
   const timed = db.prepare('INSERT OR IGNORE INTO voice_answers(ref,first_text_ms,first_clip_ms,requests,rejected,audio) VALUES(?,?,?,?,?,?)')
   function hear(text = '(말하다가 끊김)') {
     const last = talk.at(-1)
@@ -94,23 +94,27 @@ export function connectVoice(input: Binding, ports: Ports) {
   }
   const io: VoiceTransport = { interaction: ports.interaction, decision: voiceTransport(request).decision }
   function savedClip(text: string): SpokenClip | undefined {
-    const pcm = readClip.get(text, clipSettings)?.pcm as Uint8Array | undefined
-    return pcm && { text, pcm16: Buffer.from(pcm), stream: 'end' }
+    const saved = readClip.get(text), models = ports.budget.ttsModel(config.tts) === config.tts ? [config.tts] : ttsModels
+    if (saved && models.some(model => clipSettings(model) === saved.settings))
+      return { text, pcm16: Buffer.from(saved.pcm as Uint8Array), stream: 'end' }
   }
   async function speak(text: string, fixed: boolean, play?: (clip: SpokenClip) => void): Promise<Synthesis> {
     const saved = fixed ? savedClip(text) : undefined
     if (saved) { play?.(saved); return { clip: saved } }
     const result = await synthesize(scope, speaker, config, text, io, undefined, play)
-    if (fixed && 'clip' in result && valid()) saveClip.run(text, clipSettings, result.clip.pcm16)
+    if (fixed && 'clip' in result && valid()) saveClip.run(text, clipSettings(result.clip.model), result.clip.pcm16)
     return result
   }
   async function unheard(text: string, posted = false) {
     failed()
     const sent = posted || !!text && await send('notify', text).then(() => true, () => false)
-    const play = player.stream(generation, ownerId), saved = savedClip(sent ? written : unanswered)
+    replay(sent ? written : unanswered)
+    if (!text && valid()) await send('notify', unanswered)
+  }
+  function replay(text: string) {
+    const play = player.stream(generation, ownerId), saved = savedClip(text)
     if (saved && valid()) play(saved)
     play.close()
-    if (!text && valid()) await send('notify', unanswered)
   }
   function say(text: string, kind: Speech = 'notice') {
     const play = player.stream(generation, ownerId, kind === 'reply' || kind === 'result' ? hear : undefined)
@@ -170,11 +174,12 @@ export function connectVoice(input: Binding, ports: Ports) {
       await send('notify', '음성 요청 확인 https://discord.com/channels/' + guildId + '/' + d.forum_thread_id)
     }
   }
-  async function converse(u: Turn, said: Said, uncertain = composing?.uncertain) {
+  async function converse(u: Turn, said: Said, hint?: string) {
     const play = player.stream(generation, ownerId, hear)
-    const asked = [...composing?.asked ?? [], said]
-    composing?.cut()
-    const mine = composing = { asked, uncertain, cut: play.cut }
+    const open = composing?.signal.aborted ? undefined : composing
+    const asked = [...open?.asked ?? [], said], uncertain = hint ?? open?.uncertain
+    open?.cut()
+    const mine = composing = { asked, uncertain, signal: play.signal, cut: play.cut }
     try {
       const result = await answer(scope, { ...u, text: asked.map(x => x.text).join('\n') }, config, io, clip => {
         if (composing === mine) composing = undefined
@@ -182,7 +187,10 @@ export function connectVoice(input: Binding, ports: Ports) {
       }, ports.split, play.signal, { conversation: talk.filter(x => !asked.includes(x)), waiting_decision: pending?.content, uncertain_intent: uncertain })
         .finally(() => { if (composing === mine) composing = undefined })
       timed.run(reference(u), result.firstTextMs ?? null, result.firstClipMs ?? null, result.requests, Number(result.audio === 'rate-limit'), result.audio)
-      if (valid() && !play.signal.aborted && result.audio !== 'ready') await unheard(result.completed ? result.text : '')
+      if (!valid() || play.signal.aborted || result.audio === 'ready') return
+      if (!uncertain) return await unheard(result.completed ? result.text : '')
+      failed()
+      replay(unanswered)
     } finally { play.close() }
   }
   async function accept(u: Turn, result: Instruction | 'clarify' | undefined, settle: Settle) {

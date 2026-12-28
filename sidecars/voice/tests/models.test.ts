@@ -105,6 +105,10 @@ test('voice_external_failure', async t => {
       assert.equal((await ask(new VoiceScope(binding, new VoiceBudget(w.ledger, {}, () => now + day)))).audio, 'ready')
       assert.deepEqual(syntheses.splice(1), [model, model])
     }
+    for (const model of [tts, other] as const) w.budget.exhaust(model)
+    const reserved = w.budget.usage().length, before = w.charged()
+    assert.equal((await ask(w.scope)).audio, 'rate-limit')
+    assert.deepEqual([syntheses.length, w.budget.usage().length, w.charged() - before], [1, reserved, 915])
   }
 })
 
