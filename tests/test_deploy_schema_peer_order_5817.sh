@@ -143,6 +143,8 @@ ssh() {
     remote="${*: -1}"
     remote="${remote#bash -lc }"
     remote="$(eval "printf '%s' $remote")"
+    cat >/dev/null
+    echo "${*: -2:1}" >>"$TMP_ROOT/contacts"
     case "$remote" in
         *_extract_yaml_server_port_shell*)
             printf '%s\n%s\n' "$TMP_ROOT/peer-root" 8791
@@ -158,7 +160,8 @@ ssh() {
             local head pin version applied=0
             head="$(git -C "$PEER" rev-parse HEAD)"
             pin="$(grep -oE 'AGENTDESK_DEPLOY_TARGET_SHA=[0-9a-f]+' <<<"$remote" || true)"
-            echo "peer-deploy head=$head ${pin}" >>"$FAKE_CALLS"
+            echo "peer-deploy head=$head ${pin} to=${*: -2:1}" >>"$FAKE_CALLS"
+            [ "${*: -2:1}" != "${FAIL_PEER:-}" ] || return 1
             echo "═══ Deploy Complete ═══"
             for version in $(ls "$PEER/migrations/postgres" | sed -E 's/^0*([0-9]+)_.*/\1/'); do
                 grep -qx "$version" "$FAKE_DB" && continue
@@ -324,10 +327,34 @@ state_is "guard_rc=0"
 state_is "rc=0"
 leader_migrated || fail_test "$CURRENT_LABEL: a node without peers must migrate as before"
 
-run_step "two peers" "AGENTDESK_DEPLOY_PEERS=peer-a,peer-b"
+both="AGENTDESK_DEPLOY_PEERS=peer-a,peer-b"
+run_step "two peers without cluster mode" "$both" DEPLOY_ALL_NODES=0
 state_is "guard_rc=1"
 state_is "rc=1"
-[ "$(calls_count peer-deploy)" = 0 ] || fail_test "$CURRENT_LABEL: a second peer must be refused before any deploy"
+[ "$(calls_count peer-deploy)" = 0 ] || fail_test "deployed peers without --all-nodes"
+reached() { grep -o 'to=.*' "$FAKE_CALLS" | paste -sd ' ' -; }
+run_step "two peers" "$both" RUN_FINISH=1
+state_is "guard_rc=0"
+state_is "finish_rc=0"
+[ "$(reached)" = "to=peer-a to=peer-b" ] || fail_test "two peers: reached $(reached)"
+leader_migrated || fail_test "leader did not finish"
+
+: >"$TMP_ROOT/contacts"
+run_step "first fails" "$both" FAIL_PEER=peer-a
+state_is "rc=1"
+[ "$(reached)" = "to=peer-a" ] || fail_test "first failure: reached $(reached)"
+if grep -qx peer-b "$TMP_ROOT/contacts"; then fail_test "contacted second peer after failure"; fi
+! leader_migrated || fail_test "leader migrated after first failure"
+
+run_step "second fails" "$both" FAIL_PEER=peer-b RUN_FINISH=1
+state_is "rc=0"
+state_is "armed=1"
+state_is "finish_rc=1"
+leader_migrated || fail_test "leader did not finish forward"
+
+run_step "current schema" "$both" FAIL_PEER=peer-a FLOOR_ADVANCES=0 "DB_INIT=1 2 3" RUN_FINISH=1
+state_is "finish_rc=1"
+[ "$(reached)" = "to=peer-a to=peer-b" ] || fail_test "current schema: reached $(reached)"
 
 run_step "external artifact" "AGENTDESK_DEPLOY_BINARY=$TMP_ROOT/elsewhere"
 state_is "rc=1"
