@@ -46,5 +46,3 @@ for generator in generate_inventory_docs.py generate_env_reference.py generate_c
   fi
   printf '%s\n' "$regen_output"
 done
-
-agentdesk_run_python scripts/check_generated_doc_drift.py

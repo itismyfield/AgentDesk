@@ -104,12 +104,10 @@ partially-generated content.
   scripts/giant_file_progress.py` with workspace document refresh enabled.
   Unregistered giants, raw growth, and planning fields warn; unreadable inputs,
   malformed documents, and invalid Git provenance still fail measurement.
-- **Local convenience — the pre-push hook.** `.githooks/pre-push` regenerates
-  inventory docs when `src` changed and blocks/amends before push, so most
-  tracked drift never leaves the machine. It is a convenience only: it is
-  skippable with `git push --no-verify` and requires
-  `core.hooksPath=.githooks` (set by `scripts/setup-hooks.sh`). CI remains the
-  correctness authority.
+- **Local pre-push hook.** `.githooks/pre-push` refreshes inventory, environment
+  and CLI reports when their inputs or tracked reports change. It stops on a
+  generator failure and leaves any changes in the working tree. Enable it with
+  `scripts/setup-hooks.sh`, which sets `core.hooksPath=.githooks`.
 
 ## CI note
 
