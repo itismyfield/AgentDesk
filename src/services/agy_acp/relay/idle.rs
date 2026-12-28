@@ -420,7 +420,7 @@ pub(super) fn inactive(
 mod tests {
     use super::*;
 
-    const MIN_IDLE: Duration = LONG_IDLE;
+    const MIN_IDLE: Duration = Duration::from_secs(30 * 60);
 
     #[test]
     fn idle_retire_fences_only_the_exact_relay_at_its_latest_frontier() {
@@ -494,13 +494,11 @@ mod tests {
     #[test]
     fn idle_stream_retires_after_thirty_minutes_when_nothing_runs() {
         let now = Instant::now();
-        for name in ["claude-agent-acp", "codex-acp"] {
+        for name in ["claude-agent-acp", "codex-acp", "antigravity"] {
             let idle = agent(name, now);
             assert!(!idle.expired(now + 29 * MINUTE), "{name}");
             assert!(idle.expired(now + 30 * MINUTE), "{name}");
         }
-        let agy = agent("antigravity", now);
-        assert!(!agy.expired(now + 359 * MINUTE) && agy.expired(now + 360 * MINUTE));
 
         let mut idle = agent("claude-agent-acp", now);
         let task = |kind: &str, state: &str| {
@@ -526,6 +524,10 @@ mod tests {
         let cron = serde_json::json!({"cron": "0 9 * * *", "recurring": true});
         idle.record(&schedule("CronCreate", cron), 0, now);
         assert!(!idle.expired(now + 359 * MINUTE) && idle.expired(now + 360 * MINUTE));
+
+        let mut agy = agent("antigravity", now);
+        agy.repeating = true;
+        assert!(!agy.expired(now + 359 * MINUTE) && agy.expired(now + 360 * MINUTE));
 
         let mut idle = agent("claude-agent-acp", now);
         let wake = serde_json::json!({"delaySeconds": 3000});
