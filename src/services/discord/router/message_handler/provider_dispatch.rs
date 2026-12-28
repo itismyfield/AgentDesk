@@ -1,7 +1,11 @@
-use std::sync::{Arc, mpsc::Sender};
+#[cfg(unix)]
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
 
 use crate::services::agent_protocol::StreamMessage;
+#[cfg(unix)]
 use crate::services::provider::{CancelToken, ProviderKind};
+#[cfg(unix)]
 use crate::services::turn_host::{HostedRefusal, TurnHost};
 
 pub mod owner_input;

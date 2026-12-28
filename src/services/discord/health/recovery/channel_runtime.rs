@@ -1,4 +1,8 @@
 use super::*;
+use crate::services::discord::{
+    mailbox_has_blocking_active_turn_or_unreachable, queue_io, runtime_store,
+    schedule_deferred_idle_queue_kickoff, settlement_holds_turn_or_unreadable,
+};
 
 use serde::Serialize;
 
@@ -65,8 +69,8 @@ pub async fn channel_has_active_turn(
     let Some(shared) = shared_for_provider(registry, &provider, channel_id).await else {
         return false;
     };
-    discord::mailbox_has_blocking_active_turn_or_unreachable(&shared, channel_id).await
-        || discord::settlement_holds_turn_or_unreadable(&shared, channel_id).await
+    mailbox_has_blocking_active_turn_or_unreachable(&shared, channel_id).await
+        || settlement_holds_turn_or_unreadable(&shared, channel_id).await
 }
 
 pub async fn snapshot_pending_queue_state(
@@ -104,7 +108,7 @@ async fn snapshot_pending_queue_state_for_shared(
         })
         .await
         .ok()?;
-    let disk_path = discord::runtime_store::discord_pending_queue_root().map(|root| {
+    let disk_path = runtime_store::discord_pending_queue_root().map(|root| {
         root.join(provider.as_str())
             .join(&shared.token_hash)
             .join(format!("{}.json", channel_id.get()))
@@ -137,10 +141,8 @@ pub async fn schedule_pending_queue_drain_after_cancel(
     let post_depth = if snapshot.disk_present != Some(false) {
         #[cfg(unix)]
         {
-            match discord::queue_io::waiting_inputs::adopt_waiting_queue(
-                &shared, &provider, channel_id,
-            )
-            .await
+            match queue_io::waiting_inputs::adopt_waiting_queue(&shared, &provider, channel_id)
+                .await
             {
                 Ok((mailbox, true)) => match mailbox.try_snapshot().await {
                     Ok(snapshot) => snapshot.queue_depth(),
@@ -159,7 +161,7 @@ pub async fn schedule_pending_queue_drain_after_cancel(
         snapshot.queue_depth
     };
     if post_depth != 0 {
-        discord::schedule_deferred_idle_queue_kickoff(shared.clone(), provider, channel_id, reason);
+        schedule_deferred_idle_queue_kickoff(shared.clone(), provider, channel_id, reason);
     }
     PostCancelDrainOutcome {
         queue_depth_after: Some(post_depth),

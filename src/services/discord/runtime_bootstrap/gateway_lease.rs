@@ -6,12 +6,14 @@ use crate::services::discord::shared_state::gateway_lease_diagnostics::{
 const DISCORD_GATEWAY_LEASE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 pub(super) use crate::services::discord::gateway_holder::discord_gateway_lock_id;
 const GATEWAY_PREFERENCE_POLL_INTERVAL: Duration = Duration::from_secs(5);
-use super::gateway_lease_recovery::{
-    gateway_lease_application_name, preferred_gateway_holds_lease, restart_file_nonce,
-};
+#[cfg(any(test, feature = "test-support"))]
+use super::gateway_lease_recovery::gateway_lease_application_name;
+use super::gateway_lease_recovery::{preferred_gateway_holds_lease, restart_file_nonce};
 use crate::services::discord::catch_up::tenure_gate;
 use crate::services::tui_o::ownership::{GatewayTransition, GatewayTransitionError, OwnershipGate};
-use expiry::{PreferredWaitWarning, gateway_lease_idle_expiry};
+use expiry::PreferredWaitWarning;
+#[cfg(any(test, feature = "test-support"))]
+use expiry::gateway_lease_idle_expiry;
 
 mod admission;
 mod self_fence_marker;

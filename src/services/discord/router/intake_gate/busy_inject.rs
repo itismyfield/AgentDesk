@@ -2,9 +2,11 @@ use std::collections::HashSet;
 
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::provider::ProviderKind;
+use crate::services::discord::Data;
+#[cfg(unix)]
+use crate::services::discord::SharedData;
 use crate::services::discord::runtime_store::dispatched;
 use crate::services::discord::turn_view_reconciler::{TurnViewIdentity, TurnViewTarget};
-use crate::services::discord::{Data, SharedData};
 
 const DISCORD_INJECT_ENV: &str = "ADK_BUSY_INJECT_DISCORD_CHANNELS";
 

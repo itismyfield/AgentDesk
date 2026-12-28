@@ -1,6 +1,8 @@
 use crate::domain::ids::ChannelId;
+#[cfg(unix)]
+use crate::services::discord::queue_io::input_owner::drive::FrontClaim;
 use crate::services::discord::queue_io::input_owner::drive::{
-    Drive, Front, FrontClaim, Handoff, Settled as Owed, claim_turn,
+    Drive, Front, Handoff, Settled as Owed, claim_turn,
 };
 use crate::services::discord::queue_io::input_owner::refusal::{Attempt, Cause, Failure, NoKey};
 use crate::services::discord::queue_io::input_owner::{
@@ -649,10 +651,12 @@ pub(in crate::services::discord) use claim::LateRead;
 pub use claim::OwnerTurn;
 #[cfg(unix)]
 pub(super) use claim::Reply;
+#[cfg(unix)]
+pub(super) use claim::Settled;
 use claim::Shared;
 #[cfg(unix)]
 use claim::StartRefusal;
-pub(super) use claim::{Settled, hold_start};
+pub(super) use claim::hold_start;
 #[cfg(unix)]
 impl super::start_failure::Failure {
     pub fn claimed(mailbox: &ChannelMailboxHandle, claim: &FrontClaim) -> Self {

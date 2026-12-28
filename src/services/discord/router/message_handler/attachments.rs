@@ -40,7 +40,7 @@ fn persist_attachment(
         .unwrap_or_else(|| std::ffi::OsStr::new("uploaded_file"));
     let stamped_name = format!("{}_{}", timestamp_millis, safe_name.to_string_lossy());
     let dest = save_dir.join(stamped_name);
-    fs::write(&dest, bytes)?;
+    std::fs::write(&dest, bytes)?;
     let upload_record = format!(
         "[File uploaded] {} → {} ({} bytes)",
         descriptor.filename,
@@ -63,7 +63,7 @@ pub(in crate::services::discord::router) async fn prepare_admitted_local_attachm
         return Err("cannot resolve upload directory".into());
     };
 
-    if let Err(e) = fs::create_dir_all(&save_dir) {
+    if let Err(e) = std::fs::create_dir_all(&save_dir) {
         let text = format!("Failed to prepare upload directory: {}", e);
         (io.upload_status)(shared, channel_id, text).await;
         return Err(e.into());
