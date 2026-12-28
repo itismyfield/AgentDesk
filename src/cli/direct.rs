@@ -94,7 +94,7 @@ pub(super) fn prepare_runner(
         .filter(|value| !value.trim().is_empty())
         .ok_or("provision the runner's Discord REST credential locally first")?;
     let postgres = PostgresTarget::new(&pg_host, pg_port, &pg_database)
-        .ok_or("invalid shared PostgreSQL target")?;
+        .ok_or("invalid shared PostgreSQL target; loopback tunnel joins are not supported yet")?;
     let request = RunnerJoin {
         hub_id,
         hub_origin,
