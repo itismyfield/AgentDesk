@@ -11,20 +11,23 @@ fn hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
-fn class_inner(text: &str) -> Option<&str> {
-    let rest = text.trim().strip_prefix("<pasted_content id=\"")?;
-    let (id, rest) = rest.split_at_checked(4)?;
-    id.bytes()
-        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        .then_some(())?;
-    rest.strip_prefix("\">\n")?
-        .strip_suffix(&format!("\n</pasted_content id=\"{id}\">"))
+pub fn transcript_frame<'a>(provider: &str, frame: &'a str) -> std::borrow::Cow<'a, str> {
+    if provider == "claude" && frame.contains('\t') {
+        frame.replace('\t', "    ").into()
+    } else {
+        frame.into()
+    }
 }
 
-fn class_hashes(text: &str) -> Vec<String> {
-    let text = text.trim();
+pub fn frame_digests(frame: &str) -> ([u8; 32], String) {
+    (Sha256::digest(frame).into(), hash(frame.trim()))
+}
+
+pub fn receipt_hashes(text: &str, normalize: fn(&str) -> &str) -> Vec<String> {
+    use crate::services::claude_tui::busy_inject::pasted_inner;
+    let text = normalize(text);
     std::iter::once(hash(text))
-        .chain(class_inner(text).map(|inner| hash(inner.trim())))
+        .chain(pasted_inner(text).map(|inner| hash(normalize(inner))))
         .collect()
 }
 
@@ -32,4 +35,4 @@ fn file_id(meta: &stat::Metadata) -> [u64; 2] {
     file_identity(meta).into()
 }
 
-pub use v2::{matches_prepared_frame, matches_prepared_frame_at, validate_prepared_frame};
+pub use v2::validate_prepared_frame;

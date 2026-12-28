@@ -17,7 +17,7 @@ use crate::services::tui_o::{cutover::with_boot_channels, turn_mode::transcript_
 
 pub const TICK: Duration = Duration::from_secs(3);
 pub const TYPING_EVERY: Duration = Duration::from_secs(6);
-const TYPING_RETRY: Duration = Duration::from_secs(30);
+pub(super) const TYPING_RETRY: Duration = Duration::from_secs(30);
 pub const NOTICE_EVERY: Duration = Duration::from_secs(30 * 60);
 const HELD_CHECK_AFTER: Duration = Duration::from_secs(30);
 const HELD_NOTICE_AFTER: Duration = Duration::from_secs(120);
