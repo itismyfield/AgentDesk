@@ -64,10 +64,12 @@ impl Fixture {
             "claude"
         };
         let source = Source {
-            target: json!({"host":"herdr_core","owner":"fixture","execution_nonce":"birth-1"}),
-            provider: provider.into(),
-            session_id: "parent".into(),
-            transcript: self.binding.source.path.clone(),
+            origin: Source::origin(
+                json!({"host":"herdr_core","owner":"fixture","execution_nonce":"birth-1"}),
+                provider.into(),
+                "parent".into(),
+                self.binding.source.path.clone(),
+            ),
             file: [self.binding.source.dev, self.binding.source.ino],
             offset,
             binding_watermark: None,

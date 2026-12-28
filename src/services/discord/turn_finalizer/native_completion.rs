@@ -310,10 +310,12 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
     let range = (save.start, save.end);
     let id = &origin.record.source;
     let source = Source {
-        target: serde_json::Value::Null,
-        provider: shared.provider.as_str().into(),
-        session_id: id.session_id.clone(),
-        transcript: id.path.clone(),
+        origin: Source::origin(
+            serde_json::Value::Null,
+            shared.provider.as_str().into(),
+            id.session_id.clone(),
+            id.path.clone(),
+        ),
         file: [id.dev, id.ino],
         offset: range.0,
         binding_watermark: None,

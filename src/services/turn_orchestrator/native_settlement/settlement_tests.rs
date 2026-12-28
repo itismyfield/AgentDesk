@@ -440,10 +440,12 @@ fn later_existing_bind_does_not_raise_initial_route_floor_above_earlier_presourc
         attr.channel = Some(CHANNEL);
         let file = source(1);
         let native = Source {
-            target: serde_json::to_value(&attr.key.attempt.target).unwrap(),
-            provider: attempt.namespace.clone(),
-            session_id: "session".into(),
-            transcript: file.path.clone().into(),
+            origin: Source::origin(
+                serde_json::to_value(&attr.key.attempt.target).unwrap(),
+                attempt.namespace.clone(),
+                "session".into(),
+                file.path.clone().into(),
+            ),
             file: [1, file.ino],
             offset,
             binding_watermark: None,
@@ -1004,6 +1006,7 @@ mod store {
 
     #[test]
     fn evidence_registrations_are_shared_until_the_committed_revision_moves() {
+        use serde_json::json;
         const INPUTS: usize = 246;
         let (_dir, root, file) = owned_root();
         drop(open(&root, Budget::default()).unwrap());
@@ -1016,11 +1019,26 @@ mod store {
             } = &mut event
             {
                 live.channel = Some(CHANNEL);
+                live.source = Some(
+                    serde_json::from_value(json!({
+                        "target": live.key.attempt.target, "provider":"codex", "session_id":"same",
+                        "transcript":"/test/shared.jsonl", "file":[1,2], "offset":input
+                    }))
+                    .unwrap(),
+                );
+                live.owning_episode = Some(serde_json::from_value(json!({
+                    "user_message_id":input, "turn_nonce":format!("turn-{input}"), "generation":1,
+                    "execution":{"session_key":"same","future":[true,null,3]}
+                })).unwrap());
+                live.extra.insert("extension".into(), json!({"from":input}));
             }
             durable(&mut seeded, event).unwrap();
         }
         write_snapshot(&file, "codex", CHANNEL, EPOCH, &seeded.committed);
         let mut store = open(&root, Budget::default()).unwrap();
+        seeded.epoch = store.settlement().epoch();
+        let expected = super::super::store::opening_snapshot("codex", None, &mut seeded).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), expected.as_bytes());
 
         let polls: Vec<_> = (0..50)
             .map(|_| store.native_evidence_registrations())
@@ -1035,6 +1053,29 @@ mod store {
             std::ptr::eq(&first[..], &store.native_evidence_registrations()[..])
         };
         assert!(kept(&store));
+        let stamp =
+            crate::services::tui_input::human_frame::history::v2::native::registrations_fingerprint;
+        let original = stamp(first).unwrap();
+        let mut copy = store.native_ticket(&id("a001")).unwrap();
+        let source = copy.source.as_mut().unwrap();
+        source.target["owner"] = json!("new-owner");
+        source.transcript = "/test/changed.jsonl".into();
+        copy.owning_episode
+            .as_mut()
+            .unwrap()
+            .extra
+            .remove("execution");
+        copy.extra.insert("extension".into(), json!(false));
+        assert_eq!(copy.source.unwrap().target["owner"], "new-owner");
+        assert_eq!(stamp(first).unwrap(), original);
+        for (index, entry) in first.iter().enumerate() {
+            assert_eq!(
+                entry.ticket,
+                store
+                    .native_ticket(&id(&format!("a{:03}", index + 1)))
+                    .unwrap()
+            );
+        }
 
         let crash = Armed::new(&file);
         assert!(matches!(
@@ -1043,6 +1084,7 @@ mod store {
         ));
         drop(crash);
         assert!(kept(&store), "a refused publication moves nothing");
+        assert_eq!(std::fs::read(&file).unwrap(), expected.as_bytes());
 
         let epoch = store.settlement().epoch();
         store.apply(epoch, on("a001", MarkNotSent)).unwrap();
@@ -1051,6 +1093,8 @@ mod store {
         let moved = store.native_evidence_registrations();
         assert!(!std::ptr::eq(&first[..], &moved[..]));
         assert!(!first[0].not_sent && moved[0].not_sent);
+        assert_eq!(stamp(first).unwrap(), original);
+        assert_eq!(moved[1].ticket, first[1].ticket);
         assert!(std::ptr::eq(
             &moved[..],
             &store.native_evidence_registrations()[..]
@@ -1058,8 +1102,6 @@ mod store {
 
         drop(store);
         let store = open(&root, Budget::default()).unwrap();
-        let stamp =
-            crate::services::tui_input::human_frame::history::v2::native::registrations_fingerprint;
         assert_eq!(stamp(&store.native_evidence_registrations()), stamp(&moved));
     }
 

@@ -12,7 +12,7 @@ impl Source {
 
     pub fn validate_stored_identity(&self, key: &Key) -> Result<(), String> {
         if key.provider() != Some(self.provider.as_str())
-            || !key.targets(&self.target)
+            || !key.targets(&self.target.value())
             || self.session_id.is_empty()
             || self.file == [0, 0]
             || self.target["execution_nonce"]

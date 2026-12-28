@@ -53,17 +53,19 @@ impl Rig {
         std::fs::write(&transcript, b"").unwrap();
         let metadata = std::fs::metadata(&transcript).unwrap();
         let source = Source {
-            target: json!({
-                "host":"herdr_core", "root":root, "owner":"fixture-pane", "execution_nonce":"incarnation-1"
-            }),
-            provider: "claude".into(),
-            session_id: "native".into(),
-            transcript,
+            origin: Source::origin(
+                json!({
+                    "host":"herdr_core", "root":root, "owner":"fixture-pane", "execution_nonce":"incarnation-1"
+                }),
+                "claude".into(),
+                "native".into(),
+                transcript,
+            ),
             file: [metadata.dev(), metadata.ino()],
             offset: 0,
             binding_watermark: None,
         };
-        bound_session_name(shared, channel, &source.target).await;
+        bound_session_name(shared, channel, &source.target.value()).await;
         let (id, key) = r3_reserve(
             shared,
             channel,

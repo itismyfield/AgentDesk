@@ -125,7 +125,7 @@ pub(in crate::services::discord::turn_finalizer) fn check_origin(
 }
 
 pub(in crate::services::discord::turn_finalizer) fn check_target(
-    target: &serde_json::Value,
+    target: &crate::domain::human_input::native_source::SourceTarget,
     origin: &NoticeOrigin,
 ) -> Result<(), String> {
     if target["owner"] != origin.logical_session
@@ -140,7 +140,7 @@ pub(in crate::services::discord::turn_finalizer) fn source_evidence(
     observed: &Observation,
     current: &Observation,
     index: usize,
-    current_target: &serde_json::Value,
+    current_target: &crate::domain::human_input::native_source::SourceTarget,
 ) -> Result<crate::services::tui_o::writer::input_facts::native::Evidence, String> {
     use crate::services::tui_input::human_frame::history::v2::native::Disposition;
     if observed.binding != current.binding

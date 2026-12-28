@@ -445,10 +445,12 @@ impl Fixture {
             .unwrap();
         let verified = bound_source(&events, &self.ticket, &intent.pin).unwrap();
         let source = Source {
-            target: self.ticket.key.target(),
-            provider: "claude".into(),
-            session_id: verified.session_id,
-            transcript: verified.path,
+            origin: Source::origin(
+                self.ticket.key.target(),
+                "claude".into(),
+                verified.session_id,
+                verified.path,
+            ),
             file: [verified.dev, verified.ino],
             offset: intent.pin.offset,
             binding_watermark: None,
@@ -479,7 +481,7 @@ impl Fixture {
     async fn assert_bound(&self) {
         let source = self.saved().await.source.unwrap();
         assert_eq!(source.offset, 0);
-        assert_eq!(source.target, self.ticket.key.target());
+        assert_eq!(source.target.value(), self.ticket.key.target());
         assert!(self.intent().await.is_none());
     }
 
@@ -1169,10 +1171,12 @@ async fn native_9737_busy_modal_not_sent_bind_before_cold_presource_still_receip
     let ordinal = resolved.seq;
     assert_eq!(ordinal, 2);
     let source = Source {
-        target: f.ticket.key.target(),
-        provider: "claude".into(),
-        session_id: verified.session_id,
-        transcript: verified.path,
+        origin: Source::origin(
+            f.ticket.key.target(),
+            "claude".into(),
+            verified.session_id,
+            verified.path,
+        ),
         file: [verified.dev, verified.ino],
         offset: std::fs::metadata(&f.path).unwrap().len(),
         binding_watermark: None,
@@ -1203,7 +1207,7 @@ async fn native_9737_busy_modal_not_sent_bind_before_cold_presource_still_receip
         ));
     }
 
-    let mut target = source.target;
+    let mut target = source.target.value();
     target["_attempt"] = serde_json::to_value(&key).unwrap();
     let (_, proof) = owner_input::capture_scope(
         "claude".into(),
