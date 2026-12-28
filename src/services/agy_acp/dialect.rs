@@ -120,6 +120,14 @@ impl Dialect {
         shared.iter().chain(own).map(|key| (*key).to_owned())
     }
 
+    pub(super) const fn effort_config(self) -> &'static str {
+        match self {
+            Self::Agy => EFFORT_CONFIG,
+            Self::Claude => "effort",
+            Self::Codex => "reasoning_effort",
+        }
+    }
+
     pub(super) fn settings<'a>(
         self,
         model: Option<&'a str>,
@@ -128,15 +136,16 @@ impl Dialect {
     ) -> Vec<(&'static str, Option<&'a str>)> {
         let switch = |on: bool| if on { "on" } else { "off" };
         let ultra = effort == Some("ultra");
+        let effort_config = self.effort_config();
         match self {
-            Self::Agy => vec![(EFFORT_CONFIG, requested_effort(model, effort))],
+            Self::Agy => vec![(effort_config, requested_effort(model, effort))],
             Self::Claude => vec![
-                ("effort", effort.filter(|_| !ultra)),
+                (effort_config, effort.filter(|_| !ultra)),
                 ("ultracode", effort.map(|_| switch(ultra))),
                 ("fast", Some(switch(fast == Some(true)))),
             ],
             Self::Codex => vec![
-                ("reasoning_effort", effort),
+                (effort_config, effort),
                 ("fast-mode", fast.map(|on| if on { "fast" } else { "off" })),
             ],
         }
