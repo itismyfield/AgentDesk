@@ -164,7 +164,6 @@ export function SegmentedControl<T extends string = string>({
       cancelAnimationFrame(frame);
       cancelAnimationFrame(ready);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [options.length, fullWidth, variant, size]);
 
   useLayoutEffect(() => {
@@ -180,7 +179,6 @@ export function SegmentedControl<T extends string = string>({
     reveal(!first);
     const t = track.current;
     if (!first && t && t.contains(document.activeElement)) buttons()[activeIndex]?.focus({ preventScroll: true });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current]);
 
   useEffect(() => () => clearTimeout(glideTimer.current), []);

@@ -34,7 +34,7 @@ async function validateBotToken(token: string): Promise<BotInfo> {
 }
 
 export const ONBOARDING_INVITE_PERMISSIONS = {
-  provider: (2048 + 65536 + 8192 + 17179869184 + 274877906944).toString(),
+  provider: (2048 + 65536 + 8192 + 17179869184 + 34359738368 + 274877906944).toString(),
   command: "8",
   notify: "2048",
 };

@@ -1745,6 +1745,9 @@ async fn a_clear_without_a_pool_commits_and_warns_through_both_entries_pg() {
                 .v2_queue
                 .is_some_and(|(depth, _)| depth == 0)
         );
+        let read = crate::services::turn_orchestrator::read_channel_queue;
+        let saved = read(&PROVIDER, &rig.shared().token_hash, channel).unwrap();
+        assert!(!saved.is_some_and(|queue| queue.holds_input()), "{entry:?}");
     }
     rig.finish().await;
 }

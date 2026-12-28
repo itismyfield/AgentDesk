@@ -127,7 +127,7 @@ pub(super) async fn announce_onboarding_once_http_ready(
                 && resp.status().is_success()
             {
                 println!(
-                    "  ▸ continuing in onboarding mode (HTTP only) — 설정 화면 {base} 또는 agentdesk onboarding 명령으로 봇을 설정하세요."
+                    "  ▸ 아직 봇이 없어 설정 화면만 켰어요. 브라우저에서 {base} 를 열거나 agentdesk onboarding 을 실행해 주세요."
                 );
                 return;
             }

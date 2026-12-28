@@ -1,11 +1,23 @@
-use super::*;
 #[cfg(test)]
 use crate::db::intake_outbox;
 use crate::db::intake_outbox::InsertPendingPayload;
 use crate::db::test_postgres_db::TestPostgresDb;
-use sqlx::{Executor, Postgres};
+use sqlx::{Executor, PgPool, Postgres};
 #[cfg(test)]
 use std::time::Duration;
+
+#[cfg(test)]
+async fn receipt_disposition(
+    pool: &PgPool,
+    receipt_id: i64,
+) -> Result<Option<String>, sqlx::Error> {
+    let disposition: Option<Option<String>> =
+        sqlx::query_scalar("SELECT replay_disposition FROM intake_outbox WHERE id = $1")
+            .bind(receipt_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(disposition.flatten())
+}
 
 pub fn is_replay_fence_refusal(error: &sqlx::Error) -> bool {
     error

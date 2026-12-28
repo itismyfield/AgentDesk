@@ -108,7 +108,8 @@ impl Switch {
             .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
             .map(|event| event["payload"].clone())
             .filter(|payload| payload["type"] == "thread_settings_applied")
-            .any(|payload| {
+            .next_back()
+            .is_some_and(|payload| {
                 [
                     ("model", self.model.as_deref()),
                     ("reasoning_effort", self.effort.as_deref()),

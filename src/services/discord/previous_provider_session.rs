@@ -5,15 +5,12 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
-#[cfg(unix)]
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
-#[cfg(unix)]
 use crate::db::dispatched_sessions::hosted_execution::{
     self as hosted, HostedLookup, HostedLookupKey, HostedObservation,
 };
-#[cfg(unix)]
 async fn canonical_lookup(
     pool: &sqlx::PgPool,
     token_hash: &str,
@@ -561,21 +558,18 @@ pub async fn expire_before_resume(
         target.key,
         target.mode,
     );
+    let recorded = match pool.filter(|_| relayed) {
+        Some(pool) => match canonical_lookup(pool, &shared.token_hash, provider, channel).await {
+            HostedLookup::Found(row) => Some(row),
+            HostedLookup::Missing => None,
+            HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => return Ok(false),
+        },
+        None => None,
+    };
     #[cfg(unix)]
     {
-        use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
         use crate::services::turn_host::TurnHost;
         let host = if relayed { None } else { Some(host.await) };
-        let recorded = match pool.filter(|_| relayed) {
-            Some(pool) => {
-                match canonical_lookup(pool, &shared.token_hash, provider, channel).await {
-                    HostedLookup::Found(row) => Some(row),
-                    HostedLookup::Missing => None,
-                    HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => return Ok(false),
-                }
-            }
-            None => None,
-        };
         let (vacated, row) = match &host {
             None => (
                 turn.vacate_hosted(
@@ -620,19 +614,26 @@ pub async fn expire_before_resume(
             tracing::warn!(%channel, reason = why, "skipping automatic expiry; retaining current session");
             return Ok(false);
         }
-        if let Some(row) = &recorded {
-            turn.forget_recorded_selector(row).await?;
-        }
     }
     #[cfg(not(unix))]
     {
-        if !matches!(
-            host.await,
-            crate::services::turn_host::TurnHost::NonTerminal
-        ) || !turn.still_expired().await
+        use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
+        let ended = |row: &HostedObservation| match &row.record {
+            HostedRecord::Known(record) => record.state == HostedState::Retired,
+            HostedRecord::Legacy => true,
+            HostedRecord::Unknown(_) => false,
+        };
+        if !recorded.as_ref().is_none_or(ended) {
+            return Ok(false);
+        }
+        use crate::services::turn_host::TurnHost;
+        if (!relayed && !matches!(host.await, TurnHost::NonTerminal)) || !turn.still_expired().await
         {
             return Err("expired_session_host_unverified");
         }
+    }
+    if let Some(row) = &recorded {
+        turn.forget_recorded_selector(row).await?;
     }
     if !turn.cached_selector_matches().await {
         return Err("expired_session_selector_changed");
@@ -774,7 +775,6 @@ impl ExpiryTurn {
                 && self.selector_matches(&ids, true))
     }
 
-    #[cfg(unix)]
     fn expiry_pool(&self) -> Result<&sqlx::PgPool, &'static str> {
         let pool = self.shared.pg_pool.as_ref();
         pool.ok_or("expired_session_row_unavailable")
@@ -924,7 +924,6 @@ impl ExpiryTurn {
             && self.quiet().await
     }
 
-    #[cfg(unix)]
     async fn forget_recorded_selector(
         &self,
         row: &crate::db::dispatched_sessions::hosted_execution::HostedObservation,
@@ -1003,8 +1002,12 @@ impl ExpiryTurn {
 fn recorded_relay_endpoint(
     channel: ChannelId,
 ) -> Option<crate::services::hosted_launch::HostedLaunchEndpoint> {
+    use crate::services::session_host::thread_host::RecordedSeat;
     let target = crate::services::tui_o::cutover::boot_snapshot()?.relay_target(channel.get())?;
-    crate::services::turn_host::recorded_endpoint(channel.get(), target.logical_channel())
+    match crate::services::turn_host::recorded_seat(channel.get(), target.logical_channel())? {
+        RecordedSeat::Core(endpoint) => Some(crate::services::turn_host::launch_endpoint(endpoint)),
+        RecordedSeat::Direct => None,
+    }
 }
 
 #[derive(Clone)]

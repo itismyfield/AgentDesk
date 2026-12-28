@@ -3,7 +3,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use serde_json::json;
-use std::{path::Path, sync::Arc, sync::MutexGuard};
+use std::sync::Arc;
 use tower::ServiceExt;
 
 fn test_api_router_with_config(config: crate::config::Config) -> axum::Router {
@@ -33,36 +33,6 @@ fn control_request_for(uri: &str, peer: &str, body: &str) -> Request<Body> {
         peer.parse::<std::net::SocketAddr>().unwrap(),
     ));
     request
-}
-
-pub(super) struct EnvVarGuard {
-    key: String,
-    previous_value: Option<std::ffi::OsString>,
-    _lock: MutexGuard<'static, ()>,
-}
-
-impl EnvVarGuard {
-    pub(super) fn set_path(key: &str, path: &Path) -> Self {
-        let lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let previous_value = std::env::var_os(key);
-        unsafe { std::env::set_var(key, path) };
-        Self {
-            key: key.to_string(),
-            previous_value,
-            _lock: lock,
-        }
-    }
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        match &self.previous_value {
-            Some(value) => unsafe { std::env::set_var(&self.key, value) },
-            None => unsafe { std::env::remove_var(&self.key) },
-        }
-    }
 }
 
 #[tokio::test]

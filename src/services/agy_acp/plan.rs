@@ -15,16 +15,25 @@ pub enum Driver {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedStdio {
     pub logical_channel: u64,
-    pub endpoint: HostedLaunchEndpoint,
+    pub core: Option<RelayCore>,
     pub owner: HostedOwner,
     pub identity: SessionIdentityKind,
     pub execution_nonce: Uuid,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayCore {
+    pub endpoint: HostedLaunchEndpoint,
     pub witness: ServerWitness,
 }
 
 impl RecordedStdio {
     pub fn nonce(&self) -> String {
         self.execution_nonce.simple().to_string()
+    }
+
+    pub fn endpoint(&self) -> Option<&HostedLaunchEndpoint> {
+        self.core.as_ref().map(|core| &core.endpoint)
     }
 }
 
@@ -49,7 +58,7 @@ impl ExecutionPlan {
         } else {
             Driver::Disabled
         };
-        let recorded = host.filter(|_| driver == Driver::Acp && cfg!(unix));
+        let recorded = host.filter(|_| driver == Driver::Acp);
         Self { driver, recorded }
     }
 }

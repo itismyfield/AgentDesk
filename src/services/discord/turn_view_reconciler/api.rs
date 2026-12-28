@@ -152,24 +152,6 @@ pub async fn note_intake_turn_started_current_with_attempt(
         .await
 }
 
-pub async fn note_intake_queue_marker_added_current(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    emoji: char,
-    source: &'static str,
-) -> bool {
-    note_intake_queue_marker_added(
-        shared,
-        channel_id,
-        message_id,
-        shared.restart.current_generation,
-        emoji,
-        source,
-    )
-    .await
-}
-
 pub async fn note_intake_turn_cleared_current(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,

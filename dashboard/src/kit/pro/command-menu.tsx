@@ -147,7 +147,6 @@ export function CommandMenu({ groups: suppliedGroups, placeholder = '실행할 �
     const shortcut = (event: globalThis.KeyboardEvent) => { if ((event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === 'k') { event.preventDefault(); if (!latest.current.open) { latest.current.changeOpen(true); requestAnimationFrame(() => { input.current?.focus({ preventScroll: true }); input.current?.select(); }); } else { input.current?.focus({ preventScroll: true }); input.current?.select(); } } };
     document.addEventListener('keydown', shortcut); return () => { window.removeEventListener('resize', update); window.visualViewport?.removeEventListener('resize', update); window.visualViewport?.removeEventListener('scroll', update); document.removeEventListener('keydown', shortcut); };
     // Opening is deliberately a host extension; all search/execution state stays internal.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => { if (open && autoFocus) input.current?.focus({ preventScroll: true }); }, [open, autoFocus]);
   useEffect(() => () => { if (recentTimer.current) clearTimeout(recentTimer.current); if (pulseTimer.current) clearTimeout(pulseTimer.current); }, []);

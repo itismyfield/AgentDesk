@@ -67,7 +67,6 @@ impl GatewayPort {
         self
     }
 
-    #[cfg(unix)]
     pub(in crate::services::discord) async fn for_agy_boot(
         http: &Arc<serenity::Http>,
         pool: &sqlx::PgPool,

@@ -61,7 +61,7 @@ fn conversation(
 pub fn caller(
     mut pid: u32,
 ) -> Result<(ProviderKind, crate::domain::host_observation::EffortResume), ProbeRefusal> {
-    use crate::domain::host_observation::{EffortResume, OriginalSession, ProcessStamp};
+    use crate::domain::host_observation::{EffortResume, OriginalSession};
     let absent = |_| ProbeRefusal::ProviderAbsent;
     while pid > 1 {
         pid = HostOs.parent(pid).map_err(absent)?;
@@ -70,13 +70,9 @@ pub fn caller(
         let Ok(provider) = provider_of(&argv, exec.as_deref()) else {
             continue;
         };
-        let start = HostOs.start(pid).map_err(absent)?.identity;
+        let process = super::provenance::process_stamp(pid).map_err(absent)?;
         let env = HostOs.environ(pid).map_err(absent)?;
         let (native_session, path, cwd, home) = conversation(&HostOs, pid, &provider, &env)?;
-        let process = ProcessStamp {
-            pid,
-            start: pane_probe::start_text(start),
-        };
         if pane_probe::process_ended(&HostOs, &process) != Ok(false) {
             return Err(ProbeRefusal::ProviderAbsent);
         }

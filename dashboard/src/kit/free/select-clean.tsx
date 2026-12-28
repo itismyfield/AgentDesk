@@ -138,7 +138,7 @@ export function Select({
       query?.removeEventListener?.("change", leave);
       if (box?.open) box.close();
     };
-  }, [open, sheet]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, sheet]);
 
   useLayoutEffect(() => {
     if (!open || sheet) return;
@@ -153,7 +153,7 @@ export function Select({
       window.removeEventListener("scroll", update, true);
       if (el && "hidePopover" in el && el.matches(":popover-open")) el.hidePopover();
     };
-  }, [open, sheet]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, sheet]);
 
   useEffect(() => {
     if (!open || sheet) return;
@@ -164,7 +164,7 @@ export function Select({
     };
     document.addEventListener("pointerdown", down, true);
     return () => document.removeEventListener("pointerdown", down, true);
-  }, [open, sheet]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, sheet]);
 
   useLayoutEffect(() => {
     if (!open || active < 0) return;

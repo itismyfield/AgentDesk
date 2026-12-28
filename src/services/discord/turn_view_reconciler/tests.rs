@@ -2052,6 +2052,24 @@ async fn reg_7832_persisted_legacy_merged_versions_remove_old_plus() {
     }
 }
 
+async fn note_intake_queue_marker_added_current(
+    shared: &Arc<SharedData>,
+    channel_id: ChannelId,
+    message_id: MessageId,
+    emoji: char,
+    source: &'static str,
+) -> bool {
+    note_intake_queue_marker_added(
+        shared,
+        channel_id,
+        message_id,
+        shared.restart.current_generation,
+        emoji,
+        source,
+    )
+    .await
+}
+
 #[tokio::test]
 async fn reg_7832_waiting_input_uses_soon_then_turn_start_uses_hourglass() {
     let shared = crate::services::discord::make_shared_data_for_tests();

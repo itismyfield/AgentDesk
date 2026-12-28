@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::super::{AppState, domains};
-use crate::config::{Config, set_agentdesk_root_for_test};
+use crate::config::Config;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::project_engine::retention::sweep;
 #[cfg(unix)]
@@ -819,8 +819,6 @@ async fn a_pipeline_preview_and_a_save_pass_the_same_revision_check_pg() {
 
 #[tokio::test]
 async fn an_artifact_comes_back_from_the_node_that_holds_it_pg() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = set_agentdesk_root_for_test(root.path());
     let site = Site::open().await;
     let body = Body::from("bytes");
     let stored = site
@@ -907,8 +905,7 @@ async fn an_item_done_by_a_lane_waits_until_it_is_repinned_to_threads_pg() {
 
 #[tokio::test]
 async fn only_old_files_that_nothing_points_at_are_removed_pg() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = set_agentdesk_root_for_test(root.path());
+    let root = crate::config::runtime_root().unwrap();
     let site = Site::open().await;
     let mut files = pipeline("batched");
     files["stages"][0]["outputs"] = json!({"pr": "file"});
@@ -921,7 +918,7 @@ async fn only_old_files_that_nothing_points_at_are_removed_pg() {
         let stored = site.raw(Method::PUT, &path, true, Body::from(name)).await;
         let hash = stored.json()["artifact"]["hash"].take();
         let file = hash.as_str().unwrap().trim_start_matches("sha256:");
-        kept.push((hash.clone(), root.path().join("artifacts").join(file)));
+        kept.push((hash.clone(), root.join("artifacts").join(file)));
     }
     let owner = json!({"owner": "coord", "reason": "이관"});
     site.done("PUT", "/projects/doc/stages/land/owner", owner)
@@ -943,7 +940,7 @@ async fn only_old_files_that_nothing_points_at_are_removed_pg() {
     );
     let report = json!({"report": {"status": "ok", "outputs": {"pr": kept[0].0}}});
     site.done("POST", &path, report).await;
-    let logs = root.path().join("project-runs");
+    let logs = root.join("project-runs");
     std::fs::create_dir_all(&logs).unwrap();
     let logs = ["old.log", "new.log"].map(|name| logs.join(name));
     for log in &logs {

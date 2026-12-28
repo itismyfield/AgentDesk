@@ -60,7 +60,6 @@ pub(super) fn codex_hosted_launch_admissible()
     })
 }
 
-#[cfg(unix)]
 pub(super) fn codex_hosted_home(
     auth_overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
 ) -> Option<PathBuf> {
@@ -77,7 +76,6 @@ pub(super) fn codex_hosted_home(
     }
 }
 
-#[cfg(unix)]
 pub fn official_env(
     overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
     channel: u64,
