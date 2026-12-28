@@ -1,9 +1,9 @@
 use super::*;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::commands::control::codex_clear_relaunch_tests::{
     assert_case_child, selected_case,
 };
 use crate::services::discord::krx_session_host_test_host::hosted_termination_rig as hosted;
-use crate::services::provider::ProviderKind;
 use crate::services::session_host;
 
 #[derive(Clone, Copy, PartialEq)]

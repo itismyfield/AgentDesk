@@ -1,3 +1,4 @@
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::turn_stop::codex_stop_delivery::{
@@ -10,7 +11,6 @@ use crate::services::discord::turn_stop::codex_stop_delivery_test_support::{Case
 use crate::services::discord::turn_stop::judged_stop::CommandStop;
 use crate::services::discord::turn_stop::stop_host::StopTarget;
 use crate::services::discord::turn_stop::stop_host::tests::Fixture;
-use crate::services::provider::ProviderKind;
 use crate::services::provider::cancel_token_claude_interrupt::HOSTED_CANCEL_OVERRIDE;
 use crate::services::tui_prompt_dedupe::{self as dedupe};
 use crate::services::turn_orchestrator::native_settlement::{

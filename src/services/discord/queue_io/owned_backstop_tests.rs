@@ -1,4 +1,5 @@
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::queue_io::backstop_hooks_for_tests::{
     OwnerAnsweredHook, set_owner_answered_hook,
@@ -8,7 +9,6 @@ use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket
 use crate::services::discord::queue_io::{
     schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
 };
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

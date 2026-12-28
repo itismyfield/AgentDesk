@@ -4,9 +4,9 @@ use std::sync::mpsc::Sender;
 
 use crate::services::agent_protocol::StreamMessage;
 #[cfg(unix)]
-use crate::services::provider::{CancelToken, ProviderKind};
-#[cfg(unix)]
 use crate::services::turn_host::{HostedRefusal, TurnHost};
+#[cfg(unix)]
+use crate::{domain::provider::ProviderKind, services::provider::CancelToken};
 
 pub mod owner_input;
 #[cfg(unix)]
@@ -22,8 +22,8 @@ pub use owner_input::{
 
 pub(super) use stream::StreamingTurn;
 mod stream {
-    use crate::services::provider::{CancelToken, ProviderKind};
     use crate::services::turn_host::TurnHost;
+    use crate::{domain::provider::ProviderKind, services::provider::CancelToken};
     use std::sync::Arc;
     #[derive(Clone)]
     pub(in crate::services::discord::router::message_handler) struct StreamingTurn<'a> {
@@ -192,8 +192,8 @@ mod hosted {
     use super::StreamingTurn;
     #[cfg(unix)]
     use super::herdr;
+    use crate::domain::provider::ProviderKind;
     use crate::services::agent_protocol::StreamMessage;
-    use crate::services::provider::ProviderKind;
     use crate::services::turn_host::{
         HostedRefusal, HostedTurnPlan, TurnHost, recheck_cold_dispatch,
     };
@@ -251,6 +251,7 @@ mod herdr {
         HostedExecution, HostedLookupKey, HostedOwner, HostedRecord, HostedState,
     };
     use crate::domain::host_observation::EffortResume;
+    use crate::domain::provider::ProviderKind;
     use crate::services::agent_protocol::StreamMessage;
     use crate::services::claude::hosted_turn::{
         AttachRequest, Confirmed, HostedTurn, HostedTurnPorts,
@@ -265,7 +266,6 @@ mod herdr {
     use crate::services::discord::session_transition::UnplacedLease;
     use crate::services::discord::{model_catalog, official_range};
     use crate::services::hosted_launch::OwnerPort;
-    use crate::services::provider::ProviderKind;
     use crate::services::session_host::{
         HostedEndpointId, HostedExecutionReader, HostedPaneEvidence, HostedPaneReading,
         hosted_turn_launch,

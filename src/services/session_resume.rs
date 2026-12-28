@@ -11,8 +11,8 @@ use crate::db::dispatched_sessions::{
     SessionRebindContext, load_session_rebind_context_pg, termination::load_force_kill_session_pg,
 };
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
 use crate::domain::session_identity::tmux_name_from_session_key;
-use crate::services::provider::ProviderKind;
 use crate::services::runtime_ports::{ResumePorts, ResumeRuntimePort, TurnStopPort};
 use crate::services::session_host::EXTERNAL_OWNED;
 

@@ -1,6 +1,6 @@
 use crate::domain::ids::{ChannelId, MessageId};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::Intervention;
 use std::future::Future;
 use std::path::{Path, PathBuf};

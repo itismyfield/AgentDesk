@@ -1,7 +1,7 @@
 use crate::services::discord::shared_state::TurnIo;
 use std::sync::Arc;
 
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::session_host::surface_policy::uses_relay;
 
 use super::super::catch_up::scan_progress::clear_channel_discarding_catch_up_backlog;

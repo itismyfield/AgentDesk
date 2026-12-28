@@ -3,7 +3,7 @@
 use super::source_admission::TurnBind;
 use super::*;
 use crate::domain::ids::ChannelId;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxRegistry, QueuePersistenceContext,
 };

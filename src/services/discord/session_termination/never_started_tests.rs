@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::queue_io::input_owner::drive::{Front, FrontClaim, claim_turn};
 use crate::services::discord::queue_io::input_owner::pending_recovery::recover;
@@ -8,7 +9,6 @@ use crate::services::discord::router::message_handler::{
 };
 use crate::services::discord::session_termination::probe_after_close;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::execution_closing;
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events as events};
 use crate::services::turn_orchestrator::{

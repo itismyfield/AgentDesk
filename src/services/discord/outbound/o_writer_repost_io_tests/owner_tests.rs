@@ -75,9 +75,9 @@ fn output_piece(
 
 #[tokio::test]
 async fn agy_post_checks_current_db_owner_pg() {
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord::agy_delivery::{Piece, Post, Transport, hash};
     use crate::services::discord::outbound::o_writer_io::GatewayPort;
-    use crate::services::provider::ProviderKind;
 
     let provider = ProviderKind::Antigravity.as_str();
     let (_db, pool, origin) =

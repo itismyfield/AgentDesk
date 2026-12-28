@@ -4,11 +4,11 @@ use serde::Serialize;
 
 use crate::domain::ids::ChannelId;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::relay_health::{
     FrontierProvenanceReport, RelayHealthSnapshot, RelayStallState,
 };
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::registry_purge::MailboxPurgeOutcome;
 
 use super::HealthRegistry;

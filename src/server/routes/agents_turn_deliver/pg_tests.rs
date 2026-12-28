@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 
 use super::tests::{deliver, get, post, router};
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::health::{HealthRegistry, register_bot_auth_for_tests};
-use crate::services::provider::ProviderKind;
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1040,12 +1040,12 @@ mod s1a {
     use super::super::tests::deliver_with_probe;
     use super::{Arc, TestPostgresDb, router};
     use crate::db::imsg_reply::{Obligation, read_obligation};
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord::SharedData;
     use crate::services::discord::health::{
         BusyChannel, HealthRegistry, hold_busy_channel, queue_texts, register_inject_runtime,
         set_human_input_auth_for_tests,
     };
-    use crate::services::provider::ProviderKind;
 
     type Answer = (StatusCode, Value);
 
@@ -1613,12 +1613,12 @@ mod rotation {
     use tokio::time::Instant;
 
     use super::{post, router};
+    use crate::domain::provider::ProviderKind;
     use crate::server::routes::agents_turn_target::rotation::advance::advance_all;
     use crate::services::discord::admin_host_guard::tests::api_child;
     use crate::services::discord::health::test_support::{HeadlessHost, admit_child_thread};
     use crate::services::discord::health::{claim_kinded, end_turn};
     use crate::services::discord::input_mailbox_for_test;
-    use crate::services::provider::ProviderKind;
     use crate::services::tui_o::turn_mode::TestConfirmation;
     use crate::services::turn_orchestrator::ActiveTurnKind;
 

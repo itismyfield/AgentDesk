@@ -2,9 +2,9 @@
 use super::admission::Admission;
 use super::admission::AdmissionTicket;
 use crate::domain::ids::{ChannelId, MessageId};
+use crate::domain::provider::ProviderKind;
 use crate::services::cluster::intake_turn::IntakeExecution;
 use crate::services::discord::{Intervention, MailboxEnqueueOutcome, SharedData};
-use crate::services::provider::ProviderKind;
 use crate::services::tui_o::ownership::{GatewayOwnership, OwnershipGate};
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, EnqueueRefusalReason, PendingQueueItem,

@@ -4,7 +4,7 @@ use sqlx::PgPool;
 
 use super::SharedData;
 use super::health::HealthRegistry;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 pub async fn shared_on(pool: &PgPool) -> Arc<SharedData> {
     let shared =

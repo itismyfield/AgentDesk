@@ -198,8 +198,8 @@ mod cancel_queue_preserve_pg_tests {
 
     use super::super::domains;
     use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::domain::provider::ProviderKind;
     use crate::server::routes::api_transport_tests::pg_route_state;
-    use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
 
     const AUTH_TOKEN: &str = "cancel-queue-preserve-test-token";

@@ -585,9 +585,9 @@ mod external_adoption {
     use crate::db::dispatched_sessions::hosted_execution::external;
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::domain::ids::ChannelId;
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord::external_adopt::{self, Place, binding};
     use crate::services::discord::id_bridge::channel_info;
-    use crate::services::provider::ProviderKind;
     use crate::services::tui_prompt_dedupe::binding_events;
 
     const NODE: &str = "test-node";

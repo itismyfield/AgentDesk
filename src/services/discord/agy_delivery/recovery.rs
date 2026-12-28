@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedState};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use uuid::Uuid;
 
 use super::live::{

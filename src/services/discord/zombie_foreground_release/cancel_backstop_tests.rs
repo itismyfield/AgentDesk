@@ -6,10 +6,11 @@ use crate::domain::ids::{ChannelId, MessageId, UserId};
 
 use super::cancel_backstop_test_support as release_support;
 use super::{ZombieForegroundVerdict, release_zombie_foreground_turn};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord;
 use crate::services::discord::mailbox_finish::MailboxLookup;
 use crate::services::discord::turn_finalizer::test_support::register_ended_process;
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::{
     Intervention, InterventionMode, SourceMessageQueuedGeneration, SourceMessageTextSegment,
     TokenFinish,

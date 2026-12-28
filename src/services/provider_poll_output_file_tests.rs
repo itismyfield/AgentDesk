@@ -1,4 +1,5 @@
-use super::{CancelToken, ReadOutputResult, poll_output_file_until_result};
+use super::output_reader::poll_output_file_until_result;
+use super::{CancelToken, ReadOutputResult};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 

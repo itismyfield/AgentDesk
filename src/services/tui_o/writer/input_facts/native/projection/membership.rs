@@ -34,6 +34,34 @@ fn codex_runs(
     runs
 }
 
+fn split_executions(runs: &mut Vec<RunAnchor>, members: &[(String, Ticket, Option<u64>)]) {
+    let mut placed: Vec<_> = members
+        .iter()
+        .filter_map(|(_, ticket, at)| {
+            let source = ticket.source.as_ref()?;
+            Some(((*at)?, source.target["execution_nonce"].as_str()?))
+        })
+        .collect();
+    placed.sort_unstable();
+    for pair in placed.windows(2) {
+        let [(before, old), (at, new)] = *pair else {
+            continue;
+        };
+        let shared = |run: &RunAnchor| run.start <= before && run.end.is_none_or(|end| at < end);
+        if old != new
+            && before < at
+            && let Some(index) = runs.iter().rposition(shared)
+        {
+            let end = runs[index].end.replace(at);
+            let next = RunAnchor {
+                end,
+                ..RunAnchor::opened(at)
+            };
+            runs.insert(index + 1, next);
+        }
+    }
+}
+
 impl Projection {
     pub(crate) fn memberships(
         &self,
@@ -74,7 +102,7 @@ impl Projection {
                 let evidence = row.is_some() || absorbed(range);
                 if !known && evidence && super::super::receipt::exact(&receipts, registration, row)
                 {
-                    let at = (!super::super::receipt::repeated(&receipts, registration))
+                    let at = (row.is_some() || !receipt::repeated(&receipts, registration))
                         .then_some(range.0);
                     let key = (registration.namespace.clone(), registration.ticket.clone());
                     members.push((key.0, key.1, at));
@@ -96,6 +124,7 @@ impl Projection {
                 }
             }
         }
+        split_executions(&mut runs, &members);
         let known: std::collections::HashSet<&String> =
             registrations.iter().flat_map(|r| &r.receipts).collect();
         for fact in &self.facts {
@@ -141,7 +170,9 @@ impl Projection {
             else {
                 continue;
             };
-            let Some(anchor) = runs.iter_mut().find(|r| r.start == run.start) else {
+            let at = start.max(run.start);
+            let within = |r: &&mut RunAnchor| (run.start..=at).contains(&r.start);
+            let Some(anchor) = runs.iter_mut().rfind(within) else {
                 continue;
             };
             if self.binding.provider == ShadowProvider::Codex {
@@ -162,12 +193,7 @@ impl Projection {
             }) {
                 continue;
             }
-            if let Some(piece) = anchor
-                .pieces
-                .iter_mut()
-                .rev()
-                .find(|p| p.0 == start.max(run.start))
-            {
+            if let Some(piece) = anchor.pieces.iter_mut().rev().find(|p| p.0 == at) {
                 piece.1 = PieceOwner::Discord(
                     message,
                     row.clone(),

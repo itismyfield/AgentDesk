@@ -12,6 +12,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     resume_plan::{self, OperatorSource, OperatorTarget},
 };
 use crate::domain::host_observation::EffortResume;
+use crate::domain::provider::ProviderKind;
 use crate::services::codex::hosted_turn::restart_intent::moved_conversation;
 use crate::services::discord::external_adopt::EXTERNAL_OWNED_NOTICE;
 use crate::services::discord::queue_io::input_owner::restart_gate::{self, Gate};
@@ -29,7 +30,6 @@ pub use crate::services::discord::session_termination::restart_recovery::{
 use crate::services::discord::session_termination::{self, OperatorTerminate, TerminationResult};
 use crate::services::discord::turn_finalizer::active_supply::{interrupts_response, restart_ended};
 use crate::services::hosted_launch::clear_epoch::{self, Epoch};
-use crate::services::provider::ProviderKind;
 use crate::services::runtime_ports::{HostedResumeError, HostedResumeRequest, HostedResumeResult};
 use crate::services::session_host::terminal_switch::Switch;
 use crate::services::session_host::thread_host::order;

@@ -39,7 +39,7 @@ mod restore_cwd_locator_tests {
         let cwd = restore_session_cwd_from_db(
             Some(&pool),
             &rig.shared.token_hash,
-            &crate::services::provider::ProviderKind::Claude,
+            &crate::domain::provider::ProviderKind::Claude,
             "unrelated-preferred-name",
             rig.channel.get(),
             None,

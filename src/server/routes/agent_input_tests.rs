@@ -1571,10 +1571,10 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
 
     #[tokio::test(flavor = "current_thread")]
     async fn handoff_codex_local_completion_queues_exactly_one_input_pg() {
+        use crate::domain::provider::ProviderKind;
         use crate::services::discord::health::{
             hold_busy_channel, queue_texts, register_inject_runtime_for_provider,
         };
-        use crate::services::provider::ProviderKind;
 
         let root = tempfile::tempdir().unwrap();
         let db = TestPostgresDb::create().await;

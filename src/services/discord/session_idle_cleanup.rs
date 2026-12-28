@@ -475,7 +475,8 @@ mod agy_idle_tests {
         HostedCasOutcome, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
         load_hosted_execution_pg, retire_pg, test_support::record,
     };
-    use crate::services::{provider::ProviderKind::Antigravity, turn_host::expected_owner};
+    use crate::domain::provider::ProviderKind::Antigravity;
+    use crate::services::turn_host::expected_owner;
 
     #[tokio::test]
     async fn expired_agy_retire_keeps_the_selector_and_rejects_a_successor_pg() {

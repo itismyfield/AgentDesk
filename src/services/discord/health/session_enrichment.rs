@@ -2,10 +2,10 @@ use std::collections::HashMap;
 
 use crate::domain::ids::ChannelId;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::relay_health::CoordFrontierObservation;
 use crate::services::discord::turn_presence::activity::{admitted_session, admitted_sessions};
-use crate::services::provider::ProviderKind;
 pub const WATCHER_STATE_DESYNC_STALE_MS: i64 = 30_000;
 
 #[derive(Debug)]

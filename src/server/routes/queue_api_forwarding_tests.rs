@@ -126,7 +126,7 @@ async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
     let mailbox = shared.mailbox(channel);
     let persistence = adk_discord::services::discord::queue_dispatch::persistence_context(
         &shared,
-        &crate::services::provider::ProviderKind::Claude,
+        &crate::domain::provider::ProviderKind::Claude,
         channel,
     );
     crate::services::turn_orchestrator::test_support::admit_v2_fixture(
@@ -157,20 +157,20 @@ async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn http_cancel_reaches_disconnected_live_acp_pg() {
-    recorded_cancel_case(crate::services::provider::ProviderKind::Antigravity).await;
+    recorded_cancel_case(crate::domain::provider::ProviderKind::Antigravity).await;
 }
 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn recorded_stop_after_restart_uses_current_execution_pg() {
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
         recorded_cancel_case(provider).await;
     }
 }
 
 #[cfg(unix)]
-async fn recorded_cancel_case(provider: crate::services::provider::ProviderKind) {
+async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
     use crate::db::dispatched_sessions::hosted_execution::{
         ExpectedExecution, HostedExecution, HostedLocation, HostedOwner, HostedState, ProcessStamp,
         SourceRef,
@@ -621,7 +621,7 @@ async fn recorded_cancel_case(provider: crate::services::provider::ProviderKind)
     assert!(restarted.mailbox_peek(channel).is_none());
 
     let mut stops = 3;
-    if provider == crate::services::provider::ProviderKind::Antigravity {
+    if provider == crate::domain::provider::ProviderKind::Antigravity {
         stops += 1;
         let fourth = TurnKey {
             id: NonZeroU64::new(message + 4).unwrap(),
