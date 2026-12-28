@@ -786,7 +786,7 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
                 && let Some(waiting) =
                     (front.as_ref()).filter(|_| acp || owner.front_waits_for_turn())
             {
-                if acp || !owner.prefer_person(waiting)? {
+                if acp || !owner.prefer_person(waiting)? || owner.front_waits_for_turn() {
                     return Ok(Err(Some(FrontState {
                         source: (waiting.1.message_id, waiting.1.queued_generation),
                         blocked: Some(DriveBlock::TurnRunning),
