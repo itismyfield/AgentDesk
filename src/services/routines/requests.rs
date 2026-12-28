@@ -583,7 +583,8 @@ impl<'a> Routines<'a> {
             if let Some(id) = registered.filter(|_| choice.provider.is_none()) {
                 let primary = channels.primary_provider();
                 let owner = channels.registered_parent(id, primary.as_ref());
-                choice.provider = owner.map(|(provider, _)| provider.as_str().into());
+                let other = owner.filter(|(provider, _)| primary.as_ref() != Some(provider));
+                choice.provider = other.map(|(provider, _)| provider.as_str().into());
             }
             let route = channels.route(agent, &choice).map_err(invalid)?;
             if crate::config::channel_snowflake(&route.channel).is_none() {
